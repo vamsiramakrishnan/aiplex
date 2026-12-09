@@ -65,4 +65,4 @@ Updates to revisioned resources send the current revision in `If-Match`. A stale
 | `/skills/{instanceId}/.well-known/skills.json` | Skills manifest (SkillsPlex) | |
 | `/ap/{id}/…` | Access-point endpoints | [Access points](../library/access-points.md#routes) |
 
-The Go [SDK](../reference/sdk.md) wraps these routes.
+The Go, TypeScript, and Python [SDKs](../reference/sdk.mdx) wrap these routes.

@@ -14,18 +14,33 @@ const REPO = 'https://github.com/vamsiramakrishnan/aiplex';
 const DOCS_ORIGIN = 'https://vamsiramakrishnan.github.io';
 const DOCS_BASE_URL = '/aiplex/';
 
-const moduleLinks = [
-  {label: 'Agents · A2APlex', to: '/docs/guides/a2aplex'},
-  {label: 'Models · LLMPlex', to: '/docs/guides/llmplex'},
-  {label: 'Tools · MCPlex', to: '/docs/guides/mcplex'},
-  {label: 'Harnesses · ClientPlex', to: '/docs/guides/clientplex'},
-  {label: 'Budgets · QuotaPlex', to: '/docs/guides/quotaplex'},
-  {label: 'Skill discovery · SkillsPlex', to: '/docs/guides/skillsplex'},
+const guideLinks = [
+  {label: 'All user guides', to: '/docs/guides'},
+  {label: 'Connect your coding tool', to: '/docs/getting-started/connect-client'},
+  {label: 'Create a team access point', to: '/docs/guides/access-points'},
+  {label: 'Connect models & failover routing', to: '/docs/guides/llmplex'},
+  {label: 'Connect MCP tools & pin schemas', to: '/docs/guides/mcplex'},
+  {label: 'Share skills & browse Marketplace', to: '/docs/guides/skillsplex'},
+  {label: 'Set budgets & track spend', to: '/docs/guides/quotaplex'},
+  {label: 'Access policies, hooks & redaction', to: '/docs/guides/policies-and-safety'},
+  {label: 'Sign in with SSO & agent identity', to: '/docs/guides/identity'},
+  {label: 'Connect & invoke AI agents', to: '/docs/guides/a2aplex'},
+  {label: 'Monitor, audit & alerts', to: '/docs/guides/observability-and-audit'},
+  {label: 'Console tour', to: '/docs/guides/console'},
+];
+
+const referenceLinks = [
+  {label: 'Reference overview', to: '/docs/reference'},
+  {label: 'CLI reference', to: '/docs/reference/cli'},
+  {label: 'SDKs (Go, TypeScript, Python)', to: '/docs/reference/sdk'},
+  {label: 'REST API', to: '/docs/api/overview'},
+  {label: 'Usage-format coverage', to: '/docs/library/reference/usage-formats/coverage'},
+  {label: 'Architecture & deep specs', to: '/docs/library/access-points'},
 ];
 
 const config: Config = {
   title: 'AIPlex',
-  tagline: 'A control plane for agents, models, tools and harnesses.',
+  tagline: 'One control plane for your team’s AI models, MCP tools, skills, agents, and budgets.',
   favicon: 'img/favicon.svg',
 
   future: {
@@ -93,25 +108,25 @@ const config: Config = {
           type: 'doc',
           docId: 'getting-started/index',
           position: 'left',
-          label: 'Get started',
+          label: 'Quickstart',
         },
         {
           type: 'dropdown',
           position: 'left',
           label: 'Guides',
-          items: [{label: 'All guides', to: '/docs/guides'}, ...moduleLinks],
+          items: guideLinks,
         },
         {
           type: 'doc',
-          docId: 'reference/cli/index',
+          docId: 'operations/index',
           position: 'left',
-          label: 'CLI',
+          label: 'Deploy & Operate',
         },
         {
-          type: 'doc',
-          docId: 'api/overview',
+          type: 'dropdown',
           position: 'left',
-          label: 'API',
+          label: 'Reference',
+          items: referenceLinks,
         },
         {
           href: REPO,
@@ -126,20 +141,28 @@ const config: Config = {
         {
           title: 'Start',
           items: [
-            {label: 'Overview', to: '/docs'},
-            {label: 'Getting started', to: '/docs/getting-started'},
-            {label: 'Concepts', to: '/docs/concepts'},
+            {label: 'Where should I start?', to: '/docs'},
+            {label: '5-minute quickstart', to: '/docs/getting-started/local-development'},
+            {label: 'Connect your coding tool', to: '/docs/getting-started/connect-client'},
+            {label: 'Console tour', to: '/docs/guides/console'},
           ],
         },
         {
-          title: 'Modules',
-          items: moduleLinks,
+          title: 'Guides',
+          items: [
+            {label: 'Team access points', to: '/docs/guides/access-points'},
+            {label: 'Models & failover routing', to: '/docs/guides/llmplex'},
+            {label: 'MCP tools & schema pin', to: '/docs/guides/mcplex'},
+            {label: 'Budgets & spend limits', to: '/docs/guides/quotaplex'},
+            {label: 'Policies, hooks & safety', to: '/docs/guides/policies-and-safety'},
+          ],
         },
         {
           title: 'Reference',
           items: [
-            {label: 'CLI', to: '/docs/reference/cli'},
-            {label: 'API', to: '/docs/api/overview'},
+            {label: 'CLI reference', to: '/docs/reference/cli'},
+            {label: 'SDKs (Go, TypeScript, Python)', to: '/docs/reference/sdk'},
+            {label: 'REST API', to: '/docs/api/overview'},
             {label: 'Usage-format coverage', to: '/docs/library/reference/usage-formats/coverage'},
           ],
         },
@@ -147,6 +170,7 @@ const config: Config = {
           title: 'Project',
           items: [
             {label: 'GitHub', href: REPO},
+            {label: 'Project status', to: '/docs/library/project-status'},
             {label: 'Contributing', to: '/docs/contributing'},
           ],
         },

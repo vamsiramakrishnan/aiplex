@@ -1,0 +1,88 @@
+---
+id: policies-and-safety
+title: Access policies, hooks & redaction
+sidebar_label: Access policies, hooks & redaction
+description: Restrict frontier models by group, test effective permissions safely, redact sensitive patterns before prompts leave your network, and explain any request decision by ID.
+---
+
+<div className="guide-meta">
+  <span className="guide-meta__item"><strong>Time</strong> 5 min</span>
+  <span className="guide-meta__item"><strong>Evaluation</strong> Monotonic narrowing (narrower scopes never widen broader ones)</span>
+  <span className="guide-meta__item"><strong>Failure posture</strong> Fail closed by default</span>
+</div>
+
+Use **access policies** to control which groups or workloads may reach specific models, tools, skills, and agents—and **request hooks** to inspect, redact, or block payloads before they reach an upstream provider or return to a caller.
+
+## Step 1: Restrict or allow models by group
+
+Rule scopes stack monotonically from `tenant` → `access_point` → `model_surface` / `tool_connection` (a narrower scope can add restrictions, never remove a parent block).
+
+```bash
+# Block frontier Opus models for the interns group
+aiplex policies deny-model interns-no-opus \
+  --group interns \
+  --model "claude-opus-*" \
+  --message "Use claude-sonnet or gemini-flash for onboarding tasks."
+
+# Grant explicit access on a default-deny policy using your corporate IdP group
+aiplex policies allow-model eng-frontier \
+  --group eng \
+  --group-provider okta \
+  --model "claude-opus-*"
+```
+
+## Step 2: Dry-run & preview effective access
+
+Test what a policy decision will return *before* anyone hits a block in their IDE:
+
+```bash
+# Simulate the full policy stack on synthetic request attributes
+aiplex policies explain --model claude-opus-4-6 --group interns --access-point ide
+
+# Project effective model allowlists per group in harness formats
+aiplex policies project --access-point ide --group interns --format claude-gateway
+```
+
+To migrate older per-connection tool/skill/agent rules into the unified access-policy format, run `aiplex policies migrate`. Declarative rules live cleanly in YAML via `aiplex policies apply -f policy.yaml`.
+
+## Step 3: Redact sensitive patterns & inspect payloads with request hooks
+
+Request hooks run in order (`redact`, `size_limit`, or external `http` inspection sidecars like Model Armor). By default, if a required hook cannot reach a decision, the gateway fails closed and refuses the request unless explicitly marked `fail_open`.
+
+```bash
+# Dry-run a hook policy against sample prompt text (never stored in telemetry)
+aiplex hooks policies test pii-guard --text "mail jane@example.com with token xyz"
+
+# Save a hook policy from YAML (enforces optimistic revision locking)
+aiplex hooks policies set -f examples/hooks/policy.yaml
+
+# Find requests blocked by a hook rule
+aiplex usage records --hook-decision deny -o wide
+```
+
+![Request hooks policy editor in AIPlex Console](/img/console/hooks.webp)
+
+:::warning Pattern redaction is not a DLP silver bullet
+Built-in regex redaction masks common patterns (emails, private keys, token shapes) on a best-effort basis, not as a formal semantic DLP guarantee. Pair pattern redaction with least-privilege MCP rules and external inspection sidecars where compliance requires content classification.
+:::
+
+## Step 4: Explain why a specific request was allowed, transformed, or denied
+
+Every managed response returns an `X-Aiplex-Request-Id` header. Whenever a teammate asks why a request failed or took a fallback route:
+
+```bash
+aiplex requests explain <request-id>
+```
+
+`explain` returns the visible exchange sequence, upstream provider evidence, applied hook decisions, and QuotaPlex reservation states.
+
+<details>
+<summary>Deep specifications for policies, hooks, and content inspection</summary>
+
+- [Access policies specification](../library/access-policies.md)
+- [Request lifecycle (order of checks)](../library/request-lifecycle.md)
+- [Request hooks](../library/request-hooks.md)
+- [InspectionPlex & request evidence](../library/inspection-and-request-evidence.md)
+- [Policy denials](../library/policy-denials.md)
+
+</details>

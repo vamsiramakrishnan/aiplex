@@ -1,0 +1,83 @@
+---
+id: observability-and-audit
+title: Monitor, audit & alerts
+sidebar_label: Monitor, audit & alerts
+description: Query managed and OTLP usage ledgers separately, export tamper-checked SIEM NDJSON audit logs, manage proactive alert webhooks, and expose AIPlex as a read-only MCP server.
+---
+
+<div className="guide-meta">
+  <span className="guide-meta__item"><strong>Time</strong> 5 min</span>
+  <span className="guide-meta__item"><strong>Guarantees</strong> Missing usage stays <code>unknown</code>; reported telemetry never inflates billed totals</span>
+  <span className="guide-meta__item"><strong>Integrations</strong> OTLP/HTTP, SIEM NDJSON, webhooks &amp; 27 MCP tools</span>
+</div>
+
+Track where tokens and dollars go across models, MCP tools, skills, and A2A agents—and export verifiable audit trails without ever exposing prompt text or API keys.
+
+## Step 1: Query spend, cache efficiency & workflow tags
+
+AIPlex distinguishes three usage ledger sources so harness telemetry can never silently double-count gateway billing:
+- **`managed`**: requests handled directly by an access point (`/ap/<id>/...`)
+- **`egress_callout`**: authoritative forward-proxy or companion callouts
+- **`reported`**: OpenTelemetry logs shipped by a coding tool (for instance `--with-telemetry aiplex`)
+
+```bash
+# Recent requests in wide view (shows request ID, plane, tokens, and cost basis)
+aiplex usage records --since 24h -o wide
+
+# Group spend by model and user over the last 7 days
+aiplex usage summary --by model,user --since 7d
+
+# Compare spend and prompt-cache hit ratio across Branchyard DAGs
+aiplex usage summary --by tag:by_dag --since 7d -o wide
+```
+
+**Important invariants:**
+- Unknown token counts, prices, costs, or cache hit ratios always print as `unknown`, never `0` or `$0.00`.
+- Cost values always identify their basis (`settled`, `estimated`, `reported`, `cached`, or `unknown`).
+
+## Step 2: Export SIEM-ready tenant audit logs (`aiplex audit`)
+
+Configuration mutations (access points, policies, budgets, role bindings, connections) are written to a tenant-scoped, content-free audit log:
+
+```bash
+# Page newest mutations first
+aiplex audit list --resource-kind budget --since 24h
+
+# Export NDJSON stream and verify the export completion trailer
+aiplex audit export --since 7d
+```
+
+If an audit store is not configured on the deployment, audit routes fail closed (`503 AUDIT_UNAVAILABLE`) rather than returning a deceptive empty file, and streamed exports emit an explicit completion/truncation/error trailer line so downstream SIEM pipelines detect interrupted transfers immediately.
+
+## Step 3: Set up proactive webhook alerts (`aiplex alerts`)
+
+Receive signed webhooks whenever a team crosses budget thresholds, exhausts a budget, creates unknown cost exposure, hits policy denials, detects tool schema drift, or quarantines a skill:
+
+```bash
+aiplex alerts events
+aiplex alerts apply -f ops-slack-webhook.yaml
+aiplex alerts list
+aiplex alerts test ops-slack
+```
+
+Signing keys are stored via `signing_secret_ref` (never plaintext), and updates enforce optimistic revision checks (`If-Match`).
+
+![Tenant audit events table in the web Console](/img/console/audit.webp)
+
+## Step 4: Export OpenTelemetry & inspect AIPlex from an agent
+
+- **Gateway OpenTelemetry (`--otel`):** start `aiplex dev --otel http://127.0.0.1:4318` (or configure your collector in production; reference dashboards live in `deploy/observability/`) to stream gateway traces and metrics with prompts stripped.
+- **Read-only MCP server (`aiplex mcp serve`):** give your coding agent 27 read-only tools (`whoami`, `list_models`, `budget_status`, `usage_summary`, `list_shared_skills`, `explain_access_policy`, `search_marketplace`, `list_runs`, and more) and 3 snapshot resources (`aiplex://whoami`, `aiplex://access-points`, `aiplex://marketplace`) directly over stdio.
+
+<details>
+<summary>Rate records with feedback & read deep observability specs</summary>
+
+Attach append-only human or evaluator quality ratings to any usage record ID:
+
+```bash
+aiplex usage feedback <record-id> --score 5 --comment "Clean patch"
+```
+
+Deep specs: [Usage ledger specification](../library/usage-ledger.md) · [Observability (OpenTelemetry)](../library/observability.md) · [REST API: Usage & OTLP](../api/usage.md)
+
+</details>

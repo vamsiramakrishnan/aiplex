@@ -9,7 +9,7 @@ AIPlex is open source under the Apache 2.0 license.
 
 ## Set up
 
-Follow [Run AIPlex locally](./getting-started/local-development.md) to build the CLI and API and start `aiplex dev`. The repository's `CONTRIBUTING.md` has the full list of checks (Go tests, `make e2e`, `make demo`, `make examples-test`, the Console and this site).
+Follow the [5-minute quickstart](./getting-started/local-development.mdx) to start `aiplex dev` locally (or build from source with `make console && make build`). The repository's `CONTRIBUTING.md` has the full list of checks (Go tests, `make e2e`, `make demo`, `make examples-test`, the Console and this site).
 
 ## Repository layout
 

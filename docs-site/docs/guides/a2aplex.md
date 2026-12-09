@@ -1,77 +1,70 @@
 ---
-title: A2APlex
-description: "Govern agent-to-agent access: deploy A2A agents, publish Agent Cards, connect native cloud agents and read delegation history."
+title: Connect & invoke AI agents
+description: Call cloud agents behind pinned connections, discover deployed A2A Agent Cards, publish reusable shared agents, and inspect reported delegation history.
 ---
 
-# A2APlex
+<div class="guide-meta">
+  <span class="guide-meta__item"><strong>Time</strong> 5–10 min</span>
+  <span class="guide-meta__item"><strong>Protocols</strong> Google A2A (<code>/.well-known/agent.json</code>) &amp; cloud connectors</span>
+  <span class="guide-meta__item"><strong>Endpoints</strong> <code>/ap/&lt;id&gt;/a2a/&lt;agent&gt;</code></span>
+</div>
 
-Use A2APlex to invoke an existing agent, deploy one in a cluster or inspect a reported delegation.
+AIPlex connects both sides of agent-to-agent traffic: calling remote cloud agents (Google Agent Engine, AWS Bedrock Agents, Azure Foundry, Microsoft Copilot Studio) through pinned **agent connections**, and exposing deployed or **shared agents** over standard A2A endpoints on your access points.
 
-- **Deployed A2A agents.** Deploy an agent from the catalog; the platform creates the workload and an `HTTPRoute`. Each deployed agent publishes an Agent Card at `/a2a/{instanceId}/.well-known/agent.json`.
-- **Native cloud agents.** Call Google, AWS, Foundry and Copilot agents through tenant-scoped connections. Each actor gets a separate session.
-- **Reported delegation history.** A delegation record says which agent was reported handing a task to which. The agents and user it names are as reported; only the reporter is verified.
+## Option A: Call a cloud agent connection
 
-## Try the local agent
-
-With `aiplex dev` running, invoke the seeded agent and inspect its usage:
-
-```bash
-aiplex a2a invoke local-agent --operation query
-aiplex usage records --plane a2aplex
-```
-
-The mock runtime replies `mock-agent: hello`. The ledger records the managed invocation. Instrument a remote agent separately to observe its internal calls.
-
-## Commands
+An agent connection stores the remote agent's endpoint and the server-side identity reference used to authenticate to it (`gcloud`/WIF, AWS STS, Entra Managed Identity), so callers never handle cloud credentials directly:
 
 ```bash
-aiplex catalog list --plane a2aplex
-aiplex deploy TEMPLATE_ID --plane a2aplex --name my-agent
-aiplex a2a agents              # running A2A agents
-aiplex a2a card INSTANCE_ID    # Agent Card for a deployed agent
-aiplex get delegation ID
-```
-
-Delegation history, with filters and updates:
-
-```bash
-aiplex a2a delegations list --agent AGENT_ID --limit 20
-aiplex a2a delegations get ID
-aiplex a2a delegations chain ID
-aiplex a2a delegations update ID --status failed --error 'upstream timeout'
-```
-
-`update` replaces the stored error text, so a record that already has one needs `--error TEXT` or `--clear-error`. A completed or failed record cannot change.
-
-`aiplex a2a delegations record` records a delegation. The record is reported history: it does not execute a task or authenticate the reported subject, and it does not prove a policy decision. `delegations list` shows the verified reporter in its `REPORTED BY` column, and `delegations get` labels the caller, callee and user as reported. The older spelling `aiplex a2a delegate` still works; it is hidden from help and prints a note on stderr. Read [A2A and Skills discovery and reported history](../library/a2a-skills-audit.md).
-
-## Native agent connections
-
-Native agent invocation is the `agent-connection` resource under `/api/v1/a2a/connections`; see [Connected Plexes](../library/connected-plexes.md). Create a connection with `aiplex resources apply agent-connection ID -f connection.yaml`, then:
-
-```bash
+# Apply an agent connection spec, then inspect and invoke it
+aiplex resources apply agent-connection bedrock -f connection.yaml
 aiplex a2a connections list
-aiplex a2a invoke CONNECTION --operation invoke --payload '{"input":"hello"}'
-aiplex a2a invoke CONNECTION --operation invoke --payload-file request.json -o json
-aiplex a2a connections delete CONNECTION --yes
+aiplex a2a invoke bedrock --operation invoke --payload '{"input":"summarize recent errors"}'
 ```
 
-The reply is written as it arrives, so a streamed reply appears incrementally; `-o json` waits for it and prints the status, content type, request id and body. Select an operation the provider supports. The caller needs the grant `a2a:agent:CONNECTION:OPERATION`. AIPlex forwards the payload without logging it. Live cloud agent invocations still require qualification. Native identity and registries (Google Agent Registry, AWS AgentCore Identity, Microsoft Entra Agent ID) belong to Identity: [Native agent governance](../library/native-agent-governance.md).
+Share access with your team or check its trust summary:
 
+```bash
+aiplex a2a connections share bedrock --visibility shared --grant group:eng:read,invoke
+aiplex a2a connections trust bedrock
+```
 
-## In the Console
+## Option B: Discover deployed A2A agents & shared agents
 
-![The A2APlex Delegations tab: recent delegations with caller, callee, task, status, duration and trace, under a note that they are reports, not verified calls.](/img/console/a2aplex-delegations.webp)
+For A2A-native agents running behind AIPlex:
 
-Delegations lists what agents reported. They are reports, not verified calls.
+```bash
+# List deployed A2A agents and fetch a specific Agent Card
+aiplex a2a agents
+aiplex a2a card <agent-id>
+```
 
-![The A2APlex Agents tab: two deployed A2A agents, support-agent and research-agent, with their task types, and the agent card of research-agent opened.](/img/console/a2aplex-agents.webp)
+Through an access point, compatible harnesses and HTTP clients discover cards at `/ap/<id>/.well-known/agent.json` and invoke agents at `/ap/<id>/a2a/<agent>`.
 
-Agents lists the A2A agents deployed through AIPlex; View agent card fetches an agent's card with your session. Locally these are recorded instances with no agent process behind them; "running" means the deploy engine recorded success.
+You can also publish, share, fork, attest, and invoke reusable **shared agent** definitions:
 
-More screens are in the [Console tour](./console.md#a2aplex). Screenshots come from a local stack with mock upstreams and seeded example data; see [About these screenshots](./console.md#about-these-screenshots).
+```bash
+aiplex a2a shared list
+aiplex a2a shared invoke <agent-id> --payload '{"task":"review diff"}'
+```
 
-## Related
+## Step 3: Inspect delegation chains & usage
 
-- [Identity guides](./identity.md) for how agents authenticate.
-- [Durable runs](./runs.md) for Tape-backed run history.
+Inspect recorded handoffs between agents and tie agent invocations back to shared team spend:
+
+```bash
+aiplex a2a delegations list --agent research-agent
+aiplex a2a delegations chain <delegation-id>
+aiplex usage records --caller-kind agent --since 24h -o wide
+```
+
+<details>
+<summary>What is verified vs self-reported in delegation records</summary>
+
+`aiplex a2a delegations record` lets orchestrators log when one agent hands work to another. Treat delegation history accurately:
+- **`reported_by` is verified:** derived from the reporter's authenticated AIPlex identity.
+- **Caller, callee, and end-user fields are reported:** recording a delegation does not run the call or cryptographically prove that the remote agent executed on the named user's behalf unless backed by an actual gateway-mediated A2A call and workload federation ([Sign in with SSO & agent identity](./identity.mdx)).
+
+Deep specs: [Connected Plexes](../library/connected-plexes.md) · [A2A and Skills discovery](../library/a2a-skills-audit.md) · [Marketplace & analytics](../library/marketplace.md) · [Console tour: A2APlex](./console.md#a2aplex)
+
+</details>

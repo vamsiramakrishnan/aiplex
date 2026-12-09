@@ -1,0 +1,126 @@
+---
+id: mcplex
+title: Connect MCP tools & pin schemas
+sidebar_label: MCP tools & schema pin
+description: Add remote MCP servers, test tools through the gateway, enforce CEL allow/deny rules with dry runs, lock tool definitions against schema drift, and set up per-user OAuth.
+---
+
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
+<div className="guide-meta">
+  <span className="guide-meta__item"><strong>Time</strong> 5–10 min</span>
+  <span className="guide-meta__item"><strong>Role required</strong> <code>admin</code> or <code>deployer</code> (to add)</span>
+  <span className="guide-meta__item"><strong>Endpoint</strong> <code>/ap/&lt;id&gt;/mcp</code></span>
+</div>
+
+AIPlex puts remote Model Context Protocol (MCP) servers behind your team access point URL so downstream server credentials stay on the server, every tool call obeys argument-level CEL rules, and unexpected tool-schema mutations are caught before callers run them.
+
+## Step 1: Add an MCP server
+
+<Tabs groupId="mcp-add">
+<TabItem value="url" label="Connect remote URL" default>
+
+```bash
+aiplex mcp connections add search \
+  --url https://mcp.example.com/mcp \
+  --auth bearer \
+  --secret-ref search-token \
+  --tools search,fetch
+```
+
+If a public server requires no auth (`--auth none`), omit `--tools` to auto-discover available tools during creation. Wait before enabling external hosts in `aiplex dev`? Pass `--allow-origin https://mcp.example.com` when starting `aiplex dev`.
+
+</TabItem>
+<TabItem value="registry" label="Import from MCP Registry">
+
+Search public or private MCP Registry metadata and import directly as a connection:
+
+```bash
+aiplex mcp registry search github
+aiplex mcp registry import <server-id>
+```
+
+</TabItem>
+<TabItem value="catalog" label="Deploy from catalog">
+
+Deploy a packaged server from AIPlex's catalog templates:
+
+```bash
+aiplex catalog list --plane mcplex
+aiplex deploy <template-id> --plane mcplex --name my-tool
+```
+
+</TabItem>
+</Tabs>
+
+Expose the connection on a team access point and verify end-to-end tool listing and invocation through the gateway:
+
+```bash
+aiplex access-points create team-tools --tool search --allow-groups eng
+aiplex mcp connections test search
+aiplex mcp connections call search search --args '{"q":"aiplex"}'
+```
+
+## Step 2: Add argument-level CEL rules & dry-run first
+
+Test candidate tool rules safely before writing them, then apply rules that inspect caller identity and JSON arguments:
+
+```bash
+# 1. Dry-run a rule against sample tool arguments (changes nothing)
+aiplex mcp connections rules test search \
+  --tool read_file \
+  --args '{"path":"/etc/passwd"}'
+
+# 2. Save a CEL deny rule blocking sensitive paths
+aiplex mcp connections rules add search \
+  --id no-etc \
+  --effect deny \
+  --when "path_under(args.path, '/etc')" \
+  --message "files under /etc are off limits"
+
+# 3. Inspect ordered evaluation rules
+aiplex mcp connections rules list search
+```
+
+![MCPlex dry-run view showing a deny decision and per-rule CEL trace](/img/console/mcplex-dry-run.webp)
+
+<details>
+<summary>Quick flags for read-only or glob tool filtering</summary>
+
+When creating or updating a connection with `aiplex mcp connections create`, you can also attach coarse tool filters directly:
+
+- `--read-only` — admit only tools annotated `readOnlyHint=true`
+- `--allow "git_*"` — allow only named tools or prefix globs
+- `--deny "delete_*"` — block dangerous tools or prefixes
+
+</details>
+
+## Step 3: Guard against tool schema drift (`schema_pin`)
+
+Remote MCP servers can change tool descriptions or input schemas without warning (a rug-pull or silent breaking change). Capture the SHA-256 `schema_pin` in a connection specification (`-f search.yaml`) so AIPlex checks tool schemas before exposing or executing them, and pair alerts with `tool_schema_drift` webhook notifications ([Monitor, audit & alerts](./observability-and-audit.mdx)) when a downstream server changes unexpectedly.
+
+## Step 4: Per-user downstream OAuth (`aiplex tool-auth`)
+
+For MCP servers configured with `oauth_user` (where each teammate must consent with their own GitHub/Linear/Google permissions instead of a shared service key):
+
+1. **Operator registers the client once:** `aiplex tool-auth register github`
+2. **Each developer authorizes their session:**
+
+```bash
+aiplex tool-auth start github
+aiplex tool-auth status github
+```
+
+3. Revoke anytime with `aiplex tool-auth revoke github`.
+
+<details>
+<summary>Supported downstream auth modes & MCP sessions/resources/prompts</summary>
+
+`aiplex mcp connections create` supports five `--auth` modes out of the box (`none`, `api-key`, `bearer`, `basic`, and `oauth-client-credentials`) plus declarative `oauth_user` specs via `-f`. Downstream secrets always use `--secret-ref` / `--client-secret-ref` (in `aiplex dev`, `--secret-ref my-key` resolves `AIPLEX_TOOL_SECRET_MY_KEY` from the server environment).
+
+Beyond `tools/list` and `tools/call`, MCPlex also proxies stateful `Mcp-Session-Id` routing and capability-checked `resources/*` and `prompts/*` operations on `` `/ap/<id>/mcp` ``.
+
+Deep specs: [Tool connection auth](../library/tool-connection-auth.md) · [Policy rules on tool calls](../library/tool-policy-rules.md) · [Import from the MCP Registry](../library/mcp-registry-import.md) · [Console tour: MCPlex](./console.md#mcplex)
+
+</details>

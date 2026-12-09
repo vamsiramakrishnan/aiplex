@@ -1,0 +1,143 @@
+---
+id: connect-client
+title: Connect your coding tool
+sidebar_label: Connect your coding tool
+description: Wire Claude Code, Codex CLI, Gemini CLI, Antigravity, or Branchyard to an AIPlex access point with diff-reviewed config writes, short-lived tokens, and OTLP telemetry.
+---
+
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
+<div className="guide-meta">
+  <span className="guide-meta__item"><strong>Time</strong> 3 min</span>
+  <span className="guide-meta__item"><strong>Supports</strong> Claude Code, Codex, Gemini CLI, Antigravity, Branchyard</span>
+  <span className="guide-meta__item"><strong>Safety</strong> Always previews diff + backs up originals</span>
+</div>
+
+`aiplex connect` generates or merges harness configuration so your coding tool calls models, MCP tools, and skills through an AIPlex access point (`/ap/<id>/...`) without writing static API keys or tokens into config files.
+
+Every `--write` operation:
+1. Parses and validates the target JSON or TOML file first (refuses to overwrite invalid syntax).
+2. Backs up the existing file under `~/.aiplex/connect-backups`.
+3. Shows a diff (preview safely with `--dry-run`) and asks before writing.
+4. Undo anytime with `aiplex connect --undo --client <name>`.
+
+## Choose your coding tool
+
+Ensure your CLI context points at your team server (or run `aiplex dev --detach` to test against `local` first).
+
+<Tabs groupId="coding-tool">
+<TabItem value="claude-code" label="Claude Code" default>
+
+Preview and write Claude Code’s `settings.json` and MCP server config (or switch `--scope user` to `--scope project` for repo-local settings):
+
+```bash
+aiplex connect local --client claude-code --write --dry-run
+aiplex connect local --client claude-code --write
+```
+
+- **What gets written:** Anthropic base URL pointed at your access point (`/ap/<id>/v1/messages`), selected model, `$AIPLEX_TOKEN` auth header reference (or `--token-helper` for automatic token refresh), and optional `aiplex` MCP server.
+- **Usage & spend telemetry:** add `--with-telemetry aiplex` so Claude Code exports OpenTelemetry usage metrics back to AIPlex without logging prompt contents.
+
+</TabItem>
+<TabItem value="codex" label="Codex CLI">
+
+Preview and write Codex’s `~/.codex/config.toml` (or project scope with `--scope project`):
+
+```bash
+aiplex connect local --client codex --write --dry-run
+aiplex connect local --client codex --write --token-helper
+```
+
+- **What gets written:** OpenAI Responses / Chat base URL pointed at your access point, `$AIPLEX_TOKEN` or `--token-helper` (`aiplex auth print-token`), and optional MCP server block.
+
+</TabItem>
+<TabItem value="gemini-cli" label="Gemini CLI">
+
+Preview and write Gemini CLI’s `settings.json`:
+
+```bash
+aiplex connect local --client gemini-cli --write --dry-run
+aiplex connect local --client gemini-cli --write --with-telemetry aiplex
+```
+
+- **What gets written:** Gemini API endpoint pointed at your access point plus MCP connections and optional OTLP telemetry.
+
+</TabItem>
+<TabItem value="antigravity" label="Antigravity">
+
+For Antigravity, `--write` merges only its MCP server config (`~/.gemini/config/mcp_config.json`) to expose `aiplex mcp serve`; gateway model URLs remain print-only:
+
+```bash
+aiplex connect local --client antigravity --write --dry-run
+aiplex connect local --client antigravity --write
+```
+
+Run `aiplex connect local --client antigravity` without `--write` to view the full gateway endpoint and token snippet to configure manually.
+
+</TabItem>
+<TabItem value="branchyard" label="Branchyard">
+
+Merge `[models.backends]`, `[[models.routes]]`, optional `[models.telemetry]`, and optional `[skills]` into `./branchyard.toml` (or `~/.config/branchyard/config.toml` with `--scope user`, or `--file <path>`):
+
+```bash
+aiplex connect local --client branchyard \
+  --with-telemetry aiplex \
+  --with-skills \
+  --token-helper \
+  --write --dry-run
+```
+
+For headless orchestrated turns that exchange signed workload assertions for turn tokens, use `--auth turn-token --audience <url>` instead of `--token-helper`.
+
+</TabItem>
+</Tabs>
+
+## Give your agent read-only awareness of AIPlex (optional)
+
+`aiplex mcp serve` exposes **27 read-only inspection tools** (including `whoami`, `list_models`, `budget_status`, `usage_summary`, `list_shared_skills`, `explain_access_policy`, `search_marketplace`, and `list_runs`) and **3 snapshot resources** (`aiplex://whoami`, `aiplex://access-points`, `aiplex://marketplace`) over stdio.
+
+- **Claude Code / Gemini CLI / Antigravity:** automatically wired by `aiplex connect <ap> --client <client> --write` (or via bundled extensions in `integrations/claude-code` and `integrations/gemini-cli`).
+- **Codex CLI:** run `codex mcp add aiplex -- aiplex mcp serve`.
+
+## Verify the connection
+
+Make one request inside your coding tool (or run `aiplex dev try`), then confirm the request landed in AIPlex’s ledger:
+
+```bash
+aiplex usage records --since 15m -o wide
+```
+
+<details>
+<summary>Token helpers & local credential proxy (avoid copying bearer tokens into shells)</summary>
+
+Instead of exporting long-lived `AIPLEX_TOKEN` environment variables in every terminal:
+
+1. **CLI token helper (`--token-helper`):** configures compatible clients (Claude Code, Codex, Branchyard) to execute `aiplex --context <name> auth print-token` on demand using your active session.
+2. **Loopback token proxy (`aiplex auth token-proxy`):** run `aiplex auth token-proxy <access-point> --listen 127.0.0.1:8787` (with optional `--context <name>`, `--url <url>`, or `--cors-origin <origin>`) to inject short-lived tokens transparently for harnesses or local browser apps that cannot invoke CLI credential helpers.
+
+</details>
+
+<details>
+<summary>Operator preview & rollback: <code>--group</code>, <code>--undo</code>, and generic curl output</summary>
+
+- **Preview what a specific team group sees** before rolling configs out:
+
+  ```bash
+  aiplex connect prod --client claude-code --group interns
+  ```
+
+- **Print generic environment variables** for scripts and custom SDK callers:
+
+  ```bash
+  aiplex connect prod
+  ```
+
+- **Restore the previous config file** from `~/.aiplex/connect-backups`:
+
+  ```bash
+  aiplex connect --undo --client claude-code --dry-run
+  aiplex connect --undo --client claude-code
+  ```
+
+</details>

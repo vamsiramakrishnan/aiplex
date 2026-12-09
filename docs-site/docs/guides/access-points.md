@@ -1,65 +1,84 @@
 ---
-title: Access points and the single pane
-description: Create access points, connect clients to them, and see every caller and what it can reach.
+title: Create a team access point
+description: Put your team's models, MCP tools, and shared skills behind one URL, limit which groups can enter, and inspect caller permissions.
 ---
 
-# Access points and the single pane
+<div class="guide-meta">
+  <span class="guide-meta__item"><strong>Time</strong> 5 min</span>
+  <span class="guide-meta__item"><strong>Role required</strong> <code>admin</code> or <code>deployer</code></span>
+  <span class="guide-meta__item"><strong>Outcome</strong> One <code>/ap/&lt;id&gt;/...</code> URL for models, tools, skills &amp; A2A</span>
+</div>
 
-An [access point](../concepts/access-points.md) is one stable URL in front of models, tools and skills. The single pane is the overview API plus the `aiplex who` and `aiplex connect` commands.
+An **access point** is the single stable URL (`/ap/<id>/...`) that coding tools, SDKs, and agents point at. Instead of handing every laptop upstream API keys and separate tool URLs, teammates sign in once and talk to their team access point.
 
-## Manage access points
+Behind the scenes, an access point binds together:
+- **Models** mapped from short team aliases (for example `gpt-4o-mini=openai`).
+- **MCP tool connections** exposed at `/ap/<id>/mcp`.
+- **Who can enter** via verified group memberships (`--allow-groups`) and caller kinds.
+- **Policies, hooks, and spend limits** evaluated before any request leaves your network.
+
+## Step 1: Create the access point
+
+Before creating an access point, add at least one [model surface](./llmplex.mdx) or [MCP tool connection](./mcplex.mdx) (or test immediately on `aiplex dev`, which seeds `local-models` and `local-tools`).
+
+```bash
+aiplex access-points create eng-ide \
+  --model mock-gpt=local-models \
+  --tool local-tools \
+  --allow-groups eng
+```
+
+Verify what callers will see and inspect existing access points:
 
 ```bash
 aiplex access-points list
-aiplex access-points create ide-platform-team --model gpt-4o-mini=openai --tool search --allow-groups eng
-aiplex access-points create entra-eng --model gpt-4o-mini=openai --allow-groups eng --group-provider entra
-aiplex access-points apply -f ide.yaml
-aiplex access-points get ide-platform-team
-aiplex access-points quota-plan ide-platform-team
-aiplex access-points delete ide-platform-team --yes
+aiplex access-points get eng-ide
 ```
 
-`create` builds the access point from flags: `--model name=surface` (a saved model surface, under a client-facing name), `--tool` (a tool connection) and the `--allow-*` flags. It needs at least one `--model` or `--tool`. With no `--allow-*` flag, every verified caller of the kinds in `--callers` is admitted. `--allow-groups` and `--allow-users` subjects are qualified with the identity provider you are signed in with, and the output names it; a same-named group of another identity provider does not match. `--group-provider <user-provider-id>` qualifies them with a configured [user identity provider](../library/user-identity-federation.md) instead, and a provider that does not exist is refused before anything is written. `--update` replaces the whole specification of an existing access point at its current revision, so anything you do not give again is removed: `--callers` returns to its default (`user,agent,client`), and with no `--allow-*` flag every verified caller of those kinds is admitted. The output says `Replaced`. QoS classes and expose lists are not flags; use `apply -f` for them.
+![An access point detail view showing its connected model, tools, and admission rules](/img/console/access-point.webp)
 
-`apply` creates the access point named by the file's `id`, or replaces its whole specification; fields the file omits are removed. A file that is the record printed by `aiplex access-points get <id> -o yaml` carries its revision, and `apply` sends that revision as it is, so a change made since the record was read is refused (exit 5) instead of overwritten. A bare specification is written at the revision read just before the write. `--expected-revision N` pins a revision explicitly and must agree with the record's. `delete` needs `--yes` when there is no terminal. `quota-plan` renders the QoS block as QuotaPlex controls for review and activates nothing. Specification fields and rules: [Access points and the single pane](../library/access-points.md#specification).
+## Step 2: Connect a tool and inspect caller access
 
-## Connect a client
+Generate configuration for a coding tool pointed at your new access point (previewing for a specific group first if desired):
 
 ```bash
-aiplex connect ide-platform-team
-aiplex connect ide-platform-team --client claude-code
+aiplex connect eng-ide --client claude-code --group eng
+aiplex connect eng-ide --client claude-code --write --dry-run
 ```
 
-`--client` takes a profile the access point can serve. `claude-desktop` is refused: it needs a Claude apps gateway server, not an access point.
-
-## See every caller
+Then check **who** can enter and **what** each caller can actually reach after group admission and access policies are evaluated:
 
 ```bash
+aiplex who
 aiplex who --kind agent
-aiplex who agent tutor-agent
-aiplex who user PRINCIPAL_ID --since 7d
+aiplex who agent local-agent
 ```
 
-`aiplex who` shows how a caller authenticates, the models, tools and skills it can reach with the reason for each, quota coverage and recent usage. Unknown is shown as "unknown", never as zero. There is no user directory: known users are those named by an access point or seen in the usage ledger.
+## Step 3: Monitor routing health and purge caches
 
-## Requirements
+Check weighted model routing state, circuit breakers, or clear cached answers for an access point:
 
-Model routes need `llmplex`, MCP routes need `mcplex`, skills need `skillsplex`, QoS needs QuotaPlex, and `connect` needs `AIPLEX_PUBLIC_URL`. Details: [Enable](../library/access-points.md#enable). Callers authenticate through [agent identity federation](../library/agent-identity-federation.md) or [user identity federation](../library/user-identity-federation.md), and every exchange is recorded in the [usage ledger](../library/usage-ledger.md).
+```bash
+aiplex access-points routing eng-ide
+aiplex access-points purge-cache eng-ide
+```
 
-API: [Access points](../api/access-points.md) and [Overview pane](../api/overview-pane.md).
+<details>
+<summary>Full declarative workflow: <code>apply -f</code>, revisions, QoS plans, and production requirements</summary>
 
-## In the Console
+For GitOps or CI/CD workflows, export an access point to YAML, edit it, and apply it with optimistic revision checking:
 
-![The detail of the local access point: who may call it, the models and tools it exposes, quality of service and routing.](/img/console/access-point.webp)
+```bash
+aiplex access-points get eng-ide -o yaml > eng-ide.yaml
+aiplex access-points apply -f eng-ide.yaml
+```
 
-An access point's detail shows who may call it, what it exposes and how its traffic is routed. Use Connect a client to prepare a harness.
+You can also inspect how an access point's QoS tier translates into QuotaPlex budget controls without activating them yet:
 
-![The Access points screen: five access points with their callers, what each exposes and its quota coverage.](/img/console/access-points.webp)
+```bash
+aiplex access-points quota-plan eng-ide
+```
 
-The list shows every access point of the tenant.
+Module requirements: model routes require `llmplex`, MCP routes require `mcplex`, shared skills require `skillsplex`, budgets require QuotaPlex, and shareable client snippets require `AIPLEX_PUBLIC_URL` to be set on the server. See [Access points specification](../library/access-points.md) and [Request lifecycle concepts](../concepts/request-path.md) for the exact evaluation order.
 
-![The Overview screen: counts of callers, access points, requests and unpriced records, and a table of callers.](/img/console/overview.webp)
-
-Overview is the single pane: tracked callers, access points, requests, unpriced records and denials.
-
-More screens are in the [Console tour](./console.md#workspace). Screenshots come from a local stack with mock upstreams and seeded example data; see [About these screenshots](./console.md#about-these-screenshots).
+</details>

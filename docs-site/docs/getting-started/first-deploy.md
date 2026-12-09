@@ -67,4 +67,4 @@ These model routes configure Envoy. A ClientPlex gateway registration references
 ## Next
 
 - Give a group of callers one URL in front of models and tools: [Access points](../guides/access-points.md).
-- Connect an IDE or CLI: [Connect a client](./connect-client.md).
+- Connect an IDE or CLI: [Connect your coding tool](./connect-client.mdx).

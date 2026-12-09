@@ -1,18 +1,20 @@
 ---
 title: Reference
-description: CLI, SDK, API, usage formats, the coverage matrix and metering profiles.
+description: CLI commands, Go/TypeScript/Python SDKs, REST API routes, usage formats, brand assets, and deep engineering specifications.
 ---
 
-# Reference
+<div class="guide-meta">
+  <span class="guide-meta__item"><strong>CLI</strong> Generated directly from <code>aiplex --help</code></span>
+  <span class="guide-meta__item"><strong>API &amp; SDKs</strong> Go, TypeScript, Python &amp; JSON/REST</span>
+</div>
 
-| Reference | Page |
-| --- | --- |
-| Every `aiplex` command, generated from the binary | [CLI reference](./cli/index.md) |
-| Go client for the API | [Go SDK](./sdk.md) |
-| HTTP routes | [API overview](../api/overview.md) |
-| What each provider's usage format reports, and how AIPlex observes it | [Usage-format coverage matrix](../library/reference/usage-formats/coverage.md) |
-| Per-provider usage formats | [OpenAI](../library/reference/usage-formats/openai.md), [Anthropic](../library/reference/usage-formats/anthropic.md), [Google](../library/reference/usage-formats/google.md), [Azure OpenAI](../library/reference/usage-formats/azure-openai.md) |
-| Native model execution and metering profiles | [Metering profiles](../library/model-metering-profiles.md) |
-| Configuration consistency across files | [Configuration consistency](../library/configuration-consistency.md) |
-| Environment variables | [Configuration](../operations/configuration.md) |
-| Logo, colours, icons and the brand guide | [Brand](./brand.mdx) |
+Looking for step-by-step workflows? Head to [User guides](../guides/index.mdx). When you need exact flags, endpoint contracts, or architecture specifications, start here:
+
+| Area | Page | Notes |
+| --- | --- | --- |
+| Command-line interface | [CLI reference](./cli/index.md) | All commands, flags, exit codes, and `aiplex mcp serve` |
+| Client & control-plane SDKs | [SDKs (Go, TypeScript, Python)](./sdk.mdx) | Standard model/MCP routing plus control-plane API clients |
+| HTTP endpoints | [REST API overview](../api/overview.md) | Access points, models, MCP, quota, identity, audit & OTLP |
+| Usage extraction coverage | [Usage-format coverage](../library/reference/usage-formats/coverage.md) | Verified token & cache extraction fields across providers |
+| Architecture & deep specifications | [Access points specification](../library/access-points.md) | Detailed design specs nested under Reference in the sidebar |
+| Visual identity & tokens | [Brand](./brand.mdx) | Logo lockups, module icons, CSS tokens, and contrast checks |

@@ -29,7 +29,7 @@ Read the policy itself on [GitHub](https://github.com/vamsiramakrishnan/aiplex/b
 
 ## aiplex-authz
 
-Production startup requires `JWT_ISSUER`, `JWT_AUDIENCE` and `JWT_JWKS_URL`. The JWKS URL must be HTTPS and redirects are refused. Only RS256 signing keys are accepted, and each token must match signature, issuer, audience, a nonempty subject and an unexpired `exp`. Keys are cached for five minutes. `/healthz` checks liveness and `/readyz` returns 503 when valid signing keys cannot be obtained.
+Production startup requires `JWT_ISSUER`, `JWT_AUDIENCE` and `JWT_JWKS_URL`. The JWKS URL must be HTTPS and redirects are refused. `RS256`, `ES256`, and `ES384` signing keys are accepted, and each token must match signature, issuer, audience, a nonempty subject and an unexpired `exp`. Keys are cached for five minutes. `/healthz` checks liveness and `/readyz` returns 503 when valid signing keys cannot be obtained.
 
 | Variable | Meaning |
 | --- | --- |

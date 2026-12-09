@@ -32,7 +32,7 @@ The AIPlex API computes the intersection in its consent handler when Ory Hydra a
 
 ## Enforcement
 
-The gateway calls an `ext_authz` service for each request. The Rust service `aiplex-authz` verifies the JWT (RS256 signing keys only, pinned issuer, audience and JWKS URL) and checks the requested action against the token's scopes. The same checks are written as Rego in `policies/`. See [Authorization policy](../operations/authorization-policy.md).
+The gateway calls an `ext_authz` service for each request. The Rust service `aiplex-authz` verifies `RS256`, `ES256` (including Google Cloud IAP assertions), and `ES384` JWTs with pinned issuer, audience, and JWKS URL before checking the requested action against the token's scopes (Go identity federation also verifies `EdDSA` `Ed25519` tokens such as Branchyard workload assertions). The same authorization checks are written as Rego in `policies/`. See [Authorization policy](../operations/authorization-policy.md).
 
 ## Sources of identity
 

@@ -1,0 +1,128 @@
+---
+id: quotaplex
+title: Set budgets & track spend
+sidebar_label: Budgets & QuotaPlex
+description: Cap spend, tokens, or request counts across teams, users, access points, models, MCP tools, and A2A agents with atomic reserve-and-settle admission.
+---
+
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
+<div className="guide-meta">
+  <span className="guide-meta__item"><strong>Time</strong> 5 min</span>
+  <span className="guide-meta__item"><strong>Role required</strong> <code>admin</code> or <code>deployer</code> to write</span>
+  <span className="guide-meta__item"><strong>Safety</strong> Atomic reserve/settle; unknown cost fails closed by default</span>
+</div>
+
+**QuotaPlex** enforces budgets before upstream model, MCP tool, or A2A requests execute—reserving estimated headroom up front and settling actual metered spend when the response finishes.
+
+## 60-second local demo
+
+Try real USD budget admission and threshold tracking locally with placeholder tariffs and no cloud setup:
+
+```bash
+aiplex dev --quota-tariff --detach
+eval "$(aiplex dev env)"
+aiplex dev try
+aiplex budgets status dev-team-daily
+```
+
+Running `aiplex dev try` draws from the seeded `dev-team-daily` budget across models, MCP tools (`local-tools`), and `local-agent`.
+
+## Create a budget
+
+Every budget specifies a `--unit` (`cost`, `tokens`, or `requests`), an `--amount`, a `--window`, and which callers or resources belong to it:
+
+<Tabs groupId="budget-type">
+<TabItem value="team-usd" label="Team monthly USD" default>
+
+```bash
+aiplex budgets create platform \
+  --name "Platform engineering" \
+  --unit cost \
+  --currency USD \
+  --amount 250.00 \
+  --window month \
+  --group platform-eng \
+  --include-tool-calls \
+  --include-agent-calls
+```
+
+- Counts model calls plus priced MCP tool calls (`--include-tool-calls`) and A2A agent calls (`--include-agent-calls`).
+- Fires default alert threshold events at `50%`, `80%`, and `100%` (customize with repeatable `--threshold`).
+
+</TabItem>
+<TabItem value="per-user" label="Per-user rolling limit + top-up">
+
+```bash
+# Give every teammate a $10 rolling 5-hour allowance
+aiplex budgets create seat-allowance \
+  --unit cost \
+  --currency USD \
+  --amount 10.00 \
+  --window rolling \
+  --hours 5 \
+  --partition per_principal
+
+# Grant an expiring temporary top-up for one developer
+aiplex budgets top-up seat-allowance --user alice@example.com --amount 15.00
+```
+
+`--partition per_principal` maintains an independent counter per caller under one budget definition.
+
+</TabItem>
+<TabItem value="hierarchy" label="Nested token / request cap">
+
+```bash
+# Parent engineering budget
+aiplex budgets create engineering --unit tokens --amount 50000000 --window month
+
+# Sub-budget scoped to one access point (draws from both sub-budget & parent)
+aiplex budgets create eng-ide \
+  --parent engineering \
+  --unit tokens \
+  --amount 10000000 \
+  --window week \
+  --access-point ide
+```
+
+A request draws from its own matching budgets and every ancestor; if any parent runs out, the call is blocked.
+
+</TabItem>
+</Tabs>
+
+## Preview, inspect & handle unknown prices
+
+Before rolling a new budget out (or when debugging why a caller hit a limit):
+
+```bash
+# Dry-run which budgets a caller on an access point would hit (changes nothing)
+aiplex budgets preview --group platform-eng --access-point ide
+
+# Inspect live spent, reserved exposure, and remaining headroom
+aiplex budgets status platform
+
+# Inspect in-flight or orphaned unknown quota reservations
+aiplex quota unknown
+```
+
+**Why `unknown` cost refuses by default (`--on-unknown-cost deny`):**
+When a `cost` budget matches a model or priced tool that has no tariff configured, AIPlex refuses admission rather than silently assuming `$0.00`. If you want visibility first before enforcing price tables, pass `--on-unknown-cost allow_and_flag`—the request runs and records its cost basis as `unknown`.
+
+![QuotaPlex Budgets screen showing limits, consumed and reserved spend, alert thresholds, and top spenders](/img/console/quotaplex-budgets.webp)
+
+<details>
+<summary>Model price tables, override precedence groups, loans, and enabling QuotaPlex in production</summary>
+
+- **Set model prices:**
+
+  ```bash
+  aiplex usage prices set gpt-4o-mini --input-per-mtok 0.15 --output-per-mtok 0.60
+  ```
+
+- **Override groups:** combine `--override-group` and `--precedence` when a VIP team or urgent workload should replace a default partition cap instead of stacking on top of it.
+- **Per-principal exceptions & inter-tenant loans:** adjust individual limits with `aiplex budgets adjustments` or manage organizational allocations with `aiplex quota organization` and `aiplex quota loan-grant`.
+- **Production enablement:** enable `quotaplex` in `AIPLEX_MODULES` and configure `AIPLEX_QUOTA_FILE` ([Environment & storage](../operations/configuration.md)). Review [Production readiness checklist](../library/production-qualification.md) before turning on hard-blocking limits across live teams.
+- **Deep specs:** [Core policy & activation](../library/quotaplex-core.md) · [Managed execution](../library/quotaplex-integration.md) · [Allocation & metering](../library/quotaplex-allocation-and-metering.md) · [Console tour: QuotaPlex](./console.md#quotaplex)
+
+</details>
