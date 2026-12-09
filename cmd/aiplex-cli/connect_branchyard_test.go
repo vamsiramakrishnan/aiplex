@@ -254,3 +254,97 @@ func TestConnectBranchyardJSONAndGeminiCLIPassthrough(t *testing.T) {
 		t.Errorf("gemini-cli output missing ClientPlex snippet:\n%s", out)
 	}
 }
+
+func TestConnectSEP2640SkillsOnlyWrite(t *testing.T) {
+	home := byEnv(t)
+	t.Setenv("CODEX_HOME", "")
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_point_id":"skills-only","client":"generic","base_urls":{},"models":[],"endpoints":[],
+"mcp_url":"https://aiplex.example.com/ap/skills-only/mcp",
+"skills_url":"https://aiplex.example.com/ap/skills-only/skills",
+"auth":{"scheme":"bearer","header":"Authorization: Bearer $AIPLEX_TOKEN","token_env":"AIPLEX_TOKEN","steps":[]},"snippets":[],"notes":[]}`))
+	}))
+	defer ts.Close()
+	t.Setenv("AIPLEX_URL", ts.URL)
+
+	// 1. Claude Code: configures MCP + OTLP derived from MCPURL/SkillsURL without touching model settings.
+	out, errs, err := runCLI(t, "connect", "skills-only", "--client", "claude-code", "--write", "--yes", "--with-telemetry", "aiplex")
+	if err != nil {
+		t.Fatalf("claude-code skills-only write failed: %v\n%s", err, errs)
+	}
+	if strings.Contains(out+errs, byPlanted) {
+		t.Fatalf("claude-code output leaked token")
+	}
+	claudeMCP, err := os.ReadFile(filepath.Join(home, ".claude.json"))
+	if err != nil {
+		t.Fatalf("read .claude.json: %v", err)
+	}
+	if !strings.Contains(string(claudeMCP), "https://aiplex.example.com/ap/skills-only/mcp") {
+		t.Fatalf(".claude.json missing SEP-2640 mcp_url:\n%s", string(claudeMCP))
+	}
+	claudeSettings, err := os.ReadFile(filepath.Join(home, ".claude", "settings.json"))
+	if err != nil {
+		t.Fatalf("read .claude/settings.json: %v", err)
+	}
+	if strings.Contains(string(claudeSettings), "ANTHROPIC_BASE_URL") {
+		t.Fatalf("skills-only AP must not set ANTHROPIC_BASE_URL:\n%s", string(claudeSettings))
+	}
+	if !strings.Contains(string(claudeSettings), "https://aiplex.example.com/otlp") {
+		t.Fatalf("skills-only AP --with-telemetry aiplex did not derive OTLP URL:\n%s", string(claudeSettings))
+	}
+
+	// 2. Codex: configures [mcp_servers] + [otel] without writing [model_providers.aiplex].
+	out, errs, err = runCLI(t, "connect", "skills-only", "--client", "codex", "--write", "--yes", "--with-telemetry", "aiplex")
+	if err != nil {
+		t.Fatalf("codex skills-only write failed: %v\n%s", err, errs)
+	}
+	if strings.Contains(out+errs, byPlanted) {
+		t.Fatalf("codex output leaked token")
+	}
+	codexCfg, err := os.ReadFile(filepath.Join(home, ".codex", "config.toml"))
+	if err != nil {
+		t.Fatalf("read .codex/config.toml: %v", err)
+	}
+	if !strings.Contains(string(codexCfg), "https://aiplex.example.com/ap/skills-only/mcp") || !strings.Contains(string(codexCfg), "https://aiplex.example.com/otlp/v1/logs") {
+		t.Fatalf("codex config missing MCP or OTLP:\n%s", string(codexCfg))
+	}
+	if strings.Contains(string(codexCfg), "[model_providers.aiplex]") {
+		t.Fatalf("codex skills-only AP must not write model provider:\n%s", string(codexCfg))
+	}
+
+	// 3. Branchyard: configures skills-only backend + [skills] with no [[models.routes]], and is idempotent.
+	yard := filepath.Join(home, "branchyard.toml")
+	out, errs, err = runCLI(t, "connect", "skills-only", "--client", "branchyard", "--write", "--yes", "--with-telemetry", "aiplex", "--file", yard)
+	if err != nil {
+		t.Fatalf("branchyard skills-only write failed: %v\n%s", err, errs)
+	}
+	if strings.Contains(out+errs, byPlanted) {
+		t.Fatalf("branchyard output leaked token")
+	}
+	yardRaw, err := os.ReadFile(yard)
+	if err != nil {
+		t.Fatalf("read branchyard.toml: %v", err)
+	}
+	got := string(yardRaw)
+	for _, want := range []string{
+		"[models.backends.aiplex-skills-only-skills]",
+		`url = "https://aiplex.example.com/ap/skills-only"`,
+		`control_plane = "aiplex"`,
+		"[skills]\nbackend = \"aiplex-skills-only-skills\"",
+		"[models.telemetry]\nbackend = \"aiplex-skills-only-skills\"",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("branchyard.toml missing %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "[[models.routes]]") {
+		t.Fatalf("branchyard skills-only AP must not emit model routes:\n%s", got)
+	}
+	out2, errs2, err2 := runCLI(t, "connect", "skills-only", "--client", "branchyard", "--write", "--yes", "--with-telemetry", "aiplex", "--file", yard)
+	if err2 != nil || !strings.Contains(out2, "already up to date") {
+		t.Fatalf("expected idempotent second run, got err=%v out=%s errs=%s", err2, out2, errs2)
+	}
+}

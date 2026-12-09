@@ -100,7 +100,15 @@ func TestGeminiLauncherRoutesTheActualChildAndPreservesArguments(t *testing.T) {
 				}
 				launcher := findArtifact(t, b, "launchers/aiplex-gemini.sh")
 				dir := t.TempDir()
-				writeExecutable(t, filepath.Join(dir, "aiplex-gemini"), launcher.Content)
+				scriptContent := launcher.Content
+				if !daemon {
+					if !strings.Contains(scriptContent, "AIPLEX_CLI="+POSIXManagedCLIPath) {
+						t.Fatalf("direct launcher does not check canonical %s:\n%s", POSIXManagedCLIPath, scriptContent)
+					}
+					// Keep test hermetic even if the host has /opt/aiplex/bin/aiplex installed.
+					scriptContent = strings.ReplaceAll(scriptContent, POSIXManagedCLIPath, filepath.Join(dir, "managed-aiplex"))
+				}
+				writeExecutable(t, filepath.Join(dir, "aiplex-gemini"), scriptContent)
 				// A context-bound helper must not inherit an unrelated ambient token
 				// or URL. No credentials or network service are used by this test.
 				writeExecutable(t, filepath.Join(dir, "aiplex"), "#!/bin/sh\nset -eu\n[ \"$*\" = '--context prod auth print-token' ]\n[ -z \"${AIPLEX_TOKEN-}${AIPLEX_URL-}${AIPLEX_CONTEXT-}\" ]\nprintf 'fixture-token\\n'\nprintf 'called\\n' > \"$HELPER_CALLED\"\n")
@@ -162,6 +170,36 @@ func writeExecutable(t *testing.T, name, content string) {
 	}
 }
 
+func TestGeminiLauncherPrefersManagedCLIWhenPresent(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil || runtime.GOOS == "windows" {
+		t.Skip("POSIX shell required")
+	}
+	b, err := Render(onboardingRequest(OSLinux, ClientGeminiCLI))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	managedPath := filepath.Join(dir, "managed-aiplex")
+	scriptContent := strings.ReplaceAll(findArtifact(t, b, "launchers/aiplex-gemini.sh").Content, POSIXManagedCLIPath, managedPath)
+	writeExecutable(t, filepath.Join(dir, "aiplex-gemini"), scriptContent)
+	writeExecutable(t, managedPath, "#!/bin/sh\nprintf 'managed-token\\n'\n")
+	writeExecutable(t, filepath.Join(dir, "aiplex"), "#!/bin/sh\nprintf 'path-token\\n'\n")
+	writeExecutable(t, filepath.Join(dir, "gemini"), "#!/bin/sh\nprintf '%s' \"$GEMINI_API_KEY\" > \"$CLIENT_CAPTURE\"\n")
+	capture := filepath.Join(dir, "capture")
+	cmd := exec.Command(filepath.Join(dir, "aiplex-gemini"))
+	cmd.Env = launcherTestEnv(dir, capture, filepath.Join(dir, "called"))
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("launcher failed: %v %s", err, output)
+	}
+	got, err := os.ReadFile(capture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "managed-token" {
+		t.Fatalf("launcher used %q, want managed-token from canonical %s", string(got), POSIXManagedCLIPath)
+	}
+}
+
 func TestGeminiLauncherRefusesMissingOrFailedCredential(t *testing.T) {
 	if _, err := exec.LookPath("sh"); err != nil || runtime.GOOS == "windows" {
 		t.Skip("POSIX shell required")
@@ -173,7 +211,8 @@ func TestGeminiLauncherRefusesMissingOrFailedCredential(t *testing.T) {
 				t.Fatal(err)
 			}
 			dir := t.TempDir()
-			writeExecutable(t, filepath.Join(dir, "launcher"), findArtifact(t, b, "launchers/aiplex-gemini.sh").Content)
+			scriptContent := strings.ReplaceAll(findArtifact(t, b, "launchers/aiplex-gemini.sh").Content, POSIXManagedCLIPath, filepath.Join(dir, "managed-aiplex"))
+			writeExecutable(t, filepath.Join(dir, "launcher"), scriptContent)
 			writeExecutable(t, filepath.Join(dir, "aiplex"), "#!/bin/sh\n"+helper+"\n")
 			writeExecutable(t, filepath.Join(dir, "gemini"), "#!/bin/sh\nprintf called > \"$CLIENT_CAPTURE\"\n")
 			capture := filepath.Join(dir, "capture")

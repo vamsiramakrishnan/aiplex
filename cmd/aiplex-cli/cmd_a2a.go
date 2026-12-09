@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -275,7 +276,8 @@ connection when invoked through --access-point); without it the call is refused
 (exit 3).
 
 With -o json (or yaml) the whole reply is read first and printed as one object
-with the HTTP status, content type, request id and body.`,
+with the HTTP status, content type, request id, upstream request id (when
+present) and body.`,
 		Example: `  aiplex a2a invoke bedrock --operation invoke --payload '{"input":"hello"}'
   aiplex a2a invoke bedrock --access-point local --operation invoke --payload '{"input":"hello"}'
   aiplex a2a invoke vertex --operation invoke --session s-1 --payload-file request.json
@@ -318,12 +320,18 @@ with the HTTP status, content type, request id and body.`,
 			if len(body) > maxBuffered {
 				return fmt.Errorf("the reply from %s is larger than 32 MiB; read it without -o json to stream it", args[0])
 			}
+			requestID := strings.TrimSpace(resp.Header.Get("X-Aiplex-Request-Id"))
+			if requestID == "" {
+				requestID = strings.TrimSpace(resp.Header.Get("X-Request-Id"))
+			}
+			upstreamRequestID := strings.TrimSpace(resp.Header.Get("X-Upstream-Request-Id"))
 			reply := struct {
-				Status      int    `json:"status"`
-				ContentType string `json:"content_type,omitempty"`
-				RequestID   string `json:"request_id,omitempty"`
-				Body        any    `json:"body"`
-			}{resp.StatusCode, resp.Header.Get("Content-Type"), resp.Header.Get("X-Request-Id"), string(body)}
+				Status            int    `json:"status"`
+				ContentType       string `json:"content_type,omitempty"`
+				RequestID         string `json:"request_id,omitempty"`
+				UpstreamRequestID string `json:"upstream_request_id,omitempty"`
+				Body              any    `json:"body"`
+			}{resp.StatusCode, resp.Header.Get("Content-Type"), requestID, upstreamRequestID, string(body)}
 			if json.Valid(body) {
 				reply.Body = json.RawMessage(body)
 			}
@@ -365,6 +373,20 @@ func delegationDuration(d aiplex.Delegation) string {
 	return fmt.Sprintf("%dms", d.DurationMs)
 }
 
+func delegationUpdater(updatedBy string, updatedAt *time.Time) string {
+	hasTime := updatedAt != nil && !updatedAt.IsZero()
+	switch {
+	case updatedBy != "" && hasTime:
+		return fmt.Sprintf("%s (verified) at %s", updatedBy, updatedAt.UTC().Format("2006-01-02 15:04:05Z"))
+	case updatedBy != "":
+		return updatedBy + " (verified)"
+	case hasTime:
+		return fmt.Sprintf("unknown at %s", updatedAt.UTC().Format("2006-01-02 15:04:05Z"))
+	default:
+		return "unknown"
+	}
+}
+
 // apiDefaultPage is how many rows the API returns from a recent-first list
 // (delegations, denials) when no limit is sent.
 const apiDefaultPage = 50
@@ -377,7 +399,7 @@ func writePageNote(out io.Writer, n, limit int, noun string) {
 		limit = apiDefaultPage
 	}
 	if n >= limit {
-		fmt.Fprintf(out, "; this is the most recent page, raise --limit (up to 1000) to see more")
+		fmt.Fprintf(out, "; this is the most recent page, raise --limit (up to 1000) or pass --cursor '' to page further")
 	}
 	fmt.Fprintln(out)
 }
@@ -390,20 +412,23 @@ func writeDelegationFooter(out io.Writer, n, limit int) {
 }
 
 func a2aDelegationsListCmd() *cobra.Command {
-	var agent string
+	var agent, cursor string
 	var limit int
 	cmd := &cobra.Command{
-		Use:     "list [--agent <id>] [--limit N]",
+		Use:     "list [--agent <id>] [--limit N] [--cursor <token>]",
 		Short:   "List recent delegations, optionally for one agent",
 		Example: "  aiplex a2a delegations list\n  aiplex a2a delegations list --agent research-agent --limit 20 -o json",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			opts := aiplex.ListDelegationsOptions{AgentID: agent}
+			opts := aiplex.ListDelegationsOptions{AgentID: agent, Cursor: cursor}
 			if cmd.Flags().Changed("limit") {
 				if limit < 1 || limit > 1000 {
 					return usageError("--limit must be between 1 and 1000")
 				}
 				opts.Limit = limit
+			}
+			if cmd.Flags().Changed("cursor") {
+				return runA2ADelegationsPage(cmd, opts)
 			}
 			list, err := newClient().ListDelegationsWithOptions(cmd.Context(), opts)
 			if err != nil {
@@ -431,20 +456,60 @@ func a2aDelegationsListCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&agent, "agent", "", "Only delegations where this agent is the caller or callee")
 	cmd.Flags().IntVar(&limit, "limit", 0, "How many to list (1-1000; the API's default is 50)")
+	cmd.Flags().StringVar(&cursor, "cursor", "", "Continue from the next_cursor of a previous page (pass --cursor '' for page 1 with a cursor)")
 	return cmd
+}
+
+func runA2ADelegationsPage(cmd *cobra.Command, opts aiplex.ListDelegationsOptions) error {
+	page, err := newClient().ListDelegationsPage(cmd.Context(), opts)
+	if err != nil {
+		return a2aErr("list delegations", err)
+	}
+	if spStructured(cmd, page) {
+		return nil
+	}
+	out := cmd.OutOrStdout()
+	if len(page.Delegations) == 0 && page.NextCursor != "" {
+		fmt.Fprintln(out, "No delegations on this page; more pages are available.")
+		fmt.Fprintf(out, "Continue with: %s\n", listContinueCommand("aiplex a2a delegations list", cmd, []string{"agent", "limit"}, page.NextCursor))
+		return nil
+	}
+	if len(page.Delegations) == 0 {
+		if opts.AgentID != "" {
+			fmt.Fprintf(out, "No delegations for agent %s.\n", opts.AgentID)
+		} else {
+			fmt.Fprintln(out, "No delegations.")
+		}
+		return nil
+	}
+	delegationTable(page.Delegations).render(out)
+	fmt.Fprintf(out, "\n%d delegation(s)\n", len(page.Delegations))
+	if page.NextCursor != "" {
+		fmt.Fprintf(out, "Continue with: %s\n", listContinueCommand("aiplex a2a delegations list", cmd, []string{"agent", "limit"}, page.NextCursor))
+	}
+	fmt.Fprintln(out, delegationCaveat)
+	return nil
 }
 
 // delegationTable lays out a delegation list. CALLER and CALLEE are as
 // reported (the footer says so); REPORTED BY is the verified identity that
 // recorded the row, so it is shown by default, not only with -o wide.
 func delegationTable(list []aiplex.Delegation) *outTable {
-	t := newTable(keyCol("ID"), idCol("CALLER"), idCol("CALLEE"), col("TASK"), col("STATUS"), col("DURATION"), idCol("REPORTED BY"), wideCol("STARTED"))
+	t := newTable(keyCol("ID"), idCol("CALLER"), idCol("CALLEE"), col("TASK"), col("STATUS"), col("DURATION"), idCol("REPORTED BY"), wideCol("UPDATED BY"), wideCol("UPDATED AT"), wideCol("STARTED"))
 	for _, d := range list {
 		reporter := d.ReportedBy
 		if reporter == "" {
 			reporter = "unknown"
 		}
-		t.add(d.ID, d.CallerAgentID, d.CalleeAgentID, d.TaskType, d.Status, delegationDuration(d), reporter, d.StartedAt.Format("2006-01-02 15:04:05"))
+		updatedBy := d.UpdatedBy
+		if updatedBy == "" {
+			updatedBy = "unknown"
+		}
+		updatedAt := "unknown"
+		if d.UpdatedAt != nil && !d.UpdatedAt.IsZero() {
+			updatedAt = d.UpdatedAt.UTC().Format("2006-01-02 15:04:05Z")
+		}
+		t.add(d.ID, d.CallerAgentID, d.CalleeAgentID, d.TaskType, d.Status, delegationDuration(d), reporter, updatedBy, updatedAt, d.StartedAt.Format("2006-01-02 15:04:05"))
 	}
 	return t
 }
@@ -471,6 +536,9 @@ func writeDelegation(w io.Writer, d *aiplex.Delegation) {
 		fmt.Fprintf(w, "  Error:           %s\n", d.Error)
 	}
 	fmt.Fprintf(w, "  Reported by:     %s\n", delegationReporter(d.ReportedBy))
+	if d.UpdatedBy != "" || (d.UpdatedAt != nil && !d.UpdatedAt.IsZero()) {
+		fmt.Fprintf(w, "  Last updated by: %s\n", delegationUpdater(d.UpdatedBy, d.UpdatedAt))
+	}
 	if d.TraceID != "" {
 		fmt.Fprintf(w, "  Trace:           %s\n", d.TraceID)
 	}
@@ -575,11 +643,15 @@ text, or --clear-error to remove it. ` + delegationCaveat,
 			if spStructured(cmd, updated) {
 				return nil
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Updated delegation %s: %s -> %s\n", args[0], spDash(current.Status), spDash(updated.Status))
-			if updated.Error != "" {
-				fmt.Fprintf(cmd.OutOrStdout(), "  Error: %s\n", updated.Error)
+			out := cmd.OutOrStdout()
+			fmt.Fprintf(out, "Updated delegation %s: %s -> %s\n", args[0], spDash(current.Status), spDash(updated.Status))
+			if updated.UpdatedBy != "" || (updated.UpdatedAt != nil && !updated.UpdatedAt.IsZero()) {
+				fmt.Fprintf(out, "  Last updated by: %s\n", delegationUpdater(updated.UpdatedBy, updated.UpdatedAt))
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Show it with: aiplex a2a delegations get %s\n", args[0])
+			if updated.Error != "" {
+				fmt.Fprintf(out, "  Error: %s\n", updated.Error)
+			}
+			fmt.Fprintf(out, "Show it with: aiplex a2a delegations get %s\n", args[0])
 			return nil
 		},
 	}

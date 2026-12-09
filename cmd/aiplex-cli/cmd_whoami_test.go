@@ -198,3 +198,51 @@ func assertWhoamiMachineOutput(t *testing.T, answer models.ResolvedAccess) {
 		}
 	}
 }
+
+func TestWhoamiSurfacesH14Fields(t *testing.T) {
+	body := []byte(`{
+		"identity": {
+			"principal_id": "` + whoamiPrincipal + `",
+			"subject": "alice",
+			"email": "alice@example.com",
+			"groups": [],
+			"groups_known": false
+		},
+		"roles": [],
+		"scopes": [],
+		"tenant_unresolved_reason": "ambiguous_grants",
+		"token_expires_at": "2035-01-02T03:04:05Z"
+	}`)
+	out := runWhoami(t, body)
+	for _, want := range []string{
+		"Tenant:       unknown (ambiguous tenant grants: ambiguous_grants)",
+		"Groups:       unknown (group membership was not verified for this token)",
+		"Token expiry: 2035-01-02T03:04:05Z",
+		"verified by API",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+
+	verifiedEmpty := []byte(`{
+		"identity": {
+			"principal_id": "` + whoamiPrincipal + `",
+			"subject": "alice",
+			"groups": [],
+			"groups_known": true
+		},
+		"roles": [],
+		"scopes": [],
+		"tenant_unresolved_reason": "no_binding"
+	}`)
+	out = runWhoami(t, verifiedEmpty)
+	for _, want := range []string{
+		"Tenant:       unknown (no tenant binding: no_binding)",
+		"Groups:       none (verified empty)",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+}

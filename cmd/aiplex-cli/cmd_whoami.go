@@ -127,7 +127,11 @@ func printWhoamiIdentity(out io.Writer, access aiplex.IdentityAccess) {
 	}
 	tenant := access.TenantID
 	if tenant == "" {
-		tenant = "unknown (the API did not report one for this request)"
+		if access.TenantUnresolvedReason != "" {
+			tenant = "unknown (" + formatTenantUnresolvedReason(access.TenantUnresolvedReason) + ")"
+		} else {
+			tenant = "unknown (the API did not report one for this request)"
+		}
 	}
 	var about []string
 	switch {
@@ -144,10 +148,18 @@ func printWhoamiIdentity(out io.Writer, access aiplex.IdentityAccess) {
 		tenant += "  (" + strings.Join(about, "; ") + ")"
 	}
 	fmt.Fprintf(out, "Tenant:       %s\n", tenant)
-	if len(id.Groups) > 0 {
+	switch {
+	case len(id.Groups) > 0:
 		fmt.Fprintf(out, "Groups:       %s\n", strings.Join(id.Groups, ", "))
-	} else {
+	case id.GroupsKnown != nil && !*id.GroupsKnown:
+		fmt.Fprintln(out, "Groups:       unknown (group membership was not verified for this token)")
+	case id.GroupsKnown != nil && *id.GroupsKnown:
+		fmt.Fprintln(out, "Groups:       none (verified empty)")
+	default:
 		fmt.Fprintln(out, "Groups:       none reported")
+	}
+	if access.TokenExpiresAt != nil && !access.TokenExpiresAt.IsZero() {
+		fmt.Fprintf(out, "Token expiry: %s\n", formatVerifiedTokenExpiry(*access.TokenExpiresAt, time.Now()))
 	}
 	roles := "none"
 	if len(access.Roles) > 0 {
@@ -164,6 +176,26 @@ func printWhoamiIdentity(out io.Writer, access aiplex.IdentityAccess) {
 	} else {
 		fmt.Fprintln(out, "Grants:       none")
 	}
+}
+
+func formatTenantUnresolvedReason(reason string) string {
+	switch reason {
+	case "ambiguous_grants":
+		return "ambiguous tenant grants: ambiguous_grants"
+	case "no_binding":
+		return "no tenant binding: no_binding"
+	default:
+		return reason
+	}
+}
+
+func formatVerifiedTokenExpiry(exp, now time.Time) string {
+	exp = exp.UTC()
+	when := exp.Format(time.RFC3339)
+	if now.After(exp) {
+		return when + " (expired " + relTimeFrom(exp, now) + "; verified by API)"
+	}
+	return when + " (expires " + relTimeFrom(exp, now) + "; verified by API)"
 }
 
 func firstNonEmpty(values ...string) string {

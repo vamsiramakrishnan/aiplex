@@ -19,16 +19,38 @@ func mcpServeCmd() *cobra.Command {
 (Claude Code, Codex, Gemini CLI, Antigravity) at the command "aiplex mcp serve".
 
 Tools, all read-only and made with your own token and context:
-  whoami                who AIPlex sees you as, with roles and scopes
-  list_access_points    the access points you can use (works for operators and non-operators)
-  get_connect_config    what "aiplex connect" prints, for an access point and client
-  list_models           the models an access point offers
-  usage_summary         totals of your own usage (including cache_hit_ratio and uncached_input_tokens)
-  usage_records         a bounded page of your own usage records
-  get_usage_record      full detail of one usage record (budget_ids, attempts, hooks, tool_policy_rule)
-  get_usage_config      deployment usage settings, including allowed tag keys (e.g. by_dag, by_branch)
-  budget_status         spent, reserved, remaining and window for one budget
-  list_budgets          list tenant budgets (operators; members call budget_status directly)
+  whoami                  principal, delegated actor, OAuth client, tenant, roles and scopes
+  list_access_points      cursor-paginated access points visible to you (operator or caller-scoped)
+  get_connect_config      what "aiplex connect" prints, for an access point and client
+  list_models             the models an access point offers
+  list_model_surfaces     cursor-paginated saved LLM model surfaces (operators)
+  list_tool_connections   cursor-paginated saved MCP tool connections (operators)
+  usage_summary           totals of your own usage (including cache_hit_ratio and uncached_input_tokens)
+  usage_records           a bounded page of your own usage records
+  get_usage_record        full detail of one usage record (budget_ids, attempts, hooks, tool_policy_rule)
+  get_usage_config        deployment usage settings, including allowed tag keys (e.g. by_dag, by_branch)
+  budget_status           spent, reserved, remaining and window for one budget
+  list_budgets            list tenant budgets (operators; members call budget_status directly)
+  list_shared_skills      shared skills visible to you with trust summaries
+  get_skill_trust         earned trust summary for a shared skill version or digest
+  list_shared_agents      shared agents visible to you with trust summaries
+  get_agent_trust         earned trust summary for a shared agent or access-point agent
+  list_access_policies    saved access policies across models, tools, skills, and agents (operators)
+  explain_access_policy   dry-run access policy evaluation without mutating state (operators)
+  list_policy_denials     cursor-paginated recorded policy denials
+  search_marketplace      search the marketplace catalog across skills, tools, agents, and models
+  marketplace_analytics   managed usage, success rate, latency, cost, and version deltas
+  list_audit_events       cursor-paginated tenant audit log (operators; fails closed when unavailable)
+  list_alert_webhooks     configured alert webhooks and revisions (operators; secret references only)
+  list_runs               paginated execution runs with scan/truncation metadata
+  get_run                 projected summary for one execution run
+  list_tenants            registered tenants (admins) or your verified tenant
+  list_delegations        cursor-paginated reported A2A delegation history
+
+Resources (read-only JSON snapshots):
+  aiplex://whoami         signed-in caller identity and tenant posture
+  aiplex://access-points  first page of visible access points
+  aiplex://marketplace    tenant-scoped marketplace catalog
 
 Nothing is changed through this server. Errors carry the API's message and next
 steps; the token is never included. Diagnostics go to stderr, never to stdout.`,

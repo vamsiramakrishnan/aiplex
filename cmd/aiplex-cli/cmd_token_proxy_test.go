@@ -3,13 +3,22 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/vamsiramakrishnan/aiplex/internal/cliconfig"
 )
 
 type lockedBuffer struct {
@@ -320,5 +329,418 @@ func TestTokenProxySecurityHardening(t *testing.T) {
 	cancel()
 	if err := <-errCh; err != nil {
 		t.Fatalf("proxy shutdown error: %v", err)
+	}
+}
+
+func makeUnsignedTestJWT(t *testing.T, sub string, exp time.Time) string {
+	t.Helper()
+	hdr := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none","typ":"JWT"}`))
+	payloadBytes, err := json.Marshal(map[string]any{
+		"sub": sub,
+		"exp": exp.Unix(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := base64.RawURLEncoding.EncodeToString(payloadBytes)
+	return hdr + "." + payload + ".sig"
+}
+
+func TestTokenProxyDefaultListenAddress(t *testing.T) {
+	cmd := authTokenProxyCmd()
+	f := cmd.Flags().Lookup("listen")
+	if f == nil {
+		t.Fatal("missing --listen flag")
+	}
+	if f.DefValue != "127.0.0.1:8787" {
+		t.Fatalf("default --listen = %q, want 127.0.0.1:8787", f.DefValue)
+	}
+}
+
+func TestTokenProxyDynamicOIDCRefreshSingleflightAndPersistence(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("AIPLEX_TOKEN", "")
+	t.Setenv("AIPLEX_URL", "")
+	t.Setenv("AIPLEX_CONTEXT", "")
+
+	baseNow := time.Now().UTC().Truncate(time.Second)
+	var clockMu sync.Mutex
+	curNow := baseNow
+	nowFn := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return curNow
+	}
+	setNow := func(next time.Time) {
+		clockMu.Lock()
+		curNow = next
+		clockMu.Unlock()
+	}
+
+	var refreshHits atomic.Int64
+	var revokeRefresh atomic.Bool
+	blockSecondRefresh := make(chan struct{})
+	secondRefreshEntered := make(chan struct{}, 1)
+
+	expiredTok := makeUnsignedTestJWT(t, "alice", baseNow.Add(-10*time.Minute))
+	tok1 := makeUnsignedTestJWT(t, "alice-refreshed-1", baseNow.Add(30*time.Minute))
+	tok2 := makeUnsignedTestJWT(t, "alice-refreshed-2", baseNow.Add(90*time.Minute))
+
+	var mu sync.Mutex
+	var lastAuth string
+	var sawRefreshTokens []string
+	var sawClientID string
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/.well-known/aiplex-auth":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"tenant": "corp",
+				"providers": []map[string]any{
+					{
+						"provider_id":            "corp-oidc",
+						"preset":                 "generic",
+						"authorization_endpoint": srv.URL + "/oidc/authorize",
+						"token_endpoint":         srv.URL + "/oidc/token",
+						"client_id":              "corp-cli-client",
+						"token_use":              "access_token",
+					},
+				},
+			})
+		case "/oidc/token":
+			n := refreshHits.Add(1)
+			if err := r.ParseForm(); err != nil {
+				http.Error(w, "bad form", http.StatusBadRequest)
+				return
+			}
+			mu.Lock()
+			sawRefreshTokens = append(sawRefreshTokens, r.FormValue("refresh_token"))
+			sawClientID = r.FormValue("client_id")
+			mu.Unlock()
+			if revokeRefresh.Load() {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":"invalid_grant"}`))
+				return
+			}
+			if n == 2 {
+				select {
+				case secondRefreshEntered <- struct{}{}:
+				default:
+				}
+				<-blockSecondRefresh
+			}
+			w.Header().Set("Content-Type", "application/json")
+			switch n {
+			case 1:
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"access_token":  tok1,
+					"refresh_token": "rt-rotated-1",
+					"token_type":    "Bearer",
+					"expires_in":    1800,
+				})
+			default:
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"access_token":  tok2,
+					"refresh_token": "rt-rotated-2",
+					"token_type":    "Bearer",
+					"expires_in":    3600,
+				})
+			}
+		case "/ap/local/v1/models":
+			mu.Lock()
+			lastAuth = r.Header.Get("Authorization")
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		default:
+			http.Error(w, "not found", http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	cfg := &cliconfig.Config{
+		CurrentContext: "corp",
+		Contexts: map[string]*cliconfig.Context{
+			"corp": {Name: "corp", URL: srv.URL},
+		},
+	}
+	if err := cfg.Save(); err != nil {
+		t.Fatalf("save config: %v", err)
+	}
+	creds := &cliconfig.Credentials{
+		Tokens: map[string]*cliconfig.TokenEntry{
+			"corp": {
+				AccessToken:  expiredTok,
+				RefreshToken: "rt-initial",
+				TokenType:    "bearer",
+				ExpiresAt:    baseNow.Add(-10 * time.Minute).Format(time.RFC3339),
+			},
+		},
+	}
+	if err := creds.Save(); err != nil {
+		t.Fatalf("save credentials: %v", err)
+	}
+
+	// Phase 1: Full command startup refreshes an already-expired stored token
+	// transparently without printing refresh output or secrets to stdout.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	outW := newLineNotifyWriter()
+	var errBuf bytes.Buffer
+	cmd := authTokenProxyCmd()
+	cmd.SetOut(outW)
+	cmd.SetErr(&errBuf)
+	cmd.SetArgs([]string{"local", "--listen", "127.0.0.1:0"})
+
+	done := make(chan error, 1)
+	go func() { done <- cmd.ExecuteContext(ctx) }()
+
+	var listenLine string
+	select {
+	case line := <-outW.lineCh:
+		listenLine = line
+	case err := <-done:
+		t.Fatalf("token-proxy exited early: err=%v stderr=%s", err, errBuf.String())
+	case <-time.After(5 * time.Second):
+		cancel()
+		t.Fatalf("timed out waiting for proxy listen line")
+	}
+	if !strings.HasPrefix(listenLine, "Listening on http://") {
+		cancel()
+		t.Fatalf("unexpected stdout line: %q", listenLine)
+	}
+	if strings.Contains(listenLine, tok1) || strings.Contains(listenLine, "rt-initial") || strings.Contains(listenLine, "rt-rotated-1") {
+		cancel()
+		t.Fatalf("stdout leaked token material: %q", listenLine)
+	}
+
+	proxyURL := strings.TrimPrefix(listenLine, "Listening on ")
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Get(proxyURL + "/v1/models")
+	if err != nil {
+		cancel()
+		t.Fatalf("request through token-proxy: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		cancel()
+		t.Fatalf("want 200 after startup dynamic refresh, got %d", resp.StatusCode)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("proxy shutdown error: %v", err)
+	}
+
+	mu.Lock()
+	gotAuth := lastAuth
+	gotClientID := sawClientID
+	mu.Unlock()
+	if gotAuth != "Bearer "+tok1 {
+		t.Fatalf("upstream got Authorization %q, want Bearer tok1", gotAuth)
+	}
+	if gotClientID != "corp-cli-client" {
+		t.Fatalf("OIDC discovery client_id = %q, want corp-cli-client", gotClientID)
+	}
+	if refreshHits.Load() != 1 {
+		t.Fatalf("expected 1 startup refresh hit, got %d", refreshHits.Load())
+	}
+
+	// Verify silent persistence updated encrypted credentials.json with mode 0600.
+	dir, err := cliconfig.Dir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(filepath.Join(dir, "credentials.json"))
+	if err != nil {
+		t.Fatalf("stat credentials.json: %v", err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("credentials.json mode = %o, want 0600", info.Mode().Perm())
+	}
+	reloaded, err := cliconfig.LoadCredentials()
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := reloaded.GetToken("corp")
+	if entry == nil || entry.AccessToken != tok1 || entry.RefreshToken != "rt-rotated-1" {
+		t.Fatalf("persisted credentials = %+v, want tok1 / rt-rotated-1", entry)
+	}
+
+	// Phase 2: Concurrent mid-flight expiry triggers a single coalesced refresh
+	// (singleflight) and forwards the newly rotated Bearer token to all callers.
+	fetcher := &storedTokenFetcher{
+		targetBaseURL: srv.URL,
+		httpClient:    newProxyAuthHTTPClient(5*time.Second, nil),
+		now:           nowFn,
+	}
+	cache := newProxyTokenCache(context.Background(), fetcher.fetch, 4*time.Minute, false, 5*time.Second)
+	cache.now = nowFn
+	if _, err := cache.init(context.Background()); err != nil {
+		t.Fatalf("cache.init: %v", err)
+	}
+	parsedTarget, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := newTokenProxyHandler("local", map[string]bool{}, cache, newTokenReverseProxy(parsedTarget, nil))
+	proxySrv := httptest.NewServer(handler)
+	defer proxySrv.Close()
+
+	// Advance fake clock past tok1's 30m expiry.
+	setNow(baseNow.Add(35 * time.Minute))
+
+	const callers = 8
+	var wg sync.WaitGroup
+	errs := make(chan error, callers)
+	for i := 0; i < callers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r, err := client.Get(proxySrv.URL + "/ap/local/v1/models")
+			if err != nil {
+				errs <- err
+				return
+			}
+			_, _ = io.ReadAll(r.Body)
+			r.Body.Close()
+			if r.StatusCode != http.StatusOK {
+				errs <- fmt.Errorf("status=%d", r.StatusCode)
+			}
+		}()
+	}
+
+	select {
+	case <-secondRefreshEntered:
+	case <-time.After(5 * time.Second):
+		close(blockSecondRefresh)
+		t.Fatal("timed out waiting for singleflight refresh to start")
+	}
+	close(blockSecondRefresh)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent request failed: %v", err)
+	}
+	if refreshHits.Load() != 2 {
+		t.Fatalf("expected singleflight to coalesce %d callers into 1 refresh (total 2), got %d", callers, refreshHits.Load())
+	}
+	mu.Lock()
+	gotAuth2 := lastAuth
+	gotRefreshSeq := append([]string(nil), sawRefreshTokens...)
+	mu.Unlock()
+	if gotAuth2 != "Bearer "+tok2 {
+		t.Fatalf("upstream got Authorization %q, want Bearer tok2", gotAuth2)
+	}
+	if len(gotRefreshSeq) != 2 || gotRefreshSeq[0] != "rt-initial" || gotRefreshSeq[1] != "rt-rotated-1" {
+		t.Fatalf("refresh token rotation sequence = %v, want [rt-initial rt-rotated-1]", gotRefreshSeq)
+	}
+
+	// Phase 3: Revoked refresh token fails closed with 503 after expiry and leaks no secrets.
+	revokeRefresh.Store(true)
+	setNow(baseNow.Add(120 * time.Minute))
+	revResp, err := client.Get(proxySrv.URL + "/ap/local/v1/models")
+	if err != nil {
+		t.Fatalf("revoked request failed: %v", err)
+	}
+	revBody, _ := io.ReadAll(revResp.Body)
+	revResp.Body.Close()
+	if revResp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("want 503 after revoked refresh token on expiry, got %d", revResp.StatusCode)
+	}
+	if strings.Contains(string(revBody), tok2) || strings.Contains(string(revBody), "rt-rotated-2") {
+		t.Fatalf("503 response leaked secret: %q", string(revBody))
+	}
+}
+
+func TestTokenProxyDynamicOAuthFallbackRefresh(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("AIPLEX_TOKEN", "")
+	t.Setenv("AIPLEX_URL", "")
+	t.Setenv("AIPLEX_CONTEXT", "")
+
+	now := time.Now().UTC().Truncate(time.Second)
+	expiredTok := makeUnsignedTestJWT(t, "bob", now.Add(-5*time.Minute))
+	freshTok := makeUnsignedTestJWT(t, "bob-fresh", now.Add(45*time.Minute))
+
+	var sawPath, sawClientID, sawGrant, sawRefresh string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/.well-known/aiplex-auth":
+			http.NotFound(w, r)
+		case "/oauth2/token":
+			_ = r.ParseForm()
+			sawPath = r.URL.Path
+			sawClientID = r.FormValue("client_id")
+			sawGrant = r.FormValue("grant_type")
+			sawRefresh = r.FormValue("refresh_token")
+			w.Header().Set("Content-Type", "application/json")
+			// Intentionally omit refresh_token to confirm unrotated refresh token preservation.
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token": freshTok,
+				"token_type":   "Bearer",
+				"expires_in":   2700,
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	cfg := &cliconfig.Config{
+		CurrentContext: "dev",
+		Contexts: map[string]*cliconfig.Context{
+			"dev": {Name: "dev", URL: srv.URL},
+		},
+	}
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	creds := &cliconfig.Credentials{
+		Tokens: map[string]*cliconfig.TokenEntry{
+			"dev": {
+				AccessToken:  expiredTok,
+				RefreshToken: "rt-sticky",
+				TokenType:    "bearer",
+				ExpiresAt:    now.Add(-5 * time.Minute).Format(time.RFC3339),
+			},
+		},
+	}
+	if err := creds.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	fetcher := &storedTokenFetcher{
+		targetBaseURL: srv.URL,
+		httpClient:    newProxyAuthHTTPClient(5*time.Second, nil),
+		now:           func() time.Time { return now },
+	}
+	tok, exp, err := fetcher.fetch(context.Background(), false)
+	if err != nil {
+		t.Fatalf("fallback refresh failed: %v", err)
+	}
+	if tok != freshTok {
+		t.Fatalf("got token %q, want freshTok", tok)
+	}
+	if !exp.Equal(now.Add(45 * time.Minute)) {
+		t.Fatalf("got exp %v, want %v", exp, now.Add(45*time.Minute))
+	}
+	if sawPath != "/oauth2/token" || sawClientID != "aiplex-cli" || sawGrant != "refresh_token" || sawRefresh != "rt-sticky" {
+		t.Fatalf("unexpected fallback refresh request: path=%q client_id=%q grant=%q refresh=%q", sawPath, sawClientID, sawGrant, sawRefresh)
+	}
+
+	reloaded, err := cliconfig.LoadCredentials()
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := reloaded.GetToken("dev")
+	if entry == nil || entry.AccessToken != freshTok || entry.RefreshToken != "rt-sticky" {
+		t.Fatalf("persisted fallback entry = %+v, want freshTok and preserved rt-sticky", entry)
 	}
 }

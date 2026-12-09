@@ -33,11 +33,14 @@ type Server struct {
 	Log     io.Writer
 }
 
-const instructions = "Read-only view of AIPlex for the signed-in caller: identity, visible access points, " +
-	"models, client config, access policies, budgets, and your own usage. Nothing here changes AIPlex. " +
-	"A missing token count, cost, cache_hit_ratio, or uncached_input_tokens is unknown, never zero — report it as unknown. " +
+const instructions = "Read-only view of AIPlex for the signed-in caller: identity (principal, delegated actor, OAuth client, tenant), " +
+	"visible access points, models, model surfaces, tool connections, shared skills/agents, marketplace catalog and analytics, " +
+	"client config, access policies, policy denials, budgets, audit events, alert webhooks, execution runs, delegations, tenants, " +
+	"and your own usage. Read-only snapshot resources are also available at aiplex://whoami, aiplex://access-points, and aiplex://marketplace. " +
+	"Nothing here changes AIPlex. " +
+	"A missing token count, cost, cache_hit_ratio, uncached_input_tokens, success_rate, trust_score, or run outcome is unknown, never zero — report it as unknown. " +
 	"Never ask for or print bearer tokens or secrets. " +
-	"Diagnostic flow: call whoami to check identity/roles/scopes -> usage_records or get_usage_record to inspect failures, error_class, budget_ids, policy_id, policy_rule, tool_policy_rule, and tags (e.g. by_dag, by_branch) -> list_access_policies / explain_access_policy or budget_status to check governing controls."
+	"Diagnostic flow: call whoami to check identity/tenant/roles/scopes -> usage_records or get_usage_record to inspect failures, error_class, budget_ids, policy_id, policy_rule, tool_policy_rule, and tags (e.g. by_dag, by_branch) -> list_access_policies / explain_access_policy, list_policy_denials, list_audit_events, or budget_status to check governing controls."
 
 func (s *Server) protocolServer(lifetime context.Context) *mcp.Server {
 	logOutput := io.Writer(io.Discard)
@@ -47,8 +50,11 @@ func (s *Server) protocolServer(lifetime context.Context) *mcp.Server {
 	server := mcp.NewServer(&mcp.Implementation{Name: "aiplex", Title: "AIPlex", Version: s.Version}, &mcp.ServerOptions{
 		Instructions:              instructions,
 		SupportedProtocolVersions: SupportedVersions,
-		Capabilities:              &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}},
-		Logger:                    slog.New(slog.NewTextHandler(logOutput, nil)),
+		Capabilities: &mcp.ServerCapabilities{
+			Tools:     &mcp.ToolCapabilities{},
+			Resources: &mcp.ResourceCapabilities{},
+		},
+		Logger: slog.New(slog.NewTextHandler(logOutput, nil)),
 	})
 	// The SDK negotiates legacy handshakes. For explicit per-request metadata,
 	// retain AIPlex's narrower allowlist even for pre-sessionless version strings.
@@ -80,15 +86,22 @@ func (s *Server) protocolServer(lifetime context.Context) *mcp.Server {
 			return next(ctx, method, req)
 		}
 	})
-	for _, definition := range tools {
+	registerTools(server, s)
+	registerResources(server, s)
+	return server
+}
+
+func registerTools(server *mcp.Server, s *Server) {
+	for _, definition := range allTools() {
+		def := definition
 		readOnly := false
 		server.AddTool(&mcp.Tool{
-			Name: definition.name, Title: definition.title, Description: definition.description,
-			InputSchema: definition.schema,
-			Annotations: &mcp.ToolAnnotations{Title: definition.title, ReadOnlyHint: true,
+			Name: def.name, Title: def.title, Description: def.description,
+			InputSchema: def.schema,
+			Annotations: &mcp.ToolAnnotations{Title: def.title, ReadOnlyHint: true,
 				DestructiveHint: &readOnly, IdempotentHint: true, OpenWorldHint: &readOnly},
 		}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			value, err := definition.run(ctx, s, req.Params.Arguments)
+			value, err := def.run(ctx, s, req.Params.Arguments)
 			if err != nil {
 				return &mcp.CallToolResult{IsError: true,
 					Content: []mcp.Content{&mcp.TextContent{Text: s.scrub(formatToolError(err))}}}, nil
@@ -102,7 +115,6 @@ func (s *Server) protocolServer(lifetime context.Context) *mcp.Server {
 				Content: []mcp.Content{&mcp.TextContent{Text: text}}}, nil
 		})
 	}
-	return server
 }
 
 // Serve uses the SDK's bounded IO transport. A blocking input must implement

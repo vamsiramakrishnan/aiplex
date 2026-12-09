@@ -559,7 +559,14 @@ var completionTable = map[string][]idSource{
 	"tenants suspend":  {srcTenants},
 	"tenants activate": {srcTenants},
 	"tenants delete":   {srcTenants},
+
+	"alerts get":    {srcAlertWebhooks},
+	"alerts apply":  {srcAlertWebhooks},
+	"alerts delete": {srcAlertWebhooks},
+	"alerts test":   {srcAlertWebhooks},
 }
+
+var srcAlertWebhooks = fromLister("alerts")
 
 func srcTenants(ctx context.Context, c *aiplex.Client, _ []string) ([]string, error) {
 	resp, err := c.ListTenants(ctx, "")

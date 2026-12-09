@@ -312,7 +312,7 @@ func runConnectUndo(cmd *cobra.Command, client string, f *connectWriteFlags) err
 // the URLs the server advertises for the access point (its public URL), and
 // falls back to the URL this command is talking to.
 func aiplexOTLPURL(c *aiplex.AccessPointConnect) string {
-	candidates := []string{c.MCPURL}
+	candidates := []string{c.MCPURL, c.SkillsURL}
 	for _, u := range c.BaseURLs {
 		candidates = append(candidates, u)
 	}

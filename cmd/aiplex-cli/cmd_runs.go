@@ -1,23 +1,27 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
+	"math/big"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 	"github.com/vamsiramakrishnan/aiplex/sdk/aiplex"
 )
+
+const tapeChargeDisclaimer = "reported by Tape, not QuotaPlex settlement"
 
 // runsCmd is the AIPlex ↔ Tape run timeline + operator action surface.
 // Subcommands:
 //
-//	aiplex runs list      [--tenant] [--agent] [--has-unknown] [--has-obligations] [--limit]
+//	aiplex runs list      [--tenant] [--agent] [--has-unknown] [--has-obligations] [--limit] [--cursor]
 //	aiplex runs inspect   <run_id>
 //	aiplex runs events    <run_id> [--from-seq N] [--limit N]
 //	aiplex runs effects   <run_id>
@@ -25,12 +29,12 @@ import (
 //	aiplex runs budgets   <run_id>
 //	aiplex runs health
 //	aiplex runs audit     <run_id>
-//	aiplex runs redrive   <run_id>
-//	aiplex runs reconcile <run_id>
-//	aiplex runs cancel    <run_id> --reason "..."
-//	aiplex runs signal    <run_id> --gate "..." --resolution "..."
-//	aiplex runs compensate <run_id>
-//	aiplex runs compact   <run_id>
+//	aiplex runs redrive   <run_id> [--idempotency-key K]
+//	aiplex runs reconcile <run_id> [--idempotency-key K]
+//	aiplex runs cancel    <run_id> --reason "..." [--idempotency-key K]
+//	aiplex runs signal    <run_id> --gate-name "..." --resolution "..." [--idempotency-key K]
+//	aiplex runs compensate <run_id> [--idempotency-key K]
+//	aiplex runs compact   <run_id> [--idempotency-key K]
 func runsCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "runs",
@@ -59,49 +63,47 @@ corresponding aiplex:runs:{action} scope.`,
 	return cmd
 }
 
+func runsListContinueCommand(cmd *cobra.Command, next string) string {
+	parts := []string{"aiplex runs list"}
+	for _, name := range []string{"tenant", "agent", "limit"} {
+		if f := cmd.Flags().Lookup(name); f != nil && f.Changed {
+			parts = append(parts, "--"+name, shellQuoteArg(f.Value.String()))
+		}
+	}
+	for _, name := range []string{"has-unknown", "has-obligations"} {
+		if f := cmd.Flags().Lookup(name); f != nil && f.Changed && f.Value.String() == "true" {
+			parts = append(parts, "--"+name)
+		}
+	}
+	parts = append(parts, "--cursor", shellQuoteArg(next))
+	return strings.Join(parts, " ")
+}
+
 func runsListCmd() *cobra.Command {
 	var (
-		tenant     string
-		agent      string
-		hasUnknown bool
-		hasOblig   bool
-		limit      int
+		tenant, agent, cursor string
+		hasUnknown, hasOblig  bool
+		limit                 int
 	)
 	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "List the most recent runs",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			c := newClient()
-			runs, err := c.ListRuns(context.Background(), aiplex.ListRunsOpts{
+			page, err := newClient().ListRunsPage(cmd.Context(), aiplex.ListRunsOpts{
 				TenantID:          tenant,
 				AgentID:           agent,
 				HasUnknownEffects: hasUnknown,
 				HasObligations:    hasOblig,
 				Limit:             limit,
+				Cursor:            cursor,
 			})
 			if err != nil {
 				return fmt.Errorf("list runs: %w", err)
 			}
-			if output == "json" {
-				printJSON(runs)
+			if spStructured(cmd, page) {
 				return nil
 			}
-			headers := []string{"RUN_ID", "STATUS", "TENANT", "AGENT", "DECISIONS", "EFFECTS", "UNKNOWN", "OBLIG"}
-			rows := make([][]string, 0, len(runs))
-			for _, r := range runs {
-				rows = append(rows, []string{
-					shorten(r.RunID, 16, truncEnd, false),
-					r.Status,
-					r.TenantID,
-					r.AgentID,
-					fmt.Sprintf("%d", r.DecisionsCount),
-					fmt.Sprintf("%d", r.EffectsCount),
-					fmt.Sprintf("%d", r.UnknownEffects),
-					fmt.Sprintf("%d", r.Obligations),
-				})
-			}
-			printTable(headers, rows)
-			fmt.Printf("\n%d run(s)\n", len(runs))
+			renderRunsListPage(cmd, page)
 			return nil
 		},
 	}
@@ -110,7 +112,59 @@ func runsListCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&hasUnknown, "has-unknown", false, "only runs with UNKNOWN effects")
 	cmd.Flags().BoolVar(&hasOblig, "has-obligations", false, "only runs with obligations")
 	cmd.Flags().IntVar(&limit, "limit", 50, "result cap")
+	cmd.Flags().StringVar(&cursor, "cursor", "", "continue from the next_cursor of a previous page")
 	return cmd
+}
+
+func renderRunsListPage(cmd *cobra.Command, page *aiplex.RunsPage) {
+	out := cmd.OutOrStdout()
+	if len(page.Runs) == 0 && (page.Truncated || page.NextCursor != "") {
+		if page.Scanned > 0 {
+			fmt.Fprintf(out, "No matching runs found among the %d run(s) scanned; scan stopped before reaching the end.\n", page.Scanned)
+		} else {
+			fmt.Fprintln(out, "No matching runs found in the range scanned; scan stopped before reaching the end.")
+		}
+		if page.NextCursor != "" {
+			fmt.Fprintf(out, "Continue with: %s\n", runsListContinueCommand(cmd, page.NextCursor))
+		}
+		return
+	}
+	headers := []string{"RUN_ID", "STATUS", "TENANT", "AGENT", "DECISIONS", "EFFECTS", "UNKNOWN", "OBLIG"}
+	rows := make([][]string, 0, len(page.Runs))
+	for _, r := range page.Runs {
+		rows = append(rows, []string{
+			shorten(r.RunID, 16, truncEnd, false),
+			r.Status,
+			r.TenantID,
+			r.AgentID,
+			fmt.Sprintf("%d", r.DecisionsCount),
+			fmt.Sprintf("%d", r.EffectsCount),
+			fmt.Sprintf("%d", r.UnknownEffects),
+			fmt.Sprintf("%d", r.Obligations),
+		})
+	}
+	spTable(out, headers, rows)
+	switch {
+	case page.Truncated && page.Scanned > 0:
+		fmt.Fprintf(out, "\n%d run(s) (truncated after scanning %d run(s))\n", len(page.Runs), page.Scanned)
+	case page.Truncated:
+		fmt.Fprintf(out, "\n%d run(s) (truncated)\n", len(page.Runs))
+	default:
+		fmt.Fprintf(out, "\n%d run(s)\n", len(page.Runs))
+	}
+	if page.NextCursor != "" {
+		fmt.Fprintf(out, "Continue with: %s\n", runsListContinueCommand(cmd, page.NextCursor))
+	}
+}
+
+func formatRunTapeCharge(run *aiplex.ExecutionRun) (string, bool) {
+	if run.BudgetCharged != nil {
+		return formatExactCostDecimal(run.BudgetCharged), true
+	}
+	if run.BudgetUSDCharged > 0 {
+		return "USD " + strconv.FormatFloat(run.BudgetUSDCharged, 'f', -1, 64), true
+	}
+	return "", false
 }
 
 func runsInspectCmd() *cobra.Command {
@@ -119,29 +173,29 @@ func runsInspectCmd() *cobra.Command {
 		Short: "Show the summary of one run",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			run, err := newClient().GetRun(context.Background(), args[0])
+			run, err := newClient().GetRun(cmd.Context(), args[0])
 			if err != nil {
 				return fmt.Errorf("inspect run: %w", err)
 			}
-			if output == "json" {
-				printJSON(run)
+			if spStructured(cmd, run) {
 				return nil
 			}
-			fmt.Printf("Run %s\n", run.RunID)
-			fmt.Printf("  Status:           %s\n", run.Status)
-			fmt.Printf("  Tenant / Agent:   %s / %s\n", run.TenantID, run.AgentID)
-			fmt.Printf("  Actor / Subject:  %s / %s\n", run.Actor, run.Subject)
-			fmt.Printf("  Plane:            %s\n", run.Plane)
-			fmt.Printf("  Started:          %s\n", run.StartedAt.Format(time.RFC3339))
+			out := cmd.OutOrStdout()
+			fmt.Fprintf(out, "Run %s\n", run.RunID)
+			fmt.Fprintf(out, "  Status:           %s\n", run.Status)
+			fmt.Fprintf(out, "  Tenant / Agent:   %s / %s\n", run.TenantID, run.AgentID)
+			fmt.Fprintf(out, "  Actor / Subject:  %s / %s\n", run.Actor, run.Subject)
+			fmt.Fprintf(out, "  Plane:            %s\n", run.Plane)
+			fmt.Fprintf(out, "  Started:          %s\n", run.StartedAt.Format(time.RFC3339))
 			if run.EndedAt != nil {
-				fmt.Printf("  Ended:            %s\n", run.EndedAt.Format(time.RFC3339))
+				fmt.Fprintf(out, "  Ended:            %s\n", run.EndedAt.Format(time.RFC3339))
 			}
-			fmt.Printf("\n  Decisions:        %d\n", run.DecisionsCount)
-			fmt.Printf("  Effects:          %d  (UNKNOWN: %d)\n", run.EffectsCount, run.UnknownEffects)
-			fmt.Printf("  Obligations:      %d\n", run.Obligations)
-			fmt.Printf("  Policy denials:   %d\n", run.PolicyViolations)
-			if run.BudgetUSDCharged > 0 {
-				fmt.Printf("  Budget spent:     $%.2f\n", run.BudgetUSDCharged)
+			fmt.Fprintf(out, "\n  Decisions:        %d\n", run.DecisionsCount)
+			fmt.Fprintf(out, "  Effects:          %d  (UNKNOWN: %d)\n", run.EffectsCount, run.UnknownEffects)
+			fmt.Fprintf(out, "  Obligations:      %d\n", run.Obligations)
+			fmt.Fprintf(out, "  Policy denials:   %d\n", run.PolicyViolations)
+			if charge, ok := formatRunTapeCharge(run); ok {
+				fmt.Fprintf(out, "  Tape charges:     %s (%s)\n", charge, tapeChargeDisclaimer)
 			}
 			return nil
 		},
@@ -167,7 +221,7 @@ command for the next page.`,
 			if limit < 1 {
 				return fmt.Errorf("--limit must be 1 or more")
 			}
-			events, err := newClient().ListRunEvents(context.Background(), args[0],
+			events, err := newClient().ListRunEvents(cmd.Context(), args[0],
 				aiplex.ListRunEventsOpts{FromSeq: fromSeq, Limit: limit})
 			if err != nil {
 				return fmt.Errorf("list events: %w", err)
@@ -217,7 +271,7 @@ effect happened; it is neither success nor failure. Resolve it with
 the run for this view.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			events, err := newClient().ListRunEffects(context.Background(), args[0])
+			events, err := newClient().ListRunEffects(cmd.Context(), args[0])
 			if err != nil {
 				return fmt.Errorf("list effects: %w", err)
 			}
@@ -258,7 +312,7 @@ an undo for an effect. Drain them with 'aiplex runs compensate'. The API
 reads at most the first 10000 events of the run for this view.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			events, err := newClient().ListRunObligations(context.Background(), args[0])
+			events, err := newClient().ListRunObligations(cmd.Context(), args[0])
 			if err != nil {
 				return fmt.Errorf("list obligations: %w", err)
 			}
@@ -280,17 +334,24 @@ reads at most the first 10000 events of the run for this view.`,
 	}
 }
 
+type runChargeTotal struct {
+	sum   *big.Rat
+	scale int
+}
+
 func runsBudgetsCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:     "budgets <run_id>",
 		Example: "  aiplex runs budgets RUN_ID",
 		Short:   "Show the budget charges recorded on a run",
-		Long: `Show the run's budget charge events. A charge whose amount is missing
-from the event is shown as unknown, and the total says how many it leaves
-out. The API reads at most the first 10000 events of the run for this view.`,
+		Long: `Show the run's budget charge events (reported by Tape, not QuotaPlex
+settlement). Amounts are rendered as exact decimals without rounding. A charge
+whose amount is missing from the event is shown as unknown, and the total says
+how many it leaves out. The API reads at most the first 10000 events of the run
+for this view.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			events, err := newClient().ListRunBudgets(context.Background(), args[0])
+			events, err := newClient().ListRunBudgets(cmd.Context(), args[0])
 			if err != nil {
 				return fmt.Errorf("list budgets: %w", err)
 			}
@@ -300,35 +361,146 @@ out. The API reads at most the first 10000 events of the run for this view.`,
 			if spStructured(cmd, events) {
 				return nil
 			}
-			out := cmd.OutOrStdout()
-			var total float64
-			unknown := 0
-			rows := make([][]string, 0, len(events))
-			for _, e := range events {
-				amount := spUnknown
-				if usd, ok := runsChargedUSD(e.PayloadJSON); ok {
-					total += usd
-					amount = fmt.Sprintf("$%.2f", usd)
-				} else {
-					unknown++
-				}
-				rows = append(rows, []string{fmt.Sprintf("%d", e.Seq), runsTime(e.Timestamp), amount})
-			}
-			spTable(out, []string{"SEQ", "TS", "USD"}, rows)
-			fmt.Fprintf(out, "\n%d charge(s)\n", len(events))
-			switch {
-			case len(events) == 0:
-				fmt.Fprintln(out, "No budget charges recorded; no total.")
-			case unknown == len(events):
-				fmt.Fprintf(out, "Total charged: unknown (%d charge(s) with unknown amount)\n", unknown)
-			case unknown > 0:
-				fmt.Fprintf(out, "Total charged: $%.2f (excludes %d charge(s) with unknown amount)\n", total, unknown)
-			default:
-				fmt.Fprintf(out, "Total charged: $%.2f\n", total)
-			}
+			renderRunsBudgets(cmd, events)
 			return nil
 		},
 	}
+}
+
+func renderRunsBudgets(cmd *cobra.Command, events []aiplex.ExecutionEvent) {
+	out := cmd.OutOrStdout()
+	totals := map[string]*runChargeTotal{}
+	unknown := 0
+	rows := make([][]string, 0, len(events))
+	for _, e := range events {
+		amount := spUnknown
+		if r, scale, currency, ok := runsChargedExact(e.PayloadJSON); ok {
+			t := totals[currency]
+			if t == nil {
+				t = &runChargeTotal{sum: new(big.Rat)}
+				totals[currency] = t
+			}
+			t.sum.Add(t.sum, r)
+			if scale > t.scale {
+				t.scale = scale
+			}
+			amount = currency + " " + formatRatExactDecimal(r, scale)
+		} else {
+			unknown++
+		}
+		rows = append(rows, []string{fmt.Sprintf("%d", e.Seq), runsTime(e.Timestamp), amount})
+	}
+	spTable(out, []string{"SEQ", "TS", "AMOUNT"}, rows)
+	fmt.Fprintf(out, "\n%d charge(s) (%s)\n", len(events), tapeChargeDisclaimer)
+	switch {
+	case len(events) == 0:
+		fmt.Fprintln(out, "No budget charges recorded; no total.")
+	case unknown == len(events):
+		fmt.Fprintf(out, "Total charged: unknown (%d charge(s) with unknown amount; %s)\n", unknown, tapeChargeDisclaimer)
+	case unknown > 0:
+		fmt.Fprintf(out, "Total charged: %s (excludes %d charge(s) with unknown amount; %s)\n", formatRunChargeTotals(totals), unknown, tapeChargeDisclaimer)
+	default:
+		fmt.Fprintf(out, "Total charged: %s (%s)\n", formatRunChargeTotals(totals), tapeChargeDisclaimer)
+	}
+}
+
+func formatRunChargeTotals(totals map[string]*runChargeTotal) string {
+	currencies := make([]string, 0, len(totals))
+	for c := range totals {
+		currencies = append(currencies, c)
+	}
+	sort.Strings(currencies)
+	parts := make([]string, 0, len(currencies))
+	for _, c := range currencies {
+		t := totals[c]
+		parts = append(parts, c+" "+formatRatExactDecimal(t.sum, t.scale))
+	}
+	return strings.Join(parts, ", ")
+}
+
+func formatRatExactDecimal(r *big.Rat, scale int) string {
+	if scale < 0 {
+		scale = 0
+	}
+	s := r.FloatString(scale)
+	if scale > 0 {
+		s = strings.TrimRight(s, "0")
+		s = strings.TrimRight(s, ".")
+	}
+	return s
+}
+
+func decimalScaleOf(raw string) int {
+	s := strings.TrimSpace(raw)
+	if idx := strings.IndexAny(s, "eE"); idx >= 0 {
+		exp, err := strconv.Atoi(s[idx+1:])
+		if err != nil {
+			return 0
+		}
+		frac := 0
+		if dot := strings.IndexByte(s[:idx], '.'); dot >= 0 {
+			frac = idx - dot - 1
+		}
+		if frac-exp > 0 {
+			return frac - exp
+		}
+		return 0
+	}
+	if dot := strings.IndexByte(s, '.'); dot >= 0 {
+		return len(s) - dot - 1
+	}
+	return 0
+}
+
+// runsChargedExact reads an exact decimal charge from a budget event payload
+// without floating-point rounding. Prefers H13 budget_charged, falling back to
+// exact JSON number parsing of usd_charged. ok is false when absent/malformed.
+func runsChargedExact(payload string) (*big.Rat, int, string, bool) {
+	if strings.TrimSpace(payload) == "" {
+		return nil, 0, "", false
+	}
+	var p struct {
+		BudgetCharged *usageledger.Cost `json:"budget_charged"`
+		USDCharged    json.RawMessage   `json:"usd_charged"`
+	}
+	if err := json.Unmarshal([]byte(payload), &p); err != nil {
+		return nil, 0, "", false
+	}
+	if p.BudgetCharged != nil {
+		return costToExactRat(p.BudgetCharged)
+	}
+	raw := strings.TrimSpace(string(p.USDCharged))
+	if raw == "" || raw == "null" {
+		return nil, 0, "", false
+	}
+	if strings.HasPrefix(raw, `"`) {
+		var s string
+		if err := json.Unmarshal(p.USDCharged, &s); err != nil {
+			return nil, 0, "", false
+		}
+		raw = strings.TrimSpace(s)
+	}
+	r, ok := new(big.Rat).SetString(raw)
+	if !ok {
+		return nil, 0, "", false
+	}
+	return r, decimalScaleOf(raw), "USD", true
+}
+
+func costToExactRat(c *usageledger.Cost) (*big.Rat, int, string, bool) {
+	if c == nil || c.Basis == usageledger.BasisUnknown || strings.TrimSpace(c.Amount) == "" {
+		return nil, 0, "", false
+	}
+	amt, ok := new(big.Int).SetString(c.Amount, 10)
+	if !ok {
+		return nil, 0, "", false
+	}
+	denom := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(c.Scale)), nil)
+	currency := c.Currency
+	if currency == "" {
+		currency = "USD"
+	}
+	return new(big.Rat).SetFrac(amt, denom), int(c.Scale), currency, true
 }
 
 func runsHealthCmd() *cobra.Command {
@@ -341,7 +513,7 @@ and how many agent instances use the Tape runtime. Runs need the durable-run
 backend (Tape); with none connected the last ingest reads "none recorded".`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			h, err := newClient().GetRunsHealth(context.Background())
+			h, err := newClient().GetRunsHealth(cmd.Context())
 			if err != nil {
 				return fmt.Errorf("runs health: %w", err)
 			}
@@ -404,22 +576,6 @@ func runsEffectOutcome(kind string) string {
 	return kind
 }
 
-// runsChargedUSD reads usd_charged from a budget event payload. ok is false
-// when the payload is absent, malformed or carries no amount: the amount is
-// unknown, not zero.
-func runsChargedUSD(payload string) (float64, bool) {
-	if payload == "" {
-		return 0, false
-	}
-	var p struct {
-		USDCharged *float64 `json:"usd_charged"`
-	}
-	if err := json.Unmarshal([]byte(payload), &p); err != nil || p.USDCharged == nil {
-		return 0, false
-	}
-	return *p.USDCharged, true
-}
-
 func runsTime(t time.Time) string {
 	if t.IsZero() {
 		return spUnknown
@@ -458,14 +614,17 @@ func runsAuditCmd() *cobra.Command {
 		Short: "Show the operator-action audit trail for a run",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			rows, err := newClient().ListRunOperatorAudit(context.Background(), args[0])
+			rows, err := newClient().ListRunOperatorAudit(cmd.Context(), args[0])
 			if err != nil {
 				return fmt.Errorf("audit: %w", err)
 			}
-			if output == "json" {
-				printJSON(rows)
+			if rows == nil {
+				rows = []aiplex.OperatorAudit{}
+			}
+			if spStructured(cmd, rows) {
 				return nil
 			}
+			out := cmd.OutOrStdout()
 			headers := []string{"AT", "ACTION", "ACTOR", "STATUS", "DETAIL"}
 			tableRows := make([][]string, 0, len(rows))
 			for _, r := range rows {
@@ -484,63 +643,77 @@ func runsAuditCmd() *cobra.Command {
 					detail,
 				})
 			}
-			printTable(headers, tableRows)
-			fmt.Printf("\n%d audit row(s)\n", len(rows))
+			spTable(out, headers, tableRows)
+			fmt.Fprintf(out, "\n%d audit row(s)\n", len(rows))
 			return nil
 		},
 	}
 }
 
+func runActionOpts(idempotencyKey string) []aiplex.RunActionOptions {
+	if idempotencyKey == "" {
+		return nil
+	}
+	return []aiplex.RunActionOptions{{IdempotencyKey: idempotencyKey}}
+}
+
 func runsRedriveCmd() *cobra.Command {
-	return &cobra.Command{
+	var idempotencyKey string
+	cmd := &cobra.Command{
 		Use:   "redrive <run_id>",
 		Short: "Re-drive a stuck or finished run: ask it to continue",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := newClient().RedriveRun(context.Background(), args[0]); err != nil {
+			if err := newClient().RedriveRun(cmd.Context(), args[0], runActionOpts(idempotencyKey)...); err != nil {
 				return fmt.Errorf("redrive: %w", err)
 			}
-			fmt.Printf("✓ redrive accepted for %s\n", args[0])
+			fmt.Fprintf(cmd.OutOrStdout(), "✓ redrive accepted for %s\n", args[0])
 			return nil
 		},
 	}
+	cmd.Flags().StringVar(&idempotencyKey, "idempotency-key", "", "idempotency key sent in Idempotency-Key header for safe retries")
+	return cmd
 }
 
 func runsReconcileCmd() *cobra.Command {
-	return &cobra.Command{
+	var idempotencyKey string
+	cmd := &cobra.Command{
 		Use:   "reconcile <run_id>",
 		Short: "Re-check the actions of a run whose outcome is unknown",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := newClient().ReconcileRun(context.Background(), args[0]); err != nil {
+			if err := newClient().ReconcileRun(cmd.Context(), args[0], runActionOpts(idempotencyKey)...); err != nil {
 				return fmt.Errorf("reconcile: %w", err)
 			}
-			fmt.Printf("✓ reconcile accepted for %s\n", args[0])
+			fmt.Fprintf(cmd.OutOrStdout(), "✓ reconcile accepted for %s\n", args[0])
 			return nil
 		},
 	}
+	cmd.Flags().StringVar(&idempotencyKey, "idempotency-key", "", "idempotency key sent in Idempotency-Key header for safe retries")
+	return cmd
 }
 
 func runsCancelCmd() *cobra.Command {
-	var reason string
+	var reason, idempotencyKey string
 	cmd := &cobra.Command{
 		Use:   "cancel <run_id>",
 		Short: "Cancel a run (cooperative — agent checks at next boundary)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := newClient().CancelRun(context.Background(), args[0], reason); err != nil {
+			if err := newClient().CancelRun(cmd.Context(), args[0], reason, runActionOpts(idempotencyKey)...); err != nil {
 				return fmt.Errorf("cancel: %w", err)
 			}
-			fmt.Printf("✓ cancel accepted for %s\n", args[0])
+			fmt.Fprintf(cmd.OutOrStdout(), "✓ cancel accepted for %s\n", args[0])
 			return nil
 		},
 	}
 	cmd.Flags().StringVar(&reason, "reason", "", "human-readable cancellation reason")
+	cmd.Flags().StringVar(&idempotencyKey, "idempotency-key", "", "idempotency key sent in Idempotency-Key header for safe retries")
 	return cmd
 }
 
 func runsSignalCmd() *cobra.Command {
-	var gateName, resolution string
+	var gateName, resolution, idempotencyKey string
 	cmd := &cobra.Command{
 		Use:   "signal <run_id>",
 		Short: "Send a signal to a parked run (releases the named gate)",
@@ -549,35 +722,40 @@ func runsSignalCmd() *cobra.Command {
 			if gateName == "" {
 				return fmt.Errorf("--gate-name is required")
 			}
-			if err := newClient().SignalRun(context.Background(), args[0], gateName, resolution); err != nil {
+			if err := newClient().SignalRun(cmd.Context(), args[0], gateName, resolution, runActionOpts(idempotencyKey)...); err != nil {
 				return fmt.Errorf("signal: %w", err)
 			}
-			fmt.Printf("✓ signal accepted for %s on gate %s\n", args[0], gateName)
+			fmt.Fprintf(cmd.OutOrStdout(), "✓ signal accepted for %s on gate %s\n", args[0], gateName)
 			return nil
 		},
 	}
 	cmd.Flags().StringVar(&gateName, "gate-name", "", "name of the gate to signal (required)")
 	cmd.Flags().StringVar(&resolution, "resolution", "", "JSON-encoded resolution payload")
+	cmd.Flags().StringVar(&idempotencyKey, "idempotency-key", "", "idempotency key sent in Idempotency-Key header for safe retries")
 	return cmd
 }
 
 func runsCompensateCmd() *cobra.Command {
-	return &cobra.Command{
+	var idempotencyKey string
+	cmd := &cobra.Command{
 		Use:   "compensate <run_id>",
 		Short: "Carry out the follow-up work a run still owes",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := newClient().CompensateRun(context.Background(), args[0]); err != nil {
+			if err := newClient().CompensateRun(cmd.Context(), args[0], runActionOpts(idempotencyKey)...); err != nil {
 				return fmt.Errorf("compensate: %w", err)
 			}
-			fmt.Printf("✓ compensate accepted for %s\n", args[0])
+			fmt.Fprintf(cmd.OutOrStdout(), "✓ compensate accepted for %s\n", args[0])
 			return nil
 		},
 	}
+	cmd.Flags().StringVar(&idempotencyKey, "idempotency-key", "", "idempotency key sent in Idempotency-Key header for safe retries")
+	return cmd
 }
 
 func runsCompactCmd() *cobra.Command {
-	return &cobra.Command{
+	var idempotencyKey string
+	cmd := &cobra.Command{
 		Use:   "compact <run_id>",
 		Short: "Clear a settled run's stored payloads now, keeping its audit summary",
 		Long: `compact triggers Tape's CompactRun out of band. The retention reactor
@@ -587,13 +765,15 @@ expires. Tape will refuse if the run isn't yet settled (open obligations
 or UNKNOWN effects).`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := newClient().CompactRun(context.Background(), args[0]); err != nil {
+			if err := newClient().CompactRun(cmd.Context(), args[0], runActionOpts(idempotencyKey)...); err != nil {
 				return fmt.Errorf("compact: %w", err)
 			}
-			fmt.Printf("✓ compact accepted for %s\n", args[0])
+			fmt.Fprintf(cmd.OutOrStdout(), "✓ compact accepted for %s\n", args[0])
 			return nil
 		},
 	}
+	cmd.Flags().StringVar(&idempotencyKey, "idempotency-key", "", "idempotency key sent in Idempotency-Key header for safe retries")
+	return cmd
 }
 
 // runsRunCommand renders "aiplex runs <verb> <run_id>" so the shell hands the

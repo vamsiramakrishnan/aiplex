@@ -710,12 +710,33 @@ func describeCaller() string {
 	if err != nil {
 		return ""
 	}
-	name := id.Identity.Email
-	if name == "" {
-		name = id.Identity.Subject
+	return formatCallerDescription(id)
+}
+
+func formatCallerDescription(id aiplex.IdentityAccess) string {
+	info := id.Identity
+	name := firstNonEmpty(info.Email, info.Subject, info.PrincipalID)
+	delegated := info.ActorID != "" || info.ActorSubject != ""
+	var details []string
+	if info.PrincipalID != "" && info.PrincipalID != name && (delegated || info.AuthorizedParty != "") {
+		details = append(details, "principal_id: "+info.PrincipalID)
 	}
-	if name == "" {
-		name = id.Identity.PrincipalID
+	if delegated {
+		actor := info.ActorID
+		if actor == "" {
+			actor = "unknown"
+		}
+		if info.ActorSubject != "" {
+			details = append(details, "actor_id: "+actor+" [subject: "+info.ActorSubject+"]")
+		} else {
+			details = append(details, "actor_id: "+actor)
+		}
+	}
+	if info.AuthorizedParty != "" {
+		details = append(details, "oauth_client_id: "+info.AuthorizedParty)
+	}
+	if len(details) > 0 {
+		name += " (" + strings.Join(details, ", ") + ")"
 	}
 	roles := "no role"
 	if len(id.Roles) > 0 {

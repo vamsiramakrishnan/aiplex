@@ -127,3 +127,52 @@ func TestDoctorUsesWhoamiAsAuthenticatedProbe(t *testing.T) {
 		})
 	}
 }
+
+func TestDoctorSurfacesDelegatedActorAndH14Fields(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/healthz":
+			w.WriteHeader(http.StatusOK)
+		case "/api/v1/iam/whoami":
+			_, _ = w.Write([]byte(`{
+				"identity": {
+					"principal_id": "principal-user",
+					"email": "alice@example.com",
+					"subject": "alice",
+					"actor_id": "principal-agent",
+					"actor_subject": "agent-7",
+					"authorized_party": "harness-cli",
+					"groups": [],
+					"groups_known": false
+				},
+				"roles": ["viewer"],
+				"scopes": ["llm:model:mock-gpt"],
+				"tenant_unresolved_reason": "ambiguous_grants",
+				"token_expires_at": "2035-01-02T03:04:05Z"
+			}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	healthEnv(t, server.URL, healthTestToken)
+
+	cmd := doctorCmd()
+	out, err := captureStdout(t, func() error { return cmd.RunE(cmd, nil) })
+	if err != nil {
+		t.Fatalf("doctor returned error: %v\n%s", err, out)
+	}
+	for _, want := range []string{
+		"[pass] Authenticated as alice@example.com",
+		"principal_id: principal-user",
+		"actor_id: principal-agent [subject: agent-7]",
+		"oauth_client_id: harness-cli",
+		"[WARN] Tenant unresolved: ambiguous tenant grants: ambiguous_grants",
+		"[WARN] Groups unknown: group membership was not verified for this token",
+		"[pass] Verified token expiry: 2035-01-02T03:04:05Z",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+}

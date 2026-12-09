@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -22,6 +23,45 @@ func llmCmd() *cobra.Command {
 	return cmd
 }
 
+// formatExactCostDecimal renders an exact usageledger.Cost amount with currency
+// (without rounding to cents). Unknown or unparseable costs render as "unknown".
+func formatExactCostDecimal(c *usageledger.Cost) string {
+	if c == nil || c.Basis == usageledger.BasisUnknown || strings.TrimSpace(c.Amount) == "" {
+		return usageUnknown
+	}
+	val, err := aiplex.FormatMoney(c.Amount, c.Scale)
+	if err != nil {
+		return usageUnknown
+	}
+	if c.Currency != "" {
+		return c.Currency + " " + val
+	}
+	return val
+}
+
+func formatRouteBudgetThresholds(b *aiplex.UsageBudget) []string {
+	if b == nil {
+		return nil
+	}
+	var parts []string
+	switch {
+	case b.MaxDailyCost != nil:
+		parts = append(parts, formatExactCostDecimal(b.MaxDailyCost)+"/day")
+	case b.MaxDailyCostUSD > 0:
+		parts = append(parts, "USD "+strconv.FormatFloat(b.MaxDailyCostUSD, 'f', -1, 64)+"/day")
+	}
+	switch {
+	case b.MaxMonthlyCost != nil:
+		parts = append(parts, formatExactCostDecimal(b.MaxMonthlyCost)+"/month")
+	case b.MaxMonthlyCostUSD > 0:
+		parts = append(parts, "USD "+strconv.FormatFloat(b.MaxMonthlyCostUSD, 'f', -1, 64)+"/month")
+	}
+	if b.MaxDailyTokens > 0 {
+		parts = append(parts, fmt.Sprintf("%d tokens/day", b.MaxDailyTokens))
+	}
+	return parts
+}
+
 func llmRoutesCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "routes",
@@ -37,25 +77,26 @@ func llmRoutesCmd() *cobra.Command {
 				return nil
 			}
 
+			out := cmd.OutOrStdout()
 			for _, rc := range routes {
-				fmt.Printf("Model: %s\n", rc.ModelID)
+				fmt.Fprintf(out, "Model: %s\n", rc.ModelID)
 				for _, b := range rc.Backends {
 					status := "●"
 					if !b.Enabled {
 						status = "○"
 					}
-					fmt.Printf("  %s %s/%s  weight=%d%%\n", status, b.Provider, b.ModelID, b.Weight)
+					fmt.Fprintf(out, "  %s %s/%s  weight=%d%%\n", status, b.Provider, b.ModelID, b.Weight)
 				}
 				if len(rc.Fallbacks) > 0 {
-					fmt.Printf("  Fallback: %v\n", rc.Fallbacks)
+					fmt.Fprintf(out, "  Fallback: %v\n", rc.Fallbacks)
 				}
-				if rc.Budget != nil && rc.Budget.MaxDailyCostUSD > 0 {
-					fmt.Printf("  Budget: $%.2f/day\n", rc.Budget.MaxDailyCostUSD)
+				if thresholds := formatRouteBudgetThresholds(rc.Budget); len(thresholds) > 0 {
+					fmt.Fprintf(out, "  Budget: %s — reporting threshold (warning only)\n", strings.Join(thresholds, ", "))
 				}
-				fmt.Println()
+				fmt.Fprintln(out)
 			}
 			if len(routes) == 0 {
-				fmt.Println("No routing rules configured.")
+				fmt.Fprintln(out, "No routing rules configured.")
 			}
 			return nil
 		},

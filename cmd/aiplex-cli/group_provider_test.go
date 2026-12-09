@@ -293,3 +293,59 @@ func TestGroupProviderInvalidIDIsNotFound(t *testing.T) {
 		t.Errorf("sent requests for an invalid provider ID: %+v", seen)
 	}
 }
+
+func TestGroupProviderRefusesShadowedProviderBeforeWriting(t *testing.T) {
+	cases := []struct {
+		name, body, want string
+	}{
+		{
+			name: "structured shadowed_by object",
+			body: `{"id":"shadowed","preset":"okta","inputs":{},"disabled":false,"issuer":"` + gpOktaIssuer + `","audience":"api://aiplex","revision":2,"principal_pool":"` + gpOktaPool + `","shadowed_by":{"issuer":"` + gpOktaIssuer + `","audience":"api://aiplex","pool_id":"static-pool"}}`,
+			want: "static identity source (pool static-pool",
+		},
+		{
+			name: "string shadowed_by",
+			body: `{"id":"shadowed","preset":"okta","inputs":{},"disabled":false,"issuer":"` + gpOktaIssuer + `","audience":"api://aiplex","revision":2,"shadowed_by":"static-source"}`,
+			want: "shadowed by static-source",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var writes []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if r.URL.Path == "/api/v1/modules" {
+					_, _ = w.Write([]byte(`[{"name":"quotaplex","contract_version":"v1"}]`))
+					return
+				}
+				if r.Method != http.MethodGet {
+					mu.Lock()
+					writes = append(writes, r.Method+" "+r.URL.Path)
+					mu.Unlock()
+				}
+				if r.Method == http.MethodGet && r.URL.Path == "/api/v1/identity/user-providers/shadowed" {
+					_, _ = w.Write([]byte(tc.body))
+					return
+				}
+				w.WriteHeader(http.StatusNotFound)
+			}))
+			t.Cleanup(server.Close)
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("USERPROFILE", home)
+			t.Setenv("AIPLEX_URL", server.URL)
+			t.Setenv("AIPLEX_TOKEN", "t")
+
+			_, errText, code := gpRun(t, "budgets", "create", "eng", "--unit", "tokens", "--amount", "100", "--window", "month", "--group", "eng", "--group-provider", "shadowed")
+			if code != exitConflict || !strings.Contains(errText, tc.want) || !strings.Contains(errText, "Nothing was changed") {
+				t.Fatalf("exit %d want %d with %q:\n%s", code, exitConflict, tc.want, errText)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if len(writes) != 0 {
+				t.Fatalf("shadowed --group-provider performed writes: %v", writes)
+			}
+		})
+	}
+}

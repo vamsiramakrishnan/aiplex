@@ -182,6 +182,7 @@ func TestReplaceFlagsSayTheWholeSpecificationIsReplaced(t *testing.T) {
 		{[]string{"budgets", "create"}, "update"},
 		{[]string{"access-points", "create"}, "update"},
 		{[]string{"llm", "surfaces", "create"}, "update"},
+		{[]string{"mcp", "connections", "create"}, "update"},
 		{[]string{"agents", "identity", "bind"}, "replace"},
 	} {
 		cmd, _, err := newRootCmd().Find(tc.path)
@@ -195,5 +196,25 @@ func TestReplaceFlagsSayTheWholeSpecificationIsReplaced(t *testing.T) {
 		if !strings.Contains(f.Usage, "whole") || !strings.Contains(f.Usage, "current revision") || !strings.Contains(f.Usage, "removed") {
 			t.Errorf("%v --%s: %q", tc.path, tc.flag, f.Usage)
 		}
+	}
+}
+
+func TestMCPConnectionsAddUpdateSaysReplaced(t *testing.T) {
+	const rec = `{"tenant_id":"t","kind":"tool-connection","id":"docs","revision":%d,"spec":{"id":"docs","resource_url":"https://mcp.example.com/mcp"}}`
+	var calls []spCall
+	spServer(t, &calls, map[string]string{
+		"GET /api/v1/mcp/connections/docs": strings.Replace(rec, "%d", "2", 1),
+		"PUT /api/v1/mcp/connections/docs": strings.Replace(rec, "%d", "3", 1),
+	})
+	out, err := runSP(t, "", mcpCmd(), "connections", "add", "docs", "--url", "https://mcp.example.com/mcp", "--tools", "search", "--no-test", "--update")
+	if err != nil || !strings.Contains(out, "Replaced tool connection docs (revision 3)") || strings.Contains(out, "Updated") {
+		t.Fatalf("mcp connections add --update: %v\n%s", err, out)
+	}
+	if put := lastPut(t, calls); put.ifMatch != "2" {
+		t.Fatalf("replace must carry read revision 2: %+v", put)
+	}
+	_, err = runSP(t, "", mcpCmd(), "connections", "add", "docs", "--url", "https://mcp.example.com/mcp", "--tools", "search", "--no-test")
+	if err == nil || !strings.Contains(cliErrorText(err), "fields you omit are removed") {
+		t.Fatalf("conflict hint: %v", cliErrorText(err))
 	}
 }

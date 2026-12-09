@@ -162,3 +162,87 @@ func TestRenderWithPolicyAllowedModels(t *testing.T) {
 		t.Fatalf("missing artifacts: agy=%v by=%v", sawAgy, sawBY)
 	}
 }
+
+func TestMDMCanonicalCLIPathAndDefaultTokenProxyAddr(t *testing.T) {
+	if DefaultTokenProxyAddr != "127.0.0.1:8787" {
+		t.Fatalf("DefaultTokenProxyAddr = %q, want 127.0.0.1:8787", DefaultTokenProxyAddr)
+	}
+	if POSIXManagedCLIPath != "/opt/aiplex/bin/aiplex" {
+		t.Fatalf("POSIXManagedCLIPath = %q, want /opt/aiplex/bin/aiplex", POSIXManagedCLIPath)
+	}
+
+	for _, tc := range []struct {
+		osName     string
+		daemonPath string
+		wantDaemon string
+		launcher   string
+		wantCLI    string
+	}{
+		{
+			osName:     OSMacOS,
+			daemonPath: "daemon/com.aiplex.token-proxy.plist",
+			wantDaemon: "<string>/opt/aiplex/bin/aiplex</string>",
+			launcher:   "launchers/aiplex-gemini.sh",
+			wantCLI:    "AIPLEX_CLI=/opt/aiplex/bin/aiplex",
+		},
+		{
+			osName:     OSLinux,
+			daemonPath: "daemon/aiplex-token-proxy.service",
+			wantDaemon: "ExecStart=/opt/aiplex/bin/aiplex --context corp auth token-proxy eng-prod --listen 127.0.0.1:8787",
+			launcher:   "launchers/aiplex-gemini.sh",
+			wantCLI:    "AIPLEX_CLI=/opt/aiplex/bin/aiplex",
+		},
+		{
+			osName:     OSWindows,
+			daemonPath: "daemon/aiplex-token-proxy-task.xml",
+			wantDaemon: "<Arguments>--context corp auth token-proxy eng-prod --listen 127.0.0.1:8787</Arguments>",
+			launcher:   "launchers/aiplex-gemini.ps1",
+			wantCLI:    `AIPlex\bin\aiplex.exe`,
+		},
+	} {
+		t.Run(tc.osName, func(t *testing.T) {
+			withDaemon, err := Render(Request{
+				AccessPointID: "eng-prod",
+				BaseURL:       "https://aiplex.example.com",
+				ContextName:   "corp",
+				MDMTarget:     TargetFiles,
+				OS:            tc.osName,
+				Clients:       []string{ClientGeminiCLI},
+				Guardrails:    Guardrails{IncludeTokenProxyDaemon: true},
+			})
+			if err != nil {
+				t.Fatalf("Render with daemon: %v", err)
+			}
+			daemon := findArtifact(t, withDaemon, tc.daemonPath)
+			if !strings.Contains(daemon.Content, tc.wantDaemon) {
+				t.Fatalf("daemon %s missing %q:\n%s", tc.daemonPath, tc.wantDaemon, daemon.Content)
+			}
+			if strings.Contains(daemon.Content, "/usr/local/bin/aiplex") {
+				t.Fatalf("daemon %s still references stale /usr/local/bin/aiplex:\n%s", tc.daemonPath, daemon.Content)
+			}
+			readme := findArtifact(t, withDaemon, "README.md")
+			if strings.Contains(readme.Content, "/usr/local/bin/aiplex ") {
+				t.Fatalf("README still references stale /usr/local/bin/aiplex:\n%s", readme.Content)
+			}
+			if tc.osName != OSWindows && !strings.Contains(readme.Content, "Verify /opt/aiplex/bin/aiplex exists before activation.") {
+				t.Fatalf("README missing canonical POSIX CLI verification step:\n%s", readme.Content)
+			}
+
+			direct, err := Render(Request{
+				AccessPointID: "eng-prod",
+				BaseURL:       "https://aiplex.example.com",
+				ContextName:   "corp",
+				MDMTarget:     TargetFiles,
+				OS:            tc.osName,
+				Clients:       []string{ClientGeminiCLI},
+			})
+			if err != nil {
+				t.Fatalf("Render direct: %v", err)
+			}
+			launcher := findArtifact(t, direct, tc.launcher)
+			if !strings.Contains(launcher.Content, tc.wantCLI) {
+				t.Fatalf("launcher %s missing %q:\n%s", tc.launcher, tc.wantCLI, launcher.Content)
+			}
+		})
+	}
+}

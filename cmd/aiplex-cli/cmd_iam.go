@@ -242,8 +242,11 @@ Use '-f -' to read stdin.`,
 						return usageError("replacing role binding "+f.ID+" needs its scopes stated; omitting them (or writing null) would silently keep the stored ones",
 							"Add 'scopes: []' to grant none, or list the scopes", "'aiplex iam role-bindings get "+f.ID+" -o yaml' shows the current ones")
 					}
+					if f.Revision != nil {
+						markRevisionPinned(cmd)
+					}
 					saved, err = c.UpdateRoleBinding(cmd.Context(), f.ID, in, existing.Revision)
-					verb = "Updated"
+					verb = "Replaced"
 				case spIsNotFound(getErr):
 					if f.Revision != nil && *f.Revision != 0 {
 						return newCLIError(exitConflict, fmt.Sprintf("the file names revision %d of role binding %s, which does not exist", *f.Revision, f.ID),

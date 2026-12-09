@@ -38,6 +38,14 @@ const (
 	ClientChromeEnterprise = "chrome-enterprise"
 	ClientEdgeEnterprise   = "edge-enterprise"
 	ClientBranchyard       = "branchyard"
+
+	// DefaultTokenProxyAddr is the canonical loopback listen address used by
+	// `aiplex auth token-proxy` and MDM daemon artifacts.
+	DefaultTokenProxyAddr = "127.0.0.1:8787"
+
+	// POSIXManagedCLIPath is the canonical root-owned CLI path deployed by MDM
+	// on macOS and Linux workstations.
+	POSIXManagedCLIPath = "/opt/aiplex/bin/aiplex"
 )
 
 var (
@@ -186,7 +194,7 @@ func Render(req Request) (Bundle, error) {
 		req.Organization = "AIPlex Enterprise"
 	}
 	if req.TokenProxyAddr == "" {
-		req.TokenProxyAddr = "127.0.0.1:8787"
+		req.TokenProxyAddr = DefaultTokenProxyAddr
 	}
 	if err := validateTokenProxyAddr(req.TokenProxyAddr); err != nil {
 		return Bundle{}, err
@@ -213,7 +221,7 @@ func Render(req Request) (Bundle, error) {
 			"This bundle contains configuration artifacts, not a client connection or enforcement attestation. Installing files or connecting MCP does not prove model routing, inspection, or prevention of direct-provider bypass.",
 			"A gateway API key or local token proxy is not an IAP credential. An IAP-protected deployment needs a separately supported edge identity arrangement; these artifacts do not obtain a Google identity token for IAP.",
 		},
-		NextSteps: []string{fmt.Sprintf("Deploy the reviewed management CLI first at /opt/aiplex/bin/aiplex on POSIX or Program Files\\AIPlex\\bin\\aiplex.exe on Windows. Provide the CLI on each developer’s PATH. Install the managed system files. In each developer session run `aiplex mdm verify-user --bundle enrollment.json`, then `aiplex --context %[1]s login`.", req.ContextName)},
+		NextSteps: []string{fmt.Sprintf("Deploy the reviewed management CLI first at %s on POSIX or Program Files\\AIPlex\\bin\\aiplex.exe on Windows. Provide the CLI on each developer’s PATH. Install the managed system files. In each developer session run `aiplex mdm verify-user --bundle enrollment.json`, then `aiplex --context %[2]s login`.", POSIXManagedCLIPath, req.ContextName)},
 	}
 
 	// 1. Enterprise AIPlex CLI system context pre-seeding (read as fallback by cliconfig).
@@ -666,7 +674,7 @@ func buildTokenProxyDaemon(req Request) Artifact {
   <string>com.aiplex.token-proxy.%s</string>
   <key>ProgramArguments</key>
   <array>
-    <string>/usr/local/bin/aiplex</string>
+    <string>%s</string>
     <string>--context</string>
     <string>%s</string>
     <string>auth</string>
@@ -681,7 +689,7 @@ func buildTokenProxyDaemon(req Request) Artifact {
   <true/>
 </dict>
 </plist>
-`, xmlEscape(req.AccessPointID), xmlEscape(req.ContextName), xmlEscape(req.AccessPointID), xmlEscape(req.TokenProxyAddr))
+`, xmlEscape(req.AccessPointID), xmlEscape(POSIXManagedCLIPath), xmlEscape(req.ContextName), xmlEscape(req.AccessPointID), xmlEscape(req.TokenProxyAddr))
 		return Artifact{
 			Path:        "daemon/com.aiplex.token-proxy.plist",
 			TargetPath:  "/Library/LaunchAgents/com.aiplex.token-proxy.plist",
@@ -727,13 +735,13 @@ After=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/aiplex --context %s auth token-proxy %s --listen %s
+ExecStart=%s --context %s auth token-proxy %s --listen %s
 Restart=on-failure
 RestartSec=3
 
 [Install]
 WantedBy=default.target
-`, req.AccessPointID, req.ContextName, req.AccessPointID, req.TokenProxyAddr)
+`, req.AccessPointID, POSIXManagedCLIPath, req.ContextName, req.AccessPointID, req.TokenProxyAddr)
 		return Artifact{
 			Path:        "daemon/aiplex-token-proxy.service",
 			TargetPath:  "/etc/systemd/user/aiplex-token-proxy.service",

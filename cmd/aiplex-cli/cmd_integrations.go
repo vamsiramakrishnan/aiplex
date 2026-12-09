@@ -220,7 +220,7 @@ func mdmExportCmd() *cobra.Command {
 	cmd.Flags().StringVar(&defaultModel, "default-model", "", "Optional default model ID")
 	cmd.Flags().StringVar(&group, "group", "", "Project policy-allowed models for a verified caller group")
 	cmd.Flags().StringVar(&groupProvider, "group-provider", "", groupProviderHelp)
-	cmd.Flags().StringVar(&tokenAddr, "token-proxy-addr", "127.0.0.1:18443", "Loopback listen address for aiplex auth token-proxy")
+	cmd.Flags().StringVar(&tokenAddr, "token-proxy-addr", mdm.DefaultTokenProxyAddr, "Loopback listen address for aiplex auth token-proxy")
 	cmd.Flags().StringSliceVar(&clients, "clients", nil, "Clients to include (claude-code,codex,gemini-cli,antigravity,antigravity-acp,antigravity-web,chrome-enterprise,edge-enterprise,branchyard)")
 	cmd.Flags().StringVar(&previousBundle, "previous", "", "Previous enrollment.json to embed in installers and drift checks")
 	cmd.Flags().StringVar(&outDir, "out-dir", "", "Write rendered artifacts under this directory")

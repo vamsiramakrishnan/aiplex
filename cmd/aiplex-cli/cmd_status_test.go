@@ -23,7 +23,7 @@ const statusStatsBody = `{"total_instances":4,"running_instances":1,"registered_
 "mcplex_instances":1,"a2aplex_instances":0,"skillsplex_instances":2,"llmplex_instances":1,
 "daily_cost_usd":0.004,"daily_tokens":120,"daily_requests":5,"daily_unknown_cost_records":1,
 "daily_unknown_usage_records":2,"usage_source":"ledger","tool_calls_24h":2,
-"a2a_delegations_24h":7,"policy_denials_24h":1}`
+"a2a_delegations_24h":7,"delegations_recorded_total":7,"policy_denials_24h":1}`
 
 // statusSummaryBody is the usage ledger's managed summary for the same window,
 // by plane and tool name: USD 0.004 estimated in all, exactly (3000 and 1000

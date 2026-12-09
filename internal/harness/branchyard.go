@@ -100,6 +100,7 @@ type byTables struct {
 	accessPoint      string
 	tokenHelper      bool
 	turnToken        bool
+	skillsOnly       bool
 	audience         string
 	telemetryBackend string
 	skillsBackend    string
@@ -177,43 +178,59 @@ func resolveBranchyardBaseURL(c *aiplex.AccessPointConnect) string {
 	return strings.TrimRight(c.BaseURLs["anthropic"], "/")
 }
 
-func branchyardTables(c *aiplex.AccessPointConnect, o Options) (*byTables, error) {
+func resolveBranchyardSkillsBaseURL(c *aiplex.AccessPointConnect) string {
+	apSuffix := "/ap/" + c.AccessPointID
+	for _, cand := range []string{
+		strings.TrimSuffix(strings.TrimRight(c.SkillsURL, "/"), "/skills"),
+		strings.TrimSuffix(strings.TrimRight(c.MCPURL, "/"), "/mcp"),
+	} {
+		if cand != "" && strings.HasSuffix(cand, apSuffix) {
+			return cand
+		}
+	}
+	return resolveBranchyardBaseURL(c)
+}
+
+func validateBranchyardOptions(o Options) (useTokenHelper, useTurnToken bool, audience string, err error) {
 	if o.Model != "" {
-		return nil, fmt.Errorf("--model does not apply to branchyard: its routes name every model the access point offers on each wire")
+		return false, false, "", fmt.Errorf("--model does not apply to branchyard: its routes name every model the access point offers on each wire")
 	}
 	if o.Telemetry != "" && !o.isTelemetryAIPlex() {
-		return nil, fmt.Errorf("--with-telemetry for branchyard only accepts %q (got %q)", TelemetryAIPlex, o.Telemetry)
+		return false, false, "", fmt.Errorf("--with-telemetry for branchyard only accepts %q (got %q)", TelemetryAIPlex, o.Telemetry)
 	}
 	if p := strings.ToLower(strings.TrimSpace(o.TelemetryProtocol)); p != "" {
 		if !o.isTelemetryAIPlex() {
-			return nil, fmt.Errorf("--telemetry-protocol requires --with-telemetry %s", TelemetryAIPlex)
+			return false, false, "", fmt.Errorf("--telemetry-protocol requires --with-telemetry %s", TelemetryAIPlex)
 		}
 		if p != "http" {
-			return nil, fmt.Errorf("branchyard [models.telemetry] speaks http/protobuf only (--telemetry-protocol http)")
+			return false, false, "", fmt.Errorf("branchyard [models.telemetry] speaks http/protobuf only (--telemetry-protocol http)")
 		}
 	}
 	authMode := strings.ToLower(strings.TrimSpace(o.AuthMode))
 	switch authMode {
 	case "", "key", "token-proxy", "turn-token":
 	default:
-		return nil, fmt.Errorf("--auth for branchyard must be key, token-proxy, or turn-token (got %q)", o.AuthMode)
+		return false, false, "", fmt.Errorf("--auth for branchyard must be key, token-proxy, or turn-token (got %q)", o.AuthMode)
 	}
-	useTokenHelper := o.TokenHelper || authMode == "token-proxy"
-	useTurnToken := authMode == "turn-token"
+	useTokenHelper = o.TokenHelper || authMode == "token-proxy"
+	useTurnToken = authMode == "turn-token"
 	if useTurnToken && o.TokenHelper {
-		return nil, fmt.Errorf("--auth turn-token cannot be combined with --token-helper")
+		return false, false, "", fmt.Errorf("--auth turn-token cannot be combined with --token-helper")
 	}
 	if authMode == "key" && o.TokenHelper {
-		return nil, fmt.Errorf("--auth key cannot be combined with --token-helper")
+		return false, false, "", fmt.Errorf("--auth key cannot be combined with --token-helper")
 	}
-	audience := strings.TrimSpace(o.Audience)
+	audience = strings.TrimSpace(o.Audience)
 	if !useTurnToken && audience != "" {
-		return nil, fmt.Errorf("--audience only applies with --auth turn-token")
+		return false, false, "", fmt.Errorf("--audience only applies with --auth turn-token")
 	}
 	if useTurnToken && audience == "" {
-		return nil, fmt.Errorf("--auth turn-token requires --audience (the audience bound in `aiplex agents identity bind ... --preset branchyard`)")
+		return false, false, "", fmt.Errorf("--auth turn-token requires --audience (the audience bound in `aiplex agents identity bind ... --preset branchyard`)")
 	}
-	t := &byTables{accessPoint: c.AccessPointID, tokenHelper: useTokenHelper, turnToken: useTurnToken, audience: audience}
+	return useTokenHelper, useTurnToken, audience, nil
+}
+
+func collectBranchyardRoutes(c *aiplex.AccessPointConnect, t *byTables) (map[string]bool, error) {
 	have := map[string]bool{}
 	skipped := map[string][]string{}
 	for _, m := range c.Models {
@@ -253,7 +270,21 @@ func branchyardTables(c *aiplex.AccessPointConnect, o Options) (*byTables, error
 	for _, p := range protocols {
 		t.notWritten = append(t.notWritten, fmt.Sprintf("not written: %s (models: %s): Branchyard's gateway speaks Anthropic, OpenAI, Google GenAI and Business AI Code APIs", p, strings.Join(skipped[p], ", ")))
 	}
-	if len(have) == 0 {
+	return have, nil
+}
+
+func branchyardTables(c *aiplex.AccessPointConnect, o Options) (*byTables, error) {
+	useTokenHelper, useTurnToken, audience, err := validateBranchyardOptions(o)
+	if err != nil {
+		return nil, err
+	}
+	t := &byTables{accessPoint: c.AccessPointID, tokenHelper: useTokenHelper, turnToken: useTurnToken, audience: audience}
+	have, err := collectBranchyardRoutes(c, t)
+	if err != nil {
+		return nil, err
+	}
+	skillsOnly := len(have) == 0 && len(c.Models) == 0 && (c.SkillsURL != "" || (o.WithSkills && c.MCPURL != ""))
+	if len(have) == 0 && !skillsOnly {
 		return nil, fmt.Errorf("access point %s offers no model on a wire Branchyard's gateway speaks (Anthropic Messages, OpenAI Chat Completions, OpenAI Responses, Google GenAI, Business AI Code); nothing to write. %s", c.AccessPointID, strings.Join(t.notWritten, "; "))
 	}
 	if useTokenHelper {
@@ -265,31 +296,44 @@ func branchyardTables(c *aiplex.AccessPointConnect, o Options) (*byTables, error
 		}
 	}
 	base := resolveBranchyardBaseURL(c)
+	if skillsOnly {
+		base = resolveBranchyardSkillsBaseURL(c)
+	}
 	if !strings.HasSuffix(base, "/ap/"+c.AccessPointID) {
 		return nil, fmt.Errorf("access point %s reports no base URL ending in /ap/%s; see `aiplex connect %s`", c.AccessPointID, c.AccessPointID, c.AccessPointID)
 	}
-	for _, api := range byBackendOrder {
-		if have[api] {
-			b := byBackend{
-				name:        branchyardBackendName(c.AccessPointID, api),
-				api:         api,
-				url:         base,
-				accessPoint: c.AccessPointID,
-				tokenHelper: useTokenHelper,
-				turnToken:   useTurnToken,
-				audience:    audience,
+	makeBackend := func(suffix, api string) byBackend {
+		b := byBackend{
+			name:        branchyardBackendName(c.AccessPointID, suffix),
+			api:         api,
+			url:         base,
+			accessPoint: c.AccessPointID,
+			tokenHelper: useTokenHelper,
+			turnToken:   useTurnToken,
+			audience:    audience,
+		}
+		if useTokenHelper {
+			b.helperContext = o.HelperContext
+		}
+		return b
+	}
+	if skillsOnly {
+		b := makeBackend("skills", byWireOpenAI)
+		t.backends = append(t.backends, b)
+		t.skillsOnly = true
+		t.skillsBackend = b.name
+	} else {
+		for _, api := range byBackendOrder {
+			if have[api] {
+				t.backends = append(t.backends, makeBackend(api, api))
 			}
-			if useTokenHelper {
-				b.helperContext = o.HelperContext
-			}
-			t.backends = append(t.backends, b)
+		}
+		if o.WithSkills {
+			t.skillsBackend = t.backends[0].name
 		}
 	}
 	if o.isTelemetryAIPlex() {
 		t.telemetryBackend = t.backends[0].name
-	}
-	if o.WithSkills {
-		t.skillsBackend = t.backends[0].name
 	}
 	return t, nil
 }
@@ -423,8 +467,14 @@ func branchyardRemaining(ref string) []string {
 func branchyardNotes(t *byTables) []string {
 	notes := append([]string{}, t.notWritten...)
 	notes = append(notes,
-		"`control_plane` is read only by a Branchyard that knows the AIPlex integration; an older one refuses this file when it reads it. Check with `by config validate`",
-		"every model the access point lists gets a route here. A call for any other model goes to the AIPlex backends of its API, or Branchyard refuses it; a plain backend in your file is sent only the models its own routes name (Branchyard's rule for calls no route matches)")
+		"`control_plane` is read only by a Branchyard that knows the AIPlex integration; an older one refuses this file when it reads it. Check with `by config validate`")
+	if t.skillsOnly {
+		notes = append(notes,
+			"this access point exposes skills/MCP only (no models), so [models.backends."+tomlKey(t.skillsBackend)+"] and [skills] were configured without [[models.routes]]")
+	} else {
+		notes = append(notes,
+			"every model the access point lists gets a route here. A call for any other model goes to the AIPlex backends of its API, or Branchyard refuses it; a plain backend in your file is sent only the models its own routes name (Branchyard's rule for calls no route matches)")
+	}
 	return notes
 }
 

@@ -895,6 +895,42 @@ func llmxCapacityLines(c *aiplex.SurfaceCapacity) []string {
 
 // ---- batches -----------------------------------------------------------------
 
+func fetchModelBatches(ctx context.Context, c *aiplex.Client, state, surface, cursor string, limit int, all bool) ([]aiplex.ModelBatch, pagerState, error) {
+	if !all {
+		page, err := c.ListModelBatches(ctx, aiplex.ModelBatchQuery{State: state, SurfaceID: surface, Limit: limit, Cursor: cursor})
+		if err != nil {
+			return nil, pagerState{LastCursor: cursor, NextCursor: cursor}, err
+		}
+		return page.Batches, pagerState{Pages: 1, LastCursor: cursor, NextCursor: page.NextCursor}, nil
+	}
+	var batches []aiplex.ModelBatch
+	pstate, err := paginateCursor(
+		pagerOptions{InitialCursor: cursor},
+		func(cur string) (*aiplex.ModelBatchPage, string, error) {
+			page, callErr := c.ListModelBatches(ctx, aiplex.ModelBatchQuery{State: state, SurfaceID: surface, Limit: limit, Cursor: cur})
+			if callErr != nil {
+				return nil, "", callErr
+			}
+			return page, page.NextCursor, nil
+		},
+		func(page *aiplex.ModelBatchPage) error {
+			batches = append(batches, page.Batches...)
+			return nil
+		},
+	)
+	return batches, pstate, err
+}
+
+func reportBatchesPartial(w io.Writer, count int, state pagerState) {
+	if count == 0 && state.NextCursor == "" {
+		return
+	}
+	fmt.Fprintf(w, "Partial progress: fetched %d batch(es) across %d page(s) before stopping.\n", count, state.Pages)
+	if state.NextCursor != "" && state.Reason != "repeated_cursor" {
+		fmt.Fprintf(w, "Resume with: aiplex llm batches list --all --cursor %s\n", shellQuoteArg(state.NextCursor))
+	}
+}
+
 func llmxBatchesCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "batches", Short: "Provider batch jobs created through the gateway"}
 	var state, surface, cursor string
@@ -910,32 +946,23 @@ AIPlex; its usage stays unknown until then.`,
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			c := newClient()
-			var batches []aiplex.ModelBatch
-			next := cursor
-			seen := map[string]struct{}{}
-			if next != "" {
-				seen[next] = struct{}{}
-			}
-			for {
-				page, err := c.ListModelBatches(cmd.Context(), aiplex.ModelBatchQuery{State: state, SurfaceID: surface, Limit: limit, Cursor: next})
-				if err != nil {
-					return fmt.Errorf("list batches: %w", err)
+			batches, pstate, err := fetchModelBatches(cmd.Context(), c, state, surface, cursor, limit, all)
+			if err != nil {
+				if all {
+					reportBatchesPartial(cmd.ErrOrStderr(), len(batches), pstate)
 				}
-				batches = append(batches, page.Batches...)
-				next = page.NextCursor
-				if !all || next == "" {
-					break
-				}
-				if _, repeated := seen[next]; repeated {
-					return errors.New("list batches: the server returned a cursor it already returned; stopping")
-				}
-				seen[next] = struct{}{}
+				return fmt.Errorf("list batches: %w", err)
 			}
 			if batches == nil {
 				batches = []aiplex.ModelBatch{}
 			}
 			if llmxMachine() {
-				llmxPrint(aiplex.ModelBatchPage{Batches: batches, NextCursor: next})
+				llmxPrint(aiplex.ModelBatchPage{Batches: batches, NextCursor: pstate.NextCursor})
+				return nil
+			}
+			if len(batches) == 0 && pstate.NextCursor != "" {
+				fmt.Println("No batches matched in the page scanned so far; more pages exist.")
+				fmt.Printf("More batches: --cursor %s\n", pstate.NextCursor)
 				return nil
 			}
 			if len(batches) == 0 {
@@ -943,8 +970,8 @@ AIPlex; its usage stays unknown until then.`,
 				return nil
 			}
 			printTable(llmxBatchRows(batches))
-			if next != "" {
-				fmt.Printf("\nMore batches: --cursor %s\n", next)
+			if pstate.NextCursor != "" {
+				fmt.Printf("\nMore batches: --cursor %s\n", pstate.NextCursor)
 			}
 			if state != "settled" {
 				fmt.Println("\nAn open batch holds quota exposure and a concurrency slot until its results are fetched through AIPlex.")
