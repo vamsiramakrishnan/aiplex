@@ -41,6 +41,7 @@ type Store struct {
 
 var (
 	_ registry.Store                       = (*Store)(nil)
+	_ registry.DelegationTraceReader       = (*Store)(nil)
 	_ registry.VersionedConfigurationStore = (*Store)(nil)
 )
 

@@ -202,44 +202,7 @@ func ValidateTaskStreamContext(ctx context.Context, r io.Reader, opts StreamOpti
 		_ = deadliner.SetReadDeadline(time.Now().Add(opts.MaxDuration))
 	}
 
-	type readChunk struct {
-		data []byte
-		err  error
-	}
-	chunks := make(chan readChunk, 1)
-	go func() {
-		bufSize := int64(32 * 1024)
-		if opts.MaxBytes+1 < bufSize {
-			bufSize = opts.MaxBytes + 1
-		}
-		buf := make([]byte, bufSize)
-		emptyReads := 0
-		for {
-			n, err := r.Read(buf)
-			if n == 0 && err == nil {
-				emptyReads++
-				if emptyReads > maxConsecutiveEmptyReads {
-					err = fmt.Errorf("%w: reader made no progress", ErrStreamInvalid)
-				} else {
-					continue
-				}
-			} else {
-				emptyReads = 0
-			}
-			var copied []byte
-			if n > 0 {
-				copied = append([]byte(nil), buf[:n]...)
-			}
-			select {
-			case chunks <- readChunk{data: copied, err: err}:
-			case <-streamCtx.Done():
-				return
-			}
-			if err != nil {
-				return
-			}
-		}
-	}()
+	chunks := startSSEChunkReader(streamCtx, r, opts.MaxBytes)
 
 	var (
 		totalBytes int64
@@ -249,42 +212,6 @@ func ValidateTaskStreamContext(ctx context.Context, r io.Reader, opts StreamOpti
 		pendingRaw []byte
 		normBuf    []byte
 	)
-
-	processFrames := func(atEOF bool) error {
-		if len(pendingRaw) > 0 {
-			splitAt := len(pendingRaw)
-			if !atEOF && pendingRaw[splitAt-1] == '\r' {
-				splitAt--
-			}
-			if splitAt > 0 {
-				normalized := bytes.ReplaceAll(pendingRaw[:splitAt], []byte("\r\n"), []byte("\n"))
-				normBuf = append(normBuf, normalized...)
-				if splitAt < len(pendingRaw) {
-					pendingRaw = append([]byte(nil), pendingRaw[splitAt:]...)
-				} else {
-					pendingRaw = nil
-				}
-			}
-		}
-
-		for {
-			idx := bytes.Index(normBuf, []byte("\n\n"))
-			if idx < 0 {
-				break
-			}
-			frame := normBuf[:idx]
-			normBuf = normBuf[idx+2:]
-			if len(frame) == 0 {
-				continue
-			}
-			hasData, err := validateA2ASSEFrame(frame, wantID, &seenID, &terminal, &eventCount, opts.MaxEvents)
-			if err != nil {
-				return err
-			}
-			_ = hasData
-		}
-		return nil
-	}
 
 	for {
 		if nowFn().Sub(start) > opts.MaxDuration {
@@ -317,14 +244,16 @@ func ValidateTaskStreamContext(ctx context.Context, r io.Reader, opts StreamOpti
 				pendingRaw = append(pendingRaw, rc.data...)
 			}
 			atEOF := errors.Is(rc.err, io.EOF)
-			if err := processFrames(atEOF); err != nil {
+			var err error
+			pendingRaw, normBuf, err = drainSSEFrames(pendingRaw, normBuf, atEOF, wantID, &seenID, &terminal, &eventCount, opts.MaxEvents)
+			if err != nil {
 				return err
 			}
 			if rc.err != nil {
 				if !atEOF {
 					return rc.err
 				}
-				if len(pendingRaw) > 0 || len(normBuf) > 0 {
+				if len(pendingRaw) > 0 || len(bytes.Trim(normBuf, "\n")) > 0 {
 					return fmt.Errorf("%w: incomplete SSE frame", ErrStreamInvalid)
 				}
 				if eventCount == 0 || !terminal {
@@ -334,6 +263,85 @@ func ValidateTaskStreamContext(ctx context.Context, r io.Reader, opts StreamOpti
 			}
 		}
 	}
+}
+
+type sseReadChunk struct {
+	data []byte
+	err  error
+}
+
+func startSSEChunkReader(ctx context.Context, r io.Reader, maxBytes int64) <-chan sseReadChunk {
+	chunks := make(chan sseReadChunk, 1)
+	go func() {
+		bufSize := int64(32 * 1024)
+		if maxBytes+1 < bufSize {
+			bufSize = maxBytes + 1
+		}
+		buf := make([]byte, bufSize)
+		emptyReads := 0
+		for {
+			n, err := r.Read(buf)
+			if n == 0 && err == nil {
+				emptyReads++
+				if emptyReads > maxConsecutiveEmptyReads {
+					err = fmt.Errorf("%w: reader made no progress", ErrStreamInvalid)
+				} else {
+					continue
+				}
+			} else {
+				emptyReads = 0
+			}
+			var copied []byte
+			if n > 0 {
+				copied = append([]byte(nil), buf[:n]...)
+			}
+			select {
+			case chunks <- sseReadChunk{data: copied, err: err}:
+			case <-ctx.Done():
+				return
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	return chunks
+}
+
+func drainSSEFrames(pendingRaw, normBuf []byte, atEOF bool, wantID string, seenID *string, terminal *bool, eventCount *int, maxEvents int) ([]byte, []byte, error) {
+	if len(pendingRaw) > 0 {
+		splitAt := len(pendingRaw)
+		if !atEOF && pendingRaw[splitAt-1] == '\r' {
+			splitAt--
+		}
+		if splitAt > 0 {
+			normalized := bytes.ReplaceAll(pendingRaw[:splitAt], []byte("\r\n"), []byte("\n"))
+			normBuf = append(normBuf, normalized...)
+			if splitAt < len(pendingRaw) {
+				pendingRaw = append([]byte(nil), pendingRaw[splitAt:]...)
+			} else {
+				pendingRaw = nil
+			}
+		}
+	}
+
+	for {
+		idx := bytes.Index(normBuf, []byte("\n\n"))
+		if idx < 0 {
+			break
+		}
+		frame := normBuf[:idx]
+		normBuf = normBuf[idx+2:]
+		if len(frame) == 0 {
+			continue
+		}
+		hasData, err := validateA2ASSEFrame(frame, wantID, seenID, terminal, eventCount, maxEvents)
+		if err != nil {
+			return pendingRaw, normBuf, err
+		}
+		_ = hasData
+	}
+	return pendingRaw, normBuf, nil
 }
 
 func validateA2ASSEFrame(frame []byte, wantID string, seenID *string, terminal *bool, eventCount *int, maxEvents int) (bool, error) {

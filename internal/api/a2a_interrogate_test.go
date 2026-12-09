@@ -272,13 +272,21 @@ func TestA2AInterrogateTaskHijackMultiReplicaRaceAndZeroUpstream(t *testing.T) {
 		}
 	}
 
-	// MemoryTaskStore cross-tenant Bind on shared task_id also explicitly fails closed with ErrTaskForbidden.
+	// MemoryTaskStore namespaces tasks by (TenantID, TaskID) to prevent cross-tenant
+	// squatting and existence oracles, while cross-tenant VerifyOwner fails closed and
+	// same-tenant hijack fails with ErrTaskForbidden.
 	memTasks := a2aprotocol.NewMemoryTaskStore(a2aprotocol.WithTaskClock(clock))
 	if err := memTasks.Bind(context.Background(), a2aprotocol.TaskOwner{TaskID: "task-mem-1", TenantID: "tenant-a", PrincipalID: "alice", ConnectionID: "a2a-worker"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := memTasks.Bind(context.Background(), a2aprotocol.TaskOwner{TaskID: "task-mem-1", TenantID: "tenant-b", PrincipalID: "alice", ConnectionID: "a2a-worker"}); !errors.Is(err, a2aprotocol.ErrTaskForbidden) {
-		t.Fatalf("MemoryTaskStore cross-tenant Bind = %v, want ErrTaskForbidden", err)
+	if err := memTasks.Bind(context.Background(), a2aprotocol.TaskOwner{TaskID: "task-mem-1", TenantID: "tenant-b", PrincipalID: "alice", ConnectionID: "a2a-worker"}); err != nil {
+		t.Fatalf("MemoryTaskStore cross-tenant Bind = %v, want isolated namespace nil", err)
+	}
+	if _, err := memTasks.VerifyOwner(context.Background(), "tenant-c", "alice", "", "a2a-worker", "task-mem-1"); !errors.Is(err, a2aprotocol.ErrTaskNotFound) {
+		t.Fatalf("MemoryTaskStore unknown-tenant VerifyOwner = %v, want ErrTaskNotFound", err)
+	}
+	if err := memTasks.Bind(context.Background(), a2aprotocol.TaskOwner{TaskID: "task-mem-1", TenantID: "tenant-a", PrincipalID: "mallory", ConnectionID: "a2a-worker"}); !errors.Is(err, a2aprotocol.ErrTaskForbidden) {
+		t.Fatalf("MemoryTaskStore same-tenant hijack Bind = %v, want ErrTaskForbidden", err)
 	}
 
 	if got := upstreamCalls.Load(); got != 1 {

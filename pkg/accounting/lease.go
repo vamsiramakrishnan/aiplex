@@ -328,9 +328,10 @@ func (l *Lease) Finish(ctx context.Context, result execution.Result) error {
 		}
 		return l.ticket.Abort(bounded)
 	}
-	if l.policy.Mode == AsyncBatch {
-		return l.finishBatchLocked(bounded, result)
-	}
+	return l.finishUnresolvedLocked(bounded, result)
+}
+
+func (l *Lease) finishUnresolvedLocked(bounded context.Context, result execution.Result) error {
 	// A tool-usage call follows the same never-started rule as a model
 	// exchange (pkg/execution dispatch.go); a request-count tool binding
 	// keeps its contract, so its result never carries these.
@@ -349,6 +350,9 @@ func (l *Lease) Finish(ctx context.Context, result execution.Result) error {
 		}
 		l.notSent = true
 		return l.terminalLocked(bounded, zero)
+	}
+	if l.policy.Mode == AsyncBatch {
+		return l.finishBatchLocked(bounded, result)
 	}
 	// A cache hit (or an upstream agent rejection before processing, such as
 	// 401/403/429) counts the request attempt while leaving every money meter
@@ -411,6 +415,9 @@ func (l *Lease) finishBatchLocked(ctx context.Context, result execution.Result) 
 		zero := map[string]int64{}
 		for native := range l.policy.Meters {
 			zero[native] = 0
+		}
+		if l.modelVersion == "" {
+			l.modelVersion = l.policy.ModelVersion
 		}
 		return l.terminalLocked(ctx, zero)
 	}

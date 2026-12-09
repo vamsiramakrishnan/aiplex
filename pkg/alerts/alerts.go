@@ -14,9 +14,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -116,11 +119,15 @@ func (w *WebhookSpec) Validate(allowDevLoopback bool) error {
 	}
 	w.URL = strings.TrimSpace(w.URL)
 	u, err := url.Parse(w.URL)
-	if err != nil || u.Host == "" || (u.Scheme != "https" && (!allowDevLoopback || u.Scheme != "http")) {
+	if err != nil || u.Host == "" || u.User != nil || u.Fragment != "" || u.Opaque != "" || strings.ContainsAny(w.URL, "\r\n\\") || strings.Contains(u.Hostname(), "%") {
 		return fmt.Errorf("webhook url must be a valid https URL")
 	}
-	if u.User != nil {
-		return fmt.Errorf("webhook url must not embed credentials")
+	if u.Scheme != "https" {
+		ip, addrErr := netip.ParseAddr(u.Hostname())
+		isLoopback := u.Hostname() == "localhost" || (addrErr == nil && ip.IsLoopback())
+		if u.Scheme != "http" || !allowDevLoopback || !isLoopback {
+			return fmt.Errorf("webhook url must be a valid https URL")
+		}
 	}
 	if len(w.Events) == 0 {
 		return fmt.Errorf("at least one subscribed event is required")
@@ -433,75 +440,119 @@ func FormatPayload(format string, ev Event) ([]byte, error) {
 	}
 	switch format {
 	case FormatSlack:
-		meta := fmt.Sprintf("*Tenant:* `%s` · *Event:* `%s` · *Severity:* `%s`", ev.TenantID, ev.Type, ev.Severity)
-		if ev.ResourceKind != "" || ev.ResourceID != "" {
-			resLabel := strings.Trim(ev.ResourceKind+"/"+ev.ResourceID, "/")
-			meta += fmt.Sprintf(" · *Resource:* `%s`", strings.ReplaceAll(resLabel, "`", "'"))
-		}
-		if ev.Reason != "" {
-			meta += fmt.Sprintf(" · *Reason:* `%s`", strings.ReplaceAll(ev.Reason, "`", "'"))
-		}
-		body := map[string]any{
-			"text": fmt.Sprintf("[%s] %s (%s): %s", strings.ToUpper(ev.Severity), ev.Title, ev.TenantID, ev.Summary),
-			"blocks": []map[string]any{
-				{
-					"type": "header",
-					"text": map[string]string{"type": "plain_text", "text": ev.Title},
-				},
-				{
-					"type": "section",
-					"text": map[string]string{
-						"type": "mrkdwn",
-						"text": fmt.Sprintf("%s\n%s", meta, ev.Summary),
-					},
-				},
-			},
-		}
-		return json.Marshal(body)
+		return formatSlackPayload(ev)
 	case FormatPagerDuty:
-		pdSeverity := "warning"
-		if ev.Severity == "critical" || ev.Type == EventBudgetExhausted || ev.Type == EventBudgetThreshold100 || (ev.Severity == "" && ev.Type == EventTrustQuarantined) {
-			pdSeverity = "critical"
-		} else if ev.Severity == "info" {
-			pdSeverity = "info"
-		}
-		dedupKey := fmt.Sprintf("aiplex:%s:%s:%s", ev.TenantID, ev.Type, ev.BudgetID)
-		if ev.ResourceKind != "" || ev.ResourceID != "" {
-			dedupKey = fmt.Sprintf("aiplex:%s:%s:%s:%s:%s", ev.TenantID, ev.Type, ev.BudgetID, ev.ResourceKind, ev.ResourceID)
-		}
-		customDetails := map[string]any{
-			"tenant_id": ev.TenantID,
-			"event":     ev.Type,
-			"budget_id": ev.BudgetID,
-			"percent":   ev.Percent,
-			"spent":     ev.Spent,
-			"limit":     ev.Limit,
-			"currency":  ev.Currency,
-		}
-		if ev.ResourceKind != "" {
-			customDetails["resource_kind"] = ev.ResourceKind
-		}
-		if ev.ResourceID != "" {
-			customDetails["resource_id"] = ev.ResourceID
-		}
-		if ev.Reason != "" {
-			customDetails["reason"] = ev.Reason
-		}
-		body := map[string]any{
-			"event_action": "trigger",
-			"dedup_key":    dedupKey,
-			"payload": map[string]any{
-				"summary":        fmt.Sprintf("[%s] %s: %s", ev.TenantID, ev.Title, ev.Summary),
-				"source":         "aiplex-control-plane",
-				"severity":       pdSeverity,
-				"timestamp":      ev.Timestamp.UTC().Format(time.RFC3339),
-				"custom_details": customDetails,
-			},
-		}
-		return json.Marshal(body)
+		return formatPagerDutyPayload(ev)
 	default:
 		return json.Marshal(ev)
 	}
+}
+
+func formatSlackPayload(ev Event) ([]byte, error) {
+	escapeTicks := func(s string) string { return strings.ReplaceAll(s, "`", "'") }
+	meta := fmt.Sprintf("*Tenant:* `%s` · *Event:* `%s` · *Severity:* `%s`", ev.TenantID, ev.Type, ev.Severity)
+	if ev.BudgetID != "" {
+		meta += fmt.Sprintf(" · *Budget:* `%s`", escapeTicks(ev.BudgetID))
+	}
+	if ev.ResourceKind != "" || ev.ResourceID != "" {
+		resLabel := strings.Trim(ev.ResourceKind+"/"+ev.ResourceID, "/")
+		meta += fmt.Sprintf(" · *Resource:* `%s`", escapeTicks(resLabel))
+	}
+	if ev.Reason != "" {
+		meta += fmt.Sprintf(" · *Reason:* `%s`", escapeTicks(ev.Reason))
+	}
+	if len(ev.Details) > 0 {
+		keys := make([]string, 0, len(ev.Details))
+		for k := range ev.Details {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			if ev.Details[k] != "" {
+				meta += fmt.Sprintf(" · *%s:* `%s`", escapeTicks(k), escapeTicks(ev.Details[k]))
+			}
+		}
+	}
+	body := map[string]any{
+		"text": fmt.Sprintf("[%s] %s (%s): %s", strings.ToUpper(ev.Severity), ev.Title, ev.TenantID, ev.Summary),
+		"blocks": []map[string]any{
+			{
+				"type": "header",
+				"text": map[string]string{"type": "plain_text", "text": ev.Title},
+			},
+			{
+				"type": "section",
+				"text": map[string]string{
+					"type": "mrkdwn",
+					"text": fmt.Sprintf("%s\n%s", meta, ev.Summary),
+				},
+			},
+		},
+	}
+	return json.Marshal(body)
+}
+
+func formatPagerDutyPayload(ev Event) ([]byte, error) {
+	pdSeverity := "warning"
+	if ev.Severity == "critical" || ev.Type == EventBudgetExhausted || ev.Type == EventBudgetThreshold100 || (ev.Severity == "" && ev.Type == EventTrustQuarantined) {
+		pdSeverity = "critical"
+	} else if ev.Severity == "info" {
+		pdSeverity = "info"
+	}
+	dedupKey := fmt.Sprintf("aiplex:%s:%s:%s", ev.TenantID, ev.Type, ev.BudgetID)
+	if ev.ResourceKind != "" || ev.ResourceID != "" {
+		dedupKey = fmt.Sprintf("aiplex:%s:%s:%s:%s:%s", ev.TenantID, ev.Type, ev.BudgetID, ev.ResourceKind, ev.ResourceID)
+	}
+	if ev.Type == EventToolSchemaDrift && ev.Details["tool_name"] != "" {
+		dedupKey += ":" + ev.Details["tool_name"]
+	}
+	customDetails := map[string]any{
+		"tenant_id": ev.TenantID,
+		"event":     ev.Type,
+	}
+	if ev.BudgetID != "" {
+		customDetails["budget_id"] = ev.BudgetID
+	}
+	if ev.Percent != 0 {
+		customDetails["percent"] = ev.Percent
+	}
+	if ev.Spent != "" {
+		customDetails["spent"] = ev.Spent
+	}
+	if ev.Limit != "" {
+		customDetails["limit"] = ev.Limit
+	}
+	if ev.Currency != "" {
+		customDetails["currency"] = ev.Currency
+	}
+	if ev.ResourceKind != "" {
+		customDetails["resource_kind"] = ev.ResourceKind
+	}
+	if ev.ResourceID != "" {
+		customDetails["resource_id"] = ev.ResourceID
+	}
+	if ev.Reason != "" {
+		customDetails["reason"] = ev.Reason
+	}
+	if len(ev.Details) > 0 {
+		details := make(map[string]string, len(ev.Details))
+		for k, v := range ev.Details {
+			details[k] = v
+		}
+		customDetails["details"] = details
+	}
+	body := map[string]any{
+		"event_action": "trigger",
+		"dedup_key":    dedupKey,
+		"payload": map[string]any{
+			"summary":        fmt.Sprintf("[%s] %s: %s", ev.TenantID, ev.Title, ev.Summary),
+			"source":         "aiplex-control-plane",
+			"severity":       pdSeverity,
+			"timestamp":      ev.Timestamp.UTC().Format(time.RFC3339),
+			"custom_details": customDetails,
+		},
+	}
+	return json.Marshal(body)
 }
 
 // SignPayload returns the hex HMAC-SHA256 signature for X-Aiplex-Signature-256.
@@ -543,6 +594,7 @@ type dedupKey struct {
 	budgetID     string
 	resourceKind string
 	resourceID   string
+	toolName     string
 }
 
 type dedupEntry struct {
@@ -551,8 +603,8 @@ type dedupEntry struct {
 }
 
 // DeduplicatingSink wraps an EventSink and suppresses duplicate
-// (TenantID, Type, BudgetID, ResourceKind, ResourceID) events within window,
-// using a bounded cache of at most MaxDedupeKeys (4096) keys.
+// (TenantID, Type, BudgetID, ResourceKind, ResourceID[, tool_name]) events
+// within window, using a bounded cache of at most MaxDedupeKeys (4096) keys.
 type DeduplicatingSink struct {
 	next       EventSink
 	window     time.Duration
@@ -603,8 +655,8 @@ func (s *DeduplicatingSink) purgeExpiredLocked(now time.Time) {
 }
 
 // Enqueue forwards ev to the wrapped EventSink unless an identical
-// (TenantID, Type, BudgetID, ResourceKind, ResourceID) tuple was accepted within
-// the deduplication window, or ev fails content-free validation.
+// deduplication key was accepted within the deduplication window, or ev fails
+// content-free validation.
 func (s *DeduplicatingSink) Enqueue(ev Event) bool {
 	if s == nil || s.next == nil {
 		return false
@@ -621,12 +673,17 @@ func (s *DeduplicatingSink) Enqueue(ev Event) bool {
 		return s.next.Enqueue(ev)
 	}
 
+	toolName := ""
+	if ev.Type == EventToolSchemaDrift {
+		toolName = ev.Details["tool_name"]
+	}
 	k := dedupKey{
 		tenantID:     ev.TenantID,
 		eventType:    ev.Type,
 		budgetID:     ev.BudgetID,
 		resourceKind: ev.ResourceKind,
 		resourceID:   ev.ResourceID,
+		toolName:     toolName,
 	}
 
 	s.mu.Lock()
@@ -681,6 +738,8 @@ func (s *DeduplicatingSink) Len() int {
 	return len(s.entries)
 }
 
+const maxAlertCachedClients = 256
+
 // Dispatcher delivers alert events asynchronously with bounded concurrency and
 // SSRF protection via endpointpolicy.
 type Dispatcher struct {
@@ -688,9 +747,12 @@ type Dispatcher struct {
 	resolveSecret    SecretResolver
 	allowDevLoopback bool
 	client           *http.Client
+	clientsMu        sync.Mutex
+	clients          map[string]*http.Client
 	queue            chan Event
 	stopOnce         sync.Once
 	done             chan struct{}
+	workerDone       chan struct{}
 }
 
 // NewDispatcher creates and starts a bounded async webhook dispatcher.
@@ -699,8 +761,10 @@ func NewDispatcher(lister WebhookLister, resolveSecret SecretResolver, allowDevL
 		lister:           lister,
 		resolveSecret:    resolveSecret,
 		allowDevLoopback: allowDevLoopback,
+		clients:          make(map[string]*http.Client),
 		queue:            make(chan Event, MaxQueueSize),
 		done:             make(chan struct{}),
+		workerDone:       make(chan struct{}),
 	}
 	go d.run()
 	return d
@@ -729,15 +793,30 @@ func (d *Dispatcher) Enqueue(ev Event) bool {
 	}
 }
 
-// Close stops background delivery.
+// Close stops background delivery, waits for the worker to exit, and closes
+// idle pooled connections.
 func (d *Dispatcher) Close() {
 	if d == nil {
 		return
 	}
-	d.stopOnce.Do(func() { close(d.done) })
+	d.stopOnce.Do(func() {
+		if d.done != nil {
+			close(d.done)
+		}
+	})
+	if d.workerDone != nil {
+		<-d.workerDone
+	}
+	d.clientsMu.Lock()
+	for origin, c := range d.clients {
+		c.CloseIdleConnections()
+		delete(d.clients, origin)
+	}
+	d.clientsMu.Unlock()
 }
 
 func (d *Dispatcher) run() {
+	defer close(d.workerDone)
 	for {
 		select {
 		case <-d.done:
@@ -746,18 +825,79 @@ func (d *Dispatcher) run() {
 			if d.lister == nil {
 				continue
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			webhooks, err := d.lister(ctx, ev.TenantID)
-			if err == nil {
-				for _, wh := range webhooks {
-					if wh.Subscribes(ev.Type, ev.BudgetID) {
-						_, _ = d.Deliver(ctx, wh, ev)
-					}
-				}
+			listCtx, listCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			webhooks, err := d.lister(listCtx, ev.TenantID)
+			listCancel()
+			if err != nil {
+				slog.Warn("alert webhook listing failed", "tenant_id", ev.TenantID, "event", ev.Type, "error", err)
+				continue
 			}
-			cancel()
+			for _, wh := range webhooks {
+				if !wh.Subscribes(ev.Type, ev.BudgetID) {
+					continue
+				}
+				whTimeout := time.Duration(wh.TimeoutMS) * time.Millisecond
+				if whTimeout <= 0 {
+					whTimeout = time.Duration(DefaultTimeoutMS) * time.Millisecond
+				}
+				whCtx, whCancel := context.WithTimeout(context.Background(), whTimeout+time.Second)
+				if _, derr := d.Deliver(whCtx, wh, ev); derr != nil {
+					slog.Warn("alert webhook delivery failed", "webhook_id", wh.ID, "tenant_id", ev.TenantID, "event", ev.Type, "error", derr)
+				}
+				whCancel()
+			}
 		}
 	}
+}
+
+func (d *Dispatcher) clientForOrigin(origin, rawURL string) (client *http.Client, ephemeral bool, resErrMsg string, err error) {
+	if d != nil && d.client != nil {
+		return d.client, false, "", nil
+	}
+	allowLoopback := d != nil && d.allowDevLoopback
+	polCfg := endpointpolicy.Config{
+		AllowedOrigins: []string{origin},
+		AllowLoopback:  allowLoopback,
+	}
+	pol, perr := endpointpolicy.New(polCfg)
+	if perr != nil {
+		return nil, false, "webhook endpoint policy failed", perr
+	}
+	if verr := pol.ValidateURL(rawURL); verr != nil {
+		return nil, false, "webhook destination blocked by endpoint policy", verr
+	}
+	if d == nil {
+		c, cerr := endpointpolicy.NewClient(polCfg)
+		if cerr != nil {
+			return nil, false, "webhook HTTP client failed", cerr
+		}
+		return c, true, "", nil
+	}
+	d.clientsMu.Lock()
+	if d.clients == nil {
+		d.clients = make(map[string]*http.Client)
+	}
+	if cached, ok := d.clients[origin]; ok {
+		d.clientsMu.Unlock()
+		return cached, false, "", nil
+	}
+	d.clientsMu.Unlock()
+
+	c, cerr := endpointpolicy.NewClient(polCfg)
+	if cerr != nil {
+		return nil, false, "webhook HTTP client failed", cerr
+	}
+	d.clientsMu.Lock()
+	defer d.clientsMu.Unlock()
+	if existing, ok := d.clients[origin]; ok {
+		c.CloseIdleConnections()
+		return existing, false, "", nil
+	}
+	if len(d.clients) < maxAlertCachedClients {
+		d.clients[origin] = c
+		return c, false, "", nil
+	}
+	return c, true, "", nil
 }
 
 // Deliver performs one synchronous SSRF-guarded webhook POST.
@@ -775,27 +915,13 @@ func (d *Dispatcher) Deliver(ctx context.Context, wh WebhookSpec, ev Event) (Del
 		return res, err
 	}
 
-	client := d.client
-	if client == nil {
-		polCfg := endpointpolicy.Config{
-			AllowedOrigins: []string{u.Scheme + "://" + u.Host},
-			AllowLoopback:  d.allowDevLoopback,
-		}
-		pol, perr := endpointpolicy.New(polCfg)
-		if perr != nil {
-			res.Error = "webhook endpoint policy failed"
-			return res, perr
-		}
-		if verr := pol.ValidateURL(wh.URL); verr != nil {
-			res.Error = "webhook destination blocked by endpoint policy"
-			return res, verr
-		}
-		c, cerr := endpointpolicy.NewClient(polCfg)
-		if cerr != nil {
-			res.Error = "webhook HTTP client failed"
-			return res, cerr
-		}
-		client = c
+	client, ephemeral, errMsg, err := d.clientForOrigin(u.Scheme+"://"+u.Host, wh.URL)
+	if err != nil {
+		res.Error = errMsg
+		return res, err
+	}
+	if ephemeral {
+		defer client.CloseIdleConnections()
 	}
 
 	timeout := time.Duration(wh.TimeoutMS) * time.Millisecond
@@ -815,7 +941,7 @@ func (d *Dispatcher) Deliver(ctx context.Context, wh WebhookSpec, ev Event) (Del
 	req.Header.Set("X-Aiplex-Event", ev.Type)
 	req.Header.Set("X-Aiplex-Delivery", ev.ID)
 
-	if wh.SigningSecretRef != "" && d.resolveSecret != nil {
+	if wh.SigningSecretRef != "" && d != nil && d.resolveSecret != nil {
 		secret, serr := d.resolveSecret(reqCtx, ev.TenantID, wh.SigningSecretRef)
 		if serr != nil {
 			res.Error = "signing secret reference unavailable"

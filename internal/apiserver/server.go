@@ -33,6 +33,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/identityplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modules"
+	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/skillsplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/toolexec"
@@ -586,6 +587,7 @@ func initServerHandlersAndModules(
 	if err != nil {
 		return serverHandlers{}, serverModules{}, fmt.Errorf("quota module configuration failed: %w", err)
 	}
+	wireQuotaUnknownExposureAlerts(quotaRuntime, alertsSink, &s.closers)
 	connectedH.AttachBudgetAdjustments()
 
 	h := buildHandlerBundle(cfg, opts, st, infra, tenantsRes, aggregator, llmH, usageH, otlpH, dashH, connectedH, clientH, federationH, userFederationH, identityH, alertsH, agentHydra, s)
@@ -594,6 +596,72 @@ func initServerHandlersAndModules(
 		return serverHandlers{}, serverModules{}, err
 	}
 	return h, mods, nil
+}
+
+type quotaUnknownBreach struct {
+	tenant string
+	scan   quotaplex.UnknownExposure
+}
+
+func wireQuotaUnknownExposureAlerts(m *quotaRuntime, sink alerts.EventSink, closers *[]func()) {
+	if m == nil || sink == nil || closers == nil {
+		return
+	}
+	interval := m.interval
+	if interval <= 0 {
+		interval = 5 * time.Second
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	lastSeen := make(map[string]time.Time, len(m.workers))
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				emitQuotaUnknownExposureAlerts(m, sink, lastSeen)
+			}
+		}
+	}()
+	*closers = append(*closers, func() {
+		cancel()
+		<-done
+	})
+}
+
+func emitQuotaUnknownExposureAlerts(m *quotaRuntime, sink alerts.EventSink, lastSeen map[string]time.Time) {
+	if m == nil || sink == nil {
+		return
+	}
+	var breaches []quotaUnknownBreach
+	m.unknownMu.Lock()
+	warnAfter := m.warnAfter
+	for i := range m.workers {
+		w := &m.workers[i]
+		if w.unknown == nil || w.completedAt.IsZero() {
+			continue
+		}
+		if prev, ok := lastSeen[w.tenant]; ok && !w.completedAt.After(prev) {
+			continue
+		}
+		if lastSeen != nil {
+			lastSeen[w.tenant] = w.completedAt
+		}
+		age, known := w.unknown.OldestAge()
+		if w.unknown.Attempts > 0 && (!known || age > warnAfter) {
+			cp := *w.unknown
+			cp.Exposure = append([]quotaplex.HeldExposure(nil), w.unknown.Exposure...)
+			breaches = append(breaches, quotaUnknownBreach{tenant: w.tenant, scan: cp})
+		}
+	}
+	m.unknownMu.Unlock()
+	for _, b := range breaches {
+		api.EmitUnknownExposureAlert(sink, b.tenant, b.scan, warnAfter)
+	}
 }
 
 func buildHandlerBundle(
@@ -867,6 +935,8 @@ func mountServerMiddleware(r chi.Router, cfg *config.Config, connectedH *api.Con
 				limit = max(cfg.EffectiveMaxControlBodyBytes(), int64(skillsplex.MaxBundleJSONBytes))
 			case agentInvocation(r):
 				limit = cfg.EffectiveMaxAgentBodyBytes()
+			case strings.HasPrefix(r.URL.Path, "/api/v1/egress/"):
+				limit = max(cfg.EffectiveMaxControlBodyBytes(), int64(egresscallout.MaxEnvelopeBytes))
 			case nativeInvocation(r):
 				limit = max(cfg.EffectiveMaxModelBodyBytes(), modelapi.MaxMaxBodyBytes)
 			}

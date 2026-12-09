@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"regexp"
 	"sort"
 	"time"
@@ -279,7 +280,9 @@ func (s *Store) releaseSubject(ctx context.Context, tenant, key, clientID, id st
 	if json.Unmarshal(rec.Spec, &idx) != nil || idx.ClientID != clientID || idx.BindingID != id {
 		return
 	}
-	_ = s.resources.Delete(ctx, tenant, SubjectIndexKind, key, rec.Revision)
+	if err := s.resources.Delete(ctx, tenant, SubjectIndexKind, key, rec.Revision); err != nil {
+		slog.Warn("agentfederation: release stale subject index", "tenant", tenant, "key", key, "client_id", clientID, "binding_id", id, "err", err)
+	}
 }
 
 // Put creates (expected=0) or replaces (expected=current revision) a binding,

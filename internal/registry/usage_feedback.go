@@ -150,6 +150,7 @@ func (s *firestoreUsageFeedback) History(ctx context.Context, tenant, recordID s
 	}
 	docs := s.latest(tenant).Doc(recordID).Collection(usageFeedbackEvents).OrderBy("created_at", firestore.Desc).Limit(limit).Documents(ctx)
 	defer docs.Stop()
+	now := time.Now()
 	out := []usageledger.Feedback{}
 	for {
 		snap, err := docs.Next()
@@ -162,6 +163,9 @@ func (s *firestoreUsageFeedback) History(ctx context.Context, tenant, recordID s
 		var d usageFeedbackDoc
 		if err := snap.DataTo(&d); err != nil {
 			return nil, err
+		}
+		if d.ExpiresAt.Before(now) {
+			continue
 		}
 		f, err := feedbackFromDoc(d, tenant)
 		if err != nil {

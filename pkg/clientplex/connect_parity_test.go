@@ -11,8 +11,8 @@ import (
 
 	"github.com/pelletier/go-toml/v2"
 	"github.com/vamsiramakrishnan/aiplex/internal/harness"
-	"github.com/vamsiramakrishnan/aiplex/internal/harness/fragment"
 	"github.com/vamsiramakrishnan/aiplex/pkg/clientplex"
+	fragment "github.com/vamsiramakrishnan/aiplex/pkg/harnessfragment"
 	"github.com/vamsiramakrishnan/aiplex/sdk/aiplex"
 )
 

@@ -3,6 +3,7 @@ package registry
 import (
 	"context"
 	"fmt"
+	"sort"
 	"time"
 
 	"cloud.google.com/go/firestore"
@@ -92,6 +93,7 @@ func (f *FirestoreStore) ListInstances(ctx context.Context, plane models.Plane) 
 	} else {
 		iter = f.client.Collection("instances").Where("Plane", "==", string(plane)).Documents(ctx)
 	}
+	defer iter.Stop()
 
 	var instances []models.Instance
 	for {
@@ -150,6 +152,9 @@ func (f *FirestoreStore) GetTemplate(ctx context.Context, id string) (*models.Te
 }
 
 func (f *FirestoreStore) ListTemplates(ctx context.Context, plane models.Plane, page, pageSize int) ([]models.Template, int, error) {
+	if page < 0 || pageSize <= 0 {
+		return nil, 0, fmt.Errorf("valid template pagination required")
+	}
 	var query firestore.Query
 	if plane == "" {
 		query = f.client.Collection("templates").OrderBy("Name", firestore.Asc)
@@ -159,6 +164,7 @@ func (f *FirestoreStore) ListTemplates(ctx context.Context, plane models.Plane, 
 
 	// Get total count (Firestore doesn't have native count, so we fetch all IDs)
 	allIter := query.Documents(ctx)
+	defer allIter.Stop()
 	var all []models.Template
 	for {
 		doc, err := allIter.Next()
@@ -176,7 +182,16 @@ func (f *FirestoreStore) ListTemplates(ctx context.Context, plane models.Plane, 
 		all = append(all, t)
 	}
 
+	sort.SliceStable(all, func(i, j int) bool {
+		if all[i].Name != all[j].Name {
+			return all[i].Name < all[j].Name
+		}
+		return all[i].ID < all[j].ID
+	})
 	total := len(all)
+	if page > total/pageSize {
+		return nil, total, nil
+	}
 	start := page * pageSize
 	if start >= total {
 		return nil, total, nil
@@ -217,6 +232,7 @@ func (f *FirestoreStore) GetAgent(ctx context.Context, clientID string) (*models
 
 func (f *FirestoreStore) ListAgents(ctx context.Context) ([]models.Agent, error) {
 	iter := f.client.Collection("agents").OrderBy("RegisteredAt", firestore.Desc).Documents(ctx)
+	defer iter.Stop()
 	var agents []models.Agent
 	for {
 		doc, err := iter.Next()
@@ -274,6 +290,7 @@ func (f *FirestoreStore) ListHistory(ctx context.Context, instanceID string, lim
 	}
 
 	iter := query.Documents(ctx)
+	defer iter.Stop()
 	var history []models.DeployHistory
 	for {
 		doc, err := iter.Next()
@@ -338,6 +355,7 @@ func (f *FirestoreStore) GetRouteConfig(ctx context.Context, modelID string) (*m
 
 func (f *FirestoreStore) ListRouteConfigs(ctx context.Context) ([]models.LLMRouteConfig, error) {
 	iter := f.client.Collection("route_configs").Documents(ctx)
+	defer iter.Stop()
 	var configs []models.LLMRouteConfig
 	for {
 		doc, err := iter.Next()
@@ -388,6 +406,7 @@ func (f *FirestoreStore) GetProviderConfig(ctx context.Context, provider string)
 
 func (f *FirestoreStore) ListProviderConfigs(ctx context.Context) ([]models.ProviderConfig, error) {
 	iter := f.client.Collection("provider_configs").Documents(ctx)
+	defer iter.Stop()
 	var configs []models.ProviderConfig
 	for {
 		doc, err := iter.Next()
@@ -447,6 +466,7 @@ func (f *FirestoreStore) GetUsageSummary(ctx context.Context, modelID, agentID, 
 
 	query := f.usageQuery(modelID, agentID, cutoff)
 	iter := query.Documents(ctx)
+	defer iter.Stop()
 
 	summary := &models.UsageSummary{ModelID: modelID, AgentID: agentID, Period: period}
 	var totalLatency int64
@@ -504,6 +524,7 @@ func (f *FirestoreStore) ListUsageRecords(ctx context.Context, modelID, agentID 
 	}
 
 	iter := query.Documents(ctx)
+	defer iter.Stop()
 	var records []models.UsageRecord
 
 	for {
@@ -620,6 +641,9 @@ func (f *FirestoreStore) ListDelegations(ctx context.Context, agentID string, li
 }
 
 func (f *FirestoreStore) UpdateDelegation(ctx context.Context, d *models.Delegation) error {
+	if d == nil {
+		return fmt.Errorf("delegation required")
+	}
 	ref := f.client.Collection("delegations").Doc(d.ID)
 	err := f.client.RunTransaction(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
 		snapshot, e := tx.Get(ref)
@@ -633,7 +657,7 @@ func (f *FirestoreStore) UpdateDelegation(ctx context.Context, d *models.Delegat
 		if e = snapshot.DataTo(&previous); e != nil {
 			return e
 		}
-		if e = delegationTransition(&previous, d); e != nil {
+		if e = ValidateDelegationTransition(&previous, d); e != nil {
 			return e
 		}
 		return tx.Set(ref, d)
@@ -755,6 +779,7 @@ func (f *FirestoreStore) ListPolicyDenials(ctx context.Context, limit int) ([]mo
 	}
 
 	iter := query.Documents(ctx)
+	defer iter.Stop()
 	var denials []models.PolicyDenial
 
 	for {
@@ -780,6 +805,7 @@ func (f *FirestoreStore) ListPolicyDenials(ctx context.Context, limit int) ([]mo
 func (f *FirestoreStore) CountDelegations(ctx context.Context) (int64, error) {
 	// Firestore doesn't support COUNT queries in the Go SDK yet, so we count documents
 	iter := f.client.Collection("delegations").Documents(ctx)
+	defer iter.Stop()
 	var count int64
 	for {
 		_, err := iter.Next()
@@ -796,6 +822,7 @@ func (f *FirestoreStore) CountDelegations(ctx context.Context) (int64, error) {
 
 func (f *FirestoreStore) CountPolicyDenials(ctx context.Context) (int64, error) {
 	iter := f.client.Collection("policy_denials").Documents(ctx)
+	defer iter.Stop()
 	var count int64
 	for {
 		_, err := iter.Next()
@@ -849,6 +876,7 @@ func (f *FirestoreStore) GetRoleBinding(ctx context.Context, id string) (*models
 
 func (f *FirestoreStore) ListRoleBindings(ctx context.Context) ([]models.RoleBinding, error) {
 	iter := f.client.Collection("role_bindings").OrderBy("CreatedAt", firestore.Desc).Documents(ctx)
+	defer iter.Stop()
 	var bindings []models.RoleBinding
 	for {
 		doc, err := iter.Next()
@@ -870,6 +898,7 @@ func (f *FirestoreStore) ListRoleBindings(ctx context.Context) ([]models.RoleBin
 
 func (f *FirestoreStore) ListRoleBindingsByGroup(ctx context.Context, group string) ([]models.RoleBinding, error) {
 	iter := f.client.Collection("role_bindings").Where("Group", "==", group).Documents(ctx)
+	defer iter.Stop()
 	var bindings []models.RoleBinding
 	for {
 		doc, err := iter.Next()
@@ -929,6 +958,13 @@ func (f *FirestoreStore) AppendExecutionEvent(ctx context.Context, ev *models.Ex
 		}
 		return false, fmt.Errorf("firestore append execution event: %w", err)
 	}
+	if _, err := f.client.Collection("execution_meta").Doc("last_ingest").Set(
+		ctx,
+		map[string]any{"at": time.Now().UTC()},
+		firestore.MergeAll,
+	); err != nil {
+		return false, fmt.Errorf("firestore update last ingest: %w", err)
+	}
 	return true, nil
 }
 
@@ -973,23 +1009,29 @@ func (f *FirestoreStore) ListExecutionRuns(ctx context.Context, tenantID, agentI
 	if limit <= 0 {
 		limit = 100
 	}
-	q := f.client.Collection("execution_runs").Limit(limit)
+	q := f.client.Collection("execution_runs").OrderBy("StartedAt", firestore.Desc).Limit(limit)
 	if tenantID != "" {
 		q = q.Where("TenantID", "==", tenantID)
 	}
 	if agentID != "" {
 		q = q.Where("AgentID", "==", agentID)
 	}
-	docs, err := q.Documents(ctx).GetAll()
-	if err != nil {
-		return nil, fmt.Errorf("firestore list execution runs: %w", err)
-	}
-	out := make([]models.ExecutionRun, 0, len(docs))
-	for _, d := range docs {
-		run := models.ExecutionRun{}
-		if err := d.DataTo(&run); err == nil {
-			out = append(out, run)
+	iter := q.Documents(ctx)
+	defer iter.Stop()
+	out := make([]models.ExecutionRun, 0)
+	for {
+		doc, err := iter.Next()
+		if err == iterator.Done {
+			break
 		}
+		if err != nil {
+			return nil, fmt.Errorf("firestore list execution runs: %w", err)
+		}
+		var run models.ExecutionRun
+		if err := doc.DataTo(&run); err != nil {
+			return nil, fmt.Errorf("firestore decode execution run: %w", err)
+		}
+		out = append(out, run)
 	}
 	return out, nil
 }
@@ -998,20 +1040,26 @@ func (f *FirestoreStore) ListExecutionEvents(ctx context.Context, runID string, 
 	if limit <= 0 {
 		limit = 1000
 	}
-	docs, err := f.client.Collection("execution_events").Doc(runID).Collection("seq").
+	iter := f.client.Collection("execution_events").Doc(runID).Collection("seq").
 		Where("Seq", ">=", fromSeq).
 		OrderBy("Seq", firestore.Asc).
 		Limit(limit).
-		Documents(ctx).GetAll()
-	if err != nil {
-		return nil, fmt.Errorf("firestore list execution events: %w", err)
-	}
-	out := make([]models.ExecutionEvent, 0, len(docs))
-	for _, d := range docs {
-		ev := models.ExecutionEvent{}
-		if err := d.DataTo(&ev); err == nil {
-			out = append(out, ev)
+		Documents(ctx)
+	defer iter.Stop()
+	out := make([]models.ExecutionEvent, 0)
+	for {
+		doc, err := iter.Next()
+		if err == iterator.Done {
+			break
 		}
+		if err != nil {
+			return nil, fmt.Errorf("firestore list execution events: %w", err)
+		}
+		var ev models.ExecutionEvent
+		if err := doc.DataTo(&ev); err != nil {
+			return nil, fmt.Errorf("firestore decode execution event: %w", err)
+		}
+		out = append(out, ev)
 	}
 	return out, nil
 }
@@ -1066,19 +1114,26 @@ func (f *FirestoreStore) ListOperatorAudit(ctx context.Context, runID string, li
 	if limit <= 0 {
 		limit = 100
 	}
-	docs, err := f.client.Collection("operator_audit").
+	iter := f.client.Collection("operator_audit").
 		Where("RunID", "==", runID).
+		OrderBy("At", firestore.Desc).
 		Limit(limit).
-		Documents(ctx).GetAll()
-	if err != nil {
-		return nil, fmt.Errorf("firestore list operator audit: %w", err)
-	}
-	out := make([]models.OperatorAudit, 0, len(docs))
-	for _, d := range docs {
-		a := models.OperatorAudit{}
-		if err := d.DataTo(&a); err == nil {
-			out = append(out, a)
+		Documents(ctx)
+	defer iter.Stop()
+	out := make([]models.OperatorAudit, 0)
+	for {
+		doc, err := iter.Next()
+		if err == iterator.Done {
+			break
 		}
+		if err != nil {
+			return nil, fmt.Errorf("firestore list operator audit: %w", err)
+		}
+		var a models.OperatorAudit
+		if err := doc.DataTo(&a); err != nil {
+			return nil, fmt.Errorf("firestore decode operator audit: %w", err)
+		}
+		out = append(out, a)
 	}
 	return out, nil
 }
@@ -1087,11 +1142,20 @@ func (f *FirestoreStore) CountInstancesWithRuntime(ctx context.Context, engine m
 	// Firestore aggregation queries; falls back to enumeration when
 	// the aggregate API isn't enabled. Cheap regardless since instances
 	// is a small collection (< 10k rows in any real deployment).
-	docs, err := f.client.Collection("instances").
+	iter := f.client.Collection("instances").
 		Where("Runtime.Engine", "==", string(engine)).
-		Documents(ctx).GetAll()
-	if err != nil {
-		return 0, fmt.Errorf("firestore count instances by runtime: %w", err)
+		Documents(ctx)
+	defer iter.Stop()
+	count := 0
+	for {
+		_, err := iter.Next()
+		if err == iterator.Done {
+			break
+		}
+		if err != nil {
+			return 0, fmt.Errorf("firestore count instances by runtime: %w", err)
+		}
+		count++
 	}
-	return len(docs), nil
+	return count, nil
 }

@@ -1,9 +1,11 @@
 package toolauth
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -414,5 +416,106 @@ func TestDCRRefreshCapabilityIsPinnedToPersistedRegisteredGrantTypes(t *testing.
 	credential.GrantTypes[0] = "changed"
 	if _, e = service.Prepare(ctx, f.connection(), p); e != nil || f.registrations.Load() != 2 {
 		t.Fatal("refresh client was unnecessarily registered again", e, f.registrations.Load())
+	}
+}
+
+type failStatusPutStore struct {
+	resources.Store
+	failKind string
+	failSub  string
+}
+
+func (s *failStatusPutStore) Put(ctx context.Context, in resources.Record, expected uint64) (resources.Record, error) {
+	if in.Kind == s.failKind && strings.Contains(string(in.Spec), s.failSub) {
+		return resources.Record{}, fmt.Errorf("injected put failure")
+	}
+	return s.Store.Put(ctx, in, expected)
+}
+
+func TestOAuthRuntimeNonRefreshableTokensAndPutFailureWarning(t *testing.T) {
+	// 1. Non-refreshable token without refresh_token remains valid within refreshSkew until AccessExpiresAt.
+	f := newRuntimeFixture(t)
+	f.tokenHandler = func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"access_token":"access-norefresh","token_type":"bearer","expires_in":60,"scope":"read"}`)
+	}
+	info := f.authorize(t)
+	f.now = f.now.Add(40 * time.Second) // inside default 30s refreshSkew window before 60s expiry
+	tok, err := f.runtime.AccessToken(context.Background(), f.key, info.GrantID)
+	if err != nil || tok != "access-norefresh" {
+		t.Fatalf("AccessToken inside refreshSkew without refresh_token = (%q, %v), want access-norefresh", tok, err)
+	}
+	if f.calls.Load() != 1 {
+		t.Fatalf("unexpected refresh attempt for non-refreshable token: %d", f.calls.Load())
+	}
+	f.now = f.now.Add(20 * time.Second) // exact AccessExpiresAt
+	if _, err := f.runtime.AccessToken(context.Background(), f.key, info.GrantID); err == nil || !strings.Contains(err.Error(), "reauthorization_required") {
+		t.Fatalf("expired non-refreshable AccessToken = %v, want reauthorization_required", err)
+	}
+
+	// 2. Token with !AllowRefresh remains valid within refreshSkew until AccessExpiresAt.
+	f2 := newRuntimeFixture(t)
+	noRefreshReg := f2.reg
+	noRefreshReg.AllowRefresh = false
+	challenge, e := f2.runtime.Begin(context.Background(), AuthorizationStart{Key: f2.key, Registration: noRefreshReg, RedirectURI: "http://127.0.0.1:4321/callback", Scopes: []string{"read"}})
+	if e != nil {
+		t.Fatal(e)
+	}
+	u, _ := url.Parse(challenge.AuthorizationURL)
+	info2, e := f2.runtime.Complete(context.Background(), f2.key, AuthorizationResponse{FlowID: challenge.FlowID, State: u.Query().Get("state"), Code: "private-code", Issuer: f2.key.Issuer})
+	if e != nil {
+		t.Fatal(e)
+	}
+	f2.now = f2.now.Add(45 * time.Second)
+	tok2, err := f2.runtime.AccessToken(context.Background(), f2.key, info2.GrantID)
+	if err != nil || tok2 != "access-1" {
+		t.Fatalf("AccessToken inside refreshSkew with AllowRefresh=false = (%q, %v), want access-1", tok2, err)
+	}
+	if f2.calls.Load() != 1 {
+		t.Fatalf("unexpected refresh call when AllowRefresh=false: %d", f2.calls.Load())
+	}
+
+	// 3. Failed flow/session Put in Complete/AccessToken logs a structured warning rather than silently discarding.
+	var logBuf bytes.Buffer
+	prevLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	defer slog.SetDefault(prevLogger)
+
+	f3 := newRuntimeFixture(t)
+	failStore := &failStatusPutStore{Store: f3.store, failKind: "tool-oauth-flow", failSub: `"status":"unknown"`}
+	var errRuntime error
+	f3.runtime, errRuntime = NewRuntime(RuntimeConfig{Registration: f3.service, Store: failStore, Vault: f3.vault, Clock: func() time.Time { return f3.now }})
+	if errRuntime != nil {
+		t.Fatal(errRuntime)
+	}
+	f3.tokenHandler = func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		fmt.Fprint(w, `{"error":"invalid_grant"}`)
+	}
+	_, input3 := f3.start(t)
+	if _, err := f3.runtime.Complete(context.Background(), f3.key, input3); err == nil {
+		t.Fatal("expected code exchange error")
+	}
+	if !strings.Contains(logBuf.String(), "toolauth: failed to mark authorization flow unknown") {
+		t.Fatalf("expected slog.Warn for failed flow Put, got: %s", logBuf.String())
+	}
+
+	logBuf.Reset()
+	f4 := newRuntimeFixture(t)
+	failSessStore := &failStatusPutStore{Store: f4.store, failKind: "tool-oauth-session", failSub: `"status":"unknown"`}
+	f4.runtime, errRuntime = NewRuntime(RuntimeConfig{Registration: f4.service, Store: failSessStore, Vault: f4.vault, Clock: func() time.Time { return f4.now }})
+	if errRuntime != nil {
+		t.Fatal(errRuntime)
+	}
+	info4 := f4.authorize(t)
+	f4.now = f4.now.Add(40 * time.Second)
+	f4.tokenHandler = func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		fmt.Fprint(w, `{"error":"invalid_grant"}`)
+	}
+	if _, err := f4.runtime.AccessToken(context.Background(), f4.key, info4.GrantID); err == nil {
+		t.Fatal("expected refresh failure")
+	}
+	if !strings.Contains(logBuf.String(), "toolauth: failed to mark session unknown after refresh error") {
+		t.Fatalf("expected slog.Warn for failed session Put, got: %s", logBuf.String())
 	}
 }

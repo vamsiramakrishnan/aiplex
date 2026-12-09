@@ -403,7 +403,7 @@ func (r *Routing) Validate(n int) error {
 	default:
 		return fieldErr("routing/strategy", "routing.strategy must be priority, weighted or lowest_cost")
 	}
-	if r.DeadlineMS < 0 || time.Duration(r.DeadlineMS)*time.Millisecond > MaxDeadline {
+	if r.DeadlineMS < 0 || r.DeadlineMS > MaxDeadline.Milliseconds() {
 		return fieldErr("routing/deadline_ms", "routing.deadline_ms must be between 1 and %d", MaxDeadline.Milliseconds())
 	}
 	if t := r.Retry; t != nil {
@@ -414,14 +414,14 @@ func (r *Routing) Validate(n int) error {
 			return fieldErr("routing/retry/on", "%v", err)
 		}
 		for name, v := range map[string]int64{"base_backoff_ms": t.BaseBackoffMS, "max_backoff_ms": t.MaxBackoffMS} {
-			if v < 0 || time.Duration(v)*time.Millisecond > MaxBackoff {
+			if v < 0 || v > MaxBackoff.Milliseconds() {
 				return fieldErr("routing/retry/"+name, "routing.retry.%s must be between 1 and %d", name, MaxBackoff.Milliseconds())
 			}
 		}
 		if t.BaseBackoffMS > 0 && t.MaxBackoffMS > 0 && t.BaseBackoffMS > t.MaxBackoffMS {
 			return fieldErr("routing/retry/base_backoff_ms", "routing.retry.base_backoff_ms exceeds max_backoff_ms")
 		}
-		if t.MaxRetryAfterMS < 0 || time.Duration(t.MaxRetryAfterMS)*time.Millisecond > MaxRetryAfterCap {
+		if t.MaxRetryAfterMS < 0 || t.MaxRetryAfterMS > MaxRetryAfterCap.Milliseconds() {
 			return fieldErr("routing/retry/max_retry_after_ms", "routing.retry.max_retry_after_ms must be between 1 and %d", MaxRetryAfterCap.Milliseconds())
 		}
 	}
@@ -439,7 +439,7 @@ func (r *Routing) Validate(n int) error {
 		if b.FailureThreshold < 0 || b.FailureThreshold > MaxBreakerFailures {
 			return fieldErr("routing/breaker/failure_threshold", "routing.breaker.failure_threshold must be between 1 and %d", MaxBreakerFailures)
 		}
-		if b.OpenMS < 0 || time.Duration(b.OpenMS)*time.Millisecond > MaxBreakerOpen {
+		if b.OpenMS < 0 || b.OpenMS > MaxBreakerOpen.Milliseconds() {
 			return fieldErr("routing/breaker/open_ms", "routing.breaker.open_ms must be between 1 and %d", MaxBreakerOpen.Milliseconds())
 		}
 	}

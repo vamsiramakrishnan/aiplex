@@ -60,12 +60,30 @@ func (h *ConnectedHandler) ConfigureSharingAndTrust(ledger usageledger.Store, fe
 		agentplex.WithConnectionAuthorizer(h.authorizeDelegateConnection),
 		agentplex.WithSkillAuthorizer(h.authorizeAgentSkillPin),
 	)
+	opts := h.trustBaseOptions(feedback)
+	h.Trust = trust.NewService(ledger, h.Store, opts...)
+	h.trustWiredWithLedger = ledger != nil
+}
+
+func (h *ConnectedHandler) trustBaseOptions(feedback usageledger.FeedbackStore) []trust.Option {
 	var opts []trust.Option
 	if feedback != nil {
 		opts = append(opts, trust.WithFeedbackStore(feedback))
 	}
-	h.Trust = trust.NewService(ledger, h.Store, opts...)
-	h.trustWiredWithLedger = ledger != nil
+	opts = append(opts, trust.WithOnAutoQuarantine(func(_ context.Context, target trust.Target, verdict trust.Verdict) {
+		if h == nil || h.Alerts == nil {
+			return
+		}
+		reason := verdict.Reason
+		if reason == "" {
+			reason = verdict.Summary.QuarantineReason
+		}
+		if reason == "" {
+			reason = "auto-quarantined"
+		}
+		emitTrustQuarantinedAlert(h.Alerts, target.TenantID, target.Plane, target.ResourceID, target.TargetDigest, reason)
+	}))
+	return opts
 }
 
 func (h *ConnectedHandler) skillsPlexService() *skillsplex.Service {
@@ -115,11 +133,7 @@ func (h *ConnectedHandler) trustService() *trust.Service {
 	if h.Ledger != nil {
 		ledger = h.Ledger.Store()
 	}
-	var opts []trust.Option
-	if h.feedbackStore != nil {
-		opts = append(opts, trust.WithFeedbackStore(h.feedbackStore))
-	}
-	return trust.NewService(ledger, h.Store, opts...)
+	return trust.NewService(ledger, h.Store, h.trustBaseOptions(h.feedbackStore)...)
 }
 
 func (h *ConnectedHandler) ensureTrustLedger() *trust.Service {
@@ -133,11 +147,7 @@ func (h *ConnectedHandler) ensureTrustLedger() *trust.Service {
 	if h.Ledger != nil {
 		ledger = h.Ledger.Store()
 	}
-	var opts []trust.Option
-	if h.feedbackStore != nil {
-		opts = append(opts, trust.WithFeedbackStore(h.feedbackStore))
-	}
-	return trust.NewService(ledger, h.Store, opts...)
+	return trust.NewService(ledger, h.Store, h.trustBaseOptions(h.feedbackStore)...)
 }
 
 func (h *ConnectedHandler) trustHasLedger() bool {

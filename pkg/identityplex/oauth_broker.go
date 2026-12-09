@@ -966,8 +966,10 @@ type OAuthBroker struct {
 	refreshLead   time.Duration
 	allowLoopback bool
 
-	locksMu sync.Mutex
-	locks   map[string]*keyedMutex
+	locksMu   sync.Mutex
+	locks     map[string]*keyedMutex
+	clientsMu sync.Mutex
+	clients   map[string]*http.Client
 }
 
 // NewOAuthBroker validates cfg and builds a fail-closed OAuthBroker.
@@ -1020,7 +1022,21 @@ func NewOAuthBroker(cfg OAuthBrokerConfig) (*OAuthBroker, error) {
 		refreshLead:   lead,
 		allowLoopback: cfg.AllowLoopback,
 		locks:         make(map[string]*keyedMutex),
+		clients:       make(map[string]*http.Client),
 	}, nil
+}
+
+// Close closes idle connections on pooled endpointpolicy HTTP clients.
+func (b *OAuthBroker) Close() {
+	if b == nil {
+		return
+	}
+	b.clientsMu.Lock()
+	for orig, c := range b.clients {
+		c.CloseIdleConnections()
+		delete(b.clients, orig)
+	}
+	b.clientsMu.Unlock()
 }
 
 func (b *OAuthBroker) now() time.Time {
@@ -1266,10 +1282,14 @@ func (b *OAuthBroker) AccessToken(ctx context.Context, tenant, principalID strin
 	if !exists {
 		return "", ErrDelegatedOAuthRequired
 	}
-	if b.now().Add(b.refreshLead).Before(sess.ExpiresAt) && sess.AccessToken != "" {
+	now := b.now()
+	if now.Add(b.refreshLead).Before(sess.ExpiresAt) && sess.AccessToken != "" {
 		return sess.AccessToken, nil
 	}
 	if sess.RefreshToken == "" {
+		if now.Before(sess.ExpiresAt) && sess.AccessToken != "" {
+			return sess.AccessToken, nil
+		}
 		return "", ErrDelegatedOAuthRequired
 	}
 
@@ -1286,10 +1306,14 @@ func (b *OAuthBroker) AccessToken(ctx context.Context, tenant, principalID strin
 	if !exists {
 		return "", ErrDelegatedOAuthRequired
 	}
-	if b.now().Add(b.refreshLead).Before(sess.ExpiresAt) && sess.AccessToken != "" {
+	now = b.now()
+	if now.Add(b.refreshLead).Before(sess.ExpiresAt) && sess.AccessToken != "" {
 		return sess.AccessToken, nil
 	}
 	if sess.RefreshToken == "" {
+		if now.Before(sess.ExpiresAt) && sess.AccessToken != "" {
+			return sess.AccessToken, nil
+		}
 		return "", ErrDelegatedOAuthRequired
 	}
 
@@ -1312,7 +1336,7 @@ func (b *OAuthBroker) AccessToken(ctx context.Context, tenant, principalID strin
 		return "", err
 	}
 
-	now := b.now()
+	now = b.now()
 	sess.AccessToken = tok.accessToken
 	if tok.refreshToken != "" {
 		sess.RefreshToken = tok.refreshToken
@@ -1438,23 +1462,47 @@ func (b *OAuthBroker) attachClientSecret(ctx context.Context, tenant string, pro
 	return nil
 }
 
-func (b *OAuthBroker) clientForEndpoint(endpoint string) (*http.Client, error) {
+const maxBrokerPooledClients = 256
+
+func (b *OAuthBroker) clientForEndpoint(endpoint string) (*http.Client, func(), error) {
 	if b.httpClient != nil {
-		return b.httpClient, nil
+		return b.httpClient, func() {}, nil
 	}
 	orig, err := toolcredential.Origin(endpoint)
 	if err != nil {
-		return nil, fmt.Errorf("invalid OAuth endpoint origin")
+		return nil, func() {}, fmt.Errorf("invalid OAuth endpoint origin")
 	}
+	b.clientsMu.Lock()
+	if c, ok := b.clients[orig]; ok {
+		b.clientsMu.Unlock()
+		return c, func() {}, nil
+	}
+	b.clientsMu.Unlock()
+
 	client, err := endpointpolicy.NewClient(endpointpolicy.Config{
 		AllowedOrigins: []string{orig},
 		AllowLoopback:  b.allowLoopback,
 		Timeout:        15 * time.Second,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("OAuth endpoint rejected by outbound policy")
+		return nil, func() {}, fmt.Errorf("OAuth endpoint rejected by outbound policy")
 	}
-	return client, nil
+	b.clientsMu.Lock()
+	if b.clients == nil {
+		b.clients = make(map[string]*http.Client)
+	}
+	if existing, ok := b.clients[orig]; ok {
+		b.clientsMu.Unlock()
+		client.CloseIdleConnections()
+		return existing, func() {}, nil
+	}
+	if len(b.clients) >= maxBrokerPooledClients {
+		b.clientsMu.Unlock()
+		return client, client.CloseIdleConnections, nil
+	}
+	b.clients[orig] = client
+	b.clientsMu.Unlock()
+	return client, func() {}, nil
 }
 
 type parsedTokenResponse struct {
@@ -1466,10 +1514,11 @@ type parsedTokenResponse struct {
 }
 
 func (b *OAuthBroker) postTokenForm(ctx context.Context, endpoint string, form url.Values) (parsedTokenResponse, int, string, error) {
-	client, err := b.clientForEndpoint(endpoint)
+	client, cleanup, err := b.clientForEndpoint(endpoint)
 	if err != nil {
 		return parsedTokenResponse{}, 0, "", err
 	}
+	defer cleanup()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
 		return parsedTokenResponse{}, 0, "", fmt.Errorf("could not construct token request")
@@ -1552,10 +1601,11 @@ func (b *OAuthBroker) postTokenForm(ctx context.Context, endpoint string, form u
 }
 
 func (b *OAuthBroker) postRevocation(ctx context.Context, tenant string, profile OAuthProfile, token string) error {
-	client, err := b.clientForEndpoint(profile.RevocationEndpoint)
+	client, cleanup, err := b.clientForEndpoint(profile.RevocationEndpoint)
 	if err != nil {
 		return err
 	}
+	defer cleanup()
 	form := url.Values{
 		"token":     {token},
 		"client_id": {profile.ClientID},

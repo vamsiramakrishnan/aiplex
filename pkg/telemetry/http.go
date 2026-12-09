@@ -138,6 +138,12 @@ func (t injectingTransport) RoundTrip(req *http.Request) (*http.Response, error)
 	return t.base.RoundTrip(out)
 }
 
+func (t injectingTransport) CloseIdleConnections() {
+	if c, ok := t.base.(interface{ CloseIdleConnections() }); ok {
+		c.CloseIdleConnections()
+	}
+}
+
 // statusWriter records the response status without changing the response.
 // It forwards flushing, hijacking and unwrapping.
 type statusWriter struct {

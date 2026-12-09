@@ -380,22 +380,39 @@ func (s *Service) ClearQuarantine(ctx context.Context, caller sharing.Caller, pl
 		return QuarantineRecord{}, err
 	}
 	if digest == "" {
-		// Also clear any active per-digest quarantines for this (plane, resourceID).
-		if allQ, lErr := s.resources.List(ctx, caller.TenantID, KindTrustQuarantine); lErr == nil {
-			for _, rec := range allQ {
-				var existing QuarantineRecord
-				if json.Unmarshal(rec.Spec, &existing) == nil &&
-					existing.Plane == plane &&
-					existing.ResourceID == resourceID &&
-					existing.Digest != "" &&
-					existing.Active {
-					dDen, dNeg, wErr := watermarkForDigest(existing.Digest)
-					if wErr == nil {
-						_, _ = writeClear(existing.Digest, dDen, dNeg)
-					}
-				}
-			}
+		if cErr := s.clearPerDigestQuarantines(ctx, caller.TenantID, plane, resourceID, watermarkForDigest, writeClear); cErr != nil {
+			return QuarantineRecord{}, cErr
 		}
 	}
 	return q, nil
+}
+
+func (s *Service) clearPerDigestQuarantines(
+	ctx context.Context,
+	tenantID, plane, resourceID string,
+	watermarkForDigest func(string) (int64, int64, error),
+	writeClear func(string, int64, int64) (QuarantineRecord, error),
+) error {
+	allQ, lErr := s.resources.List(ctx, tenantID, KindTrustQuarantine)
+	if lErr != nil {
+		return lErr
+	}
+	for _, rec := range allQ {
+		var existing QuarantineRecord
+		if json.Unmarshal(rec.Spec, &existing) != nil ||
+			existing.Plane != plane ||
+			existing.ResourceID != resourceID ||
+			existing.Digest == "" ||
+			!existing.Active {
+			continue
+		}
+		dDen, dNeg, wErr := watermarkForDigest(existing.Digest)
+		if wErr != nil {
+			return wErr
+		}
+		if _, wErr := writeClear(existing.Digest, dDen, dNeg); wErr != nil {
+			return wErr
+		}
+	}
+	return nil
 }

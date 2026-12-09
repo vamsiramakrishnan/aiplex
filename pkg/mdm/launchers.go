@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/vamsiramakrishnan/aiplex/internal/harness/fragment"
+	fragment "github.com/vamsiramakrishnan/aiplex/pkg/harnessfragment"
 )
 
 var hostnameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]*$`)

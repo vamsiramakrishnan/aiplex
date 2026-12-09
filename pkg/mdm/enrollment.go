@@ -18,7 +18,7 @@ import (
 	"strings"
 
 	"github.com/gofrs/flock"
-	"github.com/vamsiramakrishnan/aiplex/internal/cliconfig"
+	"github.com/vamsiramakrishnan/aiplex/pkg/cliconfig"
 )
 
 // Enrollment is the self-contained, versioned system-file payload delivered by

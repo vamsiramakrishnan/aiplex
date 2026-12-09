@@ -108,7 +108,10 @@ func (t *sqlQuotaTx) fail(err error) error {
 
 func (t *sqlQuotaTx) checkOpen() error {
 	if t.closed {
-		return t.fail(quotaplex.ErrTransactionClosed)
+		return quotaplex.ErrTransactionClosed
+	}
+	if t.abortErr != nil {
+		return t.abortErr
 	}
 	if err := t.ctx.Err(); err != nil {
 		return t.fail(err)
@@ -328,13 +331,14 @@ func (t *sqlQuotaTx) Delete(kind, id string) error {
 	if err := quotaplex.ValidateStoreCoordinate(t.tenant, kind, id); err != nil {
 		return t.fail(err)
 	}
-	k := quotaplex.Key{Kind: kind, ID: id}
-	if _, already := t.staged[k]; !already {
-		if _, cached := t.readCache[k]; !cached && t.totalTouched()+1 > quotaplex.MaxTransactionRecords {
-			return t.fail(quotaplex.ErrTransactionLimit)
-		}
+	_, exists, err := t.loadRaw(kind, id)
+	if err != nil {
+		return err
 	}
-	t.staged[k] = quotaStage{deleted: true}
+	if !exists {
+		return quotaplex.ErrNotFound
+	}
+	t.staged[quotaplex.Key{Kind: kind, ID: id}] = quotaStage{deleted: true}
 	return nil
 }
 

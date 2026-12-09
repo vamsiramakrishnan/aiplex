@@ -451,3 +451,61 @@ func TestResultsCarryPolicyRevision(t *testing.T) {
 		t.Errorf("unknown revision: %+v", out.Results)
 	}
 }
+
+func TestPresidioAndLLMGuardDenyAndEmptyAnonymizer(t *testing.T) {
+	multiPartContent, err := ExtractRequest(FormatOpenAIChat, []byte(`{"messages":[{"role":"user","content":"part zero"},{"role":"user","content":"part one"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Presidio: first part denies, second part fails -> must still Deny under FailOpen: true.
+	var presidioCalls atomic.Int32
+	presidioSrv := sidecarServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if presidioCalls.Add(1) == 1 {
+			answer(200, `[{"entity_type":"EMAIL_ADDRESS","start":0,"end":4,"score":0.9}]`)(w, r)
+			return
+		}
+		answer(500, `{"error":"boom"}`)(w, r)
+	})
+	presidioHook := httpHook(presidioSrv.URL, func(c *HTTPConfig) {
+		c.Format = SidecarPresidio
+		c.FailOpen = true
+		c.Presidio = &PresidioConfig{Action: ActionDeny}
+	})
+	out := Run(context.Background(), Runtime{Client: presidioSrv.Client()}, presidioHook, Meta{}, PhaseRequest, multiPartContent, nil)
+	if !out.Refused() || out.Action != Deny || out.Code != CodeDenied || out.Results[0].Rules[0].ID != "email_address" {
+		t.Fatalf("presidio fail_open overwrote deny: %+v", out)
+	}
+
+	// 2. Presidio Anonymizer: {} or {"text":null} must fail closed instead of blanking text to "".
+	for _, body := range []string{`{}`, `{"text":null}`} {
+		analyzeSrv := sidecarServer(t, answer(200, `[{"entity_type":"PERSON","start":0,"end":4,"score":0.9}]`))
+		anonSrv := sidecarServer(t, answer(200, body))
+		hook := httpHook(analyzeSrv.URL, func(c *HTTPConfig) {
+			c.Format = SidecarPresidio
+			c.Presidio = &PresidioConfig{AnonymizerEndpoint: anonSrv.URL}
+		})
+		res := run(t, Runtime{Client: analyzeSrv.Client()}, hook, PhaseRequest, "Jane called")
+		if !res.Refused() || res.Code != CodeUnavailable || res.Results[0].Decision != usageledger.HookError {
+			t.Fatalf("presidio anonymizer %s should fail closed, got: %+v", body, res)
+		}
+	}
+
+	// 3. LLMGuard: first part is_valid=false, second part fails -> must still Deny under FailOpen: true.
+	var guardCalls atomic.Int32
+	guardSrv := sidecarServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if guardCalls.Add(1) == 1 {
+			answer(200, `{"is_valid":false,"scanners":{"Toxicity":0.95}}`)(w, r)
+			return
+		}
+		answer(500, `{"error":"boom"}`)(w, r)
+	})
+	guardHook := httpHook(guardSrv.URL, func(c *HTTPConfig) {
+		c.Format = SidecarLLMGuard
+		c.FailOpen = true
+	})
+	out = Run(context.Background(), Runtime{Client: guardSrv.Client()}, guardHook, Meta{}, PhaseRequest, multiPartContent, nil)
+	if !out.Refused() || out.Action != Deny || out.Code != CodeDenied || out.Results[0].Rules[0].ID != "toxicity" {
+		t.Fatalf("llm_guard fail_open overwrote deny: %+v", out)
+	}
+}

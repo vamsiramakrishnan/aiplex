@@ -95,3 +95,24 @@ func TestPlainHTTPOriginNeedsAllLoopbackAnswers(t *testing.T) {
 		}
 	}
 }
+
+type closeIdleSpyRT struct {
+	closed bool
+}
+
+func (s *closeIdleSpyRT) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, nil
+}
+
+func (s *closeIdleSpyRT) CloseIdleConnections() {
+	s.closed = true
+}
+
+func TestTransportForwardsCloseIdleConnections(t *testing.T) {
+	spy := &closeIdleSpyRT{}
+	c := &http.Client{Transport: transport{next: spy}}
+	c.CloseIdleConnections()
+	if !spy.closed {
+		t.Fatal("endpointpolicy.transport did not forward CloseIdleConnections")
+	}
+}

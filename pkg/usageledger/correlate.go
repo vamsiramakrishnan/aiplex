@@ -111,13 +111,13 @@ type managedEntry struct{ used bool }
 // ManagedKeys indexes managed records by correlation key. The nil value
 // correlates nothing.
 type ManagedKeys struct {
-	exact map[string]*managedEntry
+	exact map[string][]*managedEntry
 	trace map[string][]*managedEntry
 }
 
 // NewManagedKeys returns an empty index.
 func NewManagedKeys() *ManagedKeys {
-	return &ManagedKeys{exact: map[string]*managedEntry{}, trace: map[string][]*managedEntry{}}
+	return &ManagedKeys{exact: map[string][]*managedEntry{}, trace: map[string][]*managedEntry{}}
 }
 
 // AddManaged records a managed record's keys.
@@ -127,27 +127,40 @@ func (m *ManagedKeys) AddManaged(r Record) {
 	}
 	entry := &managedEntry{}
 	for _, k := range exactKeys(r) {
-		if _, taken := m.exact[k]; !taken {
-			m.exact[k] = entry
-		}
+		m.exact[k] = append(m.exact[k], entry)
 	}
 	if k := traceKey(r); k != "" {
 		m.trace[k] = append(m.trace[k], entry)
 	}
 }
 
-// Correlates reports whether a reported record describes a request that has a
-// managed record in the same plane. An exact key matches the record it names;
-// the trace fallback uses up one not yet matched managed record of the trace.
-func (m *ManagedKeys) Correlates(r Record) bool {
+// CorrelatesExact matches r against an unused managed record sharing one of r's
+// exact correlation keys and consumes that managed record on a hit.
+func (m *ManagedKeys) CorrelatesExact(r Record) bool {
 	if m == nil || r.Source != SourceReported {
 		return false
 	}
 	for _, k := range exactKeys(r) {
-		if entry, ok := m.exact[k]; ok {
-			entry.used = true
-			return true
+		entries := m.exact[k]
+		if len(entries) == 0 {
+			continue
 		}
+		for _, entry := range entries {
+			if !entry.used {
+				entry.used = true
+				return true
+			}
+		}
+		return true
+	}
+	return false
+}
+
+// CorrelatesTrace matches r against an unused managed record sharing r's trace
+// key and consumes that managed record on a hit.
+func (m *ManagedKeys) CorrelatesTrace(r Record) bool {
+	if m == nil || r.Source != SourceReported {
+		return false
 	}
 	if k := traceKey(r); k != "" {
 		for _, entry := range m.trace[k] {
@@ -158,6 +171,13 @@ func (m *ManagedKeys) Correlates(r Record) bool {
 		}
 	}
 	return false
+}
+
+// Correlates reports whether a reported record describes a request that has a
+// managed record in the same plane. An exact key matches an unused record it
+// names; the trace fallback uses up one not yet matched managed record of the trace.
+func (m *ManagedKeys) Correlates(r Record) bool {
+	return m.CorrelatesExact(r) || m.CorrelatesTrace(r)
 }
 
 // ManagedTraceEvidence indexes authoritative managed records by verified principal

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"regexp"
 	"slices"
@@ -457,7 +458,9 @@ func (s *Store) releaseSource(ctx context.Context, tenant, key, id string) {
 	if json.Unmarshal(rec.Spec, &idx) != nil || idx.ProviderID != id {
 		return
 	}
-	_ = s.resources.Delete(ctx, tenant, SourceIndexKind, key, rec.Revision)
+	if err := s.resources.Delete(ctx, tenant, SourceIndexKind, key, rec.Revision); err != nil {
+		slog.Warn("userfederation: release stale source index", "tenant", tenant, "key", key, "provider_id", id, "err", err)
+	}
 }
 
 // Put creates (expected=0) or replaces (expected=current revision) a provider,

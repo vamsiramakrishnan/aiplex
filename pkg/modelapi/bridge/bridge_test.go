@@ -232,7 +232,16 @@ func TestOpenAIChatToAnthropicRequestTranslationAndSecurity(t *testing.T) {
 		t.Fatalf("unexpected stop_sequences: %+v", doc["stop_sequences"])
 	}
 
-	// Verify effort mapping for low/medium/high/minimal and default max_tokens.
+	// Verify effort mapping for none/low/medium/high/minimal and default max_tokens.
+	noneOut, _, err := bridge.TranslateRequest(bridge.OpenAIChatToAnthropic, "claude-opus-4-6", false, []byte(`{"messages":[{"role":"user","content":"hi"}],"reasoning_effort":"none"}`))
+	if err != nil {
+		t.Fatalf("effort none: %v", err)
+	}
+	var noneDoc map[string]any
+	_ = json.Unmarshal(noneOut, &noneDoc)
+	if th, _ := noneDoc["thinking"].(map[string]any); th["type"] != "disabled" {
+		t.Fatalf("effort none thinking = %+v, want disabled", th)
+	}
 	for effort, want := range map[string]string{"minimal": "low", "low": "low", "medium": "medium", "high": "high"} {
 		r := `{"messages":[{"role":"user","content":"hi"}],"reasoning_effort":"` + effort + `"}`
 		o, _, err := bridge.TranslateRequest(bridge.OpenAIChatToAnthropic, "claude-opus-4-6", false, []byte(r))
@@ -249,7 +258,6 @@ func TestOpenAIChatToAnthropicRequestTranslationAndSecurity(t *testing.T) {
 
 	// Fail-closed cases.
 	for _, bad := range []string{
-		`{"messages":[{"role":"user","content":"hi"}],"reasoning_effort":"none"}`,
 		`{"messages":[{"role":"user","content":"hi"}],"reasoning_effort":"bogus"}`,
 		`{"messages":[{"role":"user","content":"hi"}],"max_tokens":100,"max_completion_tokens":200}`,
 		`{"messages":[{"role":"user","content":"hi"}],"max_tokens":0}`,

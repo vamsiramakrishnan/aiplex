@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -334,9 +335,7 @@ func (r *Runtime) Complete(ctx context.Context, key SessionKey, in Authorization
 	}
 	fail := func(code string) (SessionInfo, error) {
 		flow.Status = "unknown"
-		bounded, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
-		_, _ = r.store.Put(bounded, encodeResource(key.Owner.TenantID, "tool-oauth-flow", in.FlowID, flow), claimed.Revision)
+		r.updateFlowStatus(ctx, key.Owner.TenantID, in.FlowID, flow, claimed.Revision, "toolauth: failed to mark authorization flow unknown")
 		return SessionInfo{}, runtimeError(code)
 	}
 	fields := url.Values{"grant_type": {"authorization_code"}, "code": {in.Code}, "redirect_uri": {flow.RedirectURI}, "code_verifier": {secrets.Verifier}, "resource": {key.Resource}}
@@ -358,12 +357,19 @@ func (r *Runtime) Complete(ctx context.Context, key SessionKey, in Authorization
 	}
 	flow.Status = "complete"
 	flow.SecretRef = ""
+	r.updateFlowStatus(ctx, key.Owner.TenantID, in.FlowID, flow, claimed.Revision, "toolauth: failed to mark authorization flow complete")
 	bounded, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	_, _ = r.store.Put(bounded, encodeResource(key.Owner.TenantID, "tool-oauth-flow", in.FlowID, flow), claimed.Revision)
 	_ = r.vault.Destroy(bounded, claimedSecretRef(rec))
 	_ = r.cleanupSession(bounded, key)
 	return session.SessionInfo, nil
+}
+func (r *Runtime) updateFlowStatus(ctx context.Context, tenantID, flowID string, flow authorizationRecord, rev uint64, warnMsg string) {
+	bounded, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if _, perr := r.store.Put(bounded, encodeResource(tenantID, "tool-oauth-flow", flowID, flow), rev); perr != nil {
+		slog.Warn(warnMsg, "tenant_id", tenantID, "flow_id", flowID, "error", perr)
+	}
 }
 func claimedSecretRef(rec resources.Record) string {
 	var f authorizationRecord
@@ -412,13 +418,20 @@ func (r *Runtime) AccessToken(ctx context.Context, key SessionKey, grant string)
 	if e != nil {
 		return "", runtimeError("session_secret_unavailable")
 	}
-	if r.clock().Add(r.refreshSkew).Before(s.AccessExpiresAt) {
+	now := r.clock()
+	if now.Add(r.refreshSkew).Before(s.AccessExpiresAt) {
 		if secret.AccessToken == "" {
 			return "", runtimeError("session_secret_unavailable")
 		}
 		return secret.AccessToken, nil
 	}
 	if secret.RefreshToken == "" || !s.Registration.AllowRefresh {
+		if now.Before(s.AccessExpiresAt) {
+			if secret.AccessToken == "" {
+				return "", runtimeError("session_secret_unavailable")
+			}
+			return secret.AccessToken, nil
+		}
 		return "", runtimeError("reauthorization_required")
 	}
 	// Persist the one-shot refresh claim before using a rotating refresh token.
@@ -432,7 +445,9 @@ func (r *Runtime) AccessToken(ctx context.Context, key SessionKey, grant string)
 		s.Status = "unknown"
 		bounded, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		_, _ = r.store.Put(bounded, encodeResource(key.Owner.TenantID, "tool-oauth-session", sessionID(key), s), claimed.Revision)
+		if _, perr := r.store.Put(bounded, encodeResource(key.Owner.TenantID, "tool-oauth-session", sessionID(key), s), claimed.Revision); perr != nil {
+			slog.Warn("toolauth: failed to mark session unknown after refresh error", "tenant_id", key.Owner.TenantID, "session_id", sessionID(key), "error", perr)
+		}
 		return "", runtimeError(code)
 	}
 	token, e := r.exchange(ctx, s.Registration, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {secret.RefreshToken}, "resource": {key.Resource}}, s.Scopes, secret.RefreshToken)

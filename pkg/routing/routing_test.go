@@ -1,6 +1,7 @@
 package routing
 
 import (
+	"math"
 	"math/big"
 	"net/http"
 	"strings"
@@ -75,6 +76,27 @@ func TestValidate(t *testing.T) {
 	}
 	if (&Cache{TTL: "10m"}).EffectiveScope() != CacheScopePrincipal {
 		t.Error("cache scope defaults to principal")
+	}
+}
+
+func TestValidateMillisecondOverflow(t *testing.T) {
+	overflowHalf := math.MaxInt64/int64(time.Millisecond) + 1
+	for _, ms := range []int64{overflowHalf, math.MaxInt64} {
+		cases := []struct {
+			name string
+			r    *Routing
+		}{
+			{name: "deadline_ms", r: &Routing{DeadlineMS: ms}},
+			{name: "base_backoff_ms", r: &Routing{Retry: &Retry{BaseBackoffMS: ms, MaxBackoffMS: ms}}},
+			{name: "max_backoff_ms", r: &Routing{Retry: &Retry{MaxBackoffMS: ms}}},
+			{name: "max_retry_after_ms", r: &Routing{Retry: &Retry{MaxRetryAfterMS: ms}}},
+			{name: "open_ms", r: &Routing{Breaker: &Breaker{OpenMS: ms}}},
+		}
+		for _, tc := range cases {
+			if err := tc.r.Validate(2); err == nil {
+				t.Errorf("%s=%d bypassed millisecond validation", tc.name, ms)
+			}
+		}
 	}
 }
 

@@ -638,19 +638,10 @@ func Summarize(ctx context.Context, store Store, tenant string, q SummaryQuery) 
 		return out
 	}
 	result, err := Walk(ctx, store, tenant, Query{Filter: q.Filter}, summaryWalkLimits(), func(ctx context.Context, records []Record) error {
-		kept := make([]Record, 0, len(records))
-		for _, r := range records {
-			if budgetManaged && !IsAuthoritativeManagedSource(r.Source) {
-				continue
-			}
-			if runCorrelation && managed.Correlates(r) {
-				excluded++
-				continue
-			}
-			if r.Source == SourceReported {
-				sawReported = true
-			}
-			kept = append(kept, r)
+		kept, pageExcluded, pageReported := correlateSummaryPage(records, budgetManaged, runCorrelation, managed)
+		excluded += pageExcluded
+		if pageReported {
+			sawReported = true
 		}
 		var latest map[string]Feedback
 		if q.Feedback != nil && len(kept) > 0 {
@@ -686,6 +677,36 @@ func Summarize(ctx context.Context, store Store, tenant string, q SummaryQuery) 
 	return out, nil
 }
 
+func correlateSummaryPage(records []Record, budgetManaged, runCorrelation bool, managed *ManagedKeys) (kept []Record, excluded int64, sawReported bool) {
+	var exactMatched []bool
+	if runCorrelation {
+		exactMatched = make([]bool, len(records))
+		for i, r := range records {
+			if budgetManaged && !IsAuthoritativeManagedSource(r.Source) {
+				continue
+			}
+			if managed.CorrelatesExact(r) {
+				exactMatched[i] = true
+			}
+		}
+	}
+	kept = make([]Record, 0, len(records))
+	for i, r := range records {
+		if budgetManaged && !IsAuthoritativeManagedSource(r.Source) {
+			continue
+		}
+		if runCorrelation && (exactMatched[i] || managed.CorrelatesTrace(r)) {
+			excluded++
+			continue
+		}
+		if r.Source == SourceReported {
+			sawReported = true
+		}
+		kept = append(kept, r)
+	}
+	return kept, excluded, sawReported
+}
+
 // ceilRat rounds a nonnegative rational up to an integer.
 func ceilRat(r *big.Rat) *big.Int {
 	whole, rem := new(big.Int).QuoRem(r.Num(), r.Denom(), new(big.Int))
@@ -703,7 +724,12 @@ const correlationWindow = time.Hour
 // (managed and egress_callout) in the summary's window and visibility.
 func managedKeys(ctx context.Context, store Store, tenant string, f Filter) (*ManagedKeys, pagination.Result, error) {
 	keys := NewManagedKeys()
-	scan := Filter{Sources: []string{SourceManaged, SourceEgressCallout}, Visibility: f.Visibility}
+	scan := Filter{
+		Sources:     []string{SourceManaged, SourceEgressCallout},
+		Plane:       f.Plane,
+		PrincipalID: f.PrincipalID,
+		Visibility:  f.Visibility,
+	}
 	if !f.Since.IsZero() {
 		scan.Since = f.Since.Add(-correlationWindow)
 	}

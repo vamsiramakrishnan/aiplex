@@ -15,7 +15,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/vamsiramakrishnan/aiplex/internal/cliconfig"
+	"github.com/vamsiramakrishnan/aiplex/pkg/cliconfig"
 )
 
 const (

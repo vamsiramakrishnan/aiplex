@@ -625,6 +625,27 @@ func pruneRolling(state *budgetRecord, limit BudgetLimit, now time.Time) error {
 	}
 	state.Consumed = sum
 	state.Window = currentWindow
+	effectiveLimit := limit.Limit
+	if effectiveLimit <= 0 {
+		effectiveLimit = state.Limit
+	}
+	if len(state.Crossed) > 0 {
+		keptCrossed := make([]ThresholdCross, 0, len(state.Crossed))
+		for _, c := range state.Crossed {
+			if c.At.Before(currentWindow.Start) {
+				continue
+			}
+			if effectiveLimit > 0 {
+				lhs := new(big.Int).Mul(big.NewInt(state.Consumed), big.NewInt(100))
+				rhs := new(big.Int).Mul(big.NewInt(effectiveLimit), big.NewInt(int64(c.Percent)))
+				if lhs.Cmp(rhs) < 0 {
+					continue
+				}
+			}
+			keptCrossed = append(keptCrossed, c)
+		}
+		state.Crossed = keptCrossed
+	}
 	return nil
 }
 
@@ -827,14 +848,18 @@ func (e *Engine) BudgetBalance(ctx context.Context, tenant, key string) (BudgetB
 	if record.PeriodKind == "rolling" || record.RollingDuration > 0 {
 		if record.RollingDuration > 0 {
 			p := Period{Kind: "rolling", Duration: record.RollingDuration, Granularity: record.RollingGranularity}
-			if err := pruneRolling(&record, BudgetLimit{Key: record.Key, RuleID: record.RuleID, Period: &p}, e.clock().UTC()); err != nil {
+			if err := pruneRolling(&record, BudgetLimit{Key: record.Key, RuleID: record.RuleID, Period: &p, Limit: record.Limit}, e.clock().UTC()); err != nil {
 				return BudgetBalance{}, err
 			}
 		} else {
 			for _, rule := range e.policy.policy.Budgets {
 				if rule.Period.Kind == "rolling" && ("budget:"+rule.ID == record.RuleID || rule.ID == record.RuleID) {
 					p := rule.Period
-					if err := pruneRolling(&record, BudgetLimit{Key: record.Key, RuleID: record.RuleID, Period: &p}, e.clock().UTC()); err != nil {
+					limitVal := record.Limit
+					if limitVal <= 0 {
+						limitVal = rule.Limit
+					}
+					if err := pruneRolling(&record, BudgetLimit{Key: record.Key, RuleID: record.RuleID, Period: &p, Limit: limitVal}, e.clock().UTC()); err != nil {
 						return BudgetBalance{}, err
 					}
 					break

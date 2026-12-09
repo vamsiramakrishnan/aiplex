@@ -5,7 +5,7 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/vamsiramakrishnan/aiplex/internal/harness/fragment"
+	fragment "github.com/vamsiramakrishnan/aiplex/pkg/harnessfragment"
 )
 
 func renderCodex(p *Plan, r Registration, d Destination) error {

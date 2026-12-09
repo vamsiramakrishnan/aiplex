@@ -55,10 +55,15 @@ func sortSkillInvocations(v []models.SkillInvocation) {
 	})
 }
 
-// Check while holding the memory lock or a Firestore read/write transaction.
-// A second completion must not overwrite the first completion's timestamp,
-// result or duration. Reported identities and trace topology are immutable.
-func delegationTransition(previous, next *models.Delegation) error {
+// ValidateDelegationTransition checks whether transitioning a delegation from
+// previous to next preserves immutable fields and valid state progression.
+// Check while holding the memory lock, a Firestore read/write transaction, or
+// a serializable SQL write transaction. A second completion must not overwrite
+// the first completion's timestamp, result, or duration.
+func ValidateDelegationTransition(previous, next *models.Delegation) error {
+	if previous == nil || next == nil {
+		return ErrConflict
+	}
 	if previous.Status == "completed" || previous.Status == "failed" {
 		return ErrConflict
 	}

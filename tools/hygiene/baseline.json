@@ -1,5 +1,5 @@
 {
-  "test_sleeps": 29,
-  "swallowed_store_errors": 11,
+  "test_sleeps": 28,
+  "swallowed_store_errors": 6,
   "swallowed_finish_errors": 0
 }

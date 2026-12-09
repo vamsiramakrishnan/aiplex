@@ -585,7 +585,7 @@ func TestTaskOwnershipStoresContractAndConcurrency(t *testing.T) {
 	})
 }
 
-func TestMemoryTaskStoreBoundsPurgeAndCrossTenantBindRejection(t *testing.T) {
+func TestMemoryTaskStoreBoundsPurgeAndCrossTenantIsolation(t *testing.T) {
 	var clockMu sync.Mutex
 	now := time.Date(2026, 12, 8, 5, 0, 0, 0, time.UTC)
 	clock := func() time.Time {
@@ -599,12 +599,9 @@ func TestMemoryTaskStoreBoundsPurgeAndCrossTenantBindRejection(t *testing.T) {
 	if err := store.Bind(ctx, TaskOwner{TaskID: "t1", TenantID: "tenant-a", PrincipalID: "alice", ConnectionID: "c1"}); err != nil {
 		t.Fatal(err)
 	}
-	// Cross-tenant attempt to bind existing task_id fails closed with ErrTaskForbidden.
-	if err := store.Bind(ctx, TaskOwner{TaskID: "t1", TenantID: "tenant-b", PrincipalID: "alice", ConnectionID: "c1"}); !errors.Is(err, ErrTaskForbidden) {
-		t.Fatalf("cross-tenant Bind = %v, want ErrTaskForbidden", err)
-	}
-	if err := store.Bind(ctx, TaskOwner{TaskID: "t2", TenantID: "tenant-a", PrincipalID: "alice", ConnectionID: "c1"}); err != nil {
-		t.Fatal(err)
+	// Cross-tenant attempt to bind the same task_id succeeds in its own tenant namespace.
+	if err := store.Bind(ctx, TaskOwner{TaskID: "t1", TenantID: "tenant-b", PrincipalID: "alice", ConnectionID: "c1"}); err != nil {
+		t.Fatalf("cross-tenant Bind = %v, want nil", err)
 	}
 	// Store is full at capacity 2.
 	if err := store.Bind(ctx, TaskOwner{TaskID: "t3", TenantID: "tenant-a", PrincipalID: "alice", ConnectionID: "c1"}); !errors.Is(err, ErrTaskStoreFull) {

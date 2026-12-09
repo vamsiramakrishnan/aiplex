@@ -72,7 +72,8 @@ type Forwarder struct {
 	sendTimeout   time.Duration
 	maxDrainBytes int64
 	wg            sync.WaitGroup
-	once          sync.Once
+	mu            sync.RWMutex
+	closed        bool
 }
 
 type forwardJob struct {
@@ -249,10 +250,21 @@ func (f *Forwarder) Forward(sender Sender, signal Signal, msg proto.Message) boo
 	if err != nil {
 		return false
 	}
+
+	f.mu.RLock()
+	if f.closed {
+		f.mu.RUnlock()
+		if f.onResult != nil {
+			f.onResult(signal, false)
+		}
+		return false
+	}
 	select {
 	case f.queue <- forwardJob{signal: signal, body: body}:
+		f.mu.RUnlock()
 		return true
 	default:
+		f.mu.RUnlock()
 		if f.onResult != nil {
 			f.onResult(signal, false)
 		}
@@ -303,10 +315,15 @@ func (f *Forwarder) Close() {
 	if f == nil {
 		return
 	}
-	f.once.Do(func() {
-		close(f.queue)
-		f.wg.Wait()
-	})
+	f.mu.Lock()
+	if f.closed {
+		f.mu.Unlock()
+		return
+	}
+	f.closed = true
+	close(f.queue)
+	f.mu.Unlock()
+	f.wg.Wait()
 }
 
 // annotate removes sender-supplied aiplex.* resource attributes and adds the

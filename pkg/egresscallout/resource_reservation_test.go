@@ -296,3 +296,73 @@ func TestEngineWithResourceReservationBackendMultiReplica(t *testing.T) {
 		t.Fatalf("expected single settle/ledger invocation, got settle=%d ledger=%d", quotaSettleCount.Load(), ledgerCount.Load())
 	}
 }
+
+func TestResourceReservationStoreBoundedTTLCleanup(t *testing.T) {
+	var clockMu sync.Mutex
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	clock := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		now = now.Add(d)
+		clockMu.Unlock()
+	}
+
+	rawStore := resources.NewMemoryStore()
+	store := NewResourceReservationStore(rawStore, WithResourceReservationTTL(5*time.Minute), WithResourceReservationClock(clock))
+	ctx := context.Background()
+
+	// Seed 80 unsettled reservations; settle one of them.
+	for i := 0; i < 80; i++ {
+		res, err := store.Put(ctx, Reservation{
+			ReservationID: fmt.Sprintf("res-%03d", i),
+			TenantID:      "tenant-clean",
+			PrincipalID:   "alice",
+			ProxyID:       "swp-1",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			if _, err := store.Claim(ctx, res.ReservationID, "tenant-clean", "alice"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	// Advance past TTL: settled res-000 needs SettledAt+TTL (= 5m) and ExpiresAt (= 5m), so advance 6m.
+	advance(6 * time.Minute)
+	// Put a fresh active reservation, triggering a bounded sweep of up to 64 expired records.
+	if _, err := store.Put(ctx, Reservation{
+		ReservationID: "res-fresh",
+		TenantID:      "tenant-clean",
+		PrincipalID:   "alice",
+		ProxyID:       "swp-1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	recsAfterFirstSweep, err := rawStore.List(ctx, "tenant-clean", KindReservation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 80 expired - 64 deleted + 1 fresh = 17 records remaining.
+	if len(recsAfterFirstSweep) != 17 {
+		t.Fatalf("expected 17 remaining records after bounded 64-entry sweep, got %d", len(recsAfterFirstSweep))
+	}
+
+	// Second explicit sweep finishes the remaining 16 expired records while keeping res-fresh.
+	deleted, err := store.CleanupExpired(ctx, "tenant-clean", 64)
+	if err != nil || deleted != 16 {
+		t.Fatalf("CleanupExpired = (%d, %v), want (16, nil)", deleted, err)
+	}
+	recsAfterSecond, err := rawStore.List(ctx, "tenant-clean", KindReservation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recsAfterSecond) != 1 || recsAfterSecond[0].ID != "res-fresh" {
+		t.Fatalf("expected only res-fresh to remain, got %+v", recsAfterSecond)
+	}
+}

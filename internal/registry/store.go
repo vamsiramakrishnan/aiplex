@@ -479,6 +479,9 @@ func (m *MemoryStore) ListUsageRecords(_ context.Context, modelID, agentID strin
 // ── A2A Delegations ──
 
 func (m *MemoryStore) AppendDelegation(_ context.Context, d *models.Delegation) error {
+	if d == nil {
+		return fmt.Errorf("delegation required")
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if _, ok := m.delegations[d.ID]; ok {
@@ -518,13 +521,16 @@ func (m *MemoryStore) ListDelegations(_ context.Context, agentID string, limit i
 }
 
 func (m *MemoryStore) UpdateDelegation(_ context.Context, d *models.Delegation) error {
+	if d == nil {
+		return fmt.Errorf("delegation required")
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	previous, ok := m.delegations[d.ID]
 	if !ok {
 		return ErrNotFound
 	}
-	if e := delegationTransition(previous, d); e != nil {
+	if e := ValidateDelegationTransition(previous, d); e != nil {
 		return e
 	}
 	m.delegations[d.ID] = cloneDelegation(d)
@@ -733,7 +739,7 @@ func (m *MemoryStore) ListExecutionRuns(_ context.Context, tenantID, agentID str
 	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	out := make([]models.ExecutionRun, 0, limit)
+	out := make([]models.ExecutionRun, 0)
 	for _, r := range m.executionRuns {
 		if tenantID != "" && r.TenantID != tenantID {
 			continue
@@ -741,10 +747,16 @@ func (m *MemoryStore) ListExecutionRuns(_ context.Context, tenantID, agentID str
 		if agentID != "" && r.AgentID != agentID {
 			continue
 		}
-		out = append(out, *r)
-		if len(out) >= limit {
-			break
+		out = append(out, *memorySnapshot(r))
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].StartedAt.Equal(out[j].StartedAt) {
+			return out[i].StartedAt.After(out[j].StartedAt)
 		}
+		return out[i].RunID > out[j].RunID
+	})
+	if len(out) > limit {
+		out = out[:limit]
 	}
 	return out, nil
 }
@@ -762,22 +774,16 @@ func (m *MemoryStore) ListExecutionEvents(_ context.Context, runID string, fromS
 			continue
 		}
 		out = append(out, e)
-		if len(out) >= limit {
-			break
-		}
 	}
-	// Sort by seq so callers see a stable timeline regardless of
-	// ingest order (out-of-order events are allowed at the wire level).
-	sortExecutionEvents(out)
+	// Sort by seq before slicing to limit so callers see a stable timeline
+	// regardless of ingest order (out-of-order events are allowed at the wire level).
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].Seq < out[j].Seq
+	})
+	if len(out) > limit {
+		out = out[:limit]
+	}
 	return out, nil
-}
-
-func sortExecutionEvents(es []models.ExecutionEvent) {
-	for i := 1; i < len(es); i++ {
-		for j := i; j > 0 && es[j-1].Seq > es[j].Seq; j-- {
-			es[j-1], es[j] = es[j], es[j-1]
-		}
-	}
 }
 
 // ── Runs extensions ──────────────────────────────────────────────────────

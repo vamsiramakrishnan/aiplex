@@ -15,9 +15,12 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/internal/auth"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/pkg/accesspolicy"
+	"github.com/vamsiramakrishnan/aiplex/pkg/alerts"
 	"github.com/vamsiramakrishnan/aiplex/pkg/budgets"
 	"github.com/vamsiramakrishnan/aiplex/pkg/egresscallout"
+	"github.com/vamsiramakrishnan/aiplex/pkg/errorcode"
 	"github.com/vamsiramakrishnan/aiplex/pkg/hooks"
+	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
@@ -97,10 +100,14 @@ func TestEgressCalloutRejectsSpoofingAndUnauthenticatedCallers(t *testing.T) {
 		}
 	}
 
-	// 3. Oversized envelope > 1 MiB -> 413 REQUEST_TOO_LARGE.
-	oversized := fmt.Sprintf(`{"proxy_id":"swp-1","destination_host":"api.openai.com","destination_path":"/v1/chat/completions","method":"POST","wire_format":"openai","body":{"model":"gpt-4o","messages":[{"role":"user","content":%q}]}}`, strings.Repeat("x", (1<<20)+1024))
-	if w := f.call(http.MethodPost, "/api/v1/egress/evaluate", oversized); w.Code != http.StatusRequestEntityTooLarge {
-		t.Fatalf("oversized body = %d %s, want 413", w.Code, w.Body.String())
+	// 3. 2 MiB envelope succeeds while > MaxEnvelopeBytes -> 413 REQUEST_TOO_LARGE.
+	twoMiB := fmt.Sprintf(`{"proxy_id":"swp-1","destination_host":"api.openai.com","destination_path":"/v1/chat/completions","method":"POST","wire_format":"openai","body":{"model":"gpt-4o","messages":[{"role":"user","content":%q}]}}`, strings.Repeat("x", 2<<20))
+	if w := f.call(http.MethodPost, "/api/v1/egress/evaluate", twoMiB); w.Code != http.StatusOK {
+		t.Fatalf("2 MiB body = %d %s, want 200", w.Code, w.Body.String())
+	}
+	oversized := fmt.Sprintf(`{"proxy_id":"swp-1","destination_host":"api.openai.com","destination_path":"/v1/chat/completions","method":"POST","wire_format":"openai","body":{"model":"gpt-4o","messages":[{"role":"user","content":%q}]}}`, strings.Repeat("x", egresscallout.MaxEnvelopeBytes+1024))
+	if w := f.call(http.MethodPost, "/api/v1/egress/evaluate", oversized); w.Code != http.StatusRequestEntityTooLarge || w.Header().Get(errorcode.Header) != "REQUEST_TOO_LARGE" {
+		t.Fatalf("oversized body = %d %q %s, want 413 REQUEST_TOO_LARGE", w.Code, w.Header().Get(errorcode.Header), w.Body.String())
 	}
 
 	// 4. RequireAccessPoint rejects empty access_point_id.
@@ -397,9 +404,205 @@ func TestEgressCalloutFailsClosedOnStoreError(t *testing.T) {
 	if w.Code != http.StatusServiceUnavailable {
 		t.Fatalf("policy store error should fail closed with 503, got %d %s", w.Code, w.Body.String())
 	}
-	var resp egresscallout.EvaluateResponse
-	_ = json.Unmarshal(w.Body.Bytes(), &resp)
-	if resp.Decision != egresscallout.DecisionDeny || resp.Code != "POLICY_UNAVAILABLE" {
-		t.Fatalf("unexpected error response: %+v", resp)
+	if w.Header().Get(errorcode.Header) != "POLICY_UNAVAILABLE" {
+		t.Fatalf("X-Aiplex-Error-Code = %q, want POLICY_UNAVAILABLE", w.Header().Get(errorcode.Header))
+	}
+	var errResp models.APIError
+	if err := json.Unmarshal(w.Body.Bytes(), &errResp); err != nil {
+		t.Fatal(err)
+	}
+	if errResp.Code != "POLICY_UNAVAILABLE" || errResp.RequestID != "req-egress-1" {
+		t.Fatalf("unexpected error response: %+v", errResp)
+	}
+}
+
+type egressCaptureSink struct {
+	events []alerts.Event
+}
+
+func (s *egressCaptureSink) Enqueue(ev alerts.Event) bool {
+	s.events = append(s.events, ev)
+	return true
+}
+
+func TestEgressCalloutSurfaceMetadataResponseHooksTokenQuotaAndAlerts(t *testing.T) {
+	f := newEgressAPIFixture(t, true)
+	sink := &egressCaptureSink{}
+	f.h.Alerts = sink
+
+	// Seed ModelSurface with Location, Publisher, and ModelLabels + AccessPoint + token budget.
+	genaiOps, err := modelapi.SelectOperations("models.generateContent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	euSurf := modelapi.Surface{
+		ID:         "surf-eu",
+		Origin:     f.upstream.URL,
+		APIVersion: "v1",
+		Project:    "project",
+		Protocol:   "google-genai",
+		Publisher:  "google",
+		Location:   "europe-west1",
+		Models:     []string{"gemini-2.5-pro", "gemini-2.5-flash"},
+		ModelLabels: map[string]map[string]string{
+			"gemini-2.5-pro":   {"residency": "eu", "tier": "pro"},
+			"gemini-2.5-flash": {"residency": "us", "tier": "flash"},
+		},
+		Operations: genaiOps,
+	}
+	if err := euSurf.Validate(); err != nil {
+		t.Fatalf("euSurf invalid: %v", err)
+	}
+	f.put("model-surface", euSurf.ID, ModelConnection{Surface: euSurf, IdentityRef: "host"})
+	f.put(AccessPointKind, "eu-ap", AccessPoint{
+		ID:          "eu-ap",
+		CallerKinds: []string{CallerUser},
+		Subjects:    AccessPointSubjects{Groups: []quotaplex.GroupRef{{Source: auth.MembershipSource(apIssuer, "people"), ID: "engineering"}}},
+		Models: []AccessPointModel{
+			{Name: "gemini-2.5-pro", SurfaceRef: "surf-eu", NativeModel: "gemini-2.5-pro"},
+			{Name: "gemini-2.5-flash", SurfaceRef: "surf-eu", NativeModel: "gemini-2.5-flash"},
+		},
+	})
+	// Policy uses Model.Labels, Surface.Location, and Surface.Publisher.
+	putAccessPolicy(t, f.store, accesspolicy.Policy{
+		ID:            "eu-policy",
+		Scope:         accesspolicy.Scope{Kind: accesspolicy.ScopeTenant},
+		Planes:        []string{accesspolicy.PlaneModel},
+		Mode:          accesspolicy.ModeEnforce,
+		DefaultEffect: accesspolicy.EffectAllow,
+		Rules: []accesspolicy.Rule{
+			{
+				ID:       "deny-non-eu",
+				Planes:   []string{accesspolicy.PlaneModel},
+				Effect:   accesspolicy.EffectDeny,
+				Subjects: accesspolicy.SubjectSpec{Any: true},
+				Targets:  accesspolicy.TargetSpec{ModelLabels: map[string][]string{"residency": {"us"}}},
+				When:     `surface.location == "europe-west1" && surface.publisher == "google"`,
+			},
+		},
+	})
+	// Response hook scoped specifically to ModelSurface "surf-eu".
+	f.put(hooks.Kind, "resp-eu-redact", hooks.Policy{
+		ID:     "resp-eu-redact",
+		Scope:  hooks.Scope{Kind: hooks.ScopeModelSurface, ID: "surf-eu"},
+		Planes: []string{hooks.PlaneModels},
+		Hooks: []hooks.Hook{{
+			ID:              "mask-secret",
+			Type:            hooks.TypeRedact,
+			Phases:          []string{hooks.PhaseResponse},
+			OnUninspectable: "deny",
+			Redact: &hooks.RedactConfig{
+				Rules: []hooks.RedactRule{{ID: "secret-tok", Pattern: `SECRET_[0-9]+`, Action: hooks.ActionMask}},
+			},
+		}},
+	})
+	// Seed a tokens budget for engineering.
+	f.put(BudgetKind, "egress-tok-cap", budgets.Budget{
+		ID:      "egress-tok-cap",
+		Limit:   budgets.Limit{Unit: budgets.UnitTokens, Amount: "1000"},
+		Window:  budgets.Window{Kind: budgets.WindowCalendar, Unit: "month", TimeZone: "UTC"},
+		Members: budgets.Members{Groups: []quotaplex.GroupRef{{Source: auth.MembershipSource(apIssuer, "people"), ID: "engineering"}}},
+	})
+	f.h.budgetCache().Invalidate("tenant")
+
+	alice := apUser("alice", "engineering")
+	alice.VerifiedEvidence = &models.IdentityEvidence{
+		Issuer: apIssuer, PoolID: "people", Subject: "alice",
+		IssuedAt: apQuotaNow.Add(-time.Minute), ExpiresAt: apCredentialExpiry(),
+		LifetimeValid: true, GroupsPresent: true, GroupsValid: true, Groups: []string{"engineering"},
+	}
+	f.as(alice, apAllScopes...)
+
+	// 1. Denied model matching Model.Labels + Surface.Location + Surface.Publisher emits EventPolicyDenial.
+	wDeny := f.call(http.MethodPost, "/api/v1/egress/evaluate", `{
+		"proxy_id":"swp-1",
+		"access_point_id":"eu-ap",
+		"wire_format":"genai",
+		"destination_host":"generativelanguage.googleapis.com",
+		"destination_path":"/v1beta/models/gemini-2.5-flash:generateContent",
+		"method":"POST",
+		"body":{"contents":[{"parts":[{"text":"hi"}]}]}
+	}`)
+	var denyResp egresscallout.EvaluateResponse
+	_ = json.Unmarshal(wDeny.Body.Bytes(), &denyResp)
+	if wDeny.Code != http.StatusOK || denyResp.Decision != egresscallout.DecisionDeny || denyResp.Code != "ACCESS_POLICY_DENIED" {
+		t.Fatalf("expected ACCESS_POLICY_DENIED via surface/labels rule, got %d %+v", wDeny.Code, denyResp)
+	}
+	if len(sink.events) != 1 || sink.events[0].Type != alerts.EventPolicyDenial {
+		t.Fatalf("expected EventPolicyDenial alert on egress denial, got %+v", sink.events)
+	}
+
+	// 2. Allowed model persists SurfaceID -> Settle evaluates surface-scoped response hook + settles tokens quota.
+	wAllow := f.call(http.MethodPost, "/api/v1/egress/evaluate", `{
+		"proxy_id":"swp-1",
+		"access_point_id":"eu-ap",
+		"wire_format":"genai",
+		"destination_host":"generativelanguage.googleapis.com",
+		"destination_path":"/v1beta/models/gemini-2.5-pro:generateContent",
+		"method":"POST",
+		"body":{"contents":[{"parts":[{"text":"hi"}]}]}
+	}`)
+	var allowResp egresscallout.EvaluateResponse
+	if err := json.Unmarshal(wAllow.Body.Bytes(), &allowResp); err != nil || allowResp.Decision != egresscallout.DecisionAllow {
+		t.Fatalf("expected allow for gemini-2.5-pro, got %d %+v err=%v", wAllow.Code, allowResp, err)
+	}
+
+	wSettle := f.call(http.MethodPost, "/api/v1/egress/settle", fmt.Sprintf(`{
+		"reservation_id":%q,
+		"http_status":200,
+		"response_content_type":"application/vnd.google+json; charset=utf-8",
+		"response_body":{"candidates":[{"content":{"parts":[{"text":"token is SECRET_42"}]}}]},
+		"observed_usage":{"input_tokens":100,"output_tokens":50,"total_tokens":150}
+	}`, allowResp.ReservationID))
+	var sr egresscallout.SettleResponse
+	if err := json.Unmarshal(wSettle.Body.Bytes(), &sr); err != nil {
+		t.Fatal(err)
+	}
+	if wSettle.Code != http.StatusOK || !sr.Settled || sr.HookDecision != hooks.Transform {
+		t.Fatalf("expected transform from surface-scoped response hook + vendor+json content-type, got %d %+v", wSettle.Code, sr)
+	}
+
+	// Verify tokens quota consumed 150 tokens (not 0!).
+	bSpec, _ := f.store.Get(context.Background(), "tenant", BudgetKind, "egress-tok-cap")
+	tokBudget, _ := budgets.Decode("egress-tok-cap", bSpec.Spec)
+	draws, _ := tokBudget.Draws(0, "")
+	bal, err := f.h.Quota.Engines()["tenant"].DrawBalance(context.Background(), "tenant", draws[0], apQuotaNow)
+	if err != nil || bal.Consumed != 150 || bal.Held != 0 {
+		t.Fatalf("expected token budget Consumed=150 Held=0, got %+v err=%v", bal, err)
+	}
+
+	// 3. Non-JSON response_content_type triggers OnUninspectable=deny instead of blindly inspecting as JSON.
+	wAllow2 := f.call(http.MethodPost, "/api/v1/egress/evaluate", `{
+		"proxy_id":"swp-1",
+		"access_point_id":"eu-ap",
+		"wire_format":"genai",
+		"destination_host":"generativelanguage.googleapis.com",
+		"destination_path":"/v1beta/models/gemini-2.5-pro:generateContent",
+		"method":"POST",
+		"body":{"contents":[{"parts":[{"text":"hi"}]}]}
+	}`)
+	var allow2 egresscallout.EvaluateResponse
+	_ = json.Unmarshal(wAllow2.Body.Bytes(), &allow2)
+	wSettle2 := f.call(http.MethodPost, "/api/v1/egress/settle", fmt.Sprintf(`{
+		"reservation_id":%q,
+		"http_status":200,
+		"response_content_type":"text/plain",
+		"response_body":{"candidates":[{"content":{"parts":[{"text":"ok"}]}}]},
+		"observed_usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15}
+	}`, allow2.ReservationID))
+	var sr2 egresscallout.SettleResponse
+	_ = json.Unmarshal(wSettle2.Body.Bytes(), &sr2)
+	if wSettle2.Code != http.StatusOK || sr2.HookDecision != hooks.Deny {
+		t.Fatalf("expected text/plain response_content_type to trigger OnUninspectable=deny, got %d %+v", wSettle2.Code, sr2)
+	}
+
+	// 4. Error responses from Settle include X-Aiplex-Error-Code and RequestID.
+	wMiss := f.call(http.MethodPost, "/api/v1/egress/settle", `{"reservation_id":"missing_res","http_status":200}`)
+	if wMiss.Code != http.StatusNotFound || wMiss.Header().Get(errorcode.Header) != "RESERVATION_NOT_FOUND" {
+		t.Fatalf("missing reservation error = %d %q %s", wMiss.Code, wMiss.Header().Get(errorcode.Header), wMiss.Body.String())
+	}
+	var missErr models.APIError
+	if err := json.Unmarshal(wMiss.Body.Bytes(), &missErr); err != nil || missErr.RequestID != "req-egress-1" || missErr.Code != "RESERVATION_NOT_FOUND" {
+		t.Fatalf("missing reservation APIError = %+v err=%v", missErr, err)
 	}
 }
