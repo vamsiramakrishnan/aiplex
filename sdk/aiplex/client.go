@@ -341,19 +341,19 @@ type SourceError struct {
 }
 
 type Template struct {
-	ID           string     `json:"id"`
-	Source       string     `json:"source"`
-	Plane        string     `json:"plane"`
-	Name         string     `json:"name"`
-	Description  string     `json:"description"`
-	Image        string     `json:"image,omitempty"`
-	Version      string     `json:"version,omitempty"`
-	Tools        []ToolInfo `json:"tools,omitempty"`
-	TaskTypes    []string   `json:"task_types,omitempty"`
-	ModelID      string     `json:"model_id,omitempty"`
-	Provider     string     `json:"provider,omitempty"`
-	Capabilities []string   `json:"capabilities,omitempty"`
-	Category     string     `json:"category"`
+	ID            string     `json:"id"`
+	Source        string     `json:"source"`
+	Plane         string     `json:"plane"`
+	Name          string     `json:"name"`
+	Description   string     `json:"description"`
+	Image         string     `json:"image,omitempty"`
+	Version       string     `json:"version,omitempty"`
+	Tools         []ToolInfo `json:"tools,omitempty"`
+	TaskTypes     []string   `json:"task_types,omitempty"`
+	ModelID       string     `json:"model_id,omitempty"`
+	Provider      string     `json:"provider,omitempty"`
+	Capabilities  []string   `json:"capabilities,omitempty"`
+	Category      string     `json:"category"`
 	Verified      bool       `json:"verified"`
 	Tags          []string   `json:"tags,omitempty"`
 	Pricing       *Pricing   `json:"pricing,omitempty"`

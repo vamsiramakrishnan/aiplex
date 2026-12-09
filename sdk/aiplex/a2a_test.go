@@ -229,4 +229,3 @@ func TestInvokeAgentTagsAndProviderErrors(t *testing.T) {
 		t.Fatalf("expected raw error fallback, got %v", err)
 	}
 }
-

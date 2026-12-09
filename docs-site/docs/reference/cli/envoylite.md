@@ -59,8 +59,10 @@ Examples:
 Flags:
       --access-point string             Optional access point ID for route annotations
       --admin-port int                  Envoy loopback admin port (default 9901)
+      --allow-egress-callout            Expose /api/v1/egress/ alongside access points when --require-access-point is set (standalone and docker-compose modes)
       --authz-mode string               ext_authz target: aiplex-authz, aiplex-api, or none (default "aiplex-authz")
       --authz-upstream string           Upstream ext_authz origin (defaults to API upstream for aiplex-api, localhost:9191 for Rust)
+      --browser-origins strings         Exact canonical browser origins permitted for CORS and OPTIONS preflight (HTTPS, or loopback HTTP)
       --ext-proc-max-body-bytes int     External processing connection buffer limit in bytes (1024..67108864) (default 8388608)
       --ext-proc-response-mode string   Response inspection: buffer or explicit passthrough_uninspected (default "buffer")
       --ext-proc-timeout-ms int         Deadline for each external processing decision (1..30000 ms) (default 2000)

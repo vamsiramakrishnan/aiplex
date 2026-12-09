@@ -113,4 +113,3 @@ func TestBudgetStatusWithScopeAndEnterpriseFields(t *testing.T) {
 		t.Fatalf("unexpected PreviewBudgets: body=%s prev=%+v", previewBody, prev)
 	}
 }
-

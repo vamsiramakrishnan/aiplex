@@ -118,11 +118,23 @@ func TestClientPoliciesCRUDAndDryRun(t *testing.T) {
 	beforeCalls := len(calls)
 	for _, err := range []error{
 		func() error { _, e := c.PutPolicy(ctx, accesspolicy.Policy{ID: ""}, 0); return e }(),
-		func() error { _, e := c.PutPolicy(ctx, accesspolicy.Policy{ID: "bad", Scope: accesspolicy.Scope{Kind: "bogus"}}, 0); return e }(),
+		func() error {
+			_, e := c.PutPolicy(ctx, accesspolicy.Policy{ID: "bad", Scope: accesspolicy.Scope{Kind: "bogus"}}, 0)
+			return e
+		}(),
 		c.DeletePolicy(ctx, samplePolicy.ID, 0),
-		func() error { _, e := c.ExplainPolicy(ctx, aiplex.AccessPolicyExplainRequest{Input: accesspolicy.EvalInput{Plane: "invalid"}}); return e }(),
-		func() error { _, e := c.ProjectPolicies(ctx, aiplex.AccessPolicyProjectRequest{AccessPointID: "", Group: accesspolicy.GroupRef{ID: "eng"}}); return e }(),
-		func() error { _, e := c.TestPolicy(ctx, "ok", aiplex.AccessPolicyTestRequest{Input: accesspolicy.EvalInput{Plane: "bad"}}); return e }(),
+		func() error {
+			_, e := c.ExplainPolicy(ctx, aiplex.AccessPolicyExplainRequest{Input: accesspolicy.EvalInput{Plane: "invalid"}})
+			return e
+		}(),
+		func() error {
+			_, e := c.ProjectPolicies(ctx, aiplex.AccessPolicyProjectRequest{AccessPointID: "", Group: accesspolicy.GroupRef{ID: "eng"}})
+			return e
+		}(),
+		func() error {
+			_, e := c.TestPolicy(ctx, "ok", aiplex.AccessPolicyTestRequest{Input: accesspolicy.EvalInput{Plane: "bad"}})
+			return e
+		}(),
 	} {
 		var inputErr *aiplex.InputError
 		if !errors.As(err, &inputErr) || strings.TrimSpace(inputErr.Error()) == "" {

@@ -12,18 +12,26 @@ All notable changes to this project are documented here. The format follows [Kee
 - **Fail-closed audit exports**: return `503` when the audit store is unavailable or the first page fails, and emit an `ExportTrailer` record marking `complete`, `truncated`, or `error` outcomes.
 - **Detached egress callout quota abort**: run `QuotaAborter` on `context.WithoutCancel(ctx)` with a 5-second timeout and log abort failures when backend writes fail.
 - **Consistent caller-kind resolution**: unified caller classification in `CallerKindOf` and wired `resourceStore` into `EnvoyAuthorize` with fail-closed `503 AUTHZ_UNAVAILABLE` handling so `X-Aiplex-Caller-Kind` matches access-point routing.
+- **Fuzzing & parser differential suite (`F1`–`F2`)**: added 7 new Go fuzz targets (`FuzzStrictJSONDifferential`, `FuzzJSONRPCIDParity`, `FuzzOTLPIngestLogs`, `FuzzWebSocketUsageExtractors`, `FuzzParseRetryAfter`, `FuzzRetryAfter`, `FuzzParseSince`) plus nightly matrix workflow (`.github/workflows/fuzz.yml`).
 
 ### Fixed
 
 - **Quota lease settlement accounting**: routed previously discarded `Lease.Finish` calls through `finishLease` with structured error logging and the `aiplex.quota.lease_finish_failed` metric, enforced by a hygiene ratchet (`swallowed_finish_errors: 0`).
-- **Unknown reported token counts**: made reported usage token count fields `*int64` so omitted token counts are stored as `nil` (unknown) rather than `0`.
+- **Unknown reported token counts & WebSocket null handling**: made reported usage token count fields `*int64` (`internal/models`) and decoded WebSocket usage integers via `*int64` (plus NaN/Inf rejection in `transcriptionUsage`) so missing/`null` counts never become `0`.
+- **SDK `Retry-After` overflow guard**: clamped parsed delay-seconds in `sdk/aiplex` before duration multiplication (`maxRetryAfter = 24h`) so large headers such as `9999999999` never wrap negative.
+- **JSON-RPC correlation ID parity**: aligned `toolexec.rpcID` with `a2aprotocol.rpcID` (trim, trailing-token check, non-empty string IDs).
+- **AtomicScheduler single-clock evaluation (`F4`)**: removed redundant mid-transaction clock read in `AtomicScheduler.status` so `Get` and `Enqueue` evaluate queue validity and deadline expiry against one consistent timestamp.
 - **Window duration overflow guard**: replaced unchecked day multiplications in `ParseSince` across API overview, MCP tools, and CLI with an overflow-checked shared helper.
+
+### Performance
+
+- **Precompiled custom redaction regexes (`F3`)**: cached custom RE2 patterns in an LRU cache and precompiled `RedactConfig` rules once during `hooks.Resolve` / `Policy.Resolved()` instead of recompiling per request.
 
 ### Changed
 
 - **Server wiring & complexity decomposition**: consolidated `ConnectedHandler` dependencies into `connectedDeps` (removing post-construction field mutations) and decomposed `newServer` into focused helpers backed by a file complexity ratchet (`maxCyclo=25`, `maxLines=120`).
 - **Shared validator & header helpers**: deduplicated Code Assist security headers into `applyCodeAssistHeaders` and consolidated 19 reserved-key case-variant loops under `HasCaseVariantKey`.
-- **Dead code & CI lint enforcement**: removed unreachable legacy wrappers and pre-compilation access policy code, added `.golangci.yml` (`unused`, `gocyclo`, `funlen`), and enabled a CI `Go lint` job.
+- **Dead code, static analysis & supply-chain reproducibility (`F4`–`F6`)**: removed unreachable legacy code; enabled `unused`, `ineffassign`, `staticcheck` (excluding `ST*`), and PR `errcheck`/`gocyclo`/`funlen` in CI; added `tools/hygiene` ratchets for `pkg/ -> internal/` boundaries, workflow SHA pinning, and Dockerfile digest pinning; pinned GitHub Actions SHAs and Docker base digests (alongside `go 1.25.0` in `go.mod`) + added `.dockerignore`; regenerated and CI-gated CLI reference docs; added GUITAR-style depth-3 Console crawler (`console/e2e/crawl.mjs`) and `.github/workflows/nightly-e2e.yml`.
 
 ## [0.3.0] - 2026-12-08
 

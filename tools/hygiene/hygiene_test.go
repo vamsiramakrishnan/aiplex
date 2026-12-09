@@ -199,3 +199,55 @@ func TestServerComplexityRatchet(t *testing.T) {
 		t.Fatalf("server complexity ratchet failed: %v", err)
 	}
 }
+
+func TestPkgInternalImportAllowlist(t *testing.T) {
+	t.Parallel()
+
+	repoRoot := filepath.Join("..", "..")
+	if _, err := CheckPkgInternalAllowlist(repoRoot, "pkg_internal_allowlist.json"); err != nil {
+		t.Fatalf("pkg -> internal boundary check failed:\n%v", err)
+	}
+}
+
+func TestPkgInternalAllowlistFailsOnPlantedImport(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	allowPath := filepath.Join(dir, "pkg_internal_allowlist.json")
+	if err := os.WriteFile(allowPath, []byte(`{"allowlist": []}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CheckPkgInternalAllowlist(dir, allowPath); err != nil {
+		t.Fatalf("expected clean tree to pass pkg -> internal check, got %v", err)
+	}
+
+	pkgDir := filepath.Join(dir, "pkg", "sample")
+	if err := os.MkdirAll(pkgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	planted := filepath.Join(pkgDir, "leak.go")
+	if err := os.WriteFile(planted, []byte("package sample\nimport _ \"github.com/vamsiramakrishnan/aiplex/internal/auth\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CheckPkgInternalAllowlist(dir, allowPath); err == nil || !strings.Contains(err.Error(), "pkg/sample/leak.go") {
+		t.Fatalf("expected planted pkg -> internal import to fail, got %v", err)
+	}
+}
+
+func TestWorkflowActionsPinnedToSHAs(t *testing.T) {
+	t.Parallel()
+
+	repoRoot := filepath.Join("..", "..")
+	if err := CheckWorkflowActionPinning(repoRoot); err != nil {
+		t.Fatalf("workflow action pinning check failed:\n%v", err)
+	}
+}
+
+func TestDockerfilesPinnedToDigests(t *testing.T) {
+	t.Parallel()
+
+	repoRoot := filepath.Join("..", "..")
+	if err := CheckDockerfileDigestPinning(repoRoot); err != nil {
+		t.Fatalf("dockerfile digest pinning check failed:\n%v", err)
+	}
+}

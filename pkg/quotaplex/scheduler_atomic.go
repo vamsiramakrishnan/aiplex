@@ -364,7 +364,6 @@ func (s *AtomicScheduler) status(tx Tx, job schedulerJob, now time.Time) (Schedu
 		if err := tx.Get(schedulerQueueKind, s.config.ID, &queue); err != nil {
 			return ScheduledStatus{}, err
 		}
-		now = s.engine.clock().UTC()
 		if err := s.validateQueue(queue, now); err != nil {
 			return ScheduledStatus{}, err
 		}

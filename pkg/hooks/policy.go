@@ -303,6 +303,18 @@ type ResolvedHook struct {
 	PolicyRevision uint64
 	PolicyID       string
 	Hook
+	compiledRedact   []compiledRule
+	redactCompileErr error
+	redactCompiled   bool
+}
+
+func resolveHook(p Policy, h Hook) ResolvedHook {
+	rh := ResolvedHook{PolicyID: p.ID, PolicyRevision: p.Revision, Hook: h}
+	if h.Type == TypeRedact && h.Redact != nil {
+		rh.compiledRedact, rh.redactCompileErr = compileRedact(*h.Redact)
+		rh.redactCompiled = true
+	}
+	return rh
 }
 
 // Name is the hook's ledger identifier: policy/hook.
@@ -354,7 +366,7 @@ func Resolve(policies []Policy, target Target) Resolved {
 			out.NonText = "deny"
 		}
 		for _, h := range p.Hooks {
-			out.Hooks = append(out.Hooks, ResolvedHook{PolicyID: p.ID, PolicyRevision: p.Revision, Hook: h})
+			out.Hooks = append(out.Hooks, resolveHook(p, h))
 		}
 	}
 	return out
@@ -371,7 +383,7 @@ func (p Policy) Resolved() Resolved {
 		out.NonText = "allow"
 	}
 	for _, h := range p.Hooks {
-		out.Hooks = append(out.Hooks, ResolvedHook{PolicyID: p.ID, PolicyRevision: p.Revision, Hook: h})
+		out.Hooks = append(out.Hooks, resolveHook(p, h))
 	}
 	return out
 }

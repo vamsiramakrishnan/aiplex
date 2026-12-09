@@ -7,7 +7,13 @@ linters:
   default: none
   enable:
     - unused
+    - ineffassign
+    - staticcheck
   settings:
+    staticcheck:
+      checks:
+        - all
+        - -ST*
     gocyclo:
       min-complexity: 30
     funlen:
@@ -19,3 +25,4 @@ linters:
         linters:
           - gocyclo
           - funlen
+          - errcheck

@@ -1,4 +1,4 @@
-FROM eclipse-temurin:25-jre-jammy
+FROM eclipse-temurin:25-jre-jammy@sha256:1c6798886da1ae157e6c751cedb80eacf15d883e651ffe9acdcc534c19f482de
 
 ENV DEBIAN_FRONTEND=noninteractive \
     CLOUDSDK_CORE_DISABLE_PROMPTS=1 \

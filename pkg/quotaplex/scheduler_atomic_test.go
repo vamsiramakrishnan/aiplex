@@ -746,3 +746,65 @@ func TestAtomicSchedulerFundingAndFlowMeaningCannotChangeUnderQueuedWork(t *test
 		}
 	})
 }
+
+func TestAtomicSchedulerStatusUsesConsistentClockWithinTransaction(t *testing.T) {
+	base := queueTestNow
+	step := false
+	reads := 0
+	store := NewMemoryStore()
+	policy := engineFixturePolicy(base)
+	policy.Rates = nil
+	policy.Concurrency = nil
+	policy.Budgets[0].Limit = 1000
+	policy.Budgets[1].Limit = 2000
+	cfg := SchedulerConfig{
+		ID:       "managed",
+		Queue:    QueuePolicy{TenantID: "tenant", PoolID: "provider-capacity", Generation: 1, MeterID: "tokens", MaxEntries: 64, MaxReceipts: 256, MaxWait: time.Minute, MaxCost: 100, Quantum: 1, Weights: map[string]uint32{"a": 1, "b": 1}},
+		Capacity: CapacityAttestation{ID: "verified-capacity", Version: "1", SourceRef: "operator-reviewed-provider-contract", TenantID: "tenant", PoolID: "provider-capacity", MeterID: "tokens", Target: Match{Provider: "example", PoolID: "provider-capacity"}, Rate: 10, Burst: 10, Interval: time.Second, IssuedAt: base.Add(-time.Minute), ExpiresAt: base.Add(time.Hour)},
+	}
+	clock := func() time.Time {
+		if !step {
+			return base
+		}
+		reads++
+		if reads == 1 {
+			return base.Add(25 * time.Second) // strictly before the 30s deadline
+		}
+		return base.Add(2 * time.Minute) // past deadline and capacity expiration
+	}
+	engine := engineFixture(t, policy, clock, store)
+	engineActivate(t, engine, "")
+	s, err := NewAtomicScheduler(engine, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Activate(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	req := atomicEnqueue(t, s, base, "attempt-clock", "a", 2)
+
+	step = true
+	reads = 0
+	got, err := s.Get(context.Background(), "attempt-clock")
+	if err != nil {
+		t.Fatalf("Get failed: %v", err)
+	}
+	if reads != 1 {
+		t.Fatalf("Get read clock %d times, want 1", reads)
+	}
+	if got.State != "queued" {
+		t.Fatalf("Get observed state %q instead of consistent queued state", got.State)
+	}
+
+	reads = 0
+	again, err := s.Enqueue(context.Background(), req)
+	if err != nil {
+		t.Fatalf("idempotent Enqueue failed: %v", err)
+	}
+	if reads != 1 {
+		t.Fatalf("idempotent Enqueue read clock %d times, want 1", reads)
+	}
+	if again.State != "queued" {
+		t.Fatalf("idempotent Enqueue observed state %q instead of consistent queued state", again.State)
+	}
+}

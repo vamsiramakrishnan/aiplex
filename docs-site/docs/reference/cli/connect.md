@@ -11,6 +11,9 @@ Shows the base URLs, MCP and skills URLs, how to obtain a token, and snippets
 for a client. --client takes a client profile (for example claude-code, codex,
 antigravity) or "generic" (the default) for environment variables and curl.
 
+With --group (and optional --group-provider), an operator previews the
+access-policy filtered model list and client snippets for a verified group.
+
 Snippets read the token from $AIPLEX_TOKEN; no token or secret is printed.
 
 With --write, the configuration is merged into the client's own config file
@@ -38,6 +41,7 @@ Usage:
 Examples:
   aiplex connect ide
   aiplex connect ide --client claude-code
+  aiplex connect ide --client claude-code --group interns
   aiplex connect local --client claude-code --write
   aiplex connect local --client codex --write --dry-run
   aiplex connect local --client gemini-cli --write --with-telemetry http://localhost:4318
@@ -47,15 +51,20 @@ Examples:
   aiplex connect ide -o json
 
 Flags:
+      --audience string             With --client branchyard --auth turn-token: expected JWT audience bound in AIPlex agent federation
+      --auth string                 With --client branchyard: backend auth mode ('key', 'token-proxy', or 'turn-token')
       --client string               Client profile ID, gemini-cli, branchyard, or generic (default "generic")
       --dry-run                     With --write or --undo: show the diff and write nothing
       --file string                 With --write and --client branchyard: the branchyard.toml to edit, created when missing (default: ./branchyard.toml, which must exist)
+      --group string                Preview effective models and snippets for one verified group (operator preview; cannot combine with --write)
+      --group-provider string       User identity provider ID the group and user members belong to (see: aiplex identity user-providers list); default: the identity provider you are signed in with
   -h, --help                        help for connect
       --model string                With --write: model to select, instead of the first one the access point offers on the client's API
-      --scope string                With --write: user (home directory files) or project (this directory's files; claude-code and gemini-cli) (default "user")
+      --scope string                With --write: user (home directory files, including ~/.config/branchyard/config.toml) or project (this directory's files) (default "user")
       --telemetry-protocol string   With --write and --with-telemetry: override OTLP protocol inference ('http' or 'grpc')
       --token-helper                With --write: let the client fetch its token dynamically via credential helper / token-proxy (claude-code, codex, branchyard)
       --undo                        Restore the most recent backup made by --write (for --client, or the latest of any)
+      --with-skills                 With --client branchyard: also configure [skills] backend pointing at the AIPlex access point
       --with-telemetry string       With --write: also point the client's own OpenTelemetry export at this OTLP endpoint, or 'aiplex' for this deployment's own receiver, which records the client's usage events as reported records (prompts stay redacted; the token is never written)
       --write                       Merge the configuration into the client's own config file (shows a diff, backs up first)
   -y, --yes                         Do not ask for confirmation (required without a terminal)

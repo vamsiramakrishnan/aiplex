@@ -284,6 +284,7 @@ Flags:
   -h, --help                       help for create
       --identity-ref string        Cloud identity binding ID (required for google-businessaicode)
       --location string            Google Cloud location (for --provider google-businessaicode, default global)
+      --model-label strings        Per-model metadata label in model:key=value form (repeatable)
       --models strings             Model names callers may use (comma separated)
       --operations strings         Operation IDs to allow instead of the defaults (see: aiplex llm providers <provider>)
       --origin string              Provider base URL (default: the provider's public API; required for openai-compatible)

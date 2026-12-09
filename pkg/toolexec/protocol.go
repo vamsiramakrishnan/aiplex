@@ -209,20 +209,30 @@ func ValidateResponse(body []byte, requestID json.RawMessage) error {
 	return nil
 }
 
+// CanonicalRPCID returns the typed canonical JSON-RPC correlation ID or an error.
+func CanonicalRPCID(raw json.RawMessage) (string, error) { return rpcID(raw) }
+
+// ValidateStrictJSON validates strict JSON structure with depth and duplicate-key checks.
+func ValidateStrictJSON(body []byte) error { return validateJSON(body) }
+
 func rpcID(raw json.RawMessage) (string, error) {
-	if len(raw) == 0 || len(raw) > 4096 {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || len(trimmed) > 4096 {
 		return "", fmt.Errorf("bounded non-null RPC ID is required")
 	}
 	var id any
-	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder := json.NewDecoder(bytes.NewReader(trimmed))
 	decoder.UseNumber()
 	if err := decoder.Decode(&id); err != nil {
 		return "", fmt.Errorf("invalid RPC ID")
 	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return "", fmt.Errorf("invalid RPC ID")
+	}
 	switch value := id.(type) {
 	case string:
-		if len(value) > 1024 {
-			return "", fmt.Errorf("RPC ID is too long")
+		if value == "" || len(value) > 1024 {
+			return "", fmt.Errorf("string RPC ID must be 1..1024 bytes")
 		}
 		return "string:" + value, nil
 	case json.Number:

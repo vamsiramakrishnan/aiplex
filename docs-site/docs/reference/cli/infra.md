@@ -7,7 +7,9 @@ description: "Review, execute and inspect saved infrastructure plans"
 This page is generated from the output of `aiplex --help` for the CLI built from `cmd/aiplex-cli`. Regenerate it with `npm run gen:cli` in `docs-site/`.
 
 ```text
-Review, execute and inspect saved infrastructure plans
+Approve, execute, inspect receipts and observe saved infrastructure deployment
+plans produced by native networking or the Anvil deployment provider
+(see docs/anvil-deployment-provider.md).
 
 Usage:
   aiplex infra [flags]
