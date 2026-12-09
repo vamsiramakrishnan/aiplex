@@ -106,15 +106,23 @@ func loadConnectedConfig(path string, development bool) (connections.Config, err
 	}
 	return cfg, nil
 }
+func validatePublicOrigin(publicURL string, developmentMode bool) error {
+	if publicURL == "" {
+		return nil
+	}
+	public, err := url.Parse(publicURL)
+	if err != nil || public.User != nil || public.RawQuery != "" || public.Fragment != "" || public.Host == "" || (public.Path != "" && public.Path != "/") || (!developmentMode && public.Scheme != "https") {
+		return fmt.Errorf("public URL must be a trusted HTTPS origin")
+	}
+	return nil
+}
+
 func connectedHandlers(deps connectedDeps) (*api.ConnectedHandler, *api.ClientHandler, error) {
 	cfg := deps.Config
 	store := deps.Store
 	sm := deps.Secrets
-	if cfg.PublicURL != "" {
-		public, e := url.Parse(cfg.PublicURL)
-		if e != nil || public.User != nil || public.RawQuery != "" || public.Fragment != "" || public.Host == "" || (public.Path != "" && public.Path != "/") || (!cfg.DevelopmentMode && public.Scheme != "https") {
-			return nil, nil, fmt.Errorf("public URL must be a trusted HTTPS origin")
-		}
+	if e := validatePublicOrigin(cfg.PublicURL, cfg.DevelopmentMode); e != nil {
+		return nil, nil, e
 	}
 	providerConfig, e := loadConnectedConfig(cfg.ConnectionsFile, cfg.DevelopmentMode)
 	if e != nil {

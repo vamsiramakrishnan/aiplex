@@ -812,7 +812,11 @@ func configureRunsHandler(store registry.Store, opts serverOptions, s *server) *
 		return runsH
 	}
 	runsH = runsH.WithTapeAdmin(tapeAdmin)
-	s.closers = append(s.closers, func() { tapeAdmin.Close() })
+	s.closers = append(s.closers, func() {
+		if err := tapeAdmin.Close(); err != nil {
+			log.Warn().Err(err).Msg("failed to close tape admin client")
+		}
+	})
 	log.Info().Str("tape_url", os.Getenv("TAPE_URL")).Msg("Tape admin client wired (operator actions live)")
 	if os.Getenv("AIPLEX_RETENTION_ENABLED") == "1" {
 		interval := parseDurationEnv("TAPE_RETENTION_INTERVAL", 15*time.Minute)
