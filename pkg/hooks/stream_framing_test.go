@@ -257,8 +257,6 @@ func TestGeminiTextAroundAFunctionCallIsOneText(t *testing.T) {
 	}
 }
 
-var strictMasker = Resolve([]Policy{{ID: "p", Scope: Scope{Kind: ScopeTenant}, NonText: "deny", Hooks: []Hook{redactHook("mask", RedactRule{ID: "key", Pattern: `sk-[A-Za-z0-9]{8,}`, Action: ActionMask})}}}, Target{Plane: PlaneModels})
-
 func assertNoLeakJSON(t *testing.T, body []byte) {
 	t.Helper()
 	if strings.Contains(string(body), leakKey) || strings.Contains(string(body), "sk-LEAK") || strings.Contains(string(body), "ABLE1234") {

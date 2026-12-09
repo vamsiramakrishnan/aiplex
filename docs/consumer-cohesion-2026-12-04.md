@@ -76,7 +76,7 @@ or waiting on files that PR #29 changes.
 | Relayed request ID | measure | Invoke copies the runtime's `X-Request-Id` (`internal/api/connected.go`) | The wrong ID is quoted to support | `X-Aiplex-Request-Id` on dispatch; upstream as `X-Upstream-Request-Id` | H2 |
 | Dashboard stats | measure | Zeros without a ledger; all-time count as 24h; float USD; SSE zeros on store errors (`dashboard.go`, `sse.go`) | Unknown and partial read as known | `null`, exact per-basis totals, an all-time field, truncation flag | H3 |
 | Run filters after the cap | dispatch | `has_unknown_effects` filtered after `limit` (`runs.go`) | "No runs" proves nothing | Filter before the limit or mark the page partial | H4 |
-| Audit store absent or truncated | cross-cutting | 200 with no events; export stops at 10,000 silently (`audit_api.go`) | Unavailable reads as empty | 503, and a completion line on export | H5 |
+| Audit store absent or truncated | cross-cutting | Originally 200 with no events and silent 10,000-row stop (`audit_api.go`); backend resolved in v0.3.1 | Unavailable reads as empty | Implemented (backend): `503 AUDIT_UNAVAILABLE` when store is nil or first page fails; NDJSON export ends with `{"export_status":"complete"\|"truncated"\|"error",...}` trailer (`pkg/audit/audit.go`, `internal/api/audit_api.go`) | H5 (backend resolved) |
 | Overview subjects | measure | Zero usage after a truncated scan; `last_seen` null means three things; withheld usage reported as unconfigured | Consumers cannot tell unknown from zero | `usage: null`, `last_seen_state`, the right note | H6 |
 | Tenant directory counts | measure | Originally 0 on a store error (`tenants.go`); resolved in PR #33 | Unreadable must not read as none | Implemented: fail-closed 503, including incomplete usage summaries; no nullable-count DTO added | H7, resolved |
 | No cursor on delegations and denials | cross-cutting | Newest 50 to 1000 only | Older history unreachable | `cursor` and `next_cursor` | H8 |
@@ -193,15 +193,11 @@ behavior when it is absent.
 - **Files.** Backend: `internal/api/runs.go`, `internal/registry/store.go`. Consumers: `cmd/aiplex-cli/cmd_runs.go`
   and `console/src/pages/Runs.tsx` (both PR #29 files).
 
-### H5. Audit log: no store reads as an empty log; export truncates silently
+### H5. Audit log: no store reads as an empty log; export truncates silently (backend resolved)
 
-- **Finding.** `internal/api/audit_api.go:151` answers `200` with no events when no store is configured; the NDJSON
-  export stops at 10,000 events or on a store error with no marker (`pkg/audit/audit.go`).
-- **Proposed contract.** `503 AUDIT_UNAVAILABLE` without a store; the export ends with a completion line
-  (`{"aiplex_export":{"complete":false,"reason":"record_limit","next_cursor":"..."}}`) and uses the shared pager's
-  cycle detection.
-- **Files.** Backend: `internal/api/audit_api.go`, `pkg/audit/audit.go`. Consumer: `console/src/pages/AuditLog.tsx`
-  (PR #29).
+- **Finding.** Originally `internal/api/audit_api.go` answered `200` with no events when no store was configured, and the NDJSON export stopped at 10,000 events or on a store error with no marker (`pkg/audit/audit.go`).
+- **Implemented backend contract (v0.3.1).** Both `List` and `Export` fail closed with `503 AUDIT_UNAVAILABLE` when `Store == nil` (or when page 1 fails in `Export`), and NDJSON export writes a trailing `{"export_status":"complete"|"truncated"|"error","events":N,"next_cursor":"...",...}` summary line (`ExportTrailer`).
+- **Files.** Backend: `internal/api/audit_api.go`, `pkg/audit/audit.go`. Consumer follow-up: `console/src/pages/AuditLog.tsx`.
 
 ### H6. Overview subjects: zero usage after a truncated scan; `last_seen` null means three things; a withheld ledger reads as "not configured"
 

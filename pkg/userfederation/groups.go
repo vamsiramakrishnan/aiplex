@@ -1,7 +1,6 @@
 package userfederation
 
 import (
-	"encoding/json"
 	"fmt"
 	"slices"
 	"sort"
@@ -117,6 +116,3 @@ func lookupClaim(claims map[string]any, name string) (any, bool) {
 	}
 	return current, true
 }
-
-// numberString renders a JSON number claim for exact comparison.
-func numberString(n json.Number) string { return n.String() }

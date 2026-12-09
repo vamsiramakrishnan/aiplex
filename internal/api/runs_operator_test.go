@@ -263,27 +263,6 @@ func TestOperator_AuditCarriesActor(t *testing.T) {
 	}
 }
 
-// Tiny helpers — keep payload parsing tolerant. We don't reach for a
-// struct definition because the audit payload is intentionally
-// free-form (per-action keys).
-func containsOperatorAction(payloadJSON, action string) bool {
-	m := map[string]any{}
-	if err := json.Unmarshal([]byte(payloadJSON), &m); err != nil {
-		return false
-	}
-	got, _ := m["operator_action"].(string)
-	return got == action
-}
-
-func containsField(payloadJSON, key, want string) bool {
-	m := map[string]any{}
-	if err := json.Unmarshal([]byte(payloadJSON), &m); err != nil {
-		return false
-	}
-	got, _ := m[key].(string)
-	return got == want
-}
-
 // With no Tape admin client wired (TAPE_URL unset) every operator action is
 // refused with 503 TAPE_UNAVAILABLE, never answered as accepted. The refusal
 // is recorded as a failed audit row, and _health says actions are unavailable.

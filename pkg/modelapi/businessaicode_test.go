@@ -20,9 +20,9 @@ type testBAICLease struct {
 	finished     bool
 }
 
-func (l *testBAICLease) AttemptID() string                          { return "att-baic-1" }
-func (l *testBAICLease) BeforeDispatch(context.Context) error       { return nil }
-func (l *testBAICLease) Abort(context.Context) error                { return nil }
+func (l *testBAICLease) AttemptID() string                                  { return "att-baic-1" }
+func (l *testBAICLease) BeforeDispatch(context.Context) error               { return nil }
+func (l *testBAICLease) Abort(context.Context) error                        { return nil }
 func (l *testBAICLease) Resource(context.Context, execution.Resource) error { return nil }
 func (l *testBAICLease) Observe(_ context.Context, obs execution.Observation) error {
 	l.observations = append(l.observations, obs)

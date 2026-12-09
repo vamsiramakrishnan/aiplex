@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"go.opentelemetry.io/otel/trace"
+	"go.opentelemetry.io/otel/trace/noop"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 )
@@ -54,7 +55,7 @@ func TestAgentExchangeTokensAreCountedOnlyWhenKnown(t *testing.T) {
 	// The agent span names the agent by its id and keeps the operation name.
 	attrs := map[string]string{}
 	for _, kv := range known.Attributes() {
-		attrs[string(kv.Key)] = kv.Value.Emit()
+		attrs[string(kv.Key)] = kv.Value.String()
 	}
 	if known.SpanName() != "invoke_agent" || attrs[AttrAgentID] != "agent-1" || attrs[AttrGenAIOperationName] != "invoke_agent" || attrs[AttrGenAIUsageInput] != "11" {
 		t.Fatalf("%q %v", known.SpanName(), attrs)
@@ -102,7 +103,7 @@ func TestRemoteParentAndTraceContextFields(t *testing.T) {
 	if _, _, ok := TraceContextFields(context.Background()); ok {
 		t.Fatal("no span, no trace context")
 	}
-	defer UseTracerProviderForTest(trace.NewNoopTracerProvider(), false)()
+	defer UseTracerProviderForTest(noop.NewTracerProvider(), false)()
 	if _, _, ok := TraceContextFields(ctx); ok {
 		t.Fatal("with upstream propagation off no trace context is produced")
 	}

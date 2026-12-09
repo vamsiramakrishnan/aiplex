@@ -362,13 +362,14 @@ func (v *JWKSVerifier) key(ctx context.Context, kid string) (any, error) {
 				continue
 			}
 			pointX, pointY := new(big.Int).SetBytes(x), new(big.Int).SetBytes(y)
-			if !spec.curve.IsOnCurve(pointX, pointY) {
+			pub := &ecdsa.PublicKey{Curve: spec.curve, X: pointX, Y: pointY}
+			if _, err := pub.ECDH(); err != nil {
 				continue
 			}
 			if _, duplicate := keys[j.KeyID]; duplicate {
 				return nil, fmt.Errorf("duplicate JWKS key ID")
 			}
-			keys[j.KeyID] = &ecdsa.PublicKey{Curve: spec.curve, X: pointX, Y: pointY}
+			keys[j.KeyID] = pub
 			continue
 		}
 		if j.Type == "OKP" {

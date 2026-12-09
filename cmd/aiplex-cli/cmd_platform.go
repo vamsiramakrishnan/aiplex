@@ -196,7 +196,7 @@ Use --skip-deploy to only provision infrastructure (terraform).`,
 						"aiplex", "--region", ctx.Region, "--project", ctx.Project)
 				})
 				if err != nil {
-					// non-fatal, continue
+					fmt.Fprintf(os.Stderr, "warning: could not configure kubectl automatically (%v)\n", err)
 				}
 				fmt.Println()
 			}

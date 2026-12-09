@@ -141,23 +141,36 @@ func decodeAPIError(resp *http.Response, raw []byte) *Error {
 	return &apiErr
 }
 
+const maxRetryAfter = 24 * time.Hour
+
 // parseRetryAfter stays self-contained in the public SDK so sdk/aiplex remains
 // free of server-side package imports (the server uses pkg/routing.RetryAfter).
 func parseRetryAfter(value string) (time.Duration, bool) {
+	return parseRetryAfterAt(value, time.Now())
+}
+
+func parseRetryAfterAt(value string, now time.Time) (time.Duration, bool) {
 	value = strings.TrimSpace(value)
 	if value == "" {
 		return 0, false
 	}
-	if secs, err := strconv.Atoi(value); err == nil {
+	const maxSeconds = int64(maxRetryAfter / time.Second)
+	if secs, err := strconv.ParseInt(value, 10, 64); err == nil || errors.Is(err, strconv.ErrRange) {
 		if secs < 0 {
-			secs = 0
+			return 0, false
+		}
+		if secs > maxSeconds {
+			return maxRetryAfter, true
 		}
 		return time.Duration(secs) * time.Second, true
 	}
 	if when, err := http.ParseTime(value); err == nil {
-		d := time.Until(when)
+		d := when.Sub(now)
 		if d < 0 {
 			d = 0
+		}
+		if d > maxRetryAfter {
+			d = maxRetryAfter
 		}
 		return d, true
 	}

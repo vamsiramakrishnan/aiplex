@@ -21,11 +21,11 @@ var ErrRuntimeInvalid = errors.New("runtime: invalid")
 
 // Validate checks the runtime config against these rules:
 //
-//   * engine=tape implies durable=true (no transient Tape runs).
-//   * Non-sqlite stores must reference a Secret rather than inlining a
+//   - engine=tape implies durable=true (no transient Tape runs).
+//   - Non-sqlite stores must reference a Secret rather than inlining a
 //     connection string in the manifest.
-//   * sink=pubsub requires a topic — the deploy engine can't infer it.
-//   * In production, sqlite is rejected (it's an in-pod file and doesn't
+//   - sink=pubsub requires a topic — the deploy engine can't infer it.
+//   - In production, sqlite is rejected (it's an in-pod file and doesn't
 //     survive pod restarts the way the Tape contract assumes).
 //
 // engine=none short-circuits — there's nothing else to validate.

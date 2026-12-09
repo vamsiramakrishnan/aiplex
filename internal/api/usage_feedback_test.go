@@ -361,4 +361,3 @@ func TestTrustedTagsAndNonAccessPointTagResolution(t *testing.T) {
 		t.Fatalf("allowlisted X-AIPlex-Tags dropped on direct A2A path: %+v", rec.Tags)
 	}
 }
-

@@ -1,0 +1,33 @@
+version: "2"
+
+run:
+  timeout: 5m
+
+linters:
+  default: none
+  enable:
+    - unused
+    - ineffassign
+    - staticcheck
+  settings:
+    staticcheck:
+      checks:
+        - all
+        - -ST*
+        - -QF*
+    gocyclo:
+      min-complexity: 30
+    funlen:
+      lines: 120
+      statements: 80
+  exclusions:
+    rules:
+      - path: _test\.go
+        linters:
+          - gocyclo
+          - funlen
+          - errcheck
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

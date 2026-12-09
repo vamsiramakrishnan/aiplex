@@ -238,7 +238,7 @@ func runHook(ctx context.Context, rt Runtime, h ResolvedHook, in Input) (Verdict
 	}
 	done := make(chan answer, 1)
 	go func() {
-		v, err := dispatch(ctx, rt, h.Hook, in)
+		v, err := dispatch(ctx, rt, h, in)
 		done <- answer{v, err}
 	}()
 	select {
@@ -267,22 +267,32 @@ func checkVerdict(v Verdict, parts int) error {
 	return errors.New("hook returned no decision")
 }
 
-func dispatch(ctx context.Context, rt Runtime, h Hook, in Input) (Verdict, error) {
+func dispatch(ctx context.Context, rt Runtime, h ResolvedHook, in Input) (Verdict, error) {
 	switch h.Type {
 	case TypeRedact:
 		return runRedact(h, in)
 	case TypeSizeLimit:
 		return h.SizeLimit.run(in), nil
 	case TypeHTTP:
-		return runHTTP(ctx, rt, h, in)
+		return runHTTP(ctx, rt, h.Hook, in)
 	case TypeModelArmor:
-		return runModelArmor(ctx, rt, h, in)
+		return runModelArmor(ctx, rt, h.Hook, in)
 	}
 	return Verdict{}, errors.New("unknown hook type")
 }
 
-func runRedact(h Hook, in Input) (Verdict, error) {
-	rules, err := compileRedact(*h.Redact)
+func runRedact(h ResolvedHook, in Input) (Verdict, error) {
+	var (
+		rules []compiledRule
+		err   error
+	)
+	if h.redactCompiled {
+		rules, err = h.compiledRedact, h.redactCompileErr
+	} else if h.Redact != nil {
+		rules, err = compileRedact(*h.Redact)
+	} else {
+		return Verdict{}, errors.New("redact config required")
+	}
 	if err != nil {
 		return Verdict{}, err
 	}

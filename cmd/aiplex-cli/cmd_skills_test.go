@@ -83,12 +83,12 @@ func TestSkillsSharedCreatePullDigestVerificationAndUnknownTrust(t *testing.T) {
 
 	var calls []spCall
 	spServer(t, &calls, map[string]string{
-		"POST /api/v1/skills": `{"id":"go-review","name":"go-review","revision":1,"visibility":"shared","latest_version":"1.0.0","latest_digest":"` + validDigest + `","trust":{"tier":"unverified","total_managed_uses":0}}`,
+		"POST /api/v1/skills":                   `{"id":"go-review","name":"go-review","revision":1,"visibility":"shared","latest_version":"1.0.0","latest_digest":"` + validDigest + `","trust":{"tier":"unverified","total_managed_uses":0}}`,
 		"GET /ap/local/skills/go-review/bundle": `{"id":"go-review","name":"go-review","version":"1.0.0","digest":"` + validDigest + `","request_id":"req-pull-1","trust":{"tier":"emerging","total_managed_uses":6},"files":[{"path":"SKILL.md","content":` + jsonQuote(skillMD) + `}]}`,
-		"GET /ap/local/skills/tampered/bundle": `{"id":"tampered","name":"tampered","version":"1.0.0","digest":"sha256:0000000000000000000000000000000000000000000000000000000000000000","request_id":"req-bad","trust":{"tier":"unverified"},"files":[{"path":"SKILL.md","content":` + jsonQuote(skillMD) + `}]}`,
-		"GET /api/v1/skills/go-review": `{"id":"go-review","name":"go-review","revision":1,"visibility":"private","owner":{"principal_id":"user-alice"},"trust":{"tier":"unverified"}}`,
-		"PUT /api/v1/skills/go-review/shares": `{"id":"go-review","name":"go-review","revision":2,"visibility":"shared","owner":{"principal_id":"user-alice","group":"eng"},"grants":[{"subject_kind":"group","subject":"eng","verbs":["read","use"]}],"trust":{"tier":"unverified"}}`,
-		"GET /api/v1/skills/go-review/trust": `{"tier":"unverified","digest":"` + validDigest + `","total_managed_uses":0,"deduplicated_uses":0}`,
+		"GET /ap/local/skills/tampered/bundle":  `{"id":"tampered","name":"tampered","version":"1.0.0","digest":"sha256:0000000000000000000000000000000000000000000000000000000000000000","request_id":"req-bad","trust":{"tier":"unverified"},"files":[{"path":"SKILL.md","content":` + jsonQuote(skillMD) + `}]}`,
+		"GET /api/v1/skills/go-review":          `{"id":"go-review","name":"go-review","revision":1,"visibility":"private","owner":{"principal_id":"user-alice"},"trust":{"tier":"unverified"}}`,
+		"PUT /api/v1/skills/go-review/shares":   `{"id":"go-review","name":"go-review","revision":2,"visibility":"shared","owner":{"principal_id":"user-alice","group":"eng"},"grants":[{"subject_kind":"group","subject":"eng","verbs":["read","use"]}],"trust":{"tier":"unverified"}}`,
+		"GET /api/v1/skills/go-review/trust":    `{"tier":"unverified","digest":"` + validDigest + `","total_managed_uses":0,"deduplicated_uses":0}`,
 	})
 
 	// 1. Create from bundle directory.

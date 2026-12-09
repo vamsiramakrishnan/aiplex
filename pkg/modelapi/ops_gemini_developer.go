@@ -189,12 +189,8 @@ func (g *Gateway) validateGeminiDeveloperBody(ctx context.Context, owner Owner, 
 			if json.Unmarshal(rawNested, &nested) != nil || nested == nil {
 				return nil, badRequest("generateContentRequest must be an object")
 			}
-			for key := range nested {
-				for _, reserved := range []string{"model", "cachedContent", "cached_content"} {
-					if strings.EqualFold(key, reserved) && key != reserved {
-						return nil, forbidden("ambiguous security field spelling")
-					}
-				}
+			if err := rejectCaseVariants(nested, "model", "cachedContent", "cached_content"); err != nil {
+				return nil, err
 			}
 			if nested["model"] != nil {
 				if err = g.geminiBodyModel(nested["model"], md); err != nil {

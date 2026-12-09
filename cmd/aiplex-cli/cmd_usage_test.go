@@ -471,18 +471,11 @@ func TestUsageCorrelationFlagGivenEmptyIsAUsageError(t *testing.T) {
 	}
 }
 
-func captureUsageStderr(t *testing.T, fn func()) string {
-	t.Helper()
-	original := os.Stderr
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
+func TestParseUsageTimeRejectsOverflowingDurations(t *testing.T) {
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	for _, raw := range []string{"106752d", "213504d", "9999999999d", "16000w", "3000000h"} {
+		if _, err := parseUsageTime(raw, now); err == nil {
+			t.Errorf("parseUsageTime(%q) succeeded, want overflow rejection error", raw)
+		}
 	}
-	os.Stderr = w
-	done := make(chan string)
-	go func() { b, _ := io.ReadAll(r); done <- string(b) }()
-	fn()
-	w.Close()
-	os.Stderr = original
-	return <-done
 }

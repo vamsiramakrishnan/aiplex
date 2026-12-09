@@ -795,3 +795,12 @@ func TestMarketplaceAndEgressCalloutMCPTools(t *testing.T) {
 		t.Errorf("search_marketplace must reject min_trust_tier=quarantined: %v", res[7])
 	}
 }
+
+func TestParseSinceRejectsOverflowingDays(t *testing.T) {
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	for _, raw := range []string{"106752d", "213504d", "9999999999d"} {
+		if _, err := parseSince(raw, now); err == nil {
+			t.Errorf("parseSince(%q) succeeded, want overflow rejection error", raw)
+		}
+	}
+}

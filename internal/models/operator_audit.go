@@ -15,12 +15,12 @@ import "time"
 type OperatorAudit struct {
 	ID         string    `json:"id"`
 	RunID      string    `json:"run_id"`
-	Action     string    `json:"action"`         // redrive / reconcile / cancel / signal / compensate
-	Actor      string    `json:"actor"`          // who clicked the button
+	Action     string    `json:"action"` // redrive / reconcile / cancel / signal / compensate
+	Actor      string    `json:"actor"`  // who clicked the button
 	At         time.Time `json:"at"`
 	Reason     string    `json:"reason,omitempty"`
 	GateName   string    `json:"gate_name,omitempty"`
 	Resolution string    `json:"resolution,omitempty"`
-	Status     string    `json:"status"`         // "accepted" / "failed"
+	Status     string    `json:"status"` // "accepted" / "failed"
 	Error      string    `json:"error,omitempty"`
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 	"github.com/vamsiramakrishnan/aiplex/pkg/identitydiscover"
 	"github.com/vamsiramakrishnan/aiplex/pkg/mdm"
+	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 )
 
 // EnvoyAuthorizationPath is the identity-only HTTP ext_authz endpoint. Envoy
@@ -36,6 +37,7 @@ type IntegrationsHandler struct {
 	PublicURL          string
 	Development        bool
 	WIF                *auth.WIFValidator
+	Store              resources.Store
 	Tenant             TenantResolver
 	Posture            func(context.Context) models.PlatformPosture
 	TenancyMode        func(context.Context) string
@@ -228,13 +230,6 @@ func (h *IntegrationsHandler) EnvoyAuthorize(w http.ResponseWriter, r *http.Requ
 		Error(w, r, http.StatusServiceUnavailable, "AUTHZ_UNAVAILABLE", "access resolution unavailable")
 		return
 	}
-	callerKind := "agent"
-	if identity.IsWorkforce {
-		callerKind = "user"
-	}
-	if identity.AuthorizedParty != "" && identity.IsWorkforce {
-		callerKind = "client"
-	}
 	ctx := context.WithValue(r.Context(), keyWIFAccess, access)
 	ctx = context.WithValue(ctx, keyWIFIdentity, identity)
 	binding, err := TenantBindingFromContext(ctx)
@@ -247,6 +242,16 @@ func (h *IntegrationsHandler) EnvoyAuthorize(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	tenant := binding.ID
+	if h.Store == nil {
+		Error(w, r, http.StatusServiceUnavailable, "AUTHZ_UNAVAILABLE", "caller store unavailable")
+		return
+	}
+	caller, err := resolveCallerIdentity(ctx, h.Store, tenant, identity)
+	if err != nil {
+		Error(w, r, http.StatusServiceUnavailable, "AUTHZ_UNAVAILABLE", "caller resolution unavailable")
+		return
+	}
+	callerKind := caller.Kind
 	w.Header().Set("X-Jwt-Sub", identity.PrincipalID)
 	w.Header().Set("X-Aiplex-Caller-Kind", callerKind)
 	if tenant != "" {

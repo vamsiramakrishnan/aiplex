@@ -42,7 +42,7 @@ func installSpans(t *testing.T, propagate bool) *tracetest.InMemoryExporter {
 func spanKV(s tracetest.SpanStub) map[string]string {
 	out := map[string]string{}
 	for _, kv := range s.Attributes {
-		out[string(kv.Key)] = kv.Value.Emit()
+		out[string(kv.Key)] = kv.Value.String()
 	}
 	return out
 }
@@ -63,12 +63,12 @@ func assertNoMarker(t *testing.T, spans tracetest.SpanStubs, markers ...string) 
 	for _, s := range spans {
 		values := []string{s.Name, s.Status.Description}
 		for _, kv := range s.Attributes {
-			values = append(values, string(kv.Key), kv.Value.Emit())
+			values = append(values, string(kv.Key), kv.Value.String())
 		}
 		for _, e := range s.Events {
 			values = append(values, e.Name)
 			for _, kv := range e.Attributes {
-				values = append(values, kv.Value.Emit())
+				values = append(values, kv.Value.String())
 			}
 		}
 		for _, v := range values {

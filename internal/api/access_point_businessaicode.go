@@ -93,7 +93,7 @@ func rewriteNestedSingleStringField(data []byte, outerField, innerField, newValu
 	if open, err := dec.Token(); err != nil || open != json.Delim('{') {
 		return nil, fmt.Errorf("request body must be one JSON object")
 	}
-	outerStart, outerEnd := -1, -1
+	outerStart := -1
 	var outerRaw json.RawMessage
 	for dec.More() {
 		keyToken, err := dec.Token()
@@ -114,7 +114,7 @@ func rewriteNestedSingleStringField(data []byte, outerField, innerField, newValu
 		if outerStart >= 0 {
 			return nil, fmt.Errorf("request body names %s twice", outerField)
 		}
-		outerEnd = int(dec.InputOffset())
+		outerEnd := int(dec.InputOffset())
 		outerStart = outerEnd - len(value)
 		if outerStart < 0 || !bytes.Equal(data[outerStart:outerEnd], value) {
 			return nil, fmt.Errorf("invalid %s object", outerField)

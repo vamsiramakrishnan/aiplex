@@ -36,17 +36,6 @@ const (
 	DimensionServiceTier = "service_tier"
 )
 
-func cloneDimensions(in map[string]string) map[string]string {
-	if len(in) == 0 {
-		return nil
-	}
-	out := make(map[string]string, len(in))
-	for k, v := range in {
-		out[k] = v
-	}
-	return out
-}
-
 // secondsToMilliseconds converts a provider-reported (possibly fractional)
 // number of seconds to milliseconds, rounding up so no billed fraction is
 // lost. The ceiling is computed exactly from the decimal text of the JSON

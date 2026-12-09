@@ -353,12 +353,8 @@ func (g *Gateway) validateExtendedJSON(ctx context.Context, owner Owner, op Oper
 	if json.Unmarshal(body, &doc) != nil || doc == nil {
 		return 0, badRequest("a native JSON object is required")
 	}
-	for key := range doc {
-		for _, reserved := range []string{"model", "stream", "stream_format", "n", "requests", "input_file_id", "endpoint"} {
-			if strings.EqualFold(key, reserved) && key != reserved {
-				return 0, forbidden("ambiguous security field spelling")
-			}
-		}
+	if err := rejectCaseVariants(doc, "model", "stream", "stream_format", "n", "requests", "input_file_id", "endpoint"); err != nil {
+		return 0, err
 	}
 	if spec.provider == ProviderGeminiDeveloper {
 		// The model is the path segment; every model named in the body must be it.
@@ -436,10 +432,8 @@ func (g *Gateway) validateBatchCreate(ctx context.Context, owner Owner, spec ext
 			if item.CustomID == "" || item.Params == nil || json.Unmarshal(item.Params["model"], &model) != nil || !g.allowedModel(model) {
 				return forbidden("every batch request needs a custom_id and an allowed model")
 			}
-			for key := range item.Params {
-				if strings.EqualFold(key, "model") && key != "model" {
-					return forbidden("ambiguous security field spelling")
-				}
+			if err := rejectCaseVariants(item.Params, "model"); err != nil {
+				return err
 			}
 			models[model] = true
 		}

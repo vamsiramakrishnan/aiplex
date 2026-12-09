@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	lru "github.com/hashicorp/golang-lru/v2"
 )
 
 // RedactConfig lists pattern rules. This is deterministic pattern matching:
@@ -85,6 +87,31 @@ type compiledRule struct {
 
 var placeholderPattern = regexp.MustCompile(`^[\[\]A-Za-z0-9_ .:\-<>*#]{1,64}$`)
 
+var customRedactRegexpCache, _ = lru.New[string, *regexp.Regexp](1024)
+
+func compileCustomPattern(pattern string) (*regexp.Regexp, error) {
+	if len(pattern) > MaxPatternLength {
+		return nil, fmt.Errorf("pattern is longer than %d bytes", MaxPatternLength)
+	}
+	if customRedactRegexpCache != nil {
+		if re, ok := customRedactRegexpCache.Get(pattern); ok {
+			return re, nil
+		}
+	}
+	re, err := regexp.Compile(pattern)
+	if err != nil {
+		// The compile error names the construct, not the input text.
+		return nil, fmt.Errorf("pattern is not a valid RE2 expression: %v", err)
+	}
+	if re.MatchString("") {
+		return nil, fmt.Errorf("pattern must not match the empty string")
+	}
+	if customRedactRegexpCache != nil {
+		customRedactRegexpCache.Add(pattern, re)
+	}
+	return re, nil
+}
+
 func compileRedact(cfg RedactConfig) ([]compiledRule, error) {
 	if len(cfg.Rules) == 0 || len(cfg.Rules) > MaxRulesPerHook {
 		return nil, fmt.Errorf("redact.rules must list 1 to %d rules", MaxRulesPerHook)
@@ -113,16 +140,9 @@ func compileRedact(cfg RedactConfig) ([]compiledRule, error) {
 				rule.placeholder = b.placeholder
 			}
 		case r.Pattern != "":
-			if len(r.Pattern) > MaxPatternLength {
-				return nil, fmt.Errorf("redact.rules[%d].pattern is longer than %d bytes", i, MaxPatternLength)
-			}
-			re, err := regexp.Compile(r.Pattern)
+			re, err := compileCustomPattern(r.Pattern)
 			if err != nil {
-				// The compile error names the construct, not the input text.
-				return nil, fmt.Errorf("redact.rules[%d].pattern is not a valid RE2 expression: %v", i, err)
-			}
-			if re.MatchString("") {
-				return nil, fmt.Errorf("redact.rules[%d].pattern must not match the empty string", i)
+				return nil, fmt.Errorf("redact.rules[%d].%w", i, err)
 			}
 			rule.re = re
 			if rule.placeholder == "" {

@@ -30,6 +30,13 @@ func (h *LLMHandler) WithUsageLedger(recorder *usageledger.Recorder, tenant Tena
 // reportedRecord maps a legacy report. The report's float cost is not copied:
 // it is not a fixed-point amount, so cost is estimated from a model-price
 // resource or left unknown.
+func copyInt64Ptr(v *int64) *int64 {
+	if v == nil {
+		return nil
+	}
+	return usageledger.Int64(*v)
+}
+
 func reportedRecord(tenant, requestID string, report models.UsageRecord) usageledger.Record {
 	finished := report.Timestamp.UTC()
 	latency := int64(report.LatencyMs)
@@ -37,17 +44,24 @@ func reportedRecord(tenant, requestID string, report models.UsageRecord) usagele
 		latency = 0
 	}
 	started := finished.Add(-time.Duration(latency) * time.Millisecond)
+	inTok := copyInt64Ptr(report.InputTokens)
+	outTok := copyInt64Ptr(report.OutputTokens)
+	totTok := copyInt64Ptr(report.TotalTokens)
+	var usage *usageledger.Usage
+	if inTok != nil || outTok != nil || totTok != nil {
+		usage = &usageledger.Usage{
+			InputTokens:  inTok,
+			OutputTokens: outTok,
+			TotalTokens:  totTok,
+		}
+	}
 	return usageledger.Record{
 		ID: usageledger.NewID(), TenantID: tenant, StartedAt: started, FinishedAt: finished, LatencyMS: latency,
 		Plane: usageledger.PlaneLLM, Provider: report.Provider, ModelID: report.ModelID,
 		PrincipalID: report.UserID, ActorID: report.AgentID, RequestID: requestID,
 		Status: usageledger.StatusOK, Source: usageledger.SourceReported, Requests: 1,
-		Usage: &usageledger.Usage{
-			InputTokens:  usageledger.Int64(int64(report.InputTokens)),
-			OutputTokens: usageledger.Int64(int64(report.OutputTokens)),
-			TotalTokens:  usageledger.Int64(int64(report.TotalTokens)),
-		},
-		Cost: usageledger.UnknownCost(),
+		Usage: usage,
+		Cost:  usageledger.UnknownCost(),
 	}
 }
 

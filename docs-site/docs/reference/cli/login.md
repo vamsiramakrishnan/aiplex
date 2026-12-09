@@ -7,14 +7,18 @@ description: "Sign in to an AIPlex API and store the token for the current conte
 This page is generated from the output of `aiplex --help` for the CLI built from `cmd/aiplex-cli`. Regenerate it with `npm run gen:cli` in `docs-site/`.
 
 ```text
-Login using OAuth 2.0 Device Authorization Grant (RFC 8628).
+Login using your organization's configured OAuth/OIDC provider (PKCE S256)
+discovered from /.well-known/aiplex-auth, or fall back to OAuth 2.0 Device
+Authorization Grant (RFC 8628).
 
 This opens a browser for you to approve the CLI, then stores credentials
-in ~/.aiplex/credentials.json. No browser? Use the displayed code.
+in ~/.aiplex/credentials.json. No browser? Use --device or --token.
 
 Examples:
   aiplex login                      # login to current context
   aiplex login --context prod       # login to specific context
+  aiplex login --provider okta      # select a specific discovered provider
+  aiplex login --device             # force device authorization grant
   aiplex login --token <token>      # store a token directly
 
 Usage:
@@ -25,8 +29,10 @@ Examples:
   aiplex login --context prod
 
 Flags:
-      --context string   Context to login to (default: current)
-  -h, --help             help for login
+      --context string    Context to login to (default: current)
+      --device            Use OAuth 2.0 Device Authorization Grant instead of PKCE discovery
+  -h, --help              help for login
+      --provider string   Identity provider ID from /.well-known/aiplex-auth
 
 Global Flags:
       --debug           Show debug output, including raw API errors

@@ -1,0 +1,58 @@
+name: Nightly Fuzz
+
+on:
+  schedule:
+    - cron: '0 4 * * *'
+  workflow_dispatch:
+    inputs:
+      fuzztime:
+        description: 'Fuzz duration per target (e.g., 60s)'
+        required: false
+        default: '60s'
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    name: Fuzz ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - package: ./internal/api
+            target: FuzzStrictJSONDifferential
+          - package: ./internal/api
+            target: FuzzJSONRPCIDParity
+          - package: ./internal/api
+            target: FuzzVertexMessagesTranslation
+          - package: ./pkg/toolexec
+            target: FuzzToolResponseIdentity
+          - package: ./pkg/otlpingest
+            target: FuzzOTLPIngestLogs
+          - package: ./pkg/modelapi
+            target: FuzzWebSocketUsageExtractors
+          - package: ./sdk/aiplex
+            target: FuzzParseRetryAfter
+          - package: ./pkg/routing
+            target: FuzzRetryAfter
+          - package: ./pkg/usageledger
+            target: FuzzParseSince
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Run fuzz target
+        run: go test -fuzz=^${{ matrix.target }}$ -fuzztime=${{ inputs.fuzztime || '60s' }} ${{ matrix.package }}
+      - name: Upload failing fuzz corpus
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: fuzz-corpus-${{ matrix.target }}
+          path: '**/testdata/fuzz/**'
+          if-no-files-found: ignore
+          retention-days: 14

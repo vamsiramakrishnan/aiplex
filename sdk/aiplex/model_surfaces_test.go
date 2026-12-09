@@ -377,4 +377,3 @@ func TestUnmarshalWithExtraRejectsCaseMismatchedPolicyFields(t *testing.T) {
 		})
 	}
 }
-

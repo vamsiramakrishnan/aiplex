@@ -94,59 +94,6 @@ func (h *geminiRedactingHooks) Response(ctx context.Context, _ HookExchange, med
 	return body, nil
 }
 
-func newInterrogateBAICGateway(t *testing.T, upstream *httptest.Server, billingProject string, cache ResponseCache, leaseFn func() execution.Lease) *Gateway {
-	t.Helper()
-	ops, err := SelectOperations(
-		BusinessAICodeGenerateOperation,
-		BusinessAICodeStreamGenerateOperation,
-		BusinessAICodeFetchLicensesOperation,
-		BusinessAICodeSelfAssignLicenseOperation,
-	)
-	if err != nil {
-		t.Fatalf("SelectOperations: %v", err)
-	}
-	s := Surface{
-		ID:         "baic-interrogate",
-		Protocol:   ProtocolBusinessAICode,
-		Origin:     upstream.URL,
-		APIVersion: "v1beta",
-		Project:    "corp-proj",
-		Location:   "global",
-		Models:     []string{"gemini-2.5-pro", "claude-opus-4-5"},
-		Operations: ops,
-		BusinessAICode: &BusinessAICodeConfig{
-			UserTier:        "gcp-ge-standard-tier",
-			ClientUserAgent: "antigravity/cli/1.2.15 (aidev_client; auth_method=gcp)",
-		},
-	}
-	upHeaders := http.Header{}
-	if billingProject != "" {
-		upHeaders.Set("X-Goog-User-Project", billingProject)
-	}
-	var execPrep ExecutionPreparer
-	if leaseFn != nil {
-		execPrep = ExecutionPreparerFunc(func(context.Context, ExecutionRequest) (execution.Lease, error) {
-			return leaseFn(), nil
-		})
-	}
-	gw, err := NewGateway(s, Options{
-		UpstreamHeaders:   upHeaders,
-		HTTPClient:        upstream.Client(),
-		AllowHTTPForTests: true,
-		Cache:             cache,
-		TokenSource:       TokenSourceFunc(func(context.Context) (string, error) { return "gcp-wif-token", nil }),
-		Context: func(*http.Request) (contracts.RequestContext, error) {
-			return contracts.RequestContext{Version: contracts.Version, TenantID: "t1", RequestID: "r1", PrincipalID: "p1", ResourceID: "baic-interrogate"}, nil
-		},
-		Authorize: func(context.Context, contracts.RequestContext, Surface, Operation, Metadata) error { return nil },
-		Execution: execPrep,
-	})
-	if err != nil {
-		t.Fatalf("NewGateway: %v", err)
-	}
-	return gw
-}
-
 func TestBusinessAICodeSurfaceOriginModelsAndCloneRegression(t *testing.T) {
 	ops, err := SelectOperations(
 		BusinessAICodeGenerateOperation,

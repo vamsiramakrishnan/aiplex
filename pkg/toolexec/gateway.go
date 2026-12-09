@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"mime"
 	"net/http"
 	"net/url"
@@ -613,7 +614,9 @@ func (g *Gateway) serveToolCall(w http.ResponseWriter, r *http.Request, trusted 
 	// request-count lease keeps its contract unchanged.
 	metered := lease != nil && usageProfile(lease)
 	finishEarly := func(result execution.Result) {
-		_ = run.Finish(result)
+		if fErr := run.Finish(result); fErr != nil {
+			slog.Warn("tool execution lease finish failed", "error", fErr)
+		}
 	}
 	repeatable := g.options.Retry != nil && g.options.Retry.Call != nil && g.options.Retry.Call(r.Context(), copyRequest(request))
 	sendContext, connected := execution.ConnectionTrace(r.Context())

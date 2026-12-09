@@ -12,16 +12,19 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 )
 
 // Baseline records the upper-bound ratchet counts in tools/hygiene/baseline.json.
-// Counts may only fall; introducing a new sleep or swallowed store error fails CI.
+// Counts may only fall; introducing a new sleep, swallowed store error, or
+// swallowed Finish error fails CI.
 type Baseline struct {
-	TestSleeps           int `json:"test_sleeps"`
-	SwallowedStoreErrors int `json:"swallowed_store_errors"`
+	TestSleeps            int `json:"test_sleeps"`
+	SwallowedStoreErrors  int `json:"swallowed_store_errors"`
+	SwallowedFinishErrors int `json:"swallowed_finish_errors"`
 }
 
 // Finding identifies a single file:line hygiene hit.
@@ -33,8 +36,9 @@ type Finding struct {
 
 // Report holds the findings from Scan.
 type Report struct {
-	TestSleeps           []Finding
-	SwallowedStoreErrors []Finding
+	TestSleeps            []Finding
+	SwallowedStoreErrors  []Finding
+	SwallowedFinishErrors []Finding
 }
 
 // ExecAllowlistEntry documents one first-party non-test file permitted to
@@ -135,31 +139,55 @@ func Scan(repoRoot string) (Report, error) {
 		}
 
 		ast.Inspect(file, func(n ast.Node) bool {
-			assign, ok := n.(*ast.AssignStmt)
-			if !ok || assign.Tok != token.ASSIGN || len(assign.Rhs) != 1 || len(assign.Lhs) == 0 {
-				return true
-			}
-			for _, lhs := range assign.Lhs {
-				id, ok := lhs.(*ast.Ident)
-				if !ok || id.Name != "_" {
+			switch node := n.(type) {
+			case *ast.AssignStmt:
+				if node.Tok != token.ASSIGN || len(node.Rhs) != 1 || len(node.Lhs) == 0 {
 					return true
 				}
-			}
-			call, ok := assign.Rhs[0].(*ast.CallExpr)
-			if !ok {
-				return true
-			}
-			sel, ok := call.Fun.(*ast.SelectorExpr)
-			if !ok || !storeWriteMethods[sel.Sel.Name] {
-				return true
-			}
-			if looksLikeStoreReceiver(sel.X) {
-				pos := fset.Position(assign.Pos())
-				rep.SwallowedStoreErrors = append(rep.SwallowedStoreErrors, Finding{
-					File:   rel,
-					Line:   pos.Line,
-					Detail: sel.Sel.Name,
-				})
+				for _, lhs := range node.Lhs {
+					id, ok := lhs.(*ast.Ident)
+					if !ok || id.Name != "_" {
+						return true
+					}
+				}
+				call, ok := node.Rhs[0].(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				sel, ok := call.Fun.(*ast.SelectorExpr)
+				if !ok {
+					return true
+				}
+				if sel.Sel.Name == "Finish" {
+					pos := fset.Position(node.Pos())
+					rep.SwallowedFinishErrors = append(rep.SwallowedFinishErrors, Finding{
+						File:   rel,
+						Line:   pos.Line,
+						Detail: "Finish",
+					})
+				}
+				if storeWriteMethods[sel.Sel.Name] && looksLikeStoreReceiver(sel.X) {
+					pos := fset.Position(node.Pos())
+					rep.SwallowedStoreErrors = append(rep.SwallowedStoreErrors, Finding{
+						File:   rel,
+						Line:   pos.Line,
+						Detail: sel.Sel.Name,
+					})
+				}
+			case *ast.ExprStmt:
+				call, ok := node.X.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				sel, ok := call.Fun.(*ast.SelectorExpr)
+				if ok && sel.Sel.Name == "Finish" {
+					pos := fset.Position(node.Pos())
+					rep.SwallowedFinishErrors = append(rep.SwallowedFinishErrors, Finding{
+						File:   rel,
+						Line:   pos.Line,
+						Detail: "Finish",
+					})
+				}
 			}
 			return true
 		})
@@ -170,6 +198,7 @@ func Scan(repoRoot string) (Report, error) {
 	}
 	sortFindings(rep.TestSleeps)
 	sortFindings(rep.SwallowedStoreErrors)
+	sortFindings(rep.SwallowedFinishErrors)
 	return rep, nil
 }
 
@@ -243,10 +272,67 @@ func CheckBaseline(repoRoot, baselinePath string) (Report, Baseline, error) {
 	if len(rep.SwallowedStoreErrors) > base.SwallowedStoreErrors {
 		errs = append(errs, fmt.Sprintf("swallowed_store_errors grew from baseline %d to %d", base.SwallowedStoreErrors, len(rep.SwallowedStoreErrors)))
 	}
+	if len(rep.SwallowedFinishErrors) > base.SwallowedFinishErrors {
+		errs = append(errs, fmt.Sprintf("swallowed_finish_errors grew from baseline %d to %d", base.SwallowedFinishErrors, len(rep.SwallowedFinishErrors)))
+	}
 	if len(errs) > 0 {
 		return rep, base, fmt.Errorf("%s", strings.Join(errs, "; "))
 	}
 	return rep, base, nil
+}
+
+// CheckFileComplexity parses path and verifies every top-level function stays
+// within maxCyclo cyclomatic complexity and maxLines line length.
+func CheckFileComplexity(path string, maxCyclo, maxLines int) error {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, path, nil, 0)
+	if err != nil {
+		return fmt.Errorf("parse %s: %w", path, err)
+	}
+	var violations []string
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Body == nil {
+			continue
+		}
+		lines := fset.Position(fn.End()).Line - fset.Position(fn.Pos()).Line + 1
+		cyclo := funcCyclomaticComplexity(fn)
+		if maxCyclo > 0 && cyclo > maxCyclo {
+			violations = append(violations, fmt.Sprintf("%s: cyclomatic complexity %d > %d", fn.Name.Name, cyclo, maxCyclo))
+		}
+		if maxLines > 0 && lines > maxLines {
+			violations = append(violations, fmt.Sprintf("%s: line count %d > %d", fn.Name.Name, lines, maxLines))
+		}
+	}
+	if len(violations) > 0 {
+		sort.Strings(violations)
+		return fmt.Errorf("%s exceeds complexity bounds:\n%s", path, strings.Join(violations, "\n"))
+	}
+	return nil
+}
+
+func funcCyclomaticComplexity(fn *ast.FuncDecl) int {
+	complexity := 1
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
+		switch node := n.(type) {
+		case *ast.IfStmt, *ast.ForStmt, *ast.RangeStmt:
+			complexity++
+		case *ast.CaseClause:
+			if len(node.List) > 0 {
+				complexity++
+			}
+		case *ast.CommClause:
+			if node.Comm != nil {
+				complexity++
+			}
+		case *ast.BinaryExpr:
+			if node.Op == token.LAND || node.Op == token.LOR {
+				complexity++
+			}
+		}
+		return true
+	})
+	return complexity
 }
 
 // ScanExecImporters parses every first-party, non-test .go file under repoRoot
@@ -347,4 +433,248 @@ func CheckExecAllowlist(repoRoot, allowlistPath string) ([]ExecAllowlistEntry, e
 		return cfg.Allowlist, fmt.Errorf("%s", strings.Join(errs, "\n"))
 	}
 	return cfg.Allowlist, nil
+}
+
+// PkgInternalAllowlistEntry documents one non-test file under pkg/ permitted
+// to import a specific internal/ package.
+type PkgInternalAllowlistEntry struct {
+	Path   string `json:"path"`
+	Import string `json:"import"`
+	Reason string `json:"reason"`
+}
+
+// PkgInternalAllowlist is the JSON shape of tools/hygiene/pkg_internal_allowlist.json.
+type PkgInternalAllowlist struct {
+	Allowlist []PkgInternalAllowlistEntry `json:"allowlist"`
+}
+
+// PkgInternalImport identifies an actual non-test pkg/ -> internal/ import edge.
+type PkgInternalImport struct {
+	Path   string
+	Import string
+}
+
+// ScanPkgInternalImporters walks <repoRoot>/pkg for non-test Go files and
+// returns sorted (path, internal-import) pairs.
+func ScanPkgInternalImporters(repoRoot string) ([]PkgInternalImport, error) {
+	pkgRoot := filepath.Join(repoRoot, "pkg")
+	if _, err := os.Stat(pkgRoot); os.IsNotExist(err) {
+		return nil, nil
+	}
+	const internalPrefix = "github.com/vamsiramakrishnan/aiplex/internal/"
+	var edges []PkgInternalImport
+	fset := token.NewFileSet()
+
+	err := filepath.WalkDir(pkgRoot, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if path != pkgRoot && skipDirs[d.Name()] {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(d.Name(), ".go") || strings.HasSuffix(d.Name(), "_test.go") {
+			return nil
+		}
+		rel, err := filepath.Rel(repoRoot, path)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+
+		file, err := parser.ParseFile(fset, path, nil, parser.ImportsOnly)
+		if err != nil {
+			return fmt.Errorf("parse imports %s: %w", rel, err)
+		}
+		for _, imp := range file.Imports {
+			p, err := strconv.Unquote(imp.Path.Value)
+			if err == nil && strings.HasPrefix(p, internalPrefix) {
+				edges = append(edges, PkgInternalImport{Path: rel, Import: p})
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(edges, func(i, j int) bool {
+		if edges[i].Path != edges[j].Path {
+			return edges[i].Path < edges[j].Path
+		}
+		return edges[i].Import < edges[j].Import
+	})
+	return edges, nil
+}
+
+// CheckPkgInternalAllowlist verifies that every non-test pkg/ -> internal/
+// import matches allowlistPath (failing on unauthorized imports or stale entries).
+func CheckPkgInternalAllowlist(repoRoot, allowlistPath string) ([]PkgInternalAllowlistEntry, error) {
+	raw, err := os.ReadFile(allowlistPath)
+	if err != nil {
+		return nil, fmt.Errorf("read allowlist %s: %w", allowlistPath, err)
+	}
+	var cfg PkgInternalAllowlist
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		return nil, fmt.Errorf("parse allowlist %s: %w", allowlistPath, err)
+	}
+
+	type edgeKey struct{ Path, Import string }
+	allowed := make(map[edgeKey]string, len(cfg.Allowlist))
+	var errs []string
+	for _, entry := range cfg.Allowlist {
+		p := filepath.ToSlash(strings.TrimSpace(entry.Path))
+		imp := strings.TrimSpace(entry.Import)
+		if p == "" || imp == "" {
+			errs = append(errs, "allowlist entry is missing path or import")
+			continue
+		}
+		if strings.TrimSpace(entry.Reason) == "" {
+			errs = append(errs, fmt.Sprintf("allowlist entry %s -> %s is missing a reason", p, imp))
+		}
+		k := edgeKey{p, imp}
+		if _, dup := allowed[k]; dup {
+			errs = append(errs, fmt.Sprintf("duplicate allowlist entry %s -> %s", p, imp))
+		}
+		allowed[k] = entry.Reason
+	}
+
+	actualList, err := ScanPkgInternalImporters(repoRoot)
+	if err != nil {
+		return nil, err
+	}
+	actual := make(map[edgeKey]bool, len(actualList))
+	for _, e := range actualList {
+		k := edgeKey(e)
+		actual[k] = true
+		if _, ok := allowed[k]; !ok {
+			errs = append(errs, fmt.Sprintf("unauthorized pkg -> internal import in %s: %s", e.Path, e.Import))
+		}
+	}
+	for k := range allowed {
+		if !actual[k] {
+			errs = append(errs, fmt.Sprintf("stale pkg -> internal allowlist entry (%s -> %s); shrink the allowlist", k.Path, k.Import))
+		}
+	}
+
+	if len(errs) > 0 {
+		sort.Strings(errs)
+		return cfg.Allowlist, fmt.Errorf("%s", strings.Join(errs, "\n"))
+	}
+	return cfg.Allowlist, nil
+}
+
+var (
+	workflowUsesPattern = regexp.MustCompile(`uses:\s*([^\s#]+)`)
+	pinnedSHAPattern    = regexp.MustCompile(`@[0-9a-f]{40}$`)
+	pinnedDigestPattern = regexp.MustCompile(`@sha256:[0-9a-f]{64}$`)
+)
+
+// CheckWorkflowActionPinning ensures every external GitHub Action in
+// .github/workflows/*.yml is pinned to a 40-character hexadecimal commit SHA.
+func CheckWorkflowActionPinning(repoRoot string) error {
+	wfDir := filepath.Join(repoRoot, ".github", "workflows")
+	entries, err := os.ReadDir(wfDir)
+	if err != nil {
+		return fmt.Errorf("read workflows %s: %w", wfDir, err)
+	}
+	var errs []string
+	for _, entry := range entries {
+		if entry.IsDir() || (!strings.HasSuffix(entry.Name(), ".yml") && !strings.HasSuffix(entry.Name(), ".yaml")) {
+			continue
+		}
+		rel := filepath.ToSlash(filepath.Join(".github", "workflows", entry.Name()))
+		raw, err := os.ReadFile(filepath.Join(wfDir, entry.Name()))
+		if err != nil {
+			return err
+		}
+		for i, line := range strings.Split(string(raw), "\n") {
+			trimmed := strings.TrimSpace(line)
+			if strings.HasPrefix(trimmed, "#") {
+				continue
+			}
+			m := workflowUsesPattern.FindStringSubmatch(trimmed)
+			if m == nil {
+				continue
+			}
+			ref := strings.Trim(m[1], `"'`)
+			if strings.HasPrefix(ref, "./") || strings.HasPrefix(ref, "docker://") {
+				continue
+			}
+			if !pinnedSHAPattern.MatchString(ref) {
+				errs = append(errs, fmt.Sprintf("%s:%d: unpinned action %q (must pin 40-hex commit SHA)", rel, i+1, ref))
+			}
+		}
+	}
+	if len(errs) > 0 {
+		return fmt.Errorf("%s", strings.Join(errs, "\n"))
+	}
+	return nil
+}
+
+// CheckDockerfileDigestPinning verifies every Dockerfile FROM instruction
+// (other than scratch or prior stage aliases) pins an @sha256:<64-hex> digest.
+func CheckDockerfileDigestPinning(repoRoot string) error {
+	var errs []string
+	ignoreDirs := map[string]bool{".git": true, "vendor": true, "node_modules": true, "target": true, "bin": true, "dist": true}
+	err := filepath.WalkDir(repoRoot, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if path != repoRoot && ignoreDirs[d.Name()] {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		name := d.Name()
+		if !strings.HasPrefix(name, "Dockerfile") && !strings.HasSuffix(name, ".Dockerfile") {
+			return nil
+		}
+		rel, err := filepath.Rel(repoRoot, path)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		stages := map[string]bool{}
+		for i, line := range strings.Split(string(raw), "\n") {
+			fields := strings.Fields(strings.TrimSpace(line))
+			if len(fields) < 2 || !strings.EqualFold(fields[0], "FROM") {
+				continue
+			}
+			img := ""
+			for j := 1; j < len(fields); j++ {
+				if strings.HasPrefix(fields[j], "--") {
+					continue
+				}
+				img = fields[j]
+				for k := j + 1; k+1 < len(fields); k++ {
+					if strings.EqualFold(fields[k], "AS") {
+						stages[strings.ToLower(fields[k+1])] = true
+					}
+				}
+				break
+			}
+			if img == "" || strings.EqualFold(img, "scratch") || stages[strings.ToLower(img)] {
+				continue
+			}
+			if !pinnedDigestPattern.MatchString(img) {
+				errs = append(errs, fmt.Sprintf("%s:%d: unpinned FROM %q (must pin @sha256:<digest>)", rel, i+1, img))
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if len(errs) > 0 {
+		sort.Strings(errs)
+		return fmt.Errorf("%s", strings.Join(errs, "\n"))
+	}
+	return nil
 }

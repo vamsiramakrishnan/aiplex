@@ -364,7 +364,6 @@ func (s *AtomicScheduler) status(tx Tx, job schedulerJob, now time.Time) (Schedu
 		if err := tx.Get(schedulerQueueKind, s.config.ID, &queue); err != nil {
 			return ScheduledStatus{}, err
 		}
-		now = s.engine.clock().UTC()
 		if err := s.validateQueue(queue, now); err != nil {
 			return ScheduledStatus{}, err
 		}
@@ -734,7 +733,7 @@ func (s *AtomicScheduler) Next(ctx context.Context, selectionID string) (*Schedu
 		if err := tx.Put(schedulerJobKind, s.jobKey(picked.ID), job); err != nil {
 			return err
 		}
-		value := ScheduledAdmission{Status: job.Status, Demand: job.Demand}
+		value := ScheduledAdmission(job)
 		if err := tx.Create(schedulerSelectionKind, s.jobKey(selectionID), value); err != nil {
 			return err
 		}

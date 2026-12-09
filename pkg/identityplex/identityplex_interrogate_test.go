@@ -118,8 +118,16 @@ func TestInterrogate_OAuthSecretLeakagePKCEAndStateReplay(t *testing.T) {
 		func() OAuthProfile { p := profile; p.Issuer = "http://idp.example.com"; return p }(),
 		func() OAuthProfile { p := profile; p.TokenEndpoint = "http://idp.example.com/token"; return p }(),
 		func() OAuthProfile { p := profile; p.ClientSecretRef = "sk-live super secret with spaces"; return p }(),
-		func() OAuthProfile { p := profile; p.RedirectURIs = []string{"https://app.example.com/cb#frag"}; return p }(),
-		func() OAuthProfile { p := profile; p.RedirectURIs = []string{"http://notloopback.example/cb"}; return p }(),
+		func() OAuthProfile {
+			p := profile
+			p.RedirectURIs = []string{"https://app.example.com/cb#frag"}
+			return p
+		}(),
+		func() OAuthProfile {
+			p := profile
+			p.RedirectURIs = []string{"http://notloopback.example/cb"}
+			return p
+		}(),
 	} {
 		if _, err := NormalizeOAuthProfile("bad-prof", badProfile); err == nil {
 			t.Fatalf("expected NormalizeOAuthProfile to reject insecure profile %+v", badProfile)

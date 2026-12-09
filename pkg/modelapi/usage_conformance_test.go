@@ -350,9 +350,6 @@ func usageRoutes() []fixtureRoute {
 	const daLive = "WebSocket session: one request-count admission and one settlement per session (token-metered surfaces refused at save time). usageMetadata snapshots are read as session-cumulative, as Vertex documents; the Developer API reference does not say cumulative or per-turn (UNCONFIRMED): per-turn counts that never decrease would be under-recorded as the last one, so usage is advisory. A decreasing snapshot is never summed and labels the session ambiguous"
 	const cwRefuse = "positive cache writes are outside the output-inclusive token profile (fail closed)"
 	const toolRefuse = "server-tool quantities are outside the output-inclusive token profile (fail closed)"
-	const noCached = "openai-text requires a cached-input breakdown that this endpoint does not report (fail closed)"
-	const requestCount = "operation coverage is request-count; token usage is recorded as advisory ledger telemetry"
-	const sessionReason = "WebSocket session: one request-count admission and one settlement per session; usage events are advisory, final only with clean close and complete per-response/snapshot evidence, otherwise labelled lower_bound/ambiguous"
 	routes := []fixtureRoute{
 		// ---------------- OpenAI ----------------
 		exact("openai", "chat.json", "chat-completions", "json", callOpenAIChat, convOpenAI, natOpenAI, true, strictSettles, ""),
@@ -474,11 +471,6 @@ func usageRoutes() []fixtureRoute {
 
 // usageFixtureProviders are the fixture directories under testdata/usage-formats.
 var usageFixtureProviders = []string{"openai", "anthropic", "google", "azure-openai", "openai-compatible"}
-
-func withAllow(r fixtureRoute, allow map[string]string) fixtureRoute {
-	r.allowUnknown = allow
-	return r
-}
 
 // ---- running a fixture through the gateway ----
 

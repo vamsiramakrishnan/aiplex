@@ -135,11 +135,6 @@ func cacheRates(v any, r *pricecatalog.Rates, unread map[string]bool, where stri
 	}
 }
 
-type contextOverride struct {
-	above int64
-	rates pricecatalog.Rates
-}
-
 // overrides reads [[...overrides]] entries whose condition is exactly
 // {context = {gt = N}}; every other condition is returned as unread, named by
 // its keys.

@@ -324,7 +324,7 @@ func TestToolConnectionClientCredentialsInvalidatedOnUpstream401(t *testing.T) {
 		h.NativeTool(w, toolCall("search", []string{"mcp:tools:search"}))
 		return w.Code
 	}
-	if call() != 200 || call() != 200 {
+	if first, second := call(), call(); first != 200 || second != 200 {
 		t.Fatal("client credentials dispatch failed")
 	}
 	if _, tokens := upstream.counts(); tokens != 1 {

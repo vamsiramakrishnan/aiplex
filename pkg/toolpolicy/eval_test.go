@@ -331,10 +331,10 @@ func TestSourceQualifiedGroupRefs(t *testing.T) {
 	)
 
 	oktaIntern := Facts{
-		ToolName:   "fs_read",
-		HasArgs:    true,
-		Args:       map[string]any{},
-		Time:       time.Now().UTC(),
+		ToolName: "fs_read",
+		HasArgs:  true,
+		Args:     map[string]any{},
+		Time:     time.Now().UTC(),
 		Caller: Caller{
 			Kind:        "user",
 			Principal:   "alice",
@@ -348,10 +348,10 @@ func TestSourceQualifiedGroupRefs(t *testing.T) {
 	}
 
 	googleEng := Facts{
-		ToolName:   "fs_read",
-		HasArgs:    true,
-		Args:       map[string]any{},
-		Time:       time.Now().UTC(),
+		ToolName: "fs_read",
+		HasArgs:  true,
+		Args:     map[string]any{},
+		Time:     time.Now().UTC(),
 		Caller: Caller{
 			Kind:        "user",
 			Principal:   "bob",
@@ -365,10 +365,10 @@ func TestSourceQualifiedGroupRefs(t *testing.T) {
 	}
 
 	spoofedSource := Facts{
-		ToolName:   "fs_read",
-		HasArgs:    true,
-		Args:       map[string]any{},
-		Time:       time.Now().UTC(),
+		ToolName: "fs_read",
+		HasArgs:  true,
+		Args:     map[string]any{},
+		Time:     time.Now().UTC(),
 		Caller: Caller{
 			Kind:        "user",
 			Principal:   "eve",
@@ -382,10 +382,10 @@ func TestSourceQualifiedGroupRefs(t *testing.T) {
 	}
 
 	unknownGroups := Facts{
-		ToolName:   "fs_read",
-		HasArgs:    true,
-		Args:       map[string]any{},
-		Time:       time.Now().UTC(),
+		ToolName: "fs_read",
+		HasArgs:  true,
+		Args:     map[string]any{},
+		Time:     time.Now().UTC(),
 		Caller: Caller{
 			Kind:        "user",
 			Principal:   "unknown",

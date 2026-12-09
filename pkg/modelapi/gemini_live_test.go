@@ -65,13 +65,13 @@ func TestGeminiDeveloperLiveCatalogue(t *testing.T) {
 	}
 	// Structural HTTPS/loopback origin validation allows PSC and custom TLS ports while rejecting non-loopback HTTP and malformed origins.
 	for origin, ok := range map[string]bool{
-		"https://generativelanguage.googleapis.com":              true,
-		"https://generativelanguage-psc.p.googleapis.com:8443":   true,
-		"http://127.0.0.1:8080":                                  true,
-		"http://generativelanguage.googleapis.com":               false,
-		"https://generativelanguage.googleapis.com.":             false,
-		"https://generativelanguage.googleapis.com/ws":           false,
-		"https://generativelanguage.googleapis.com:":             false,
+		"https://generativelanguage.googleapis.com":            true,
+		"https://generativelanguage-psc.p.googleapis.com:8443": true,
+		"http://127.0.0.1:8080":                                true,
+		"http://generativelanguage.googleapis.com":             false,
+		"https://generativelanguage.googleapis.com.":           false,
+		"https://generativelanguage.googleapis.com/ws":         false,
+		"https://generativelanguage.googleapis.com:":           false,
 	} {
 		s := geminiDASurface("gemini.live.connect")(origin)
 		if err := s.Validate(); (err == nil) != ok {

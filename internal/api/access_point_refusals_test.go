@@ -32,14 +32,13 @@ func (f *apFixture) serve(method, path, body string, headers ...string) *httptes
 
 func TestAccessPointRefusalInventory(t *testing.T) {
 	type refusal struct {
-		name           string
-		method, path   string
-		body           string
-		headers        []string
-		prepare        func(f *apFixture)
-		status         int
-		code           string
-		wantBodyHasStr string
+		name         string
+		method, path string
+		body         string
+		headers      []string
+		prepare      func(f *apFixture)
+		status       int
+		code         string
 	}
 	mcp := []string{"Accept", "application/json, text/event-stream", "MCP-Protocol-Version", "2025-06-18"}
 	rpc := func(method, params string) string {

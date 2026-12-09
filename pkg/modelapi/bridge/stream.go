@@ -431,7 +431,7 @@ func newAnthropicToClientStream(w io.Writer, bridgeName, clientModel string, cre
 	}
 }
 
-func (s *anthropicToClientStream) finish() error            { return nil }
+func (s *anthropicToClientStream) finish() error          { return nil }
 func (s *anthropicToClientStream) sawTerminalError() bool { return s.sawError }
 
 func (s *anthropicToClientStream) consumeEvent(eventName string, data []byte) error {
@@ -812,7 +812,7 @@ func newOpenAIToAnthropicStream(w io.Writer, clientModel string) *openAIToAnthro
 	}
 }
 
-func (s *openAIToAnthropicStream) finish() error            { return nil }
+func (s *openAIToAnthropicStream) finish() error          { return nil }
 func (s *openAIToAnthropicStream) sawTerminalError() bool { return s.sawError }
 
 func (s *openAIToAnthropicStream) effectiveModel() string {
@@ -1115,7 +1115,7 @@ func newGenAIToAnthropicStream(w io.Writer, clientModel string) *genAIToAnthropi
 	}
 }
 
-func (s *genAIToAnthropicStream) finish() error            { return nil }
+func (s *genAIToAnthropicStream) finish() error          { return nil }
 func (s *genAIToAnthropicStream) sawTerminalError() bool { return s.sawError }
 
 func (s *genAIToAnthropicStream) effectiveModel() string {

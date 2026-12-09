@@ -88,7 +88,7 @@ func NewNativeClient(cfg NativeConfig, tokens NativeTokenProvider, certificates 
 	}
 	base = base.Clone()
 	base.Proxy = nil
-	if base.DialTLS != nil || base.DialTLSContext != nil {
+	if base.DialTLS != nil || base.DialTLSContext != nil { //nolint:staticcheck // SA1019: explicitly rejects deprecated DialTLS as well as DialTLSContext.
 		return nil, errors.New("native transport requires the standard verified TLS handshake")
 	}
 	if base.TLSClientConfig == nil {

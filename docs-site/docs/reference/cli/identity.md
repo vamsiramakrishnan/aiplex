@@ -7,18 +7,31 @@ description: "Let people sign in with your corporate identity provider"
 This page is generated from the output of `aiplex --help` for the CLI built from `cmd/aiplex-cli`. Regenerate it with `npm run gen:cli` in `docs-site/`.
 
 ```text
-Let people sign in with your corporate identity provider
+Inspect public AIPlex login discovery metadata and manage delegated user OAuth
+profiles and sessions.
+
+Examples:
+  aiplex identity discover
+  aiplex identity oauth-profiles list
+  aiplex identity authorize google-ws
+  aiplex identity status google-ws
 
 Usage:
   aiplex identity [flags]
   aiplex identity [command]
 
 Examples:
-  aiplex identity user-providers presets
-  aiplex identity user-providers list
+  aiplex identity discover
+  aiplex identity oauth-profiles list
+  aiplex identity authorize google-ws
 
 Available Commands:
   user-providers User identity providers (Okta, Entra ID, Google Workspace, any OIDC issuer)
+  discover       Show public login discovery methods for this AIPlex instance
+  oauth-profiles Manage delegated OAuth client profiles
+  authorize      Complete a delegated OAuth PKCE authorization for a profile
+  status         Show delegated OAuth session status for a profile
+  revoke         Revoke your delegated OAuth session for a profile
 
 Flags:
   -h, --help   help for identity
@@ -388,6 +401,346 @@ Examples:
 Flags:
   -h, --help             help for invalidate-membership
       --subject string   The person's verified subject claim value (required)
+
+Global Flags:
+      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug            Show debug output, including raw API errors
+      --no-color         Disable colour (also: NO_COLOR=1)
+  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string     Bearer token (env: AIPLEX_TOKEN)
+      --url string       AIPlex API URL (env: AIPLEX_URL)
+
+Exit codes:
+  0  success
+  1  error (including server errors)
+  2  invalid input: bad flags or arguments, or a specification the server rejected
+  3  not signed in, token rejected, or not permitted
+  4  not found
+  5  conflict: the resource changed since it was read, or already exists
+  6  the API could not be reached
+```
+
+### `aiplex identity discover`
+
+```text
+Show public login discovery methods for this AIPlex instance
+
+Usage:
+  aiplex identity discover [flags]
+
+Examples:
+  aiplex identity discover
+  aiplex identity discover --tenant acme -o json
+
+Flags:
+  -h, --help            help for discover
+      --tenant string   Optional tenant slug to query
+
+Global Flags:
+      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug            Show debug output, including raw API errors
+      --no-color         Disable colour (also: NO_COLOR=1)
+  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string     Bearer token (env: AIPLEX_TOKEN)
+      --url string       AIPlex API URL (env: AIPLEX_URL)
+
+Exit codes:
+  0  success
+  1  error (including server errors)
+  2  invalid input: bad flags or arguments, or a specification the server rejected
+  3  not signed in, token rejected, or not permitted
+  4  not found
+  5  conflict: the resource changed since it was read, or already exists
+  6  the API could not be reached
+```
+
+### `aiplex identity oauth-profiles`
+
+```text
+Manage delegated OAuth client profiles
+
+Usage:
+  aiplex identity oauth-profiles [flags]
+  aiplex identity oauth-profiles [command]
+
+Aliases:
+  oauth-profiles, oauth-profile
+
+Examples:
+  aiplex identity oauth-profiles list
+  aiplex identity oauth-profiles get google-ws
+  aiplex identity oauth-profiles set google-ws --file profile.yaml
+
+Available Commands:
+  list        List delegated OAuth profiles
+  get         Show one delegated OAuth profile
+  set         Create or replace a delegated OAuth profile from a JSON or YAML file
+  delete      Delete a delegated OAuth profile
+
+Flags:
+  -h, --help   help for oauth-profiles
+
+Global Flags:
+      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug            Show debug output, including raw API errors
+      --no-color         Disable colour (also: NO_COLOR=1)
+  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string     Bearer token (env: AIPLEX_TOKEN)
+      --url string       AIPlex API URL (env: AIPLEX_URL)
+
+Use "aiplex identity oauth-profiles [command] --help" for more information about a command.
+
+Exit codes:
+  0  success
+  1  error (including server errors)
+  2  invalid input: bad flags or arguments, or a specification the server rejected
+  3  not signed in, token rejected, or not permitted
+  4  not found
+  5  conflict: the resource changed since it was read, or already exists
+  6  the API could not be reached
+```
+
+#### `aiplex identity oauth-profiles list`
+
+```text
+List delegated OAuth profiles
+
+Usage:
+  aiplex identity oauth-profiles list [flags]
+
+Aliases:
+  list, ls
+
+Examples:
+  aiplex identity oauth-profiles list
+  aiplex identity oauth-profiles list -o json
+
+Flags:
+  -h, --help   help for list
+
+Global Flags:
+      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug            Show debug output, including raw API errors
+      --no-color         Disable colour (also: NO_COLOR=1)
+  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string     Bearer token (env: AIPLEX_TOKEN)
+      --url string       AIPlex API URL (env: AIPLEX_URL)
+
+Exit codes:
+  0  success
+  1  error (including server errors)
+  2  invalid input: bad flags or arguments, or a specification the server rejected
+  3  not signed in, token rejected, or not permitted
+  4  not found
+  5  conflict: the resource changed since it was read, or already exists
+  6  the API could not be reached
+```
+
+#### `aiplex identity oauth-profiles get`
+
+```text
+Show one delegated OAuth profile
+
+Usage:
+  aiplex identity oauth-profiles get <id> [flags]
+
+Aliases:
+  get, show, describe
+
+Examples:
+  aiplex identity oauth-profiles get google-ws
+  aiplex identity oauth-profiles get google-ws -o yaml
+
+Flags:
+  -h, --help   help for get
+
+Global Flags:
+      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug            Show debug output, including raw API errors
+      --no-color         Disable colour (also: NO_COLOR=1)
+  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string     Bearer token (env: AIPLEX_TOKEN)
+      --url string       AIPlex API URL (env: AIPLEX_URL)
+
+Exit codes:
+  0  success
+  1  error (including server errors)
+  2  invalid input: bad flags or arguments, or a specification the server rejected
+  3  not signed in, token rejected, or not permitted
+  4  not found
+  5  conflict: the resource changed since it was read, or already exists
+  6  the API could not be reached
+```
+
+#### `aiplex identity oauth-profiles set`
+
+```text
+Create or replace a delegated OAuth profile from a JSON or YAML file.
+Secrets are configured only by reference (client_secret_ref), never by value.
+
+Examples:
+  aiplex identity oauth-profiles set google-ws --file profile.yaml
+  aiplex identity oauth-profiles set google-ws --file profile.yaml --if-match 1
+
+Usage:
+  aiplex identity oauth-profiles set <id> --file <path> [flags]
+
+Examples:
+  aiplex identity oauth-profiles set google-ws --file profile.yaml
+  aiplex identity oauth-profiles set google-ws --file profile.yaml --if-match 1
+
+Flags:
+  -f, --file string       JSON or YAML profile file, or - for stdin
+  -h, --help              help for set
+      --if-match string   Expected revision for optimistic concurrency
+
+Global Flags:
+      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug            Show debug output, including raw API errors
+      --no-color         Disable colour (also: NO_COLOR=1)
+  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string     Bearer token (env: AIPLEX_TOKEN)
+      --url string       AIPlex API URL (env: AIPLEX_URL)
+
+Exit codes:
+  0  success
+  1  error (including server errors)
+  2  invalid input: bad flags or arguments, or a specification the server rejected
+  3  not signed in, token rejected, or not permitted
+  4  not found
+  5  conflict: the resource changed since it was read, or already exists
+  6  the API could not be reached
+```
+
+#### `aiplex identity oauth-profiles delete`
+
+```text
+Delete a delegated OAuth profile
+
+Usage:
+  aiplex identity oauth-profiles delete <id> [flags]
+
+Aliases:
+  delete, rm, remove
+
+Examples:
+  aiplex identity oauth-profiles delete google-ws --if-match 1
+
+Flags:
+  -h, --help              help for delete
+      --if-match string   Expected revision (defaults to current)
+  -y, --yes               Do not ask for confirmation (required when there is no terminal)
+
+Global Flags:
+      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug            Show debug output, including raw API errors
+      --no-color         Disable colour (also: NO_COLOR=1)
+  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string     Bearer token (env: AIPLEX_TOKEN)
+      --url string       AIPlex API URL (env: AIPLEX_URL)
+
+Exit codes:
+  0  success
+  1  error (including server errors)
+  2  invalid input: bad flags or arguments, or a specification the server rejected
+  3  not signed in, token rejected, or not permitted
+  4  not found
+  5  conflict: the resource changed since it was read, or already exists
+  6  the API could not be reached
+```
+
+### `aiplex identity authorize`
+
+```text
+Starts a delegated OAuth PKCE S256 authorization flow for the named profile,
+opens a browser (or prints the authorization URL), receives the loopback callback,
+and exchanges the code server-side without ever printing tokens.
+
+Examples:
+  aiplex identity authorize google-ws
+  aiplex identity authorize google-ws --redirect-uri http://127.0.0.1:9123/callback
+  aiplex identity authorize google-ws --code <code> --state <state>
+
+Usage:
+  aiplex identity authorize <profile-id> [flags]
+
+Examples:
+  aiplex identity authorize google-ws
+  aiplex identity authorize google-ws --redirect-uri http://127.0.0.1:9123/callback
+
+Flags:
+      --code string           Authorization code for manual callback completion
+  -h, --help                  help for authorize
+      --no-browser            Do not attempt to open a browser automatically
+      --no-listen             Do not start a local loopback callback listener
+      --redirect-uri string   Registered OAuth redirect URI
+      --state string          Authorization state for manual callback completion
+      --timeout duration      Timeout waiting for loopback callback (default 5m0s)
+
+Global Flags:
+      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug            Show debug output, including raw API errors
+      --no-color         Disable colour (also: NO_COLOR=1)
+  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string     Bearer token (env: AIPLEX_TOKEN)
+      --url string       AIPlex API URL (env: AIPLEX_URL)
+
+Exit codes:
+  0  success
+  1  error (including server errors)
+  2  invalid input: bad flags or arguments, or a specification the server rejected
+  3  not signed in, token rejected, or not permitted
+  4  not found
+  5  conflict: the resource changed since it was read, or already exists
+  6  the API could not be reached
+```
+
+### `aiplex identity status`
+
+```text
+Show delegated OAuth session status for a profile
+
+Usage:
+  aiplex identity status <profile-id> [flags]
+
+Examples:
+  aiplex identity status google-ws
+  aiplex identity status google-ws -o json
+
+Flags:
+  -h, --help   help for status
+
+Global Flags:
+      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug            Show debug output, including raw API errors
+      --no-color         Disable colour (also: NO_COLOR=1)
+  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string     Bearer token (env: AIPLEX_TOKEN)
+      --url string       AIPlex API URL (env: AIPLEX_URL)
+
+Exit codes:
+  0  success
+  1  error (including server errors)
+  2  invalid input: bad flags or arguments, or a specification the server rejected
+  3  not signed in, token rejected, or not permitted
+  4  not found
+  5  conflict: the resource changed since it was read, or already exists
+  6  the API could not be reached
+```
+
+### `aiplex identity revoke`
+
+```text
+Revoke your delegated OAuth session for a profile
+
+Usage:
+  aiplex identity revoke <profile-id> [flags]
+
+Examples:
+  aiplex identity revoke google-ws
+
+Flags:
+  -h, --help   help for revoke
 
 Global Flags:
       --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)

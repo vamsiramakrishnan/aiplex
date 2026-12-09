@@ -233,6 +233,7 @@ const (
 	AttrQuotaCurrency         = "aiplex.quota.currency"
 	AttrQuotaScale            = "aiplex.quota.scale"
 	AttrQuotaExposureComplete = "aiplex.quota.exposure.complete"
+	AttrQuotaLeasePlane       = "aiplex.quota.plane"
 
 	MetricQuotaUnknownAttempts   = "aiplex.quota.unknown.attempts"
 	MetricQuotaUnknownUndated    = "aiplex.quota.unknown.undated"
@@ -241,6 +242,7 @@ const (
 	MetricQuotaUnknownExposure   = "aiplex.quota.unknown.exposure"
 	MetricQuotaUnknownUncomputed = "aiplex.quota.unknown.exposure_uncomputed"
 	MetricQuotaUnknownScanAge    = "aiplex.quota.unknown.scan_age"
+	MetricQuotaLeaseFinishFailed = "aiplex.quota.lease_finish_failed"
 )
 
 // Control-plane governance, proactive alerting, and IAP edge verification.

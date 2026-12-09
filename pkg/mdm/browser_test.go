@@ -372,23 +372,23 @@ func TestEnrollmentAllowedTargetExactBrowserPaths(t *testing.T) {
 
 func TestBrowserMDMPolicyValidationRefusalsAndZeroSecrets(t *testing.T) {
 	badPolicies := map[string]BrowserMDMPolicy{
-		"short extension id":         {ExtensionID: "abcdef"},
-		"uppercase extension id":     {ExtensionID: strings.ToUpper(testExtensionID)},
-		"non a-p char extension id":  {ExtensionID: "abcdefghijklmnoqabcdefghijklmnop"},
-		"update url without ext id":  {ExtensionUpdateURL: "https://clients2.google.com/service/update2/crx"},
-		"http update url":            {ExtensionID: testExtensionID, ExtensionUpdateURL: "http://127.0.0.1:8080/update.xml"},
-		"wildcard domain":            {AllowedWorkspaceDomains: []string{"*.corp.example"}},
-		"ip domain":                  {AllowedWorkspaceDomains: []string{"127.0.0.1"}},
-		"single-label domain":        {AllowedWorkspaceDomains: []string{"localhost"}},
-		"duplicate domain":           {AllowedWorkspaceDomains: []string{"corp.example", "CORP.EXAMPLE"}},
-		"http non-loopback pac":      {ProxyPacURL: "http://proxy.corp.example/proxy.pac"},
-		"pac with userinfo":          {ProxyPacURL: "https://user:pass@proxy.corp.example/proxy.pac"},
-		"pac with newline":           {ProxyPacURL: "https://proxy.corp.example/proxy.pac\nEvil=1"},
-		"http non-loopback callout":  {EgressCalloutURL: "http://egress.corp.example/api/v1/egress"},
-		"wildcard managed origin":    {ManagedOrigins: []string{"https://*.antigravity.google"}},
-		"origin with path":           {ManagedOrigins: []string{"https://antigravity.google/app"}},
-		"secret token in domain":     {AllowedWorkspaceDomains: []string{"sk-ant-secret.example.com"}},
-		"secret jwt in pac url":      {ProxyPacURL: "https://eyJhbGciOiJIUzI1NiJ9.example.com/proxy.pac"},
+		"short extension id":        {ExtensionID: "abcdef"},
+		"uppercase extension id":    {ExtensionID: strings.ToUpper(testExtensionID)},
+		"non a-p char extension id": {ExtensionID: "abcdefghijklmnoqabcdefghijklmnop"},
+		"update url without ext id": {ExtensionUpdateURL: "https://clients2.google.com/service/update2/crx"},
+		"http update url":           {ExtensionID: testExtensionID, ExtensionUpdateURL: "http://127.0.0.1:8080/update.xml"},
+		"wildcard domain":           {AllowedWorkspaceDomains: []string{"*.corp.example"}},
+		"ip domain":                 {AllowedWorkspaceDomains: []string{"127.0.0.1"}},
+		"single-label domain":       {AllowedWorkspaceDomains: []string{"localhost"}},
+		"duplicate domain":          {AllowedWorkspaceDomains: []string{"corp.example", "CORP.EXAMPLE"}},
+		"http non-loopback pac":     {ProxyPacURL: "http://proxy.corp.example/proxy.pac"},
+		"pac with userinfo":         {ProxyPacURL: "https://user:pass@proxy.corp.example/proxy.pac"},
+		"pac with newline":          {ProxyPacURL: "https://proxy.corp.example/proxy.pac\nEvil=1"},
+		"http non-loopback callout": {EgressCalloutURL: "http://egress.corp.example/api/v1/egress"},
+		"wildcard managed origin":   {ManagedOrigins: []string{"https://*.antigravity.google"}},
+		"origin with path":          {ManagedOrigins: []string{"https://antigravity.google/app"}},
+		"secret token in domain":    {AllowedWorkspaceDomains: []string{"sk-ant-secret.example.com"}},
+		"secret jwt in pac url":     {ProxyPacURL: "https://eyJhbGciOiJIUzI1NiJ9.example.com/proxy.pac"},
 	}
 	for name, bp := range badPolicies {
 		bpCopy := bp
@@ -481,4 +481,3 @@ func assertZeroSecretArtifacts(t *testing.T, b Bundle) {
 		}
 	}
 }
-

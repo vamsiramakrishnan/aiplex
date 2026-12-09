@@ -528,7 +528,6 @@ Examples:
 				return err
 			}
 			result, err := newClient().VerifyAgentIdentityToken(cmd.Context(), aiplex.AgentIdentityVerifyRequest{Token: tok, ClientID: agent, BindingID: binding})
-			tok = ""
 			if err != nil {
 				return explainIdentityError("verify identity token", err)
 			}

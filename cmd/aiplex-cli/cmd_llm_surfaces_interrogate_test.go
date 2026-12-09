@@ -344,4 +344,3 @@ identity_ref: wif-override
 		t.Fatalf("unexpected business_ai_code merge override: %+v", mergedSpec.Surface.BusinessAICode)
 	}
 }
-

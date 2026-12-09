@@ -18,7 +18,7 @@ import (
 // connectWriteFlags are the flags of `aiplex connect` that write or undo
 // client configuration.
 type connectWriteFlags struct {
-	write, dryRun, yes, undo, tokenHelper, withSkills              bool
+	write, dryRun, yes, undo, tokenHelper, withSkills           bool
 	scope, model, telemetry, telemetryProtocol, file, auth, aud string
 }
 

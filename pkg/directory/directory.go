@@ -718,4 +718,3 @@ func (a *Authority) secret(ctx context.Context, ref string) (string, error) {
 	}
 	return value, nil
 }
-

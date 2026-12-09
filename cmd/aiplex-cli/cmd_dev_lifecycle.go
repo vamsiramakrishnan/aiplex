@@ -24,11 +24,6 @@ const devDetachedEnv = "AIPLEX_DEV_DETACHED"
 // surface for a real provider works without extra flags.
 var publicProviderOrigins = []string{"https://api.openai.com", "https://api.anthropic.com", "https://generativelanguage.googleapis.com"}
 
-// devAllowedOrigins normalises --allow-origin values to scheme://host[:port].
-func devAllowedOrigins(values []string) ([]string, error) {
-	return devAllowedOriginsWithDefaults(values, true)
-}
-
 func devAllowedOriginsWithDefaults(values []string, includeDefaults bool) ([]string, error) {
 	out := []string{}
 	if includeDefaults {

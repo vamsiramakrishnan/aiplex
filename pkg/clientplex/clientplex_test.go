@@ -488,4 +488,3 @@ func TestAntigravityWebManagedEgressAndGatewayBridge(t *testing.T) {
 		t.Fatalf("NewBuiltinRegistry().BuildPlan(antigravity-web) failed: %v", err)
 	}
 }
-

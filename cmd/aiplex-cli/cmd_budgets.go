@@ -1310,7 +1310,7 @@ func budgetsAdjustmentsListCmd() *cobra.Command {
 		Short: "List adjustments for a budget or override group",
 		Example: `  aiplex budgets adjustments list seat-default
   aiplex budgets adjustments list --override-group dev-pool --scope-key alice`,
-		Args:  cobra.MaximumNArgs(1),
+		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			target, err := resolveCLIAdjustmentTarget(args, overrideGroup)
 			if err != nil {
@@ -1366,7 +1366,7 @@ func budgetsAdjustmentsSetCmd() *cobra.Command {
 		Short: "Create or replace an adjustment for a principal or actor",
 		Example: `  aiplex budgets adjustments set seat-default --scope-key alice --override-limit 50.00 --model gemini-2.5-pro --reason "launch week"
   aiplex budgets adjustments set --override-group dev-pool --scope-key principal:bob -f adjustment.json`,
-		Args:  cobra.MaximumNArgs(1),
+		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			target, err := resolveCLIAdjustmentTarget(args, overrideGroup)
 			if err != nil {
@@ -1522,7 +1522,7 @@ func budgetsAdjustmentsDeleteCmd() *cobra.Command {
 		Short: "Delete an adjustment for a principal or actor",
 		Example: `  aiplex budgets adjustments delete seat-default --scope-key alice --yes
   aiplex budgets adjustments delete --override-group dev-pool --adj-id adj-123 --expected-revision 2 --yes`,
-		Args:  cobra.MaximumNArgs(1),
+		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			target, err := resolveCLIAdjustmentTarget(args, overrideGroup)
 			if err != nil {

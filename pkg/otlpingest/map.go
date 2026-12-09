@@ -1004,13 +1004,6 @@ type event struct {
 	extra           map[string]string
 }
 
-// mapEvent returns a record for a usage-bearing event, (nil,"") for an
-// event that is recognized but carries no usage or is unknown (unmapped), and
-// (nil,reason) for a usage-bearing event that cannot be used.
-func mapEvent(harness, name string, lr *logspb.LogRecord, attrs attrSet, sender Sender, now time.Time, retention time.Duration) (*usageledger.Record, string) {
-	return mapEventWithBounds(harness, name, lr, attrs, sender, now, retention, DefaultMaxFuture, DefaultMaxLatency, attrs.effectiveMaxTokens())
-}
-
 func mapEventWithBounds(harness, name string, lr *logspb.LogRecord, attrs attrSet, sender Sender, now time.Time, retention, futureBound, maxLatency time.Duration, maxTokens int64) (*usageledger.Record, string) {
 	var ev *event
 	var reason string

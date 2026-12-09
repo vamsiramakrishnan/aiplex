@@ -251,8 +251,11 @@ func TestSDKAccessPointLabelsAndToolAndA2ACorrelationOptions(t *testing.T) {
 	for name, err := range map[string]error{
 		"bad tag key": func() error { _, e := aiplex.FormatTags(map[string]string{"BAD": "ok"}); return e }(),
 		"overflow":    func() error { _, e := aiplex.FormatTags(map[string]string{"by_dag": "(other)"}); return e }(),
-		"bad a2a id":  func() error { _, e := c.InvokeAgent(ctx, "agent", aiplex.InvokeAgentRequest{Operation: "q", ClientRequestID: "bad id!"}); return e }(),
-		"bad limit":   func() error { _, e := c.ListUsageRecords(ctx, &aiplex.ListUsageRecordsOpts{Limit: 1001}); return e }(),
+		"bad a2a id": func() error {
+			_, e := c.InvokeAgent(ctx, "agent", aiplex.InvokeAgentRequest{Operation: "q", ClientRequestID: "bad id!"})
+			return e
+		}(),
+		"bad limit": func() error { _, e := c.ListUsageRecords(ctx, &aiplex.ListUsageRecordsOpts{Limit: 1001}); return e }(),
 	} {
 		var in *aiplex.InputError
 		if !errors.As(err, &in) {

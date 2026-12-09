@@ -159,7 +159,7 @@ func TestDirectLineConversationOwnershipAndAWSSessionIsolation(t *testing.T) {
 	if scopedSession("t", "alice", "c", "same") == scopedSession("t", "bob", "c", "same") {
 		t.Fatal("AWS sessions cross principal")
 	}
-	if scopedSession("t", "alice", "c", "same") != scopedSession("t", "alice", "c", "same") {
+	if first, second := scopedSession("t", "alice", "c", "same"), scopedSession("t", "alice", "c", "same"); first != second {
 		t.Fatal("AWS session loses continuity")
 	}
 }

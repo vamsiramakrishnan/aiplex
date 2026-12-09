@@ -61,7 +61,7 @@ jobs:
 
       - name: Checkout Homebrew tap
         if: steps.check.outputs.enabled == 'true'
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: vamsiramakrishnan/homebrew-tap
           token: ${{ secrets.HOMEBREW_TAP_TOKEN || secrets.HOMEBREW_PAT_TOKEN }}

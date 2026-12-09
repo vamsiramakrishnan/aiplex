@@ -46,22 +46,22 @@ func TestCanonicalDigestAndBundleValidation(t *testing.T) {
 
 	// Reject malformed paths, missing SKILL.md, bad frontmatter, >200 files, >1 MiB.
 	badBundles := map[string][]skillsplex.SkillFile{
-		"empty":              {},
-		"missing_skill_md":   {{Path: "README.md", Content: "hi"}},
-		"empty_skill_md":     {{Path: "SKILL.md", Content: "   \n\t "}},
-		"unclosed_fm":        {{Path: "SKILL.md", Content: "---\nname: broken\n# no close"}},
-		"invalid_yaml_fm":    {{Path: "SKILL.md", Content: "---\n: [unclosed\n---\nbody"}},
-		"leading_slash":      {{Path: "SKILL.md", Content: "# ok"}, {Path: "/etc/passwd", Content: "x"}},
-		"trailing_slash":     {{Path: "SKILL.md", Content: "# ok"}, {Path: "dir/", Content: "x"}},
-		"backslash":          {{Path: "SKILL.md", Content: "# ok"}, {Path: `dir\file.txt`, Content: "x"}},
-		"dotdot":             {{Path: "SKILL.md", Content: "# ok"}, {Path: "a/../b.txt", Content: "x"}},
-		"dot_segment":        {{Path: "SKILL.md", Content: "# ok"}, {Path: "./b.txt", Content: "x"}},
-		"double_slash":       {{Path: "SKILL.md", Content: "# ok"}, {Path: "a//b.txt", Content: "x"}},
-		"nul_byte":           {{Path: "SKILL.md", Content: "# ok"}, {Path: "a\x00b.txt", Content: "x"}},
-		"control_char":       {{Path: "SKILL.md", Content: "# ok"}, {Path: "a\nb.txt", Content: "x"}},
-		"duplicate_path":     {{Path: "SKILL.md", Content: "# ok"}, {Path: "SKILL.md", Content: "# dup"}},
-		"invalid_utf8":       {{Path: "SKILL.md", Content: string([]byte{0xff, 0xfe})}},
-		"over_1mib":          {{Path: "SKILL.md", Content: strings.Repeat("a", skillsplex.MaxBundleBytes+1)}},
+		"empty":            {},
+		"missing_skill_md": {{Path: "README.md", Content: "hi"}},
+		"empty_skill_md":   {{Path: "SKILL.md", Content: "   \n\t "}},
+		"unclosed_fm":      {{Path: "SKILL.md", Content: "---\nname: broken\n# no close"}},
+		"invalid_yaml_fm":  {{Path: "SKILL.md", Content: "---\n: [unclosed\n---\nbody"}},
+		"leading_slash":    {{Path: "SKILL.md", Content: "# ok"}, {Path: "/etc/passwd", Content: "x"}},
+		"trailing_slash":   {{Path: "SKILL.md", Content: "# ok"}, {Path: "dir/", Content: "x"}},
+		"backslash":        {{Path: "SKILL.md", Content: "# ok"}, {Path: `dir\file.txt`, Content: "x"}},
+		"dotdot":           {{Path: "SKILL.md", Content: "# ok"}, {Path: "a/../b.txt", Content: "x"}},
+		"dot_segment":      {{Path: "SKILL.md", Content: "# ok"}, {Path: "./b.txt", Content: "x"}},
+		"double_slash":     {{Path: "SKILL.md", Content: "# ok"}, {Path: "a//b.txt", Content: "x"}},
+		"nul_byte":         {{Path: "SKILL.md", Content: "# ok"}, {Path: "a\x00b.txt", Content: "x"}},
+		"control_char":     {{Path: "SKILL.md", Content: "# ok"}, {Path: "a\nb.txt", Content: "x"}},
+		"duplicate_path":   {{Path: "SKILL.md", Content: "# ok"}, {Path: "SKILL.md", Content: "# dup"}},
+		"invalid_utf8":     {{Path: "SKILL.md", Content: string([]byte{0xff, 0xfe})}},
+		"over_1mib":        {{Path: "SKILL.md", Content: strings.Repeat("a", skillsplex.MaxBundleBytes+1)}},
 	}
 	for name, files := range badBundles {
 		if _, _, _, err := skillsplex.ValidateBundle(files); !errors.Is(err, skillsplex.ErrInvalid) {

@@ -172,7 +172,7 @@ func egressCalloutFromEndpoint(base string) string {
 	p := strings.TrimRight(u.Path, "/")
 	if idx := strings.Index(p, "/ap/"); idx >= 0 {
 		p = p[:idx]
-	} else if strings.HasSuffix(p, "/ap") {
+	} else {
 		p = strings.TrimSuffix(p, "/ap")
 	}
 	u.Path = p + "/api/v1/egress"

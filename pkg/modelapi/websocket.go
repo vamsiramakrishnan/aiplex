@@ -567,11 +567,11 @@ func (a *realtimeAdapter) end(clean bool) (*UsageObservation, string) {
 }
 
 func whole(raw json.RawMessage) (int64, bool) {
-	var n int64
-	if raw == nil || json.Unmarshal(raw, &n) != nil || n < 0 || n > 1<<53 {
+	var n *int64
+	if raw == nil || json.Unmarshal(raw, &n) != nil || n == nil || *n < 0 || *n > 1<<53 {
 		return 0, false
 	}
-	return n, true
+	return *n, true
 }
 
 // openAIRealtimeUsage maps a Realtime response.usage object; nil when absent.
@@ -626,7 +626,7 @@ func transcriptionUsage(raw json.RawMessage) (map[string]int64, bool) {
 		}
 		return counters, false
 	case "duration":
-		if usage.Seconds == nil || *usage.Seconds < 0 || *usage.Seconds > 1<<40 {
+		if usage.Seconds == nil || math.IsNaN(*usage.Seconds) || math.IsInf(*usage.Seconds, 0) || *usage.Seconds < 0 || *usage.Seconds > 1<<40 {
 			return nil, false
 		}
 		// Milliseconds, rounded up: never under-reports the billed duration.
@@ -672,12 +672,8 @@ func (a *responsesSocketAdapter) clientMessage(ctx context.Context, payload []by
 	if eventType != "response.create" {
 		return nil
 	}
-	for key := range doc {
-		for _, reserved := range []string{"model", "previous_response_id", "conversation", "type", "input"} {
-			if strings.EqualFold(key, reserved) && key != reserved {
-				return fmt.Errorf("ambiguous security field spelling")
-			}
-		}
+	if _, ambiguous := HasCaseVariantKey(doc, "model", "previous_response_id", "conversation", "type", "input"); ambiguous {
+		return fmt.Errorf("ambiguous security field spelling")
 	}
 	var model string
 	if json.Unmarshal(doc["model"], &model) != nil || !a.gateway.allowedModel(model) {

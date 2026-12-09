@@ -171,12 +171,6 @@ func (h *OverviewHandler) parseSince(raw string) (time.Time, error) {
 	return parseOverviewSinceWithWindow(raw, h.now(), h.retention())
 }
 
-// parseOverviewSince accepts an RFC3339 timestamp or a duration such as 30m,
-// 24h or 7d, measured back from now.
-func parseOverviewSince(raw string, now time.Time) (time.Time, error) {
-	return parseOverviewSinceWithWindow(raw, now, overviewMaxWindow)
-}
-
 func parseOverviewSinceWithWindow(raw string, now time.Time, maxWindow time.Duration) (time.Time, error) {
 	if maxWindow <= 0 {
 		maxWindow = overviewMaxWindow
@@ -185,37 +179,12 @@ func parseOverviewSinceWithWindow(raw string, now time.Time, maxWindow time.Dura
 	if defWindow > maxWindow {
 		defWindow = maxWindow
 	}
-	if raw == "" {
-		return now.Add(-defWindow), nil
-	}
-	if t, err := time.Parse(time.RFC3339Nano, raw); err == nil {
-		t = t.UTC()
-		if t.After(now) {
-			return time.Time{}, fmt.Errorf("since must not be in the future")
-		}
-		if now.Sub(t) > maxWindow {
-			return time.Time{}, fmt.Errorf("since is beyond the %d day ledger retention", int(maxWindow.Hours()/24))
-		}
-		return t, nil
-	}
-	var d time.Duration
-	if strings.HasSuffix(raw, "d") {
-		days, err := strconv.Atoi(strings.TrimSuffix(raw, "d"))
-		if err != nil || days < 1 {
-			return time.Time{}, fmt.Errorf("since must be an RFC3339 timestamp or a duration like 24h or 7d")
-		}
-		d = time.Duration(days) * 24 * time.Hour
-	} else {
-		var err error
-		d, err = time.ParseDuration(raw)
-		if err != nil || d <= 0 {
-			return time.Time{}, fmt.Errorf("since must be an RFC3339 timestamp or a duration like 24h or 7d")
-		}
-	}
-	if d > maxWindow {
-		return time.Time{}, fmt.Errorf("since is beyond the %d day ledger retention", int(maxWindow.Hours()/24))
-	}
-	return now.Add(-d), nil
+	return usageledger.ParseSince(raw, now, usageledger.ParseSinceOptions{
+		DefaultDuration: defWindow,
+		MaxWindow:       maxWindow,
+		RejectFuture:    true,
+		UTC:             true,
+	})
 }
 
 func parseOverviewLimit(r *http.Request) (int, error) {

@@ -20,14 +20,14 @@ type Exchange struct {
 	// "openai.v1.chat-completions"); OperationName is gen_ai.operation.name.
 	Operation, OperationName string
 	// ProviderName is gen_ai.provider.name; Provider is AIPlex's own label.
-	ProviderName, Provider        string
-	RequestModel, ResponseModel   string
-	MCPMethod, ToolName, SkillName     string
-	ResourceID, AccessPointID          string
-	ResourceVersion, ResourceDigest    string
-	CallerKind                         string
-	PrincipalID, ActorID               string
-	ClientID, RequestID, RecordID      string
+	ProviderName, Provider          string
+	RequestModel, ResponseModel     string
+	MCPMethod, ToolName, SkillName  string
+	ResourceID, AccessPointID       string
+	ResourceVersion, ResourceDigest string
+	CallerKind                      string
+	PrincipalID, ActorID            string
+	ClientID, RequestID, RecordID   string
 	// Status is the ledger status; ErrorType is set only when it is not ok.
 	Status, ErrorType  string
 	HTTPStatus         int

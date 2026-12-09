@@ -32,12 +32,6 @@ func (t *TransportRetry) attempts() int {
 	return t.Attempts
 }
 
-// send performs the upstream request, retrying transport failures when
-// allowed. Each try builds a fresh request (and acquires the credential).
-func (g *Gateway) send(ctx context.Context, body []byte, retry bool) (Credential, *http.Response, error) {
-	return g.sendWithSession(ctx, body, retry, "")
-}
-
 func (g *Gateway) sendWithSession(ctx context.Context, body []byte, retry bool, sessionID string) (Credential, *http.Response, error) {
 	tries := 1
 	if retry {

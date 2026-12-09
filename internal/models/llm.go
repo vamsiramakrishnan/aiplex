@@ -55,9 +55,9 @@ type UsageRecord struct {
 	Provider     string    `json:"provider"`
 	AgentID      string    `json:"agent_id"`
 	UserID       string    `json:"user_id"`
-	InputTokens  int       `json:"input_tokens"`
-	OutputTokens int       `json:"output_tokens"`
-	TotalTokens  int       `json:"total_tokens"`
+	InputTokens  *int64    `json:"input_tokens,omitempty"`
+	OutputTokens *int64    `json:"output_tokens,omitempty"`
+	TotalTokens  *int64    `json:"total_tokens,omitempty"`
 	CostUSD      float64   `json:"cost_usd"`
 	LatencyMs    int       `json:"latency_ms"`
 	Cached       bool      `json:"cached"`

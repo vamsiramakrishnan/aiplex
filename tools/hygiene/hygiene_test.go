@@ -17,15 +17,17 @@ func TestBaselineRatchet(t *testing.T) {
 	repoRoot := filepath.Join("..", "..")
 	rep, base, err := CheckBaseline(repoRoot, "baseline.json")
 	if err != nil {
-		t.Fatalf("hygiene baseline exceeded: %v\n  test_sleeps (%d/%d): %+v\n  swallowed_store_errors (%d/%d): %+v",
+		t.Fatalf("hygiene baseline exceeded: %v\n  test_sleeps (%d/%d): %+v\n  swallowed_store_errors (%d/%d): %+v\n  swallowed_finish_errors (%d/%d): %+v",
 			err,
 			len(rep.TestSleeps), base.TestSleeps, rep.TestSleeps,
 			len(rep.SwallowedStoreErrors), base.SwallowedStoreErrors, rep.SwallowedStoreErrors,
+			len(rep.SwallowedFinishErrors), base.SwallowedFinishErrors, rep.SwallowedFinishErrors,
 		)
 	}
-	t.Logf("hygiene counts within baseline: test_sleeps=%d/%d swallowed_store_errors=%d/%d",
+	t.Logf("hygiene counts within baseline: test_sleeps=%d/%d swallowed_store_errors=%d/%d swallowed_finish_errors=%d/%d",
 		len(rep.TestSleeps), base.TestSleeps,
 		len(rep.SwallowedStoreErrors), base.SwallowedStoreErrors,
+		len(rep.SwallowedFinishErrors), base.SwallowedFinishErrors,
 	)
 }
 
@@ -130,6 +132,18 @@ func TestBaselineFailsOnPlantedSleepAndSwallowedStoreError(t *testing.T) {
 	if _, _, err := CheckBaseline(dir, basePath); err == nil || !strings.Contains(err.Error(), "swallowed_store_errors") {
 		t.Fatalf("expected planted swallowed store error to fail baseline, got %v", err)
 	}
+	if err := os.Remove(storeFile); err != nil {
+		t.Fatal(err)
+	}
+
+	// Plant a swallowed Finish error -> must fail.
+	finishFile := filepath.Join(dir, "lease.go")
+	if err := os.WriteFile(finishFile, []byte("package sample\ntype L struct{}\nfunc (L) Finish() error { return nil }\nfunc f(lease L) { _ = lease.Finish() }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := CheckBaseline(dir, basePath); err == nil || !strings.Contains(err.Error(), "swallowed_finish_errors") {
+		t.Fatalf("expected planted swallowed Finish error to fail baseline, got %v", err)
+	}
 }
 
 func TestExecAllowlistFailsOnPlantedImport(t *testing.T) {
@@ -153,5 +167,87 @@ func TestExecAllowlistFailsOnPlantedImport(t *testing.T) {
 	}
 	if _, err := CheckExecAllowlist(dir, allowPath); err == nil || !strings.Contains(err.Error(), "sneaky.go") {
 		t.Fatalf("expected planted os/exec import to fail allowlist, got %v", err)
+	}
+}
+
+func TestCheckFileComplexityDetectsComplexOrLongFunctions(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	okPath := filepath.Join(dir, "ok.go")
+	if err := os.WriteFile(okPath, []byte("package sample\nfunc ok(x int) int {\n\tif x > 0 {\n\t\treturn x\n\t}\n\treturn 0\n}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckFileComplexity(okPath, 5, 20); err != nil {
+		t.Fatalf("expected simple function to pass complexity check, got %v", err)
+	}
+
+	badPath := filepath.Join(dir, "bad.go")
+	if err := os.WriteFile(badPath, []byte("package sample\nfunc complexFn(a, b, c bool) int {\n\tif a && b || c {\n\t\treturn 1\n\t}\n\treturn 0\n}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckFileComplexity(badPath, 2, 20); err == nil || !strings.Contains(err.Error(), "complexFn") {
+		t.Fatalf("expected CheckFileComplexity to reject complexFn, got %v", err)
+	}
+}
+
+func TestServerComplexityRatchet(t *testing.T) {
+	t.Parallel()
+
+	serverPath := filepath.Join("..", "..", "internal", "apiserver", "server.go")
+	if err := CheckFileComplexity(serverPath, 25, 120); err != nil {
+		t.Fatalf("server complexity ratchet failed: %v", err)
+	}
+}
+
+func TestPkgInternalImportAllowlist(t *testing.T) {
+	t.Parallel()
+
+	repoRoot := filepath.Join("..", "..")
+	if _, err := CheckPkgInternalAllowlist(repoRoot, "pkg_internal_allowlist.json"); err != nil {
+		t.Fatalf("pkg -> internal boundary check failed:\n%v", err)
+	}
+}
+
+func TestPkgInternalAllowlistFailsOnPlantedImport(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	allowPath := filepath.Join(dir, "pkg_internal_allowlist.json")
+	if err := os.WriteFile(allowPath, []byte(`{"allowlist": []}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CheckPkgInternalAllowlist(dir, allowPath); err != nil {
+		t.Fatalf("expected clean tree to pass pkg -> internal check, got %v", err)
+	}
+
+	pkgDir := filepath.Join(dir, "pkg", "sample")
+	if err := os.MkdirAll(pkgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	planted := filepath.Join(pkgDir, "leak.go")
+	if err := os.WriteFile(planted, []byte("package sample\nimport _ \"github.com/vamsiramakrishnan/aiplex/internal/auth\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CheckPkgInternalAllowlist(dir, allowPath); err == nil || !strings.Contains(err.Error(), "pkg/sample/leak.go") {
+		t.Fatalf("expected planted pkg -> internal import to fail, got %v", err)
+	}
+}
+
+func TestWorkflowActionsPinnedToSHAs(t *testing.T) {
+	t.Parallel()
+
+	repoRoot := filepath.Join("..", "..")
+	if err := CheckWorkflowActionPinning(repoRoot); err != nil {
+		t.Fatalf("workflow action pinning check failed:\n%v", err)
+	}
+}
+
+func TestDockerfilesPinnedToDigests(t *testing.T) {
+	t.Parallel()
+
+	repoRoot := filepath.Join("..", "..")
+	if err := CheckDockerfileDigestPinning(repoRoot); err != nil {
+		t.Fatalf("dockerfile digest pinning check failed:\n%v", err)
 	}
 }

@@ -364,14 +364,6 @@ func (h *AuthHandler) SetUserScopes(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func toSet(items []string) map[string]bool {
-	s := make(map[string]bool, len(items))
-	for _, item := range items {
-		s[strings.TrimSpace(item)] = true
-	}
-	return s
-}
-
 // Bounded JSON prevents user-facing identity mutations and trusted hook bodies
 // from accepting a valid prefix followed by an ignored second request.
 func decodeAuthJSON(r *http.Request, destination any, strict bool) error {

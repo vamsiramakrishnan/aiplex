@@ -71,77 +71,75 @@ func (c *Cache) Resolve(ctx context.Context, q Query, now time.Time) (Snapshot, 
 		return Snapshot{}, ErrInvalidEvidence
 	}
 	key := Digest(q)
-	for {
-		if err := ctx.Err(); err != nil {
-			return Snapshot{}, err
-		}
-		c.mu.Lock()
-		if e, ok := c.entries[key]; ok && now.Before(e.until) && now.Before(e.snapshot.ExpiresAt) && !e.snapshot.IssuedAt.Before(c.notBefore[key]) {
-			c.sequence++
-			e.used = c.sequence
-			c.entries[key] = e
-			c.mu.Unlock()
-			return Clone(e.snapshot), nil
-		}
-		if flight := c.flights[key]; flight != nil {
-			c.mu.Unlock()
-			select {
-			case <-flight.done:
-				c.mu.Lock()
-				err := flight.err
-				if c.generation[key] != flight.generation || flight.snapshot.IssuedAt.Before(c.notBefore[key]) {
-					err = ErrUnavailable
-				}
-				snapshot := Clone(flight.snapshot)
-				c.mu.Unlock()
-				if err != nil {
-					return Snapshot{}, err
-				}
-				return snapshot, nil
-			case <-ctx.Done():
-				return Snapshot{}, ctx.Err()
-			}
-		}
-		if len(c.flights) >= c.capacity {
-			c.mu.Unlock()
-			return Snapshot{}, ErrUnavailable
-		}
-		generation := c.generation[key]
-		flight := &cacheFlight{done: make(chan struct{}), generation: generation}
-		c.flights[key] = flight
-		c.mu.Unlock()
-		snapshot, err := c.source.Resolve(ctx, q, now)
-		c.mu.Lock()
-		// A fenced result is discarded; an authority error is kept as is (it is
-		// already a failure, and its reason helps operators).
-		if err == nil && (c.generation[key] != generation || snapshot.IssuedAt.Before(c.notBefore[key])) {
-			err = ErrUnavailable
-		}
-		if err == nil {
-			if len(c.entries) >= c.capacity {
-				var oldest string
-				var age uint64
-				for k, e := range c.entries {
-					if oldest == "" || e.used < age {
-						oldest, age = k, e.used
-					}
-				}
-				delete(c.entries, oldest)
-			}
-			until := now.Add(c.ttl)
-			if snapshot.ExpiresAt.Before(until) {
-				until = snapshot.ExpiresAt
-			}
-			c.sequence++
-			c.entries[key] = cacheEntry{Clone(snapshot), until, c.sequence}
-		}
-		delete(c.flights, key)
-		flight.snapshot, flight.err = Clone(snapshot), err
-		close(flight.done)
-		c.mu.Unlock()
-		if err != nil {
-			return Snapshot{}, err
-		}
-		return Clone(snapshot), nil
+	if err := ctx.Err(); err != nil {
+		return Snapshot{}, err
 	}
+	c.mu.Lock()
+	if e, ok := c.entries[key]; ok && now.Before(e.until) && now.Before(e.snapshot.ExpiresAt) && !e.snapshot.IssuedAt.Before(c.notBefore[key]) {
+		c.sequence++
+		e.used = c.sequence
+		c.entries[key] = e
+		c.mu.Unlock()
+		return Clone(e.snapshot), nil
+	}
+	if flight := c.flights[key]; flight != nil {
+		c.mu.Unlock()
+		select {
+		case <-flight.done:
+			c.mu.Lock()
+			err := flight.err
+			if c.generation[key] != flight.generation || flight.snapshot.IssuedAt.Before(c.notBefore[key]) {
+				err = ErrUnavailable
+			}
+			snapshot := Clone(flight.snapshot)
+			c.mu.Unlock()
+			if err != nil {
+				return Snapshot{}, err
+			}
+			return snapshot, nil
+		case <-ctx.Done():
+			return Snapshot{}, ctx.Err()
+		}
+	}
+	if len(c.flights) >= c.capacity {
+		c.mu.Unlock()
+		return Snapshot{}, ErrUnavailable
+	}
+	generation := c.generation[key]
+	flight := &cacheFlight{done: make(chan struct{}), generation: generation}
+	c.flights[key] = flight
+	c.mu.Unlock()
+	snapshot, err := c.source.Resolve(ctx, q, now)
+	c.mu.Lock()
+	// A fenced result is discarded; an authority error is kept as is (it is
+	// already a failure, and its reason helps operators).
+	if err == nil && (c.generation[key] != generation || snapshot.IssuedAt.Before(c.notBefore[key])) {
+		err = ErrUnavailable
+	}
+	if err == nil {
+		if len(c.entries) >= c.capacity {
+			var oldest string
+			var age uint64
+			for k, e := range c.entries {
+				if oldest == "" || e.used < age {
+					oldest, age = k, e.used
+				}
+			}
+			delete(c.entries, oldest)
+		}
+		until := now.Add(c.ttl)
+		if snapshot.ExpiresAt.Before(until) {
+			until = snapshot.ExpiresAt
+		}
+		c.sequence++
+		c.entries[key] = cacheEntry{Clone(snapshot), until, c.sequence}
+	}
+	delete(c.flights, key)
+	flight.snapshot, flight.err = Clone(snapshot), err
+	close(flight.done)
+	c.mu.Unlock()
+	if err != nil {
+		return Snapshot{}, err
+	}
+	return Clone(snapshot), nil
 }

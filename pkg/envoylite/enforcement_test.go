@@ -78,7 +78,7 @@ func TestEnforcedIngressRoutesAndAuthzBodyCoverage(t *testing.T) {
 				}
 				if mode == "aiplex-api" {
 					headers := map[string]bool{}
-					for _, h := range authz.GetHttpService().GetAuthorizationRequest().GetAllowedHeaders().GetPatterns() {
+					for _, h := range authz.GetHttpService().GetAuthorizationRequest().GetAllowedHeaders().GetPatterns() { //nolint:staticcheck // SA1019: validates generated Envoy ExtAuthz allowed_headers proto field.
 						headers[h.GetExact()] = true
 					}
 					for _, name := range []string{"authorization", "x-api-key", "x-goog-api-key", "api-key", "anthropic-version"} {

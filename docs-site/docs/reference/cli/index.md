@@ -32,14 +32,17 @@ description: Every aiplex command, generated from the CLI's own help output.
 | [`aiplex init`](./init.md) | Set up AIPlex on a Google Cloud project (guided) |
 | [`aiplex quickstart`](./quickstart.md) | Deploy AIPlex and an example workload to Google Cloud |
 | [`aiplex access-points`](./access-points.md) | Create and manage access points: one URL with identity, access and quota |
+| [`aiplex policies`](./policies.md) | Access policies — group and context rules across models, tools, skills and agents |
 | [`aiplex who`](./who.md) | See every caller: how it signs in, what it can reach and its usage |
 | [`aiplex identity`](./identity.md) | Let people sign in with your corporate identity provider |
 | [`aiplex iam`](./iam.md) | Map identity-provider groups to roles (admin, deployer, viewer) with role bindings |
+| [`aiplex tenants`](./tenants.md) | Manage tenants in a single- or multi-tenant deployment |
 | [`aiplex usage`](./usage.md) | See what each request cost: records, totals and model prices |
 | [`aiplex requests`](./requests.md) | Inspect managed request evidence |
 | [`aiplex quota`](./quota.md) | Inspect quota policy, balances, loans and admission decisions |
 | [`aiplex budgets`](./budgets.md) | Budgets: team and project limits above per-caller quota |
 | [`aiplex hooks`](./hooks.md) | Request hooks — inspect, mask or refuse prompts, responses and tool calls |
+| [`aiplex org`](./org.md) | Configure multi-tenant AIPlex organizations and Branchyard topologies |
 | [`aiplex status`](./status.md) | Show a dashboard summary of the platform |
 | [`aiplex resources`](./resources.md) | Low-level access to any resource kind (prefer the guided commands) |
 | [`aiplex apply`](./apply.md) | Apply a declarative AIPlex configuration file |
@@ -52,6 +55,7 @@ description: Every aiplex command, generated from the CLI's own help output.
 | [`aiplex infra`](./infra.md) | Review, execute and inspect saved infrastructure plans |
 | [`aiplex native`](./native.md) | Read and apply native cloud governance plans |
 | [`aiplex catalog`](./catalog.md) | Browse templates you can deploy |
+| [`aiplex marketplace`](./marketplace.md) | Browse shared skills, tools and agents and inspect their usage analytics |
 | [`aiplex deploy`](./deploy.md) | Deploy an instance from a catalog template |
 | [`aiplex undeploy`](./undeploy.md) | Remove a deployed instance |
 | [`aiplex list`](./list.md) | List instances, agents, delegations or policy denials |
@@ -126,9 +130,11 @@ Get started:
 
 Access and identity:
   access-points Create and manage access points: one URL with identity, access and quota
+  policies      Access policies — group and context rules across models, tools, skills and agents
   who           See every caller: how it signs in, what it can reach and its usage
   identity      Let people sign in with your corporate identity provider
   iam           Map identity-provider groups to roles (admin, deployer, viewer) with role bindings
+  tenants       Manage tenants in a single- or multi-tenant deployment
 
 Usage and quota:
   usage         See what each request cost: records, totals and model prices
@@ -138,6 +144,7 @@ Usage and quota:
   hooks         Request hooks — inspect, mask or refuse prompts, responses and tool calls
 
 Operate:
+  org           Configure multi-tenant AIPlex organizations and Branchyard topologies
   status        Show a dashboard summary of the platform
   resources     Low-level access to any resource kind (prefer the guided commands)
   apply         Apply a declarative AIPlex configuration file
@@ -150,6 +157,7 @@ Operate:
   infra         Review, execute and inspect saved infrastructure plans
   native        Read and apply native cloud governance plans
   catalog       Browse templates you can deploy
+  marketplace   Browse shared skills, tools and agents and inspect their usage analytics
   deploy        Deploy an instance from a catalog template
   undeploy      Remove a deployed instance
   list          List instances, agents, delegations or policy denials

@@ -1084,3 +1084,61 @@ func TestDecodeSettleRequestAndEngineFlow(t *testing.T) {
 		t.Fatalf("expected UnknownExposure=false on 200 control op, got %+v err=%v", settleCtrl, err)
 	}
 }
+
+type failingPutBackend struct {
+	ReservationBackend
+	err error
+}
+
+func (f failingPutBackend) Put(context.Context, Reservation) (Reservation, error) {
+	return Reservation{}, f.err
+}
+
+func TestEvaluatePutFailureAbortsQuotaWithDetachedContext(t *testing.T) {
+	putErr := errors.New("backend put failed")
+	abortErr := errors.New("quota abort failed")
+	var (
+		abortCalled bool
+		ctxLive     bool
+		hasDeadline bool
+	)
+	eng := NewEngineWithBackend(failingPutBackend{
+		ReservationBackend: NewReservationStore().Backend(),
+		err:                putErr,
+	}, EngineOptions{
+		QuotaReserver: func(context.Context, Identity, ExtractedTarget, EvaluateRequest) (QuotaReservation, error) {
+			return QuotaReservation{Allowed: true, QuotaAttemptID: "att-cancelled-1"}, nil
+		},
+		QuotaAborter: func(ctx context.Context, res Reservation) error {
+			abortCalled = true
+			ctxLive = ctx.Err() == nil
+			_, hasDeadline = ctx.Deadline()
+			if res.QuotaAttemptID != "att-cancelled-1" {
+				t.Fatalf("unexpected attempt id %q", res.QuotaAttemptID)
+			}
+			return abortErr
+		},
+	})
+
+	req, err := DecodeEvaluateRequest([]byte(`{
+		"proxy_id": "swp-prod",
+		"destination_host": "businessaicode.googleapis.com",
+		"destination_path": "/v1beta/projects/p/locations/global:generateContent",
+		"method": "POST",
+		"wire_format": "antigravity-web",
+		"body": {"aicode":{"experience":"gemini-2.5-pro"},"contents":[{"parts":[{"text":"hi"}]}]}
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	resp, evalErr := eng.Evaluate(ctx, Identity{TenantID: "t-1", PrincipalID: "p-1"}, req)
+	if !errors.Is(evalErr, putErr) || resp.Decision != DecisionDeny || resp.Code != "RESERVATION_UNAVAILABLE" {
+		t.Fatalf("unexpected Evaluate result on Put failure: resp=%+v err=%v", resp, evalErr)
+	}
+	if !abortCalled || !ctxLive || !hasDeadline {
+		t.Fatalf("expected QuotaAborter with live detached context + deadline; called=%v live=%v hasDeadline=%v", abortCalled, ctxLive, hasDeadline)
+	}
+}

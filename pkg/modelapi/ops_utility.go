@@ -317,12 +317,8 @@ func utilityObject(body []byte, reserved ...string) (map[string]json.RawMessage,
 	if json.Unmarshal(body, &doc) != nil || doc == nil {
 		return nil, badRequest("a native JSON object is required")
 	}
-	for key := range doc {
-		for _, name := range reserved {
-			if strings.EqualFold(key, name) && key != name {
-				return nil, forbidden("ambiguous security field spelling")
-			}
-		}
+	if err := rejectCaseVariants(doc, reserved...); err != nil {
+		return nil, err
 	}
 	return doc, nil
 }

@@ -42,9 +42,9 @@ func TestAgentCardValidationAndLoopback(t *testing.T) {
 	}
 
 	urlCases := []struct {
-		url      string
-		prodOK   bool
-		loopOK   bool
+		url    string
+		prodOK bool
+		loopOK bool
 	}{
 		{"https://agents.example.com/a2a", true, true},
 		{"https://127.0.0.1:8443/ap/dev/a2a", true, true},
@@ -84,18 +84,18 @@ func TestAgentCardValidationAndLoopback(t *testing.T) {
 	}
 
 	invalidCards := map[string]func(*AgentCard){
-		"empty name":             func(c *AgentCard) { c.Name = "" },
-		"control char in name":   func(c *AgentCard) { c.Name = "bad\x00name" },
-		"untrimmed name":         func(c *AgentCard) { c.Name = " agent " },
-		"long name":              func(c *AgentCard) { c.Name = strings.Repeat("a", MaxCardNameBytes+1) },
-		"invalid utf8 desc":      func(c *AgentCard) { c.Description = string([]byte{0xff, 0xfe}) },
-		"bad version":            func(c *AgentCard) { c.Version = "1.0/../2" },
-		"duplicate skill id":     func(c *AgentCard) { c.Skills = append(c.Skills, c.Skills[0]) },
-		"invalid skill id":       func(c *AgentCard) { c.Skills[0].ID = "../evil" },
-		"duplicate skill tag":    func(c *AgentCard) { c.Skills[0].Tags = []string{"dup", "dup"} },
-		"duplicate input mode":   func(c *AgentCard) { c.DefaultInputModes = []string{"text/plain", "text/plain"} },
-		"invalid output mode":    func(c *AgentCard) { c.DefaultOutputModes = []string{"bad mode"} },
-		"control char in skill":  func(c *AgentCard) { c.Skills[0].Name = "x\ny" },
+		"empty name":            func(c *AgentCard) { c.Name = "" },
+		"control char in name":  func(c *AgentCard) { c.Name = "bad\x00name" },
+		"untrimmed name":        func(c *AgentCard) { c.Name = " agent " },
+		"long name":             func(c *AgentCard) { c.Name = strings.Repeat("a", MaxCardNameBytes+1) },
+		"invalid utf8 desc":     func(c *AgentCard) { c.Description = string([]byte{0xff, 0xfe}) },
+		"bad version":           func(c *AgentCard) { c.Version = "1.0/../2" },
+		"duplicate skill id":    func(c *AgentCard) { c.Skills = append(c.Skills, c.Skills[0]) },
+		"invalid skill id":      func(c *AgentCard) { c.Skills[0].ID = "../evil" },
+		"duplicate skill tag":   func(c *AgentCard) { c.Skills[0].Tags = []string{"dup", "dup"} },
+		"duplicate input mode":  func(c *AgentCard) { c.DefaultInputModes = []string{"text/plain", "text/plain"} },
+		"invalid output mode":   func(c *AgentCard) { c.DefaultOutputModes = []string{"bad mode"} },
+		"control char in skill": func(c *AgentCard) { c.Skills[0].Name = "x\ny" },
 	}
 	for name, mutate := range invalidCards {
 		c := valid
@@ -248,42 +248,42 @@ func TestParseRequestValidAndRejections(t *testing.T) {
 	}
 
 	rejectCases := map[string]string{
-		"empty":                  "",
-		"whitespace":             "   ",
-		"batch array":            `[{"jsonrpc":"2.0","id":1,"method":"tasks/send","params":{"id":"t1"}}]`,
-		"scalar":                 `"hello"`,
-		"trailing object":        `{"jsonrpc":"2.0","id":1,"method":"tasks/send","params":{"id":"t1"}}{"extra":1}`,
-		"trailing token":         `{"jsonrpc":"2.0","id":1,"method":"tasks/send","params":{"id":"t1"}} 123`,
-		"duplicate top key":      `{"jsonrpc":"2.0","id":1,"method":"tasks/get","method":"tasks/cancel","params":{"id":"t1"}}`,
-		"duplicate nested key":   `{"jsonrpc":"2.0","id":1,"method":"tasks/send","params":{"id":"t1","meta":{"k":1,"k":2}}}`,
-		"duplicate deep array":   `{"jsonrpc":"2.0","id":1,"method":"tasks/send","params":{"id":"t1","items":[{"a":1,"a":2}]}}`,
-		"escaped top key":        `{"jsonrpc":"2.0","id":1,"\u006dethod":"tasks/send","params":{"id":"t1"}}`,
-		"escaped nested key":     `{"jsonrpc":"2.0","id":1,"method":"tasks/send","params":{"\u0069d":"t1"}}`,
-		"escaped deep key":       `{"jsonrpc":"2.0","id":1,"method":"tasks/send","params":{"id":"t1","message":{"\u0072ole":"user"}}}`,
-		"backslash quote key":    `{"jsonrpc":"2.0","id":1,"method":"tasks/send","params":{"id":"t1","meta":{"a\"b":1}}}`,
-		"unknown method":         `{"jsonrpc":"2.0","id":1,"method":"tasks/list","params":{"id":"t1"}}`,
-		"missing jsonrpc":        `{"id":1,"method":"tasks/send","params":{"id":"t1"}}`,
-		"wrong jsonrpc":          `{"jsonrpc":"1.0","id":1,"method":"tasks/send","params":{"id":"t1"}}`,
-		"missing id":             `{"jsonrpc":"2.0","method":"tasks/send","params":{"id":"t1"}}`,
-		"null id":                `{"jsonrpc":"2.0","id":null,"method":"tasks/send","params":{"id":"t1"}}`,
-		"empty string id":        `{"jsonrpc":"2.0","id":"","method":"tasks/send","params":{"id":"t1"}}`,
-		"float id":               `{"jsonrpc":"2.0","id":1.5,"method":"tasks/send","params":{"id":"t1"}}`,
-		"bool id":                `{"jsonrpc":"2.0","id":true,"method":"tasks/send","params":{"id":"t1"}}`,
-		"case mismatch Method":   `{"jsonrpc":"2.0","id":1,"Method":"tasks/send","params":{"id":"t1"}}`,
+		"empty":                   "",
+		"whitespace":              "   ",
+		"batch array":             `[{"jsonrpc":"2.0","id":1,"method":"tasks/send","params":{"id":"t1"}}]`,
+		"scalar":                  `"hello"`,
+		"trailing object":         `{"jsonrpc":"2.0","id":1,"method":"tasks/send","params":{"id":"t1"}}{"extra":1}`,
+		"trailing token":          `{"jsonrpc":"2.0","id":1,"method":"tasks/send","params":{"id":"t1"}} 123`,
+		"duplicate top key":       `{"jsonrpc":"2.0","id":1,"method":"tasks/get","method":"tasks/cancel","params":{"id":"t1"}}`,
+		"duplicate nested key":    `{"jsonrpc":"2.0","id":1,"method":"tasks/send","params":{"id":"t1","meta":{"k":1,"k":2}}}`,
+		"duplicate deep array":    `{"jsonrpc":"2.0","id":1,"method":"tasks/send","params":{"id":"t1","items":[{"a":1,"a":2}]}}`,
+		"escaped top key":         `{"jsonrpc":"2.0","id":1,"\u006dethod":"tasks/send","params":{"id":"t1"}}`,
+		"escaped nested key":      `{"jsonrpc":"2.0","id":1,"method":"tasks/send","params":{"\u0069d":"t1"}}`,
+		"escaped deep key":        `{"jsonrpc":"2.0","id":1,"method":"tasks/send","params":{"id":"t1","message":{"\u0072ole":"user"}}}`,
+		"backslash quote key":     `{"jsonrpc":"2.0","id":1,"method":"tasks/send","params":{"id":"t1","meta":{"a\"b":1}}}`,
+		"unknown method":          `{"jsonrpc":"2.0","id":1,"method":"tasks/list","params":{"id":"t1"}}`,
+		"missing jsonrpc":         `{"id":1,"method":"tasks/send","params":{"id":"t1"}}`,
+		"wrong jsonrpc":           `{"jsonrpc":"1.0","id":1,"method":"tasks/send","params":{"id":"t1"}}`,
+		"missing id":              `{"jsonrpc":"2.0","method":"tasks/send","params":{"id":"t1"}}`,
+		"null id":                 `{"jsonrpc":"2.0","id":null,"method":"tasks/send","params":{"id":"t1"}}`,
+		"empty string id":         `{"jsonrpc":"2.0","id":"","method":"tasks/send","params":{"id":"t1"}}`,
+		"float id":                `{"jsonrpc":"2.0","id":1.5,"method":"tasks/send","params":{"id":"t1"}}`,
+		"bool id":                 `{"jsonrpc":"2.0","id":true,"method":"tasks/send","params":{"id":"t1"}}`,
+		"case mismatch Method":    `{"jsonrpc":"2.0","id":1,"Method":"tasks/send","params":{"id":"t1"}}`,
 		"case mismatch params.ID": `{"jsonrpc":"2.0","id":1,"method":"tasks/send","params":{"ID":"t1"}}`,
-		"extra top field":        `{"jsonrpc":"2.0","id":1,"method":"tasks/send","params":{"id":"t1"},"tenant_id":"evil"}`,
-		"missing params":         `{"jsonrpc":"2.0","id":1,"method":"tasks/send"}`,
-		"non-object params":      `{"jsonrpc":"2.0","id":1,"method":"tasks/send","params":["t1"]}`,
-		"missing params.id":      `{"jsonrpc":"2.0","id":1,"method":"tasks/send","params":{}}`,
-		"numeric params.id":      `{"jsonrpc":"2.0","id":1,"method":"tasks/send","params":{"id":123}}`,
-		"empty params.id":        `{"jsonrpc":"2.0","id":1,"method":"tasks/send","params":{"id":""}}`,
-		"dot params.id":          `{"jsonrpc":"2.0","id":1,"method":"tasks/send","params":{"id":"."}}`,
-		"dotdot params.id":       `{"jsonrpc":"2.0","id":1,"method":"tasks/send","params":{"id":".."}}`,
-		"slash params.id":        `{"jsonrpc":"2.0","id":1,"method":"tasks/send","params":{"id":"t1/t2"}}`,
-		"too long params.id":     `{"jsonrpc":"2.0","id":1,"method":"tasks/send","params":{"id":"` + strings.Repeat("a", 129) + `"}}`,
-		"unpaired surrogate":     `{"jsonrpc":"2.0","id":1,"method":"tasks/send","params":{"id":"t1","text":"\uD800"}}`,
-		"trailing comma":         `{"jsonrpc":"2.0","id":1,"method":"tasks/send","params":{"id":"t1",}}`,
-		"invalid utf8":           "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tasks/send\",\"params\":{\"id\":\"t1\",\"v\":\"\xff\"}}",
+		"extra top field":         `{"jsonrpc":"2.0","id":1,"method":"tasks/send","params":{"id":"t1"},"tenant_id":"evil"}`,
+		"missing params":          `{"jsonrpc":"2.0","id":1,"method":"tasks/send"}`,
+		"non-object params":       `{"jsonrpc":"2.0","id":1,"method":"tasks/send","params":["t1"]}`,
+		"missing params.id":       `{"jsonrpc":"2.0","id":1,"method":"tasks/send","params":{}}`,
+		"numeric params.id":       `{"jsonrpc":"2.0","id":1,"method":"tasks/send","params":{"id":123}}`,
+		"empty params.id":         `{"jsonrpc":"2.0","id":1,"method":"tasks/send","params":{"id":""}}`,
+		"dot params.id":           `{"jsonrpc":"2.0","id":1,"method":"tasks/send","params":{"id":"."}}`,
+		"dotdot params.id":        `{"jsonrpc":"2.0","id":1,"method":"tasks/send","params":{"id":".."}}`,
+		"slash params.id":         `{"jsonrpc":"2.0","id":1,"method":"tasks/send","params":{"id":"t1/t2"}}`,
+		"too long params.id":      `{"jsonrpc":"2.0","id":1,"method":"tasks/send","params":{"id":"` + strings.Repeat("a", 129) + `"}}`,
+		"unpaired surrogate":      `{"jsonrpc":"2.0","id":1,"method":"tasks/send","params":{"id":"t1","text":"\uD800"}}`,
+		"trailing comma":          `{"jsonrpc":"2.0","id":1,"method":"tasks/send","params":{"id":"t1",}}`,
+		"invalid utf8":            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tasks/send\",\"params\":{\"id\":\"t1\",\"v\":\"\xff\"}}",
 	}
 	for name, body := range rejectCases {
 		t.Run(name, func(t *testing.T) {

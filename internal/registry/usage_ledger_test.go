@@ -223,7 +223,6 @@ func exerciseUsageLedgerStore(t *testing.T, store usageledger.Store, now time.Ti
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	ids := []string{}
 	for i := 0; i < 7; i++ {
 		id := fmt.Sprintf("r%d", i)
 		// Pairs share a timestamp to exercise the (started_at, id) cursor.
@@ -234,7 +233,6 @@ func exerciseUsageLedgerStore(t *testing.T, store usageledger.Store, now time.Ti
 		if err := store.Append(ctx, rec); err != nil {
 			t.Fatal(err)
 		}
-		ids = append(ids, id)
 	}
 	foreign := ledgerRecord("tenant-b", "foreign", now.Add(-time.Minute))
 	foreign.RequestID, foreign.ClientRequestID, foreign.TraceID = "req-3", "by-3", "0af7651916cd43dd8448eb211c80319c"

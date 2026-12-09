@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 
@@ -12,6 +11,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/marketplace"
 	"github.com/vamsiramakrishnan/aiplex/pkg/sharing"
 	"github.com/vamsiramakrishnan/aiplex/pkg/trust"
+	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 	"github.com/vamsiramakrishnan/aiplex/sdk/aiplex"
 )
 
@@ -811,22 +811,10 @@ func (s *Server) ownFilter(ctx context.Context, since, until string, allowOmitSi
 
 // parseSince accepts a Go duration, an Nd day count, or an RFC 3339 time.
 func parseSince(v string, now time.Time) (time.Time, error) {
-	v = strings.TrimSpace(v)
-	if v == "" {
-		v = "7d"
-	}
-	if n, ok := strings.CutSuffix(v, "d"); ok {
-		if days, err := strconv.Atoi(n); err == nil && days > 0 {
-			return now.Add(-time.Duration(days) * 24 * time.Hour), nil
-		}
-	}
-	if d, err := time.ParseDuration(v); err == nil && d > 0 {
-		return now.Add(-d), nil
-	}
-	if t, err := time.Parse(time.RFC3339, v); err == nil {
-		return t, nil
-	}
-	return time.Time{}, fmt.Errorf("since %q is not a duration like 24h or 7d, or an RFC 3339 time", v)
+	return usageledger.ParseSince(v, now, usageledger.ParseSinceOptions{
+		DefaultRaw:    "7d",
+		RFC3339Layout: time.RFC3339,
+	})
 }
 
 func decodeArgs(raw json.RawMessage, into any) error {

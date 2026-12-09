@@ -91,10 +91,6 @@ func (g *Gateway) credential(ctx context.Context) (Credential, error) {
 	return bearerToken(token), nil
 }
 
-func (g *Gateway) upstreamRequest(ctx context.Context, body []byte) (Credential, *http.Request, error) {
-	return g.upstreamRequestWithSession(ctx, body, "")
-}
-
 func (g *Gateway) upstreamRequestWithSession(ctx context.Context, body []byte, sessionID string) (Credential, *http.Request, error) {
 	credential, err := g.credential(ctx)
 	if err != nil {

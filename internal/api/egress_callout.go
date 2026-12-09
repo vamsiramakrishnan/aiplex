@@ -105,7 +105,6 @@ type egressExchangeState struct {
 	reqUninspected  int
 	respHookResults []usageledger.HookResult
 	respUninspected int
-	quotaStatusErr  *execution.StatusError
 }
 
 func withEgressState(ctx context.Context, state *egressExchangeState) context.Context {

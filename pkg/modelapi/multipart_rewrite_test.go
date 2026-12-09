@@ -255,9 +255,7 @@ func (u *generatedUpload) Read(b []byte) (int, error) {
 type auditWriter struct {
 	t       *testing.T
 	src     *generatedUpload
-	window  int64
 	written int64
-	sum     [sha256.Size]byte
 	hash    interface {
 		io.Writer
 		Sum([]byte) []byte

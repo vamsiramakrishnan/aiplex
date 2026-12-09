@@ -45,6 +45,8 @@ Available Commands:
   delete      Delete a budget
   status      Show spent, reserved and remaining for the current window
   preview     Which budgets would a request draw from, and why (admin; changes nothing)
+  adjustments Manage per-principal / per-actor budget overrides and adjustments
+  top-up      Grant an expiring top-up to a principal or actor budget partition
 
 Flags:
   -h, --help   help for budgets
@@ -409,6 +411,221 @@ Flags:
       --plane string            llmplex (default), mcplex or a2aplex
       --provider string         Target provider ID
       --user string             Caller's user (principal id or name@localhost)
+
+Global Flags:
+      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug            Show debug output, including raw API errors
+      --no-color         Disable colour (also: NO_COLOR=1)
+  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string     Bearer token (env: AIPLEX_TOKEN)
+      --url string       AIPlex API URL (env: AIPLEX_URL)
+
+Exit codes:
+  0  success
+  1  error (including server errors)
+  2  invalid input: bad flags or arguments, or a specification the server rejected
+  3  not signed in, token rejected, or not permitted
+  4  not found
+  5  conflict: the resource changed since it was read, or already exists
+  6  the API could not be reached
+```
+
+### `aiplex budgets adjustments`
+
+```text
+Inspect, replace, or remove per-principal and per-actor limit overrides and
+expiring top-ups targeting a partitioned budget or override_group.
+
+Usage:
+  aiplex budgets adjustments [flags]
+  aiplex budgets adjustments [command]
+
+Aliases:
+  adjustments, adjustment, adj
+
+Examples:
+  aiplex budgets adjustments list seat-default
+  aiplex budgets adjustments set seat-default --scope-key alice --override-limit 150.00 --unit cost --currency USD
+  aiplex budgets adjustments delete --override-group dev-pool --scope-key principal:alice --yes
+
+Available Commands:
+  list        List adjustments for a budget or override group
+  set         Create or replace an adjustment for a principal or actor
+  delete      Delete an adjustment for a principal or actor
+
+Flags:
+  -h, --help   help for adjustments
+
+Global Flags:
+      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug            Show debug output, including raw API errors
+      --no-color         Disable colour (also: NO_COLOR=1)
+  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string     Bearer token (env: AIPLEX_TOKEN)
+      --url string       AIPlex API URL (env: AIPLEX_URL)
+
+Use "aiplex budgets adjustments [command] --help" for more information about a command.
+
+Exit codes:
+  0  success
+  1  error (including server errors)
+  2  invalid input: bad flags or arguments, or a specification the server rejected
+  3  not signed in, token rejected, or not permitted
+  4  not found
+  5  conflict: the resource changed since it was read, or already exists
+  6  the API could not be reached
+```
+
+#### `aiplex budgets adjustments list`
+
+```text
+List adjustments for a budget or override group
+
+Usage:
+  aiplex budgets adjustments list [budget-id] [flags]
+
+Aliases:
+  list, ls
+
+Examples:
+  aiplex budgets adjustments list seat-default
+  aiplex budgets adjustments list --override-group dev-pool --scope-key alice
+
+Flags:
+  -h, --help                    help for list
+      --override-group string   Target override group instead of a single budget
+      --scope-key string        Filter by partition scope key (e.g. principal:<id> or actor:<id>)
+
+Global Flags:
+      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug            Show debug output, including raw API errors
+      --no-color         Disable colour (also: NO_COLOR=1)
+  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string     Bearer token (env: AIPLEX_TOKEN)
+      --url string       AIPlex API URL (env: AIPLEX_URL)
+
+Exit codes:
+  0  success
+  1  error (including server errors)
+  2  invalid input: bad flags or arguments, or a specification the server rejected
+  3  not signed in, token rejected, or not permitted
+  4  not found
+  5  conflict: the resource changed since it was read, or already exists
+  6  the API could not be reached
+```
+
+#### `aiplex budgets adjustments set`
+
+```text
+Create or replace an adjustment for a principal or actor
+
+Usage:
+  aiplex budgets adjustments set [budget-id] [flags]
+
+Examples:
+  aiplex budgets adjustments set seat-default --scope-key alice --override-limit 50.00 --model gemini-2.5-pro --reason "launch week"
+  aiplex budgets adjustments set --override-group dev-pool --scope-key principal:bob -f adjustment.json
+
+Flags:
+      --currency string          ISO currency for inline cost --override-limit (e.g. USD)
+      --entry-id string          Entry ID for inline --override-limit (default: override)
+      --expected-revision uint   Expected revision (If-Match). Default: file revision or current server revision
+      --expires-at string        Optional RFC3339 expiry timestamp for inline --override-limit
+  -f, --file string              Adjustment specification file (JSON or YAML; use '-' for stdin)
+  -h, --help                     help for set
+      --model string             Optional model selector for inline --override-limit
+      --override-group string    Target override group instead of a single budget
+      --override-limit string    Limit override amount for an inline override_limit entry
+      --reason string            Optional audit reason for inline --override-limit
+      --scope-key string         Partition scope key (e.g. principal:<id>, actor:<id>, or <id>)
+      --unit string              Unit for inline --override-limit: cost, tokens, or requests
+      --window-id string         Optional window ID selector for inline --override-limit
+
+Global Flags:
+      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug            Show debug output, including raw API errors
+      --no-color         Disable colour (also: NO_COLOR=1)
+  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string     Bearer token (env: AIPLEX_TOKEN)
+      --url string       AIPlex API URL (env: AIPLEX_URL)
+
+Exit codes:
+  0  success
+  1  error (including server errors)
+  2  invalid input: bad flags or arguments, or a specification the server rejected
+  3  not signed in, token rejected, or not permitted
+  4  not found
+  5  conflict: the resource changed since it was read, or already exists
+  6  the API could not be reached
+```
+
+#### `aiplex budgets adjustments delete`
+
+```text
+Delete an adjustment for a principal or actor
+
+Usage:
+  aiplex budgets adjustments delete [budget-id] [flags]
+
+Aliases:
+  delete, rm, remove
+
+Examples:
+  aiplex budgets adjustments delete seat-default --scope-key alice --yes
+  aiplex budgets adjustments delete --override-group dev-pool --adj-id adj-123 --expected-revision 2 --yes
+
+Flags:
+      --adj-id string            Canonical adjustment resource ID to delete
+      --expected-revision uint   Expected revision (If-Match)
+  -h, --help                     help for delete
+      --override-group string    Target override group instead of a single budget
+      --scope-key string         Partition scope key (e.g. principal:<id> or actor:<id>)
+  -y, --yes                      Do not ask for confirmation (required when there is no terminal)
+
+Global Flags:
+      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug            Show debug output, including raw API errors
+      --no-color         Disable colour (also: NO_COLOR=1)
+  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string     Bearer token (env: AIPLEX_TOKEN)
+      --url string       AIPlex API URL (env: AIPLEX_URL)
+
+Exit codes:
+  0  success
+  1  error (including server errors)
+  2  invalid input: bad flags or arguments, or a specification the server rejected
+  3  not signed in, token rejected, or not permitted
+  4  not found
+  5  conflict: the resource changed since it was read, or already exists
+  6  the API could not be reached
+```
+
+### `aiplex budgets top-up`
+
+```text
+Grant an expiring top-up to a principal or actor budget partition
+
+Usage:
+  aiplex budgets top-up [budget-id] [flags]
+
+Examples:
+  aiplex budgets top-up seat-default --scope-key alice --amount 25.00 --expires-in 24h --reason "incident response"
+  aiplex budgets top-up --override-group dev-pool --scope-key principal:bob --amount 100.00 --expires-at 2026-12-31T23:59:59Z
+
+Flags:
+      --amount string           Positive top-up amount in the budget's unit
+      --currency string         Optional ISO currency check for cost budgets
+      --entry-id string         Optional unique top-up entry ID (auto-generated if omitted)
+      --expires-at string       Top-up RFC3339 expiration timestamp
+      --expires-in string       Top-up lifetime duration (e.g. 24h, 30m)
+  -h, --help                    help for top-up
+      --model string            Optional model selector
+      --override-group string   Target override group instead of a single budget
+      --reason string           Optional audit reason
+      --scope-key string        Partition scope key (e.g. principal:<id>, actor:<id>, or <id>)
+      --unit string             Optional unit check (cost, tokens, or requests)
+      --window-id string        Optional window ID selector
+      --window-start string     Optional RFC3339 window start pin
 
 Global Flags:
       --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)

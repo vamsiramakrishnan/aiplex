@@ -34,19 +34,19 @@ for coding harnesses and the loopback aiplex auth token-proxy daemon.`,
 
 func mdmExportCmd() *cobra.Command {
 	var (
-		vendor         string
-		osTarget       string
-		accessPoint    string
-		baseURL        string
-		contextName    string
-		org            string
-		defaultModel   string
-		group          string
-		groupProvider  string
-		tokenAddr      string
-		clients        []string
-		previousBundle string
-		outDir         string
+		vendor                    string
+		osTarget                  string
+		accessPoint               string
+		baseURL                   string
+		contextName               string
+		org                       string
+		defaultModel              string
+		group                     string
+		groupProvider             string
+		tokenAddr                 string
+		clients                   []string
+		previousBundle            string
+		outDir                    string
 		noBypass                  bool
 		managedOnly               bool
 		telemetryOn               bool
@@ -253,20 +253,20 @@ Google Cloud IAP JWT verification, and OpenTelemetry tracing.`,
 
 func envoyliteRenderCmd() *cobra.Command {
 	var (
-		name        string
-		mode        string
-		listenPort  int
-		adminPort   int
-		upstream    string
-		authzMode   string
-		authzUp     string
-		enableIAP   bool
-		iapAudience string
-		enableOTLP  bool
-		otlpUp      string
-		accessPoint string
-		namespace   string
-		outDir      string
+		name               string
+		mode               string
+		listenPort         int
+		adminPort          int
+		upstream           string
+		authzMode          string
+		authzUp            string
+		enableIAP          bool
+		iapAudience        string
+		enableOTLP         bool
+		otlpUp             string
+		accessPoint        string
+		namespace          string
+		outDir             string
 		requireAP          bool
 		allowEgressCallout bool
 		browserOrigins     []string

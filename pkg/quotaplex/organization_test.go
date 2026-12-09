@@ -58,8 +58,11 @@ func TestOrganizationAllocationBoundsTwoTenantsAndPreservesUnknown(t *testing.T)
 	}
 	set(l, 0, 25, nil)
 	d := makeDemand(w, "paid", 50) // 50 tokens * 3/2 = 75 microunits
-	if !engineAdmit(t, w, d).Allowed || !engineAdmit(t, w, d).Allowed {
-		t.Fatal("lost admission or replay")
+	if !engineAdmit(t, w, d).Allowed {
+		t.Fatal("lost admission")
+	}
+	if !engineAdmit(t, w, d).Allowed {
+		t.Fatal("lost replay")
 	}
 	if deny := engineAdmit(t, w, makeDemand(w, "over", 1)); deny.Allowed || deny.BudgetID != OrganizationBudgetID {
 		t.Fatal(deny)

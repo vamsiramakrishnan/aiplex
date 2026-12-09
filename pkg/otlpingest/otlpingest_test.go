@@ -879,4 +879,3 @@ func TestMapLogsWithOptionsAndForwarderConfig(t *testing.T) {
 		t.Fatal("configured forwarder did not deliver logs")
 	}
 }
-

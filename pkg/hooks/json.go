@@ -34,6 +34,13 @@ var errInvalidJSON = errors.New("body is not one unambiguous JSON value")
 // encoded object when its structure is ambiguous or exceeds the depth bound.
 var errJSONStructure = errors.New("body is not one unambiguous JSON value")
 
+// ValidateStrictJSON validates one unambiguous JSON document with bounded depth
+// and no duplicate object keys at any level.
+func ValidateStrictJSON(data []byte) error {
+	_, err := parseJSON(data)
+	return err
+}
+
 // parseJSON parses one JSON value strictly: valid UTF-8, no trailing data,
 // no duplicate object keys at any depth (a duplicate could make AIPlex
 // inspect one value while the upstream uses another), bounded depth.

@@ -174,15 +174,6 @@ func (h *ConnectedHandler) classifyAccessPointCaller(ctx context.Context, tenant
 	if call := accessPointCallFrom(ctx); call != nil {
 		return accessPointCaller{Kind: call.CallerKind, ClientID: call.ClientID}, nil
 	}
-	if h == nil || h.Store == nil {
-		if identity == nil || identity.PrincipalID == "" {
-			return accessPointCaller{}, fmt.Errorf("verified identity required")
-		}
-		if identity.ActorID != "" || !identity.IsWorkforce {
-			return accessPointCaller{Kind: CallerAgent}, nil
-		}
-		return accessPointCaller{Kind: CallerUser}, nil
-	}
 	return h.resolveAccessPointCaller(ctx, tenant, identity)
 }
 

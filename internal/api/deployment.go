@@ -60,20 +60,13 @@ func deploymentGrant(ctx context.Context, request contracts.RequestContext, scop
 	return nil
 }
 
-type deploymentAdmission struct{}
 type authorizedPlanReceipt struct{}
-
-func (deploymentAdmission) Admit(ctx context.Context, a deployment.Action) (deployment.AdmissionReceipt, error) {
-	if e := deploymentGrant(ctx, a.Request.Context, "aiplex:deployment:plan:"+a.Request.Context.ResourceID); e != nil {
-		return nil, e
-	}
-	return authorizedPlanReceipt{}, nil
-}
 
 // This is explicitly authorization-only admission. No spend/quota allocation is
 // claimed until a QuotaPlex provider is configured through the shared contract.
 func (authorizedPlanReceipt) Complete(context.Context, bool) error { return nil }
 func (authorizedPlanReceipt) Abort(context.Context) error          { return nil }
+
 func (h *ConnectedHandler) DeploymentBindings(w http.ResponseWriter, r *http.Request) {
 	tenant, ok := h.tenant(w, r)
 	if !ok {

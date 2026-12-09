@@ -21,12 +21,6 @@ type fleetCall struct {
 	method, path, ifMatch, auth, body string
 }
 
-type fleetStub struct {
-	status int
-	body   string
-	header map[string]string
-}
-
 // fleetServer answers from a table keyed "METHOD path". A value starting with
 // "ERR <status> " is an error response; "204" is no content. Unlisted routes
 // answer 404 NOT_FOUND.

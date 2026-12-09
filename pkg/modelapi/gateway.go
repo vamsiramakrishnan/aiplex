@@ -575,12 +575,8 @@ func (g *Gateway) validateBody(ctx context.Context, owner Owner, op Operation, m
 	if e := json.Unmarshal(body, &doc); e != nil {
 		return e
 	}
-	for key := range doc {
-		for _, reserved := range []string{"model", "agent", "baseModel", "base_model", "previous_interaction_id", "previous_response_id", "cachedContent", "cached_content", "name"} {
-			if strings.EqualFold(key, reserved) && key != reserved {
-				return errors.New("ambiguous security field spelling")
-			}
-		}
+	if _, ambiguous := HasCaseVariantKey(doc, "model", "agent", "baseModel", "base_model", "previous_interaction_id", "previous_response_id", "cachedContent", "cached_content", "name"); ambiguous {
+		return errors.New("ambiguous security field spelling")
 	}
 	if raw := doc["stream"]; raw != nil {
 		var streaming bool

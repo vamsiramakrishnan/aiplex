@@ -274,7 +274,7 @@ func TestAgentBindingAndUserProviderPrecedence(t *testing.T) {
 	if _, err := v.ExtractIdentity(bearer(f2.token(t, nil))); err == nil || !strings.Contains(err.Error(), "no trusted identity source") {
 		t.Fatalf("unclaimed token = %v", err)
 	}
-	if identity.Groups != nil && len(identity.Groups) != 0 {
+	if len(identity.Groups) != 0 {
 		t.Fatalf("agent identity gained groups: %v", identity.Groups)
 	}
 }
@@ -424,4 +424,3 @@ func TestUserFederationWorkspaceVerifiedMetadataPoolIDAndOIDCFailClosed(t *testi
 		t.Fatalf("custom OIDC PoolID not returned: %+v", poolIdentity)
 	}
 }
-

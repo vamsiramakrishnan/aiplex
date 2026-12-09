@@ -14,7 +14,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"math"
 	"math/big"
 	"regexp"
 	"sort"
@@ -744,7 +743,7 @@ func ParseAmount(amount string, scale uint8) (int64, error) {
 	}
 	frac += strings.Repeat("0", int(scale)-len(frac))
 	n, ok := new(big.Int).SetString(whole+frac, 10)
-	if !ok || !n.IsInt64() || n.Int64() > math.MaxInt64 {
+	if !ok || !n.IsInt64() {
 		return 0, fmt.Errorf("amount %q is too large", amount)
 	}
 	return n.Int64(), nil

@@ -30,7 +30,7 @@ const (
 	// payloads on a settled run. The AIPlexSink (or the run-projection
 	// loop) re-stamps it as `run.compacted` so the typed enum below
 	// drives projection logic + Console rendering.
-	ExecutionEventRunCompacted      ExecutionEventKind = "run.compacted"
+	ExecutionEventRunCompacted ExecutionEventKind = "run.compacted"
 )
 
 // ExecutionEvent is one row of Tape's journal projected into AIPlex
@@ -55,8 +55,8 @@ type ExecutionEvent struct {
 
 	// What happened.
 	Kind      ExecutionEventKind `json:"kind"`
-	Scope     string             `json:"scope,omitempty"`     // populated on effect.* + policy.*
-	Tool      string             `json:"tool,omitempty"`      // populated on effect.* + policy.*
+	Scope     string             `json:"scope,omitempty"` // populated on effect.* + policy.*
+	Tool      string             `json:"tool,omitempty"`  // populated on effect.* + policy.*
 	Timestamp time.Time          `json:"timestamp"`
 
 	// Free-form payload — the raw Tape journal payload JSON. Stored as a
@@ -97,12 +97,12 @@ type ExecutionRun struct {
 
 	// Counters projected from the events list — cheap to compute, expensive
 	// to query without (otherwise every list of runs is O(events)).
-	DecisionsCount    int64 `json:"decisions_count"`
-	EffectsCount      int64 `json:"effects_count"`
-	UnknownEffects    int64 `json:"unknown_effects"`
-	Obligations       int64 `json:"obligations"`
-	PolicyViolations  int64 `json:"policy_violations"`
-	BudgetUSDCharged  float64 `json:"budget_usd_charged"`
+	DecisionsCount   int64   `json:"decisions_count"`
+	EffectsCount     int64   `json:"effects_count"`
+	UnknownEffects   int64   `json:"unknown_effects"`
+	Obligations      int64   `json:"obligations"`
+	PolicyViolations int64   `json:"policy_violations"`
+	BudgetUSDCharged float64 `json:"budget_usd_charged"`
 
 	// Compaction. Tape's compactor reactor zeroes the bulky
 	// JSON payloads on settled, retention-aged runs; AIPlex sees the

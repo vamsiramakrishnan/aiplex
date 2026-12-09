@@ -25,7 +25,6 @@ type tokenSessionRun struct {
 	leases  []*collectingLease
 	bodies  [][]byte
 	replies [][]byte
-	dials   int
 	admits  int
 }
 

@@ -21,16 +21,16 @@ const maxDiscoveryBytes = 256 << 10
 
 // Result summarizes an issuer's verified OIDC discovery metadata.
 type Result struct {
-	Issuer                  string   `json:"issuer"`
-	JWKSURI                 string   `json:"jwks_uri"`
-	AuthorizationEndpoint   string   `json:"authorization_endpoint,omitempty"`
-	TokenEndpoint           string   `json:"token_endpoint,omitempty"`
-	IntrospectionEndpoint   string   `json:"introspection_endpoint,omitempty"`
-	SigningAlgorithms       []string `json:"id_token_signing_alg_values_supported,omitempty"`
-	ClaimsSupported         []string `json:"claims_supported,omitempty"`
-	SuggestedPreset         string   `json:"suggested_preset"`
-	SuggestedKind           string   `json:"suggested_kind"` // "user" | "agent"
-	Notes                   []string `json:"notes,omitempty"`
+	Issuer                string   `json:"issuer"`
+	JWKSURI               string   `json:"jwks_uri"`
+	AuthorizationEndpoint string   `json:"authorization_endpoint,omitempty"`
+	TokenEndpoint         string   `json:"token_endpoint,omitempty"`
+	IntrospectionEndpoint string   `json:"introspection_endpoint,omitempty"`
+	SigningAlgorithms     []string `json:"id_token_signing_alg_values_supported,omitempty"`
+	ClaimsSupported       []string `json:"claims_supported,omitempty"`
+	SuggestedPreset       string   `json:"suggested_preset"`
+	SuggestedKind         string   `json:"suggested_kind"` // "user" | "agent"
+	Notes                 []string `json:"notes,omitempty"`
 }
 
 // Discover fetches <issuer>/.well-known/openid-configuration using endpointpolicy

@@ -211,6 +211,7 @@ func TestIdentityValidateDelegatedOAuth(t *testing.T) {
 }
 
 func TestDelegatedPrincipalContextCarrier(t *testing.T) {
+	//nolint:staticcheck // SA1012: intentionally verifying nil context handling
 	if tenant, pid, ok := DelegatedPrincipalFromContext(nil); ok || tenant != "" || pid != "" {
 		t.Fatalf("nil context returned principal: %q %q %v", tenant, pid, ok)
 	}
@@ -246,14 +247,14 @@ func TestDelegatedPrincipalContextCarrier(t *testing.T) {
 }
 
 type oauthTestFixture struct {
-	server        *httptest.Server
-	clockMu       sync.Mutex
-	now           time.Time
-	store         *versionedFakeSecretStore
-	sessionStore  *SecretManagerSessionStore
-	broker        *identityplex.OAuthBroker
-	profiles      map[string]identityplex.OAuthProfile
-	runtime       *Runtime
+	server         *httptest.Server
+	clockMu        sync.Mutex
+	now            time.Time
+	store          *versionedFakeSecretStore
+	sessionStore   *SecretManagerSessionStore
+	broker         *identityplex.OAuthBroker
+	profiles       map[string]identityplex.OAuthProfile
+	runtime        *Runtime
 	tokenCalls     atomic.Int32
 	refreshCalls   atomic.Int32
 	failRefresh401 atomic.Bool
@@ -505,10 +506,10 @@ func TestDelegatedOAuthTokenAcquisitionAndDiscoveryError(t *testing.T) {
 		return origProfiles(ctx, tenant, profileRef)
 	}
 	for name, badCtx := range map[string]context.Context{
-		"nil ctx":             nil,
-		"empty ctx":           context.Background(),
-		"subject token only":  WithSubjectToken(context.Background(), SubjectToken{PrincipalID: "principal-alice", Token: testCompactJWT("alice"), ExpiresAt: time.Now().Add(time.Hour)}),
-		"cleared principal":   WithDelegatedPrincipal(aliceCtx, "", "principal-alice"),
+		"nil ctx":            nil,
+		"empty ctx":          context.Background(),
+		"subject token only": WithSubjectToken(context.Background(), SubjectToken{PrincipalID: "principal-alice", Token: testCompactJWT("alice"), ExpiresAt: time.Now().Add(time.Hour)}),
+		"cleared principal":  WithDelegatedPrincipal(aliceCtx, "", "principal-alice"),
 	} {
 		_, noPrincipalErr := f.runtime.Token(badCtx, "tenant-a", "drive-user")
 		if !errors.Is(noPrincipalErr, ErrDelegatedOAuthRequired) {

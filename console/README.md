@@ -53,6 +53,7 @@ cd console && npm ci && npm run build        # console/built
 e2e/run.sh start /tmp/console-e2e            # local API + seeded data + Console on :19090; prints the harness file
 node e2e/flows.mjs --harness /tmp/console-e2e/harness.json                # all flows
 node e2e/flows.mjs --harness /tmp/console-e2e/harness.json --only usage,no-role
+node e2e/crawl.mjs --harness /tmp/console-e2e/harness.json --depth 3      # role-aware depth-3 crawler
 e2e/screens-all.sh /tmp/console-e2e/harness.json                          # screenshots + accessibility scan
 e2e/run.sh stop /tmp/console-e2e
 ```
@@ -62,6 +63,8 @@ e2e/run.sh stop /tmp/console-e2e
   `serve.mjs` (static Console plus API proxy, no token injection) and generates traffic with `traffic.mjs`.
 * `flows.mjs` sections: `access-points`, `usage`, `llmplex`, `connect`, `identity`, `mcplex`, `no-role`, `deployer`,
   `dashboard`, `keyboard-and-login`. Values on screen are compared with `aiplex usage records|summary -o json`.
+* `crawl.mjs` walks enabled, non-destructive controls up to depth 3 across `admin`, `deployer`, and `norole` callers
+  and fails on console/page/network/HTTP >=400 errors or rendered `NaN`/`undefined`/`$0.00` text.
 * `screens.mjs` captures each route at 1440 and 390 px, light and dark, into `console/e2e/shots/<caller>/` and runs
   `a11yScan` (labels, names, landmarks, one `main`, contrast of every text node, horizontal overflow).
 * `dump.mjs` and `api.mjs` are debugging aids (print a screen's controls; call the API as a caller).

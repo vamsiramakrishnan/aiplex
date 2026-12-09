@@ -32,9 +32,10 @@ func setupDashboardRouter() (chi.Router, *registry.MemoryStore) {
 	store.PutAgent(ctx, &models.Agent{
 		ClientID: "agent-1", DisplayName: "Agent 1", Status: "active",
 	})
+	i64 := func(v int64) *int64 { return &v }
 	store.AppendUsage(ctx, &models.UsageRecord{
-		ModelID: "gemini", InputTokens: 1000, OutputTokens: 500,
-		TotalTokens: 1500, CostUSD: 0.50, Timestamp: time.Now(),
+		ModelID: "gemini", InputTokens: i64(1000), OutputTokens: i64(500),
+		TotalTokens: i64(1500), CostUSD: 0.50, Timestamp: time.Now(),
 	})
 	store.AppendPolicyDenial(ctx, &models.PolicyDenial{
 		ID: "d1", Plane: "mcplex", AgentID: "agent-1", Action: "tools/call:secret_tool",

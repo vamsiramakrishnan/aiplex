@@ -472,9 +472,15 @@ func (f *FirestoreStore) GetUsageSummary(ctx context.Context, modelID, agentID, 
 			continue
 		}
 
-		summary.InputTokens += int64(r.InputTokens)
-		summary.OutputTokens += int64(r.OutputTokens)
-		summary.TotalTokens += int64(r.TotalTokens)
+		if r.InputTokens != nil {
+			summary.InputTokens += *r.InputTokens
+		}
+		if r.OutputTokens != nil {
+			summary.OutputTokens += *r.OutputTokens
+		}
+		if r.TotalTokens != nil {
+			summary.TotalTokens += *r.TotalTokens
+		}
 		summary.TotalCostUSD += r.CostUSD
 		summary.RequestCount++
 		totalLatency += int64(r.LatencyMs)

@@ -503,6 +503,9 @@ func validateA2ASSEEvent(data []byte, wantID string, seenID *string) (bool, erro
 	return false, nil
 }
 
+// CanonicalRPCID returns the typed canonical JSON-RPC correlation ID or an error.
+func CanonicalRPCID(raw json.RawMessage) (string, error) { return rpcID(raw) }
+
 func rpcID(raw json.RawMessage) (string, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || len(trimmed) > 4096 {
@@ -533,6 +536,10 @@ func rpcID(raw json.RawMessage) (string, error) {
 		return "", fmt.Errorf("string or integer RPC id is required")
 	}
 }
+
+// ValidateStrictJSON validates strict RFC 8259 JSON with bounded depth and no
+// duplicate or escaped object keys.
+func ValidateStrictJSON(body []byte) error { return validateStrictJSON(body) }
 
 // validateStrictJSON validates RFC 8259 JSON with:
 // - top-level JSON object required (rejects batch arrays and scalars)

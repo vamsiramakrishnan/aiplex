@@ -14,19 +14,19 @@ import (
 
 // Shared resource ownership, grant, bundle, and trust types re-exported from domain packages.
 type (
-	ResourceOwner          = sharing.Owner
-	ResourceVisibility     = sharing.Visibility
-	ResourceVerb           = sharing.Verb
-	ResourceSubjectKind    = sharing.SubjectKind
-	ResourceGrant          = sharing.Grant
-	ResourceLineageRef     = sharing.LineageRef
-	ResourceProvenance     = sharing.Provenance
-	SkillFile              = skillsplex.SkillFile
-	SkillVersionSummary    = skillsplex.VersionSummary
-	SkillVersion           = skillsplex.SkillVersion
-	TrustSummary           = trust.Summary
-	TrustAttestation       = trust.Attestation
-	TrustQuarantine        = trust.QuarantineRecord
+	ResourceOwner       = sharing.Owner
+	ResourceVisibility  = sharing.Visibility
+	ResourceVerb        = sharing.Verb
+	ResourceSubjectKind = sharing.SubjectKind
+	ResourceGrant       = sharing.Grant
+	ResourceLineageRef  = sharing.LineageRef
+	ResourceProvenance  = sharing.Provenance
+	SkillFile           = skillsplex.SkillFile
+	SkillVersionSummary = skillsplex.VersionSummary
+	SkillVersion        = skillsplex.SkillVersion
+	TrustSummary        = trust.Summary
+	TrustAttestation    = trust.Attestation
+	TrustQuarantine     = trust.QuarantineRecord
 )
 
 // SharedSkill combines SkillsPlex metadata with its digest-pinned trust summary.

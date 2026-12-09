@@ -171,37 +171,119 @@ func Less(a, b Event) bool {
 	return a.Timestamp.After(b.Timestamp)
 }
 
+// MaxExportEvents bounds a single audit NDJSON export response.
+const MaxExportEvents = 10_000
+
+const (
+	ExportStatusComplete  = "complete"
+	ExportStatusTruncated = "truncated"
+	ExportStatusError     = "error"
+)
+
+// ErrStoreUnavailable indicates an audit store was not configured.
+var ErrStoreUnavailable = errors.New("audit store unavailable")
+
+// ExportTrailer is emitted as the final JSON line of an audit NDJSON export
+// so SIEM consumers can distinguish a complete export from truncation or read errors.
+type ExportTrailer struct {
+	ExportStatus string `json:"export_status"`
+	Events       int    `json:"events"`
+	NextCursor   string `json:"next_cursor,omitempty"`
+	Error        string `json:"error,omitempty"`
+}
+
 // Store persists tenant-scoped audit events.
 type Store interface {
 	Append(ctx context.Context, e Event) error
 	List(ctx context.Context, tenant string, f Filter) (Page, error)
 }
 
-// ExportNDJSON writes matching events as newline-delimited JSON for SIEM ingestion.
+// ExportNDJSON writes matching events as newline-delimited JSON for SIEM ingestion,
+// ending with a final ExportTrailer line. Returns ErrStoreUnavailable if store is nil.
 func ExportNDJSON(ctx context.Context, store Store, tenant string, f Filter, w io.Writer) (int, error) {
 	if store == nil {
-		return 0, nil
+		return 0, ErrStoreUnavailable
 	}
 	f.Limit = MaxLimit
+	firstPage, err := store.List(ctx, tenant, f)
+	if err != nil {
+		return 0, err
+	}
+	return writeExportNDJSONWithCap(ctx, store, tenant, f, firstPage, w, MaxExportEvents)
+}
+
+// WriteExportNDJSON streams NDJSON starting from an already-fetched first page,
+// ending with an ExportTrailer line indicating complete, truncated, or error status.
+func WriteExportNDJSON(ctx context.Context, store Store, tenant string, f Filter, firstPage Page, w io.Writer) (int, error) {
+	return writeExportNDJSONWithCap(ctx, store, tenant, f, firstPage, w, MaxExportEvents)
+}
+
+func writeExportNDJSONWithCap(ctx context.Context, store Store, tenant string, f Filter, firstPage Page, w io.Writer, maxEvents int) (int, error) {
 	enc := json.NewEncoder(w)
+	if maxEvents <= 0 {
+		maxEvents = MaxExportEvents
+	}
+	f.Limit = MaxLimit
 	written := 0
+	page := firstPage
 	for {
-		page, err := store.List(ctx, tenant, f)
-		if err != nil {
-			return written, err
-		}
-		for _, ev := range page.Events {
+		for i, ev := range page.Events {
+			if written >= maxEvents {
+				nextCursor := EncodeCursor(page.Events[i-1])
+				if i == 0 {
+					nextCursor = f.Cursor
+				}
+				_ = enc.Encode(ExportTrailer{
+					ExportStatus: ExportStatusTruncated,
+					Events:       written,
+					NextCursor:   nextCursor,
+				})
+				return written, nil
+			}
 			if err := enc.Encode(ev); err != nil {
 				return written, err
 			}
 			written++
 		}
-		if page.NextCursor == "" || written >= 10_000 {
-			break
+		if page.NextCursor == "" {
+			if err := enc.Encode(ExportTrailer{
+				ExportStatus: ExportStatusComplete,
+				Events:       written,
+			}); err != nil {
+				return written, err
+			}
+			return written, nil
+		}
+		if written >= maxEvents {
+			_ = enc.Encode(ExportTrailer{
+				ExportStatus: ExportStatusTruncated,
+				Events:       written,
+				NextCursor:   page.NextCursor,
+			})
+			return written, nil
 		}
 		f.Cursor = page.NextCursor
+		if store == nil {
+			_ = enc.Encode(ExportTrailer{
+				ExportStatus: ExportStatusError,
+				Events:       written,
+				NextCursor:   f.Cursor,
+				Error:        "audit store read failed",
+			})
+			return written, ErrStoreUnavailable
+		}
+		var err error
+		page, err = store.List(ctx, tenant, f)
+		if err != nil {
+			_ = enc.Encode(ExportTrailer{
+				ExportStatus: ExportStatusError,
+				Events:       written,
+				NextCursor:   f.Cursor,
+				Error:        "audit store read failed",
+			})
+			return written, err
+		}
 	}
-	return written, nil
 }
 
 // MemoryStore is an in-process bounded audit store for tests and development.

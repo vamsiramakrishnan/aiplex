@@ -180,7 +180,7 @@ func validateConfigurationWrite(expected, generation int64) error {
 	return err
 }
 func nextConfigurationRevision(current int64) (int64, error) {
-	if current < 0 || current >= math.MaxInt64 {
+	if current < 0 || current == math.MaxInt64 {
 		return 0, ErrConfigurationConflict
 	}
 	return current + 1, nil

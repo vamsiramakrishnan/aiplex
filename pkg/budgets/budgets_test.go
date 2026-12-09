@@ -31,21 +31,21 @@ func TestValidateRefusesBadSpecifications(t *testing.T) {
 		t.Fatal(err)
 	}
 	cases := map[string]func(*Budget){
-		"id":         func(b *Budget) { b.ID = "bad id" },
-		"unit":       func(b *Budget) { b.Limit.Unit = "bytes" },
-		"currency":   func(b *Budget) { b.Limit.Currency = "usd" },
-		"amount":     func(b *Budget) { b.Limit.Amount = "1e3" },
-		"float":      func(b *Budget) { b.Limit.Amount = "-1" },
-		"tokens-dec": func(b *Budget) { b.Limit = Limit{Unit: UnitTokens, Amount: "1.5"} },
-		"rolling-zero":  func(b *Budget) { b.Window = Window{Kind: "rolling"} },
-		"unknown-kind":  func(b *Budget) { b.Window = Window{Kind: "sliding", Hours: 24} },
-		"zone":          func(b *Budget) { b.Window.TimeZone = "Mars/Base" },
-		"no-zone":    func(b *Budget) { b.Window.TimeZone = "" },
-		"hours-cal":  func(b *Budget) { b.Window.Hours = 3 },
-		"tumbling0":  func(b *Budget) { b.Window = Window{Kind: WindowTumbling} },
-		"unknown":    func(b *Budget) { b.OnUnknownCost = "guess" },
-		"cost-only":  func(b *Budget) { b.Limit = Limit{Unit: UnitTokens, Amount: "5"}; b.OnUnknownCost = OnUnknownCostDeny },
-		"threshold":  func(b *Budget) { b.Thresholds = []int{0} },
+		"id":           func(b *Budget) { b.ID = "bad id" },
+		"unit":         func(b *Budget) { b.Limit.Unit = "bytes" },
+		"currency":     func(b *Budget) { b.Limit.Currency = "usd" },
+		"amount":       func(b *Budget) { b.Limit.Amount = "1e3" },
+		"float":        func(b *Budget) { b.Limit.Amount = "-1" },
+		"tokens-dec":   func(b *Budget) { b.Limit = Limit{Unit: UnitTokens, Amount: "1.5"} },
+		"rolling-zero": func(b *Budget) { b.Window = Window{Kind: "rolling"} },
+		"unknown-kind": func(b *Budget) { b.Window = Window{Kind: "sliding", Hours: 24} },
+		"zone":         func(b *Budget) { b.Window.TimeZone = "Mars/Base" },
+		"no-zone":      func(b *Budget) { b.Window.TimeZone = "" },
+		"hours-cal":    func(b *Budget) { b.Window.Hours = 3 },
+		"tumbling0":    func(b *Budget) { b.Window = Window{Kind: WindowTumbling} },
+		"unknown":      func(b *Budget) { b.OnUnknownCost = "guess" },
+		"cost-only":    func(b *Budget) { b.Limit = Limit{Unit: UnitTokens, Amount: "5"}; b.OnUnknownCost = OnUnknownCostDeny },
+		"threshold":    func(b *Budget) { b.Thresholds = []int{0} },
 		"dup-group": func(b *Budget) {
 			g := quotaplex.GroupRef{Source: "s", ID: "g"}
 			b.Members.Groups = []quotaplex.GroupRef{g, g}

@@ -59,7 +59,6 @@ func col(header string) column            { return column{Header: header} }
 func keyCol(header string) column         { return column{Header: header, Trunc: truncNever} }
 func idCol(header string) column          { return column{Header: header, Trunc: truncMiddle} }
 func wideCol(header string) column        { return column{Header: header, Wide: true} }
-func (c column) wide() column             { c.Wide = true; return c }
 func (c column) trunc(m truncMode) column { c.Trunc = m; return c }
 
 // table collects rows and renders them under the CLI's table policy.
@@ -92,9 +91,6 @@ func terminalWidth() int {
 	}
 	return unlimitedWidth
 }
-
-// stdoutIsTerminal reports whether stdout is attached to a terminal.
-func stdoutIsTerminal() bool { return term.IsTerminal(os.Stdout.Fd()) }
 
 // stderrIsTerminal reports whether stderr (where prompts are written) is a terminal.
 func stderrIsTerminal() bool { return term.IsTerminal(os.Stderr.Fd()) }

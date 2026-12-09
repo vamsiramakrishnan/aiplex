@@ -91,25 +91,34 @@ Usage:
 
 Examples:
   aiplex mdm export --target jamf --os macos --access-point eng --base-url https://ai.example.com --clients claude-code,codex
-  aiplex mdm export --target intune --os windows --access-point eng --base-url https://ai.example.com --out-dir ./mdm-intune
+  aiplex mdm export --target intune --os windows --access-point eng --base-url https://ai.example.com --clients antigravity-web --allowed-workspace-domains corp.example.com --out-dir ./mdm-intune
 
 Flags:
-      --access-point string          AIPlex access point ID (default "default")
-      --base-url string              AIPlex public HTTPS URL (defaults to current CLI context)
-      --clients strings              Clients to include (claude-code,codex,gemini-cli,antigravity,antigravity-acp,branchyard)
-      --context-name string          Managed CLI context name (default "enterprise")
-      --default-model string         Optional default model ID
-      --disable-bypass-permissions   Lock out dangerous permission bypass modes (default true)
-  -h, --help                         help for export
-      --managed-only                 Enforce managed-only hooks, MCP servers, and permissions (default true)
-      --organization string          Organization name placed in MDM profiles (default "AIPlex Enterprise")
-      --os string                    Target OS: macos, windows, or linux (default "macos")
-      --out-dir string               Write rendered artifacts under this directory
-      --previous string              Previous enrollment.json to embed in installers and drift checks
-      --target string                MDM platform: jamf, kandji, intune, fleet, or files (default "jamf")
-      --telemetry                    Point client OTel export at AIPlex /otlp (default true)
-      --token-proxy                  Include launchd/systemd/Task Scheduler token-proxy daemon (default true)
-      --token-proxy-addr string      Loopback listen address for aiplex auth token-proxy (default "127.0.0.1:18443")
+      --access-point string                 AIPlex access point ID (default "default")
+      --allowed-workspace-domains strings   Workspace domains permitted for hosted browser sign-in (Chrome/Edge AllowedDomainsForApps)
+      --base-url string                     AIPlex public HTTPS URL (defaults to current CLI context)
+      --block-unmanaged-antigravity-web     Disable guest/incognito profiles and restrict unmanaged antigravity.google browser access
+      --clients strings                     Clients to include (claude-code,codex,gemini-cli,antigravity,antigravity-acp,antigravity-web,chrome-enterprise,edge-enterprise,branchyard)
+      --context-name string                 Managed CLI context name (default "enterprise")
+      --default-model string                Optional default model ID
+      --disable-bypass-permissions          Lock out dangerous permission bypass modes (default true)
+      --egress-callout-url string           AIPlex egress callout base URL for companion extension managed storage
+      --extension-id string                 32-character Chrome/Edge companion extension ID to force-install
+      --extension-update-url string         HTTPS update URL for force-installed companion extension (requires --extension-id)
+      --group string                        Project policy-allowed models for a verified caller group
+      --group-provider string               User identity provider ID the group and user members belong to (see: aiplex identity user-providers list); default: the identity provider you are signed in with
+  -h, --help                                help for export
+      --managed-only                        Enforce managed-only hooks, MCP servers, and permissions (default true)
+      --managed-origins strings             Exact canonical HTTPS/loopback origins allowed for browser companion extension runtime_allowed_hosts
+      --organization string                 Organization name placed in MDM profiles (default "AIPlex Enterprise")
+      --os string                           Target OS: macos, windows, or linux (default "macos")
+      --out-dir string                      Write rendered artifacts under this directory
+      --previous string                     Previous enrollment.json to embed in installers and drift checks
+      --proxy-pac-url string                Corporate forward-proxy / SWP PAC URL for managed Chrome/Edge
+      --target string                       MDM platform: jamf, kandji, intune, fleet, or files (default "jamf")
+      --telemetry                           Point client OTel export at AIPlex /otlp (default true)
+      --token-proxy                         Include launchd/systemd/Task Scheduler token-proxy daemon (default true)
+      --token-proxy-addr string             Loopback listen address for aiplex auth token-proxy (default "127.0.0.1:18443")
 
 Global Flags:
       --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
