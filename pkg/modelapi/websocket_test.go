@@ -302,3 +302,96 @@ func TestLiveSessionUsageLabels(t *testing.T) {
 }
 
 func itoa(n int) string { return strconv.Itoa(n) }
+
+func TestWebSocketAdaptersBoundCompletedResponseMaps(t *testing.T) {
+	total := maxTrackedResponseIDs + 50
+	gw := &Gateway{surface: Surface{ID: "s"}}
+
+	// 1. realtimeAdapter bounds done map while preserving active pending responses and exact totals.
+	rt := &realtimeAdapter{gateway: gw, pending: map[string]bool{}, now: time.Now}
+	if _, err := rt.serverMessage(context.Background(), []byte(`{"type":"response.created","response":{"id":"resp_active"}}`)); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < total; i++ {
+		id := "resp_" + itoa(i)
+		if _, err := rt.serverMessage(context.Background(), []byte(`{"type":"response.created","response":{"id":"`+id+`"}}`)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := rt.serverMessage(context.Background(), []byte(`{"type":"response.done","response":{"id":"`+id+`","usage":{"input_tokens":1,"output_tokens":2,"total_tokens":3}}}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if rt.done.len() > maxTrackedResponseIDs {
+		t.Fatalf("realtimeAdapter.done grew unboundedly: len=%d cap=%d", rt.done.len(), maxTrackedResponseIDs)
+	}
+	if !rt.pending["resp_active"] || len(rt.pending) != 1 {
+		t.Fatalf("realtimeAdapter lost active pending response during eviction: %+v", rt.pending)
+	}
+	if rt.totals["total_tokens"] != int64(total*3) {
+		t.Fatalf("realtimeAdapter totals=%v, want total_tokens=%d", rt.totals, total*3)
+	}
+	// Duplicate of most recent ID is still deduplicated.
+	lastID := "resp_" + itoa(total-1)
+	if _, err := rt.serverMessage(context.Background(), []byte(`{"type":"response.done","response":{"id":"`+lastID+`","usage":{"input_tokens":1,"output_tokens":2,"total_tokens":3}}}`)); err != nil {
+		t.Fatal(err)
+	}
+	if rt.totals["total_tokens"] != int64(total*3) {
+		t.Fatalf("realtimeAdapter double-counted recent duplicate %s", lastID)
+	}
+	// Pending map overflow returns a clear error rather than growing unboundedly.
+	for i := 0; i < maxPendingResponseIDs-1; i++ {
+		if _, err := rt.serverMessage(context.Background(), []byte(`{"type":"response.created","response":{"id":"pend_`+itoa(i)+`"}}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := rt.serverMessage(context.Background(), []byte(`{"type":"response.created","response":{"id":"pend_overflow"}}`)); err == nil {
+		t.Fatal("realtimeAdapter accepted unbounded pending responses")
+	}
+
+	// 2. responsesSocketAdapter bounds done map while preserving active pending responses.
+	ownership := newOwnership()
+	rsGw := &Gateway{surface: Surface{ID: "s", Provider: &Provider{ID: ProviderOpenAI}}, options: Options{Ownership: ownership}}
+	rs := &responsesSocketAdapter{gateway: rsGw, owner: Owner{"tenant", "alice", "native"}, pending: map[string]bool{}}
+	if _, err := rs.serverMessage(context.Background(), []byte(`{"type":"response.created","response":{"id":"resp_active"}}`)); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < total; i++ {
+		id := "resp_" + itoa(i)
+		if _, err := rs.serverMessage(context.Background(), []byte(`{"type":"response.created","response":{"id":"`+id+`"}}`)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := rs.serverMessage(context.Background(), []byte(`{"type":"response.completed","response":{"id":"`+id+`","usage":{"input_tokens":2,"input_tokens_details":{"cached_tokens":0},"output_tokens":1,"output_tokens_details":{"reasoning_tokens":0},"total_tokens":3}}}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if rs.done.len() > maxTrackedResponseIDs {
+		t.Fatalf("responsesSocketAdapter.done grew unboundedly: len=%d cap=%d", rs.done.len(), maxTrackedResponseIDs)
+	}
+	if !rs.pending["resp_active"] || len(rs.pending) != 1 {
+		t.Fatalf("responsesSocketAdapter lost active pending response during eviction: %+v", rs.pending)
+	}
+	if rs.totals["total_tokens"] != int64(total*3) {
+		t.Fatalf("responsesSocketAdapter totals=%v, want total_tokens=%d", rs.totals, total*3)
+	}
+
+	// 3. liveVoiceAdapter bounds responses map across long sessions.
+	lv := newLiveVoiceAdapter(gw, "fixture-model-live")
+	for i := 0; i < total; i++ {
+		id := "resp_" + itoa(i)
+		if _, err := lv.serverMessage(context.Background(), []byte(`{"type":"response.event","event":{"type":"response.completed","response":{"id":"`+id+`","usage":{"input_tokens":4,"output_tokens":1,"total_tokens":5}}}}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if lv.responses.len() > maxTrackedResponseIDs {
+		t.Fatalf("liveVoiceAdapter.responses grew unboundedly: len=%d cap=%d", lv.responses.len(), maxTrackedResponseIDs)
+	}
+	if lv.totals["total_tokens"] != int64(total*5) {
+		t.Fatalf("liveVoiceAdapter totals=%v, want total_tokens=%d", lv.totals, total*5)
+	}
+	if _, err := lv.serverMessage(context.Background(), []byte(`{"type":"response.event","event":{"type":"response.completed","response":{"id":"`+lastID+`","usage":{"input_tokens":4,"output_tokens":1,"total_tokens":5}}}}`)); err != nil {
+		t.Fatal(err)
+	}
+	if lv.totals["total_tokens"] != int64(total*5) {
+		t.Fatalf("liveVoiceAdapter double-counted recent duplicate %s", lastID)
+	}
+}

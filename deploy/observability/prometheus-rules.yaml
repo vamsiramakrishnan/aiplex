@@ -56,7 +56,7 @@ spec:
             description: "aiplex-api is being scraped, but the aiplex_quota_unknown_* gauge family has been absent for 10m. Absent metrics mean unknown exposure, not zero; verify QuotaPlex recovery scans are completing."
 
         - alert: AIPlexUnknownCostSpike
-          expr: sum(increase(aiplex_usage_unknown_cost_records_total[15m])) > 25
+          expr: sum(increase(aiplex_usage_unknown_cost_total[15m])) > 25
           for: 5m
           labels:
             severity: warning
@@ -72,3 +72,48 @@ spec:
           annotations:
             summary: "One or more upstream model circuit breakers are open"
             description: "Inspect access point routing health in the AIPlex Console."
+
+        - alert: AIPlexUsageRecordWriteFailed
+          expr: sum by (plane, reason) (increase(aiplex_usage_record_write_failed_total[5m])) > 0
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "AIPlex usage ledger record writes are failing"
+            description: "Usage ledger persistence errors mean usage/cost accounting may be missing; inspect API storage health and logs."
+
+        - alert: AIPlexQuotaLeaseFinishFailed
+          expr: sum by (aiplex_quota_plane) (increase(aiplex_quota_lease_finish_failed_total[5m])) > 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "QuotaPlex lease finalization failures detected"
+            description: "Unfinalized leases convert into unknown quota exposure until reconciled; check QuotaPlex backend health."
+
+        - alert: AIPlexAccessPolicyErrors
+          expr: sum by (aiplex_access_policy_plane) (increase(aiplex_access_policy_decisions_total{aiplex_access_policy_decision="error"}[5m])) > 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Access policy evaluation errors detected"
+            description: "Fail-closed access policy evaluation errors occurred; check access policy rules and API logs."
+
+        - alert: AIPlexHookErrors
+          expr: sum by (aiplex_hook_type, aiplex_hook_phase) (increase(aiplex_hooks_decisions_total{aiplex_hook_decision="error"}[5m])) > 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Execution hook errors detected"
+            description: "Hook evaluation errors can fail closed or degrade requests; check webhook endpoints and hook configuration."
+
+        - alert: AIPlexOTLPIngestFailures
+          expr: sum by (aiplex_otlp_signal) (increase(aiplex_otlp_ingest_total{aiplex_otlp_outcome=~"forward_failed|rejected|dropped"}[5m])) > 25
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "OTLP harness telemetry ingest rejections or forwarding failures"
+            description: "Harness telemetry batches are being rejected, dropped, or failing upstream OTLP forwarding."

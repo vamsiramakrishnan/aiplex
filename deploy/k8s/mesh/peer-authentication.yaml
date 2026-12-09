@@ -34,3 +34,12 @@ metadata:
 spec:
   mtls:
     mode: STRICT
+---
+apiVersion: security.istio.io/v1
+kind: PeerAuthentication
+metadata:
+  name: strict-mtls
+  namespace: skillsplex
+spec:
+  mtls:
+    mode: STRICT

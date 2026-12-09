@@ -31,7 +31,7 @@ resource "google_iam_workforce_pool" "aiplex_users" {
 # ── Google Workspace / Cloud Identity OIDC Provider ──
 
 resource "google_iam_workforce_pool_provider" "google_workspace" {
-  count                 = var.organization_id != "" ? 1 : 0
+  count                 = var.organization_id != "" && var.google_workspace_client_id != "" && var.google_workspace_domain != "" ? 1 : 0
   provider              = google-beta
   workforce_pool_id     = google_iam_workforce_pool.aiplex_users[0].workforce_pool_id
   location              = google_iam_workforce_pool.aiplex_users[0].location
@@ -75,7 +75,7 @@ variable "google_workspace_domain" {
 # ── Azure AD OIDC Provider (corporate users via Azure) ──
 
 resource "google_iam_workforce_pool_provider" "azure_ad" {
-  count                 = var.organization_id != "" ? 1 : 0
+  count                 = var.organization_id != "" && var.azure_ad_client_id != "" && var.azure_tenant_id != "" ? 1 : 0
   provider              = google-beta
   workforce_pool_id     = google_iam_workforce_pool.aiplex_users[0].workforce_pool_id
   location              = google_iam_workforce_pool.aiplex_users[0].location
@@ -116,7 +116,7 @@ variable "azure_ad_client_id" {
 # ── Okta OIDC Provider ──
 
 resource "google_iam_workforce_pool_provider" "okta" {
-  count    = var.organization_id != "" && var.okta_issuer_uri != "" ? 1 : 0
+  count    = var.organization_id != "" && var.okta_issuer_uri != "" && var.okta_client_id != "" ? 1 : 0
   provider = google-beta
 
   workforce_pool_id          = google_iam_workforce_pool.aiplex_users[0].workforce_pool_id
@@ -211,5 +211,5 @@ output "workforce_pool_id" {
 
 output "google_workspace_provider" {
   description = "Google Workspace provider resource name"
-  value       = var.organization_id != "" ? google_iam_workforce_pool_provider.google_workspace[0].name : ""
+  value       = var.organization_id != "" && var.google_workspace_client_id != "" && var.google_workspace_domain != "" ? google_iam_workforce_pool_provider.google_workspace[0].name : ""
 }

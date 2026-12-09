@@ -23,5 +23,5 @@ spec:
       authorization:
         type: Bearer
         credentials:
-          name: aiplex-metrics-token
+          name: aiplex-metrics
           key: token

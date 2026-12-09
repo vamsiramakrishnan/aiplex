@@ -1,10 +1,12 @@
 package modelapi
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -110,75 +112,131 @@ func (g *Gateway) serveLive(w http.ResponseWriter, r *http.Request, trusted cont
 		closeWebSocket(connection, websocket.ClosePolicyViolation, "token-metered sessions are not supported for this operation")
 		return
 	}
-	if g.surface.WebSocket.tokenMetering() && g.options.Execution != nil {
-		// Renewable allowance: the first window is admitted and claimed
-		// before credentials and the dial (see session_metering.go).
-		if resumed {
-			closeWebSocket(connection, websocket.ClosePolicyViolation, "token-metered sessions cannot resume")
-			return
-		}
-		admit := func(n int) (*executionRun, error) {
-			window, err := g.admitSessionExchange(r, trusted, op, metadata.Model, setup, n, g.normalizeModel(metadata.Model))
-			if err == nil && window != nil && requestCountRun(window) {
-				window.finish(execution.Result{Err: fmt.Errorf("request-count lease in token mode")})
-				err = &execution.StatusError{Status: http.StatusNotImplemented, Code: "UNSUPPORTED_EXECUTION_TRANSPORT", Message: "token-metered sessions require a token profile binding"}
-			}
-			return window, err
-		}
-		first, err := admit(0)
-		if err != nil {
-			closeWebSocketForExecution(connection, err)
-			return
-		}
-		gate = &liveWindowGate{gateway: g, operation: op.ID, admit: admit, allowance: g.surface.SessionAllowance(), current: first}
+	gate, run, e = g.prepareLiveExecution(r, trusted, op, metadata, setup, resumed)
+	if e != nil {
+		closeWebSocketForExecution(connection, e)
+		return
+	}
+	if gate != nil {
 		defer func() {
 			if gate.current != nil {
 				gate.current.close()
 			}
 		}()
-	} else {
-		var err error
-		if run, err = g.prepareSession(r, trusted, op, metadata, setup); err != nil {
-			closeWebSocketForExecution(connection, err)
-			return
-		}
-		if run != nil {
-			defer run.close()
-		}
+	} else if run != nil {
+		defer run.close()
 	}
 	var sessionGate wsGate
+	activeRun := run
 	if gate != nil {
 		sessionGate = gate
+		activeRun = gate.current
 	}
+	g.dialAndPumpLive(r, connection, owner, op, gate, run, sessionGate, activeRun, kind, setup, resumed)
+}
+
+func (g *Gateway) dialAndPumpLive(r *http.Request, connection *websocket.Conn, owner Owner, op Operation, gate *liveWindowGate, run *executionRun, sessionGate wsGate, activeRun *executionRun, kind int, setup []byte, resumed bool) {
 	headers, e := g.liveUpstreamHeaders(r)
 	if e != nil {
+		if gate != nil {
+			finishLiveLease(gate, nil, execution.Result{NotSent: true, Err: e})
+		}
 		closeWebSocket(connection, websocket.CloseTryAgainLater, "upstream identity unavailable")
 		return
 	}
-	if e = g.beforeDispatch(r.Context(), run); e != nil {
+	if e = g.beforeDispatch(r.Context(), activeRun); e != nil {
+		if activeRun != nil {
+			if aErr := activeRun.lifecycle().Abort(); aErr != nil {
+				slog.Warn("live execution lease abort failed", "error", aErr)
+			}
+			if gate != nil {
+				gate.current = nil
+			}
+		}
 		closeWebSocketForExecution(connection, e)
 		return
 	}
 	// The upstream URL is the surface origin and the operation path, with no
 	// query: caller parameters (key=, access_token=, the ?model= selector)
 	// never cross, and no credential is ever placed in it.
-	upstream, response, e := g.options.LiveDialer.DialContext(r.Context(), websocketEndpoint(g.upstreamOrigin(), r.URL.EscapedPath(), ""), headers)
+	dialContext, connected := execution.ConnectionTrace(r.Context())
+	upstream, response, e := g.options.LiveDialer.DialContext(dialContext, websocketEndpoint(g.upstreamOrigin(), r.URL.EscapedPath(), ""), headers)
 	if e != nil && response != nil && response.Body != nil {
-		response.Body.Close()
+		_ = response.Body.Close()
 	}
 	if e != nil {
-		_ = run.finish(execution.Result{Err: e})
+		if gate != nil {
+			finishLiveLease(gate, nil, g.secondsDialResult(e, connected(), response))
+		} else {
+			finishLiveLease(nil, run, execution.Result{Err: e})
+		}
 		closeWebSocket(connection, websocket.CloseTryAgainLater, "upstream unavailable")
 		return
 	}
 	defer upstream.Close()
 	upstream.SetReadLimit(g.options.MaxBodyBytes)
 	if e = upstream.WriteMessage(kind, setup); e != nil {
-		_ = run.finish(execution.Result{Err: e})
+		finishLiveLease(gate, run, execution.Result{Err: e})
 		return
 	}
-	_ = connection.SetReadDeadline(time.Time{})
+	if e = connection.SetReadDeadline(time.Time{}); e != nil {
+		return
+	}
 	g.pumpWebSocket(r.Context(), connection, upstream, owner, op, &liveAdapter{gateway: g, owner: owner, resumed: resumed}, run, sessionGate)
+}
+
+func finishLiveLease(gate *liveWindowGate, run *executionRun, result execution.Result) {
+	target := run
+	if gate != nil {
+		target = gate.current
+		gate.current = nil
+	}
+	if target == nil {
+		return
+	}
+	if err := target.finish(result); err != nil {
+		slog.Warn("live execution lease finish failed", "error", err)
+	}
+}
+
+func (g *Gateway) prepareLiveExecution(r *http.Request, trusted contracts.RequestContext, op Operation, metadata Metadata, setup []byte, resumed bool) (*liveWindowGate, *executionRun, error) {
+	if g.surface.WebSocket.tokenMetering() && g.options.Execution != nil {
+		// Renewable allowance: the first window is prepared before credentials
+		// and claimed only after upstream credentials are ready (see session_metering.go).
+		if resumed {
+			return nil, nil, &execution.StatusError{Status: http.StatusForbidden, Code: "TOKEN_SESSION_RESUMPTION_DENIED", Message: "token-metered sessions cannot resume"}
+		}
+		first, err := g.prepareSessionExchange(r, trusted, op, metadata.Model, setup, 0, g.normalizeModel(metadata.Model))
+		if err == nil && first != nil && requestCountRun(first) {
+			if abortErr := first.lifecycle().Abort(); abortErr != nil {
+				return nil, nil, abortErr
+			}
+			return nil, nil, &execution.StatusError{Status: http.StatusNotImplemented, Code: "UNSUPPORTED_EXECUTION_TRANSPORT", Message: "token-metered sessions require a token profile binding"}
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		admit := func(n int) (*executionRun, error) {
+			window, err := g.prepareSessionExchange(r, trusted, op, metadata.Model, setup, n, g.normalizeModel(metadata.Model))
+			if err == nil && window != nil && requestCountRun(window) {
+				if abortErr := window.lifecycle().Abort(); abortErr != nil {
+					return nil, abortErr
+				}
+				return nil, &execution.StatusError{Status: http.StatusNotImplemented, Code: "UNSUPPORTED_EXECUTION_TRANSPORT", Message: "token-metered sessions require a token profile binding"}
+			}
+			if err != nil || window == nil {
+				return nil, err
+			}
+			if err = g.beforeDispatch(r.Context(), window); err != nil {
+				window.close()
+				return nil, err
+			}
+			return window, nil
+		}
+		return &liveWindowGate{gateway: g, operation: op.ID, admit: admit, allowance: g.surface.SessionAllowance(), current: first}, nil, nil
+	}
+	run, err := g.prepareSession(r, trusted, op, metadata, setup)
+	return nil, run, err
 }
 
 // liveUpstreamHeaders returns the handshake headers of the upstream dial.
@@ -240,18 +298,28 @@ func (g *Gateway) validateLiveSetupResumption(ctx context.Context, owner Owner, 
 	if e := validateJSON(payload); e != nil {
 		return Metadata{}, false, e
 	}
-	var doc struct {
-		Setup struct {
-			Model             string `json:"model"`
-			SessionResumption struct {
-				Handle string `json:"handle"`
-			} `json:"sessionResumption"`
-		} `json:"setup"`
-	}
-	if e := json.Unmarshal(payload, &doc); e != nil || doc.Setup.Model == "" {
+	var top map[string]json.RawMessage
+	if e := json.Unmarshal(payload, &top); e != nil || top == nil {
 		return Metadata{}, false, fmt.Errorf("Live setup model denied")
 	}
-	model := doc.Setup.Model
+	if _, ambiguous := HasCaseVariantKey(top, "setup"); ambiguous {
+		return Metadata{}, false, fmt.Errorf("Live setup model denied")
+	}
+	rawSetup, ok := top["setup"]
+	if !ok || bytes.Equal(bytes.TrimSpace(rawSetup), []byte("null")) {
+		return Metadata{}, false, fmt.Errorf("Live setup model denied")
+	}
+	var setup map[string]json.RawMessage
+	if e := json.Unmarshal(rawSetup, &setup); e != nil || setup == nil {
+		return Metadata{}, false, fmt.Errorf("Live setup model denied")
+	}
+	if _, ambiguous := HasCaseVariantKey(setup, "model", "sessionResumption", "session_resumption"); ambiguous {
+		return Metadata{}, false, fmt.Errorf("Live setup model denied")
+	}
+	var model string
+	if rawModel, ok := setup["model"]; !ok || json.Unmarshal(rawModel, &model) != nil || model == "" {
+		return Metadata{}, false, fmt.Errorf("Live setup model denied")
+	}
 	if g.surface.Provider != nil {
 		// Developer API: models/{model}; the allowlist holds bare names.
 		model = geminiModelName(model)
@@ -259,16 +327,50 @@ func (g *Gateway) validateLiveSetupResumption(ctx context.Context, owner Owner, 
 	if model == "" || !g.allowedModel(model) {
 		return Metadata{}, false, fmt.Errorf("Live setup model denied")
 	}
-	handle := doc.Setup.SessionResumption.Handle
-	if handle != "" {
-		if len(handle) > 8192 || g.options.Ownership == nil {
-			return Metadata{}, false, fmt.Errorf("session ownership required")
-		}
-		if e := g.options.Ownership.Check(ctx, owner, Resource{"live-session", handle}); e != nil {
-			return Metadata{}, false, e
-		}
+	handle, err := g.validateLiveResumptionHandle(ctx, owner, setup)
+	if err != nil {
+		return Metadata{}, false, err
 	}
 	return Metadata{Model: model, Transport: WebSocket}, handle != "", nil
+}
+
+func (g *Gateway) validateLiveResumptionHandle(ctx context.Context, owner Owner, setup map[string]json.RawMessage) (string, error) {
+	rawCamel, hasCamel := setup["sessionResumption"]
+	rawSnake, hasSnake := setup["session_resumption"]
+	if hasCamel && hasSnake {
+		return "", fmt.Errorf("ambiguous session resumption")
+	}
+	rawResump := rawCamel
+	if hasSnake {
+		rawResump = rawSnake
+	}
+	if len(rawResump) == 0 || bytes.Equal(bytes.TrimSpace(rawResump), []byte("null")) {
+		return "", nil
+	}
+	var resump map[string]json.RawMessage
+	if e := json.Unmarshal(rawResump, &resump); e != nil || resump == nil {
+		return "", fmt.Errorf("invalid session resumption")
+	}
+	if _, ambiguous := HasCaseVariantKey(resump, "handle"); ambiguous {
+		return "", fmt.Errorf("invalid session resumption")
+	}
+	rawHandle, ok := resump["handle"]
+	if !ok || bytes.Equal(bytes.TrimSpace(rawHandle), []byte("null")) {
+		return "", nil
+	}
+	var handle string
+	if e := json.Unmarshal(rawHandle, &handle); e != nil {
+		return "", fmt.Errorf("invalid session resumption")
+	}
+	if handle != "" {
+		if len(handle) > 8192 || g.options.Ownership == nil {
+			return "", fmt.Errorf("session ownership required")
+		}
+		if e := g.options.Ownership.Check(ctx, owner, Resource{"live-session", handle}); e != nil {
+			return "", e
+		}
+	}
+	return handle, nil
 }
 
 // liveAdapter observes Gemini Live server messages.

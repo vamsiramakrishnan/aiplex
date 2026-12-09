@@ -694,7 +694,11 @@ backends:
 				asked = true
 			}
 			if outcome == routing.OutcomeNotGranted {
-				isOperator := HasRole(GetWIFAccess(r.Context()), models.RoleAdmin, models.RoleDeployer)
+				identity := GetWIFIdentity(r.Context())
+				access := GetWIFAccess(r.Context())
+				isOperator := identity != nil && identity.ActorID == "" &&
+					(access == nil || access.Identity.ActorID == "") &&
+					HasRole(access, models.RoleAdmin, models.RoleDeployer)
 				if isOperator || (len(x.backends) > 0 && backend == x.backends[0]) {
 					x.mu.Lock()
 					if x.firstMissingGrant == "" {

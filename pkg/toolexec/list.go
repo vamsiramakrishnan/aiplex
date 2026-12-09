@@ -38,42 +38,47 @@ type ListOptions struct {
 }
 
 func isListRequest(body []byte) bool {
-	var probe struct {
-		Method string `json:"method"`
+	if validateJSON(body) != nil {
+		return false
 	}
-	return json.Unmarshal(body, &probe) == nil && probe.Method == "tools/list"
+	var top map[string]json.RawMessage
+	if json.Unmarshal(body, &top) != nil || top == nil {
+		return false
+	}
+	if _, bad := hasCaseVariantKey(top, "jsonrpc", "id", "method", "params"); bad {
+		return false
+	}
+	var method string
+	return json.Unmarshal(top["method"], &method) == nil && method == "tools/list"
 }
 
 func parseListRequest(body []byte) (json.RawMessage, error) {
-	if err := validateJSON(body); err != nil {
-		return nil, err
-	}
-	var envelope struct {
-		JSONRPC string          `json:"jsonrpc"`
-		ID      json.RawMessage `json:"id"`
-		Method  string          `json:"method"`
-		Params  *struct {
-			Cursor *string         `json:"cursor,omitempty"`
-			Meta   json.RawMessage `json:"_meta,omitempty"`
-		} `json:"params,omitempty"`
-	}
-	decoder := json.NewDecoder(bytes.NewReader(body))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&envelope); err != nil || envelope.JSONRPC != "2.0" || envelope.Method != "tools/list" {
+	top, rawID, method, err := decodeStrictRPCEnvelope(body)
+	if err != nil || method != "tools/list" {
+		if err != nil {
+			return nil, err
+		}
 		return nil, fmt.Errorf("a single JSON-RPC 2.0 tools/list request is required")
 	}
-	if _, err := rpcID(envelope.ID); err != nil {
-		return nil, err
+	params, present, err := decodeStrictObjectKeys(top["params"], true, "cursor", "_meta")
+	if err != nil {
+		return nil, fmt.Errorf("a single JSON-RPC 2.0 tools/list request is required")
 	}
-	if envelope.Params != nil {
-		if envelope.Params.Cursor != nil && len(*envelope.Params.Cursor) > 4096 {
-			return nil, fmt.Errorf("tools/list cursor is too long")
+	if present {
+		if rawCursor, ok := params["cursor"]; ok {
+			var cursor *string
+			if json.Unmarshal(rawCursor, &cursor) != nil {
+				return nil, fmt.Errorf("a single JSON-RPC 2.0 tools/list request is required")
+			}
+			if cursor != nil && len(*cursor) > 4096 {
+				return nil, fmt.Errorf("tools/list cursor is too long")
+			}
 		}
-		if meta := bytes.TrimSpace(envelope.Params.Meta); len(meta) > 0 && meta[0] != '{' && !bytes.Equal(meta, []byte("null")) {
-			return nil, fmt.Errorf("params._meta must be an object")
+		if err := validateOptionalMeta(params["_meta"]); err != nil {
+			return nil, err
 		}
 	}
-	return append(json.RawMessage(nil), envelope.ID...), nil
+	return append(json.RawMessage(nil), rawID...), nil
 }
 
 func (g *Gateway) credential(ctx context.Context) (Credential, error) {
@@ -264,68 +269,133 @@ func (g *Gateway) serveList(w http.ResponseWriter, r *http.Request, trusted cont
 		errorcode.Refuse(w, http.StatusBadGateway, "UPSTREAM_RESPONSE_INVALID", "tool list response was invalid")
 		return
 	}
-	var envelope struct {
-		Result json.RawMessage `json:"result"`
-		Error  json.RawMessage `json:"error"`
-	}
-	if json.Unmarshal(message, &envelope) != nil {
+	g.writeFilteredListResponse(r.Context(), w, trusted, list, id, message, owner, reqSessionID, respSessionID)
+}
+
+func (g *Gateway) writeFilteredListResponse(ctx context.Context, w http.ResponseWriter, trusted contracts.RequestContext, list *ListOptions, id json.RawMessage, message []byte, owner SessionOwner, reqSessionID, respSessionID string) {
+	var envelope map[string]json.RawMessage
+	if json.Unmarshal(message, &envelope) != nil || envelope == nil {
 		errorcode.Refuse(w, http.StatusBadGateway, "UPSTREAM_RESPONSE_INVALID", "tool list response was invalid")
 		return
 	}
-	if len(envelope.Error) > 0 {
-		if !g.finishResponseSession(r.Context(), w, owner, reqSessionID, respSessionID) {
+	if _, bad := hasCaseVariantKey(envelope, "result", "error"); bad {
+		errorcode.Refuse(w, http.StatusBadGateway, "UPSTREAM_RESPONSE_INVALID", "tool list response was invalid")
+		return
+	}
+	if rawErr, hasErr := envelope["error"]; hasErr {
+		if !g.finishResponseSession(ctx, w, owner, reqSessionID, respSessionID) {
 			return
 		}
-		writeRPC(w, id, "error", envelope.Error)
+		writeRPC(w, id, "error", rawErr)
 		return
 	}
 	var result map[string]json.RawMessage
 	var entries []json.RawMessage
-	if json.Unmarshal(envelope.Result, &result) != nil || json.Unmarshal(result["tools"], &entries) != nil || len(entries) > 4096 {
+	if json.Unmarshal(envelope["result"], &result) != nil || result == nil {
 		errorcode.Refuse(w, http.StatusBadGateway, "UPSTREAM_RESPONSE_INVALID", "tool list response was invalid")
 		return
 	}
-	if !g.verifyListSchemaPins(r.Context(), w, id, entries) {
+	if _, bad := hasCaseVariantKey(result, "tools"); bad || json.Unmarshal(result["tools"], &entries) != nil || len(entries) > 4096 {
+		errorcode.Refuse(w, http.StatusBadGateway, "UPSTREAM_RESPONSE_INVALID", "tool list response was invalid")
 		return
 	}
-	observed := make([]ListedTool, 0, len(entries))
-	visible := make([]json.RawMessage, 0, len(entries))
-	for _, entry := range entries {
-		var tool struct {
-			Name        string `json:"name"`
-			Annotations *struct {
-				ReadOnlyHint    *bool `json:"readOnlyHint"`
-				DestructiveHint *bool `json:"destructiveHint"`
-				IdempotentHint  *bool `json:"idempotentHint"`
-				OpenWorldHint   *bool `json:"openWorldHint"`
-			} `json:"annotations"`
-		}
-		if json.Unmarshal(entry, &tool) != nil || !toolName.MatchString(tool.Name) {
-			continue // An entry that cannot be authorized is never forwarded.
-		}
-		listed := ListedTool{Name: tool.Name}
-		if tool.Annotations != nil {
-			listed.ReadOnlyHint = tool.Annotations.ReadOnlyHint
-			listed.DestructiveHint, listed.IdempotentHint, listed.OpenWorldHint = tool.Annotations.DestructiveHint, tool.Annotations.IdempotentHint, tool.Annotations.OpenWorldHint
-		}
-		observed = append(observed, listed)
-		if list.Visible(r.Context(), copyContext(trusted), listed) {
-			visible = append(visible, entry)
-		}
+	if !g.verifyListSchemaPins(ctx, w, id, entries) {
+		return
+	}
+	observed, visible, err := filterListedTools(ctx, trusted, list, entries)
+	if err != nil {
+		errorcode.Refuse(w, http.StatusBadGateway, "UPSTREAM_RESPONSE_INVALID", "tool list response was invalid")
+		return
 	}
 	if list.Observe != nil {
-		list.Observe(r.Context(), copyContext(trusted), observed)
+		list.Observe(ctx, copyContext(trusted), observed)
 	}
-	result["tools"], _ = json.Marshal(visible)
+	visibleJSON, err := json.Marshal(visible)
+	if err != nil {
+		errorcode.Refuse(w, http.StatusBadGateway, "UPSTREAM_RESPONSE_INVALID", "tool list response was invalid")
+		return
+	}
+	result["tools"] = visibleJSON
 	encoded, err := json.Marshal(result)
 	if err != nil {
 		errorcode.Refuse(w, http.StatusBadGateway, "UPSTREAM_RESPONSE_INVALID", "tool list response was invalid")
 		return
 	}
-	if !g.finishResponseSession(r.Context(), w, owner, reqSessionID, respSessionID) {
+	if !g.finishResponseSession(ctx, w, owner, reqSessionID, respSessionID) {
 		return
 	}
 	writeRPC(w, id, "result", encoded)
+}
+
+func filterListedTools(ctx context.Context, trusted contracts.RequestContext, list *ListOptions, entries []json.RawMessage) ([]ListedTool, []json.RawMessage, error) {
+	observed := make([]ListedTool, 0, len(entries))
+	visible := make([]json.RawMessage, 0, len(entries))
+	for _, entry := range entries {
+		listed, ok, err := parseListedTool(entry)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !ok {
+			continue // An entry that cannot be authorized is never forwarded.
+		}
+		observed = append(observed, listed)
+		if list.Visible(ctx, copyContext(trusted), listed) {
+			visible = append(visible, entry)
+		}
+	}
+	return observed, visible, nil
+}
+
+func parseListedTool(entry json.RawMessage) (ListedTool, bool, error) {
+	var toolMap map[string]json.RawMessage
+	if json.Unmarshal(entry, &toolMap) != nil || toolMap == nil {
+		return ListedTool{}, false, nil
+	}
+	if _, bad := hasCaseVariantKey(toolMap, "name", "annotations"); bad {
+		return ListedTool{}, false, fmt.Errorf("ambiguous tool entry field")
+	}
+	var name string
+	if json.Unmarshal(toolMap["name"], &name) != nil || !toolName.MatchString(name) {
+		return ListedTool{}, false, nil
+	}
+	listed := ListedTool{Name: name}
+	rawAnn, hasAnn := toolMap["annotations"]
+	if !hasAnn || bytes.Equal(bytes.TrimSpace(rawAnn), []byte("null")) {
+		return listed, true, nil
+	}
+	var annMap map[string]json.RawMessage
+	if json.Unmarshal(rawAnn, &annMap) != nil || annMap == nil {
+		return ListedTool{}, false, nil
+	}
+	if _, bad := hasCaseVariantKey(annMap, "readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"); bad {
+		return ListedTool{}, false, fmt.Errorf("ambiguous tool annotation field")
+	}
+	var ok bool
+	if listed.ReadOnlyHint, ok = decodeOptionalBool(annMap, "readOnlyHint"); !ok {
+		return ListedTool{}, false, nil
+	}
+	if listed.DestructiveHint, ok = decodeOptionalBool(annMap, "destructiveHint"); !ok {
+		return ListedTool{}, false, nil
+	}
+	if listed.IdempotentHint, ok = decodeOptionalBool(annMap, "idempotentHint"); !ok {
+		return ListedTool{}, false, nil
+	}
+	if listed.OpenWorldHint, ok = decodeOptionalBool(annMap, "openWorldHint"); !ok {
+		return ListedTool{}, false, nil
+	}
+	return listed, true, nil
+}
+
+func decodeOptionalBool(obj map[string]json.RawMessage, key string) (*bool, bool) {
+	raw, ok := obj[key]
+	if !ok {
+		return nil, true
+	}
+	var val *bool
+	if json.Unmarshal(raw, &val) != nil {
+		return nil, false
+	}
+	return val, true
 }
 
 func writeRPC(w http.ResponseWriter, id json.RawMessage, member string, value json.RawMessage) {

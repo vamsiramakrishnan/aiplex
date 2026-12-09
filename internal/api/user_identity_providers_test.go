@@ -29,9 +29,10 @@ import (
 )
 
 type userProviderAPI struct {
-	router http.Handler
-	key    *rsa.PrivateKey
-	jwks   string
+	router  http.Handler
+	handler *UserIdentityProviderHandler
+	key     *rsa.PrivateKey
+	jwks    string
 }
 
 func newUserProviderAPI(t *testing.T) *userProviderAPI {
@@ -62,7 +63,7 @@ func newUserProviderAPI(t *testing.T) *userProviderAPI {
 		})
 	})
 	r.Route("/api/v1", func(r chi.Router) { h.Mount(r) })
-	return &userProviderAPI{router: r, key: key, jwks: server.URL + "/jwks"}
+	return &userProviderAPI{router: r, handler: h, key: key, jwks: server.URL + "/jwks"}
 }
 
 func (f *userProviderAPI) do(t *testing.T, method, path, role, tenant, ifMatch string, body any) *httptest.ResponseRecorder {
@@ -371,5 +372,77 @@ func TestUserProviderVerifyNeverExposesToken(t *testing.T) {
 	}
 	if w := f.do(t, "POST", "/api/v1/identity/user-providers/verify", "admin", "tenant-a", "", map[string]any{"token": good, "provider_id": "missing"}); w.Code != 404 || strings.Contains(w.Body.String(), good) {
 		t.Fatalf("missing provider verify = %d %s", w.Code, w.Body)
+	}
+}
+
+func TestUserIdentityProviderPoolValidationAndStaticOverlap(t *testing.T) {
+	f := newUserProviderAPI(t)
+
+	// 1. Reject reserved agent-federation/ and cross-tenant user-federation/ pool spoofing.
+	for _, badPool := range []string{"agent-federation/tenant-a", "agent-federation/tenant-b", "user-federation/tenant-b"} {
+		body := f.provider("aiplex-users")
+		body["pool_id"] = badPool
+		w := f.do(t, "PUT", "/api/v1/identity/user-providers/spoof", "admin", "tenant-a", "", body)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for spoofed pool_id %q, got %d %s", badPool, w.Code, w.Body)
+		}
+	}
+
+	// 2. Allowed custom PoolID aligns across UserProviderView, Plan, and Verify.
+	custom := f.provider("aiplex-users")
+	custom["pool_id"] = "corp-workforce"
+	w := f.do(t, "PUT", "/api/v1/identity/user-providers/corp", "admin", "tenant-a", "", custom)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create custom pool = %d %s", w.Code, w.Body)
+	}
+	var view UserProviderView
+	if err := json.Unmarshal(w.Body.Bytes(), &view); err != nil || view.PrincipalPool != "corp-workforce" {
+		t.Fatalf("view PrincipalPool = %q (err=%v)", view.PrincipalPool, err)
+	}
+	w = f.do(t, "POST", "/api/v1/identity/user-providers/corp/plan", "deployer", "tenant-a", "", nil)
+	var plan userfederation.Plan
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &plan) != nil || plan.PrincipalPool != "corp-workforce" {
+		t.Fatalf("plan PrincipalPool = %q (code=%d)", plan.PrincipalPool, w.Code)
+	}
+	now := time.Now()
+	tok := f.token(t, map[string]any{"iss": "https://idp.test", "sub": "user-42", "aud": "aiplex-users", "exp": now.Add(time.Minute).Unix(), "iat": now.Unix(), "org": "acme", "groups": []string{"admins"}})
+	w = f.do(t, "POST", "/api/v1/identity/user-providers/verify", "deployer", "tenant-a", "", map[string]any{"token": tok})
+	var vresp UserVerifyResponse
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &vresp) != nil {
+		t.Fatalf("verify custom pool = %d %s", w.Code, w.Body)
+	}
+	wantPrincipal := auth.CanonicalPrincipalID("https://idp.test", "corp-workforce", "user-42")
+	if vresp.PrincipalPool != "corp-workforce" || vresp.PrincipalID != wantPrincipal {
+		t.Fatalf("verify aligned pool/principal = (%q, %q), want (%q, %q)", vresp.PrincipalPool, vresp.PrincipalID, "corp-workforce", wantPrincipal)
+	}
+
+	// 3. H17: overlapping static identity source refuses Put without acknowledge_overlap,
+	// and surfaces shadowed_by on acknowledged writes, Get, List, and Verify.
+	f.handler.StaticSources = []auth.IdentitySource{{Issuer: "https://idp.test", Audience: "aiplex-users", PoolID: "static-people", IsWorkforce: true}}
+	overlapBody := f.provider("aiplex-users")
+	w = f.do(t, "PUT", "/api/v1/identity/user-providers/shadowed", "admin", "tenant-a", "", overlapBody)
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "OVERLAPS_STATIC_SOURCE") || !strings.Contains(w.Body.String(), "static-people") {
+		t.Fatalf("expected 409 OVERLAPS_STATIC_SOURCE, got %d %s", w.Code, w.Body)
+	}
+
+	// Existing or acknowledged provider surfaces shadowed_by cleanly.
+	overlapBody["acknowledge_overlap"] = true
+	w = f.do(t, "PUT", "/api/v1/identity/user-providers/corp", "admin", "tenant-a", "1", overlapBody)
+	if w.Code != http.StatusOK {
+		t.Fatalf("acknowledged overlap update = %d %s", w.Code, w.Body)
+	}
+	var ackView UserProviderView
+	if err := json.Unmarshal(w.Body.Bytes(), &ackView); err != nil || ackView.ShadowedBy == nil || ackView.ShadowedBy.PoolID != "static-people" || len(ackView.Warnings) == 0 {
+		t.Fatalf("expected shadowed_by and warning on acknowledged view: %+v", ackView)
+	}
+	w = f.do(t, "GET", "/api/v1/identity/user-providers/corp", "deployer", "tenant-a", "", nil)
+	var getView UserProviderView
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &getView) != nil || getView.ShadowedBy == nil || getView.ShadowedBy.PoolID != "static-people" {
+		t.Fatalf("expected shadowed_by on GET view: %d %s", w.Code, w.Body)
+	}
+	w = f.do(t, "POST", "/api/v1/identity/user-providers/verify", "deployer", "tenant-a", "", map[string]any{"token": tok})
+	var shadowedVerify UserVerifyResponse
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &shadowedVerify) != nil || shadowedVerify.ShadowedBy == nil || shadowedVerify.ShadowedBy.PoolID != "static-people" || shadowedVerify.Valid {
+		t.Fatalf("expected shadowed_by and Valid=false on dry-run verify: %d %s", w.Code, w.Body)
 	}
 }

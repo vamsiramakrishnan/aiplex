@@ -32,3 +32,12 @@ metadata:
     istio.io/rev: asm-managed-rapid
     kubernetes.io/metadata.name: llmplex
     aiplex.io/plane: llmplex
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: skillsplex
+  labels:
+    istio.io/rev: asm-managed-rapid
+    kubernetes.io/metadata.name: skillsplex
+    aiplex.io/plane: skillsplex

@@ -276,7 +276,11 @@ func (c *usageCapture) instrumentModel(opts *modelapi.Options, connection ModelC
 		// Operators (admin or deployer) see the surface id in gateway-made
 		// upstream errors; every other caller sees none.
 		opts.OperatorDetail = func(ctx context.Context) bool {
-			return HasRole(GetWIFAccess(ctx), models.RoleAdmin, models.RoleDeployer)
+			identity := GetWIFIdentity(ctx)
+			access := GetWIFAccess(ctx)
+			return identity != nil && identity.ActorID == "" &&
+				(access == nil || access.Identity.ActorID == "") &&
+				HasRole(access, models.RoleAdmin, models.RoleDeployer)
 		}
 	}
 	authorize := opts.Authorize

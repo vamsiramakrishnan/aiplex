@@ -205,3 +205,96 @@ func TestRequiredIAPNeedsPinnedStaticSource(t *testing.T) {
 		t.Fatal("required IAP accepted without an explicit pinned source")
 	}
 }
+
+func TestFederationDoesNotEnableUnconfiguredIAPHeader(t *testing.T) {
+	required, sign := requiredIAPFixture(t)
+	f := newUserFixture(t)
+	fedToken := f.token(t, nil)
+	bearerToken := sign(map[string]any{"iss": "https://idp.example", "aud": "aiplex", "sub": "bearer-user"})
+
+	// Validator has user federation and a non-IAP static bearer source, but NO IAP source
+	// and AcceptIAPHeader=false. Attaching federation must NOT trust X-Goog-Iap-Jwt-Assertion.
+	v := NewWIFValidator(registry.NewMemoryStore(), WIFConfig{Sources: required.sources[2:]}).WithUserFederation(f.users)
+
+	t.Run("IAP header alone is rejected even if token matches federation", func(t *testing.T) {
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		r.Header.Set("X-Goog-Iap-Jwt-Assertion", fedToken)
+		if _, err := v.ExtractIdentity(r); err == nil {
+			t.Fatal("federation enabled unconfigured X-Goog-Iap-Jwt-Assertion")
+		}
+	})
+
+	t.Run("spoofed IAP header does not shadow valid Bearer credential", func(t *testing.T) {
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		r.Header.Set("X-Goog-Iap-Jwt-Assertion", fedToken)
+		r.Header.Set("Authorization", "Bearer "+bearerToken)
+		id, _, err := v.ExtractIdentityWithContext(r)
+		if err != nil {
+			t.Fatalf("valid bearer failed when unconfigured IAP header present: %v", err)
+		}
+		if id.Provider != "https://idp.example" || id.Subject != "bearer-user" {
+			t.Fatalf("unexpected identity: %+v", id)
+		}
+	})
+}
+
+func TestOptionalIAPExclusiveSourceAndDualHeaderRejection(t *testing.T) {
+	required, sign := requiredIAPFixture(t)
+	f := newUserFixture(t)
+	fedToken := f.token(t, nil)
+	iapToken := sign(nil)
+	bearerToken := sign(map[string]any{"iss": "https://idp.example", "aud": "aiplex", "sub": "bearer-user"})
+
+	v := NewWIFValidator(registry.NewMemoryStore(), WIFConfig{Sources: required.sources}).WithUserFederation(f.users)
+
+	t.Run("valid IAP assertion succeeds without exposing raw outbound bearer", func(t *testing.T) {
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		r.Header.Set("X-Goog-Iap-Jwt-Assertion", iapToken)
+		id, ctx, err := v.ExtractIdentityWithContext(r)
+		if err != nil || id.Provider != googleIAPIssuer || id.Subject != "iap-user" {
+			t.Fatalf("valid optional IAP failed: id=%+v err=%v", id, err)
+		}
+		if _, _, ok := RawBearerFromContext(ctx); ok {
+			t.Fatal("optional IAP edge assertion leaked into RawBearerFromContext")
+		}
+	})
+
+	t.Run("IAP header carrying non-IAP static JWT is rejected", func(t *testing.T) {
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		r.Header.Set("X-Goog-Iap-Jwt-Assertion", bearerToken)
+		if _, err := v.ExtractIdentity(r); err == nil {
+			t.Fatal("non-IAP static JWT accepted from X-Goog-Iap-Jwt-Assertion")
+		}
+	})
+
+	t.Run("IAP header carrying federated user JWT is rejected", func(t *testing.T) {
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		r.Header.Set("X-Goog-Iap-Jwt-Assertion", fedToken)
+		if _, err := v.ExtractIdentity(r); err == nil {
+			t.Fatal("federated user JWT accepted from X-Goog-Iap-Jwt-Assertion")
+		}
+	})
+
+	t.Run("dual Bearer and IAP headers are rejected when IAP is optional", func(t *testing.T) {
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		r.Header.Set("X-Goog-Iap-Jwt-Assertion", iapToken)
+		r.Header.Set("Authorization", "Bearer "+bearerToken)
+		if _, err := v.ExtractIdentity(r); err == nil {
+			t.Fatal("ambiguous dual Authorization and X-Goog-Iap-Jwt-Assertion accepted")
+		}
+	})
+
+	t.Run("legacy single verifier rejects non-IAP issuer in IAP header", func(t *testing.T) {
+		legacy := NewWIFValidator(registry.NewMemoryStore(), WIFConfig{
+			AcceptIAPHeader: true,
+			Verifier: verifyFunc(func(context.Context, string) (map[string]any, error) {
+				return map[string]any{"iss": "https://idp.example", "sub": "spoofed"}, nil
+			}),
+		})
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		r.Header.Set("X-Goog-Iap-Jwt-Assertion", "token")
+		if _, err := legacy.ExtractIdentity(r); err == nil {
+			t.Fatal("legacy verifier accepted non-IAP issuer from IAP header")
+		}
+	})
+}

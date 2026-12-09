@@ -7,12 +7,6 @@
       "reason": "policies/aiplex_authz.rego has no /healthz or /readyz allow rule; authz/src/lib.rs explicitly allows /healthz and /readyz"
     },
     {
-      "id": "ap-double-slash-denied",
-      "engine": "opa",
-      "actual": true,
-      "reason": "policies/aiplex_authz.rego counts split segments on /ap/ without rejecting an empty access-point ID"
-    },
-    {
       "id": "mcp-wildcard-tool-scope",
       "engine": "opa",
       "actual": false,
@@ -47,18 +41,6 @@
       "engine": "opa",
       "actual": true,
       "reason": "policies/aiplex_authz.rego authorizes /llm/ from x-model-id header alone while authz/src/lib.rs requires body.model"
-    },
-    {
-      "id": "discovery-body-on-llm-denied",
-      "engine": "opa",
-      "actual": true,
-      "reason": "policies/aiplex_authz.rego discovery rule does not constrain discovery methods by protocol path prefix"
-    },
-    {
-      "id": "discovery-models-list-on-llm",
-      "engine": "rust",
-      "actual": false,
-      "reason": "authz/src/lib.rs omits models/list from its path-constrained discovery allowlist"
     },
     {
       "id": "cross-plane-skill-invoke-on-llm-denied",

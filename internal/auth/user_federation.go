@@ -27,6 +27,15 @@ type WorkforceFederatedVerifier interface {
 // source, from agent federation and from other tenants.
 func UserFederationPoolID(tenant string) string { return "user-federation/" + tenant }
 
+// EffectiveUserFederationPoolID returns the provider's configured PoolID when
+// set, or the tenant's default UserFederationPoolID otherwise.
+func EffectiveUserFederationPoolID(tenant string, p userfederation.Provider) string {
+	if p.PoolID != "" {
+		return p.PoolID
+	}
+	return UserFederationPoolID(tenant)
+}
+
 // UserKeyResolver resolves provider JWKS endpoints through the same pinned
 // outbound policy as agent bindings.
 type UserKeyResolver struct{ Keys *JWKSKeyResolver }
@@ -52,7 +61,10 @@ type UserFederation struct {
 // directoryGroupsClaim carries directory provenance from verify to identity
 // extraction inside the normalized claim map. Its value is a Go type that no
 // JSON-decoded token can produce, so an external token cannot forge it.
-const directoryGroupsClaim = "\x00aiplex.directory_groups"
+const (
+	directoryGroupsClaim        = "\x00aiplex.directory_groups"
+	userFederationEvidenceClaim = "\x00aiplex.user_federation"
+)
 
 type directoryGroups struct {
 	Source     string
@@ -181,10 +193,8 @@ func (f *UserFederation) verify(r *http.Request, token string, candidate *userfe
 	if client := result.VerifiedClient(); client != "" {
 		normalized["azp"] = client
 	}
-	poolID := UserFederationPoolID(matchedTenant)
-	if provider.PoolID != "" {
-		poolID = provider.PoolID
-	}
+	normalized[userFederationEvidenceClaim] = matchedTenant
+	poolID := EffectiveUserFederationPoolID(matchedTenant, *provider)
 	return normalized, poolID, nil
 }
 

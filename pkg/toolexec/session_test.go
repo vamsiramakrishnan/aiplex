@@ -488,3 +488,55 @@ func TestGatewaySessionBindingAndHijackRefusal(t *testing.T) {
 		t.Fatalf("expired session status=%d code=%s", ew.Code, ew.Header().Get(errorcode.Header))
 	}
 }
+
+type failingPutSessionStore struct {
+	SessionStore
+	putErr error
+}
+
+func (s failingPutSessionStore) Put(context.Context, Session) error {
+	return s.putErr
+}
+
+func TestGatewaySettlesTerminalUsageBeforeFailingSessionBind(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("MCP-Session-Id", "sess-new")
+		_, _ = io.WriteString(w, toolResult)
+	}))
+	defer upstream.Close()
+
+	lease := &profiledLease{profile: MeteringProfileToolUsage}
+	opts := toolOptions(upstream, &lease.recordingLease)
+	opts.Sessions = failingPutSessionStore{
+		SessionStore: NewMemorySessionStore(),
+		putErr:       errors.New("session store write unavailable"),
+	}
+	var observedUsage []map[string]int64
+	opts.ObserveUsage = func(_ context.Context, counters map[string]int64) {
+		observedUsage = append(observedUsage, counters)
+	}
+	gw, err := NewGateway(toolConnection(upstream), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	w := httptest.NewRecorder()
+	gw.ServeHTTP(w, toolRequest(toolBody))
+
+	if w.Code != http.StatusServiceUnavailable || w.Header().Get(errorcode.Header) != "SESSION_UNAVAILABLE" {
+		t.Fatalf("expected 503 SESSION_UNAVAILABLE, got status=%d code=%s body=%s", w.Code, w.Header().Get(errorcode.Header), w.Body.String())
+	}
+	if w.Header().Get("MCP-Session-Id") != "" {
+		t.Fatalf("unbound session header leaked: %q", w.Header().Get("MCP-Session-Id"))
+	}
+	if len(lease.observations) != 1 || !lease.observations[0].Terminal || lease.observations[0].Counters["requests"] != 1 || lease.observations[0].Counters["tool_calls"] != 1 || lease.observations[0].Counters[CounterToolResponseBytes] != int64(len(toolResult)) {
+		t.Fatalf("terminal observation missing after failing session bind: %+v", lease.observations)
+	}
+	if len(lease.results) != 1 || !lease.results[0].Terminal || !lease.results[0].ResponseComplete || lease.results[0].Err != nil || lease.results[0].StatusCode != http.StatusOK {
+		t.Fatalf("quota was left unknown instead of settled terminal: %+v", lease.results)
+	}
+	if len(observedUsage) != 0 {
+		t.Fatalf("ObserveUsage should not fire when lease handles usage: %+v", observedUsage)
+	}
+}

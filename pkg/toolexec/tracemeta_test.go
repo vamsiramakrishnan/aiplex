@@ -167,3 +167,33 @@ func TestParseRequestAcceptsMetaButDigestsIgnoreIt(t *testing.T) {
 		t.Fatal("a non-object _meta was accepted")
 	}
 }
+
+func TestTraceMetaRejectsCaseVariantBypass(t *testing.T) {
+	// (e) "PARAMS" trace-meta bypass: neither PatchTraceMeta nor Gateway/ParseRequest may accept case-variant params/_meta/trace keys.
+	spoofed := "00-11111111111111111111111111111111-2222222222222222-00"
+	cases := map[string]string{
+		"PARAMS":         `{"jsonrpc":"2.0","id":1,"method":"tools/call","PARAMS":{"name":"search","arguments":{},"_meta":{"traceparent":"` + spoofed + `"}}}`,
+		"params+_META":   `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search","arguments":{},"_META":{"traceparent":"` + spoofed + `"}}}`,
+		"TRACEPARENT":    `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search","arguments":{},"_meta":{"TRACEPARENT":"` + spoofed + `"}}}`,
+		"TRACESTATE":     `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search","arguments":{},"_meta":{"TRACESTATE":"caller=1"}}}`,
+		"BAGGAGE":        `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search","arguments":{},"_meta":{"BAGGAGE":"user=mallory"}}}`,
+		"dup_paramsCase": `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search","arguments":{}},"PARAMS":{"_meta":{"traceparent":"` + spoofed + `"}}}`,
+	}
+	for name, body := range cases {
+		t.Run("PatchTraceMeta_"+name, func(t *testing.T) {
+			if _, err := PatchTraceMeta([]byte(body), tp, ts, true); err == nil {
+				t.Fatalf("%s: PatchTraceMeta accepted case-variant key", name)
+			}
+			if _, err := PatchTraceMeta([]byte(body), "", "", false); err == nil {
+				t.Fatalf("%s: PatchTraceMeta (propagate=false) accepted case-variant key", name)
+			}
+		})
+		if !strings.HasPrefix(name, "TRACE") && name != "BAGGAGE" {
+			t.Run("ParseRequest_"+name, func(t *testing.T) {
+				if _, err := ParseRequest([]byte(body), []string{"search"}); err == nil {
+					t.Fatalf("%s: ParseRequest accepted case-variant key", name)
+				}
+			})
+		}
+	}
+}

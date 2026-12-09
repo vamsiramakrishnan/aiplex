@@ -17,6 +17,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/internal/registry"
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
+	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/telemetry"
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
@@ -670,5 +671,107 @@ func TestUsageAPIBatchErrorClassAndBoundFilters(t *testing.T) {
 	_ = json.Unmarshal(usageGet(t, h.Summary, "/api/v1/usage/summary?batch=false&group_by=error_class,source", admin, 200), &s)
 	if s.RecordsScanned != 3 || len(s.Groups) != 2 {
 		t.Fatalf("%+v", s)
+	}
+}
+
+func TestDelegatedAgentCannotUseAdminScopeOnUsageOrOperators(t *testing.T) {
+	store := usageledger.NewMemoryStore()
+	now := time.Now().UTC().Truncate(time.Second)
+	for _, rec := range []usageledger.Record{
+		{ID: "r-alice", TenantID: "tenant", RequestID: "req-alice", StartedAt: now, FinishedAt: now, Plane: usageledger.PlaneLLM, Provider: "google", ModelID: "m", PrincipalID: "alice", Status: usageledger.StatusOK, Source: usageledger.SourceManaged, Requests: 1, Cost: usageledger.UnknownCost()},
+		{ID: "r-bob", TenantID: "tenant", RequestID: "req-bob", StartedAt: now, FinishedAt: now, Plane: usageledger.PlaneLLM, Provider: "google", ModelID: "m", PrincipalID: "bob", Status: usageledger.StatusError, Source: usageledger.SourceManaged, Requests: 1, Cost: usageledger.UnknownCost()},
+	} {
+		if err := store.Append(context.Background(), rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := NewUsageHandler(store, func(*http.Request) (string, error) { return "tenant", nil }, false)
+	h.Feedback = usageledger.NewMemoryFeedbackStore(0)
+
+	delegated := &models.ResolvedAccess{
+		Identity: models.WIFIdentity{
+			PrincipalID:  "alice",
+			Subject:      "alice",
+			ActorSubject: "bot",
+			ActorID:      "actor-bot",
+		},
+		Roles: []models.IAMRole{models.RoleAdmin},
+	}
+
+	// Tenant-wide list/summary must be filtered to alice's records only (never bob's).
+	if ids := recordIDs(t, usageGet(t, h.ListRecords, "/api/v1/usage/records", delegated, http.StatusOK)); len(ids) != 1 || ids[0] != "r-alice" {
+		t.Fatalf("delegated admin saw non-principal usage records: %v", ids)
+	}
+	var sum usageledger.Summary
+	_ = json.Unmarshal(usageGet(t, h.Summary, "/api/v1/usage/summary", delegated, http.StatusOK), &sum)
+	if sum.RecordsScanned != 1 {
+		t.Fatalf("delegated admin summary scanned %d records, want 1", sum.RecordsScanned)
+	}
+	// Bob's record, explanation, and feedback must behave as missing (404), never tenant-wide admin readable.
+	usageGet(t, h.GetRecord, "/api/v1/usage/records/r-bob", delegated, http.StatusNotFound)
+
+	explainReq := httptest.NewRequest(http.MethodGet, "/api/v1/usage/requests/req-bob/explain", nil)
+	explainReq.SetPathValue("id", "req-bob")
+	explainCtx := context.WithValue(context.WithValue(explainReq.Context(), keyWIFIdentity, &delegated.Identity), keyWIFAccess, delegated)
+	explainW := httptest.NewRecorder()
+	h.ExplainRequest(explainW, explainReq.WithContext(explainCtx))
+	var exp usageledger.Explanation
+	if err := json.Unmarshal(explainW.Body.Bytes(), &exp); err != nil || len(exp.Exchanges) != 0 {
+		t.Fatalf("delegated admin explained another principal's request: code=%d body=%s", explainW.Code, explainW.Body.String())
+	}
+
+	fbReq := httptest.NewRequest(http.MethodGet, "/api/v1/usage/records/r-bob/feedback", nil)
+	fbReq.SetPathValue("id", "r-bob")
+	fbCtx := context.WithValue(context.WithValue(fbReq.Context(), keyWIFIdentity, &delegated.Identity), keyWIFAccess, delegated)
+	fbW := httptest.NewRecorder()
+	h.ListFeedback(fbW, fbReq.WithContext(fbCtx))
+	if fbW.Code != http.StatusNotFound {
+		t.Fatalf("delegated admin listed another principal's feedback: code=%d body=%s", fbW.Code, fbW.Body.String())
+	}
+
+	bfReq := httptest.NewRequest(http.MethodPost, "/api/v1/usage/backfill", strings.NewReader(`{}`))
+	bfCtx := context.WithValue(context.WithValue(bfReq.Context(), keyWIFIdentity, &delegated.Identity), keyWIFAccess, delegated)
+	bfW := httptest.NewRecorder()
+	h.Backfill(bfW, bfReq.WithContext(bfCtx))
+	if bfW.Code != http.StatusForbidden {
+		t.Fatalf("delegated admin allowed to backfill: code=%d body=%s", bfW.Code, bfW.Body.String())
+	}
+
+	// Defense-in-depth guards across middleware, access points, resources, and OperatorDetail.
+	requireAdmin := RequireRole(models.RoleAdmin)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	mwReq := httptest.NewRequest(http.MethodPost, "/api/v1/iam/roles", nil)
+	mwCtx := context.WithValue(context.WithValue(mwReq.Context(), keyWIFIdentity, &delegated.Identity), keyWIFAccess, delegated)
+	mwW := httptest.NewRecorder()
+	requireAdmin.ServeHTTP(mwW, mwReq.WithContext(mwCtx))
+	if mwW.Code != http.StatusForbidden {
+		t.Fatalf("RequireRole admitted delegated actor: code=%d body=%s", mwW.Code, mwW.Body.String())
+	}
+
+	ch := NewConnectedHandler(resources.NewMemoryStore(), nil, func(*http.Request) (string, error) { return "tenant", nil }, nil, false)
+	ch.Ledger = usageledger.NewRecorder(store)
+	if ch.requireAdministrator(httptest.NewRecorder(), mwReq.WithContext(mwCtx)) {
+		t.Fatal("requireAdministrator admitted delegated actor")
+	}
+
+	resW := httptest.NewRecorder()
+	resReq := httptest.NewRequest(http.MethodGet, "/api/v1/deployments/intents", nil)
+	resCtx := context.WithValue(context.WithValue(resReq.Context(), keyWIFIdentity, &delegated.Identity), keyWIFAccess, delegated)
+	ch.Resources("deployment-intent")(resW, resReq.WithContext(resCtx))
+	if resW.Code != http.StatusForbidden {
+		t.Fatalf("deployment-intent read admitted delegated actor: code=%d body=%s", resW.Code, resW.Body.String())
+	}
+
+	_, capReq, cap := ch.beginUsage(httptest.NewRecorder(), mwReq.WithContext(mwCtx), "tenant", usageledger.PlaneLLM, "surface")
+	var opts modelapi.Options
+	cap.instrumentModel(&opts, ModelConnection{})
+	if opts.OperatorDetail == nil || opts.OperatorDetail(capReq.Context()) {
+		t.Fatal("OperatorDetail disclosed operator backend details to delegated actor")
+	}
+	admin := adminAccess("alice")
+	adminCtx := context.WithValue(context.WithValue(context.Background(), keyWIFIdentity, &admin.Identity), keyWIFAccess, admin)
+	if !opts.OperatorDetail(adminCtx) {
+		t.Fatal("OperatorDetail withheld operator details from non-delegated admin")
 	}
 }

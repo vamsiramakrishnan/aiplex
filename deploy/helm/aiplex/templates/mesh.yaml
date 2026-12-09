@@ -1,6 +1,7 @@
 {{- if .Values.mesh.enabled }}
+{{- $sysNs := include "aiplex.namespace" . }}
 {{- if .Values.mesh.strictMtls }}
-{{- range $ns := list "aiplex-system" "mcplex" "a2aplex" "llmplex" }}
+{{- range $ns := list $sysNs "mcplex" "a2aplex" "llmplex" "skillsplex" }}
 apiVersion: security.istio.io/v1
 kind: PeerAuthentication
 metadata:
@@ -13,8 +14,8 @@ spec:
 {{- end }}
 {{- end }}
 
-# Blast radius isolation: plane namespaces only accept traffic from aiplex-system
-{{- range $ns := list "mcplex" "a2aplex" }}
+# Blast radius isolation: plane namespaces only accept traffic from {{ $sysNs }}
+{{- range $ns := list "mcplex" "a2aplex" "skillsplex" }}
 apiVersion: security.istio.io/v1
 kind: AuthorizationPolicy
 metadata:
@@ -25,7 +26,7 @@ spec:
   rules:
   - from:
     - source:
-        namespaces: ["aiplex-system"]
+        namespaces: [{{ $sysNs | quote }}]
 ---
 {{- end }}
 
@@ -33,11 +34,11 @@ apiVersion: security.istio.io/v1
 kind: AuthorizationPolicy
 metadata:
   name: allow-system-internal
-  namespace: aiplex-system
+  namespace: {{ $sysNs }}
 spec:
   action: ALLOW
   rules:
   - from:
     - source:
-        namespaces: ["aiplex-system"]
+        namespaces: [{{ $sysNs | quote }}]
 {{- end }}

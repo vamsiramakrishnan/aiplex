@@ -458,24 +458,8 @@ func (g *Gateway) servePrimitive(w http.ResponseWriter, r *http.Request, trusted
 		return
 	}
 	if req.Method == MethodToolsList && g.options.SchemaPin != nil && g.options.SchemaPin.Mode != SchemaPinModeOff {
-		var envelope struct {
-			Result json.RawMessage `json:"result"`
-			Error  json.RawMessage `json:"error"`
-		}
-		if json.Unmarshal(message, &envelope) != nil {
-			errorcode.Refuse(w, http.StatusBadGateway, "UPSTREAM_RESPONSE_INVALID", "tool list response was invalid")
+		if !g.verifyPrimitiveListSchemaPins(r.Context(), w, req.ID, message) {
 			return
-		}
-		if len(envelope.Error) == 0 {
-			var result map[string]json.RawMessage
-			var entries []json.RawMessage
-			if json.Unmarshal(envelope.Result, &result) != nil || json.Unmarshal(result["tools"], &entries) != nil || len(entries) > 4096 {
-				errorcode.Refuse(w, http.StatusBadGateway, "UPSTREAM_RESPONSE_INVALID", "tool list response was invalid")
-				return
-			}
-			if !g.verifyListSchemaPins(r.Context(), w, req.ID, entries) {
-				return
-			}
 		}
 	}
 	if !g.finishResponseSession(r.Context(), w, owner, reqSessionID, respSessionID) {
@@ -491,88 +475,14 @@ func (g *Gateway) servePrimitive(w http.ResponseWriter, r *http.Request, trusted
 }
 
 func (g *Gateway) serveToolCall(w http.ResponseWriter, r *http.Request, trusted contracts.RequestContext, body []byte, primReq *PrimitiveRequest, reqSessionID string, owner SessionOwner) {
-	request, err := ParseRequest(body, g.connection.AllowedTools)
-	if err != nil {
-		errorcode.Refuse(w, http.StatusBadRequest, "INVALID_REQUEST", err.Error())
+	request, ok := g.authorizeAndInspectToolCall(w, r, trusted, body, primReq)
+	if !ok {
 		return
 	}
-	if g.options.Authorize != nil {
-		if err = g.options.Authorize(r.Context(), copyContext(trusted), g.Connection(), copyRequest(request)); err != nil {
-			var failure *execution.StatusError
-			if errors.As(err, &failure) {
-				executionError(w, err, "tool authorization unavailable")
-				return
-			}
-			rpcDenied(w, request.ID, err)
-			return
-		}
-	}
-	if g.options.AuthorizePrimitive != nil {
-		var reqPrimitive PrimitiveRequest
-		if primReq != nil {
-			reqPrimitive = copyPrimitiveRequest(*primReq)
-		} else {
-			parsed, pErr := parsePrimitiveRequest(body, g.options.MaxBodyBytes)
-			if pErr != nil {
-				errorcode.Refuse(w, http.StatusBadRequest, "INVALID_REQUEST", pErr.Error())
-				return
-			}
-			reqPrimitive = parsed
-		}
-		if err = g.options.AuthorizePrimitive(r.Context(), copyContext(trusted), g.Connection(), reqPrimitive); err != nil {
-			var failure *execution.StatusError
-			if errors.As(err, &failure) {
-				executionError(w, err, "tool authorization unavailable")
-				return
-			}
-			rpcDenied(w, request.ID, err)
-			return
-		}
-	}
-	if g.options.Authorize == nil && g.options.AuthorizePrimitive == nil {
-		rpcDenied(w, request.ID, errors.New("tool authorizer unavailable"))
+	run, lease, ok := g.prepareToolExecutionRun(w, r, trusted, request)
+	if !ok {
 		return
 	}
-	if g.options.InspectRequest != nil {
-		inspected, err := g.options.InspectRequest(r.Context(), copyRequest(request))
-		if err != nil {
-			rpcDenied(w, request.ID, err)
-			return
-		}
-		if !bytes.Equal(inspected, request.Body) {
-			// The transformed body is parsed again so the quota lease, the
-			// digests and the dispatch all describe the bytes sent.
-			id := request.ID
-			if request, err = ParseRequest(inspected, g.connection.AllowedTools); err != nil {
-				rpcDenied(w, id, &Denial{Status: http.StatusServiceUnavailable, Code: RPCForbidden, Reason: "hook_unavailable", Message: "a content policy check returned an invalid request"})
-				return
-			}
-		}
-	}
-	var lease execution.Lease
-	if g.options.Prepare != nil {
-		headers := http.Header{}
-		for _, key := range []string{"Idempotency-Key", "X-Aiplex-Funding-Account", "X-Aiplex-Operation-Id"} {
-			if values := r.Header.Values(key); len(values) > 0 {
-				headers[key] = append([]string(nil), values...)
-			}
-		}
-		lease, err = g.options.Prepare(r.Context(), Invocation{Context: copyContext(trusted), Connection: g.Connection(), Request: copyRequest(request), Headers: headers})
-		if err != nil {
-			executionError(w, err, "tool admission unavailable")
-			return
-		}
-		if lease == nil {
-			executionError(w, errors.New("nil execution lease"), "tool admission unavailable")
-			return
-		}
-		if receipt, ok := lease.(execution.AttemptReceipt); ok {
-			if attempt := receipt.AttemptID(); validIdentifier(attempt) {
-				w.Header().Set("X-Aiplex-Attempt-ID", attempt)
-			}
-		}
-	}
-	run := execution.NewRun(r.Context(), lease)
 	uncertainStatus := 0
 	defer func() {
 		_ = run.Close(execution.Result{StatusCode: uncertainStatus, Err: errors.New("tool execution did not establish terminal usage")})
@@ -625,30 +535,7 @@ func (g *Gateway) serveToolCall(w http.ResponseWriter, r *http.Request, trusted 
 	dispatchedAt := time.Now()
 	credential, response, err := g.sendWithSession(sendContext, upstreamBody, repeatable, reqSessionID)
 	if err != nil {
-		// No try obtained a connection (a dial refused, an endpoint policy
-		// refusal, or a credential that could not be resolved for the try):
-		// nothing was sent.
-		wasConnected := connected()
-		if !wasConnected {
-			if g.options.ObserveResult != nil {
-				g.options.ObserveResult(r.Context(), execution.Result{NotSent: true, Err: err})
-			}
-			if metered {
-				finishEarly(execution.Result{NotSent: true, Err: err})
-			}
-		} else if g.options.ObserveResult != nil {
-			g.options.ObserveResult(r.Context(), execution.Result{Err: err})
-		}
-		if _, ok := err.(errCredential); ok {
-			writeToolDispatchOutcomeError(w, http.StatusServiceUnavailable, "CREDENTIAL_UNAVAILABLE", "operator tool credential unavailable", wasConnected)
-			return
-		}
-		var failure *execution.StatusError
-		if errors.As(err, &failure) {
-			executionDispatchError(w, err, "tool authorization changed", wasConnected)
-			return
-		}
-		writeToolDispatchOutcomeError(w, http.StatusBadGateway, "UPSTREAM_UNAVAILABLE", "tool upstream unavailable", wasConnected)
+		g.handleToolSendFailure(w, r.Context(), err, connected(), metered, finishEarly)
 		return
 	}
 	defer response.Body.Close()
@@ -666,43 +553,193 @@ func (g *Gateway) serveToolCall(w http.ResponseWriter, r *http.Request, trusted 
 	sessionHeaderValid := g.upstreamSessionAllowed(reqSessionID, respSessionID)
 	terminal := complete && response.StatusCode >= 200 && response.StatusCode < 300 && mediaErr == nil && sessionHeaderValid && validResponse
 	if !terminal {
-		rejected := complete && execution.RejectedBeforeProcessing(response.StatusCode)
+		g.handleNonTerminalToolResponse(w, r.Context(), response.StatusCode, complete, metered, finishEarly)
+		return
+	}
+	g.completeToolCall(w, r, request, lease, run, response.StatusCode, media, response.Header, responseBody, elapsed, owner, reqSessionID, respSessionID)
+}
+
+func (g *Gateway) handleToolSendFailure(w http.ResponseWriter, ctx context.Context, err error, wasConnected, metered bool, finishEarly func(execution.Result)) {
+	// No try obtained a connection (a dial refused, an endpoint policy
+	// refusal, or a credential that could not be resolved for the try):
+	// nothing was sent.
+	if !wasConnected {
 		if g.options.ObserveResult != nil {
-			g.options.ObserveResult(r.Context(), execution.Result{StatusCode: response.StatusCode, ResponseComplete: complete, Rejected: rejected, Err: errors.New("tool response did not establish terminal usage")})
+			g.options.ObserveResult(ctx, execution.Result{NotSent: true, Err: err})
 		}
-		if metered && rejected {
-			finishEarly(execution.Result{StatusCode: response.StatusCode, ResponseComplete: true, Rejected: true, Err: errors.New("tool request refused before processing")})
+		if metered {
+			finishEarly(execution.Result{NotSent: true, Err: err})
 		}
-		autoRetry := false
-		writeToolJSONError(w, http.StatusBadGateway, toolErrorBody{
-			Code:           "UPSTREAM_RESPONSE_INVALID",
-			Message:        "tool response did not establish terminal usage",
-			Dispatch:       "responded",
-			AutomaticRetry: &autoRetry,
-		})
+	} else if g.options.ObserveResult != nil {
+		g.options.ObserveResult(ctx, execution.Result{Err: err})
+	}
+	if _, ok := err.(errCredential); ok {
+		writeToolDispatchOutcomeError(w, http.StatusServiceUnavailable, "CREDENTIAL_UNAVAILABLE", "operator tool credential unavailable", wasConnected)
 		return
 	}
-	if !g.bindResponseSession(r.Context(), w, owner, reqSessionID, respSessionID) {
+	var failure *execution.StatusError
+	if errors.As(err, &failure) {
+		executionDispatchError(w, err, "tool authorization changed", wasConnected)
 		return
 	}
+	writeToolDispatchOutcomeError(w, http.StatusBadGateway, "UPSTREAM_UNAVAILABLE", "tool upstream unavailable", wasConnected)
+}
+
+func (g *Gateway) handleNonTerminalToolResponse(w http.ResponseWriter, ctx context.Context, statusCode int, complete, metered bool, finishEarly func(execution.Result)) {
+	rejected := complete && execution.RejectedBeforeProcessing(statusCode)
 	if g.options.ObserveResult != nil {
-		g.options.ObserveResult(r.Context(), execution.Result{StatusCode: response.StatusCode, ResponseComplete: true, Terminal: true})
+		g.options.ObserveResult(ctx, execution.Result{StatusCode: statusCode, ResponseComplete: complete, Rejected: rejected, Err: errors.New("tool response did not establish terminal usage")})
+	}
+	if metered && rejected {
+		finishEarly(execution.Result{StatusCode: statusCode, ResponseComplete: true, Rejected: true, Err: errors.New("tool request refused before processing")})
+	}
+	autoRetry := false
+	writeToolJSONError(w, http.StatusBadGateway, toolErrorBody{
+		Code:           "UPSTREAM_RESPONSE_INVALID",
+		Message:        "tool response did not establish terminal usage",
+		Dispatch:       "responded",
+		AutomaticRetry: &autoRetry,
+	})
+}
+
+func (g *Gateway) authorizeAndInspectToolCall(w http.ResponseWriter, r *http.Request, trusted contracts.RequestContext, body []byte, primReq *PrimitiveRequest) (Request, bool) {
+	request, err := ParseRequest(body, g.connection.AllowedTools)
+	if err != nil {
+		errorcode.Refuse(w, http.StatusBadRequest, "INVALID_REQUEST", err.Error())
+		return Request{}, false
+	}
+	if g.options.Authorize != nil {
+		if err = g.options.Authorize(r.Context(), copyContext(trusted), g.Connection(), copyRequest(request)); err != nil {
+			var failure *execution.StatusError
+			if errors.As(err, &failure) {
+				executionError(w, err, "tool authorization unavailable")
+				return Request{}, false
+			}
+			rpcDenied(w, request.ID, err)
+			return Request{}, false
+		}
+	}
+	if g.options.AuthorizePrimitive != nil {
+		var reqPrimitive PrimitiveRequest
+		if primReq != nil {
+			reqPrimitive = copyPrimitiveRequest(*primReq)
+		} else {
+			parsed, pErr := parsePrimitiveRequest(body, g.options.MaxBodyBytes)
+			if pErr != nil {
+				errorcode.Refuse(w, http.StatusBadRequest, "INVALID_REQUEST", pErr.Error())
+				return Request{}, false
+			}
+			reqPrimitive = parsed
+		}
+		if err = g.options.AuthorizePrimitive(r.Context(), copyContext(trusted), g.Connection(), reqPrimitive); err != nil {
+			var failure *execution.StatusError
+			if errors.As(err, &failure) {
+				executionError(w, err, "tool authorization unavailable")
+				return Request{}, false
+			}
+			rpcDenied(w, request.ID, err)
+			return Request{}, false
+		}
+	}
+	if g.options.Authorize == nil && g.options.AuthorizePrimitive == nil {
+		rpcDenied(w, request.ID, errors.New("tool authorizer unavailable"))
+		return Request{}, false
+	}
+	if g.options.InspectRequest != nil {
+		inspected, err := g.options.InspectRequest(r.Context(), copyRequest(request))
+		if err != nil {
+			rpcDenied(w, request.ID, err)
+			return Request{}, false
+		}
+		if !bytes.Equal(inspected, request.Body) {
+			// The transformed body is parsed again so the quota lease, the
+			// digests and the dispatch all describe the bytes sent.
+			id := request.ID
+			if request, err = ParseRequest(inspected, g.connection.AllowedTools); err != nil {
+				rpcDenied(w, id, &Denial{Status: http.StatusServiceUnavailable, Code: RPCForbidden, Reason: "hook_unavailable", Message: "a content policy check returned an invalid request"})
+				return Request{}, false
+			}
+		}
+	}
+	return request, true
+}
+
+func (g *Gateway) prepareToolExecutionRun(w http.ResponseWriter, r *http.Request, trusted contracts.RequestContext, request Request) (*execution.Run, execution.Lease, bool) {
+	var lease execution.Lease
+	if g.options.Prepare != nil {
+		headers := http.Header{}
+		for _, key := range []string{"Idempotency-Key", "X-Aiplex-Funding-Account", "X-Aiplex-Operation-Id"} {
+			if values := r.Header.Values(key); len(values) > 0 {
+				headers[key] = append([]string(nil), values...)
+			}
+		}
+		var err error
+		lease, err = g.options.Prepare(r.Context(), Invocation{Context: copyContext(trusted), Connection: g.Connection(), Request: copyRequest(request), Headers: headers})
+		if err != nil {
+			executionError(w, err, "tool admission unavailable")
+			return nil, nil, false
+		}
+		if lease == nil {
+			executionError(w, errors.New("nil execution lease"), "tool admission unavailable")
+			return nil, nil, false
+		}
+		if receipt, ok := lease.(execution.AttemptReceipt); ok {
+			if attempt := receipt.AttemptID(); validIdentifier(attempt) {
+				w.Header().Set("X-Aiplex-Attempt-ID", attempt)
+			}
+		}
+	}
+	return execution.NewRun(r.Context(), lease), lease, true
+}
+
+func (g *Gateway) verifyPrimitiveListSchemaPins(ctx context.Context, w http.ResponseWriter, id json.RawMessage, message []byte) bool {
+	var envelope map[string]json.RawMessage
+	if json.Unmarshal(message, &envelope) != nil || envelope == nil {
+		errorcode.Refuse(w, http.StatusBadGateway, "UPSTREAM_RESPONSE_INVALID", "tool list response was invalid")
+		return false
+	}
+	if _, bad := hasCaseVariantKey(envelope, "result", "error"); bad {
+		errorcode.Refuse(w, http.StatusBadGateway, "UPSTREAM_RESPONSE_INVALID", "tool list response was invalid")
+		return false
+	}
+	if _, hasErr := envelope["error"]; hasErr {
+		return true
+	}
+	var result map[string]json.RawMessage
+	var entries []json.RawMessage
+	if json.Unmarshal(envelope["result"], &result) != nil || result == nil {
+		errorcode.Refuse(w, http.StatusBadGateway, "UPSTREAM_RESPONSE_INVALID", "tool list response was invalid")
+		return false
+	}
+	if _, bad := hasCaseVariantKey(result, "tools"); bad || json.Unmarshal(result["tools"], &entries) != nil || len(entries) > 4096 {
+		errorcode.Refuse(w, http.StatusBadGateway, "UPSTREAM_RESPONSE_INVALID", "tool list response was invalid")
+		return false
+	}
+	return g.verifyListSchemaPins(ctx, w, id, entries)
+}
+
+func (g *Gateway) completeToolCall(w http.ResponseWriter, r *http.Request, request Request, lease execution.Lease, run *execution.Run, statusCode int, media string, respHeaders http.Header, responseBody []byte, elapsed time.Duration, owner SessionOwner, reqSessionID, respSessionID string) {
+	if g.options.ObserveResult != nil {
+		g.options.ObserveResult(r.Context(), execution.Result{StatusCode: statusCode, ResponseComplete: true, Terminal: true})
 	}
 	usage := map[string]int64{"requests": 1, "tool_calls": 1, CounterToolResponseBytes: int64(len(responseBody)), CounterToolDurationMilliseconds: durationMilliseconds(elapsed, g.options.MaxDuration)}
 	if lease == nil && g.options.ObserveUsage != nil {
 		g.options.ObserveUsage(r.Context(), usage)
 	}
 	if lease != nil {
-		err = run.Observe(execution.Observation{Source: "upstream", Counters: usage, Cumulative: true, Terminal: true})
+		err := run.Observe(execution.Observation{Source: "upstream", Counters: usage, Cumulative: true, Terminal: true})
 		if err == nil {
 			// A failed acknowledgement is retried through durable host evidence;
 			// do not replace a terminal Finish with a contradictory unknown one.
-			err = run.Finish(execution.Result{StatusCode: response.StatusCode, ResponseComplete: true, Terminal: true})
+			err = run.Finish(execution.Result{StatusCode: statusCode, ResponseComplete: true, Terminal: true})
 		}
 		if err != nil {
 			executionError(w, err, "tool accounting acknowledgement unavailable")
 			return
 		}
+	}
+	if !g.bindResponseSession(r.Context(), w, owner, reqSessionID, respSessionID) {
+		return
 	}
 	if g.options.InspectResponse != nil {
 		inspected, err := g.options.InspectResponse(r.Context(), copyRequest(request), media, responseBody)
@@ -716,12 +753,14 @@ func (g *Gateway) serveToolCall(w http.ResponseWriter, r *http.Request, trusted 
 		w.Header().Set("MCP-Session-Id", respSessionID)
 	}
 	for _, name := range []string{"Content-Type", "Cache-Control", "X-Request-ID"} {
-		if value := response.Header.Get(name); value != "" {
+		if value := respHeaders.Get(name); value != "" {
 			w.Header().Set(name, value)
 		}
 	}
-	w.WriteHeader(response.StatusCode)
-	_, _ = w.Write(responseBody)
+	w.WriteHeader(statusCode)
+	if _, err := w.Write(responseBody); err != nil {
+		slog.Warn("tool response write failed", "error", err)
+	}
 }
 
 func copyContext(value contracts.RequestContext) contracts.RequestContext {

@@ -48,6 +48,10 @@ type WIFIdentity struct {
 	Provider        string   `json:"provider"`     // which WIF provider authenticated this user
 	PoolID          string   `json:"pool_id"`      // workforce or workload pool ID
 	IsWorkforce     bool     `json:"is_workforce"` // true = human user, false = machine agent
+	// FederatedTenantID records the verified tenant owning the federation
+	// provider or agent binding that authenticated this identity. Never
+	// accepted from or serialized as untrusted JSON.
+	FederatedTenantID string `json:"-"`
 	// TrustedTags are cryptographically verified attribution tags extracted by
 	// a configured verifier (such as Branchyard turn claims). Never populated
 	// from untrusted request headers.

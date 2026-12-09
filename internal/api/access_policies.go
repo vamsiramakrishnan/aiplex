@@ -208,14 +208,19 @@ func (h *ConnectedHandler) accessPolicyCaller(r *http.Request) accesspolicy.Call
 	}
 
 	if access != nil {
-		if len(access.Roles) > 0 {
+		if len(access.Roles) > 0 && (identity == nil || identity.ActorID == "") && access.Identity.ActorID == "" {
 			roles := make([]string, 0, len(access.Roles))
 			for _, role := range access.Roles {
 				roles = append(roles, string(role))
 			}
 			caller.Roles = roles
 		}
-		caller.Scopes = h.effectiveScopes(r.Context(), identity, access.Scopes)
+		scopes, scopeErr := h.effectiveScopes(r.Context(), identity, access.Scopes)
+		if scopeErr != nil {
+			caller.Scopes = auth.IntersectScopePatterns(access.Scopes, nil)
+		} else {
+			caller.Scopes = scopes
+		}
 	}
 	return caller
 }
@@ -752,12 +757,20 @@ func accessPolicyMapTags(tags map[string]string) []string {
 	return out
 }
 
+func cloneBoolPtr(v *bool) *bool {
+	if v == nil {
+		return nil
+	}
+	cp := *v
+	return &cp
+}
+
 func accessPolicyToolAnnotations(a toolpolicy.Annotations) accesspolicy.Annotations {
 	return accesspolicy.Annotations{
-		ReadOnlyHint:    a.ReadOnly != nil && *a.ReadOnly,
-		DestructiveHint: a.Destructive != nil && *a.Destructive,
-		IdempotentHint:  a.Idempotent != nil && *a.Idempotent,
-		OpenWorldHint:   a.OpenWorld != nil && *a.OpenWorld,
+		ReadOnlyHint:    cloneBoolPtr(a.ReadOnly),
+		DestructiveHint: cloneBoolPtr(a.Destructive),
+		IdempotentHint:  cloneBoolPtr(a.Idempotent),
+		OpenWorldHint:   cloneBoolPtr(a.OpenWorld),
 	}
 }
 

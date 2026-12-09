@@ -125,10 +125,7 @@ func Recover(next http.Handler) http.Handler {
 		defer func() {
 			if err := recover(); err != nil {
 				zerolog.Ctx(r.Context()).Error().Interface("panic", err).Msg("recovered from panic")
-				if accessPointRequest(r) {
-					errorcode.Set(w.Header(), "INTERNAL")
-				}
-				http.Error(w, `{"code":"INTERNAL","message":"internal server error"}`, http.StatusInternalServerError)
+				Error(w, r, http.StatusInternalServerError, "INTERNAL", "internal server error")
 			}
 		}()
 		next.ServeHTTP(w, r)
@@ -461,6 +458,41 @@ func accessPointPreflightPathSafe(r *http.Request, rest, apID string) bool {
 	return true
 }
 
+func isMCPSubPath(subPath string) bool {
+	return subPath == "mcp" || strings.HasPrefix(subPath, "mcp/")
+}
+
+func (h *ConnectedHandler) tryHandleMCPPreflight(w http.ResponseWriter, r *http.Request) bool {
+	if h == nil {
+		return false
+	}
+	origins := r.Header.Values("Origin")
+	origin := ""
+	if len(origins) == 1 && origins[0] != "" {
+		origin = origins[0]
+	}
+	if len(h.AccessPoint.AllowedOrigins) == 0 && (origin == "" || !h.originAllowed(origin)) {
+		return false
+	}
+	addVaryOrigin(w.Header())
+	if origin != "" && h.originAllowed(origin) {
+		const (
+			allowMethods  = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
+			allowHeaders  = "Authorization, Content-Type, X-Goog-Api-Key, X-Goog-Api-Client, Anthropic-Version, Anthropic-Beta, X-Request-Id, X-Client-Request-Id, X-AIPlex-Tags, Traceparent, Tracestate"
+			exposeHeaders = "X-Request-Id, X-Aiplex-Request-Id, X-Aiplex-Error-Code, X-Aiplex-Attempt-ID, Retry-After, ETag"
+		)
+		w.Header().Set("Access-Control-Allow-Origin", origin)
+		w.Header().Set("Access-Control-Allow-Methods", allowMethods)
+		w.Header().Set("Access-Control-Allow-Headers", allowHeaders)
+		w.Header().Set("Access-Control-Expose-Headers", exposeHeaders)
+		w.Header().Set("Access-Control-Max-Age", "3600")
+		w.WriteHeader(http.StatusNoContent)
+		return true
+	}
+	Error(w, r, http.StatusForbidden, "ORIGIN_NOT_ALLOWED", "origin is not allowed by this access point browser policy")
+	return true
+}
+
 func (h *ConnectedHandler) AccessPointBrowserPreflight() func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -469,13 +501,16 @@ func (h *ConnectedHandler) AccessPointBrowserPreflight() func(http.Handler) http
 				return
 			}
 			rest := strings.TrimPrefix(r.URL.Path, accessPointPathPrefix)
-			apID, _, _ := strings.Cut(rest, "/")
+			apID, subPath, _ := strings.Cut(rest, "/")
 			if !accessPointPreflightPathSafe(r, rest, apID) {
 				Error(w, r, http.StatusForbidden, "ORIGIN_NOT_ALLOWED", "access point browser preflight path is invalid")
 				return
 			}
 			policy := h.resolveAPBrowserPolicy(r, apID)
 			if policy == nil {
+				if isMCPSubPath(subPath) && h.tryHandleMCPPreflight(w, r) {
+					return
+				}
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -493,11 +528,6 @@ func (h *ConnectedHandler) AccessPointBrowserPreflight() func(http.Handler) http
 // rules on /ap/{apid}/... endpoints without short-circuiting authentication,
 // authorization, quota, or ledger recording on non-OPTIONS requests.
 func (h *ConnectedHandler) accessPointBrowserCORS() func(http.Handler) http.Handler {
-	const (
-		allowMethods  = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
-		allowHeaders  = "Authorization, Content-Type, X-Goog-Api-Key, X-Goog-Api-Client, Anthropic-Version, Anthropic-Beta, X-Request-Id, X-Client-Request-Id, X-AIPlex-Tags, Traceparent, Tracestate"
-		exposeHeaders = "X-Request-Id, X-Aiplex-Request-Id, X-Aiplex-Error-Code, X-Aiplex-Attempt-ID, Retry-After, ETag"
-	)
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			origins := r.Header.Values("Origin")
@@ -513,17 +543,7 @@ func (h *ConnectedHandler) accessPointBrowserCORS() func(http.Handler) http.Hand
 					return
 				}
 			} else if r.Method == http.MethodOptions {
-				origin := ""
-				if len(origins) == 1 && origins[0] != "" {
-					origin = origins[0]
-				}
-				if origin != "" && isAccessPointMCPRequest(r) && h != nil && h.originAllowed(origin) {
-					w.Header().Set("Access-Control-Allow-Origin", origin)
-					w.Header().Set("Access-Control-Allow-Methods", allowMethods)
-					w.Header().Set("Access-Control-Allow-Headers", allowHeaders)
-					w.Header().Set("Access-Control-Expose-Headers", exposeHeaders)
-					w.Header().Set("Access-Control-Max-Age", "3600")
-					w.WriteHeader(http.StatusNoContent)
+				if isAccessPointMCPRequest(r) && h.tryHandleMCPPreflight(w, r) {
 					return
 				}
 				Error(w, r, http.StatusForbidden, "ORIGIN_NOT_ALLOWED", "origin is not allowed by this access point browser policy")
@@ -745,6 +765,11 @@ func RequireRole(roles ...models.IAMRole) func(http.Handler) http.Handler {
 				Error(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "verified role context required")
 				return
 			}
+			if identity := GetWIFIdentity(r.Context()); identity == nil || identity.ActorID != "" || access.Identity.ActorID != "" {
+				Error(w, r, http.StatusForbidden, "FORBIDDEN",
+					"insufficient role; required one of: "+formatRoles(roles))
+				return
+			}
 			for _, role := range access.Roles {
 				if roleSet[role] {
 					next.ServeHTTP(w, r)
@@ -908,6 +933,14 @@ func BearerToken(envVar string) func(http.Handler) http.Handler {
 // identity. Production-grade: lazy creation, periodic GC of stale
 // buckets, configurable via env (default 1000 ev/sec/IP).
 func IPRateLimit(eventsPerSecond float64, burst int) func(http.Handler) http.Handler {
+	mw, _ := IPRateLimitWithClose(eventsPerSecond, burst)
+	return mw
+}
+
+// IPRateLimitWithClose constructs a per-IP token-bucket rate limiter together
+// with an idempotent close function that terminates its background bucket-GC
+// goroutine cleanly.
+func IPRateLimitWithClose(eventsPerSecond float64, burst int) (func(http.Handler) http.Handler, func()) {
 	if eventsPerSecond <= 0 {
 		eventsPerSecond = 1000
 	}
@@ -921,23 +954,38 @@ func IPRateLimit(eventsPerSecond float64, burst int) func(http.Handler) http.Han
 	var mu sync.Mutex
 	buckets := make(map[string]*entry)
 
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	var stopOnce sync.Once
+	closeFn := func() {
+		stopOnce.Do(func() { close(stop) })
+		<-done
+	}
+
 	// GC stale buckets every 5 minutes so a long-running server doesn't
 	// accumulate one entry per source IP it's ever seen.
 	go func() {
+		defer close(done)
 		ticker := time.NewTicker(5 * time.Minute)
-		for range ticker.C {
-			mu.Lock()
-			cutoff := time.Now().Add(-10 * time.Minute)
-			for k, e := range buckets {
-				if e.lastUsed.Before(cutoff) {
-					delete(buckets, k)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+				mu.Lock()
+				cutoff := time.Now().Add(-10 * time.Minute)
+				for k, e := range buckets {
+					if e.lastUsed.Before(cutoff) {
+						delete(buckets, k)
+					}
 				}
+				mu.Unlock()
 			}
-			mu.Unlock()
 		}
 	}()
 
-	return func(next http.Handler) http.Handler {
+	mw := func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			ip := clientIP(r)
 			mu.Lock()
@@ -959,6 +1007,7 @@ func IPRateLimit(eventsPerSecond float64, burst int) func(http.Handler) http.Han
 			next.ServeHTTP(w, r)
 		})
 	}
+	return mw, closeFn
 }
 
 // trustedProxyHops is how many reverse proxies in front of this server append

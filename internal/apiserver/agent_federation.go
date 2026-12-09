@@ -66,6 +66,22 @@ func activeFederationTenants(store resources.Store, homeTenant string) func(cont
 	}
 }
 
+func singleActiveFederationTenant(store resources.Store, tenantID string) func(context.Context) ([]string, error) {
+	list := activeFederationTenants(store, tenantID)
+	return func(ctx context.Context) ([]string, error) {
+		active, err := list(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range active {
+			if id == tenantID {
+				return []string{tenantID}, nil
+			}
+		}
+		return nil, nil
+	}
+}
+
 // agentFederation wires cross-cloud agent identity (AgentPlex section 2).
 //
 // The API (presets, bindings, plans, dry-run verification) is always mounted.
@@ -107,7 +123,7 @@ func agentFederation(cfg *config.Config, agents registry.AgentStore, store resou
 	case "", "disabled":
 	case "enabled":
 		if cfg.TenantID != "" {
-			wif.WithFederation(&auth.AgentFederation{Tenant: cfg.TenantID, Bindings: bindings, Engine: engine})
+			wif.WithFederation(&auth.AgentFederation{Tenants: singleActiveFederationTenant(store, cfg.TenantID), Bindings: bindings, Engine: engine})
 			handler.LiveEnabled = true
 			break
 		}

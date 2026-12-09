@@ -3,6 +3,22 @@ pub mod jwt;
 
 use std::collections::HashSet;
 
+fn path_without_query(path: &str) -> &str {
+    path.split('?').next().unwrap_or(path)
+}
+
+fn has_path_traversal(path: &str) -> bool {
+    let base = path_without_query(path);
+    let lower = base.to_ascii_lowercase();
+    if ["//", "\\", "%2e", "%2f", "%5c"]
+        .iter()
+        .any(|needle| lower.contains(needle))
+    {
+        return true;
+    }
+    base.split('/').any(|seg| seg == "." || seg == "..")
+}
+
 /// Check if a request is authorized based on JWT scopes.
 ///
 /// Evaluated locally without a policy-service network call. Discovery is
@@ -12,20 +28,55 @@ pub fn check_authorization(
     path: &str,
     body: Option<&serde_json::Value>,
 ) -> (bool, Option<String>) {
-    // Health/readiness — always allowed
+    // Health/readiness — always allowed (exact path without query)
     if path == "/healthz" || path == "/readyz" {
         return (true, None);
     }
 
+    if has_path_traversal(path) {
+        return (false, Some(format!("invalid path: {}", path)));
+    }
+
+    let base_path = path_without_query(path);
+
     // Access points (/ap/<id>/<subpath>) — caller identity has been verified at
     // the edge; aiplex-api enforces per-access-point subject admission, budgets,
     // request hooks, and model/tool allowlists.
-    if let Some((ap_id, tail)) = path
+    if let Some((ap_id, tail)) = base_path
         .strip_prefix("/ap/")
         .and_then(|rest| rest.split_once('/'))
     {
         if !ap_id.is_empty() && !tail.is_empty() {
             return (true, None);
+        }
+    }
+
+    // Egress callout (/api/v1/egress/evaluate|settle) — caller identity has
+    // been verified at the edge; aiplex-api enforces access-point admission,
+    // budgets, and egress allowlists.
+    if base_path == "/api/v1/egress/evaluate" || base_path == "/api/v1/egress/settle" {
+        return (true, None);
+    }
+
+    // Authenticated A2A agent card & SkillsPlex manifest discovery.
+    if let Some(rest) = base_path.strip_prefix("/a2a/") {
+        let mut parts = rest.split('/');
+        if let (Some(instance), Some(".well-known"), Some("agent.json"), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        {
+            if !instance.is_empty() {
+                return (true, None);
+            }
+        }
+    }
+    if let Some(rest) = base_path.strip_prefix("/skills/") {
+        let mut parts = rest.split('/');
+        if let (Some(instance), Some(".well-known"), Some("skills.json"), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        {
+            if !instance.is_empty() {
+                return (true, None);
+            }
         }
     }
 
@@ -130,9 +181,14 @@ fn has_scope(scopes: &HashSet<&str>, required: &str) -> bool {
     if scopes.contains(required) {
         return true;
     }
-    required
-        .rsplit_once(':')
-        .is_some_and(|(namespace, _)| scopes.contains(format!("{namespace}:*").as_str()))
+    let mut prefix = required;
+    while let Some((head, _)) = prefix.rsplit_once(':') {
+        if !head.is_empty() && scopes.contains(format!("{head}:*").as_str()) {
+            return true;
+        }
+        prefix = head;
+    }
+    false
 }
 
 /// plane_for_scope returns the AIPlex plane label for a missing scope, used
@@ -302,5 +358,62 @@ mod tests {
         assert_eq!(plane_for_scope("llm:model:gemini-2.5-flash"), "llmplex");
         assert_eq!(plane_for_scope("skill:invoke:review_pr"), "skillsplex");
         assert_eq!(plane_for_scope("unknown:thing"), "");
+    }
+
+    #[test]
+    fn test_wildcard_matches_multi_colon_continuations() {
+        let scopes: HashSet<&str> = ["llm:model:*"].into_iter().collect();
+        for model in [
+            "llama3:8b",
+            "anthropic.claude-sonnet-4-6:0",
+            "us.anthropic.claude-3-5-sonnet-20241022-v2:0",
+        ] {
+            let body = serde_json::json!({ "model": model });
+            let (allowed, reason) = check_authorization(&scopes, "/llm/v1/chat", Some(&body));
+            assert!(
+                allowed,
+                "model {model} should match llm:model:*: {reason:?}"
+            );
+        }
+        let body = serde_json::json!({ "method": "tools/call", "params": { "name": "a:b" } });
+        assert!(!check_authorization(&scopes, "/mcp/server", Some(&body)).0);
+    }
+
+    #[test]
+    fn test_ap_path_traversal_rejected_but_well_known_allowed() {
+        let scopes = HashSet::new();
+        for bad in [
+            "/ap/../api/v1/budgets",
+            "/ap/team/..",
+            "/ap/team/.",
+            "/ap/./v1/chat",
+            "/ap/team//v1/chat",
+            "/ap/team\\v1/chat",
+            "/ap/team/%2e%2e/admin",
+            "/ap/team/%2E/admin",
+            "/ap/team/a%2fb",
+            "/ap/team/a%5cb",
+            "/ap/team/?foo=bar",
+        ] {
+            let (allowed, _) = check_authorization(&scopes, bad, None);
+            assert!(!allowed, "expected traversal/malformed path {bad} denied");
+        }
+        let (allowed, _) = check_authorization(&scopes, "/ap/team-ap/.well-known/agent.json", None);
+        assert!(allowed);
+    }
+
+    #[test]
+    fn test_egress_callout_and_well_known_discovery_allowed() {
+        let scopes = HashSet::new();
+        assert!(check_authorization(&scopes, "/api/v1/egress/evaluate", None).0);
+        assert!(check_authorization(&scopes, "/api/v1/egress/settle", None).0);
+        assert!(check_authorization(&scopes, "/a2a/research-agent/.well-known/agent.json", None).0);
+        assert!(
+            check_authorization(&scopes, "/skills/code-review/.well-known/skills.json", None).0
+        );
+        // Nested or traversal well-known paths must still be denied.
+        assert!(!check_authorization(&scopes, "/a2a/a/b/.well-known/agent.json", None).0);
+        assert!(!check_authorization(&scopes, "/a2a/../.well-known/agent.json", None).0);
+        assert!(!check_authorization(&scopes, "/skills//.well-known/skills.json", None).0);
     }
 }

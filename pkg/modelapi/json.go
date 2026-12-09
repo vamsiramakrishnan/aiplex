@@ -66,10 +66,14 @@ func validateJSON(body []byte) error {
 					return e
 				}
 				name, ok := key.(string)
-				if !ok || seen[name] {
+				if !ok {
 					return fmt.Errorf("duplicate or invalid JSON field")
 				}
-				seen[name] = true
+				lower := strings.ToLower(name)
+				if seen[lower] {
+					return fmt.Errorf("duplicate or invalid JSON field")
+				}
+				seen[lower] = true
 				if e = value(depth + 1); e != nil {
 					return e
 				}

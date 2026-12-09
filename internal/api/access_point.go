@@ -798,13 +798,11 @@ func (h *ConnectedHandler) requireAdministrator(w http.ResponseWriter, r *http.R
 		Error(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "verified role context required")
 		return false
 	}
-	for _, role := range access.Roles {
-		if role == models.RoleAdmin {
-			return true
-		}
+	if !privilegedOrDevelopment(r, h.Development, models.RoleAdmin) {
+		Error(w, r, http.StatusForbidden, "FORBIDDEN", "access point changes require the admin role")
+		return false
 	}
-	Error(w, r, http.StatusForbidden, "FORBIDDEN", "access point changes require the admin role")
-	return false
+	return true
 }
 
 // MountAccessPoints mounts the access-point resource API under /api/v1.

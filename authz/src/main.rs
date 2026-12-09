@@ -54,6 +54,44 @@ struct AppState {
     reporter: Option<Arc<DenialReporter>>,
     verifier: Option<Arc<Verifier>>,
     iap_verifier: Option<Arc<Verifier>>,
+    iap_required: bool,
+}
+
+fn forbidden(reason: &str) -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        Json(CheckResponse {
+            allowed: false,
+            denied_reason: Some(reason.to_string()),
+            headers: None,
+        }),
+    )
+        .into_response()
+}
+
+fn is_health_probe(method: &str, path: &str) -> bool {
+    (path == "/healthz" || path == "/readyz")
+        && (method.is_empty()
+            || method.eq_ignore_ascii_case("GET")
+            || method.eq_ignore_ascii_case("HEAD"))
+}
+
+fn verify_method_for_path(method: &str, path: &str) -> Result<(), &'static str> {
+    if method.is_empty() {
+        return Ok(());
+    }
+    let base = path.split('?').next().unwrap_or(path);
+    if base == "/api/v1/egress/evaluate" || base == "/api/v1/egress/settle" {
+        if !method.eq_ignore_ascii_case("POST") {
+            return Err("method not allowed for egress callout");
+        }
+    } else if ((base.starts_with("/a2a/") && base.ends_with("/.well-known/agent.json"))
+        || (base.starts_with("/skills/") && base.ends_with("/.well-known/skills.json")))
+        && !(method.eq_ignore_ascii_case("GET") || method.eq_ignore_ascii_case("HEAD"))
+    {
+        return Err("method not allowed for well-known manifest");
+    }
+    Ok(())
 }
 
 async fn check_handler(State(state): State<AppState>, Json(req): Json<CheckRequest>) -> Response {
@@ -69,33 +107,55 @@ async fn authorize_handler(State(state): State<AppState>, request: Request) -> R
         .get("x-envoy-auth-partial-body")
         .is_some_and(|v| v == "true")
     {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(CheckResponse {
-                allowed: false,
-                denied_reason: Some("partial authorization body rejected".into()),
-                headers: None,
-            }),
-        )
-            .into_response();
+        return forbidden("partial authorization body rejected");
     }
-    let path = request
+    if request.headers().get_all("authorization").iter().count() > 1 {
+        return forbidden("multiple authorization headers");
+    }
+    if request
+        .headers()
+        .get_all("authorization")
+        .iter()
+        .any(|v| v.to_str().is_err())
+    {
+        return forbidden("malformed authorization header");
+    }
+    if request
+        .headers()
+        .get_all("x-goog-iap-jwt-assertion")
+        .iter()
+        .count()
+        > 1
+    {
+        return forbidden("multiple IAP assertion headers");
+    }
+    if request
+        .headers()
+        .get_all("x-goog-iap-jwt-assertion")
+        .iter()
+        .any(|v| v.to_str().is_err())
+    {
+        return forbidden("malformed IAP assertion header");
+    }
+
+    let raw_path = request
         .uri()
         .path()
         .strip_prefix("/authorize")
         .unwrap_or("")
         .to_string();
-    if !path.starts_with('/') {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(CheckResponse {
-                allowed: false,
-                denied_reason: Some("invalid authorization path".into()),
-                headers: None,
-            }),
-        )
-            .into_response();
+    if !raw_path.starts_with('/') {
+        return forbidden("invalid authorization path");
     }
+    let has_verbose_query = request.uri().query().is_some_and(|q| {
+        q.split('&')
+            .any(|kv| kv == "verbose" || kv.starts_with("verbose="))
+    });
+    let path = if (raw_path == "/healthz" || raw_path == "/readyz") && has_verbose_query {
+        format!("{raw_path}?{}", request.uri().query().unwrap_or(""))
+    } else {
+        raw_path
+    };
     let method = request.method().to_string();
     let headers = request
         .headers()
@@ -104,34 +164,14 @@ async fn authorize_handler(State(state): State<AppState>, request: Request) -> R
         .collect();
     let bytes = match to_bytes(request.into_body(), 65_536).await {
         Ok(bytes) => bytes,
-        Err(_) => {
-            return (
-                StatusCode::FORBIDDEN,
-                Json(CheckResponse {
-                    allowed: false,
-                    denied_reason: Some("authorization body exceeds limit".into()),
-                    headers: None,
-                }),
-            )
-                .into_response()
-        }
+        Err(_) => return forbidden("authorization body exceeds limit"),
     };
     let body = if bytes.is_empty() {
         None
     } else {
         match serde_json::from_slice(&bytes) {
             Ok(body) => Some(body),
-            Err(_) => {
-                return (
-                    StatusCode::FORBIDDEN,
-                    Json(CheckResponse {
-                        allowed: false,
-                        denied_reason: Some("invalid request body".into()),
-                        headers: None,
-                    }),
-                )
-                    .into_response()
-            }
+            Err(_) => return forbidden("invalid request body"),
         }
     };
     evaluate(
@@ -146,77 +186,132 @@ async fn authorize_handler(State(state): State<AppState>, request: Request) -> R
     .await
 }
 
-fn find_header<'a>(
+fn find_unique_header<'a>(
     headers: &'a std::collections::HashMap<String, String>,
     name: &str,
-) -> Option<&'a str> {
-    headers
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case(name))
-        .map(|(_, v)| v.as_str())
+) -> Result<Option<&'a str>, &'static str> {
+    let mut found = None;
+    for (k, v) in headers {
+        if k.eq_ignore_ascii_case(name) {
+            if found.is_some() {
+                return Err("duplicate header");
+            }
+            found = Some(v.as_str());
+        }
+    }
+    Ok(found)
+}
+
+async fn verify_bearer_token(
+    state: &AppState,
+    auth_header: Option<&str>,
+) -> Result<Claims, String> {
+    let bearer_token = auth_header
+        .unwrap_or("")
+        .strip_prefix("Bearer ")
+        .unwrap_or("");
+    if bearer_token.is_empty() {
+        return Err("missing authorization header".to_string());
+    }
+    if let Some(verifier) = &state.verifier {
+        verifier.verify(bearer_token).await
+    } else {
+        // Explicit development mode is startup-restricted to a loopback listener.
+        let mut validation = Validation::new(Algorithm::RS256);
+        validation.insecure_disable_signature_validation();
+        validation.validate_aud = false;
+        validation.required_spec_claims.clear();
+        decode::<Claims>(bearer_token, &DecodingKey::from_secret(b""), &validation)
+            .map(|data| data.claims)
+            .map_err(|_| "invalid development JWT".to_string())
+    }
 }
 
 async fn evaluate(state: &AppState, req: CheckRequest) -> Response {
-    let auth_header = find_header(&req.headers, "authorization").unwrap_or("");
-    let bearer_token = auth_header.strip_prefix("Bearer ").unwrap_or("");
+    let auth_header = match find_unique_header(&req.headers, "authorization") {
+        Ok(v) => v,
+        Err(_) => return forbidden("multiple authorization headers"),
+    };
+    let iap_header = match find_unique_header(&req.headers, "x-goog-iap-jwt-assertion") {
+        Ok(v) => v,
+        Err(_) => return forbidden("multiple IAP assertion headers"),
+    };
 
-    let (verified, auth_source) = if !bearer_token.is_empty() {
-        let res = if let Some(verifier) = &state.verifier {
-            verifier.verify(bearer_token).await
-        } else {
-            // Explicit development mode is startup-restricted to a loopback listener.
-            let mut validation = Validation::new(Algorithm::RS256);
-            validation.insecure_disable_signature_validation();
-            validation.validate_aud = false;
-            validation.required_spec_claims.clear();
-            decode::<Claims>(bearer_token, &DecodingKey::from_secret(b""), &validation)
-                .map(|data| data.claims)
-                .map_err(|_| "invalid development JWT".to_string())
-        };
-        (res, "bearer")
-    } else if let Some(iap) = &state.iap_verifier {
-        // Only trust X-Goog-Iap-Jwt-Assertion when IAP is explicitly enabled
-        // and verified against Google's ES256 IAP JWKS + configured audience.
-        let iap_jwt = find_header(&req.headers, "x-goog-iap-jwt-assertion").unwrap_or("");
-        if iap_jwt.is_empty() {
-            return (
-                StatusCode::FORBIDDEN,
-                Json(CheckResponse {
-                    allowed: false,
-                    denied_reason: Some("missing authorization header".to_string()),
-                    headers: None,
-                }),
-            )
-                .into_response();
-        }
-        (iap.verify(iap_jwt).await, "iap")
-    } else {
+    // Liveness and readiness probes pass without JWT credentials before edge checks.
+    if is_health_probe(&req.method, &req.path) {
         return (
-            StatusCode::FORBIDDEN,
+            StatusCode::OK,
             Json(CheckResponse {
-                allowed: false,
-                denied_reason: Some("missing authorization header".to_string()),
+                allowed: true,
+                denied_reason: None,
                 headers: None,
             }),
         )
             .into_response();
+    }
+
+    let (verified, auth_source) = if state.iap_required {
+        let Some(iap) = &state.iap_verifier else {
+            return forbidden("IAP verifier not configured");
+        };
+        let Some(iap_jwt) = iap_header else {
+            return forbidden("verified IAP edge assertion required");
+        };
+        if iap_jwt.trim().is_empty() || iap_jwt != iap_jwt.trim() {
+            return forbidden("malformed IAP assertion header");
+        }
+        (iap.verify(iap_jwt).await, "iap")
+    } else if let Some(iap) = &state.iap_verifier {
+        match iap_header {
+            Some(iap_jwt) if !iap_jwt.is_empty() => {
+                if iap_jwt.trim().is_empty() || iap_jwt != iap_jwt.trim() {
+                    return forbidden("malformed IAP assertion header");
+                }
+                if auth_header.is_some_and(|v| !v.trim().is_empty()) {
+                    return forbidden("ambiguous authorization and IAP assertion headers");
+                }
+                (iap.verify(iap_jwt).await, "iap")
+            }
+            _ => {
+                if auth_header
+                    .unwrap_or("")
+                    .strip_prefix("Bearer ")
+                    .unwrap_or("")
+                    .is_empty()
+                {
+                    return forbidden("missing authorization header");
+                }
+                (verify_bearer_token(state, auth_header).await, "bearer")
+            }
+        }
+    } else {
+        if iap_header.is_some_and(|v| !v.trim().is_empty())
+            && auth_header.is_some_and(|v| !v.trim().is_empty())
+        {
+            return forbidden("ambiguous authorization and IAP assertion headers");
+        }
+        if auth_header
+            .unwrap_or("")
+            .strip_prefix("Bearer ")
+            .unwrap_or("")
+            .is_empty()
+        {
+            return forbidden("missing authorization header");
+        }
+        (verify_bearer_token(state, auth_header).await, "bearer")
     };
 
     let claims = match verified {
         Ok(claims) => claims,
         Err(error) => {
             warn!(reason = %error, source = auth_source, "JWT validation failed");
-            return (
-                StatusCode::FORBIDDEN,
-                Json(CheckResponse {
-                    allowed: false,
-                    denied_reason: Some("invalid authentication token".to_string()),
-                    headers: None,
-                }),
-            )
-                .into_response();
+            return forbidden("invalid authentication token");
         }
     };
+
+    if let Err(reason) = verify_method_for_path(&req.method, &req.path) {
+        return forbidden(reason);
+    }
 
     let scopes: HashSet<&str> = claims.scope.split_whitespace().collect();
     let (allowed, reason) = check_authorization(&scopes, &req.path, req.body.as_ref());
@@ -340,6 +435,11 @@ async fn main() {
     };
 
     let iap_enabled = env::var("IAP_ENABLED").as_deref() == Ok("true");
+    let iap_required = env::var("IAP_REQUIRED").as_deref() == Ok("true");
+    assert!(
+        !iap_required || iap_enabled,
+        "IAP_REQUIRED=true requires IAP_ENABLED=true"
+    );
     let iap_verifier = if iap_enabled {
         let audience = env::var("IAP_AUDIENCE").unwrap_or_default();
         assert!(
@@ -368,6 +468,7 @@ async fn main() {
         reporter: DenialReporter::from_env(),
         verifier,
         iap_verifier,
+        iap_required,
     };
 
     let app = Router::new()
@@ -394,6 +495,7 @@ mod tests {
             reporter: None,
             verifier: None,
             iap_verifier: None,
+            iap_required: false,
         }
     }
 
@@ -501,6 +603,7 @@ mod tests {
             reporter: None,
             verifier: None,
             iap_verifier: Some(iap_verifier),
+            iap_required: false,
         };
         let req_iap = Request::builder()
             .method("POST")
@@ -599,6 +702,7 @@ mod tests {
             ),
             verifier: None,
             iap_verifier: None,
+            iap_required: false,
         };
         let _ = std::fs::remove_file(&token);
 
@@ -673,5 +777,295 @@ mod tests {
                 .status(),
             StatusCode::FORBIDDEN
         );
+    }
+
+    #[tokio::test]
+    async fn healthz_and_readyz_allow_get_unauthenticated_and_gate_verbose_and_post() {
+        for (method, uri, expected) in [
+            ("GET", "/authorize/healthz", StatusCode::OK),
+            ("GET", "/authorize/readyz", StatusCode::OK),
+            ("HEAD", "/authorize/readyz", StatusCode::OK),
+            (
+                "GET",
+                "/authorize/readyz?verbose=true",
+                StatusCode::FORBIDDEN,
+            ),
+            ("POST", "/authorize/healthz", StatusCode::FORBIDDEN),
+        ] {
+            let req = Request::builder()
+                .method(method)
+                .uri(uri)
+                .body(Body::empty())
+                .unwrap();
+            let resp = authorize_handler(State(development_state()), req)
+                .await
+                .into_response();
+            assert_eq!(resp.status(), expected, "failed for {method} {uri}");
+            if expected == StatusCode::OK {
+                assert!(resp.headers().get("x-jwt-sub").is_none());
+                assert!(resp.headers().get("x-aiplex-auth-source").is_none());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn duplicate_authorization_and_iap_headers_rejected() {
+        let req_dup_auth = Request::builder()
+            .method("POST")
+            .uri("/authorize/ap/team-a/v1/chat")
+            .header("authorization", bearer())
+            .header("authorization", bearer())
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            authorize_handler(State(development_state()), req_dup_auth)
+                .await
+                .into_response()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+
+        let req_dup_iap = Request::builder()
+            .method("POST")
+            .uri("/authorize/ap/team-a/v1/chat")
+            .header("x-goog-iap-jwt-assertion", "tok1")
+            .header("x-goog-iap-jwt-assertion", "tok2")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            authorize_handler(State(development_state()), req_dup_iap)
+                .await
+                .into_response()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+
+        // Also check case-variant duplicate JSON header keys in /check.
+        let mut headers = std::collections::HashMap::new();
+        headers.insert("Authorization".to_string(), bearer());
+        headers.insert("authorization".to_string(), bearer());
+        let resp = check_handler(
+            State(development_state()),
+            Json(CheckRequest {
+                headers,
+                path: "/ap/team-a/v1/chat".into(),
+                method: "POST".into(),
+                body: None,
+            }),
+        )
+        .await
+        .into_response();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn iap_required_and_optional_iap_precedence_match_wif_validator() {
+        const EC_PRIVATE: &[u8] = include_bytes!("../tests/fixtures/test-only-ec-p256.pem");
+        const EC_JWKS: &str = include_str!("../tests/fixtures/jwks-ec.json");
+
+        let iap_claims = json!({
+            "sub": "accounts.google.com:888",
+            "iss": "https://cloud.google.com/iap",
+            "aud": "/projects/1/global/backendServices/2",
+            "exp": chrono::Utc::now().timestamp() + 300,
+        });
+        let mut hdr = Header::new(Algorithm::ES256);
+        hdr.kid = Some("iap-es256-1".into());
+        let iap_jwt = encode(
+            &hdr,
+            &iap_claims,
+            &EncodingKey::from_ec_pem(EC_PRIVATE).unwrap(),
+        )
+        .unwrap();
+
+        let iap_verifier = Arc::new(
+            Verifier::from_static_jwks(
+                JwtConfig {
+                    issuer: "https://cloud.google.com/iap".into(),
+                    audience: "/projects/1/global/backendServices/2".into(),
+                    jwks_url: "https://www.gstatic.com/iap/verify/public_key-jwk".into(),
+                    allowed_algorithms: vec![Algorithm::ES256],
+                },
+                EC_JWKS,
+            )
+            .unwrap(),
+        );
+
+        // Optional IAP forbids ambiguous dual Authorization + X-Goog-Iap-Jwt-Assertion.
+        let optional_state = AppState {
+            reporter: None,
+            verifier: None,
+            iap_verifier: Some(iap_verifier.clone()),
+            iap_required: false,
+        };
+        let dual_optional = Request::builder()
+            .method("POST")
+            .uri("/authorize/ap/team-a/v1/chat")
+            .header("authorization", bearer())
+            .header("x-goog-iap-jwt-assertion", &iap_jwt)
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            authorize_handler(State(optional_state), dual_optional)
+                .await
+                .into_response()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+
+        // Non-IAP state also rejects ambiguous dual headers.
+        let dual_no_iap = Request::builder()
+            .method("POST")
+            .uri("/authorize/ap/team-a/v1/chat")
+            .header("authorization", bearer())
+            .header("x-goog-iap-jwt-assertion", &iap_jwt)
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            authorize_handler(State(development_state()), dual_no_iap)
+                .await
+                .into_response()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+
+        // Required IAP rejects Bearer-only requests (no Bearer fallback).
+        let required_state = AppState {
+            reporter: None,
+            verifier: None,
+            iap_verifier: Some(iap_verifier),
+            iap_required: true,
+        };
+        let bearer_only = Request::builder()
+            .method("POST")
+            .uri("/authorize/ap/team-a/v1/chat")
+            .header("authorization", bearer())
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            authorize_handler(State(required_state.clone()), bearer_only)
+                .await
+                .into_response()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+
+        // Required IAP verifies only edge IAP assertion even when an outbound Bearer is present.
+        let required_with_iap = Request::builder()
+            .method("POST")
+            .uri("/authorize/ap/team-a/v1/chat")
+            .header("authorization", bearer())
+            .header("x-goog-iap-jwt-assertion", &iap_jwt)
+            .body(Body::empty())
+            .unwrap();
+        let resp = authorize_handler(State(required_state), required_with_iap)
+            .await
+            .into_response();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers()
+                .get("x-jwt-sub")
+                .and_then(|v| v.to_str().ok()),
+            Some("accounts.google.com:888")
+        );
+        assert_eq!(
+            resp.headers()
+                .get("x-aiplex-auth-source")
+                .and_then(|v| v.to_str().ok()),
+            Some("iap")
+        );
+    }
+
+    #[tokio::test]
+    async fn egress_callout_and_well_known_require_auth_and_expected_method() {
+        for (method, uri, with_auth, expected) in [
+            (
+                "POST",
+                "/authorize/api/v1/egress/evaluate",
+                true,
+                StatusCode::OK,
+            ),
+            (
+                "POST",
+                "/authorize/api/v1/egress/settle",
+                true,
+                StatusCode::OK,
+            ),
+            (
+                "GET",
+                "/authorize/api/v1/egress/evaluate",
+                true,
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "POST",
+                "/authorize/api/v1/egress/evaluate",
+                false,
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "GET",
+                "/authorize/a2a/research-agent/.well-known/agent.json",
+                true,
+                StatusCode::OK,
+            ),
+            (
+                "GET",
+                "/authorize/skills/code-review/.well-known/skills.json",
+                true,
+                StatusCode::OK,
+            ),
+            (
+                "POST",
+                "/authorize/a2a/research-agent/.well-known/agent.json",
+                true,
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "GET",
+                "/authorize/a2a/research-agent/.well-known/agent.json",
+                false,
+                StatusCode::FORBIDDEN,
+            ),
+        ] {
+            let mut builder = Request::builder().method(method).uri(uri);
+            if with_auth {
+                builder = builder.header("authorization", bearer());
+            }
+            let req = builder.body(Body::empty()).unwrap();
+            let status = authorize_handler(State(development_state()), req)
+                .await
+                .into_response()
+                .status();
+            assert_eq!(
+                status, expected,
+                "unexpected status for {method} {uri} (auth={with_auth})"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn ap_path_traversal_rejected_in_http_adapter() {
+        for uri in [
+            "/authorize/ap/../api/v1/budgets",
+            "/authorize/ap/team/%2e%2e/admin",
+            "/authorize/ap/team//v1/chat",
+            "/authorize/ap/team/a%2fb",
+        ] {
+            let req = Request::builder()
+                .method("POST")
+                .uri(uri)
+                .header("authorization", bearer())
+                .body(Body::empty())
+                .unwrap();
+            assert_eq!(
+                authorize_handler(State(development_state()), req)
+                    .await
+                    .into_response()
+                    .status(),
+                StatusCode::FORBIDDEN,
+                "expected traversal URI {uri} denied"
+            );
+        }
     }
 }

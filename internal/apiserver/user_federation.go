@@ -45,6 +45,9 @@ func userFederation(cfg *config.Config, store resources.Store, network endpointp
 	engine := &userfederation.Engine{Keys: auth.UserKeyResolver{Keys: keys}}
 	providers := userfederation.NewStore(store)
 	handler := &api.UserIdentityProviderHandler{Providers: providers, Engine: engine, Tenant: tenant, PublicURL: cfg.PublicURL}
+	if wif != nil {
+		handler.StaticSources = wif.StaticSources()
+	}
 	if len(directories) == 1 && directories[0] != nil {
 		engine.Directory = directories[0]
 		handler.Directories = directories[0]
@@ -66,7 +69,7 @@ func userFederation(cfg *config.Config, store resources.Store, network endpointp
 	case "", "disabled":
 	case "enabled":
 		if cfg.TenantID != "" {
-			wif.WithUserFederation(&auth.UserFederation{Tenant: cfg.TenantID, Providers: providers, Engine: engine})
+			wif.WithUserFederation(&auth.UserFederation{Tenants: singleActiveFederationTenant(store, cfg.TenantID), Providers: providers, Engine: engine})
 			handler.LiveEnabled = true
 			break
 		}

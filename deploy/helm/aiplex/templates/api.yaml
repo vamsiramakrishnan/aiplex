@@ -172,6 +172,15 @@ spec:
               key: {{ .key | default "token" | quote }}
         {{- end }}
         {{- end }}
+        {{- with .Values.api.authHookTokenSecret }}
+        {{- if .name }}
+        - name: AUTH_HOOK_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: {{ .name | quote }}
+              key: {{ .key | default "token" | quote }}
+        {{- end }}
+        {{- end }}
         {{- with .Values.usage }}
         {{- with .traceUrlTemplate }}
         - name: AIPLEX_TRACE_URL_TEMPLATE
@@ -261,6 +270,7 @@ metadata:
   namespace: {{ include "aiplex.namespace" . }}
   labels:
     {{- include "aiplex.labels" . | nindent 4 }}
+    app.kubernetes.io/name: aiplex-api
 spec:
   selector:
     app.kubernetes.io/name: aiplex-api

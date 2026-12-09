@@ -200,7 +200,7 @@ func privilegedOrDevelopment(r *http.Request, development bool, roles ...models.
 		dev, _ := r.Context().Value(keyDevelopment).(bool)
 		return dev
 	}
-	if id := GetWIFIdentity(r.Context()); id != nil && id.ActorID != "" {
+	if id := GetWIFIdentity(r.Context()); (id != nil && id.ActorID != "") || access.Identity.ActorID != "" {
 		return false
 	}
 	return HasRole(access, roles...)

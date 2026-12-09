@@ -73,6 +73,8 @@ hydra:
       oauth2:
         token_hook:
           url: http://aiplex-api:8080/auth/token-hook
+          # Production must attach Authorization: Bearer <AUTH_HOOK_TOKEN>
+          # matching api.authHookTokenSecret (Terraform ory.tf configures this).
       strategies:
         access_token: jwt
         scope: exact

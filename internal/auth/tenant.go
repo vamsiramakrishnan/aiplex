@@ -123,6 +123,9 @@ func (p *TenantPolicy) Resolve(access *models.ResolvedAccess) (TenantBinding, er
 			return TenantBinding{ID: selected, Source: TenantSourceDomain}, nil
 		}
 	}
+	if access.Identity.FederatedTenantID != "" {
+		return TenantBinding{ID: access.Identity.FederatedTenantID, Source: TenantSourceFederation}, nil
+	}
 	if fedTenant := federationPoolTenant(access.Identity.PoolID); fedTenant != "" {
 		return TenantBinding{ID: fedTenant, Source: TenantSourceFederation}, nil
 	}

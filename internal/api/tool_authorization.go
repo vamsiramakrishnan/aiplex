@@ -17,6 +17,12 @@ func (h *ConnectedHandler) toolAuthorizationContext(w http.ResponseWriter, r *ht
 	if !ok {
 		return ToolConnection{}, resources.Record{}, toolauth.SessionKey{}, false
 	}
+	if h.TenantGate != nil {
+		if _, err := h.TenantGate.Admit(r.Context(), tenant); err != nil {
+			writeExecutionAdmissionError(w, r, tenantExecutionError(err))
+			return ToolConnection{}, resources.Record{}, toolauth.SessionKey{}, false
+		}
+	}
 	if h.ToolSessions == nil || h.Tools == nil {
 		Error(w, r, 503, "TOOL_AUTHORIZATION_UNAVAILABLE", "configure durable tool authorization and secret storage")
 		return ToolConnection{}, resources.Record{}, toolauth.SessionKey{}, false

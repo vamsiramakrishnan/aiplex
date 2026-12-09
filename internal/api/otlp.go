@@ -19,6 +19,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/pkg/otlpingest"
 	"github.com/vamsiramakrishnan/aiplex/pkg/telemetry"
+	"github.com/vamsiramakrishnan/aiplex/pkg/tenants"
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 )
 
@@ -34,8 +35,9 @@ import (
 // metrics and traces are accepted, counted and dropped, or forwarded to the
 // operator's collector when AIPLEX_OTLP_FORWARD=true.
 type OTLPHandler struct {
-	Ledger usageledger.Store
-	Tenant TenantResolver
+	Ledger     usageledger.Store
+	Tenant     TenantResolver
+	TenantGate *tenants.Gate
 	// Caller derives the caller kind from the verified identity.
 	Caller func(ctx context.Context, tenant string, identity *models.WIFIdentity) (accessPointCaller, error)
 	// Prices supplies model-price resources to estimate cost for events that
@@ -129,7 +131,7 @@ func (h *ConnectedHandler) NewOTLPHandler(ledger usageledger.Store, getenv func(
 	if err != nil {
 		return nil, err
 	}
-	o.Caller, o.Prices, o.Tags = h.resolveAccessPointCaller, h.ModelPrices, h.Tags
+	o.Caller, o.Prices, o.Tags, o.TenantGate = h.resolveAccessPointCaller, h.ModelPrices, h.Tags, h.TenantGate
 	return o, nil
 }
 
@@ -165,6 +167,19 @@ func (h *OTLPHandler) fail(w http.ResponseWriter, kind string, status int, code 
 	_, _ = w.Write(body)
 }
 
+func otlpTenantAdmissionError(err error) (int, int32, string) {
+	var te *tenants.Error
+	if errors.As(err, &te) {
+		switch te.Code {
+		case tenants.CodeUnavailable:
+			return http.StatusServiceUnavailable, otlpingest.CodeUnavailable, "tenant directory is unavailable"
+		default:
+			return http.StatusForbidden, otlpingest.CodePermissionDenied, te.Error()
+		}
+	}
+	return http.StatusServiceUnavailable, otlpingest.CodeUnavailable, "tenant directory is unavailable"
+}
+
 // prepare authenticates the sender, enforces content type, size and request
 // rate, and reads the body.
 func (h *OTLPHandler) prepare(w http.ResponseWriter, r *http.Request, signal otlpingest.Signal) (*otlpRequest, bool) {
@@ -181,6 +196,13 @@ func (h *OTLPHandler) prepare(w http.ResponseWriter, r *http.Request, signal otl
 	if err != nil || tenant == "" {
 		h.fail(w, kind, http.StatusForbidden, otlpingest.CodePermissionDenied, "verified tenant binding required", 0)
 		return nil, false
+	}
+	if h.TenantGate != nil {
+		if _, err := h.TenantGate.Admit(r.Context(), tenant); err != nil {
+			status, code, msg := otlpTenantAdmissionError(err)
+			h.fail(w, kind, status, code, msg, 0)
+			return nil, false
+		}
 	}
 	sender := otlpingest.Sender{TenantID: tenant}
 	key := "anonymous"

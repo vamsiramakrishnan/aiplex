@@ -65,140 +65,18 @@ func parsePrimitiveRequest(body []byte, maxBytes int64) (PrimitiveRequest, error
 	if maxBytes > 0 && int64(len(body)) > maxBytes {
 		return PrimitiveRequest{}, fmt.Errorf("primitive request body exceeds %d bytes", maxBytes)
 	}
-	if err := validateJSON(body); err != nil {
+	top, rawID, method, err := decodeStrictRPCEnvelope(body)
+	if err != nil {
 		return PrimitiveRequest{}, err
 	}
-	var envelope struct {
-		JSONRPC string          `json:"jsonrpc"`
-		ID      json.RawMessage `json:"id"`
-		Method  string          `json:"method"`
-		Params  json.RawMessage `json:"params,omitempty"`
-	}
-	decoder := json.NewDecoder(bytes.NewReader(body))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&envelope); err != nil {
-		return PrimitiveRequest{}, fmt.Errorf("a single JSON-RPC 2.0 request object is required")
-	}
-	if envelope.JSONRPC != "2.0" {
-		return PrimitiveRequest{}, fmt.Errorf("JSON-RPC 2.0 is required")
-	}
-	if _, err := rpcID(envelope.ID); err != nil {
-		return PrimitiveRequest{}, err
-	}
-
 	req := PrimitiveRequest{
-		ID:     append(json.RawMessage(nil), envelope.ID...),
-		Method: envelope.Method,
+		ID:     append(json.RawMessage(nil), rawID...),
+		Method: method,
 		Body:   append([]byte(nil), body...),
 	}
-	trimmedParams := bytes.TrimSpace(envelope.Params)
-
-	switch envelope.Method {
-	case MethodToolsList, MethodResourcesList, MethodResourcesTemplatesList, MethodPromptsList:
-		if len(trimmedParams) > 0 && !bytes.Equal(trimmedParams, []byte("null")) {
-			if trimmedParams[0] != '{' {
-				return PrimitiveRequest{}, fmt.Errorf("%s params must be an object", envelope.Method)
-			}
-			var params struct {
-				Cursor *string         `json:"cursor,omitempty"`
-				Meta   json.RawMessage `json:"_meta,omitempty"`
-			}
-			pdec := json.NewDecoder(bytes.NewReader(trimmedParams))
-			pdec.DisallowUnknownFields()
-			if err := pdec.Decode(&params); err != nil {
-				return PrimitiveRequest{}, fmt.Errorf("invalid %s params", envelope.Method)
-			}
-			if err := validateOptionalMeta(params.Meta); err != nil {
-				return PrimitiveRequest{}, err
-			}
-			if params.Cursor != nil {
-				if err := validateCursor(*params.Cursor); err != nil {
-					return PrimitiveRequest{}, err
-				}
-				req.Cursor = *params.Cursor
-				req.HasCursor = true
-			}
-		}
-
-	case MethodToolsCall:
-		if len(trimmedParams) == 0 || trimmedParams[0] != '{' {
-			return PrimitiveRequest{}, fmt.Errorf("tools/call params object is required")
-		}
-		var params struct {
-			Name      string          `json:"name"`
-			Arguments json.RawMessage `json:"arguments,omitempty"`
-			Meta      json.RawMessage `json:"_meta,omitempty"`
-		}
-		pdec := json.NewDecoder(bytes.NewReader(trimmedParams))
-		pdec.DisallowUnknownFields()
-		if err := pdec.Decode(&params); err != nil {
-			return PrimitiveRequest{}, fmt.Errorf("invalid tools/call params")
-		}
-		if !toolName.MatchString(params.Name) {
-			return PrimitiveRequest{}, fmt.Errorf("tool name must be a valid bounded identifier")
-		}
-		if err := validateOptionalMeta(params.Meta); err != nil {
-			return PrimitiveRequest{}, err
-		}
-		args, err := validateOptionalObjectArgs(params.Arguments, "tool arguments")
-		if err != nil {
-			return PrimitiveRequest{}, err
-		}
-		req.Name = params.Name
-		req.Arguments = args
-
-	case MethodResourcesRead:
-		if len(trimmedParams) == 0 || trimmedParams[0] != '{' {
-			return PrimitiveRequest{}, fmt.Errorf("resources/read params object is required")
-		}
-		var params struct {
-			URI  string          `json:"uri"`
-			Meta json.RawMessage `json:"_meta,omitempty"`
-		}
-		pdec := json.NewDecoder(bytes.NewReader(trimmedParams))
-		pdec.DisallowUnknownFields()
-		if err := pdec.Decode(&params); err != nil {
-			return PrimitiveRequest{}, fmt.Errorf("invalid resources/read params")
-		}
-		if err := validateOptionalMeta(params.Meta); err != nil {
-			return PrimitiveRequest{}, err
-		}
-		if err := validateResourceURI(params.URI); err != nil {
-			return PrimitiveRequest{}, err
-		}
-		req.URI = params.URI
-
-	case MethodPromptsGet:
-		if len(trimmedParams) == 0 || trimmedParams[0] != '{' {
-			return PrimitiveRequest{}, fmt.Errorf("prompts/get params object is required")
-		}
-		var params struct {
-			Name      string          `json:"name"`
-			Arguments json.RawMessage `json:"arguments,omitempty"`
-			Meta      json.RawMessage `json:"_meta,omitempty"`
-		}
-		pdec := json.NewDecoder(bytes.NewReader(trimmedParams))
-		pdec.DisallowUnknownFields()
-		if err := pdec.Decode(&params); err != nil {
-			return PrimitiveRequest{}, fmt.Errorf("invalid prompts/get params")
-		}
-		if err := validatePromptName(params.Name); err != nil {
-			return PrimitiveRequest{}, err
-		}
-		if err := validateOptionalMeta(params.Meta); err != nil {
-			return PrimitiveRequest{}, err
-		}
-		args, err := validateOptionalObjectArgs(params.Arguments, "prompt arguments")
-		if err != nil {
-			return PrimitiveRequest{}, err
-		}
-		req.Name = params.Name
-		req.Arguments = args
-
-	default:
-		return PrimitiveRequest{}, fmt.Errorf("unsupported MCP method %q", envelope.Method)
+	if err := parsePrimitiveParams(&req, top["params"]); err != nil {
+		return PrimitiveRequest{}, err
 	}
-
 	canonical, err := json.Marshal(struct {
 		Method    string          `json:"method"`
 		Name      string          `json:"name,omitempty"`
@@ -221,6 +99,102 @@ func parsePrimitiveRequest(body []byte, maxBytes int64) (PrimitiveRequest, error
 	req.PayloadDigest = hex.EncodeToString(rawDigest[:])
 	req.SemanticDigest = hex.EncodeToString(semanticDigest[:])
 	return req, nil
+}
+
+func parsePrimitiveParams(req *PrimitiveRequest, rawParams json.RawMessage) error {
+	switch req.Method {
+	case MethodToolsList, MethodResourcesList, MethodResourcesTemplatesList, MethodPromptsList:
+		return parsePrimitiveListParams(req, rawParams)
+	case MethodToolsCall:
+		return parseNamedPrimitiveParams(req, rawParams, "invalid tools/call params", "tool arguments", func(name string) error {
+			if !toolName.MatchString(name) {
+				return fmt.Errorf("tool name must be a valid bounded identifier")
+			}
+			return nil
+		})
+	case MethodResourcesRead:
+		params, _, err := decodeStrictObjectKeys(rawParams, false, "uri", "_meta")
+		if err != nil {
+			return fmt.Errorf("invalid resources/read params")
+		}
+		uri, err := decodeRequiredString(params["uri"], "invalid resources/read params")
+		if err != nil {
+			return err
+		}
+		if err := validateOptionalMeta(params["_meta"]); err != nil {
+			return err
+		}
+		if err := validateResourceURI(uri); err != nil {
+			return err
+		}
+		req.URI = uri
+		return nil
+	case MethodPromptsGet:
+		return parseNamedPrimitiveParams(req, rawParams, "invalid prompts/get params", "prompt arguments", validatePromptName)
+	default:
+		return fmt.Errorf("unsupported MCP method %q", req.Method)
+	}
+}
+
+func parsePrimitiveListParams(req *PrimitiveRequest, rawParams json.RawMessage) error {
+	params, present, err := decodeStrictObjectKeys(rawParams, true, "cursor", "_meta")
+	if err != nil {
+		return fmt.Errorf("invalid %s params", req.Method)
+	}
+	if !present {
+		return nil
+	}
+	if err := validateOptionalMeta(params["_meta"]); err != nil {
+		return err
+	}
+	rawCursor, ok := params["cursor"]
+	if !ok {
+		return nil
+	}
+	var cursor *string
+	if json.Unmarshal(rawCursor, &cursor) != nil {
+		return fmt.Errorf("invalid %s params", req.Method)
+	}
+	if cursor != nil {
+		if err := validateCursor(*cursor); err != nil {
+			return err
+		}
+		req.Cursor = *cursor
+		req.HasCursor = true
+	}
+	return nil
+}
+
+func parseNamedPrimitiveParams(req *PrimitiveRequest, rawParams json.RawMessage, invalidMsg, argsLabel string, checkName func(string) error) error {
+	params, _, err := decodeStrictObjectKeys(rawParams, false, "name", "arguments", "_meta")
+	if err != nil {
+		return fmt.Errorf("%s", invalidMsg)
+	}
+	name, err := decodeRequiredString(params["name"], invalidMsg)
+	if err != nil {
+		return err
+	}
+	if err := checkName(name); err != nil {
+		return err
+	}
+	if err := validateOptionalMeta(params["_meta"]); err != nil {
+		return err
+	}
+	args, err := validateOptionalObjectArgs(params["arguments"], argsLabel)
+	if err != nil {
+		return err
+	}
+	req.Name = name
+	req.Arguments = args
+	return nil
+}
+
+func decodeRequiredString(raw json.RawMessage, invalidMsg string) (string, error) {
+	var value *string
+	if len(raw) == 0 || json.Unmarshal(raw, &value) != nil || value == nil {
+		return "", fmt.Errorf("%s", invalidMsg)
+	}
+	return *value, nil
 }
 
 func validateOptionalMeta(raw json.RawMessage) error {

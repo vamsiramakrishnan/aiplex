@@ -198,7 +198,7 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 	mountServerMiddleware(r, cfg, h.connectedH, h.otlpH, infra.wifValidator, st.audit)
 	mountHealthAndMetrics(r, cfg, opts, s, st.store, mods.runtime, h.identityH, subsystemProbes)
 	mountAPIv1Routes(r, cfg, h, mods)
-	if err := mountAuxiliaryRoutes(r, cfg, h, mods); err != nil {
+	if err := mountAuxiliaryRoutes(r, cfg, h, mods, &s.closers); err != nil {
 		return nil, err
 	}
 
@@ -521,6 +521,7 @@ func initFederationAndIdentity(
 		Store:         st.resources,
 		Broker:        oauthBroker,
 		Tenant:        connectedH.Tenant,
+		TenantGate:    connectedH.TenantGate,
 		Development:   cfg.DevelopmentMode,
 		DefaultTenant: tenantsRes.homeTenant,
 		HydraEnabled:  cfg.HydraAdminURL != "" && !(cfg.DevelopmentMode && os.Getenv("HYDRA_ADMIN_URL") == ""),
@@ -642,7 +643,7 @@ func buildHandlerBundle(
 		priceCatalogH: &api.PriceCatalogHandler{Store: st.resources, Tenant: connectedH.Tenant},
 		integrationsH: &api.IntegrationsHandler{
 			PublicURL: cfg.PublicURL, Development: cfg.DevelopmentMode, WIF: infra.wifValidator,
-			Store: st.resources, Tenant: connectedH.Tenant, TenancyMode: tenantsH.TenancyMode,
+			Store: st.resources, Tenant: connectedH.Tenant, TenantGate: connectedH.TenantGate, TenancyMode: tenantsH.TenancyMode,
 			IAPAudienceHint: cfg.IAPAudience,
 			ProjectAccessPoint: func(ctx context.Context, tenant, apID string, group accesspolicy.GroupRef) (accesspolicy.GroupProjection, error) {
 				return connectedH.ProjectAccessPointForGroup(ctx, tenant, apID, group, time.Now().UTC())
@@ -884,7 +885,7 @@ func mountServerMiddleware(r chi.Router, cfg *config.Config, connectedH *api.Con
 }
 
 func mountHealthAndMetrics(r chi.Router, cfg *config.Config, opts serverOptions, s *server, store registry.Store, runtime *modules.Runtime, identityH *api.IdentityPlexHandler, subsystemProbes func(context.Context) []api.SubsystemProbe) {
-	healthH := api.NewHealthHandler(store).WithProbes(subsystemProbes)
+	healthH := api.NewHealthHandler(store).WithProbes(subsystemProbes).WithDevelopment(cfg.DevelopmentMode)
 	r.Get("/healthz", healthH.Liveness)
 	r.Get("/readyz", func(w http.ResponseWriter, r *http.Request) {
 		if s.drain.Draining() {
@@ -991,7 +992,7 @@ func mountRunsRoutes(r chi.Router, runsH *api.RunsHandler) {
 	})
 }
 
-func mountAuxiliaryRoutes(r chi.Router, cfg *config.Config, h serverHandlers, mods serverModules) error {
+func mountAuxiliaryRoutes(r chi.Router, cfg *config.Config, h serverHandlers, mods serverModules, closers *[]func()) error {
 	r.Route("/auth", func(r chi.Router) {
 		r.With(api.RequireIdentity(cfg.DevelopmentMode)).Get("/consent", h.authH.ConsentGet)
 		r.With(api.RequireIdentity(cfg.DevelopmentMode)).Post("/consent", h.authH.ConsentAccept)
@@ -1008,19 +1009,26 @@ func mountAuxiliaryRoutes(r chi.Router, cfg *config.Config, h serverHandlers, mo
 		}
 		h.sseH.Stream(w, r)
 	})
+	addIPRateLimit := func(rps float64, burst int) func(http.Handler) http.Handler {
+		mw, closeLimiter := api.IPRateLimitWithClose(rps, burst)
+		if closers != nil {
+			*closers = append(*closers, closeLimiter)
+		}
+		return mw
+	}
 	r.Group(func(r chi.Router) {
 		r.Use(api.BearerToken("TAPE_INGEST_TOKEN"))
-		r.Use(api.IPRateLimit(parseFloatEnv("TAPE_INGEST_RPS", 1000), parseIntEnv("TAPE_INGEST_BURST", 1000)))
+		r.Use(addIPRateLimit(parseFloatEnv("TAPE_INGEST_RPS", 1000), parseIntEnv("TAPE_INGEST_BURST", 1000)))
 		r.Post("/internal/tape/events", h.runsH.Ingest)
 		r.Post("/internal/projections/rebuild/{run_id}", h.runsH.RebuildProjection)
 	})
 	r.Group(func(r chi.Router) {
 		r.Use(api.BearerToken(api.DenialTokenEnv))
-		r.Use(api.IPRateLimit(parseFloatEnv("AIPLEX_DENIAL_RPS", 20), parseIntEnv("AIPLEX_DENIAL_BURST", 100)))
+		r.Use(addIPRateLimit(parseFloatEnv("AIPLEX_DENIAL_RPS", 20), parseIntEnv("AIPLEX_DENIAL_BURST", 100)))
 		r.Post("/internal/policy-denials", h.dashH.RecordPolicyDenial)
 	})
 	r.Group(func(r chi.Router) {
-		r.Use(api.IPRateLimit(parseFloatEnv("ENVOY_AUTHZ_RPS", 500), parseIntEnv("ENVOY_AUTHZ_BURST", 1000)))
+		r.Use(addIPRateLimit(parseFloatEnv("ENVOY_AUTHZ_RPS", 500), parseIntEnv("ENVOY_AUTHZ_BURST", 1000)))
 		r.Handle(api.EnvoyAuthorizationPath, http.HandlerFunc(h.integrationsH.EnvoyAuthorize))
 		r.Handle(api.EnvoyAuthorizationPath+"/*", http.HandlerFunc(h.integrationsH.EnvoyAuthorize))
 	})

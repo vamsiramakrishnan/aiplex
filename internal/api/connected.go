@@ -260,15 +260,8 @@ func (h *ConnectedHandler) Resources(kind string) http.HandlerFunc {
 		}
 		if (kind == "deployment-intent" || kind == "deployment-plan") && r.Method == http.MethodGet {
 			access := GetWIFAccess(r.Context())
-			allowed := false
-			if access != nil {
-				for _, role := range access.Roles {
-					if role == models.RoleAdmin || role == models.RoleDeployer {
-						allowed = true
-					}
-				}
-			}
-			if !allowed && !h.Development {
+			identity := GetWIFIdentity(r.Context())
+			if (access != nil && (identity == nil || identity.ActorID != "")) || !privilegedOrDevelopment(r, h.Development, models.RoleAdmin, models.RoleDeployer) {
 				Error(w, r, 403, "RESOURCE_FORBIDDEN", "deployment resource access requires an administrative role")
 				return
 			}
@@ -656,7 +649,10 @@ func (h *ConnectedHandler) authorize(r *http.Request, required string) error {
 	if access == nil {
 		return fmt.Errorf("action grant required")
 	}
-	scopes := h.effectiveScopes(r.Context(), GetWIFIdentity(r.Context()), access.Scopes)
+	scopes, err := h.effectiveScopes(r.Context(), GetWIFIdentity(r.Context()), access.Scopes)
+	if err != nil {
+		return err
+	}
 	if !scopeAllowed(scopes, required) {
 		return fmt.Errorf("action grant required")
 	}
@@ -696,7 +692,10 @@ func (h *ConnectedHandler) authorizeAllCurrent(ctx context.Context, r *http.Requ
 	if err != nil {
 		return err
 	}
-	scopes := h.effectiveScopes(ctx, identity, access.Scopes)
+	scopes, err := h.effectiveScopes(ctx, identity, access.Scopes)
+	if err != nil {
+		return err
+	}
 	for _, scope := range required {
 		if !scopeAllowed(scopes, scope) {
 			return fmt.Errorf("current execution grant required")

@@ -151,21 +151,21 @@ func (h *ConnectedHandler) trustHasLedger() bool {
 	return h.trustWiredWithLedger
 }
 
-func (h *ConnectedHandler) effectiveScopes(ctx context.Context, identity *models.WIFIdentity, scopes []string) []string {
+func (h *ConnectedHandler) effectiveScopes(ctx context.Context, identity *models.WIFIdentity, scopes []string) ([]string, error) {
 	if h == nil || identity == nil || identity.ActorID == "" || h.AccessPoint.Agents == nil {
-		return scopes
+		return scopes, nil
 	}
-	ag := auth.LookupDelegatedAgent(ctx, h.AccessPoint.Agents, identity)
+	ag, err := auth.LookupDelegatedAgent(ctx, h.AccessPoint.Agents, identity)
+	if err != nil {
+		return nil, err
+	}
 	if ag == nil {
-		if identity.IsWorkforce {
-			return auth.IntersectScopePatterns(scopes, nil)
-		}
-		return scopes
+		return auth.IntersectScopePatterns(scopes, nil), nil
 	}
 	if ag.Status != "" && ag.Status != models.AgentStatusActive {
-		return auth.IntersectScopePatterns(scopes, nil)
+		return auth.IntersectScopePatterns(scopes, nil), nil
 	}
-	return auth.IntersectScopePatterns(scopes, ag.AllowedScopes)
+	return auth.IntersectScopePatterns(scopes, ag.AllowedScopes), nil
 }
 
 // classifyAccessPointCaller resolves verified caller kind and ClientPlex
@@ -434,7 +434,10 @@ func (h *ConnectedHandler) authorizeDelegateConnection(ctx context.Context, call
 		return false, nil
 	}
 	if access := GetWIFAccess(ctx); access != nil {
-		scopes := h.effectiveScopes(ctx, GetWIFIdentity(ctx), access.Scopes)
+		scopes, err := h.effectiveScopes(ctx, GetWIFIdentity(ctx), access.Scopes)
+		if err != nil {
+			return false, err
+		}
 		if scopeAllowed(scopes, "a2a:agent:"+connID+":invoke") {
 			return true, nil
 		}

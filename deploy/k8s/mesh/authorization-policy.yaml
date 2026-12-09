@@ -23,6 +23,18 @@ spec:
     - source:
         namespaces: ["aiplex-system"]
 ---
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: allow-gateway-only
+  namespace: skillsplex
+spec:
+  action: ALLOW
+  rules:
+  - from:
+    - source:
+        namespaces: ["aiplex-system"]
+---
 # LLMPlex: Envoy handles model routing directly, no pods in this namespace.
 # This policy denies all direct pod-to-pod traffic as a safety net.
 apiVersion: security.istio.io/v1

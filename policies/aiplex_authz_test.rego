@@ -61,6 +61,91 @@ test_runs_compensate_allowed_with_scope if {
         with authz.verified_token as [true, {}, {"scope": "aiplex:runs:compensate"}]
 }
 
+test_runs_compact_allowed_with_scope if {
+    authz.allow with input as mk_input("aiplex:runs:compact", "/api/v1/runs/r-1/compact", "POST")
+        with authz.verified_token as [true, {}, {"scope": "aiplex:runs:compact"}]
+}
+
+test_runs_compact_denied_without_scope if {
+    not authz.allow with input as mk_input("aiplex:runs:read", "/api/v1/runs/r-1/compact", "POST")
+        with authz.verified_token as [true, {}, {"scope": "aiplex:runs:read"}]
+}
+
+# ── Discovery auth & path gating ─────────────────────────────────────────
+
+mk_unauth_input(path, method, raw_body) := {
+    "attributes": {"request": {"http": {
+        "headers": {},
+        "path": path,
+        "method": method,
+        "body": raw_body,
+    }}}
+}
+
+mk_auth_body_input(path, method, raw_body) := {
+    "attributes": {"request": {"http": {
+        "headers": {"authorization": "Bearer fake"},
+        "path": path,
+        "method": method,
+        "body": raw_body,
+    }}}
+}
+
+test_unauthenticated_ping_on_llm_denied if {
+    not authz.allow with input as mk_unauth_input("/llm/v1/chat/completions", "POST", "{\"method\":\"ping\"}")
+}
+
+test_unauthenticated_ping_on_budgets_denied if {
+    not authz.allow with input as mk_unauth_input("/api/v1/budgets", "GET", "{\"method\":\"ping\"}")
+}
+
+test_unauthenticated_ping_on_mcp_denied if {
+    not authz.allow with input as mk_unauth_input("/mcp/server", "POST", "{\"method\":\"ping\"}")
+}
+
+test_authenticated_ping_on_llm_denied if {
+    not authz.allow with input as mk_auth_body_input("/llm/v1/chat/completions", "POST", "{\"method\":\"ping\"}")
+        with authz.verified_token as [true, {}, {"scope": ""}]
+}
+
+test_authenticated_ping_on_budgets_denied if {
+    not authz.allow with input as mk_auth_body_input("/api/v1/budgets", "GET", "{\"method\":\"ping\"}")
+        with authz.verified_token as [true, {}, {"scope": ""}]
+}
+
+test_authenticated_discovery_on_mcp_allowed if {
+    authz.allow with input as mk_auth_body_input("/mcp/server", "POST", "{\"method\":\"tools/list\"}")
+        with authz.verified_token as [true, {}, {"scope": ""}]
+    authz.allow with input as mk_auth_body_input("/mcp/server", "POST", "{\"method\":\"ping\"}")
+        with authz.verified_token as [true, {}, {"scope": ""}]
+}
+
+# ── Access point path traversal ──────────────────────────────────────────
+
+test_ap_path_traversal_denied if {
+    every bad_path in [
+        "/ap/../api/v1/budgets",
+        "/ap/team/..",
+        "/ap/team/.",
+        "/ap/./v1/chat",
+        "/ap/team//v1/chat",
+        "/ap/team\\v1/chat",
+        "/ap/team/%2e%2e/admin",
+        "/ap/team/%2E/admin",
+        "/ap/team/a%2fb",
+        "/ap/team/a%5cb",
+        "/ap/team/",
+    ] {
+        not authz.allow with input as mk_input("", bad_path, "GET")
+            with authz.verified_token as [true, {}, {"scope": ""}]
+    }
+}
+
+test_ap_well_known_dot_segment_allowed if {
+    authz.allow with input as mk_input("", "/ap/team-ap/.well-known/agent.json", "GET")
+        with authz.verified_token as [true, {}, {"scope": ""}]
+}
+
 # ── Denials ───────────────────────────────────────────────────────────────
 
 test_runs_redrive_denied_without_scope if {

@@ -397,3 +397,99 @@ func TestResponsesWebSocketMultiTurnNonCumulativeUsage(t *testing.T) {
 		t.Fatalf("multi-turn ledger accumulator did not sum turns: got=%+v", got)
 	}
 }
+
+func TestWebSocketClientFrameCaseVariantSmugglingRejected(t *testing.T) {
+	// 1. realtimeAdapter.clientMessage rejects case-variant duplicates and non-exact spellings.
+	rt := &realtimeAdapter{model: "fixture-model-c", pending: map[string]bool{}}
+	for name, payload := range map[string]string{
+		"type+TYPE":                 `{"type":"input_audio_buffer.append","TYPE":"session.update","session":{"model":"other"}}`,
+		"single TYPE":               `{"TYPE":"session.update","session":{"model":"other"}}`,
+		"model+MODEL":               `{"type":"session.update","session":{"model":"fixture-model-c","MODEL":"other"}}`,
+		"session+SESSION":           `{"type":"session.update","session":{"model":"fixture-model-c"},"SESSION":{"model":"other"}}`,
+		"turn_detection+uppercase":  `{"type":"session.update","session":{"turn_detection":null,"TURN_DETECTION":{"create_response":true}}}`,
+		"audio+AUDIO":               `{"type":"session.update","session":{"audio":{"input":{"turn_detection":null}},"AUDIO":{"input":{"turn_detection":{"create_response":true}}}}}`,
+		"input+INPUT":               `{"type":"session.update","session":{"audio":{"input":{"turn_detection":null},"INPUT":{"turn_detection":{"create_response":true}}}}}`,
+		"create_response+uppercase": `{"type":"session.update","session":{"turn_detection":{"create_response":false,"CREATE_RESPONSE":true}}}`,
+		"stream_id+STREAM_ID":       `{"type":"response.create","stream_id":null,"STREAM_ID":"lane-2"}`,
+	} {
+		if err := rt.clientMessage(context.Background(), []byte(payload), websocket.TextMessage); err == nil {
+			t.Fatalf("realtimeAdapter.clientMessage accepted %s", name)
+		}
+	}
+
+	// 2. liveVoiceAdapter.clientMessage rejects case-variant smuggling.
+	lv := newLiveVoiceAdapter(&Gateway{surface: Surface{ID: "s"}}, "fixture-model-live")
+	for name, payload := range map[string]string{
+		"type+TYPE":       `{"type":"input_audio_buffer.append","TYPE":"session.start","session":{"model":"other"}}`,
+		"single TYPE":     `{"TYPE":"session.start","session":{"model":"other"}}`,
+		"model+MODEL":     `{"type":"session.start","session":{"model":"fixture-model-live","MODEL":"other"}}`,
+		"session+SESSION": `{"type":"session.start","session":{"model":"fixture-model-live"},"SESSION":{"model":"other"}}`,
+	} {
+		if err := lv.clientMessage(context.Background(), []byte(payload), websocket.TextMessage); err == nil {
+			t.Fatalf("liveVoiceAdapter.clientMessage accepted %s", name)
+		}
+	}
+
+	// 3. responsesSocketAdapter.clientMessage rejects TYPE:response.create and stream_id+STREAM_ID.
+	rs := &responsesSocketAdapter{gateway: &Gateway{surface: Surface{Models: []string{"fixture-model-b"}}}, pending: map[string]bool{}}
+	for name, payload := range map[string]string{
+		"single TYPE response.create": `{"TYPE":"response.create","model":"evil"}`,
+		"type+TYPE":                   `{"type":"ping","TYPE":"response.create","model":"evil"}`,
+		"stream_id+STREAM_ID":         `{"type":"response.create","model":"fixture-model-b","stream_id":null,"STREAM_ID":"lane-2"}`,
+	} {
+		if err := rs.clientMessage(context.Background(), []byte(payload), websocket.TextMessage); err == nil {
+			t.Fatalf("responsesSocketAdapter.clientMessage accepted %s", name)
+		}
+	}
+
+	// 4. realtimeAutoResponses rejects CREATE_RESPONSE, TURN_DETECTION, AUDIO, INPUT, SESSION.
+	for name, payload := range map[string]string{
+		"create_response+CREATE_RESPONSE": `{"type":"session.update","session":{"turn_detection":{"create_response":false,"CREATE_RESPONSE":true}}}`,
+		"single CREATE_RESPONSE":          `{"type":"session.update","session":{"turn_detection":{"CREATE_RESPONSE":false}}}`,
+		"nested CREATE_RESPONSE":          `{"type":"session.update","session":{"audio":{"input":{"turn_detection":{"CREATE_RESPONSE":false}}}}}`,
+		"single TURN_DETECTION":           `{"type":"session.update","session":{"TURN_DETECTION":null}}`,
+		"single AUDIO":                    `{"type":"session.update","session":{"AUDIO":{"input":{"turn_detection":null}}}}`,
+		"single INPUT":                    `{"type":"session.update","session":{"audio":{"INPUT":{"turn_detection":null}}}}`,
+		"single SESSION":                  `{"type":"session.update","SESSION":{"turn_detection":null}}`,
+	} {
+		if mentioned, enabled, err := realtimeAutoResponses([]byte(payload)); err == nil && (mentioned || !enabled) {
+			t.Fatalf("realtimeAutoResponses accepted %s (mentioned=%v enabled=%v)", name, mentioned, enabled)
+		}
+	}
+
+	// 5. responseGate.client rejects type+TYPE, create_response+CREATE_RESPONSE, stream_id+STREAM_ID without admitting.
+	admitted := 0
+	g := &Gateway{
+		surface: Surface{Models: []string{"fixture-model-b"}},
+		options: Options{
+			Execution: ExecutionPreparerFunc(func(context.Context, ExecutionRequest) (execution.Lease, error) {
+				admitted++
+				return &collectingLease{}, nil
+			}),
+		},
+	}
+	rgRT := &responseGate{gateway: g, realtime: true, model: "fixture-model-b", armed: true}
+	for name, payload := range map[string]string{
+		"type+TYPE":                       `{"type":"input_audio_buffer.append","TYPE":"response.create"}`,
+		"create_response+CREATE_RESPONSE": `{"type":"session.update","session":{"turn_detection":{"create_response":false,"CREATE_RESPONSE":true}}}`,
+	} {
+		reply, forward, err := rgRT.client(context.Background(), []byte(payload), websocket.TextMessage)
+		if err == nil && (forward || len(reply) == 0) {
+			t.Fatalf("responseGate(realtime).client accepted %s", name)
+		}
+	}
+	rgResp := &responseGate{gateway: g, realtime: false, model: "fixture-model-b"}
+	for name, payload := range map[string]string{
+		"type+TYPE":           `{"type":"ping","TYPE":"response.create","model":"fixture-model-b"}`,
+		"stream_id+STREAM_ID": `{"type":"response.create","model":"fixture-model-b","stream_id":null,"STREAM_ID":"lane-2"}`,
+		"single STREAM_ID":    `{"type":"response.create","model":"fixture-model-b","STREAM_ID":"lane-2"}`,
+	} {
+		reply, forward, err := rgResp.client(context.Background(), []byte(payload), websocket.TextMessage)
+		if err == nil && (forward || len(reply) == 0) {
+			t.Fatalf("responseGate(responses).client accepted %s", name)
+		}
+	}
+	if admitted != 0 {
+		t.Fatalf("smuggled client frames triggered %d admissions", admitted)
+	}
+}

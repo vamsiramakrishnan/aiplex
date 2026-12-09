@@ -188,7 +188,12 @@ func (h *ConnectedHandler) AccessPointSkills(w http.ResponseWriter, r *http.Requ
 	access := GetWIFAccess(r.Context())
 	var scopes []string
 	if access != nil {
-		scopes = h.effectiveScopes(r.Context(), GetWIFIdentity(r.Context()), access.Scopes)
+		var scopeErr error
+		scopes, scopeErr = h.effectiveScopes(r.Context(), GetWIFIdentity(r.Context()), access.Scopes)
+		if scopeErr != nil {
+			Error(w, r, http.StatusServiceUnavailable, "IDENTITY_UNAVAILABLE", "delegated agent registry unavailable")
+			return
+		}
 	}
 	now := h.now()
 	manifests := []map[string]any{}

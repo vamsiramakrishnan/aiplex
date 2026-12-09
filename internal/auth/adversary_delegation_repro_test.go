@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"net/http/httptest"
 	"slices"
 	"testing"
@@ -225,5 +226,77 @@ func TestAdversary_DeletedDelegatedAgentFailsOpenEscalatingScopes(t *testing.T) 
 	}
 	if slices.Contains(afterDelete.Scopes, "mcp:tools:*") || slices.Contains(afterDelete.Scopes, "a2a:agent:*") {
 		t.Fatalf("EXPECTED deleted/unregistered ActorID=%q to receive 0 capability scopes (not escalate!); OBSERVED Scopes=%v", identity.ActorSubject, afterDelete.Scopes)
+	}
+}
+
+type failingAgentAuthStore struct {
+	*adversaryAuthStore
+	getErr error
+}
+
+func (s *failingAgentAuthStore) GetAgent(context.Context, string) (*models.Agent, error) {
+	return nil, s.getErr
+}
+
+func TestDelegatedWorkloadActorAndStoreErrorFailClosed(t *testing.T) {
+	ctx := context.Background()
+	userPrincipal := CanonicalPrincipalID("https://idp.example", "machines", "svc-user")
+	store := &adversaryAuthStore{
+		bindings: []models.RoleBinding{{
+			ID:       "rb-admin",
+			Group:    "platform-admins",
+			Provider: "https://idp.example",
+			PoolID:   "machines",
+			Role:     models.RoleAdmin,
+			Scopes:   []string{"mcp:tools:*"},
+		}},
+		manual: map[string][]string{
+			userPrincipal: {"llm:model:mock-gpt"},
+		},
+	}
+	v := NewWIFValidator(store, WIFConfig{
+		WorkloadPoolID: "machines",
+		IsWorkforce:    false,
+		TrustedIssuers: []string{"https://idp.example"},
+	})
+	identity := &models.WIFIdentity{
+		Provider:     "https://idp.example",
+		PoolID:       "machines",
+		Subject:      "svc-user",
+		PrincipalID:  userPrincipal,
+		IsWorkforce:  false,
+		Groups:       []string{"platform-admins"},
+		GroupsKnown:  true,
+		ActorSubject: "unregistered-workload-actor",
+		ActorID:      CanonicalPrincipalID("https://idp.example", "machines", "unregistered-workload-actor"),
+	}
+
+	resolved, err := v.ResolveAccess(ctx, identity)
+	if err != nil {
+		t.Fatalf("ResolveAccess: %v", err)
+	}
+	if len(resolved.Roles) != 0 {
+		t.Fatalf("ResolveAccess preserved Roles %v on delegated identity", resolved.Roles)
+	}
+
+	access, err := v.SyncUserScopes(ctx, identity)
+	if err != nil {
+		t.Fatalf("SyncUserScopes: %v", err)
+	}
+	if len(access.Roles) != 0 {
+		t.Fatalf("SyncUserScopes preserved Roles %v on delegated workload identity", access.Roles)
+	}
+	if len(access.Scopes) != 0 {
+		t.Fatalf("unregistered delegated workload actor retained scopes %v", access.Scopes)
+	}
+
+	storeErr := errors.New("agent store down")
+	failingValidator := NewWIFValidator(&failingAgentAuthStore{adversaryAuthStore: store, getErr: storeErr}, WIFConfig{
+		WorkloadPoolID: "machines",
+		IsWorkforce:    false,
+		TrustedIssuers: []string{"https://idp.example"},
+	})
+	if _, err := failingValidator.SyncUserScopes(ctx, identity); !errors.Is(err, storeErr) {
+		t.Fatalf("expected LookupDelegatedAgent store error to propagate, got %v", err)
 	}
 }

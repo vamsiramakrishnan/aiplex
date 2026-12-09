@@ -66,6 +66,10 @@ data:
           receivers: [otlp]
           processors: [memory_limiter, batch, resource]
           exporters: [googlecloud]
+        logs:
+          receivers: [otlp]
+          processors: [memory_limiter, batch, resource]
+          exporters: [googlecloud]
 ---
 apiVersion: apps/v1
 kind: Deployment

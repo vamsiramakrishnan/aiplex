@@ -103,7 +103,7 @@ func writeCorsPolicy(b *strings.Builder, origins []string) {
 }
 
 func writeCorsPreflightRoute(b *strings.Builder, prefix string, req Request) {
-	fmt.Fprintf(b, "                        - match:\n                            prefix: %q\n                            headers:\n                              - name: :method\n                                string_match: { exact: \"OPTIONS\" }\n                          route: { cluster: aiplex_api, timeout: 10s }\n", prefix)
+	fmt.Fprintf(b, "                        - match:\n                            prefix: %q\n                            headers:\n                              - name: :method\n                                string_match: { exact: \"OPTIONS\" }\n                              - name: origin\n                                string_match: { safe_regex: { regex: \".+\" } }\n                              - name: access-control-request-method\n                                string_match: { safe_regex: { regex: \".+\" } }\n                          route: { cluster: aiplex_api, timeout: 10s }\n", prefix)
 	if req.EnableIAP || req.AuthzMode != "none" || req.ExternalProcessing != nil {
 		b.WriteString("                          typed_per_filter_config:\n")
 	}
@@ -121,6 +121,38 @@ func writeCorsPreflightRoute(b *strings.Builder, prefix string, req Request) {
 func writeHealthRoutes(b *strings.Builder, req Request) {
 	for _, path := range []string{"/healthz", "/readyz"} {
 		fmt.Fprintf(b, "                        - match:\n                            path: %q\n                            headers:\n                              - name: :method\n                                string_match: { safe_regex: { regex: \"GET|HEAD\" } }\n                          route: { cluster: aiplex_api, timeout: 5s }\n", path)
+		if req.AuthzMode != "none" || req.ExternalProcessing != nil {
+			b.WriteString("                          typed_per_filter_config:\n")
+		}
+		if req.AuthzMode != "none" {
+			b.WriteString("                            envoy.filters.http.ext_authz:\n                              \"@type\": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute\n                              disabled: true\n")
+		}
+		if req.ExternalProcessing != nil {
+			writeDisabledProcessor(b)
+		}
+	}
+}
+
+type publicDiscoveryMatcher struct {
+	key   string
+	value string
+}
+
+var publicDiscoveryMatchers = []publicDiscoveryMatcher{
+	{key: "path", value: "/.well-known/aiplex-auth"},
+	{key: "prefix", value: "/.well-known/oauth-protected-resource/"},
+	{key: "prefix", value: "/mcp/client-metadata/"},
+}
+
+func writePublicDiscoveryJWTExemptions(b *strings.Builder) {
+	for _, m := range publicDiscoveryMatchers {
+		fmt.Fprintf(b, "                        - match:\n                            %s: %q\n                            headers:\n                              - name: :method\n                                string_match: { safe_regex: { regex: \"GET|HEAD\" } }\n", m.key, m.value)
+	}
+}
+
+func writePublicDiscoveryRoutes(b *strings.Builder, req Request) {
+	for _, m := range publicDiscoveryMatchers {
+		fmt.Fprintf(b, "                        - match:\n                            %s: %q\n                            headers:\n                              - name: :method\n                                string_match: { safe_regex: { regex: \"GET|HEAD\" } }\n                          route: { cluster: aiplex_api, timeout: 10s }\n", m.key, m.value)
 		if req.AuthzMode != "none" || req.ExternalProcessing != nil {
 			b.WriteString("                          typed_per_filter_config:\n")
 		}

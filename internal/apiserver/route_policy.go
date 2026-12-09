@@ -203,7 +203,7 @@ var routeRules = func() []api.RouteRule {
 		tenantPrefix(nil, "/api/v1/alerts/", api.RouteOperator),
 		tenantPrefix(nil, "/api/v1/integrations/", api.RouteOperator),
 		tenantRule(post, "/api/v1/identity/discover", api.RouteOperator),
-		tenantRule(get, "/api/v1/platform/posture", api.RouteOperator),
+		globalRule(get, "/api/v1/platform/posture", api.RouteOperator),
 
 		// Tenant-partitioned configuration: admin or deployer (the default
 		// access), plus each handler's own action grants.
