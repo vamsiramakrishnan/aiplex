@@ -1,0 +1,133 @@
+---
+id: sdk
+title: SDKs (Go, TypeScript, Python)
+sidebar_label: SDKs (Go, TypeScript, Python)
+description: Call AIPlex access points from standard OpenAI, Anthropic, Gemini, and MCP SDKs, or automate access points, usage ledgers, and deployments with Go, TypeScript, and Python SDKs.
+---
+
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
+<div className="guide-meta">
+  <span className="guide-meta__item"><strong>Data plane</strong> Standard OpenAI, Anthropic, Gemini &amp; MCP SDKs</span>
+  <span className="guide-meta__item"><strong>Control plane</strong> Go, TypeScript (<code>@aiplex/sdk</code>) &amp; Python (<code>aiplex</code>)</span>
+</div>
+
+You use **two layers** of SDKs with AIPlex depending on whether you are calling AI capabilities or managing AIPlex itself:
+
+1. **Calling models, MCP tools, or A2A agents:** point your existing OpenAI, Anthropic, Google GenAI, or MCP SDK at your team's access point base URL (`/ap/<id>/...`) with an `$AIPLEX_TOKEN`—no custom proprietary runtime SDK required.
+2. **Automating AIPlex administration & reporting:** use the **Go**, **TypeScript**, or **Python** control-plane SDKs to manage access points, query usage ledgers, read instances, and enforce typed error handling.
+
+## 1. Calling models through your existing SDK
+
+Run `aiplex connect <ap>` to print the exact base URLs for your server, or export them locally with `eval "$(aiplex dev env)"`:
+
+- **OpenAI Chat / Responses SDKs:** set base URL to `https://aiplex.example.com/ap/<id>/v1` and API key to `$AIPLEX_TOKEN`.
+- **Anthropic Messages SDK:** set base URL to `https://aiplex.example.com/ap/<id>` and auth header to `$AIPLEX_TOKEN`.
+- **Google GenAI SDK:** point `base_url` at `https://aiplex.example.com/ap/<id>/genai`.
+- **MCP clients:** connect Streamable HTTP to `https://aiplex.example.com/ap/<id>/mcp`.
+
+## 2. Managing AIPlex resources & usage (`Go`, `TypeScript`, `Python`)
+
+<Tabs groupId="sdk-lang">
+<TabItem value="go" label="Go" default>
+
+Import `github.com/vamsiramakrishnan/aiplex/sdk/aiplex`:
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+
+	"github.com/vamsiramakrishnan/aiplex/sdk/aiplex"
+)
+
+func main() {
+	ctx := context.Background()
+	client := aiplex.NewClient(os.Getenv("AIPLEX_URL"))
+	client.SetToken(os.Getenv("AIPLEX_TOKEN"))
+
+	aps, err := client.ListAccessPoints(ctx)
+	if err != nil {
+		panic(err)
+	}
+	for _, ap := range aps {
+		fmt.Println(ap.ID, ap.DisplayName)
+	}
+}
+```
+
+Run `go doc github.com/vamsiramakrishnan/aiplex/sdk/aiplex` for full method signatures, typed API errors (`*aiplex.APIError`), and retry helpers.
+
+</TabItem>
+<TabItem value="typescript" label="TypeScript / Node">
+
+Use `@aiplex/sdk` (see `examples/sdk-typescript/` for runnable setup):
+
+```ts
+import { AiplexClient, AiplexError } from "@aiplex/sdk";
+
+// Reads AIPLEX_URL and AIPLEX_TOKEN from environment by default
+const client = new AiplexClient();
+
+try {
+  const ap = await client.getAccessPoint("local");
+  console.log("Access point:", ap.id);
+
+  const records = await client.listUsageRecords(
+    { accessPointId: "local" },
+    { limit: 5 },
+  );
+  console.log("Recent records:", records.items.length);
+
+  const summary = await client.usageSummary(undefined, {
+    groupBy: ["model_id"],
+  });
+  console.log("Summary groups:", summary.groups);
+} catch (err) {
+  if (err instanceof AiplexError) {
+    console.error(err.code, err.message);
+  }
+  throw err;
+}
+```
+
+</TabItem>
+<TabItem value="python" label="Python">
+
+Use the `aiplex` package in `sdk/python` (see `examples/sdk-python/`):
+
+```python
+from aiplex import AiplexError, Client, UsageFilter
+
+try:
+    with Client() as client:  # reads AIPLEX_URL & AIPLEX_TOKEN
+        ap = client.get_access_point("local")
+        print("Access point:", ap.id)
+
+        records = client.list_usage_records(
+            UsageFilter(access_point_id="local"),
+            limit=5,
+        )
+        print("Recent records:", len(records.items))
+
+        summary = client.usage_summary(group_by=["model_id"])
+        print("Summary groups:", len(summary.groups))
+except AiplexError as err:
+    print(f"AIPlex error {err.code}: {err}")
+    raise
+```
+
+</TabItem>
+</Tabs>
+
+<details>
+<summary>Examples directory & REST API fallback</summary>
+
+- End-to-end runnable scripts live in `examples/sdk-typescript/` and `examples/sdk-python/`.
+- Every SDK method maps 1:1 to the JSON REST endpoints documented in [REST API overview](../api/overview.md).
+
+</details>

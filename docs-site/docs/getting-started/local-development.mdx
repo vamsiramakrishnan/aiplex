@@ -1,0 +1,109 @@
+---
+id: local-development
+title: 5-minute quickstart
+sidebar_label: 5-minute quickstart
+description: Start the local mock stack with aiplex dev, send a managed model call, inspect your usage record, and explore the web Console.
+---
+
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
+<div className="guide-meta">
+  <span className="guide-meta__item"><strong>Time</strong> 5 min</span>
+  <span className="guide-meta__item"><strong>Prerequisites</strong> <code>aiplex</code> binary installed</span>
+  <span className="guide-meta__item"><strong>Cloud account</strong> None required</span>
+</div>
+
+Run a full AIPlex stack on `127.0.0.1` in memory—complete with mock OpenAI/Anthropic/Gemini model endpoints, mock MCP tools, a mock A2A agent, and the web Console—without creating a cloud account or pasting an API key.
+
+## Step 1: Start the local stack
+
+<Tabs groupId="dev-mode">
+<TabItem value="detach" label="Background (recommended)" default>
+
+```bash
+aiplex dev --detach
+aiplex dev status
+eval "$(aiplex dev env)"
+```
+
+`--detach` runs the local stack in the background, creates a temporary CLI context named `local`, and points your shell at `127.0.0.1` via `AIPLEX_URL` and `AIPLEX_TOKEN`.
+
+</TabItem>
+<TabItem value="foreground" label="Foreground (watch logs)">
+
+```bash
+aiplex dev
+```
+
+Leave that terminal running and open a second terminal for the commands below (`eval "$(aiplex dev env)"`). Press `Ctrl+C` when finished.
+
+</TabItem>
+<TabItem value="quota" label="With shared USD budgets">
+
+```bash
+aiplex dev --quota-tariff --detach
+eval "$(aiplex dev env)"
+```
+
+Seeds placeholder tariffs and a shared daily USD budget (`dev-team-daily`) across models, MCP tools, and A2A agent calls so you can see reserve/settle enforcement right away.
+
+</TabItem>
+</Tabs>
+
+<details>
+<summary>What <code>aiplex dev</code> seeds for you automatically</summary>
+
+- **Signed-in identity:** `developer@localhost` with the `admin` role (`aiplex dev token` mints non-admin test tokens like `bob@localhost` so you can test role boundaries).
+- **Team access point:** `local`, exposing four deterministic mock models (`mock-gpt`, `mock-responses`, `mock-claude`, `mock-gemini` + failover alias `mock-gpt-ha`), two MCP servers (`local-tools` and key-protected `local-tools-keyed`), and agent `local-agent`.
+- **Sample shared registry & safety rules:** shared skill `dev-repo-audit`, shared agent `dev-local-assistant`, audit-mode access policy `dev-audit-destructive-tools`, and ClientPlex registration `dev-cli`.
+
+</details>
+
+## Step 2: Send a managed request & verify the ledger
+
+```bash
+aiplex dev try
+```
+
+`aiplex dev try` sends one managed model request through the `local` access point, prints the response and its unique `X-Aiplex-Request-Id`, and queries the usage ledger to confirm tokens and timing were recorded.
+
+You can inspect recent calls or test a second mock workflow at any time:
+
+```bash
+aiplex usage records --since 1h -o wide
+```
+
+![AIPlex Console Overview showing live access points, callers, and request volume](/img/console/overview.webp)
+
+## Step 3: Open the web Console or connect a real tool
+
+- **Open the web Console:** run `aiplex dev status` to see the Console URL (by default `http://127.0.0.1:9090`), or start with `--open`. _(Available whenever the binary embeds static Console assets; prebuilt releases and `make console && make build` include it.)_
+- **Connect Claude Code, Codex, Gemini CLI, Antigravity, or Branchyard:** run `aiplex connect local --client claude-code --write --dry-run` (or follow [Connect your coding tool](./connect-client.mdx)).
+
+## Clean up when you’re done
+
+```bash
+aiplex dev stop
+```
+
+Stopping `aiplex dev` shuts down the local API and mock runtimes and restores your previous CLI context.
+
+<details>
+<summary>Keep state across restarts, use a real provider key, or export OpenTelemetry traces</summary>
+
+| Task | Command | Notes |
+| --- | --- | --- |
+| Persist resources & usage ledger in SQLite WAL | `aiplex dev --persist` | Keeps state in `~/.aiplex/` across restarts. |
+| Point `aiplex dev` at a real upstream provider | `aiplex dev --provider anthropic --api-key-env ANTHROPIC_API_KEY` | Reads the key from your env variable at startup; never written to disk or printed. |
+| Export traces & metrics to Jaeger / OTLP | `aiplex dev --otel http://127.0.0.1:4318` | Exports OTLP/HTTP traces and metrics while keeping prompts redacted. |
+| Call the local OpenAI endpoint directly with `curl` | `curl -sS "$OPENAI_BASE_URL/chat/completions" -H "Authorization: Bearer $AIPLEX_TOKEN" -H 'Content-Type: application/json' -d '{"model":"mock-gpt","messages":[{"role":"user","content":"hello"}]}'` | Requires `eval "$(aiplex dev env)"` in the current shell. |
+
+</details>
+
+<details>
+<summary>Local vs production behavior: what differs in dev mode</summary>
+
+`aiplex dev` stores state in memory (unless `--persist` is set) and issues local tokens for `developer@localhost`. Production deployments replace the mock upstreams and local token issuer with real OIDC federation ([Sign in with SSO & agent identity](../guides/identity.mdx)), KMS-backed secret references, and managed Postgres/Firestore storage ([Deploy to Google Cloud](./install-platform.md)).
+
+</details>

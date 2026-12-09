@@ -1,42 +1,92 @@
 ---
-title: SkillsPlex
-description: Discover deployed skills and inspect reported invocation history.
+title: Share skills & browse Marketplace
+description: Discover verified skills in the tenant Marketplace, publish immutable SKILL.md bundles, expose skills over SEP-2640 on MCP, and inspect corroborated trust metrics.
 ---
 
-# SkillsPlex
+<div class="guide-meta">
+  <span class="guide-meta__item"><strong>Time</strong> 5 min</span>
+  <span class="guide-meta__item"><strong>Role required</strong> Teammate to discover/share; <code>admin</code> to attest or quarantine</span>
+  <span class="guide-meta__item"><strong>Protocol</strong> SEP-2640 on <code>/ap/&lt;id&gt;/mcp</code> &amp; <code>/ap/&lt;id&gt;/skills</code></span>
+</div>
 
-SkillsPlex exposes deployed skills and records reported invocation history. It publishes skill manifests and capabilities, and keeps attributed audit records.
+Teams rarely want twenty slightly different versions of a repo review or release checklist pasted into separate prompts. AIPlex stores versioned **`SKILL.md` bundles** with SHA-256 content digests, filters visibility by sharing grants and policy, serves them automatically to compatible harnesses, and calculates trust tiers from observed usage.
 
-An invocation report does not execute a skill or prove authorization. The record shows what was reported, not what was enforced.
+## Step 1: Browse the Marketplace
 
-```bash
-aiplex skills servers                     # running SkillsPlex servers
-aiplex skills invocations --limit 20     # recent invocations (default 100, at most 1000)
-aiplex skills record-invocation --help    # record a reported invocation; does not run the skill
-```
-
-Each deployed skill instance serves a manifest at `/skills/{instanceId}/.well-known/skills.json`. Through an access point, exposed skills are listed at `GET /ap/{id}/skills`. SkillsPlex must be enabled in `AIPLEX_MODULES` for these routes.
-
-Read [A2A and Skills discovery and reported history](../library/a2a-skills-audit.md) for the coordinates a record carries and the lifecycle.
-
-## Recording a reported invocation
+Discover sanitized, sharing-authorized skills, tools, agents, and models available to your identity:
 
 ```bash
-aiplex skills record-invocation --agent tutor-agent --instance skills-abc --skill summarize --status failed --error 'upstream timeout'
+aiplex marketplace list --plane skill
+aiplex marketplace list --plane skill --min-trust-tier trusted --query review
+aiplex marketplace list --plane model -o wide
 ```
 
-The command stores what was reported and prints the record's ID and status. It does not run the skill, and the record does not prove that the skill ran, succeeded or was authorized. Neither the CLI nor the API checks that the skill, agent or instance exists.
+Unknown trust scores, distinct caller counts, and group counts always render as `unknown` rather than zero.
 
-`--status` is `success` or `failed`; the CLI refuses any other value before sending anything (exit 2). If you leave `--status` out, no status is sent and the API records the invocation as `success`, whatever happened. The command still works that way for compatibility and says so on stderr. Pass `--status` so the record holds the reported outcome. `-o json` prints the stored record.
+## Step 2: Publish, pull, share & fork `SKILL.md` bundles
 
-## In the Console
+Create and share a skill directory containing `SKILL.md` (and any helper scripts or assets):
 
-![The SkillsPlex Invocations tab: recent invocations reported by agents.](/img/console/skillsplex-invocations.webp)
+```bash
+# Publish initial immutable version 1.0.0 and share with the eng group
+aiplex skills create go-review \
+  --dir ./skills/go-review \
+  --visibility shared \
+  --grant group:eng:read,use \
+  --notes "Initial Go code-review checklist"
 
-Invocations lists what agents reported, under a note that these are reports, not verified calls.
+# Pull an authorized bundle onto disk (verifies canonical SHA-256 digest)
+aiplex skills pull go-review --dir ./downloaded-skills/go-review
 
-![The SkillsPlex Servers tab: two skill servers with their bundle and skills.](/img/console/skillsplex-servers.webp)
+# Publish a new immutable version or fork into your own namespace
+aiplex skills publish go-review --dir ./skills/go-review --version 1.1.0 --notes "Add error-handling checks"
+aiplex skills fork go-review go-review-custom
+```
 
-Servers lists the skill servers deployed through AIPlex. Locally these are recorded instances, not running processes.
+Update visibility or add grants anytime with `aiplex skills share go-review --visibility tenant`.
 
-More screens are in the [Console tour](./console.md#skillsplex). Screenshots come from a local stack with mock upstreams and seeded example data; see [About these screenshots](./console.md#about-these-screenshots).
+## Step 3: Automatic exposure to coding harnesses
+
+When a teammate connects a harness (or Branchyard via `aiplex connect <ap> --client branchyard --with-skills`), skills attached or visible through that access point are exposed automatically:
+
+- **HTTP bundle API:** `/ap/<id>/skills`
+- **SEP-2640 over MCP:** skills accessible on `/ap/<id>/mcp` appear as standard MCP prompt/skill resources for compatible MCP clients.
+
+To inspect running SkillsPlex server instances, run `aiplex skills servers`.
+
+## Step 4: Inspect earned trust & corroborated analytics
+
+Trust tiers advance based on observed evidence (`unverified` → `emerging` → `trusted` → `verified`):
+
+```bash
+# Inspect trust score, Wilson lower bound, and distinct caller groups
+aiplex skills trust go-review
+
+# Compare usage, latency, cost, and version deltas across the Marketplace
+aiplex marketplace analytics --since 7d -o wide
+```
+
+**Admin governance commands:**
+- `aiplex skills attest go-review` — promote an audited version to `verified` (or revoke an attestation)
+- `aiplex skills quarantine <digest>` — block a compromised or broken skill digest immediately
+
+<details>
+<summary>Recording external skill invocations honestly (<code>--status</code> default is <code>unknown</code>)</summary>
+
+When a client or orchestrator reports a skill invocation that ran locally outside the gateway:
+
+```bash
+aiplex skills record-invocation \
+  --skill go-review \
+  --agent my-agent \
+  --status success
+```
+
+Important guarantees:
+- **Recording is not execution:** `record-invocation` logs what the reporter stated; only the reporter's own credential (`reported_by`) is verified.
+- **Omitting `--status` records `unknown` (never `success`):** AIPlex prints a note on stderr when `--status` is omitted so unverified telemetry never inflates trust tiers.
+- **Corroborated vs reported:** `aiplex marketplace analytics` keeps gateway-corroborated pulls/executions separate from self-reported telemetry.
+
+Inspect recorded history with `aiplex skills invocations --agent <id>`. Deep specs: [Marketplace & analytics](../library/marketplace.md) · [A2A & Skills discovery](../library/a2a-skills-audit.md) · [Console tour: SkillsPlex](./console.md#skillsplex)
+
+</details>

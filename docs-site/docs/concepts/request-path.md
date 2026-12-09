@@ -16,7 +16,7 @@ Connect a harness to a team access point for models and tools. The harness runs 
 | Call a tool | `POST /ap/{id}/mcp` with `tools/call` | Resolve the exposed connection and tool, apply tool policy and call the upstream. Tool discovery lists the tools visible to the caller. |
 | Discover skills | `GET /ap/{id}/skills` | List the exposed manifests. Reported skill invocations have a separate audit history. |
 
-For operations covered by [QuotaPlex](../guides/quotaplex.md), the API reserves exposure before dispatch. Trusted terminal evidence settles the attempt. An interrupted call can retain its hold. The [usage ledger](../library/usage-ledger.md) also runs with QuotaPlex disabled. [Order of checks](../library/request-lifecycle.md) · [Execution coverage](../library/quotaplex-execution-coverage.md)
+For operations covered by [QuotaPlex](../guides/quotaplex.mdx), the API reserves exposure before dispatch. Trusted terminal evidence settles the attempt. An interrupted call can retain its hold. The [usage ledger](../library/usage-ledger.md) also runs with QuotaPlex disabled. [Order of checks](../library/request-lifecycle.md) · [Execution coverage](../library/quotaplex-execution-coverage.md)
 
 ## Cluster gateway
 

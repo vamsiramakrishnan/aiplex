@@ -1,36 +1,28 @@
 /*
- * Theme tokens
+ * Theme tokens & progressive-disclosure UX styling
  *
  * brand-tokens.css is copied from brand/tokens/tokens.css by scripts/sync-brand.mjs
  * (run by `npm run build` and `npm start`); it is generated and git-ignored. It
  * defines the --aiplex-* brand variables for light and dark (data-theme). Nothing
- * below retypes a brand hex value: Infima and the page styles are mapped onto
- * the semantic aliases (--aiplex-color-*), which switch with the theme, so this
- * file has no light/dark pairs of its own for brand colours. The only literal colours left are the code-block token colours,
- * which the brand does not define (see --aiplex-code-*).
+ * below retypes a brand hex value: Infima and page styles map onto semantic aliases
+ * (--aiplex-color-*), except --aiplex-code-* syntax tokens tuned for WCAG AA contrast.
  */
 @import url('./brand-tokens.css');
 
 :root {
-  /* Code-block token colours: not brand colours; chosen to pass AA on the Prism
-     code backgrounds (github light, dracula dark). */
   --aiplex-code-comment: #5a6370;
   --aiplex-code-literal: #0a6560;
   --aiplex-code-string: #9d1450;
   --aiplex-code-function: #8f2236;
+  --ifm-navbar-height: 3.75rem;
 }
 
 [data-theme='dark'] {
   --aiplex-code-comment: #9aa7d6;
 }
 
-/*
- * Map the brand tokens onto Infima. `html[data-theme]` outranks Infima's own
- * `html[data-theme=dark]` defaults only by order, so this file must load last.
- * The primary scale is derived from the gate colour with color-mix: lighter
- * steps mix toward white, darker steps toward black.
- */
 html[data-theme] {
+  color-scheme: light dark;
   --ifm-color-primary: var(--aiplex-color-primary);
   --ifm-color-primary-dark: color-mix(in srgb, var(--aiplex-color-primary), black 10%);
   --ifm-color-primary-darker: color-mix(in srgb, var(--aiplex-color-primary), black 18%);
@@ -44,12 +36,16 @@ html[data-theme] {
   --ifm-color-content-secondary: var(--aiplex-color-text-muted);
   --ifm-toc-border-color: var(--aiplex-color-border);
   --ifm-color-emphasis-200: var(--aiplex-color-border);
-  --ifm-navbar-background-color: var(--aiplex-color-bg);
+  --ifm-navbar-background-color: color-mix(in oklab, var(--aiplex-color-bg), transparent 10%);
   --ifm-menu-color-background-active: var(--aiplex-color-primary-subtle);
   --ifm-menu-color-background-hover: var(--aiplex-color-primary-subtle);
-  --ifm-code-font-size: 95%;
+  --ifm-code-font-size: 92%;
   --ifm-font-family-base: var(--aiplex-font-sans);
   --ifm-font-family-monospace: var(--aiplex-font-mono);
+  --ifm-navbar-shadow: none;
+  --ifm-heading-letter-spacing: -0.03em;
+  --ifm-global-radius: 0.5rem;
+  --ifm-pre-border-radius: 0.55rem;
 }
 
 html[data-theme='dark'] {
@@ -63,39 +59,276 @@ html[data-theme='dark'] {
 }
 
 html[data-theme='light'] {
-  --docusaurus-highlighted-code-line-bg: rgba(0, 0, 0, 0.1);
+  --docusaurus-highlighted-code-line-bg: rgba(0, 0, 0, 0.08);
 }
 
-/* The footer follows the theme through the aliases (footer.style is 'light' in docusaurus.config.ts). */
+/* Keep in-page anchors below the sticky navbar. */
+:target,
+.markdown h1[id],
+.markdown h2[id],
+.markdown h3[id],
+.markdown h4[id] {
+  scroll-margin-top: calc(var(--ifm-navbar-height) + 1.25rem);
+}
+
+/* Compact top bar and footer synced with brand surfaces. */
+.navbar {
+  backdrop-filter: blur(8px);
+  border-bottom: 1px solid var(--aiplex-color-border);
+}
+
 html .footer {
   --ifm-footer-background-color: var(--aiplex-color-surface);
   --ifm-footer-color: var(--aiplex-color-text);
   --ifm-footer-title-color: var(--aiplex-color-text);
   --ifm-footer-link-color: var(--aiplex-color-primary);
   --ifm-footer-link-hover-color: var(--aiplex-color-primary-hover);
+  border-top: 1px solid var(--aiplex-color-border);
 }
 
-
-/*
- * Wide tables scroll inside their own box, never the page. Markdown tables are
- * emitted as bare <table> elements, so the table itself becomes the scroller.
- */
-.markdown table {
-  display: block;
-  max-width: 100%;
-  overflow-x: auto;
+.menu__link {
+  line-height: 1.4;
 }
 
-/* Long inline code (routes, env vars) may break instead of widening the page. */
+/* Reading ergonomics: keep prose measure comfortable while tables & cards span full width. */
+.markdown h1,
+.markdown h2 {
+  letter-spacing: var(--ifm-heading-letter-spacing);
+  text-wrap: balance;
+}
+
+.markdown > p,
+.markdown > ul,
+.markdown > ol {
+  max-width: 72ch;
+}
+
 .markdown :not(pre) > code {
   overflow-wrap: anywhere;
+  border: 1px solid var(--aiplex-color-border);
+  background: var(--aiplex-color-surface);
+  padding: 0.1em 0.35em;
+  border-radius: 0.3rem;
 }
 
-/*
- * Code block token colours. The stock Prism themes fall below WCAG AA contrast
- * for several token types (comments, numbers, parameters). Prism applies colours
- * inline, so these overrides need !important.
- */
+/* Wide tables scroll inside their own box, never the page. */
+.markdown table {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+}
+
+.markdown th {
+  text-align: start;
+  background: var(--aiplex-color-surface);
+  color: var(--aiplex-color-text);
+  font-weight: 600;
+}
+
+.markdown th,
+.markdown td {
+  border-color: var(--aiplex-color-border);
+  padding: 0.6rem 0.8rem;
+  vertical-align: top;
+}
+
+.markdown tr:hover td {
+  background: color-mix(in oklab, var(--aiplex-color-surface), transparent 35%);
+}
+
+/* Frame Console screenshots & content images cleanly without touching small inline SVG icons. */
+.markdown img:not([src$='.svg']) {
+  border: 1px solid var(--aiplex-color-border);
+  border-radius: 0.625rem;
+  background: var(--aiplex-color-surface-raised);
+  box-shadow: 0 4px 18px color-mix(in oklab, var(--aiplex-color-text), transparent 92%);
+}
+
+/* Guide header metadata strip: Time · Works on · Requires */
+.guide-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem 0.65rem;
+  margin: 0.75rem 0 1.5rem;
+}
+
+.guide-meta__item {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.45rem;
+  padding: 0.3rem 0.65rem;
+  font-size: 0.84rem;
+  color: var(--aiplex-color-text-muted);
+  background: var(--aiplex-color-surface);
+  border: 1px solid var(--aiplex-color-border);
+  border-radius: 0.5rem;
+}
+
+.guide-meta__item strong {
+  color: var(--aiplex-color-text);
+  font-weight: 600;
+}
+
+/* Progressive disclosure blocks (<details>): override Docusaurus Details defaults cleanly with one centered chevron. */
+.markdown details {
+  border: 1px solid var(--aiplex-color-border);
+  border-radius: 0.55rem;
+  background: var(--aiplex-color-surface);
+  box-shadow: none;
+  margin-block: 1rem 1.25rem;
+  padding: 0;
+}
+
+.markdown details > summary {
+  position: relative;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 0.75rem 1rem !important;
+  margin: 0;
+  font-weight: 600;
+  color: var(--aiplex-color-text);
+  cursor: pointer;
+  user-select: none;
+  border-radius: 0.55rem;
+}
+
+.markdown details > summary::-webkit-details-marker,
+.markdown details > summary::marker {
+  display: none;
+  content: '';
+}
+
+.markdown details > summary:hover {
+  background: color-mix(in oklab, var(--aiplex-color-primary-subtle), transparent 35%);
+}
+
+.markdown details > summary:focus-visible {
+  outline: 2px solid var(--aiplex-color-focus-ring);
+  outline-offset: 2px;
+}
+
+.markdown details > summary::before {
+  position: static !important;
+  inset: auto !important;
+  content: '' !important;
+  display: inline-block;
+  inline-size: 0.48rem;
+  block-size: 0.48rem;
+  margin: 0 !important;
+  flex-shrink: 0;
+  border: 0 !important;
+  border-inline-end: 2px solid currentColor !important;
+  border-block-end: 2px solid currentColor !important;
+  transform: rotate(-45deg) !important;
+  transform-origin: center !important;
+}
+
+.markdown details[open] > summary {
+  border-bottom: 1px solid var(--aiplex-color-border);
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.markdown details[open] > summary::before {
+  transform: rotate(45deg) !important;
+}
+
+.markdown details [class*='collapsibleContent'] {
+  border-top: 0 !important;
+  margin-top: 0 !important;
+  padding-top: 0 !important;
+}
+
+.markdown details > :not(summary) {
+  padding-inline: 1rem;
+}
+
+.markdown details > :nth-child(2) {
+  margin-top: 0.85rem;
+}
+
+.markdown details > :last-child {
+  margin-bottom: 0.95rem;
+}
+
+.markdown details::details-content {
+  interpolate-size: allow-keywords;
+  overflow: clip;
+  contain: layout;
+}
+
+.markdown details:not([open])::details-content {
+  block-size: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .markdown details > summary::before {
+    transition: transform 0.2s ease;
+  }
+
+  .markdown details::details-content {
+    transition: block-size, content-visibility, display;
+    transition-duration: 0.24s;
+    transition-timing-function: ease-in-out;
+    transition-behavior: allow-discrete;
+  }
+}
+
+/* Docusaurus Tabs: single-row scrollable header, color + underline shape for WCAG 1.4.1. */
+.tabs {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--aiplex-color-border);
+  gap: 0.25rem;
+}
+
+.tabs__item {
+  flex: none;
+  border-radius: 0.35rem 0.35rem 0 0;
+  border-bottom: 2.5px solid transparent;
+  padding: 0.55rem 0.9rem;
+  font-size: 0.92rem;
+  color: var(--aiplex-color-text-muted);
+}
+
+.tabs__item:hover {
+  background: var(--aiplex-color-surface);
+  color: var(--aiplex-color-text);
+}
+
+.tabs__item--active {
+  color: var(--aiplex-color-primary);
+  border-bottom-color: var(--aiplex-color-primary);
+}
+
+/* Admonitions mapped onto brand semantic status tokens. */
+.alert--info {
+  --ifm-alert-background-color: var(--aiplex-color-primary-subtle);
+  --ifm-alert-border-color: var(--aiplex-color-primary);
+}
+
+.alert--success,
+.alert--tip {
+  --ifm-alert-background-color: var(--aiplex-color-status-ok-bg);
+  --ifm-alert-border-color: var(--aiplex-color-status-ok-fg);
+}
+
+.alert--warning {
+  --ifm-alert-background-color: var(--aiplex-color-status-warning-bg);
+  --ifm-alert-border-color: var(--aiplex-color-status-warning-fg);
+}
+
+.alert--danger {
+  --ifm-alert-background-color: var(--aiplex-color-status-denied-bg);
+  --ifm-alert-border-color: var(--aiplex-color-status-denied-fg);
+}
+
+/* Code block token colours tuned for WCAG AA contrast. */
 [data-theme='light'] .token.comment,
 [data-theme='light'] .token.prolog,
 [data-theme='light'] .token.doctype,
@@ -134,31 +367,25 @@ html .footer {
   color: var(--aiplex-code-comment) !important;
 }
 
-/* Keep the reading surface consistent with the guides on the home page. */
-html[data-theme] {
-  --ifm-navbar-shadow: none;
-  --ifm-heading-letter-spacing: -0.03em;
-}
+/* Preserve borders, focus indicators and active markers under Windows High Contrast Mode. */
+@media (forced-colors: active) {
+  .markdown img:not([src$='.svg']) {
+    box-shadow: none;
+    border-color: CanvasText;
+  }
 
-.navbar, .footer {
-  border-color: var(--aiplex-color-border);
-  border-style: solid;
-  border-width: 0 0 1px;
-}
+  .markdown details,
+  .guide-meta__item {
+    border-color: CanvasText;
+  }
 
-.footer {
-  border-width: 1px 0 0;
-}
+  .tabs__item--active {
+    border-bottom: 3px solid Highlight;
+  }
 
-.markdown h1, .markdown h2 {
-  letter-spacing: var(--ifm-heading-letter-spacing);
-  text-wrap: balance;
-}
-
-.menu__link {
-  line-height: 1.4;
-}
-
-.markdown th {
-  text-align: start;
+  a:focus-visible,
+  button:focus-visible,
+  summary:focus-visible {
+    outline: 2px solid Highlight;
+  }
 }

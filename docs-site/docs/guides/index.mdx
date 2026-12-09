@@ -1,0 +1,134 @@
+---
+id: index
+title: User guides
+sidebar_label: Guides overview
+description: Task-focused guides for creating team access points, routing models, governing MCP tools, sharing skills and agents, enforcing budgets, and configuring SSO.
+---
+
+import {JourneyCards} from '@site/src/components/JourneyCards';
+
+export const connectAndRoute = [
+  {
+    eyebrow: 'Start here for teams',
+    title: 'Create a team access point',
+    description:
+      'Put your team’s models, tools, and skills behind one /ap/<id> URL, restrict which groups enter, and check effective caller permissions.',
+    to: '/docs/guides/access-points',
+    icon: 'access-point',
+  },
+  {
+    eyebrow: 'Models & fallback',
+    title: 'Connect models & failover routing',
+    description:
+      'Wire OpenAI, Anthropic, Gemini, Business AI Code, or local Ollama/vLLM surfaces with weighted failover, cache affinity, and cost tracking.',
+    to: '/docs/guides/llmplex',
+    icon: 'llmplex',
+  },
+  {
+    eyebrow: 'Tools & guardrails',
+    title: 'Connect MCP tools & pin schemas',
+    description:
+      'Import or add remote MCP servers, enforce CEL tool policies with dry runs, pin SHA-256 tool schemas against drift, and enable per-user OAuth.',
+    to: '/docs/guides/mcplex',
+    icon: 'mcplex',
+  },
+  {
+    eyebrow: 'Workstations & harnesses',
+    title: 'Harness onboarding & Branchyard',
+    description:
+      'Choose between quick local connect writes, tracked ClientPlex registrations, Branchyard multi-agent workflows, and org topologies.',
+    to: '/docs/guides/clientplex',
+    icon: 'clientplex',
+  },
+];
+
+export const shareAndDiscover = [
+  {
+    eyebrow: 'Skills & Marketplace',
+    title: 'Share skills & browse Marketplace',
+    description:
+      'Discover policy-filtered skills, publish immutable SKILL.md bundles, pull or fork verified bundles, and read corroborated usage analytics.',
+    to: '/docs/guides/skillsplex',
+    icon: 'skillsplex',
+  },
+  {
+    eyebrow: 'Agents & A2A',
+    title: 'Connect & invoke AI agents',
+    description:
+      'Call cloud agents behind stable connections, publish reusable shared agents, discover A2A agent cards, and audit reported delegations.',
+    to: '/docs/guides/a2aplex',
+    icon: 'a2aplex',
+  },
+];
+
+export const controlSpendAndSafety = [
+  {
+    eyebrow: 'Spend & limits',
+    title: 'Set budgets & track spend',
+    description:
+      'Cap team monthly USD, per-user rolling windows, or request counts across model, tool, and agent calls with clear unknown-cost handling.',
+    to: '/docs/guides/quotaplex',
+    icon: 'quotaplex',
+  },
+  {
+    eyebrow: 'Policies & redaction',
+    title: 'Access policies, hooks & redaction',
+    description:
+      'Restrict frontier models by group, preview effective permissions, redact PII before prompts leave, and explain any request decision by ID.',
+    to: '/docs/guides/policies-and-safety',
+    icon: 'usage',
+  },
+  {
+    eyebrow: 'SSO & workloads',
+    title: 'Sign in with SSO & agent identity',
+    description:
+      'Configure Google Workspace, Entra ID, Okta, or IAP for teammates and secretless OIDC/IAM federation for workloads and agents.',
+    to: '/docs/guides/identity',
+    icon: 'identity',
+  },
+];
+
+export const monitorAndInspect = [
+  {
+    eyebrow: 'Telemetry & exports',
+    title: 'Monitor, audit & alerts',
+    description:
+      'Query usage ledgers separately from OTLP harness telemetry, export tamper-checked SIEM NDJSON, wire alerts, and run aiplex mcp serve.',
+    to: '/docs/guides/observability-and-audit',
+    icon: 'usage',
+  },
+  {
+    eyebrow: 'Visual tour',
+    title: 'Console tour',
+    description:
+      'Explore screenshots of the built-in web Console for access points, budgets, tool dry runs, skills, agents, and audit logs.',
+    to: '/docs/guides/console',
+    icon: 'access-point',
+  },
+  {
+    eyebrow: 'Long-running tasks',
+    title: 'Inspect durable runs',
+    description:
+      'Review multi-step orchestration runs, queued approvals, artifacts, and child execution history.',
+    to: '/docs/guides/runs',
+    icon: 'agent',
+  },
+];
+
+Every guide below walks through one job end to end using `aiplex` CLI commands and the web Console. New to AIPlex? Start with the [5-minute quickstart](../getting-started/local-development.mdx) first.
+
+## Connect & route
+
+<JourneyCards items={connectAndRoute} columns={2} ariaLabel="Connect and route guides" />
+
+## Share & discover
+
+<JourneyCards items={shareAndDiscover} columns={2} ariaLabel="Share and discover guides" />
+
+## Control spend & safety
+
+<JourneyCards items={controlSpendAndSafety} columns={2} ariaLabel="Control spend and safety guides" />
+
+## Monitor & inspect
+
+<JourneyCards items={monitorAndInspect} columns={2} ariaLabel="Monitor and inspect guides" />

@@ -1,0 +1,181 @@
+.card {
+  border: 1px solid var(--aiplex-color-border);
+  border-radius: 0.625rem;
+  background: var(--aiplex-color-surface-raised);
+  overflow: hidden;
+  min-width: 0;
+}
+
+.cardHeader {
+  padding: 0 0.75rem;
+  background: var(--aiplex-color-surface);
+  border-bottom: 1px solid var(--aiplex-color-border);
+}
+
+.tablist {
+  display: flex;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  gap: 0.25rem;
+  scrollbar-width: thin;
+}
+
+.tab {
+  position: relative;
+  flex: none;
+  padding: 0.72rem 0.9rem;
+  border: 0;
+  background: transparent;
+  color: var(--aiplex-color-text-muted);
+  font-family: var(--aiplex-font-sans);
+  font-size: 0.9rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.tab:hover {
+  color: var(--aiplex-color-text);
+}
+
+.tab:focus-visible {
+  outline: 2px solid var(--aiplex-color-focus-ring);
+  outline-offset: -2px;
+}
+
+.tab[aria-selected='true'] {
+  color: var(--aiplex-color-primary);
+}
+
+.tab[aria-selected='true']::after {
+  content: '';
+  position: absolute;
+  inset: auto 0 0;
+  border-block-end: 3px solid var(--aiplex-color-primary);
+}
+
+.panelInner {
+  padding: 1rem;
+}
+
+.panelInner > div {
+  margin-bottom: 0.65rem;
+}
+
+.panelNote {
+  margin: 0;
+  font-size: 0.88rem;
+  line-height: 1.5;
+  color: var(--aiplex-color-text-muted);
+}
+
+.workflowGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+  gap: 1.5rem;
+  padding: 1.25rem;
+  align-items: start;
+}
+
+.workflowCopy {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+.panelTitle {
+  margin: 0;
+  font-size: 1.25rem;
+  letter-spacing: -0.025em;
+  line-height: 1.25;
+}
+
+.panelSummary {
+  margin: 0;
+  font-size: 0.96rem;
+  line-height: 1.55;
+  color: var(--aiplex-color-text-muted);
+}
+
+.outcomeBox {
+  padding: 0.8rem 0.95rem;
+  border-left: 3px solid var(--aiplex-color-primary);
+  border-radius: 0 0.4rem 0.4rem 0;
+  background: var(--aiplex-color-surface);
+  font-size: 0.9rem;
+}
+
+.outcomeBox strong {
+  display: block;
+  margin-bottom: 0.25rem;
+  font-size: 0.78rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--aiplex-color-primary);
+}
+
+.outcomeBox p {
+  margin: 0;
+  color: var(--aiplex-color-text);
+  line-height: 1.45;
+}
+
+.workflowCode {
+  min-width: 0;
+}
+
+.workflowCode > div {
+  margin: 0;
+}
+
+.inlineLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-weight: 600;
+  font-size: 0.95rem;
+}
+
+.screenshotFrame {
+  border: 1px solid var(--aiplex-color-border);
+  border-radius: 0.5rem;
+  overflow: hidden;
+  background: var(--aiplex-color-surface);
+}
+
+.screenshot {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 34rem;
+  object-fit: cover;
+  object-position: top;
+}
+
+.consoleFooter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem 1.25rem;
+  padding-top: 0.85rem;
+}
+
+@media (max-width: 860px) {
+  .workflowGrid {
+    grid-template-columns: 1fr;
+    gap: 1rem;
+  }
+}
+
+@media (forced-colors: active) {
+  .card,
+  .screenshotFrame {
+    border-color: CanvasText;
+  }
+
+  .tab[aria-selected='true']::after {
+    border-block-end-color: Highlight;
+  }
+}

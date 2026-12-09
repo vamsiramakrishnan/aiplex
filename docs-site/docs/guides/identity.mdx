@@ -1,0 +1,131 @@
+---
+id: identity
+title: Sign in with SSO & agent identity
+sidebar_label: SSO & agent identity
+description: Connect Google Workspace, Entra ID, Okta, or Google Cloud IAP for teammates, map groups to roles, configure secretless agent OIDC federation, and run delegated PKCE flows.
+---
+
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
+<div className="guide-meta">
+  <span className="guide-meta__item"><strong>Time</strong> 10 min</span>
+  <span className="guide-meta__item"><strong>Role required</strong> <code>admin</code> for SSO/IAM/federation</span>
+  <span className="guide-meta__item"><strong>Signing algorithms</strong> RS256, ES256 (incl. IAP), ES384 &amp; EdDSA</span>
+</div>
+
+AIPlex separates human sign-in (**user identity providers**) from non-human workload authentication (**agent identity federation**) so laptops use SSO sessions while CI jobs, services, and orchestrators authenticate with cloud OIDC tokens instead of long-lived API keys.
+
+## Step 1: Connect corporate SSO for teammates
+
+Inspect built-in presets, preview the setup plan, and apply your identity provider configuration:
+
+<Tabs groupId="sso-provider">
+<TabItem value="google-workspace" label="Google Workspace" default>
+
+```bash
+aiplex identity user-providers presets
+aiplex identity user-providers apply -f google-workspace.yaml
+aiplex identity user-providers plan google-workspace
+```
+
+Directly validates Google Workspace OIDC tokens (`RS256` / `ES256`) and directory group claims without requiring GCP Workforce Identity Federation.
+
+</TabItem>
+<TabItem value="entra" label="Microsoft Entra ID">
+
+```bash
+aiplex identity user-providers apply -f entra.yaml
+aiplex identity user-providers plan entra
+```
+
+Pins issuer, audience, subject claim, and Entra group claims so group names can be used directly in access points, access policies, and budgets.
+
+</TabItem>
+<TabItem value="okta" label="Okta / Generic OIDC">
+
+```bash
+aiplex identity user-providers apply -f okta.yaml
+aiplex identity user-providers verify --token-file sample-id-token.txt
+```
+
+Works with Okta or any standard OIDC provider (`RS256`, `ES256`, `ES384`, `EdDSA`). Dry-run sample tokens with `verify` before switching teams over.
+
+</TabItem>
+<TabItem value="iap" label="Google Cloud IAP">
+
+Deploy AIPlex behind Google Cloud Identity-Aware Proxy (IAP) via `aiplex envoylite render --iap --iap-audience <audience>`. AIPlex natively verifies `ES256` IAP JWT assertions at the gateway edge.
+
+</TabItem>
+</Tabs>
+
+## Step 2: Map corporate groups to AIPlex roles
+
+Map identity-provider groups to `admin`, `deployer`, `viewer`, or `agent` roles using revision-checked role bindings:
+
+```bash
+aiplex iam roles
+aiplex iam role-bindings apply -f eng-admins.yaml
+aiplex iam role-bindings list
+```
+
+See [Access policies, hooks & redaction](./policies-and-safety.mdx) to restrict specific models or tools by `--group` and `--group-provider`.
+
+## Step 3: Secretless OIDC federation for agents & workloads
+
+Register an OAuth agent client, define its maximum permitted scope ceiling, and bind external workload identities without storing long-lived client secrets:
+
+<Tabs groupId="workload-fed">
+<TabItem value="github" label="GitHub Actions" default>
+
+```bash
+# 1. Register the logical agent and its scope ceiling
+aiplex agents register ci-bot \
+  --name "CI Release Bot" \
+  --auth client_credentials \
+  --scopes llm:model:gemini-2.5-flash,mcp:tools:search
+
+# 2. List cloud/workload identity presets and bind GitHub OIDC claims
+aiplex agents identity presets
+aiplex agents identity bind ci-bot -f github-actions-oidc.yaml
+```
+
+</TabItem>
+<TabItem value="aws" label="AWS IAM / EKS">
+
+Bind AWS IAM / STS IRSA OIDC issuers or AWS workload governance presets so EKS pods and EC2 workloads exchange native cloud assertions for scoped AIPlex tokens.
+
+</TabItem>
+<TabItem value="azure" label="Azure / Entra Workload">
+
+Bind Microsoft Entra Workload ID / Managed Identity issuers with issuer + subject matching so Azure services run without client secrets.
+
+</TabItem>
+<TabItem value="branchyard" label="Branchyard (EdDSA)">
+
+Pair multi-tenant Branchyard orchestrators via EdDSA workload keys (`--auth turn-token --audience <url>`) or automatically bootstrap federation across tenants with `aiplex org render-branchyard` ([Harness onboarding & Branchyard](./clientplex.md)).
+
+</TabItem>
+</Tabs>
+
+![Identity configuration screen in AIPlex Console showing agent registrations and external bindings](/img/console/agents.webp)
+
+## Step 4: Delegated user PKCE profiles (for CLI & local sessions)
+
+Check discovery endpoints or complete interactive browser PKCE authorization for a delegated profile:
+
+```bash
+aiplex identity discover
+aiplex identity oauth-profiles list
+aiplex identity authorize google-ws
+aiplex identity status google-ws
+```
+
+<details>
+<summary>Group cache invalidation, strict issuer qualification & deep specs</summary>
+
+- **Force group re-sync for a user:** run `aiplex identity user-providers invalidate-membership` (`admin`) when directory group changes must take effect immediately on their next request.
+- **Multi-IdP isolation:** once multiple identity providers or federation rules are active, role bindings, access policies, and budgets qualify groups with both source (`--group-provider`) and group ID so two directories with the same group name (`eng`) never collide.
+- **Deep specs:** [IdentityPlex](../library/identityplex.md) · [User identity federation](../library/user-identity-federation.md) · [Agent identity federation](../library/agent-identity-federation.md) · [Authoritative membership](../library/membership-authority.md) · [Identity concepts](../concepts/identity.md)
+
+</details>

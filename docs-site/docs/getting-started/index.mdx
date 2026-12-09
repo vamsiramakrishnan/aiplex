@@ -1,0 +1,120 @@
+---
+id: index
+title: Install & choose your starting environment
+sidebar_label: Install & choose a path
+description: Install the aiplex CLI via Homebrew, install script, package managers, containers, or source, then choose local mock, Docker emulators, or cloud deployment.
+---
+
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+import {JourneyCards} from '@site/src/components/JourneyCards';
+
+export const nextEnvironmentCards = [
+  {
+    eyebrow: 'Recommended first step',
+    title: '5-minute local quickstart',
+    description:
+      'Run the full mock stack in one terminal (aiplex dev), try a managed model request, and open the web Console with zero cloud accounts.',
+    to: '/docs/getting-started/local-development',
+    icon: 'llmplex',
+    meta: 'No API keys needed',
+  },
+  {
+    eyebrow: 'Connect a harness',
+    title: 'Connect your coding tool',
+    description:
+      'Write safe, diff-reviewed settings for Claude Code, Codex CLI, Gemini CLI, Antigravity, or Branchyard and wire OTLP telemetry.',
+    to: '/docs/getting-started/connect-client',
+    icon: 'clientplex',
+    meta: '5 supported clients',
+  },
+  {
+    eyebrow: 'Full emulator stack',
+    title: 'Run local emulators (Docker)',
+    description:
+      'Test Postgres, Redis, and mock identity & upstream servers locally via Docker Compose.',
+    to: '/docs/getting-started/docker-stack',
+    icon: 'quotaplex',
+    meta: 'Postgres + Redis',
+  },
+  {
+    eyebrow: 'Team / cloud setup',
+    title: 'Deploy to Google Cloud',
+    description:
+      'Check prerequisites and roll out AIPlex on Cloud Run or GKE with aiplex platform apply.',
+    to: '/docs/getting-started/install-platform',
+    icon: 'identity',
+    meta: 'Cloud Run or GKE',
+  },
+];
+
+## 1. Install `aiplex`
+
+One static binary (`aiplex`) gives you the client CLI, local dev server, MCP stdio server, and deployment commands. Verify with `aiplex version` after installing.
+
+<Tabs groupId="install-method">
+<TabItem value="homebrew" label="Homebrew (macOS & Linux)" default>
+
+```bash
+brew install vamsiramakrishnan/tap/aiplex
+aiplex version
+```
+
+Updates arrive through the official tap (`brew upgrade aiplex`).
+
+</TabItem>
+<TabItem value="script" label="Shell install script">
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/vamsiramakrishnan/aiplex/main/install.sh | bash
+aiplex version
+```
+
+Works on macOS, Linux, and Git Bash on Windows. Verifies archive checksums against the GitHub Release before installing to `~/.local/bin` or `/usr/local/bin`.
+
+</TabItem>
+<TabItem value="packages" label="Packages & Containers">
+
+Download `.deb`, `.rpm`, or `.apk` packages from the [GitHub Releases](https://github.com/vamsiramakrishnan/aiplex/releases) page, or pull multi-arch container images:
+
+```bash
+docker pull ghcr.io/vamsiramakrishnan/aiplex:latest
+```
+
+Images include the Go API server and embedded web Console.
+
+</TabItem>
+<TabItem value="source" label="Build from source">
+
+Requires **Go 1.25+** and **Make** (plus **Node.js 22+** if you also want the embedded web Console UI):
+
+```bash
+git clone https://github.com/vamsiramakrishnan/aiplex.git
+cd aiplex
+make console && make build
+./bin/aiplex version
+```
+
+If you skip `make console`, `./bin/aiplex` builds cleanly for CLI and headless API use without static Console assets.
+
+</TabItem>
+</Tabs>
+
+## 2. Pick where you want to run
+
+<JourneyCards items={nextEnvironmentCards} columns={2} ariaLabel="Deployment environments" />
+
+<details>
+<summary>Connecting to an existing remote AIPlex server instead?</summary>
+
+If your team already runs AIPlex, skip `aiplex dev` and save a context pointing at your team’s server:
+
+```bash
+aiplex config set-context prod --url https://aiplex.example.com
+aiplex login --context prod
+aiplex whoami
+```
+
+`aiplex login` opens your browser for SSO/PKCE sign-in and caches a short-lived user session (never paste raw tokens into chat or config files). Next, jump straight to [Connect your coding tool](./connect-client.mdx).
+
+</details>

@@ -1,115 +1,133 @@
-import {Fragment, type ReactNode} from 'react';
+import type {ReactNode} from 'react';
 import Link from '@docusaurus/Link';
 import Layout from '@theme/Layout';
-import CodeBlock from '@theme/CodeBlock';
 import Heading from '@theme/Heading';
-import McpIcon from '@site/src/brand/icons/mcplex.svg';
-import A2aIcon from '@site/src/brand/icons/a2aplex.svg';
-import LlmIcon from '@site/src/brand/icons/llmplex.svg';
-import ClientIcon from '@site/src/brand/icons/clientplex.svg';
+import {JourneyCards, type JourneyCardItem} from '@site/src/components/JourneyCards';
+import {
+  ConsolePreview,
+  InstallSnippet,
+  WorkflowShowcase,
+} from '@site/src/components/HomeShowcase';
 import styles from './index.module.css';
 
-const journeys = [
+const HERO_GOALS: JourneyCardItem[] = [
   {
-    name: 'Agents',
-    module: 'A2APlex',
-    guide: '/docs/guides/a2aplex',
-    Icon: A2aIcon,
-    detail: 'Publish an A2A agent or invoke a connected cloud agent.',
-    operation: 'POST /api/v1/a2a/connections/{id}/invoke',
+    icon: 'clientplex',
+    eyebrow: 'Developers',
+    title: 'Connect a coding tool',
+    description:
+      'Wire Claude Code, Codex, Gemini CLI, Antigravity, or Branchyard cleanly with dry-run previews and automatic backups.',
+    to: '/docs/getting-started/connect-client',
+    meta: 'aiplex connect --write',
   },
   {
-    name: 'Models',
-    module: 'LLMPlex',
-    guide: '/docs/guides/llmplex',
-    Icon: LlmIcon,
-    detail: 'Expose a model through its native API and see the usage the provider reports.',
-    operation: 'POST /ap/{id}/v1/responses',
+    icon: 'access-point',
+    eyebrow: 'Team leads',
+    title: 'Publish team models & tools',
+    description:
+      'Put one stable access point in front of model surfaces, MCP tool servers, shared skills, and agents.',
+    to: '/docs/guides/access-points',
+    meta: 'aiplex access-points create',
   },
   {
-    name: 'Tools',
-    module: 'MCPlex',
-    guide: '/docs/guides/mcplex',
-    Icon: McpIcon,
-    detail: 'Connect an MCP server and choose which tools each caller can use.',
-    operation: 'POST /ap/{id}/mcp',
+    icon: 'quotaplex',
+    eyebrow: 'Spend & safety',
+    title: 'Cap spend & enforce policy',
+    description:
+      'Share USD or request budgets across models and tools, restrict frontier models by group, and redact PII before dispatch.',
+    to: '/docs/guides/quotaplex',
+    meta: 'aiplex budgets & policies',
   },
   {
-    name: 'Harnesses',
-    module: 'ClientPlex',
-    guide: '/docs/guides/clientplex',
-    Icon: ClientIcon,
-    detail: 'Configure Codex, Claude Code or Gemini CLI to use your models and tools.',
-    operation: 'aiplex connect local --client codex',
+    icon: 'identity',
+    eyebrow: 'IT & security',
+    title: 'Roll out SSO & managed laptops',
+    description:
+      'Authenticate engineers via Google Workspace, Entra, or Okta and export zero-secret Jamf, Intune, or Chrome MDM bundles.',
+    to: '/docs/guides/identity',
+    meta: 'aiplex identity & mdm',
   },
 ];
-
-function ProductGuides(): ReactNode {
-  return (
-    <nav aria-label="Product guides">
-      <ul className={styles.journeys}>
-        {journeys.map(({name, module, guide, Icon, detail, operation}) => (
-          <li key={name}>
-            <Link to={guide} className={styles.journey}>
-              <span className={styles.module}>
-                <Icon aria-hidden="true" focusable="false" />
-                {module}
-              </span>
-              <span className={styles.label}>{name}<span aria-hidden="true">→</span></span>
-              <span className={styles.detail}>{detail}</span>
-              <code className={styles.operation}>
-                {operation.split('/').map((part, index) => (
-                  <Fragment key={index}>{index > 0 && <>/<wbr /></>}{part}</Fragment>
-                ))}
-              </code>
-            </Link>
-          </li>
-        ))}
-      </ul>
-    </nav>
-  );
-}
 
 export default function Home(): ReactNode {
   return (
     <Layout
-      title="A control plane for agents, models, tools and harnesses"
-      description="Publish agents, route model calls, connect MCP tools and configure coding harnesses. Share identity, policy and budgets across supported operations.">
+      title="One control plane for your team's AI tools, models, and budgets"
+      description="Connect Claude Code, Codex, Gemini CLI, MCP servers, and models through one stable access point with SSO, shared budgets, hooks, and audit trails."
+    >
       <main className={styles.home}>
-        <header className={styles.hero}>
-          <Heading as="h1">Connect agents, models, tools and harnesses.</Heading>
-          <div className={styles.intro}>
-            <p>Choose who can invoke an agent, which provider serves a model and which
-              tools a coding harness can reach. Trace managed calls back to their callers.</p>
+        <section className={styles.hero} aria-labelledby="hero-title">
+          <div className={styles.heroCopy}>
+            <span className={styles.eyebrow}>Open source · Apache 2.0</span>
+            <Heading as="h1" id="hero-title">
+              One control plane for your team’s AI tools, models, and budgets.
+            </Heading>
+            <p className={styles.subtitle}>
+              Give engineers one URL for OpenAI, Anthropic, Gemini, MCP tools, shared skills, and
+              agents. Sign in with your corporate IdP, set shared spend caps, block sensitive data,
+              and trace every call without writing raw keys onto developer laptops.
+            </p>
             <div className={styles.actions}>
-              <Link className={styles.primary} to="/docs/getting-started/local-development">Run locally</Link>
-              <Link to="/docs/concepts/request-path">Follow a request <span aria-hidden="true">→</span></Link>
+              <Link className={styles.primary} to="/docs/getting-started/local-development">
+                5-minute quickstart
+              </Link>
+              <Link className={styles.secondary} to="/docs/getting-started/connect-client">
+                Connect your coding tool <span aria-hidden="true">→</span>
+              </Link>
             </div>
           </div>
-        </header>
 
-        <ProductGuides />
-
-        <section className={styles.budget}>
-          <div>
-            <Heading as="h2">One budget for models and tools.</Heading>
-            <p>Spend a USD 0.003 allowance on one mock model call and one MCP tool call.
-              AIPlex blocks the next tool call. Run from a built checkout with Python 3 and curl.
-              If a local stack is running, stop it first with <code>bin/aiplex dev stop</code>.</p>
-            <Link to="/docs/guides/quotaplex">QuotaPlex walkthrough <span aria-hidden="true">→</span></Link>
-          </div>
-          <div className={styles.commands}>
-            <CodeBlock title="From the repository root" language="bash">
-              {'export PATH="$PWD/bin:$PATH"\naiplex dev --quota-tariff --detach\nbash examples/budgets/shared-spend.sh\naiplex dev stop'}
-            </CodeBlock>
+          <div className={styles.heroInstall}>
+            <InstallSnippet />
           </div>
         </section>
-        <nav className={styles.shortcuts} aria-label="Operator guides">
-          <Link to="/docs/library/model-providers">Add a provider</Link>
-          <Link to="/docs/library/agent-identity-federation">Federate agent identity</Link>
-          <Link to="/docs/library/usage-ledger">Inspect usage</Link>
-          <Link to="/docs/library/quotaplex-execution-coverage">Check quota coverage</Link>
-          <Link to="/docs/guides/skillsplex">Discover skills</Link>
+
+        <section className={styles.section} aria-labelledby="goals-heading">
+          <div className={styles.sectionHeader}>
+            <Heading as="h2" id="goals-heading">
+              Start with your goal
+            </Heading>
+            <p>
+              Pick the workflow you need first. Every guide begins with working steps and tucks
+              advanced flags, YAML specs, and edge cases behind expandable sections.
+            </p>
+          </div>
+          <JourneyCards items={HERO_GOALS} columns={4} ariaLabel="Start with your goal" />
+        </section>
+
+        <section className={styles.section} aria-labelledby="workflows-heading">
+          <div className={styles.sectionHeader}>
+            <Heading as="h2" id="workflows-heading">
+              See it in action
+            </Heading>
+            <p>
+              Try the whole workflow locally in minutes using the built-in mock models, MCP tools,
+              skills, and sample policies.
+            </p>
+          </div>
+          <WorkflowShowcase />
+        </section>
+
+        <section className={styles.section} aria-labelledby="console-heading">
+          <div className={styles.sectionHeader}>
+            <Heading as="h2" id="console-heading">
+              One Console for developers and operators
+            </Heading>
+            <p>
+              The single <code>aiplex</code> binary embeds the web Console alongside the CLI and API
+              server. Screenshots below come from the local mock stack; missing counters stay
+              honestly labeled as <code>unknown</code>, never zero.
+            </p>
+          </div>
+          <ConsolePreview />
+        </section>
+
+        <nav className={styles.shortcuts} aria-label="Keep exploring">
+          <Link to="/docs/guides">All user guides</Link>
+          <Link to="/docs/reference/cli">CLI reference</Link>
+          <Link to="/docs/reference/sdk">SDKs (Go · TS · Python)</Link>
+          <Link to="/docs/getting-started/install-platform">Deploy to Google Cloud</Link>
+          <Link to="/docs/library/project-status">Project status & boundaries</Link>
         </nav>
       </main>
     </Layout>

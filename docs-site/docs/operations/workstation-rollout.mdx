@@ -1,0 +1,132 @@
+---
+id: workstation-rollout
+title: Roll out to developer laptops
+sidebar_label: Workstation rollout & MDM
+description: Generate zero-secret MDM bundles for Jamf, Kandji, Microsoft Intune, or FleetDM, stage fleet rollouts across canary rings, and render fail-closed EnvoyLite edge configs.
+---
+
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
+<div className="guide-meta">
+  <span className="guide-meta__item"><strong>Audience</strong> IT, Endpoint Engineering &amp; Security</span>
+  <span className="guide-meta__item"><strong>Guarantee</strong> Zero secrets in MDM bundles (loopback token proxy + SSO)</span>
+</div>
+
+IT teams can roll AIPlex endpoints out across managed laptops without embedding a single API key or static token inside MDM profiles. AIPlex generates deterministic packages pointing harnesses at your access point (via the loopback `aiplex auth token-proxy` daemon), then tracks signed device receipts across staged rollout rings.
+
+## Step 1: Export a zero-secret MDM package
+
+Generate native profiles for your endpoint management tool:
+
+<Tabs groupId="mdm-target">
+<TabItem value="jamf" label="Jamf Pro (macOS)" default>
+
+```bash
+aiplex mdm export \
+  --target jamf \
+  --os macos \
+  --access-point eng \
+  --base-url https://ai.example.com \
+  --clients claude-code,codex
+```
+
+</TabItem>
+<TabItem value="kandji" label="Kandji (macOS)">
+
+```bash
+aiplex mdm export \
+  --target kandji \
+  --os macos \
+  --access-point eng \
+  --base-url https://ai.example.com \
+  --clients claude-code,codex
+```
+
+</TabItem>
+<TabItem value="intune" label="Microsoft Intune (Windows)">
+
+```bash
+aiplex mdm export \
+  --target intune \
+  --os windows \
+  --access-point eng \
+  --base-url https://ai.example.com \
+  --clients antigravity-web \
+  --allowed-workspace-domains corp.example.com \
+  --out-dir ./mdm-intune
+```
+
+</TabItem>
+<TabItem value="fleetdm" label="FleetDM / Raw OS">
+
+```bash
+aiplex mdm export \
+  --target fleetdm \
+  --os linux \
+  --access-point eng \
+  --base-url https://ai.example.com
+```
+
+Also accepts `--target macos`, `--target linux`, or `--target windows` for raw OS policy manifests.
+
+</TabItem>
+</Tabs>
+
+Review and verify local enrollment bundles cleanly on test hardware:
+
+```bash
+aiplex mdm plan --bundle enrollment.json
+aiplex mdm verify-user --bundle enrollment.json
+```
+
+## Step 2: Stage the rollout across fleet rings
+
+Your MDM tool delivers files onto laptops; AIPlex’s **fleet** workflow tracks which enrolled devices applied the bundle, passed network probes, signed in via SSO, and completed a managed request before promoting a rollout from `canary` to broader engineering rings:
+
+```bash
+# 1. Define a ring with explicit promotion gate criteria
+aiplex fleet rings create canary -f ring.yaml
+
+# 2. Start a rollout against that ring schedule and enroll a test laptop
+aiplex fleet rollouts create q1-policy -f rollout.yaml
+aiplex fleet devices enroll --agent fleet-devices --binding laptop-17 --ring canary --os macos
+
+# 3. Check gate status and promote once verified
+aiplex fleet rollouts status q1-policy
+aiplex fleet rollouts promote q1-policy --reason "canary met its gate"
+```
+
+Devices report local file checksums, connectivity, and sign-in readiness using `aiplex fleet report`.
+
+## Step 3: Edge enforcement & outbound egress callouts
+
+To inspect or enforce outbound AI traffic at an enterprise ingress or forward proxy:
+
+```bash
+# Generate fail-closed Envoy v3 / Envoy Gateway manifests with optional Cloud IAP verification
+aiplex envoylite render \
+  --mode docker-compose \
+  --upstream http://aiplex-api:8081 \
+  --iap \
+  --iap-audience /projects/123/global/backendServices/456 \
+  --out-dir ./envoy
+
+# Test proxy egress admission and settlement decisions directly from the CLI
+aiplex egress evaluate \
+  --proxy-id swp-1 \
+  --host api.openai.com \
+  --path /v1/chat/completions \
+  --method POST \
+  --wire-format openai \
+  --model gpt-4o
+```
+
+<details>
+<summary>Honest qualification status & deep architecture specs</summary>
+
+The MDM export generators, fleet ring state machine, and EnvoyLite config renderers are unit- and contract-tested in the repository, but have not yet been exercised end-to-end against live Jamf/Kandji/Intune tenants or production forward-proxy hardware ([Project status](../library/project-status.md)).
+
+Deep specs: [IAP, WIF, EnvoyLite & MDM](../library/integrations-iap-wif-envoylite-mdm.md) · [Managed workstation paths](../library/managed-client-paths.md) · [Fleet rollouts and device evidence](../library/fleet-rollouts.md) · [Enforce model and tool traffic](../library/enforced-egress.md)
+
+</details>

@@ -5,9 +5,9 @@ description: A tour of the AIPlex Console, screen by screen for each Plex, with 
 
 # Console tour
 
-The Console is the web interface to the AIPlex API. It shows callers, access points, models, tools, agents, budgets, runs and the audit log, and lets an operator change what the signed-in roles may change. The `aiplex` binary embeds it when it was built after `npm run build` in `console/`.
+The Console is the web interface to the AIPlex API. It shows callers, access points, models, tools, agents, budgets, runs and the audit log, and lets an operator change what the signed-in roles may change. Prebuilt `aiplex` releases (and source builds created with `make console && make build`) embed the Console directly in the binary.
 
-To open it locally, build with the Console, start the local stack and open the Console address that `aiplex dev status` prints (`make console && make build`, with Node 22, then `aiplex dev`). The steps are in [Local development](../getting-started/local-development.md). Local development mode accepts unauthenticated requests as admin, so keep it on loopback.
+To open it locally, start the local stack with `aiplex dev --open` (or inspect its address with `aiplex dev status`). The steps are in the [5-minute quickstart](../getting-started/local-development.mdx). Local development mode accepts unauthenticated requests as admin, so keep it on loopback.
 
 ## About these screenshots
 
@@ -46,7 +46,7 @@ Open **InspectionPlex → Effective policy** to preview the hooks for a model su
 
 ## LLMPlex
 
-Model providers, routes and surfaces. See [LLMPlex](./llmplex.md).
+Model providers, routes and surfaces. See [Models & failover routing](./llmplex.mdx).
 
 ![The LLMPlex Routes tab: three routing rules, each sending a model's requests to weighted provider backends, with fallbacks and a daily budget.](/img/console/llmplex-routes.webp)
 
@@ -62,7 +62,7 @@ A surface fixes which operations and models callers may use on one provider endp
 
 ## MCPlex
 
-MCP servers, the catalog and tool connections. See [MCPlex](./mcplex.md).
+MCP servers, the catalog and tool connections. See [MCP tools & schema pin](./mcplex.mdx).
 
 ![The MCPlex Instances tab listing three deployed MCP servers with their template, status and number of tools.](/img/console/mcplex-servers.webp)
 
@@ -122,7 +122,7 @@ Invocations lists what agents reported, under a note that these are reports, not
 
 ## QuotaPlex
 
-Budgets and what each call reserved or spent. See [QuotaPlex](./quotaplex.md).
+Budgets and what each call reserved or spent. See [Set budgets & track spend](./quotaplex.mdx).
 
 ![The QuotaPlex Records section: five budget records with their rule, meter, amount consumed and limit, money shown in USD, and one opened record with its window and its limit, consumed, held, credited and debited amounts.](/img/console/quotaplex-records.webp)
 
@@ -136,7 +136,7 @@ Budgets cap spend, tokens or requests for a team or project, with live counters.
 
 Open **Fleet → Rollouts** to see verified, pending, failed and offline devices by ring. Open a device to see which evidence is missing. For a recorded request, select **Explain** to inspect its ledger entry. Administrators can promote a ring or record an override with a reason. [Fleet rollouts and device evidence](../library/fleet-rollouts.md)
 
-For registered agents and their runs, see [Identity](./identity.md) and [Durable runs](./runs.md).
+For registered agents and their runs, see [SSO & agent identity](./identity.mdx) and [Durable runs](./runs.md).
 
 ![The Agents screen: two registered agents, and for one its allowed scopes and two workload identities.](/img/console/agents.webp)
 

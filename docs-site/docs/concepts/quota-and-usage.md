@@ -15,6 +15,6 @@ Unknown is not zero: an exchange whose usage the provider did not report is reco
 
 ## QuotaPlex
 
-[QuotaPlex](../guides/quotaplex.md) is an opt-in module that shares budgets and admission controls across supported execution paths: allocations in tokens, money and requests, attribution to a human and an agent independently, periods, explicit loans, atomic admission, rate limits, concurrency and weighted scheduling.
+[QuotaPlex](../guides/quotaplex.mdx) is an opt-in module that shares budgets and admission controls across supported execution paths: allocations in tokens, money and requests, attribution to a human and an agent independently, periods, explicit loans, atomic admission, rate limits, concurrency and weighted scheduling.
 
 Only explicitly covered paths are protected. Existing Envoy routes and direct provider calls do not automatically pass through the quota path. Read the [execution coverage matrix](../library/quotaplex-execution-coverage.md) before relying on a limit.

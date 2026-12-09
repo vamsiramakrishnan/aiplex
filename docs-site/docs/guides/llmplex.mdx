@@ -1,0 +1,161 @@
+---
+id: llmplex
+title: Connect models & failover routing
+sidebar_label: Models & failover routing
+description: Register upstream OpenAI, Anthropic, Gemini, Business AI Code, or local OpenAI-compatible model surfaces, configure failover weights and bridges, and inspect per-model costs.
+---
+
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
+<div className="guide-meta">
+  <span className="guide-meta__item"><strong>Time</strong> 5–10 min</span>
+  <span className="guide-meta__item"><strong>Role required</strong> <code>admin</code> or <code>deployer</code></span>
+  <span className="guide-meta__item"><strong>Secrets</strong> Always server-side <code>--secret-ref</code></span>
+</div>
+
+In AIPlex, a **model surface** holds an upstream provider URL, allowed models/operations, and a **reference** to its API key (never the raw key itself). You then expose models from one or more surfaces behind an access point with aliases, failover weights, and optional protocol bridges.
+
+## Step 1: Register a model surface
+
+First inspect the providers and operation IDs supported by your server:
+
+```bash
+aiplex llm providers
+aiplex llm providers openai
+```
+
+Create a surface for your chosen provider:
+
+<Tabs groupId="llm-provider">
+<TabItem value="openai" label="OpenAI" default>
+
+```bash
+aiplex llm surfaces add openai \
+  --provider openai \
+  --models gpt-4o-mini,gpt-4o \
+  --secret-ref openai-key
+```
+
+Defaults cover chat completions, responses, and embeddings over bearer auth.
+
+</TabItem>
+<TabItem value="anthropic" label="Anthropic">
+
+```bash
+aiplex llm surfaces add claude \
+  --provider anthropic \
+  --models claude-sonnet-4-5,claude-opus-4-6 \
+  --secret-ref anthropic-key
+```
+
+Sends `x-api-key` and `anthropic-version` (`2023-06-01` by default, configurable with `--anthropic-version`).
+
+</TabItem>
+<TabItem value="gemini" label="Gemini">
+
+```bash
+aiplex llm surfaces add gemini \
+  --provider gemini \
+  --models gemini-2.5-flash,gemini-2.5-pro \
+  --secret-ref gemini-key
+```
+
+Sends `x-goog-api-key` for `generateContent`, `streamGenerateContent`, and `countTokens`.
+
+</TabItem>
+<TabItem value="google-businessaicode" label="Business AI Code">
+
+```bash
+aiplex llm surfaces add ge \
+  --provider google-businessaicode \
+  --project my-gcp-project \
+  --location global \
+  --user-tier gcp-ge-standard-tier \
+  --models gemini-2.5-pro \
+  --identity-ref gcp-wif
+```
+
+Uses a server-side cloud identity binding (`--identity-ref`) instead of a static API key.
+
+</TabItem>
+<TabItem value="openai-compatible" label="Ollama / vLLM">
+
+```bash
+aiplex llm surfaces add local-ollama \
+  --provider openai-compatible \
+  --origin http://127.0.0.1:11434 \
+  --models llama3.2
+```
+
+Works with Ollama, vLLM, LM Studio, or any OpenAI-compatible endpoint. In `aiplex dev`, add `--allow-origin https://your-host` for non-loopback origins.
+
+</TabItem>
+</Tabs>
+
+<details>
+<summary>How <code>--secret-ref</code> resolves keys without writing them to config</summary>
+
+- **Local `aiplex dev`:** `--secret-ref openai-key` reads `AIPLEX_TOOL_SECRET_OPENAI_KEY` (uppercase with `-` replaced by `_`) from the environment of the shell that launched `aiplex dev`. Allow external provider domains with `aiplex dev --allow-origin https://api.openai.com` (public OpenAI/Anthropic/Gemini origins are pre-allowed unless `--no-default-origins` is passed).
+- **Production:** `--secret-ref` points to your deployment's Secret Manager or Vault namespace ([Environment & storage](../operations/configuration.md)).
+- Updating an existing surface requires `--update` and replaces its full specification at the current revision.
+
+</details>
+
+## Step 2: Expose models & add failover routing
+
+Expose one or more models on an access point using `alias=surface` bindings:
+
+```bash
+aiplex access-points create team-chat \
+  --model gpt-4o-mini=openai \
+  --model claude-sonnet-4-5=claude \
+  --allow-groups eng
+```
+
+For active/backup failover, cross-protocol translation, or prefix-cache locality across multiple backends, configure `backends` in your access point YAML and apply it with `aiplex access-points apply -f team-chat.yaml`:
+
+```yaml
+id: team-chat
+models:
+  - id: smart-default
+    strategy: weighted_failover # or priority / latency
+    session_affinity: prefix_hash # keeps prompt-cache prefixes sticky across replicas
+    backends:
+      - surface_id: openai-primary
+        upstream_model: gpt-4o
+        weight: 80
+        priority: 1
+      - surface_id: anthropic-backup
+        upstream_model: claude-sonnet-4-5
+        priority: 2
+        bridge: openai-chat-to-anthropic
+```
+
+**Available cross-protocol bridges** (opt-in per backend when an access point speaks one wire format to callers and another to an upstream surface):
+- `genai-to-anthropic` / `anthropic-to-genai`
+- `openai-chat-to-anthropic` / `anthropic-to-openai-chat`
+
+## Step 3: Monitor costs, capacity & batches
+
+Inspect per-model spend, provider rate-limit cooldown state, or provider batch jobs:
+
+```bash
+aiplex llm costs --since 7d -o wide
+aiplex llm capacity openai
+aiplex llm batches list
+aiplex access-points routing team-chat
+```
+
+![LLMPlex Costs screen showing per-model requests, tokens, and estimated USD costs](/img/console/llmplex-costs.webp)
+
+Notice that AIPlex renders missing provider token counts or unknown model prices as `unknown` rather than `$0.00`.
+
+<details>
+<summary>Live qualification note & deep specifications</summary>
+
+- **Live exercised:** Gemini Developer API and `openai-compatible` / Anthropic endpoints (including z.ai) plus deterministic mock models in `aiplex dev`.
+- **Unit & contract tested (pending live external qualification):** first-party OpenAI/Anthropic cloud endpoints, Vertex/Business AI Code with live WIF, and AWS Bedrock. See [Project status](../library/project-status.md).
+- **Deep specs:** [Model surfaces](../library/model-surfaces.md) · [Reliability and routing](../library/reliability-and-routing.md) · [Usage-format coverage](../library/reference/usage-formats/coverage.md) · [REST API: Models & routing](../api/llm-routes.md)
+
+</details>

@@ -1,38 +1,70 @@
 ---
-title: Harnesses and ClientPlex
-description: Configure a coding harness for an access point or review a registered client's configuration plan.
+title: Harness onboarding & Branchyard
+description: Choose between local aiplex connect writes, centrally tracked client registrations, Branchyard multi-agent integration, and multi-tenant organization manifests.
 ---
 
-# Harnesses and ClientPlex
+<div class="guide-meta">
+  <span class="guide-meta__item"><strong>Time</strong> 5 min</span>
+  <span class="guide-meta__item"><strong>Clients</strong> Claude Code, Codex CLI, Gemini CLI, Antigravity, Branchyard</span>
+  <span class="guide-meta__item"><strong>Safety</strong> Never writes secrets or raw tokens to disk</span>
+</div>
 
-A harness runs a coding agent’s work session. To point an installed harness at a model and MCP tools, use `aiplex connect` with an access point. For example, preview the settings Codex would use with the local stack.
+Most developers only need [Connect your coding tool](../getting-started/connect-client.mdx) (`aiplex connect <ap> --client <name> --write`). When you manage teams of harnesses, orchestrated **Branchyard** agents, or multiple AIPlex tenants together, use **ClientPlex** registrations and `aiplex org`.
 
-```bash
-aiplex connect local --client codex --write --dry-run
-```
+## Quick `aiplex connect` vs centrally registered clients
 
-The CLI shows the file diff and any shell variables you need to set. Apply the settings with `--write`, then run a turn in the harness. [Connect a harness](../getting-started/connect-client.md)
+| Workflow | Use when | Key commands |
+| --- | --- | --- |
+| **Direct developer setup** | Teammates run the CLI on their own laptops against one access point. | `aiplex connect <ap> --client claude-code --write` |
+| **Central ClientPlex registration** | You want explicit OAuth `azp`/client tracking, centrally reviewed config plans, and attribution per harness in usage ledgers. | `aiplex clients register --file cursor.json` and `aiplex clients plan <id>` |
 
-## Review a client registration
-
-Use ClientPlex when an operator needs to save a client’s profile, principal binding and destination for review. Profiles cover coding harnesses and other clients, including Claude Desktop with its native Claude apps gateway sign-in.
+Inspect built-in harness profiles and active registrations:
 
 ```bash
 aiplex clients profiles
-aiplex clients register -f registration.json
-aiplex clients plan REGISTRATION_ID
+aiplex clients list
 ```
 
-Choose a profile first, then supply its registration JSON. In gateway mode, ClientPlex resolves the destination in your tenant and checks protocol compatibility. In direct mode, the client uses its native cloud authentication. The plan returns configuration fragments, credential references and required hosts for review. A plan marked `configured-unverified` still needs a connection test from the installed client. [Profile and mode compatibility](../library/clientplex.md#client-contracts) · [Registration and revision rules](../library/clientplex.md#api-and-persistence)
+![ClientPlex plan output in the web Console showing non-secret harness snippets](/img/console/clientplex-plan.webp)
 
-## In the Console
+## Connect Branchyard multi-agent workflows
 
-![The connection plan of a registration with warnings, a credential reference, configuration fragments and required hosts.](/img/console/clientplex-plan.webp)
+**Branchyard** orchestrates parallel branches of agents and reports workflow DAG tags (`by_dag`, `by_branch`) alongside token usage. Wire Branchyard cleanly to an AIPlex access point:
 
-A registration's plan lists what to review before you apply anything. It modifies no files.
+```bash
+# Write [models.backends], [[models.routes]], telemetry & shared skills into branchyard.toml
+aiplex connect prod --client branchyard \
+  --with-telemetry aiplex \
+  --with-skills \
+  --token-helper \
+  --write --dry-run
+```
 
-![The ClientPlex screen: supported client profiles and four registrations with their profile and mode.](/img/console/clientplex-registrations.webp)
+For headless Branchyard servers authenticating worker turns with EdDSA assertions instead of local CLI sessions, pass `--auth turn-token --audience https://aiplex.example.com`.
 
-A registration binds a client profile to a principal and a destination.
+Once branches run, break down spend and prompt-cache efficiency per DAG workflow:
 
-More screens are in the [Console tour](./console.md#clientplex). Screenshots come from a local stack with mock upstreams and seeded example data; see [About these screenshots](./console.md#about-these-screenshots).
+```bash
+aiplex usage summary --by tag:by_dag --since 7d -o wide
+```
+
+## Declare multi-tenant organizations (`aiplex org`)
+
+When running multiple teams or tenants across AIPlex and Branchyard, capture tenants, trust federation, and generated configs in one reviewed `org.yaml` (`version: aiplex.org/v1`):
+
+```bash
+aiplex org init --out org.yaml --name acme
+aiplex org validate -f org.yaml
+aiplex org apply -f org.yaml --dry-run
+aiplex org apply -f org.yaml
+aiplex org render-branchyard -f org.yaml --out ./deploy/branchyard
+```
+
+`render-branchyard` generates multi-tenant `server.json`, per-tenant `branchyard.toml` fragments, and matching AIPlex federation bootstrap manifests.
+
+<details>
+<summary>What <code>client</code> caller identity means vs <code>user</code> and <code>agent</code></summary>
+
+When a token carries an OAuth authorized party (`azp`) that matches a ClientPlex registration (and does not declare a separate delegated workload `actor_id`), AIPlex attributes the caller kind accurately across gateway admission, policy evaluation, and `X-Aiplex-Caller-Kind` upstream headers. See [Callers concepts](../concepts/callers.md), [ClientPlex contracts](../library/clientplex.md), and [Branchyard integration](../library/branchyard.md).
+
+</details>

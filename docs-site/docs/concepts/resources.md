@@ -10,8 +10,8 @@ Agents can act as callers and as destinations. A harness uses its configured end
 | Resource | Module | How it is represented |
 | --- | --- | --- |
 | **Agent** | [A2APlex](../guides/a2aplex.md) | A deployed A2A agent or a native cloud-agent connection. |
-| **Model** | [LLMPlex](../guides/llmplex.md) | A saved model surface: an operator-approved provider origin, credential and an allowlist of native operations and models. See [Native model surfaces](../library/model-surfaces.md) and [Model providers](../library/model-providers.md). |
-| **Tool** | [MCPlex](../guides/mcplex.md) | A managed MCP tool connection, with an upstream `auth` block and a `tools` policy. See [Tool connection auth](../library/tool-connection-auth.md). |
+| **Model** | [LLMPlex](../guides/llmplex.mdx) | A saved model surface: an operator-approved provider origin, credential and an allowlist of native operations and models. See [Native model surfaces](../library/model-surfaces.md) and [Model providers](../library/model-providers.md). |
+| **Tool** | [MCPlex](../guides/mcplex.mdx) | A managed MCP tool connection, with an upstream `auth` block and a `tools` policy. See [Tool connection auth](../library/tool-connection-auth.md). |
 | **Skill** | [SkillsPlex](../guides/skillsplex.md) | A deployed skill instance with a manifest of capabilities. |
 
 ## Scopes

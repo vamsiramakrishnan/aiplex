@@ -1,0 +1,85 @@
+---
+id: index
+title: Where should I start?
+sidebar_label: Where should I start?
+description: Pick the path that matches what you want to do with AIPlex — try locally in 5 minutes, connect a coding tool, run team budgets, or deploy SSO and guardrails.
+---
+
+import {JourneyCards} from '@site/src/components/JourneyCards';
+
+export const startJourneys = [
+  {
+    eyebrow: 'Developer · 5 min',
+    title: 'Try AIPlex locally & connect a coding tool',
+    description:
+      'Spin up the mock stack on your laptop with one command, or wire Claude Code, Codex, Gemini CLI, Antigravity, or Branchyard to your team URL.',
+    to: '/docs/getting-started/local-development',
+    icon: 'clientplex',
+    meta: 'aiplex dev → connect',
+  },
+  {
+    eyebrow: 'Team lead · 15 min',
+    title: 'Set up models, tools, skills & budgets',
+    description:
+      'Give your team one access-point URL with upstream API keys kept server-side, weighted failover, CEL tool rules, shared skills, and USD spend caps.',
+    to: '/docs/guides/access-points',
+    icon: 'access-point',
+    meta: 'AP + QuotaPlex',
+  },
+  {
+    eyebrow: 'Platform & Security',
+    title: 'Deploy, connect SSO & roll out to laptops',
+    description:
+      'Deploy to Cloud Run or Kubernetes, map Google Workspace, Entra ID, or Okta groups, redact PII before prompts leave, and export MDM profiles.',
+    to: '/docs/getting-started/install-platform',
+    icon: 'identity',
+    meta: 'SSO · Hooks · MDM',
+  },
+  {
+    eyebrow: 'Agent & app builder',
+    title: 'Invoke agents, fetch short-lived tokens & SDKs',
+    description:
+      'Use standard OpenAI, Anthropic, Gemini, MCP, and A2A clients through one URL, or manage control-plane resources from Go, TypeScript, and Python.',
+    to: '/docs/guides/a2aplex',
+    icon: 'a2aplex',
+    meta: 'A2A · MCP · SDKs',
+  },
+];
+
+AIPlex puts **models**, **MCP tools**, **shared skills**, **A2A agents**, and **budgets** behind one team URL so credentials stay on the server while every coding tool and agent shares the same guardrails.
+
+Pick the track that matches what you want to do today:
+
+<JourneyCards items={startJourneys} columns={2} ariaLabel="Starting paths by role" />
+
+## What AIPlex handles for you
+
+Instead of copying API keys and MCP credentials onto every developer laptop and CI runner, callers talk to a **team access point** (`/ap/<id>/...`) using short-lived SSO or workload tokens:
+
+| Need | How AIPlex handles it | Go deeper |
+| --- | --- | --- |
+| Keep provider & tool keys off laptops | Secrets stay referenced in the server store; laptops only fetch short-lived tokens via `aiplex auth token-proxy` or `aiplex connect`. | [Connect your coding tool](./getting-started/connect-client.mdx) |
+| Route & fail over across model providers | Alias one model name across multiple backends with weighted failover and opt-in protocol bridges. | [Models & failover routing](./guides/llmplex.mdx) |
+| Govern MCP servers without breaking workflows | Allow/deny individual tools with CEL rules, dry-run changes first, and pin tool schemas by SHA-256 hash. | [MCP tools & schema pin](./guides/mcplex.mdx) |
+| Prevent surprise spend across tools & agents | Reserve & settle shared USD or request-count budgets across models, tools, skills, and A2A calls. | [Set budgets & track spend](./guides/quotaplex.mdx) |
+| Debug refusals & prove spend | Every response includes `X-Aiplex-Request-Id`; run `aiplex requests explain <id>` or export SIEM NDJSON logs. | [Monitor, audit & alerts](./guides/observability-and-audit.mdx) |
+
+<details>
+<summary>Honesty & current qualification scope before production rollout</summary>
+
+AIPlex’s core gateway, CLI, Console, local mock stack, and end-to-end tests are runnable right now on a laptop (`aiplex dev`) and against live **Gemini Developer API** and **z.ai** endpoints, plus local Claude Code / Gemini CLI / Codex harnesses.
+
+Managed Google Cloud dependencies (Cloud SQL, Firestore, first-party OpenAI/Anthropic upstream endpoints, managed WIF, live Model Armor, and live MDM delivery) are implemented and unit/contract-tested, with full live external qualification tracked separately in [Project status](./library/project-status.md).
+
+</details>
+
+<details>
+<summary>Looking for CLI, API, SDKs, or architecture internals?</summary>
+
+- **Commands & flags:** [CLI reference](./reference/cli/index.md)
+- **Go, TypeScript & Python clients:** [SDK reference](./reference/sdk.mdx)
+- **HTTP endpoints:** [REST API overview](./api/overview.md)
+- **How requests are checked & billed:** [Request lifecycle concepts](./concepts/index.md)
+- **Internal engineering specs & ADRs:** [Architecture & deep specifications](./library/access-points.md)
+
+</details>
