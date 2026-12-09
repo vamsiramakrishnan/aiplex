@@ -137,7 +137,7 @@ func (a *resourceAdapter) Put(ctx context.Context, rec resources.Record, expecte
 		if (exists && deleted != 0 && expected != 0) || ((!exists || deleted == 0) && uint64(curRev) != expected) {
 			return resources.ErrConflict
 		}
-		if curRev >= math.MaxInt64 {
+		if curRev == math.MaxInt64 {
 			return resources.ErrConflict
 		}
 		nextRev := curRev + 1

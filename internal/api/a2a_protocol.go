@@ -853,7 +853,7 @@ func (h *A2AGatewayHandler) handleSharedAgentA2A(
 
 	var decoded any
 	if err := json.Unmarshal(bufW.body.Bytes(), &decoded); err != nil {
-		decoded = map[string]any{"raw": string(bufW.body.Bytes())}
+		decoded = map[string]any{"raw": bufW.body.String()}
 	}
 	resultObj := map[string]any{
 		"id": taskID,

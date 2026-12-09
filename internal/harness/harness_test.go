@@ -845,7 +845,7 @@ func TestBranchyardGlobMirrorsBranchyard(t *testing.T) {
 // Item 2: an existing [secrets] aiplex reference is used as it is.
 func TestBranchyardKeepsExistingSecretReference(t *testing.T) {
 	file := "[secrets]\naiplex = \"@/run/secrets/aiplex\"   # mine\n"
-	home, cfg := byPlanFile(t, file)
+	home, _ := byPlanFile(t, file)
 	p, err := PlanBranchyard(connectFixture(), byOpts(home))
 	if err != nil {
 		t.Fatal(err)
@@ -873,7 +873,7 @@ func TestBranchyardKeepsExistingSecretReference(t *testing.T) {
 	}
 	// Not a string: refused, file untouched.
 	bad := "[secrets]\naiplex = 3\n"
-	home, cfg = byPlanFile(t, bad)
+	home, cfg := byPlanFile(t, bad)
 	if _, err := PlanBranchyard(connectFixture(), byOpts(home)); err == nil {
 		t.Error("a secrets.aiplex that is not a string must be refused")
 	}
@@ -941,7 +941,7 @@ func TestBranchyardKeepsLineEndings(t *testing.T) {
 		t.Error("second run would change the file")
 	}
 	// An LF file stays LF.
-	home, cfg = byPlanFile(t, "# yard\n")
+	home, _ = byPlanFile(t, "# yard\n")
 	p, _ = PlanBranchyard(connectFixture(), byOpts(home))
 	if strings.Contains(string(p.Changes[0].After), "\r") {
 		t.Error("CR written into an LF file")

@@ -14,6 +14,7 @@ linters:
       checks:
         - all
         - -ST*
+        - -QF*
     gocyclo:
       min-complexity: 30
     funlen:

@@ -383,7 +383,7 @@ func TestToolRulesDryRun(t *testing.T) {
 	if out.Decision != "deny" || out.Reason != toolpolicy.ReasonNoAllowRule || out.Trace[0].Result != "not_matched" {
 		t.Fatalf("%d %+v", code, out)
 	}
-	code, out = test(`{"tool":"files.read","args":{"path":"/srv/a"},"subject":{"kind":"user"}}`)
+	_, out = test(`{"tool":"files.read","args":{"path":"/srv/a"},"subject":{"kind":"user"}}`)
 	if out.Decision != "deny" || out.Reason != toolpolicy.ReasonNoAllowRule {
 		t.Fatalf("unknown groups: %+v", out)
 	}

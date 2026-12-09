@@ -241,7 +241,7 @@ func TestBundleRuntimeTenantAndPreviewChangesFailClosed(t *testing.T) {
 	}
 }
 func TestPlanOnlyAnvilDeployNeverClaimsApplied(t *testing.T) {
-	p, runner, _, r, cfg := newFixture(t, true)
+	_, runner, _, r, cfg := newFixture(t, true)
 	b := cfg.Bindings[0]
 	b.ID = "connector-cloud-run"
 	b.Command = nil

@@ -87,14 +87,14 @@ func TestManagedPathRecordsCarryTheCallsTags(t *testing.T) {
 	f := newAPFixture(t)
 	tags, _ := NewTagPolicy([]string{"by_branch"}, 0)
 	f.h.Tags = tags
-	records := attachLedger(t, f.h)
+	attachLedger(t, f.h)
 	headers := []string{"X-AIPlex-Tags", "by_branch=smoke", "X-Client-Request-Id", "by-test-2"}
 	if w := mcpPost(f, "/ap/ide/mcp", apSearchCall, headers...); !strings.Contains(w.Body.String(), "github:search") {
 		t.Fatalf("tool call: %s", w.Body)
 	}
 	setQoS(f, &AccessPointQoS{Class: "interactive", Limits: &AccessPointLimit{Concurrency: 2}})
 	withAPQuota(t, f, nil)
-	records = attachLedger(t, f.h)
+	records := attachLedger(t, f.h)
 	if w := f.do("POST", "/ap/ide/v1/chat/completions", `{"model":"chat-model","messages":[{"role":"user","content":"x"}]}`, append([]string{"Content-Type", "application/json"}, headers...)...); w.Code < 400 {
 		t.Fatalf("expected a quota refusal: %d %s", w.Code, w.Body)
 	}

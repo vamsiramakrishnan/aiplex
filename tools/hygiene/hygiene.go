@@ -546,7 +546,7 @@ func CheckPkgInternalAllowlist(repoRoot, allowlistPath string) ([]PkgInternalAll
 	}
 	actual := make(map[edgeKey]bool, len(actualList))
 	for _, e := range actualList {
-		k := edgeKey{e.Path, e.Import}
+		k := edgeKey(e)
 		actual[k] = true
 		if _, ok := allowed[k]; !ok {
 			errs = append(errs, fmt.Sprintf("unauthorized pkg -> internal import in %s: %s", e.Path, e.Import))

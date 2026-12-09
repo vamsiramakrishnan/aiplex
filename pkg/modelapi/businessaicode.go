@@ -889,7 +889,6 @@ func unwrapBusinessAICodeSSEStream(body []byte) []byte {
 	for at < len(body) {
 		end := bytes.IndexByte(body[at:], '\n')
 		if end < 0 {
-			at = len(body)
 			break
 		}
 		end += at

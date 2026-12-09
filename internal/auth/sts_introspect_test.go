@@ -89,8 +89,7 @@ func TestSTSIntrospectVerifierValidationAndBehavior(t *testing.T) {
 	exp := time.Now().UTC().Add(5 * time.Minute).Unix()
 	iat := time.Now().UTC().Add(-time.Minute).Unix()
 
-	var server *httptest.Server
-	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		if r.Method != http.MethodPost {
 			t.Fatalf("unexpected method %s", r.Method)

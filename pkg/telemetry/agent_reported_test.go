@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"go.opentelemetry.io/otel/trace"
+	"go.opentelemetry.io/otel/trace/noop"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 )
@@ -102,7 +103,7 @@ func TestRemoteParentAndTraceContextFields(t *testing.T) {
 	if _, _, ok := TraceContextFields(context.Background()); ok {
 		t.Fatal("no span, no trace context")
 	}
-	defer UseTracerProviderForTest(trace.NewNoopTracerProvider(), false)()
+	defer UseTracerProviderForTest(noop.NewTracerProvider(), false)()
 	if _, _, ok := TraceContextFields(ctx); ok {
 		t.Fatal("with upstream propagation off no trace context is produced")
 	}

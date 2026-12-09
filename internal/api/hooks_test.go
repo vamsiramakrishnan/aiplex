@@ -99,13 +99,13 @@ func (p *leakProbe) metricText(t *testing.T) string {
 			case metricdata.Sum[int64]:
 				for _, dp := range data.DataPoints {
 					for _, kv := range dp.Attributes.ToSlice() {
-						b.WriteString(string(kv.Key) + "=" + kv.Value.Emit() + "\n")
+						b.WriteString(string(kv.Key) + "=" + kv.Value.String() + "\n")
 					}
 				}
 			case metricdata.Histogram[float64]:
 				for _, dp := range data.DataPoints {
 					for _, kv := range dp.Attributes.ToSlice() {
-						b.WriteString(string(kv.Key) + "=" + kv.Value.Emit() + "\n")
+						b.WriteString(string(kv.Key) + "=" + kv.Value.String() + "\n")
 					}
 				}
 			}

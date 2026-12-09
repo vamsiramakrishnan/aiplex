@@ -367,7 +367,6 @@ Examples:
 				return err
 			}
 			result, err := newClient().VerifyUserIdentityToken(cmd.Context(), aiplex.UserIdentityVerifyRequest{Token: tok, ProviderID: provider})
-			tok = ""
 			if err != nil {
 				return spExplain("verify user identity token", err)
 			}

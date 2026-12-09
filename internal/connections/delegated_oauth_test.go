@@ -211,6 +211,7 @@ func TestIdentityValidateDelegatedOAuth(t *testing.T) {
 }
 
 func TestDelegatedPrincipalContextCarrier(t *testing.T) {
+	//nolint:staticcheck // SA1012: intentionally verifying nil context handling
 	if tenant, pid, ok := DelegatedPrincipalFromContext(nil); ok || tenant != "" || pid != "" {
 		t.Fatalf("nil context returned principal: %q %q %v", tenant, pid, ok)
 	}

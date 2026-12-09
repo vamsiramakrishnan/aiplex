@@ -733,7 +733,7 @@ func (s *AtomicScheduler) Next(ctx context.Context, selectionID string) (*Schedu
 		if err := tx.Put(schedulerJobKind, s.jobKey(picked.ID), job); err != nil {
 			return err
 		}
-		value := ScheduledAdmission{Status: job.Status, Demand: job.Demand}
+		value := ScheduledAdmission(job)
 		if err := tx.Create(schedulerSelectionKind, s.jobKey(selectionID), value); err != nil {
 			return err
 		}

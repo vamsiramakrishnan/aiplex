@@ -98,7 +98,7 @@ func TestModuleResourceRealFirestoreEncoding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = client.Batch().Set(client.Collection("module_resources").Doc("one"), doc).Commit(ctx); err != nil {
+	if _, err = client.Batch().Set(client.Collection("module_resources").Doc("one"), doc).Commit(ctx); err != nil { //nolint:staticcheck // SA1019: verifies fake Firestore server accepts legacy Batch().Set writes.
 		t.Fatal("Firestore rejected module DTO", err)
 	}
 	select {
