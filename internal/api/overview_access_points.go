@@ -3,12 +3,15 @@ package api
 import (
 	"context"
 	"errors"
-	"github.com/vamsiramakrishnan/aiplex/pkg/budgets"
+	"fmt"
 	"net/http"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/vamsiramakrishnan/aiplex/internal/auth"
+	"github.com/vamsiramakrishnan/aiplex/pkg/budgets"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
@@ -20,6 +23,7 @@ type OverviewCaller struct {
 	DisplayName string         `json:"display_name,omitempty"`
 	Declared    bool           `json:"declared"`
 	Observed    bool           `json:"observed"`
+	Note        string         `json:"note,omitempty"`
 	LastSeen    *time.Time     `json:"last_seen"`
 	Usage       *OverviewUsage `json:"usage"`
 }
@@ -159,11 +163,28 @@ func (h *OverviewHandler) apCallers(ctx context.Context, tenant string, ap Acces
 	for _, p := range s.Principals {
 		get(CallerUser, p).Declared = true
 	}
+	legacyAgents := []string{}
 	for _, a := range s.Agents {
-		get(CallerAgent, d.agentID(a)).Declared = true
+		if auth.IsCanonicalPrincipalID(a) {
+			get(CallerAgent, d.agentID(a)).Declared = true
+			continue
+		}
+		c := get(CallerAgent, d.agentID(a))
+		c.Declared = true
+		c.Note = "non-canonical selector never matches at runtime"
+		legacyAgents = append(legacyAgents, a)
 	}
 	for _, c := range s.ClientRegistrations {
 		get(CallerClient, c).Declared = true
+	}
+	if len(legacyAgents) > 0 {
+		sort.Strings(legacyAgents)
+		legacyMsg := fmt.Sprintf("subjects.agents entries %q are non-canonical and never match at runtime; replace with canonical principal IDs (principal-...)", strings.Join(legacyAgents, ", "))
+		if out.Note == "" {
+			out.Note = legacyMsg
+		} else {
+			out.Note += " " + legacyMsg
+		}
 	}
 	truncated := false
 	if h.Ledger != nil {
@@ -253,6 +274,11 @@ func (h *OverviewHandler) AccessPointOverview(w http.ResponseWriter, r *http.Req
 		return
 	}
 	out.Callers = callers
+	for _, a := range ap.Subjects.Agents {
+		if !auth.IsCanonicalPrincipalID(a) {
+			out.Notes = append(out.Notes, fmt.Sprintf("subjects.agents entry %q is non-canonical and never matches at runtime", a))
+		}
+	}
 	out.Usage = OverviewAccessPointUsage{Available: h.Ledger != nil, ByCallerKind: []OverviewUsageGroup{}, ByModel: []OverviewUsageGroup{}, ByTool: []OverviewUsageGroup{}}
 	if h.Ledger == nil {
 		out.Notes = append(out.Notes, h.ledgerUnavailableNote())

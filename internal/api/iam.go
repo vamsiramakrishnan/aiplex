@@ -45,7 +45,7 @@ func (h *IAMHandler) ListRoleBindings(w http.ResponseWriter, r *http.Request) {
 		bindings, err = h.store.ListRoleBindings(r.Context())
 	}
 	if err != nil {
-		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", "role bindings unavailable")
 		return
 	}
 	JSON(w, http.StatusOK, bindings)
@@ -61,7 +61,7 @@ func (h *IAMHandler) GetRoleBinding(w http.ResponseWriter, r *http.Request) {
 			Error(w, r, http.StatusNotFound, "NOT_FOUND", "role binding not found")
 			return
 		}
-		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", "role bindings unavailable")
 		return
 	}
 	configurationETag(w, rb.Revision)
@@ -135,7 +135,7 @@ func (h *IAMHandler) UpdateRoleBinding(w http.ResponseWriter, r *http.Request) {
 			Error(w, r, http.StatusNotFound, "NOT_FOUND", "role binding not found")
 			return
 		}
-		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", "role bindings unavailable")
 		return
 	}
 
@@ -237,7 +237,7 @@ func (h *IAMHandler) ResolveIdentity(w http.ResponseWriter, r *http.Request) {
 		access, err = h.wif.SyncUserScopes(r.Context(), identity)
 		if err != nil {
 			Error(w, r, http.StatusInternalServerError, "RESOLVE_ERROR",
-				"failed to resolve access: "+err.Error())
+				"failed to resolve access")
 			return
 		}
 	}
@@ -252,7 +252,13 @@ func (h *IAMHandler) ResolveIdentity(w http.ResponseWriter, r *http.Request) {
 	if h.Tenant != nil {
 		if tid, terr := h.Tenant(r); terr == nil {
 			out.TenantID = tid
+		} else {
+			out.TenantUnresolvedReason = tenantUnresolvedReason(terr)
 		}
+	}
+	if access.Identity.VerifiedEvidence != nil && !access.Identity.VerifiedEvidence.ExpiresAt.IsZero() {
+		exp := access.Identity.VerifiedEvidence.ExpiresAt.UTC()
+		out.TokenExpiresAt = &exp
 	}
 	if h.DeploymentScoped != nil {
 		out.DeploymentScoped = h.DeploymentScoped(r)
@@ -270,13 +276,26 @@ func (h *IAMHandler) ResolveIdentity(w http.ResponseWriter, r *http.Request) {
 	JSON(w, http.StatusOK, out)
 }
 
+func tenantUnresolvedReason(err error) string {
+	switch {
+	case errors.Is(err, auth.ErrAmbiguousTenant), errors.Is(err, ErrAmbiguousTenant):
+		return "ambiguous_grants"
+	case err != nil:
+		return "no_binding"
+	default:
+		return ""
+	}
+}
+
 // nonNullAccess makes the list fields of a whoami answer empty arrays rather
 // than null, so a caller with no role, scope or group reads as having none.
 func nonNullAccess(access *models.ResolvedAccess) *models.ResolvedAccess {
 	if access == nil {
 		return nil
 	}
+	known := access.Identity.HasKnownGroups()
 	out := *access
+	out.Identity.GroupsKnownOutput = &known
 	if out.Roles == nil {
 		out.Roles = []models.IAMRole{}
 	}

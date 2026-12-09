@@ -31,11 +31,34 @@ type AgentFederationHandler struct {
 	PublicURL string
 	// LiveEnabled reports whether bindings authenticate live requests.
 	LiveEnabled bool
+	// LiveForTenant optionally narrows LiveEnabled to tenants allowed to authenticate live requests.
+	LiveForTenant func(context.Context, string) bool
 	// ValidateJWKS optionally checks a JWKS URL against outbound policy at write time.
 	ValidateJWKS func(string) error
 	// Providers are the tenant's user identity providers, consulted for overlap
 	// at write time and in dry-runs (nil = not checked).
 	Providers *userfederation.Store
+}
+
+func (h *AgentFederationHandler) liveForTenant(ctx context.Context, tenant string) bool {
+	if h.LiveForTenant != nil {
+		return tenant != "" && h.LiveForTenant(ctx, tenant)
+	}
+	return h.LiveEnabled
+}
+
+func (h *AgentFederationHandler) liveForRequest(r *http.Request) bool {
+	if h.LiveForTenant == nil {
+		return h.LiveEnabled
+	}
+	if h.Tenant == nil {
+		return false
+	}
+	tenant, err := h.Tenant(r)
+	if err != nil || tenant == "" {
+		return false
+	}
+	return h.LiveForTenant(r.Context(), tenant)
 }
 
 // AgentLookup adapts the agent registry for the verification engine.
@@ -74,7 +97,7 @@ type presetCatalog struct {
 
 // Presets GET /api/v1/agents/identity-presets
 func (h *AgentFederationHandler) Presets(w http.ResponseWriter, r *http.Request) {
-	JSON(w, http.StatusOK, presetCatalog{Presets: agentfederation.Catalog(h.DefaultAudience), DefaultAudience: h.DefaultAudience, LiveEnabled: h.LiveEnabled})
+	JSON(w, http.StatusOK, presetCatalog{Presets: agentfederation.Catalog(h.DefaultAudience), DefaultAudience: h.DefaultAudience, LiveEnabled: h.liveForRequest(r)})
 }
 
 // BindingView is the API representation of a binding with the canonical
@@ -285,7 +308,7 @@ func (h *AgentFederationHandler) Plan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	view := h.view(r.Context(), tenant, b)
-	plan, err := agentfederation.RenderPlan(b, agentfederation.PlanContext{APIBaseURL: h.PublicURL, PrincipalID: view.PrincipalID, ActorID: view.ActorID, FederationEnabled: h.LiveEnabled})
+	plan, err := agentfederation.RenderPlan(b, agentfederation.PlanContext{APIBaseURL: h.PublicURL, PrincipalID: view.PrincipalID, ActorID: view.ActorID, FederationEnabled: h.liveForTenant(r.Context(), tenant)})
 	if err != nil {
 		Error(w, r, 400, "INVALID_PLAN", err.Error())
 		return
@@ -339,7 +362,7 @@ func (h *AgentFederationHandler) Verify(w http.ResponseWriter, r *http.Request) 
 		result.Valid = false
 	}
 	req.Token = ""
-	response := VerifyResponse{Result: result, LiveAuthentication: h.LiveEnabled}
+	response := VerifyResponse{Result: result, LiveAuthentication: h.liveForTenant(r.Context(), tenant)}
 	if matched := result.MatchedBinding(); matched != nil {
 		pool := auth.FederationPoolID(tenant)
 		response.PrincipalID = auth.CanonicalPrincipalID(matched.Issuer, pool, matched.Subject)

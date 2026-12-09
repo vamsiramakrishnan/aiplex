@@ -1,6 +1,10 @@
 package models
 
-import "time"
+import (
+	"time"
+
+	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
+)
 
 // LLMRouteConfig defines routing rules for a model — weights, failover, budgets.
 type LLMRouteConfig struct {
@@ -34,12 +38,16 @@ type LLMBackend struct {
 	SecretRef string `json:"secret_ref"` // Secret Manager key for API key
 }
 
-// UsageBudget sets cost limits per time period.
+// UsageBudget sets reporting cost thresholds per time period.
 type UsageBudget struct {
-	MaxDailyCostUSD   float64 `json:"max_daily_cost_usd,omitempty"`
-	MaxMonthlyCostUSD float64 `json:"max_monthly_cost_usd,omitempty"`
-	MaxDailyTokens    int64   `json:"max_daily_tokens,omitempty"`
-	AlertThreshold    float64 `json:"alert_threshold_pct,omitempty"` // alert at N% of budget
+	// Deprecated: use MaxDailyCost for exact decimal limits.
+	MaxDailyCostUSD float64           `json:"max_daily_cost_usd,omitempty"`
+	MaxDailyCost    *usageledger.Cost `json:"max_daily_cost,omitempty"`
+	// Deprecated: use MaxMonthlyCost for exact decimal limits.
+	MaxMonthlyCostUSD float64           `json:"max_monthly_cost_usd,omitempty"`
+	MaxMonthlyCost    *usageledger.Cost `json:"max_monthly_cost,omitempty"`
+	MaxDailyTokens    int64             `json:"max_daily_tokens,omitempty"`
+	AlertThreshold    float64           `json:"alert_threshold_pct,omitempty"` // alert at N% of budget
 }
 
 // ModelRateLimit configures per-model rate limiting.
@@ -50,33 +58,37 @@ type ModelRateLimit struct {
 
 // UsageRecord tracks token consumption for a single LLM call.
 type UsageRecord struct {
-	ID           string    `json:"id"`
-	ModelID      string    `json:"model_id"`
-	Provider     string    `json:"provider"`
-	AgentID      string    `json:"agent_id"`
-	UserID       string    `json:"user_id"`
-	InputTokens  *int64    `json:"input_tokens,omitempty"`
-	OutputTokens *int64    `json:"output_tokens,omitempty"`
-	TotalTokens  *int64    `json:"total_tokens,omitempty"`
-	CostUSD      float64   `json:"cost_usd"`
-	LatencyMs    int       `json:"latency_ms"`
-	Cached       bool      `json:"cached"`
-	Timestamp    time.Time `json:"timestamp"`
+	ID           string `json:"id"`
+	ModelID      string `json:"model_id"`
+	Provider     string `json:"provider"`
+	AgentID      string `json:"agent_id"`
+	UserID       string `json:"user_id"`
+	InputTokens  *int64 `json:"input_tokens,omitempty"`
+	OutputTokens *int64 `json:"output_tokens,omitempty"`
+	TotalTokens  *int64 `json:"total_tokens,omitempty"`
+	// Deprecated: use Cost for exact decimal cost; nil when unknown.
+	CostUSD   float64           `json:"cost_usd"`
+	Cost      *usageledger.Cost `json:"cost"`
+	LatencyMs int               `json:"latency_ms"`
+	Cached    bool              `json:"cached"`
+	Timestamp time.Time         `json:"timestamp"`
 }
 
 // UsageSummary aggregates usage over a time period.
 type UsageSummary struct {
-	ModelID      string  `json:"model_id,omitempty"`
-	Provider     string  `json:"provider,omitempty"`
-	AgentID      string  `json:"agent_id,omitempty"`
-	Period       string  `json:"period"` // "day", "week", "month"
-	InputTokens  int64   `json:"input_tokens"`
-	OutputTokens int64   `json:"output_tokens"`
-	TotalTokens  int64   `json:"total_tokens"`
-	TotalCostUSD float64 `json:"total_cost_usd"`
-	RequestCount int64   `json:"request_count"`
-	CacheHits    int64   `json:"cache_hits"`
-	AvgLatencyMs float64 `json:"avg_latency_ms"`
+	ModelID      string `json:"model_id,omitempty"`
+	Provider     string `json:"provider,omitempty"`
+	AgentID      string `json:"agent_id,omitempty"`
+	Period       string `json:"period"` // "day", "week", "month"
+	InputTokens  int64  `json:"input_tokens"`
+	OutputTokens int64  `json:"output_tokens"`
+	TotalTokens  int64  `json:"total_tokens"`
+	// Deprecated: use TotalCost for exact decimal cost totals; nil when unknown.
+	TotalCostUSD float64           `json:"total_cost_usd"`
+	TotalCost    *usageledger.Cost `json:"total_cost"`
+	RequestCount int64             `json:"request_count"`
+	CacheHits    int64             `json:"cache_hits"`
+	AvgLatencyMs float64           `json:"avg_latency_ms"`
 }
 
 // ProviderConfig holds provider-level settings.

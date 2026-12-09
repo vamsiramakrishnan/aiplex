@@ -452,7 +452,7 @@ func TestUsageLedgerReportedSource(t *testing.T) {
 	recorder.Flush()
 	page, _ := ledger.List(context.Background(), "tenant", usageledger.Query{})
 	rec := onlyRecord(t, page.Records)
-	if rec.Source != usageledger.SourceReported || rec.ActorID != "tutor" || rec.PrincipalID != "student" || rec.LatencyMS != 250 || rec.FinishedAt.Sub(rec.StartedAt) != 250*time.Millisecond {
+	if rec.Source != usageledger.SourceReported || rec.ActorID != "" || rec.PrincipalID != "" || rec.ReportedAttributes["agent_id"] != "tutor" || rec.ReportedAttributes["user_id"] != "student" || rec.LatencyMS != 250 || rec.FinishedAt.Sub(rec.StartedAt) != 250*time.Millisecond {
 		t.Fatalf("reported record: %+v", rec)
 	}
 	if *rec.Usage.InputTokens != 1000 || *rec.Usage.OutputTokens != 10 || *rec.Usage.TotalTokens != 1010 {

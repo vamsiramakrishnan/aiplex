@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"time"
+	"unicode/utf8"
 
 	"github.com/rs/zerolog/log"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
@@ -55,10 +56,25 @@ func reportedRecord(tenant, requestID string, report models.UsageRecord) usagele
 			TotalTokens:  totTok,
 		}
 	}
+	var attrs map[string]string
+	addAttr := func(k, v string) {
+		if v == "" {
+			return
+		}
+		if len(v) > usageledger.MaxLabelValueLength {
+			v = truncateUTF8Bytes(v, usageledger.MaxLabelValueLength)
+		}
+		if attrs == nil {
+			attrs = map[string]string{}
+		}
+		attrs[k] = v
+	}
+	addAttr("user_id", report.UserID)
+	addAttr("agent_id", report.AgentID)
 	return usageledger.Record{
 		ID: usageledger.NewID(), TenantID: tenant, StartedAt: started, FinishedAt: finished, LatencyMS: latency,
 		Plane: usageledger.PlaneLLM, Provider: report.Provider, ModelID: report.ModelID,
-		PrincipalID: report.UserID, ActorID: report.AgentID, RequestID: requestID,
+		RequestID: requestID, ReportedAttributes: attrs,
 		Status: usageledger.StatusOK, Source: usageledger.SourceReported, Requests: 1,
 		Usage: usage,
 		Cost:  usageledger.UnknownCost(),
@@ -75,6 +91,13 @@ func (l reportedUsageLedger) record(r *http.Request, report models.UsageRecord) 
 		return
 	}
 	record := reportedRecord(tenant, GetRequestID(r.Context()), report)
+	if identity := GetWIFIdentity(r.Context()); identity != nil {
+		record.PrincipalID = identity.PrincipalID
+		record.PrincipalDisplay = principalDisplay(identity)
+		record.ActorID = identity.ActorID
+		record.ActorDisplay = boundedDisplay(identity.ActorSubject)
+		record.ClientID = identity.AuthorizedParty
+	}
 	// A reported record is correlated with the request that reported it.
 	record.TraceID, record.SpanID = telemetry.TraceID(r.Context()), telemetry.SpanID(r.Context())
 	prices := l.prices
@@ -86,4 +109,15 @@ func (l reportedUsageLedger) record(r *http.Request, report models.UsageRecord) 
 		}
 		return record, nil
 	})
+}
+
+func truncateUTF8Bytes(s string, max int) string {
+	if max <= 0 || len(s) <= max {
+		return s
+	}
+	cut := max
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
 }

@@ -140,6 +140,40 @@ func (h *OverviewHandler) Connect(w http.ResponseWriter, r *http.Request) { h.co
 // Kept: base URLs, endpoints, model names and protocols, MCP and skills URLs,
 // authorization servers and resource-metadata URL (all published to callers
 // anyway), and the snippets, which are built only from those.
+func accessPointHasSkillsConfig(ap AccessPoint) bool {
+	return len(ap.Skills) > 0 || ap.MinSkillTrustTier != "" || len(ap.SkillRules) > 0
+}
+
+func accessPointServesMCPSkills(h *ConnectedHandler, ap AccessPoint) bool {
+	return h != nil && accessPointHasSkillsConfig(ap) && h.moduleEnabled("skillsplex") && h.skillsPlexService() != nil
+}
+
+func (h *OverviewHandler) resolveConnectClient(w http.ResponseWriter, r *http.Request) (string, clientplex.Profile, bool) {
+	client := r.URL.Query().Get("client")
+	if client == "" {
+		client = "generic"
+	}
+	if client == "generic" || client == "branchyard" {
+		return client, clientplex.Profile{}, true
+	}
+	p, err := clientplex.FindProfile(client)
+	if err != nil {
+		ids := []string{"generic", "branchyard"}
+		for _, known := range clientplex.Profiles() {
+			if overviewProfileUsesAccessPoint(known) {
+				ids = append(ids, known.ID)
+			}
+		}
+		Error(w, r, http.StatusNotFound, "UNKNOWN_CLIENT", "client must be one of: "+strings.Join(ids, ", "))
+		return "", clientplex.Profile{}, false
+	}
+	if !overviewProfileUsesAccessPoint(p) {
+		Error(w, r, http.StatusUnprocessableEntity, "CLIENT_NOT_APPLICABLE", fmt.Sprintf("client %s speaks %s, which signs in through a Claude apps gateway server rather than an access point; use claude-code (Anthropic Messages) for an access point", p.ID, strings.Join(p.Protocols, ", ")))
+		return "", clientplex.Profile{}, false
+	}
+	return client, p, true
+}
+
 func (h *OverviewHandler) connect(w http.ResponseWriter, r *http.Request, restricted bool) {
 	tenant, ok := h.tenant(w, r)
 	if !ok {
@@ -149,60 +183,20 @@ func (h *OverviewHandler) connect(w http.ResponseWriter, r *http.Request, restri
 		overviewQueryError(w, r, err.Error())
 		return
 	}
-	client := r.URL.Query().Get("client")
-	if client == "" {
-		client = "generic"
+	client, profile, ok := h.resolveConnectClient(w, r)
+	if !ok {
+		return
 	}
 	previewGroup := strings.TrimSpace(r.URL.Query().Get("group"))
 	previewGroupSource := strings.TrimSpace(r.URL.Query().Get("group_source"))
-	var profile clientplex.Profile
-	if client != "generic" && client != "branchyard" {
-		p, err := clientplex.FindProfile(client)
-		if err != nil {
-			ids := []string{"generic", "branchyard"}
-			for _, known := range clientplex.Profiles() {
-				if overviewProfileUsesAccessPoint(known) {
-					ids = append(ids, known.ID)
-				}
-			}
-			Error(w, r, http.StatusNotFound, "UNKNOWN_CLIENT", "client must be one of: "+strings.Join(ids, ", "))
-			return
-		}
-		profile = p
-		if !overviewProfileUsesAccessPoint(p) {
-			Error(w, r, http.StatusUnprocessableEntity, "CLIENT_NOT_APPLICABLE", fmt.Sprintf("client %s speaks %s, which signs in through a Claude apps gateway server rather than an access point; use claude-code (Anthropic Messages) for an access point", p.ID, strings.Join(p.Protocols, ", ")))
-			return
-		}
-	}
 	base := h.Connected.publicBase()
 	if base == "" {
 		Error(w, r, http.StatusConflict, "PUBLIC_URL_REQUIRED", "connect output is built from the configured public URL, which is not set")
 		return
 	}
 	id := chi.URLParam(r, "id")
-	_, ap, err := h.Connected.loadAccessPointRecord(r.Context(), tenant, id)
-	callerKind := ""
-	if restricted {
-		identity := GetWIFIdentity(r.Context())
-		if identity == nil || identity.PrincipalID == "" {
-			Error(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "verified identity required")
-			return
-		}
-		caller, cerr := h.Connected.resolveAccessPointCaller(r.Context(), tenant, identity)
-		if cerr != nil {
-			Error(w, r, http.StatusServiceUnavailable, "CALLER_UNAVAILABLE", "caller resolution is unavailable")
-			return
-		}
-		callerKind = caller.Kind
-		if err == nil && !ap.admits(identity, caller) {
-			err = resources.ErrNotFound
-		}
-		if errors.Is(err, errAccessPointRecordInvalid) {
-			err = resources.ErrNotFound // do not reveal that a record exists
-		}
-	}
-	if err != nil {
-		accessPointLoadError(w, r, err, errorsIsNotFound)
+	ap, callerKind, ok := h.loadAdmittedConnectAP(w, r, tenant, id, restricted)
+	if !ok {
 		return
 	}
 	if restricted && (previewGroup != "" || previewGroupSource != "") {
@@ -217,119 +211,124 @@ func (h *OverviewHandler) connect(w http.ResponseWriter, r *http.Request, restri
 	out := OverviewConnect{AccessPointID: id, Client: client, BaseURLs: map[string]string{}, Endpoints: []OverviewEndpoint{}, Models: []OverviewConnectModel{}, Snippets: []OverviewSnippet{}, Notes: []string{}}
 	apBase := base + "/ap/" + id
 
-	var (
-		compiledPolicies []*accesspolicy.CompiledPolicy
-		apCaller         accesspolicy.Caller
-		apFacts          accesspolicy.AccessPoint
-		now              time.Time
-		previewAllowed   map[string]accesspolicy.ProjectedModel
-		hasGroupPreview  bool
-		filterRestricted bool
-	)
+	apPtr, policyState, ok := h.prepareConnectPolicy(w, r, tenant, id, callerKind, ap, restricted, previewGroup, previewGroupSource, &out)
+	if !ok {
+		return
+	}
+	ap = *apPtr
+
+	wires, wireSurfaces, surfaceProtocols, visibleModels := h.populateConnectModels(r, tenant, ap, restricted, callerKind, policyState, &out)
+	ap.Models = visibleModels
+	h.populateConnectEndpointsAndMCP(base, apBase, id, ap, wires, wireSurfaces, &out)
+
+	out.Auth = h.connectAuth(base, id, ap)
+	if restricted {
+		out.Auth = restrictConnectAuth(out.Auth, callerKind)
+	}
+	if !h.renderConnectClientSnippets(w, r, tenant, client, profile, ap, apBase, wires, wireSurfaces, surfaceProtocols, &out) {
+		return
+	}
+	if len(ap.Subjects.ClientRegistrations) > 0 && !restricted {
+		out.Notes = append(out.Notes, "This access point admits only registered clients: the token's authorized party (azp) must equal one of "+strings.Join(ap.Subjects.ClientRegistrations, ", ")+".")
+	}
+	out.Notes = append(out.Notes, "Snippets read the token from $"+overviewTokenEnv+"; no token or secret is included in this output.")
+	if len(out.BaseURLs) == 0 && len(out.Endpoints) == 0 {
+		out.Notes = append(out.Notes, "No model is reachable through this access point, so no model base URL is offered.")
+	}
+	JSON(w, http.StatusOK, out)
+}
+
+func (h *OverviewHandler) loadAdmittedConnectAP(w http.ResponseWriter, r *http.Request, tenant, id string, restricted bool) (AccessPoint, string, bool) {
+	_, ap, err := h.Connected.loadAccessPointRecord(r.Context(), tenant, id)
+	callerKind := ""
+	if restricted {
+		identity := GetWIFIdentity(r.Context())
+		if identity == nil || identity.PrincipalID == "" {
+			Error(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "verified identity required")
+			return AccessPoint{}, "", false
+		}
+		caller, cerr := h.Connected.resolveAccessPointCaller(r.Context(), tenant, identity)
+		if cerr != nil {
+			Error(w, r, http.StatusServiceUnavailable, "CALLER_UNAVAILABLE", "caller resolution is unavailable")
+			return AccessPoint{}, "", false
+		}
+		callerKind = caller.Kind
+		if err == nil && !ap.admits(identity, caller) {
+			err = resources.ErrNotFound
+		}
+		if errors.Is(err, errAccessPointRecordInvalid) {
+			err = resources.ErrNotFound // do not reveal that a record exists
+		}
+	}
+	if err != nil {
+		accessPointLoadError(w, r, err, errorsIsNotFound)
+		return AccessPoint{}, "", false
+	}
+	return ap, callerKind, true
+}
+
+type connectPolicyState struct {
+	compiledPolicies []*accesspolicy.CompiledPolicy
+	apCaller         accesspolicy.Caller
+	apFacts          accesspolicy.AccessPoint
+	now              time.Time
+	previewAllowed   map[string]accesspolicy.ProjectedModel
+	hasGroupPreview  bool
+	filterRestricted bool
+}
+
+func (h *OverviewHandler) prepareConnectPolicy(w http.ResponseWriter, r *http.Request, tenant, id, callerKind string, ap AccessPoint, restricted bool, previewGroup, previewGroupSource string, out *OverviewConnect) (*AccessPoint, connectPolicyState, bool) {
+	var state connectPolicyState
 	if restricted {
 		loaded, pErr := h.Connected.compiledAccessPolicies(r.Context(), tenant)
 		if pErr != nil {
 			Error(w, r, http.StatusServiceUnavailable, "ACCESS_POLICY_UNAVAILABLE", "access policy evaluation unavailable")
-			return
+			return nil, state, false
 		}
-		compiledPolicies = loaded
-		if len(compiledPolicies) > 0 {
-			filterRestricted = true
-			apCaller = h.Connected.accessPolicyCaller(r)
-			apCaller.Kind = callerKind
-			apFacts = accesspolicy.AccessPoint{ID: ap.ID, Labels: ap.Labels}
-			now = h.now()
+		state.compiledPolicies = loaded
+		if len(loaded) > 0 {
+			state.filterRestricted = true
+			state.apCaller = h.Connected.accessPolicyCaller(r)
+			state.apCaller.Kind = callerKind
+			state.apFacts = accesspolicy.AccessPoint{ID: ap.ID, Labels: ap.Labels}
+			state.now = h.now()
 		}
-	} else if previewGroup != "" {
-		hasGroupPreview = true
+		return &ap, state, true
+	}
+	if previewGroup != "" {
+		state.hasGroupPreview = true
 		proj, status, code, msg := h.Connected.projectAccessPointForGroupHTTP(r.Context(), tenant, id, accesspolicy.GroupRef{Source: previewGroupSource, ID: previewGroup}, h.now())
 		if status != 0 {
 			Error(w, r, status, code, msg)
-			return
+			return nil, state, false
 		}
-		previewAllowed = make(map[string]accesspolicy.ProjectedModel, len(proj.Allowed))
+		state.previewAllowed = make(map[string]accesspolicy.ProjectedModel, len(proj.Allowed))
 		for _, pm := range proj.Allowed {
 			key := pm.Model.Alias
 			if key == "" {
 				key = pm.Model.ID
 			}
-			previewAllowed[key] = pm
+			state.previewAllowed[key] = pm
 			if pm.Conditional {
 				out.Notes = append(out.Notes, fmt.Sprintf("model %q depends on conditional request facts for group %q; gateway runtime enforcement applies on request", key, previewGroup))
 			}
 		}
 	}
+	return &ap, state, true
+}
 
-	// Which wire protocols reach at least one model, and an example model each.
+func (h *OverviewHandler) populateConnectModels(r *http.Request, tenant string, ap AccessPoint, restricted bool, callerKind string, state connectPolicyState, out *OverviewConnect) (map[string]string, map[string]modelapi.Surface, map[string]string, []AccessPointModel) {
 	wires := map[string]string{}
 	wireSurfaces := map[string]modelapi.Surface{}
 	surfaceProtocols := map[string]string{}
 	visibleModels := make([]AccessPointModel, 0, len(ap.Models))
 	for _, m := range ap.Models {
-		if hasGroupPreview {
-			if _, ok := previewAllowed[m.Name]; !ok {
+		if state.hasGroupPreview {
+			if _, ok := state.previewAllowed[m.Name]; !ok {
 				continue
 			}
 		}
-		var chosenBackend *routing.Backend
-		var chosenConn ModelConnection
-		var resolvedAny bool
-		for _, backend := range m.allBackends() {
-			conn, sErr := h.Connected.accessPointSurface(r.Context(), tenant, backend.SurfaceRef)
-			if sErr != nil {
-				continue
-			}
-			resolvedAny = true
-			if filterRestricted {
-				modelID, mErr := conn.Surface.ModelID(backend.NativeModel)
-				if mErr != nil {
-					continue
-				}
-				visible := accesspolicy.VisibleCompiled(r.Context(), compiledPolicies, accesspolicy.EvalInput{
-					Plane:       accesspolicy.PlaneModel,
-					Now:         now,
-					Caller:      apCaller,
-					AccessPoint: apFacts,
-					Request: accesspolicy.RequestFacts{
-						TenantID:   tenant,
-						Method:     r.Method,
-						Path:       r.URL.Path,
-						Protocol:   conn.Surface.Protocol,
-						Alias:      m.Name,
-						ClientKind: callerKind,
-						TraceID:    GetRequestID(r.Context()),
-					},
-					Model: accesspolicy.ModelFacts{
-						ID:          modelID,
-						Alias:       m.Name,
-						NativeModel: backend.NativeModel,
-						Provider:    conn.Surface.EffectiveProvider(),
-						Protocol:    conn.Surface.Protocol,
-						SurfaceID:   backend.SurfaceRef,
-						Labels:      conn.Surface.LabelsForModel(backend.NativeModel),
-					},
-					Surface: accesspolicy.SurfaceFacts{
-						ID:        backend.SurfaceRef,
-						Provider:  conn.Surface.EffectiveProvider(),
-						Protocol:  conn.Surface.Protocol,
-						Origin:    conn.Surface.Origin,
-						Location:  conn.Surface.Location,
-						Publisher: conn.Surface.Publisher,
-					},
-				})
-				if !visible {
-					continue
-				}
-			} else if hasGroupPreview {
-				if pm, ok := previewAllowed[m.Name]; ok && pm.Model.SurfaceID != "" && backend.SurfaceRef != pm.Model.SurfaceID {
-					continue
-				}
-			}
-			bCopy := backend
-			chosenBackend = &bCopy
-			chosenConn = conn
-			break
-		}
+		chosenBackend, chosenConn, resolvedAny := h.selectConnectBackend(r, tenant, m, restricted, callerKind, state)
 		if chosenBackend == nil {
 			if !resolvedAny && !restricted {
 				out.Notes = append(out.Notes, fmt.Sprintf("model %q is omitted: its surface %q does not resolve", m.Name, m.SurfaceRef))
@@ -344,37 +343,78 @@ func (h *OverviewHandler) connect(w http.ResponseWriter, r *http.Request, restri
 		conn := chosenConn
 		reach := filterAliasServedWires(mCopy.Name, accessPointServedWires(conn.Surface, mCopy.NativeModel))
 		out.Models = append(out.Models, OverviewConnectModel{Name: mCopy.Name, Protocols: reach})
-		for _, wire := range reach {
-			if _, seen := wires[wire]; !seen {
-				wires[wire] = mCopy.Name
-				wireSurfaces[wire] = conn.Surface
+		recordConnectWires(mCopy, conn.Surface, reach, wires, wireSurfaces, surfaceProtocols)
+	}
+	return wires, wireSurfaces, surfaceProtocols, visibleModels
+}
+
+func (h *OverviewHandler) selectConnectBackend(r *http.Request, tenant string, m AccessPointModel, restricted bool, callerKind string, state connectPolicyState) (*routing.Backend, ModelConnection, bool) {
+	var resolvedAny bool
+	reqID := GetRequestID(r.Context())
+	for _, backend := range m.allBackends() {
+		conn, sErr := h.Connected.accessPointSurface(r.Context(), tenant, backend.SurfaceRef)
+		if sErr != nil {
+			continue
+		}
+		resolvedAny = true
+		if state.filterRestricted {
+			modelID, mErr := conn.Surface.ModelID(backend.NativeModel)
+			if mErr != nil {
+				continue
 			}
-			if wire == WireGenAI && conn.Surface.IsBusinessAICode() {
+			visible := accesspolicy.VisibleCompiled(r.Context(), state.compiledPolicies, accesspolicy.EvalInput{
+				Plane: accesspolicy.PlaneModel, Now: state.now, Caller: state.apCaller, AccessPoint: state.apFacts,
+				Request: accesspolicy.RequestFacts{TenantID: tenant, Method: r.Method, Path: r.URL.Path, Protocol: conn.Surface.Protocol, Alias: m.Name, ClientKind: callerKind, TraceID: reqID},
+				Model:   accesspolicy.ModelFacts{ID: modelID, Alias: m.Name, NativeModel: backend.NativeModel, Provider: conn.Surface.EffectiveProvider(), Protocol: conn.Surface.Protocol, SurfaceID: backend.SurfaceRef, Labels: conn.Surface.LabelsForModel(backend.NativeModel)},
+				Surface: accesspolicy.SurfaceFacts{ID: backend.SurfaceRef, Provider: conn.Surface.EffectiveProvider(), Protocol: conn.Surface.Protocol, Origin: conn.Surface.Origin, Location: conn.Surface.Location, Publisher: conn.Surface.Publisher},
+			})
+			if !visible {
+				continue
+			}
+		} else if state.hasGroupPreview {
+			if pm, ok := state.previewAllowed[m.Name]; ok && pm.Model.SurfaceID != "" && backend.SurfaceRef != pm.Model.SurfaceID {
+				continue
+			}
+		}
+		bCopy := backend
+		return &bCopy, conn, resolvedAny
+	}
+	return nil, ModelConnection{}, resolvedAny
+}
+
+func recordConnectWires(mCopy AccessPointModel, surface modelapi.Surface, reach []string, wires map[string]string, wireSurfaces map[string]modelapi.Surface, surfaceProtocols map[string]string) {
+	for _, wire := range reach {
+		if _, seen := wires[wire]; !seen {
+			wires[wire] = mCopy.Name
+			wireSurfaces[wire] = surface
+		}
+		if wire == WireGenAI && surface.IsBusinessAICode() {
+			if _, seen := surfaceProtocols[clientplex.GenAI]; !seen {
+				surfaceProtocols[clientplex.GenAI] = mCopy.Name
+			}
+		}
+		if wire == WireBusinessAICode {
+			if _, seen := surfaceProtocols[modelapi.ProtocolBusinessAICode]; !seen {
+				surfaceProtocols[modelapi.ProtocolBusinessAICode] = mCopy.Name
+			}
+		}
+	}
+	if len(reach) > 0 && surface.Protocol != clientplex.GenAI {
+		if _, seen := surfaceProtocols[surface.Protocol]; !seen {
+			surfaceProtocols[surface.Protocol] = mCopy.Name
+		}
+	} else if surface.Protocol == clientplex.GenAI {
+		for _, wire := range reach {
+			if wire == WireGenAI || wire == WireGeminiLive {
 				if _, seen := surfaceProtocols[clientplex.GenAI]; !seen {
 					surfaceProtocols[clientplex.GenAI] = mCopy.Name
 				}
 			}
-			if wire == WireBusinessAICode {
-				if _, seen := surfaceProtocols[modelapi.ProtocolBusinessAICode]; !seen {
-					surfaceProtocols[modelapi.ProtocolBusinessAICode] = mCopy.Name
-				}
-			}
-		}
-		if len(reach) > 0 && conn.Surface.Protocol != clientplex.GenAI {
-			if _, seen := surfaceProtocols[conn.Surface.Protocol]; !seen {
-				surfaceProtocols[conn.Surface.Protocol] = mCopy.Name
-			}
-		} else if conn.Surface.Protocol == clientplex.GenAI {
-			for _, wire := range reach {
-				if wire == WireGenAI || wire == WireGeminiLive {
-					if _, seen := surfaceProtocols[clientplex.GenAI]; !seen {
-						surfaceProtocols[clientplex.GenAI] = mCopy.Name
-					}
-				}
-			}
 		}
 	}
-	ap.Models = visibleModels
+}
+
+func (h *OverviewHandler) populateConnectEndpointsAndMCP(base, apBase, id string, ap AccessPoint, wires map[string]string, wireSurfaces map[string]modelapi.Surface, out *OverviewConnect) {
 	for wire := range wires {
 		switch overviewWireFamily(wire) {
 		case "openai":
@@ -388,26 +428,28 @@ func (h *OverviewHandler) connect(w http.ResponseWriter, r *http.Request, restri
 		}
 	}
 	out.Endpoints = overviewEndpointsWithSurfaces(base, apBase, wires, wireSurfaces, out.Models)
-	if len(ap.Tools) > 0 && h.Connected.moduleEnabled("mcplex") {
+	hasMCPTools := len(ap.Tools) > 0 && h.Connected.moduleEnabled("mcplex")
+	hasMCPSkills := accessPointServesMCPSkills(h.Connected, ap)
+	if hasMCPTools || hasMCPSkills {
 		out.MCPURL = base + accessPointResourcePath(id, "")
+	}
+	if hasMCPTools {
 		out.MCPCatalogURL = apBase + "/v0.1/servers"
 	}
-	if len(ap.Skills) > 0 && h.Connected.moduleEnabled("skillsplex") {
+	if accessPointHasSkillsConfig(ap) && h.Connected.moduleEnabled("skillsplex") {
 		out.SkillsURL = apBase + "/skills"
 	}
-	out.Auth = h.connectAuth(base, id, ap)
-	if restricted {
-		out.Auth = restrictConnectAuth(out.Auth, callerKind)
-	}
+}
 
+func (h *OverviewHandler) renderConnectClientSnippets(w http.ResponseWriter, r *http.Request, tenant, client string, profile clientplex.Profile, ap AccessPoint, apBase string, wires map[string]string, wireSurfaces map[string]modelapi.Surface, surfaceProtocols map[string]string, out *OverviewConnect) bool {
 	switch client {
 	case "generic":
-		out.Snippets = append(out.Snippets, overviewGenericSnippetsWithSurfaces(out, wires, wireSurfaces)...)
+		out.Snippets = append(out.Snippets, overviewGenericSnippetsWithSurfaces(*out, wires, wireSurfaces)...)
 	case "branchyard":
-		snippets, notes, status, message := overviewBranchyardSnippets(out, apBase)
+		snippets, notes, status, message := overviewBranchyardSnippets(*out, apBase)
 		if status != 0 {
 			Error(w, r, status, "CLIENT_NOT_APPLICABLE", message)
-			return
+			return false
 		}
 		out.Snippets = append(out.Snippets, snippets...)
 		out.Notes = append(out.Notes, notes...)
@@ -415,24 +457,17 @@ func (h *OverviewHandler) connect(w http.ResponseWriter, r *http.Request, restri
 		snippets, notes, status, message := h.profileSnippets(r.Context(), tenant, profile, ap, apBase, wires, surfaceProtocols)
 		if status != 0 {
 			Error(w, r, status, "CLIENT_NOT_APPLICABLE", message)
-			return
+			return false
 		}
 		out.Snippets = append(out.Snippets, snippets...)
 		out.Notes = append(out.Notes, notes...)
 		if len(snippets) == 0 {
-			out.Snippets = append(out.Snippets, overviewGenericSnippetsWithSurfaces(out, wires, wireSurfaces)...)
+			out.Snippets = append(out.Snippets, overviewGenericSnippetsWithSurfaces(*out, wires, wireSurfaces)...)
 		} else {
-			out.Snippets = append(out.Snippets, overviewSharedSnippets(out)...)
+			out.Snippets = append(out.Snippets, overviewSharedSnippets(*out)...)
 		}
 	}
-	if len(ap.Subjects.ClientRegistrations) > 0 && !restricted {
-		out.Notes = append(out.Notes, "This access point admits only registered clients: the token's authorized party (azp) must equal one of "+strings.Join(ap.Subjects.ClientRegistrations, ", ")+".")
-	}
-	out.Notes = append(out.Notes, "Snippets read the token from $"+overviewTokenEnv+"; no token or secret is included in this output.")
-	if len(out.BaseURLs) == 0 && len(out.Endpoints) == 0 {
-		out.Notes = append(out.Notes, "No model is reachable through this access point, so no model base URL is offered.")
-	}
-	JSON(w, http.StatusOK, out)
+	return true
 }
 
 func overviewSurfaceAPIVersion(s modelapi.Surface) string {
@@ -494,7 +529,7 @@ func errorsIsNotFound(err error) bool { return err == resources.ErrNotFound || i
 
 func (h *OverviewHandler) connectAuth(base, id string, ap AccessPoint) OverviewConnectAuth {
 	auth := OverviewConnectAuth{Scheme: "bearer", Header: "Authorization: Bearer $" + overviewTokenEnv, TokenEnv: overviewTokenEnv, CallerKinds: ap.CallerKinds, AuthorizationServers: h.Connected.AccessPoint.AuthorizationServers, Steps: []string{}}
-	if len(ap.Tools) > 0 {
+	if (len(ap.Tools) > 0 && h.Connected.moduleEnabled("mcplex")) || accessPointServesMCPSkills(h.Connected, ap) {
 		auth.ResourceMetadataURL = h.Connected.protectedResourceMetadataURL(id, "")
 	}
 	for _, kind := range ap.CallerKinds {
@@ -635,8 +670,10 @@ func overviewSharedSnippets(c OverviewConnect) []OverviewSnippet {
 	out := []OverviewSnippet{}
 	if c.MCPURL != "" {
 		out = append(out,
-			OverviewSnippet{Title: "MCP client configuration (streamable HTTP)", Language: "json", Content: fmt.Sprintf("{\n  \"mcpServers\": {\n    \"aiplex-%s\": {\n      \"type\": \"http\",\n      \"url\": %q,\n      \"headers\": { \"Authorization\": \"Bearer ${%s}\" }\n    }\n  }\n}\n", c.AccessPointID, c.MCPURL, overviewTokenEnv)},
-			OverviewSnippet{Title: "curl: list the MCP server catalog", Language: "bash", Content: fmt.Sprintf("curl -sS %s \\\n  -H \"Authorization: Bearer $%s\"\n", c.MCPCatalogURL, overviewTokenEnv)})
+			OverviewSnippet{Title: "MCP client configuration (streamable HTTP)", Language: "json", Content: fmt.Sprintf("{\n  \"mcpServers\": {\n    \"aiplex-%s\": {\n      \"type\": \"http\",\n      \"url\": %q,\n      \"headers\": { \"Authorization\": \"Bearer ${%s}\" }\n    }\n  }\n}\n", c.AccessPointID, c.MCPURL, overviewTokenEnv)})
+		if c.MCPCatalogURL != "" {
+			out = append(out, OverviewSnippet{Title: "curl: list the MCP server catalog", Language: "bash", Content: fmt.Sprintf("curl -sS %s \\\n  -H \"Authorization: Bearer $%s\"\n", c.MCPCatalogURL, overviewTokenEnv)})
+		}
 	}
 	if c.SkillsURL != "" {
 		out = append(out, OverviewSnippet{Title: "curl: list skills", Language: "bash", Content: fmt.Sprintf("curl -sS %s \\\n  -H \"Authorization: Bearer $%s\"\n", c.SkillsURL, overviewTokenEnv)})

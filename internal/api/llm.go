@@ -51,7 +51,7 @@ func (h *LLMHandler) gatewayNamespace() string {
 func (h *LLMHandler) ListRouteConfigs(w http.ResponseWriter, r *http.Request) {
 	configs, err := h.store.ListRouteConfigs(r.Context())
 	if err != nil {
-		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", "route configurations unavailable")
 		return
 	}
 	JSON(w, http.StatusOK, configs)
@@ -71,7 +71,7 @@ func (h *LLMHandler) GetRouteConfig(w http.ResponseWriter, r *http.Request) {
 			Error(w, r, http.StatusNotFound, "NOT_FOUND", "route config not found")
 			return
 		}
-		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", "route configuration unavailable")
 		return
 	}
 	configurationETag(w, rc.Revision)
@@ -80,34 +80,36 @@ func (h *LLMHandler) GetRouteConfig(w http.ResponseWriter, r *http.Request) {
 
 // PutRouteConfig creates or updates an LLM routing configuration.
 // PUT /api/v1/llm/routes/{modelId}
-func (h *LLMHandler) PutRouteConfig(w http.ResponseWriter, r *http.Request) {
-	h.configMu.Lock()
-	defer h.configMu.Unlock()
+func (h *LLMHandler) decodeAndPrepareRoutePut(w http.ResponseWriter, r *http.Request) (string, models.LLMRouteConfig, registry.VersionedConfigurationStore, int64, int64, *models.LLMRouteConfig, bool) {
 	modelID := r.PathValue("modelId")
 	if !llmResourceName("llm-"+modelID) || modelID == "" {
 		Error(w, r, http.StatusBadRequest, "INVALID_MODEL", "valid route model identifier required")
-		return
+		return "", models.LLMRouteConfig{}, nil, 0, 0, nil, false
 	}
 	var rc models.LLMRouteConfig
 	if err := llmReadJSON(r, &rc); err != nil {
 		Error(w, r, http.StatusBadRequest, "BAD_REQUEST", "invalid request body")
-		return
+		return "", models.LLMRouteConfig{}, nil, 0, 0, nil, false
 	}
 	if rc.ModelID != "" && rc.ModelID != modelID || rc.ID != "" && rc.ID != "route-"+modelID {
 		Error(w, r, http.StatusBadRequest, "BAD_REQUEST", "route identity must match path")
-		return
+		return "", models.LLMRouteConfig{}, nil, 0, 0, nil, false
 	}
 	rc.ModelID = modelID
 	rc.ID = "route-" + modelID
 	rc.BackendNamingVersion = 2 // caller metadata cannot choose native resource identities
+	if err := normalizeLLMUsageBudget(rc.Budget); err != nil {
+		Error(w, r, http.StatusBadRequest, "INVALID_BUDGET", err.Error())
+		return "", models.LLMRouteConfig{}, nil, 0, 0, nil, false
+	}
 	versioned, generation, ok := configurationStore(w, r, h.store)
 	if !ok {
-		return
+		return "", models.LLMRouteConfig{}, nil, 0, 0, nil, false
 	}
 	previous, err := h.store.GetRouteConfig(r.Context(), modelID)
 	if err != nil && !errors.Is(err, registry.ErrNotFound) {
 		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", "route configuration unavailable")
-		return
+		return "", models.LLMRouteConfig{}, nil, 0, 0, nil, false
 	}
 	currentRevision := int64(0)
 	if previous != nil {
@@ -115,17 +117,27 @@ func (h *LLMHandler) PutRouteConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	expected, ok := configurationExpected(w, r, currentRevision)
 	if !ok {
-		return
+		return "", models.LLMRouteConfig{}, nil, 0, 0, nil, false
 	}
 	if previous != nil && previous.DeletionPending {
 		Error(w, r, 409, "ROUTE_DELETION_PENDING", "finish deleting the saved route before replacing it")
-		return
+		return "", models.LLMRouteConfig{}, nil, 0, 0, nil, false
 	}
 	rc.ActivationPending, rc.DeletionPending = true, false
 	if previous != nil {
 		rc.CreatedAt = previous.CreatedAt
 	} else {
 		rc.CreatedAt = time.Time{}
+	}
+	return modelID, rc, versioned, expected, generation, previous, true
+}
+
+func (h *LLMHandler) PutRouteConfig(w http.ResponseWriter, r *http.Request) {
+	h.configMu.Lock()
+	defer h.configMu.Unlock()
+	modelID, rc, versioned, expected, generation, previous, ok := h.decodeAndPrepareRoutePut(w, r)
+	if !ok {
+		return
 	}
 	manifests, err := h.routeManifests(r.Context(), &rc)
 	if err != nil {
@@ -217,7 +229,7 @@ func (h *LLMHandler) DeleteRouteConfig(w http.ResponseWriter, r *http.Request) {
 			Error(w, r, http.StatusNotFound, "NOT_FOUND", "route config not found")
 			return
 		}
-		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", "route configuration unavailable")
 		return
 	}
 	expected, ok := configurationExpected(w, r, config.Revision)
@@ -269,7 +281,7 @@ func (h *LLMHandler) DeleteRouteConfig(w http.ResponseWriter, r *http.Request) {
 func (h *LLMHandler) ListProviders(w http.ResponseWriter, r *http.Request) {
 	providers, err := h.store.ListProviderConfigs(r.Context())
 	if err != nil {
-		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", "provider configurations unavailable")
 		return
 	}
 	JSON(w, http.StatusOK, providers)
@@ -349,7 +361,7 @@ func (h *LLMHandler) RecordUsage(w http.ResponseWriter, r *http.Request) {
 		total := *record.InputTokens + *record.OutputTokens
 		record.TotalTokens = &total
 	}
-	if record.CostUSD == 0 {
+	if record.Cost == nil && record.CostUSD == 0 {
 		if record.InputTokens == nil || record.OutputTokens == nil {
 			w.Header().Set("X-LLM-Price-Warning", "reporting_usage_unknown")
 		} else {
@@ -358,7 +370,12 @@ func (h *LLMHandler) RecordUsage(w http.ResponseWriter, r *http.Request) {
 				tmpl.NormalizePricing()
 			}
 			if err == nil && tmpl != nil && tmpl.Pricing != nil && tmpl.Pricing.Status != models.PricingStatusUnknown && validLLMPrice(tmpl.Pricing.Input) && validLLMPrice(tmpl.Pricing.Output) {
-				record.CostUSD = float64(*record.InputTokens)*tmpl.Pricing.Input/1_000_000 + float64(*record.OutputTokens)*tmpl.Pricing.Output/1_000_000
+				if exactCost, ok := exactTemplateUsageCost(*record.InputTokens, *record.OutputTokens, tmpl.Pricing.Input, tmpl.Pricing.Output); ok {
+					record.Cost = exactCost
+				} else {
+					record.CostUSD = float64(*record.InputTokens)*tmpl.Pricing.Input/1_000_000 + float64(*record.OutputTokens)*tmpl.Pricing.Output/1_000_000
+				}
+				normalizeLLMUsageRecord(&record)
 				if !validLLMPrice(record.CostUSD) {
 					Error(w, r, http.StatusBadRequest, "INVALID_USAGE", "calculated reporting cost exceeds supported range")
 					return
@@ -370,6 +387,8 @@ func (h *LLMHandler) RecordUsage(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("X-LLM-Price-Warning", "reporting_price_unavailable")
 			}
 		}
+	} else {
+		normalizeLLMUsageRecord(&record)
 	}
 	// This endpoint reports already-consumed work. Store the report even when a
 	// configured reporting threshold is exceeded; rejecting it cannot undo spend.
@@ -399,9 +418,10 @@ func (h *LLMHandler) GetUsageSummary(w http.ResponseWriter, r *http.Request) {
 
 	summary, err := h.store.GetUsageSummary(r.Context(), modelID, agentID, period)
 	if err != nil {
-		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", "usage summary unavailable")
 		return
 	}
+	h.populateSummaryExactCost(r.Context(), summary)
 	JSON(w, http.StatusOK, summary)
 }
 
@@ -431,7 +451,7 @@ func (h *LLMHandler) ListUsageRecords(w http.ResponseWriter, r *http.Request) {
 
 	records, err := h.store.ListUsageRecords(r.Context(), modelID, agentID, since, limit)
 	if err != nil {
-		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", "usage records unavailable")
 		return
 	}
 	JSON(w, http.StatusOK, records)

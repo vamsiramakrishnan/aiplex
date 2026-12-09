@@ -86,10 +86,9 @@ func requestIDHandler(next http.Handler, token string, counter *atomic.Uint64) h
 		}
 		ctx := context.WithValue(r.Context(), keyRequestID, rid)
 		w.Header().Set("X-Request-Id", rid)
-		if strings.HasPrefix(r.URL.Path, accessPointPathPrefix) {
-			// The one place the access point response id is set. It is the
-			// request_id of the ledger record, and a provider cannot replace
-			// it the way it replaces X-Request-Id (access_point_headers.go).
+		if isManagedDispatchPath(r.URL.Path) {
+			// Every managed dispatch response carries AIPlex's own request_id
+			// matching the ledger record, independent of any upstream X-Request-Id.
 			w.Header().Set(AccessPointRequestIDHeader, rid)
 			if r.URL.Path == accessPointPathPrefix && r.Method != http.MethodOptions {
 				// The prefix itself serves nothing, for any method: the router's
@@ -182,7 +181,7 @@ func CORS(allowedOrigins ...string) func(http.Handler) http.Handler {
 					headers += ", If-Match, X-Client-Request-Id, X-AIPlex-Tags, Traceparent, Tracestate"
 				}
 				w.Header().Set("Access-Control-Allow-Headers", headers)
-				w.Header().Set("Access-Control-Expose-Headers", "X-Request-Id, "+AccessPointRequestIDHeader+", "+errorcode.Header+", X-Aiplex-Attempt-ID, Retry-After, ETag")
+				w.Header().Set("Access-Control-Expose-Headers", "X-Request-Id, "+AccessPointRequestIDHeader+", "+UpstreamRequestIDHeader+", "+errorcode.Header+", X-Aiplex-Attempt-ID, Retry-After, ETag")
 				w.Header().Set("Access-Control-Max-Age", "86400")
 			}
 			if r.Method == http.MethodOptions {
@@ -311,7 +310,7 @@ func DevelopmentCORS(allowedOrigins ...string) func(http.Handler) http.Handler {
 				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 				headers := "Authorization, Content-Type, X-Request-Id, Idempotency-Key, X-Aiplex-Funding-Account, X-Aiplex-Operation-Id, MCP-Protocol-Version, If-Match, X-Client-Request-Id, X-AIPlex-Tags, Traceparent, Tracestate"
 				w.Header().Set("Access-Control-Allow-Headers", headers)
-				w.Header().Set("Access-Control-Expose-Headers", "X-Request-Id, "+AccessPointRequestIDHeader+", "+errorcode.Header+", X-Aiplex-Attempt-ID, Retry-After, ETag")
+				w.Header().Set("Access-Control-Expose-Headers", "X-Request-Id, "+AccessPointRequestIDHeader+", "+UpstreamRequestIDHeader+", "+errorcode.Header+", X-Aiplex-Attempt-ID, Retry-After, ETag")
 				w.Header().Set("Access-Control-Max-Age", "86400")
 			}
 			if r.Method == http.MethodOptions {

@@ -512,8 +512,8 @@ func TestE2E_SkillsPlexDeployAndInvocation(t *testing.T) {
 	var ok models.SkillInvocation
 	json.NewDecoder(resp.Body).Decode(&ok)
 	resp.Body.Close()
-	if ok.Status != "success" {
-		t.Errorf("default Status = %q, want success", ok.Status)
+	if ok.Status != "unknown" {
+		t.Errorf("default Status = %q, want unknown", ok.Status)
 	}
 	if ok.ReportedBy != integrationPrincipalID() || ok.UserID != "alice@example.com" {
 		t.Errorf("verified reporter must remain distinct from reported telemetry subject: %+v", ok)

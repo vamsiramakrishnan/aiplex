@@ -20,8 +20,8 @@ import (
 
 func (h *ConnectedHandler) capacityGate() *providerlimits.Gate {
 	store := h.capacityStore()
-	capacityMu.Lock()
-	defer capacityMu.Unlock()
+	h.capacityMu.Lock()
+	defer h.capacityMu.Unlock()
 	if h.CapacityGate == nil {
 		h.CapacityGate = providerlimits.NewGate(store)
 	}

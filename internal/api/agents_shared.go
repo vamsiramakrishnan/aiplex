@@ -2926,6 +2926,7 @@ func finishSharedAgentQuotaLease(
 
 // InvokeSharedAgent serves POST /api/v1/a2a/shared/{id}/invoke.
 func (h *ConnectedHandler) InvokeSharedAgent(w http.ResponseWriter, r *http.Request) {
+	w, r, _ = ensureDispatchResponseWriter(w, r)
 	tenant, ok := h.tenant(w, r)
 	if !ok {
 		return

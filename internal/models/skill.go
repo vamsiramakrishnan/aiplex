@@ -34,7 +34,7 @@ type SkillInvocation struct {
 	InstanceID   string    `json:"instance_id"`
 	SkillName    string    `json:"skill_name"`
 	UserID       string    `json:"user_id,omitempty"`
-	Status       string    `json:"status"` // success, failed
+	Status       string    `json:"status"` // unknown (server-assigned when absent), success, failed
 	StartedAt    time.Time `json:"started_at"`
 	DurationMs   int64     `json:"duration_ms,omitempty"`
 	Error        string    `json:"error,omitempty"`

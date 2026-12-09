@@ -113,11 +113,16 @@ type ConnectedHandler struct {
 	Alerts        alerts.EventSink
 	MCPSessions   toolexec.SessionStore
 
-	budgetMu        sync.Mutex
-	budgetSrc       *BudgetCache
-	adjustmentCache *AdjustmentCache
-	policyCacheMu   sync.RWMutex
-	policyCache     map[string]compiledPolicySnapshot
+	budgetMu            sync.Mutex
+	budgetSrc           *BudgetCache
+	adjustmentCache     *AdjustmentCache
+	capacityMu          sync.Mutex
+	routeMu             sync.Mutex
+	observedBreakers    *routing.Breakers
+	toolCredentialsMu   sync.Mutex
+	toolAnnotationClock func() time.Time
+	policyCacheMu       sync.RWMutex
+	policyCache         map[string]compiledPolicySnapshot
 	// Tags resolves record tags (access point labels and the allowlisted
 	// X-AIPlex-Tags header). Nil allows no caller-supplied tags.
 	Tags *TagPolicy
@@ -293,9 +298,14 @@ func (h *ConnectedHandler) Resources(kind string) http.HandlerFunc {
 				Error(w, r, 400, "INVALID_REVISION", "If-Match must be a revision")
 				return
 			}
-			payload, e := io.ReadAll(io.LimitReader(r.Body, (1<<20)+1))
-			if e != nil || len(payload) > 1<<20 {
-				Error(w, r, 400, "INVALID_SPEC", "bounded JSON required")
+			maxBody := h.maxControlBodyBytes()
+			payload, e := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
+			if e != nil {
+				Error(w, r, http.StatusBadRequest, "INVALID_SPEC", "could not read JSON body")
+				return
+			}
+			if int64(len(payload)) > maxBody {
+				Error(w, r, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", formatBodyLimitMessage(maxBody))
 				return
 			}
 			if e = h.validate(r.Context(), tenant, kind, id, payload); e != nil {
@@ -962,6 +972,7 @@ func writeDelegatedOAuthRequired(w http.ResponseWriter, r *http.Request, err err
 }
 
 func (h *ConnectedHandler) NativeModel(w http.ResponseWriter, r *http.Request) {
+	w, r, _ = ensureDispatchResponseWriter(w, r)
 	tenant, ok := h.tenant(w, r)
 	if !ok {
 		return
@@ -1088,6 +1099,7 @@ func (h *ConnectedHandler) NativeModel(w http.ResponseWriter, r *http.Request) {
 	}
 }
 func (h *ConnectedHandler) InvokeAgent(w http.ResponseWriter, r *http.Request) {
+	w, r, _ = ensureDispatchResponseWriter(w, r)
 	tenant, ok := h.tenant(w, r)
 	if !ok {
 		return
@@ -1262,10 +1274,13 @@ func (h *ConnectedHandler) InvokeAgent(w http.ResponseWriter, r *http.Request) {
 		Error(w, r, http.StatusBadGateway, AgentCredentialRejectedCode, "agent connection "+id+": the agent runtime refused the gateway's credential for it, so the request was not processed. This is not a problem with the credential you sent; ask the operator to check the connection's identity profile.")
 		return
 	}
-	for _, name := range []string{"Content-Type", "Cache-Control", "X-Request-Id", "Retry-After"} {
+	for _, name := range []string{"Content-Type", "Cache-Control", "Retry-After"} {
 		if v := response.Header.Get(name); v != "" {
 			w.Header().Set(name, v)
 		}
+	}
+	if upstreamID := response.Header.Get("X-Request-Id"); upstreamID != "" {
+		w.Header().Set(UpstreamRequestIDHeader, upstreamID)
 	}
 	w.WriteHeader(response.StatusCode)
 	copyNativeStream(w, usage.agentBody(response.Body))

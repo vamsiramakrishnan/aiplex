@@ -43,13 +43,14 @@ type OverviewIdentity struct {
 
 // OverviewSubject is one row of the subject table.
 type OverviewSubject struct {
-	Kind         string           `json:"kind"`
-	ID           string           `json:"id"`
-	DisplayName  string           `json:"display_name,omitempty"`
-	Identity     OverviewIdentity `json:"identity"`
-	AccessPoints []string         `json:"access_points"`
-	LastSeen     *time.Time       `json:"last_seen"`
-	Usage        *OverviewUsage   `json:"usage"`
+	Kind          string           `json:"kind"`
+	ID            string           `json:"id"`
+	DisplayName   string           `json:"display_name,omitempty"`
+	Identity      OverviewIdentity `json:"identity"`
+	AccessPoints  []string         `json:"access_points"`
+	LastSeen      *time.Time       `json:"last_seen"`
+	LastSeenState string           `json:"last_seen_state,omitempty"`
+	Usage         *OverviewUsage   `json:"usage"`
 	// KnownFrom names the sources that made this subject known.
 	KnownFrom []string `json:"known_from"`
 }
@@ -161,9 +162,11 @@ func (h *OverviewHandler) loadDirectory(ctx context.Context, tenant string) (*ov
 		}
 	}
 	if h.Agents != nil {
-		if list, err := h.Agents.ListAgents(ctx); err == nil {
-			d.registry = list
+		list, err := h.Agents.ListAgents(ctx)
+		if err != nil {
+			return nil, err
 		}
+		d.registry = list
 	}
 	if h.AgentBindings != nil {
 		bindings, err := h.AgentBindings.List(ctx, tenant, "")
@@ -264,9 +267,14 @@ func overviewAdmits(ap AccessPoint, kind string, aliases map[string]bool) (strin
 				matched, why = true, "listed in subjects.principals"
 			}
 		}
+		var hasLegacy bool
 		for _, a := range s.Agents {
 			if kind == CallerAgent && aliases[a] {
-				matched, why = true, "listed in subjects.agents"
+				if auth.IsCanonicalPrincipalID(a) && ap.admits(&models.WIFIdentity{PrincipalID: a, ActorID: a}, accessPointCaller{Kind: CallerAgent}) {
+					matched, why = true, "listed in subjects.agents"
+				} else if !auth.IsCanonicalPrincipalID(a) {
+					hasLegacy = true
+				}
 			}
 		}
 		switch {
@@ -276,6 +284,8 @@ func overviewAdmits(ap AccessPoint, kind string, aliases map[string]bool) (strin
 			state = overviewYes
 		case len(s.Groups) > 0:
 			state, why = overviewUnknown, "admitted if a member of a listed group; group membership is not stored"
+		case hasLegacy:
+			state, why = overviewNo, "subjects.agents contains only non-canonical selectors which never match at runtime"
 		default:
 			state, why = overviewNo, "not listed in the access point subjects"
 		}
@@ -648,7 +658,7 @@ func (h *OverviewHandler) Subjects(w http.ResponseWriter, r *http.Request) {
 		}
 		page.UsageTruncated = scan.Truncated
 	} else {
-		page.Limitations = append(page.Limitations, "The usage ledger is not configured; usage and last_seen are unavailable.")
+		page.Limitations = append(page.Limitations, h.ledgerUnavailableNote())
 	}
 	if len(cands) > overviewMaxCandidates {
 		page.Limitations = append(page.Limitations, fmt.Sprintf("more than %d subjects; the list is bounded", overviewMaxCandidates))
@@ -712,6 +722,7 @@ func (h *OverviewHandler) subjectRow(ctx context.Context, tenant, kind string, c
 		row.Identity, row.DisplayName = overviewClientIdentity(reg, ok)
 	}
 	if h.Ledger == nil {
+		row.LastSeenState = "unknown"
 		return row
 	}
 	if g, ok := usage[c.ID]; ok {
@@ -723,13 +734,24 @@ func (h *OverviewHandler) subjectRow(ctx context.Context, tenant, kind string, c
 		if t, ok := scan.Last[c.ID]; ok {
 			tt := t
 			row.LastSeen = &tt
+			row.LastSeenState = "seen"
+		} else {
+			t, st := h.subjectLastSeen(ctx, tenant, kind, c.ID, d)
+			row.LastSeenState = st
+			if st == "seen" {
+				row.LastSeen = &t
+			}
 		}
 		return row
 	}
-	// No activity in the window: the usage roll-up is a true empty window, but
-	// last_seen can still come from older ledger records.
-	row.Usage = &OverviewUsage{Tokens: map[string]int64{}, TokensUnknown: map[string]int64{}, Cost: []OverviewCost{}}
-	if t, ok := h.subjectLastSeen(ctx, tenant, kind, c.ID, d); ok {
+	// When the roll-up scan was truncated, usage for ungrouped subjects is unknown
+	// rather than zero, so row.Usage stays nil (null).
+	if !scan.Truncated {
+		row.Usage = &OverviewUsage{Tokens: map[string]int64{}, TokensUnknown: map[string]int64{}, Cost: []OverviewCost{}}
+	}
+	t, st := h.subjectLastSeen(ctx, tenant, kind, c.ID, d)
+	row.LastSeenState = st
+	if st == "seen" {
 		row.LastSeen = &t
 	}
 	return row
@@ -752,7 +774,7 @@ func (d *overviewDirectory) subjectMatcher(kind, id string) (usageledger.Filter,
 	}
 }
 
-func (h *OverviewHandler) subjectLastSeen(ctx context.Context, tenant, kind, id string, d *overviewDirectory) (time.Time, bool) {
+func (h *OverviewHandler) subjectLastSeen(ctx context.Context, tenant, kind, id string, d *overviewDirectory) (time.Time, string) {
 	filter, keep := d.subjectMatcher(kind, id)
 	return h.lastSeen(ctx, tenant, filter, keep)
 }
@@ -776,24 +798,25 @@ const overviewBalanceReason = "Budget balances are held per budget key (rule x s
 
 // OverviewSubjectDetail is the response of GET /overview/subjects/{kind}/{id}.
 type OverviewSubjectDetail struct {
-	Kind         string               `json:"kind"`
-	ID           string               `json:"id"`
-	DisplayName  string               `json:"display_name,omitempty"`
-	Identity     OverviewIdentity     `json:"identity"`
-	Aliases      []string             `json:"aliases,omitempty"`
-	Bindings     []OverviewBinding    `json:"identity_bindings,omitempty"`
-	Providers    []OverviewProvider   `json:"user_identity_providers,omitempty"`
-	AccessPoints []OverviewAdmission  `json:"access_points"`
-	Access       OverviewAccess       `json:"access"`
-	Quota        OverviewSubjectQuota `json:"quota"`
-	Budgets      OverviewBudgets      `json:"budgets"`
-	Since        time.Time            `json:"since"`
-	LastSeen     *time.Time           `json:"last_seen"`
-	Usage        *OverviewUsage       `json:"usage"`
-	ByModel      []OverviewUsageGroup `json:"usage_by_model"`
-	ByTool       []OverviewUsageGroup `json:"usage_by_tool"`
-	Notes        []string             `json:"notes"`
-	KnownFrom    []string             `json:"known_from"`
+	Kind          string               `json:"kind"`
+	ID            string               `json:"id"`
+	DisplayName   string               `json:"display_name,omitempty"`
+	Identity      OverviewIdentity     `json:"identity"`
+	Aliases       []string             `json:"aliases,omitempty"`
+	Bindings      []OverviewBinding    `json:"identity_bindings,omitempty"`
+	Providers     []OverviewProvider   `json:"user_identity_providers,omitempty"`
+	AccessPoints  []OverviewAdmission  `json:"access_points"`
+	Access        OverviewAccess       `json:"access"`
+	Quota         OverviewSubjectQuota `json:"quota"`
+	Budgets       OverviewBudgets      `json:"budgets"`
+	Since         time.Time            `json:"since"`
+	LastSeen      *time.Time           `json:"last_seen"`
+	LastSeenState string               `json:"last_seen_state,omitempty"`
+	Usage         *OverviewUsage       `json:"usage"`
+	ByModel       []OverviewUsageGroup `json:"usage_by_model"`
+	ByTool        []OverviewUsageGroup `json:"usage_by_tool"`
+	Notes         []string             `json:"notes"`
+	KnownFrom     []string             `json:"known_from"`
 }
 
 // OverviewBinding is a redacted agent identity binding.
@@ -881,7 +904,7 @@ func (h *OverviewHandler) subjectKnown(ctx context.Context, tenant, kind, id str
 			}
 		}
 	}
-	if _, ok := h.subjectLastSeen(ctx, tenant, kind, id, d); ok {
+	if _, st := h.subjectLastSeen(ctx, tenant, kind, id, d); st == "seen" {
 		from = append(from, "usage-ledger")
 	}
 	return from
@@ -957,47 +980,66 @@ func (h *OverviewHandler) Subject(w http.ResponseWriter, r *http.Request) {
 		if state != overviewNo {
 			detail.AccessPoints = append(detail.AccessPoints, OverviewAdmission{ID: ap.ID, DisplayName: ap.DisplayName, Admits: state, Reason: why})
 		}
+		if kind == CallerAgent {
+			for _, a := range ap.Subjects.Agents {
+				if !auth.IsCanonicalPrincipalID(a) && (aliases[a] || dir.agentID(a) == id) {
+					detail.Notes = append(detail.Notes, fmt.Sprintf("access point %q lists legacy non-canonical subjects.agents selector %q which never matches at runtime", ap.ID, a))
+				}
+			}
+		}
 	}
 	scopes := h.scopesFor(r.Context(), kind, id, agent)
 	detail.Access = h.accessFor(r.Context(), tenant, dir.aps, kind, aliases, scopes)
 	detail.Quota = h.subjectQuota(tenant, dir.aps, detail.AccessPoints)
 	detail.Budgets = h.subjectBudgets(r.Context(), tenant, kind, id, aliases, dir.aps, detail.AccessPoints)
-	if h.Ledger == nil {
-		detail.Notes = append(detail.Notes, h.ledgerUnavailableNote())
-	} else {
-		filter, keep := dir.subjectMatcher(kind, id)
-		filter.Since = since
-		mutate := func(rec *usageledger.Record) bool { return keep == nil || keep(*rec) }
-		total, err := h.scan(r.Context(), tenant, filter, []string{}, mutate)
-		if err != nil {
-			Error(w, r, http.StatusServiceUnavailable, "USAGE_LEDGER_UNAVAILABLE", "usage ledger is unavailable")
-			return
-		}
-		detail.Usage = &OverviewUsage{Tokens: map[string]int64{}, TokensUnknown: map[string]int64{}, Cost: []OverviewCost{}}
-		if len(total.Groups) == 1 {
-			detail.Usage = overviewUsageOf(total.Groups[0])
-		}
-		if t, ok := total.Last[""]; ok {
-			tt := t
-			detail.LastSeen = &tt
-		} else {
-			if t, ok := h.subjectLastSeen(r.Context(), tenant, kind, id, dir); ok {
-				detail.LastSeen = &t
-			}
-		}
-		byModel, err := h.scan(r.Context(), tenant, filter, []string{"model_id"}, func(rec *usageledger.Record) bool { return rec.ModelID != "" && mutate(rec) })
-		if err == nil {
-			detail.ByModel = overviewUsageGroups(byModel, []string{"model_id"})
-		}
-		tools, err := h.scan(r.Context(), tenant, filter, []string{"tool_name"}, func(rec *usageledger.Record) bool { return rec.ToolName != "" && mutate(rec) })
-		if err == nil {
-			detail.ByTool = overviewUsageGroups(tools, []string{"tool_name"})
-		}
-		if total.Truncated {
-			detail.Notes = append(detail.Notes, "The ledger scan reached its record bound; usage covers the newest records only.")
-		}
+	if !h.populateSubjectUsage(w, r, tenant, kind, id, since, dir, &detail) {
+		return
 	}
 	JSON(w, http.StatusOK, detail)
+}
+
+func (h *OverviewHandler) populateSubjectUsage(w http.ResponseWriter, r *http.Request, tenant, kind, id string, since time.Time, dir *overviewDirectory, detail *OverviewSubjectDetail) bool {
+	if h.Ledger == nil {
+		detail.LastSeenState = "unknown"
+		detail.Notes = append(detail.Notes, h.ledgerUnavailableNote())
+		return true
+	}
+	filter, keep := dir.subjectMatcher(kind, id)
+	filter.Since = since
+	mutate := func(rec *usageledger.Record) bool { return keep == nil || keep(*rec) }
+	total, err := h.scan(r.Context(), tenant, filter, []string{}, mutate)
+	if err != nil {
+		Error(w, r, http.StatusServiceUnavailable, "USAGE_LEDGER_UNAVAILABLE", "usage ledger is unavailable")
+		return false
+	}
+	if len(total.Groups) == 1 {
+		detail.Usage = overviewUsageOf(total.Groups[0])
+	} else if !total.Truncated {
+		detail.Usage = &OverviewUsage{Tokens: map[string]int64{}, TokensUnknown: map[string]int64{}, Cost: []OverviewCost{}}
+	}
+	if t, ok := total.Last[""]; ok {
+		tt := t
+		detail.LastSeen = &tt
+		detail.LastSeenState = "seen"
+	} else {
+		t, st := h.subjectLastSeen(r.Context(), tenant, kind, id, dir)
+		detail.LastSeenState = st
+		if st == "seen" {
+			detail.LastSeen = &t
+		}
+	}
+	byModel, err := h.scan(r.Context(), tenant, filter, []string{"model_id"}, func(rec *usageledger.Record) bool { return rec.ModelID != "" && mutate(rec) })
+	if err == nil {
+		detail.ByModel = overviewUsageGroups(byModel, []string{"model_id"})
+	}
+	tools, err := h.scan(r.Context(), tenant, filter, []string{"tool_name"}, func(rec *usageledger.Record) bool { return rec.ToolName != "" && mutate(rec) })
+	if err == nil {
+		detail.ByTool = overviewUsageGroups(tools, []string{"tool_name"})
+	}
+	if total.Truncated {
+		detail.Notes = append(detail.Notes, "The ledger scan reached its record bound; usage covers the newest records only.")
+	}
+	return true
 }
 
 // ── quota ────────────────────────────────────────────────────────────────

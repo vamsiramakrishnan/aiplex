@@ -60,7 +60,16 @@ type Instance struct {
 	// value (not a pointer) so consumers never branch on nil; the
 	// zero-value (which Validate accepts) means "no durable runtime."
 	Runtime   RuntimeConfig       `json:"runtime"`
+	Readiness *InstanceReadiness  `json:"readiness,omitempty"`
 	Resources []ResourceReference `json:"resources,omitempty"`
+}
+
+// InstanceReadiness captures probe-verified readiness state distinct from
+// deployment lifecycle status.
+type InstanceReadiness struct {
+	State     string     `json:"state"` // "not_checked", "ready", "not_ready"
+	CheckedAt *time.Time `json:"checked_at,omitempty"`
+	Detail    string     `json:"detail,omitempty"`
 }
 
 // HealthStatus captures the last health check result.

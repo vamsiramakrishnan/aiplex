@@ -23,10 +23,12 @@ const (
 	PlaneSkill = accesspolicy.PlaneSkill // "skill"
 	PlaneTool  = accesspolicy.PlaneTool  // "tool"
 	PlaneAgent = accesspolicy.PlaneAgent // "agent"
+	PlaneModel = accesspolicy.PlaneModel // "model"
 )
 
 // Control-plane resource kinds exposed by the marketplace catalog.
 const (
+	KindModelSurface       = "model-surface"
 	KindToolConnection     = "tool-connection"
 	KindToolConnectionACL  = "tool-connection-acl"
 	KindAgentConnectionACL = "agent-connection-acl"
@@ -48,7 +50,7 @@ var (
 // ValidPlane reports whether plane is a supported marketplace plane.
 func ValidPlane(plane string) bool {
 	switch plane {
-	case PlaneSkill, PlaneTool, PlaneAgent:
+	case PlaneSkill, PlaneTool, PlaneAgent, PlaneModel:
 		return true
 	default:
 		return false
@@ -79,21 +81,23 @@ type CatalogQuery struct {
 // CatalogEntry represents one sanitized, tenant-scoped asset across skills,
 // tools, and agents. Unknown trust metrics stay nil rather than zero.
 type CatalogEntry struct {
-	ID             string             `json:"id"`
-	Plane          string             `json:"plane"`
-	ResourceKind   string             `json:"resource_kind"`
-	Name           string             `json:"name"`
-	Description    string             `json:"description,omitempty"`
-	LatestVersion  string             `json:"latest_version,omitempty"`
-	LatestDigest   string             `json:"latest_digest,omitempty"`
-	Owner          sharing.Owner      `json:"owner"`
-	Visibility     sharing.Visibility `json:"visibility"`
-	Tags           map[string]string  `json:"tags,omitempty"`
-	TrustTier      string             `json:"trust_tier"`
-	TrustScore     *float64           `json:"trust_score,omitempty"`
-	SampleCount    *int64             `json:"sample_count,omitempty"`
-	DistinctGroups *int64             `json:"distinct_groups,omitempty"`
-	Capabilities   []string           `json:"capabilities,omitempty"`
+	ID                     string             `json:"id"`
+	Plane                  string             `json:"plane"`
+	ResourceKind           string             `json:"resource_kind"`
+	Name                   string             `json:"name"`
+	Description            string             `json:"description,omitempty"`
+	LatestVersion          string             `json:"latest_version,omitempty"`
+	LatestDigest           string             `json:"latest_digest,omitempty"`
+	Owner                  sharing.Owner      `json:"owner"`
+	Visibility             sharing.Visibility `json:"visibility"`
+	Tags                   map[string]string  `json:"tags,omitempty"`
+	TrustTier              string             `json:"trust_tier"`
+	TrustScore             *float64           `json:"trust_score,omitempty"`
+	SampleCount            *int64             `json:"sample_count,omitempty"`
+	DistinctPrincipals     *int64             `json:"distinct_principals,omitempty"`
+	DistinctWorkforceUsers *int64             `json:"distinct_workforce_users,omitempty"`
+	DistinctGroups         *int64             `json:"distinct_groups,omitempty"`
+	Capabilities           []string           `json:"capabilities,omitempty"`
 }
 
 // CatalogPage is one bounded page of sorted CatalogEntry results.
@@ -148,26 +152,28 @@ type SkillActivationAnalytics struct {
 // AnalyticsRow summarizes authoritative usage for one (plane, kind, id, version, digest).
 // Unknown rates, latencies, and mixed or partially unknown costs remain nil.
 type AnalyticsRow struct {
-	Plane            string                    `json:"plane"`
-	ResourceKind     string                    `json:"resource_kind"`
-	ResourceID       string                    `json:"resource_id"`
-	Version          string                    `json:"version,omitempty"`
-	Digest           string                    `json:"digest,omitempty"`
-	Invocations      int64                     `json:"invocations"`
-	OKCount          int64                     `json:"ok_count"`
-	ErrorCount       int64                     `json:"error_count"`
-	DeniedCount      int64                     `json:"denied_count"`
-	ReportedCount    *int64                    `json:"reported_count,omitempty"`
-	SuccessRate      *float64                  `json:"success_rate,omitempty"`
-	UniquePrincipals int64                     `json:"unique_principals"`
-	UniqueGroups     int64                     `json:"unique_groups"`
-	LatencyP50MS     *int64                    `json:"latency_p50_ms,omitempty"`
-	LatencyP95MS     *int64                    `json:"latency_p95_ms,omitempty"`
-	Currency         string                    `json:"currency,omitempty"`
-	TotalCostMinor   *string                   `json:"total_cost_minor,omitempty"`
-	KnownCostMinor   *string                   `json:"known_cost_minor,omitempty"`
-	UnknownCostCount int64                     `json:"unknown_cost_count"`
-	Activations      *SkillActivationAnalytics `json:"activations,omitempty"`
+	Plane                    string                    `json:"plane"`
+	ResourceKind             string                    `json:"resource_kind"`
+	ResourceID               string                    `json:"resource_id"`
+	Version                  string                    `json:"version,omitempty"`
+	Digest                   string                    `json:"digest,omitempty"`
+	Invocations              int64                     `json:"invocations"`
+	OKCount                  int64                     `json:"ok_count"`
+	ErrorCount               int64                     `json:"error_count"`
+	DeniedCount              int64                     `json:"denied_count"`
+	ReportedCount            *int64                    `json:"reported_count,omitempty"`
+	ReportedUniquePrincipals *int64                    `json:"reported_unique_principals,omitempty"`
+	SuccessRate              *float64                  `json:"success_rate,omitempty"`
+	UniquePrincipals         int64                     `json:"unique_principals"`
+	UniqueGroups             int64                     `json:"unique_groups"`
+	LatencyP50MS             *int64                    `json:"latency_p50_ms,omitempty"`
+	LatencyP95MS             *int64                    `json:"latency_p95_ms,omitempty"`
+	Currency                 string                    `json:"currency,omitempty"`
+	TotalCostMinor           *string                   `json:"total_cost_minor,omitempty"`
+	KnownCostMinor           *string                   `json:"known_cost_minor,omitempty"`
+	Cost                     []usageledger.CostTotal   `json:"cost,omitempty"`
+	UnknownCostCount         int64                     `json:"unknown_cost_count"`
+	Activations              *SkillActivationAnalytics `json:"activations,omitempty"`
 }
 
 // VersionDelta compares consecutive observed versions of a multi-version skill or agent.

@@ -29,7 +29,7 @@ func NewSkillsHandler(store registry.SkillsPlexStore) *SkillsHandler {
 func (h *SkillsHandler) ListSkillServers(w http.ResponseWriter, r *http.Request) {
 	instances, err := h.store.ListInstances(r.Context(), models.PlaneSkillsPlex)
 	if err != nil {
-		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", "skill server store unavailable")
 		return
 	}
 
@@ -84,7 +84,7 @@ func (h *SkillsHandler) GetSkillsManifest(w http.ResponseWriter, r *http.Request
 			Error(w, r, http.StatusNotFound, "NOT_FOUND", "instance not found")
 			return
 		}
-		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", "skill server store unavailable")
 		return
 	}
 	if inst.Plane != models.PlaneSkillsPlex {
@@ -98,7 +98,7 @@ func (h *SkillsHandler) GetSkillsManifest(w http.ResponseWriter, r *http.Request
 
 	tmpl, err := h.store.GetTemplate(r.Context(), inst.TemplateID)
 	if err != nil {
-		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", "skill template store unavailable")
 		return
 	}
 	if tmpl == nil || tmpl.Plane != models.PlaneSkillsPlex {
@@ -147,9 +147,8 @@ func (h *SkillsHandler) RecordInvocation(w http.ResponseWriter, r *http.Request)
 		inv.StartedAt = now
 	}
 	if inv.Status == "" {
-		inv.Status = "success"
-	}
-	if inv.Status != "success" && inv.Status != "failed" {
+		inv.Status = "unknown"
+	} else if inv.Status != "success" && inv.Status != "failed" {
 		Error(w, r, 400, "INVALID_STATUS", "skill status must be success or failed")
 		return
 	}
@@ -189,7 +188,7 @@ func (h *SkillsHandler) RecordInvocation(w http.ResponseWriter, r *http.Request)
 			Error(w, r, 409, "ALREADY_EXISTS", "skill invocation record already exists")
 			return
 		}
-		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", "skill invocation store unavailable")
 		return
 	}
 
@@ -248,7 +247,7 @@ func (h *SkillsHandler) ListInvocations(w http.ResponseWriter, r *http.Request) 
 	}
 	invs, err := h.store.ListSkillInvocations(r.Context(), agentID, skillName, limit)
 	if err != nil {
-		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", "skill invocation store unavailable")
 		return
 	}
 	JSON(w, http.StatusOK, invs)

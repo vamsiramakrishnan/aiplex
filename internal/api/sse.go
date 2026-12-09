@@ -141,7 +141,7 @@ func mustJSON(v any) string {
 func (h *SSEHandler) statsPayload(ctx context.Context, now time.Time) map[string]any {
 	out := map[string]any{
 		"total_instances": nil, "running": nil, "mcplex": nil, "a2aplex": nil, "llmplex": nil, "skillsplex": nil,
-		"agents": nil, "delegations": nil, "denials": nil,
+		"agents": nil, "delegations": nil, "delegations_recorded_total": nil, "denials": nil,
 		"timestamp": now.Format(time.RFC3339),
 	}
 	if instances, err := h.store.ListInstances(ctx, ""); err == nil {
@@ -169,6 +169,7 @@ func (h *SSEHandler) statsPayload(ctx context.Context, now time.Time) map[string
 	}
 	if delegations, err := h.store.CountDelegations(ctx); err == nil {
 		out["delegations"] = delegations
+		out["delegations_recorded_total"] = delegations
 	}
 	if denials, err := h.store.CountPolicyDenialsSince(ctx, now.Add(-24*time.Hour)); err == nil {
 		out["denials"] = denials

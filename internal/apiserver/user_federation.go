@@ -69,13 +69,17 @@ func userFederation(cfg *config.Config, store resources.Store, network endpointp
 	case "", "disabled":
 	case "enabled":
 		if cfg.TenantID != "" {
-			wif.WithUserFederation(&auth.UserFederation{Tenants: singleActiveFederationTenant(store, cfg.TenantID), Providers: providers, Engine: engine})
+			tenantsFn := singleActiveFederationTenant(store, cfg.TenantID)
+			wif.WithUserFederation(&auth.UserFederation{Tenants: tenantsFn, Providers: providers, Engine: engine})
 			handler.LiveEnabled = true
+			handler.LiveForTenant = tenantLiveChecker(tenantsFn)
 			break
 		}
 		if cfg.DevelopmentMode {
-			wif.WithUserFederation(&auth.UserFederation{Tenants: activeFederationTenants(store, "development"), Providers: providers, Engine: engine})
+			tenantsFn := activeFederationTenants(store, "development")
+			wif.WithUserFederation(&auth.UserFederation{Tenants: tenantsFn, Providers: providers, Engine: engine})
 			handler.LiveEnabled = true
+			handler.LiveForTenant = tenantLiveChecker(tenantsFn)
 			break
 		}
 		return nil, fmt.Errorf("AIPLEX_USER_FEDERATION=enabled requires AIPLEX_TENANT_ID (or use AIPLEX_USER_FEDERATION=multi-tenant)")
@@ -84,8 +88,10 @@ func userFederation(cfg *config.Config, store resources.Store, network endpointp
 		if home == "" && cfg.DevelopmentMode {
 			home = "development"
 		}
-		wif.WithUserFederation(&auth.UserFederation{Tenants: activeFederationTenants(store, home), Providers: providers, Engine: engine})
+		tenantsFn := activeFederationTenants(store, home)
+		wif.WithUserFederation(&auth.UserFederation{Tenants: tenantsFn, Providers: providers, Engine: engine})
 		handler.LiveEnabled = true
+		handler.LiveForTenant = tenantLiveChecker(tenantsFn)
 	default:
 		return nil, fmt.Errorf("AIPLEX_USER_FEDERATION must be enabled, multi-tenant, or disabled")
 	}

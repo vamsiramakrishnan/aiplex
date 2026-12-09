@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -26,6 +27,8 @@ type UserIdentityProviderHandler struct {
 	PublicURL string
 	// LiveEnabled reports whether providers authenticate live requests.
 	LiveEnabled bool
+	// LiveForTenant optionally narrows LiveEnabled to tenants allowed to authenticate live requests.
+	LiveForTenant func(context.Context, string) bool
 	// ValidateJWKS optionally checks a JWKS URL against outbound policy at write time.
 	ValidateJWKS func(string) error
 	// Bindings are the tenant's agent identity bindings, consulted for overlap
@@ -42,6 +45,27 @@ type UserIdentityProviderHandler struct {
 	SecretName func(tenant, ref string) string
 	// Now is the clock used for invalidation watermarks (default time.Now).
 	Now func() time.Time
+}
+
+func (h *UserIdentityProviderHandler) liveForTenant(ctx context.Context, tenant string) bool {
+	if h.LiveForTenant != nil {
+		return tenant != "" && h.LiveForTenant(ctx, tenant)
+	}
+	return h.LiveEnabled
+}
+
+func (h *UserIdentityProviderHandler) liveForRequest(r *http.Request) bool {
+	if h.LiveForTenant == nil {
+		return h.LiveEnabled
+	}
+	if h.Tenant == nil {
+		return false
+	}
+	tenant, err := h.Tenant(r)
+	if err != nil || tenant == "" {
+		return false
+	}
+	return h.LiveForTenant(r.Context(), tenant)
 }
 
 // Mount registers the routes under /api/v1. Writes require the admin role;
@@ -65,7 +89,7 @@ type userPresetCatalog struct {
 
 // Presets GET /api/v1/identity/user-provider-presets
 func (h *UserIdentityProviderHandler) Presets(w http.ResponseWriter, r *http.Request) {
-	JSON(w, http.StatusOK, userPresetCatalog{Presets: userfederation.Catalog(), LiveEnabled: h.LiveEnabled})
+	JSON(w, http.StatusOK, userPresetCatalog{Presets: userfederation.Catalog(), LiveEnabled: h.liveForRequest(r)})
 }
 
 // ShadowedSourceView describes a statically configured identity source that
@@ -353,7 +377,7 @@ func (h *UserIdentityProviderHandler) Plan(w http.ResponseWriter, r *http.Reques
 		h.providerError(w, r, err)
 		return
 	}
-	pc := userfederation.PlanContext{APIBaseURL: h.PublicURL, PrincipalPool: auth.EffectiveUserFederationPoolID(tenant, p), FederationEnabled: h.LiveEnabled}
+	pc := userfederation.PlanContext{APIBaseURL: h.PublicURL, PrincipalPool: auth.EffectiveUserFederationPoolID(tenant, p), FederationEnabled: h.liveForTenant(r.Context(), tenant)}
 	if h.SecretName != nil {
 		pc.SecretName = func(ref string) string { return h.SecretName(tenant, ref) }
 	}
@@ -415,7 +439,7 @@ func (h *UserIdentityProviderHandler) Verify(w http.ResponseWriter, r *http.Requ
 		result.Valid, result.GroupsAvailable, result.Groups, result.ClientID = false, false, nil, ""
 	}
 	req.Token = ""
-	response := UserVerifyResponse{Result: result, LiveAuthentication: h.LiveEnabled}
+	response := UserVerifyResponse{Result: result, LiveAuthentication: h.liveForTenant(r.Context(), tenant)}
 	if provider := result.MatchedProvider(); provider != nil {
 		pool := auth.EffectiveUserFederationPoolID(tenant, *provider)
 		response.PrincipalID = auth.CanonicalPrincipalID(provider.Issuer, pool, result.VerifiedSubject())

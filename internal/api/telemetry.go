@@ -107,6 +107,8 @@ func validateDelegationTiming(d *models.Delegation, now time.Time) error {
 			at := now
 			if d.DurationMs > 0 {
 				at = d.StartedAt.Add(time.Duration(d.DurationMs) * time.Millisecond)
+			} else if at.Before(d.StartedAt) {
+				at = d.StartedAt
 			}
 			d.CompletedAt = &at
 		}
@@ -114,6 +116,9 @@ func validateDelegationTiming(d *models.Delegation, now time.Time) error {
 			return errors.New("completion must follow start and cannot be in the future")
 		}
 		actual := d.CompletedAt.Sub(d.StartedAt).Milliseconds()
+		if actual < 0 {
+			actual = 0
+		}
 		if d.DurationMs != 0 && d.DurationMs != actual {
 			return errors.New("delegation duration and timestamps disagree")
 		}

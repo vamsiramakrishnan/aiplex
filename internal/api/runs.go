@@ -6,12 +6,19 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/rs/zerolog/log"
 
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/internal/registry"
+)
+
+const (
+	maxRunListLimit = 1000
+	maxRunScanLimit = 1000
 )
 
 func parseIntDefault(s string, def int) int {
@@ -21,6 +28,14 @@ func parseIntDefault(s string, def int) int {
 	n, err := strconv.Atoi(s)
 	if err != nil || n <= 0 {
 		return def
+	}
+	return n
+}
+
+func cappedLimit(s string, def, max int) int {
+	n := parseIntDefault(s, def)
+	if n > max {
+		return max
 	}
 	return n
 }
@@ -35,13 +50,13 @@ func writeJSON(w http.ResponseWriter, code int, body any) {
 	_ = json.NewEncoder(w).Encode(body)
 }
 
-func writeStoreError(w http.ResponseWriter, err error) {
+func writeStoreError(w http.ResponseWriter, r *http.Request, err error) {
 	// Store errors are not echoed to callers.
 	if errors.Is(err, registry.ErrNotFound) {
-		JSON(w, http.StatusNotFound, models.APIError{Code: "NOT_FOUND", Message: "run not found"})
+		Error(w, r, http.StatusNotFound, "NOT_FOUND", "run not found")
 		return
 	}
-	JSON(w, http.StatusInternalServerError, models.APIError{Code: "RUN_STORE_UNAVAILABLE", Message: "run store unavailable"})
+	Error(w, r, http.StatusInternalServerError, "RUN_STORE_UNAVAILABLE", "run store unavailable")
 }
 
 // RunsHandler serves the AIPlex ↔ Tape audit ingestion endpoint,
@@ -88,7 +103,7 @@ func (h *RunsHandler) Ingest(w http.ResponseWriter, r *http.Request) {
 
 	var req IngestRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid JSON: "+err.Error(), http.StatusBadRequest)
+		Error(w, r, http.StatusBadRequest, "BAD_REQUEST", "invalid JSON request body")
 		return
 	}
 
@@ -96,7 +111,7 @@ func (h *RunsHandler) Ingest(w http.ResponseWriter, r *http.Request) {
 	for i := range req.Events {
 		ev := &req.Events[i]
 		if ev.RunID == "" {
-			http.Error(w, "events[].run_id is required", http.StatusBadRequest)
+			Error(w, r, http.StatusBadRequest, "INVALID_EVENT", "events[].run_id is required")
 			return
 		}
 		// Unknown agent: quarantine and move on. Operators triage from
@@ -114,7 +129,7 @@ func (h *RunsHandler) Ingest(w http.ResponseWriter, r *http.Request) {
 
 		wrote, err := h.store.AppendExecutionEvent(ctx, ev)
 		if err != nil {
-			http.Error(w, "ingest failed: "+err.Error(), http.StatusInternalServerError)
+			Error(w, r, http.StatusInternalServerError, "RUN_STORE_UNAVAILABLE", "ingest failed")
 			return
 		}
 		if !wrote {
@@ -127,14 +142,11 @@ func (h *RunsHandler) Ingest(w http.ResponseWriter, r *http.Request) {
 		// a projection failure doesn't roll back the event row (the
 		// event is the source of truth; the projection can be rebuilt).
 		if err := h.projectInto(ctx, ev); err != nil {
-			// Log via the request-scoped logger if one exists; never
-			// fail the ingest on a projection error.
-			_ = err
+			log.Warn().Err(err).Str("run_id", ev.RunID).Str("request_id", GetRequestID(ctx)).Msg("execution event projection failed")
 		}
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(resp)
+	JSON(w, http.StatusOK, resp)
 }
 
 // agentKnown checks whether the AIPlexInstanceID names an instance the
@@ -217,8 +229,13 @@ func applyEventToRun(run *models.ExecutionRun, ev *models.ExecutionEvent) {
 		// Extract usd_charged from the payload if present. Parsing
 		// kept deliberately permissive — payload schema is Tape's
 		// contract, but a malformed row shouldn't kill the projection.
-		if amount := budgetUSDFromPayload(ev.PayloadJSON); amount > 0 {
-			run.BudgetUSDCharged += amount
+		if raw := budgetUSDStringFromPayload(ev.PayloadJSON); raw != "" {
+			if next, delta, ok := addExactUSDCost(run.BudgetCharged, raw); ok {
+				run.BudgetCharged = next
+				if delta > 0 {
+					run.BudgetUSDCharged += delta
+				}
+			}
 		}
 	case models.ExecutionEventRunCompacted:
 		// Tape's compactor reactor emitted the entry. The Console
@@ -254,7 +271,7 @@ func compactedAtFromPayload(payload string, fallback time.Time) time.Time {
 
 // List returns the most recent runs for a tenant / agent.
 //
-//	GET /api/v1/runs?tenant_id=...&agent_id=...&limit=100
+//	GET /api/v1/runs?tenant_id=...&agent_id=...&limit=100[&cursor=...]
 //
 // Multi-tenant enforcement (runsTenant): a caller bound to one tenant sees
 // only that tenant's runs unless they also hold
@@ -264,7 +281,7 @@ func compactedAtFromPayload(payload string, fallback time.Time) time.Time {
 func (h *RunsHandler) List(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	q := r.URL.Query()
-	limit := parseIntDefault(q.Get("limit"), 100)
+	limit := cappedLimit(q.Get("limit"), 100, maxRunListLimit)
 	tenantFilter := q.Get("tenant_id")
 
 	view, ok := runsTenant(w, r)
@@ -278,34 +295,79 @@ func (h *RunsHandler) List(w http.ResponseWriter, r *http.Request) {
 			// Caller has a tenant claim but asked for someone else's
 			// tenant — return empty rather than 403 so we don't leak
 			// the existence of other tenants.
-			writeJSON(w, http.StatusOK, map[string]any{"runs": []models.ExecutionRun{}})
+			JSON(w, http.StatusOK, map[string]any{"runs": []models.ExecutionRun{}, "scanned": 0, "truncated": false})
 			return
 		}
 	}
 
-	runs, err := h.store.ListExecutionRuns(ctx, tenantFilter, q.Get("agent_id"), limit)
+	var afterTS time.Time
+	var afterID string
+	cursorRaw := q.Get("cursor")
+	if cursorRaw != "" {
+		var err error
+		afterTS, afterID, err = decodeTSIDCursor(cursorRaw)
+		if err != nil {
+			Error(w, r, http.StatusBadRequest, "INVALID_CURSOR", "invalid cursor")
+			return
+		}
+	}
+	hasUnknown := q.Get("has_unknown_effects") == "true"
+	hasObligations := q.Get("has_obligations") == "true"
+	filtering := hasUnknown || hasObligations
+	scanCap := limit + 1
+	if filtering {
+		scanCap = maxRunScanLimit + 1
+	}
+	if cursorRaw != "" && scanCap < 10001 {
+		scanCap = 10001
+	}
+
+	runs, err := h.store.ListExecutionRuns(ctx, tenantFilter, q.Get("agent_id"), scanCap)
 	if err != nil {
 		runStoreError(w, r, err)
 		return
 	}
 	// The store query is already scoped; re-check each row so a store that
 	// treats the filter loosely can never return another tenant's run.
-	runs = filterRuns(runs, func(rn models.ExecutionRun) bool { return view.visible(rn.TenantID) })
-	// Optional client-side filters that don't need a separate query
-	// path: hide finished runs / show only those with unresolved
-	// follow-ups. Cheap to compute in-memory because the store already
-	// capped the result set.
-	if q.Get("has_unknown_effects") == "true" {
-		runs = filterRuns(runs, func(rn models.ExecutionRun) bool {
-			return rn.UnknownEffects > 0
-		})
+	visible := filterRuns(runs, func(rn models.ExecutionRun) bool { return view.visible(rn.TenantID) })
+	visible = sliceAfterCursor(visible, afterTS, afterID, func(rn models.ExecutionRun) time.Time { return rn.StartedAt }, func(rn models.ExecutionRun) string { return rn.RunID })
+	JSON(w, http.StatusOK, buildRunsListResponse(visible, limit, hasUnknown, hasObligations, filtering))
+}
+
+func buildRunsListResponse(visible []models.ExecutionRun, limit int, hasUnknown, hasObligations, filtering bool) map[string]any {
+	truncated := false
+	if len(visible) > maxRunScanLimit {
+		truncated = true
+		visible = visible[:maxRunScanLimit]
+	} else if !filtering && len(visible) > limit {
+		// Unfiltered page has more rows; only capped at limit below.
 	}
-	if q.Get("has_obligations") == "true" {
-		runs = filterRuns(runs, func(rn models.ExecutionRun) bool {
-			return rn.Obligations > 0
-		})
+	scanned := len(visible)
+	matched := visible
+	if hasUnknown {
+		matched = filterRuns(matched, func(rn models.ExecutionRun) bool { return rn.UnknownEffects > 0 })
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"runs": runs})
+	if hasObligations {
+		matched = filterRuns(matched, func(rn models.ExecutionRun) bool { return rn.Obligations > 0 })
+	}
+	nextCursor := ""
+	if len(matched) > limit {
+		matched = matched[:limit]
+		last := matched[len(matched)-1]
+		nextCursor = encodeTSIDCursor(last.StartedAt, last.RunID)
+	} else if truncated && scanned > 0 {
+		last := visible[scanned-1]
+		nextCursor = encodeTSIDCursor(last.StartedAt, last.RunID)
+	}
+	resp := map[string]any{
+		"runs":      matched,
+		"scanned":   scanned,
+		"truncated": truncated,
+	}
+	if nextCursor != "" {
+		resp["next_cursor"] = nextCursor
+	}
+	return resp
 }
 
 // Get returns one run's projected summary.
@@ -316,10 +378,10 @@ func (h *RunsHandler) Get(w http.ResponseWriter, r *http.Request) {
 	runID := pathParam(r, "run_id")
 	run, err := h.store.GetExecutionRun(ctx, runID)
 	if err != nil {
-		writeStoreError(w, err)
+		writeStoreError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, run)
+	JSON(w, http.StatusOK, run)
 }
 
 // Events returns the ordered timeline for one run.
@@ -330,13 +392,13 @@ func (h *RunsHandler) Events(w http.ResponseWriter, r *http.Request) {
 	runID := pathParam(r, "run_id")
 	q := r.URL.Query()
 	fromSeq := int64(parseIntDefault(q.Get("from_seq"), 0))
-	limit := parseIntDefault(q.Get("limit"), 1000)
+	limit := cappedLimit(q.Get("limit"), 1000, maxRunListLimit)
 	events, err := h.store.ListExecutionEvents(ctx, runID, fromSeq, limit)
 	if err != nil {
 		runStoreError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"events": events})
+	JSON(w, http.StatusOK, map[string]any{"events": events})
 }
 
 // Effects returns just the effect-kind events for a run. Useful for the
@@ -525,7 +587,7 @@ func (h *RunsHandler) Cancel(w http.ResponseWriter, r *http.Request) {
 func (h *RunsHandler) Signal(w http.ResponseWriter, r *http.Request) {
 	var body SignalBody
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		Error(w, r, http.StatusBadRequest, "BAD_REQUEST", "invalid JSON: "+err.Error())
+		Error(w, r, http.StatusBadRequest, "BAD_REQUEST", "invalid JSON request body")
 		return
 	}
 	if body.GateName == "" {
@@ -578,7 +640,7 @@ func (h *RunsHandler) operatorAction(w http.ResponseWriter, r *http.Request,
 	ctx := r.Context()
 	runID := pathParam(r, "run_id")
 	if _, err := h.store.GetExecutionRun(ctx, runID); err != nil {
-		writeStoreError(w, err)
+		writeStoreError(w, r, err)
 		return
 	}
 	audit := &models.OperatorAudit{
@@ -612,24 +674,31 @@ func (h *RunsHandler) operatorAction(w http.ResponseWriter, r *http.Request,
 	// Best-effort audit: don't fail the action just because we couldn't
 	// write the audit row — Tape has already accepted the call.
 	bestEffortStoreWrite(ctx, "append_operator_audit", h.store.AppendOperatorAudit(ctx, audit))
-	writeJSON(w, http.StatusAccepted, map[string]any{
+	JSON(w, http.StatusAccepted, map[string]any{
 		"accepted": true,
 		"action":   action,
 		"run_id":   runID,
 	})
 }
 
-// operatorFromRequest reads the actor from the WIFAuth-populated
-// context, falling back to legacy headers and finally "unknown".
+// operatorFromRequest reads the actor from the verified identity context,
+// falling back to "authenticated" when an Authorization header is present
+// and otherwise "unknown". Unverified actor headers are ignored.
 func operatorFromRequest(r *http.Request) string {
-	if id := GetWIFIdentity(r.Context()); id != nil {
+	id := GetWIFIdentity(r.Context())
+	if id == nil {
+		if access := GetWIFAccess(r.Context()); access != nil {
+			cp := access.Identity
+			id = &cp
+		}
+	}
+	if id != nil {
 		if id.Email != "" {
 			return id.Email
 		}
-		return id.Subject
-	}
-	if v := r.Header.Get("X-Aiplex-Actor"); v != "" {
-		return v
+		if id.Subject != "" {
+			return id.Subject
+		}
 	}
 	if v := r.Header.Get("Authorization"); v != "" {
 		return "authenticated"
@@ -637,17 +706,19 @@ func operatorFromRequest(r *http.Request) string {
 	return "unknown"
 }
 
-func budgetUSDFromPayload(payload string) float64 {
+func budgetUSDStringFromPayload(payload string) string {
 	if payload == "" {
-		return 0
+		return ""
 	}
+	dec := json.NewDecoder(strings.NewReader(payload))
+	dec.UseNumber()
 	var p struct {
-		USDCharged float64 `json:"usd_charged"`
+		USDCharged json.Number `json:"usd_charged"`
 	}
-	if err := json.Unmarshal([]byte(payload), &p); err != nil {
-		return 0
+	if err := dec.Decode(&p); err != nil {
+		return ""
 	}
-	return p.USDCharged
+	return strings.TrimSpace(p.USDCharged.String())
 }
 
 // Health reports whether the run pipeline is live, for the Runs page's
@@ -688,7 +759,7 @@ func (h *RunsHandler) Health(w http.ResponseWriter, r *http.Request) {
 			body["tape_instances_count"] = tapeInstances
 		}
 	}
-	writeJSON(w, http.StatusOK, body)
+	JSON(w, http.StatusOK, body)
 }
 
 // ListOperatorAudit returns the operator-action trail for a run —
@@ -699,12 +770,13 @@ func (h *RunsHandler) Health(w http.ResponseWriter, r *http.Request) {
 func (h *RunsHandler) ListOperatorAudit(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	runID := pathParam(r, "run_id")
-	rows, err := h.store.ListOperatorAudit(ctx, runID, parseIntDefault(r.URL.Query().Get("limit"), 100))
+	limit := cappedLimit(r.URL.Query().Get("limit"), 100, maxRunListLimit)
+	rows, err := h.store.ListOperatorAudit(ctx, runID, limit)
 	if err != nil {
 		runStoreError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"audit": rows})
+	JSON(w, http.StatusOK, map[string]any{"audit": rows})
 }
 
 // RebuildProjection re-reads execution_events for a run and re-runs
@@ -722,7 +794,7 @@ func (h *RunsHandler) RebuildProjection(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if len(events) == 0 {
-		writeStoreError(w, registry.ErrNotFound)
+		writeStoreError(w, r, registry.ErrNotFound)
 		return
 	}
 	// Recompute from scratch. The upsert replaces the cached projection, so
@@ -746,7 +818,7 @@ func (h *RunsHandler) RebuildProjection(w http.ResponseWriter, r *http.Request) 
 		runStoreError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	JSON(w, http.StatusOK, map[string]any{
 		"rebuilt":     true,
 		"events_seen": len(events),
 		"run_status":  string(run.Status),

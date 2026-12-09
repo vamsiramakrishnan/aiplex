@@ -9,8 +9,10 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/vamsiramakrishnan/aiplex/internal/auth"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/internal/registry"
+	"github.com/vamsiramakrishnan/aiplex/pkg/agentfederation"
 	"github.com/vamsiramakrishnan/aiplex/pkg/clientplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
@@ -39,8 +41,26 @@ func newOverviewFixture(t *testing.T) *ovFixture {
 	f := &ovFixture{apFixture: base, ledger: usageledger.NewMemoryStore(), reg: registry.NewMemoryStore(), now: time.Date(2026, 11, 9, 12, 0, 0, 0, time.UTC), roles: []models.IAMRole{models.RoleAdmin}}
 	ctx := context.Background()
 
+	bindingStore := agentfederation.NewStore(base.h.Store)
+	tutorBinding, err := agentfederation.NewBinding("tutor", "oidc", agentfederation.BindingRequest{
+		Preset: agentfederation.PresetOIDC,
+		Inputs: map[string]string{
+			"issuer":   "https://issuer.example",
+			"jwks_url": "https://issuer.example/jwks",
+			"subject":  "tutor",
+			"audience": "https://gateway.example",
+		},
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bindingStore.Put(ctx, "tenant", tutorBinding, 0); err != nil {
+		t.Fatal(err)
+	}
+	tutorPrincipal := auth.CanonicalPrincipalID(tutorBinding.Issuer, auth.FederationPoolID("tenant"), tutorBinding.Subject)
+
 	// A second access point for agents, plus an open model-only access point.
-	base.put(AccessPointKind, "agents", AccessPoint{ID: "agents", CallerKinds: []string{CallerAgent}, Subjects: AccessPointSubjects{Agents: []string{"spiffe://x/tutor"}}, Tools: []AccessPointTool{{ConnectionRef: "search"}}, QoS: &AccessPointQoS{Class: "gold", Limits: &AccessPointLimit{RequestsPerMinute: 60}}})
+	base.put(AccessPointKind, "agents", AccessPoint{ID: "agents", CallerKinds: []string{CallerAgent}, Subjects: AccessPointSubjects{Agents: []string{tutorPrincipal}}, Tools: []AccessPointTool{{ConnectionRef: "search"}}, QoS: &AccessPointQoS{Class: "gold", Limits: &AccessPointLimit{RequestsPerMinute: 60}}})
 	base.put(AccessPointKind, "chat-only", AccessPoint{ID: "chat-only", CallerKinds: []string{CallerUser}, Models: []AccessPointModel{{Name: "chat-model", SurfaceRef: "chat", NativeModel: "chat-model"}}})
 
 	alice := apUser("alice").PrincipalID
@@ -65,7 +85,7 @@ func newOverviewFixture(t *testing.T) *ovFixture {
 	r2.AccessPointID, r2.CallerKind, r2.PrincipalID, r2.ModelID = "ide", CallerUser, alice, "gemini-2.5-pro"
 	// tutor agent through the agents access point.
 	r3 := ovRecord("r3", "tenant", at.Add(2*time.Minute))
-	r3.Plane, r3.AccessPointID, r3.CallerKind, r3.PrincipalID, r3.ActorID, r3.ToolName = usageledger.PlaneMCP, "agents", CallerAgent, "wl-principal", "spiffe://x/tutor", "search"
+	r3.Plane, r3.AccessPointID, r3.CallerKind, r3.PrincipalID, r3.ActorID, r3.ToolName = usageledger.PlaneMCP, "agents", CallerAgent, "wl-principal", tutorPrincipal, "search"
 	// bob through the registered client "ide".
 	r4 := ovRecord("r4", "tenant", at.Add(3*time.Minute))
 	r4.AccessPointID, r4.CallerKind, r4.PrincipalID, r4.ClientID, r4.ModelID = "ide", CallerClient, bob, "ide", "claude-sonnet-4-5"
@@ -80,7 +100,7 @@ func newOverviewFixture(t *testing.T) *ovFixture {
 		}
 	}
 	base.h.PublicURL = "https://gateway.example"
-	h := NewOverviewHandler(base.h, f.ledger, f.reg, nil)
+	h := NewOverviewHandler(base.h, f.ledger, f.reg, bindingStore)
 	h.Now = func() time.Time { return f.now }
 	router := chi.NewRouter()
 	router.Use(func(next http.Handler) http.Handler {
@@ -235,7 +255,7 @@ func TestOverviewAgentsAndClients(t *testing.T) {
 	if agent["id"] != "tutor" || agent["display_name"] != "Tutor agent" {
 		t.Fatalf("agent id was not resolved to the registered client: %v", agent)
 	}
-	if agent["identity"].(map[string]any)["source"] != "spiffe" {
+	if agent["identity"].(map[string]any)["source"] != "federated-identity" {
 		t.Fatalf("identity = %v", agent["identity"])
 	}
 	if aps := agent["access_points"].([]any); len(aps) != 1 || aps[0] != "agents" {

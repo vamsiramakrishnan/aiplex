@@ -852,12 +852,18 @@ func buildPlatformProbes(
 		if err := mods.runtime.Ready(pctx); err != nil {
 			modHealthy, modDetail = false, "module unavailable"
 		}
+		probeStatus := func(healthy bool) string {
+			if healthy {
+				return "healthy"
+			}
+			return "unhealthy"
+		}
 		return []api.SubsystemProbe{
-			{Name: "storage", Healthy: storeHealthy, Detail: storeDetail},
-			{Name: "modules", Healthy: modHealthy, Detail: modDetail},
-			{Name: "otel", Healthy: true, Detail: otelDetail},
-			{Name: "iap", Healthy: true, Detail: iapDetail},
-			{Name: "audit", Healthy: st.audit != nil, Detail: auditProbeDetail(st.audit, st.backend)},
+			{Name: "storage", Healthy: storeHealthy, Status: probeStatus(storeHealthy), Detail: storeDetail},
+			{Name: "modules", Healthy: modHealthy, Status: probeStatus(modHealthy), Detail: modDetail},
+			{Name: "otel", Healthy: false, Status: "not_checked", Detail: otelDetail + " (connectivity not probed)"},
+			{Name: "iap", Healthy: false, Status: "not_checked", Detail: iapDetail + " (edge assertion not probed)"},
+			{Name: "audit", Healthy: st.audit != nil, Status: probeStatus(st.audit != nil), Detail: auditProbeDetail(st.audit, st.backend)},
 		}
 	}
 	return platformPosture, subsystemProbes

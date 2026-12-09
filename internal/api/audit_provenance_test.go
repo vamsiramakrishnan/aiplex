@@ -68,7 +68,7 @@ func TestHistoricalAuditKeepsReportedSubjectsAndVerifiesCollector(t *testing.T) 
 	}
 	var inv models.SkillInvocation
 	_ = json.Unmarshal(w.Body.Bytes(), &inv)
-	if inv.ReportedBy != "principal-a" || inv.UserID != "historical-user" || inv.Status != "success" || inv.ReportedAt.IsZero() {
+	if inv.ReportedBy != "principal-a" || inv.UserID != "historical-user" || inv.Status != "unknown" || inv.ReportedAt.IsZero() {
 		t.Fatalf("skill audit provenance invalid %+v", inv)
 	}
 	w = auditRequest(r, http.MethodPost, "/skills/invocations", `{"id":"history-skill","agent_id":"another","skill_name":"old_skill"}`)

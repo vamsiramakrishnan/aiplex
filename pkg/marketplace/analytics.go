@@ -86,19 +86,21 @@ type currencySum struct {
 }
 
 type rowAccumulator struct {
-	key              rowKey
-	invocations      int64
-	okCount          int64
-	errorCount       int64
-	deniedCount      int64
-	reportedCount    int64
-	principals       map[string]struct{}
-	groups           map[string]struct{}
-	latencies        []int64
-	costByCurrency   map[string]*currencySum
-	unknownCostCount int64
-	firstSeen        time.Time
-	act              *skillActivationAccumulator
+	key                rowKey
+	invocations        int64
+	okCount            int64
+	errorCount         int64
+	deniedCount        int64
+	reportedCount      int64
+	reportedPrincipals map[string]struct{}
+	principals         map[string]struct{}
+	groups             map[string]struct{}
+	latencies          []int64
+	costByCurrency     map[string]*currencySum
+	costTotals         map[[2]string]*skillCostSum
+	unknownCostCount   int64
+	firstSeen          time.Time
+	act                *skillActivationAccumulator
 }
 
 type skillCostSum struct {
@@ -144,10 +146,12 @@ func newSkillActivationAccumulator() *skillActivationAccumulator {
 
 func newRowAccumulator(k rowKey) *rowAccumulator {
 	return &rowAccumulator{
-		key:            k,
-		principals:     make(map[string]struct{}),
-		groups:         make(map[string]struct{}),
-		costByCurrency: make(map[string]*currencySum),
+		key:                k,
+		reportedPrincipals: make(map[string]struct{}),
+		principals:         make(map[string]struct{}),
+		groups:             make(map[string]struct{}),
+		costByCurrency:     make(map[string]*currencySum),
+		costTotals:         make(map[[2]string]*skillCostSum),
 	}
 }
 
@@ -156,20 +160,18 @@ func (a *rowAccumulator) addAuthoritative(r usageledger.Record) {
 	switch r.Status {
 	case usageledger.StatusOK:
 		a.okCount++
-	case usageledger.StatusError:
-		a.errorCount++
-	case usageledger.StatusDenied:
-		a.deniedCount++
-	}
-	if r.PrincipalID != "" {
-		a.principals[r.PrincipalID] = struct{}{}
-	}
-	if r.CallerGroups != nil {
+		if r.PrincipalID != "" {
+			a.principals[r.PrincipalID] = struct{}{}
+		}
 		for _, grp := range r.CallerGroups {
 			if grp != "" {
 				a.groups[grp] = struct{}{}
 			}
 		}
+	case usageledger.StatusError:
+		a.errorCount++
+	case usageledger.StatusDenied:
+		a.deniedCount++
 	}
 	if hasKnownLatency(r) {
 		a.latencies = append(a.latencies, r.LatencyMS)
@@ -188,6 +190,7 @@ func (a *rowAccumulator) addAuthoritative(r usageledger.Record) {
 			return
 		}
 		a.addKnownCost(r.Cost.Currency, amt, r.Cost.Scale)
+		addCostTotal(a.costTotals, r.Cost, amt)
 	default:
 		a.unknownCostCount++
 	}
@@ -210,6 +213,57 @@ func (a *rowAccumulator) addKnownCost(currency string, amt *big.Int, scale uint8
 		val.Mul(val, pow10Int(cs.scale-scale))
 	}
 	cs.sum.Add(cs.sum, val)
+}
+
+func addCostTotal(dst map[[2]string]*skillCostSum, cost usageledger.Cost, amt *big.Int) {
+	key := [2]string{cost.Currency, cost.Basis}
+	c := dst[key]
+	if c == nil {
+		c = &skillCostSum{sum: new(big.Rat), scale: cost.Scale}
+		dst[key] = c
+	}
+	val := new(big.Rat).SetInt(amt)
+	if cost.Exact != "" {
+		if exact, ok := new(big.Rat).SetString(cost.Exact); ok {
+			val = exact
+		}
+	}
+	switch {
+	case cost.Scale > c.scale:
+		c.sum.Mul(c.sum, new(big.Rat).SetInt(pow10Int(cost.Scale-c.scale)))
+		c.scale = cost.Scale
+	case cost.Scale < c.scale:
+		val = new(big.Rat).Mul(val, new(big.Rat).SetInt(pow10Int(c.scale-cost.Scale)))
+	}
+	c.sum.Add(c.sum, val)
+	c.records++
+}
+
+func finalizeCostTotals(costsByKey map[[2]string]*skillCostSum) []usageledger.CostTotal {
+	if len(costsByKey) == 0 {
+		return nil
+	}
+	costs := make([]usageledger.CostTotal, 0, len(costsByKey))
+	for key, c := range costsByKey {
+		whole, rem := new(big.Int).QuoRem(c.sum.Num(), c.sum.Denom(), new(big.Int))
+		if rem.Sign() > 0 {
+			whole.Add(whole, big.NewInt(1))
+		}
+		costs = append(costs, usageledger.CostTotal{
+			Currency: key[0],
+			Basis:    key[1],
+			Amount:   whole.String(),
+			Scale:    c.scale,
+			Records:  c.records,
+		})
+	}
+	sort.Slice(costs, func(i, j int) bool {
+		if costs[i].Currency == costs[j].Currency {
+			return costs[i].Basis < costs[j].Basis
+		}
+		return costs[i].Currency < costs[j].Currency
+	})
+	return costs
 }
 
 func (a *rowAccumulator) addReportedSkill(r usageledger.Record, count int64, evidence *usageledger.ManagedTraceEvidence) {
@@ -243,33 +297,37 @@ func (a *rowAccumulator) addReportedSkill(r usageledger.Record, count int64, evi
 	if !matched {
 		return
 	}
-	a.act.corroboratedActivations += count
+	a.act.recordCorroborated(r, count, trigger, llmRecs)
+}
+
+func (s *skillActivationAccumulator) recordCorroborated(r usageledger.Record, count int64, trigger string, llmRecs []usageledger.Record) {
+	s.corroboratedActivations += count
 	switch trigger {
 	case "explicit":
-		a.act.corroboratedExplicit += count
+		s.corroboratedExplicit += count
 	case "proactive":
-		a.act.corroboratedProactive += count
+		s.corroboratedProactive += count
 	case "nested":
-		a.act.corroboratedNested += count
+		s.corroboratedNested += count
 	default:
-		a.act.corroboratedTriggerUnknown += count
+		s.corroboratedTriggerUnknown += count
 	}
 	if r.TraceID != "" {
-		a.act.corroboratedTraces["t:"+r.TraceID] = struct{}{}
+		s.corroboratedTraces["t:"+r.TraceID] = struct{}{}
 	} else if r.ParentRequestID != "" {
-		a.act.corroboratedTraces["p:"+r.ParentRequestID] = struct{}{}
+		s.corroboratedTraces["p:"+r.ParentRequestID] = struct{}{}
 	}
 	if r.PrincipalID != "" {
-		a.act.corroboratedPrincipals[r.PrincipalID] = struct{}{}
+		s.corroboratedPrincipals[r.PrincipalID] = struct{}{}
 	}
 	for _, llm := range llmRecs {
 		if llm.ID != "" {
-			if _, seen := a.act.seenLLM[llm.ID]; seen {
+			if _, seen := s.seenLLM[llm.ID]; seen {
 				continue
 			}
-			a.act.seenLLM[llm.ID] = struct{}{}
+			s.seenLLM[llm.ID] = struct{}{}
 		}
-		a.act.foldManagedLLM(llm)
+		s.foldManagedLLM(llm)
 	}
 }
 
@@ -317,27 +375,7 @@ func (s *skillActivationAccumulator) foldManagedLLM(r usageledger.Record) {
 		s.unknownCostRecords++
 		return
 	}
-	key := [2]string{r.Cost.Currency, r.Cost.Basis}
-	c := s.costs[key]
-	if c == nil {
-		c = &skillCostSum{sum: new(big.Rat), scale: r.Cost.Scale}
-		s.costs[key] = c
-	}
-	val := new(big.Rat).SetInt(amount)
-	if r.Cost.Exact != "" {
-		if exact, ok := new(big.Rat).SetString(r.Cost.Exact); ok {
-			val = exact
-		}
-	}
-	switch {
-	case r.Cost.Scale > c.scale:
-		c.sum.Mul(c.sum, new(big.Rat).SetInt(pow10Int(r.Cost.Scale-c.scale)))
-		c.scale = r.Cost.Scale
-	case r.Cost.Scale < c.scale:
-		val = new(big.Rat).Mul(val, new(big.Rat).SetInt(pow10Int(c.scale-r.Cost.Scale)))
-	}
-	c.sum.Add(c.sum, val)
-	c.records++
+	addCostTotal(s.costs, r.Cost, amount)
 }
 
 func (s *skillActivationAccumulator) finalize() *SkillActivationAnalytics {
@@ -362,6 +400,7 @@ func (s *skillActivationAccumulator) finalize() *SkillActivationAnalytics {
 		RedactedCount:              s.redacted,
 		ManagedLLMRecords:          s.managedLLMRecords,
 		ManagedUnknownCostRecords:  s.unknownCostRecords,
+		ManagedCost:                finalizeCostTotals(s.costs),
 	}
 	if len(s.tokens) > 0 {
 		out.ManagedTokens = make(map[string]int64, len(s.tokens))
@@ -386,29 +425,6 @@ func (s *skillActivationAccumulator) finalize() *SkillActivationAnalytics {
 		out.ManagedCacheHitRatio = &ratio
 		out.ManagedUncachedInputTokens = &uncached
 	}
-	if len(s.costs) > 0 {
-		costs := make([]usageledger.CostTotal, 0, len(s.costs))
-		for key, c := range s.costs {
-			whole, rem := new(big.Int).QuoRem(c.sum.Num(), c.sum.Denom(), new(big.Int))
-			if rem.Sign() > 0 {
-				whole.Add(whole, big.NewInt(1))
-			}
-			costs = append(costs, usageledger.CostTotal{
-				Currency: key[0],
-				Basis:    key[1],
-				Amount:   whole.String(),
-				Scale:    c.scale,
-				Records:  c.records,
-			})
-		}
-		sort.Slice(costs, func(i, j int) bool {
-			if costs[i].Currency == costs[j].Currency {
-				return costs[i].Basis < costs[j].Basis
-			}
-			return costs[i].Currency < costs[j].Currency
-		})
-		out.ManagedCost = costs
-	}
 	return out
 }
 
@@ -425,11 +441,14 @@ func (a *rowAccumulator) finalize(includeReported bool) (AnalyticsRow, time.Time
 		DeniedCount:      a.deniedCount,
 		UniquePrincipals: int64(len(a.principals)),
 		UniqueGroups:     int64(len(a.groups)),
+		Cost:             finalizeCostTotals(a.costTotals),
 		UnknownCostCount: a.unknownCostCount,
 	}
 	if includeReported {
 		rep := a.reportedCount
 		row.ReportedCount = &rep
+		repPrincipals := int64(len(a.reportedPrincipals))
+		row.ReportedUniquePrincipals = &repPrincipals
 		if a.key.plane == PlaneSkill && a.act != nil {
 			row.Activations = a.act.finalize()
 		}
@@ -461,28 +480,30 @@ func (a *rowAccumulator) finalize(includeReported bool) (AnalyticsRow, time.Time
 	return row, a.firstSeen
 }
 
-// Report aggregates authoritative managed usage and optional advisory reported
-// counts over [Since, Until), preserving strict unknown-is-never-zero semantics.
-func (s *AnalyticsService) Report(ctx context.Context, q AnalyticsQuery) (AnalyticsReport, error) {
-	if err := ctx.Err(); err != nil {
-		return AnalyticsReport{}, err
-	}
+type validatedAnalyticsQuery struct {
+	tenantID        string
+	ledgerPlane     string
+	resourceFilter  string
+	since           time.Time
+	until           time.Time
+	includeReported bool
+	limit           int
+}
+
+func validateAnalyticsQuery(q AnalyticsQuery) (validatedAnalyticsQuery, error) {
 	tenantID := strings.TrimSpace(q.TenantID)
 	if tenantID == "" {
-		return AnalyticsReport{}, fmt.Errorf("%w: tenant_id is required", sharing.ErrUnauthorized)
-	}
-	if s == nil || s.ledger == nil {
-		return AnalyticsReport{}, ErrLedgerUnavailable
+		return validatedAnalyticsQuery{}, fmt.Errorf("%w: tenant_id is required", sharing.ErrUnauthorized)
 	}
 	ledgerPlane, err := normalizeAnalyticsPlane(q.Plane)
 	if err != nil {
-		return AnalyticsReport{}, err
+		return validatedAnalyticsQuery{}, err
 	}
 	if !q.Since.IsZero() && !q.Until.IsZero() && q.Until.Before(q.Since) {
-		return AnalyticsReport{}, fmt.Errorf("%w: until must not precede since", ErrInvalidQuery)
+		return validatedAnalyticsQuery{}, fmt.Errorf("%w: until must not precede since", ErrInvalidQuery)
 	}
 	if q.Limit < 0 {
-		return AnalyticsReport{}, fmt.Errorf("%w: limit must be non-negative", ErrInvalidQuery)
+		return validatedAnalyticsQuery{}, fmt.Errorf("%w: limit must be non-negative", ErrInvalidQuery)
 	}
 	limit := q.Limit
 	if limit == 0 {
@@ -490,59 +511,88 @@ func (s *AnalyticsService) Report(ctx context.Context, q AnalyticsQuery) (Analyt
 	} else if limit > MaxLimit {
 		limit = MaxLimit
 	}
+	return validatedAnalyticsQuery{
+		tenantID:        tenantID,
+		ledgerPlane:     ledgerPlane,
+		resourceFilter:  strings.TrimSpace(q.ResourceID),
+		since:           q.Since,
+		until:           q.Until,
+		includeReported: q.IncludeReported,
+		limit:           limit,
+	}, nil
+}
 
-	resourceFilter := strings.TrimSpace(q.ResourceID)
-	groups := make(map[rowKey]*rowAccumulator)
-	agentKindCache := make(map[string]string)
+func (s *AnalyticsService) resolveRecordKey(
+	ctx context.Context,
+	tenantID, resourceFilter string,
+	r usageledger.Record,
+	agentKindCache map[string]string,
+) (rowKey, bool, error) {
+	if r.TenantID != tenantID {
+		return rowKey{}, false, nil
+	}
+	var mPlane, kind, resID string
+	switch r.Plane {
+	case usageledger.PlaneSkills:
+		mPlane = PlaneSkill
+		kind = skillsplex.KindSkill
+		resID = firstNonEmpty(r.ResourceID, r.SkillName)
+	case usageledger.PlaneMCP:
+		mPlane = PlaneTool
+		kind = KindToolConnection
+		resID = firstNonEmpty(r.ResourceID, r.ToolName)
+	case usageledger.PlaneA2A:
+		mPlane = PlaneAgent
+		resID = r.ResourceID
+		if resID != "" {
+			var kErr error
+			kind, kErr = s.resolveAgentKind(ctx, tenantID, resID, r.Provider, r.ResourceVersion, agentKindCache)
+			if kErr != nil {
+				return rowKey{}, false, kErr
+			}
+		}
+	case usageledger.PlaneLLM:
+		mPlane = PlaneModel
+		kind = KindModelSurface
+		resID = firstNonEmpty(r.ResourceID, r.ModelID)
+	default:
+		return rowKey{}, false, nil
+	}
+	if resID == "" || (resourceFilter != "" && resID != resourceFilter) {
+		return rowKey{}, false, nil
+	}
+	return rowKey{
+		plane:        mPlane,
+		resourceKind: kind,
+		resourceID:   resID,
+		version:      r.ResourceVersion,
+		digest:       r.ResourceDigest,
+	}, true, nil
+}
 
-	resolveRecordKey := func(r usageledger.Record) (rowKey, bool, error) {
-		if r.TenantID != tenantID {
-			return rowKey{}, false, nil
-		}
-		var mPlane, kind, resID string
-		switch r.Plane {
-		case usageledger.PlaneSkills:
-			mPlane = PlaneSkill
-			kind = skillsplex.KindSkill
-			resID = r.ResourceID
-			if resID == "" {
-				resID = r.SkillName
-			}
-		case usageledger.PlaneMCP:
-			mPlane = PlaneTool
-			kind = KindToolConnection
-			resID = r.ResourceID
-			if resID == "" {
-				resID = r.ToolName
-			}
-		case usageledger.PlaneA2A:
-			mPlane = PlaneAgent
-			resID = r.ResourceID
-			if resID != "" {
-				var kErr error
-				kind, kErr = s.resolveAgentKind(ctx, tenantID, resID, r.Provider, r.ResourceVersion, agentKindCache)
-				if kErr != nil {
-					return rowKey{}, false, kErr
-				}
-			}
-		default:
-			return rowKey{}, false, nil
-		}
-		if resID == "" {
-			return rowKey{}, false, nil
-		}
-		if resourceFilter != "" && resID != resourceFilter {
-			return rowKey{}, false, nil
-		}
-		return rowKey{
-			plane:        mPlane,
-			resourceKind: kind,
-			resourceID:   resID,
-			version:      r.ResourceVersion,
-			digest:       r.ResourceDigest,
-		}, true, nil
+func firstNonEmpty(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}
+
+// Report aggregates authoritative managed usage and optional advisory reported
+// counts over [Since, Until), preserving strict unknown-is-never-zero semantics.
+func (s *AnalyticsService) Report(ctx context.Context, q AnalyticsQuery) (AnalyticsReport, error) {
+	if err := ctx.Err(); err != nil {
+		return AnalyticsReport{}, err
+	}
+	if s == nil || s.ledger == nil {
+		return AnalyticsReport{}, ErrLedgerUnavailable
+	}
+	vq, err := validateAnalyticsQuery(q)
+	if err != nil {
+		return AnalyticsReport{}, err
 	}
 
+	groups := make(map[rowKey]*rowAccumulator)
+	agentKindCache := make(map[string]string)
 	getOrCreateAcc := func(k rowKey) *rowAccumulator {
 		acc := groups[k]
 		if acc == nil {
@@ -553,124 +603,175 @@ func (s *AnalyticsService) Report(ctx context.Context, q AnalyticsQuery) (Analyt
 	}
 
 	var traceEvidence *usageledger.ManagedTraceEvidence
-	collectEvidence := q.IncludeReported && (ledgerPlane == "" || ledgerPlane == usageledger.PlaneSkills)
-	if collectEvidence {
+	if vq.includeReported && (vq.ledgerPlane == "" || vq.ledgerPlane == usageledger.PlaneSkills) {
 		traceEvidence = usageledger.NewManagedTraceEvidence()
 	}
 
-	// 1. Authoritative managed records (SourceManaged + SourceEgressCallout).
+	scanTruncated, err := s.scanAuthoritativeRecords(ctx, vq, agentKindCache, getOrCreateAcc, traceEvidence)
+	if err != nil {
+		return AnalyticsReport{}, err
+	}
+
+	if traceEvidence != nil {
+		evPlanes := []string{usageledger.PlaneLLM}
+		if vq.ledgerPlane == usageledger.PlaneSkills {
+			evPlanes = append(evPlanes, usageledger.PlaneMCP, usageledger.PlaneA2A)
+		}
+		evTruncated, evErr := s.collectTraceEvidencePlanes(ctx, vq, evPlanes, traceEvidence)
+		if evErr != nil {
+			return AnalyticsReport{}, evErr
+		}
+		scanTruncated = scanTruncated || evTruncated
+	}
+
+	if vq.includeReported {
+		repTruncated, repErr := s.scanReportedRecords(ctx, vq, agentKindCache, getOrCreateAcc, traceEvidence)
+		if repErr != nil {
+			return AnalyticsReport{}, repErr
+		}
+		scanTruncated = scanTruncated || repTruncated
+	}
+
+	rows, limitTruncated := finalizeAndPaginateRows(groups, vq.includeReported, vq.limit)
+	deltas := computeVersionDeltas(rows)
+
+	return AnalyticsReport{
+		Rows:      rows,
+		Deltas:    deltas,
+		Truncated: scanTruncated || limitTruncated,
+	}, nil
+}
+
+func (s *AnalyticsService) scanAuthoritativeRecords(
+	ctx context.Context,
+	vq validatedAnalyticsQuery,
+	agentKindCache map[string]string,
+	getOrCreateAcc func(rowKey) *rowAccumulator,
+	traceEvidence *usageledger.ManagedTraceEvidence,
+) (bool, error) {
 	authFilter := usageledger.Filter{
-		Plane:   ledgerPlane,
-		Since:   q.Since,
-		Until:   q.Until,
+		Plane:   vq.ledgerPlane,
+		Since:   vq.since,
+		Until:   vq.until,
 		Sources: []string{usageledger.SourceManaged, usageledger.SourceEgressCallout},
 	}
-	authRes, err := usageledger.Walk(ctx, s.ledger, tenantID, usageledger.Query{Filter: authFilter}, s.scanLimits, func(ctx context.Context, records []usageledger.Record) error {
+	res, err := usageledger.Walk(ctx, s.ledger, vq.tenantID, usageledger.Query{Filter: authFilter}, s.scanLimits, func(ctx context.Context, records []usageledger.Record) error {
 		for _, r := range records {
-			if r.TenantID != tenantID || !usageledger.IsAuthoritativeManagedSource(r.Source) {
+			if r.TenantID != vq.tenantID || !usageledger.IsAuthoritativeManagedSource(r.Source) {
 				continue
 			}
 			if traceEvidence != nil && r.Plane != usageledger.PlaneLLM {
 				traceEvidence.AddManaged(r)
 			}
-			k, ok, kErr := resolveRecordKey(r)
+			k, ok, kErr := s.resolveRecordKey(ctx, vq.tenantID, vq.resourceFilter, r, agentKindCache)
+			if kErr != nil {
+				return kErr
+			}
+			if ok {
+				getOrCreateAcc(k).addAuthoritative(r)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	return !res.Complete, nil
+}
+
+func (s *AnalyticsService) collectTraceEvidencePlanes(
+	ctx context.Context,
+	vq validatedAnalyticsQuery,
+	planes []string,
+	traceEvidence *usageledger.ManagedTraceEvidence,
+) (bool, error) {
+	truncated := false
+	for _, plane := range planes {
+		evFilter := usageledger.Filter{
+			Plane:   plane,
+			Sources: []string{usageledger.SourceManaged, usageledger.SourceEgressCallout},
+		}
+		if !vq.since.IsZero() {
+			evFilter.Since = vq.since.Add(-time.Hour)
+		}
+		if !vq.until.IsZero() {
+			evFilter.Until = vq.until.Add(time.Hour)
+		}
+		res, err := usageledger.Walk(ctx, s.ledger, vq.tenantID, usageledger.Query{Filter: evFilter}, s.scanLimits, func(_ context.Context, records []usageledger.Record) error {
+			for _, r := range records {
+				if r.TenantID != vq.tenantID || r.Plane != plane || !usageledger.IsAuthoritativeManagedSource(r.Source) {
+					continue
+				}
+				traceEvidence.AddManaged(r)
+			}
+			return nil
+		})
+		if err != nil {
+			return false, err
+		}
+		if !res.Complete {
+			truncated = true
+		}
+	}
+	return truncated, nil
+}
+
+func (s *AnalyticsService) scanReportedRecords(
+	ctx context.Context,
+	vq validatedAnalyticsQuery,
+	agentKindCache map[string]string,
+	getOrCreateAcc func(rowKey) *rowAccumulator,
+	traceEvidence *usageledger.ManagedTraceEvidence,
+) (bool, error) {
+	repFilter := usageledger.Filter{
+		Plane:  vq.ledgerPlane,
+		Since:  vq.since,
+		Until:  vq.until,
+		Source: usageledger.SourceReported,
+	}
+	res, err := usageledger.Walk(ctx, s.ledger, vq.tenantID, usageledger.Query{Filter: repFilter}, s.scanLimits, func(ctx context.Context, records []usageledger.Record) error {
+		for _, r := range records {
+			if r.Source != usageledger.SourceReported {
+				continue
+			}
+			k, ok, kErr := s.resolveRecordKey(ctx, vq.tenantID, vq.resourceFilter, r, agentKindCache)
 			if kErr != nil {
 				return kErr
 			}
 			if !ok {
 				continue
 			}
-			getOrCreateAcc(k).addAuthoritative(r)
+			count := r.Requests
+			if count <= 0 {
+				count = 1
+			}
+			acc := getOrCreateAcc(k)
+			acc.reportedCount += count
+			if r.PrincipalID != "" {
+				acc.reportedPrincipals[r.PrincipalID] = struct{}{}
+			}
+			if k.plane == PlaneSkill {
+				acc.addReportedSkill(r, count, traceEvidence)
+			}
 		}
 		return nil
 	})
 	if err != nil {
-		return AnalyticsReport{}, err
+		return false, err
 	}
-	scanTruncated := !authRes.Complete
+	return !res.Complete, nil
+}
 
-	// 1b. Read-time trace corroboration index from authoritative PlaneLLM records
-	//     across [Since-1h, Until+1h) so propagated client traces join without
-	//     mutating stored usage records or omitting boundary-straddling traces.
-	if traceEvidence != nil {
-		llmFilter := usageledger.Filter{
-			Plane:   usageledger.PlaneLLM,
-			Sources: []string{usageledger.SourceManaged, usageledger.SourceEgressCallout},
-		}
-		if !q.Since.IsZero() {
-			llmFilter.Since = q.Since.Add(-time.Hour)
-		}
-		if !q.Until.IsZero() {
-			llmFilter.Until = q.Until.Add(time.Hour)
-		}
-		llmRes, err := usageledger.Walk(ctx, s.ledger, tenantID, usageledger.Query{Filter: llmFilter}, s.scanLimits, func(ctx context.Context, records []usageledger.Record) error {
-			for _, r := range records {
-				if r.TenantID != tenantID || r.Plane != usageledger.PlaneLLM || !usageledger.IsAuthoritativeManagedSource(r.Source) {
-					continue
-				}
-				traceEvidence.AddManaged(r)
-			}
-			return nil
-		})
-		if err != nil {
-			return AnalyticsReport{}, err
-		}
-		if !llmRes.Complete {
-			scanTruncated = true
-		}
-	}
-
-	// 2. Advisory reported records (SourceReported) scanned separately so reported
-	//    floods never displace authoritative records or pollute managed metrics.
-	if q.IncludeReported {
-		repFilter := usageledger.Filter{
-			Plane:  ledgerPlane,
-			Since:  q.Since,
-			Until:  q.Until,
-			Source: usageledger.SourceReported,
-		}
-		repRes, err := usageledger.Walk(ctx, s.ledger, tenantID, usageledger.Query{Filter: repFilter}, s.scanLimits, func(ctx context.Context, records []usageledger.Record) error {
-			for _, r := range records {
-				if r.Source != usageledger.SourceReported {
-					continue
-				}
-				k, ok, kErr := resolveRecordKey(r)
-				if kErr != nil {
-					return kErr
-				}
-				if !ok {
-					continue
-				}
-				count := r.Requests
-				if count <= 0 {
-					count = 1
-				}
-				acc := getOrCreateAcc(k)
-				acc.reportedCount += count
-				if k.plane == PlaneSkill {
-					acc.addReportedSkill(r, count, traceEvidence)
-				}
-			}
-			return nil
-		})
-		if err != nil {
-			return AnalyticsReport{}, err
-		}
-		if !repRes.Complete {
-			scanTruncated = true
-		}
-	}
-
+func finalizeAndPaginateRows(groups map[rowKey]*rowAccumulator, includeReported bool, limit int) ([]AnalyticsRow, bool) {
 	type finalizedRow struct {
 		row       AnalyticsRow
 		firstSeen time.Time
 	}
 	allRows := make([]finalizedRow, 0, len(groups))
 	for _, acc := range groups {
-		row, firstSeen := acc.finalize(q.IncludeReported)
+		row, firstSeen := acc.finalize(includeReported)
 		allRows = append(allRows, finalizedRow{row: row, firstSeen: firstSeen})
 	}
-
 	sort.Slice(allRows, func(i, j int) bool {
 		a, b := allRows[i], allRows[j]
 		if a.row.Plane != b.row.Plane {
@@ -685,19 +786,31 @@ func (s *AnalyticsService) Report(ctx context.Context, q AnalyticsQuery) (Analyt
 		return compareVersionedRows(a.row.Version, a.row.Digest, a.firstSeen, b.row.Version, b.row.Digest, b.firstSeen) < 0
 	})
 
-	// Compute consecutive VersionDeltas for multi-version skills and agents.
+	limitTruncated := false
+	rows := make([]AnalyticsRow, 0, min(len(allRows), limit))
+	for i, fr := range allRows {
+		if i >= limit {
+			limitTruncated = true
+			break
+		}
+		rows = append(rows, fr.row)
+	}
+	return rows, limitTruncated
+}
+
+func computeVersionDeltas(rows []AnalyticsRow) []VersionDelta {
 	type assetKey struct {
 		plane string
 		kind  string
 		id    string
 	}
-	byAsset := make(map[assetKey][]finalizedRow)
-	for _, fr := range allRows {
-		if (fr.row.Plane == PlaneSkill || fr.row.Plane == PlaneAgent) &&
-			fr.row.Invocations > 0 &&
-			(fr.row.Version != "" || fr.row.Digest != "") {
-			ak := assetKey{plane: fr.row.Plane, kind: fr.row.ResourceKind, id: fr.row.ResourceID}
-			byAsset[ak] = append(byAsset[ak], fr)
+	byAsset := make(map[assetKey][]AnalyticsRow)
+	for _, row := range rows {
+		if (row.Plane == PlaneSkill || row.Plane == PlaneAgent) &&
+			row.Invocations > 0 &&
+			(row.Version != "" || row.Digest != "") {
+			ak := assetKey{plane: row.Plane, kind: row.ResourceKind, id: row.ResourceID}
+			byAsset[ak] = append(byAsset[ak], row)
 		}
 	}
 	deltas := []VersionDelta{}
@@ -706,8 +819,7 @@ func (s *AnalyticsService) Report(ctx context.Context, q AnalyticsQuery) (Analyt
 			continue
 		}
 		for i := 0; i < len(vers)-1; i++ {
-			from := vers[i].row
-			to := vers[i+1].row
+			from, to := vers[i], vers[i+1]
 			var srDelta *float64
 			if from.SuccessRate != nil && to.SuccessRate != nil {
 				d := *to.SuccessRate - *from.SuccessRate
@@ -741,22 +853,7 @@ func (s *AnalyticsService) Report(ctx context.Context, q AnalyticsQuery) (Analyt
 		}
 		return deltas[i].ToVersion < deltas[j].ToVersion
 	})
-
-	limitTruncated := false
-	rows := make([]AnalyticsRow, 0, min(len(allRows), limit))
-	for i, fr := range allRows {
-		if i >= limit {
-			limitTruncated = true
-			break
-		}
-		rows = append(rows, fr.row)
-	}
-
-	return AnalyticsReport{
-		Rows:      rows,
-		Deltas:    deltas,
-		Truncated: scanTruncated || limitTruncated,
-	}, nil
+	return deltas
 }
 
 func (s *AnalyticsService) resolveAgentKind(
@@ -800,6 +897,8 @@ func normalizeAnalyticsPlane(plane string) (string, error) {
 		return usageledger.PlaneMCP, nil
 	case PlaneAgent, usageledger.PlaneA2A:
 		return usageledger.PlaneA2A, nil
+	case PlaneModel, usageledger.PlaneLLM:
+		return usageledger.PlaneLLM, nil
 	default:
 		return "", fmt.Errorf("%w: unsupported plane %q", ErrInvalidQuery, plane)
 	}

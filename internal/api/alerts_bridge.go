@@ -91,6 +91,14 @@ func enqueueValidatedAlert(sink alerts.EventSink, ev alerts.Event) {
 }
 
 func emitPolicyDenialAlert(sink alerts.EventSink, tenant, resourceKind, resourceID, reason string) {
+	emitPolicyDenialAlertWithTitle(sink, tenant, "Access policy denied", "policy", "access policy denied", resourceKind, resourceID, reason, time.Time{})
+}
+
+func emitMarketplacePolicyDenialAlert(sink alerts.EventSink, tenant, resourceKind, resourceID, reason string, at time.Time) {
+	emitPolicyDenialAlertWithTitle(sink, tenant, "Marketplace policy denial", "marketplace", "access policy denied", resourceKind, resourceID, reason, at)
+}
+
+func emitPolicyDenialAlertWithTitle(sink alerts.EventSink, tenant, title, defaultKind, defaultReason, resourceKind, resourceID, reason string, at time.Time) {
 	if sink == nil {
 		return
 	}
@@ -98,15 +106,21 @@ func emitPolicyDenialAlert(sink alerts.EventSink, tenant, resourceKind, resource
 	if t == "" {
 		return
 	}
-	rk := sanitizeAlertField(resourceKind, 128, false, "policy")
+	rk := sanitizeAlertField(resourceKind, 128, false, defaultKind)
 	ri := sanitizeAlertField(resourceID, 512, false, "unknown")
-	rs := sanitizeAlertField(reason, 256, true, "access policy denied")
+	rs := sanitizeAlertField(reason, 256, true, defaultReason)
+	tl := sanitizeAlertField(title, 256, true, "Access policy denied")
+	var ts time.Time
+	if !at.IsZero() {
+		ts = at.UTC()
+	}
 	enqueueValidatedAlert(sink, alerts.Event{
 		Type:         alerts.EventPolicyDenial,
+		Timestamp:    ts,
 		TenantID:     t,
 		Severity:     "warning",
-		Title:        "Access policy denied",
-		Summary:      sanitizeAlertField(fmt.Sprintf("%s %s denied (%s)", rk, ri, rs), 1024, true, "Access policy denied"),
+		Title:        tl,
+		Summary:      sanitizeAlertField(fmt.Sprintf("%s %s denied (%s)", rk, ri, rs), 1024, true, tl),
 		ResourceKind: rk,
 		ResourceID:   ri,
 		Reason:       rs,

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"sync"
 
 	aws "github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
@@ -229,11 +228,9 @@ func (h *ConnectedHandler) providerCredential(r *http.Request, tenant string, re
 	}
 }
 
-var capacityMu sync.Mutex
-
 func (h *ConnectedHandler) capacityStore() *providerlimits.Store {
-	capacityMu.Lock()
-	defer capacityMu.Unlock()
+	h.capacityMu.Lock()
+	defer h.capacityMu.Unlock()
 	if h.Capacity == nil {
 		h.Capacity = providerlimits.NewStore(0)
 	}

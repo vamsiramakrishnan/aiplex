@@ -247,19 +247,42 @@ func TestOperator_UnknownRun_Returns404(t *testing.T) {
 }
 
 func TestOperator_AuditCarriesActor(t *testing.T) {
+	// Unverified caller with X-Aiplex-Actor must NOT trust the spoofed header.
 	admin := &fakeTapeAdmin{}
 	r, store := opSetup(t, admin)
 	opPost(t, r, "/api/v1/runs/run-x/redrive", nil)
-	// Action lands in operator_audit, not execution_events.
 	audit, _ := store.ListOperatorAudit(context.Background(), "run-x", 100)
-	if len(audit) != 1 {
-		t.Fatalf("expected 1 operator audit row, got %d", len(audit))
+	if len(audit) != 1 || audit[0].Action != "redrive" {
+		t.Fatalf("expected 1 operator audit row with action=redrive, got %+v", audit)
 	}
-	if audit[0].Action != "redrive" {
-		t.Errorf("expected action=redrive, got %s", audit[0].Action)
+	if audit[0].Actor != "unknown" {
+		t.Errorf("expected spoofed X-Aiplex-Actor to be ignored (unknown), got %s", audit[0].Actor)
 	}
-	if audit[0].Actor != "test@example.com" {
-		t.Errorf("expected actor=test@example.com, got %s", audit[0].Actor)
+
+	// Verified WIF identity populates actor from the verified email, ignoring header.
+	h := api.NewRunsHandler(store).WithTapeAdmin(admin)
+	vr := chi.NewRouter()
+	vr.Use(api.RunsTestCaller(&models.ResolvedAccess{
+		Identity: models.WIFIdentity{Email: "verified@example.com"},
+		Scopes:   []string{"aiplex:runs:redrive"},
+	}, false))
+	vr.Post("/api/v1/runs/{run_id}/redrive", h.Redrive)
+	opPost(t, vr, "/api/v1/runs/run-x/redrive", nil)
+	audit, _ = store.ListOperatorAudit(context.Background(), "run-x", 100)
+	if len(audit) != 2 {
+		t.Fatalf("expected 2 operator audit rows, got %d", len(audit))
+	}
+	var verifiedFound bool
+	for _, row := range audit {
+		if row.Actor == "verified@example.com" {
+			verifiedFound = true
+		}
+		if row.Actor == "test@example.com" {
+			t.Errorf("unverified X-Aiplex-Actor header leaked into audit actor")
+		}
+	}
+	if !verifiedFound {
+		t.Errorf("expected actor=verified@example.com in audit rows, got %+v", audit)
 	}
 }
 

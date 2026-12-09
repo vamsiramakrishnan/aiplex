@@ -29,6 +29,7 @@ const EnvoyAuthorizationPath = "/internal/envoy/authorize"
 type SubsystemProbe struct {
 	Name    string `json:"name"`
 	Healthy bool   `json:"healthy"`
+	Status  string `json:"status,omitempty"`
 	Detail  string `json:"detail,omitempty"`
 }
 

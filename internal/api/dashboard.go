@@ -1,7 +1,6 @@
 package api
 
 import (
-	"math/big"
 	"net/http"
 	"sync"
 	"time"
@@ -62,29 +61,9 @@ func (h *DashboardHandler) GetStats(w http.ResponseWriter, r *http.Request) {
 		counts[inst.Plane]++
 	}
 
-	var usage models.DashboardStats
-	if h.Ledger != nil && h.Tenant != nil {
-		tenant, terr := h.Tenant(r)
-		if terr != nil || tenant == "" {
-			Error(w, r, http.StatusForbidden, "TENANT_REQUIRED", "verified tenant binding required")
-			return
-		}
-		u, lerr := h.ledgerUsage(r, tenant)
-		if lerr != nil {
-			Error(w, r, http.StatusServiceUnavailable, "STATS_UNAVAILABLE", "usage reporting unavailable")
-			return
-		}
-		usage = u
-	} else {
-		// No ledger: the legacy registry usage records (empty unless something
-		// writes them). Their totals are reported as such.
-		legacy, uerr := h.store.GetUsageSummary(ctx, "", "", "day")
-		if uerr != nil || legacy == nil {
-			Error(w, r, http.StatusServiceUnavailable, "STATS_UNAVAILABLE", "usage reporting unavailable")
-			return
-		}
-		cost, tokens, requests := legacy.TotalCostUSD, legacy.TotalTokens, legacy.RequestCount
-		usage = models.DashboardStats{DailyCostUSD: &cost, DailyTokens: &tokens, DailyRequests: &requests, UsageSource: "legacy-store"}
+	usage, ok := h.resolveStatsUsage(w, r)
+	if !ok {
+		return
 	}
 
 	// Delegations count (efficient — no full fetch)
@@ -106,27 +85,64 @@ func (h *DashboardHandler) GetStats(w http.ResponseWriter, r *http.Request) {
 	}
 
 	stats := models.DashboardStats{
-		TotalInstances:      len(allInstances),
-		RunningInstances:    running,
-		RegisteredAgents:    len(agents),
-		ActivePlanes:        len(planes),
-		MCPlexInstances:     counts[models.PlaneMCPlex],
-		A2APlexInstances:    counts[models.PlaneA2APlex],
-		LLMPlexInstances:    counts[models.PlaneLLMPlex],
-		SkillsPlexInstances: counts[models.PlaneSkillsPlex],
-		DailyCostUSD:        usage.DailyCostUSD,
-		DailyTokens:         usage.DailyTokens,
-		DailyRequests:       usage.DailyRequests,
-		ToolCalls:           usage.ToolCalls,
-
+		TotalInstances:           len(allInstances),
+		RunningInstances:         running,
+		RegisteredAgents:         len(agents),
+		ActivePlanes:             len(planes),
+		MCPlexInstances:          counts[models.PlaneMCPlex],
+		A2APlexInstances:         counts[models.PlaneA2APlex],
+		LLMPlexInstances:         counts[models.PlaneLLMPlex],
+		SkillsPlexInstances:      counts[models.PlaneSkillsPlex],
+		DailyCostUSD:             usage.DailyCostUSD,
+		DailyCost:                usage.DailyCost,
+		DailyTokens:              usage.DailyTokens,
+		DailyRequests:            usage.DailyRequests,
+		DailyUsageTruncated:      usage.DailyUsageTruncated,
+		ToolCalls:                usage.ToolCalls,
 		DailyUnknownCostRecords:  usage.DailyUnknownCostRecords,
 		DailyUnknownUsageRecords: usage.DailyUnknownUsageRecords,
 		UsageSource:              usage.UsageSource,
+		DelegationsRecordedTotal: delegationCount,
 		A2ADelegations:           delegationCount,
 		PolicyDenials:            denialCount,
 	}
 
 	JSON(w, http.StatusOK, stats)
+}
+
+func (h *DashboardHandler) resolveStatsUsage(w http.ResponseWriter, r *http.Request) (models.DashboardStats, bool) {
+	if h.Ledger != nil && h.Tenant != nil {
+		tenant, terr := h.Tenant(r)
+		if terr != nil || tenant == "" {
+			Error(w, r, http.StatusForbidden, "TENANT_REQUIRED", "verified tenant binding required")
+			return models.DashboardStats{}, false
+		}
+		u, lerr := h.ledgerUsage(r, tenant)
+		if lerr != nil {
+			Error(w, r, http.StatusServiceUnavailable, "STATS_UNAVAILABLE", "usage reporting unavailable")
+			return models.DashboardStats{}, false
+		}
+		return u, true
+	}
+	legacy, uerr := h.store.GetUsageSummary(r.Context(), "", "", "day")
+	if uerr != nil || legacy == nil {
+		Error(w, r, http.StatusServiceUnavailable, "STATS_UNAVAILABLE", "usage reporting unavailable")
+		return models.DashboardStats{}, false
+	}
+	if legacy.RequestCount == 0 {
+		// Without a ledger or recorded legacy requests, usage figures are unknown (null), never zero.
+		return models.DashboardStats{UsageSource: "legacy-store"}, true
+	}
+	cost, tokens, requests := legacy.TotalCostUSD, legacy.TotalTokens, legacy.RequestCount
+	out := models.DashboardStats{DailyCostUSD: &cost, DailyTokens: &tokens, DailyRequests: &requests, UsageSource: "legacy-store"}
+	if c := legacy.TotalCost; c != nil {
+		out.DailyCost = []usageledger.CostTotal{{Currency: c.Currency, Basis: c.Basis, Amount: c.Amount, Scale: c.Scale, Records: requests}}
+	} else if cost > 0 {
+		if fc := floatToCostUSD(cost, usageledger.BasisReported); fc != nil {
+			out.DailyCost = []usageledger.CostTotal{{Currency: fc.Currency, Basis: fc.Basis, Amount: fc.Amount, Scale: fc.Scale, Records: requests}}
+		}
+	}
+	return out, true
 }
 
 // ledgerUsage totals the last 24 hours of the tenant's ledger. Unknown stays
@@ -148,8 +164,6 @@ func (h *DashboardHandler) ledgerUsage(r *http.Request, tenant string) (models.D
 	}
 	var requests, toolCalls, tokens, unknownUsage, unknownCost int64
 	tokensReported := false
-	usd := new(big.Rat)
-	usdReported := false
 	for _, g := range summary.Groups {
 		requests += g.Requests
 		if g.Key["plane"] == usageledger.PlaneMCP && g.Key["tool_name"] != "" {
@@ -163,26 +177,20 @@ func (h *DashboardHandler) ledgerUsage(r *http.Request, tenant string) (models.D
 				tokensReported = true
 			}
 		}
-		for _, c := range g.Cost {
-			if c.Currency != "USD" {
-				continue
-			}
-			amount, ok := new(big.Int).SetString(c.Amount, 10)
-			if !ok {
-				continue
-			}
-			scale := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(c.Scale)), nil)
-			usd.Add(usd, new(big.Rat).SetFrac(amount, scale))
-			usdReported = true
-		}
 	}
-	out := models.DashboardStats{DailyRequests: &requests, ToolCalls: &toolCalls, DailyUnknownCostRecords: unknownCost, DailyUnknownUsageRecords: unknownUsage, UsageSource: "ledger"}
+	costTotals, dailyUSD := sumCostTotalsByCurrencyBasis(summary.Groups)
+	out := models.DashboardStats{
+		DailyRequests:            &requests,
+		ToolCalls:                &toolCalls,
+		DailyCost:                costTotals,
+		DailyCostUSD:             dailyUSD,
+		DailyUsageTruncated:      summary.Truncated,
+		DailyUnknownCostRecords:  unknownCost,
+		DailyUnknownUsageRecords: unknownUsage,
+		UsageSource:              "ledger",
+	}
 	if tokensReported {
 		out.DailyTokens = &tokens
-	}
-	if usdReported {
-		f, _ := usd.Float64()
-		out.DailyCostUSD = &f
 	}
 	return out, nil
 }
@@ -195,9 +203,45 @@ func (h *DashboardHandler) ListPolicyDenials(w http.ResponseWriter, r *http.Requ
 		Error(w, r, http.StatusBadRequest, "INVALID_LIMIT", err.Error())
 		return
 	}
-	denials, err := h.store.ListPolicyDenials(r.Context(), limit)
+	cursorRaw := r.URL.Query().Get("cursor")
+	hasCursorParam := r.URL.Query().Has("cursor")
+	var afterTS time.Time
+	var afterID string
+	fetchLimit := limit + 1
+	if hasCursorParam {
+		if cursorRaw != "" {
+			afterTS, afterID, err = decodeTSIDCursor(cursorRaw)
+			if err != nil {
+				Error(w, r, http.StatusBadRequest, "INVALID_CURSOR", "invalid cursor")
+				return
+			}
+		}
+		fetchLimit = 2001
+	}
+	denials, err := h.store.ListPolicyDenials(r.Context(), fetchLimit)
 	if err != nil {
-		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", "policy denials unavailable")
+		return
+	}
+	if denials == nil {
+		denials = []models.PolicyDenial{}
+	}
+	denials = sliceAfterCursor(denials, afterTS, afterID, func(d models.PolicyDenial) time.Time { return d.Timestamp }, func(d models.PolicyDenial) string { return d.ID })
+	nextCursor := ""
+	if len(denials) > limit {
+		denials = denials[:limit]
+		last := denials[len(denials)-1]
+		nextCursor = encodeTSIDCursor(last.Timestamp, last.ID)
+	}
+	if nextCursor != "" {
+		w.Header().Set("X-Next-Cursor", nextCursor)
+	}
+	if hasCursorParam {
+		resp := map[string]any{"denials": denials}
+		if nextCursor != "" {
+			resp["next_cursor"] = nextCursor
+		}
+		JSON(w, http.StatusOK, resp)
 		return
 	}
 	JSON(w, http.StatusOK, denials)

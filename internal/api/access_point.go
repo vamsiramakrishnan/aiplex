@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/vamsiramakrishnan/aiplex/internal/auth"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/internal/registry"
 	"github.com/vamsiramakrishnan/aiplex/pkg/clientplex"
@@ -449,7 +450,11 @@ func (h *ConnectedHandler) validateAccessPoint(ctx context.Context, tenant, id s
 		}
 		kinds[kind] = true
 	}
-	if err = h.validateAccessPointSubjects(ctx, tenant, ap.Subjects); err != nil {
+	legacyAgents, err := h.existingAccessPointAgentSelectors(ctx, tenant, id)
+	if err != nil {
+		return ap, referenceUnavailable(err)
+	}
+	if err = h.validateAccessPointSubjects(ctx, tenant, ap.Subjects, legacyAgents); err != nil {
 		return ap, err
 	}
 	if len(ap.Models)+len(ap.Tools)+len(ap.Skills)+len(ap.Agents) == 0 && ap.MinSkillTrustTier == "" && ap.MinAgentTrustTier == "" && len(ap.SkillRules) == 0 && len(ap.AgentRules) == 0 {
@@ -502,6 +507,28 @@ func (h *ConnectedHandler) validateAccessPoint(ctx context.Context, tenant, id s
 	return ap, nil
 }
 
+func (h *ConnectedHandler) existingAccessPointAgentSelectors(ctx context.Context, tenant, id string) (map[string]bool, error) {
+	if h == nil || h.Store == nil || id == "" {
+		return nil, nil
+	}
+	rec, err := h.Store.Get(ctx, tenant, AccessPointKind, id)
+	if err != nil {
+		if errors.Is(err, resources.ErrNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var prev AccessPoint
+	if json.Unmarshal(rec.Spec, &prev) != nil || len(prev.Subjects.Agents) == 0 {
+		return nil, nil
+	}
+	legacy := make(map[string]bool, len(prev.Subjects.Agents))
+	for _, a := range prev.Subjects.Agents {
+		legacy[a] = true
+	}
+	return legacy, nil
+}
+
 func validateTelemetryAckConfig(verbs []string, maxBytes int64) error {
 	if len(verbs) > 32 {
 		return withField("telemetry_ack_verbs", fmt.Errorf("telemetry_ack_verbs is bounded to 32 verbs"))
@@ -536,7 +563,7 @@ func validateAccessPointLabels(labels map[string]string) error {
 	return nil
 }
 
-func (h *ConnectedHandler) validateAccessPointSubjects(ctx context.Context, tenant string, s AccessPointSubjects) error {
+func (h *ConnectedHandler) validateAccessPointSubjects(ctx context.Context, tenant string, s AccessPointSubjects, legacyAgents map[string]bool) error {
 	if len(s.Groups) > 256 {
 		return withField("subjects/groups", fmt.Errorf("subjects.groups is bounded to 256 entries"))
 	}
@@ -552,6 +579,11 @@ func (h *ConnectedHandler) validateAccessPointSubjects(ctx context.Context, tena
 	}
 	if err := uniqueTexts("subjects.agents", s.Agents, 1024); err != nil {
 		return withField("subjects/agents", err)
+	}
+	for i, a := range s.Agents {
+		if !auth.IsCanonicalPrincipalID(a) && !legacyAgents[a] {
+			return withField(fmt.Sprintf("subjects/agents/%d", i), fmt.Errorf("agent selector %q must be a canonical principal ID (principal-...); resolve it via GET /api/v1/agents/{id}/identities", a))
+		}
 	}
 	if err := uniqueTexts("subjects.client_registrations", s.ClientRegistrations, 256); err != nil {
 		return withField("subjects/client_registrations", err)

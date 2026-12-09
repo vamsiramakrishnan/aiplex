@@ -30,7 +30,7 @@ func (h *InstanceHandler) List(w http.ResponseWriter, r *http.Request) {
 	plane := models.Plane(r.URL.Query().Get("plane"))
 	instances, err := h.store.ListInstances(r.Context(), plane)
 	if err != nil {
-		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", "instance store unavailable")
 		return
 	}
 	JSON(w, http.StatusOK, instances)
@@ -46,7 +46,7 @@ func (h *InstanceHandler) Get(w http.ResponseWriter, r *http.Request) {
 			Error(w, r, http.StatusNotFound, "NOT_FOUND", "instance not found")
 			return
 		}
-		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", "instance store unavailable")
 		return
 	}
 	JSON(w, http.StatusOK, inst)
@@ -96,14 +96,14 @@ func (h *InstanceHandler) Deploy(w http.ResponseWriter, r *http.Request) {
 			}
 			JSON(w, http.StatusInternalServerError, models.APIError{
 				Code:      "DEPLOY_ERROR",
-				Message:   err.Error(),
+				Message:   "deployment failed",
 				Details:   map[string]any{"instance_id": failed.InstanceID},
 				RequestID: GetRequestID(r.Context()),
 				TraceID:   telemetry.TraceID(r.Context()),
 			})
 			return
 		}
-		Error(w, r, http.StatusInternalServerError, "DEPLOY_ERROR", err.Error())
+		Error(w, r, http.StatusInternalServerError, "DEPLOY_ERROR", "deployment failed")
 		return
 	}
 	JSON(w, http.StatusCreated, inst)
@@ -121,7 +121,7 @@ func (h *InstanceHandler) Undeploy(w http.ResponseWriter, r *http.Request) {
 			Error(w, r, http.StatusNotFound, "NOT_FOUND", "instance not found")
 			return
 		}
-		Error(w, r, http.StatusInternalServerError, "UNDEPLOY_ERROR", err.Error())
+		Error(w, r, http.StatusInternalServerError, "UNDEPLOY_ERROR", "undeploy failed")
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -133,7 +133,7 @@ func (h *InstanceHandler) History(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	history, err := h.store.ListHistory(r.Context(), id, 50)
 	if err != nil {
-		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", "instance history unavailable")
 		return
 	}
 	JSON(w, http.StatusOK, history)

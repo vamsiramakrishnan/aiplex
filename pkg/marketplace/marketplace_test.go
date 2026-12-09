@@ -846,7 +846,7 @@ func TestAnalyticsAuthoritativeVsReportedCostsLatenciesAndVersionDeltas(t *testi
 		Cost:         usageledger.Cost{Basis: usageledger.BasisSettled, Currency: "USD", Amount: "9000000000000000000", Scale: 6},
 	})
 
-	// Out-of-window record (>= Until) and foreign-tenant record (t2) + PlaneLLM record (excluded from marketplace).
+	// Out-of-window record (>= Until) and foreign-tenant record (t2) + unsupported plane (excluded) + PlaneLLM record (included as PlaneModel).
 	until := base.Add(6 * time.Minute)
 	appendRec(usageledger.Record{
 		ID:           "outside_until",
@@ -877,7 +877,7 @@ func TestAnalyticsAuthoritativeVsReportedCostsLatenciesAndVersionDeltas(t *testi
 		Cost:         usageledger.UnknownCost(),
 	})
 	appendRec(usageledger.Record{
-		ID:           "llm_ignored",
+		ID:           "llm_surface",
 		TenantID:     "t1",
 		StartedAt:    base,
 		FinishedAt:   base.Add(time.Second),
@@ -905,20 +905,30 @@ func TestAnalyticsAuthoritativeVsReportedCostsLatenciesAndVersionDeltas(t *testi
 	if repNoRep.Truncated {
 		t.Fatalf("expected Truncated=false")
 	}
-	if len(repNoRep.Rows) != 4 {
-		t.Fatalf("expected 4 rows (cr v1, cr v2, cr v10, github-mcp), got %d: %+v", len(repNoRep.Rows), repNoRep.Rows)
+	if len(repNoRep.Rows) != 5 {
+		t.Fatalf("expected 5 rows (openai-surface, cr v1, cr v2, cr v10, github-mcp), got %d: %+v", len(repNoRep.Rows), repNoRep.Rows)
 	}
+	rowsNoRepByKey := map[string]marketplace.AnalyticsRow{}
 	for _, r := range repNoRep.Rows {
 		if r.ReportedCount != nil {
 			t.Errorf("row %s/%s had non-nil ReportedCount when IncludeReported=false", r.ResourceID, r.Version)
 		}
-		if r.ResourceID == "ghost-skill" || r.ResourceID == "openai-surface" {
+		if r.ReportedUniquePrincipals != nil {
+			t.Errorf("row %s/%s had non-nil ReportedUniquePrincipals when IncludeReported=false", r.ResourceID, r.Version)
+		}
+		if r.ResourceID == "ghost-skill" {
 			t.Errorf("unexpected row %s", r.ResourceID)
 		}
+		rowsNoRepByKey[r.Plane+":"+r.ResourceID+"@"+r.Version] = r
+	}
+
+	modelRow := rowsNoRepByKey["model:openai-surface@"]
+	if modelRow.Plane != marketplace.PlaneModel || modelRow.ResourceKind != marketplace.KindModelSurface || modelRow.OKCount != 1 {
+		t.Errorf("openai-surface PlaneModel row mismatch: %+v", modelRow)
 	}
 
 	// Verify code-review v1 row.
-	crV1 := repNoRep.Rows[0]
+	crV1 := rowsNoRepByKey["skill:code-review@v1"]
 	if crV1.ResourceID != "code-review" || crV1.Version != "v1" || crV1.Invocations != 20 || crV1.OKCount != 16 || crV1.ErrorCount != 2 || crV1.DeniedCount != 2 {
 		t.Fatalf("cr v1 counts mismatch: %+v", crV1)
 	}
@@ -936,22 +946,25 @@ func TestAnalyticsAuthoritativeVsReportedCostsLatenciesAndVersionDeltas(t *testi
 	}
 
 	// Verify code-review v2 row (mixed scale rescaled to scale 6: 50000 + 3*250 = 50750).
-	crV2 := repNoRep.Rows[1]
+	crV2 := rowsNoRepByKey["skill:code-review@v2"]
 	if crV2.Version != "v2" || crV2.TotalCostMinor == nil || *crV2.TotalCostMinor != "50750" || crV2.KnownCostMinor == nil || *crV2.KnownCostMinor != "50750" {
 		t.Errorf("cr v2 cost = %+v, want 50750", crV2)
 	}
 
-	// Verify code-review v10 row (missing latency -> nil, mixed currency -> nil).
-	crV10 := repNoRep.Rows[2]
+	// Verify code-review v10 row (missing latency -> nil, mixed currency -> single-currency fields nil while Cost keeps per-currency breakdown).
+	crV10 := rowsNoRepByKey["skill:code-review@v10"]
 	if crV10.Version != "v10" || crV10.LatencyP50MS != nil || crV10.LatencyP95MS != nil {
 		t.Errorf("cr v10 missing latency must stay nil: %+v", crV10)
 	}
 	if crV10.Currency != "" || crV10.TotalCostMinor != nil || crV10.KnownCostMinor != nil {
 		t.Errorf("cr v10 mixed currency must keep currency empty and cost nil: %+v", crV10)
 	}
+	if len(crV10.Cost) != 2 {
+		t.Errorf("cr v10 expected 2 Cost entries (EUR and USD), got %+v", crV10.Cost)
+	}
 
 	// Verify github-mcp row (measured 0ms latency -> 0, big.Int sum 18000000000000000000).
-	toolRow := repNoRep.Rows[3]
+	toolRow := rowsNoRepByKey["tool:github-mcp@"]
 	if toolRow.ResourceID != "github-mcp" || toolRow.Invocations != 2 || toolRow.LatencyP50MS == nil || *toolRow.LatencyP50MS != 0 || toolRow.LatencyP95MS == nil || *toolRow.LatencyP95MS != 0 {
 		t.Errorf("github-mcp row mismatch: %+v", toolRow)
 	}
@@ -982,8 +995,8 @@ func TestAnalyticsAuthoritativeVsReportedCostsLatenciesAndVersionDeltas(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(repWithRep.Rows) != 5 {
-		t.Fatalf("expected 5 rows with ghost-skill included, got %d", len(repWithRep.Rows))
+	if len(repWithRep.Rows) != 6 {
+		t.Fatalf("expected 6 rows with ghost-skill and openai-surface included, got %d", len(repWithRep.Rows))
 	}
 	byKey := map[string]marketplace.AnalyticsRow{}
 	for _, r := range repWithRep.Rows {
