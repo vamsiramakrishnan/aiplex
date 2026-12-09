@@ -65,13 +65,13 @@ func TestEnvoyAuthorizeMatchesResolveAccessPointCaller(t *testing.T) {
 	}
 
 	claims := map[string]map[string]any{
-		"workload-plain":              {"sub": "worker-1"},
-		"workload-registered-azp":     {"sub": "worker-2", "azp": "registered-cli"},
-		"workforce-delegated":         {"sub": "alice", "act": map[string]any{"sub": "bot-1"}},
+		"workload-plain":               {"sub": "worker-1"},
+		"workload-registered-azp":      {"sub": "worker-2", "azp": "registered-cli"},
+		"workforce-delegated":          {"sub": "alice", "act": map[string]any{"sub": "bot-1"}},
 		"workforce-delegated-with-azp": {"sub": "alice", "act": map[string]any{"sub": "bot-2"}, "azp": "registered-cli"},
-		"workforce-plain":             {"sub": "alice"},
-		"workforce-unregistered-azp":  {"sub": "alice", "azp": "unregistered-app"},
-		"workforce-registered-azp":    {"sub": "alice", "azp": "registered-cli"},
+		"workforce-plain":              {"sub": "alice"},
+		"workforce-unregistered-azp":   {"sub": "alice", "azp": "unregistered-app"},
+		"workforce-registered-azp":     {"sub": "alice", "azp": "registered-cli"},
 	}
 	verifier := callerKindTestVerifier{issuer: issuer, claims: claims}
 

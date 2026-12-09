@@ -424,4 +424,3 @@ func TestUserFederationWorkspaceVerifiedMetadataPoolIDAndOIDCFailClosed(t *testi
 		t.Fatalf("custom OIDC PoolID not returned: %+v", poolIdentity)
 	}
 }
-

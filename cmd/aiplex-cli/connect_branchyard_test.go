@@ -254,4 +254,3 @@ func TestConnectBranchyardJSONAndGeminiCLIPassthrough(t *testing.T) {
 		t.Errorf("gemini-cli output missing ClientPlex snippet:\n%s", out)
 	}
 }
-

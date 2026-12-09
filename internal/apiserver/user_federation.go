@@ -95,12 +95,14 @@ func userFederation(cfg *config.Config, store resources.Store, network endpointp
 //   - HTTP through the outbound endpoint-policy client (vendor origins such as
 //     https://graph.microsoft.com, https://login.microsoftonline.com,
 //     https://cloudidentity.googleapis.com or the Okta org must be allowed);
+//
 //   - secret references resolved in the tenant's tool secret namespace
 //     (Secret Manager, or AIPLEX_TOOL_SECRET_<REF> in development mode);
+//
 //   - Google access tokens from gcp-adc or gcp-sa-impersonation identity
 //     profiles, bound to their allowed_origins.
 //
-//	AIPLEX_USER_DIRECTORY_CACHE_TTL   resolved-view cache lifetime (default 1m, at most 5m)
+//     AIPLEX_USER_DIRECTORY_CACHE_TTL   resolved-view cache lifetime (default 1m, at most 5m)
 //
 // Without an outbound endpoint policy there is no resolver and providers with
 // a directory report groups as unavailable (fail closed).

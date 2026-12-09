@@ -19,15 +19,15 @@ func TestBudgetsAdjustmentsListSetDeleteAndTopUp(t *testing.T) {
 
 	var calls []spCall
 	spServer(t, &calls, map[string]string{
-		"GET /api/v1/budgets/seat-default":                                              `{"tenant_id":"t","kind":"budget","id":"seat-default","revision":1,"spec":{"id":"seat-default","limit":{"unit":"cost","currency":"USD","amount":"25.00"},"window":{"kind":"calendar","unit":"month","time_zone":"UTC"},"partition":"per_principal"}}`,
-		"GET /api/v1/budgets/seat-default/adjustments":                                  "[" + adjRec + "]",
-		"PUT /api/v1/budgets/seat-default/adjustments":                                  adjRec,
-		"DELETE /api/v1/budgets/seat-default/adjustments/" + url.PathEscape(adjID):      "204",
-		"DELETE /api/v1/budgets/seat-default/adjustments/" + adjID:                      "204",
-		"POST /api/v1/budgets/seat-default/top-ups":                                     adjRec,
-		"GET /api/v1/budgets/override-groups/dev-pool/adjustments":                      "[" + groupAdjRec + "]",
-		"PUT /api/v1/budgets/override-groups/dev-pool/adjustments":                      groupAdjRec,
-		"POST /api/v1/budgets/override-groups/dev-pool/top-ups":                         groupAdjRec,
+		"GET /api/v1/budgets/seat-default":                                                          `{"tenant_id":"t","kind":"budget","id":"seat-default","revision":1,"spec":{"id":"seat-default","limit":{"unit":"cost","currency":"USD","amount":"25.00"},"window":{"kind":"calendar","unit":"month","time_zone":"UTC"},"partition":"per_principal"}}`,
+		"GET /api/v1/budgets/seat-default/adjustments":                                              "[" + adjRec + "]",
+		"PUT /api/v1/budgets/seat-default/adjustments":                                              adjRec,
+		"DELETE /api/v1/budgets/seat-default/adjustments/" + url.PathEscape(adjID):                  "204",
+		"DELETE /api/v1/budgets/seat-default/adjustments/" + adjID:                                  "204",
+		"POST /api/v1/budgets/seat-default/top-ups":                                                 adjRec,
+		"GET /api/v1/budgets/override-groups/dev-pool/adjustments":                                  "[" + groupAdjRec + "]",
+		"PUT /api/v1/budgets/override-groups/dev-pool/adjustments":                                  groupAdjRec,
+		"POST /api/v1/budgets/override-groups/dev-pool/top-ups":                                     groupAdjRec,
 		"DELETE /api/v1/budgets/override-groups/dev-pool/adjustments/" + url.PathEscape(groupAdjID): "204",
 		"DELETE /api/v1/budgets/override-groups/dev-pool/adjustments/" + groupAdjID:                 "204",
 	})

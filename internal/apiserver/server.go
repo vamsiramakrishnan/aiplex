@@ -635,7 +635,7 @@ func buildHandlerBundle(
 		dashH: dashH, iamH: iamH, connectedH: connectedH, clientH: clientH,
 		federationH: federationH, userFederationH: userFederationH, identityH: identityH,
 		egressH: api.NewEgressCalloutHandlerWithBackend(connectedH, egresscallout.NewResourceReservationStore(st.resources)),
-		usageH: usageH, otlpH: otlpH, tenantsH: tenantsH,
+		usageH:  usageH, otlpH: otlpH, tenantsH: tenantsH,
 		auditH: &api.AuditHandler{Store: st.audit, Tenant: connectedH.Tenant}, alertsH: alertsH,
 		a2aGatewayH:   api.NewA2AGatewayHandler(connectedH, a2aprotocol.NewResourceTaskStore(st.resources)),
 		marketplaceH:  api.NewMarketplaceHandler(connectedH, usageH.Ledger),

@@ -18,13 +18,13 @@ import (
 // fakeTapeServer records every admin RPC the adapter forwards.
 type fakeTapeServer struct {
 	pb.UnimplementedTapeServer
-	mu        chan struct{}
-	resumeIDs []string
-	endIDs    []string
-	endStatus []pb.RunStatus
-	signalIDs []string
+	mu          chan struct{}
+	resumeIDs   []string
+	endIDs      []string
+	endStatus   []pb.RunStatus
+	signalIDs   []string
 	signalGates []string
-	errOn     map[string]error
+	errOn       map[string]error
 }
 
 func newFakeTapeServer() *fakeTapeServer {

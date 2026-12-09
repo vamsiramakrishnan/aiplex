@@ -125,19 +125,19 @@ func WilsonLowerBound95(successes, n int64) (float64, bool) {
 
 // Policy configures Sybil caps, quarantine triggers, and tier promotion thresholds.
 type Policy struct {
-	MaxUsesPerPrincipalPerDay    int     `json:"max_uses_per_principal_per_day"`
-	ExcludeOwnerFromPeerCount    bool    `json:"exclude_owner_from_peer_count"`
-	NegativeFeedbackPenalty      int64   `json:"negative_feedback_penalty"`
-	QuarantineConsecutiveErrors  int64   `json:"quarantine_consecutive_errors"`
-	QuarantineNegativePrincipals int64   `json:"quarantine_negative_principals"`
-	QuarantinePolicyDenials      int64   `json:"quarantine_policy_denials"`
-	EmergingMinUses              int64   `json:"emerging_min_uses"`
-	EmergingMinNonOwnerPrincipals int64  `json:"emerging_min_non_owner_principals"`
-	EmergingMinWilson            float64 `json:"emerging_min_wilson"`
-	TrustedMinUses               int64   `json:"trusted_min_uses"`
-	TrustedMinNonOwnerPrincipals int64   `json:"trusted_min_non_owner_principals"`
-	TrustedMinWorkforceUsers     int64   `json:"trusted_min_workforce_users"`
-	TrustedMinWilson             float64 `json:"trusted_min_wilson"`
+	MaxUsesPerPrincipalPerDay     int     `json:"max_uses_per_principal_per_day"`
+	ExcludeOwnerFromPeerCount     bool    `json:"exclude_owner_from_peer_count"`
+	NegativeFeedbackPenalty       int64   `json:"negative_feedback_penalty"`
+	QuarantineConsecutiveErrors   int64   `json:"quarantine_consecutive_errors"`
+	QuarantineNegativePrincipals  int64   `json:"quarantine_negative_principals"`
+	QuarantinePolicyDenials       int64   `json:"quarantine_policy_denials"`
+	EmergingMinUses               int64   `json:"emerging_min_uses"`
+	EmergingMinNonOwnerPrincipals int64   `json:"emerging_min_non_owner_principals"`
+	EmergingMinWilson             float64 `json:"emerging_min_wilson"`
+	TrustedMinUses                int64   `json:"trusted_min_uses"`
+	TrustedMinNonOwnerPrincipals  int64   `json:"trusted_min_non_owner_principals"`
+	TrustedMinWorkforceUsers      int64   `json:"trusted_min_workforce_users"`
+	TrustedMinWilson              float64 `json:"trusted_min_wilson"`
 }
 
 // DefaultPolicy returns the standard AIPlex trust evaluation policy.

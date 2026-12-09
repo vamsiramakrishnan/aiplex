@@ -68,10 +68,7 @@ const (
 	UserAgentPolicyRequireSubstring = "require_substring"
 )
 
-var (
-	businessAICodeLocationPattern = locationTokenPattern
-	businessAICodeTierPattern     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
-)
+var businessAICodeTierPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 
 // BusinessAICodeConfig configures operator-pinned parameters of a Google Cloud
 // Business AI Code API surface.

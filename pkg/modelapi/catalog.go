@@ -82,19 +82,19 @@ type Operation struct {
 	SourceURL    string    `json:"source_url"`
 }
 type Surface struct {
-	ID           string      `json:"id"`
-	Protocol     string      `json:"protocol"`
-	Origin       string      `json:"origin"`
-	APIVersion   string      `json:"api_version"`
-	Project      string      `json:"project"`
-	Location     string      `json:"location"`
-	Publisher    string      `json:"publisher,omitempty"`
-	DataPrefixes []string    `json:"data_prefixes,omitempty"`
+	ID           string                       `json:"id"`
+	Protocol     string                       `json:"protocol"`
+	Origin       string                       `json:"origin"`
+	APIVersion   string                       `json:"api_version"`
+	Project      string                       `json:"project"`
+	Location     string                       `json:"location"`
+	Publisher    string                       `json:"publisher,omitempty"`
+	DataPrefixes []string                     `json:"data_prefixes,omitempty"`
 	Models       []string                     `json:"models"`
 	ModelLabels  map[string]map[string]string `json:"model_labels,omitempty"`
 	Agents       []string                     `json:"agents,omitempty"`
-	Endpoint     string      `json:"endpoint,omitempty"`
-	Operations   []Operation `json:"operations"`
+	Endpoint     string                       `json:"endpoint,omitempty"`
+	Operations   []Operation                  `json:"operations"`
 	// Provider selects a non-Google native provider. Nil keeps the Google
 	// Cloud surface contract (project/location/version/publisher) unchanged.
 	Provider *Provider `json:"provider,omitempty"`

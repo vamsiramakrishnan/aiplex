@@ -65,10 +65,14 @@ var adapters = map[string]bridgeAdapter{
 			SourceWire: WireGenAI,
 			TargetWire: WireAnthropic,
 		},
-		translateRequest:  translateGenAIToAnthropic,
-		translateResponse: func(clientModel string, _ int64, body []byte) ([]byte, error) { return translateAnthropicUnaryToGenAI(clientModel, body) },
-		newStream:         func(w io.Writer, clientModel string, created int64) streamHandler { return newAnthropicToClientStream(w, GenAIToAnthropic, clientModel, created) },
-		bridgeErrorBody:   marshalFlatBridgeError,
+		translateRequest: translateGenAIToAnthropic,
+		translateResponse: func(clientModel string, _ int64, body []byte) ([]byte, error) {
+			return translateAnthropicUnaryToGenAI(clientModel, body)
+		},
+		newStream: func(w io.Writer, clientModel string, created int64) streamHandler {
+			return newAnthropicToClientStream(w, GenAIToAnthropic, clientModel, created)
+		},
+		bridgeErrorBody: marshalFlatBridgeError,
 	},
 	OpenAIChatToAnthropic: {
 		spec: BridgeSpec{
@@ -78,8 +82,10 @@ var adapters = map[string]bridgeAdapter{
 		},
 		translateRequest:  translateOpenAIChatToAnthropic,
 		translateResponse: translateAnthropicUnaryToOpenAI,
-		newStream:         func(w io.Writer, clientModel string, created int64) streamHandler { return newAnthropicToClientStream(w, OpenAIChatToAnthropic, clientModel, created) },
-		bridgeErrorBody:   marshalFlatBridgeError,
+		newStream: func(w io.Writer, clientModel string, created int64) streamHandler {
+			return newAnthropicToClientStream(w, OpenAIChatToAnthropic, clientModel, created)
+		},
+		bridgeErrorBody: marshalFlatBridgeError,
 	},
 	AnthropicToOpenAIChat: {
 		spec: BridgeSpec{
@@ -87,10 +93,14 @@ var adapters = map[string]bridgeAdapter{
 			SourceWire: WireAnthropic,
 			TargetWire: WireOpenAIChat,
 		},
-		translateRequest:  translateAnthropicToOpenAIChat,
-		translateResponse: func(clientModel string, _ int64, body []byte) ([]byte, error) { return translateOpenAIUnaryToAnthropic(clientModel, body) },
-		newStream:         func(w io.Writer, clientModel string, _ int64) streamHandler { return newOpenAIToAnthropicStream(w, clientModel) },
-		bridgeErrorBody:   marshalAnthropicBridgeError,
+		translateRequest: translateAnthropicToOpenAIChat,
+		translateResponse: func(clientModel string, _ int64, body []byte) ([]byte, error) {
+			return translateOpenAIUnaryToAnthropic(clientModel, body)
+		},
+		newStream: func(w io.Writer, clientModel string, _ int64) streamHandler {
+			return newOpenAIToAnthropicStream(w, clientModel)
+		},
+		bridgeErrorBody: marshalAnthropicBridgeError,
 	},
 	AnthropicToGenAI: {
 		spec: BridgeSpec{
@@ -98,10 +108,14 @@ var adapters = map[string]bridgeAdapter{
 			SourceWire: WireAnthropic,
 			TargetWire: WireGenAI,
 		},
-		translateRequest:  translateAnthropicToGenAI,
-		translateResponse: func(clientModel string, _ int64, body []byte) ([]byte, error) { return translateGenAIUnaryToAnthropic(clientModel, body) },
-		newStream:         func(w io.Writer, clientModel string, _ int64) streamHandler { return newGenAIToAnthropicStream(w, clientModel) },
-		bridgeErrorBody:   marshalAnthropicBridgeError,
+		translateRequest: translateAnthropicToGenAI,
+		translateResponse: func(clientModel string, _ int64, body []byte) ([]byte, error) {
+			return translateGenAIUnaryToAnthropic(clientModel, body)
+		},
+		newStream: func(w io.Writer, clientModel string, _ int64) streamHandler {
+			return newGenAIToAnthropicStream(w, clientModel)
+		},
+		bridgeErrorBody: marshalAnthropicBridgeError,
 	},
 }
 

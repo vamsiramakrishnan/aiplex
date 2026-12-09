@@ -248,4 +248,3 @@ func TestUserDirectoriesGoogleTokenIdentityTypes(t *testing.T) {
 		t.Fatalf("expected GroupLabels %q in Cloud Identity query, got %q", wantLabel, cloudIdentityQuery)
 	}
 }
-

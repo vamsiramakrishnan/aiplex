@@ -54,17 +54,17 @@ type TenantResolver func(*http.Request) (string, error)
 type ModelConnection = modelapi.Connection
 
 type ToolConnection struct {
-	Execution             *toolexec.Connection     `json:"execution,omitempty"`
-	ClientRegistrationRef string                   `json:"client_registration_ref,omitempty"`
-	ID                    string                   `json:"id"`
-	ResourceURL           string                   `json:"resource_url"`
-	Issuer                string                   `json:"issuer,omitempty"`
-	Client                toolauth.ClientProfile   `json:"client"`
-	NetworkProfileRef     string                   `json:"network_profile_ref,omitempty"`
+	Execution             *toolexec.Connection   `json:"execution,omitempty"`
+	ClientRegistrationRef string                 `json:"client_registration_ref,omitempty"`
+	ID                    string                 `json:"id"`
+	ResourceURL           string                 `json:"resource_url"`
+	Issuer                string                 `json:"issuer,omitempty"`
+	Client                toolauth.ClientProfile `json:"client"`
+	NetworkProfileRef     string                 `json:"network_profile_ref,omitempty"`
 	// Auth selects the upstream credential; nil keeps the execution
 	// credential mode's existing behaviour. Tools is connection-level policy.
 	Auth      *toolcredential.Auth      `json:"auth,omitempty"`
-	Tools     *toolexec.ToolPolicy     `json:"tools,omitempty"`
+	Tools     *toolexec.ToolPolicy      `json:"tools,omitempty"`
 	SchemaPin *toolexec.SchemaPinPolicy `json:"schema_pin,omitempty"`
 	// Provenance records the MCP Registry entry the connection was imported
 	// from. It is informational and never read by authorization or dispatch.

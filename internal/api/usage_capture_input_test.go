@@ -83,7 +83,9 @@ func TestLedgerSessionFlagFollowsTransport(t *testing.T) {
 		h := &ConnectedHandler{}
 		records := attachLedger(t, h)
 		_, _, capture := h.beginUsage(httptest.NewRecorder(), httptest.NewRequest("GET", "/x", nil), "tenant", usageledger.PlaneLLM, "surface")
-		opts := &modelapi.Options{Authorize: func(context.Context, contracts.RequestContext, modelapi.Surface, modelapi.Operation, modelapi.Metadata) error { return nil }}
+		opts := &modelapi.Options{Authorize: func(context.Context, contracts.RequestContext, modelapi.Surface, modelapi.Operation, modelapi.Metadata) error {
+			return nil
+		}}
 		capture.instrumentModel(opts, ModelConnection{})
 		if err := opts.Authorize(context.Background(), contracts.RequestContext{}, modelapi.Surface{}, test.op, modelapi.Metadata{}); err != nil {
 			t.Fatal(err)

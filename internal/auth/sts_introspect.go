@@ -403,4 +403,3 @@ func normalizeActorClaimDepth(raw any, depth int) (map[string]any, error) {
 	}
 	return out, nil
 }
-

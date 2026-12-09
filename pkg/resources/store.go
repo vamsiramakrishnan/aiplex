@@ -37,6 +37,7 @@ type Store interface {
 	Put(context.Context, Record, uint64) (Record, error)
 	Delete(context.Context, string, string, string, uint64) error
 }
+
 // VersionedStore is an optional Store capability exposing a per-(tenant, kind)
 // mutation version incremented on every committed Put or Delete.
 type VersionedStore interface {

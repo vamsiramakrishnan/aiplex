@@ -31,7 +31,6 @@ func geminiDASurface(ids ...string) func(string) Surface {
 }
 
 func utilityRoutes() []fixtureRoute {
-	const countOnly = "operation coverage is request-count; usage is recorded as advisory ledger telemetry (no token profile is installed for this operation)"
 	const estimate = "an input-size estimate, never consumption; only the request is counted and the response is never read for usage"
 	advisory := func(provider, file, surface, transport string, call *fixtureCall, conv expectConvention, native nativeSemantics, final bool, reason string, allow map[string]string) fixtureRoute {
 		return fixtureRoute{provider: provider, file: file, surface: surface, transport: transport, status: statusAdvisory, reason: reason, call: call, conv: conv, native: native, final: final, allowUnknown: allow}

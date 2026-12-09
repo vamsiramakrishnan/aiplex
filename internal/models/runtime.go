@@ -74,30 +74,30 @@ type RuntimeOutboxConfig struct {
 // RuntimeRetention drives the compaction + purge lifecycle for
 // Tape-backed runs. Three windows, expressed in days:
 //
-//   HotDays           Full event detail kept on AIPlex's
-//                     execution_events. Below this window the
-//                     Console renders the timeline live.
+//	HotDays           Full event detail kept on AIPlex's
+//	                  execution_events. Below this window the
+//	                  Console renders the timeline live.
 //
-//   CompactAfterDays  At this age (>= HotDays) the compactor reactor
-//                     calls Tape's CompactRun(run_id), zeroing the
-//                     bulky JSON payloads on tape_decisions/
-//                     tape_effects while preserving the audit
-//                     envelope. ExecutionRun.Compacted=true; the
-//                     Console renders the run with a "details
-//                     archived" badge.
+//	CompactAfterDays  At this age (>= HotDays) the compactor reactor
+//	                  calls Tape's CompactRun(run_id), zeroing the
+//	                  bulky JSON payloads on tape_decisions/
+//	                  tape_effects while preserving the audit
+//	                  envelope. ExecutionRun.Compacted=true; the
+//	                  Console renders the run with a "details
+//	                  archived" badge.
 //
-//   DeleteAfterDays   Hard purge: execution_events for the run are
-//                     dropped. ExecutionRun summary is RETAINED
-//                     indefinitely by default — it's the immutable
-//                     audit anchor. Set DeleteProjection=true to
-//                     drop the summary too (right-to-be-forgotten).
+//	DeleteAfterDays   Hard purge: execution_events for the run are
+//	                  dropped. ExecutionRun summary is RETAINED
+//	                  indefinitely by default — it's the immutable
+//	                  audit anchor. Set DeleteProjection=true to
+//	                  drop the summary too (right-to-be-forgotten).
 //
 // Zero values disable each stage. Sensible defaults are applied by
 // `NormaliseRetention` when the policy is absent.
 type RuntimeRetention struct {
-	HotDays          int  `json:"hot_days"`
-	CompactAfterDays int  `json:"compact_after_days"`
-	DeleteAfterDays  int  `json:"delete_after_days"`
+	HotDays          int `json:"hot_days"`
+	CompactAfterDays int `json:"compact_after_days"`
+	DeleteAfterDays  int `json:"delete_after_days"`
 	// DeleteProjection inverts the safe default: zero-value (false)
 	// keeps the ExecutionRun summary forever; true asks the reactor
 	// to delete the projection row alongside the events. Inverted so
@@ -127,13 +127,13 @@ func NormaliseRetention(r RuntimeRetention) RuntimeRetention {
 // to run + where the outbox goes. RuntimeConfig{Engine: RuntimeEngineNone}
 // is the explicit non-durable path and is always valid.
 type RuntimeConfig struct {
-	Engine     RuntimeEngine          `json:"engine"`
-	Durable    bool                   `json:"durable"`
-	Replayable bool                   `json:"replayable"`
-	Store      RuntimeStoreConfig     `json:"store"`
-	Reactors   RuntimeReactorsConfig  `json:"reactors"`
-	Outbox     RuntimeOutboxConfig    `json:"outbox"`
-	Retention  RuntimeRetention       `json:"retention,omitempty"`
+	Engine     RuntimeEngine         `json:"engine"`
+	Durable    bool                  `json:"durable"`
+	Replayable bool                  `json:"replayable"`
+	Store      RuntimeStoreConfig    `json:"store"`
+	Reactors   RuntimeReactorsConfig `json:"reactors"`
+	Outbox     RuntimeOutboxConfig   `json:"outbox"`
+	Retention  RuntimeRetention      `json:"retention,omitempty"`
 }
 
 // NoneRuntime is the canonical "no durable runtime" config — use this for

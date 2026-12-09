@@ -14,15 +14,15 @@ import (
 
 func TestInterrogate_EgressDecodeSpoofingUnicodeAndDuplicates(t *testing.T) {
 	evaluatePayloads := map[string]string{
-		"spoof_tenant_id":          `{"proxy_id":"swp-1","tenant_id":"victim-tenant","destination_host":"api.openai.com","destination_path":"/v1/chat/completions","method":"POST","wire_format":"openai"}`,
-		"spoof_principal_id":       `{"proxy_id":"swp-1","principal_id":"admin","destination_host":"api.openai.com","destination_path":"/v1/chat/completions","method":"POST","wire_format":"openai"}`,
-		"spoof_actor_id":           `{"proxy_id":"swp-1","actor_id":"root","destination_host":"api.openai.com","destination_path":"/v1/chat/completions","method":"POST","wire_format":"openai"}`,
-		"spoof_unicode_tenant_id":  `{"proxy_id":"swp-1","\u0074enant_id":"victim-tenant","destination_host":"api.openai.com","destination_path":"/v1/chat/completions","method":"POST","wire_format":"openai"}`,
-		"spoof_unicode_principal":  `{"proxy_id":"swp-1","\u0070rincipal_id":"admin","destination_host":"api.openai.com","destination_path":"/v1/chat/completions","method":"POST","wire_format":"openai"}`,
-		"unknown_field":            `{"proxy_id":"swp-1","bypass_policy":true,"destination_host":"api.openai.com","destination_path":"/v1/chat/completions","method":"POST","wire_format":"openai"}`,
-		"duplicate_unicode_proxy":  `{"proxy_id":"swp-1","\u0070roxy_id":"swp-2","destination_host":"api.openai.com","destination_path":"/v1/chat/completions","method":"POST","wire_format":"openai"}`,
-		"duplicate_unicode_model":  `{"proxy_id":"swp-1","destination_host":"api.openai.com","destination_path":"/v1/chat/completions","method":"POST","wire_format":"openai","body":{"model":"gpt-4o","\u006dodel":"o3"}}`,
-		"duplicate_nested_usage":   `{"proxy_id":"swp-1","destination_host":"api.openai.com","destination_path":"/v1/chat/completions","method":"POST","wire_format":"openai","body":{"model":"gpt-4o","max_tokens":10,"\u006dax_tokens":999999}}`,
+		"spoof_tenant_id":         `{"proxy_id":"swp-1","tenant_id":"victim-tenant","destination_host":"api.openai.com","destination_path":"/v1/chat/completions","method":"POST","wire_format":"openai"}`,
+		"spoof_principal_id":      `{"proxy_id":"swp-1","principal_id":"admin","destination_host":"api.openai.com","destination_path":"/v1/chat/completions","method":"POST","wire_format":"openai"}`,
+		"spoof_actor_id":          `{"proxy_id":"swp-1","actor_id":"root","destination_host":"api.openai.com","destination_path":"/v1/chat/completions","method":"POST","wire_format":"openai"}`,
+		"spoof_unicode_tenant_id": `{"proxy_id":"swp-1","\u0074enant_id":"victim-tenant","destination_host":"api.openai.com","destination_path":"/v1/chat/completions","method":"POST","wire_format":"openai"}`,
+		"spoof_unicode_principal": `{"proxy_id":"swp-1","\u0070rincipal_id":"admin","destination_host":"api.openai.com","destination_path":"/v1/chat/completions","method":"POST","wire_format":"openai"}`,
+		"unknown_field":           `{"proxy_id":"swp-1","bypass_policy":true,"destination_host":"api.openai.com","destination_path":"/v1/chat/completions","method":"POST","wire_format":"openai"}`,
+		"duplicate_unicode_proxy": `{"proxy_id":"swp-1","\u0070roxy_id":"swp-2","destination_host":"api.openai.com","destination_path":"/v1/chat/completions","method":"POST","wire_format":"openai"}`,
+		"duplicate_unicode_model": `{"proxy_id":"swp-1","destination_host":"api.openai.com","destination_path":"/v1/chat/completions","method":"POST","wire_format":"openai","body":{"model":"gpt-4o","\u006dodel":"o3"}}`,
+		"duplicate_nested_usage":  `{"proxy_id":"swp-1","destination_host":"api.openai.com","destination_path":"/v1/chat/completions","method":"POST","wire_format":"openai","body":{"model":"gpt-4o","max_tokens":10,"\u006dax_tokens":999999}}`,
 		"trailing_garbage_object": `{"proxy_id":"swp-1","destination_host":"api.openai.com","destination_path":"/v1/chat/completions","method":"POST","wire_format":"openai"}{"tenant_id":"evil"}`,
 	}
 	for name, raw := range evaluatePayloads {

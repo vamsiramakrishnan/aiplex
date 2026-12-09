@@ -15,7 +15,7 @@ type stubFailingLease struct {
 	err error
 }
 
-func (s stubFailingLease) BeforeDispatch(context.Context) error          { return nil }
+func (s stubFailingLease) BeforeDispatch(context.Context) error                 { return nil }
 func (s stubFailingLease) Observe(context.Context, execution.Observation) error { return nil }
 func (s stubFailingLease) Resource(context.Context, execution.Resource) error   { return nil }
 func (s stubFailingLease) Finish(context.Context, execution.Result) error       { return s.err }
@@ -86,7 +86,7 @@ type cancelCheckingLease struct {
 	onFinish func(context.Context) error
 }
 
-func (c cancelCheckingLease) BeforeDispatch(context.Context) error               { return nil }
+func (c cancelCheckingLease) BeforeDispatch(context.Context) error                 { return nil }
 func (c cancelCheckingLease) Observe(context.Context, execution.Observation) error { return nil }
 func (c cancelCheckingLease) Resource(context.Context, execution.Resource) error   { return nil }
 func (c cancelCheckingLease) Finish(ctx context.Context, _ execution.Result) error {

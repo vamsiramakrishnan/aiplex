@@ -321,11 +321,13 @@ func TestIntegrationsMDMEnvoyLiteOIDCAndPosture(t *testing.T) {
 	store := registry.NewMemoryStore()
 	wif := auth.NewWIFValidator(store, auth.WIFConfig{})
 	h := &IntegrationsHandler{
-		PublicURL:       "https://ai.example.com",
-		Development:     false,
-		WIF:             wif,
-		Tenant:          fixedTenantResolver("default"),
-		Posture:         func(context.Context) models.PlatformPosture { return models.PlatformPosture{StorageBackend: "sqlite", IAPEnabled: true} },
+		PublicURL:   "https://ai.example.com",
+		Development: false,
+		WIF:         wif,
+		Tenant:      fixedTenantResolver("default"),
+		Posture: func(context.Context) models.PlatformPosture {
+			return models.PlatformPosture{StorageBackend: "sqlite", IAPEnabled: true}
+		},
 		TenancyMode:     func(context.Context) string { return "multi" },
 		EnabledModules:  []string{"a2aplex", "llmplex", "mcplex"},
 		IAPAudienceHint: "/projects/123/global/backendServices/456",

@@ -17,16 +17,15 @@ import (
 )
 
 type fakeGoogle struct {
-	mu        sync.Mutex
-	granted   map[string]map[string]bool // resource -> permission
-	invalid   map[string]bool            // permissions the API rejects
-	services  map[string]bool
-	svcErr    error
-	billing   bool
-	billErr   error
-	bucket    bool
-	calls     []int
-	failBatch bool
+	mu       sync.Mutex
+	granted  map[string]map[string]bool // resource -> permission
+	invalid  map[string]bool            // permissions the API rejects
+	services map[string]bool
+	svcErr   error
+	billing  bool
+	billErr  error
+	bucket   bool
+	calls    []int
 }
 
 func (f *fakeGoogle) TestPermissions(_ context.Context, kind ResourceKind, name string, perms []string) ([]string, error) {

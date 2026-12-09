@@ -155,4 +155,3 @@ func TestMockResponsesPromptCache(t *testing.T) {
 		t.Fatalf("second responses usage = %+v", u2)
 	}
 }
-

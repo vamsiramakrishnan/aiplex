@@ -199,6 +199,7 @@ func buildA2AInvocation(c Connection, in Invocation, allowLoopback bool) (method
 	}
 	return method, targetURL, in.Payload, accept, nil
 }
+
 type ExecutionPreparer interface {
 	Prepare(context.Context, ExecutionRequest) (execution.Lease, error)
 }

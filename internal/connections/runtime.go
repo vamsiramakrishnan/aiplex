@@ -453,6 +453,7 @@ func (r *Runtime) maxTokenResponseBytes() int64 {
 	}
 	return maxTokenResponseBytes
 }
+
 // Identity returns a defensive copy of the configured tenant identity profile.
 func (r *Runtime) Identity(tenant, ref string) (Identity, error) {
 	if r == nil {

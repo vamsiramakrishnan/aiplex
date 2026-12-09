@@ -8,11 +8,8 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/internal/apiserver"
 )
 
-// version and commit are set at build time (-ldflags "-X main.version=...").
-var (
-	version = "dev"
-	commit  = "unknown"
-)
+// version is set at build time (-ldflags "-X main.version=...").
+var version = "dev"
 
 func main() {
 	ctx, forceClose, stop := apiserver.NotifyShutdownSignals(context.Background())

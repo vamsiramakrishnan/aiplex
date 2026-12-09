@@ -42,9 +42,8 @@ type OverviewBudgets struct {
 }
 
 type budgetVariant struct {
-	facts  budgets.Facts
-	viaAP  string
-	nocall bool
+	facts budgets.Facts
+	viaAP string
 }
 
 // budgetsFor resolves the budgets of every variant (a subject's own facts and

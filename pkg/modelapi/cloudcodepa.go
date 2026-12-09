@@ -67,10 +67,6 @@ func CloudCodePAOperations() []Operation {
 	}
 }
 
-func isCloudCodePAOperationID(id string) bool {
-	return strings.HasPrefix(id, "cloudcodepa.")
-}
-
 func isCloudCodePAGenerationOrCode(op Operation) bool {
 	switch op.ID {
 	case CloudCodePAGenerateOperation, CloudCodePAStreamGenerateOperation, CloudCodePACompleteCodeOperation, CloudCodePAGenerateCodeOperation:

@@ -18,18 +18,18 @@ import (
 
 // Instruments are the AIPlex metrics. Names are in semconv.go.
 type Instruments struct {
-	httpDuration        metric.Float64Histogram
-	inferenceDuration   metric.Float64Histogram
-	timeToFirstChunk    metric.Float64Histogram
-	invokeAgentDuration metric.Float64Histogram
-	mcpDuration         metric.Float64Histogram
-	skillsDuration      metric.Float64Histogram
-	inputTokens         metric.Int64Counter
-	outputTokens        metric.Int64Counter
-	cacheReadTokens     metric.Int64Counter
-	cacheWriteTokens    metric.Int64Counter
-	reasoningTokens     metric.Int64Counter
-	cost                metric.Float64Counter
+	httpDuration           metric.Float64Histogram
+	inferenceDuration      metric.Float64Histogram
+	timeToFirstChunk       metric.Float64Histogram
+	invokeAgentDuration    metric.Float64Histogram
+	mcpDuration            metric.Float64Histogram
+	skillsDuration         metric.Float64Histogram
+	inputTokens            metric.Int64Counter
+	outputTokens           metric.Int64Counter
+	cacheReadTokens        metric.Int64Counter
+	cacheWriteTokens       metric.Int64Counter
+	reasoningTokens        metric.Int64Counter
+	cost                   metric.Float64Counter
 	unknownCost            metric.Int64Counter
 	unknownUsage           metric.Int64Counter
 	usageRecordWriteFailed metric.Int64Counter

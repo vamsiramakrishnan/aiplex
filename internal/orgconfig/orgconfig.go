@@ -90,16 +90,16 @@ type ModelSpec struct {
 // BranchyardTenantSpec binds an AIPlex tenant to a Branchyard tenant on the
 // organization's multi-tenant Branchyard server.
 type BranchyardTenantSpec struct {
-	Tenant        string            `json:"tenant,omitempty" yaml:"tenant,omitempty"`
-	AgentID       string            `json:"agent_id,omitempty" yaml:"agent_id,omitempty"`
-	AccessPoint   string            `json:"access_point,omitempty" yaml:"access_point,omitempty"`
-	ServerURL     string            `json:"server_url,omitempty" yaml:"server_url,omitempty"`
-	Repos         []string          `json:"repos,omitempty" yaml:"repos,omitempty"`
-	MaxRunning    *int              `json:"max_running,omitempty" yaml:"max_running,omitempty"`
-	MaxBranches   *int              `json:"max_branches,omitempty" yaml:"max_branches,omitempty"`
-	MaxCostUSD    *float64          `json:"max_cost_usd,omitempty" yaml:"max_cost_usd,omitempty"`
-	Skills        *SkillsPolicySpec `json:"skills,omitempty" yaml:"skills,omitempty"`
-	Telemetry     *bool             `json:"telemetry,omitempty" yaml:"telemetry,omitempty"`
+	Tenant      string            `json:"tenant,omitempty" yaml:"tenant,omitempty"`
+	AgentID     string            `json:"agent_id,omitempty" yaml:"agent_id,omitempty"`
+	AccessPoint string            `json:"access_point,omitempty" yaml:"access_point,omitempty"`
+	ServerURL   string            `json:"server_url,omitempty" yaml:"server_url,omitempty"`
+	Repos       []string          `json:"repos,omitempty" yaml:"repos,omitempty"`
+	MaxRunning  *int              `json:"max_running,omitempty" yaml:"max_running,omitempty"`
+	MaxBranches *int              `json:"max_branches,omitempty" yaml:"max_branches,omitempty"`
+	MaxCostUSD  *float64          `json:"max_cost_usd,omitempty" yaml:"max_cost_usd,omitempty"`
+	Skills      *SkillsPolicySpec `json:"skills,omitempty" yaml:"skills,omitempty"`
+	Telemetry   *bool             `json:"telemetry,omitempty" yaml:"telemetry,omitempty"`
 }
 
 // SkillsPolicySpec mirrors Branchyard's [skills] trust gate configuration.
@@ -378,10 +378,10 @@ func DomainTenantMap(m *Manifest) string {
 
 // RenderedBranchyard bundles the multi-tenant files generated from an org manifest.
 type RenderedBranchyard struct {
-	ServerJSON   []byte
-	AIPlexEnvSH  string
-	TenantTOMLs  map[string]string
-	SetupScript  string
+	ServerJSON  []byte
+	AIPlexEnvSH string
+	TenantTOMLs map[string]string
+	SetupScript string
 }
 
 // RenderBranchyard produces a multi-tenant Branchyard server.json (using

@@ -276,4 +276,3 @@ func TestBranchyardFederatedLongBranchAndOmittedClaimsBlockHeaderSpoofing(t *tes
 		t.Fatalf("expected verified by_tenant=acme, got %+v", gotOmitted)
 	}
 }
-

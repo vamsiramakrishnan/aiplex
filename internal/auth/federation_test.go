@@ -363,4 +363,3 @@ func TestBranchyardFederationLongBranchAndReservedKeys(t *testing.T) {
 		}
 	}
 }
-

@@ -17,20 +17,20 @@ func TestAdversary_SubMillisecondMeasuredLatencyDroppedAsUnknown(t *testing.T) {
 	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
 
 	if err := store.Append(ctx, Record{
-		ID:             "ul_fast_skill_1",
-		TenantID:       "t1",
-		StartedAt:      now,
-		FinishedAt:     now.Add(400 * time.Microsecond),
-		LatencyMS:      0,
-		Plane:          PlaneSkills,
-		Provider:       "aiplex-skills",
-		ResourceID:     "fast-skill",
-		Operation:      "skills/bundle",
-		PrincipalID:    "p-alice",
-		Status:         StatusOK,
-		Source:         SourceManaged,
-		Requests:       1,
-		Cost:           UnknownCost(),
+		ID:          "ul_fast_skill_1",
+		TenantID:    "t1",
+		StartedAt:   now,
+		FinishedAt:  now.Add(400 * time.Microsecond),
+		LatencyMS:   0,
+		Plane:       PlaneSkills,
+		Provider:    "aiplex-skills",
+		ResourceID:  "fast-skill",
+		Operation:   "skills/bundle",
+		PrincipalID: "p-alice",
+		Status:      StatusOK,
+		Source:      SourceManaged,
+		Requests:    1,
+		Cost:        UnknownCost(),
 	}); err != nil {
 		t.Fatalf("Append: %v", err)
 	}

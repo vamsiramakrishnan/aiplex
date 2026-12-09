@@ -389,4 +389,3 @@ func TestBusinessAICodeProviderAndExternalCatalogFile(t *testing.T) {
 		t.Fatalf("Embedded Meta.Catalog = %q, want operator-custom", fromEnv.Meta.Catalog)
 	}
 }
-

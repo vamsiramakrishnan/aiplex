@@ -48,7 +48,7 @@ func TestRedactTOML(t *testing.T) {
 		t.Fatal("should be shown")
 	}
 	mustNotContain(t, "redacted TOML", out, "tok-secret-1", "multi-secret-2", "hdr-secret-3")
-	for _, keep := range []string{"# note", `name = "x"`, `"X-Feature" = "on"`, `bearer_token_env_var = "AIPLEX_TOKEN"`, `command = "aiplex"`, } {
+	for _, keep := range []string{"# note", `name = "x"`, `"X-Feature" = "on"`, `bearer_token_env_var = "AIPLEX_TOKEN"`, `command = "aiplex"`} {
 		if !strings.Contains(out, keep) {
 			t.Errorf("should keep %q:\n%s", keep, out)
 		}

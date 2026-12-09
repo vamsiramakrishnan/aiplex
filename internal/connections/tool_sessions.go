@@ -38,6 +38,7 @@ func (s SecretToolSessions) Seal(ctx context.Context, binding string, value tool
 	}
 	return s.Manager.PutVersion(ctx, name, data)
 }
+
 // toolSessionSecretID names the Secret Manager secret for one sealed session.
 // Like every secret ID the API uses it starts with SecretIDPrefix, which the
 // Terraform IAM condition on the API's secretAccessor binding relies on.

@@ -59,13 +59,13 @@ func TestGenerateManifests_TapeRuntime(t *testing.T) {
 	}
 
 	want := map[string]string{
-		"ServiceAccount/" + inst.ID:       "a2aplex",
-		"Deployment/" + inst.ID:           "a2aplex",
-		"Service/" + inst.ID:              "a2aplex",
+		"ServiceAccount/" + inst.ID:             "a2aplex",
+		"Deployment/" + inst.ID:                 "a2aplex",
+		"Service/" + inst.ID:                    "a2aplex",
 		"NetworkPolicy/" + inst.ID + "-ingress": "a2aplex",
-		"Deployment/tape-server":           "aiplex-system",
-		"Service/tape-server":              "aiplex-system",
-		"Deployment/tape-reactors":         "aiplex-system",
+		"Deployment/tape-server":                "aiplex-system",
+		"Service/tape-server":                   "aiplex-system",
+		"Deployment/tape-reactors":              "aiplex-system",
 	}
 	got := map[string]string{}
 	for _, m := range manifests {

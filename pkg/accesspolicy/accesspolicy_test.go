@@ -615,4 +615,3 @@ func TestAllowlistServiceAccountAndDiscoveryUndecidable(t *testing.T) {
 		t.Fatalf("expected disallowed path arg on allowlisted tool to be denied at runtime, got %+v", dec)
 	}
 }
-

@@ -386,4 +386,3 @@ func TestToolCallDispatchHints(t *testing.T) {
 		})
 	}
 }
-

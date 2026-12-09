@@ -356,8 +356,8 @@ func presetList() []Preset {
 				audienceField("Exact IAP audience, e.g. /projects/<PROJECT_NUMBER>/global/backendServices/<BACKEND_SERVICE_ID>.", "/projects/123456789012/global/backendServices/987654321098"),
 				{Name: "hosted_domain", Label: "Workspace domain (optional)", Description: "Optional lower-case Workspace domain pinned as the hd claim to restrict IAP assertions to one organisation.", Example: "example.com"},
 			}, groupFields("Not used: Google IAP assertions carry no group claim. Leave empty.")[0]),
-			Notes:              []string{"Google IAP signs X-Goog-Iap-Jwt-Assertion with ES256 using https://www.gstatic.com/iap/verify/public_key-jwk.", "Configure AIPLEX_IAP_ENABLED=true and AIPLEX_IAP_AUDIENCE or attach this provider with a google-cloud-identity directory for group role bindings."},
-			DirectoryKinds:     []string{"google-cloud-identity"},
+			Notes:                []string{"Google IAP signs X-Goog-Iap-Jwt-Assertion with ES256 using https://www.gstatic.com/iap/verify/public_key-jwk.", "Configure AIPLEX_IAP_ENABLED=true and AIPLEX_IAP_AUDIENCE or attach this provider with a google-cloud-identity directory for group role bindings."},
+			DirectoryKinds:       []string{"google-cloud-identity"},
 			AllowsRequiredClaims: true,
 			derive: func(in map[string]string) (Trust, error) {
 				aud := in["audience"]
@@ -387,9 +387,9 @@ func presetList() []Preset {
 				audienceField("Exact `aud`: for v2.0 tokens the client ID of the Entra application representing AIPlex; for v1.0 tokens the Application ID URI or client ID. No default.", "11112222-bbbb-3333-cccc-4444dddd5555"),
 				{Name: "token_version", Label: "Token version", Description: "Access token version the AIPlex application issues (requestedAccessTokenVersion). Determines the issuer. ID tokens are v2.0.", Enum: []string{"2.0", "1.0"}, Default: "2.0"},
 			}, groupFields("Claim carrying groups. Defaults to `groups` (group object IDs); `roles` carries app roles. Entra omits the claim and sends hasgroups or _claim_names instead when a user has too many groups; AIPlex then treats groups as unavailable, not empty.")...),
-			Notes:                []string{"Configure the groups claim on the application (Token configuration > Groups claim). 'Groups assigned to the application' avoids most overage.", "Entra limits groups to 200 per JWT; beyond that the token carries an overage indicator. Add an entra-graph directory (mode fallback) to resolve those users' groups through Microsoft Graph; without one AIPlex reports their groups as unavailable."},
-			ClientClaimDefault:   "azp for v2.0 tokens, appid for v1.0 tokens (Microsoft access token claims reference)",
-			DirectoryKinds:       []string{"entra-graph"},
+			Notes:              []string{"Configure the groups claim on the application (Token configuration > Groups claim). 'Groups assigned to the application' avoids most overage.", "Entra limits groups to 200 per JWT; beyond that the token carries an overage indicator. Add an entra-graph directory (mode fallback) to resolve those users' groups through Microsoft Graph; without one AIPlex reports their groups as unavailable."},
+			ClientClaimDefault: "azp for v2.0 tokens, appid for v1.0 tokens (Microsoft access token claims reference)",
+			DirectoryKinds:     []string{"entra-graph"},
 			// https://learn.microsoft.com/en-us/entra/identity-platform/access-token-claims-reference:
 			// azp (v2.0 only) and appid (v1.0 only) are "the application ID of the client using the token".
 			defaultClientClaim: func(in map[string]string) string {
@@ -424,12 +424,12 @@ func presetList() []Preset {
 				{Name: "jwks_url", Label: "JWKS URL", Description: "Exact `jwks_uri` from the same discovery document.", Required: true, Example: "https://acme.okta.com/oauth2/default/v1/keys"},
 				audienceField("Exact `aud`: for custom authorization servers the audience configured on the server; for ID tokens the client ID. No default.", "api://aiplex"),
 			}, groupFields("Claim carrying groups. Defaults to `groups`. Okta does not emit it by default: add a groups claim with a filter to the ID token or authorization server, and request the groups scope.")...),
-			Notes:                []string{"Okta documents that groups are included only when the groups scope is requested and a groups claim is configured, limited by the claim's filter. An okta directory resolves groups through the Users API instead."},
-			ClientClaimDefault:   "cid (access tokens; Okta documents it as the client ID of the client that requested the token). ID tokens carry no cid.",
-			DirectoryKinds:       []string{"okta"},
+			Notes:              []string{"Okta documents that groups are included only when the groups scope is requested and a groups claim is configured, limited by the claim's filter. An okta directory resolves groups through the Users API instead."},
+			ClientClaimDefault: "cid (access tokens; Okta documents it as the client ID of the client that requested the token). ID tokens carry no cid.",
+			DirectoryKinds:     []string{"okta"},
 			// https://developer.okta.com/docs/reference/api/oidc/: access token cid is the
 			// "Client ID of the client that requested the access token".
-			defaultClientClaim: func(map[string]string) string { return "cid" },
+			defaultClientClaim:   func(map[string]string) string { return "cid" },
 			AllowsRequiredClaims: true,
 			derive: func(in map[string]string) (Trust, error) {
 				if err := issuerOrigin(in["issuer"]); err != nil {

@@ -8,9 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 
-	"github.com/vamsiramakrishnan/aiplex/pkg/clientplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
-	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi/bridge"
 )
 
 // accessPointFacadePath translates an access point's wire path into the path
@@ -339,29 +337,6 @@ func accessPointServedWires(s modelapi.Surface, native string) []string {
 		}
 	}
 	return out
-}
-
-func accessPointServedWiresForEntry(s modelapi.Surface, native, bridgeName string) []string {
-	wires := accessPointServedWires(s, native)
-	if bridgeName == "" || !bridge.Supported(bridgeName) {
-		return wires
-	}
-	if s.Protocol != clientplex.Messages && s.Protocol != clientplex.VertexAnthropic {
-		return wires
-	}
-	if accessPointBridgeServes(s, native) != nil {
-		return wires
-	}
-	clientWire := bridgeInputWire(bridgeName)
-	if clientWire == "" {
-		return wires
-	}
-	for _, existing := range wires {
-		if existing == clientWire {
-			return wires
-		}
-	}
-	return append(wires, clientWire)
 }
 
 // accessPointSurfaceServes reports whether at least one wire that reaches the
