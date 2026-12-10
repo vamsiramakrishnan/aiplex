@@ -150,18 +150,19 @@ type CompiledPolicy struct {
 
 // Decision captures the outcome of evaluating a single policy or policy rule.
 type Decision struct {
-	Allowed          bool          `json:"allowed"`
-	Decision         string        `json:"decision"`
-	RequiresApproval bool          `json:"requires_approval,omitempty"`
-	Approval         *ApprovalSpec `json:"approval,omitempty"`
-	Class            string        `json:"class"`
-	Reason           string        `json:"reason"`
-	PolicyID         string        `json:"policy_id,omitempty"`
-	RuleID           string        `json:"rule_id,omitempty"`
-	Mode             string        `json:"mode,omitempty"`
-	Scope            Scope         `json:"scope,omitempty"`
-	Message          string        `json:"message,omitempty"`
-	Error            string        `json:"error,omitempty"`
+	Allowed              bool                  `json:"allowed"`
+	Decision             string                `json:"decision"`
+	RequiresApproval     bool                  `json:"requires_approval,omitempty"`
+	Approval             *ApprovalSpec         `json:"approval,omitempty"`
+	ApprovalRequirements []ApprovalRequirement `json:"approval_requirements,omitempty"`
+	Class                string                `json:"class"`
+	Reason               string                `json:"reason"`
+	PolicyID             string                `json:"policy_id,omitempty"`
+	RuleID               string                `json:"rule_id,omitempty"`
+	Mode                 string                `json:"mode,omitempty"`
+	Scope                Scope                 `json:"scope,omitempty"`
+	Message              string                `json:"message,omitempty"`
+	Error                string                `json:"error,omitempty"`
 }
 
 func newCELEnv() (*cel.Env, error) {
@@ -423,7 +424,7 @@ func (cp *CompiledPolicy) evaluate(ctx context.Context, in EvalInput, discoveryM
 
 	var act map[string]any
 	var firstAllow *compiledRule
-	var firstRequireApproval *compiledRule
+	var requireApprovals []*compiledRule
 	var firstErr *Decision
 	var unknownAllowErr *Decision
 	allowUndecidable := false
@@ -552,9 +553,7 @@ func (cp *CompiledPolicy) evaluate(ctx context.Context, in EvalInput, discoveryM
 			return d
 		}
 		if r.Effect == EffectRequireApproval {
-			if firstRequireApproval == nil {
-				firstRequireApproval = cr
-			}
+			requireApprovals = append(requireApprovals, cr)
 			continue
 		}
 		if firstAllow == nil {
@@ -565,16 +564,19 @@ func (cp *CompiledPolicy) evaluate(ctx context.Context, in EvalInput, discoveryM
 	if firstErr != nil {
 		return *firstErr
 	}
-	if firstRequireApproval != nil {
+	if len(requireApprovals) > 0 {
+		first := requireApprovals[0]
+		reqs := buildApprovalRequirements(p, requireApprovals)
 		d := base
 		d.Allowed = false
 		d.Decision = DecisionRequireApproval
 		d.RequiresApproval = true
-		d.Approval = firstRequireApproval.rule.Approval.Normalize()
+		d.ApprovalRequirements = reqs
+		d.Approval = CombineApprovalSpecs(reqs)
 		d.Class = ClassRequireApproval
 		d.Reason = ReasonApprovalRequired
-		d.RuleID = firstRequireApproval.rule.ID
-		d.Message = firstRequireApproval.rule.Message
+		d.RuleID = first.rule.ID
+		d.Message = firstRequireApprovalMessage(requireApprovals)
 		return d
 	}
 	if firstAllow != nil {
@@ -612,6 +614,65 @@ func (cp *CompiledPolicy) evaluate(ctx context.Context, in EvalInput, discoveryM
 	d.Class = ClassDefault
 	d.Reason = ReasonDefaultAllow
 	return d
+}
+
+func buildApprovalRequirements(p Policy, rules []*compiledRule) []ApprovalRequirement {
+	reqs := make([]ApprovalRequirement, 0, len(rules))
+	for _, cr := range rules {
+		reqs = append(reqs, ApprovalRequirement{
+			PolicyID: p.ID,
+			RuleID:   cr.rule.ID,
+			Scope:    p.Scope,
+			Approval: cr.rule.Approval.Normalize(),
+		})
+	}
+	return reqs
+}
+
+func firstRequireApprovalMessage(rules []*compiledRule) string {
+	for _, cr := range rules {
+		if cr.rule.Message != "" {
+			return cr.rule.Message
+		}
+	}
+	return ""
+}
+
+func collectDecisionApprovalRequirements(decisions []*Decision) ([]ApprovalRequirement, string) {
+	var reqs []ApprovalRequirement
+	var msg string
+	for _, dec := range decisions {
+		if dec == nil {
+			continue
+		}
+		if msg == "" && dec.Message != "" {
+			msg = dec.Message
+		}
+		if len(dec.ApprovalRequirements) > 0 {
+			for _, r := range dec.ApprovalRequirements {
+				rc := r.Clone()
+				if rc.PolicyID == "" {
+					rc.PolicyID = dec.PolicyID
+				}
+				if rc.RuleID == "" {
+					rc.RuleID = dec.RuleID
+				}
+				if rc.Scope.Kind == "" {
+					rc.Scope = dec.Scope
+				}
+				rc.Approval = rc.Approval.Normalize()
+				reqs = append(reqs, rc)
+			}
+			continue
+		}
+		reqs = append(reqs, ApprovalRequirement{
+			PolicyID: dec.PolicyID,
+			RuleID:   dec.RuleID,
+			Scope:    dec.Scope,
+			Approval: dec.Approval.Normalize(),
+		})
+	}
+	return reqs, msg
 }
 
 func (cp *CompiledPolicy) hasUnexpiredRestrictiveRuleForPlane(plane string, now time.Time) bool {

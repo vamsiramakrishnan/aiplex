@@ -2978,6 +2978,7 @@ class AccessPolicyDecision(_WireModel):
     decision: str | None = None
     requires_approval: bool | None = None
     approval: dict[str, Any] | None = None
+    approval_requirements: list[dict[str, Any]] = _list_field()
     class_: str | None = None
     reason: str | None = None
     policy_id: str | None = None
@@ -2992,6 +2993,7 @@ class AccessPolicyDecision(_WireModel):
         "decision": ("decision", "str"),
         "requires_approval": ("requires_approval", "bool"),
         "approval": ("approval", "dict"),
+        "approval_requirements": ("approval_requirements", "dicts"),
         "class_": ("class", "str"),
         "reason": ("reason", "str"),
         "policy_id": ("policy_id", "str"),
@@ -3015,6 +3017,7 @@ class AccessPolicyStackDecision(_WireModel):
     decision: str | None = None
     requires_approval: bool | None = None
     approval: dict[str, Any] | None = None
+    approval_requirements: list[dict[str, Any]] = _list_field()
     class_: str | None = None
     reason: str | None = None
     policy_id: str | None = None
@@ -3031,6 +3034,7 @@ class AccessPolicyStackDecision(_WireModel):
         "decision": ("decision", "str"),
         "requires_approval": ("requires_approval", "bool"),
         "approval": ("approval", "dict"),
+        "approval_requirements": ("approval_requirements", "dicts"),
         "class_": ("class", "str"),
         "reason": ("reason", "str"),
         "policy_id": ("policy_id", "str"),
@@ -3414,6 +3418,7 @@ from ._models_wave4 import (  # noqa: E402,F401
 from ._models_trust import (  # noqa: E402,F401
     ApprovalDecisionRequest,
     ApprovalRequest,
+    ApproverRequirement,
     AuditCheckpoint,
     CreateAttestationRequest,
     CreateMemoryNamespaceRequest,

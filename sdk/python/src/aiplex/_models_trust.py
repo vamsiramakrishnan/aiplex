@@ -86,6 +86,24 @@ class AuditCheckpoint:
 
 
 @dataclass(frozen=True)
+class ApproverRequirement:
+    policy_id: str | None = None
+    rule_id: str | None = None
+    approver_roles: list[str] = _list_field()
+    approver_groups: list[str] = _list_field()
+
+    @classmethod
+    def from_wire(cls, data: Any) -> ApproverRequirement:
+        d = _expect_dict(data, "approver_requirement")
+        return cls(
+            policy_id=_opt_str(d, "policy_id"),
+            rule_id=_opt_str(d, "rule_id"),
+            approver_roles=_str_list(d, "approver_roles"),
+            approver_groups=_str_list(d, "approver_groups"),
+        )
+
+
+@dataclass(frozen=True)
 class ApprovalRequest:
     id: str
     tenant_id: str
@@ -99,8 +117,10 @@ class ApprovalRequest:
     access_point_id: str | None = None
     policy_id: str | None = None
     rule_id: str | None = None
+    policy_context_hash: str | None = None
     approver_roles: list[str] = _list_field()
     approver_groups: list[str] = _list_field()
+    approver_requirements: list[ApproverRequirement] = _list_field()
     require_justification: bool = False
     justification: str | None = None
     status: str = ""
@@ -133,8 +153,12 @@ class ApprovalRequest:
             access_point_id=_opt_str(d, "access_point_id"),
             policy_id=_opt_str(d, "policy_id"),
             rule_id=_opt_str(d, "rule_id"),
+            policy_context_hash=_opt_str(d, "policy_context_hash"),
             approver_roles=_str_list(d, "approver_roles"),
             approver_groups=_str_list(d, "approver_groups"),
+            approver_requirements=[
+                ApproverRequirement.from_wire(x) for x in _dict_list(d, "approver_requirements")
+            ],
             require_justification=_opt_bool(d, "require_justification") or False,
             justification=_opt_str(d, "justification"),
             status=_req_str(d, "status"),

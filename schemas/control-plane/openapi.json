@@ -2332,6 +2332,92 @@
             },
             "additionalProperties": false
           },
+          "approval_requirements": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "policy_id": {
+                  "type": "string"
+                },
+                "rule_id": {
+                  "type": "string"
+                },
+                "scope": {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "type": "string"
+                    },
+                    "id": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "kind"
+                  ],
+                  "additionalProperties": false
+                },
+                "approval": {
+                  "type": [
+                    "null",
+                    "object"
+                  ],
+                  "properties": {
+                    "ttl_seconds": {
+                      "type": "integer"
+                    },
+                    "max_uses": {
+                      "type": "integer"
+                    },
+                    "approver_roles": {
+                      "type": [
+                        "null",
+                        "array"
+                      ],
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "approver_groups": {
+                      "type": [
+                        "null",
+                        "array"
+                      ],
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "source": {
+                            "type": "string"
+                          },
+                          "id": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "require_justification": {
+                      "type": "boolean"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "rule_id",
+                "scope",
+                "approval"
+              ],
+              "additionalProperties": false
+            }
+          },
           "class": {
             "type": "string"
           },
@@ -4343,6 +4429,92 @@
             },
             "additionalProperties": false
           },
+          "approval_requirements": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "policy_id": {
+                  "type": "string"
+                },
+                "rule_id": {
+                  "type": "string"
+                },
+                "scope": {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "type": "string"
+                    },
+                    "id": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "kind"
+                  ],
+                  "additionalProperties": false
+                },
+                "approval": {
+                  "type": [
+                    "null",
+                    "object"
+                  ],
+                  "properties": {
+                    "ttl_seconds": {
+                      "type": "integer"
+                    },
+                    "max_uses": {
+                      "type": "integer"
+                    },
+                    "approver_roles": {
+                      "type": [
+                        "null",
+                        "array"
+                      ],
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "approver_groups": {
+                      "type": [
+                        "null",
+                        "array"
+                      ],
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "source": {
+                            "type": "string"
+                          },
+                          "id": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "require_justification": {
+                      "type": "boolean"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "rule_id",
+                "scope",
+                "approval"
+              ],
+              "additionalProperties": false
+            }
+          },
           "class": {
             "type": "string"
           },
@@ -4443,6 +4615,92 @@
                     }
                   },
                   "additionalProperties": false
+                },
+                "approval_requirements": {
+                  "type": [
+                    "null",
+                    "array"
+                  ],
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "policy_id": {
+                        "type": "string"
+                      },
+                      "rule_id": {
+                        "type": "string"
+                      },
+                      "scope": {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string"
+                          },
+                          "id": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "kind"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "approval": {
+                        "type": [
+                          "null",
+                          "object"
+                        ],
+                        "properties": {
+                          "ttl_seconds": {
+                            "type": "integer"
+                          },
+                          "max_uses": {
+                            "type": "integer"
+                          },
+                          "approver_roles": {
+                            "type": [
+                              "null",
+                              "array"
+                            ],
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "approver_groups": {
+                            "type": [
+                              "null",
+                              "array"
+                            ],
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "source": {
+                                  "type": "string"
+                                },
+                                "id": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "id"
+                              ],
+                              "additionalProperties": false
+                            }
+                          },
+                          "require_justification": {
+                            "type": "boolean"
+                          }
+                        },
+                        "additionalProperties": false
+                      }
+                    },
+                    "required": [
+                      "rule_id",
+                      "scope",
+                      "approval"
+                    ],
+                    "additionalProperties": false
+                  }
                 },
                 "class": {
                   "type": "string"
@@ -4554,6 +4812,92 @@
                     }
                   },
                   "additionalProperties": false
+                },
+                "approval_requirements": {
+                  "type": [
+                    "null",
+                    "array"
+                  ],
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "policy_id": {
+                        "type": "string"
+                      },
+                      "rule_id": {
+                        "type": "string"
+                      },
+                      "scope": {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string"
+                          },
+                          "id": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "kind"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "approval": {
+                        "type": [
+                          "null",
+                          "object"
+                        ],
+                        "properties": {
+                          "ttl_seconds": {
+                            "type": "integer"
+                          },
+                          "max_uses": {
+                            "type": "integer"
+                          },
+                          "approver_roles": {
+                            "type": [
+                              "null",
+                              "array"
+                            ],
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "approver_groups": {
+                            "type": [
+                              "null",
+                              "array"
+                            ],
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "source": {
+                                  "type": "string"
+                                },
+                                "id": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "id"
+                              ],
+                              "additionalProperties": false
+                            }
+                          },
+                          "require_justification": {
+                            "type": "boolean"
+                          }
+                        },
+                        "additionalProperties": false
+                      }
+                    },
+                    "required": [
+                      "rule_id",
+                      "scope",
+                      "approval"
+                    ],
+                    "additionalProperties": false
+                  }
                 },
                 "class": {
                   "type": "string"
@@ -6380,6 +6724,9 @@
                 "rule_id": {
                   "type": "string"
                 },
+                "policy_context_hash": {
+                  "type": "string"
+                },
                 "approver_roles": {
                   "type": [
                     "null",
@@ -6396,6 +6743,42 @@
                   ],
                   "items": {
                     "type": "string"
+                  }
+                },
+                "approver_requirements": {
+                  "type": [
+                    "null",
+                    "array"
+                  ],
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "policy_id": {
+                        "type": "string"
+                      },
+                      "rule_id": {
+                        "type": "string"
+                      },
+                      "approver_roles": {
+                        "type": [
+                          "null",
+                          "array"
+                        ],
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "approver_groups": {
+                        "type": [
+                          "null",
+                          "array"
+                        ],
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "additionalProperties": false
                   }
                 },
                 "require_justification": {
@@ -6511,6 +6894,9 @@
           "rule_id": {
             "type": "string"
           },
+          "policy_context_hash": {
+            "type": "string"
+          },
           "approver_roles": {
             "type": [
               "null",
@@ -6527,6 +6913,42 @@
             ],
             "items": {
               "type": "string"
+            }
+          },
+          "approver_requirements": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "policy_id": {
+                  "type": "string"
+                },
+                "rule_id": {
+                  "type": "string"
+                },
+                "approver_roles": {
+                  "type": [
+                    "null",
+                    "array"
+                  ],
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "approver_groups": {
+                  "type": [
+                    "null",
+                    "array"
+                  ],
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "additionalProperties": false
             }
           },
           "require_justification": {

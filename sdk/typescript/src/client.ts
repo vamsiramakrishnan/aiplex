@@ -309,6 +309,7 @@ import {
   parseWorkspaceAttestationList,
   type ApprovalListOptions,
   type ApprovalRequest,
+  type ApproverRequirement,
   type AttestationListOptions,
   type AuditCheckpoint,
   type CreateAttestationRequest,

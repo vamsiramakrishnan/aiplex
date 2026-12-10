@@ -59,7 +59,25 @@ class TestTrustConsentMemPlexAndAttestations(unittest.TestCase):
             if (req.method, path) == ("GET", "/api/v1/approvals"):
                 return httpx.Response(
                     200,
-                    json={"approvals": [{"id": "elev_1", "tenant_id": "acme", "plane": "tool", "status": "pending"}]},
+                    json={
+                        "approvals": [
+                            {
+                                "id": "elev_1",
+                                "tenant_id": "acme",
+                                "plane": "tool",
+                                "status": "pending",
+                                "policy_context_hash": "sha256:" + "b" * 64,
+                                "approver_requirements": [
+                                    {
+                                        "policy_id": "p1",
+                                        "rule_id": "r1",
+                                        "approver_roles": ["admin"],
+                                        "approver_groups": ["secops"],
+                                    }
+                                ],
+                            }
+                        ]
+                    },
                 )
             if (req.method, path) == ("POST", "/api/v1/approvals/elev_1/approve"):
                 body = json.loads(req.content)
@@ -131,6 +149,9 @@ class TestTrustConsentMemPlexAndAttestations(unittest.TestCase):
 
             apps = c.list_approvals(status="pending", plane="tool", limit=10)
             self.assertEqual(apps[0].id, "elev_1")
+            self.assertEqual(apps[0].policy_context_hash, "sha256:" + "b" * 64)
+            self.assertEqual(apps[0].approver_requirements[0].policy_id, "p1")
+            self.assertEqual(apps[0].approver_requirements[0].approver_groups, ["secops"])
             decided = c.approve_request("elev_1", "INC-7")
             self.assertEqual(decided.decision_reason, "INC-7")
 

@@ -6,6 +6,13 @@ const base = '/api/v1/approvals'
 
 export type ApprovalStatus = 'pending' | 'approved' | 'denied' | 'expired' | 'consumed' | 'revoked'
 
+export interface ApproverRequirement {
+  policy_id?: string
+  rule_id?: string
+  approver_roles?: string[]
+  approver_groups?: string[]
+}
+
 export interface ApprovalRequest {
   id: string
   tenant_id: string
@@ -19,8 +26,10 @@ export interface ApprovalRequest {
   access_point_id?: string
   policy_id?: string
   rule_id?: string
+  policy_context_hash?: string
   approver_roles?: string[]
   approver_groups?: string[]
+  approver_requirements?: ApproverRequirement[]
   require_justification?: boolean
   justification?: string
   status: ApprovalStatus | string

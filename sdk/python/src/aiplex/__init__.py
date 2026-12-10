@@ -24,6 +24,7 @@ from .errors import (
 from ._models_trust import (
     ApprovalDecisionRequest,
     ApprovalRequest,
+    ApproverRequirement,
     AuditCheckpoint,
     CreateAttestationRequest,
     CreateMemoryNamespaceRequest,
@@ -635,6 +636,7 @@ __all__ = [
     "redact_sensitive_value",
     "ApprovalDecisionRequest",
     "ApprovalRequest",
+    "ApproverRequirement",
     "AuditCheckpoint",
     "CreateAttestationRequest",
     "CreateMemoryNamespaceRequest",

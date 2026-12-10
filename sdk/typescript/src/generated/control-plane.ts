@@ -2520,6 +2520,24 @@ export interface components {
                 }[];
                 require_justification?: boolean;
             };
+            approval_requirements?: null | {
+                policy_id?: string;
+                rule_id: string;
+                scope: {
+                    kind: string;
+                    id?: string;
+                };
+                approval: null | {
+                    ttl_seconds?: number;
+                    max_uses?: number;
+                    approver_roles?: null | string[];
+                    approver_groups?: null | {
+                        source?: string;
+                        id: string;
+                    }[];
+                    require_justification?: boolean;
+                };
+            }[];
             class: string;
             reason: string;
             policy_id?: string;
@@ -2958,6 +2976,24 @@ export interface components {
                 }[];
                 require_justification?: boolean;
             };
+            approval_requirements?: null | {
+                policy_id?: string;
+                rule_id: string;
+                scope: {
+                    kind: string;
+                    id?: string;
+                };
+                approval: null | {
+                    ttl_seconds?: number;
+                    max_uses?: number;
+                    approver_roles?: null | string[];
+                    approver_groups?: null | {
+                        source?: string;
+                        id: string;
+                    }[];
+                    require_justification?: boolean;
+                };
+            }[];
             class: string;
             reason: string;
             policy_id?: string;
@@ -2983,6 +3019,24 @@ export interface components {
                     }[];
                     require_justification?: boolean;
                 };
+                approval_requirements?: null | {
+                    policy_id?: string;
+                    rule_id: string;
+                    scope: {
+                        kind: string;
+                        id?: string;
+                    };
+                    approval: null | {
+                        ttl_seconds?: number;
+                        max_uses?: number;
+                        approver_roles?: null | string[];
+                        approver_groups?: null | {
+                            source?: string;
+                            id: string;
+                        }[];
+                        require_justification?: boolean;
+                    };
+                }[];
                 class: string;
                 reason: string;
                 policy_id?: string;
@@ -3009,6 +3063,24 @@ export interface components {
                     }[];
                     require_justification?: boolean;
                 };
+                approval_requirements?: null | {
+                    policy_id?: string;
+                    rule_id: string;
+                    scope: {
+                        kind: string;
+                        id?: string;
+                    };
+                    approval: null | {
+                        ttl_seconds?: number;
+                        max_uses?: number;
+                        approver_roles?: null | string[];
+                        approver_groups?: null | {
+                            source?: string;
+                            id: string;
+                        }[];
+                        require_justification?: boolean;
+                    };
+                }[];
                 class: string;
                 reason: string;
                 policy_id?: string;
@@ -3429,8 +3501,15 @@ export interface components {
                 access_point_id?: string;
                 policy_id?: string;
                 rule_id?: string;
+                policy_context_hash?: string;
                 approver_roles?: null | string[];
                 approver_groups?: null | string[];
+                approver_requirements?: null | {
+                    policy_id?: string;
+                    rule_id?: string;
+                    approver_roles?: null | string[];
+                    approver_groups?: null | string[];
+                }[];
                 require_justification?: boolean;
                 justification?: string;
                 status: string;
@@ -3462,8 +3541,15 @@ export interface components {
             access_point_id?: string;
             policy_id?: string;
             rule_id?: string;
+            policy_context_hash?: string;
             approver_roles?: null | string[];
             approver_groups?: null | string[];
+            approver_requirements?: null | {
+                policy_id?: string;
+                rule_id?: string;
+                approver_roles?: null | string[];
+                approver_groups?: null | string[];
+            }[];
             require_justification?: boolean;
             justification?: string;
             status: string;

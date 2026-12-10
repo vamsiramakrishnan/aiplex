@@ -90,7 +90,11 @@ func samePendingKey(a, b Request) bool {
 		a.PrincipalID == b.PrincipalID &&
 		a.ActorID == b.ActorID &&
 		a.CanonicalURI == b.CanonicalURI &&
-		a.ArgsDigest == b.ArgsDigest
+		a.ArgsDigest == b.ArgsDigest &&
+		a.AccessPointID == b.AccessPointID &&
+		a.PolicyID == b.PolicyID &&
+		a.RuleID == b.RuleID &&
+		a.PolicyContextHash == b.PolicyContextHash
 }
 
 func callerMatchesRequest(c CallerMatch, r Request) bool {
@@ -99,7 +103,11 @@ func callerMatchesRequest(c CallerMatch, r Request) bool {
 		c.PrincipalID == r.PrincipalID &&
 		c.ActorID == r.ActorID &&
 		c.CanonicalURI == r.CanonicalURI &&
-		c.ArgsDigest == r.ArgsDigest
+		c.ArgsDigest == r.ArgsDigest &&
+		c.AccessPointID == r.AccessPointID &&
+		c.PolicyID == r.PolicyID &&
+		c.RuleID == r.RuleID &&
+		c.PolicyContextHash == r.PolicyContextHash
 }
 
 // CreateOrReusePending returns an active, non-expired pending Request matching
@@ -252,16 +260,35 @@ func (s *Store) List(ctx context.Context, tenant string, filter Filter) ([]Reque
 	return out, nil
 }
 
-func actorAuthorizedForDecision(actor Approver, req Request) bool {
-	if len(req.ApproverRoles) == 0 && len(req.ApproverGroups) == 0 {
+// CanDecide reports whether actor satisfies the request's configured approver
+// constraints, enforcing every element of ApproverRequirements conjunctively
+// when present.
+func CanDecide(actor Approver, req Request) bool {
+	if len(req.ApproverRequirements) > 0 {
+		for _, r := range req.ApproverRequirements {
+			if !actorMatchesSelectors(actor, r.ApproverRoles, r.ApproverGroups, false) {
+				return false
+			}
+		}
 		return true
 	}
-	for _, wantRole := range req.ApproverRoles {
+	return actorMatchesSelectors(actor, req.ApproverRoles, req.ApproverGroups, true)
+}
+
+func actorAuthorizedForDecision(actor Approver, req Request) bool {
+	return CanDecide(actor, req)
+}
+
+func actorMatchesSelectors(actor Approver, roles, groups []string, allowEmpty bool) bool {
+	if len(roles) == 0 && len(groups) == 0 {
+		return allowEmpty
+	}
+	for _, wantRole := range roles {
 		if slices.Contains(actor.Roles, wantRole) {
 			return true
 		}
 	}
-	for _, wantGroup := range req.ApproverGroups {
+	for _, wantGroup := range groups {
 		if approverMatchesGroup(actor.Groups, wantGroup) {
 			return true
 		}

@@ -1,7 +1,10 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,6 +33,35 @@ import (
 const AccessPolicyKind = accesspolicy.Kind
 
 const maxAccessPolicyAuditEntries = 16
+
+func marshalModelApprovalArgs(surfaceID, modelID, opID, alias string, reqBody []byte) []byte {
+	payload := map[string]any{
+		"surface_id": surfaceID,
+		"model":      modelID,
+		"operation":  opID,
+		"alias":      alias,
+	}
+	trimmed := bytes.TrimSpace(reqBody)
+	if len(trimmed) > 0 {
+		dec := json.NewDecoder(bytes.NewReader(trimmed))
+		dec.UseNumber()
+		var parsed any
+		if err := dec.Decode(&parsed); err == nil {
+			var trailing any
+			if tErr := dec.Decode(&trailing); tErr == io.EOF {
+				payload["payload"] = parsed
+			} else {
+				sum := sha256.Sum256(trimmed)
+				payload["payload_sha256"] = hex.EncodeToString(sum[:])
+			}
+		} else {
+			sum := sha256.Sum256(trimmed)
+			payload["payload_sha256"] = hex.EncodeToString(sum[:])
+		}
+	}
+	raw, _ := json.Marshal(payload)
+	return raw
+}
 
 func (h *ConnectedHandler) validateAccessPolicy(id string, raw []byte) error {
 	policy, err := accesspolicy.DecodePolicy(raw)
@@ -318,12 +350,7 @@ func (h *ConnectedHandler) evaluateModelAccessPolicy(
 		if dec.Decision == accesspolicy.DecisionRequireApproval {
 			telemetry.Metrics().RecordAccessPolicy(r.Context(), accesspolicy.PlaneModel, accesspolicy.ModeEnforce, "require_approval")
 			canonURI := capability.ForModel(tenant, surfaceID).WithSubresource(modelID).String()
-			argsBytes, _ := json.Marshal(map[string]string{
-				"surface_id": surfaceID,
-				"model":      modelID,
-				"operation":  op.ID,
-				"alias":      alias,
-			})
+			argsBytes := marshalModelApprovalArgs(surfaceID, modelID, op.ID, alias, m.RequestBody)
 			_, _, stepErr := h.resolveStepUpApproval(r.Context(), r, tenant, accesspolicy.PlaneModel, surfaceID, op.ID, canonURI, argsBytes, dec, usage)
 			if stepErr == nil {
 				telemetry.Metrics().RecordAccessPolicy(r.Context(), accesspolicy.PlaneModel, accesspolicy.ModeEnforce, "allow")

@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -78,40 +79,65 @@ var (
 
 // Request captures the full lifecycle state of one step-up elevation request and grant.
 type Request struct {
-	ID                   string     `json:"id"`
-	TenantID             string     `json:"tenant_id"`
-	CanonicalURI         string     `json:"canonical_uri"`
-	Plane                string     `json:"plane"`
-	ResourceID           string     `json:"resource_id,omitempty"`
-	Action               string     `json:"action,omitempty"`
-	ArgsDigest           string     `json:"args_digest,omitempty"`
-	PrincipalID          string     `json:"principal_id"`
-	ActorID              string     `json:"actor_id,omitempty"`
-	AccessPointID        string     `json:"access_point_id,omitempty"`
-	PolicyID             string     `json:"policy_id,omitempty"`
-	RuleID               string     `json:"rule_id,omitempty"`
-	ApproverRoles        []string   `json:"approver_roles,omitempty"`
-	ApproverGroups       []string   `json:"approver_groups,omitempty"`
-	RequireJustification bool       `json:"require_justification,omitempty"`
-	Justification        string     `json:"justification,omitempty"`
-	Status               string     `json:"status"`
-	CreatedAt            time.Time  `json:"created_at"`
-	ExpiresAt            time.Time  `json:"expires_at"`
-	GrantTTLSeconds      int        `json:"grant_ttl_seconds"`
-	GrantExpiresAt       *time.Time `json:"grant_expires_at,omitempty"`
-	MaxUses              int        `json:"max_uses"`
-	UseCount             int        `json:"use_count"`
-	DecidedBy            string     `json:"decided_by,omitempty"`
-	DecidedAt            *time.Time `json:"decided_at,omitempty"`
-	DecisionReason       string     `json:"decision_reason,omitempty"`
-	RequestID            string     `json:"request_id,omitempty"`
-	Revision             uint64     `json:"revision,omitempty"`
+	ID                   string                `json:"id"`
+	TenantID             string                `json:"tenant_id"`
+	CanonicalURI         string                `json:"canonical_uri"`
+	Plane                string                `json:"plane"`
+	ResourceID           string                `json:"resource_id,omitempty"`
+	Action               string                `json:"action,omitempty"`
+	ArgsDigest           string                `json:"args_digest,omitempty"`
+	PrincipalID          string                `json:"principal_id"`
+	ActorID              string                `json:"actor_id,omitempty"`
+	AccessPointID        string                `json:"access_point_id,omitempty"`
+	PolicyID             string                `json:"policy_id,omitempty"`
+	RuleID               string                `json:"rule_id,omitempty"`
+	PolicyContextHash    string                `json:"policy_context_hash,omitempty"`
+	ApproverRoles        []string              `json:"approver_roles,omitempty"`
+	ApproverGroups       []string              `json:"approver_groups,omitempty"`
+	ApproverRequirements []ApproverRequirement `json:"approver_requirements,omitempty"`
+	RequireJustification bool                  `json:"require_justification,omitempty"`
+	Justification        string                `json:"justification,omitempty"`
+	Status               string                `json:"status"`
+	CreatedAt            time.Time             `json:"created_at"`
+	ExpiresAt            time.Time             `json:"expires_at"`
+	GrantTTLSeconds      int                   `json:"grant_ttl_seconds"`
+	GrantExpiresAt       *time.Time            `json:"grant_expires_at,omitempty"`
+	MaxUses              int                   `json:"max_uses"`
+	UseCount             int                   `json:"use_count"`
+	DecidedBy            string                `json:"decided_by,omitempty"`
+	DecidedAt            *time.Time            `json:"decided_at,omitempty"`
+	DecisionReason       string                `json:"decision_reason,omitempty"`
+	RequestID            string                `json:"request_id,omitempty"`
+	Revision             uint64                `json:"revision,omitempty"`
+}
+
+// ApproverRequirement preserves one policy or rule's step-up approver
+// constraints when multiple require_approval rules stack.
+type ApproverRequirement struct {
+	PolicyID       string   `json:"policy_id,omitempty"`
+	RuleID         string   `json:"rule_id,omitempty"`
+	ApproverRoles  []string `json:"approver_roles,omitempty"`
+	ApproverGroups []string `json:"approver_groups,omitempty"`
+}
+
+// Clone returns a deep copy of ApproverRequirement.
+func (a ApproverRequirement) Clone() ApproverRequirement {
+	a.ApproverRoles = slices.Clone(a.ApproverRoles)
+	a.ApproverGroups = slices.Clone(a.ApproverGroups)
+	return a
 }
 
 // Clone returns a deep copy of Request so slices and timestamps are isolated.
 func (r Request) Clone() Request {
 	r.ApproverRoles = slices.Clone(r.ApproverRoles)
 	r.ApproverGroups = slices.Clone(r.ApproverGroups)
+	if len(r.ApproverRequirements) > 0 {
+		reqs := make([]ApproverRequirement, len(r.ApproverRequirements))
+		for i, req := range r.ApproverRequirements {
+			reqs[i] = req.Clone()
+		}
+		r.ApproverRequirements = reqs
+	}
 	if r.GrantExpiresAt != nil {
 		t := r.GrantExpiresAt.UTC()
 		r.GrantExpiresAt = &t
@@ -131,12 +157,107 @@ type Approver struct {
 	AllowSelfApproval bool
 }
 
-// CallerMatch binds grant lookup and consumption strictly to the verified caller and canonical digest.
+// CallerMatch binds grant lookup and consumption strictly to the verified caller,
+// access point, policy context, and canonical digest.
 type CallerMatch struct {
-	PrincipalID  string `json:"principal_id"`
-	ActorID      string `json:"actor_id,omitempty"`
-	CanonicalURI string `json:"canonical_uri"`
-	ArgsDigest   string `json:"args_digest,omitempty"`
+	PrincipalID       string `json:"principal_id"`
+	ActorID           string `json:"actor_id,omitempty"`
+	CanonicalURI      string `json:"canonical_uri"`
+	ArgsDigest        string `json:"args_digest,omitempty"`
+	AccessPointID     string `json:"access_point_id,omitempty"`
+	PolicyID          string `json:"policy_id,omitempty"`
+	RuleID            string `json:"rule_id,omitempty"`
+	PolicyContextHash string `json:"policy_context_hash,omitempty"`
+}
+
+// ComputePolicyContextHash returns a canonical SHA-256 digest binding the step-up
+// request or grant to its access point, matched policies/rules, and effective constraints.
+func ComputePolicyContextHash(req Request) string {
+	type canonReq struct {
+		PolicyID       string   `json:"policy_id,omitempty"`
+		RuleID         string   `json:"rule_id,omitempty"`
+		ApproverRoles  []string `json:"approver_roles,omitempty"`
+		ApproverGroups []string `json:"approver_groups,omitempty"`
+	}
+	roles := slices.Clone(req.ApproverRoles)
+	slices.Sort(roles)
+	groups := slices.Clone(req.ApproverGroups)
+	slices.Sort(groups)
+	reqs := make([]canonReq, 0, len(req.ApproverRequirements))
+	for _, r := range req.ApproverRequirements {
+		rr := slices.Clone(r.ApproverRoles)
+		slices.Sort(rr)
+		rg := slices.Clone(r.ApproverGroups)
+		slices.Sort(rg)
+		reqs = append(reqs, canonReq{
+			PolicyID:       r.PolicyID,
+			RuleID:         r.RuleID,
+			ApproverRoles:  rr,
+			ApproverGroups: rg,
+		})
+	}
+	slices.SortFunc(reqs, func(a, b canonReq) int {
+		if c := compareString(a.PolicyID, b.PolicyID); c != 0 {
+			return c
+		}
+		if c := compareString(a.RuleID, b.RuleID); c != 0 {
+			return c
+		}
+		if c := compareStringSlice(a.ApproverRoles, b.ApproverRoles); c != 0 {
+			return c
+		}
+		return compareStringSlice(a.ApproverGroups, b.ApproverGroups)
+	})
+	payload := struct {
+		AccessPointID        string     `json:"access_point_id,omitempty"`
+		PolicyID             string     `json:"policy_id,omitempty"`
+		RuleID               string     `json:"rule_id,omitempty"`
+		GrantTTLSeconds      int        `json:"grant_ttl_seconds"`
+		MaxUses              int        `json:"max_uses"`
+		RequireJustification bool       `json:"require_justification,omitempty"`
+		ApproverRoles        []string   `json:"approver_roles,omitempty"`
+		ApproverGroups       []string   `json:"approver_groups,omitempty"`
+		ApproverRequirements []canonReq `json:"approver_requirements,omitempty"`
+	}{
+		AccessPointID:        req.AccessPointID,
+		PolicyID:             req.PolicyID,
+		RuleID:               req.RuleID,
+		GrantTTLSeconds:      req.GrantTTLSeconds,
+		MaxUses:              req.MaxUses,
+		RequireJustification: req.RequireJustification,
+		ApproverRoles:        roles,
+		ApproverGroups:       groups,
+		ApproverRequirements: reqs,
+	}
+	raw, _ := json.Marshal(payload)
+	sum := sha256.Sum256(raw)
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+func compareString(a, b string) int {
+	if a < b {
+		return -1
+	}
+	if a > b {
+		return 1
+	}
+	return 0
+}
+
+func compareStringSlice(a, b []string) int {
+	n := min(len(a), len(b))
+	for i := range n {
+		if c := compareString(a[i], b[i]); c != 0 {
+			return c
+		}
+	}
+	if len(a) < len(b) {
+		return -1
+	}
+	if len(a) > len(b) {
+		return 1
+	}
+	return 0
 }
 
 // Filter narrows List results within a tenant.
@@ -243,13 +364,14 @@ func validatePendingCoreFields(req *Request) error {
 		return fmt.Errorf("%w: invalid args_digest", ErrInvalid)
 	}
 	for name, val := range map[string]string{
-		"resource_id":     req.ResourceID,
-		"action":          req.Action,
-		"actor_id":        req.ActorID,
-		"access_point_id": req.AccessPointID,
-		"policy_id":       req.PolicyID,
-		"rule_id":         req.RuleID,
-		"request_id":      req.RequestID,
+		"resource_id":         req.ResourceID,
+		"action":              req.Action,
+		"actor_id":            req.ActorID,
+		"access_point_id":     req.AccessPointID,
+		"policy_id":           req.PolicyID,
+		"rule_id":             req.RuleID,
+		"policy_context_hash": req.PolicyContextHash,
+		"request_id":          req.RequestID,
 	} {
 		if val != "" && !isPrintableBounded(val, maxURIFieldBytes, false) {
 			return fmt.Errorf("%w: invalid %s", ErrInvalid, name)
@@ -262,18 +384,39 @@ func validatePendingCoreFields(req *Request) error {
 }
 
 func validateApproverSelectors(req *Request) error {
-	if len(req.ApproverRoles) > maxSelectorItems {
-		return fmt.Errorf("%w: approver_roles exceeds max %d", ErrInvalid, maxSelectorItems)
+	if err := validateRoleGroupList("approver_roles", "approver_groups", req.ApproverRoles, req.ApproverGroups); err != nil {
+		return err
 	}
-	for _, role := range req.ApproverRoles {
+	if len(req.ApproverRequirements) > maxSelectorItems {
+		return fmt.Errorf("%w: approver_requirements exceeds max %d", ErrInvalid, maxSelectorItems)
+	}
+	for i, r := range req.ApproverRequirements {
+		if r.PolicyID != "" && !isPrintableBounded(r.PolicyID, maxURIFieldBytes, false) {
+			return fmt.Errorf("%w: invalid approver_requirements[%d].policy_id", ErrInvalid, i)
+		}
+		if r.RuleID != "" && !isPrintableBounded(r.RuleID, maxURIFieldBytes, false) {
+			return fmt.Errorf("%w: invalid approver_requirements[%d].rule_id", ErrInvalid, i)
+		}
+		if err := validateRoleGroupList("approver_requirements.approver_roles", "approver_requirements.approver_groups", r.ApproverRoles, r.ApproverGroups); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateRoleGroupList(roleField, groupField string, roles, groups []string) error {
+	if len(roles) > maxSelectorItems {
+		return fmt.Errorf("%w: %s exceeds max %d", ErrInvalid, roleField, maxSelectorItems)
+	}
+	for _, role := range roles {
 		if role == "" || !isPrintableBounded(role, 64, false) {
 			return fmt.Errorf("%w: invalid approver role %q", ErrInvalid, role)
 		}
 	}
-	if len(req.ApproverGroups) > maxSelectorItems {
-		return fmt.Errorf("%w: approver_groups exceeds max %d", ErrInvalid, maxSelectorItems)
+	if len(groups) > maxSelectorItems {
+		return fmt.Errorf("%w: %s exceeds max %d", ErrInvalid, groupField, maxSelectorItems)
 	}
-	for _, grp := range req.ApproverGroups {
+	for _, grp := range groups {
 		if grp == "" || !isPrintableBounded(grp, maxShortFieldBytes, false) {
 			return fmt.Errorf("%w: invalid approver group %q", ErrInvalid, grp)
 		}

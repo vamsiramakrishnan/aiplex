@@ -56,7 +56,15 @@ describe("trust ledger, JIT approvals, MemPlex, and workspace attestations", () 
       if (method === "GET" && path === "/api/v1/approvals") {
         return new Response(
           JSON.stringify({
-            approvals: [{ id: "elev_1", tenant_id: "acme", plane: "tool", status: "pending", canonical_uri: "aiplex://acme/tool/github/delete" }],
+            approvals: [{
+              id: "elev_1",
+              tenant_id: "acme",
+              plane: "tool",
+              status: "pending",
+              canonical_uri: "aiplex://acme/tool/github/delete",
+              policy_context_hash: "sha256:" + "b".repeat(64),
+              approver_requirements: [{ policy_id: "p1", rule_id: "r1", approver_roles: ["admin"], approver_groups: ["secops"] }],
+            }],
           }),
           { status: 200 },
         );
@@ -123,6 +131,10 @@ describe("trust ledger, JIT approvals, MemPlex, and workspace attestations", () 
     const approvals = await client.listApprovals({ status: "pending", plane: "tool", limit: 10 });
     expect(approvals).toHaveLength(1);
     expect(approvals[0].canonicalUri).toBe("aiplex://acme/tool/github/delete");
+    expect(approvals[0].policyContextHash).toBe("sha256:" + "b".repeat(64));
+    expect(approvals[0].approverRequirements).toEqual([
+      { policyId: "p1", ruleId: "r1", approverRoles: ["admin"], approverGroups: ["secops"] },
+    ]);
 
     const approved = await client.approveRequest("elev_1", "INC-42");
     expect(approved.status).toBe("approved");

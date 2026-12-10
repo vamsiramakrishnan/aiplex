@@ -107,6 +107,7 @@ describe('Trust ledger, JIT consent, MemPlex v2, and attestations UI', () => {
       policy_id: 'pol-1',
       rule_id: 'rule-1',
       approver_roles: ['admin'],
+      approver_requirements: [{ policy_id: 'pol-1', rule_id: 'rule-1', approver_roles: ['admin'], approver_groups: ['secops'] }],
       require_justification: true,
       status: 'pending',
       max_uses: 1,
@@ -120,6 +121,7 @@ describe('Trust ledger, JIT consent, MemPlex v2, and attestations UI', () => {
 
     mountWithAuth(<Approvals />)
     expect((await screen.findAllByText('aiplex://acme/tool/github/delete')).length).toBeGreaterThanOrEqual(1)
+    expect(screen.getByText(/pol-1\/rule-1 \(roles: admin; groups: secops\)/)).toBeInTheDocument()
 
     // Trying to approve without a justification when require_justification=true fails closed before network call.
     fireEvent.click(screen.getByRole('button', { name: 'Approve request' }))

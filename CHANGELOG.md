@@ -4,6 +4,26 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-10
+
+### Added
+
+- **Verifiable Trust Ledger & Audit Checkpoints (`pkg/receipts`, `/api/v1/audit/checkpoint`, `aiplex audit`)**: hash-chained execution receipts with Ed25519-signed checkpoints and offline/online chain verification.
+- **JIT Step-Up Consent & RFC 9470 Challenges (`pkg/elevation`, `/api/v1/approvals`, `aiplex approvals`)**: time- and use-bounded approval requests and grants bound to canonical resource capability URIs, canonicalized arguments/model request payloads, access point IDs, policy/rule IDs, conjunctive stacked approver requirements, and a canonical policy-context digest, plus reviewer queue visibility for configured non-operator approver groups.
+- **MemPlex v2 & Cross-Endpoint Policy Enforcement (`pkg/memplex`, `pkg/sharing`, `/api/v1/memory`, `/ap/{id}/memory`, MCP)**: tenant- and group-shared namespaced memory with quota/TTL eviction, pre-write hook screening, hybrid search, and unified tenant policy enforcement across both direct control-plane and access-point routes.
+- **Signed Workspace Attestations & Alert Webhooks (`pkg/attestation`, `pkg/alerts`, `/api/v1/attestations`, `/api/v1/alerts`)**: verifiable workspace snapshot attestations and configurable tenant alerting on policy denials and step-up approval events.
+- **Cross-Plex Cohesion & Hardening (`#50`)**: shared outbound circuit breakers, strict multi-tenant locking, expanded OpenTelemetry telemetry, and Go/TypeScript/Python SDK + CLI + MCP + Console parity.
+
+### Changed
+
+- **User-Journey Documentation & Site Overhaul (`#51`)**: reorganized user onboarding guides, Docusaurus documentation architecture, and README around task-first progressive workflows.
+
+### Fixed
+
+- Preserved monotonic narrowing (`min` TTL, `min` max uses, OR justification, and conjunctive approver requirements) across all matching `require_approval` rules and stacked policy scopes (`pkg/accesspolicy`).
+- Bound model approval digests to the canonicalized request payload (`ModelFacts`/request body) and invalidated reused grants across access points or policy updates.
+- Enforced tenant memory access policies on direct `/api/v1/memory/namespaces/{id}/entries` and `/search` routes in addition to `/ap/{id}/memory`.
+
 ## [0.3.1] - 2026-12-08
 
 ### Security & Reliability
@@ -368,7 +388,8 @@ An existing deployment needs steps before the Helm upgrade: the secret, Firestor
 - The API reference states the role each route needs and the code it returns, corrected from a running API: 43 read routes were documented as open to any verified identity and are operator-only, and the 403 code is `ROLE_REQUIRED`. `tools/apidoc-authz-check.py` repeats the check.
 - `docs/naming.md` defines the vocabulary (plex, caller, surface, wire, connection) and `docs/project-status.md` holds the inventory of what is implemented and validated; the README carries the summary.
 
-[Unreleased]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.2.0...v0.2.1

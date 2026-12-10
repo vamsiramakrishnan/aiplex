@@ -116,6 +116,7 @@ func (g *Gateway) serveProvider(w http.ResponseWriter, r *http.Request) {
 		writeProviderRequestError(w, e)
 		return
 	}
+	metadata.RequestBody = body
 	if e = g.options.Authorize(r.Context(), trusted, g.Surface(), op, metadata); e != nil {
 		writeAuthorizeError(w, e)
 		return

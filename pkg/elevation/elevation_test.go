@@ -593,3 +593,102 @@ func TestConsumeGrantConcurrencyAndStaleCASRejection(t *testing.T) {
 		t.Fatalf("marshal failed: %s err=%v", string(rawJSON), err)
 	}
 }
+
+func TestStackedApproverRequirementsAndContextBinding(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	now := time.Date(2026, 12, 10, 4, 0, 0, 0, time.UTC)
+	store := NewStore(resources.NewMemoryStore())
+
+	baseReq := Request{
+		TenantID:             "acme",
+		CanonicalURI:         "aiplex://acme/model/openai/gpt-4o",
+		Plane:                "model",
+		ArgsDigest:           ComputeArgsDigest([]byte(`{"model":"gpt-4o","prompt":"hi"}`)),
+		PrincipalID:          "user:alice",
+		AccessPointID:        "ap-prod",
+		PolicyID:             "tenant-pol",
+		RuleID:               "rule-role",
+		RequireJustification: true,
+		GrantTTLSeconds:      90,
+		MaxUses:              2,
+		ApproverRequirements: []ApproverRequirement{
+			{PolicyID: "tenant-pol", RuleID: "rule-role", ApproverRoles: []string{"admin"}},
+			{PolicyID: "ap-pol", RuleID: "rule-secops", ApproverGroups: []string{"okta:secops"}},
+		},
+	}
+	baseReq.PolicyContextHash = ComputePolicyContextHash(baseReq)
+
+	// ComputePolicyContextHash is order-independent over selectors/requirements but sensitive to changes.
+	reordered := baseReq.Clone()
+	reordered.ApproverRequirements = []ApproverRequirement{
+		baseReq.ApproverRequirements[1].Clone(),
+		baseReq.ApproverRequirements[0].Clone(),
+	}
+	if ComputePolicyContextHash(reordered) != baseReq.PolicyContextHash {
+		t.Fatalf("expected order-independent PolicyContextHash")
+	}
+	changedAP := baseReq.Clone()
+	changedAP.AccessPointID = "ap-dev"
+	if ComputePolicyContextHash(changedAP) == baseReq.PolicyContextHash {
+		t.Fatalf("expected AccessPointID change to change PolicyContextHash")
+	}
+
+	createdReq, _, err := store.CreateOrReusePending(ctx, baseReq, now)
+	if err != nil {
+		t.Fatalf("CreateOrReusePending: %v", err)
+	}
+
+	// Same call under another access point does not reuse ap-prod pending request.
+	otherAPReq := baseReq.Clone()
+	otherAPReq.AccessPointID = "ap-dev"
+	otherAPReq.PolicyContextHash = ComputePolicyContextHash(otherAPReq)
+	otherPending, otherCreated, err := store.CreateOrReusePending(ctx, otherAPReq, now.Add(time.Second))
+	if err != nil || !otherCreated || otherPending.ID == createdReq.ID {
+		t.Fatalf("expected distinct pending request per AccessPointID, got id=%q same=%v created=%v err=%v", otherPending.ID, otherPending.ID == createdReq.ID, otherCreated, err)
+	}
+
+	// Conjunctive ApproverRequirements: admin alone OR secops alone must fail; admin+secops succeeds.
+	adminOnly := Approver{PrincipalID: "user:bob", Roles: []string{"admin"}}
+	secopsOnly := Approver{PrincipalID: "user:carol", Roles: []string{"viewer"}, Groups: []string{"okta:secops"}}
+	both := Approver{PrincipalID: "user:dave", Roles: []string{"admin"}, Groups: []string{"okta:secops"}}
+
+	if CanDecide(adminOnly, createdReq) || CanDecide(secopsOnly, createdReq) || !CanDecide(both, createdReq) {
+		t.Fatalf("unexpected CanDecide results: adminOnly=%v secopsOnly=%v both=%v", CanDecide(adminOnly, createdReq), CanDecide(secopsOnly, createdReq), CanDecide(both, createdReq))
+	}
+	if _, err := store.Approve(ctx, "acme", createdReq.ID, adminOnly, "INC-1", now.Add(2*time.Second)); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("admin outside secops approve expected ErrForbidden, got %v", err)
+	}
+	if _, err := store.Approve(ctx, "acme", createdReq.ID, secopsOnly, "INC-1", now.Add(2*time.Second)); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("secops without admin role approve expected ErrForbidden, got %v", err)
+	}
+	if _, err := store.Approve(ctx, "acme", createdReq.ID, both, "INC-1", now.Add(2*time.Second)); err != nil {
+		t.Fatalf("admin+secops approve failed: %v", err)
+	}
+
+	validMatch := CallerMatch{
+		PrincipalID:       baseReq.PrincipalID,
+		CanonicalURI:      baseReq.CanonicalURI,
+		ArgsDigest:        baseReq.ArgsDigest,
+		AccessPointID:     baseReq.AccessPointID,
+		PolicyID:          baseReq.PolicyID,
+		RuleID:            baseReq.RuleID,
+		PolicyContextHash: baseReq.PolicyContextHash,
+	}
+	for name, bad := range map[string]CallerMatch{
+		"wrong_ap":       {PrincipalID: validMatch.PrincipalID, CanonicalURI: validMatch.CanonicalURI, ArgsDigest: validMatch.ArgsDigest, AccessPointID: "ap-other", PolicyID: validMatch.PolicyID, RuleID: validMatch.RuleID, PolicyContextHash: validMatch.PolicyContextHash},
+		"wrong_policy":   {PrincipalID: validMatch.PrincipalID, CanonicalURI: validMatch.CanonicalURI, ArgsDigest: validMatch.ArgsDigest, AccessPointID: validMatch.AccessPointID, PolicyID: "other-pol", RuleID: validMatch.RuleID, PolicyContextHash: validMatch.PolicyContextHash},
+		"wrong_rule":     {PrincipalID: validMatch.PrincipalID, CanonicalURI: validMatch.CanonicalURI, ArgsDigest: validMatch.ArgsDigest, AccessPointID: validMatch.AccessPointID, PolicyID: validMatch.PolicyID, RuleID: "other-rule", PolicyContextHash: validMatch.PolicyContextHash},
+		"wrong_ctx_hash": {PrincipalID: validMatch.PrincipalID, CanonicalURI: validMatch.CanonicalURI, ArgsDigest: validMatch.ArgsDigest, AccessPointID: validMatch.AccessPointID, PolicyID: validMatch.PolicyID, RuleID: validMatch.RuleID, PolicyContextHash: "sha256:" + strings.Repeat("a", 64)},
+	} {
+		if _, ok, err := store.FindActiveApproved(ctx, "acme", bad, now.Add(3*time.Second)); err != nil || ok {
+			t.Fatalf("%s: expected FindActiveApproved mismatch, got ok=%v err=%v", name, ok, err)
+		}
+		if _, err := store.ConsumeGrant(ctx, "acme", createdReq.ID, bad, now.Add(3*time.Second)); !errors.Is(err, ErrCallerMismatch) {
+			t.Fatalf("%s: expected ConsumeGrant ErrCallerMismatch, got %v", name, err)
+		}
+	}
+	if _, err := store.ConsumeGrant(ctx, "acme", createdReq.ID, validMatch, now.Add(3*time.Second)); err != nil {
+		t.Fatalf("valid bound ConsumeGrant failed: %v", err)
+	}
+}

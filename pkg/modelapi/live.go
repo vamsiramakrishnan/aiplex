@@ -97,6 +97,7 @@ func (g *Gateway) serveLive(w http.ResponseWriter, r *http.Request, trusted cont
 		closeWebSocket(connection, websocket.ClosePolicyViolation, "setup denied")
 		return
 	}
+	metadata.RequestBody = setup
 	if e = g.options.Authorize(r.Context(), trusted, g.Surface(), op, metadata); e != nil {
 		code, reason := authorizeWSClose(e, "operation denied")
 		closeWebSocket(connection, code, reason)

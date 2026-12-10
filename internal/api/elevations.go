@@ -109,7 +109,7 @@ func isOperatorPrincipal(r *http.Request, development bool) bool {
 	return privilegedOrDevelopment(r, development, models.RoleAdmin, models.RoleDeployer)
 }
 
-func buildApproverFromRequest(r *http.Request, development bool) (elevation.Approver, error) {
+func buildApproverFromRequest(r *http.Request, development bool, now time.Time) (elevation.Approver, error) {
 	identity := GetWIFIdentity(r.Context())
 	access := GetWIFAccess(r.Context())
 	if identity == nil || identity.PrincipalID == "" {
@@ -136,8 +136,11 @@ func buildApproverFromRequest(r *http.Request, development bool) (elevation.Appr
 		roles = []string{string(models.RoleAdmin)}
 	}
 	var groups []string
-	if view, known := auth.VerifiedIdentityGroups(identity, time.Now()); known && len(view.IDs) > 0 {
-		groups = make([]string, 0, len(view.IDs))
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	if view, known := auth.VerifiedIdentityGroups(identity, now); known && len(view.IDs) > 0 {
+		groups = make([]string, 0, len(view.IDs)*2)
 		for _, g := range view.IDs {
 			groups = append(groups, g)
 			if view.Source != "" {
@@ -152,6 +155,41 @@ func buildApproverFromRequest(r *http.Request, development bool) (elevation.Appr
 		Groups:            groups,
 		AllowSelfApproval: allowSelf,
 	}, nil
+}
+
+func hasUnrestrictedApprovers(req elevation.Request) bool {
+	if len(req.ApproverRequirements) > 0 {
+		for _, r := range req.ApproverRequirements {
+			if len(r.ApproverRoles) == 0 && len(r.ApproverGroups) == 0 {
+				return true
+			}
+		}
+		return false
+	}
+	return len(req.ApproverRoles) == 0 && len(req.ApproverGroups) == 0
+}
+
+func canDecideElevation(approver elevation.Approver, hasApprover, isOperator bool, req elevation.Request) bool {
+	if !hasApprover {
+		return false
+	}
+	if hasUnrestrictedApprovers(req) && !isOperator {
+		return false
+	}
+	return elevation.CanDecide(approver, req)
+}
+
+func canViewElevation(callerPrincipal, callerActorID string, approver elevation.Approver, hasApprover, isOperator bool, req elevation.Request) bool {
+	if isOperator {
+		return true
+	}
+	if callerActorID != "" {
+		return callerPrincipal != "" && req.PrincipalID == callerPrincipal && (req.ActorID == "" || req.ActorID == callerActorID)
+	}
+	if callerPrincipal != "" && req.PrincipalID == callerPrincipal {
+		return true
+	}
+	return canDecideElevation(approver, hasApprover, false, req)
 }
 
 func (h *ElevationHandler) writeElevationError(w http.ResponseWriter, r *http.Request, err error) {
@@ -174,7 +212,7 @@ func (h *ElevationHandler) writeElevationError(w http.ResponseWriter, r *http.Re
 }
 
 // List returns tenant-scoped elevation requests. Operators see tenant-wide requests;
-// non-operators see only their own requests.
+// non-operators see their own requests plus requests they are configured to approve.
 // GET /api/v1/approvals
 func (h *ElevationHandler) List(w http.ResponseWriter, r *http.Request) {
 	if h == nil || h.Tenant == nil {
@@ -214,29 +252,47 @@ func (h *ElevationHandler) List(w http.ResponseWriter, r *http.Request) {
 		filter.Limit = lim
 	}
 
-	if !isOperatorPrincipal(r, h.Development) {
-		principal := ""
-		if identity != nil {
-			principal = identity.PrincipalID
-		}
-		if filter.PrincipalID != "" && filter.PrincipalID != principal {
-			w.Header().Set("Cache-Control", "no-store")
-			JSON(w, http.StatusOK, map[string]any{"approvals": []elevation.Request{}})
-			return
-		}
-		filter.PrincipalID = principal
+	isOperator := isOperatorPrincipal(r, h.Development)
+	requestedLimit := filter.Limit
+	if !isOperator {
+		filter.Limit = 0
 	}
-
 	items, err := h.Store.List(r.Context(), tenant, filter)
 	if err != nil {
 		h.writeElevationError(w, r, err)
 		return
+	}
+	if !isOperator {
+		callerPrincipal, callerActorID := callerIdentityFields(identity)
+		approver, appErr := buildApproverFromRequest(r, h.Development, h.currentTime())
+		items = filterVisibleElevations(items, callerPrincipal, callerActorID, approver, appErr == nil, requestedLimit)
 	}
 	if items == nil {
 		items = []elevation.Request{}
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	JSON(w, http.StatusOK, map[string]any{"approvals": items})
+}
+
+func callerIdentityFields(identity *models.WIFIdentity) (string, string) {
+	if identity == nil {
+		return "", ""
+	}
+	return identity.PrincipalID, identity.ActorID
+}
+
+func filterVisibleElevations(rows []elevation.Request, callerPrincipal, callerActorID string, approver elevation.Approver, hasApprover bool, limit int) []elevation.Request {
+	visible := make([]elevation.Request, 0, len(rows))
+	for _, item := range rows {
+		if !canViewElevation(callerPrincipal, callerActorID, approver, hasApprover, false, item) {
+			continue
+		}
+		visible = append(visible, item)
+		if limit > 0 && len(visible) >= limit {
+			break
+		}
+	}
+	return visible
 }
 
 // Get retrieves one elevation request visible to the caller, returning 404 otherwise.
@@ -273,7 +329,9 @@ func (h *ElevationHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !isOperatorPrincipal(r, h.Development) {
-		if identity == nil || req.PrincipalID != identity.PrincipalID {
+		callerPrincipal, callerActorID := callerIdentityFields(identity)
+		approver, appErr := buildApproverFromRequest(r, h.Development, h.currentTime())
+		if !canViewElevation(callerPrincipal, callerActorID, approver, appErr == nil, false, req) {
 			Error(w, r, http.StatusNotFound, "NOT_FOUND", "approval request not found")
 			return
 		}
@@ -296,7 +354,8 @@ func (h *ElevationHandler) decide(w http.ResponseWriter, r *http.Request, op str
 		Error(w, r, http.StatusServiceUnavailable, "APPROVAL_UNAVAILABLE", "approval store unavailable")
 		return
 	}
-	approver, err := buildApproverFromRequest(r, h.Development)
+	now := h.currentTime()
+	approver, err := buildApproverFromRequest(r, h.Development, now)
 	if err != nil {
 		Error(w, r, http.StatusForbidden, "APPROVAL_FORBIDDEN", err.Error())
 		return
@@ -312,22 +371,10 @@ func (h *ElevationHandler) decide(w http.ResponseWriter, r *http.Request, op str
 		h.writeElevationError(w, r, err)
 		return
 	}
-	// Fail closed: if the policy rule did not name explicit approver roles/groups,
-	// require an operator (or the requester themselves for revoke only).
-	switch op {
-	case "approve", "deny":
-		if len(existing.ApproverRoles) == 0 && len(existing.ApproverGroups) == 0 && !isOperatorPrincipal(r, h.Development) {
-			Error(w, r, http.StatusForbidden, "APPROVAL_FORBIDDEN", "operator role is required to decide unrestricted approval requests")
-			return
-		}
-	case "revoke":
-		if existing.PrincipalID != approver.PrincipalID && !isOperatorPrincipal(r, h.Development) {
-			Error(w, r, http.StatusForbidden, "APPROVAL_FORBIDDEN", "only an operator or request owner may revoke this grant")
-			return
-		}
+	if !authorizeElevationDecision(w, r, op, approver, existing, h.Development) {
+		return
 	}
 
-	now := h.currentTime()
 	var updated elevation.Request
 	switch op {
 	case "approve":
@@ -344,6 +391,27 @@ func (h *ElevationHandler) decide(w http.ResponseWriter, r *http.Request, op str
 	emitApprovalDecidedAlert(h.Alerts, tenant, updated)
 	w.Header().Set("Cache-Control", "no-store")
 	JSON(w, http.StatusOK, updated)
+}
+
+func authorizeElevationDecision(w http.ResponseWriter, r *http.Request, op string, approver elevation.Approver, existing elevation.Request, development bool) bool {
+	isOperator := isOperatorPrincipal(r, development)
+	switch op {
+	case "approve", "deny":
+		if hasUnrestrictedApprovers(existing) && !isOperator {
+			Error(w, r, http.StatusForbidden, "APPROVAL_FORBIDDEN", "operator role is required to decide unrestricted approval requests")
+			return false
+		}
+		if !canDecideElevation(approver, true, isOperator, existing) {
+			Error(w, r, http.StatusForbidden, "APPROVAL_FORBIDDEN", "actor does not satisfy approver_roles or approver_groups")
+			return false
+		}
+	case "revoke":
+		if existing.PrincipalID != approver.PrincipalID && !canDecideElevation(approver, true, isOperator, existing) {
+			Error(w, r, http.StatusForbidden, "APPROVAL_FORBIDDEN", "only an operator, configured approver, or request owner may revoke this grant")
+			return false
+		}
+	}
+	return true
 }
 
 // Approve transitions a pending elevation request to approved via CAS.
@@ -408,7 +476,7 @@ func (h *ConnectedHandler) resolveStepUpApproval(
 		}
 	}
 
-	match, authErr := buildStepUpCallerMatch(r, canonicalURI, rawArgs, h.Development, dec, usage)
+	pendingTemplate, match, authErr := buildStepUpTemplate(r, tenant, plane, resourceID, action, canonicalURI, rawArgs, h.Development, dec, usage)
 	if authErr != nil {
 		return "", nil, authErr
 	}
@@ -423,10 +491,17 @@ func (h *ConnectedHandler) resolveStepUpApproval(
 		return approvedID, nil, stepErr
 	}
 
-	return h.issueStepUpChallenge(ctx, r, tenant, plane, resourceID, action, match, now, dec, usage)
+	return h.issueStepUpChallenge(ctx, tenant, pendingTemplate, now, dec, usage)
 }
 
-func buildStepUpCallerMatch(r *http.Request, canonicalURI string, rawArgs []byte, dev bool, dec accesspolicy.StackDecision, usage *usageCapture) (elevation.CallerMatch, *execution.StatusError) {
+func buildStepUpTemplate(
+	r *http.Request,
+	tenant, plane, resourceID, action, canonicalURI string,
+	rawArgs []byte,
+	dev bool,
+	dec accesspolicy.StackDecision,
+	usage *usageCapture,
+) (elevation.Request, elevation.CallerMatch, *execution.StatusError) {
 	var principalID, actorID string
 	if identity := GetWIFIdentity(r.Context()); identity != nil && identity.PrincipalID != "" {
 		principalID = identity.PrincipalID
@@ -435,7 +510,7 @@ func buildStepUpCallerMatch(r *http.Request, canonicalURI string, rawArgs []byte
 		principalID = DevLocalPrincipalID
 	} else {
 		usage.accessPolicyDecision(dec.PolicyID, dec.RuleID, "unauthenticated")
-		return elevation.CallerMatch{}, &execution.StatusError{
+		return elevation.Request{}, elevation.CallerMatch{}, &execution.StatusError{
 			Status:  http.StatusUnauthorized,
 			Code:    "UNAUTHENTICATED",
 			Message: "verified identity required for step-up approval",
@@ -445,12 +520,51 @@ func buildStepUpCallerMatch(r *http.Request, canonicalURI string, rawArgs []byte
 	if canon := canonicalizeArgsBytes(rawArgs); len(canon) > 0 {
 		argsDigest = elevation.ComputeArgsDigest(canon)
 	}
-	return elevation.CallerMatch{
-		PrincipalID:  principalID,
-		ActorID:      actorID,
-		CanonicalURI: canonicalURI,
-		ArgsDigest:   argsDigest,
-	}, nil
+	apID := accessPointIDFromRequest(r)
+	grantTTL, maxUses, approverRoles, approverGroups, approverReqs, requireJustification := approvalSettingsFromDecision(dec)
+	req := elevation.Request{
+		TenantID:             tenant,
+		CanonicalURI:         canonicalURI,
+		Plane:                plane,
+		ResourceID:           resourceID,
+		Action:               action,
+		ArgsDigest:           argsDigest,
+		PrincipalID:          principalID,
+		ActorID:              actorID,
+		AccessPointID:        apID,
+		PolicyID:             dec.PolicyID,
+		RuleID:               dec.RuleID,
+		ApproverRoles:        approverRoles,
+		ApproverGroups:       approverGroups,
+		ApproverRequirements: approverReqs,
+		RequireJustification: requireJustification,
+		Justification:        dec.Message,
+		GrantTTLSeconds:      grantTTL,
+		MaxUses:              maxUses,
+		RequestID:            GetRequestID(r.Context()),
+	}
+	req.PolicyContextHash = elevation.ComputePolicyContextHash(req)
+	match := elevation.CallerMatch{
+		PrincipalID:       principalID,
+		ActorID:           actorID,
+		CanonicalURI:      canonicalURI,
+		ArgsDigest:        argsDigest,
+		AccessPointID:     apID,
+		PolicyID:          dec.PolicyID,
+		RuleID:            dec.RuleID,
+		PolicyContextHash: req.PolicyContextHash,
+	}
+	return req, match, nil
+}
+
+func accessPointIDFromRequest(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	if call := accessPointCallFrom(r.Context()); call != nil {
+		return call.ID
+	}
+	return ""
 }
 
 func (h *ConnectedHandler) consumeExplicitElevation(ctx context.Context, tenant, elevID string, match elevation.CallerMatch, now time.Time, dec accesspolicy.StackDecision, usage *usageCapture) (string, *stepUpChallenge, *execution.StatusError) {
@@ -509,32 +623,8 @@ func (h *ConnectedHandler) tryReuseApprovedElevation(ctx context.Context, tenant
 	return "", false, nil
 }
 
-func (h *ConnectedHandler) issueStepUpChallenge(ctx context.Context, r *http.Request, tenant, plane, resourceID, action string, match elevation.CallerMatch, now time.Time, dec accesspolicy.StackDecision, usage *usageCapture) (string, *stepUpChallenge, *execution.StatusError) {
-	var apID string
-	if call := accessPointCallFrom(r.Context()); call != nil {
-		apID = call.ID
-	}
-	grantTTL, maxUses, approverRoles, approverGroups, requireJustification := approvalSettingsFromDecision(dec.Approval)
-	pending, created, err := h.Elevations.CreateOrReusePending(ctx, elevation.Request{
-		TenantID:             tenant,
-		CanonicalURI:         match.CanonicalURI,
-		Plane:                plane,
-		ResourceID:           resourceID,
-		Action:               action,
-		ArgsDigest:           match.ArgsDigest,
-		PrincipalID:          match.PrincipalID,
-		ActorID:              match.ActorID,
-		AccessPointID:        apID,
-		PolicyID:             dec.PolicyID,
-		RuleID:               dec.RuleID,
-		ApproverRoles:        approverRoles,
-		ApproverGroups:       approverGroups,
-		RequireJustification: requireJustification,
-		Justification:        dec.Message,
-		GrantTTLSeconds:      grantTTL,
-		MaxUses:              maxUses,
-		RequestID:            GetRequestID(r.Context()),
-	}, now)
+func (h *ConnectedHandler) issueStepUpChallenge(ctx context.Context, tenant string, template elevation.Request, now time.Time, dec accesspolicy.StackDecision, usage *usageCapture) (string, *stepUpChallenge, *execution.StatusError) {
+	pending, created, err := h.Elevations.CreateOrReusePending(ctx, template, now)
 	if err != nil {
 		usage.accessPolicyDecision(dec.PolicyID, dec.RuleID, "approval_unavailable")
 		return "", nil, &execution.StatusError{
@@ -577,25 +667,63 @@ func (h *ConnectedHandler) issueStepUpChallenge(ctx context.Context, r *http.Req
 	}
 }
 
-func approvalSettingsFromDecision(spec *accesspolicy.ApprovalSpec) (grantTTL, maxUses int, roles, groups []string, requireJustification bool) {
-	grantTTL = elevation.DefaultGrantTTLSeconds
-	maxUses = elevation.DefaultMaxUses
-	if spec == nil {
-		return grantTTL, maxUses, nil, nil, false
+func formatApprovalGroups(refs []accesspolicy.GroupRef) []string {
+	if len(refs) == 0 {
+		return nil
 	}
-	if spec.TTLSeconds > 0 {
-		grantTTL = spec.TTLSeconds
-	}
-	if spec.MaxUses > 0 {
-		maxUses = spec.MaxUses
-	}
-	roles = append([]string(nil), spec.ApproverRoles...)
-	for _, gr := range spec.ApproverGroups {
-		if gr.Source != "" && gr.ID != "" {
+	groups := make([]string, 0, len(refs))
+	for _, gr := range refs {
+		switch {
+		case gr.Source != "" && gr.ID != "":
 			groups = append(groups, gr.Source+":"+gr.ID)
-		} else if gr.ID != "" {
+		case gr.ID != "":
 			groups = append(groups, gr.ID)
 		}
 	}
-	return grantTTL, maxUses, roles, groups, spec.RequireJustification
+	return groups
+}
+
+func approvalSettingsFromDecision(dec accesspolicy.StackDecision) (grantTTL, maxUses int, roles, groups []string, reqs []elevation.ApproverRequirement, requireJustification bool) {
+	spec := dec.Approval
+	if spec == nil && len(dec.ApprovalRequirements) > 0 {
+		spec = accesspolicy.CombineApprovalSpecs(dec.ApprovalRequirements)
+	}
+	spec = spec.Normalize()
+	grantTTL = spec.TTLSeconds
+	if grantTTL <= 0 {
+		grantTTL = elevation.DefaultGrantTTLSeconds
+	}
+	maxUses = spec.MaxUses
+	if maxUses <= 0 {
+		maxUses = elevation.DefaultMaxUses
+	}
+	roles = append([]string(nil), spec.ApproverRoles...)
+	groups = formatApprovalGroups(spec.ApproverGroups)
+	requireJustification = spec.RequireJustification
+
+	srcReqs := dec.ApprovalRequirements
+	if len(srcReqs) == 0 {
+		srcReqs = []accesspolicy.ApprovalRequirement{{
+			PolicyID: dec.PolicyID,
+			RuleID:   dec.RuleID,
+			Scope:    dec.Scope,
+			Approval: spec,
+		}}
+	}
+	reqs = make([]elevation.ApproverRequirement, 0, len(srcReqs))
+	for _, item := range srcReqs {
+		itemSpec := item.Approval.Normalize()
+		r := append([]string(nil), itemSpec.ApproverRoles...)
+		g := formatApprovalGroups(itemSpec.ApproverGroups)
+		if len(r) == 0 && len(g) == 0 {
+			r = []string{string(models.RoleAdmin), string(models.RoleDeployer)}
+		}
+		reqs = append(reqs, elevation.ApproverRequirement{
+			PolicyID:       item.PolicyID,
+			RuleID:         item.RuleID,
+			ApproverRoles:  r,
+			ApproverGroups: g,
+		})
+	}
+	return grantTTL, maxUses, roles, groups, reqs, requireJustification
 }

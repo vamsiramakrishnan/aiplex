@@ -501,15 +501,19 @@ func (h *MemPlexHandler) handleSearchEntries(w http.ResponseWriter, r *http.Requ
 // Control-plane entry handlers:
 
 func (h *MemPlexHandler) ListEntries(w http.ResponseWriter, r *http.Request) {
-	_, caller, ok := h.resolveCaller(w, r)
+	tenant, caller, ok := h.resolveCaller(w, r)
 	if !ok {
 		return
 	}
-	h.handleListEntries(w, r, caller, idParam(r), nil)
+	nsID := idParam(r)
+	if !h.checkMemoryPolicy(w, r, tenant, caller, nsID, "", "memory.list", nil, nil) {
+		return
+	}
+	h.handleListEntries(w, r, caller, nsID, nil)
 }
 
 func (h *MemPlexHandler) GetEntry(w http.ResponseWriter, r *http.Request) {
-	_, caller, ok := h.resolveCaller(w, r)
+	tenant, caller, ok := h.resolveCaller(w, r)
 	if !ok {
 		return
 	}
@@ -518,11 +522,15 @@ func (h *MemPlexHandler) GetEntry(w http.ResponseWriter, r *http.Request) {
 		Error(w, r, http.StatusBadRequest, "INVALID_REQUEST", err.Error())
 		return
 	}
-	h.handleGetEntry(w, r, caller, idParam(r), key, nil)
+	nsID := idParam(r)
+	if !h.checkMemoryPolicy(w, r, tenant, caller, nsID, key, "memory.get", nil, nil) {
+		return
+	}
+	h.handleGetEntry(w, r, caller, nsID, key, nil)
 }
 
 func (h *MemPlexHandler) PutEntry(w http.ResponseWriter, r *http.Request) {
-	_, caller, ok := h.resolveCaller(w, r)
+	tenant, caller, ok := h.resolveCaller(w, r)
 	if !ok {
 		return
 	}
@@ -536,11 +544,16 @@ func (h *MemPlexHandler) PutEntry(w http.ResponseWriter, r *http.Request) {
 		Error(w, r, http.StatusBadRequest, "INVALID_REQUEST", err.Error())
 		return
 	}
-	h.handlePutEntry(w, r, caller, idParam(r), key, req, nil)
+	nsID := idParam(r)
+	argsBytes := marshalMemoryPutArgs(nsID, key, req)
+	if !h.checkMemoryPolicy(w, r, tenant, caller, nsID, key, "memory.put", argsBytes, nil) {
+		return
+	}
+	h.handlePutEntry(w, r, caller, nsID, key, req, nil)
 }
 
 func (h *MemPlexHandler) DeleteEntry(w http.ResponseWriter, r *http.Request) {
-	_, caller, ok := h.resolveCaller(w, r)
+	tenant, caller, ok := h.resolveCaller(w, r)
 	if !ok {
 		return
 	}
@@ -549,11 +562,16 @@ func (h *MemPlexHandler) DeleteEntry(w http.ResponseWriter, r *http.Request) {
 		Error(w, r, http.StatusBadRequest, "INVALID_REQUEST", err.Error())
 		return
 	}
-	h.handleDeleteEntry(w, r, caller, idParam(r), key, nil)
+	nsID := idParam(r)
+	argsBytes, _ := json.Marshal(map[string]string{"namespace": nsID, "key": key})
+	if !h.checkMemoryPolicy(w, r, tenant, caller, nsID, key, "memory.delete", argsBytes, nil) {
+		return
+	}
+	h.handleDeleteEntry(w, r, caller, nsID, key, nil)
 }
 
 func (h *MemPlexHandler) SearchEntries(w http.ResponseWriter, r *http.Request) {
-	_, caller, ok := h.resolveCaller(w, r)
+	tenant, caller, ok := h.resolveCaller(w, r)
 	if !ok {
 		return
 	}
@@ -562,37 +580,45 @@ func (h *MemPlexHandler) SearchEntries(w http.ResponseWriter, r *http.Request) {
 		Error(w, r, http.StatusBadRequest, "INVALID_REQUEST", err.Error())
 		return
 	}
-	h.handleSearchEntries(w, r, caller, idParam(r), req, nil)
+	nsID := idParam(r)
+	argsBytes, _ := json.Marshal(req)
+	if !h.checkMemoryPolicy(w, r, tenant, caller, nsID, "", "memory.search", argsBytes, nil) {
+		return
+	}
+	h.handleSearchEntries(w, r, caller, nsID, req, nil)
 }
 
 // Access-point memory gate & handlers (/ap/{apid}/memory/{namespace}/...):
 
-func (h *MemPlexHandler) apGate(w http.ResponseWriter, r *http.Request) (string, AccessPoint, sharing.Caller, string, bool) {
+func (h *MemPlexHandler) apGate(w http.ResponseWriter, r *http.Request) (string, AccessPoint, sharing.Caller, string, *http.Request, bool) {
 	if h == nil || h.Connected == nil {
 		Error(w, r, http.StatusServiceUnavailable, "MEMPLEX_UNAVAILABLE", "memory service is unavailable")
-		return "", AccessPoint{}, sharing.Caller{}, "", false
+		return "", AccessPoint{}, sharing.Caller{}, "", r, false
 	}
-	tenant, ap, _, ok := h.Connected.accessPointGate(w, r, func(w http.ResponseWriter, r *http.Request, status int, code, message string) {
+	tenant, ap, call, ok := h.Connected.accessPointGate(w, r, func(w http.ResponseWriter, r *http.Request, status int, code, message string) {
 		Error(w, r, status, code, message)
 	})
 	if !ok {
-		return "", AccessPoint{}, sharing.Caller{}, "", false
+		return "", AccessPoint{}, sharing.Caller{}, "", r, false
+	}
+	if call != nil {
+		r = r.WithContext(withAccessPointCall(r.Context(), call))
 	}
 	if h.service() == nil {
 		Error(w, r, http.StatusServiceUnavailable, "MEMPLEX_UNAVAILABLE", "memory service is unavailable")
-		return "", AccessPoint{}, sharing.Caller{}, "", false
+		return "", AccessPoint{}, sharing.Caller{}, "", r, false
 	}
 	nsID := strings.TrimSpace(chi.URLParam(r, "namespace"))
 	if !ap.exposesMemory(nsID) {
 		Error(w, r, http.StatusNotFound, "NOT_FOUND", "memory namespace is not exposed by this access point")
-		return "", AccessPoint{}, sharing.Caller{}, "", false
+		return "", AccessPoint{}, sharing.Caller{}, "", r, false
 	}
 	caller, err := h.Connected.sharingCaller(r, tenant)
 	if err != nil {
 		Error(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "verified identity required")
-		return "", AccessPoint{}, sharing.Caller{}, "", false
+		return "", AccessPoint{}, sharing.Caller{}, "", r, false
 	}
-	return tenant, ap, caller, nsID, true
+	return tenant, ap, caller, nsID, r, true
 }
 
 func writeStepUpStatusError(w http.ResponseWriter, r *http.Request, stepErr *execution.StatusError) {
@@ -615,7 +641,18 @@ func writeStepUpStatusError(w http.ResponseWriter, r *http.Request, stepErr *exe
 	Error(w, r, status, code, stepErr.Message)
 }
 
-func (h *MemPlexHandler) checkAPMemoryPolicy(w http.ResponseWriter, r *http.Request, tenant string, caller sharing.Caller, nsID, key, op string, rawArgs []byte, usage *usageCapture) bool {
+func marshalMemoryPutArgs(nsID, key string, req putMemoryEntryRequest) []byte {
+	raw, _ := json.Marshal(map[string]any{
+		"namespace": nsID,
+		"key":       key,
+		"text":      req.Text,
+		"value":     req.Value,
+		"tags":      req.Tags,
+	})
+	return raw
+}
+
+func (h *MemPlexHandler) checkMemoryPolicy(w http.ResponseWriter, r *http.Request, tenant string, caller sharing.Caller, nsID, key, op string, rawArgs []byte, usage *usageCapture) bool {
 	ns, err := h.service().GetNamespace(r.Context(), caller, nsID)
 	if err != nil {
 		writeMemPlexError(w, r, err)
@@ -629,7 +666,7 @@ func (h *MemPlexHandler) checkAPMemoryPolicy(w http.ResponseWriter, r *http.Requ
 }
 
 func (h *MemPlexHandler) APListEntries(w http.ResponseWriter, r *http.Request) {
-	tenant, _, caller, nsID, ok := h.apGate(w, r)
+	tenant, _, caller, nsID, r, ok := h.apGate(w, r)
 	if !ok {
 		return
 	}
@@ -639,14 +676,14 @@ func (h *MemPlexHandler) APListEntries(w http.ResponseWriter, r *http.Request) {
 			usage.finish()
 		}
 	}()
-	if !h.checkAPMemoryPolicy(w, r, tenant, caller, nsID, "", "memory.list", nil, usage) {
+	if !h.checkMemoryPolicy(w, r, tenant, caller, nsID, "", "memory.list", nil, usage) {
 		return
 	}
 	h.handleListEntries(w, r, caller, nsID, usage)
 }
 
 func (h *MemPlexHandler) APGetEntry(w http.ResponseWriter, r *http.Request) {
-	tenant, _, caller, nsID, ok := h.apGate(w, r)
+	tenant, _, caller, nsID, r, ok := h.apGate(w, r)
 	if !ok {
 		return
 	}
@@ -661,14 +698,14 @@ func (h *MemPlexHandler) APGetEntry(w http.ResponseWriter, r *http.Request) {
 			usage.finish()
 		}
 	}()
-	if !h.checkAPMemoryPolicy(w, r, tenant, caller, nsID, key, "memory.get", nil, usage) {
+	if !h.checkMemoryPolicy(w, r, tenant, caller, nsID, key, "memory.get", nil, usage) {
 		return
 	}
 	h.handleGetEntry(w, r, caller, nsID, key, usage)
 }
 
 func (h *MemPlexHandler) APPutEntry(w http.ResponseWriter, r *http.Request) {
-	tenant, _, caller, nsID, ok := h.apGate(w, r)
+	tenant, _, caller, nsID, r, ok := h.apGate(w, r)
 	if !ok {
 		return
 	}
@@ -682,21 +719,21 @@ func (h *MemPlexHandler) APPutEntry(w http.ResponseWriter, r *http.Request) {
 		Error(w, r, http.StatusBadRequest, "INVALID_REQUEST", err.Error())
 		return
 	}
-	argsBytes, _ := json.Marshal(map[string]any{"namespace": nsID, "key": key, "text": req.Text, "value": req.Value, "tags": req.Tags})
+	argsBytes := marshalMemoryPutArgs(nsID, key, req)
 	w, r, usage := h.Connected.beginUsage(w, r, tenant, usageledger.PlaneMemory, nsID)
 	defer func() {
 		if usage != nil {
 			usage.finish()
 		}
 	}()
-	if !h.checkAPMemoryPolicy(w, r, tenant, caller, nsID, key, "memory.put", argsBytes, usage) {
+	if !h.checkMemoryPolicy(w, r, tenant, caller, nsID, key, "memory.put", argsBytes, usage) {
 		return
 	}
 	h.handlePutEntry(w, r, caller, nsID, key, req, usage)
 }
 
 func (h *MemPlexHandler) APDeleteEntry(w http.ResponseWriter, r *http.Request) {
-	tenant, _, caller, nsID, ok := h.apGate(w, r)
+	tenant, _, caller, nsID, r, ok := h.apGate(w, r)
 	if !ok {
 		return
 	}
@@ -712,14 +749,14 @@ func (h *MemPlexHandler) APDeleteEntry(w http.ResponseWriter, r *http.Request) {
 			usage.finish()
 		}
 	}()
-	if !h.checkAPMemoryPolicy(w, r, tenant, caller, nsID, key, "memory.delete", argsBytes, usage) {
+	if !h.checkMemoryPolicy(w, r, tenant, caller, nsID, key, "memory.delete", argsBytes, usage) {
 		return
 	}
 	h.handleDeleteEntry(w, r, caller, nsID, key, usage)
 }
 
 func (h *MemPlexHandler) APSearchEntries(w http.ResponseWriter, r *http.Request) {
-	tenant, _, caller, nsID, ok := h.apGate(w, r)
+	tenant, _, caller, nsID, r, ok := h.apGate(w, r)
 	if !ok {
 		return
 	}
@@ -735,7 +772,7 @@ func (h *MemPlexHandler) APSearchEntries(w http.ResponseWriter, r *http.Request)
 			usage.finish()
 		}
 	}()
-	if !h.checkAPMemoryPolicy(w, r, tenant, caller, nsID, "", "memory.search", argsBytes, usage) {
+	if !h.checkMemoryPolicy(w, r, tenant, caller, nsID, "", "memory.search", argsBytes, usage) {
 		return
 	}
 	h.handleSearchEntries(w, r, caller, nsID, req, usage)

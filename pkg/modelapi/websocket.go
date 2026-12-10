@@ -821,6 +821,7 @@ func (a *responsesSocketAdapter) clientMessage(ctx context.Context, payload []by
 	if err := a.gateway.checkResponsesInputItemReferences(ctx, a.owner, doc["input"], &metadata); err != nil {
 		return err
 	}
+	metadata.RequestBody = payload
 	return a.gateway.options.Authorize(ctx, a.trusted, a.gateway.Surface(), a.op, metadata)
 }
 

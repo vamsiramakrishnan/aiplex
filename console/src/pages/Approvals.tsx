@@ -8,6 +8,7 @@ import {
   type ApprovalListFilter,
   type ApprovalRequest,
   type ApprovalStatus,
+  type ApproverRequirement,
 } from '../api/approvals'
 import { describeApiError } from '../api/errors'
 import ShortId from '../components/ShortId'
@@ -36,6 +37,19 @@ import {
   selectClass,
   type Tone,
 } from '../components/ui'
+
+function formatApproverRequirements(reqs?: ApproverRequirement[]): string {
+  if (!reqs?.length) return '—'
+  return reqs
+    .map((req) => {
+      const parts: string[] = []
+      if (req.approver_roles?.length) parts.push(`roles: ${req.approver_roles.join(', ')}`)
+      if (req.approver_groups?.length) parts.push(`groups: ${req.approver_groups.join(', ')}`)
+      const label = [req.policy_id, req.rule_id].filter(Boolean).join('/') || 'rule'
+      return parts.length ? `${label} (${parts.join('; ')})` : label
+    })
+    .join(' & ')
+}
 
 const STATUSES: readonly (ApprovalStatus | '')[] = ['', 'pending', 'approved', 'denied', 'expired', 'consumed', 'revoked']
 const PLANES: readonly string[] = ['', 'model', 'tool', 'skill', 'agent', 'memory']
@@ -237,6 +251,9 @@ export default function Approvals() {
                 { term: 'Args digest', detail: selected.args_digest ? <Code>{selected.args_digest}</Code> : '—' },
                 { term: 'Approver roles', detail: selected.approver_roles?.length ? selected.approver_roles.join(', ') : '—' },
                 { term: 'Approver groups', detail: selected.approver_groups?.length ? selected.approver_groups.join(', ') : '—' },
+                ...(selected.approver_requirements?.length
+                  ? [{ term: 'Approver rules', detail: formatApproverRequirements(selected.approver_requirements) }]
+                  : []),
                 { term: 'Uses', detail: `${selected.use_count} of ${selected.max_uses}` },
                 { term: 'Justification', detail: selected.justification || (selected.require_justification ? 'Required on decision' : '—') },
                 { term: 'Decided by', detail: selected.decided_by ? <Code>{selected.decided_by}</Code> : '—' },

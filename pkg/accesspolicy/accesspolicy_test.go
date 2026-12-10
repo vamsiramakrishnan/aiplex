@@ -1287,3 +1287,124 @@ func TestPlaneMemoryCELFieldsAndEvaluation(t *testing.T) {
 		t.Fatalf("expected prod secrets delete to be denied, got %+v", dec)
 	}
 }
+
+func TestRequireApprovalMonotonicNarrowing(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	// Multiple require_approval rules inside one policy must narrow monotonically.
+	multiRulePol := Policy{
+		ID:     "multi-rule-narrow",
+		Scope:  Scope{Kind: ScopeTenant},
+		Planes: []string{PlaneTool},
+		Mode:   ModeEnforce,
+		Rules: []Rule{
+			{
+				ID:       "broad-rule",
+				Effect:   EffectRequireApproval,
+				Subjects: SubjectSpec{Any: true},
+				Targets:  TargetSpec{Connections: []string{"prod-db"}},
+				Approval: &ApprovalSpec{
+					TTLSeconds:    600,
+					MaxUses:       5,
+					ApproverRoles: []string{"admin", "deployer"},
+				},
+			},
+			{
+				ID:       "strict-rule",
+				Effect:   EffectRequireApproval,
+				Subjects: SubjectSpec{Any: true},
+				Targets:  TargetSpec{Connections: []string{"prod-db"}},
+				Approval: &ApprovalSpec{
+					TTLSeconds:           60,
+					MaxUses:              2,
+					ApproverRoles:        []string{"admin"},
+					ApproverGroups:       []GroupRef{{Source: "okta", ID: "secops"}},
+					RequireJustification: true,
+				},
+			},
+		},
+	}
+
+	caller := Caller{Principal: "user:alice", GroupsKnown: true}
+	dec := EvaluateStack(ctx, []Policy{multiRulePol}, EvalInput{
+		Plane:  PlaneTool,
+		Caller: caller,
+		Tool:   ToolFacts{ConnectionID: "prod-db", Name: "drop_table"},
+	})
+	if dec.Allowed || dec.Decision != DecisionRequireApproval || !dec.RequiresApproval {
+		t.Fatalf("expected require_approval, got %+v", dec)
+	}
+	if len(dec.ApprovalRequirements) != 2 {
+		t.Fatalf("expected 2 ApprovalRequirements preserved, got %+v", dec.ApprovalRequirements)
+	}
+	if dec.Approval == nil || dec.Approval.TTLSeconds != 60 || dec.Approval.MaxUses != 2 || !dec.Approval.RequireJustification {
+		t.Fatalf("expected monotonically narrowed ApprovalSpec (ttl=60, max_uses=2, require_justification=true), got %+v", dec.Approval)
+	}
+	if len(dec.Approval.ApproverRoles) != 1 || dec.Approval.ApproverRoles[0] != "admin" {
+		t.Fatalf("expected intersected ApproverRoles=[admin], got %+v", dec.Approval.ApproverRoles)
+	}
+
+	// Stacking tenant + AP enforcing require_approval policies preserves both requirements
+	// while audit-mode require_approval policies stay telemetry-only.
+	tenantPol := Policy{
+		ID:     "tenant-pol",
+		Scope:  Scope{Kind: ScopeTenant},
+		Planes: []string{PlaneModel},
+		Mode:   ModeEnforce,
+		Rules: []Rule{{
+			ID:       "tenant-role",
+			Effect:   EffectRequireApproval,
+			Subjects: SubjectSpec{Any: true},
+			Targets:  TargetSpec{Models: []string{"gpt-4o"}},
+			Approval: &ApprovalSpec{TTLSeconds: 300, MaxUses: 3, ApproverRoles: []string{"admin"}},
+		}},
+	}
+	apPol := Policy{
+		ID:     "ap-pol",
+		Scope:  Scope{Kind: ScopeAccessPoint, ID: "ap-prod"},
+		Planes: []string{PlaneModel},
+		Mode:   ModeEnforce,
+		Rules: []Rule{{
+			ID:       "ap-group",
+			Effect:   EffectRequireApproval,
+			Subjects: SubjectSpec{Any: true},
+			Targets:  TargetSpec{Models: []string{"gpt-4o"}},
+			Approval: &ApprovalSpec{
+				TTLSeconds:           90,
+				MaxUses:              1,
+				ApproverGroups:       []GroupRef{{Source: "okta", ID: "secops"}},
+				RequireJustification: true,
+			},
+			Message: "ap requires secops signoff",
+		}},
+	}
+	auditPol := Policy{
+		ID:     "audit-pol",
+		Scope:  Scope{Kind: ScopeTenant},
+		Planes: []string{PlaneModel},
+		Mode:   ModeAudit,
+		Rules: []Rule{{
+			ID:       "audit-rule",
+			Effect:   EffectRequireApproval,
+			Subjects: SubjectSpec{Any: true},
+			Targets:  TargetSpec{Models: []string{"gpt-4o"}},
+			Approval: &ApprovalSpec{TTLSeconds: 30, MaxUses: 1},
+		}},
+	}
+	stackDec := EvaluateStack(ctx, []Policy{apPol, auditPol, tenantPol}, EvalInput{
+		Plane:       PlaneModel,
+		Caller:      caller,
+		AccessPoint: AccessPoint{ID: "ap-prod"},
+		Model:       ModelFacts{ID: "gpt-4o"},
+	})
+	if stackDec.Allowed || stackDec.Decision != DecisionRequireApproval || len(stackDec.ApprovalRequirements) != 2 {
+		t.Fatalf("expected 2 enforcing ApprovalRequirements across stack, got %+v", stackDec)
+	}
+	if stackDec.Approval == nil || stackDec.Approval.TTLSeconds != 90 || stackDec.Approval.MaxUses != 1 || !stackDec.Approval.RequireJustification {
+		t.Fatalf("expected stacked monotonic narrowing (ttl=90, max_uses=1, just=true, ignoring audit ttl=30), got %+v", stackDec.Approval)
+	}
+	if len(stackDec.AuditHits) != 1 || stackDec.AuditHits[0].PolicyID != "audit-pol" {
+		t.Fatalf("expected 1 audit hit from audit-pol, got %+v", stackDec.AuditHits)
+	}
+}

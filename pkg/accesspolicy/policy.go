@@ -184,6 +184,115 @@ type ApprovalSpec struct {
 	RequireJustification bool       `json:"require_justification,omitempty" yaml:"require_justification,omitempty"`
 }
 
+// ApprovalRequirement preserves an individual matching require_approval rule's
+// normalized constraints when multiple rules or policies stack.
+type ApprovalRequirement struct {
+	PolicyID string        `json:"policy_id,omitempty"`
+	RuleID   string        `json:"rule_id"`
+	Scope    Scope         `json:"scope"`
+	Approval *ApprovalSpec `json:"approval"`
+}
+
+// Clone returns a deep copy of ApprovalRequirement.
+func (r ApprovalRequirement) Clone() ApprovalRequirement {
+	out := r
+	if r.Approval != nil {
+		out.Approval = r.Approval.Clone()
+	}
+	return out
+}
+
+// CombineApprovalSpecs monotonically combines multiple matching approval requirements:
+// minimum positive TTL and max_uses, logical OR of require_justification, and
+// narrowed approver role/group summary slices (individual requirements remain
+// preserved on ApprovalRequirements for conjunctive authorization).
+func CombineApprovalSpecs(reqs []ApprovalRequirement) *ApprovalSpec {
+	if len(reqs) == 0 {
+		return nil
+	}
+	if len(reqs) == 1 {
+		return reqs[0].Approval.Normalize()
+	}
+	first := reqs[0].Approval.Normalize()
+	out := &ApprovalSpec{
+		TTLSeconds:           first.TTLSeconds,
+		MaxUses:              first.MaxUses,
+		RequireJustification: first.RequireJustification,
+	}
+	roles, groups := effectiveApprovalSelectors(first)
+	for _, req := range reqs[1:] {
+		norm := req.Approval.Normalize()
+		if norm.TTLSeconds > 0 && (out.TTLSeconds <= 0 || norm.TTLSeconds < out.TTLSeconds) {
+			out.TTLSeconds = norm.TTLSeconds
+		}
+		if norm.MaxUses > 0 && (out.MaxUses <= 0 || norm.MaxUses < out.MaxUses) {
+			out.MaxUses = norm.MaxUses
+		}
+		out.RequireJustification = out.RequireJustification || norm.RequireJustification
+		r, g := effectiveApprovalSelectors(norm)
+		roles = intersectStrings(roles, r)
+		groups = intersectGroupRefs(groups, g)
+	}
+	out.ApproverRoles = roles
+	out.ApproverGroups = groups
+	return out.Normalize()
+}
+
+func effectiveApprovalSelectors(spec *ApprovalSpec) ([]string, []GroupRef) {
+	if spec == nil {
+		return []string{"admin", "deployer"}, nil
+	}
+	if len(spec.ApproverRoles) == 0 && len(spec.ApproverGroups) == 0 {
+		return []string{"admin", "deployer"}, nil
+	}
+	return slices.Clone(spec.ApproverRoles), slices.Clone(spec.ApproverGroups)
+}
+
+func intersectStrings(a, b []string) []string {
+	if len(a) == 0 || len(b) == 0 {
+		return nil
+	}
+	var out []string
+	for _, x := range a {
+		if slices.Contains(b, x) && !slices.Contains(out, x) {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+func intersectGroupRefs(a, b []GroupRef) []GroupRef {
+	if len(a) == 0 || len(b) == 0 {
+		return nil
+	}
+	var out []GroupRef
+	for _, ga := range a {
+		for _, gb := range b {
+			narrow, ok := narrowGroupRefIntersection(ga, gb)
+			if ok && !slices.Contains(out, narrow) {
+				out = append(out, narrow)
+			}
+		}
+	}
+	return out
+}
+
+func narrowGroupRefIntersection(a, b GroupRef) (GroupRef, bool) {
+	if a.ID == "" || b.ID == "" || a.ID != b.ID {
+		return GroupRef{}, false
+	}
+	switch {
+	case a.Source == b.Source:
+		return a, true
+	case a.Source == "":
+		return b, true
+	case b.Source == "":
+		return a, true
+	default:
+		return GroupRef{}, false
+	}
+}
+
 // Clone returns a deep copy of ApprovalSpec (nil-safe).
 func (a *ApprovalSpec) Clone() *ApprovalSpec {
 	if a == nil {

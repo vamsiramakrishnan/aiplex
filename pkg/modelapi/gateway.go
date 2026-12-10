@@ -43,6 +43,7 @@ type Metadata struct {
 	Model, Agent string
 	Resource     Resource
 	Transport    Transport
+	RequestBody  []byte
 }
 type ContextResolver func(*http.Request) (contracts.RequestContext, error)
 type Authorizer func(context.Context, contracts.RequestContext, Surface, Operation, Metadata) error
@@ -349,6 +350,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		errorcode.Refuse(w, http.StatusBadRequest, "INVALID_REQUEST", e.Error())
 		return
 	}
+	metadata.RequestBody = body
 	if e = g.options.Authorize(r.Context(), trusted, g.Surface(), op, metadata); e != nil {
 		writeAuthorizeError(w, e)
 		return

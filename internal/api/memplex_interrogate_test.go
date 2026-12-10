@@ -12,6 +12,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
+	"github.com/vamsiramakrishnan/aiplex/pkg/accesspolicy"
+	"github.com/vamsiramakrishnan/aiplex/pkg/elevation"
 	"github.com/vamsiramakrishnan/aiplex/pkg/memplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 )
@@ -225,5 +227,168 @@ func TestMemPlexInterrogateACLQuotaTTLAndConcurrency(t *testing.T) {
 	}
 	if rec := doReq(http.MethodPut, "/api/v1/memory/namespaces/alice-priv/entries/contact", `{"text":"update"}`, "alice@acme.test", true, "eng", "acme", "If-Match", `"99"`); rec.Code != http.StatusConflict {
 		t.Fatalf("entry If-Match mismatch = %d, want 409 body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestMemPlexDirectEndpointPolicyAndIsolation(t *testing.T) {
+	store := resources.NewMemoryStore()
+	elevStore := elevation.NewStore(store, elevation.WithRequestTTL(5*time.Minute))
+	memSvc := memplex.NewService(store, memplex.WithHook(DefaultMemPlexHook()))
+
+	tenantFn := func(r *http.Request) (string, error) { return "acme", nil }
+	h := NewConnectedHandler(store, nil, tenantFn, nil, true)
+	h.EnabledModules = map[string]bool{"memplex": true}
+	h.MemPlex = memSvc
+	h.Elevations = elevStore
+	memH := NewMemPlexHandler(h)
+	elevH := NewElevationHandler(elevStore, tenantFn, nil, "", false)
+
+	apSpec, _ := json.Marshal(map[string]any{
+		"id":                "local",
+		"caller_kinds":      []string{"user"},
+		"subjects":          map[string]any{},
+		"memory_namespaces": []string{"sec"},
+	})
+	if _, err := store.Put(context.Background(), resources.Record{TenantID: "acme", Kind: AccessPointKind, ID: "local", Spec: apSpec}, 0); err != nil {
+		t.Fatalf("put access point: %v", err)
+	}
+	polRaw, _ := json.Marshal(accesspolicy.Policy{
+		ID:     "memplex-direct-policy",
+		Mode:   accesspolicy.ModeEnforce,
+		Scope:  accesspolicy.Scope{Kind: accesspolicy.ScopeTenant},
+		Planes: []string{accesspolicy.PlaneMemory},
+		Rules: []accesspolicy.Rule{
+			{
+				ID:     "deny-protected-delete-and-search",
+				Effect: accesspolicy.EffectDeny,
+				When:   `(memory.operation == "memory.delete" && glob_match(memory.key, "protected/*")) || (memory.operation == "memory.get" && glob_match(memory.key, "blocked/*"))`,
+			},
+			{
+				ID:     "approve-sec-writes",
+				Effect: accesspolicy.EffectRequireApproval,
+				When:   `memory.namespace == "sec" && memory.operation == "memory.put"`,
+				Approval: &accesspolicy.ApprovalSpec{
+					TTLSeconds:    120,
+					MaxUses:       2,
+					ApproverRoles: []string{string(models.RoleAdmin)},
+				},
+			},
+		},
+	})
+	if _, err := store.Put(context.Background(), resources.Record{TenantID: "acme", Kind: AccessPolicyKind, ID: "memplex-direct-policy", Spec: polRaw}, 0); err != nil {
+		t.Fatalf("put policy: %v", err)
+	}
+
+	withCaller := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			principal := r.Header.Get("X-Test-Principal")
+			if principal == "" {
+				principal = "alice@acme.test"
+			}
+			var roles []models.IAMRole
+			if r.Header.Get("X-Test-Role") != "" {
+				roles = []models.IAMRole{models.IAMRole(r.Header.Get("X-Test-Role"))}
+			}
+			id := &models.WIFIdentity{PrincipalID: principal, IsWorkforce: true, GroupsKnown: true}
+			acc := &models.ResolvedAccess{Identity: *id, Roles: roles, Scopes: []string{"*"}}
+			ctx := context.WithValue(context.WithValue(r.Context(), keyWIFIdentity, id), keyWIFAccess, acc)
+			next.ServeHTTP(w, r.WithContext(ctx))
+		})
+	}
+
+	r := chi.NewRouter()
+	r.Route("/api/v1", func(r chi.Router) {
+		r.Use(withCaller)
+		memH.MountControlPlane(r)
+		elevH.Mount(r)
+	})
+	r.Group(func(r chi.Router) {
+		r.Use(withCaller)
+		h.MountAccessPointEndpoints(r, memH.MountAccessPoint)
+	})
+
+	doReq := func(method, path, body, principal, role, elevID string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		if principal != "" {
+			req.Header.Set("X-Test-Principal", principal)
+		}
+		if role != "" {
+			req.Header.Set("X-Test-Role", role)
+		}
+		if elevID != "" {
+			req.Header.Set(elevationHeaderID, elevID)
+		}
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		return rec
+	}
+
+	if rec := doReq(http.MethodPost, "/api/v1/memory/namespaces", `{"id":"sec","visibility":"tenant"}`, "alice@acme.test", "", ""); rec.Code != http.StatusCreated {
+		t.Fatalf("create sec namespace = %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Direct PUT triggers step-up approval challenge; direct GET on blocked/* and DELETE on protected/* are denied.
+	putCh := doReq(http.MethodPut, "/api/v1/memory/namespaces/sec/entries/k1", `{"text":"hello"}`, "alice@acme.test", "", "")
+	if putCh.Code != http.StatusForbidden || putCh.Header().Get(elevationHeaderID) == "" {
+		t.Fatalf("direct PutEntry should require approval, got %d headers=%v body=%s", putCh.Code, putCh.Header(), putCh.Body.String())
+	}
+	directElevID := putCh.Header().Get(elevationHeaderID)
+	if delRec := doReq(http.MethodDelete, "/api/v1/memory/namespaces/sec/entries/protected/key", "", "alice@acme.test", "", ""); delRec.Code != http.StatusForbidden {
+		t.Fatalf("direct DeleteEntry deny = %d, want 403 body=%s", delRec.Code, delRec.Body.String())
+	}
+	if getRec := doReq(http.MethodGet, "/api/v1/memory/namespaces/sec/entries/blocked/key", "", "alice@acme.test", "", ""); getRec.Code != http.StatusForbidden {
+		t.Fatalf("direct GetEntry deny = %d, want 403 body=%s", getRec.Code, getRec.Body.String())
+	}
+
+	// Approve direct PUT grant; verify retry on direct endpoint succeeds (200) while AP endpoint rejects the direct grant!
+	if app := doReq(http.MethodPost, "/api/v1/approvals/"+directElevID+"/approve", `{"reason":"ok"}`, "admin@acme.test", "admin", ""); app.Code != http.StatusOK {
+		t.Fatalf("approve direct memplex = %d body=%s", app.Code, app.Body.String())
+	}
+	if apCross := doReq(http.MethodPut, "/ap/local/memory/sec/entries/k1", `{"text":"hello"}`, "alice@acme.test", "", directElevID); apCross.Code != http.StatusForbidden {
+		t.Fatalf("direct grant replayed on AP route = %d, want 403 body=%s", apCross.Code, apCross.Body.String())
+	}
+	if okPut := doReq(http.MethodPut, "/api/v1/memory/namespaces/sec/entries/k1", `{"text":"hello"}`, "alice@acme.test", "", directElevID); okPut.Code != http.StatusOK {
+		t.Fatalf("direct PutEntry retry after approval = %d body=%s", okPut.Code, okPut.Body.String())
+	}
+
+	// ListEntries and SearchEntries succeed when allowed.
+	if listRec := doReq(http.MethodGet, "/api/v1/memory/namespaces/sec/entries", "", "alice@acme.test", "", ""); listRec.Code != http.StatusOK || !strings.Contains(listRec.Body.String(), `"k1"`) {
+		t.Fatalf("direct ListEntries = %d body=%s", listRec.Code, listRec.Body.String())
+	}
+	if searchRec := doReq(http.MethodPost, "/api/v1/memory/namespaces/sec/search", `{"query":"hello"}`, "alice@acme.test", "", ""); searchRec.Code != http.StatusOK || !strings.Contains(searchRec.Body.String(), `"k1"`) {
+		t.Fatalf("direct SearchEntries = %d body=%s", searchRec.Code, searchRec.Body.String())
+	}
+
+	// Update policy to also deny direct memory.list (on restricted-list ns) and memory.search on sec.
+	if rec := doReq(http.MethodPost, "/api/v1/memory/namespaces", `{"id":"locked","visibility":"tenant"}`, "alice@acme.test", "", ""); rec.Code != http.StatusCreated {
+		t.Fatalf("create locked namespace = %d body=%s", rec.Code, rec.Body.String())
+	}
+	denyReadRaw, _ := json.Marshal(accesspolicy.Policy{
+		ID:     "memplex-direct-read-deny",
+		Mode:   accesspolicy.ModeEnforce,
+		Scope:  accesspolicy.Scope{Kind: accesspolicy.ScopeTenant},
+		Planes: []string{accesspolicy.PlaneMemory},
+		Rules: []accesspolicy.Rule{
+			{
+				ID:     "deny-locked-list",
+				Effect: accesspolicy.EffectDeny,
+				When:   `memory.namespace == "locked" && memory.operation == "memory.list"`,
+			},
+			{
+				ID:     "deny-sec-search",
+				Effect: accesspolicy.EffectDeny,
+				When:   `memory.namespace == "sec" && memory.operation == "memory.search"`,
+			},
+		},
+	})
+	if _, err := store.Put(context.Background(), resources.Record{TenantID: "acme", Kind: AccessPolicyKind, ID: "memplex-direct-read-deny", Spec: denyReadRaw}, 0); err != nil {
+		t.Fatalf("put read-deny policy: %v", err)
+	}
+	if listDeny := doReq(http.MethodGet, "/api/v1/memory/namespaces/locked/entries", "", "alice@acme.test", "", ""); listDeny.Code != http.StatusForbidden {
+		t.Fatalf("direct ListEntries deny = %d, want 403 body=%s", listDeny.Code, listDeny.Body.String())
+	}
+	if searchDeny := doReq(http.MethodPost, "/api/v1/memory/namespaces/sec/search", `{"query":"hello"}`, "alice@acme.test", "", ""); searchDeny.Code != http.StatusForbidden {
+		t.Fatalf("direct SearchEntries deny = %d, want 403 body=%s", searchDeny.Code, searchDeny.Body.String())
 	}
 }

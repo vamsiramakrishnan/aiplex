@@ -131,6 +131,13 @@ export function parseAuditCheckpoint(value: unknown): AuditCheckpoint {
 
 // ---------------------------------------------------------------- JIT Step-Up Approvals
 
+export interface ApproverRequirement {
+  policyId: string | null;
+  ruleId: string | null;
+  approverRoles: string[];
+  approverGroups: string[];
+}
+
 export interface ApprovalRequest {
   id: string;
   tenantId: string;
@@ -144,8 +151,10 @@ export interface ApprovalRequest {
   accessPointId: string | null;
   policyId: string | null;
   ruleId: string | null;
+  policyContextHash: string | null;
   approverRoles: string[];
   approverGroups: string[];
+  approverRequirements: ApproverRequirement[];
   requireJustification: boolean;
   justification: string | null;
   status: string;
@@ -170,6 +179,18 @@ export interface ApprovalListOptions {
   limit?: number;
 }
 
+function parseApproverRequirement(
+  obj: Record<string, unknown>,
+  context: string,
+): ApproverRequirement {
+  return {
+    policyId: optString(obj, "policy_id", context),
+    ruleId: optString(obj, "rule_id", context),
+    approverRoles: stringList(obj, "approver_roles", context),
+    approverGroups: stringList(obj, "approver_groups", context),
+  };
+}
+
 export function parseApprovalRequest(value: unknown): ApprovalRequest {
   const ctx = "ApprovalRequest";
   const obj = asObject(value, ctx);
@@ -186,8 +207,12 @@ export function parseApprovalRequest(value: unknown): ApprovalRequest {
     accessPointId: optString(obj, "access_point_id", ctx),
     policyId: optString(obj, "policy_id", ctx),
     ruleId: optString(obj, "rule_id", ctx),
+    policyContextHash: optString(obj, "policy_context_hash", ctx),
     approverRoles: stringList(obj, "approver_roles", ctx),
     approverGroups: stringList(obj, "approver_groups", ctx),
+    approverRequirements: objectList(obj, "approver_requirements", ctx).map((item, i) =>
+      parseApproverRequirement(item, `${ctx}.approver_requirements[${i}]`),
+    ),
     requireJustification: optBoolean(obj, "require_justification", ctx) ?? false,
     justification: optString(obj, "justification", ctx),
     status: reqString(obj, "status", ctx),
