@@ -1136,7 +1136,7 @@ func TestExplainAccessPolicy_MemoryPlaneAndFacts(t *testing.T) {
 	s := &Server{Client: aiplex.NewClient(srv.URL), Version: "test"}
 	res := roundTrip(t, s,
 		`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`,
-		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"explain_access_policy","arguments":{"plane":"memory","memory_namespace":"ns-secrets","memory_key":"api_key","memory_action":"write","principal":"alice","access_point":"ide"}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"explain_access_policy","arguments":{"plane":"memory","memory_namespace":"ns-secrets","memory_key":"api_key","memory_action":"memory.put","principal":"alice","access_point":"ide"}}}`,
 	)
 	listed := res[0]["result"].(map[string]any)["tools"].([]any)
 	var explainSchema map[string]any
@@ -1172,7 +1172,7 @@ func TestExplainAccessPolicy_MemoryPlaneAndFacts(t *testing.T) {
 	if seenReq.Input.Plane != "memory" ||
 		seenReq.Input.Memory.Namespace != "ns-secrets" ||
 		seenReq.Input.Memory.Key != "api_key" ||
-		seenReq.Input.Memory.Operation != "write" {
+		seenReq.Input.Memory.Operation != "memory.put" {
 		t.Fatalf("unexpected memory facts forwarded to ExplainPolicy: %+v", seenReq.Input)
 	}
 }

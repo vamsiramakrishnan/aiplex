@@ -1457,47 +1457,7 @@ func (h *ConnectedHandler) serveManagedSkillBundle(
 		recordedSkillName = sk.Name
 	}
 
-	sink := newBufferedResponseWriter()
-	var quotaErr error
-	var attemptID string
-	func() {
-		bw, _, usage := h.beginUsage(sink, r, tenant, usageledger.PlaneSkills, sk.ID)
-		defer usage.finish()
-		usage.set(func(rec *usageledger.Record) {
-			rec.Provider = "aiplex-skills"
-			rec.Operation = "skills/bundle"
-			rec.SkillName = recordedSkillName
-			rec.ResourceVersion = ver.Version
-			rec.ResourceDigest = ver.Digest
-			if rec.CallerKind == "" {
-				rec.CallerKind = caller.CallerKind
-			}
-			if rec.PrincipalID == "" {
-				rec.PrincipalID = caller.PrincipalID
-			}
-		})
-		if approvedID != "" {
-			usage.setApprovalID(approvedID)
-		}
-		if h.Quota == nil {
-			usage.uncosted()
-			bw.WriteHeader(http.StatusOK)
-			return
-		}
-		rawLease, prepErr := h.prepareSkillQuotaLease(r.Context(), r, tenant, caller, nil, sk, ver, minTier, ap, "")
-		if prepErr != nil {
-			quotaErr = prepErr
-			usage.noteError(prepErr)
-			bw.WriteHeader(quotaErrorStatus(prepErr))
-			return
-		}
-		attemptID, quotaErr = settleSkillQuotaLease(r.Context(), usage, rawLease, sk, ver)
-		if quotaErr != nil {
-			bw.WriteHeader(quotaErrorStatus(quotaErr))
-			return
-		}
-		bw.WriteHeader(http.StatusOK)
-	}()
+	attemptID, quotaErr := h.recordManagedSkillBundleUsage(r, tenant, caller, sk, ver, minTier, ap, approvedID, recordedSkillName)
 	h.flushLedger()
 	if quotaErr != nil {
 		writeQuotaFailure(w, r, quotaErr)
@@ -1523,6 +1483,55 @@ func (h *ConnectedHandler) serveManagedSkillBundle(
 		RequestID:   reqID,
 		Files:       ver.Files,
 	})
+}
+
+func (h *ConnectedHandler) recordManagedSkillBundleUsage(
+	r *http.Request,
+	tenant string,
+	caller sharing.Caller,
+	sk *skillsplex.Skill,
+	ver *skillsplex.SkillVersion,
+	minTier string,
+	ap *AccessPoint,
+	approvedID, recordedSkillName string,
+) (attemptID string, quotaErr error) {
+	sink := newBufferedResponseWriter()
+	bw, _, usage := h.beginUsage(sink, r, tenant, usageledger.PlaneSkills, sk.ID)
+	defer usage.finish()
+	usage.set(func(rec *usageledger.Record) {
+		rec.Provider = "aiplex-skills"
+		rec.Operation = "skills/bundle"
+		rec.SkillName = recordedSkillName
+		rec.ResourceVersion = ver.Version
+		rec.ResourceDigest = ver.Digest
+		if rec.CallerKind == "" {
+			rec.CallerKind = caller.CallerKind
+		}
+		if rec.PrincipalID == "" {
+			rec.PrincipalID = caller.PrincipalID
+		}
+	})
+	if approvedID != "" {
+		usage.setApprovalID(approvedID)
+	}
+	if h.Quota == nil {
+		usage.uncosted()
+		bw.WriteHeader(http.StatusOK)
+		return "", nil
+	}
+	rawLease, prepErr := h.prepareSkillQuotaLease(r.Context(), r, tenant, caller, nil, sk, ver, minTier, ap, "")
+	if prepErr != nil {
+		usage.noteError(prepErr)
+		bw.WriteHeader(quotaErrorStatus(prepErr))
+		return "", prepErr
+	}
+	attemptID, quotaErr = settleSkillQuotaLease(r.Context(), usage, rawLease, sk, ver)
+	if quotaErr != nil {
+		bw.WriteHeader(quotaErrorStatus(quotaErr))
+		return "", quotaErr
+	}
+	bw.WriteHeader(http.StatusOK)
+	return attemptID, nil
 }
 
 func quotaErrorStatus(err error) int {

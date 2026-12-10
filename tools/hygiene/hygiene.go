@@ -111,99 +111,11 @@ func Scan(repoRoot string) (Report, error) {
 		if err != nil {
 			return fmt.Errorf("parse %s: %w", rel, err)
 		}
-
 		if strings.HasSuffix(d.Name(), "_test.go") {
-			timeAliases := importAliases(file, "time")
-			if len(timeAliases) > 0 {
-				ast.Inspect(file, func(n ast.Node) bool {
-					call, ok := n.(*ast.CallExpr)
-					if !ok {
-						return true
-					}
-					sel, ok := call.Fun.(*ast.SelectorExpr)
-					if !ok || sel.Sel.Name != "Sleep" {
-						return true
-					}
-					if id, ok := sel.X.(*ast.Ident); ok && timeAliases[id.Name] {
-						pos := fset.Position(call.Pos())
-						rep.TestSleeps = append(rep.TestSleeps, Finding{
-							File:   rel,
-							Line:   pos.Line,
-							Detail: id.Name + ".Sleep",
-						})
-					}
-					return true
-				})
-			}
+			scanTestFile(fset, file, rel, &rep)
 			return nil
 		}
-
-		ast.Inspect(file, func(n ast.Node) bool {
-			switch node := n.(type) {
-			case *ast.AssignStmt:
-				if node.Tok != token.ASSIGN || len(node.Rhs) != 1 || len(node.Lhs) == 0 {
-					return true
-				}
-				for _, lhs := range node.Lhs {
-					id, ok := lhs.(*ast.Ident)
-					if !ok || id.Name != "_" {
-						return true
-					}
-				}
-				call, ok := node.Rhs[0].(*ast.CallExpr)
-				if !ok {
-					return true
-				}
-				sel, ok := call.Fun.(*ast.SelectorExpr)
-				if !ok {
-					return true
-				}
-				if sel.Sel.Name == "Finish" {
-					pos := fset.Position(node.Pos())
-					rep.SwallowedFinishErrors = append(rep.SwallowedFinishErrors, Finding{
-						File:   rel,
-						Line:   pos.Line,
-						Detail: "Finish",
-					})
-				}
-				if storeWriteMethods[sel.Sel.Name] && looksLikeStoreReceiver(sel.X) {
-					pos := fset.Position(node.Pos())
-					rep.SwallowedStoreErrors = append(rep.SwallowedStoreErrors, Finding{
-						File:   rel,
-						Line:   pos.Line,
-						Detail: sel.Sel.Name,
-					})
-				}
-			case *ast.ExprStmt:
-				call, ok := node.X.(*ast.CallExpr)
-				if !ok {
-					return true
-				}
-				sel, ok := call.Fun.(*ast.SelectorExpr)
-				if ok && sel.Sel.Name == "Finish" {
-					pos := fset.Position(node.Pos())
-					rep.SwallowedFinishErrors = append(rep.SwallowedFinishErrors, Finding{
-						File:   rel,
-						Line:   pos.Line,
-						Detail: "Finish",
-					})
-				}
-			case *ast.DeferStmt:
-				if node.Call == nil {
-					return true
-				}
-				sel, ok := node.Call.Fun.(*ast.SelectorExpr)
-				if ok && sel.Sel.Name == "Finish" {
-					pos := fset.Position(node.Pos())
-					rep.SwallowedFinishErrors = append(rep.SwallowedFinishErrors, Finding{
-						File:   rel,
-						Line:   pos.Line,
-						Detail: "defer Finish",
-					})
-				}
-			}
-			return true
-		})
+		scanNonTestFile(fset, file, rel, &rep)
 		return nil
 	})
 	if err != nil {
@@ -213,6 +125,100 @@ func Scan(repoRoot string) (Report, error) {
 	sortFindings(rep.SwallowedStoreErrors)
 	sortFindings(rep.SwallowedFinishErrors)
 	return rep, nil
+}
+
+func scanTestFile(fset *token.FileSet, file *ast.File, rel string, rep *Report) {
+	timeAliases := importAliases(file, "time")
+	if len(timeAliases) == 0 {
+		return
+	}
+	ast.Inspect(file, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok || sel.Sel.Name != "Sleep" {
+			return true
+		}
+		if id, ok := sel.X.(*ast.Ident); ok && timeAliases[id.Name] {
+			pos := fset.Position(call.Pos())
+			rep.TestSleeps = append(rep.TestSleeps, Finding{
+				File:   rel,
+				Line:   pos.Line,
+				Detail: id.Name + ".Sleep",
+			})
+		}
+		return true
+	})
+}
+
+func scanNonTestFile(fset *token.FileSet, file *ast.File, rel string, rep *Report) {
+	ast.Inspect(file, func(n ast.Node) bool {
+		switch node := n.(type) {
+		case *ast.AssignStmt:
+			scanSwallowedAssign(fset, node, rel, rep)
+		case *ast.ExprStmt:
+			if sel, ok := selectorCall(node.X); ok && sel.Sel.Name == "Finish" {
+				pos := fset.Position(node.Pos())
+				rep.SwallowedFinishErrors = append(rep.SwallowedFinishErrors, Finding{
+					File:   rel,
+					Line:   pos.Line,
+					Detail: "Finish",
+				})
+			}
+		case *ast.DeferStmt:
+			if sel, ok := selectorCall(node.Call); ok && sel.Sel.Name == "Finish" {
+				pos := fset.Position(node.Pos())
+				rep.SwallowedFinishErrors = append(rep.SwallowedFinishErrors, Finding{
+					File:   rel,
+					Line:   pos.Line,
+					Detail: "defer Finish",
+				})
+			}
+		}
+		return true
+	})
+}
+
+func selectorCall(expr ast.Expr) (*ast.SelectorExpr, bool) {
+	call, ok := expr.(*ast.CallExpr)
+	if !ok || call == nil {
+		return nil, false
+	}
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	return sel, ok
+}
+
+func scanSwallowedAssign(fset *token.FileSet, node *ast.AssignStmt, rel string, rep *Report) {
+	if node.Tok != token.ASSIGN || len(node.Rhs) != 1 || len(node.Lhs) == 0 {
+		return
+	}
+	for _, lhs := range node.Lhs {
+		id, ok := lhs.(*ast.Ident)
+		if !ok || id.Name != "_" {
+			return
+		}
+	}
+	sel, ok := selectorCall(node.Rhs[0])
+	if !ok {
+		return
+	}
+	pos := fset.Position(node.Pos())
+	if sel.Sel.Name == "Finish" {
+		rep.SwallowedFinishErrors = append(rep.SwallowedFinishErrors, Finding{
+			File:   rel,
+			Line:   pos.Line,
+			Detail: "Finish",
+		})
+	}
+	if storeWriteMethods[sel.Sel.Name] && looksLikeStoreReceiver(sel.X) {
+		rep.SwallowedStoreErrors = append(rep.SwallowedStoreErrors, Finding{
+			File:   rel,
+			Line:   pos.Line,
+			Detail: sel.Sel.Name,
+		})
+	}
 }
 
 func importAliases(file *ast.File, target string) map[string]bool {

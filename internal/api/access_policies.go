@@ -349,7 +349,7 @@ func (h *ConnectedHandler) evaluateModelAccessPolicy(
 	if !dec.Allowed {
 		if dec.Decision == accesspolicy.DecisionRequireApproval {
 			telemetry.Metrics().RecordAccessPolicy(r.Context(), accesspolicy.PlaneModel, accesspolicy.ModeEnforce, "require_approval")
-			canonURI := capability.ForModel(tenant, surfaceID).WithSubresource(modelID).String()
+			canonURI := modelCapabilityURI(tenant, surfaceID, modelID)
 			argsBytes := marshalModelApprovalArgs(surfaceID, modelID, op.ID, alias, m.RequestBody)
 			_, _, stepErr := h.resolveStepUpApproval(r.Context(), r, tenant, accesspolicy.PlaneModel, surfaceID, op.ID, canonURI, argsBytes, dec, usage)
 			if stepErr == nil {
@@ -506,7 +506,7 @@ func (h *ConnectedHandler) ExplainAccessPolicy(w http.ResponseWriter, r *http.Re
 		return
 	}
 	if !accesspolicy.ValidPlane(req.Input.Plane) {
-		Error(w, r, http.StatusBadRequest, "INVALID_REQUEST", "input.plane must be model, tool, skill, or agent")
+		Error(w, r, http.StatusBadRequest, "INVALID_REQUEST", "input.plane must be model, tool, skill, agent, or memory")
 		return
 	}
 	var candCompiled *accesspolicy.CompiledPolicy
@@ -1366,4 +1366,41 @@ func (h *ConnectedHandler) evaluateMemoryAccessPolicy(
 		telemetry.Metrics().RecordAccessPolicy(ctx, accesspolicy.PlaneMemory, accesspolicy.ModeEnforce, "allow")
 	}
 	return "", nil, nil
+}
+
+type agentPolicyNameCtxKey struct{}
+
+func withAgentPolicyName(ctx context.Context, name string) context.Context {
+	name = strings.TrimSpace(name)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if name == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, agentPolicyNameCtxKey{}, name)
+}
+
+func agentPolicyNameFrom(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	name, _ := ctx.Value(agentPolicyNameCtxKey{}).(string)
+	return name
+}
+
+func modelCapabilityURI(tenant, surfaceID, modelID string) string {
+	base := capability.ForModel(tenant, surfaceID)
+	if modelID == "" {
+		return base.String()
+	}
+	if sub, ver, ok := strings.Cut(modelID, "@"); ok && sub != "" && ver != "" {
+		if u := base.WithSubresource(sub).WithVersion(ver).String(); u != "" {
+			return u
+		}
+	}
+	if u := base.WithSubresource(modelID).String(); u != "" {
+		return u
+	}
+	return base.String()
 }

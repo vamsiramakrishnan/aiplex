@@ -688,3 +688,101 @@ func TestMarketplaceHandler_StoreAndTrustErrorsFailClosedInPolicyFacts(t *testin
 		t.Fatalf("memory trust error: expected 500 fail-closed, got %d", code)
 	}
 }
+
+func TestMarketplaceHandler_AgentInlineOwnerAndMemoryDefaultsMatchCatalog(t *testing.T) {
+	fx := newMarketplaceTestFixture(t)
+	ctx := context.Background()
+
+	fx.setCaller("tenant-a", "alice", "", nil, []string{"eng"})
+	bobID := auth.CanonicalPrincipalID(apIssuer, "people", "bob")
+
+	// Agent connection with inline owner and NO companion agent-connection-acl.
+	connRaw, _ := json.Marshal(map[string]any{
+		"id":           "conn-inline-owner",
+		"tenant_id":    "tenant-a",
+		"name":         "Inline Owner Agent",
+		"provider":     "a2a",
+		"endpoint":     "https://a2a.example/inline",
+		"resource_id":  "conn-inline-owner",
+		"identity_ref": "sec-inline",
+		"owner":        sharing.Owner{PrincipalID: bobID},
+		"visibility":   sharing.VisibilityTenant,
+	})
+	if _, err := fx.store.Put(ctx, resources.Record{TenantID: "tenant-a", Kind: agentplex.KindAgentConnection, ID: "conn-inline-owner", Spec: connRaw}, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	// Record one managed invocation by bob (the inline owner). Because owner is excluded
+	// from non-owner principal count, distinct_non_owner_principals MUST be 0 (matching Catalog).
+	now := time.Date(2026, 5, 1, 10, 0, 0, 0, time.UTC)
+	if err := fx.ledger.Append(ctx, usageledger.Record{
+		ID:             "a2a_inline_1",
+		TenantID:       "tenant-a",
+		StartedAt:      now,
+		FinishedAt:     now.Add(10 * time.Millisecond),
+		LatencyMS:      10,
+		LatencyKnown:   true,
+		Plane:          usageledger.PlaneA2A,
+		Source:         usageledger.SourceManaged,
+		ResourceID:     "conn-inline-owner",
+		ResourceDigest: agentConnectionDigest(connRaw),
+		PrincipalID:    bobID,
+		CallerKind:     CallerUser,
+		Status:         usageledger.StatusOK,
+		Requests:       1,
+		Cost:           usageledger.UnknownCost(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Memory namespace written directly to store without tenant_id or visibility (legacy/raw record).
+	rawMem, _ := json.Marshal(map[string]any{
+		"id":           "ns-legacy-defaults",
+		"display_name": "Legacy Namespace",
+		"owner":        sharing.Owner{PrincipalID: bobID},
+		"visibility":   sharing.VisibilityTenant,
+	})
+	if _, err := fx.store.Put(ctx, resources.Record{TenantID: "tenant-a", Kind: memplex.KindNamespace, ID: "ns-legacy-defaults", Spec: rawMem}, 0); err != nil {
+		t.Fatal(err)
+	}
+	_, memBefore := decodeMarketplaceEntryIDs(t, fx.doGet("/api/v1/marketplace?plane=memory"))
+	adminCaller := sharing.Caller{TenantID: "tenant-a", PrincipalID: auth.CanonicalPrincipalID(apIssuer, "people", "alice"), CallerKind: CallerUser, IsAdmin: true}
+	if _, err := fx.connected.trustService().Attest(ctx, adminCaller, usageledger.PlaneMemory, "ns-legacy-defaults", memBefore["ns-legacy-defaults"].LatestDigest, "ok"); err != nil {
+		t.Fatal(err)
+	}
+
+	pol := accesspolicy.Policy{
+		ID:            "inline-owner-and-mem-defaults",
+		Mode:          accesspolicy.ModeEnforce,
+		DefaultEffect: accesspolicy.EffectAllow,
+		Planes:        []string{accesspolicy.PlaneAgent, accesspolicy.PlaneMemory},
+		Scope:         accesspolicy.Scope{Kind: accesspolicy.ScopeTenant},
+		Rules: []accesspolicy.Rule{
+			{
+				ID:     "deny-owner-miscounted-as-peer",
+				Planes: []string{accesspolicy.PlaneAgent},
+				Effect: accesspolicy.EffectDeny,
+				When:   `trust.distinct_non_owner_principals > 0`,
+			},
+			{
+				ID:     "deny-unverified-legacy-mem",
+				Planes: []string{accesspolicy.PlaneMemory},
+				Effect: accesspolicy.EffectDeny,
+				When:   `trust.tier == "` + trust.TierUnverified + `"`,
+			},
+		},
+	}
+	polRaw, _ := json.Marshal(pol)
+	if _, err := fx.store.Put(ctx, resources.Record{TenantID: "tenant-a", Kind: accesspolicy.Kind, ID: pol.ID, Spec: polRaw}, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	agentIDs, _ := decodeMarketplaceEntryIDs(t, fx.doGet("/api/v1/marketplace?plane=agent"))
+	if len(agentIDs) != 1 || agentIDs[0] != "conn-inline-owner" {
+		t.Fatalf("expected [conn-inline-owner] with owner excluded from non-owner count, got %v", agentIDs)
+	}
+	memIDs, _ := decodeMarketplaceEntryIDs(t, fx.doGet("/api/v1/marketplace?plane=memory"))
+	if len(memIDs) != 1 || memIDs[0] != "ns-legacy-defaults" {
+		t.Fatalf("expected [ns-legacy-defaults] digest/tenant normalization to match attested tier, got %v", memIDs)
+	}
+}

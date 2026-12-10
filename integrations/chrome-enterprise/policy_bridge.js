@@ -41,6 +41,32 @@ function validateEndpointURL(raw) {
   return null;
 }
 
+function validateTargetURL(raw) {
+  if (typeof raw !== "string") {
+    return null;
+  }
+  const trimmed = raw.trim();
+  if (!trimmed || /[\x00\r\n\t]/.test(trimmed)) {
+    return null;
+  }
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.username || parsed.password || parsed.hash) {
+    return null;
+  }
+  if (
+    parsed.protocol !== "https:" &&
+    !(parsed.protocol === "http:" && isLoopbackHost(parsed.hostname))
+  ) {
+    return null;
+  }
+  return parsed.search ? trimmed : trimmed.replace(/\/+$/, "");
+}
+
 function isValidRuntimeToken(token) {
   return (
     typeof token === "string" &&
@@ -99,7 +125,7 @@ async function readManagedPolicy() {
 }
 
 function parseTargetURL(raw) {
-  const safe = validateEndpointURL(raw);
+  const safe = validateTargetURL(raw);
   if (!safe) {
     return null;
   }

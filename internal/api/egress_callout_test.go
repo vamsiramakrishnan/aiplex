@@ -809,3 +809,41 @@ func TestEgressCalloutTransformDenialSSEAndStepUpApproval(t *testing.T) {
 		t.Fatalf("expected token budget Consumed=25 Held=0 after response-hook deny settle, got %+v err=%v", bal, bErr)
 	}
 }
+
+func TestEgressCalloutAtVersionedModelIDStepUpChallenge(t *testing.T) {
+	f := newEgressAPIFixture(t, true)
+	sink := &egressCaptureSink{}
+	f.h.Alerts = sink
+	elevStore := elevation.NewStore(f.store, elevation.WithRequestTTL(5*time.Minute))
+	f.h.Elevations = elevStore
+
+	putAccessPolicy(t, f.store, accesspolicy.Policy{
+		ID:            "vertex-at-version-approval",
+		Scope:         accesspolicy.Scope{Kind: accesspolicy.ScopeTenant},
+		Planes:        []string{accesspolicy.PlaneModel},
+		Mode:          accesspolicy.ModeEnforce,
+		DefaultEffect: accesspolicy.EffectAllow,
+		Rules: []accesspolicy.Rule{{
+			ID:       "approve-vertex-at",
+			Planes:   []string{accesspolicy.PlaneModel},
+			Effect:   accesspolicy.EffectRequireApproval,
+			Subjects: accesspolicy.SubjectSpec{Any: true},
+			Targets:  accesspolicy.TargetSpec{Models: []string{"claude-3-5-sonnet@20240620"}},
+			Approval: &accesspolicy.ApprovalSpec{TTLSeconds: 600, MaxUses: 1},
+		}},
+	})
+
+	alice := apUser("alice", "engineering")
+	alice.VerifiedEvidence = &models.IdentityEvidence{
+		Issuer: apIssuer, PoolID: "people", Subject: "alice",
+		IssuedAt: apQuotaNow.Add(-time.Minute), ExpiresAt: apCredentialExpiry(),
+		LifetimeValid: true, GroupsPresent: true, GroupsValid: true, Groups: []string{"engineering"},
+	}
+	f.as(alice, apAllScopes...)
+
+	evalBody := `{"proxy_id":"swp-1","destination_host":"us-east5-aiplatform.googleapis.com","destination_path":"/v1/projects/p/locations/us-east5/publishers/anthropic/models/claude-3-5-sonnet@20240620:streamRawPredict","method":"POST","wire_format":"anthropic","body":{"model":"claude-3-5-sonnet@20240620","messages":[{"role":"user","content":"hi"}]}}`
+	w := f.call(http.MethodPost, "/api/v1/egress/evaluate", evalBody)
+	if w.Code != http.StatusOK || w.Header().Get(errorcode.Header) != "APPROVAL_REQUIRED" {
+		t.Fatalf("expected 200 challenge with APPROVAL_REQUIRED (not 503 APPROVAL_UNAVAILABLE) for @-versioned model, got %d hdr=%v body=%s", w.Code, w.Header(), w.Body.String())
+	}
+}

@@ -262,7 +262,7 @@ func TestPoliciesCLI_ExplainAndTestMemoryPlaneFlags(t *testing.T) {
 		"--plane", "memory",
 		"--memory-namespace", "ns-secrets",
 		"--memory-key", "api_key",
-		"--memory-action", "write",
+		"--memory-action", "memory.put",
 		"--principal", "alice",
 		"--access-point", "ide",
 	)
@@ -275,7 +275,7 @@ func TestPoliciesCLI_ExplainAndTestMemoryPlaneFlags(t *testing.T) {
 		"--plane", "memory",
 		"--memory-namespace", "ns-secrets",
 		"--memory-key", "api_key",
-		"--memory-action", "read",
+		"--memory-action", "memory.get",
 		"--principal", "alice",
 	)
 	if code != exitOK {
@@ -303,7 +303,7 @@ func TestPoliciesCLI_ExplainAndTestMemoryPlaneFlags(t *testing.T) {
 	if explainReq.Input.Plane != "memory" ||
 		explainReq.Input.Memory.Namespace != "ns-secrets" ||
 		explainReq.Input.Memory.Key != "api_key" ||
-		explainReq.Input.Memory.Operation != "write" {
+		explainReq.Input.Memory.Operation != "memory.put" {
 		t.Fatalf("unexpected explain memory payload: %+v (%s)", explainReq, explainCall.body)
 	}
 
@@ -324,7 +324,7 @@ func TestPoliciesCLI_ExplainAndTestMemoryPlaneFlags(t *testing.T) {
 	if testReq.Input.Plane != "memory" ||
 		testReq.Input.Memory.Namespace != "ns-secrets" ||
 		testReq.Input.Memory.Key != "api_key" ||
-		testReq.Input.Memory.Operation != "read" {
+		testReq.Input.Memory.Operation != "memory.get" {
 		t.Fatalf("unexpected test memory payload: %+v (%s)", testReq, testCall.body)
 	}
 }

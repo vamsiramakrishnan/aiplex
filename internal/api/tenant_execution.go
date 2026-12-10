@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 	"github.com/vamsiramakrishnan/aiplex/pkg/tenants"
@@ -124,6 +126,18 @@ func (h *ConnectedHandler) requireExecutionAdmission(w http.ResponseWriter, r *h
 func writeExecutionAdmissionError(w http.ResponseWriter, r *http.Request, err error) {
 	var failure *execution.StatusError
 	if errors.As(err, &failure) {
+		for k, v := range failure.Headers {
+			if strings.TrimSpace(k) != "" && v != "" {
+				w.Header().Set(k, v)
+			}
+		}
+		if failure.RetryAfter > 0 {
+			seconds := failure.RetryAfter / time.Second
+			if failure.RetryAfter%time.Second != 0 {
+				seconds++
+			}
+			w.Header().Set("Retry-After", strconv.FormatInt(int64(seconds), 10))
+		}
 		Error(w, r, failure.Status, failure.Code, failure.Message)
 		return
 	}

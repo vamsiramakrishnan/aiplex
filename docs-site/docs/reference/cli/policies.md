@@ -332,7 +332,7 @@ Flags:
       --group-provider string     User identity provider ID the group and user members belong to (see: aiplex identity user-providers list); default: the identity provider you are signed in with
   -h, --help                      help for explain
       --label strings             Model labels as key=value, repeatable
-      --memory-action string      Memory operation, e.g. read, write, search, or delete (memory plane)
+      --memory-action string      Memory operation, e.g. memory.get, memory.put, memory.list, memory.search, or memory.delete (memory plane)
       --memory-key string         Memory entry key (memory plane)
       --memory-namespace string   Memory namespace ID (memory plane)
       --model string              Canonical model ID
@@ -426,7 +426,7 @@ Flags:
       --group-provider string     User identity provider ID the group and user members belong to (see: aiplex identity user-providers list); default: the identity provider you are signed in with
   -h, --help                      help for test
       --label strings             Model labels as key=value, repeatable
-      --memory-action string      Memory operation, e.g. read, write, search, or delete (memory plane)
+      --memory-action string      Memory operation, e.g. memory.get, memory.put, memory.list, memory.search, or memory.delete (memory plane)
       --memory-key string         Memory entry key (memory plane)
       --memory-namespace string   Memory namespace ID (memory plane)
       --model string              Canonical model ID

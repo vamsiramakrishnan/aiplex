@@ -701,6 +701,7 @@ func (h *ConnectedHandler) AccessPointInvokeAgent(w http.ResponseWriter, r *http
 				return
 			}
 			inner := delegateRequest(r, call, "/api/v1/a2a/connections/"+entry.ConnectionRef+"/invoke", entry.ConnectionRef, data)
+			inner = inner.WithContext(withAgentPolicyName(inner.Context(), entry.Name))
 			h.InvokeAgent(w, inner)
 			h.flushLedger()
 			_, _ = h.evaluateConnectionTrust(r.Context(), tenant, entry.ConnectionRef, connDigest)

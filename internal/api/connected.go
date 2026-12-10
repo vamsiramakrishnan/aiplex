@@ -1235,7 +1235,7 @@ func (h *ConnectedHandler) InvokeAgent(w http.ResponseWriter, r *http.Request) {
 				return quotaStatus(403, "ACTION_DENIED", "current native agent action grant required")
 			}
 		}
-		if err := h.evaluateDirectAgentAccessPolicy(ctx, r, tenant, id, "", a.Operation, string(c.Provider), sum, rawInv, usage); err != nil {
+		if err := h.evaluateDirectAgentAccessPolicy(ctx, r, tenant, id, agentPolicyNameFrom(r.Context()), a.Operation, string(c.Provider), sum, rawInv, usage); err != nil {
 			return err
 		}
 		return nil

@@ -152,3 +152,47 @@ test("settleEgressCall posts SettleRequest and checkHealth targets /readyz", asy
     delete globalThis.chrome;
   }
 });
+
+test("evaluateEgressCall allows targetUrl with Vertex/Azure query strings", async () => {
+  withMockChrome({
+    aiplex_base_url: "https://aiplex.example.com",
+    access_point_id: "web-ap",
+    egress_callout_url: "https://aiplex.example.com/api/v1/egress",
+    mode: "managed-egress",
+  });
+
+  const sentBodies = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, init) => {
+    sentBodies.push(JSON.parse(init.body));
+    return new Response(
+      JSON.stringify({ decision: "allow", reservation_id: "res_qs" }),
+      { status: 200, headers: { "Content-Type": "application/json" } }
+    );
+  };
+  try {
+    for (const targetUrl of [
+      "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse",
+      "https://example.openai.azure.com/openai/deployments/gpt-4o/chat/completions?api-version=2024-06-01",
+    ]) {
+      const out = await bridge.evaluateEgressCall({
+        targetUrl,
+        method: "POST",
+        wireFormat: "genai",
+        bearerToken: "tok-abc",
+      });
+      assert.equal(out.allowed, true, `expected allowed for ${targetUrl}, got ${JSON.stringify(out)}`);
+    }
+    assert.equal(
+      sentBodies[0].destination_path,
+      "/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse"
+    );
+    assert.equal(
+      sentBodies[1].destination_path,
+      "/openai/deployments/gpt-4o/chat/completions?api-version=2024-06-01"
+    );
+  } finally {
+    globalThis.fetch = origFetch;
+    delete globalThis.chrome;
+  }
+});

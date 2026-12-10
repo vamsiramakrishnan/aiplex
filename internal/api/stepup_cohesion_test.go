@@ -468,3 +468,212 @@ func TestStepUpCohesion_A2AGatewaySingleConsumeAndNoSpuriousPolicyDenialAlert(t 
 		t.Fatalf("expected 403 APPROVAL_INVALID on A2A replay, got %d body=%s", wRep.Code, wRep.Body.String())
 	}
 }
+
+func TestStepUpCohesion_AccessPointAgentAliasPolicyNotBypassed(t *testing.T) {
+	env, _, _ := setupStepUpEnv(t, false)
+	_ = seedNativeAgentConnection(t, env, "conn-backend")
+	_ = seedNativeAgentConnection(t, env, "delegate-conn")
+
+	bobID := auth.CanonicalPrincipalID(apIssuer, "people", "bob")
+	for _, id := range []string{"conn-backend", "delegate-conn"} {
+		aclRaw, _ := json.Marshal(AgentConnectionACL{
+			ConnectionID: id,
+			TenantID:     "tenant-a",
+			Owner:        sharing.Owner{PrincipalID: bobID},
+			Visibility:   sharing.VisibilityTenant,
+		})
+		if _, err := env.store.Put(context.Background(), resources.Record{TenantID: "tenant-a", Kind: KindAgentConnectionACL, ID: id, Spec: aclRaw}, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	env.putAccessPoint(AccessPoint{
+		ID:          "team-ap",
+		CallerKinds: []string{CallerUser, CallerAgent},
+		Agents: []AccessPointAgent{
+			{Name: "aliased-bot", ConnectionRef: "conn-backend"},
+			{Name: "aliased-delegate", ConnectionRef: "delegate-conn"},
+		},
+	})
+
+	asStepUpQuotaUser(env, "bob", []models.IAMRole{models.RoleAdmin}, []string{"eng"}, apAllScopes...)
+	wCreate := env.do(http.MethodPost, "/api/v1/a2a/shared", `{
+		"id":"aliased-parent",
+		"name":"Aliased Parent",
+		"visibility":"tenant",
+		"version":"v1",
+		"spec":{
+			"name":"Aliased Parent",
+			"instructions":"Delegate via alias",
+			"delegate_connection_id":"delegate-conn"
+		}
+	}`)
+	if wCreate.Code != http.StatusCreated {
+		t.Fatalf("create shared agent = %d %s", wCreate.Code, wCreate.Body.String())
+	}
+
+	putTenantAccessPolicy(t, env.store, "tenant-a", accesspolicy.Policy{
+		ID:            "deny-aliased-agent-names",
+		Scope:         accesspolicy.Scope{Kind: accesspolicy.ScopeTenant},
+		Planes:        []string{accesspolicy.PlaneAgent},
+		Mode:          accesspolicy.ModeEnforce,
+		DefaultEffect: accesspolicy.EffectAllow,
+		Rules: []accesspolicy.Rule{
+			{
+				ID:       "deny-direct-alias",
+				Planes:   []string{accesspolicy.PlaneAgent},
+				Effect:   accesspolicy.EffectDeny,
+				Subjects: accesspolicy.SubjectSpec{Any: true},
+				Targets:  accesspolicy.TargetSpec{Agents: []string{"aliased-bot"}},
+			},
+			{
+				ID:       "deny-delegate-alias",
+				Planes:   []string{accesspolicy.PlaneAgent},
+				Effect:   accesspolicy.EffectDeny,
+				Subjects: accesspolicy.SubjectSpec{Any: true},
+				Targets:  accesspolicy.TargetSpec{Agents: []string{"aliased-delegate"}},
+			},
+		},
+	})
+
+	asStepUpQuotaUser(env, "alice", nil, []string{"eng"}, apAllScopes...)
+	wDirect := env.do(http.MethodPost, "/ap/team-ap/agents/aliased-bot/invoke", `{"input":"hi","operation":"query"}`)
+	if wDirect.Code != http.StatusForbidden || !strings.Contains(wDirect.Body.String(), "ACCESS_POLICY_DENIED") {
+		t.Fatalf("expected 403 ACCESS_POLICY_DENIED for direct alias target, got %d body=%s", wDirect.Code, wDirect.Body.String())
+	}
+
+	wShared := env.do(http.MethodPost, "/ap/team-ap/agents/aliased-parent/invoke", `{"input":"hi","operation":"query"}`)
+	if wShared.Code != http.StatusForbidden || !strings.Contains(wShared.Body.String(), "ACCESS_POLICY_DENIED") {
+		t.Fatalf("expected 403 ACCESS_POLICY_DENIED for delegate alias target, got %d body=%s", wShared.Code, wShared.Body.String())
+	}
+}
+
+func TestStepUpCohesion_ManagedDelegationAndMultiStepElevation(t *testing.T) {
+	env, _, _ := setupStepUpEnv(t, false)
+	_ = seedNativeAgentConnection(t, env, "delegate-conn")
+
+	bobID := auth.CanonicalPrincipalID(apIssuer, "people", "bob")
+	aclRaw, _ := json.Marshal(AgentConnectionACL{
+		ConnectionID: "delegate-conn",
+		TenantID:     "tenant-a",
+		Owner:        sharing.Owner{PrincipalID: bobID},
+		Visibility:   sharing.VisibilityTenant,
+	})
+	if _, err := env.store.Put(context.Background(), resources.Record{TenantID: "tenant-a", Kind: KindAgentConnectionACL, ID: "delegate-conn", Spec: aclRaw}, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	env.putAccessPoint(AccessPoint{
+		ID:          "team-ap",
+		CallerKinds: []string{CallerUser, CallerAgent},
+		Agents:      []AccessPointAgent{{Name: "delegate-conn", ConnectionRef: "delegate-conn"}},
+	})
+
+	asStepUpQuotaUser(env, "bob", []models.IAMRole{models.RoleAdmin}, []string{"eng"}, apAllScopes...)
+	wChildCreate := env.do(http.MethodPost, "/api/v1/a2a/shared", `{
+		"id":"child-stepup",
+		"name":"Child StepUp",
+		"visibility":"tenant",
+		"version":"v1",
+		"spec":{
+			"name":"Child StepUp",
+			"instructions":"Child helper",
+			"delegate_connection_id":"delegate-conn"
+		}
+	}`)
+	if wChildCreate.Code != http.StatusCreated {
+		t.Fatalf("create child agent = %d %s", wChildCreate.Code, wChildCreate.Body.String())
+	}
+	var childResp SharedAgentView
+	_ = json.Unmarshal(wChildCreate.Body.Bytes(), &childResp)
+
+	wParentCreate := env.do(http.MethodPost, "/api/v1/a2a/shared", `{
+		"id":"parent-stepup",
+		"name":"Parent StepUp",
+		"visibility":"tenant",
+		"version":"v1",
+		"spec":{
+			"name":"Parent StepUp",
+			"delegation":{
+				"children":[{"agent_id":"child-stepup","digest":`+jsonStringLiteral(childResp.LatestDigest)+`}]
+			}
+		}
+	}`)
+	if wParentCreate.Code != http.StatusCreated {
+		t.Fatalf("create parent agent = %d %s", wParentCreate.Code, wParentCreate.Body.String())
+	}
+
+	putTenantAccessPolicy(t, env.store, "tenant-a", accesspolicy.Policy{
+		ID:            "multi-step-delegation-approval",
+		Scope:         accesspolicy.Scope{Kind: accesspolicy.ScopeTenant},
+		Planes:        []string{accesspolicy.PlaneAgent},
+		Mode:          accesspolicy.ModeEnforce,
+		DefaultEffect: accesspolicy.EffectAllow,
+		Rules: []accesspolicy.Rule{
+			{
+				ID:       "approve-parent",
+				Planes:   []string{accesspolicy.PlaneAgent},
+				Effect:   accesspolicy.EffectRequireApproval,
+				Subjects: accesspolicy.SubjectSpec{Any: true},
+				Targets:  accesspolicy.TargetSpec{Agents: []string{"parent-stepup"}},
+				Approval: &accesspolicy.ApprovalSpec{TTLSeconds: 300, MaxUses: 1},
+			},
+			{
+				ID:       "approve-child",
+				Planes:   []string{accesspolicy.PlaneAgent},
+				Effect:   accesspolicy.EffectRequireApproval,
+				Subjects: accesspolicy.SubjectSpec{Any: true},
+				Targets:  accesspolicy.TargetSpec{Agents: []string{"child-stepup"}},
+				Approval: &accesspolicy.ApprovalSpec{TTLSeconds: 300, MaxUses: 1},
+			},
+		},
+	})
+
+	invokeBody := `{"input":"run hierarchy"}`
+
+	// Step 1: First call challenges for parent-stepup.
+	asStepUpQuotaUser(env, "alice", nil, []string{"eng"}, apAllScopes...)
+	wChall1 := env.do(http.MethodPost, "/ap/team-ap/agents/parent-stepup/invoke", invokeBody)
+	elevParent1 := wChall1.Header().Get(elevationHeaderID)
+	if wChall1.Code != http.StatusForbidden || elevParent1 == "" {
+		t.Fatalf("expected parent APPROVAL_REQUIRED challenge, got %d hdr=%v body=%s", wChall1.Code, wChall1.Header(), wChall1.Body.String())
+	}
+
+	asStepUpQuotaUser(env, "reviewer", []models.IAMRole{models.RoleAdmin}, []string{"sec"})
+	if wApp := env.do(http.MethodPost, "/api/v1/approvals/"+elevParent1+"/approve", `{"reason":"ok"}`); wApp.Code != http.StatusOK {
+		t.Fatalf("approve parent1 = %d %s", wApp.Code, wApp.Body.String())
+	}
+
+	// Step 2: Replaying with ONLY elevParent1 must NOT fail with DELEGATION_DENIED or APPROVAL_INVALID;
+	// it must advance cleanly to child-stepup and issue an APPROVAL_REQUIRED challenge + WWW-Authenticate header!
+	asStepUpQuotaUser(env, "alice", nil, []string{"eng"}, apAllScopes...)
+	wChall2 := env.do(http.MethodPost, "/ap/team-ap/agents/parent-stepup/invoke", invokeBody, elevationHeaderID, elevParent1)
+	elevChild := wChall2.Header().Get(elevationHeaderID)
+	if wChall2.Code != http.StatusForbidden || elevChild == "" || wChall2.Header().Get("WWW-Authenticate") == "" || !strings.Contains(wChall2.Body.String(), "APPROVAL_REQUIRED") {
+		t.Fatalf("expected child APPROVAL_REQUIRED challenge with WWW-Authenticate after parent approval, got %d hdr=%v body=%s", wChall2.Code, wChall2.Header(), wChall2.Body.String())
+	}
+
+	// Now acquire a fresh parent grant and approve BOTH parent2 + child, then pass comma-separated header.
+	wChallParent2 := env.do(http.MethodPost, "/ap/team-ap/agents/parent-stepup/invoke", invokeBody)
+	elevParent2 := wChallParent2.Header().Get(elevationHeaderID)
+	if elevParent2 == "" {
+		t.Fatalf("expected parent2 challenge, got %d %s", wChallParent2.Code, wChallParent2.Body.String())
+	}
+	asStepUpQuotaUser(env, "reviewer", []models.IAMRole{models.RoleAdmin}, []string{"sec"})
+	for _, eid := range []string{elevParent2, elevChild} {
+		if wApp := env.do(http.MethodPost, "/api/v1/approvals/"+eid+"/approve", `{"reason":"ok"}`); wApp.Code != http.StatusOK {
+			t.Fatalf("approve %s = %d %s", eid, wApp.Code, wApp.Body.String())
+		}
+	}
+
+	asStepUpQuotaUser(env, "alice", nil, []string{"eng"}, apAllScopes...)
+	wOK := env.do(http.MethodPost, "/ap/team-ap/agents/parent-stepup/invoke", invokeBody, elevationHeaderID, elevParent2+", "+elevChild)
+	if wOK.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK with comma-separated multi-step elevation grants, got %d body=%s", wOK.Code, wOK.Body.String())
+	}
+}
+
+func jsonStringLiteral(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
+}

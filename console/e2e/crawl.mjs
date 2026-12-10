@@ -24,7 +24,7 @@ const SEED_ROUTES = {
   deployer: [
     '/marketplace', '/memory', '/approvals', '/identity/users', '/skillsplex', '/a2aplex', '/mcplex',
     '/quotaplex/budgets', '/clientplex', '/access-points', '/audit', '/alerts', '/policies', '/hooks',
-    '/runs', '/networking', '/integrations', '/agents', '/fleet', '/platform',
+    '/networking', '/integrations', '/agents', '/fleet', '/platform',
   ],
   norole: ['/overview', '/marketplace', '/memory', '/approvals', '/usage', '/access-points'],
 }

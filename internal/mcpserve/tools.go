@@ -555,7 +555,7 @@ var tools = []tool{
 			"agent_id":         str("Agent ID (agent plane)."),
 			"memory_namespace": str("Memory namespace ID (memory plane)."),
 			"memory_key":       str("Memory entry key (memory plane)."),
-			"memory_action":    str("Memory operation, such as read, write, search, or delete (memory plane)."),
+			"memory_action":    str("Memory operation, such as memory.get, memory.put, memory.list, memory.search, or memory.delete (memory plane)."),
 			"principal":        str("Caller principal ID."),
 			"caller_kind":      strEnum("Caller kind (default user).", "user", "agent", "client"),
 			"groups":           map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Verified caller group IDs."},
@@ -683,7 +683,7 @@ var tools = []tool{
 			}
 			plane := strings.TrimSpace(a.Plane)
 			if plane != "" && !marketplace.ValidPlane(plane) {
-				return nil, fmt.Errorf("plane must be skill, tool, agent, or model")
+				return nil, fmt.Errorf("plane must be skill, tool, agent, model, or memory")
 			}
 			minTier := strings.TrimSpace(a.MinTrustTier)
 			if minTier != "" {
@@ -716,10 +716,10 @@ var tools = []tool{
 	{
 		name:        "marketplace_analytics",
 		title:       "Inspect marketplace analytics",
-		description: "Return authoritative managed usage, success rate, p50/p95 latency, cost, and version deltas for marketplace skills, tools, agents, and model surfaces. Unknown rates, latencies, and partial or mixed-currency costs are omitted, never zero; optional reported_count is strictly advisory.",
+		description: "Return authoritative managed usage, success rate, p50/p95 latency, cost, and version deltas for marketplace skills, tools, agents, model surfaces, and memory namespaces. Unknown rates, latencies, and partial or mixed-currency costs are omitted, never zero; optional reported_count is strictly advisory.",
 		schema: objectSchema(nil, map[string]any{
-			"plane":            strEnum("Filter by asset plane (skill, tool, agent, or model).", marketplacePlaneEnumVals...),
-			"resource_id":      str("Filter to a specific skill, tool connection, agent, or model surface ID."),
+			"plane":            strEnum("Filter by asset plane (skill, tool, agent, model, or memory).", marketplacePlaneEnumVals...),
+			"resource_id":      str("Filter to a specific skill, tool connection, agent, model surface, or memory namespace ID."),
 			"since":            str("Start of the window: a duration such as 24h or 7d, or an RFC 3339 time."),
 			"until":            str("End of the window (exclusive): a duration such as 1h or an RFC 3339 time."),
 			"include_reported": boolProp("Include separate advisory reported_count alongside authoritative managed metrics."),
@@ -739,7 +739,7 @@ var tools = []tool{
 			}
 			plane := strings.TrimSpace(a.Plane)
 			if plane != "" && !marketplace.ValidPlane(plane) {
-				return nil, fmt.Errorf("plane must be skill, tool, agent, or model")
+				return nil, fmt.Errorf("plane must be skill, tool, agent, model, or memory")
 			}
 			if a.Limit < 0 || a.Limit > marketplace.MaxLimit {
 				return nil, fmt.Errorf("limit must be between 1 and %d", marketplace.MaxLimit)

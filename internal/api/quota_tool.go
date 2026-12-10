@@ -471,6 +471,9 @@ func (h *ConnectedHandler) evaluateMCPPrimitiveAccessPolicy(ctx context.Context,
 		if dec.Decision == accesspolicy.DecisionRequireApproval {
 			telemetry.Metrics().RecordAccessPolicy(ctx, accesspolicy.PlaneTool, accesspolicy.ModeEnforce, "require_approval")
 			canonURI := capability.ForTool(tenant, connection.ID).WithSubresource(req.Method).String()
+			if canonURI == "" {
+				canonURI = capability.ForTool(tenant, connection.ID).String()
+			}
 			_, ch, stepErr := h.resolveStepUpApproval(ctx, r, tenant, accesspolicy.PlaneTool, connection.ID, req.Method, canonURI, primitiveAccessPolicyArgs(req), dec, usage)
 			if stepErr == nil {
 				if enforceEvaluated > 0 {

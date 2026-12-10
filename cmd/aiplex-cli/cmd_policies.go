@@ -729,7 +729,7 @@ func bindDryRunFlags(
 	fl.StringVar(agentID, "agent", "", "Agent ID (agent plane)")
 	fl.StringVar(memoryNamespace, "memory-namespace", "", "Memory namespace ID (memory plane)")
 	fl.StringVar(memoryKey, "memory-key", "", "Memory entry key (memory plane)")
-	fl.StringVar(memoryAction, "memory-action", "", "Memory operation, e.g. read, write, search, or delete (memory plane)")
+	fl.StringVar(memoryAction, "memory-action", "", "Memory operation, e.g. memory.get, memory.put, memory.list, memory.search, or memory.delete (memory plane)")
 	fl.StringVar(accessPoint, "access-point", "", "Access point ID")
 	fl.StringVar(principal, "principal", "", "Caller principal ID")
 	fl.StringVar(callerKind, "caller-kind", "user", "Caller kind: user, agent, or client")

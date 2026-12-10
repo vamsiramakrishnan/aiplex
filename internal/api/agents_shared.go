@@ -2423,7 +2423,7 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 		}
 		connFacts := accesspolicy.AgentFacts{
 			ID:       connID,
-			Name:     connID,
+			Name:     exposedName,
 			TenantID: tenant,
 			Protocol: string(delegateConn.Provider),
 			Trust:    *accessPolicyTrustFacts(connSum),
@@ -2713,7 +2713,7 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 		if ver.Spec.Delegation != nil {
 			childBuf := newBufferedResponseWriter()
 			var delegationErr error
-			children, outputText, rootRequestID, delegationErr = h.invokeDelegateChildren(childBuf, r.WithContext(childDispatchCtx), tenant, caller, shared, ver, effectiveAP, effectiveCall, parentReqID, parentAttemptID, inPayload.Input, rawBody)
+			children, outputText, rootRequestID, delegationErr = h.invokeDelegateChildren(childBuf, r.WithContext(childDispatchCtx), tenant, caller, shared, ver, effectiveAP, effectiveCall, parentReqID, parentAttemptID, inPayload.Input, approvalArgs)
 			status := childBuf.statusCode()
 			if delegationErr != nil {
 				childFailed, childFailStatus, childFailHeaders, childFailBody = true, status, childBuf.Header(), childBuf.body.Bytes()
@@ -2950,7 +2950,7 @@ func (h *ConnectedHandler) prepareSharedAgentQuotaLease(
 			}
 			connFacts := accesspolicy.AgentFacts{
 				ID:       connID,
-				Name:     connID,
+				Name:     exposedName,
 				TenantID: tenant,
 				Protocol: connMeta.Provider,
 				Trust:    *accessPolicyTrustFacts(connSum),

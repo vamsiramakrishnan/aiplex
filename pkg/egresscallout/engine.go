@@ -2601,7 +2601,7 @@ func (e *Engine) evaluateSettleResponseHook(ctx context.Context, res *Reservatio
 		sh.code = "HOOK_DENIED"
 		sh.message = "egress response refused by content hook"
 	}
-	if e.opts.ResponseHookEvaluator == nil || (res.ResponseHookDecision != "" && res.ResponseHookDecision != "error") {
+	if e.opts.ResponseHookEvaluator == nil || (res.ResponseHookDecision != "" && res.ResponseHookDecision != "error" && res.ResponseHookDecision != "transform") {
 		return sh
 	}
 	ho, herr := e.opts.ResponseHookEvaluator(ctx, *res, req)

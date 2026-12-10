@@ -23,7 +23,6 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/pkg/accesspolicy"
 	"github.com/vamsiramakrishnan/aiplex/pkg/budgets"
-	"github.com/vamsiramakrishnan/aiplex/pkg/capability"
 	"github.com/vamsiramakrishnan/aiplex/pkg/contracts"
 	"github.com/vamsiramakrishnan/aiplex/pkg/egresscallout"
 	"github.com/vamsiramakrishnan/aiplex/pkg/errorcode"
@@ -492,7 +491,7 @@ func (h *EgressCalloutHandler) evaluateEgressStepUp(
 	if resID == "" {
 		resID = "egress"
 	}
-	canonURI := capability.ForModel(id.TenantID, resID).WithSubresource(target.Model).String()
+	canonURI := modelCapabilityURI(id.TenantID, resID, target.Model)
 	argsBytes := marshalModelApprovalArgs(surfaceID, target.Model, target.Operation, modelAlias, req.Body)
 	reqForElev := state.r
 	if apID != "" && accessPointCallFrom(reqForElev.Context()) == nil {
