@@ -14,11 +14,12 @@ import ShortId from '../components/ShortId'
 
 /** The resource kinds and action verbs the server records (pkg/audit ClassifyMutation); the filter matches them exactly. */
 export const RESOURCE_KINDS = [
-  'access_point', 'agent', 'agent_connection', 'agent_identity', 'alert_webhook', 'budget', 'client_destination',
-  'client_registration', 'delegation', 'deployment_intent', 'deployment_plan', 'deployment_provider', 'envoylite_bundle',
-  'execution_run', 'hook_policy', 'instance', 'llm_provider', 'llm_route', 'mdm_bundle', 'model_price', 'model_surface',
-  'network_profile', 'quota_loan', 'quota_policy', 'quota_reconciliation', 'role_binding', 'tenant', 'tool_connection',
-  'user_identity_provider',
+  'access_point', 'access_policy', 'agent', 'agent_connection', 'agent_identity', 'alert_webhook', 'budget',
+  'client_destination', 'client_registration', 'delegation', 'deployment_intent', 'deployment_plan',
+  'deployment_provider', 'elevation_request', 'envoylite_bundle', 'execution_run', 'hook_policy', 'instance',
+  'llm_provider', 'llm_route', 'mdm_bundle', 'memory_namespace', 'model_price', 'model_surface', 'network_profile',
+  'quota_loan', 'quota_policy', 'quota_reconciliation', 'role_binding', 'shared_agent', 'skill', 'tenant',
+  'tool_connection', 'user_identity_provider', 'workspace_attestation',
 ]
 export const ACTIONS = [
   'create', 'upsert', 'update', 'delete', 'test', 'verify', 'plan', 'preview', 'validate', 'render', 'import',

@@ -2571,6 +2571,9 @@ class EgressEvaluateResponse:
     observed_model: str | None = None
     observed_provider: str | None = None
     usage_unknown_hint: bool | None = None
+    transformed_body: Any = None
+    elevation_id: str | None = None
+    www_authenticate: str | None = None
     raw: dict[str, Any] = _raw_field()
 
     @classmethod
@@ -2590,6 +2593,9 @@ class EgressEvaluateResponse:
             observed_model=_opt_str(d, "observed_model"),
             observed_provider=_opt_str(d, "observed_provider"),
             usage_unknown_hint=_opt_bool(d, "usage_unknown_hint"),
+            transformed_body=d.get("transformed_body"),
+            elevation_id=_opt_str(d, "elevation_id"),
+            www_authenticate=_opt_str(d, "www_authenticate"),
             raw=dict(d),
         )
 
@@ -2602,6 +2608,7 @@ class EgressSettleRequest:
     latency_ms: int | None = None
     response_content_type: str | None = None
     response_body: Any = None
+    response_text: str | None = None
     observed_usage: dict[str, Any] | None = None
 
     def to_wire(self) -> dict[str, Any]:
@@ -2617,6 +2624,8 @@ class EgressSettleRequest:
             out["response_content_type"] = self.response_content_type
         if self.response_body is not None:
             out["response_body"] = _serialize_wire_value(self.response_body)
+        if self.response_text is not None:
+            out["response_text"] = self.response_text
         if self.observed_usage is not None:
             out["observed_usage"] = _serialize_wire_value(self.observed_usage)
         return out
@@ -2625,11 +2634,14 @@ class EgressSettleRequest:
 @dataclass(frozen=True)
 class EgressSettleResponse:
     settled: bool | None = None
+    decision: str | None = None
     ledger_record_id: str | None = None
     hook_decision: str | None = None
     unknown_exposure: bool | None = None
     code: str | None = None
     message: str | None = None
+    transformed_body: Any = None
+    transformed_text: str | None = None
     raw: dict[str, Any] = _raw_field()
 
     @classmethod
@@ -2637,11 +2649,14 @@ class EgressSettleResponse:
         d = _expect_dict(data, "egress_settle_response")
         return cls(
             settled=_opt_bool(d, "settled"),
+            decision=_opt_str(d, "decision"),
             ledger_record_id=_opt_str(d, "ledger_record_id"),
             hook_decision=_opt_str(d, "hook_decision"),
             unknown_exposure=_opt_bool(d, "unknown_exposure"),
             code=_opt_str(d, "code"),
             message=_opt_str(d, "message"),
+            transformed_body=d.get("transformed_body"),
+            transformed_text=_opt_str(d, "transformed_text"),
             raw=dict(d),
         )
 

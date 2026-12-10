@@ -411,4 +411,51 @@ describe("Wave 4 parity clients", () => {
     const taskRes = await client.sendA2aTask("ap1", "ag1", { message: "hello" });
     expect((taskRes.result as Record<string, unknown>)["id"]).toBe("task-1");
   });
+
+  it("supports Unit 3 egress transformed bodies, SSE response_text, and RFC 9470 step-up fields", async () => {
+    const { api, client } = await setup();
+    api.route("POST", "/api/v1/egress/evaluate", {
+      json: {
+        decision: "require_approval",
+        code: "APPROVAL_REQUIRED",
+        elevation_id: "elv-ts-1",
+        www_authenticate: 'Bearer error="insufficient_user_authentication", elevation_id="elv-ts-1"',
+        transformed_body: { messages: [{ role: "user", content: "[REDACTED]" }] },
+      },
+    });
+    api.route("POST", "/api/v1/egress/settle", {
+      json: {
+        settled: true,
+        decision: "deny",
+        hook_decision: "deny",
+        transformed_text: 'data: {"delta":"[REDACTED]"}\n\n',
+        transformed_body: { output: "redacted" },
+      },
+    });
+
+    const evalRes = await client.evaluateEgress({
+      proxy_id: "swp-1",
+      destination_host: "api.openai.com",
+      destination_path: "/v1/chat/completions",
+      method: "POST",
+      wire_format: "openai-chat",
+      body: { model: "gpt-4o" },
+    });
+    expect(evalRes.decision).toBe("require_approval");
+    expect(evalRes.elevation_id).toBe("elv-ts-1");
+    expect(evalRes.www_authenticate).toContain("elv-ts-1");
+    expect(evalRes.transformed_body).toEqual({ messages: [{ role: "user", content: "[REDACTED]" }] });
+
+    const settleRes = await client.settleEgress({
+      reservation_id: "res-ts-1",
+      http_status: 200,
+      response_content_type: "text/event-stream",
+      response_text: 'data: {"delta":"secret"}\n\n',
+    });
+    const settleReq = api.requests.find((r) => r.path === "/api/v1/egress/settle")!;
+    expect((settleReq.body as Record<string, unknown>)["response_text"]).toBe('data: {"delta":"secret"}\n\n');
+    expect(settleRes.decision).toBe("deny");
+    expect(settleRes.transformed_text).toBe('data: {"delta":"[REDACTED]"}\n\n');
+    expect(settleRes.transformed_body).toEqual({ output: "redacted" });
+  });
 });

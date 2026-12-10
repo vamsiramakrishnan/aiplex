@@ -445,6 +445,7 @@ func policiesExplainCmd() *cobra.Command {
 	var (
 		plane, model, alias, nativeModel, provider, protocol, operation, surface string
 		toolName, connID, skillID, agentID, accessPoint, principal, callerKind   string
+		memoryNamespace, memoryKey, memoryAction                                 string
 		groupProvider, rawArgs, candidateFile                                    string
 		groups, labels                                                           []string
 	)
@@ -461,6 +462,7 @@ func policiesExplainCmd() *cobra.Command {
 				plane: plane, model: model, alias: alias, nativeModel: nativeModel,
 				provider: provider, protocol: protocol, operation: operation, surface: surface,
 				labels: labels, toolName: toolName, connID: connID, skillID: skillID, agentID: agentID,
+				memoryNamespace: memoryNamespace, memoryKey: memoryKey, memoryAction: memoryAction,
 				accessPoint: accessPoint, principal: principal, callerKind: callerKind,
 				groups: groups, groupProvider: groupProvider, rawArgs: rawArgs,
 			})
@@ -505,7 +507,7 @@ func policiesExplainCmd() *cobra.Command {
 			return nil
 		},
 	}
-	bindDryRunFlags(cmd, &plane, &model, &alias, &nativeModel, &provider, &protocol, &operation, &surface, &toolName, &connID, &skillID, &agentID, &accessPoint, &principal, &callerKind, &groupProvider, &rawArgs, &groups, &labels)
+	bindDryRunFlags(cmd, &plane, &model, &alias, &nativeModel, &provider, &protocol, &operation, &surface, &toolName, &connID, &skillID, &agentID, &memoryNamespace, &memoryKey, &memoryAction, &accessPoint, &principal, &callerKind, &groupProvider, &rawArgs, &groups, &labels)
 	cmd.Flags().StringVar(&candidateFile, "candidate", "", "Optional unsaved YAML/JSON candidate policy file")
 	return cmd
 }
@@ -636,6 +638,7 @@ func policiesTestCmd() *cobra.Command {
 	var (
 		plane, model, alias, nativeModel, provider, protocol, operation, surface string
 		toolName, connID, skillID, agentID, accessPoint, principal, callerKind   string
+		memoryNamespace, memoryKey, memoryAction                                 string
 		groupProvider, rawArgs, policyFile                                       string
 		groups, labels                                                           []string
 	)
@@ -652,6 +655,7 @@ func policiesTestCmd() *cobra.Command {
 				plane: plane, model: model, alias: alias, nativeModel: nativeModel,
 				provider: provider, protocol: protocol, operation: operation, surface: surface,
 				labels: labels, toolName: toolName, connID: connID, skillID: skillID, agentID: agentID,
+				memoryNamespace: memoryNamespace, memoryKey: memoryKey, memoryAction: memoryAction,
 				accessPoint: accessPoint, principal: principal, callerKind: callerKind,
 				groups: groups, groupProvider: groupProvider, rawArgs: rawArgs,
 			})
@@ -690,7 +694,7 @@ func policiesTestCmd() *cobra.Command {
 			return nil
 		},
 	}
-	bindDryRunFlags(cmd, &plane, &model, &alias, &nativeModel, &provider, &protocol, &operation, &surface, &toolName, &connID, &skillID, &agentID, &accessPoint, &principal, &callerKind, &groupProvider, &rawArgs, &groups, &labels)
+	bindDryRunFlags(cmd, &plane, &model, &alias, &nativeModel, &provider, &protocol, &operation, &surface, &toolName, &connID, &skillID, &agentID, &memoryNamespace, &memoryKey, &memoryAction, &accessPoint, &principal, &callerKind, &groupProvider, &rawArgs, &groups, &labels)
 	cmd.Flags().StringVarP(&policyFile, "file", "f", "", "Optional unsaved YAML/JSON policy file to evaluate instead of saved policy")
 	return cmd
 }
@@ -698,6 +702,7 @@ func policiesTestCmd() *cobra.Command {
 type dryRunOpts struct {
 	plane, model, alias, nativeModel, provider, protocol, operation, surface string
 	toolName, connID, skillID, agentID, accessPoint, principal, callerKind   string
+	memoryNamespace, memoryKey, memoryAction                                 string
 	groupProvider, rawArgs                                                   string
 	groups, labels                                                           []string
 }
@@ -705,7 +710,7 @@ type dryRunOpts struct {
 func bindDryRunFlags(
 	cmd *cobra.Command,
 	plane, model, alias, nativeModel, provider, protocol, operation, surface *string,
-	toolName, connID, skillID, agentID, accessPoint, principal, callerKind, groupProvider, rawArgs *string,
+	toolName, connID, skillID, agentID, memoryNamespace, memoryKey, memoryAction, accessPoint, principal, callerKind, groupProvider, rawArgs *string,
 	groups, labels *[]string,
 ) {
 	fl := cmd.Flags()
@@ -722,6 +727,9 @@ func bindDryRunFlags(
 	fl.StringVar(connID, "connection", "", "MCP tool connection ID (tool plane)")
 	fl.StringVar(skillID, "skill", "", "Skill ID (skill plane)")
 	fl.StringVar(agentID, "agent", "", "Agent ID (agent plane)")
+	fl.StringVar(memoryNamespace, "memory-namespace", "", "Memory namespace ID (memory plane)")
+	fl.StringVar(memoryKey, "memory-key", "", "Memory entry key (memory plane)")
+	fl.StringVar(memoryAction, "memory-action", "", "Memory operation, e.g. read, write, search, or delete (memory plane)")
 	fl.StringVar(accessPoint, "access-point", "", "Access point ID")
 	fl.StringVar(principal, "principal", "", "Caller principal ID")
 	fl.StringVar(callerKind, "caller-kind", "user", "Caller kind: user, agent, or client")
@@ -805,6 +813,11 @@ func buildDryRunInput(ctx context.Context, c *aiplex.Client, o dryRunOpts) (acce
 			ID:       o.agentID,
 			Name:     o.agentID,
 			Protocol: o.protocol,
+		},
+		Memory: accesspolicy.MemoryFacts{
+			Namespace: o.memoryNamespace,
+			Key:       o.memoryKey,
+			Operation: o.memoryAction,
 		},
 		Args: argsJSON,
 	}, ms, nil

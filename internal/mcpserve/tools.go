@@ -520,7 +520,7 @@ var tools = []tool{
 	},
 	{
 		name: "list_access_policies", title: "List access policies",
-		description: "List the tenant's saved access policies (models, tools, skills, and agents) with scopes, enforcement modes, rules, and revisions. Operator role required on the API.",
+		description: "List the tenant's saved access policies (models, tools, skills, agents, and memory namespaces) with scopes, enforcement modes, rules, and revisions. Operator role required on the API.",
 		schema:      objectSchema(nil, map[string]any{}),
 		run: func(ctx context.Context, s *Server, args json.RawMessage) (any, error) {
 			var empty struct{}
@@ -539,43 +539,49 @@ var tools = []tool{
 	},
 	{
 		name: "explain_access_policy", title: "Explain access policy decision",
-		description: "Dry-run the full hierarchical access-policy stack against synthetic caller, group, model/tool/skill/agent, and access-point facts without mutating state or ledger records. Operator role required on the API.",
+		description: "Dry-run the full hierarchical access-policy stack against synthetic caller, group, model/tool/skill/agent/memory, and access-point facts without mutating state or ledger records. Operator role required on the API.",
 		schema: objectSchema(nil, map[string]any{
-			"plane":         strEnum("Target plane (default model).", "model", "tool", "skill", "agent"),
-			"access_point":  str("Access point ID."),
-			"model":         str("Canonical model ID."),
-			"alias":         str("Access-point model alias (defaults to model if omitted)."),
-			"native_model":  str("Upstream surface native model name."),
-			"provider":      str("Provider ID."),
-			"protocol":      str("Wire protocol."),
-			"surface_id":    str("Model surface ID."),
-			"connection_id": str("MCP tool connection ID (tool plane)."),
-			"tool_name":     str("MCP tool name (tool plane)."),
-			"skill_id":      str("Shared skill ID (skill plane)."),
-			"agent_id":      str("Agent ID (agent plane)."),
-			"principal":     str("Caller principal ID."),
-			"caller_kind":   strEnum("Caller kind (default user).", "user", "agent", "client"),
-			"groups":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Verified caller group IDs."},
-			"group_source":  str("Optional group source ID qualifying groups."),
+			"plane":            strEnum("Target plane (default model).", "model", "tool", "skill", "agent", "memory"),
+			"access_point":     str("Access point ID."),
+			"model":            str("Canonical model ID."),
+			"alias":            str("Access-point model alias (defaults to model if omitted)."),
+			"native_model":     str("Upstream surface native model name."),
+			"provider":         str("Provider ID."),
+			"protocol":         str("Wire protocol."),
+			"surface_id":       str("Model surface ID."),
+			"connection_id":    str("MCP tool connection ID (tool plane)."),
+			"tool_name":        str("MCP tool name (tool plane)."),
+			"skill_id":         str("Shared skill ID (skill plane)."),
+			"agent_id":         str("Agent ID (agent plane)."),
+			"memory_namespace": str("Memory namespace ID (memory plane)."),
+			"memory_key":       str("Memory entry key (memory plane)."),
+			"memory_action":    str("Memory operation, such as read, write, search, or delete (memory plane)."),
+			"principal":        str("Caller principal ID."),
+			"caller_kind":      strEnum("Caller kind (default user).", "user", "agent", "client"),
+			"groups":           map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Verified caller group IDs."},
+			"group_source":     str("Optional group source ID qualifying groups."),
 		}),
 		run: func(ctx context.Context, s *Server, args json.RawMessage) (any, error) {
 			var a struct {
-				Plane        string   `json:"plane"`
-				AccessPoint  string   `json:"access_point"`
-				Model        string   `json:"model"`
-				Alias        string   `json:"alias"`
-				NativeModel  string   `json:"native_model"`
-				Provider     string   `json:"provider"`
-				Protocol     string   `json:"protocol"`
-				SurfaceID    string   `json:"surface_id"`
-				ConnectionID string   `json:"connection_id"`
-				ToolName     string   `json:"tool_name"`
-				SkillID      string   `json:"skill_id"`
-				AgentID      string   `json:"agent_id"`
-				Principal    string   `json:"principal"`
-				CallerKind   string   `json:"caller_kind"`
-				Groups       []string `json:"groups"`
-				GroupSource  string   `json:"group_source"`
+				Plane           string   `json:"plane"`
+				AccessPoint     string   `json:"access_point"`
+				Model           string   `json:"model"`
+				Alias           string   `json:"alias"`
+				NativeModel     string   `json:"native_model"`
+				Provider        string   `json:"provider"`
+				Protocol        string   `json:"protocol"`
+				SurfaceID       string   `json:"surface_id"`
+				ConnectionID    string   `json:"connection_id"`
+				ToolName        string   `json:"tool_name"`
+				SkillID         string   `json:"skill_id"`
+				AgentID         string   `json:"agent_id"`
+				MemoryNamespace string   `json:"memory_namespace"`
+				MemoryKey       string   `json:"memory_key"`
+				MemoryAction    string   `json:"memory_action"`
+				Principal       string   `json:"principal"`
+				CallerKind      string   `json:"caller_kind"`
+				Groups          []string `json:"groups"`
+				GroupSource     string   `json:"group_source"`
 			}
 			if err := decodeArgs(args, &a); err != nil {
 				return nil, err
@@ -638,6 +644,11 @@ var tools = []tool{
 						Name:     a.AgentID,
 						Protocol: a.Protocol,
 					},
+					Memory: accesspolicy.MemoryFacts{
+						Namespace: a.MemoryNamespace,
+						Key:       a.MemoryKey,
+						Operation: a.MemoryAction,
+					},
 				},
 			})
 		},
@@ -645,9 +656,9 @@ var tools = []tool{
 	{
 		name:        "search_marketplace",
 		title:       "Search marketplace",
-		description: "Search the tenant-scoped marketplace catalog across shared skills, tool connections, agents, and model surfaces (sanitized, sharing-authorized, and policy-filtered). Unknown trust scores, sample counts, and distinct groups are omitted, never zero.",
+		description: "Search the tenant-scoped marketplace catalog across shared skills, tool connections, agents, model surfaces, and memory namespaces (sanitized, sharing-authorized, and policy-filtered). Unknown trust scores, sample counts, and distinct groups are omitted, never zero.",
 		schema: objectSchema(nil, map[string]any{
-			"plane":              strEnum("Filter by asset plane (skill, tool, agent, or model).", marketplacePlaneEnumVals...),
+			"plane":              strEnum("Filter by asset plane (skill, tool, agent, model, or memory).", marketplacePlaneEnumVals...),
 			"query":              str("Substring search across ID, name, description, and capabilities."),
 			"tag":                str("Filter by metadata tag (key=value, key:value, or tag key)."),
 			"min_trust_tier":     strEnum("Only assets meeting at least this trust tier.", trustTierEnumVals...),

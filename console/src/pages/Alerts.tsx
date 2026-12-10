@@ -136,6 +136,10 @@ export default function Alerts() {
     'budget.exhausted',
     'quota.unknown_exposure',
     'policy.denial',
+    'trust.quarantined',
+    'tool.schema_drift',
+    'approval.required',
+    'approval.decided',
   ]
   const webhooks = webhooksQuery.data ?? []
 
@@ -143,13 +147,11 @@ export default function Alerts() {
     <Page>
       <PageHeader
         title="Alerts"
-        description="Webhooks for QuotaPlex budget and policy alerts."
+        description="Webhooks for budget, policy denial, trust quarantine, tool schema drift, and step-up approval events."
         actions={
           <Button variant="primary" disabledReason={access.reason('admin')} onClick={() => { setEditing(null); setForm(EMPTY_FORM); setShowForm(true) }}>Add webhook</Button>
         }
       />
-
-      <Notice tone="warning" role="note">Nothing sends these events yet: only Send test ping delivers.</Notice>
 
       {showForm && (
         <Section title={editing ? `Edit webhook ${editing.id}` : 'New webhook'}>

@@ -49,11 +49,17 @@ beforeEach(() => {
 })
 
 describe('Alerts', () => {
-  it('says nothing sends the events yet', async () => {
+  it('omits the stale non-delivery notice and offers all 10 fallback event types', async () => {
     vi.mocked(alertsApi.listAlertWebhooks).mockResolvedValue([])
+    vi.mocked(alertsApi.listAlertEventTypes).mockRejectedValue(new Error('unavailable'))
     mount(<Alerts />)
-    expect(await screen.findByText(/Nothing sends these events yet/)).toBeInTheDocument()
+    expect(await screen.findByText(/No alert webhooks yet/)).toBeInTheDocument()
+    expect(screen.queryByText(/Nothing sends these events yet/)).not.toBeInTheDocument()
     expect(screen.queryByText(/budgets approach exhaustion/)).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Add webhook' }))
+    for (const ev of ['trust.quarantined', 'tool.schema_drift', 'approval.required', 'approval.decided']) {
+      expect(screen.getByLabelText(ev)).toBeInTheDocument()
+    }
   })
 
   it('shows a load error without the empty state', async () => {
@@ -225,5 +231,22 @@ describe('Platform', () => {
     expect(screen.queryByText(/Litestream/)).not.toBeInTheDocument()
     expect(screen.getByText(/not yet validated against live instances/)).toBeInTheDocument()
     expect(screen.getByText(/the audit log stays in memory/)).toBeInTheDocument()
+  })
+
+  it('shows not_checked otel and iap probes as receiver only and off instead of degraded', async () => {
+    vi.mocked(integrationsApi.getPlatformPosture).mockResolvedValue({
+      posture: { storage_backend: 'sqlite', iap_enabled: false, otel_traces_exported: false, otel_metrics_exported: false, otel_logs_exported: false, development_mode: false },
+      tenancy_mode: 'single', enabled_modules: [], iap_audience_hint: '', public_url: '', license: 'Apache-2.0',
+      probes: [
+        { name: 'storage', healthy: true, status: 'healthy', detail: 'sqlite' },
+        { name: 'otel', healthy: false, status: 'not_checked', detail: 'otlp receiver only (connectivity not probed)' },
+        { name: 'iap', healthy: false, status: 'not_checked', detail: 'disabled (edge assertion not probed)' },
+      ],
+    } as never)
+    mount(<Platform />)
+    expect(await screen.findByText('receiver only')).toBeInTheDocument()
+    expect(screen.getByText('off')).toBeInTheDocument()
+    expect(screen.getByText('ready')).toBeInTheDocument()
+    expect(screen.queryByText('degraded')).not.toBeInTheDocument()
   })
 })
