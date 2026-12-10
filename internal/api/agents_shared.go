@@ -1467,7 +1467,23 @@ func (h *ConnectedHandler) ClearSharedAgentQuarantine(w http.ResponseWriter, r *
 	JSON(w, http.StatusOK, map[string]any{"quarantine": q, "trust": sum})
 }
 
-func (h *ConnectedHandler) checkAgentTrustAndRules(
+func sharedAgentAccessPolicyFacts(shared *agentplex.SharedAgent, sum trust.Summary) accesspolicy.AgentFacts {
+	name := shared.Name
+	if name == "" {
+		name = shared.ID
+	}
+	return accesspolicy.AgentFacts{
+		ID:         shared.ID,
+		Name:       name,
+		Owner:      shared.Owner.PrincipalID,
+		TenantID:   shared.TenantID,
+		Visibility: string(shared.Visibility),
+		Protocol:   "agentplex",
+		Trust:      *accessPolicyTrustFacts(sum),
+	}
+}
+
+func (h *ConnectedHandler) checkAgentTrustAndLocalRules(
 	ctx context.Context,
 	caller sharing.Caller,
 	agentName string,
@@ -1531,6 +1547,23 @@ func (h *ConnectedHandler) checkAgentTrustAndRules(
 			}
 			return false, dec.RuleID, dec.Class, msg
 		}
+	}
+	return true, "", "", ""
+}
+
+func (h *ConnectedHandler) checkAgentTrustAndRules(
+	ctx context.Context,
+	caller sharing.Caller,
+	agentName string,
+	connLabel string,
+	version string,
+	digest string,
+	sum trust.Summary,
+	rawArgs []byte,
+	ap *AccessPoint,
+) (allowed bool, ruleID, errClass, message string) {
+	if ok, ruleID, errClass, msg := h.checkAgentTrustAndLocalRules(ctx, caller, agentName, connLabel, version, digest, sum, rawArgs, ap); !ok {
+		return false, ruleID, errClass, msg
 	}
 	agentID := agentName
 	proto := ""
@@ -2202,6 +2235,7 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 	if effectiveCall != nil {
 		r = r.WithContext(withAccessPointCall(r.Context(), effectiveCall))
 	}
+	r = r.WithContext(withStepUpScope(r.Context()))
 
 	if ver.Spec.Delegation != nil {
 		if effectiveCall == nil || effectiveCall.admission == nil {
@@ -2240,6 +2274,8 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 		defer cancel()
 	}
 	delegateForwardBody := rawBody
+	var delegateOp string
+	var delegateConn cloudagents.Connection
 	if ver.Spec.DelegateConnectionID != "" {
 		connID := ver.Spec.DelegateConnectionID
 		if effectiveAP != nil {
@@ -2260,6 +2296,7 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 			writeAgentPlexError(w, r, gErr)
 			return
 		}
+		delegateConn = conn
 		if inPayload.Operation != strings.TrimSpace(inPayload.Operation) {
 			Error(w, r, http.StatusBadRequest, "INVALID_INVOCATION", "operation must not contain leading or trailing whitespace")
 			return
@@ -2272,6 +2309,7 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 				op = ops[0]
 			}
 		}
+		delegateOp = op
 		payloadBytes := inPayload.Payload
 		if len(bytes.TrimSpace(payloadBytes)) == 0 {
 			var pErr error
@@ -2292,7 +2330,7 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 		delegateForwardBody = synthesized
 	}
 
-	allowed, _, errClass, denyMsg := h.checkAgentTrustAndRules(
+	allowed, _, errClass, denyMsg := h.checkAgentTrustAndLocalRules(
 		r.Context(),
 		caller,
 		shared.ID,
@@ -2309,7 +2347,7 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 		return
 	}
 	if ver.Spec.DelegateConnectionID != "" && !bytes.Equal(rawBody, delegateForwardBody) {
-		rawAllowed, _, rawErrClass, rawDenyMsg := h.checkAgentTrustAndRules(
+		rawAllowed, _, rawErrClass, rawDenyMsg := h.checkAgentTrustAndLocalRules(
 			r.Context(),
 			caller,
 			shared.ID,
@@ -2326,7 +2364,24 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 			return
 		}
 	}
+	approvalArgs := sharedAgentAccessPolicyArgs(rawBody, delegateForwardBody)
+	sharedApprovedID, _, polErr := h.evaluateAgentAccessPolicyWithStepUp(
+		r.Context(),
+		r,
+		tenant,
+		caller,
+		sharedAgentAccessPolicyFacts(shared, preTrust),
+		"invoke",
+		approvalArgs,
+		effectiveAP,
+		nil,
+	)
+	if polErr != nil {
+		writeQuotaFailure(w, r, polErr)
+		return
+	}
 
+	var delegateApprovedID string
 	// Enforce delegate connection allowlist, quarantine/trust/CEL rules, and caller authz BEFORE opening parentUsage (F-09, F-03).
 	if ver.Spec.DelegateConnectionID != "" {
 		connID := ver.Spec.DelegateConnectionID
@@ -2350,7 +2405,7 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 			writeAgentPlexError(w, r, tErr)
 			return
 		}
-		connAllowed, _, connErrClass, connDenyMsg := h.checkAgentTrustAndRules(
+		connAllowed, _, connErrClass, connDenyMsg := h.checkAgentTrustAndLocalRules(
 			r.Context(),
 			caller,
 			exposedName,
@@ -2364,6 +2419,29 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 		if !connAllowed {
 			status, code := trustOrAccessPolicyHTTPError(connErrClass)
 			Error(w, r, status, code, connDenyMsg)
+			return
+		}
+		connFacts := accesspolicy.AgentFacts{
+			ID:       connID,
+			Name:     connID,
+			TenantID: tenant,
+			Protocol: string(delegateConn.Provider),
+			Trust:    *accessPolicyTrustFacts(connSum),
+		}
+		var connPolErr *execution.StatusError
+		delegateApprovedID, _, connPolErr = h.evaluateAgentAccessPolicyWithStepUp(
+			r.Context(),
+			r,
+			tenant,
+			caller,
+			connFacts,
+			delegateOp,
+			delegateForwardBody,
+			effectiveAP,
+			nil,
+		)
+		if connPolErr != nil {
+			writeQuotaFailure(w, r, connPolErr)
 			return
 		}
 		allowedConn, cErr := h.authorizeDelegateConnection(r.Context(), caller, connID)
@@ -2384,6 +2462,7 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 		ver          *skillsplex.SkillVersion
 		recordedName string
 		minTier      string
+		approvedID   string
 	}
 	var resolvedSkills []resolvedSkillUse
 	var ownerCaller sharing.Caller
@@ -2428,10 +2507,15 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 					effectiveMinSkillTier = effectiveAP.MinSkillTrustTier
 				}
 			}
-			skAllowed, _, skErrClass, skDenyMsg := h.checkSkillTrustAndRules(r.Context(), caller, sk, skVer, skSum, effectiveMinSkillTier, effectiveAP)
+			skAllowed, _, skErrClass, skDenyMsg := h.checkSkillTrustAndLocalRules(r.Context(), caller, sk, skVer, skSum, effectiveMinSkillTier, effectiveAP)
 			if !skAllowed {
 				status, code := trustOrAccessPolicyHTTPError(skErrClass)
 				Error(w, r, status, code, skDenyMsg)
+				return
+			}
+			skApprovedID, _, skPolErr := h.evaluateSkillAccessPolicyWithStepUp(r.Context(), r, tenant, caller, skillAccessPolicyFacts(sk, skSum), skVer.Version, skVer.Digest, "skills/bundle", effectiveAP, nil)
+			if skPolErr != nil {
+				writeQuotaFailure(w, r, skPolErr)
 				return
 			}
 			recordedName := sk.Name
@@ -2443,6 +2527,7 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 				ver:          skVer,
 				recordedName: recordedName,
 				minTier:      effectiveMinSkillTier,
+				approvedID:   skApprovedID,
 			})
 			skillDigests[sk.ID] = skVer.Digest
 			if md := extractSkillMarkdown(sk, skVer); md != "" {
@@ -2476,7 +2561,7 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 	var rawParentLease execution.Lease
 	if h.Quota != nil {
 		var prepErr error
-		rawParentLease, prepErr = h.prepareSharedAgentQuotaLease(r.Context(), r, tenant, caller, shared, ver, delegateForwardBody, rawBody, effectiveAP)
+		rawParentLease, prepErr = h.prepareSharedAgentQuotaLease(r.Context(), r, tenant, caller, shared, ver, delegateOp, delegateForwardBody, rawBody, effectiveAP)
 		if prepErr != nil {
 			sink := newBufferedResponseWriter()
 			func() {
@@ -2545,6 +2630,11 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 				rec.PrincipalID = caller.PrincipalID
 			}
 		})
+		if sharedApprovedID != "" {
+			parentUsage.setApprovalID(sharedApprovedID)
+		} else if delegateApprovedID != "" {
+			parentUsage.setApprovalID(delegateApprovedID)
+		}
 		var parentLease execution.Lease
 		if rawParentLease == nil {
 			parentUsage.uncosted()
@@ -2586,6 +2676,9 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 						rec.PrincipalID = caller.PrincipalID
 					}
 				})
+				if rs.approvedID != "" {
+					usage.setApprovalID(rs.approvedID)
+				}
 				if h.Quota == nil {
 					usage.uncosted()
 					bw.WriteHeader(http.StatusOK)
@@ -2762,6 +2855,13 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 	})
 }
 
+func sharedAgentAccessPolicyArgs(rawBody, delegateForwardBody []byte) []byte {
+	if len(bytes.TrimSpace(rawBody)) > 0 {
+		return rawBody
+	}
+	return delegateForwardBody
+}
+
 func (h *ConnectedHandler) prepareSharedAgentQuotaLease(
 	ctx context.Context,
 	r *http.Request,
@@ -2769,6 +2869,7 @@ func (h *ConnectedHandler) prepareSharedAgentQuotaLease(
 	caller sharing.Caller,
 	shared *agentplex.SharedAgent,
 	ver *agentplex.SharedAgentVersion,
+	delegateOp string,
 	delegateForwardBody []byte,
 	rawBody []byte,
 	ap *AccessPoint,
@@ -2793,6 +2894,7 @@ func (h *ConnectedHandler) prepareSharedAgentQuotaLease(
 		Digest   string `json:"digest"`
 	}{shared.ID, shared.Revision, ver.Version, ver.Digest}
 	svc := h.agentPlexService()
+	approvalArgs := sharedAgentAccessPolicyArgs(rawBody, delegateForwardBody)
 	reauthorize := func(callCtx context.Context) error {
 		if svc == nil {
 			return quotaStatus(http.StatusServiceUnavailable, "QUOTA_AGENT_UNAVAILABLE", "agent registry unavailable")
@@ -2805,15 +2907,18 @@ func (h *ConnectedHandler) prepareSharedAgentQuotaLease(
 		if tErr != nil {
 			return quotaStatus(http.StatusServiceUnavailable, "QUOTA_AGENT_UNAVAILABLE", "shared agent trust evaluation unavailable")
 		}
-		stillAllowed, _, _, _ := h.checkAgentTrustAndRules(callCtx, caller, freshAg.ID, "agentplex", freshVer.Version, freshVer.Digest, freshSum, delegateForwardBody, ap)
+		stillAllowed, _, _, _ := h.checkAgentTrustAndLocalRules(callCtx, caller, freshAg.ID, "agentplex", freshVer.Version, freshVer.Digest, freshSum, delegateForwardBody, ap)
 		if !stillAllowed {
 			return quotaStatus(http.StatusForbidden, "QUOTA_AGENT_POLICY_DENIED", "shared agent trust or policy check denied dispatch")
 		}
 		if freshVer.Spec.DelegateConnectionID != "" && !bytes.Equal(rawBody, delegateForwardBody) {
-			rawAllowed, _, _, _ := h.checkAgentTrustAndRules(callCtx, caller, freshAg.ID, "agentplex", freshVer.Version, freshVer.Digest, freshSum, rawBody, ap)
+			rawAllowed, _, _, _ := h.checkAgentTrustAndLocalRules(callCtx, caller, freshAg.ID, "agentplex", freshVer.Version, freshVer.Digest, freshSum, rawBody, ap)
 			if !rawAllowed {
 				return quotaStatus(http.StatusForbidden, "QUOTA_AGENT_POLICY_DENIED", "shared agent trust or policy check denied dispatch")
 			}
+		}
+		if _, _, polErr := h.evaluateAgentAccessPolicyWithStepUp(callCtx, r, tenant, caller, sharedAgentAccessPolicyFacts(freshAg, freshSum), "invoke", approvalArgs, ap, nil); polErr != nil {
+			return polErr
 		}
 		if freshVer.Spec.DelegateConnectionID != "" {
 			connID := freshVer.Spec.DelegateConnectionID
@@ -2830,14 +2935,28 @@ func (h *ConnectedHandler) prepareSharedAgentQuotaLease(
 			if gErr != nil {
 				return quotaStatus(http.StatusForbidden, "QUOTA_AGENT_GRANT_REVOKED", "delegate connection unavailable")
 			}
+			var connMeta struct {
+				Provider string `json:"provider"`
+			}
+			_ = json.Unmarshal(connRec.Spec, &connMeta)
 			connDigest := agentConnectionDigest(connRec.Spec)
 			connSum, ctErr := h.evaluateConnectionTrust(callCtx, tenant, connID, connDigest)
 			if ctErr != nil {
 				return quotaStatus(http.StatusServiceUnavailable, "QUOTA_AGENT_UNAVAILABLE", "delegate connection trust evaluation unavailable")
 			}
-			connAllowed, _, _, _ := h.checkAgentTrustAndRules(callCtx, caller, exposedName, connID, "", connDigest, connSum, delegateForwardBody, ap)
+			connAllowed, _, _, _ := h.checkAgentTrustAndLocalRules(callCtx, caller, exposedName, connID, "", connDigest, connSum, delegateForwardBody, ap)
 			if !connAllowed {
 				return quotaStatus(http.StatusForbidden, "QUOTA_AGENT_POLICY_DENIED", "delegate connection trust or policy check denied dispatch")
+			}
+			connFacts := accesspolicy.AgentFacts{
+				ID:       connID,
+				Name:     connID,
+				TenantID: tenant,
+				Protocol: connMeta.Provider,
+				Trust:    *accessPolicyTrustFacts(connSum),
+			}
+			if _, _, connPolErr := h.evaluateAgentAccessPolicyWithStepUp(callCtx, r, tenant, caller, connFacts, delegateOp, delegateForwardBody, ap, nil); connPolErr != nil {
+				return connPolErr
 			}
 			allowedConn, cErr := h.authorizeDelegateConnection(callCtx, caller, connID)
 			if cErr != nil || !allowedConn {

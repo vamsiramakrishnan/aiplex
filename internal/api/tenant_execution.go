@@ -138,6 +138,23 @@ func isExecutionAuthorityError(err error) bool {
 	return errors.As(err, &failure) && (strings.HasPrefix(failure.Code, "TENANT_") || strings.HasPrefix(failure.Code, "AUTHORIZATION_"))
 }
 
+func isPolicyOrApprovalStatusError(err error) bool {
+	var failure *execution.StatusError
+	if !errors.As(err, &failure) {
+		return false
+	}
+	switch failure.Code {
+	case "APPROVAL_REQUIRED",
+		"APPROVAL_INVALID",
+		"APPROVAL_UNAVAILABLE",
+		"ACCESS_POLICY_DENIED",
+		"ACCESS_POLICY_UNAVAILABLE":
+		return true
+	default:
+		return false
+	}
+}
+
 func tenantExecutionError(err error) error {
 	if err == nil {
 		return nil

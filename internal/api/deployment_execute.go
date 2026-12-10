@@ -154,6 +154,10 @@ func (h *ConnectedHandler) ApproveDeployment(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	identity := *GetWIFIdentity(r.Context())
+	if code, msg := validateDeploymentApprover(identity, saved.Plan.PrincipalID); code != "" {
+		Error(w, r, http.StatusForbidden, code, msg)
+		return
+	}
 	identity.VerifiedEvidence = nil
 	approval := deploymentApprovalRecord{PlanID: record.ID, PlanRevision: record.Revision, ActionDigest: saved.Plan.ActionDigest, TenantID: tenant, ExecutorPrincipal: saved.Plan.PrincipalID, ExecutorActor: saved.Plan.ActorID, ResourceID: saved.Plan.ResourceID, Approver: identity, Reason: body.Reason, ApprovedAt: time.Now().UTC(), ExpiresAt: saved.Plan.ExpiresAt}
 	approval.ID = deploymentDigest([]string{tenant, record.ID, identity.PrincipalID, identity.ActorID})
@@ -169,6 +173,16 @@ func (h *ConnectedHandler) ApproveDeployment(w http.ResponseWriter, r *http.Requ
 	JSON(w, 201, result)
 }
 
+func validateDeploymentApprover(approver models.WIFIdentity, executorPrincipal string) (code, msg string) {
+	if approver.ActorID != "" {
+		return "APPROVER_MUST_BE_HUMAN", "delegated agent or workload identities cannot approve deployments"
+	}
+	if approver.PrincipalID == "" || approver.PrincipalID == executorPrincipal {
+		return "SELF_APPROVAL_FORBIDDEN", "deployment planner cannot approve their own plan"
+	}
+	return "", ""
+}
+
 type deploymentApprovals struct{ h *ConnectedHandler }
 
 func (v deploymentApprovals) Verify(ctx context.Context, a deployment.Approval) error {
@@ -179,6 +193,9 @@ func (v deploymentApprovals) Verify(ctx context.Context, a deployment.Approval) 
 	var approval deploymentApprovalRecord
 	if json.Unmarshal(record.Spec, &approval) != nil || approval.ID != a.Reference || approval.TenantID != a.TenantID || approval.ExecutorPrincipal != a.PrincipalID || approval.ResourceID != a.ResourceID || approval.ActionDigest != a.ActionDigest || !approval.ExpiresAt.After(time.Now()) {
 		return fmt.Errorf("deployment approval expired or mismatched")
+	}
+	if code, msg := validateDeploymentApprover(approval.Approver, approval.ExecutorPrincipal); code != "" {
+		return fmt.Errorf("deployment approval rejected (%s): %s", code, msg)
 	}
 	i := GetWIFIdentity(ctx)
 	if i == nil || i.PrincipalID != approval.ExecutorPrincipal || i.ActorID != approval.ExecutorActor {

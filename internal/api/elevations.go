@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -438,7 +439,66 @@ type stepUpChallenge struct {
 	ExpiresAt       string
 	PolicyID        string
 	RuleID          string
+	CanonicalURI    string
 	Message         string
+}
+
+type stepUpScopeKey struct {
+	TenantID          string
+	PrincipalID       string
+	ActorID           string
+	AccessPointID     string
+	CanonicalURI      string
+	ArgsDigest        string
+	PolicyID          string
+	RuleID            string
+	PolicyContextHash string
+}
+
+type stepUpScope struct {
+	mu       sync.Mutex
+	approved map[stepUpScopeKey]string
+}
+
+type stepUpScopeCtxKey struct{}
+
+func withStepUpScope(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if stepUpScopeFrom(ctx) != nil {
+		return ctx
+	}
+	return context.WithValue(ctx, stepUpScopeCtxKey{}, &stepUpScope{
+		approved: make(map[stepUpScopeKey]string),
+	})
+}
+
+func stepUpScopeFrom(ctx context.Context) *stepUpScope {
+	if ctx == nil {
+		return nil
+	}
+	scope, _ := ctx.Value(stepUpScopeCtxKey{}).(*stepUpScope)
+	return scope
+}
+
+func (s *stepUpScope) lookup(k stepUpScopeKey) (string, bool) {
+	if s == nil {
+		return "", false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id, ok := s.approved[k]
+	return id, ok && id != ""
+}
+
+func (s *stepUpScope) record(k stepUpScopeKey, id string) {
+	if s == nil || id == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.approved[k] = id
 }
 
 func canonicalizeArgsBytes(raw []byte) []byte {
@@ -480,14 +540,41 @@ func (h *ConnectedHandler) resolveStepUpApproval(
 	if authErr != nil {
 		return "", nil, authErr
 	}
+	scope := stepUpScopeFrom(ctx)
+	if scope == nil && r != nil {
+		scope = stepUpScopeFrom(r.Context())
+	}
+	scopeKey := stepUpScopeKey{
+		TenantID:          tenant,
+		PrincipalID:       match.PrincipalID,
+		ActorID:           match.ActorID,
+		AccessPointID:     match.AccessPointID,
+		CanonicalURI:      match.CanonicalURI,
+		ArgsDigest:        match.ArgsDigest,
+		PolicyID:          match.PolicyID,
+		RuleID:            match.RuleID,
+		PolicyContextHash: match.PolicyContextHash,
+	}
+	if cachedID, ok := scope.lookup(scopeKey); ok {
+		usage.setApprovalID(cachedID)
+		return cachedID, nil, nil
+	}
+
 	now := h.now()
 
 	if elevID := strings.TrimSpace(r.Header.Get(elevationHeaderID)); elevID != "" {
-		return h.consumeExplicitElevation(ctx, tenant, elevID, match, now, dec, usage)
+		approvedID, ch, stepErr := h.consumeExplicitElevation(ctx, tenant, elevID, match, now, dec, usage)
+		if stepErr == nil && approvedID != "" {
+			scope.record(scopeKey, approvedID)
+		}
+		return approvedID, ch, stepErr
 	}
 
 	approvedID, consumed, stepErr := h.tryReuseApprovedElevation(ctx, tenant, match, now, dec, usage)
 	if consumed || stepErr != nil {
+		if stepErr == nil && approvedID != "" {
+			scope.record(scopeKey, approvedID)
+		}
 		return approvedID, nil, stepErr
 	}
 
@@ -654,6 +741,7 @@ func (h *ConnectedHandler) issueStepUpChallenge(ctx context.Context, tenant stri
 		ExpiresAt:       pending.ExpiresAt.UTC().Format(time.RFC3339),
 		PolicyID:        dec.PolicyID,
 		RuleID:          dec.RuleID,
+		CanonicalURI:    template.CanonicalURI,
 		Message:         msg,
 	}
 	return "", ch, &execution.StatusError{

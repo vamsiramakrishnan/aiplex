@@ -129,7 +129,7 @@ func NewA2AGatewayHandler(connected *ConnectedHandler, tasks a2aprotocol.TaskOwn
 		AuthorizeCurrent:          connected.authorizeCurrent,
 		CompiledAccessPolicies:    connected.compiledAccessPolicies,
 		EvaluateConnectionTrust:   connected.evaluateConnectionTrust,
-		CheckAgentTrustAndRules:   connected.checkAgentTrustAndRules,
+		CheckAgentTrustAndRules:   connected.checkAgentTrustAndLocalRules,
 		EvaluateDirectAgentPolicy: connected.evaluateDirectAgentAccessPolicy,
 		ResolveAgentConnection:    connected.accessPointAgentConnection,
 		BeginUsage:                connected.beginUsage,
@@ -504,6 +504,7 @@ func (h *A2AGatewayHandler) handleConnectionA2A(
 		Error(w, r, http.StatusServiceUnavailable, "TRUST_UNAVAILABLE", "trust evaluation failed")
 		return
 	}
+	r = r.WithContext(withStepUpScope(r.Context()))
 	if h.deps.CheckAgentTrustAndRules != nil {
 		allowed, ruleID, errClass, msg := h.deps.CheckAgentTrustAndRules(
 			r.Context(),
@@ -983,7 +984,7 @@ func (h *A2AGatewayHandler) writeAgentPolicyOrExecutionError(
 	}
 	var statusErr *execution.StatusError
 	if errors.As(err, &statusErr) {
-		if statusErr.Status == http.StatusForbidden {
+		if statusErr.Status == http.StatusForbidden && statusErr.Code != "APPROVAL_REQUIRED" && statusErr.Code != "ACCESS_POLICY_DENIED" {
 			h.emitPolicyAlert(r.Context(), tenant, alerts.EventPolicyDenial, resKind, resID, statusErr.Code)
 		}
 		writeQuotaFailure(w, r, err)

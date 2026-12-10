@@ -608,7 +608,7 @@ func (h *QuotaHost) prepare(ctx context.Context, r *http.Request, in QuotaInvoca
 			}
 		}
 		if err := in.Reauthorize(callCtx); err != nil {
-			if isExecutionAuthorityError(err) {
+			if isExecutionAuthorityError(err) || isPolicyOrApprovalStatusError(err) {
 				return err
 			}
 			return quotaStatus(403, "QUOTA_EXECUTION_REVOKED", "execution authority or configuration changed")

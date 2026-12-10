@@ -40,6 +40,16 @@ func auditCanonicalURI(tenant, kind, resID string) string {
 		plane = capability.PlaneRun
 	case "workspace_attestation":
 		plane = capability.PlaneWorkspace
+	case "elevation_request":
+		plane = capability.PlaneApproval
+	case "alert_webhook":
+		plane = capability.PlaneAlert
+	case "deployment_plan", "deployment_intent":
+		plane = capability.PlaneDeployment
+	case "delegation":
+		plane = capability.PlaneDelegation
+	case "client_registration":
+		plane = capability.PlaneClient
 	default:
 		return ""
 	}

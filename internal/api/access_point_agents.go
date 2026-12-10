@@ -680,7 +680,7 @@ func (h *ConnectedHandler) AccessPointInvokeAgent(w http.ResponseWriter, r *http
 				writeAgentPlexError(w, r, tErr)
 				return
 			}
-			allowed, _, errClass, denyMsg := h.checkAgentTrustAndRules(
+			allowed, _, errClass, denyMsg := h.checkAgentTrustAndLocalRules(
 				r.Context(),
 				caller,
 				entry.Name,

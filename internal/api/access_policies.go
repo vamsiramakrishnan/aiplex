@@ -1007,6 +1007,199 @@ func agentVisibleCompiledByAccessPolicy(
 	return accesspolicy.VisibleCompiled(ctx, compiled, agentEvalInput(tenant, caller, agent, nil, ap, now))
 }
 
+func recordAccessPolicyAuditHits(ctx context.Context, plane string, hits []accesspolicy.Decision, usage *usageCapture) {
+	if len(hits) == 0 {
+		return
+	}
+	usage.accessPolicyAudit(hits)
+	for _, hit := range hits {
+		outcome := "deny"
+		if hit.Class == accesspolicy.ClassEvalError {
+			outcome = "error"
+		}
+		telemetry.Metrics().RecordAccessPolicy(ctx, plane, accesspolicy.ModeAudit, outcome)
+	}
+}
+
+func (h *ConnectedHandler) handleAccessPolicyFailure(
+	ctx context.Context,
+	tenant, plane, resourceID, defaultMsg string,
+	dec accesspolicy.StackDecision,
+	usage *usageCapture,
+) *execution.StatusError {
+	outcome := "deny"
+	class := "access_policy_denied"
+	status := http.StatusForbidden
+	code := "ACCESS_POLICY_DENIED"
+	msg := dec.Message
+	if dec.Class == accesspolicy.ClassEvalError {
+		outcome = "error"
+		class = "access_policy_unavailable"
+		status = http.StatusServiceUnavailable
+		code = "ACCESS_POLICY_UNAVAILABLE"
+		if dec.Reason == accesspolicy.ReasonGroupsUnknown {
+			msg = "verified group membership is required to evaluate access policy"
+		} else {
+			msg = "access policy evaluation unavailable"
+		}
+	} else if msg == "" {
+		msg = defaultMsg
+	}
+	telemetry.Metrics().RecordAccessPolicy(ctx, plane, accesspolicy.ModeEnforce, outcome)
+	usage.accessPolicyDecision(dec.PolicyID, dec.RuleID, class)
+	if class == "access_policy_denied" {
+		reason := "access_policy_denied"
+		if dec.RuleID != "" {
+			reason = "rule:" + dec.RuleID
+		}
+		emitPolicyDenialAlert(h.alertSink(), tenant, plane, resourceID, reason)
+	}
+	return &execution.StatusError{
+		Status:  status,
+		Code:    code,
+		Message: msg,
+	}
+}
+
+func (h *ConnectedHandler) evaluateSkillAccessPolicyWithStepUp(
+	ctx context.Context,
+	r *http.Request,
+	tenant string,
+	caller sharing.Caller,
+	skill accesspolicy.SkillFacts,
+	version, digest, op string,
+	ap *AccessPoint,
+	usage *usageCapture,
+) (string, *stepUpChallenge, *execution.StatusError) {
+	if h == nil || h.Store == nil {
+		return "", nil, nil
+	}
+	if tenant == "" {
+		tenant = caller.TenantID
+	}
+	compiled, err := h.compiledAccessPolicies(ctx, tenant)
+	if err != nil {
+		telemetry.Metrics().RecordAccessPolicy(ctx, accesspolicy.PlaneSkill, accesspolicy.ModeEnforce, "error")
+		usage.accessPolicyDecision("", "", "access_policy_unavailable")
+		return "", nil, &execution.StatusError{
+			Status:  http.StatusServiceUnavailable,
+			Code:    "ACCESS_POLICY_UNAVAILABLE",
+			Message: "access policy evaluation unavailable",
+		}
+	}
+	if len(compiled) == 0 {
+		return "", nil, nil
+	}
+	var rawArgs []byte
+	if version != "" || digest != "" {
+		rawArgs, _ = json.Marshal(map[string]any{"version": version, "digest": digest})
+	}
+	in := skillEvalInput(tenant, caller, skill, rawArgs, ap, h.now().UTC())
+	if op != "" {
+		in.Request.Operation = op
+	}
+	if r != nil {
+		in.Request.Method = r.Method
+		in.Request.Path = r.URL.Path
+		in.Request.TraceID = GetRequestID(r.Context())
+	}
+	dec := accesspolicy.EvaluateCompiledStack(ctx, compiled, in)
+	recordAccessPolicyAuditHits(ctx, accesspolicy.PlaneSkill, dec.AuditHits, usage)
+	enforceEvaluated := dec.Evaluated - len(auditMatchedCount(dec.Matched))
+	if !dec.Allowed {
+		if dec.Decision == accesspolicy.DecisionRequireApproval {
+			telemetry.Metrics().RecordAccessPolicy(ctx, accesspolicy.PlaneSkill, accesspolicy.ModeEnforce, "require_approval")
+			canonURI := capability.ForSkill(tenant, skill.ID).WithSubresource(op).String()
+			if canonURI == "" {
+				canonURI = capability.ForSkill(tenant, skill.ID).String()
+			}
+			approvedID, ch, stepErr := h.resolveStepUpApproval(ctx, r, tenant, accesspolicy.PlaneSkill, skill.ID, op, canonURI, rawArgs, dec, usage)
+			if stepErr == nil {
+				if enforceEvaluated > 0 {
+					telemetry.Metrics().RecordAccessPolicy(ctx, accesspolicy.PlaneSkill, accesspolicy.ModeEnforce, "allow")
+				}
+				return approvedID, nil, nil
+			}
+			return "", ch, stepErr
+		}
+		return "", nil, h.handleAccessPolicyFailure(ctx, tenant, accesspolicy.PlaneSkill, skill.ID, fmt.Sprintf("skill %q denied by access policy", skill.ID), dec, usage)
+	}
+	if enforceEvaluated > 0 {
+		telemetry.Metrics().RecordAccessPolicy(ctx, accesspolicy.PlaneSkill, accesspolicy.ModeEnforce, "allow")
+	}
+	return "", nil, nil
+}
+
+func (h *ConnectedHandler) evaluateAgentAccessPolicyWithStepUp(
+	ctx context.Context,
+	r *http.Request,
+	tenant string,
+	caller sharing.Caller,
+	agent accesspolicy.AgentFacts,
+	op string,
+	rawArgs []byte,
+	ap *AccessPoint,
+	usage *usageCapture,
+) (string, *stepUpChallenge, *execution.StatusError) {
+	if h == nil || h.Store == nil {
+		return "", nil, nil
+	}
+	if tenant == "" {
+		tenant = caller.TenantID
+	}
+	compiled, err := h.compiledAccessPolicies(ctx, tenant)
+	if err != nil {
+		telemetry.Metrics().RecordAccessPolicy(ctx, accesspolicy.PlaneAgent, accesspolicy.ModeEnforce, "error")
+		usage.accessPolicyDecision("", "", "access_policy_unavailable")
+		return "", nil, &execution.StatusError{
+			Status:  http.StatusServiceUnavailable,
+			Code:    "ACCESS_POLICY_UNAVAILABLE",
+			Message: "access policy evaluation unavailable",
+		}
+	}
+	if len(compiled) == 0 {
+		return "", nil, nil
+	}
+	in := agentEvalInput(tenant, caller, agent, rawArgs, ap, h.now().UTC())
+	if op != "" {
+		in.Request.Operation = op
+	}
+	if r != nil {
+		in.Request.Method = r.Method
+		in.Request.Path = r.URL.Path
+		in.Request.TraceID = GetRequestID(r.Context())
+	}
+	dec := accesspolicy.EvaluateCompiledStack(ctx, compiled, in)
+	recordAccessPolicyAuditHits(ctx, accesspolicy.PlaneAgent, dec.AuditHits, usage)
+	enforceEvaluated := dec.Evaluated - len(auditMatchedCount(dec.Matched))
+	if !dec.Allowed {
+		if dec.Decision == accesspolicy.DecisionRequireApproval {
+			telemetry.Metrics().RecordAccessPolicy(ctx, accesspolicy.PlaneAgent, accesspolicy.ModeEnforce, "require_approval")
+			resID := agent.ID
+			if resID == "" {
+				resID = agent.Name
+			}
+			canonURI := capability.ForAgent(tenant, resID).WithSubresource(op).String()
+			if canonURI == "" {
+				canonURI = capability.ForAgent(tenant, resID).String()
+			}
+			approvedID, ch, stepErr := h.resolveStepUpApproval(ctx, r, tenant, accesspolicy.PlaneAgent, resID, op, canonURI, rawArgs, dec, usage)
+			if stepErr == nil {
+				if enforceEvaluated > 0 {
+					telemetry.Metrics().RecordAccessPolicy(ctx, accesspolicy.PlaneAgent, accesspolicy.ModeEnforce, "allow")
+				}
+				return approvedID, nil, nil
+			}
+			return "", ch, stepErr
+		}
+		return "", nil, h.handleAccessPolicyFailure(ctx, tenant, accesspolicy.PlaneAgent, agent.ID, fmt.Sprintf("agent %q denied by access policy", agent.ID), dec, usage)
+	}
+	if enforceEvaluated > 0 {
+		telemetry.Metrics().RecordAccessPolicy(ctx, accesspolicy.PlaneAgent, accesspolicy.ModeEnforce, "allow")
+	}
+	return "", nil, nil
+}
+
 func (h *ConnectedHandler) evaluateDirectAgentAccessPolicy(
 	ctx context.Context,
 	r *http.Request,
@@ -1042,7 +1235,7 @@ func (h *ConnectedHandler) evaluateDirectAgentAccessPolicy(
 	tf := accessPolicyTrustFacts(sum)
 	in := accesspolicy.EvalInput{
 		Plane:       accesspolicy.PlaneAgent,
-		Now:         time.Now().UTC(),
+		Now:         h.now().UTC(),
 		Caller:      h.accessPolicyCaller(r),
 		AccessPoint: apFacts,
 		Request: accesspolicy.RequestFacts{
@@ -1063,16 +1256,7 @@ func (h *ConnectedHandler) evaluateDirectAgentAccessPolicy(
 		Trust: tf,
 	}
 	dec := accesspolicy.EvaluateCompiledStack(ctx, compiled, in)
-	if len(dec.AuditHits) > 0 {
-		usage.accessPolicyAudit(dec.AuditHits)
-		for _, hit := range dec.AuditHits {
-			outcome := "deny"
-			if hit.Class == accesspolicy.ClassEvalError {
-				outcome = "error"
-			}
-			telemetry.Metrics().RecordAccessPolicy(ctx, accesspolicy.PlaneAgent, accesspolicy.ModeAudit, outcome)
-		}
-	}
+	recordAccessPolicyAuditHits(ctx, accesspolicy.PlaneAgent, dec.AuditHits, usage)
 	enforceEvaluated := dec.Evaluated - len(auditMatchedCount(dec.Matched))
 	if !dec.Allowed {
 		if dec.Decision == accesspolicy.DecisionRequireApproval {
@@ -1082,6 +1266,9 @@ func (h *ConnectedHandler) evaluateDirectAgentAccessPolicy(
 				resID = agentName
 			}
 			canonURI := capability.ForAgent(tenant, resID).WithSubresource(op).String()
+			if canonURI == "" {
+				canonURI = capability.ForAgent(tenant, resID).String()
+			}
 			_, _, stepErr := h.resolveStepUpApproval(ctx, r, tenant, accesspolicy.PlaneAgent, resID, op, canonURI, rawArgs, dec, usage)
 			if stepErr == nil {
 				if enforceEvaluated > 0 {
@@ -1091,42 +1278,11 @@ func (h *ConnectedHandler) evaluateDirectAgentAccessPolicy(
 			}
 			return stepErr
 		}
-		outcome := "deny"
-		class := "access_policy_denied"
-		status := http.StatusForbidden
-		code := "ACCESS_POLICY_DENIED"
-		msg := dec.Message
-		if dec.Class == accesspolicy.ClassEvalError {
-			outcome = "error"
-			class = "access_policy_unavailable"
-			status = http.StatusServiceUnavailable
-			code = "ACCESS_POLICY_UNAVAILABLE"
-			if dec.Reason == accesspolicy.ReasonGroupsUnknown {
-				msg = "verified group membership is required to evaluate access policy"
-			} else {
-				msg = "access policy evaluation unavailable"
-			}
-		} else if msg == "" {
-			msg = "agent access denied by access policy"
+		resID := connID
+		if resID == "" {
+			resID = agentName
 		}
-		telemetry.Metrics().RecordAccessPolicy(ctx, accesspolicy.PlaneAgent, accesspolicy.ModeEnforce, outcome)
-		usage.accessPolicyDecision(dec.PolicyID, dec.RuleID, class)
-		if class == "access_policy_denied" {
-			resID := connID
-			if resID == "" {
-				resID = agentName
-			}
-			reason := "access_policy_denied"
-			if dec.RuleID != "" {
-				reason = "rule:" + dec.RuleID
-			}
-			emitPolicyDenialAlert(h.alertSink(), tenant, accesspolicy.PlaneAgent, resID, reason)
-		}
-		return &execution.StatusError{
-			Status:  status,
-			Code:    code,
-			Message: msg,
-		}
+		return h.handleAccessPolicyFailure(ctx, tenant, accesspolicy.PlaneAgent, resID, "agent access denied by access policy", dec, usage)
 	}
 	if enforceEvaluated > 0 {
 		telemetry.Metrics().RecordAccessPolicy(ctx, accesspolicy.PlaneAgent, accesspolicy.ModeEnforce, "allow")
@@ -1166,7 +1322,7 @@ func (h *ConnectedHandler) evaluateMemoryAccessPolicy(
 	}
 	in := accesspolicy.EvalInput{
 		Plane:       accesspolicy.PlaneMemory,
-		Now:         time.Now().UTC(),
+		Now:         h.now().UTC(),
 		Caller:      h.accessPolicyCaller(r),
 		AccessPoint: apFacts,
 		Request: accesspolicy.RequestFacts{
@@ -1186,16 +1342,7 @@ func (h *ConnectedHandler) evaluateMemoryAccessPolicy(
 		Args: rawArgs,
 	}
 	dec := accesspolicy.EvaluateCompiledStack(ctx, compiled, in)
-	if len(dec.AuditHits) > 0 {
-		usage.accessPolicyAudit(dec.AuditHits)
-		for _, hit := range dec.AuditHits {
-			outcome := "deny"
-			if hit.Class == accesspolicy.ClassEvalError {
-				outcome = "error"
-			}
-			telemetry.Metrics().RecordAccessPolicy(ctx, accesspolicy.PlaneMemory, accesspolicy.ModeAudit, outcome)
-		}
-	}
+	recordAccessPolicyAuditHits(ctx, accesspolicy.PlaneMemory, dec.AuditHits, usage)
 	enforceEvaluated := dec.Evaluated - len(auditMatchedCount(dec.Matched))
 	if !dec.Allowed {
 		if dec.Decision == accesspolicy.DecisionRequireApproval {
@@ -1213,38 +1360,7 @@ func (h *ConnectedHandler) evaluateMemoryAccessPolicy(
 			}
 			return "", ch, stepErr
 		}
-		outcome := "deny"
-		class := "access_policy_denied"
-		status := http.StatusForbidden
-		code := "ACCESS_POLICY_DENIED"
-		msg := dec.Message
-		if dec.Class == accesspolicy.ClassEvalError {
-			outcome = "error"
-			class = "access_policy_unavailable"
-			status = http.StatusServiceUnavailable
-			code = "ACCESS_POLICY_UNAVAILABLE"
-			if dec.Reason == accesspolicy.ReasonGroupsUnknown {
-				msg = "verified group membership is required to evaluate access policy"
-			} else {
-				msg = "access policy evaluation unavailable"
-			}
-		} else if msg == "" {
-			msg = "memory access denied by access policy"
-		}
-		telemetry.Metrics().RecordAccessPolicy(ctx, accesspolicy.PlaneMemory, accesspolicy.ModeEnforce, outcome)
-		usage.accessPolicyDecision(dec.PolicyID, dec.RuleID, class)
-		if class == "access_policy_denied" {
-			reason := "access_policy_denied"
-			if dec.RuleID != "" {
-				reason = "rule:" + dec.RuleID
-			}
-			emitPolicyDenialAlert(h.alertSink(), tenant, accesspolicy.PlaneMemory, ns.ID, reason)
-		}
-		return "", nil, &execution.StatusError{
-			Status:  status,
-			Code:    code,
-			Message: msg,
-		}
+		return "", nil, h.handleAccessPolicyFailure(ctx, tenant, accesspolicy.PlaneMemory, ns.ID, "memory access denied by access policy", dec, usage)
 	}
 	if enforceEvaluated > 0 {
 		telemetry.Metrics().RecordAccessPolicy(ctx, accesspolicy.PlaneMemory, accesspolicy.ModeEnforce, "allow")

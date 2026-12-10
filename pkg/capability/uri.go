@@ -25,6 +25,11 @@ const (
 	PlanePolicy      = "policy"
 	PlaneRun         = "run"
 	PlaneWorkspace   = "workspace"
+	PlaneApproval    = "approval"
+	PlaneAlert       = "alert"
+	PlaneDeployment  = "deployment"
+	PlaneDelegation  = "delegation"
+	PlaneClient      = "client"
 )
 
 // ErrInvalidURI indicates a malformed or disallowed capability URI.
@@ -41,6 +46,11 @@ var supportedPlanes = map[string]struct{}{
 	PlanePolicy:      {},
 	PlaneRun:         {},
 	PlaneWorkspace:   {},
+	PlaneApproval:    {},
+	PlaneAlert:       {},
+	PlaneDeployment:  {},
+	PlaneDelegation:  {},
+	PlaneClient:      {},
 }
 
 var orderedPlanes = []string{
@@ -54,6 +64,11 @@ var orderedPlanes = []string{
 	PlanePolicy,
 	PlaneRun,
 	PlaneWorkspace,
+	PlaneApproval,
+	PlaneAlert,
+	PlaneDeployment,
+	PlaneDelegation,
+	PlaneClient,
 }
 
 // URI represents a parsed canonical capability URI of the form
@@ -127,6 +142,31 @@ func ForRun(tenant, id string) URI {
 // ForWorkspace constructs a workspace capability URI.
 func ForWorkspace(tenant, id string) URI {
 	return URI{Tenant: tenant, Plane: PlaneWorkspace, ID: id}
+}
+
+// ForApproval constructs a step-up approval capability URI.
+func ForApproval(tenant, id string) URI {
+	return URI{Tenant: tenant, Plane: PlaneApproval, ID: id}
+}
+
+// ForAlert constructs an alert webhook capability URI.
+func ForAlert(tenant, id string) URI {
+	return URI{Tenant: tenant, Plane: PlaneAlert, ID: id}
+}
+
+// ForDeployment constructs a deployment plan/intent capability URI.
+func ForDeployment(tenant, id string) URI {
+	return URI{Tenant: tenant, Plane: PlaneDeployment, ID: id}
+}
+
+// ForDelegation constructs a delegation capability URI.
+func ForDelegation(tenant, id string) URI {
+	return URI{Tenant: tenant, Plane: PlaneDelegation, ID: id}
+}
+
+// ForClient constructs a ClientPlex registration capability URI.
+func ForClient(tenant, id string) URI {
+	return URI{Tenant: tenant, Plane: PlaneClient, ID: id}
 }
 
 // WithSubresource returns a copy of u with Subresource set.

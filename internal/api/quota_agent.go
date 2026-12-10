@@ -140,7 +140,9 @@ func (h *ConnectedHandler) AgentExecutionPreparer(w http.ResponseWriter, r *http
 				if isExecutionAuthorityError(e) {
 					return e
 				}
-				return quotaStatus(403, "QUOTA_AGENT_GRANT_REVOKED", "current native agent grant required")
+				if h.ResolveAccess == nil || h.recheckExecutionAccess(call, r) != nil || !h.authorizeAgentConnectionShareRequest(call, r, in.Context.TenantID, record.ID, agentConnectionDigest(current.Spec)) {
+					return quotaStatus(403, "QUOTA_AGENT_GRANT_REVOKED", "current native agent grant required")
+				}
 			}
 			return nil
 		}

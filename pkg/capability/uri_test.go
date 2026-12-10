@@ -22,6 +22,11 @@ func TestConstructorsAndFormatCanonical(t *testing.T) {
 		{"policy", ForPolicy("acme", "interns-no-opus"), "aiplex://acme/policy/interns-no-opus"},
 		{"run", ForRun("acme", "run_123"), "aiplex://acme/run/run_123"},
 		{"workspace", ForWorkspace("acme", "ws-main"), "aiplex://acme/workspace/ws-main"},
+		{"approval", ForApproval("acme", "elev-1"), "aiplex://acme/approval/elev-1"},
+		{"alert", ForAlert("acme", "wh-1"), "aiplex://acme/alert/wh-1"},
+		{"deployment", ForDeployment("acme", "plan-1"), "aiplex://acme/deployment/plan-1"},
+		{"delegation", ForDelegation("acme", "del-1"), "aiplex://acme/delegation/del-1"},
+		{"client", ForClient("acme", "cli-1"), "aiplex://acme/client/cli-1"},
 	}
 
 	if len(cases) != len(SupportedPlanes()) {
