@@ -43,6 +43,8 @@ const (
 	EventPolicyDenial       = "policy.denial"
 	EventTrustQuarantined   = "trust.quarantined"
 	EventToolSchemaDrift    = "tool.schema_drift"
+	EventApprovalRequired   = "approval.required"
+	EventApprovalDecided    = "approval.decided"
 	EventTest               = "alert.test"
 
 	DefaultTimeoutMS = 5000
@@ -62,6 +64,8 @@ var (
 		EventPolicyDenial:       true,
 		EventTrustQuarantined:   true,
 		EventToolSchemaDrift:    true,
+		EventApprovalRequired:   true,
+		EventApprovalDecided:    true,
 	}
 )
 
@@ -76,6 +80,8 @@ func AllEventTypes() []string {
 		EventPolicyDenial,
 		EventTrustQuarantined,
 		EventToolSchemaDrift,
+		EventApprovalRequired,
+		EventApprovalDecided,
 	}
 }
 

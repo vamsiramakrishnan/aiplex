@@ -57,7 +57,7 @@ async function makeClient() {
 describe("Wave 4 TypeScript SDK P0/P1 fixes", () => {
   describe("plane enums and skillsplex support", () => {
     it("exports complete Plane, ModulePlane, and MarketplacePlane tuples", () => {
-      expect(PLANES).toEqual(["llmplex", "mcplex", "a2aplex", "skillsplex"]);
+      expect(PLANES).toEqual(["llmplex", "mcplex", "a2aplex", "skillsplex", "memplex"]);
       expect(MODULE_PLANES).toEqual([
         "llmplex",
         "mcplex",
@@ -67,7 +67,7 @@ describe("Wave 4 TypeScript SDK P0/P1 fixes", () => {
         "identityplex",
         "clientplex",
       ]);
-      expect(MARKETPLACE_PLANES).toEqual(["skill", "tool", "agent", "model"]);
+      expect(MARKETPLACE_PLANES).toEqual(["skill", "tool", "agent", "model", "memory"]);
     });
 
     it("supports skillsplex, provider, model, actor_groups, and extended draw fields in budget preview", () => {

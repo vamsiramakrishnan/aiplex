@@ -29,12 +29,14 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/cloudagents"
 	"github.com/vamsiramakrishnan/aiplex/pkg/contracts"
 	"github.com/vamsiramakrishnan/aiplex/pkg/deployment"
+	"github.com/vamsiramakrishnan/aiplex/pkg/elevation"
 	"github.com/vamsiramakrishnan/aiplex/pkg/endpointpolicy"
 	"github.com/vamsiramakrishnan/aiplex/pkg/errorcode"
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 	"github.com/vamsiramakrishnan/aiplex/pkg/governance"
 	"github.com/vamsiramakrishnan/aiplex/pkg/identityplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/mcpregistry"
+	"github.com/vamsiramakrishnan/aiplex/pkg/memplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/networking"
 	"github.com/vamsiramakrishnan/aiplex/pkg/providerlimits"
@@ -96,6 +98,8 @@ type ConnectedHandler struct {
 	SkillsPlex           *skillsplex.Service
 	AgentPlex            *agentplex.Service
 	Trust                *trust.Service
+	Elevations           *elevation.Store
+	MemPlex              *memplex.Service
 	trustWiredWithLedger bool
 	AccessPoint          AccessPointOptions
 	// RequireAccessPoint refuses managed execution without admission from the
@@ -131,6 +135,8 @@ type ConnectedHandler struct {
 	// codes. Nil uses the wall clock and crypto/rand.
 	fleetClock  func() time.Time
 	fleetRandom io.Reader
+	// clock overrides ConnectedHandler.now in standalone unit tests without Quota.
+	clock func() time.Time
 
 	// Request body bounds; <= 0 uses standard defaults (1 MiB control, 8 MiB model/agent).
 	MaxControlBodyBytes int64

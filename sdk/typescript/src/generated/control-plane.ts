@@ -325,6 +325,118 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/approvals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listApprovals"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/approvals/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getApproval"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/approvals/{id}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["approveRequest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/approvals/{id}/deny": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["denyRequest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/approvals/{id}/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["revokeApproval"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/attestations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listAttestations"];
+        put?: never;
+        post: operations["createAttestation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/attestations/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getAttestation"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/audit": {
         parameters: {
             query?: never;
@@ -333,6 +445,22 @@ export interface paths {
             cookie?: never;
         };
         get: operations["listAuditEvents"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/audit/checkpoint": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getAuditCheckpoint"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1154,6 +1282,102 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/memory/namespaces": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listMemoryNamespaces"];
+        put?: never;
+        post: operations["createMemoryNamespace"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/memory/namespaces/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getMemoryNamespace"];
+        put: operations["updateMemoryNamespace"];
+        post?: never;
+        delete: operations["deleteMemoryNamespace"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/memory/namespaces/{id}/entries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listMemoryEntries"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/memory/namespaces/{id}/entries/{key}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getMemoryEntry"];
+        put: operations["putMemoryEntry"];
+        post?: never;
+        delete: operations["deleteMemoryEntry"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/memory/namespaces/{id}/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["searchMemory"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/memory/namespaces/{id}/shares": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["updateMemoryNamespaceShares"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/modules/capabilities": {
         parameters: {
             query?: never;
@@ -1887,6 +2111,7 @@ export interface components {
                 name: string;
                 connection_ref: string;
             }[];
+            memory_namespaces?: null | string[];
             min_skill_trust_tier?: string;
             min_agent_trust_tier?: string;
             skill_rules?: null | {
@@ -2123,6 +2348,7 @@ export interface components {
                     name: string;
                     connection_ref: string;
                 }[];
+                memory_namespaces?: null | string[];
                 min_skill_trust_tier?: string;
                 min_agent_trust_tier?: string;
                 skill_rules?: null | {
@@ -2221,6 +2447,16 @@ export interface components {
                 description?: string;
                 planes?: null | string[];
                 effect: string;
+                approval?: null | {
+                    ttl_seconds?: number;
+                    max_uses?: number;
+                    approver_roles?: null | string[];
+                    approver_groups?: null | {
+                        source?: string;
+                        id: string;
+                    }[];
+                    require_justification?: boolean;
+                };
                 subjects?: {
                     any?: boolean;
                     principals?: null | string[];
@@ -2273,6 +2509,17 @@ export interface components {
         AccessPolicyDecision: {
             allowed: boolean;
             decision: string;
+            requires_approval?: boolean;
+            approval?: null | {
+                ttl_seconds?: number;
+                max_uses?: number;
+                approver_roles?: null | string[];
+                approver_groups?: null | {
+                    source?: string;
+                    id: string;
+                }[];
+                require_justification?: boolean;
+            };
             class: string;
             reason: string;
             policy_id?: string;
@@ -2415,6 +2662,13 @@ export interface components {
                         distinct_groups?: null | number;
                     };
                 };
+                memory?: {
+                    namespace?: string;
+                    key?: string;
+                    operation?: string;
+                    visibility?: string;
+                    tags?: null | string[];
+                };
                 trust?: null | {
                     available: boolean;
                     verified: boolean;
@@ -2464,6 +2718,16 @@ export interface components {
                     description?: string;
                     planes?: null | string[];
                     effect: string;
+                    approval?: null | {
+                        ttl_seconds?: number;
+                        max_uses?: number;
+                        approver_roles?: null | string[];
+                        approver_groups?: null | {
+                            source?: string;
+                            id: string;
+                        }[];
+                        require_justification?: boolean;
+                    };
                     subjects?: {
                         any?: boolean;
                         principals?: null | string[];
@@ -2620,6 +2884,16 @@ export interface components {
                     description?: string;
                     planes?: null | string[];
                     effect: string;
+                    approval?: null | {
+                        ttl_seconds?: number;
+                        max_uses?: number;
+                        approver_roles?: null | string[];
+                        approver_groups?: null | {
+                            source?: string;
+                            id: string;
+                        }[];
+                        require_justification?: boolean;
+                    };
                     subjects?: {
                         any?: boolean;
                         principals?: null | string[];
@@ -2673,6 +2947,17 @@ export interface components {
         AccessPolicyStackDecision: {
             allowed: boolean;
             decision: string;
+            requires_approval?: boolean;
+            approval?: null | {
+                ttl_seconds?: number;
+                max_uses?: number;
+                approver_roles?: null | string[];
+                approver_groups?: null | {
+                    source?: string;
+                    id: string;
+                }[];
+                require_justification?: boolean;
+            };
             class: string;
             reason: string;
             policy_id?: string;
@@ -2687,6 +2972,17 @@ export interface components {
             matched?: null | {
                 allowed: boolean;
                 decision: string;
+                requires_approval?: boolean;
+                approval?: null | {
+                    ttl_seconds?: number;
+                    max_uses?: number;
+                    approver_roles?: null | string[];
+                    approver_groups?: null | {
+                        source?: string;
+                        id: string;
+                    }[];
+                    require_justification?: boolean;
+                };
                 class: string;
                 reason: string;
                 policy_id?: string;
@@ -2702,6 +2998,17 @@ export interface components {
             audit_hits?: null | {
                 allowed: boolean;
                 decision: string;
+                requires_approval?: boolean;
+                approval?: null | {
+                    ttl_seconds?: number;
+                    max_uses?: number;
+                    approver_roles?: null | string[];
+                    approver_groups?: null | {
+                        source?: string;
+                        id: string;
+                    }[];
+                    require_justification?: boolean;
+                };
                 class: string;
                 reason: string;
                 policy_id?: string;
@@ -2744,6 +3051,16 @@ export interface components {
                     description?: string;
                     planes?: null | string[];
                     effect: string;
+                    approval?: null | {
+                        ttl_seconds?: number;
+                        max_uses?: number;
+                        approver_roles?: null | string[];
+                        approver_groups?: null | {
+                            source?: string;
+                            id: string;
+                        }[];
+                        require_justification?: boolean;
+                    };
                     subjects?: {
                         any?: boolean;
                         principals?: null | string[];
@@ -2919,6 +3236,13 @@ export interface components {
                         /** Format: int64 */
                         distinct_groups?: null | number;
                     };
+                };
+                memory?: {
+                    namespace?: string;
+                    key?: string;
+                    operation?: string;
+                    visibility?: string;
+                    tags?: null | string[];
                 };
                 trust?: null | {
                     available: boolean;
@@ -3086,6 +3410,129 @@ export interface components {
             budget_ids?: null | string[];
             timeout_ms?: number;
         };
+        /** ApprovalDecisionRequest */
+        ApprovalDecisionRequest: {
+            reason?: string;
+        };
+        /** ApprovalListResponse */
+        ApprovalListResponse: {
+            approvals: null | {
+                id: string;
+                tenant_id: string;
+                canonical_uri: string;
+                plane: string;
+                resource_id?: string;
+                action?: string;
+                args_digest?: string;
+                principal_id: string;
+                actor_id?: string;
+                access_point_id?: string;
+                policy_id?: string;
+                rule_id?: string;
+                approver_roles?: null | string[];
+                approver_groups?: null | string[];
+                require_justification?: boolean;
+                justification?: string;
+                status: string;
+                created_at: string;
+                expires_at: string;
+                grant_ttl_seconds: number;
+                grant_expires_at?: null | string;
+                max_uses: number;
+                use_count: number;
+                decided_by?: string;
+                decided_at?: null | string;
+                decision_reason?: string;
+                request_id?: string;
+                /** Format: uint64 */
+                revision?: number;
+            }[];
+        };
+        /** ApprovalRequest */
+        ApprovalRequest: {
+            id: string;
+            tenant_id: string;
+            canonical_uri: string;
+            plane: string;
+            resource_id?: string;
+            action?: string;
+            args_digest?: string;
+            principal_id: string;
+            actor_id?: string;
+            access_point_id?: string;
+            policy_id?: string;
+            rule_id?: string;
+            approver_roles?: null | string[];
+            approver_groups?: null | string[];
+            require_justification?: boolean;
+            justification?: string;
+            status: string;
+            created_at: string;
+            expires_at: string;
+            grant_ttl_seconds: number;
+            grant_expires_at?: null | string;
+            max_uses: number;
+            use_count: number;
+            decided_by?: string;
+            decided_at?: null | string;
+            decision_reason?: string;
+            request_id?: string;
+            /** Format: uint64 */
+            revision?: number;
+        };
+        /** AttestationListResponse */
+        AttestationListResponse: {
+            attestations: null | {
+                id: string;
+                tenant_id: string;
+                run_id?: string;
+                request_id?: string;
+                access_point_id?: string;
+                canonical_uri?: string;
+                principal_id?: string;
+                actor_id?: string;
+                workspace: {
+                    before_tree_hash?: string;
+                    after_tree_hash?: string;
+                    diff_digest?: string;
+                    snapshot_id?: string;
+                    parent_snapshot_id?: string;
+                    changed_files?: null | number;
+                    added_files?: null | number;
+                    modified_files?: null | number;
+                    deleted_files?: null | number;
+                };
+                sandbox: {
+                    runtime: string;
+                    isolation_level: string;
+                    network_policy: string;
+                    seccomp_enforced?: null | boolean;
+                    read_only_base?: null | boolean;
+                };
+                runner_key_id?: string;
+                runner_public_key_pem?: string;
+                runner_signature?: string;
+                signature_status: string;
+                attestation_hash: string;
+                created_at: string;
+                /** Format: uint64 */
+                revision: number;
+            }[];
+        };
+        /** AuditCheckpoint */
+        AuditCheckpoint: {
+            tenant_id: string;
+            key_id: string;
+            algorithm: string;
+            /** Format: uint64 */
+            chain_seq: number;
+            head_hash: string;
+            public_key_pem: string;
+            /** Format: uint64 */
+            event_count: number;
+            generated_at: string;
+            signature: string;
+        };
         /** AuditEvent */
         AuditEvent: {
             id: string;
@@ -3104,6 +3551,11 @@ export interface components {
             request_id?: string;
             trace_id?: string;
             summary?: string;
+            /** Format: uint64 */
+            chain_seq?: number;
+            prev_hash?: string;
+            entry_hash?: string;
+            canonical_uri?: string;
         };
         /** @description One NDJSON line from GET /api/v1/audit/export. Streams end with an AuditExportTrailer whose export_status is complete, truncated, or error. */
         AuditExportLine: components["schemas"]["AuditEvent"] | components["schemas"]["AuditExportTrailer"];
@@ -3113,6 +3565,18 @@ export interface components {
             events: number;
             next_cursor?: string;
             error?: string;
+            tenant_id?: string;
+            /** Format: uint64 */
+            first_seq?: number;
+            /** Format: uint64 */
+            last_seq?: number;
+            /** Format: uint64 */
+            chain_head_seq?: number;
+            chain_head_hash?: string;
+            key_id?: string;
+            algorithm?: string;
+            signature?: string;
+            public_key_pem?: string;
         };
         /** AuditPage */
         AuditPage: {
@@ -3133,6 +3597,11 @@ export interface components {
                 request_id?: string;
                 trace_id?: string;
                 summary?: string;
+                /** Format: uint64 */
+                chain_seq?: number;
+                prev_hash?: string;
+                entry_hash?: string;
+                canonical_uri?: string;
             }[];
             next_cursor?: string;
             total?: number;
@@ -3617,6 +4086,67 @@ export interface components {
                 reason_code?: string;
                 reason?: string;
             }[];
+        };
+        /** CreateAttestationRequest */
+        CreateAttestationRequest: {
+            id?: string;
+            run_id?: string;
+            request_id?: string;
+            access_point_id?: string;
+            canonical_uri?: string;
+            workspace: {
+                before_tree_hash?: string;
+                after_tree_hash?: string;
+                diff_digest?: string;
+                snapshot_id?: string;
+                parent_snapshot_id?: string;
+                changed_files?: null | number;
+                added_files?: null | number;
+                modified_files?: null | number;
+                deleted_files?: null | number;
+            };
+            sandbox: {
+                runtime: string;
+                isolation_level: string;
+                network_policy: string;
+                seccomp_enforced?: null | boolean;
+                read_only_base?: null | boolean;
+            };
+            runner_key_id?: string;
+            runner_public_key_pem?: string;
+            runner_signature?: string;
+        };
+        /** CreateMemoryNamespaceRequest */
+        CreateMemoryNamespaceRequest: {
+            id: string;
+            display_name?: string;
+            description?: string;
+            visibility?: string;
+            owner?: {
+                principal_id?: string;
+                group?: string;
+                agent_id?: string;
+            };
+            grants?: null | {
+                id?: string;
+                subject_kind: string;
+                subject: string;
+                verbs: null | string[];
+                pinned_version?: string;
+                pinned_digest?: string;
+                min_trust_tier?: string;
+                expires_at?: null | string;
+                granted_by?: string;
+                granted_at?: string;
+            }[];
+            max_entries?: number;
+            max_value_bytes?: number;
+            default_ttl_seconds?: number;
+            max_ttl_seconds?: number;
+            tags?: {
+                [key: string]: string;
+            };
+            enable_hooks?: null | boolean;
         };
         /** CurrentTenantResponse */
         CurrentTenantResponse: {
@@ -4794,6 +5324,155 @@ export interface components {
             limit: number;
             offset: number;
         };
+        /** MemoryEntriesPage */
+        MemoryEntriesPage: {
+            entries: null | (null | {
+                tenant_id?: string;
+                namespace: string;
+                key: string;
+                value?: unknown;
+                text?: string;
+                tags?: {
+                    [key: string]: string;
+                };
+                embedding?: null | number[];
+                content_digest: string;
+                written_by_principal?: string;
+                written_by_actor?: string;
+                written_by_kind?: string;
+                source_request_id?: string;
+                created_at: string;
+                updated_at: string;
+                expires_at?: null | string;
+                /** Format: uint64 */
+                revision: number;
+            })[];
+            next_cursor?: string;
+        };
+        /** MemoryEntry */
+        MemoryEntry: {
+            tenant_id?: string;
+            namespace: string;
+            key: string;
+            value?: unknown;
+            text?: string;
+            tags?: {
+                [key: string]: string;
+            };
+            embedding?: null | number[];
+            content_digest: string;
+            written_by_principal?: string;
+            written_by_actor?: string;
+            written_by_kind?: string;
+            source_request_id?: string;
+            created_at: string;
+            updated_at: string;
+            expires_at?: null | string;
+            /** Format: uint64 */
+            revision: number;
+        };
+        /** MemoryNamespace */
+        MemoryNamespace: {
+            id: string;
+            tenant_id?: string;
+            display_name?: string;
+            description?: string;
+            visibility: string;
+            owner: {
+                principal_id?: string;
+                group?: string;
+                agent_id?: string;
+            };
+            grants?: null | {
+                id?: string;
+                subject_kind: string;
+                subject: string;
+                verbs: null | string[];
+                pinned_version?: string;
+                pinned_digest?: string;
+                min_trust_tier?: string;
+                expires_at?: null | string;
+                granted_by?: string;
+                granted_at?: string;
+            }[];
+            provenance?: {
+                created_by_principal_id?: string;
+                created_by_agent_id?: string;
+                created_by_caller_kind?: string;
+                created_at: string;
+                forked_from?: null | {
+                    resource_kind: string;
+                    resource_id: string;
+                    version?: string;
+                    digest?: string;
+                    owner_principal_id?: string;
+                };
+            };
+            max_entries: number;
+            max_value_bytes: number;
+            default_ttl_seconds?: number;
+            max_ttl_seconds: number;
+            tags?: {
+                [key: string]: string;
+            };
+            enable_hooks?: null | boolean;
+            /** Format: uint64 */
+            revision: number;
+            created_at: string;
+            updated_at: string;
+        };
+        /** MemoryNamespaceListResponse */
+        MemoryNamespaceListResponse: {
+            namespaces: null | {
+                id: string;
+                tenant_id?: string;
+                display_name?: string;
+                description?: string;
+                visibility: string;
+                owner: {
+                    principal_id?: string;
+                    group?: string;
+                    agent_id?: string;
+                };
+                grants?: null | {
+                    id?: string;
+                    subject_kind: string;
+                    subject: string;
+                    verbs: null | string[];
+                    pinned_version?: string;
+                    pinned_digest?: string;
+                    min_trust_tier?: string;
+                    expires_at?: null | string;
+                    granted_by?: string;
+                    granted_at?: string;
+                }[];
+                provenance?: {
+                    created_by_principal_id?: string;
+                    created_by_agent_id?: string;
+                    created_by_caller_kind?: string;
+                    created_at: string;
+                    forked_from?: null | {
+                        resource_kind: string;
+                        resource_id: string;
+                        version?: string;
+                        digest?: string;
+                        owner_principal_id?: string;
+                    };
+                };
+                max_entries: number;
+                max_value_bytes: number;
+                default_ttl_seconds?: number;
+                max_ttl_seconds: number;
+                tags?: {
+                    [key: string]: string;
+                };
+                enable_hooks?: null | boolean;
+                /** Format: uint64 */
+                revision: number;
+                created_at: string;
+                updated_at: string;
+            }[];
+        };
         /** OAuthAuthorizationCallbackRequest */
         OAuthAuthorizationCallbackRequest: {
             code: string;
@@ -5003,6 +5682,7 @@ export interface components {
                     name: string;
                     connection_ref: string;
                 }[];
+                memory_namespaces?: null | string[];
                 min_skill_trust_tier?: string;
                 min_agent_trust_tier?: string;
                 skill_rules?: null | {
@@ -6361,6 +7041,19 @@ export interface components {
                 left_out?: null | string[];
             }[];
         };
+        /** PutMemoryEntryRequest */
+        PutMemoryEntryRequest: {
+            value?: unknown;
+            text?: string;
+            tags?: {
+                [key: string]: string;
+            };
+            embedding?: null | number[];
+            ttl_seconds?: number;
+            expires_at?: null | string;
+            /** Format: uint64 */
+            expected_revision?: null | number;
+        };
         /** ReadinessReport */
         ReadinessReport: {
             status: string;
@@ -6403,6 +7096,7 @@ export interface components {
                 policy_id?: string;
                 policy_rule?: string;
                 audit_policy_rules?: null | string[];
+                approval_id?: string;
                 dispatch: string;
                 delivery: string;
                 provider_status?: number;
@@ -6494,6 +7188,42 @@ export interface components {
                     reason?: string;
                 }[];
             }[];
+            attestations?: null | {
+                id: string;
+                tenant_id: string;
+                run_id?: string;
+                request_id?: string;
+                access_point_id?: string;
+                canonical_uri?: string;
+                principal_id?: string;
+                actor_id?: string;
+                workspace: {
+                    before_tree_hash?: string;
+                    after_tree_hash?: string;
+                    diff_digest?: string;
+                    snapshot_id?: string;
+                    parent_snapshot_id?: string;
+                    changed_files?: null | number;
+                    added_files?: null | number;
+                    modified_files?: null | number;
+                    deleted_files?: null | number;
+                };
+                sandbox: {
+                    runtime: string;
+                    isolation_level: string;
+                    network_policy: string;
+                    seccomp_enforced?: null | boolean;
+                    read_only_base?: null | boolean;
+                };
+                runner_key_id?: string;
+                runner_public_key_pem?: string;
+                runner_signature?: string;
+                signature_status: string;
+                attestation_hash: string;
+                created_at: string;
+                /** Format: uint64 */
+                revision: number;
+            }[];
             truncated: boolean;
         };
         /** ResponseCache */
@@ -6559,6 +7289,44 @@ export interface components {
             scanned: number;
             truncated: boolean;
             next_cursor?: string;
+        };
+        /** SearchMemoryRequest */
+        SearchMemoryRequest: {
+            query?: string;
+            query_embedding?: null | number[];
+            prefix?: string;
+            tag?: string;
+            tags?: {
+                [key: string]: string;
+            };
+            limit?: number;
+        };
+        /** SearchMemoryResponse */
+        SearchMemoryResponse: {
+            results: null | {
+                score: number;
+                entry: null | {
+                    tenant_id?: string;
+                    namespace: string;
+                    key: string;
+                    value?: unknown;
+                    text?: string;
+                    tags?: {
+                        [key: string]: string;
+                    };
+                    embedding?: null | number[];
+                    content_digest: string;
+                    written_by_principal?: string;
+                    written_by_actor?: string;
+                    written_by_kind?: string;
+                    source_request_id?: string;
+                    created_at: string;
+                    updated_at: string;
+                    expires_at?: null | string;
+                    /** Format: uint64 */
+                    revision: number;
+                };
+            }[];
         };
         /** SharedAgent */
         SharedAgent: {
@@ -6938,6 +7706,11 @@ export interface components {
                 request_id?: string;
                 trace_id?: string;
                 summary?: string;
+                /** Format: uint64 */
+                chain_seq?: number;
+                prev_hash?: string;
+                entry_hash?: string;
+                canonical_uri?: string;
             }[];
         };
         /** TenantView */
@@ -7244,6 +8017,45 @@ export interface components {
             list_hidden: boolean;
             note: string;
         };
+        /** UpdateMemoryNamespaceRequest */
+        UpdateMemoryNamespaceRequest: {
+            display_name?: null | string;
+            description?: null | string;
+            max_entries?: null | number;
+            max_value_bytes?: null | number;
+            default_ttl_seconds?: null | number;
+            max_ttl_seconds?: null | number;
+            tags?: {
+                [key: string]: string;
+            };
+            clear_tags?: boolean;
+            enable_hooks?: null | boolean;
+            /** Format: uint64 */
+            expected_revision?: number;
+        };
+        /** UpdateMemorySharesRequest */
+        UpdateMemorySharesRequest: {
+            /** Format: uint64 */
+            expected_revision?: number;
+            visibility: string;
+            grants?: null | {
+                id?: string;
+                subject_kind: string;
+                subject: string;
+                verbs: null | string[];
+                pinned_version?: string;
+                pinned_digest?: string;
+                min_trust_tier?: string;
+                expires_at?: null | string;
+                granted_by?: string;
+                granted_at?: string;
+            }[];
+            owner?: null | {
+                principal_id?: string;
+                group?: string;
+                agent_id?: string;
+            };
+        };
         /** UsageCost */
         UsageCost: {
             basis: string;
@@ -7527,6 +8339,7 @@ export interface components {
                 policy_id?: string;
                 policy_rule?: string;
                 audit_policy_rules?: null | string[];
+                approval_id?: string;
                 attempts?: null | {
                     surface_ref?: string;
                     native_model?: string;
@@ -7788,6 +8601,7 @@ export interface components {
             policy_id?: string;
             policy_rule?: string;
             audit_policy_rules?: null | string[];
+            approval_id?: string;
             attempts?: null | {
                 surface_ref?: string;
                 native_model?: string;
@@ -8046,6 +8860,7 @@ export interface components {
             policy_id?: string;
             policy_rule?: string;
             audit_policy_rules?: null | string[];
+            approval_id?: string;
             attempts?: null | {
                 surface_ref?: string;
                 native_model?: string;
@@ -8488,6 +9303,43 @@ export interface components {
                 development_mode: boolean;
                 role_binding_pins_required: boolean;
             };
+        };
+        /** WorkspaceAttestation */
+        WorkspaceAttestation: {
+            id: string;
+            tenant_id: string;
+            run_id?: string;
+            request_id?: string;
+            access_point_id?: string;
+            canonical_uri?: string;
+            principal_id?: string;
+            actor_id?: string;
+            workspace: {
+                before_tree_hash?: string;
+                after_tree_hash?: string;
+                diff_digest?: string;
+                snapshot_id?: string;
+                parent_snapshot_id?: string;
+                changed_files?: null | number;
+                added_files?: null | number;
+                modified_files?: null | number;
+                deleted_files?: null | number;
+            };
+            sandbox: {
+                runtime: string;
+                isolation_level: string;
+                network_policy: string;
+                seccomp_enforced?: null | boolean;
+                read_only_base?: null | boolean;
+            };
+            runner_key_id?: string;
+            runner_public_key_pem?: string;
+            runner_signature?: string;
+            signature_status: string;
+            attestation_hash: string;
+            created_at: string;
+            /** Format: uint64 */
+            revision: number;
         };
     };
     responses: never;
@@ -9395,6 +10247,280 @@ export interface operations {
             };
         };
     };
+    listApprovals: {
+        parameters: {
+            query?: {
+                status?: string;
+                principal_id?: string;
+                plane?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApprovalListResponse"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    getApproval: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description One resource path segment; encode once, refuse traversal and nested path separators. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApprovalRequest"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    approveRequest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description One resource path segment; encode once, refuse traversal and nested path separators. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApprovalDecisionRequest"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApprovalRequest"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    denyRequest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description One resource path segment; encode once, refuse traversal and nested path separators. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApprovalDecisionRequest"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApprovalRequest"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    revokeApproval: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description One resource path segment; encode once, refuse traversal and nested path separators. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApprovalDecisionRequest"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApprovalRequest"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    listAttestations: {
+        parameters: {
+            query?: {
+                run_id?: string;
+                request_id?: string;
+                actor_id?: string;
+                principal_id?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AttestationListResponse"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    createAttestation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateAttestationRequest"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceAttestation"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    getAttestation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description One resource path segment; encode once, refuse traversal and nested path separators. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceAttestation"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
     listAuditEvents: {
         parameters: {
             query?: {
@@ -9422,6 +10548,35 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AuditPage"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    getAuditCheckpoint: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuditCheckpoint"];
                 };
             };
             /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
@@ -11769,6 +12924,401 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ToolRulesTestResult"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    listMemoryNamespaces: {
+        parameters: {
+            query?: {
+                owner_principal_id?: string;
+                owner_group?: string;
+                visibility?: string;
+                tags?: string;
+                q?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryNamespaceListResponse"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    createMemoryNamespace: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateMemoryNamespaceRequest"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryNamespace"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    getMemoryNamespace: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description One resource path segment; encode once, refuse traversal and nested path separators. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryNamespace"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    updateMemoryNamespace: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Exact uint64 revision (optionally quoted). PUT 0 creates; replacement and DELETE require the current revision. DELETE must be positive; stale values return 409. */
+                "If-Match"?: string;
+            };
+            path: {
+                /** @description One resource path segment; encode once, refuse traversal and nested path separators. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateMemoryNamespaceRequest"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryNamespace"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    deleteMemoryNamespace: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Exact uint64 revision (optionally quoted) of the current record. Required and positive: a missing or 0 value is 428 REVISION_REQUIRED, and a stale value is 409 REVISION_CONFLICT. */
+                "If-Match"?: string;
+            };
+            path: {
+                /** @description One resource path segment; encode once, refuse traversal and nested path separators. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    listMemoryEntries: {
+        parameters: {
+            query?: {
+                prefix?: string;
+                tag?: string;
+                tags?: string;
+                limit?: number;
+                cursor?: string;
+            };
+            header?: never;
+            path: {
+                /** @description One resource path segment; encode once, refuse traversal and nested path separators. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryEntriesPage"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    getMemoryEntry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description One resource path segment; encode once, refuse traversal and nested path separators. */
+                id: string;
+                /** @description One path segment; encode once and refuse traversal. */
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryEntry"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    putMemoryEntry: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Exact uint64 revision (optionally quoted). PUT 0 creates; replacement and DELETE require the current revision. DELETE must be positive; stale values return 409. */
+                "If-Match"?: string;
+            };
+            path: {
+                /** @description One resource path segment; encode once, refuse traversal and nested path separators. */
+                id: string;
+                /** @description One path segment; encode once and refuse traversal. */
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PutMemoryEntryRequest"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryEntry"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    deleteMemoryEntry: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Exact uint64 revision (optionally quoted) of the current record. Required and positive: a missing or 0 value is 428 REVISION_REQUIRED, and a stale value is 409 REVISION_CONFLICT. */
+                "If-Match"?: string;
+            };
+            path: {
+                /** @description One resource path segment; encode once, refuse traversal and nested path separators. */
+                id: string;
+                /** @description One path segment; encode once and refuse traversal. */
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    searchMemory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description One resource path segment; encode once, refuse traversal and nested path separators. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SearchMemoryRequest"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SearchMemoryResponse"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    updateMemoryNamespaceShares: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Exact uint64 revision (optionally quoted). PUT 0 creates; replacement and DELETE require the current revision. DELETE must be positive; stale values return 409. */
+                "If-Match"?: string;
+            };
+            path: {
+                /** @description One resource path segment; encode once, refuse traversal and nested path separators. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateMemorySharesRequest"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryNamespace"];
                 };
             };
             /** @description Structured refusal; no success should be inferred from an unavailable dependency. */

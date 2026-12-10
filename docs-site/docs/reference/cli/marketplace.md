@@ -1,15 +1,15 @@
 ---
 title: aiplex marketplace
 sidebar_label: marketplace
-description: "Browse shared skills, tools, agents and models and inspect their usage analytics"
+description: "Browse shared skills, tools, agents, models and memory namespaces and inspect usage analytics"
 ---
 
 This page is generated from the output of `aiplex --help` for the CLI built from `cmd/aiplex-cli`. Regenerate it with `npm run gen:cli` in `docs-site/`.
 
 ```text
 Discover sanitized, sharing-authorized and policy-filtered skills, tool
-connections, agents and models in the tenant marketplace, and inspect
-authoritative managed usage, latency, cost and version deltas.
+connections, agents, models and memory namespaces in the tenant marketplace, and
+inspect authoritative managed usage, latency, cost and version deltas.
 
 Unknown trust scores, sample counts, adoption counts, success rates, latencies
 and partial or mixed-currency costs are shown as "unknown", never as zero.
@@ -21,11 +21,11 @@ Usage:
 Examples:
   aiplex marketplace list
   aiplex marketplace list --plane skill --min-trust-tier trusted
-  aiplex marketplace list --plane model -o wide
+  aiplex marketplace list --plane memory
   aiplex marketplace analytics --since 7d -o wide
 
 Available Commands:
-  list        Browse and filter shared skills, tool connections, agents and models
+  list        Browse and filter shared skills, tool connections, agents, models and memory namespaces
   analytics   Show usage, latency, cost and version deltas for skills, tools, agents and models
 
 Flags:
@@ -55,7 +55,7 @@ Exit codes:
 
 ```text
 List sanitized, sharing-authorized and policy-filtered marketplace assets across
-skills, tool connections, agents and models.
+skills, tool connections, agents, models and memory namespaces.
 
 Unknown trust scores, sample counts, distinct principal counts, workforce user
 counts and distinct group counts are shown as "unknown", never as zero.
@@ -79,7 +79,7 @@ Flags:
       --limit int               Page size, 1 to 200 (default 50)
       --min-trust-tier string   Minimum trust tier: unverified, emerging, trusted or verified
       --offset int              Zero-based pagination offset
-      --plane string            Filter by plane: skill, tool, agent or model
+      --plane string            Filter by plane: skill, tool, agent, model or memory
       --query string            Substring match on ID, name, description or capabilities
       --tag string              Filter by tag (key=value, key:value or tag key)
       --visibility string       Filter by visibility: private, shared or tenant
@@ -126,8 +126,8 @@ Flags:
   -h, --help                 help for analytics
       --include-reported     Include separate advisory client-reported counts
       --limit int            Max rows to return, 1 to 200 (default 50)
-      --plane string         Filter by plane: skill, tool, agent or model
-      --resource-id string   Filter by skill, tool connection, agent or model ID
+      --plane string         Filter by plane: skill, tool, agent, model or memory
+      --resource-id string   Filter by skill, tool connection, agent, model or memory namespace ID
       --since string         Start of window: duration like 24h, 7d, or an RFC3339 time
       --until string         End of window (exclusive): duration ago like 1h, or an RFC3339 time
 

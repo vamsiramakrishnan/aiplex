@@ -54,7 +54,9 @@ func TestControlPlaneContractMatchesMountedRoutesAndPolicy(t *testing.T) {
 			}
 			seen[operation.ID] = true
 			t.Run(operation.ID, func(t *testing.T) {
-				if !mounted[method+" "+strings.TrimSuffix(path, "/")] {
+				trimmed := strings.TrimSuffix(path, "/")
+				wildcardTail := regexp.MustCompile(`/\{[^/]+\}$`).ReplaceAllString(trimmed, "/*")
+				if !mounted[method+" "+trimmed] && !mounted[method+" "+wildcardTail] {
 					t.Fatalf("contract operation is not mounted: %s %s", method, path)
 				}
 				requestPath := regexp.MustCompile(`\{[^}]+\}`).ReplaceAllString(path, "contract-fixture")

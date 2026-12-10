@@ -76,6 +76,32 @@ aiplex requests explain <request-id>
 
 `explain` returns the visible exchange sequence, upstream provider evidence, applied hook decisions, and QuotaPlex reservation states.
 
+## Step 5: Require just-in-time step-up approvals (`require_approval`)
+
+For high-risk model, tool, skill, agent, or `memory` operations (`plane: memory`), use `effect: require_approval` in CEL access policies instead of a static allow/deny:
+
+```yaml
+rules:
+  - id: wire-stepup
+    planes: [tool]
+    effect: require_approval
+    when: 'tool.name == "wire_transfer" && args.amount > 100'
+    approval:
+      approver_roles: [admin]
+      require_justification: true
+      ttl_seconds: 300
+      max_uses: 1
+```
+
+Blocked callers receive `403 APPROVAL_REQUIRED` with an RFC 9470 `WWW-Authenticate` challenge and `X-Aiplex-Elevation-Id` bound to normalized request arguments (`args_digest`). An authorized reviewer (never the requester) approves or denies in the Console (`Approvals`) or CLI, optionally triggering `approval.required` / `approval.decided` webhooks:
+
+```bash
+aiplex approvals list --status pending
+aiplex approvals approve <elev-id> --reason "Incident ticket INC-42"
+```
+
+Once approved, retrying the exact normalized request (within `ttl_seconds` and `max_uses`) consumes the single-use/bounded grant via CAS and records `approval_id` in the usage ledger and `aiplex requests explain`.
+
 <details>
 <summary>Deep specifications for policies, hooks, and content inspection</summary>
 

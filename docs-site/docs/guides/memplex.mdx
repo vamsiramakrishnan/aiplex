@@ -1,0 +1,57 @@
+---
+sidebar_position: 11
+title: Governed memory (MemPlex)
+---
+
+# Share governed durable memory across agents & teams (MemPlex)
+
+**MemPlex** gives teams and agents ACL-governed key/value + searchable text namespaces that inherit AIPlex identity, sharing grants, optimistic concurrency (`If-Match`), pre-write secret/PII hooks, bounded TTLs/quotas, access-point MCP tool projection (`aiplex_memory__*`), and `memplex` usage-ledger attribution.
+
+## Step 1: Create a namespace with explicit sharing & quotas
+
+Namespaces default to `private` (owner-only), and can be shared via `shared` grants or opened to all verified callers in the tenant (`tenant`):
+
+```bash
+aiplex memory namespaces create team-notes \
+  --visibility shared \
+  --grant group:eng=read,use \
+  --max-entries 500 \
+  --max-value-bytes 65536 \
+  --max-ttl-seconds 604800
+```
+
+Pre-write hooks run before persistence by default: high-risk credential patterns (such as cloud access keys or private keys) are blocked fail-closed (`403`), and emails are redacted to `[EMAIL]`. Unknown group membership (`GroupsKnown == false`) fails closed on group grants, and unshared namespaces return zero-oracle `404`.
+
+## Step 2: Store, read, and search entries
+
+```bash
+# Write a hierarchical key (optional --ttl-seconds and --revision If-Match CAS)
+aiplex memory entries put team-notes runbook/deploy --text "Use canary ring first" --tag env=prod
+
+# List or read entries
+aiplex memory entries list team-notes --prefix runbook/
+aiplex memory entries get team-notes runbook/deploy
+
+# Hybrid lexical + cosine search
+aiplex memory search team-notes --query "canary ring" --limit 5
+```
+
+## Step 3: Expose namespaces as MCP tools on an access point
+
+Attach allowed namespace IDs under `memory_namespaces` on any `AccessPoint` spec:
+
+```yaml
+id: local
+caller_kinds: [user, agent, client]
+memory_namespaces: [team-notes]
+```
+
+AIPlex automatically projects five governed MCP tools onto `/ap/<access-point>/mcp` — even when standalone `mcplex` connections are not enabled:
+
+- `aiplex_memory__get`
+- `aiplex_memory__put`
+- `aiplex_memory__delete`
+- `aiplex_memory__list`
+- `aiplex_memory__search`
+
+Every call enforces `AccessPolicy` (`memory` plane), namespace `sharing.Authorize`, pre-write hooks, and optional JIT `require_approval` elevation rules, and emits `PlaneMemory` (`"memplex"`) records into `usageledger` (visible under `?plane=memplex` and `aiplex marketplace list --plane memory`).

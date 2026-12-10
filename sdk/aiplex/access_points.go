@@ -38,6 +38,7 @@ type AccessPoint struct {
 	Tools             []AccessPointTool   `json:"tools,omitempty"`
 	Skills            []AccessPointSkill  `json:"skills,omitempty"`
 	Agents            []AccessPointAgent  `json:"agents,omitempty"`
+	MemoryNamespaces  []string            `json:"memory_namespaces,omitempty"`
 	MinSkillTrustTier string              `json:"min_skill_trust_tier,omitempty"`
 	MinAgentTrustTier string              `json:"min_agent_trust_tier,omitempty"`
 	SkillRules        []ToolRule          `json:"skill_rules,omitempty"`
@@ -71,7 +72,7 @@ type AccessPointBrowserPolicy struct {
 
 var accessPointKeys = keySet(
 	"id", "display_name", "caller_kinds", "subjects",
-	"models", "tools", "skills", "agents",
+	"models", "tools", "skills", "agents", "memory_namespaces",
 	"min_skill_trust_tier", "min_agent_trust_tier", "skill_rules", "agent_rules",
 	"qos", "project", "labels", "telemetry_ack_verbs", "max_telemetry_body_bytes",
 	"browser_policy",

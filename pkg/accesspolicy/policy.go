@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -19,10 +20,11 @@ const (
 	Kind = "access-policy"
 
 	// Enforcement planes.
-	PlaneModel = "model"
-	PlaneTool  = "tool"
-	PlaneSkill = "skill"
-	PlaneAgent = "agent"
+	PlaneModel  = "model"
+	PlaneTool   = "tool"
+	PlaneSkill  = "skill"
+	PlaneAgent  = "agent"
+	PlaneMemory = "memory"
 
 	// Policy attachment scopes, ordered broadest to narrowest.
 	ScopeTenant         = "tenant"
@@ -35,28 +37,39 @@ const (
 	ModeAudit   = "audit"
 
 	// Rule effects and policy defaults.
-	EffectAllow = "allow"
-	EffectDeny  = "deny"
+	EffectAllow           = "allow"
+	EffectDeny            = "deny"
+	EffectRequireApproval = "require_approval"
 
 	// Evaluation decisions.
-	DecisionAllow = "allow"
-	DecisionDeny  = "deny"
+	DecisionAllow           = "allow"
+	DecisionDeny            = "deny"
+	DecisionRequireApproval = "require_approval"
 
 	// Evaluation classes.
-	ClassDefault       = "default"
-	ClassExplicitAllow = "explicit_allow"
-	ClassExplicitDeny  = "explicit_deny"
-	ClassEvalError     = "eval_error"
+	ClassDefault         = "default"
+	ClassExplicitAllow   = "explicit_allow"
+	ClassExplicitDeny    = "explicit_deny"
+	ClassRequireApproval = "require_approval"
+	ClassEvalError       = "eval_error"
 
 	// Standardized evaluation reasons.
-	ReasonGroupsUnknown   = "groups_unknown"
-	ReasonDeniedByPolicy  = "denied_by_policy"
-	ReasonAllowedByPolicy = "allowed_by_policy"
-	ReasonDefaultAllow    = "default_allow"
-	ReasonDefaultDeny     = "default_deny"
-	ReasonEvalError       = "eval_error"
-	ReasonExpired         = "expired"
-	ReasonNotApplicable   = "not_applicable"
+	ReasonGroupsUnknown    = "groups_unknown"
+	ReasonDeniedByPolicy   = "denied_by_policy"
+	ReasonAllowedByPolicy  = "allowed_by_policy"
+	ReasonApprovalRequired = "approval_required"
+	ReasonDefaultAllow     = "default_allow"
+	ReasonDefaultDeny      = "default_deny"
+	ReasonEvalError        = "eval_error"
+	ReasonExpired          = "expired"
+	ReasonNotApplicable    = "not_applicable"
+
+	// ApprovalSpec defaults and bounds.
+	DefaultApprovalTTLSeconds = 300
+	MinApprovalTTLSeconds     = 30
+	MaxApprovalTTLSeconds     = 86400
+	DefaultApprovalMaxUses    = 1
+	MaxApprovalMaxUses        = 10
 
 	// Bounded validation and evaluation limits.
 	MaxRules            = 64
@@ -162,18 +175,54 @@ func (t TargetSpec) IsZero() bool {
 		len(t.AccessPoints) == 0
 }
 
+// ApprovalSpec configures elevation approval requirements when a rule's effect is EffectRequireApproval.
+type ApprovalSpec struct {
+	TTLSeconds           int        `json:"ttl_seconds,omitempty" yaml:"ttl_seconds,omitempty"`
+	MaxUses              int        `json:"max_uses,omitempty" yaml:"max_uses,omitempty"`
+	ApproverRoles        []string   `json:"approver_roles,omitempty" yaml:"approver_roles,omitempty"`
+	ApproverGroups       []GroupRef `json:"approver_groups,omitempty" yaml:"approver_groups,omitempty"`
+	RequireJustification bool       `json:"require_justification,omitempty" yaml:"require_justification,omitempty"`
+}
+
+// Clone returns a deep copy of ApprovalSpec (nil-safe).
+func (a *ApprovalSpec) Clone() *ApprovalSpec {
+	if a == nil {
+		return nil
+	}
+	cp := *a
+	cp.ApproverRoles = slices.Clone(a.ApproverRoles)
+	cp.ApproverGroups = slices.Clone(a.ApproverGroups)
+	return &cp
+}
+
+// Normalize returns a deep copy of ApprovalSpec with default TTLSeconds (300) and MaxUses (1) applied.
+func (a *ApprovalSpec) Normalize() *ApprovalSpec {
+	cp := a.Clone()
+	if cp == nil {
+		cp = &ApprovalSpec{}
+	}
+	if cp.TTLSeconds == 0 {
+		cp.TTLSeconds = DefaultApprovalTTLSeconds
+	}
+	if cp.MaxUses == 0 {
+		cp.MaxUses = DefaultApprovalMaxUses
+	}
+	return cp
+}
+
 // Rule is a single structured + optional CEL rule inside a Policy.
 type Rule struct {
-	ID          string       `json:"id" yaml:"id"`
-	Description string       `json:"description,omitempty" yaml:"description,omitempty"`
-	Planes      []string     `json:"planes,omitempty" yaml:"planes,omitempty"`
-	Effect      string       `json:"effect" yaml:"effect"`
-	Subjects    SubjectSpec  `json:"subjects,omitempty" yaml:"subjects,omitempty"`
-	Except      *SubjectSpec `json:"except,omitempty" yaml:"except,omitempty"`
-	Targets     TargetSpec   `json:"targets,omitempty" yaml:"targets,omitempty"`
-	When        string       `json:"when,omitempty" yaml:"when,omitempty"`
-	Message     string       `json:"message,omitempty" yaml:"message,omitempty"`
-	ExpiresAt   *time.Time   `json:"expires_at,omitempty" yaml:"expires_at,omitempty"`
+	ID          string        `json:"id" yaml:"id"`
+	Description string        `json:"description,omitempty" yaml:"description,omitempty"`
+	Planes      []string      `json:"planes,omitempty" yaml:"planes,omitempty"`
+	Effect      string        `json:"effect" yaml:"effect"`
+	Approval    *ApprovalSpec `json:"approval,omitempty" yaml:"approval,omitempty"`
+	Subjects    SubjectSpec   `json:"subjects,omitempty" yaml:"subjects,omitempty"`
+	Except      *SubjectSpec  `json:"except,omitempty" yaml:"except,omitempty"`
+	Targets     TargetSpec    `json:"targets,omitempty" yaml:"targets,omitempty"`
+	When        string        `json:"when,omitempty" yaml:"when,omitempty"`
+	Message     string        `json:"message,omitempty" yaml:"message,omitempty"`
+	ExpiresAt   *time.Time    `json:"expires_at,omitempty" yaml:"expires_at,omitempty"`
 }
 
 // Policy defines a tenant-scoped, fail-closed access policy document.
@@ -200,7 +249,17 @@ func (p Policy) EffectiveDefault() string {
 // ValidPlane reports whether plane is a supported enforcement plane.
 func ValidPlane(plane string) bool {
 	switch plane {
-	case PlaneModel, PlaneTool, PlaneSkill, PlaneAgent:
+	case PlaneModel, PlaneTool, PlaneSkill, PlaneAgent, PlaneMemory:
+		return true
+	default:
+		return false
+	}
+}
+
+// ValidEffect reports whether effect is a supported rule effect.
+func ValidEffect(effect string) bool {
+	switch effect {
+	case EffectAllow, EffectDeny, EffectRequireApproval:
 		return true
 	default:
 		return false
@@ -261,7 +320,81 @@ func CompileRawPolicy(raw []byte) (Policy, *CompiledPolicy, error) {
 	if err != nil {
 		return Policy{}, nil, err
 	}
-	return p, cp, nil
+	return cp.Policy, cp, nil
+}
+
+// Normalize validates p and returns a deep-copied Policy with ApprovalSpec defaults applied.
+func (p Policy) Normalize() (Policy, error) {
+	if err := p.Validate(); err != nil {
+		return Policy{}, err
+	}
+	out := p
+	out.Planes = slices.Clone(p.Planes)
+	if p.Subjects != nil {
+		s := cloneSubjectSpec(*p.Subjects)
+		out.Subjects = &s
+	}
+	if p.ExpiresAt != nil {
+		t := *p.ExpiresAt
+		out.ExpiresAt = &t
+	}
+	if len(p.Rules) > 0 {
+		out.Rules = make([]Rule, len(p.Rules))
+		for i, r := range p.Rules {
+			cr := r
+			cr.Planes = slices.Clone(r.Planes)
+			cr.Subjects = cloneSubjectSpec(r.Subjects)
+			if r.Except != nil {
+				ex := cloneSubjectSpec(*r.Except)
+				cr.Except = &ex
+			}
+			cr.Targets = cloneTargetSpec(r.Targets)
+			if r.ExpiresAt != nil {
+				t := *r.ExpiresAt
+				cr.ExpiresAt = &t
+			}
+			if r.Effect == EffectRequireApproval {
+				cr.Approval = r.Approval.Normalize()
+			} else {
+				cr.Approval = nil
+			}
+			out.Rules[i] = cr
+		}
+	}
+	return out, nil
+}
+
+func cloneSubjectSpec(s SubjectSpec) SubjectSpec {
+	s.Principals = slices.Clone(s.Principals)
+	s.Subjects = slices.Clone(s.Subjects)
+	s.Groups = slices.Clone(s.Groups)
+	s.Roles = slices.Clone(s.Roles)
+	s.Workloads = slices.Clone(s.Workloads)
+	s.Scopes = slices.Clone(s.Scopes)
+	return s
+}
+
+func cloneTargetSpec(t TargetSpec) TargetSpec {
+	t.Models = slices.Clone(t.Models)
+	t.NativeModels = slices.Clone(t.NativeModels)
+	t.Providers = slices.Clone(t.Providers)
+	t.Surfaces = slices.Clone(t.Surfaces)
+	t.Protocols = slices.Clone(t.Protocols)
+	t.Operations = slices.Clone(t.Operations)
+	t.Connections = slices.Clone(t.Connections)
+	t.Tools = slices.Clone(t.Tools)
+	t.ToolSets = slices.Clone(t.ToolSets)
+	t.Skills = slices.Clone(t.Skills)
+	t.Agents = slices.Clone(t.Agents)
+	t.AccessPoints = slices.Clone(t.AccessPoints)
+	if len(t.ModelLabels) > 0 {
+		labels := make(map[string][]string, len(t.ModelLabels))
+		for k, vals := range t.ModelLabels {
+			labels[k] = slices.Clone(vals)
+		}
+		t.ModelLabels = labels
+	}
+	return t
 }
 
 // Validate checks structural bounds, enums, scope invariants, and printable fields on p.
@@ -314,11 +447,19 @@ func (p Policy) Validate() error {
 		if len(r.Description) > MaxDescriptionBytes || !printable(r.Description) {
 			return fmt.Errorf("%w: rule %q description must be printable UTF-8 within %d bytes", ErrInvalidPolicy, r.ID, MaxDescriptionBytes)
 		}
-		if r.Effect != EffectAllow && r.Effect != EffectDeny {
-			return fmt.Errorf("%w: rule %q effect %q must be %q or %q", ErrInvalidPolicy, r.ID, r.Effect, EffectAllow, EffectDeny)
+		if !ValidEffect(r.Effect) {
+			return fmt.Errorf("%w: rule %q effect %q must be %q, %q, or %q", ErrInvalidPolicy, r.ID, r.Effect, EffectAllow, EffectDeny, EffectRequireApproval)
 		}
 		if r.Effect == EffectAllow && p.EffectiveDefault() != EffectDeny {
 			return fmt.Errorf("%w: rule %q has effect %q which requires policy default_effect %q", ErrInvalidPolicy, r.ID, EffectAllow, EffectDeny)
+		}
+		if r.Approval != nil && r.Effect != EffectRequireApproval {
+			return fmt.Errorf("%w: rule %q approval spec is only allowed when effect is %q", ErrInvalidPolicy, r.ID, EffectRequireApproval)
+		}
+		if r.Approval != nil {
+			if err := validateApprovalSpec(r.ID, r.Approval); err != nil {
+				return err
+			}
 		}
 		rulePlanes, err := validatePlanes("rule "+r.ID, r.Planes)
 		if err != nil {
@@ -365,6 +506,37 @@ func (p Policy) Validate() error {
 		}
 		if len(r.Message) > MaxMessageBytes || !printable(r.Message) {
 			return fmt.Errorf("%w: rule %q message must be printable UTF-8 within %d bytes", ErrInvalidPolicy, r.ID, MaxMessageBytes)
+		}
+	}
+	return nil
+}
+
+func validateApprovalSpec(ruleID string, a *ApprovalSpec) error {
+	if a.TTLSeconds < 0 || (a.TTLSeconds > 0 && (a.TTLSeconds < MinApprovalTTLSeconds || a.TTLSeconds > MaxApprovalTTLSeconds)) {
+		return fmt.Errorf("%w: rule %q approval.ttl_seconds %d must be 0 or between %d and %d", ErrInvalidPolicy, ruleID, a.TTLSeconds, MinApprovalTTLSeconds, MaxApprovalTTLSeconds)
+	}
+	if a.MaxUses < 0 || a.MaxUses > MaxApprovalMaxUses {
+		return fmt.Errorf("%w: rule %q approval.max_uses %d must be between 0 and %d", ErrInvalidPolicy, ruleID, a.MaxUses, MaxApprovalMaxUses)
+	}
+	if len(a.ApproverRoles) > MaxSelectorItems {
+		return fmt.Errorf("%w: rule %q approval.approver_roles length %d exceeds max %d", ErrInvalidPolicy, ruleID, len(a.ApproverRoles), MaxSelectorItems)
+	}
+	for i, role := range a.ApproverRoles {
+		if role != "admin" && role != "deployer" {
+			return fmt.Errorf("%w: rule %q approval.approver_roles[%d] %q must be \"admin\" or \"deployer\"", ErrInvalidPolicy, ruleID, i, role)
+		}
+	}
+	if len(a.ApproverGroups) > MaxSelectorItems {
+		return fmt.Errorf("%w: rule %q approval.approver_groups length %d exceeds max %d", ErrInvalidPolicy, ruleID, len(a.ApproverGroups), MaxSelectorItems)
+	}
+	for i, g := range a.ApproverGroups {
+		if err := validatePattern(fmt.Sprintf("rule %s.approval.approver_groups[%d].id", ruleID, i), g.ID); err != nil {
+			return err
+		}
+		if g.Source != "" {
+			if err := validatePattern(fmt.Sprintf("rule %s.approval.approver_groups[%d].source", ruleID, i), g.Source); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

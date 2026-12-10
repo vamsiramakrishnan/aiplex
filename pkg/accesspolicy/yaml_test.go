@@ -144,3 +144,61 @@ func TestCompileRawPolicy(t *testing.T) {
 		t.Fatal("expected error for invalid raw policy")
 	}
 }
+
+func TestPolicyYAMLApprovalAndMemoryRoundTrip(t *testing.T) {
+	srcYAML := `id: memory-approval-policy
+scope:
+  kind: tenant
+planes:
+  - memory
+mode: enforce
+rules:
+  - id: approve-memory-write
+    planes:
+      - memory
+    effect: require_approval
+    approval:
+      ttl_seconds: 180
+      max_uses: 3
+      approver_roles:
+        - admin
+        - deployer
+      approver_groups:
+        - source: okta
+          id: sec-ops
+      require_justification: true
+    subjects:
+      any: true
+    targets:
+      any: true
+    when: memory.namespace == "prod" && memory.operation == "write"
+    message: production memory writes require approval
+`
+	var decoded Policy
+	if err := yaml.Unmarshal([]byte(srcYAML), &decoded); err != nil {
+		t.Fatalf("yaml.Unmarshal failed: %v", err)
+	}
+	cp, err := CompilePolicy(decoded)
+	if err != nil {
+		t.Fatalf("CompilePolicy failed: %v", err)
+	}
+	if len(cp.Policy.Rules) != 1 || cp.Policy.Rules[0].Approval == nil {
+		t.Fatalf("expected compiled approval spec, got %+v", cp.Policy.Rules)
+	}
+	app := cp.Policy.Rules[0].Approval
+	if app.TTLSeconds != 180 || app.MaxUses != 3 || !app.RequireJustification || len(app.ApproverRoles) != 2 || len(app.ApproverGroups) != 1 {
+		t.Fatalf("unexpected decoded approval spec: %+v", app)
+	}
+
+	marshaled, err := yaml.Marshal(decoded)
+	if err != nil {
+		t.Fatalf("yaml.Marshal failed: %v", err)
+	}
+	var roundTripped Policy
+	if err := yaml.Unmarshal(marshaled, &roundTripped); err != nil {
+		t.Fatalf("round-trip yaml.Unmarshal failed: %v", err)
+	}
+	if _, err := CompilePolicy(roundTripped); err != nil {
+		t.Fatalf("CompilePolicy after round-trip failed: %v", err)
+	}
+}

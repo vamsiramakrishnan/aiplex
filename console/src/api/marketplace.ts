@@ -7,7 +7,7 @@ import type { Tone } from '../components/StatusBadge'
 // Missing or nil trust scores, sample counts, and costs stay undefined/null ("unknown"),
 // never coerced to 0 or $0.00.
 
-export type MarketplacePlane = 'model' | 'tool' | 'skill' | 'agent'
+export type MarketplacePlane = 'model' | 'tool' | 'skill' | 'agent' | 'memory'
 export type MarketplaceVisibility = 'private' | 'tenant' | 'shared'
 export type TrustTier = 'quarantined' | 'unverified' | 'provisional' | 'trusted' | 'verified'
 

@@ -15,6 +15,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/agentplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/cloudagents"
 	"github.com/vamsiramakrishnan/aiplex/pkg/marketplace"
+	"github.com/vamsiramakrishnan/aiplex/pkg/memplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/pagination"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/sharing"
@@ -1514,5 +1515,235 @@ func TestMarketplaceSkillTraceCorroborationAndAttribution(t *testing.T) {
 	}
 	if sum.Tier != trust.TierUnverified {
 		t.Fatalf("reported skill activations promoted trust to %q", sum.Tier)
+	}
+}
+
+func TestCatalogMemoryNamespacesSharingPolicyAndFailClosed(t *testing.T) {
+	if !marketplace.ValidPlane(marketplace.PlaneMemory) || marketplace.PlaneMemory != "memory" {
+		t.Fatalf("PlaneMemory = %q, ValidPlane = %v", marketplace.PlaneMemory, marketplace.ValidPlane(marketplace.PlaneMemory))
+	}
+	if marketplace.KindMemoryNamespace != memplex.KindNamespace {
+		t.Fatalf("KindMemoryNamespace = %q, want %q", marketplace.KindMemoryNamespace, memplex.KindNamespace)
+	}
+
+	ctx := context.Background()
+	curTime := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return curTime }
+	store := resources.NewMemoryStore()
+	ledger := usageledger.NewMemoryStore(usageledger.WithClock(clock))
+	trustSvc := trust.NewService(ledger, store, trust.WithClock(clock))
+	memSvc := memplex.NewService(store, memplex.WithClock(clock))
+	skSvc := skillsplex.NewService(store, skillsplex.WithClock(clock), skillsplex.WithTierRank(trust.TierRank))
+
+	alice := sharing.Caller{TenantID: "t1", PrincipalID: "p-alice", CallerKind: sharing.CallerUser, IsWorkforce: true, Groups: []string{"eng"}, GroupsKnown: true}
+	bobUnknown := sharing.Caller{TenantID: "t1", PrincipalID: "p-bob", CallerKind: sharing.CallerUser, IsWorkforce: true, Groups: []string{"eng"}, GroupsKnown: false}
+	bobKnown := bobUnknown
+	bobKnown.GroupsKnown = true
+	carol := sharing.Caller{TenantID: "t1", PrincipalID: "p-carol", CallerKind: sharing.CallerUser, IsWorkforce: true}
+	ops := sharing.Caller{TenantID: "t1", PrincipalID: "p-ops", CallerKind: sharing.CallerUser, IsAdmin: true}
+	agentOps := sharing.Caller{TenantID: "t1", PrincipalID: "p-ops", CallerKind: sharing.CallerAgent, AgentID: "bot-ops", IsAdmin: true}
+	aliceT2 := sharing.Caller{TenantID: "t2", PrincipalID: "p-alice", CallerKind: sharing.CallerUser, IsAdmin: true}
+
+	// Skill in same store to test mixed-plane vs PlaneMemory filtering.
+	if _, _, err := skSvc.Create(ctx, alice, skillsplex.CreateInput{
+		ID:         "mem-test-skill",
+		Visibility: sharing.VisibilityTenant,
+		Files:      []skillsplex.SkillFile{{Path: "SKILL.md", Content: "# Skill\n"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Private memory namespace owned by Alice.
+	if _, err := memSvc.CreateNamespace(ctx, alice, memplex.NamespaceSpec{
+		ID:          "priv-mem",
+		DisplayName: "Alice Private Memory",
+		Visibility:  sharing.VisibilityPrivate,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Group-owned private memory namespace for "eng".
+	if _, err := memSvc.CreateNamespace(ctx, alice, memplex.NamespaceSpec{
+		ID:         "eng-mem",
+		Owner:      sharing.Owner{PrincipalID: "p-alice", Group: "eng"},
+		Visibility: sharing.VisibilityPrivate,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Expiring shared memory namespace for Carol.
+	expAt := curTime.Add(5 * time.Minute)
+	if _, err := memSvc.CreateNamespace(ctx, alice, memplex.NamespaceSpec{
+		ID:         "expiring-mem",
+		Visibility: sharing.VisibilityShared,
+		Grants: []sharing.Grant{{
+			SubjectKind: sharing.SubjectPrincipal,
+			Subject:     "p-carol",
+			Verbs:       []sharing.Verb{sharing.VerbRead},
+			ExpiresAt:   &expAt,
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Tenant-wide memory namespace + policy-blocked tenant namespace + foreign tenant namespace.
+	if _, err := memSvc.CreateNamespace(ctx, alice, memplex.NamespaceSpec{
+		ID:          "tenant-mem",
+		DisplayName: "Team Knowledge",
+		Description: "Shared team facts",
+		Tags:        map[string]string{"domain": "docs"},
+		Visibility:  sharing.VisibilityTenant,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := memSvc.CreateNamespace(ctx, alice, memplex.NamespaceSpec{
+		ID:         "blocked-mem",
+		Visibility: sharing.VisibilityTenant,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := memSvc.CreateNamespace(ctx, aliceT2, memplex.NamespaceSpec{
+		ID:         "t2-mem",
+		Visibility: sharing.VisibilityTenant,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	policyErr := errors.New("policy service unreachable")
+	admitPolicy := func(_ context.Context, plane, id, kind string) (bool, error) {
+		if plane == marketplace.PlaneMemory && kind == marketplace.KindMemoryNamespace && id == "blocked-mem" {
+			return false, nil
+		}
+		return true, nil
+	}
+
+	cat := marketplace.NewCatalogService(store,
+		marketplace.WithSkillsService(skSvc),
+		marketplace.WithMemPlexService(memSvc),
+		marketplace.WithTrustService(trustSvc),
+		marketplace.WithPolicyChecker(admitPolicy),
+		marketplace.WithClock(clock),
+	)
+
+	entryIDs := func(p marketplace.CatalogPage) []string {
+		ids := make([]string, len(p.Entries))
+		for i, e := range p.Entries {
+			ids[i] = e.ID
+		}
+		slices.Sort(ids)
+		return ids
+	}
+
+	// Plane == "" includes both skills and authorized memory namespaces.
+	allBobUnknown, err := cat.List(ctx, marketplace.CatalogQuery{TenantID: "t1", Caller: bobUnknown})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := entryIDs(allBobUnknown); !slices.Equal(got, []string{"mem-test-skill", "tenant-mem"}) {
+		t.Fatalf("Bob (GroupsKnown=false, Plane='') saw %v, want [mem-test-skill tenant-mem]", got)
+	}
+
+	// Plane == PlaneMemory filters strictly to memory namespaces, honoring GroupsKnown.
+	memBobUnknown, err := cat.List(ctx, marketplace.CatalogQuery{TenantID: "t1", Caller: bobUnknown, Plane: marketplace.PlaneMemory})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := entryIDs(memBobUnknown); !slices.Equal(got, []string{"tenant-mem"}) {
+		t.Fatalf("Bob (GroupsKnown=false, PlaneMemory) saw %v, want [tenant-mem]", got)
+	}
+	memBobKnown, err := cat.List(ctx, marketplace.CatalogQuery{TenantID: "t1", Caller: bobKnown, Plane: marketplace.PlaneMemory})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := entryIDs(memBobKnown); !slices.Equal(got, []string{"eng-mem", "tenant-mem"}) {
+		t.Fatalf("Bob (GroupsKnown=true, PlaneMemory) saw %v, want [eng-mem tenant-mem]", got)
+	}
+	for _, e := range memBobKnown.Entries {
+		if e.Plane != marketplace.PlaneMemory || e.ResourceKind != marketplace.KindMemoryNamespace {
+			t.Errorf("unexpected Plane/Kind on memory catalog entry: %+v", e)
+		}
+	}
+
+	// Carol sees expiring-mem before expiry, then loses it after expiry.
+	carolBefore, err := cat.List(ctx, marketplace.CatalogQuery{TenantID: "t1", Caller: carol, Plane: marketplace.PlaneMemory})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := entryIDs(carolBefore); !slices.Equal(got, []string{"expiring-mem", "tenant-mem"}) {
+		t.Fatalf("Carol before expiry saw %v, want [expiring-mem tenant-mem]", got)
+	}
+	curTime = expAt.Add(time.Second)
+	carolAfter, err := cat.List(ctx, marketplace.CatalogQuery{TenantID: "t1", Caller: carol, Plane: marketplace.PlaneMemory})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := entryIDs(carolAfter); !slices.Equal(got, []string{"tenant-mem"}) {
+		t.Fatalf("Carol after expiry saw %v, want [tenant-mem]", got)
+	}
+
+	// Delegated agent claiming IsOperator+IncludeUnadmitted cannot see private or policy-blocked namespaces.
+	agentPage, err := cat.List(ctx, marketplace.CatalogQuery{
+		TenantID:          "t1",
+		Caller:            agentOps,
+		IsOperator:        true,
+		IncludeUnadmitted: true,
+		Plane:             marketplace.PlaneMemory,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := entryIDs(agentPage); !slices.Equal(got, []string{"tenant-mem"}) {
+		t.Fatalf("delegated agent saw %v, want [tenant-mem]", got)
+	}
+
+	// Human operator with IncludeUnadmitted=true sees all t1 memory namespaces (never t2!).
+	opsPage, err := cat.List(ctx, marketplace.CatalogQuery{
+		TenantID:          "t1",
+		Caller:            ops,
+		IsOperator:        true,
+		IncludeUnadmitted: true,
+		Plane:             marketplace.PlaneMemory,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantOps := []string{"blocked-mem", "eng-mem", "expiring-mem", "priv-mem", "tenant-mem"}
+	if got := entryIDs(opsPage); !slices.Equal(got, wantOps) {
+		t.Fatalf("operator saw %v, want %v", got, wantOps)
+	}
+
+	// PolicyFilter error fails closed.
+	if _, err := cat.List(ctx, marketplace.CatalogQuery{
+		TenantID: "t1",
+		Caller:   alice,
+		Plane:    marketplace.PlaneMemory,
+		PolicyFilter: func(context.Context, string, string, string) (bool, error) {
+			return false, policyErr
+		},
+	}); !errors.Is(err, policyErr) {
+		t.Fatalf("expected fail-closed policyErr, got %v", err)
+	}
+
+	// Store failure on KindNamespace fails closed.
+	boom := errors.New("mem store down")
+	failCat := marketplace.NewCatalogService(failingListStore{Store: store, failKind: memplex.KindNamespace, err: boom})
+	if _, err := failCat.List(ctx, marketplace.CatalogQuery{TenantID: "t1", Caller: alice, Plane: marketplace.PlaneMemory}); !errors.Is(err, boom) {
+		t.Fatalf("expected fail-closed store error, got %v", err)
+	}
+
+	// Quarantine hides memory namespace unless IncludeUnadmitted=true by human operator.
+	var tenantMemDigest string
+	for _, e := range opsPage.Entries {
+		if e.ID == "tenant-mem" {
+			tenantMemDigest = e.LatestDigest
+			break
+		}
+	}
+	if _, err := trustSvc.Quarantine(ctx, ops, usageledger.PlaneMemory, "tenant-mem", tenantMemDigest, "quarantined ns"); err != nil {
+		t.Fatal(err)
+	}
+	afterQuarantine, err := cat.List(ctx, marketplace.CatalogQuery{TenantID: "t1", Caller: carol, Plane: marketplace.PlaneMemory})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(afterQuarantine.Entries) != 0 {
+		t.Fatalf("quarantined memory namespace must be hidden from users, got %+v", afterQuarantine.Entries)
 	}
 }

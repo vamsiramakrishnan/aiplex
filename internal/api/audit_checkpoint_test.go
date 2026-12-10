@@ -1,0 +1,100 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/vamsiramakrishnan/aiplex/internal/models"
+	"github.com/vamsiramakrishnan/aiplex/pkg/audit"
+	"github.com/vamsiramakrishnan/aiplex/pkg/receipts"
+)
+
+func TestAuditCheckpointAndSignedExport(t *testing.T) {
+	store := audit.NewMemoryStore(0)
+	signer, err := receipts.NewEphemeralEd25519Signer("audit-test-k1")
+	if err != nil {
+		t.Fatalf("NewEphemeralEd25519Signer: %v", err)
+	}
+	tenantFn := func(r *http.Request) (string, error) { return "acme", nil }
+	auditH := &AuditHandler{Store: store, Tenant: tenantFn, Signer: signer}
+
+	r := chi.NewRouter()
+	r.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			id := &models.WIFIdentity{PrincipalID: "alice@acme.test"}
+			ctx := context.WithValue(req.Context(), keyWIFIdentity, id)
+			next.ServeHTTP(w, req.WithContext(ctx))
+		})
+	})
+	r.Use(AuditLogWithStore(store, tenantFn))
+	r.Route("/api/v1", func(r chi.Router) {
+		auditH.Mount(r)
+		r.Post("/budgets", func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusCreated)
+		})
+		r.Post("/memory/namespaces", func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusCreated)
+		})
+	})
+
+	// Perform two control-plane mutations to build a hash chain with CanonicalURI.
+	for _, target := range []string{"/api/v1/budgets", "/api/v1/memory/namespaces"} {
+		req := httptest.NewRequest(http.MethodPost, target, nil)
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("POST %s = %d, want 201", target, rec.Code)
+		}
+	}
+
+	// Verify GET /api/v1/audit/checkpoint.
+	cpReq := httptest.NewRequest(http.MethodGet, "/api/v1/audit/checkpoint", nil)
+	cpRec := httptest.NewRecorder()
+	r.ServeHTTP(cpRec, cpReq)
+	if cpRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/audit/checkpoint = %d body=%s", cpRec.Code, cpRec.Body.String())
+	}
+	var cp receipts.Checkpoint
+	if err := json.Unmarshal(cpRec.Body.Bytes(), &cp); err != nil {
+		t.Fatalf("unmarshal checkpoint: %v", err)
+	}
+	if cp.ChainSeq != 2 || cp.EventCount != 2 {
+		t.Fatalf("checkpoint seq/count = %d/%d, want 2/2", cp.ChainSeq, cp.EventCount)
+	}
+	if err := receipts.VerifyCheckpoint(cp, signer.PublicKey()); err != nil {
+		t.Fatalf("VerifyCheckpoint failed: %v", err)
+	}
+
+	// Verify GET /api/v1/audit/export signed stream & canonical URI stamping.
+	expReq := httptest.NewRequest(http.MethodGet, "/api/v1/audit/export", nil)
+	expRec := httptest.NewRecorder()
+	r.ServeHTTP(expRec, expReq)
+	if expRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/audit/export = %d body=%s", expRec.Code, expRec.Body.String())
+	}
+	report, err := receipts.VerifyNDJSONAuditStream(bytes.NewReader(expRec.Body.Bytes()), signer.PublicKey())
+	if err != nil {
+		t.Fatalf("VerifyNDJSONAuditStream error: %v", err)
+	}
+	if !report.Valid || !report.SignatureValid || len(report.BrokenLinks) > 0 || report.EventCount != 2 || report.ChainedCount != 2 {
+		t.Fatalf("unexpected verification report: %+v", report)
+	}
+
+	// Check audit log entries stored in store.
+	page, err := store.List(t.Context(), "acme", audit.Filter{Limit: 10})
+	if err != nil || len(page.Events) != 2 {
+		t.Fatalf("List = %+v, err=%v", page, err)
+	}
+	// Fail-closed 503 when signer is missing.
+	noSignerH := &AuditHandler{Store: store, Tenant: tenantFn, Signer: nil}
+	noSignerRec := httptest.NewRecorder()
+	noSignerH.Checkpoint(noSignerRec, httptest.NewRequest(http.MethodGet, "/api/v1/audit/checkpoint", nil))
+	if noSignerRec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("Checkpoint without signer = %d, want 503", noSignerRec.Code)
+	}
+}

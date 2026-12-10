@@ -710,3 +710,580 @@ func TestToolAnnotationsTriStateFailClosed(t *testing.T) {
 		t.Fatalf("has() guarded deny rule failed to block explicitly destructive tool: %+v", dec)
 	}
 }
+
+func TestApprovalSpecValidationAndNormalization(t *testing.T) {
+	basePolicy := func(r Rule) Policy {
+		return Policy{
+			ID:     "approval-val",
+			Scope:  Scope{Kind: ScopeTenant},
+			Planes: []string{PlaneTool},
+			Mode:   ModeEnforce,
+			Rules:  []Rule{r},
+		}
+	}
+
+	// Valid require_approval with nil Approval normalizes to TTL=300, MaxUses=1 without mutating input.
+	nilAppPol := basePolicy(Rule{
+		ID:       "req-nil",
+		Effect:   EffectRequireApproval,
+		Subjects: SubjectSpec{Any: true},
+		Targets:  TargetSpec{Tools: []string{"deploy_*"}},
+	})
+	normPol, err := nilAppPol.Normalize()
+	if err != nil {
+		t.Fatalf("Normalize nil approval failed: %v", err)
+	}
+	if nilAppPol.Rules[0].Approval != nil {
+		t.Fatalf("Normalize mutated caller rule Approval")
+	}
+	if normPol.Rules[0].Approval == nil || normPol.Rules[0].Approval.TTLSeconds != 300 || normPol.Rules[0].Approval.MaxUses != 1 {
+		t.Fatalf("unexpected normalized approval defaults: %+v", normPol.Rules[0].Approval)
+	}
+
+	// Partial ApprovalSpec preserves custom fields and defaults zeros.
+	partialPol := basePolicy(Rule{
+		ID:       "req-partial",
+		Effect:   EffectRequireApproval,
+		Subjects: SubjectSpec{Any: true},
+		Targets:  TargetSpec{Tools: []string{"deploy_*"}},
+		Approval: &ApprovalSpec{
+			ApproverRoles:        []string{"admin", "deployer"},
+			ApproverGroups:       []GroupRef{{Source: "okta", ID: "sec-ops"}},
+			RequireJustification: true,
+		},
+	})
+	cpPartial, err := CompilePolicy(partialPol)
+	if err != nil {
+		t.Fatalf("CompilePolicy partial approval failed: %v", err)
+	}
+	gotApp := cpPartial.Policy.Rules[0].Approval
+	if gotApp == nil || gotApp.TTLSeconds != 300 || gotApp.MaxUses != 1 || !gotApp.RequireJustification || len(gotApp.ApproverRoles) != 2 || len(gotApp.ApproverGroups) != 1 {
+		t.Fatalf("unexpected compiled normalized approval: %+v", gotApp)
+	}
+
+	// Boundary values accepted: TTL 30 and 86400, MaxUses 1 and 10.
+	for _, tc := range []struct {
+		name string
+		spec *ApprovalSpec
+	}{
+		{"min_bounds", &ApprovalSpec{TTLSeconds: 30, MaxUses: 1}},
+		{"max_bounds", &ApprovalSpec{TTLSeconds: 86400, MaxUses: 10, ApproverRoles: []string{"deployer"}}},
+	} {
+		p := basePolicy(Rule{
+			ID:       "req-ok",
+			Effect:   EffectRequireApproval,
+			Subjects: SubjectSpec{Any: true},
+			Targets:  TargetSpec{Any: true},
+			Approval: tc.spec,
+		})
+		if err := p.Validate(); err != nil {
+			t.Fatalf("%s: expected valid ApprovalSpec, got %v", tc.name, err)
+		}
+	}
+
+	// Invalid cases rejected.
+	tooManyGroups := make([]GroupRef, MaxSelectorItems+1)
+	for i := range tooManyGroups {
+		tooManyGroups[i] = GroupRef{ID: "g"}
+	}
+	invalidCases := []struct {
+		name string
+		pol  Policy
+	}{
+		{
+			name: "approval_on_deny_rule",
+			pol: basePolicy(Rule{
+				ID:       "bad-deny",
+				Effect:   EffectDeny,
+				Approval: &ApprovalSpec{TTLSeconds: 60},
+				Subjects: SubjectSpec{Any: true},
+				Targets:  TargetSpec{Any: true},
+			}),
+		},
+		{
+			name: "approval_on_allow_rule",
+			pol: Policy{
+				ID:            "bad-allow",
+				Scope:         Scope{Kind: ScopeTenant},
+				Planes:        []string{PlaneTool},
+				Mode:          ModeEnforce,
+				DefaultEffect: EffectDeny,
+				Rules: []Rule{{
+					ID:       "bad-allow",
+					Effect:   EffectAllow,
+					Approval: &ApprovalSpec{TTLSeconds: 60},
+					Subjects: SubjectSpec{Any: true},
+					Targets:  TargetSpec{Any: true},
+				}},
+			},
+		},
+		{
+			name: "ttl_negative",
+			pol: basePolicy(Rule{
+				ID:       "bad-ttl-neg",
+				Effect:   EffectRequireApproval,
+				Subjects: SubjectSpec{Any: true},
+				Targets:  TargetSpec{Any: true},
+				Approval: &ApprovalSpec{TTLSeconds: -1},
+			}),
+		},
+		{
+			name: "ttl_too_small",
+			pol: basePolicy(Rule{
+				ID:       "bad-ttl-29",
+				Effect:   EffectRequireApproval,
+				Subjects: SubjectSpec{Any: true},
+				Targets:  TargetSpec{Any: true},
+				Approval: &ApprovalSpec{TTLSeconds: 29},
+			}),
+		},
+		{
+			name: "ttl_too_large",
+			pol: basePolicy(Rule{
+				ID:       "bad-ttl-86401",
+				Effect:   EffectRequireApproval,
+				Subjects: SubjectSpec{Any: true},
+				Targets:  TargetSpec{Any: true},
+				Approval: &ApprovalSpec{TTLSeconds: 86401},
+			}),
+		},
+		{
+			name: "max_uses_negative",
+			pol: basePolicy(Rule{
+				ID:       "bad-uses-neg",
+				Effect:   EffectRequireApproval,
+				Subjects: SubjectSpec{Any: true},
+				Targets:  TargetSpec{Any: true},
+				Approval: &ApprovalSpec{MaxUses: -1},
+			}),
+		},
+		{
+			name: "max_uses_over_10",
+			pol: basePolicy(Rule{
+				ID:       "bad-uses-11",
+				Effect:   EffectRequireApproval,
+				Subjects: SubjectSpec{Any: true},
+				Targets:  TargetSpec{Any: true},
+				Approval: &ApprovalSpec{MaxUses: 11},
+			}),
+		},
+		{
+			name: "invalid_approver_role",
+			pol: basePolicy(Rule{
+				ID:       "bad-role",
+				Effect:   EffectRequireApproval,
+				Subjects: SubjectSpec{Any: true},
+				Targets:  TargetSpec{Any: true},
+				Approval: &ApprovalSpec{ApproverRoles: []string{"viewer"}},
+			}),
+		},
+		{
+			name: "empty_approver_role",
+			pol: basePolicy(Rule{
+				ID:       "bad-empty-role",
+				Effect:   EffectRequireApproval,
+				Subjects: SubjectSpec{Any: true},
+				Targets:  TargetSpec{Any: true},
+				Approval: &ApprovalSpec{ApproverRoles: []string{""}},
+			}),
+		},
+		{
+			name: "too_many_approver_groups",
+			pol: basePolicy(Rule{
+				ID:       "bad-groups-count",
+				Effect:   EffectRequireApproval,
+				Subjects: SubjectSpec{Any: true},
+				Targets:  TargetSpec{Any: true},
+				Approval: &ApprovalSpec{ApproverGroups: tooManyGroups},
+			}),
+		},
+		{
+			name: "empty_approver_group_id",
+			pol: basePolicy(Rule{
+				ID:       "bad-group-id",
+				Effect:   EffectRequireApproval,
+				Subjects: SubjectSpec{Any: true},
+				Targets:  TargetSpec{Any: true},
+				Approval: &ApprovalSpec{ApproverGroups: []GroupRef{{Source: "okta", ID: ""}}},
+			}),
+		},
+	}
+
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := tc.pol.Validate(); !errors.Is(err, ErrInvalidPolicy) {
+				t.Fatalf("%s: expected ErrInvalidPolicy, got %v", tc.name, err)
+			}
+		})
+	}
+}
+
+func TestRequireApprovalPrecedenceSingleAndStack(t *testing.T) {
+	ctx := context.Background()
+
+	// Single policy: require_approval narrows allow, and deny beats require_approval regardless of rule order.
+	singleAllowlist := Policy{
+		ID:            "single-allowlist",
+		Scope:         Scope{Kind: ScopeTenant},
+		Planes:        []string{PlaneTool},
+		Mode:          ModeEnforce,
+		DefaultEffect: EffectDeny,
+		Rules: []Rule{
+			{
+				ID:       "allow-all-tools",
+				Effect:   EffectAllow,
+				Subjects: SubjectSpec{Any: true},
+				Targets:  TargetSpec{Tools: []string{"*"}},
+			},
+			{
+				ID:       "approve-deploy",
+				Effect:   EffectRequireApproval,
+				Subjects: SubjectSpec{Any: true},
+				Targets:  TargetSpec{Tools: []string{"deploy_*"}},
+				Approval: &ApprovalSpec{TTLSeconds: 600, MaxUses: 2, ApproverRoles: []string{"admin"}, RequireJustification: true},
+				Message:  "production deployment requires approval",
+			},
+			{
+				ID:       "deny-prod-drop",
+				Effect:   EffectDeny,
+				Subjects: SubjectSpec{Any: true},
+				Targets:  TargetSpec{Tools: []string{"deploy_drop_*"}},
+				Message:  "dropping prod resources is forbidden",
+			},
+		},
+	}
+	cpSingle, err := CompilePolicy(singleAllowlist)
+	if err != nil {
+		t.Fatalf("CompilePolicy failed: %v", err)
+	}
+
+	alice := Caller{Principal: "user:alice", GroupsKnown: true, GroupRefs: []GroupRef{{Source: "okta", ID: "eng"}}}
+
+	// Read tool matches allow only -> allowed.
+	dec := cpSingle.Evaluate(ctx, EvalInput{Plane: PlaneTool, Caller: alice, Tool: ToolFacts{ConnectionID: "infra", Name: "read_status"}})
+	if !dec.Allowed || dec.Decision != DecisionAllow || dec.RequiresApproval || dec.Approval != nil {
+		t.Fatalf("expected read_status allowed without approval, got %+v", dec)
+	}
+
+	// deploy_service matches both allow and require_approval -> narrowed to require_approval with Allowed=false.
+	dec = cpSingle.Evaluate(ctx, EvalInput{Plane: PlaneTool, Caller: alice, Tool: ToolFacts{ConnectionID: "infra", Name: "deploy_service"}})
+	if dec.Allowed || dec.Decision != DecisionRequireApproval || !dec.RequiresApproval ||
+		dec.Class != ClassRequireApproval || dec.Reason != ReasonApprovalRequired ||
+		dec.RuleID != "approve-deploy" || dec.PolicyID != "single-allowlist" ||
+		dec.Approval == nil || dec.Approval.TTLSeconds != 600 || dec.Approval.MaxUses != 2 || !dec.Approval.RequireJustification {
+		t.Fatalf("expected require_approval narrowing allow fail-closed, got %+v", dec)
+	}
+
+	// deploy_drop_db matches allow, require_approval, AND deny -> deny ALWAYS wins.
+	dec = cpSingle.Evaluate(ctx, EvalInput{Plane: PlaneTool, Caller: alice, Tool: ToolFacts{ConnectionID: "infra", Name: "deploy_drop_db"}})
+	if dec.Allowed || dec.Decision != DecisionDeny || dec.RequiresApproval || dec.Approval != nil || dec.Class != ClassExplicitDeny || dec.RuleID != "deny-prod-drop" {
+		t.Fatalf("expected explicit deny to beat require_approval and allow, got %+v", dec)
+	}
+
+	// Stack precedence across scopes:
+	// 1. Parent tenant deny beats child AP require_approval.
+	tenantDeny := Policy{
+		ID:     "tenant-deny-interns",
+		Scope:  Scope{Kind: ScopeTenant},
+		Planes: []string{PlaneTool},
+		Mode:   ModeEnforce,
+		Rules: []Rule{{
+			ID:       "deny-intern-deploy",
+			Effect:   EffectDeny,
+			Subjects: SubjectSpec{Groups: []GroupRef{{Source: "okta", ID: "interns"}}},
+			Targets:  TargetSpec{Tools: []string{"deploy_*"}},
+		}},
+	}
+	apRequireApproval := Policy{
+		ID:     "ap-require-approval",
+		Scope:  Scope{Kind: ScopeAccessPoint, ID: "prod-ap"},
+		Planes: []string{PlaneTool},
+		Mode:   ModeEnforce,
+		Rules: []Rule{{
+			ID:       "ap-approve-deploy",
+			Effect:   EffectRequireApproval,
+			Subjects: SubjectSpec{Any: true},
+			Targets:  TargetSpec{Tools: []string{"deploy_*"}},
+			Message:  "ap approval needed",
+		}},
+	}
+	connAllow := Policy{
+		ID:            "conn-allowlist",
+		Scope:         Scope{Kind: ScopeToolConnection, ID: "infra"},
+		Planes:        []string{PlaneTool},
+		Mode:          ModeEnforce,
+		DefaultEffect: EffectDeny,
+		Rules: []Rule{{
+			ID:       "allow-infra",
+			Effect:   EffectAllow,
+			Subjects: SubjectSpec{Any: true},
+			Targets:  TargetSpec{Tools: []string{"deploy_*"}},
+		}},
+	}
+	auditApproval := Policy{
+		ID:     "audit-approval",
+		Scope:  Scope{Kind: ScopeTenant},
+		Planes: []string{PlaneTool},
+		Mode:   ModeAudit,
+		Rules: []Rule{{
+			ID:       "audit-read-approval",
+			Effect:   EffectRequireApproval,
+			Subjects: SubjectSpec{Any: true},
+			Targets:  TargetSpec{Tools: []string{"read_*"}},
+		}},
+	}
+
+	intern := Caller{Principal: "user:intern", GroupsKnown: true, GroupRefs: []GroupRef{{Source: "okta", ID: "interns"}}}
+	stack := []Policy{connAllow, apRequireApproval, tenantDeny}
+
+	// Intern gets denied by tenant even though AP says require_approval and connection says allow.
+	sdec := EvaluateStack(ctx, stack, EvalInput{
+		Plane:       PlaneTool,
+		AccessPoint: AccessPoint{ID: "prod-ap"},
+		Caller:      intern,
+		Tool:        ToolFacts{ConnectionID: "infra", Name: "deploy_app"},
+	})
+	if sdec.Allowed || sdec.Decision != DecisionDeny || sdec.RequiresApproval || sdec.PolicyID != "tenant-deny-interns" {
+		t.Fatalf("expected parent tenant deny to beat child require_approval, got %+v", sdec)
+	}
+
+	// Senior engineer is not denied by tenant; AP require_approval narrows connection allow!
+	sdec = EvaluateStack(ctx, stack, EvalInput{
+		Plane:       PlaneTool,
+		AccessPoint: AccessPoint{ID: "prod-ap"},
+		Caller:      alice,
+		Tool:        ToolFacts{ConnectionID: "infra", Name: "deploy_app"},
+	})
+	if sdec.Allowed || sdec.Decision != DecisionRequireApproval || !sdec.RequiresApproval ||
+		sdec.Class != ClassRequireApproval || sdec.Reason != ReasonApprovalRequired ||
+		sdec.PolicyID != "ap-require-approval" || sdec.RuleID != "ap-approve-deploy" ||
+		sdec.Approval == nil || sdec.Approval.TTLSeconds != 300 || sdec.Approval.MaxUses != 1 {
+		t.Fatalf("expected AP require_approval to narrow connection allow with normalized defaults, got %+v", sdec)
+	}
+
+	// Parent tenant require_approval + child connection deny -> child deny ALWAYS wins!
+	tenantRequireApproval := Policy{
+		ID:     "tenant-approve",
+		Scope:  Scope{Kind: ScopeTenant},
+		Planes: []string{PlaneTool},
+		Mode:   ModeEnforce,
+		Rules: []Rule{{
+			ID:       "tenant-approve-deploy",
+			Effect:   EffectRequireApproval,
+			Subjects: SubjectSpec{Any: true},
+			Targets:  TargetSpec{Tools: []string{"deploy_*"}},
+		}},
+	}
+	connDeny := Policy{
+		ID:     "conn-deny",
+		Scope:  Scope{Kind: ScopeToolConnection, ID: "infra"},
+		Planes: []string{PlaneTool},
+		Mode:   ModeEnforce,
+		Rules: []Rule{{
+			ID:       "conn-deny-deploy",
+			Effect:   EffectDeny,
+			Subjects: SubjectSpec{Any: true},
+			Targets:  TargetSpec{Tools: []string{"deploy_*"}},
+		}},
+	}
+	sdec = EvaluateStack(ctx, []Policy{tenantRequireApproval, connDeny}, EvalInput{
+		Plane:  PlaneTool,
+		Caller: alice,
+		Tool:   ToolFacts{ConnectionID: "infra", Name: "deploy_app"},
+	})
+	if sdec.Allowed || sdec.Decision != DecisionDeny || sdec.RequiresApproval || sdec.PolicyID != "conn-deny" {
+		t.Fatalf("expected child deny to beat parent require_approval, got %+v", sdec)
+	}
+
+	// Parent tenant require_approval narrows child AP allow!
+	apAllow := Policy{
+		ID:            "ap-allow",
+		Scope:         Scope{Kind: ScopeAccessPoint, ID: "prod-ap"},
+		Planes:        []string{PlaneTool},
+		Mode:          ModeEnforce,
+		DefaultEffect: EffectDeny,
+		Rules: []Rule{{
+			ID:       "allow-deploy",
+			Effect:   EffectAllow,
+			Subjects: SubjectSpec{Any: true},
+			Targets:  TargetSpec{Tools: []string{"deploy_*"}},
+		}},
+	}
+	sdec = EvaluateStack(ctx, []Policy{apAllow, tenantRequireApproval}, EvalInput{
+		Plane:       PlaneTool,
+		AccessPoint: AccessPoint{ID: "prod-ap"},
+		Caller:      alice,
+		Tool:        ToolFacts{ConnectionID: "infra", Name: "deploy_app"},
+	})
+	if sdec.Allowed || sdec.Decision != DecisionRequireApproval || !sdec.RequiresApproval || sdec.PolicyID != "tenant-approve" {
+		t.Fatalf("expected parent require_approval to narrow child allow, got %+v", sdec)
+	}
+
+	// Unknown groups on require_approval rule fails closed with ReasonGroupsUnknown.
+	groupApproval := Policy{
+		ID:     "group-approval",
+		Scope:  Scope{Kind: ScopeTenant},
+		Planes: []string{PlaneTool},
+		Mode:   ModeEnforce,
+		Rules: []Rule{{
+			ID:       "approve-contractors",
+			Effect:   EffectRequireApproval,
+			Subjects: SubjectSpec{Groups: []GroupRef{{Source: "okta", ID: "contractors"}}},
+			Targets:  TargetSpec{Tools: []string{"deploy_*"}},
+		}},
+	}
+	sdec = EvaluateStack(ctx, []Policy{groupApproval}, EvalInput{
+		Plane:  PlaneTool,
+		Caller: Caller{Principal: "user:bob", GroupsKnown: false},
+		Tool:   ToolFacts{ConnectionID: "infra", Name: "deploy_app"},
+	})
+	if sdec.Allowed || sdec.Decision != DecisionDeny || sdec.Class != ClassEvalError || sdec.Reason != ReasonGroupsUnknown {
+		t.Fatalf("expected unknown groups on require_approval to fail closed, got %+v", sdec)
+	}
+
+	// Audit-mode require_approval records into AuditHits without blocking allow.
+	sdec = EvaluateStack(ctx, []Policy{auditApproval}, EvalInput{
+		Plane:  PlaneTool,
+		Caller: alice,
+		Tool:   ToolFacts{ConnectionID: "infra", Name: "read_metrics"},
+	})
+	if !sdec.Allowed || sdec.Decision != DecisionAllow || len(sdec.AuditHits) != 1 || sdec.AuditHits[0].Decision != DecisionRequireApproval {
+		t.Fatalf("expected audit-mode require_approval in AuditHits with Allowed=true, got %+v", sdec)
+	}
+
+	// Args-gated require_approval stays visible during discovery and triggers at call time.
+	argsApproval := Policy{
+		ID:     "args-approval",
+		Scope:  Scope{Kind: ScopeTenant},
+		Planes: []string{PlaneTool},
+		Mode:   ModeEnforce,
+		Rules: []Rule{{
+			ID:       "approve-force",
+			Effect:   EffectRequireApproval,
+			Subjects: SubjectSpec{Any: true},
+			Targets:  TargetSpec{Tools: []string{"shell"}},
+			When:     `has(args.force) && args.force == true`,
+		}},
+	}
+	if !Visible(ctx, []Policy{argsApproval}, EvalInput{
+		Plane:  PlaneTool,
+		Caller: alice,
+		Tool:   ToolFacts{ConnectionID: "local", Name: "shell"},
+	}) {
+		t.Fatalf("expected args-gated require_approval tool to stay discoverable when args are empty")
+	}
+	sdec = EvaluateStack(ctx, []Policy{argsApproval}, EvalInput{
+		Plane:  PlaneTool,
+		Caller: alice,
+		Tool:   ToolFacts{ConnectionID: "local", Name: "shell"},
+		Args:   json.RawMessage(`{"force":true}`),
+	})
+	if sdec.Allowed || sdec.Decision != DecisionRequireApproval || !sdec.RequiresApproval {
+		t.Fatalf("expected args.force==true to require approval, got %+v", sdec)
+	}
+}
+
+func TestPlaneMemoryCELFieldsAndEvaluation(t *testing.T) {
+	ctx := context.Background()
+	if !ValidPlane(PlaneMemory) {
+		t.Fatalf("expected PlaneMemory %q to be valid", PlaneMemory)
+	}
+
+	// Unknown memory.* CEL field must fail compilation with ErrInvalidExpression.
+	badMemPol := Policy{
+		ID:     "bad-mem-field",
+		Scope:  Scope{Kind: ScopeTenant},
+		Planes: []string{PlaneMemory},
+		Mode:   ModeEnforce,
+		Rules: []Rule{{
+			ID:       "bad-field",
+			Effect:   EffectDeny,
+			Subjects: SubjectSpec{Any: true},
+			Targets:  TargetSpec{Any: true},
+			When:     `memory.nonexistent == "x"`,
+		}},
+	}
+	if _, err := CompilePolicy(badMemPol); !errors.Is(err, ErrInvalidExpression) {
+		t.Fatalf("expected ErrInvalidExpression for unknown memory field, got %v", err)
+	}
+
+	memPol := Policy{
+		ID:     "memory-governance",
+		Scope:  Scope{Kind: ScopeTenant},
+		Planes: []string{PlaneMemory},
+		Mode:   ModeEnforce,
+		Rules: []Rule{
+			{
+				ID:       "deny-delete-prod-secrets",
+				Effect:   EffectDeny,
+				Subjects: SubjectSpec{Any: true},
+				Targets:  TargetSpec{Any: true},
+				When:     `memory.namespace == "prod" && memory.operation == "delete" && glob_match(memory.key, "secrets/*")`,
+				Message:  "cannot delete prod secrets memory",
+			},
+			{
+				ID:       "approve-tenant-pii-write",
+				Effect:   EffectRequireApproval,
+				Subjects: SubjectSpec{Any: true},
+				Targets:  TargetSpec{Any: true},
+				When:     `memory.visibility == "tenant" && memory.operation == "write" && any_in(memory.tags, ["pii", "regulated"])`,
+				Approval: &ApprovalSpec{TTLSeconds: 120, MaxUses: 1, ApproverRoles: []string{"admin"}},
+				Message:  "writing regulated tenant memory requires admin approval",
+			},
+		},
+	}
+	if _, err := CompilePolicy(memPol); err != nil {
+		t.Fatalf("CompilePolicy memory policy failed: %v", err)
+	}
+
+	alice := Caller{Principal: "user:alice", GroupsKnown: true}
+
+	// Reading regulated prod memory is allowed.
+	dec := EvaluateStack(ctx, []Policy{memPol}, EvalInput{
+		Plane:  PlaneMemory,
+		Caller: alice,
+		Memory: MemoryFacts{
+			Namespace:  "prod",
+			Key:        "customer/profile",
+			Operation:  "read",
+			Visibility: "tenant",
+			Tags:       []string{"pii"},
+		},
+	})
+	if !dec.Allowed || dec.Decision != DecisionAllow {
+		t.Fatalf("expected read on regulated memory to be allowed, got %+v", dec)
+	}
+
+	// Writing tenant-visible PII memory requires approval.
+	dec = EvaluateStack(ctx, []Policy{memPol}, EvalInput{
+		Plane:  PlaneMemory,
+		Caller: alice,
+		Memory: MemoryFacts{
+			Namespace:  "prod",
+			Key:        "customer/profile",
+			Operation:  "write",
+			Visibility: "tenant",
+			Tags:       []string{"pii"},
+		},
+	})
+	if dec.Allowed || dec.Decision != DecisionRequireApproval || !dec.RequiresApproval ||
+		dec.RuleID != "approve-tenant-pii-write" || dec.Approval == nil || dec.Approval.TTLSeconds != 120 {
+		t.Fatalf("expected tenant PII write to require approval, got %+v", dec)
+	}
+
+	// Deleting prod secrets key is denied even if tags would match approval rule.
+	dec = EvaluateStack(ctx, []Policy{memPol}, EvalInput{
+		Plane:  PlaneMemory,
+		Caller: alice,
+		Memory: MemoryFacts{
+			Namespace:  "prod",
+			Key:        "secrets/api-token",
+			Operation:  "delete",
+			Visibility: "tenant",
+			Tags:       []string{"regulated"},
+		},
+	})
+	if dec.Allowed || dec.Decision != DecisionDeny || dec.RuleID != "deny-delete-prod-secrets" {
+		t.Fatalf("expected prod secrets delete to be denied, got %+v", dec)
+	}
+}

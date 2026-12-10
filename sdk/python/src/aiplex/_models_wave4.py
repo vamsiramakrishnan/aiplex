@@ -47,6 +47,7 @@ class Plane(str, Enum):
     TOOL = "tool"
     AGENT = "agent"
     MODEL = "model"
+    MEMORY = "memory"
 
 
 class UsagePlane(str, Enum):
@@ -59,10 +60,12 @@ class UsagePlane(str, Enum):
     MODEL = "model"
     TOOL = "tool"
     AGENT = "agent"
+    MEMORY = "memory"
     LLMPLEX = "llmplex"
     MCPLEX = "mcplex"
     A2APLEX = "a2aplex"
     SKILLSPLEX = "skillsplex"
+    MEMPLEX = "memplex"
 
 
 class DelegationStatus(str, Enum):

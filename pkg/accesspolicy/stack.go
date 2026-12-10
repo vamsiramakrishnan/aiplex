@@ -10,18 +10,20 @@ import (
 // policy stack (tenant -> access_point -> surface/connection), separating
 // enforcing outcomes from audit-only telemetry hits.
 type StackDecision struct {
-	Allowed   bool       `json:"allowed"`
-	Decision  string     `json:"decision"`
-	Class     string     `json:"class"`
-	Reason    string     `json:"reason"`
-	PolicyID  string     `json:"policy_id,omitempty"`
-	RuleID    string     `json:"rule_id,omitempty"`
-	Scope     Scope      `json:"scope,omitempty"`
-	Message   string     `json:"message,omitempty"`
-	Error     string     `json:"error,omitempty"`
-	Evaluated int        `json:"evaluated"`
-	Matched   []Decision `json:"matched,omitempty"`
-	AuditHits []Decision `json:"audit_hits,omitempty"`
+	Allowed          bool          `json:"allowed"`
+	Decision         string        `json:"decision"`
+	RequiresApproval bool          `json:"requires_approval,omitempty"`
+	Approval         *ApprovalSpec `json:"approval,omitempty"`
+	Class            string        `json:"class"`
+	Reason           string        `json:"reason"`
+	PolicyID         string        `json:"policy_id,omitempty"`
+	RuleID           string        `json:"rule_id,omitempty"`
+	Scope            Scope         `json:"scope,omitempty"`
+	Message          string        `json:"message,omitempty"`
+	Error            string        `json:"error,omitempty"`
+	Evaluated        int           `json:"evaluated"`
+	Matched          []Decision    `json:"matched,omitempty"`
+	AuditHits        []Decision    `json:"audit_hits,omitempty"`
 }
 
 // ProjectedModel describes how the policy stack resolves for a single candidate model
@@ -185,6 +187,7 @@ func evaluateCompiledStack(ctx context.Context, compiled []*CompiledPolicy, in E
 	})
 
 	var explicitAllow *Decision
+	var requireApproval *Decision
 	var blocked *Decision
 
 	for _, cp := range matching {
@@ -199,6 +202,13 @@ func evaluateCompiledStack(ctx context.Context, compiled []*CompiledPolicy, in E
 			continue
 		}
 
+		if dec.Decision == DecisionRequireApproval {
+			if requireApproval == nil {
+				dCopy := dec
+				requireApproval = &dCopy
+			}
+			continue
+		}
 		if !dec.Allowed {
 			if blocked == nil {
 				dCopy := dec
@@ -222,6 +232,19 @@ func evaluateCompiledStack(ctx context.Context, compiled []*CompiledPolicy, in E
 		out.Scope = blocked.Scope
 		out.Message = blocked.Message
 		out.Error = blocked.Error
+		return out
+	}
+	if requireApproval != nil {
+		out.Allowed = false
+		out.Decision = DecisionRequireApproval
+		out.RequiresApproval = true
+		out.Approval = requireApproval.Approval.Normalize()
+		out.Class = ClassRequireApproval
+		out.Reason = ReasonApprovalRequired
+		out.PolicyID = requireApproval.PolicyID
+		out.RuleID = requireApproval.RuleID
+		out.Scope = requireApproval.Scope
+		out.Message = requireApproval.Message
 		return out
 	}
 	if explicitAllow != nil {

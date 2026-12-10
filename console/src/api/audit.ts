@@ -15,6 +15,22 @@ export interface AuditEvent {
   duration_ms: number
   request_id?: string
   trace_id?: string
+  canonical_uri?: string
+  chain_seq?: number
+  prev_hash?: string
+  entry_hash?: string
+}
+
+export interface AuditCheckpoint {
+  tenant_id: string
+  key_id: string
+  algorithm: string
+  chain_seq: number
+  head_hash: string
+  public_key_pem: string
+  event_count: number
+  generated_at: string
+  signature: string
 }
 
 export interface AuditPage {
@@ -49,6 +65,9 @@ function buildParams(filter: AuditFilter): string {
 
 export const listAuditEvents = (filter: AuditFilter = {}) =>
   authenticatedRequest<AuditPage>(`/api/v1/audit${buildParams(filter)}`)
+
+export const getAuditCheckpoint = () =>
+  authenticatedRequest<AuditCheckpoint>('/api/v1/audit/checkpoint')
 
 export const exportAuditNDJSON = (filter: AuditFilter = {}) =>
   authenticatedRequest<string>(

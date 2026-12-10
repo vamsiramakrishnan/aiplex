@@ -7,7 +7,7 @@ import { authenticatedRequest } from './client'
 // platform could not establish the value. Nothing here substitutes 0 for them.
 const base = '/api/v1/usage'
 
-export type Plane = 'llmplex' | 'mcplex' | 'a2aplex' | 'skillsplex'
+export type Plane = 'llmplex' | 'mcplex' | 'a2aplex' | 'skillsplex' | 'memplex'
 export type Status = 'ok' | 'error' | 'denied' | 'unknown'
 /** reported is a cost the client's own telemetry reported (the sender's estimate); it is never a settled or an AIPlex-priced figure. */
 export type Basis = 'settled' | 'estimated' | 'reported' | 'cached' | 'unknown'

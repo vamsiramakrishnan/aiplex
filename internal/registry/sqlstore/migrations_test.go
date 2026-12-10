@@ -89,7 +89,7 @@ func TestSQLiteLegacyBaselineUpgrade(t *testing.T) {
 		t.Fatalf("old writer projection missing: %+v %v", page, err)
 	}
 	var versions int
-	if err = s.db.QueryRow(`SELECT COUNT(*) FROM aiplex_schema_versions WHERE version_id > 0 AND is_applied = 1`).Scan(&versions); err != nil || versions != 2 {
+	if err = s.db.QueryRow(`SELECT COUNT(*) FROM aiplex_schema_versions WHERE version_id > 0 AND is_applied = 1`).Scan(&versions); err != nil || versions != 3 {
 		t.Fatalf("versions=%d err=%v", versions, err)
 	}
 }
@@ -98,11 +98,11 @@ func TestSQLiteMigrationRollbackAndRetry(t *testing.T) {
 	s := contractStore(t)
 	source, _ := fs.Sub(migrationFiles, "migrations/sqlite")
 	files := fstest.MapFS{}
-	for _, name := range []string{"00001_baseline.sql", "00002_usage_projection.sql"} {
+	for _, name := range []string{"00001_baseline.sql", "00002_usage_projection.sql", "00003_audit_chain.sql"} {
 		data, _ := fs.ReadFile(source, name)
 		files[name] = &fstest.MapFile{Data: data}
 	}
-	files["00003_failure.sql"] = &fstest.MapFile{Data: []byte("-- +goose Up\nCREATE TABLE migration_probe (id INTEGER);\nINSERT INTO missing_table VALUES (1);\n")}
+	files["00004_failure.sql"] = &fstest.MapFile{Data: []byte("-- +goose Up\nCREATE TABLE migration_probe (id INTEGER);\nINSERT INTO missing_table VALUES (1);\n")}
 	p, err := s.migrationProvider(files)
 	if err != nil {
 		t.Fatal(err)
@@ -114,7 +114,7 @@ func TestSQLiteMigrationRollbackAndRetry(t *testing.T) {
 	if err = s.db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE name='migration_probe'`).Scan(&n); err != nil || n != 0 {
 		t.Fatalf("DDL not rolled back: %d %v", n, err)
 	}
-	files["00003_failure.sql"] = &fstest.MapFile{Data: []byte("-- +goose Up\nCREATE TABLE migration_probe (id INTEGER);\nINSERT INTO migration_probe VALUES (1);\n")}
+	files["00004_failure.sql"] = &fstest.MapFile{Data: []byte("-- +goose Up\nCREATE TABLE migration_probe (id INTEGER);\nINSERT INTO migration_probe VALUES (1);\n")}
 	p, err = s.migrationProvider(files)
 	if err != nil {
 		t.Fatal(err)

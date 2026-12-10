@@ -284,3 +284,35 @@ func ipv6Valid(s string) bool {
 	addr, err := netip.ParseAddr(s)
 	return err == nil && addr.Is6()
 }
+
+// DefaultMemoryRedactConfig returns the baseline fail-closed screening rules
+// applied by MemPlex before persisting entry payloads: high-risk secrets deny
+// the write, while PII patterns mask before storage.
+func DefaultMemoryRedactConfig() RedactConfig {
+	return RedactConfig{
+		Rules: []RedactRule{
+			{ID: "deny-private-key", Builtin: "private_key", Action: ActionDeny},
+			{ID: "deny-aws-key", Builtin: "aws_access_key_id", Action: ActionDeny},
+			{ID: "deny-github-token", Builtin: "github_token", Action: ActionDeny},
+			{ID: "deny-google-api-key", Builtin: "google_api_key", Action: ActionDeny},
+			{ID: "deny-bearer-token", Builtin: "bearer_token", Action: ActionDeny},
+			{ID: "deny-jwt", Builtin: "jwt", Action: ActionDeny},
+			{ID: "mask-email", Builtin: "email", Action: ActionMask},
+			{ID: "mask-credit-card", Builtin: "credit_card", Action: ActionMask},
+			{ID: "mask-us-ssn", Builtin: "us_ssn", Action: ActionMask},
+			{ID: "mask-iban", Builtin: "iban", Action: ActionMask},
+		},
+	}
+}
+
+// RedactText applies cfg's compiled redaction rules to text, returning the
+// masked text and the ID of the first deny rule matched (if any).
+func RedactText(cfg RedactConfig, text string) (redacted string, deniedRule string, err error) {
+	rules, err := compileRedact(cfg)
+	if err != nil {
+		return "", "", err
+	}
+	counts := make(map[string]int)
+	redacted, deniedRule = redactText(rules, text, counts)
+	return redacted, deniedRule, nil
+}

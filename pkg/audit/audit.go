@@ -4,9 +4,12 @@
 package audit
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -26,6 +29,7 @@ const (
 	MaxQueryLength      = 256
 	MaxSummaryLength    = 512
 	PlatformAuditTenant = "__platform__"
+	GenesisHash         = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
 )
 
 var ErrInvalidFilter = errors.New("invalid audit filter")
@@ -47,6 +51,84 @@ type Event struct {
 	RequestID    string    `json:"request_id,omitempty"`
 	TraceID      string    `json:"trace_id,omitempty"`
 	Summary      string    `json:"summary,omitempty"`
+	ChainSeq     uint64    `json:"chain_seq,omitempty"`
+	PrevHash     string    `json:"prev_hash,omitempty"`
+	EntryHash    string    `json:"entry_hash,omitempty"`
+	CanonicalURI string    `json:"canonical_uri,omitempty"`
+}
+
+// canonicalEventPayload defines the deterministic JSON serialization of an
+// event's content-free metadata fields (excluding ChainSeq, PrevHash, EntryHash).
+// Struct fields are ordered lexicographically by JSON key.
+type canonicalEventPayload struct {
+	Action       string `json:"action"`
+	ActorID      string `json:"actor_id"`
+	CanonicalURI string `json:"canonical_uri"`
+	DurationMS   int64  `json:"duration_ms"`
+	ID           string `json:"id"`
+	Method       string `json:"method"`
+	Path         string `json:"path"`
+	PrincipalID  string `json:"principal_id"`
+	RequestID    string `json:"request_id"`
+	ResourceID   string `json:"resource_id"`
+	ResourceKind string `json:"resource_kind"`
+	StatusCode   int    `json:"status_code"`
+	Summary      string `json:"summary"`
+	TenantID     string `json:"tenant_id"`
+	Timestamp    string `json:"timestamp"`
+	TraceID      string `json:"trace_id"`
+}
+
+// CanonicalPayload returns the deterministic JSON encoding of e's content-free
+// metadata fields, normalizing Timestamp to UTC RFC3339Nano and excluding
+// ChainSeq, PrevHash, and EntryHash.
+func CanonicalPayload(e Event) ([]byte, error) {
+	p := canonicalEventPayload{
+		Action:       e.Action,
+		ActorID:      e.ActorID,
+		CanonicalURI: e.CanonicalURI,
+		DurationMS:   e.DurationMS,
+		ID:           e.ID,
+		Method:       e.Method,
+		Path:         e.Path,
+		PrincipalID:  e.PrincipalID,
+		RequestID:    e.RequestID,
+		ResourceID:   e.ResourceID,
+		ResourceKind: e.ResourceKind,
+		StatusCode:   e.StatusCode,
+		Summary:      e.Summary,
+		TenantID:     e.TenantID,
+		Timestamp:    e.Timestamp.UTC().Format(time.RFC3339Nano),
+		TraceID:      e.TraceID,
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(p); err != nil {
+		return nil, err
+	}
+	out := buf.Bytes()
+	if len(out) > 0 && out[len(out)-1] == '\n' {
+		out = out[:len(out)-1]
+	}
+	return out, nil
+}
+
+// ComputeEntryHash computes the domain-separated SHA-256 hash linking
+// (prevHash, seq, payload) and returns it formatted as "sha256:<hex>".
+func ComputeEntryHash(prevHash string, seq uint64, payload []byte) string {
+	h := sha256.New()
+	h.Write([]byte("aiplex.audit.v1\x00"))
+	var u64 [8]byte
+	binary.BigEndian.PutUint64(u64[:], seq)
+	h.Write(u64[:])
+	binary.BigEndian.PutUint64(u64[:], uint64(len(prevHash)))
+	h.Write(u64[:])
+	h.Write([]byte(prevHash))
+	binary.BigEndian.PutUint64(u64[:], uint64(len(payload)))
+	h.Write(u64[:])
+	h.Write(payload)
+	return "sha256:" + hex.EncodeToString(h.Sum(nil))
 }
 
 // NewID returns a random audit event identifier.
@@ -150,7 +232,8 @@ func (f Filter) Matches(e Event) bool {
 			!strings.Contains(strings.ToLower(e.ActorID), q) &&
 			!strings.Contains(strings.ToLower(e.RequestID), q) &&
 			!strings.Contains(strings.ToLower(e.TraceID), q) &&
-			!strings.Contains(strings.ToLower(e.Summary), q) {
+			!strings.Contains(strings.ToLower(e.Summary), q) &&
+			!strings.Contains(strings.ToLower(e.CanonicalURI), q) {
 			return false
 		}
 	}
@@ -189,13 +272,41 @@ const (
 // ErrStoreUnavailable indicates an audit store was not configured.
 var ErrStoreUnavailable = errors.New("audit store unavailable")
 
+// ChainHead summarizes the latest tamper-evident hash chain state for a tenant.
+type ChainHead struct {
+	TenantID   string `json:"tenant_id"`
+	ChainSeq   uint64 `json:"chain_seq"`
+	HeadHash   string `json:"head_hash"`
+	EventCount uint64 `json:"event_count"`
+}
+
+// ChainHeadStore is an optional interface implemented by stores that track
+// per-tenant hash chain heads.
+type ChainHeadStore interface {
+	ChainHead(ctx context.Context, tenant string) (ChainHead, error)
+}
+
+// ExportSigner signs an ExportTrailer before it is written to an NDJSON export stream.
+type ExportSigner interface {
+	SignExport(ctx context.Context, trailer ExportTrailer) (ExportTrailer, error)
+}
+
 // ExportTrailer is emitted as the final JSON line of an audit NDJSON export
 // so SIEM consumers can distinguish a complete export from truncation or read errors.
 type ExportTrailer struct {
-	ExportStatus string `json:"export_status"`
-	Events       int    `json:"events"`
-	NextCursor   string `json:"next_cursor,omitempty"`
-	Error        string `json:"error,omitempty"`
+	ExportStatus  string `json:"export_status"`
+	Events        int    `json:"events"`
+	NextCursor    string `json:"next_cursor,omitempty"`
+	Error         string `json:"error,omitempty"`
+	TenantID      string `json:"tenant_id,omitempty"`
+	FirstSeq      uint64 `json:"first_seq,omitempty"`
+	LastSeq       uint64 `json:"last_seq,omitempty"`
+	ChainHeadSeq  uint64 `json:"chain_head_seq,omitempty"`
+	ChainHeadHash string `json:"chain_head_hash,omitempty"`
+	KeyID         string `json:"key_id,omitempty"`
+	Algorithm     string `json:"algorithm,omitempty"`
+	Signature     string `json:"signature,omitempty"`
+	PublicKeyPEM  string `json:"public_key_pem,omitempty"`
 }
 
 // Store persists tenant-scoped audit events.
@@ -224,11 +335,21 @@ func WriteExportNDJSON(ctx context.Context, store Store, tenant string, f Filter
 	return writeExportNDJSONWithCap(ctx, store, tenant, f, firstPage, w, MaxExportEvents)
 }
 
-func writeExportNDJSONWithCap(ctx context.Context, store Store, tenant string, f Filter, firstPage Page, w io.Writer, maxEvents int) (int, error) {
-	return writeExportNDJSONWithLimits(ctx, store, tenant, f, firstPage, w, maxEvents, MaxExportPages)
+// WriteSignedExportNDJSON streams newest-first NDJSON starting from firstPage,
+// tracks chain sequence bounds across chained events (gracefully handling legacy
+// seq=0 events), and signs the terminating ExportTrailer when signer is non-nil.
+func WriteSignedExportNDJSON(ctx context.Context, store Store, tenant string, f Filter, firstPage Page, w io.Writer, signer ExportSigner) (int, error) {
+	return writeExportNDJSONWithLimits(ctx, store, tenant, f, firstPage, w, MaxExportEvents, MaxExportPages, signer)
 }
 
-func writeExportNDJSONWithLimits(ctx context.Context, store Store, tenant string, f Filter, firstPage Page, w io.Writer, maxEvents, maxPages int) (int, error) {
+func writeExportNDJSONWithCap(ctx context.Context, store Store, tenant string, f Filter, firstPage Page, w io.Writer, maxEvents int) (int, error) {
+	return writeExportNDJSONWithLimits(ctx, store, tenant, f, firstPage, w, maxEvents, MaxExportPages, nil)
+}
+
+func writeExportNDJSONWithLimits(ctx context.Context, store Store, tenant string, f Filter, firstPage Page, w io.Writer, maxEvents, maxPages int, signer ExportSigner) (int, error) {
+	if w == nil {
+		return 0, errors.New("audit export writer is nil")
+	}
 	enc := json.NewEncoder(w)
 	if maxEvents <= 0 {
 		maxEvents = MaxExportEvents
@@ -240,6 +361,33 @@ func writeExportNDJSONWithLimits(ctx context.Context, store Store, tenant string
 	written := 0
 	pages := 1
 	page := firstPage
+
+	var firstSeq uint64
+	var lastSeq uint64
+	var chainHeadHash string
+
+	emitTrailer := func(status, nextCursor, errMsg string) error {
+		tr := ExportTrailer{
+			ExportStatus:  status,
+			Events:        written,
+			NextCursor:    nextCursor,
+			Error:         errMsg,
+			TenantID:      tenant,
+			FirstSeq:      firstSeq,
+			LastSeq:       lastSeq,
+			ChainHeadSeq:  lastSeq,
+			ChainHeadHash: chainHeadHash,
+		}
+		if signer != nil {
+			signed, signErr := signer.SignExport(ctx, tr)
+			if signErr != nil {
+				return signErr
+			}
+			tr = signed
+		}
+		return enc.Encode(tr)
+	}
+
 	for {
 		for i, ev := range page.Events {
 			if written >= maxEvents {
@@ -247,28 +395,41 @@ func writeExportNDJSONWithLimits(ctx context.Context, store Store, tenant string
 				if i > 0 {
 					nextCursor = EncodeCursor(page.Events[i-1])
 				}
-				return written, enc.Encode(ExportTrailer{ExportStatus: ExportStatusTruncated, Events: written, NextCursor: nextCursor})
+				return written, emitTrailer(ExportStatusTruncated, nextCursor, "")
 			}
 			if err := enc.Encode(ev); err != nil {
 				return written, err
 			}
 			written++
+			if ev.ChainSeq > 0 {
+				if firstSeq == 0 || ev.ChainSeq < firstSeq {
+					firstSeq = ev.ChainSeq
+				}
+				if ev.ChainSeq > lastSeq {
+					lastSeq = ev.ChainSeq
+					chainHeadHash = ev.EntryHash
+				}
+			}
 		}
 		if page.NextCursor == "" {
-			return written, enc.Encode(ExportTrailer{ExportStatus: ExportStatusComplete, Events: written})
+			return written, emitTrailer(ExportStatusComplete, "", "")
 		}
 		if written >= maxEvents || pages >= maxPages {
-			return written, enc.Encode(ExportTrailer{ExportStatus: ExportStatusTruncated, Events: written, NextCursor: page.NextCursor})
+			return written, emitTrailer(ExportStatusTruncated, page.NextCursor, "")
 		}
 		f.Cursor = page.NextCursor
 		if store == nil {
-			_ = enc.Encode(ExportTrailer{ExportStatus: ExportStatusError, Events: written, NextCursor: f.Cursor, Error: "audit store read failed"})
+			if signErr := emitTrailer(ExportStatusError, f.Cursor, "audit store read failed"); signErr != nil {
+				return written, fmt.Errorf("%w (trailer signing failed: %v)", ErrStoreUnavailable, signErr)
+			}
 			return written, ErrStoreUnavailable
 		}
 		var err error
 		page, err = store.List(ctx, tenant, f)
 		if err != nil {
-			_ = enc.Encode(ExportTrailer{ExportStatus: ExportStatusError, Events: written, NextCursor: f.Cursor, Error: "audit store read failed"})
+			if signErr := emitTrailer(ExportStatusError, f.Cursor, "audit store read failed"); signErr != nil {
+				return written, fmt.Errorf("%w (trailer signing failed: %v)", err, signErr)
+			}
 			return written, err
 		}
 		pages++
@@ -278,9 +439,15 @@ func writeExportNDJSONWithLimits(ctx context.Context, store Store, tenant string
 // MemoryStore is an in-process bounded audit store for tests and development.
 type MemoryStore struct {
 	mu     sync.RWMutex
-	events map[string][]Event // tenant -> events
+	events map[string][]Event   // tenant -> events
+	heads  map[string]ChainHead // tenant -> latest chain head
 	cap    int
 }
+
+var (
+	_ Store          = (*MemoryStore)(nil)
+	_ ChainHeadStore = (*MemoryStore)(nil)
+)
 
 // NewMemoryStore creates a bounded in-memory audit store.
 func NewMemoryStore(capPerTenant int) *MemoryStore {
@@ -289,6 +456,7 @@ func NewMemoryStore(capPerTenant int) *MemoryStore {
 	}
 	return &MemoryStore{
 		events: make(map[string][]Event),
+		heads:  make(map[string]ChainHead),
 		cap:    capPerTenant,
 	}
 }
@@ -310,14 +478,56 @@ func (s *MemoryStore) Append(ctx context.Context, e Event) error {
 	}
 	e.Summary = truncateRunes(e.Summary, MaxSummaryLength)
 
+	payload, err := CanonicalPayload(e)
+	if err != nil {
+		return err
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.events == nil {
+		s.events = make(map[string][]Event)
+	}
+	if s.heads == nil {
+		s.heads = make(map[string]ChainHead)
+	}
+
+	head := s.heads[e.TenantID]
+	seq := head.ChainSeq + 1
+	prevHash := head.HeadHash
+	if prevHash == "" {
+		prevHash = GenesisHash
+	}
+	entryHash := ComputeEntryHash(prevHash, seq, payload)
+	e.ChainSeq = seq
+	e.PrevHash = prevHash
+	e.EntryHash = entryHash
+
 	list := append(s.events[e.TenantID], e)
 	if len(list) > s.cap {
 		list = list[len(list)-s.cap:]
 	}
 	s.events[e.TenantID] = list
+	s.heads[e.TenantID] = ChainHead{
+		TenantID:   e.TenantID,
+		ChainSeq:   seq,
+		HeadHash:   entryHash,
+		EventCount: uint64(len(list)),
+	}
 	return nil
+}
+
+// ChainHead returns the latest hash-chain head state for tenant.
+func (s *MemoryStore) ChainHead(ctx context.Context, tenant string) (ChainHead, error) {
+	if err := ctx.Err(); err != nil {
+		return ChainHead{}, err
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	head := s.heads[tenant]
+	head.TenantID = tenant
+	head.EventCount = uint64(len(s.events[tenant]))
+	return head, nil
 }
 
 func (s *MemoryStore) List(ctx context.Context, tenant string, f Filter) (Page, error) {
@@ -397,6 +607,9 @@ type auditRouteRule struct {
 var mutationRules = []auditRouteRule{
 	{"/api/v1/access-points", "access_point"},
 	{"/api/v1/tenants", "tenant"},
+	{"/api/v1/approvals", "elevation_request"},
+	{"/api/v1/memory/namespaces", "memory_namespace"},
+	{"/api/v1/attestations", "workspace_attestation"},
 	{"/api/v1/budgets", "budget"},
 	{"/api/v1/fleet/rings", "fleet-ring"},
 	{"/api/v1/fleet/rollouts", "fleet-rollout"},
@@ -490,7 +703,7 @@ func ClassifyMutation(method, path string) (resourceKind, resourceID, action str
 					switch sub {
 					case "test", "verify", "plan", "preview", "validate", "render", "import":
 						action = sub
-					case "purge", "return", "apply", "approve", "execute", "observe", "invalidate", "redrive", "reconcile", "cancel", "signal", "compensate", "compact", "feedback":
+					case "purge", "return", "apply", "approve", "deny", "revoke", "execute", "observe", "invalidate", "redrive", "reconcile", "cancel", "signal", "compensate", "compact", "feedback":
 						action = sub
 					case "identities":
 						resourceKind = "agent_identity"

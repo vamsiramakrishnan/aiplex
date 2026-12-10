@@ -52,6 +52,8 @@ const (
 	SeedBudget = "dev-team-daily"
 	// SeedClientRegistration is the starter ClientPlex registration seeded on local.
 	SeedClientRegistration = "dev-cli"
+	// SeedMemoryNamespace is the starter governed MemPlex namespace seeded on local.
+	SeedMemoryNamespace = "dev-team-notes"
 )
 
 // MockSurface is one built-in mock model surface: a wire the local demo
@@ -108,6 +110,8 @@ type Seeded struct {
 	Budget string
 	// ClientRegistration is the seeded starter ClientPlex registration id.
 	ClientRegistration string
+	// MemoryNamespace is the seeded starter MemPlex namespace id.
+	MemoryNamespace string
 }
 
 // DefaultModel is the model wired for each provider unless overridden.
@@ -580,8 +584,9 @@ func (s *Stack) Seed(ctx context.Context, o SeedOptions) (*Seeded, error) {
 	}
 	ap := map[string]any{
 		"id": SeedAccessPoint, "display_name": "Local development", "caller_kinds": []string{"user", "agent", "client"},
-		"subjects": map[string]any{},
-		"models":   apModels,
+		"subjects":          map[string]any{},
+		"models":            apModels,
+		"memory_namespaces": []string{SeedMemoryNamespace},
 	}
 	if !o.NoTools {
 		if err = s.seedTools(ctx, put, ap, out); err != nil {
@@ -669,6 +674,9 @@ func (s *Stack) seedFullPlexExtras(ctx context.Context, api API, put func(contex
 		return fmt.Errorf("create client registration %s: %w", SeedClientRegistration, err)
 	}
 	out.ClientRegistration = SeedClientRegistration
+	if err := s.seedMemoryNamespace(ctx, api, o.Upsert, out); err != nil {
+		return err
+	}
 	if s.opts.Quota {
 		if err := put(ctx, "/api/v1/budgets/"+SeedBudget, budgetSeedSpec(s.IssuerURL, s.opts.QuotaTariff)); err != nil {
 			return fmt.Errorf("create budget %s: %w", SeedBudget, err)
@@ -827,4 +835,41 @@ func budgetSeedSpec(issuerURL string, tariff bool) map[string]any {
 		spec["include_agent_calls"] = true
 	}
 	return spec
+}
+
+func (s *Stack) seedMemoryNamespace(ctx context.Context, api API, upsert bool, out *Seeded) error {
+	nsPath := "/api/v1/memory/namespaces/" + SeedMemoryNamespace
+	if err := api.PostSeed(ctx, "/api/v1/memory/namespaces", nsPath, memoryNamespaceSeedSpec(), upsert); err != nil {
+		return fmt.Errorf("create memory namespace %s: %w", SeedMemoryNamespace, err)
+	}
+	out.MemoryNamespace = SeedMemoryNamespace
+	welcomePath := nsPath + "/entries/welcome"
+	err := api.Do(ctx, http.MethodGet, welcomePath, nil, nil, nil)
+	if err == nil {
+		return nil
+	}
+	var apiErr *APIError
+	if errors.As(err, &apiErr) && apiErr.Status != http.StatusNotFound {
+		return fmt.Errorf("check starter memory entry: %w", err)
+	}
+	if err := api.Do(ctx, http.MethodPut, welcomePath, nil, map[string]any{
+		"text": "Welcome to AIPlex MemPlex. Agents and team members share governed notes here via REST or aiplex_memory__* MCP tools.",
+		"tags": map[string]string{"source": "devstack"},
+	}, nil); err != nil {
+		if errors.As(err, &apiErr) && apiErr.Status == http.StatusConflict {
+			return nil
+		}
+		return fmt.Errorf("seed starter memory entry: %w", err)
+	}
+	return nil
+}
+
+func memoryNamespaceSeedSpec() map[string]any {
+	return map[string]any{
+		"id":           SeedMemoryNamespace,
+		"display_name": "Dev team notes",
+		"description":  "Starter governed MemPlex namespace seeded by aiplex dev for cross-session notes and semantic search.",
+		"visibility":   "tenant",
+		"tags":         map[string]string{"source": "devstack"},
+	}
 }

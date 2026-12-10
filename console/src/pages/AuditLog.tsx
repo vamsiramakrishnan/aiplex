@@ -1,11 +1,11 @@
 import { Fragment, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { exportAuditNDJSON, listAuditEvents, type AuditEvent, type AuditFilter } from '../api/audit'
+import { exportAuditNDJSON, getAuditCheckpoint, listAuditEvents, type AuditEvent, type AuditFilter } from '../api/audit'
 import { parseAuditExportNDJSON } from '../api/auditExport'
 import { describeApiError } from '../api/errors'
 import { ErrorNotice } from '../components/Forbidden'
 import {
-  Button, Code, DescriptionList, EmptyState, Field, FilterBar, Loading, Page, PageHeader, Section,
+  Button, Code, CopyButton, DescriptionList, EmptyState, Field, FilterBar, Loading, Page, PageHeader, Panel, Section,
   Notice, Pager, StatusBadge, Table, Td, Th, Time, inputClass, selectClass, type Tone,
   ReloadButton,
 } from '../components/ui'
@@ -49,6 +49,12 @@ export default function AuditLog() {
   const query = useQuery({
     queryKey: ['audit-events', filter],
     queryFn: () => listAuditEvents(filter),
+    retry: false,
+  })
+
+  const checkpointQuery = useQuery({
+    queryKey: ['audit-checkpoint'],
+    queryFn: () => (typeof getAuditCheckpoint === 'function' ? getAuditCheckpoint() : Promise.resolve(null)),
     retry: false,
   })
 
@@ -120,7 +126,7 @@ export default function AuditLog() {
         title="Audit log"
         description="A content-free record of control-plane changes, each tied to its principal, tenant, request ID and trace ID; secrets and prompts are never logged."
         actions={<>
-          <ReloadButton onClick={() => void query.refetch()} fetching={query.isFetching} />
+          <ReloadButton onClick={() => { void query.refetch(); void checkpointQuery.refetch() }} fetching={query.isFetching || checkpointQuery.isFetching} />
           <Button variant="secondary" disabled={exporting} disabledReason={access.reason('admin')} onClick={handleExport}>
             {exporting ? 'Exporting…' : 'Export SIEM NDJSON'}
           </Button>
@@ -128,6 +134,37 @@ export default function AuditLog() {
       />
 
       {exportResult && <Notice tone={exportResult.tone} role={exportResult.tone === 'denied' ? 'alert' : 'status'}>{exportResult.text}</Notice>}
+
+      <Section title="Signed checkpoint">
+        {checkpointQuery.isError ? (
+          <p className="text-sm text-muted">Signed checkpoint unavailable.</p>
+        ) : !checkpointQuery.data ? (
+          <p className="text-sm text-muted">No signed audit checkpoint reported.</p>
+        ) : (
+          <Panel className="space-y-3">
+            <DescriptionList
+              items={[
+                { term: 'Tenant ID', detail: <Code>{checkpointQuery.data.tenant_id}</Code> },
+                { term: 'Chain sequence', detail: <Code>{String(checkpointQuery.data.chain_seq)}</Code> },
+                { term: 'Event count', detail: <Code>{String(checkpointQuery.data.event_count)}</Code> },
+                {
+                  term: 'Head hash',
+                  detail: checkpointQuery.data.head_hash ? (
+                    <span className="inline-flex flex-wrap items-center gap-2">
+                      <Code>{checkpointQuery.data.head_hash}</Code>
+                      <CopyButton text={checkpointQuery.data.head_hash} label="Copy head hash" />
+                    </span>
+                  ) : '—',
+                },
+                { term: 'Key ID', detail: checkpointQuery.data.key_id ? <Code>{checkpointQuery.data.key_id}</Code> : '—' },
+                { term: 'Algorithm', detail: checkpointQuery.data.algorithm || '—' },
+                { term: 'Signature', detail: checkpointQuery.data.signature ? <Code>{checkpointQuery.data.signature}</Code> : '—' },
+                { term: 'Generated', detail: <Time value={checkpointQuery.data.generated_at} /> },
+              ]}
+            />
+          </Panel>
+        )}
+      </Section>
 
       <FilterBar label="Audit filters">
         <Field label="Resource kind">
@@ -183,6 +220,9 @@ export default function AuditLog() {
                 const details = [
                   { term: 'Path', detail: <Code>{ev.path}</Code> },
                   ...(ev.resource_id ? [{ term: 'Resource ID', detail: <Code>{ev.resource_id}</Code> }] : []),
+                  ...(ev.canonical_uri ? [{ term: 'Canonical URI', detail: <Code>{ev.canonical_uri}</Code> }] : []),
+                  ...(typeof ev.chain_seq === 'number' && ev.chain_seq > 0 ? [{ term: 'Chain sequence', detail: <Code>{String(ev.chain_seq)}</Code> }] : []),
+                  ...(ev.entry_hash ? [{ term: 'Entry hash', detail: <Code>{ev.entry_hash}</Code> }] : []),
                   { term: 'Tenant ID', detail: <Code>{ev.tenant_id}</Code> },
                   { term: 'Audit ID', detail: <Code>{ev.id}</Code> },
                   { term: 'Request ID', detail: ev.request_id ? <Code>{ev.request_id}</Code> : 'unknown' },

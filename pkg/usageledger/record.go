@@ -27,6 +27,7 @@ const (
 	PlaneMCP    = "mcplex"
 	PlaneA2A    = "a2aplex"
 	PlaneSkills = "skillsplex"
+	PlaneMemory = "memplex"
 
 	StatusOK      = "ok"
 	StatusError   = "error"
@@ -69,7 +70,17 @@ const (
 )
 
 // ValidPlanes lists the supported AIPlex planes in wire order.
-var ValidPlanes = []string{PlaneLLM, PlaneMCP, PlaneA2A, PlaneSkills}
+var ValidPlanes = []string{PlaneLLM, PlaneMCP, PlaneA2A, PlaneSkills, PlaneMemory}
+
+// ValidPlane reports whether plane is a supported AIPlex usage-ledger plane.
+func ValidPlane(plane string) bool {
+	switch plane {
+	case PlaneLLM, PlaneMCP, PlaneA2A, PlaneSkills, PlaneMemory:
+		return true
+	default:
+		return false
+	}
+}
 
 // IsAuthoritativeManagedSource reports whether s is an authoritative managed
 // record source (access-point managed exchanges or egress callout
@@ -401,6 +412,7 @@ type Record struct {
 	PolicyID         string   `json:"policy_id,omitempty"`
 	PolicyRule       string   `json:"policy_rule,omitempty"`
 	AuditPolicyRules []string `json:"audit_policy_rules,omitempty"`
+	ApprovalID       string   `json:"approval_id,omitempty"`
 	// Attempts, Backend and RoutingStrategy describe a routed access-point
 	// exchange (routing.go): every attempt in order, the backend that
 	// served, and the strategy. Provider, model and cost are those of the
@@ -479,7 +491,7 @@ func (r Record) ValidateWith(opts ValidationOptions) error {
 		"access_point_id": r.AccessPointID, "request_id": r.RequestID, "parent_request_id": r.ParentRequestID, "root_request_id": r.RootRequestID, "delegation_run_id": r.DelegationRunID,
 		"trace_id": r.TraceID, "span_id": r.SpanID, "quota_attempt_id": r.QuotaAttemptID,
 		"error_class": r.ErrorClass, "tool_policy_rule": r.ToolPolicyRule,
-		"policy_id": r.PolicyID, "policy_rule": r.PolicyRule,
+		"policy_id": r.PolicyID, "policy_rule": r.PolicyRule, "approval_id": r.ApprovalID,
 		"image_size": r.ImageSize, "image_quality": r.ImageQuality, "service_tier": r.ServiceTier,
 	} {
 		if !validText(value, false) {
@@ -526,10 +538,8 @@ func (r Record) ValidateWith(opts ValidationOptions) error {
 	default:
 		return invalid("usage_bound must be lower_bound, ambiguous or partial")
 	}
-	switch r.Plane {
-	case PlaneLLM, PlaneMCP, PlaneA2A, PlaneSkills:
-	default:
-		return invalid("plane must be llmplex, mcplex, a2aplex or skillsplex")
+	if !ValidPlane(r.Plane) {
+		return invalid("plane must be llmplex, mcplex, a2aplex, skillsplex or memplex")
 	}
 	switch r.Status {
 	case StatusOK, StatusError, StatusDenied, StatusUnknown:

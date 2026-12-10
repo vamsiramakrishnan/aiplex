@@ -20,6 +20,7 @@ var marketplacePlanes = []string{
 	marketplace.PlaneTool,
 	marketplace.PlaneAgent,
 	marketplace.PlaneModel,
+	marketplace.PlaneMemory,
 }
 
 var marketplaceTrustTiers = []string{
@@ -38,16 +39,16 @@ var marketplaceVisibilities = []string{
 func marketplaceCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "marketplace",
-		Short: "Browse shared skills, tools, agents and models and inspect their usage analytics",
+		Short: "Browse shared skills, tools, agents, models and memory namespaces and inspect usage analytics",
 		Long: `Discover sanitized, sharing-authorized and policy-filtered skills, tool
-connections, agents and models in the tenant marketplace, and inspect
-authoritative managed usage, latency, cost and version deltas.
+connections, agents, models and memory namespaces in the tenant marketplace, and
+inspect authoritative managed usage, latency, cost and version deltas.
 
 Unknown trust scores, sample counts, adoption counts, success rates, latencies
 and partial or mixed-currency costs are shown as "unknown", never as zero.`,
 		Example: `  aiplex marketplace list
   aiplex marketplace list --plane skill --min-trust-tier trusted
-  aiplex marketplace list --plane model -o wide
+  aiplex marketplace list --plane memory
   aiplex marketplace analytics --since 7d -o wide`,
 	}
 	cmd.AddCommand(marketplaceListCmd(), marketplaceAnalyticsCmd())
@@ -62,9 +63,9 @@ func marketplaceListCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "list",
-		Short: "Browse and filter shared skills, tool connections, agents and models",
+		Short: "Browse and filter shared skills, tool connections, agents, models and memory namespaces",
 		Long: `List sanitized, sharing-authorized and policy-filtered marketplace assets across
-skills, tool connections, agents and models.
+skills, tool connections, agents, models and memory namespaces.
 
 Unknown trust scores, sample counts, distinct principal counts, workforce user
 counts and distinct group counts are shown as "unknown", never as zero.`,
@@ -77,7 +78,7 @@ counts and distinct group counts are shown as "unknown", never as zero.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			plane = strings.TrimSpace(plane)
 			if plane != "" && !marketplace.ValidPlane(plane) {
-				return usageError(fmt.Sprintf("invalid --plane %q: must be skill, tool, agent or model", plane))
+				return usageError(fmt.Sprintf("invalid --plane %q: must be skill, tool, agent, model or memory", plane))
 			}
 			minTrustTier = strings.TrimSpace(minTrustTier)
 			if minTrustTier != "" {
@@ -121,7 +122,7 @@ counts and distinct group counts are shown as "unknown", never as zero.`,
 	}
 
 	fl := cmd.Flags()
-	fl.StringVar(&plane, "plane", "", "Filter by plane: skill, tool, agent or model")
+	fl.StringVar(&plane, "plane", "", "Filter by plane: skill, tool, agent, model or memory")
 	fl.StringVar(&query, "query", "", "Substring match on ID, name, description or capabilities")
 	fl.StringVar(&tag, "tag", "", "Filter by tag (key=value, key:value or tag key)")
 	fl.StringVar(&minTrustTier, "min-trust-tier", "", "Minimum trust tier: unverified, emerging, trusted or verified")
@@ -240,7 +241,7 @@ separate advisory reported count alongside authoritative managed metrics.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			plane = strings.TrimSpace(plane)
 			if plane != "" && !marketplace.ValidPlane(plane) {
-				return usageError(fmt.Sprintf("invalid --plane %q: must be skill, tool, agent or model", plane))
+				return usageError(fmt.Sprintf("invalid --plane %q: must be skill, tool, agent, model or memory", plane))
 			}
 			now := time.Now()
 			sinceT, err := parseUsageTime(since, now)
@@ -281,8 +282,8 @@ separate advisory reported count alongside authoritative managed metrics.`,
 	}
 
 	fl := cmd.Flags()
-	fl.StringVar(&plane, "plane", "", "Filter by plane: skill, tool, agent or model")
-	fl.StringVar(&resourceID, "resource-id", "", "Filter by skill, tool connection, agent or model ID")
+	fl.StringVar(&plane, "plane", "", "Filter by plane: skill, tool, agent, model or memory")
+	fl.StringVar(&resourceID, "resource-id", "", "Filter by skill, tool connection, agent, model or memory namespace ID")
 	fl.StringVar(&since, "since", "", "Start of window: duration like 24h, 7d, or an RFC3339 time")
 	fl.StringVar(&until, "until", "", "End of window (exclusive): duration ago like 1h, or an RFC3339 time")
 	fl.BoolVar(&includeReported, "include-reported", false, "Include separate advisory client-reported counts")

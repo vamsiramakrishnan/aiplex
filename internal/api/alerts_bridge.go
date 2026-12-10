@@ -11,6 +11,7 @@ import (
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/alerts"
 	"github.com/vamsiramakrishnan/aiplex/pkg/budgets"
+	"github.com/vamsiramakrishnan/aiplex/pkg/elevation"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/trust"
@@ -242,6 +243,90 @@ func emitToolSchemaDriftAlert(sink alerts.EventSink, tenant, connID, toolName, k
 			"tool_name":  tn,
 			"drift_kind": kd,
 		},
+	})
+}
+
+func emitApprovalRequiredAlert(sink alerts.EventSink, tenant string, req elevation.Request) {
+	if sink == nil {
+		return
+	}
+	t := sanitizeAlertField(tenant, 512, false, "")
+	if t == "" {
+		return
+	}
+	eid := sanitizeAlertField(req.ID, 128, false, "unknown")
+	plane := sanitizeAlertField(req.Plane, 64, false, "policy")
+	resID := sanitizeAlertField(req.ResourceID, 512, false, "unknown")
+	uri := sanitizeAlertField(req.CanonicalURI, 512, false, "")
+	princ := sanitizeAlertField(req.PrincipalID, 256, false, "unknown")
+	pol := sanitizeAlertField(req.PolicyID, 128, false, "")
+	rule := sanitizeAlertField(req.RuleID, 128, false, "")
+	details := map[string]string{
+		"elevation_id": eid,
+		"principal_id": princ,
+	}
+	if uri != "" {
+		details["canonical_uri"] = uri
+	}
+	if pol != "" {
+		details["policy_id"] = pol
+	}
+	if rule != "" {
+		details["rule_id"] = rule
+	}
+	reason := "require_approval"
+	if rule != "" {
+		reason = "rule:" + rule
+	}
+	enqueueValidatedAlert(sink, alerts.Event{
+		Type:         alerts.EventApprovalRequired,
+		TenantID:     t,
+		Severity:     "warning",
+		Title:        "Step-up approval required",
+		Summary:      sanitizeAlertField(fmt.Sprintf("Approval %s requested by %s for %s %s", eid, princ, plane, resID), 1024, true, "Step-up approval required"),
+		ResourceKind: plane,
+		ResourceID:   resID,
+		Reason:       reason,
+		Details:      details,
+	})
+}
+
+func emitApprovalDecidedAlert(sink alerts.EventSink, tenant string, req elevation.Request) {
+	if sink == nil {
+		return
+	}
+	t := sanitizeAlertField(tenant, 512, false, "")
+	if t == "" {
+		return
+	}
+	eid := sanitizeAlertField(req.ID, 128, false, "unknown")
+	plane := sanitizeAlertField(req.Plane, 64, false, "policy")
+	resID := sanitizeAlertField(req.ResourceID, 512, false, "unknown")
+	status := sanitizeAlertField(req.Status, 64, false, "decided")
+	decider := sanitizeAlertField(req.DecidedBy, 256, false, "unknown")
+	uri := sanitizeAlertField(req.CanonicalURI, 512, false, "")
+	severity := "info"
+	if status == elevation.StatusDenied || status == elevation.StatusRevoked {
+		severity = "warning"
+	}
+	details := map[string]string{
+		"elevation_id": eid,
+		"status":       status,
+		"decided_by":   decider,
+	}
+	if uri != "" {
+		details["canonical_uri"] = uri
+	}
+	enqueueValidatedAlert(sink, alerts.Event{
+		Type:         alerts.EventApprovalDecided,
+		TenantID:     t,
+		Severity:     severity,
+		Title:        sanitizeAlertField("Approval "+status, 256, true, "Approval decided"),
+		Summary:      sanitizeAlertField(fmt.Sprintf("Approval %s %s by %s for %s %s", eid, status, decider, plane, resID), 1024, true, "Approval decided"),
+		ResourceKind: plane,
+		ResourceID:   resID,
+		Reason:       status,
+		Details:      details,
 	})
 }
 

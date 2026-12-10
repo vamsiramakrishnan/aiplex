@@ -138,6 +138,9 @@ SHAPES = {
           }
         }
       },
+      "memory_namespaces": {
+        "items": {}
+      },
       "min_skill_trust_tier": {},
       "min_agent_trust_tier": {},
       "skill_rules": {

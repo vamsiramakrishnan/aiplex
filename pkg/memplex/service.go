@@ -1,0 +1,1157 @@
+package memplex
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
+	"github.com/vamsiramakrishnan/aiplex/pkg/sharing"
+)
+
+// Option configures a MemPlex Service.
+type Option func(*Service)
+
+// WithClock overrides the clock used for timestamps, TTLs, and sharing grant expiration.
+func WithClock(now func() time.Time) Option {
+	return func(s *Service) {
+		if now != nil {
+			s.now = now
+		}
+	}
+}
+
+// WithHook configures a pre-write content screening and redaction hook.
+func WithHook(fn HookFunc) Option {
+	return func(s *Service) {
+		s.hook = fn
+	}
+}
+
+// WithTierRank overrides the trust-tier rank comparator used during sharing authorization.
+func WithTierRank(fn func(string) (int, bool)) Option {
+	return func(s *Service) {
+		if fn != nil {
+			s.tierRank = fn
+		}
+	}
+}
+
+// Service manages tenant-scoped memory namespaces and entries over resources.Store.
+type Service struct {
+	store    resources.Store
+	now      func() time.Time
+	hook     HookFunc
+	tierRank func(string) (int, bool)
+
+	mu      sync.Mutex
+	nsLocks map[string]*sync.Mutex
+}
+
+// NewService constructs a MemPlex service backed by store.
+func NewService(store resources.Store, opts ...Option) *Service {
+	s := &Service{
+		store:    store,
+		now:      time.Now,
+		tierRank: sharing.DefaultTierRank,
+		nsLocks:  make(map[string]*sync.Mutex),
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
+	return s
+}
+
+func (s *Service) lockNamespace(tenantID, namespaceID string) func() {
+	key := tenantID + "\x00" + namespaceID
+	s.mu.Lock()
+	if s.nsLocks == nil {
+		s.nsLocks = make(map[string]*sync.Mutex)
+	}
+	m := s.nsLocks[key]
+	if m == nil {
+		m = &sync.Mutex{}
+		s.nsLocks[key] = m
+	}
+	s.mu.Unlock()
+	m.Lock()
+	return m.Unlock
+}
+
+func (s *Service) currentTime() time.Time {
+	if s != nil && s.now != nil {
+		return s.now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func (s *Service) requireCaller(caller sharing.Caller) error {
+	if s == nil || s.store == nil || strings.TrimSpace(caller.TenantID) == "" || len(caller.TenantID) > sharing.MaxIDLength {
+		return fmt.Errorf("%w: %w", ErrUnauthorized, sharing.ErrUnauthorized)
+	}
+	if !caller.IsAdmin && caller.PrincipalID == "" && caller.AgentID == "" && caller.ClientID == "" && (!caller.GroupsKnown || len(caller.Groups) == 0) {
+		return fmt.Errorf("%w: %w: authenticated identity required", ErrUnauthorized, sharing.ErrUnauthorized)
+	}
+	return nil
+}
+
+func stampGrants(grants []sharing.Grant, grantedBy string, now time.Time) []sharing.Grant {
+	if len(grants) == 0 {
+		return nil
+	}
+	out := make([]sharing.Grant, len(grants))
+	for i, g := range grants {
+		cp := g.Clone()
+		if cp.ID == "" {
+			cp.ID = sharing.NewGrantID()
+		}
+		if cp.GrantedBy == "" {
+			cp.GrantedBy = grantedBy
+		}
+		if cp.GrantedAt.IsZero() {
+			cp.GrantedAt = now.UTC()
+		}
+		out[i] = cp
+	}
+	return out
+}
+
+func decodeNamespaceRecord(rec resources.Record, expectedTenant string) (*NamespaceSpec, error) {
+	if rec.TenantID != expectedTenant || rec.Kind != KindNamespace {
+		return nil, fmt.Errorf("%w: namespace record mismatch", ErrInvalid)
+	}
+	var ns NamespaceSpec
+	if err := json.Unmarshal(rec.Spec, &ns); err != nil {
+		return nil, fmt.Errorf("%w: malformed namespace spec: %v", ErrInvalid, err)
+	}
+	if ns.ID != rec.ID || (ns.TenantID != "" && ns.TenantID != expectedTenant) {
+		return nil, fmt.Errorf("%w: namespace identity mismatch", ErrInvalid)
+	}
+	if ns.TenantID == "" {
+		ns.TenantID = expectedTenant
+	}
+	ns.Revision = rec.Revision
+	return &ns, nil
+}
+
+func decodeEntryRecord(rec resources.Record, expectedTenant, expectedNS string) (*Entry, error) {
+	if rec.TenantID != expectedTenant || rec.Kind != KindEntry {
+		return nil, fmt.Errorf("%w: entry record mismatch", ErrInvalid)
+	}
+	var e Entry
+	if err := json.Unmarshal(rec.Spec, &e); err != nil {
+		return nil, fmt.Errorf("%w: malformed entry spec: %v", ErrInvalid, err)
+	}
+	if e.Namespace != expectedNS || (e.TenantID != "" && e.TenantID != expectedTenant) {
+		return nil, fmt.Errorf("%w: entry namespace mismatch", ErrInvalid)
+	}
+	if rec.ID != EntryRecordID(expectedNS, e.Key) {
+		return nil, fmt.Errorf("%w: entry record key mismatch", ErrInvalid)
+	}
+	if e.TenantID == "" {
+		e.TenantID = expectedTenant
+	}
+	e.Revision = rec.Revision
+	return &e, nil
+}
+
+// loadAndAuthorizeNamespace loads namespace id and authorizes verb.
+// To prevent existence oracles on private/unshared namespaces, any caller that
+// cannot even VerbRead the namespace receives ErrNotFound. Callers that can
+// VerbRead the namespace but lack verb receive ErrForbidden.
+func (s *Service) loadAndAuthorizeNamespace(ctx context.Context, caller sharing.Caller, id string, verb sharing.Verb, now time.Time) (resources.Record, *NamespaceSpec, error) {
+	if err := s.requireCaller(caller); err != nil {
+		return resources.Record{}, nil, err
+	}
+	if !ValidNamespaceID(id) {
+		return resources.Record{}, nil, ErrNotFound
+	}
+	rec, err := s.store.Get(ctx, caller.TenantID, KindNamespace, id)
+	if err != nil {
+		if errors.Is(err, resources.ErrNotFound) {
+			return resources.Record{}, nil, ErrNotFound
+		}
+		return resources.Record{}, nil, err
+	}
+	ns, err := decodeNamespaceRecord(rec, caller.TenantID)
+	if err != nil {
+		return resources.Record{}, nil, err
+	}
+	readDec := sharing.Authorize(caller, caller.TenantID, ns.Owner, ns.Visibility, ns.Grants, sharing.VerbRead, "", "", "unverified", s.tierRank, now)
+	if !readDec.Allowed {
+		return resources.Record{}, nil, ErrNotFound
+	}
+	if verb != sharing.VerbRead {
+		dec := sharing.Authorize(caller, caller.TenantID, ns.Owner, ns.Visibility, ns.Grants, verb, "", "", "unverified", s.tierRank, now)
+		if !dec.Allowed {
+			return resources.Record{}, nil, fmt.Errorf("%w: %w: %s", ErrForbidden, sharing.ErrForbidden, dec.Reason)
+		}
+	}
+	return rec, ns, nil
+}
+
+func validateNamespaceLimits(maxEntries, maxValueBytes, defaultTTL, maxTTL int) (int, int, int, int, error) {
+	if maxEntries == 0 {
+		maxEntries = DefaultMaxEntries
+	}
+	if maxEntries < 1 || maxEntries > MaxEntriesLimit {
+		return 0, 0, 0, 0, fmt.Errorf("%w: max_entries must be between 1 and %d", ErrInvalid, MaxEntriesLimit)
+	}
+	if maxValueBytes == 0 {
+		maxValueBytes = DefaultMaxValueBytes
+	}
+	if maxValueBytes < 1 || maxValueBytes > MaxValueBytesLimit {
+		return 0, 0, 0, 0, fmt.Errorf("%w: max_value_bytes must be between 1 and %d", ErrInvalid, MaxValueBytesLimit)
+	}
+	if maxTTL == 0 {
+		maxTTL = DefaultMaxTTLSeconds
+	}
+	if maxTTL < 1 || maxTTL > MaxTTLSecondsLimit {
+		return 0, 0, 0, 0, fmt.Errorf("%w: max_ttl_seconds must be between 1 and %d", ErrInvalid, MaxTTLSecondsLimit)
+	}
+	if defaultTTL < 0 || defaultTTL > maxTTL {
+		return 0, 0, 0, 0, fmt.Errorf("%w: default_ttl_seconds must be between 0 and max_ttl_seconds (%d)", ErrInvalid, maxTTL)
+	}
+	return maxEntries, maxValueBytes, defaultTTL, maxTTL, nil
+}
+
+// CreateNamespace creates a new tenant-scoped memory namespace with CAS.
+func (s *Service) CreateNamespace(ctx context.Context, caller sharing.Caller, spec NamespaceSpec) (*NamespaceSpec, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := s.requireCaller(caller); err != nil {
+		return nil, err
+	}
+	if !ValidNamespaceID(spec.ID) {
+		return nil, fmt.Errorf("%w: invalid namespace id %q", ErrInvalid, spec.ID)
+	}
+	if spec.TenantID != "" && spec.TenantID != caller.TenantID {
+		return nil, fmt.Errorf("%w: tenant_id mismatch", ErrForbidden)
+	}
+	if err := validateBoundedText(spec.DisplayName, MaxDisplayNameBytes, "display_name", false); err != nil {
+		return nil, err
+	}
+	if err := validateBoundedText(spec.Description, MaxDescriptionBytes, "description", true); err != nil {
+		return nil, err
+	}
+	tags, err := validateTags(spec.Tags)
+	if err != nil {
+		return nil, err
+	}
+	maxEntries, maxValueBytes, defaultTTL, maxTTL, err := validateNamespaceLimits(
+		spec.MaxEntries, spec.MaxValueBytes, spec.DefaultTTLSeconds, spec.MaxTTLSeconds,
+	)
+	if err != nil {
+		return nil, err
+	}
+	owner, err := sharing.ValidateOwnerForCaller(caller, spec.Owner)
+	if err != nil {
+		return nil, err
+	}
+	now := s.currentTime()
+	grants := sharing.QualifyGrantsForCaller(caller, stampGrants(spec.Grants, caller.PrincipalID, now))
+	if err := sharing.ValidateGrantsForCaller(caller, owner, grants); err != nil {
+		return nil, err
+	}
+	vis, err := sharing.NormalizeVisibility(spec.Visibility, len(grants) > 0)
+	if err != nil {
+		return nil, err
+	}
+
+	if _, err := s.store.Get(ctx, caller.TenantID, KindNamespace, spec.ID); err == nil {
+		return nil, ErrAlreadyExists
+	} else if !errors.Is(err, resources.ErrNotFound) {
+		return nil, err
+	}
+
+	hooksEnabled := true
+	if spec.EnableHooks != nil {
+		hooksEnabled = *spec.EnableHooks
+	}
+	ns := &NamespaceSpec{
+		ID:                spec.ID,
+		TenantID:          caller.TenantID,
+		DisplayName:       spec.DisplayName,
+		Description:       spec.Description,
+		Visibility:        vis,
+		Owner:             owner,
+		Grants:            grants,
+		Provenance:        sharing.NewProvenance(caller, now, nil),
+		MaxEntries:        maxEntries,
+		MaxValueBytes:     maxValueBytes,
+		DefaultTTLSeconds: defaultTTL,
+		MaxTTLSeconds:     maxTTL,
+		Tags:              tags,
+		EnableHooks:       &hooksEnabled,
+		CreatedAt:         now,
+		UpdatedAt:         now,
+	}
+	raw, err := json.Marshal(ns)
+	if err != nil {
+		return nil, err
+	}
+	saved, err := s.store.Put(ctx, resources.Record{
+		TenantID: caller.TenantID,
+		Kind:     KindNamespace,
+		ID:       ns.ID,
+		Spec:     raw,
+	}, 0)
+	if err != nil {
+		if errors.Is(err, resources.ErrConflict) {
+			return nil, ErrAlreadyExists
+		}
+		return nil, err
+	}
+	ns.Revision = saved.Revision
+	return ns.Clone(), nil
+}
+
+// GetNamespace returns a memory namespace if the caller holds VerbRead.
+func (s *Service) GetNamespace(ctx context.Context, caller sharing.Caller, id string) (*NamespaceSpec, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	_, ns, err := s.loadAndAuthorizeNamespace(ctx, caller, id, sharing.VerbRead, s.currentTime())
+	if err != nil {
+		return nil, err
+	}
+	return ns.Clone(), nil
+}
+
+// ListNamespaces lists all namespaces in caller.TenantID visible to caller via VerbRead.
+func (s *Service) ListNamespaces(ctx context.Context, caller sharing.Caller, filter ListNamespacesFilter) ([]*NamespaceSpec, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := s.requireCaller(caller); err != nil {
+		return nil, err
+	}
+	if filter.Visibility != "" && !sharing.ValidVisibility(filter.Visibility) {
+		return nil, fmt.Errorf("%w: invalid visibility %q", ErrInvalid, filter.Visibility)
+	}
+	records, err := s.store.List(ctx, caller.TenantID, KindNamespace)
+	if err != nil {
+		return nil, err
+	}
+	now := s.currentTime()
+	qLower := strings.ToLower(strings.TrimSpace(filter.Query))
+	out := make([]*NamespaceSpec, 0, len(records))
+	for _, rec := range records {
+		ns, decErr := decodeNamespaceRecord(rec, caller.TenantID)
+		if decErr != nil {
+			continue
+		}
+		dec := sharing.Authorize(caller, caller.TenantID, ns.Owner, ns.Visibility, ns.Grants, sharing.VerbRead, "", "", "unverified", s.tierRank, now)
+		if !dec.Allowed {
+			continue
+		}
+		if filter.OwnerPrincipalID != "" && ns.Owner.PrincipalID != filter.OwnerPrincipalID {
+			continue
+		}
+		if filter.OwnerGroup != "" &&
+			ns.Owner.Group != filter.OwnerGroup &&
+			(caller.GroupSource == "" || ns.Owner.Group != sharing.QualifyGroup(caller.GroupSource, filter.OwnerGroup)) {
+			continue
+		}
+		if filter.Visibility != "" && ns.Visibility != filter.Visibility {
+			continue
+		}
+		if len(filter.Tags) > 0 {
+			matched := true
+			for k, v := range filter.Tags {
+				if ns.Tags[k] != v {
+					matched = false
+					break
+				}
+			}
+			if !matched {
+				continue
+			}
+		}
+		if qLower != "" {
+			hay := strings.ToLower(ns.ID + " " + ns.DisplayName + " " + ns.Description)
+			if !strings.Contains(hay, qLower) {
+				continue
+			}
+		}
+		out = append(out, ns.Clone())
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
+}
+
+// UpdateNamespace updates mutable configuration on namespace id (requires VerbManage).
+func (s *Service) UpdateNamespace(ctx context.Context, caller sharing.Caller, id string, in UpdateNamespaceInput) (*NamespaceSpec, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := s.requireCaller(caller); err != nil {
+		return nil, err
+	}
+	if !ValidNamespaceID(id) {
+		return nil, ErrNotFound
+	}
+	if in.DisplayName != nil {
+		if err := validateBoundedText(*in.DisplayName, MaxDisplayNameBytes, "display_name", false); err != nil {
+			return nil, err
+		}
+	}
+	if in.Description != nil {
+		if err := validateBoundedText(*in.Description, MaxDescriptionBytes, "description", true); err != nil {
+			return nil, err
+		}
+	}
+	if in.MaxEntries != nil && (*in.MaxEntries < 1 || *in.MaxEntries > MaxEntriesLimit) {
+		return nil, fmt.Errorf("%w: max_entries must be between 1 and %d", ErrInvalid, MaxEntriesLimit)
+	}
+	if in.MaxValueBytes != nil && (*in.MaxValueBytes < 1 || *in.MaxValueBytes > MaxValueBytesLimit) {
+		return nil, fmt.Errorf("%w: max_value_bytes must be between 1 and %d", ErrInvalid, MaxValueBytesLimit)
+	}
+	if in.MaxTTLSeconds != nil && (*in.MaxTTLSeconds < 1 || *in.MaxTTLSeconds > MaxTTLSecondsLimit) {
+		return nil, fmt.Errorf("%w: max_ttl_seconds must be between 1 and %d", ErrInvalid, MaxTTLSecondsLimit)
+	}
+	if in.DefaultTTLSeconds != nil && *in.DefaultTTLSeconds < 0 {
+		return nil, fmt.Errorf("%w: default_ttl_seconds must be non-negative", ErrInvalid)
+	}
+	var validatedTags map[string]string
+	if in.Tags != nil {
+		var err error
+		validatedTags, err = validateTags(in.Tags)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	maxAttempts := 16
+	if in.ExpectedRevision != 0 {
+		maxAttempts = 1
+	}
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		now := s.currentTime()
+		rec, ns, err := s.loadAndAuthorizeNamespace(ctx, caller, id, sharing.VerbManage, now)
+		if err != nil {
+			return nil, err
+		}
+		if in.ExpectedRevision != 0 && rec.Revision != in.ExpectedRevision {
+			return nil, ErrConflict
+		}
+
+		if in.DisplayName != nil {
+			ns.DisplayName = *in.DisplayName
+		}
+		if in.Description != nil {
+			ns.Description = *in.Description
+		}
+		if in.MaxEntries != nil {
+			ns.MaxEntries = *in.MaxEntries
+		}
+		if in.MaxValueBytes != nil {
+			ns.MaxValueBytes = *in.MaxValueBytes
+		}
+		if in.MaxTTLSeconds != nil {
+			ns.MaxTTLSeconds = *in.MaxTTLSeconds
+		}
+		if in.DefaultTTLSeconds != nil {
+			ns.DefaultTTLSeconds = *in.DefaultTTLSeconds
+		}
+		if _, _, _, _, err := validateNamespaceLimits(ns.MaxEntries, ns.MaxValueBytes, ns.DefaultTTLSeconds, ns.MaxTTLSeconds); err != nil {
+			return nil, err
+		}
+		if in.ClearTags {
+			ns.Tags = nil
+		} else if in.Tags != nil {
+			ns.Tags = validatedTags
+		}
+		if in.EnableHooks != nil {
+			b := *in.EnableHooks
+			ns.EnableHooks = &b
+		}
+		ns.UpdatedAt = now
+		ns.Revision = 0
+
+		specBytes, err := json.Marshal(ns)
+		if err != nil {
+			return nil, err
+		}
+		saved, err := s.store.Put(ctx, resources.Record{
+			TenantID: caller.TenantID,
+			Kind:     KindNamespace,
+			ID:       id,
+			Spec:     specBytes,
+		}, rec.Revision)
+		if errors.Is(err, resources.ErrConflict) {
+			if in.ExpectedRevision != 0 {
+				return nil, ErrConflict
+			}
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		ns.Revision = saved.Revision
+		return ns.Clone(), nil
+	}
+	return nil, ErrConflict
+}
+
+// ShareNamespace updates visibility, grants, and optional ownership on namespace id (requires VerbManage).
+func (s *Service) ShareNamespace(
+	ctx context.Context,
+	caller sharing.Caller,
+	id string,
+	expectedRevision uint64,
+	visibility sharing.Visibility,
+	grants []sharing.Grant,
+	newOwner *sharing.Owner,
+) (*NamespaceSpec, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := s.requireCaller(caller); err != nil {
+		return nil, err
+	}
+	if !ValidNamespaceID(id) {
+		return nil, ErrNotFound
+	}
+
+	maxAttempts := 16
+	if expectedRevision != 0 {
+		maxAttempts = 1
+	}
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		now := s.currentTime()
+		rec, ns, err := s.loadAndAuthorizeNamespace(ctx, caller, id, sharing.VerbManage, now)
+		if err != nil {
+			return nil, err
+		}
+		if expectedRevision != 0 && rec.Revision != expectedRevision {
+			return nil, ErrConflict
+		}
+
+		originalOwner := ns.Owner
+		targetOwner := ns.Owner
+		if newOwner != nil {
+			isHumanOwner := originalOwner.PrincipalID != "" && caller.PrincipalID == originalOwner.PrincipalID && caller.CallerKind != sharing.CallerAgent
+			isHumanAdmin := caller.IsAdmin && caller.CallerKind != sharing.CallerAgent
+			if !isHumanOwner && !isHumanAdmin {
+				return nil, fmt.Errorf("%w: %w: only human owner or admin may modify ownership", ErrForbidden, sharing.ErrForbidden)
+			}
+			validatedOwner, oErr := sharing.ValidateOwnerForCaller(caller, *newOwner)
+			if oErr != nil {
+				return nil, oErr
+			}
+			targetOwner = validatedOwner
+		}
+
+		stampedGrants := sharing.QualifyGrantsForCaller(caller, stampGrants(grants, caller.PrincipalID, now))
+		if err := sharing.ValidateGrantsForCaller(caller, originalOwner, stampedGrants); err != nil {
+			return nil, err
+		}
+		vis, err := sharing.NormalizeVisibility(visibility, len(stampedGrants) > 0)
+		if err != nil {
+			return nil, err
+		}
+
+		ns.Owner = targetOwner
+		ns.Visibility = vis
+		ns.Grants = stampedGrants
+		ns.UpdatedAt = now
+		ns.Revision = 0
+
+		specBytes, err := json.Marshal(ns)
+		if err != nil {
+			return nil, err
+		}
+		saved, err := s.store.Put(ctx, resources.Record{
+			TenantID: caller.TenantID,
+			Kind:     KindNamespace,
+			ID:       id,
+			Spec:     specBytes,
+		}, rec.Revision)
+		if errors.Is(err, resources.ErrConflict) {
+			if expectedRevision != 0 {
+				return nil, ErrConflict
+			}
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		ns.Revision = saved.Revision
+		return ns.Clone(), nil
+	}
+	return nil, ErrConflict
+}
+
+// DeleteNamespace removes namespace id (requires VerbManage) and deletes its entries.
+func (s *Service) DeleteNamespace(ctx context.Context, caller sharing.Caller, id string, expectedRevision uint64) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := s.requireCaller(caller); err != nil {
+		return err
+	}
+	if !ValidNamespaceID(id) {
+		return ErrNotFound
+	}
+	unlock := s.lockNamespace(caller.TenantID, id)
+	defer unlock()
+
+	rec, _, err := s.loadAndAuthorizeNamespace(ctx, caller, id, sharing.VerbManage, s.currentTime())
+	if err != nil {
+		return err
+	}
+	if expectedRevision != 0 && rec.Revision != expectedRevision {
+		return ErrConflict
+	}
+	targetRev := rec.Revision
+	if expectedRevision != 0 {
+		targetRev = expectedRevision
+	}
+	if err := s.store.Delete(ctx, caller.TenantID, KindNamespace, id, targetRev); err != nil {
+		if errors.Is(err, resources.ErrConflict) {
+			return ErrConflict
+		}
+		if errors.Is(err, resources.ErrNotFound) {
+			return ErrNotFound
+		}
+		return err
+	}
+
+	records, err := s.store.List(ctx, caller.TenantID, KindEntry)
+	if err != nil {
+		return err
+	}
+	prefix := id + "/"
+	for _, entryRec := range records {
+		if !strings.HasPrefix(entryRec.ID, prefix) {
+			continue
+		}
+		if dErr := s.store.Delete(ctx, caller.TenantID, KindEntry, entryRec.ID, entryRec.Revision); dErr != nil && !errors.Is(dErr, resources.ErrNotFound) {
+			return dErr
+		}
+	}
+	return nil
+}
+
+// PutEntry writes or updates a memory entry in a namespace (requires VerbUse).
+func (s *Service) PutEntry(ctx context.Context, caller sharing.Caller, in PutEntryInput) (*Entry, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := s.requireCaller(caller); err != nil {
+		return nil, err
+	}
+	if !ValidNamespaceID(in.Namespace) {
+		return nil, fmt.Errorf("%w: invalid namespace id %q", ErrInvalid, in.Namespace)
+	}
+	if err := ValidateKey(in.Key); err != nil {
+		return nil, err
+	}
+	trimmedVal := bytes.TrimSpace(in.Value)
+	if len(trimmedVal) == 0 && in.Text == "" {
+		return nil, fmt.Errorf("%w: value or text is required", ErrInvalid)
+	}
+	if len(trimmedVal) > 0 && !json.Valid(trimmedVal) {
+		return nil, fmt.Errorf("%w: value must be valid JSON", ErrInvalid)
+	}
+	if err := validateBoundedText(in.Text, MaxValueBytesLimit, "text", true); err != nil {
+		return nil, err
+	}
+	if err := validateBoundedText(in.SourceRequestID, MaxSourceRequestIDBytes, "source_request_id", false); err != nil {
+		return nil, err
+	}
+	tags, err := validateTags(in.Tags)
+	if err != nil {
+		return nil, err
+	}
+	emb, err := ValidateEmbedding(in.Embedding)
+	if err != nil {
+		return nil, err
+	}
+	if in.TTLSeconds < 0 {
+		return nil, fmt.Errorf("%w: ttl_seconds must be non-negative", ErrInvalid)
+	}
+	if in.TTLSeconds > 0 && in.ExpiresAt != nil {
+		return nil, fmt.Errorf("%w: specify either ttl_seconds or expires_at, not both", ErrInvalid)
+	}
+
+	now := s.currentTime()
+	_, ns, err := s.loadAndAuthorizeNamespace(ctx, caller, in.Namespace, sharing.VerbUse, now)
+	if err != nil {
+		return nil, err
+	}
+
+	if len(in.Value) > ns.MaxValueBytes {
+		return nil, fmt.Errorf("%w: value size %d exceeds namespace max_value_bytes %d", ErrInvalid, len(in.Value), ns.MaxValueBytes)
+	}
+	if len(in.Text) > ns.MaxValueBytes {
+		return nil, fmt.Errorf("%w: text size %d exceeds namespace max_value_bytes %d", ErrInvalid, len(in.Text), ns.MaxValueBytes)
+	}
+
+	expiresAt, err := resolveEntryExpiry(now, ns, in.TTLSeconds, in.ExpiresAt)
+	if err != nil {
+		return nil, err
+	}
+
+	textVal := in.Text
+	var jsonVal json.RawMessage
+	if len(trimmedVal) > 0 {
+		var buf bytes.Buffer
+		if err := json.Compact(&buf, trimmedVal); err != nil {
+			return nil, fmt.Errorf("%w: invalid json value: %v", ErrInvalid, err)
+		}
+		jsonVal = json.RawMessage(buf.Bytes())
+	}
+
+	if s.hook != nil && ns.HooksEnabled() {
+		if textVal != "" {
+			redacted, denied, reason, hErr := s.hook(ctx, textVal)
+			if hErr != nil {
+				return nil, fmt.Errorf("%w: hook evaluation failed: %v", ErrHookDenied, hErr)
+			}
+			if denied {
+				if reason != "" {
+					return nil, fmt.Errorf("%w: %s", ErrHookDenied, reason)
+				}
+				return nil, ErrHookDenied
+			}
+			if redacted != "" {
+				textVal = redacted
+			}
+		}
+		if len(jsonVal) > 0 {
+			redacted, denied, reason, hErr := s.hook(ctx, string(jsonVal))
+			if hErr != nil {
+				return nil, fmt.Errorf("%w: hook evaluation failed: %v", ErrHookDenied, hErr)
+			}
+			if denied {
+				if reason != "" {
+					return nil, fmt.Errorf("%w: %s", ErrHookDenied, reason)
+				}
+				return nil, ErrHookDenied
+			}
+			if redacted != "" {
+				rBytes := bytes.TrimSpace([]byte(redacted))
+				if len(rBytes) > 0 && json.Valid(rBytes) {
+					var buf bytes.Buffer
+					if err := json.Compact(&buf, rBytes); err != nil {
+						return nil, fmt.Errorf("%w: redacted json invalid: %v", ErrHookDenied, err)
+					}
+					jsonVal = json.RawMessage(buf.Bytes())
+				} else {
+					quoted, mErr := json.Marshal(redacted)
+					if mErr != nil {
+						return nil, fmt.Errorf("%w: failed to encode redacted value: %v", ErrHookDenied, mErr)
+					}
+					jsonVal = json.RawMessage(quoted)
+				}
+			}
+		}
+	}
+
+	if len(jsonVal) > ns.MaxValueBytes {
+		return nil, fmt.Errorf("%w: value size %d exceeds namespace max_value_bytes %d", ErrInvalid, len(jsonVal), ns.MaxValueBytes)
+	}
+	if len(textVal) > ns.MaxValueBytes {
+		return nil, fmt.Errorf("%w: text size %d exceeds namespace max_value_bytes %d", ErrInvalid, len(textVal), ns.MaxValueBytes)
+	}
+
+	digest, err := ComputeContentDigest(jsonVal, textVal)
+	if err != nil {
+		return nil, err
+	}
+
+	unlock := s.lockNamespace(caller.TenantID, ns.ID)
+	defer unlock()
+
+	// Re-check namespace existence & authorization inside the namespace critical section.
+	writeNow := s.currentTime()
+	_, ns, err = s.loadAndAuthorizeNamespace(ctx, caller, in.Namespace, sharing.VerbUse, writeNow)
+	if err != nil {
+		return nil, err
+	}
+	if len(jsonVal) > ns.MaxValueBytes || len(textVal) > ns.MaxValueBytes {
+		return nil, fmt.Errorf("%w: payload exceeds updated namespace max_value_bytes %d", ErrInvalid, ns.MaxValueBytes)
+	}
+
+	recID := EntryRecordID(ns.ID, in.Key)
+	var expectedPutRev uint64
+	createdAt := writeNow
+	needCapacitySlot := true
+
+	curRec, getErr := s.store.Get(ctx, caller.TenantID, KindEntry, recID)
+	switch {
+	case getErr == nil:
+		existing, decErr := decodeEntryRecord(curRec, caller.TenantID, ns.ID)
+		if decErr != nil {
+			return nil, decErr
+		}
+		if !existing.IsExpired(writeNow) {
+			if in.ExpectedRevision != nil && *in.ExpectedRevision != curRec.Revision {
+				return nil, ErrConflict
+			}
+			createdAt = existing.CreatedAt
+			expectedPutRev = curRec.Revision
+			needCapacitySlot = false
+		} else {
+			if in.ExpectedRevision != nil && *in.ExpectedRevision > 0 {
+				return nil, ErrConflict
+			}
+			expectedPutRev = curRec.Revision
+			needCapacitySlot = true
+		}
+	case errors.Is(getErr, resources.ErrNotFound):
+		if in.ExpectedRevision != nil && *in.ExpectedRevision > 0 {
+			return nil, ErrConflict
+		}
+		expectedPutRev = 0
+		needCapacitySlot = true
+	default:
+		return nil, getErr
+	}
+
+	if needCapacitySlot {
+		liveCount, cErr := s.countLiveEntries(ctx, caller.TenantID, ns.ID, writeNow)
+		if cErr != nil {
+			return nil, cErr
+		}
+		if liveCount >= ns.MaxEntries {
+			return nil, fmt.Errorf("%w: namespace %q max_entries (%d) reached", ErrCapacityExceeded, ns.ID, ns.MaxEntries)
+		}
+	}
+
+	entry := &Entry{
+		TenantID:           caller.TenantID,
+		Namespace:          ns.ID,
+		Key:                in.Key,
+		Value:              jsonVal,
+		Text:               textVal,
+		Tags:               tags,
+		Embedding:          emb,
+		ContentDigest:      digest,
+		WrittenByPrincipal: caller.PrincipalID,
+		WrittenByActor:     caller.AgentID,
+		WrittenByKind:      caller.CallerKind,
+		SourceRequestID:    in.SourceRequestID,
+		CreatedAt:          createdAt,
+		UpdatedAt:          writeNow,
+		ExpiresAt:          expiresAt,
+	}
+	specBytes, err := json.Marshal(entry)
+	if err != nil {
+		return nil, err
+	}
+	saved, err := s.store.Put(ctx, resources.Record{
+		TenantID: caller.TenantID,
+		Kind:     KindEntry,
+		ID:       recID,
+		Spec:     specBytes,
+	}, expectedPutRev)
+	if err != nil {
+		if errors.Is(err, resources.ErrConflict) {
+			return nil, ErrConflict
+		}
+		return nil, err
+	}
+	entry.Revision = saved.Revision
+	return entry.Clone(), nil
+}
+
+func resolveEntryExpiry(now time.Time, ns *NamespaceSpec, ttlSeconds int, explicitExpires *time.Time) (*time.Time, error) {
+	if ttlSeconds > 0 {
+		if ns.MaxTTLSeconds > 0 && ttlSeconds > ns.MaxTTLSeconds {
+			return nil, fmt.Errorf("%w: ttl_seconds %d exceeds namespace max_ttl_seconds %d", ErrInvalid, ttlSeconds, ns.MaxTTLSeconds)
+		}
+		exp := now.Add(time.Duration(ttlSeconds) * time.Second).UTC()
+		return &exp, nil
+	}
+	if explicitExpires != nil {
+		exp := explicitExpires.UTC()
+		if !exp.After(now) {
+			return nil, fmt.Errorf("%w: expires_at must be in the future", ErrInvalid)
+		}
+		if ns.MaxTTLSeconds > 0 && exp.Sub(now) > time.Duration(ns.MaxTTLSeconds)*time.Second {
+			return nil, fmt.Errorf("%w: expires_at exceeds namespace max_ttl_seconds %d", ErrInvalid, ns.MaxTTLSeconds)
+		}
+		return &exp, nil
+	}
+	if ns.DefaultTTLSeconds > 0 {
+		exp := now.Add(time.Duration(ns.DefaultTTLSeconds) * time.Second).UTC()
+		return &exp, nil
+	}
+	return nil, nil
+}
+
+func (s *Service) countLiveEntries(ctx context.Context, tenantID, namespaceID string, now time.Time) (int, error) {
+	records, err := s.store.List(ctx, tenantID, KindEntry)
+	if err != nil {
+		return 0, err
+	}
+	prefix := namespaceID + "/"
+	live := 0
+	for _, rec := range records {
+		if !strings.HasPrefix(rec.ID, prefix) {
+			continue
+		}
+		e, decErr := decodeEntryRecord(rec, tenantID, namespaceID)
+		if decErr != nil {
+			// Count conservatively so malformed records cannot bypass capacity limits.
+			live++
+			continue
+		}
+		if !e.IsExpired(now) {
+			live++
+		}
+	}
+	return live, nil
+}
+
+// GetEntry retrieves a live memory entry if caller holds VerbRead on the namespace.
+// Unauthorized namespaces and missing or expired entries all return ErrNotFound.
+func (s *Service) GetEntry(ctx context.Context, caller sharing.Caller, namespace, key string) (*Entry, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	now := s.currentTime()
+	if _, _, err := s.loadAndAuthorizeNamespace(ctx, caller, namespace, sharing.VerbRead, now); err != nil {
+		return nil, err
+	}
+	if err := ValidateKey(key); err != nil {
+		return nil, ErrNotFound
+	}
+	rec, err := s.store.Get(ctx, caller.TenantID, KindEntry, EntryRecordID(namespace, key))
+	if err != nil {
+		if errors.Is(err, resources.ErrNotFound) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	e, err := decodeEntryRecord(rec, caller.TenantID, namespace)
+	if err != nil {
+		return nil, err
+	}
+	if e.IsExpired(now) {
+		return nil, ErrNotFound
+	}
+	return e.Clone(), nil
+}
+
+// DeleteEntry removes a live memory entry if caller holds VerbUse on the namespace.
+// Unreadable namespaces return ErrNotFound; readable namespaces without VerbUse return ErrForbidden
+// without inspecting entry existence; missing or expired entries return ErrNotFound.
+func (s *Service) DeleteEntry(ctx context.Context, caller sharing.Caller, namespace, key string, expectedRevision ...uint64) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if len(expectedRevision) > 1 {
+		return fmt.Errorf("%w: at most one expected revision may be supplied", ErrInvalid)
+	}
+	var expRev uint64
+	if len(expectedRevision) == 1 {
+		expRev = expectedRevision[0]
+	}
+
+	now := s.currentTime()
+	if _, _, err := s.loadAndAuthorizeNamespace(ctx, caller, namespace, sharing.VerbUse, now); err != nil {
+		return err
+	}
+	if err := ValidateKey(key); err != nil {
+		return ErrNotFound
+	}
+
+	unlock := s.lockNamespace(caller.TenantID, namespace)
+	defer unlock()
+
+	now = s.currentTime()
+	if _, _, err := s.loadAndAuthorizeNamespace(ctx, caller, namespace, sharing.VerbUse, now); err != nil {
+		return err
+	}
+
+	recID := EntryRecordID(namespace, key)
+	rec, err := s.store.Get(ctx, caller.TenantID, KindEntry, recID)
+	if err != nil {
+		if errors.Is(err, resources.ErrNotFound) {
+			return ErrNotFound
+		}
+		return err
+	}
+	e, err := decodeEntryRecord(rec, caller.TenantID, namespace)
+	if err != nil {
+		return err
+	}
+	if e.IsExpired(now) {
+		return ErrNotFound
+	}
+	if expRev != 0 && rec.Revision != expRev {
+		return ErrConflict
+	}
+	targetRev := rec.Revision
+	if expRev != 0 {
+		targetRev = expRev
+	}
+	if err := s.store.Delete(ctx, caller.TenantID, KindEntry, recID, targetRev); err != nil {
+		if errors.Is(err, resources.ErrNotFound) {
+			return ErrNotFound
+		}
+		if errors.Is(err, resources.ErrConflict) {
+			return ErrConflict
+		}
+		return err
+	}
+	return nil
+}
+
+type entryPageCursor struct {
+	Tenant    string `json:"t"`
+	Namespace string `json:"n"`
+	Key       string `json:"k"`
+}
+
+func encodeEntryPageCursor(tenant, namespace, key string) string {
+	raw, _ := json.Marshal(entryPageCursor{Tenant: tenant, Namespace: namespace, Key: key})
+	return base64.RawURLEncoding.EncodeToString(raw)
+}
+
+func decodeEntryPageCursor(cursor, tenant, namespace string) (string, error) {
+	if cursor == "" {
+		return "", nil
+	}
+	if len(cursor) > 2048 {
+		return "", fmt.Errorf("%w: cursor too long", ErrInvalid)
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(cursor)
+	if err != nil {
+		return "", fmt.Errorf("%w: malformed cursor", ErrInvalid)
+	}
+	var c entryPageCursor
+	if err := json.Unmarshal(raw, &c); err != nil || c.Tenant != tenant || c.Namespace != namespace || c.Key == "" {
+		return "", fmt.Errorf("%w: invalid cursor", ErrInvalid)
+	}
+	return c.Key, nil
+}
+
+// ListEntries returns a sorted, cursor-paginated slice of live entries matching prefix and tags.
+func (s *Service) ListEntries(ctx context.Context, caller sharing.Caller, q ListEntriesQuery) (EntryPage, error) {
+	if err := ctx.Err(); err != nil {
+		return EntryPage{}, err
+	}
+	now := s.currentTime()
+	if _, _, err := s.loadAndAuthorizeNamespace(ctx, caller, q.Namespace, sharing.VerbRead, now); err != nil {
+		return EntryPage{}, err
+	}
+	if q.Limit < 0 {
+		return EntryPage{}, fmt.Errorf("%w: limit must be non-negative", ErrInvalid)
+	}
+	if err := validateBoundedText(q.Prefix, MaxKeyLength, "prefix", false); err != nil {
+		return EntryPage{}, err
+	}
+	if strings.Contains(q.Prefix, "..") {
+		return EntryPage{}, fmt.Errorf("%w: invalid prefix", ErrInvalid)
+	}
+	afterKey, err := decodeEntryPageCursor(q.Cursor, caller.TenantID, q.Namespace)
+	if err != nil {
+		return EntryPage{}, err
+	}
+	limit := q.Limit
+	if limit == 0 {
+		limit = DefaultListLimit
+	} else if limit > MaxListLimit {
+		limit = MaxListLimit
+	}
+
+	entries, err := s.collectMatchingLiveEntries(ctx, caller.TenantID, q.Namespace, q.Prefix, q.Tag, q.Tags, now)
+	if err != nil {
+		return EntryPage{}, err
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Key < entries[j].Key })
+
+	page := EntryPage{Entries: make([]*Entry, 0)}
+	for _, e := range entries {
+		if afterKey != "" && e.Key <= afterKey {
+			continue
+		}
+		if len(page.Entries) == limit {
+			page.NextCursor = encodeEntryPageCursor(caller.TenantID, q.Namespace, page.Entries[len(page.Entries)-1].Key)
+			break
+		}
+		page.Entries = append(page.Entries, e.Clone())
+	}
+	return page, nil
+}
+
+func (s *Service) collectMatchingLiveEntries(
+	ctx context.Context,
+	tenantID, namespace, prefix, tag string,
+	tags map[string]string,
+	now time.Time,
+) ([]*Entry, error) {
+	records, err := s.store.List(ctx, tenantID, KindEntry)
+	if err != nil {
+		return nil, err
+	}
+	nsPrefix := namespace + "/"
+	out := make([]*Entry, 0)
+	for _, rec := range records {
+		if !strings.HasPrefix(rec.ID, nsPrefix) {
+			continue
+		}
+		e, decErr := decodeEntryRecord(rec, tenantID, namespace)
+		if decErr != nil {
+			continue
+		}
+		if e.IsExpired(now) {
+			continue
+		}
+		if prefix != "" && !strings.HasPrefix(e.Key, prefix) {
+			continue
+		}
+		if !matchesEntryTag(e.Tags, tag) || !matchesEntryTags(e.Tags, tags) {
+			continue
+		}
+		out = append(out, e)
+	}
+	return out, nil
+}
+
+func matchesEntryTag(tags map[string]string, raw string) bool {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return true
+	}
+	if len(tags) == 0 {
+		return false
+	}
+	if k, v, ok := strings.Cut(raw, "="); ok {
+		val, exists := tags[strings.TrimSpace(k)]
+		return exists && val == strings.TrimSpace(v)
+	}
+	if k, v, ok := strings.Cut(raw, ":"); ok {
+		val, exists := tags[strings.TrimSpace(k)]
+		return exists && val == strings.TrimSpace(v)
+	}
+	val, exists := tags[raw]
+	return exists && val != "" && !strings.EqualFold(val, "false")
+}
+
+func matchesEntryTags(entryTags, required map[string]string) bool {
+	if len(required) == 0 {
+		return true
+	}
+	for k, v := range required {
+		if entryTags[k] != v {
+			return false
+		}
+	}
+	return true
+}

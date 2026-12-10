@@ -18,7 +18,7 @@ import * as accessPointsApi from '../api/accessPoints'
 vi.mock('../api/alerts', () => ({
   listAlertEventTypes: vi.fn(), listAlertWebhooks: vi.fn(), putAlertWebhook: vi.fn(), deleteAlertWebhook: vi.fn(), testAlertWebhook: vi.fn(),
 }))
-vi.mock('../api/audit', () => ({ listAuditEvents: vi.fn(), exportAuditNDJSON: vi.fn() }))
+vi.mock('../api/audit', () => ({ listAuditEvents: vi.fn(), getAuditCheckpoint: vi.fn(), exportAuditNDJSON: vi.fn() }))
 vi.mock('../api/networking', () => ({ listNetworkProfiles: vi.fn(), listDeploymentIntents: vi.fn(), listNetworkPlans: vi.fn() }))
 vi.mock('../api/integrations', () => ({
   getPlatformPosture: vi.fn(), getMDMCatalog: vi.fn(), renderMDMBundle: vi.fn(), renderEnvoyLiteBundle: vi.fn(), discoverOIDC: vi.fn(),

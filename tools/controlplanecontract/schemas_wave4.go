@@ -52,6 +52,7 @@ func addWave4Types(types map[string]reflect.Type) {
 	registerObservabilityAndRunTypes(types)
 	registerToolAndAgentTypes(types)
 	registerGovernanceAndIdentityTypes(types)
+	addTrustTypes(types)
 }
 
 func registerIAMAndTenantTypes(types map[string]reflect.Type) {

@@ -22,6 +22,7 @@ vi.mock('../api/tenants', () => ({
 }))
 vi.mock('../api/audit', () => ({
   listAuditEvents: vi.fn(),
+  getAuditCheckpoint: vi.fn(),
   exportAuditNDJSON: vi.fn(),
 }))
 vi.mock('../api/alerts', () => ({

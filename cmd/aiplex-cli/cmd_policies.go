@@ -487,6 +487,9 @@ func policiesExplainCmd() *cobra.Command {
 				return nil
 			}
 			fmt.Printf("Decision: %s (allowed=%t evaluated=%d)\n", dec.Decision, dec.Allowed, dec.Evaluated)
+			if dec.RequiresApproval {
+				fmt.Println("Requires Approval: true")
+			}
 			if dec.PolicyID != "" || dec.RuleID != "" {
 				fmt.Printf("Policy:   %s  Rule: %s\n", dec.PolicyID, dec.RuleID)
 			}
@@ -675,6 +678,9 @@ func policiesTestCmd() *cobra.Command {
 				return nil
 			}
 			fmt.Printf("Decision: %s (allowed=%t rule=%s reason=%s)\n", dec.Decision, dec.Allowed, usageDash(dec.RuleID), usageDash(dec.Reason))
+			if dec.RequiresApproval {
+				fmt.Println("Requires Approval: true")
+			}
 			if dec.Message != "" {
 				fmt.Printf("Message:  %s\n", dec.Message)
 			}
@@ -703,7 +709,7 @@ func bindDryRunFlags(
 	groups, labels *[]string,
 ) {
 	fl := cmd.Flags()
-	fl.StringVar(plane, "plane", accesspolicy.PlaneModel, "Plane: model, tool, skill, or agent")
+	fl.StringVar(plane, "plane", accesspolicy.PlaneModel, "Plane: model, tool, skill, agent, or memory")
 	fl.StringVar(model, "model", "", "Canonical model ID")
 	fl.StringVar(alias, "alias", "", "Access point model alias (defaults to --model if unset)")
 	fl.StringVar(nativeModel, "native-model", "", "Upstream native model name")
@@ -726,7 +732,7 @@ func bindDryRunFlags(
 
 func buildDryRunInput(ctx context.Context, c *aiplex.Client, o dryRunOpts) (accesspolicy.EvalInput, *memberSource, error) {
 	if !accesspolicy.ValidPlane(o.plane) {
-		return accesspolicy.EvalInput{}, nil, usageError("invalid --plane %q (must be model, tool, skill, or agent)", o.plane)
+		return accesspolicy.EvalInput{}, nil, usageError("invalid --plane %q (must be model, tool, skill, agent, or memory)", o.plane)
 	}
 	modelLabels, err := parseExactLabelFlags(o.labels)
 	if err != nil {

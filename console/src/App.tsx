@@ -26,6 +26,8 @@ import Alerts from './pages/Alerts'
 import Networking from './pages/Networking'
 import Platform from './pages/Platform'
 import Marketplace from './pages/Marketplace'
+import Approvals from './pages/Approvals'
+import Memory from './pages/Memory'
 import { RequireRole } from './components/Forbidden'
 import CommandPalette from './components/CommandPalette'
 import { Loading, LinkButton, Page, PageHeader, Code } from './components/ui'
@@ -82,6 +84,8 @@ function AppRoutes() {
           <Route path="/quotaplex/usage" element={<Navigate to="/usage" replace />} />
           <Route path="/usage" element={<Usage />} />
           <Route path="/marketplace" element={<Marketplace />} />
+          <Route path="/memory" element={<Memory />} />
+          <Route path="/approvals" element={<Approvals />} />
           <Route path="/agents" element={<RequireRole need="operator" what="Agents"><Agents /></RequireRole>} />
           <Route path="/fleet" element={<RequireRole need="operator" what="Fleet"><FleetRollouts /></RequireRole>} />
           <Route path="/fleet/rings" element={<RequireRole need="operator" what="Fleet"><FleetRings /></RequireRole>} />

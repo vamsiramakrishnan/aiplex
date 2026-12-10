@@ -963,6 +963,22 @@ func TestExpandedReadOnlyPlaneToolsAndResources(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"access_points":[{"id":"ide","caller_kinds":["user"],"counts":{"models":1,"tools":0,"skills":1},"quota_coverage":{"state":"none","detail":""}}]}`))
 	})
+	mux.HandleFunc("/api/v1/audit/checkpoint", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"tenant_id":"acme","key_id":"aud-k1","algorithm":"Ed25519","chain_seq":2,"head_hash":"sha256:abc","event_count":2,"signature":"sig"}`))
+	})
+	mux.HandleFunc("/api/v1/approvals", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"approvals":[{"id":"elev_1","tenant_id":"acme","plane":"tool","status":"pending","principal_id":"alice"}]}`))
+	})
+	mux.HandleFunc("/api/v1/memory/namespaces", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"namespaces":[{"id":"team-notes","visibility":"tenant","max_entries":100,"max_value_bytes":4096,"max_ttl_seconds":3600,"revision":1}]}`))
+	})
+	mux.HandleFunc("/api/v1/attestations", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"attestations":[{"id":"att_1","tenant_id":"acme","run_id":"run-42","workspace":{},"sandbox":{"runtime":"bwrap","isolation_level":"kernel","network_policy":"deny_all"},"signature_status":"unverified"}]}`))
+	})
 	ts := httptest.NewServer(mux)
 	defer ts.Close()
 
@@ -982,7 +998,11 @@ func TestExpandedReadOnlyPlaneToolsAndResources(t *testing.T) {
 		`{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"list_model_surfaces","arguments":{"limit":5,"cursor":"ms-1"}}}`,
 		`{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"list_policy_denials","arguments":{"limit":10,"cursor":"den-1"}}}`,
 		`{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"search_marketplace","arguments":{"plane":"model","limit":10}}}`,
-		`{"jsonrpc":"2.0","id":14,"method":"resources/read","params":{"uri":"aiplex://access-points"}}`,
+		`{"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"get_audit_checkpoint","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"list_approvals","arguments":{"status":"pending","limit":10}}}`,
+		`{"jsonrpc":"2.0","id":16,"method":"tools/call","params":{"name":"list_memory_namespaces","arguments":{"visibility":"tenant"}}}`,
+		`{"jsonrpc":"2.0","id":17,"method":"tools/call","params":{"name":"list_workspace_attestations","arguments":{"run_id":"run-42","limit":10}}}`,
+		`{"jsonrpc":"2.0","id":18,"method":"resources/read","params":{"uri":"aiplex://access-points"}}`,
 	)
 
 	// 1. Capabilities advertise both tools and resources.
@@ -994,7 +1014,7 @@ func TestExpandedReadOnlyPlaneToolsAndResources(t *testing.T) {
 		t.Fatal("initialize missing resources capability")
 	}
 
-	// 2. All 27 tools listed with read-only annotations and additionalProperties=false.
+	// 2. All 31 tools listed with read-only annotations and additionalProperties=false.
 	listedTools := res[1]["result"].(map[string]any)["tools"].([]any)
 	byName := map[string]map[string]any{}
 	for _, raw := range listedTools {
@@ -1008,13 +1028,14 @@ func TestExpandedReadOnlyPlaneToolsAndResources(t *testing.T) {
 			t.Fatalf("tool %v must set additionalProperties=false", tl["name"])
 		}
 	}
-	if len(byName) != 27 {
-		t.Fatalf("expected 27 read-only tools, got %d", len(byName))
+	if len(byName) != 31 {
+		t.Fatalf("expected 31 read-only tools, got %d", len(byName))
 	}
 	newToolNames := []string{
 		"list_audit_events", "list_alert_webhooks", "list_runs", "get_run",
 		"list_tenants", "list_tool_connections", "list_delegations",
 		"list_model_surfaces", "list_policy_denials",
+		"get_audit_checkpoint", "list_approvals", "list_memory_namespaces", "list_workspace_attestations",
 	}
 	for _, want := range newToolNames {
 		if _, ok := byName[want]; !ok {
@@ -1034,7 +1055,7 @@ func TestExpandedReadOnlyPlaneToolsAndResources(t *testing.T) {
 	}
 
 	// 4. Every tool call succeeded and scrubbed secrets.
-	for i := 3; i <= 12; i++ {
+	for i := 3; i <= 16; i++ {
 		callRes := res[i]["result"].(map[string]any)
 		if callRes["isError"] == true {
 			t.Fatalf("tool call index %d failed: %+v", i, callRes)
@@ -1067,7 +1088,7 @@ func TestExpandedReadOnlyPlaneToolsAndResources(t *testing.T) {
 	}
 
 	// 5. Resource read returned access points JSON.
-	readRes := res[13]["result"].(map[string]any)
+	readRes := res[17]["result"].(map[string]any)
 	contents := readRes["contents"].([]any)
 	if len(contents) != 1 || !strings.Contains(contents[0].(map[string]any)["text"].(string), `"ide"`) {
 		t.Fatalf("unexpected resources/read result: %+v", readRes)

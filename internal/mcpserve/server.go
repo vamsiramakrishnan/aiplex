@@ -40,7 +40,7 @@ const instructions = "Read-only view of AIPlex for the signed-in caller: identit
 	"Nothing here changes AIPlex. " +
 	"A missing token count, cost, cache_hit_ratio, uncached_input_tokens, success_rate, trust_score, or run outcome is unknown, never zero — report it as unknown. " +
 	"Never ask for or print bearer tokens or secrets. " +
-	"Diagnostic flow: call whoami to check identity/tenant/roles/scopes -> usage_records or get_usage_record to inspect failures, error_class, budget_ids, policy_id, policy_rule, tool_policy_rule, and tags (e.g. by_dag, by_branch) -> list_access_policies / explain_access_policy, list_policy_denials, list_audit_events, or budget_status to check governing controls."
+	"Diagnostic flow: call whoami to check identity/tenant/roles/scopes -> usage_records or get_usage_record to inspect failures, error_class, budget_ids, policy_id, policy_rule, tool_policy_rule, approval_id, and tags (e.g. by_dag, by_branch) -> list_access_policies / explain_access_policy, list_approvals, list_policy_denials, list_audit_events, get_audit_checkpoint, list_memory_namespaces, list_workspace_attestations, or budget_status to check governing controls and verification evidence."
 
 func (s *Server) protocolServer(lifetime context.Context) *mcp.Server {
 	logOutput := io.Writer(io.Discard)

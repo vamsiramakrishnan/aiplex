@@ -49,8 +49,8 @@ var (
 	sinceDesc                = "Start of the window: a duration such as 24h or 7d, or an RFC 3339 time. Default 7d (omitted automatically when an exact request_id, client_request_id, or trace_id is given)."
 	untilDesc                = "End of the window (exclusive): a duration such as 1h or an RFC 3339 time."
 	clientEnumVals           = []string{"generic", "claude-code", "codex", "gemini-cli", "antigravity", "antigravity-acp", "branchyard"}
-	planeEnumVals            = []string{"llmplex", "mcplex", "a2aplex", "skillsplex"}
-	marketplacePlaneEnumVals = []string{marketplace.PlaneSkill, marketplace.PlaneTool, marketplace.PlaneAgent, marketplace.PlaneModel}
+	planeEnumVals            = []string{"llmplex", "mcplex", "a2aplex", "skillsplex", "memplex"}
+	marketplacePlaneEnumVals = []string{marketplace.PlaneSkill, marketplace.PlaneTool, marketplace.PlaneAgent, marketplace.PlaneModel, marketplace.PlaneMemory}
 	statusEnumVals           = []string{"ok", "error", "denied", "unknown"}
 	bucketEnumVals           = []string{"hour", "day"}
 	sourceEnumVals           = []string{"managed", "reported", "egress_callout"}

@@ -30,6 +30,7 @@
   }],
   "skills": [{"instance_ref": "research-skills"}],
   "agents": [{"name": "writer", "connection_ref": "research-writer"}],
+  "memory_namespaces": ["research-notes"],
   "min_skill_trust_tier": "trusted",
   "min_agent_trust_tier": "verified",
   "skill_rules": [{"id": "skill-deny", "when": "false", "effect": "deny", "message": "Skill unavailable"}],

@@ -43,15 +43,17 @@ Configuration mutations (access points, policies, budgets, role bindings, connec
 # Page newest mutations first
 aiplex audit list --resource-kind budget --since 24h
 
-# Export NDJSON stream and verify the export completion trailer
-aiplex audit export --since 7d
+# Export signed NDJSON stream and inspect the Ed25519 checkpoint offline
+aiplex audit export --since 7d > audit.ndjson
+aiplex audit checkpoint
+aiplex audit verify audit.ndjson
 ```
 
-If an audit store is not configured on the deployment, audit routes fail closed (`503 AUDIT_UNAVAILABLE`) rather than returning a deceptive empty file, and streamed exports emit an explicit completion/truncation/error trailer line so downstream SIEM pipelines detect interrupted transfers immediately.
+If an audit store is not configured on the deployment, audit routes fail closed (`503 AUDIT_UNAVAILABLE`) rather than returning a deceptive empty file. Chained events carry per-tenant SHA-256 sequence hashes, checkpoints sign the current chain head with Ed25519, and streamed exports emit a signed completion/truncation/error trailer line so downstream SIEM pipelines detect tampering or interrupted transfers immediately.
 
 ## Step 3: Set up proactive webhook alerts (`aiplex alerts`)
 
-Receive signed webhooks whenever a team crosses budget thresholds, exhausts a budget, creates unknown cost exposure, hits policy denials, detects tool schema drift, or quarantines a skill:
+Receive signed webhooks whenever a team crosses budget thresholds, exhausts a budget, creates unknown cost exposure, hits policy denials, detects tool schema drift, quarantines a skill, or requires/decides a step-up approval (`approval.required`, `approval.decided`):
 
 ```bash
 aiplex alerts events
@@ -64,10 +66,21 @@ Signing keys are stored via `signing_secret_ref` (never plaintext), and updates 
 
 ![Tenant audit events table in the web Console](/img/console/audit.webp)
 
-## Step 4: Export OpenTelemetry & inspect AIPlex from an agent
+## Step 4: Verify workspace snapshot attestations (`aiplex attestations`)
+
+Runners executing isolated workspaces can attach Ed25519-signed `WorkspaceAttestation` proofs capturing tree/diff hashes (`before_tree_hash`, `after_tree_hash`, `diff_digest`) and sandbox posture (`runtime`, `isolation_level`, `network_policy`, nullable `seccomp_enforced` and `changed_files`):
+
+```bash
+aiplex attestations list --request-id <X-Aiplex-Request-Id>
+aiplex attestations verify attestation.json --pubkey-pem runner-pub.pem
+```
+
+Matching visible attestations are automatically correlated into `aiplex requests explain <request-id>`.
+
+## Step 5: Export OpenTelemetry & inspect AIPlex from an agent
 
 - **Gateway OpenTelemetry (`--otel`):** start `aiplex dev --otel http://127.0.0.1:4318` (or configure your collector in production; reference dashboards live in `deploy/observability/`) to stream gateway traces and metrics with prompts stripped.
-- **Read-only MCP server (`aiplex mcp serve`):** give your coding agent 27 read-only tools (`whoami`, `list_models`, `budget_status`, `usage_summary`, `list_shared_skills`, `explain_access_policy`, `search_marketplace`, `list_runs`, and more) and 3 snapshot resources (`aiplex://whoami`, `aiplex://access-points`, `aiplex://marketplace`) directly over stdio.
+- **Read-only MCP server (`aiplex mcp serve`):** give your coding agent 31 read-only tools (`whoami`, `list_models`, `budget_status`, `usage_summary`, `list_shared_skills`, `explain_access_policy`, `search_marketplace`, `get_audit_checkpoint`, `list_approvals`, `list_memory_namespaces`, `list_workspace_attestations`, `list_runs`, and more) and 3 snapshot resources (`aiplex://whoami`, `aiplex://access-points`, `aiplex://marketplace`) directly over stdio.
 
 <details>
 <summary>Rate records with feedback & read deep observability specs</summary>

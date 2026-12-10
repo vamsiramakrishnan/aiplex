@@ -174,6 +174,26 @@ describe('operation route conformance', () => {
       revokeToolAuthorization: () => client.revokeToolAuthorization(id),
       listSkillInvocations: () => client.listSkillInvocations(),
       recordSkillInvocation: () => client.recordSkillInvocation({ agent_id: 'a1', instance_id: 'i1', skill_name: 'review' }),
+      getAuditCheckpoint: () => client.getAuditCheckpoint(),
+      listApprovals: () => client.listApprovals(),
+      getApproval: () => client.getApproval(id),
+      approveRequest: () => client.approveRequest(id, 'approved'),
+      denyRequest: () => client.denyRequest(id, 'denied'),
+      revokeApproval: () => client.revokeApproval(id, 'revoked'),
+      listMemoryNamespaces: () => client.listMemoryNamespaces(),
+      createMemoryNamespace: () => client.createMemoryNamespace({ id: 'team-notes', visibility: 'tenant' }),
+      getMemoryNamespace: () => client.getMemoryNamespace(id),
+      updateMemoryNamespace: () => client.updateMemoryNamespace(id, { display_name: 'Team Notes' }, 3),
+      updateMemoryNamespaceShares: () => client.updateMemoryNamespaceShares(id, { visibility: 'shared', grants: [] }, 3),
+      deleteMemoryNamespace: () => client.deleteMemoryNamespace(id, 3),
+      listMemoryEntries: () => client.listMemoryEntries(id),
+      getMemoryEntry: () => client.getMemoryEntry(id, adjId),
+      putMemoryEntry: () => client.putMemoryEntry(id, adjId, { text: 'hello' }, 3),
+      deleteMemoryEntry: () => client.deleteMemoryEntry(id, adjId, 3),
+      searchMemory: () => client.searchMemory(id, { query: 'hello' }),
+      createAttestation: () => client.createAttestation({ run_id: 'run-1', workspace: {}, sandbox: {} }),
+      listAttestations: () => client.listAttestations(),
+      getAttestation: () => client.getAttestation(id),
     };
     const fleetCalls: Record<string, () => Promise<unknown>> = {
       listFleetRings: () => client.listFleetRings(),
@@ -202,6 +222,7 @@ describe('operation route conformance', () => {
         .replace('{agent}', encodeURIComponent(agent))
         .replace('{group}', encodeURIComponent(group))
         .replace('{adj_id}', encodeURIComponent(adjId))
+        .replace('{key}', encodeURIComponent(adjId))
         .replace('{clientId}', encodeURIComponent(clientId))
         .replace(/\/$/, '');
     const seen: string[] = [];

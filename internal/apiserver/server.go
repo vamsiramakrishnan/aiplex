@@ -27,13 +27,17 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/a2aprotocol"
 	"github.com/vamsiramakrishnan/aiplex/pkg/accesspolicy"
 	"github.com/vamsiramakrishnan/aiplex/pkg/alerts"
+	"github.com/vamsiramakrishnan/aiplex/pkg/attestation"
 	"github.com/vamsiramakrishnan/aiplex/pkg/audit"
 	"github.com/vamsiramakrishnan/aiplex/pkg/egresscallout"
+	"github.com/vamsiramakrishnan/aiplex/pkg/elevation"
 	"github.com/vamsiramakrishnan/aiplex/pkg/endpointpolicy"
 	"github.com/vamsiramakrishnan/aiplex/pkg/identityplex"
+	"github.com/vamsiramakrishnan/aiplex/pkg/memplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modules"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
+	"github.com/vamsiramakrishnan/aiplex/pkg/receipts"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/skillsplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/toolexec"
@@ -150,6 +154,9 @@ type serverHandlers struct {
 	integrationsH   *api.IntegrationsHandler
 	sseH            *api.SSEHandler
 	runsH           *api.RunsHandler
+	elevationH      *api.ElevationHandler
+	memplexH        *api.MemPlexHandler
+	attestationH    *api.AttestationHandler
 }
 
 // newServer builds the router exactly as the process serves it: the same
@@ -589,8 +596,19 @@ func initServerHandlersAndModules(
 	}
 	wireQuotaUnknownExposureAlerts(quotaRuntime, alertsSink, &s.closers)
 	connectedH.AttachBudgetAdjustments()
+	connectedH.Elevations = elevation.NewStore(st.resources)
+	connectedH.MemPlex = memplex.NewService(st.resources, memplex.WithHook(api.DefaultMemPlexHook()))
+	attStore, err := buildAttestationStore(st.resources)
+	if err != nil {
+		return serverHandlers{}, serverModules{}, fmt.Errorf("attestation configuration failed: %w", err)
+	}
+	usageH.Attestations = attStore
+	auditSigner, err := buildAuditSigner()
+	if err != nil {
+		return serverHandlers{}, serverModules{}, fmt.Errorf("audit signer configuration failed: %w", err)
+	}
 
-	h := buildHandlerBundle(cfg, opts, st, infra, tenantsRes, aggregator, llmH, usageH, otlpH, dashH, connectedH, clientH, federationH, userFederationH, identityH, alertsH, agentHydra, s)
+	h := buildHandlerBundle(cfg, opts, st, infra, tenantsRes, aggregator, llmH, usageH, otlpH, dashH, connectedH, clientH, federationH, userFederationH, identityH, alertsH, auditSigner, agentHydra, s)
 	mods, err := initServerModules(ctx, cfg, infra.engine, infra.deployOpts, h, quotaRuntime, s)
 	if err != nil {
 		return serverHandlers{}, serverModules{}, err
@@ -681,6 +699,7 @@ func buildHandlerBundle(
 	userFederationH *api.UserIdentityProviderHandler,
 	identityH *api.IdentityPlexHandler,
 	alertsH *api.AlertsHandler,
+	auditSigner *receipts.Ed25519Signer,
 	agentHydra *auth.HydraClient,
 	s *server,
 ) serverHandlers {
@@ -705,7 +724,7 @@ func buildHandlerBundle(
 		federationH: federationH, userFederationH: userFederationH, identityH: identityH,
 		egressH: api.NewEgressCalloutHandlerWithBackend(connectedH, egresscallout.NewResourceReservationStore(st.resources)),
 		usageH:  usageH, otlpH: otlpH, tenantsH: tenantsH,
-		auditH: &api.AuditHandler{Store: st.audit, Tenant: connectedH.Tenant}, alertsH: alertsH,
+		auditH: &api.AuditHandler{Store: st.audit, Tenant: connectedH.Tenant, Signer: auditSigner}, alertsH: alertsH,
 		a2aGatewayH:   api.NewA2AGatewayHandler(connectedH, a2aprotocol.NewResourceTaskStore(st.resources)),
 		marketplaceH:  api.NewMarketplaceHandler(connectedH, usageH.Ledger),
 		priceCatalogH: &api.PriceCatalogHandler{Store: st.resources, Tenant: connectedH.Tenant},
@@ -717,8 +736,11 @@ func buildHandlerBundle(
 				return connectedH.ProjectAccessPointForGroup(ctx, tenant, apID, group, time.Now().UTC())
 			},
 		},
-		sseH:  api.NewSSEHandler(st.store),
-		runsH: configureRunsHandler(st.store, opts, s),
+		sseH:         api.NewSSEHandler(st.store),
+		runsH:        configureRunsHandler(st.store, opts, s),
+		elevationH:   api.NewElevationHandler(connectedH.Elevations, connectedH.Tenant, connectedH.Alerts, cfg.PublicURL, cfg.DevelopmentMode),
+		memplexH:     api.NewMemPlexHandler(connectedH),
+		attestationH: api.NewAttestationHandler(usageH.Attestations, connectedH.Tenant, cfg.DevelopmentMode),
 	}
 }
 
@@ -1020,6 +1042,9 @@ func mountAPIv1Routes(r chi.Router, cfg *config.Config, h serverHandlers, mods s
 		h.egressH.MountAPI(r)
 		h.tenantsH.Mount(r)
 		h.auditH.Mount(r)
+		h.elevationH.Mount(r)
+		h.memplexH.MountControlPlane(r)
+		h.attestationH.Mount(r)
 		h.alertsH.Mount(r)
 		h.integrationsH.MountAPI(r)
 		overviewH := api.NewOverviewHandler(h.connectedH, h.usageH.Ledger, h.store, h.federationH.Bindings)
@@ -1111,7 +1136,7 @@ func mountAuxiliaryRoutes(r chi.Router, cfg *config.Config, h serverHandlers, mo
 	if moduleEnabled(mods.enabled, "mcplex") {
 		r.With(api.RequireIdentity(cfg.DevelopmentMode)).Get("/v0.1/servers", h.catalogH.List)
 	}
-	h.connectedH.MountAccessPointEndpoints(r, h.a2aGatewayH.MountAP)
+	h.connectedH.MountAccessPointEndpoints(r, h.a2aGatewayH.MountAP, h.memplexH.MountAccessPoint)
 	h.otlpH.Mount(r.With(api.RequireIdentity(cfg.DevelopmentMode)))
 	if moduleEnabled(mods.enabled, "a2aplex") {
 		r.With(api.RequireIdentity(cfg.DevelopmentMode)).Get("/a2a/{instanceId}/.well-known/agent.json", h.a2aH.GetAgentCard)
@@ -1127,6 +1152,46 @@ func mountAuxiliaryRoutes(r chi.Router, cfg *config.Config, h serverHandlers, mo
 		r.Handle("/mcp/client-metadata/*", metadata)
 	}
 	return nil
+}
+
+func buildAuditSigner() (*receipts.Ed25519Signer, error) {
+	keyID := strings.TrimSpace(os.Getenv("AIPLEX_AUDIT_SIGNING_KEY_ID"))
+	if keyID == "" {
+		keyID = "aiplex-audit-primary"
+	}
+	pemText := strings.TrimSpace(os.Getenv("AIPLEX_AUDIT_SIGNING_KEY_PEM"))
+	if pemText == "" {
+		if path := strings.TrimSpace(os.Getenv("AIPLEX_AUDIT_SIGNING_KEY_FILE")); path != "" {
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				return nil, fmt.Errorf("read AIPLEX_AUDIT_SIGNING_KEY_FILE: %w", err)
+			}
+			pemText = strings.TrimSpace(string(raw))
+			if pemText == "" {
+				return nil, fmt.Errorf("AIPLEX_AUDIT_SIGNING_KEY_FILE is empty")
+			}
+		}
+	}
+	if pemText != "" {
+		priv, err := receipts.ParseEd25519PrivateKeyPEM(pemText)
+		if err != nil {
+			return nil, fmt.Errorf("parse audit signing key: %w", err)
+		}
+		return receipts.NewEd25519Signer(keyID, priv)
+	}
+	return receipts.NewEphemeralEd25519Signer(keyID)
+}
+
+func buildAttestationStore(res resources.Store) (*attestation.Store, error) {
+	var opts []attestation.Option
+	if pemText := strings.TrimSpace(os.Getenv("AIPLEX_ATTESTATION_RUNNER_PUBKEY_PEM")); pemText != "" {
+		pub, err := attestation.ParseRunnerPublicKeyPEM(pemText)
+		if err != nil {
+			return nil, fmt.Errorf("parse AIPLEX_ATTESTATION_RUNNER_PUBKEY_PEM: %w", err)
+		}
+		opts = append(opts, attestation.WithPinnedPublicKey(pub))
+	}
+	return attestation.NewStore(res, opts...), nil
 }
 
 // auditProbeDetail names where the audit log is kept. Only the SQL backends persist it; with any other backend,

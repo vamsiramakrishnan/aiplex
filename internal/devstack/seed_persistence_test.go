@@ -193,22 +193,26 @@ type seedRecord struct {
 }
 
 type fullSeedFakeAPI struct {
-	mu          sync.Mutex
-	quota       bool
-	quotaTariff bool
-	resources   map[string]seedRecord
-	skills      map[string]json.RawMessage
-	sharedAgent map[string]json.RawMessage
-	budgetCalls int
+	mu            sync.Mutex
+	quota         bool
+	quotaTariff   bool
+	resources     map[string]seedRecord
+	skills        map[string]json.RawMessage
+	sharedAgent   map[string]json.RawMessage
+	memNamespaces map[string]json.RawMessage
+	memEntries    map[string]json.RawMessage
+	budgetCalls   int
 }
 
 func newFullSeedFakeAPI(quota, quotaTariff bool) *fullSeedFakeAPI {
 	return &fullSeedFakeAPI{
-		quota:       quota,
-		quotaTariff: quotaTariff,
-		resources:   map[string]seedRecord{},
-		skills:      map[string]json.RawMessage{},
-		sharedAgent: map[string]json.RawMessage{},
+		quota:         quota,
+		quotaTariff:   quotaTariff,
+		resources:     map[string]seedRecord{},
+		skills:        map[string]json.RawMessage{},
+		sharedAgent:   map[string]json.RawMessage{},
+		memNamespaces: map[string]json.RawMessage{},
+		memEntries:    map[string]json.RawMessage{},
 	}
 }
 
@@ -226,6 +230,10 @@ func (f *fullSeedFakeAPI) handler() http.Handler {
 			f.handleCreateSharedAgent(w, r, body)
 		case strings.HasPrefix(r.URL.Path, "/api/v1/a2a/shared/"):
 			f.handleGetMap(w, r, f.sharedAgent, strings.TrimPrefix(r.URL.Path, "/api/v1/a2a/shared/"))
+		case r.URL.Path == "/api/v1/memory/namespaces":
+			f.handleMemoryNamespaceCreate(w, r, body)
+		case strings.HasPrefix(r.URL.Path, "/api/v1/memory/namespaces/"):
+			f.handleMemorySubpath(w, r, body)
 		case strings.HasPrefix(r.URL.Path, "/api/v1/clients/registrations/"):
 			f.handleClientRegistration(w, r, body)
 		case strings.HasPrefix(r.URL.Path, "/api/v1/budgets/"):
@@ -495,6 +503,55 @@ func (f *fullSeedFakeAPI) handleGetMap(w http.ResponseWriter, r *http.Request, m
 	_, _ = w.Write(raw)
 }
 
+func (f *fullSeedFakeAPI) handleMemoryNamespaceCreate(w http.ResponseWriter, r *http.Request, body []byte) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil || req.ID == "" {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	if _, exists := f.memNamespaces[req.ID]; exists {
+		w.WriteHeader(http.StatusConflict)
+		_, _ = w.Write([]byte(`{"code":"CONFLICT"}`))
+		return
+	}
+	f.memNamespaces[req.ID] = append(json.RawMessage(nil), body...)
+	w.WriteHeader(http.StatusCreated)
+}
+
+func (f *fullSeedFakeAPI) handleMemorySubpath(w http.ResponseWriter, r *http.Request, body []byte) {
+	rel := strings.TrimPrefix(r.URL.Path, "/api/v1/memory/namespaces/")
+	if id, key, ok := strings.Cut(rel, "/entries/"); ok {
+		if _, exists := f.memNamespaces[id]; !exists {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		entryKey := id + "/" + key
+		switch r.Method {
+		case http.MethodGet:
+			raw, found := f.memEntries[entryKey]
+			if !found {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(raw)
+		case http.MethodPut:
+			f.memEntries[entryKey] = append(json.RawMessage(nil), body...)
+			w.WriteHeader(http.StatusOK)
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+		return
+	}
+	f.handleGetMap(w, r, f.memNamespaces, rel)
+}
+
 func TestFullPlexSeedAndIdempotentRestart(t *testing.T) {
 	t.Run("quota tariff initial seed, policy check, and idempotent restart", func(t *testing.T) {
 		fake := newFullSeedFakeAPI(true, true)
@@ -518,8 +575,11 @@ func TestFullPlexSeedAndIdempotentRestart(t *testing.T) {
 		}
 		if seeded.Tenant != SeedTenant || seeded.Skill != SeedSkill || seeded.SharedAgent != SeedSharedAgent ||
 			seeded.AccessPolicy != SeedAccessPolicy || seeded.Budget != SeedBudget || seeded.ClientRegistration != SeedClientRegistration ||
-			seeded.AgentConnection != SeedAgentConnection {
+			seeded.AgentConnection != SeedAgentConnection || seeded.MemoryNamespace != SeedMemoryNamespace {
 			t.Fatalf("unexpected Seeded summary: %+v", seeded)
+		}
+		if _, ok := fake.memEntries[SeedMemoryNamespace+"/welcome"]; !ok {
+			t.Fatalf("expected seeded welcome entry in %s", SeedMemoryNamespace)
 		}
 
 		// Verify all 5 models (including mock-gpt-ha failover) on local AP and local-agent attachment.

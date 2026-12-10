@@ -121,6 +121,9 @@ var cannotCompleteIDs = map[string]string{
 	"native governance apply":    "plan ids are returned when a plan is saved; there is no list route",
 	"native governance get-plan": "plan ids are returned when a plan is saved; there is no list route",
 	"native governance receipt":  "plan ids are returned when a plan is saved; there is no list route",
+	"audit verify":               "takes an optional audit NDJSON file path (or reads from stdin)",
+	"attestations verify":        "takes an optional attestation JSON file path (or reads from stdin)",
+	"memory namespaces create":   "creates a MemPlex namespace under a new id",
 }
 
 // positionalPlaceholder returns the first word after the command name in a Use

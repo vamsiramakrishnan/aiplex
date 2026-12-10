@@ -15,6 +15,7 @@ import (
 
 	"github.com/vamsiramakrishnan/aiplex/internal/connections"
 	"github.com/vamsiramakrishnan/aiplex/pkg/accesspolicy"
+	"github.com/vamsiramakrishnan/aiplex/pkg/capability"
 	"github.com/vamsiramakrishnan/aiplex/pkg/contracts"
 	"github.com/vamsiramakrishnan/aiplex/pkg/endpointpolicy"
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
@@ -467,6 +468,35 @@ func (h *ConnectedHandler) evaluateMCPPrimitiveAccessPolicy(ctx context.Context,
 	}
 	enforceEvaluated := dec.Evaluated - len(auditMatchedCount(dec.Matched))
 	if !dec.Allowed {
+		if dec.Decision == accesspolicy.DecisionRequireApproval {
+			telemetry.Metrics().RecordAccessPolicy(ctx, accesspolicy.PlaneTool, accesspolicy.ModeEnforce, "require_approval")
+			canonURI := capability.ForTool(tenant, connection.ID).WithSubresource(req.Method).String()
+			_, ch, stepErr := h.resolveStepUpApproval(ctx, r, tenant, accesspolicy.PlaneTool, connection.ID, req.Method, canonURI, primitiveAccessPolicyArgs(req), dec, usage)
+			if stepErr == nil {
+				if enforceEvaluated > 0 {
+					telemetry.Metrics().RecordAccessPolicy(ctx, accesspolicy.PlaneTool, accesspolicy.ModeEnforce, "allow")
+				}
+				return nil
+			}
+			var details map[string]string
+			if ch != nil {
+				details = map[string]string{
+					"elevation_id":  ch.ElevationID,
+					"policy_id":     ch.PolicyID,
+					"expires_at":    ch.ExpiresAt,
+					"canonical_uri": canonURI,
+				}
+			}
+			return &toolexec.Denial{
+				Status:  stepErr.Status,
+				Code:    toolexec.RPCForbidden,
+				Reason:  strings.ToLower(stepErr.Code),
+				Message: stepErr.Message,
+				Rule:    dec.RuleID,
+				Details: details,
+				Headers: stepErr.Headers,
+			}
+		}
 		outcome := "deny"
 		class := "access_policy_denied"
 		if dec.Class == accesspolicy.ClassEvalError {
