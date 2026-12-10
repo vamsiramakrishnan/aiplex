@@ -253,3 +253,82 @@ func TestPoliciesCLI_CRUDDenyAllowExplainProjectTest(t *testing.T) {
 		t.Fatalf("expected no HTTP calls on invalid flags (%d -> %d)", before, after)
 	}
 }
+
+func TestPoliciesCLI_ExplainAndTestMemoryPlaneFlags(t *testing.T) {
+	st := startMockPolicyServer(t)
+
+	out, errText, code := runPoliciesCLI(t,
+		"policies", "explain",
+		"--plane", "memory",
+		"--memory-namespace", "ns-secrets",
+		"--memory-key", "api_key",
+		"--memory-action", "memory.put",
+		"--principal", "alice",
+		"--access-point", "ide",
+	)
+	if code != exitOK {
+		t.Fatalf("policies explain --plane memory failed: code=%d err=%s out=%s", code, errText, out)
+	}
+
+	out, errText, code = runPoliciesCLI(t,
+		"policies", "test", "mem-pol",
+		"--plane", "memory",
+		"--memory-namespace", "ns-secrets",
+		"--memory-key", "api_key",
+		"--memory-action", "memory.get",
+		"--principal", "alice",
+	)
+	if code != exitOK {
+		t.Fatalf("policies test --plane memory failed: code=%d err=%s out=%s", code, errText, out)
+	}
+
+	st.mu.Lock()
+	callsCopy := append([]gpCall(nil), st.calls...)
+	st.mu.Unlock()
+
+	explainCall := gpLast(t, callsCopy, http.MethodPost, "/api/v1/policies/explain")
+	var explainReq struct {
+		Input struct {
+			Plane  string `json:"plane"`
+			Memory struct {
+				Namespace string `json:"namespace"`
+				Key       string `json:"key"`
+				Operation string `json:"operation"`
+			} `json:"memory"`
+		} `json:"input"`
+	}
+	if err := json.Unmarshal([]byte(explainReqJSON(explainCall.body)), &explainReq); err != nil {
+		t.Fatal(err)
+	}
+	if explainReq.Input.Plane != "memory" ||
+		explainReq.Input.Memory.Namespace != "ns-secrets" ||
+		explainReq.Input.Memory.Key != "api_key" ||
+		explainReq.Input.Memory.Operation != "memory.put" {
+		t.Fatalf("unexpected explain memory payload: %+v (%s)", explainReq, explainCall.body)
+	}
+
+	testCall := gpLast(t, callsCopy, http.MethodPost, "/api/v1/policies/mem-pol/test")
+	var testReq struct {
+		Input struct {
+			Plane  string `json:"plane"`
+			Memory struct {
+				Namespace string `json:"namespace"`
+				Key       string `json:"key"`
+				Operation string `json:"operation"`
+			} `json:"memory"`
+		} `json:"input"`
+	}
+	if err := json.Unmarshal([]byte(explainReqJSON(testCall.body)), &testReq); err != nil {
+		t.Fatal(err)
+	}
+	if testReq.Input.Plane != "memory" ||
+		testReq.Input.Memory.Namespace != "ns-secrets" ||
+		testReq.Input.Memory.Key != "api_key" ||
+		testReq.Input.Memory.Operation != "memory.get" {
+		t.Fatalf("unexpected test memory payload: %+v (%s)", testReq, testCall.body)
+	}
+}
+
+func explainReqJSON(s string) string {
+	return s
+}

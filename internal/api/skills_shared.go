@@ -1298,7 +1298,19 @@ func (h *ConnectedHandler) ClearSharedSkillQuarantine(w http.ResponseWriter, r *
 	JSON(w, http.StatusOK, map[string]any{"quarantine": q, "trust": sum})
 }
 
-func (h *ConnectedHandler) checkSkillTrustAndRules(
+func skillAccessPolicyFacts(sk *skillsplex.Skill, sum trust.Summary) accesspolicy.SkillFacts {
+	return accesspolicy.SkillFacts{
+		ID:         sk.ID,
+		Name:       sk.Name,
+		Owner:      sk.Owner.PrincipalID,
+		TenantID:   sk.TenantID,
+		Visibility: string(sk.Visibility),
+		Tags:       accessPolicyMapTags(sk.Tags),
+		Trust:      *accessPolicyTrustFacts(sum),
+	}
+}
+
+func (h *ConnectedHandler) checkSkillTrustAndLocalRules(
 	ctx context.Context,
 	caller sharing.Caller,
 	sk *skillsplex.Skill,
@@ -1347,17 +1359,6 @@ func (h *ConnectedHandler) checkSkillTrustAndRules(
 			return false, dec.RuleID, dec.Class, msg
 		}
 	}
-	if ok, ruleID, errClass, msg := h.evaluateSkillAccessPolicy(ctx, caller.TenantID, caller, accesspolicy.SkillFacts{
-		ID:         sk.ID,
-		Name:       sk.Name,
-		Owner:      sk.Owner.PrincipalID,
-		TenantID:   sk.TenantID,
-		Visibility: string(sk.Visibility),
-		Tags:       accessPolicyMapTags(sk.Tags),
-		Trust:      *accessPolicyTrustFacts(sum),
-	}, ver.Version, ver.Digest, ap); !ok {
-		return false, ruleID, errClass, msg
-	}
 	return true, "", "", ""
 }
 
@@ -1373,6 +1374,7 @@ func (h *ConnectedHandler) serveManagedSkillBundle(
 	ap *AccessPoint,
 ) {
 	w, r, _ = ensureDispatchResponseWriter(w, r)
+	r = r.WithContext(withStepUpScope(r.Context()))
 	svc := h.skillsPlexService()
 	if svc == nil {
 		Error(w, r, http.StatusServiceUnavailable, "STORE_UNAVAILABLE", "skill registry unavailable")
@@ -1414,10 +1416,15 @@ func (h *ConnectedHandler) serveManagedSkillBundle(
 	if ap != nil {
 		minTier = ap.MinSkillTrustTier
 	}
-	allowed, _, errClass, denyMsg := h.checkSkillTrustAndRules(r.Context(), caller, sk, ver, sum, minTier, ap)
+	allowed, _, errClass, denyMsg := h.checkSkillTrustAndLocalRules(r.Context(), caller, sk, ver, sum, minTier, ap)
 	if !allowed {
 		status, code := trustOrAccessPolicyHTTPError(errClass)
 		Error(w, r, status, code, denyMsg)
+		return
+	}
+	approvedID, _, polErr := h.evaluateSkillAccessPolicyWithStepUp(r.Context(), r, tenant, caller, skillAccessPolicyFacts(sk, sum), ver.Version, ver.Digest, "skills/bundle", ap, nil)
+	if polErr != nil {
+		writeQuotaFailure(w, r, polErr)
 		return
 	}
 
@@ -1432,44 +1439,7 @@ func (h *ConnectedHandler) serveManagedSkillBundle(
 		recordedSkillName = sk.Name
 	}
 
-	sink := newBufferedResponseWriter()
-	var quotaErr error
-	var attemptID string
-	func() {
-		bw, _, usage := h.beginUsage(sink, r, tenant, usageledger.PlaneSkills, sk.ID)
-		defer usage.finish()
-		usage.set(func(rec *usageledger.Record) {
-			rec.Provider = "aiplex-skills"
-			rec.Operation = "skills/bundle"
-			rec.SkillName = recordedSkillName
-			rec.ResourceVersion = ver.Version
-			rec.ResourceDigest = ver.Digest
-			if rec.CallerKind == "" {
-				rec.CallerKind = caller.CallerKind
-			}
-			if rec.PrincipalID == "" {
-				rec.PrincipalID = caller.PrincipalID
-			}
-		})
-		if h.Quota == nil {
-			usage.uncosted()
-			bw.WriteHeader(http.StatusOK)
-			return
-		}
-		rawLease, prepErr := h.prepareSkillQuotaLease(r.Context(), r, tenant, caller, nil, sk, ver, minTier, ap, "")
-		if prepErr != nil {
-			quotaErr = prepErr
-			usage.noteError(prepErr)
-			bw.WriteHeader(quotaErrorStatus(prepErr))
-			return
-		}
-		attemptID, quotaErr = settleSkillQuotaLease(r.Context(), usage, rawLease, sk, ver)
-		if quotaErr != nil {
-			bw.WriteHeader(quotaErrorStatus(quotaErr))
-			return
-		}
-		bw.WriteHeader(http.StatusOK)
-	}()
+	attemptID, quotaErr := h.recordManagedSkillBundleUsage(r, tenant, caller, sk, ver, minTier, ap, approvedID, recordedSkillName)
 	h.flushLedger()
 	if quotaErr != nil {
 		writeQuotaFailure(w, r, quotaErr)
@@ -1497,6 +1467,55 @@ func (h *ConnectedHandler) serveManagedSkillBundle(
 	})
 }
 
+func (h *ConnectedHandler) recordManagedSkillBundleUsage(
+	r *http.Request,
+	tenant string,
+	caller sharing.Caller,
+	sk *skillsplex.Skill,
+	ver *skillsplex.SkillVersion,
+	minTier string,
+	ap *AccessPoint,
+	approvedID, recordedSkillName string,
+) (attemptID string, quotaErr error) {
+	sink := newBufferedResponseWriter()
+	bw, _, usage := h.beginUsage(sink, r, tenant, usageledger.PlaneSkills, sk.ID)
+	defer usage.finish()
+	usage.set(func(rec *usageledger.Record) {
+		rec.Provider = "aiplex-skills"
+		rec.Operation = "skills/bundle"
+		rec.SkillName = recordedSkillName
+		rec.ResourceVersion = ver.Version
+		rec.ResourceDigest = ver.Digest
+		if rec.CallerKind == "" {
+			rec.CallerKind = caller.CallerKind
+		}
+		if rec.PrincipalID == "" {
+			rec.PrincipalID = caller.PrincipalID
+		}
+	})
+	if approvedID != "" {
+		usage.setApprovalID(approvedID)
+	}
+	if h.Quota == nil {
+		usage.uncosted()
+		bw.WriteHeader(http.StatusOK)
+		return "", nil
+	}
+	rawLease, prepErr := h.prepareSkillQuotaLease(r.Context(), r, tenant, caller, nil, sk, ver, minTier, ap, "")
+	if prepErr != nil {
+		usage.noteError(prepErr)
+		bw.WriteHeader(quotaErrorStatus(prepErr))
+		return "", prepErr
+	}
+	attemptID, quotaErr = settleSkillQuotaLease(r.Context(), usage, rawLease, sk, ver)
+	if quotaErr != nil {
+		bw.WriteHeader(quotaErrorStatus(quotaErr))
+		return "", quotaErr
+	}
+	bw.WriteHeader(http.StatusOK)
+	return attemptID, nil
+}
+
 func quotaErrorStatus(err error) int {
 	var failure *execution.StatusError
 	if errors.As(err, &failure) && failure.Status >= 400 {
@@ -1508,6 +1527,11 @@ func quotaErrorStatus(err error) int {
 func writeQuotaFailure(w http.ResponseWriter, r *http.Request, err error) {
 	var failure *execution.StatusError
 	if errors.As(err, &failure) {
+		for k, v := range failure.Headers {
+			if strings.TrimSpace(k) != "" && v != "" {
+				w.Header().Set(k, v)
+			}
+		}
 		if failure.RetryAfter > 0 {
 			seconds := failure.RetryAfter / time.Second
 			if failure.RetryAfter%time.Second != 0 {
@@ -1618,9 +1642,12 @@ func (h *ConnectedHandler) prepareSkillQuotaLeaseForOperation(
 		if tErr != nil {
 			return quotaStatus(http.StatusServiceUnavailable, "QUOTA_SKILL_UNAVAILABLE", "skill trust evaluation unavailable")
 		}
-		stillAllowed, _, _, _ := h.checkSkillTrustAndRules(callCtx, caller, freshSk, freshVer, freshSum, minTier, ap)
+		stillAllowed, _, _, _ := h.checkSkillTrustAndLocalRules(callCtx, caller, freshSk, freshVer, freshSum, minTier, ap)
 		if !stillAllowed {
 			return quotaStatus(http.StatusForbidden, "QUOTA_SKILL_POLICY_DENIED", "skill trust or policy check denied dispatch")
+		}
+		if _, _, polErr := h.evaluateSkillAccessPolicyWithStepUp(callCtx, r, tenant, caller, skillAccessPolicyFacts(freshSk, freshSum), freshVer.Version, freshVer.Digest, operationID, ap, nil); polErr != nil {
+			return polErr
 		}
 		return nil
 	}

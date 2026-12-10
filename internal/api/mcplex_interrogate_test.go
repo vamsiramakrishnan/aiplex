@@ -19,6 +19,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/alerts"
 	"github.com/vamsiramakrishnan/aiplex/pkg/endpointpolicy"
 	"github.com/vamsiramakrishnan/aiplex/pkg/errorcode"
+	"github.com/vamsiramakrishnan/aiplex/pkg/memplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/toolexec"
 )
@@ -438,5 +439,83 @@ func TestMCPlexInterrogateSchemaPinRugPullUnpinnedAndKeyReorder(t *testing.T) {
 	evs = alertSink.snapshot()
 	if len(evs) <= alertsBefore || evs[len(evs)-1].Type != alerts.EventToolSchemaDrift {
 		t.Fatalf("expected EventToolSchemaDrift under audit unpinned mode, got %+v", evs)
+	}
+}
+
+func TestMCPDeleteUnauthenticatedAndMemoryOnlyAP(t *testing.T) {
+	store := resources.NewMemoryStore()
+	h := NewConnectedHandler(store, nil, func(*http.Request) (string, error) { return "tenant", nil }, nil, true)
+	h.EnabledModules = map[string]bool{"memplex": true}
+	h.MemPlex = memplex.NewService(store, memplex.WithHook(DefaultMemPlexHook()))
+	h.MCPSessions = toolexec.NewResourceSessionStore(store)
+	memH := NewMemPlexHandler(h)
+
+	apSpec, _ := json.Marshal(AccessPoint{
+		ID:               "mem-only",
+		DisplayName:      "Memory Only AP",
+		CallerKinds:      []string{CallerUser},
+		MemoryNamespaces: []string{"team-notes"},
+	})
+	if _, err := store.Put(context.Background(), resources.Record{TenantID: "tenant", Kind: AccessPointKind, ID: "mem-only", Spec: apSpec}, 0); err != nil {
+		t.Fatalf("put ap: %v", err)
+	}
+
+	var authed atomic.Bool
+	r := chi.NewRouter()
+	r.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if authed.Load() {
+				id := apUser("alice", "platform-eng")
+				ctx := context.WithValue(req.Context(), keyWIFIdentity, id)
+				ctx = context.WithValue(ctx, keyWIFAccess, &models.ResolvedAccess{Identity: *id, Scopes: []string{"*"}, Roles: []models.IAMRole{models.RoleViewer}})
+				req = req.WithContext(ctx)
+			}
+			next.ServeHTTP(w, req)
+		})
+	})
+	r.Route("/api/v1", func(r chi.Router) {
+		memH.MountControlPlane(r)
+	})
+	h.MountAccessPointEndpoints(r, memH.MountAccessPoint)
+
+	authed.Store(true)
+	nsReq := httptest.NewRequest(http.MethodPost, "/api/v1/memory/namespaces", strings.NewReader(`{"id":"team-notes","visibility":"tenant"}`))
+	nsReq.Header.Set("Content-Type", "application/json")
+	nsW := httptest.NewRecorder()
+	r.ServeHTTP(nsW, nsReq)
+	if nsW.Code != http.StatusCreated {
+		t.Fatalf("create namespace = %d body=%s", nsW.Code, nsW.Body.String())
+	}
+	authed.Store(false)
+
+	// 1. Unauthenticated DELETE must return 401 with Bearer challenge (not panic on nil *id).
+	unauthReq := httptest.NewRequest(http.MethodDelete, "/ap/mem-only/mcp", nil)
+	unauthW := httptest.NewRecorder()
+	r.ServeHTTP(unauthW, unauthReq)
+	if unauthW.Code != http.StatusUnauthorized || !strings.HasPrefix(unauthW.Header().Get("WWW-Authenticate"), "Bearer") {
+		t.Fatalf("unauthenticated DELETE = %d auth=%q body=%s, want 401 Bearer", unauthW.Code, unauthW.Header().Get("WWW-Authenticate"), unauthW.Body.String())
+	}
+
+	// 2. Memory-only AP initializes session cleanly and DELETE revokes it (204 No Content).
+	authed.Store(true)
+	initReq := httptest.NewRequest(http.MethodPost, "/ap/mem-only/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"client","version":"1.0"}}}`))
+	initReq.Header.Set("Content-Type", "application/json")
+	initReq.Header.Set("MCP-Protocol-Version", "2025-06-18")
+	initW := httptest.NewRecorder()
+	r.ServeHTTP(initW, initReq)
+	if initW.Code != http.StatusOK {
+		t.Fatalf("memory-only initialize = %d body=%s", initW.Code, initW.Body.String())
+	}
+	sid := initW.Header().Get("MCP-Session-Id")
+	if sid == "" {
+		t.Fatalf("expected MCP-Session-Id header from memory-only initialize")
+	}
+
+	delReq := httptest.NewRequest(http.MethodDelete, "/ap/mem-only/mcp", nil)
+	delReq.Header.Set("MCP-Session-Id", sid)
+	delW := httptest.NewRecorder()
+	r.ServeHTTP(delW, delReq)
+	if delW.Code != http.StatusNoContent {
+		t.Fatalf("memory-only DELETE session = %d body=%s, want 204 No Content", delW.Code, delW.Body.String())
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -96,5 +97,22 @@ func TestAuditCheckpointAndSignedExport(t *testing.T) {
 	noSignerH.Checkpoint(noSignerRec, httptest.NewRequest(http.MethodGet, "/api/v1/audit/checkpoint", nil))
 	if noSignerRec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("Checkpoint without signer = %d, want 503", noSignerRec.Code)
+	}
+}
+
+func TestAuditCanonicalURI_AllGovernanceKinds(t *testing.T) {
+	cases := map[string]string{
+		"elevation_request":   "aiplex://acme/approval/elev-1",
+		"alert_webhook":       "aiplex://acme/alert/wh-1",
+		"deployment_plan":     "aiplex://acme/deployment/plan-1",
+		"deployment_intent":   "aiplex://acme/deployment/intent-1",
+		"delegation":          "aiplex://acme/delegation/del-1",
+		"client_registration": "aiplex://acme/client/cli-1",
+	}
+	for kind, want := range cases {
+		id := strings.TrimPrefix(want, want[:strings.LastIndex(want, "/")+1])
+		if got := auditCanonicalURI("acme", kind, id); got != want {
+			t.Fatalf("auditCanonicalURI(acme, %q, %q) = %q, want %q", kind, id, got, want)
+		}
 	}
 }

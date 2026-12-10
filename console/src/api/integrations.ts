@@ -110,6 +110,7 @@ export interface DiscoverOIDCResponse {
 export interface SubsystemProbe {
   name: string
   healthy: boolean
+  status?: string
   detail?: string
 }
 

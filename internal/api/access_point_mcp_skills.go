@@ -514,29 +514,30 @@ func (h *ConnectedHandler) authorizeMCPSkill(
 	ap AccessPoint,
 	id json.RawMessage,
 	slug string,
-) (*http.Request, sharing.Caller, *skillsplex.Skill, *skillsplex.SkillVersion, bool) {
-	r = r.WithContext(withAccessPointCall(r.Context(), call))
+	op string,
+) (*http.Request, sharing.Caller, *skillsplex.Skill, *skillsplex.SkillVersion, string, bool) {
+	r = r.WithContext(withStepUpScope(withAccessPointCall(r.Context(), call)))
 	caller, err := h.sharingCaller(r, tenant)
 	if err != nil {
 		h.writeMCPSkillsError(w, id, err)
-		return r, sharing.Caller{}, nil, nil, false
+		return r, sharing.Caller{}, nil, nil, "", false
 	}
 	svc := h.skillsPlexService()
 	if svc == nil {
 		writeRPCError(w, http.StatusOK, id, rpcInternalError, "STORE_UNAVAILABLE", "skill registry unavailable", nil)
-		return r, caller, nil, nil, false
+		return r, caller, nil, nil, "", false
 	}
 	sk, ver, err := svc.GetBundle(r.Context(), caller, slug, "", h.skillTierLookup(tenant))
 	if err != nil {
 		h.writeMCPSkillsError(w, id, err)
-		return r, caller, nil, nil, false
+		return r, caller, nil, nil, "", false
 	}
 	sum, err := h.evaluateSkillTrust(r.Context(), tenant, sk, ver.Digest)
 	if err != nil {
 		writeRPCError(w, http.StatusOK, id, rpcInternalError, "STORE_UNAVAILABLE", "skill trust evaluation unavailable", nil)
-		return r, caller, nil, nil, false
+		return r, caller, nil, nil, "", false
 	}
-	allowed, _, errClass, denyMsg := h.checkSkillTrustAndRules(r.Context(), caller, sk, ver, sum, ap.MinSkillTrustTier, &ap)
+	allowed, _, errClass, denyMsg := h.checkSkillTrustAndLocalRules(r.Context(), caller, sk, ver, sum, ap.MinSkillTrustTier, &ap)
 	if !allowed {
 		if errClass == toolpolicy.ClassError || errClass == "access_policy_unavailable" {
 			code := "ACCESS_POINT_UNAVAILABLE"
@@ -544,13 +545,39 @@ func (h *ConnectedHandler) authorizeMCPSkill(
 				code = "ACCESS_POLICY_UNAVAILABLE"
 			}
 			writeRPCError(w, http.StatusOK, id, rpcInternalError, code, denyMsg, nil)
-			return r, caller, nil, nil, false
+			return r, caller, nil, nil, "", false
 		}
 		_, code := trustOrAccessPolicyHTTPError(errClass)
 		writeRPCError(w, http.StatusOK, id, toolexec.RPCForbidden, code, denyMsg, nil)
-		return r, caller, nil, nil, false
+		return r, caller, nil, nil, "", false
 	}
-	return r, caller, sk, ver, true
+	approvedID, ch, polErr := h.evaluateSkillAccessPolicyWithStepUp(r.Context(), r, tenant, caller, skillAccessPolicyFacts(sk, sum), ver.Version, ver.Digest, op, &ap, nil)
+	if polErr != nil {
+		for k, v := range polErr.Headers {
+			if strings.TrimSpace(k) != "" && v != "" {
+				w.Header().Set(k, v)
+			}
+		}
+		var data map[string]any
+		if ch != nil {
+			data = map[string]any{
+				"elevation_id":  ch.ElevationID,
+				"policy_id":     ch.PolicyID,
+				"expires_at":    ch.ExpiresAt,
+				"canonical_uri": ch.CanonicalURI,
+			}
+			if ch.RuleID != "" {
+				data["rule_id"] = ch.RuleID
+			}
+		}
+		rpcCode := toolexec.RPCForbidden
+		if polErr.Status == http.StatusServiceUnavailable {
+			rpcCode = rpcInternalError
+		}
+		writeRPCError(w, http.StatusOK, id, rpcCode, polErr.Code, polErr.Message, data)
+		return r, caller, nil, nil, "", false
+	}
+	return r, caller, sk, ver, approvedID, true
 }
 
 func (h *ConnectedHandler) mcpSkillsList(w http.ResponseWriter, r *http.Request, tenant string, call *accessPointCall, ap AccessPoint, id, rawParams json.RawMessage) {
@@ -625,7 +652,7 @@ func (h *ConnectedHandler) mcpSkillsList(w http.ResponseWriter, r *http.Request,
 			h.writeMCPSkillsError(w, id, gErr)
 			return
 		}
-		allowed, _, errClass, denyMsg := h.checkSkillTrustAndRules(r.Context(), caller, sk, ver, view.Trust, ap.MinSkillTrustTier, &ap)
+		allowed, _, errClass, denyMsg := h.checkSkillTrustAndLocalRules(r.Context(), caller, sk, ver, view.Trust, ap.MinSkillTrustTier, &ap)
 		if !allowed {
 			if errClass == toolpolicy.ClassError || errClass == "access_policy_unavailable" {
 				code := "ACCESS_POINT_UNAVAILABLE"
@@ -688,7 +715,7 @@ func (h *ConnectedHandler) mcpSkillsGet(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
-	_, _, sk, ver, ok := h.authorizeMCPSkill(w, r, tenant, call, ap, id, slug)
+	_, _, sk, ver, _, ok := h.authorizeMCPSkill(w, r, tenant, call, ap, id, slug, "skills/get")
 	if !ok {
 		return
 	}
@@ -708,10 +735,22 @@ func writeMCPQuotaError(w http.ResponseWriter, id json.RawMessage, err error, at
 	rpcCode := rpcInternalError
 	refusal := "QUOTA_UNAVAILABLE"
 	message := "quota admission unavailable"
+	data := map[string]any{
+		"reason": strings.ToLower(refusal),
+	}
 	var failure *execution.StatusError
 	if errors.As(err, &failure) {
 		refusal = failure.Code
 		message = failure.Message
+		data["reason"] = strings.ToLower(refusal)
+		for k, v := range failure.Headers {
+			if strings.TrimSpace(k) != "" && v != "" {
+				w.Header().Set(k, v)
+			}
+		}
+		if elevID := failure.Headers[elevationHeaderID]; elevID != "" {
+			data["elevation_id"] = elevID
+		}
 		if failure.RetryAfter > 0 {
 			seconds := int64(failure.RetryAfter.Seconds())
 			if failure.RetryAfter%1_000_000_000 != 0 {
@@ -728,9 +767,7 @@ func writeMCPQuotaError(w http.ResponseWriter, id json.RawMessage, err error, at
 			rpcCode = rpcInvalidParams
 		}
 	}
-	writeRPCError(w, http.StatusOK, id, rpcCode, refusal, message, map[string]any{
-		"reason": strings.ToLower(refusal),
-	})
+	writeRPCError(w, http.StatusOK, id, rpcCode, refusal, message, data)
 }
 
 func (h *ConnectedHandler) mcpSkillsResourceRead(w http.ResponseWriter, r *http.Request, tenant string, call *accessPointCall, ap AccessPoint, id, rawParams json.RawMessage) {
@@ -752,7 +789,7 @@ func (h *ConnectedHandler) mcpSkillsResourceRead(w http.ResponseWriter, r *http.
 		return
 	}
 
-	r, caller, sk, ver, ok := h.authorizeMCPSkill(w, r, tenant, call, ap, id, slug)
+	r, caller, sk, ver, approvedID, ok := h.authorizeMCPSkill(w, r, tenant, call, ap, id, slug, "skills/mcp_read")
 	if !ok {
 		return
 	}
@@ -794,6 +831,9 @@ func (h *ConnectedHandler) mcpSkillsResourceRead(w http.ResponseWriter, r *http.
 				rec.PrincipalID = caller.PrincipalID
 			}
 		})
+		if approvedID != "" {
+			usage.setApprovalID(approvedID)
+		}
 		if h.Quota == nil {
 			usage.uncosted()
 			bw.WriteHeader(http.StatusOK)
@@ -856,7 +896,7 @@ func (h *ConnectedHandler) mcpResourcesDirectoryRead(w http.ResponseWriter, r *h
 		return
 	}
 
-	_, _, sk, ver, ok := h.authorizeMCPSkill(w, r, tenant, call, ap, id, slug)
+	_, _, sk, ver, _, ok := h.authorizeMCPSkill(w, r, tenant, call, ap, id, slug, "resources/directory/read")
 	if !ok {
 		return
 	}

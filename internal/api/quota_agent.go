@@ -81,34 +81,8 @@ func (h *ConnectedHandler) AgentExecutionPreparer(w http.ResponseWriter, r *http
 		if e != nil {
 			return nil, e
 		}
-		headers := http.Header{}
-		for _, key := range []string{"Idempotency-Key", "X-Aiplex-Funding-Account", "X-Aiplex-Operation-Id"} {
-			if values := r.Header.Values(key); len(values) > 0 {
-				headers[key] = append([]string(nil), values...)
-			}
-		}
-		target := quotaplex.Target{Provider: string(c.Provider), Region: c.Region}
-		if c.Provider == cloudagents.GoogleRuntime || c.Provider == cloudagents.GeminiEnterprise {
-			parts := strings.Split(c.ResourceID, "/")
-			if len(parts) >= 4 {
-				target.BillingAccount = parts[1]
-				target.Region = parts[3]
-			}
-			if c.BillingProject != "" {
-				target.BillingAccount = c.BillingProject
-			}
-		}
-		if c.Provider == cloudagents.AgentCoreRuntime {
-			parts := strings.Split(c.ResourceID, ":")
-			if len(parts) >= 6 {
-				target.BillingAccount = parts[4]
-			}
-		}
-		if c.Provider == cloudagents.BedrockAgent && c.GovernanceBindingRef != "" {
-			if account, _, e := c.GovernanceAWSAccount(); e == nil {
-				target.BillingAccount = account
-			}
-		}
+		headers := quotaAgentHeaders(r)
+		target := quotaAgentTarget(c)
 		// Include logical invocation selectors in addition to the actual native body;
 		// they may affect provider sessions, media types, versions and continuation.
 		body, e := json.Marshal(struct {
@@ -119,31 +93,7 @@ func (h *ConnectedHandler) AgentExecutionPreparer(w http.ResponseWriter, r *http
 		if e != nil {
 			return nil, e
 		}
-		reauthorize := func(call context.Context) error {
-			current, e := h.Store.Get(call, in.Context.TenantID, "agent-connection", record.ID)
-			if e != nil || current.Revision != record.Revision {
-				return quotaStatus(409, "QUOTA_AGENT_CONFIGURATION_CHANGED", "native agent configuration changed")
-			}
-			var latest cloudagents.Connection
-			if json.Unmarshal(current.Spec, &latest) != nil {
-				return quotaStatus(409, "QUOTA_AGENT_CONFIGURATION_CHANGED", "native agent configuration changed")
-			}
-			fresh, e := h.quotaAgentConfiguration(call, in.Context.TenantID, current, latest)
-			if e != nil {
-				return quotaStatus(409, "QUOTA_AGENT_CONFIGURATION_CHANGED", "native agent configuration changed")
-			}
-			now, e := quotaDigest(fresh)
-			if e != nil || now != digest {
-				return quotaStatus(409, "QUOTA_AGENT_CONFIGURATION_CHANGED", "native agent authority changed")
-			}
-			if e = h.authorizeCurrent(call, r, "a2a:agent:"+record.ID+":"+in.Invocation.Operation); e != nil {
-				if isExecutionAuthorityError(e) {
-					return e
-				}
-				return quotaStatus(403, "QUOTA_AGENT_GRANT_REVOKED", "current native agent grant required")
-			}
-			return nil
-		}
+		reauthorize := h.quotaAgentReauthorize(r, record, in.Context.TenantID, in.Invocation.Operation, digest)
 		lease, e := h.Quota.Prepare(ctx, r, QuotaInvocation{Context: in.Context, Plane: "a2aplex", ResourceID: record.ID, OperationID: in.Invocation.Operation, Target: target, Method: in.Method, Path: in.Path, RawQuery: in.RawQuery, Body: body, Headers: headers, Configuration: configuration, Reauthorize: reauthorize})
 		if e == nil {
 			if receipt, ok := lease.(execution.Receipt); ok {
@@ -152,4 +102,70 @@ func (h *ConnectedHandler) AgentExecutionPreparer(w http.ResponseWriter, r *http
 		}
 		return lease, e
 	})
+}
+
+func quotaAgentHeaders(r *http.Request) http.Header {
+	headers := http.Header{}
+	for _, key := range []string{"Idempotency-Key", "X-Aiplex-Funding-Account", "X-Aiplex-Operation-Id"} {
+		if values := r.Header.Values(key); len(values) > 0 {
+			headers[key] = append([]string(nil), values...)
+		}
+	}
+	return headers
+}
+
+func quotaAgentTarget(c cloudagents.Connection) quotaplex.Target {
+	target := quotaplex.Target{Provider: string(c.Provider), Region: c.Region}
+	if c.Provider == cloudagents.GoogleRuntime || c.Provider == cloudagents.GeminiEnterprise {
+		parts := strings.Split(c.ResourceID, "/")
+		if len(parts) >= 4 {
+			target.BillingAccount = parts[1]
+			target.Region = parts[3]
+		}
+		if c.BillingProject != "" {
+			target.BillingAccount = c.BillingProject
+		}
+	}
+	if c.Provider == cloudagents.AgentCoreRuntime {
+		parts := strings.Split(c.ResourceID, ":")
+		if len(parts) >= 6 {
+			target.BillingAccount = parts[4]
+		}
+	}
+	if c.Provider == cloudagents.BedrockAgent && c.GovernanceBindingRef != "" {
+		if account, _, e := c.GovernanceAWSAccount(); e == nil {
+			target.BillingAccount = account
+		}
+	}
+	return target
+}
+
+func (h *ConnectedHandler) quotaAgentReauthorize(r *http.Request, record resources.Record, tenant, operation, digest string) func(context.Context) error {
+	return func(call context.Context) error {
+		current, e := h.Store.Get(call, tenant, "agent-connection", record.ID)
+		if e != nil || current.Revision != record.Revision {
+			return quotaStatus(409, "QUOTA_AGENT_CONFIGURATION_CHANGED", "native agent configuration changed")
+		}
+		var latest cloudagents.Connection
+		if json.Unmarshal(current.Spec, &latest) != nil {
+			return quotaStatus(409, "QUOTA_AGENT_CONFIGURATION_CHANGED", "native agent configuration changed")
+		}
+		fresh, e := h.quotaAgentConfiguration(call, tenant, current, latest)
+		if e != nil {
+			return quotaStatus(409, "QUOTA_AGENT_CONFIGURATION_CHANGED", "native agent configuration changed")
+		}
+		now, e := quotaDigest(fresh)
+		if e != nil || now != digest {
+			return quotaStatus(409, "QUOTA_AGENT_CONFIGURATION_CHANGED", "native agent authority changed")
+		}
+		if e = h.authorizeCurrent(call, r, "a2a:agent:"+record.ID+":"+operation); e != nil {
+			if isExecutionAuthorityError(e) {
+				return e
+			}
+			if h.ResolveAccess == nil || h.recheckExecutionAccess(call, r) != nil || !h.authorizeAgentConnectionShareRequest(call, r, tenant, record.ID, agentConnectionDigest(current.Spec)) {
+				return quotaStatus(403, "QUOTA_AGENT_GRANT_REVOKED", "current native agent grant required")
+			}
+		}
+		return nil
+	}
 }

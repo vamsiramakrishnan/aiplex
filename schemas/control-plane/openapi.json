@@ -10548,6 +10548,13 @@
           },
           "usage_unknown_hint": {
             "type": "boolean"
+          },
+          "transformed_body": true,
+          "elevation_id": {
+            "type": "string"
+          },
+          "www_authenticate": {
+            "type": "string"
           }
         },
         "title": "EgressEvaluateResponse",
@@ -10576,6 +10583,9 @@
             "type": "string"
           },
           "response_body": true,
+          "response_text": {
+            "type": "string"
+          },
           "observed_usage": {
             "type": [
               "null",
@@ -10644,6 +10654,9 @@
           "settled": {
             "type": "boolean"
           },
+          "decision": {
+            "type": "string"
+          },
           "ledger_record_id": {
             "type": "string"
           },
@@ -10657,6 +10670,10 @@
             "type": "string"
           },
           "message": {
+            "type": "string"
+          },
+          "transformed_body": true,
+          "transformed_text": {
             "type": "string"
           }
         },

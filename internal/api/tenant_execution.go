@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 	"github.com/vamsiramakrishnan/aiplex/pkg/tenants"
@@ -124,6 +126,18 @@ func (h *ConnectedHandler) requireExecutionAdmission(w http.ResponseWriter, r *h
 func writeExecutionAdmissionError(w http.ResponseWriter, r *http.Request, err error) {
 	var failure *execution.StatusError
 	if errors.As(err, &failure) {
+		for k, v := range failure.Headers {
+			if strings.TrimSpace(k) != "" && v != "" {
+				w.Header().Set(k, v)
+			}
+		}
+		if failure.RetryAfter > 0 {
+			seconds := failure.RetryAfter / time.Second
+			if failure.RetryAfter%time.Second != 0 {
+				seconds++
+			}
+			w.Header().Set("Retry-After", strconv.FormatInt(int64(seconds), 10))
+		}
 		Error(w, r, failure.Status, failure.Code, failure.Message)
 		return
 	}
@@ -136,6 +150,23 @@ func writeExecutionAdmissionError(w http.ResponseWriter, r *http.Request, err er
 func isExecutionAuthorityError(err error) bool {
 	var failure *execution.StatusError
 	return errors.As(err, &failure) && (strings.HasPrefix(failure.Code, "TENANT_") || strings.HasPrefix(failure.Code, "AUTHORIZATION_"))
+}
+
+func isPolicyOrApprovalStatusError(err error) bool {
+	var failure *execution.StatusError
+	if !errors.As(err, &failure) {
+		return false
+	}
+	switch failure.Code {
+	case "APPROVAL_REQUIRED",
+		"APPROVAL_INVALID",
+		"APPROVAL_UNAVAILABLE",
+		"ACCESS_POLICY_DENIED",
+		"ACCESS_POLICY_UNAVAILABLE":
+		return true
+	default:
+		return false
+	}
 }
 
 func tenantExecutionError(err error) error {

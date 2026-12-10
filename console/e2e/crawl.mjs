@@ -15,9 +15,18 @@ const maxActions = Math.max(10, Number(args['max-actions'] ?? 80))
 const destructiveRe = /\b(delete|remove|revoke|suspend|sign out|signout|logout|reset|confirm)\b/i
 const badUnknownRe = /\bNaN\b|\bundefined\b|\[object Object\]|\$0\.00\b|\bInvalid Date\b/
 const SEED_ROUTES = {
-  admin: ['/marketplace', '/identity/users', '/identity/oauth-profiles', '/identity/agents', '/skillsplex', '/a2aplex', '/mcplex', '/quotaplex/budgets', '/quotaplex/organization', '/clientplex', '/access-points'],
-  deployer: ['/marketplace', '/identity/users', '/skillsplex', '/a2aplex', '/mcplex', '/quotaplex/budgets', '/clientplex', '/access-points'],
-  norole: ['/overview', '/marketplace', '/usage', '/access-points'],
+  admin: [
+    '/marketplace', '/memory', '/approvals', '/identity/users', '/identity/oauth-profiles', '/identity/agents',
+    '/skillsplex', '/a2aplex', '/mcplex', '/quotaplex/budgets', '/quotaplex/organization', '/clientplex',
+    '/access-points', '/audit', '/alerts', '/policies', '/hooks', '/runs', '/networking',
+    '/integrations', '/agents', '/fleet', '/platform', '/tenants', '/dashboard', '/permissions',
+  ],
+  deployer: [
+    '/marketplace', '/memory', '/approvals', '/identity/users', '/skillsplex', '/a2aplex', '/mcplex',
+    '/quotaplex/budgets', '/clientplex', '/access-points', '/audit', '/alerts', '/policies', '/hooks',
+    '/networking', '/integrations', '/agents', '/fleet', '/platform',
+  ],
+  norole: ['/overview', '/marketplace', '/memory', '/approvals', '/usage', '/access-points'],
 }
 
 const report = new Report()

@@ -260,3 +260,51 @@ func TestDeploymentAPIUnknownInvocationIsNotRetriedOrDeclaredReady(t *testing.T)
 		t.Fatal(receipt)
 	}
 }
+
+func TestDeploymentApprovalBlocksSelfApprovalAndAgentIdentities(t *testing.T) {
+	f := deploymentAPITestFixture(t, false, "http://127.0.0.1:19999")
+	plan := f.plan(t)
+	body, _ := json.Marshal(map[string]string{"digest": plan.Plan.ActionDigest, "reason": "self-approve attempt"})
+
+	// 1. Planner cannot approve their own deployment plan.
+	wSelf := f.call("POST", "/network/plans/"+plan.Plan.ActionDigest+"/approve", string(body), "self-key", f.owner)
+	if wSelf.Code != http.StatusForbidden || !strings.Contains(wSelf.Body.String(), "SELF_APPROVAL_FORBIDDEN") {
+		t.Fatalf("self-approval = %d %s, want 403 SELF_APPROVAL_FORBIDDEN", wSelf.Code, wSelf.Body.String())
+	}
+
+	// 2. Delegated/workload agent identity (ActorID != "") cannot approve deployments.
+	agentApprover := *f.reviewer
+	agentApprover.ActorID = "principal-agent-worker"
+	wAgent := f.call("POST", "/network/plans/"+plan.Plan.ActionDigest+"/approve", string(body), "agent-key", &agentApprover)
+	if wAgent.Code != http.StatusForbidden || !strings.Contains(wAgent.Body.String(), "APPROVER_MUST_BE_HUMAN") {
+		t.Fatalf("agent approver = %d %s, want 403 APPROVER_MUST_BE_HUMAN", wAgent.Code, wAgent.Body.String())
+	}
+
+	// 3. Direct Verify rejects tampered/stored self-approval and agent-approver records.
+	verifier := deploymentApprovals{h: f.h}
+	execCtx := context.WithValue(context.Background(), keyWIFIdentity, f.owner)
+	for name, badApprover := range map[string]models.WIFIdentity{
+		"self":  *f.owner,
+		"agent": agentApprover,
+	} {
+		recID := "bad-" + name + "-approval"
+		rec := deploymentApprovalRecord{
+			ID: recID, PlanID: plan.Plan.ActionDigest, PlanRevision: 1,
+			ActionDigest: plan.Plan.ActionDigest, TenantID: "tenant",
+			ExecutorPrincipal: plan.Plan.PrincipalID, ExecutorActor: plan.Plan.ActorID,
+			ResourceID: plan.Plan.ResourceID, Approver: badApprover,
+			Reason: "forged", ApprovedAt: time.Now().UTC(), ExpiresAt: plan.Plan.ExpiresAt,
+		}
+		raw, _ := json.Marshal(rec)
+		if _, err := f.store.Put(context.Background(), resources.Record{TenantID: "tenant", Kind: "deployment-approval", ID: recID, Spec: raw}, 0); err != nil {
+			t.Fatal(err)
+		}
+		if err := verifier.Verify(execCtx, deployment.Approval{
+			TenantID: "tenant", PrincipalID: plan.Plan.PrincipalID,
+			ResourceID: plan.Plan.ResourceID, ActionDigest: plan.Plan.ActionDigest,
+			Reference: recID,
+		}); err == nil {
+			t.Fatalf("expected Verify to reject %s approval", name)
+		}
+	}
+}

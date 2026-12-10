@@ -1117,3 +1117,62 @@ func TestExpandedReadOnlyPlaneToolsAndResources(t *testing.T) {
 		t.Fatalf("get_run without run_id must return tool error: %+v", resFail[3])
 	}
 }
+
+func TestExplainAccessPolicy_MemoryPlaneAndFacts(t *testing.T) {
+	var seenReq aiplex.AccessPolicyExplainRequest
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/v1/policies/explain" {
+			if err := json.NewDecoder(r.Body).Decode(&seenReq); err != nil {
+				t.Fatalf("decode explain request: %v", err)
+			}
+			_, _ = w.Write([]byte(`{"allowed":false,"decision":"deny","class":"explicit_deny","reason":"denied_by_policy","policy_id":"mem-pol","rule_id":"deny-secrets-ns"}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	s := &Server{Client: aiplex.NewClient(srv.URL), Version: "test"}
+	res := roundTrip(t, s,
+		`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"explain_access_policy","arguments":{"plane":"memory","memory_namespace":"ns-secrets","memory_key":"api_key","memory_action":"memory.put","principal":"alice","access_point":"ide"}}}`,
+	)
+	listed := res[0]["result"].(map[string]any)["tools"].([]any)
+	var explainSchema map[string]any
+	for _, raw := range listed {
+		tl := raw.(map[string]any)
+		if tl["name"] == "explain_access_policy" {
+			explainSchema = tl["inputSchema"].(map[string]any)
+			break
+		}
+	}
+	if explainSchema == nil {
+		t.Fatal("missing explain_access_policy tool")
+	}
+	props := explainSchema["properties"].(map[string]any)
+	planeEnum := props["plane"].(map[string]any)["enum"].([]any)
+	hasMemory := false
+	for _, v := range planeEnum {
+		if v == "memory" {
+			hasMemory = true
+		}
+	}
+	if !hasMemory {
+		t.Fatalf("explain_access_policy plane enum missing memory: %v", planeEnum)
+	}
+	for _, key := range []string{"memory_namespace", "memory_key", "memory_action"} {
+		if _, ok := props[key]; !ok {
+			t.Fatalf("explain_access_policy schema missing %q", key)
+		}
+	}
+	if res[1]["result"].(map[string]any)["isError"] == true {
+		t.Fatalf("explain_access_policy call failed: %+v", res[1])
+	}
+	if seenReq.Input.Plane != "memory" ||
+		seenReq.Input.Memory.Namespace != "ns-secrets" ||
+		seenReq.Input.Memory.Key != "api_key" ||
+		seenReq.Input.Memory.Operation != "memory.put" {
+		t.Fatalf("unexpected memory facts forwarded to ExplainPolicy: %+v", seenReq.Input)
+	}
+}

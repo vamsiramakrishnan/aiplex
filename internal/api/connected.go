@@ -1217,6 +1217,7 @@ func (h *ConnectedHandler) InvokeAgent(w http.ResponseWriter, r *http.Request) {
 	if h.Quota != nil {
 		options = append(options, cloudagents.WithExecutionPreparer(usage.agentPreparer(h.AgentExecutionPreparer(w, r, record, c))))
 	}
+	r = r.WithContext(withStepUpScope(r.Context()))
 	invoker, e := cloudagents.NewInvoker(c, cloudagents.AuthorizeFunc(func(ctx context.Context, a cloudagents.Action) error {
 		if err := h.executionAdmission(r.WithContext(ctx), tenant); err != nil {
 			return err
@@ -1234,7 +1235,7 @@ func (h *ConnectedHandler) InvokeAgent(w http.ResponseWriter, r *http.Request) {
 				return quotaStatus(403, "ACTION_DENIED", "current native agent action grant required")
 			}
 		}
-		if err := h.evaluateDirectAgentAccessPolicy(ctx, r, tenant, id, "", a.Operation, string(c.Provider), sum, rawInv, usage); err != nil {
+		if err := h.evaluateDirectAgentAccessPolicy(ctx, r, tenant, id, agentPolicyNameFrom(r.Context()), a.Operation, string(c.Provider), sum, rawInv, usage); err != nil {
 			return err
 		}
 		return nil
@@ -1255,14 +1256,7 @@ func (h *ConnectedHandler) InvokeAgent(w http.ResponseWriter, r *http.Request) {
 		}
 		var failure *execution.StatusError
 		if errors.As(e, &failure) {
-			if failure.RetryAfter > 0 {
-				seconds := failure.RetryAfter / time.Second
-				if failure.RetryAfter%time.Second != 0 {
-					seconds++
-				}
-				w.Header().Set("Retry-After", strconv.FormatInt(int64(seconds), 10))
-			}
-			Error(w, r, failure.Status, failure.Code, failure.Message)
+			writeQuotaFailure(w, r, e)
 			return
 		}
 		Error(w, r, 502, "INVOCATION_FAILED", "agent connection "+id+": upstream agent invocation failed")

@@ -47,7 +47,13 @@ const COMMANDS = [
  * OpenTelemetry are always healthy and say in their detail whether they are on, so a switched-off subsystem must not read as ready.
  */
 function readiness(p: SubsystemProbe): { word: string; tone: Tone } {
-  if (!p.healthy) return { word: 'degraded', tone: 'denied' }
+  if (p.status === 'not_checked') {
+    const detail = p.detail ?? ''
+    if (p.name === 'iap' && detail.startsWith('disabled')) return { word: 'off', tone: 'unknown' }
+    if (p.name === 'otel' && detail.startsWith('otlp receiver only')) return { word: 'receiver only', tone: 'unknown' }
+    return { word: 'not checked', tone: 'unknown' }
+  }
+  if (!p.healthy || p.status === 'unhealthy') return { word: 'degraded', tone: 'denied' }
   if (p.name === 'iap' && p.detail === 'disabled') return { word: 'off', tone: 'unknown' }
   if (p.name === 'audit' && p.detail === 'memory') return { word: 'in memory', tone: 'warning' }
   if (p.name === 'otel' && p.detail === 'otlp receiver only') return { word: 'receiver only', tone: 'unknown' }

@@ -14,16 +14,20 @@ import ShortId from '../components/ShortId'
 
 /** The resource kinds and action verbs the server records (pkg/audit ClassifyMutation); the filter matches them exactly. */
 export const RESOURCE_KINDS = [
-  'access_point', 'agent', 'agent_connection', 'agent_identity', 'alert_webhook', 'budget', 'client_destination',
-  'client_registration', 'delegation', 'deployment_intent', 'deployment_plan', 'deployment_provider', 'envoylite_bundle',
-  'execution_run', 'hook_policy', 'instance', 'llm_provider', 'llm_route', 'mdm_bundle', 'model_price', 'model_surface',
-  'network_profile', 'quota_loan', 'quota_policy', 'quota_reconciliation', 'role_binding', 'tenant', 'tool_connection',
-  'user_identity_provider',
+  'access_point', 'access_policy', 'agent', 'agent_connection', 'agent_identity', 'alert_webhook', 'budget',
+  'client_destination', 'client_registration', 'consent', 'delegation', 'deployment_intent', 'deployment_plan',
+  'deployment_provider', 'elevation_request', 'envoylite_bundle', 'execution_run', 'hook_policy',
+  'iam_validation', 'instance', 'llm_provider', 'llm_route', 'llm_usage', 'mdm_bundle', 'memory_namespace',
+  'model_price', 'model_surface', 'native_governance_binding', 'native_governance_plan', 'network_profile',
+  'oauth_profile', 'oidc_discovery', 'policy_denial', 'price_catalog', 'quota', 'quota_loan', 'quota_policy',
+  'quota_reconciliation', 'role_binding', 'shared_agent', 'skill', 'skill_invocation', 'tenant', 'token_hook',
+  'tool_authorization', 'tool_connection', 'tool_oauth_registration', 'usage_backfill', 'usage_feedback',
+  'user_identity_provider', 'user_scopes', 'workspace_attestation',
 ]
 export const ACTIONS = [
   'create', 'upsert', 'update', 'delete', 'test', 'verify', 'plan', 'preview', 'validate', 'render', 'import',
-  'purge', 'return', 'apply', 'approve', 'execute', 'observe', 'invalidate', 'redrive', 'reconcile', 'cancel',
-  'signal', 'compensate', 'compact', 'feedback',
+  'purge', 'return', 'apply', 'approve', 'deny', 'revoke', 'explain', 'project', 'execute', 'observe',
+  'invalidate', 'redrive', 'reconcile', 'cancel', 'signal', 'compensate', 'compact', 'feedback',
 ]
 const WORDS: Record<string, string> = { llm: 'LLM', mdm: 'MDM' }
 const kindLabel = (k: string) => {

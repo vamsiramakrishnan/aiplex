@@ -635,6 +635,68 @@ class TestWave4TypedClients(unittest.TestCase):
 
         asyncio.run(run_async())
 
+    def test_egress_unit3_transform_response_text_and_stepup_parity(self) -> None:
+        seen_settle_payloads: list[dict[str, Any]] = []
+
+        def router(req: httpx.Request) -> httpx.Response:
+            if req.url.path == "/api/v1/egress/evaluate":
+                return httpx.Response(
+                    200,
+                    json={
+                        "decision": "require_approval",
+                        "code": "APPROVAL_REQUIRED",
+                        "elevation_id": "elv-py-1",
+                        "www_authenticate": 'Bearer error="insufficient_user_authentication", elevation_id="elv-py-1"',
+                        "transformed_body": {"messages": [{"role": "user", "content": "[REDACTED]"}]},
+                    },
+                )
+            if req.url.path == "/api/v1/egress/settle":
+                seen_settle_payloads.append(json.loads(req.content.decode("utf-8")))
+                return httpx.Response(
+                    200,
+                    json={
+                        "settled": True,
+                        "decision": "deny",
+                        "hook_decision": "deny",
+                        "transformed_text": 'data: {"delta":"[REDACTED]"}\n\n',
+                        "transformed_body": {"output": "redacted"},
+                    },
+                )
+            raise AssertionError(f"unexpected {req.method} {req.url.path}")
+
+        raw = httpx.Client(transport=httpx.MockTransport(router), follow_redirects=False)
+        with Client("https://aiplex.invalid", "tok", http_client=raw) as c:
+            ev = c.evaluate_egress(
+                EgressEvaluateRequest(
+                    proxy_id="swp-1",
+                    destination_host="api.openai.com",
+                    destination_path="/v1/chat/completions",
+                    method="POST",
+                    wire_format="openai-chat",
+                )
+            )
+            self.assertEqual(ev.decision, "require_approval")
+            self.assertEqual(ev.elevation_id, "elv-py-1")
+            self.assertEqual(
+                ev.www_authenticate,
+                'Bearer error="insufficient_user_authentication", elevation_id="elv-py-1"',
+            )
+            self.assertEqual(ev.transformed_body, {"messages": [{"role": "user", "content": "[REDACTED]"}]})
+
+            stl = c.settle_egress(
+                EgressSettleRequest(
+                    reservation_id="res-py-1",
+                    http_status=200,
+                    response_content_type="text/event-stream",
+                    response_text='data: {"delta":"secret"}\n\n',
+                )
+            )
+            self.assertEqual(seen_settle_payloads[0]["response_text"], 'data: {"delta":"secret"}\n\n')
+            self.assertTrue(stl.settled)
+            self.assertEqual(stl.decision, "deny")
+            self.assertEqual(stl.transformed_text, 'data: {"delta":"[REDACTED]"}\n\n')
+            self.assertEqual(stl.transformed_body, {"output": "redacted"})
+
 
 if __name__ == "__main__":
     unittest.main()

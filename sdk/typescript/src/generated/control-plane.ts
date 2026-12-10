@@ -4459,6 +4459,9 @@ export interface components {
             observed_model?: string;
             observed_provider?: string;
             usage_unknown_hint?: boolean;
+            transformed_body?: unknown;
+            elevation_id?: string;
+            www_authenticate?: string;
         };
         /** EgressSettleRequest */
         EgressSettleRequest: {
@@ -4469,6 +4472,7 @@ export interface components {
             latency_ms?: number;
             response_content_type?: string;
             response_body?: unknown;
+            response_text?: string;
             observed_usage?: null | {
                 /** Format: int64 */
                 input_tokens?: null | number;
@@ -4488,11 +4492,14 @@ export interface components {
         /** EgressSettleResponse */
         EgressSettleResponse: {
             settled: boolean;
+            decision?: string;
             ledger_record_id?: string;
             hook_decision?: string;
             unknown_exposure?: boolean;
             code?: string;
             message?: string;
+            transformed_body?: unknown;
+            transformed_text?: string;
         };
         /** EnvoyLiteBundle */
         EnvoyLiteBundle: {

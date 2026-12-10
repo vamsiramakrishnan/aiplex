@@ -42,7 +42,7 @@ var resourcesList = []resourceDef{
 		uri:         "aiplex://marketplace",
 		name:        "marketplace",
 		title:       "AIPlex Marketplace Catalog",
-		description: "Read-only JSON snapshot of the tenant-scoped AIPlex marketplace catalog across skills, tools, agents, and model surfaces (sanitized, sharing-authorized, and policy-filtered; unknown metrics omitted, never zero).",
+		description: "Read-only JSON snapshot of the tenant-scoped AIPlex marketplace catalog across skills, tools, agents, model surfaces, and memory namespaces (sanitized, sharing-authorized, and policy-filtered; unknown metrics omitted, never zero).",
 		mimeType:    "application/json",
 		read: func(ctx context.Context, s *Server) (any, error) {
 			return s.Client.ListMarketplace(ctx, &aiplex.MarketplaceListOptions{})

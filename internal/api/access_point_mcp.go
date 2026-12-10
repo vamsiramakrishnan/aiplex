@@ -147,7 +147,11 @@ func (h *ConnectedHandler) mcpGateErrorWriter(apID, connection string, id *json.
 		if status == http.StatusForbidden {
 			rpcCode = toolexec.RPCForbidden
 		}
-		writeRPCError(w, status, *id, rpcCode, code, message, map[string]any{"reason": strings.ToLower(code)})
+		var rpcID json.RawMessage
+		if id != nil {
+			rpcID = *id
+		}
+		writeRPCError(w, status, rpcID, rpcCode, code, message, map[string]any{"reason": strings.ToLower(code)})
 	}
 }
 
@@ -407,7 +411,12 @@ func (h *ConnectedHandler) mcpDeleteSession(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if GetWIFIdentity(r.Context()) == nil {
-		h.mcpGateErrorWriter(apID, connection, nil)(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "verified identity required")
+		challenge := `Bearer`
+		if metadata := h.protectedResourceMetadataURL(apID, connection); metadata != "" {
+			challenge += ` resource_metadata="` + metadata + `"`
+		}
+		w.Header().Set("WWW-Authenticate", challenge)
+		errorcode.Refuse(w, http.StatusUnauthorized, "UNAUTHENTICATED", "verified identity required")
 		return
 	}
 	tenant, ap, _, ok := h.accessPointGate(w, r, func(w http.ResponseWriter, _ *http.Request, status int, code, message string) {
@@ -418,6 +427,7 @@ func (h *ConnectedHandler) mcpDeleteSession(w http.ResponseWriter, r *http.Reque
 	}
 	hasTools := h.moduleEnabled("mcplex")
 	hasSkills := h.moduleEnabled("skillsplex")
+	hasMemory := h.MemPlex != nil && len(ap.MemoryNamespaces) > 0
 	if connection != "" {
 		if !hasTools {
 			errorcode.Refuse(w, http.StatusNotFound, "MODULE_DISABLED", "tool endpoints are disabled")
@@ -427,7 +437,7 @@ func (h *ConnectedHandler) mcpDeleteSession(w http.ResponseWriter, r *http.Reque
 			errorcode.Refuse(w, http.StatusNotFound, "NOT_FOUND", "connection is not exposed by this access point")
 			return
 		}
-	} else if !hasTools && !hasSkills {
+	} else if !hasTools && !hasSkills && !hasMemory {
 		errorcode.Refuse(w, http.StatusNotFound, "MODULE_DISABLED", "tool and skill endpoints are disabled")
 		return
 	}

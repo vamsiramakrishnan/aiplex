@@ -259,3 +259,56 @@ func TestIdentityOAuthEgressIntegrationsAndA2AGateway(t *testing.T) {
 		t.Fatalf("StreamA2ATask body: %q", b)
 	}
 }
+
+func TestEgressClient_TransformStepUpAndSSEParity(t *testing.T) {
+	var seenSettleReq aiplex.EgressSettleRequest
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/egress/evaluate":
+			_, _ = w.Write([]byte(`{"decision":"require_approval","code":"APPROVAL_REQUIRED","message":"step-up required","elevation_id":"elv-1","www_authenticate":"Bearer error=\"insufficient_user_authentication\", elevation_id=\"elv-1\"","transformed_body":{"messages":[{"role":"user","content":"[REDACTED]"}]}}`))
+		case "/api/v1/egress/settle":
+			if err := json.NewDecoder(r.Body).Decode(&seenSettleReq); err != nil {
+				t.Fatalf("decode settle request: %v", err)
+			}
+			_, _ = w.Write([]byte(`{"settled":true,"decision":"deny","hook_decision":"deny","code":"RESPONSE_BLOCKED","transformed_body":{"output":"redacted"},"transformed_text":"data: {\"delta\":\"[REDACTED]\"}\n\n"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	c := aiplex.NewClient(srv.URL)
+	ctx := context.Background()
+
+	ev, err := c.EvaluateEgress(ctx, aiplex.EgressEvaluateRequest{
+		ProxyID:         "swp-1",
+		DestinationHost: "api.openai.com",
+		DestinationPath: "/v1/chat/completions",
+		Method:          http.MethodPost,
+		WireFormat:      aiplex.EgressWireOpenAI,
+		Body:            json.RawMessage(`{"model":"gpt-4o"}`),
+	})
+	if err != nil {
+		t.Fatalf("EvaluateEgress: %v", err)
+	}
+	if ev.Decision != "require_approval" || ev.ElevationID != "elv-1" || !strings.Contains(ev.WWWAuthenticate, "elv-1") || !strings.Contains(string(ev.TransformedBody), "[REDACTED]") {
+		t.Fatalf("unexpected EvaluateEgress Unit 3 parity fields: %+v", ev)
+	}
+
+	stl, err := c.SettleEgress(ctx, aiplex.EgressSettleRequest{
+		ReservationID:       "res-sse-1",
+		HTTPStatus:          http.StatusOK,
+		ResponseContentType: "text/event-stream",
+		ResponseText:        "data: {\"delta\":\"sk-secret\"}\n\n",
+	})
+	if err != nil {
+		t.Fatalf("SettleEgress: %v", err)
+	}
+	if seenSettleReq.ResponseText != "data: {\"delta\":\"sk-secret\"}\n\n" {
+		t.Fatalf("expected ResponseText forwarded, got %q", seenSettleReq.ResponseText)
+	}
+	if stl.Decision != "deny" || !strings.Contains(stl.TransformedText, "[REDACTED]") || !strings.Contains(string(stl.TransformedBody), "redacted") {
+		t.Fatalf("unexpected SettleEgress Unit 3 parity fields: %+v", stl)
+	}
+}

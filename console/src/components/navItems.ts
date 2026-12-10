@@ -26,7 +26,7 @@ export const NAV_SPEC: readonly NavSpec[] = [
   { modules: true },
   { to: '/audit', label: 'Audit log', purpose: 'Mutations & SIEM', group: 'Governance', need: 'operator' },
   { to: '/approvals', label: 'Approvals', purpose: 'Step-up elevation inbox', group: 'Governance' },
-  { to: '/alerts', label: 'Alerts', purpose: 'Budget webhooks', group: 'Governance', need: 'operator' },
+  { to: '/alerts', label: 'Alerts', purpose: 'Governance & budget webhooks', group: 'Governance', need: 'operator' },
   { to: '/policies', label: 'Access policies', purpose: 'Group & plane rules', group: 'Governance', need: 'operator' },
   { to: '/hooks', label: 'Hooks', group: 'Governance', need: 'operator' },
   { to: '/runs', label: 'Runs', group: 'Governance', need: 'operator' },

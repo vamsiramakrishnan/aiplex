@@ -41,6 +41,32 @@ function validateEndpointURL(raw) {
   return null;
 }
 
+function validateTargetURL(raw) {
+  if (typeof raw !== "string") {
+    return null;
+  }
+  const trimmed = raw.trim();
+  if (!trimmed || /[\x00\r\n\t]/.test(trimmed)) {
+    return null;
+  }
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.username || parsed.password || parsed.hash) {
+    return null;
+  }
+  if (
+    parsed.protocol !== "https:" &&
+    !(parsed.protocol === "http:" && isLoopbackHost(parsed.hostname))
+  ) {
+    return null;
+  }
+  return parsed.search ? trimmed : trimmed.replace(/\/+$/, "");
+}
+
 function isValidRuntimeToken(token) {
   return (
     typeof token === "string" &&
@@ -98,14 +124,46 @@ async function readManagedPolicy() {
   };
 }
 
+function parseTargetURL(raw) {
+  const safe = validateTargetURL(raw);
+  if (!safe) {
+    return null;
+  }
+  try {
+    const parsed = new URL(safe);
+    return {
+      url: safe,
+      destination_host: parsed.hostname,
+      destination_path: (parsed.pathname || "/") + (parsed.search || ""),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function buildHealthURL(policy) {
+  if (policy.aiplex_base_url) {
+    return `${policy.aiplex_base_url}/readyz`;
+  }
+  try {
+    const parsed = new URL(policy.egress_callout_url);
+    return `${parsed.origin}/readyz`;
+  } catch {
+    return `${policy.egress_callout_url}/readyz`;
+  }
+}
+
 // Fail-closed egress callout helper. Never mints, caches, or injects credentials;
 // requires a caller-supplied runtime OIDC bearer token.
 async function evaluateEgressCall({
   targetUrl,
   method = "POST",
-  resourceType = "fetch",
+  wireFormat = "antigravity-web",
+  proxyId = "chrome-enterprise",
+  model = "",
+  body,
+  elevationId = "",
   bearerToken,
-  workspaceDomain = "",
 } = {}) {
   const policy = await readManagedPolicy();
   if (!policy.configured) {
@@ -115,8 +173,8 @@ async function evaluateEgressCall({
     };
   }
 
-  const safeTarget = validateEndpointURL(targetUrl);
-  if (!safeTarget) {
+  const parsedTarget = parseTargetURL(targetUrl);
+  if (!parsedTarget) {
     return {
       allowed: false,
       reason: "invalid_target_url",
@@ -130,58 +188,184 @@ async function evaluateEgressCall({
     };
   }
 
+  const payload = {
+    proxy_id: typeof proxyId === "string" && proxyId.trim() ? proxyId.trim() : "chrome-enterprise",
+    destination_host: parsedTarget.destination_host,
+    destination_path: parsedTarget.destination_path,
+    method: String(method || "POST").toUpperCase(),
+    wire_format: String(wireFormat || "antigravity-web"),
+    access_point_id: policy.access_point_id,
+  };
+  if (typeof model === "string" && model.trim()) {
+    payload.model = model.trim();
+  }
+  if (body !== undefined && body !== null) {
+    payload.body = body;
+  }
+
+  const headers = {
+    "Content-Type": "application/json",
+    Authorization: `Bearer ${bearerToken.trim()}`,
+  };
+  if (typeof elevationId === "string" && elevationId.trim() && !/[\x00\r\n]/.test(elevationId)) {
+    headers["X-Aiplex-Elevation-Id"] = elevationId.trim();
+  }
+
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 5000);
   try {
     const response = await fetch(`${policy.egress_callout_url}/evaluate`, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${bearerToken.trim()}`,
-      },
-      body: JSON.stringify({
-        access_point_id: policy.access_point_id,
-        mode: policy.mode,
-        target_url: safeTarget,
-        method: String(method || "POST").toUpperCase(),
-        resource_type: String(resourceType || "fetch"),
-        workspace_domain:
-          typeof workspaceDomain === "string" ? workspaceDomain.trim() : "",
-      }),
+      headers,
+      body: JSON.stringify(payload),
       signal: controller.signal,
     });
+
+    let resBody = null;
+    try {
+      resBody = await response.json();
+    } catch {
+      resBody = null;
+    }
 
     if (!response.ok) {
       return {
         allowed: false,
-        reason: "egress_callout_denied",
+        reason: (resBody && (resBody.code || resBody.reason)) || "egress_callout_denied",
         status: response.status,
+        elevation_id: (resBody && resBody.elevation_id) || response.headers.get("X-Aiplex-Elevation-Id") || "",
+        www_authenticate: (resBody && resBody.www_authenticate) || response.headers.get("WWW-Authenticate") || "",
+        message: (resBody && resBody.message) || "",
       };
     }
 
-    let body;
-    try {
-      body = await response.json();
-    } catch {
+    if (!resBody || typeof resBody !== "object") {
       return {
         allowed: false,
         reason: "invalid_egress_response",
       };
     }
 
-    if (body && body.allowed === true) {
+    if (resBody.decision === "allow") {
       return {
         allowed: true,
-        decision: body,
+        reservation_id: resBody.reservation_id || "",
+        hook_decision: resBody.hook_decision || "",
+        transformed_body: resBody.transformed_body,
+        decision: resBody,
       };
     }
     return {
       allowed: false,
-      reason: (body && body.reason) || "egress_denied",
+      reason: resBody.code || resBody.reason || "egress_denied",
+      message: resBody.message || "",
+      elevation_id: resBody.elevation_id || response.headers.get("X-Aiplex-Elevation-Id") || "",
+      www_authenticate: resBody.www_authenticate || response.headers.get("WWW-Authenticate") || "",
+      decision: resBody,
     };
   } catch {
     return {
       allowed: false,
+      reason: "egress_callout_unreachable",
+    };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function settleEgressCall({
+  reservationId,
+  httpStatus = 200,
+  aborted = false,
+  latencyMs = 0,
+  responseContentType = "",
+  responseBody,
+  responseText = "",
+  observedUsage,
+  bearerToken,
+} = {}) {
+  const policy = await readManagedPolicy();
+  if (!policy.configured) {
+    return {
+      settled: false,
+      decision: "deny",
+      reason: policy.reason || "managed_policy_unconfigured",
+    };
+  }
+  if (!isValidRuntimeToken(bearerToken)) {
+    return {
+      settled: false,
+      decision: "deny",
+      reason: "oidc_bearer_token_required",
+    };
+  }
+  if (typeof reservationId !== "string" || !reservationId.trim()) {
+    return {
+      settled: false,
+      decision: "deny",
+      reason: "reservation_id_required",
+    };
+  }
+
+  const payload = {
+    reservation_id: reservationId.trim(),
+    http_status: Number.isInteger(httpStatus) ? httpStatus : 0,
+  };
+  if (aborted) {
+    payload.aborted = true;
+  }
+  if (typeof latencyMs === "number" && latencyMs > 0) {
+    payload.latency_ms = Math.trunc(latencyMs);
+  }
+  if (typeof responseContentType === "string" && responseContentType.trim()) {
+    payload.response_content_type = responseContentType.trim();
+  }
+  if (responseBody !== undefined && responseBody !== null) {
+    payload.response_body = responseBody;
+  } else if (typeof responseText === "string" && responseText.length > 0) {
+    payload.response_text = responseText;
+  }
+  if (observedUsage && typeof observedUsage === "object") {
+    payload.observed_usage = observedUsage;
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 5000);
+  try {
+    const response = await fetch(`${policy.egress_callout_url}/settle`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${bearerToken.trim()}`,
+      },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+    let resBody = null;
+    try {
+      resBody = await response.json();
+    } catch {
+      return {
+        settled: false,
+        decision: "deny",
+        reason: "invalid_egress_response",
+        status: response.status,
+      };
+    }
+    if (!response.ok || !resBody || typeof resBody !== "object") {
+      return {
+        settled: false,
+        decision: "deny",
+        reason: (resBody && resBody.code) || "egress_settle_failed",
+        message: (resBody && resBody.message) || "",
+        status: response.status,
+      };
+    }
+    return resBody;
+  } catch {
+    return {
+      settled: false,
+      decision: "deny",
       reason: "egress_callout_unreachable",
     };
   } finally {
@@ -207,7 +391,7 @@ async function checkHealth({ bearerToken } = {}) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 5000);
   try {
-    const response = await fetch(`${policy.egress_callout_url}/health`, {
+    const response = await fetch(buildHealthURL(policy), {
       method: "GET",
       headers,
       signal: controller.signal,
@@ -245,6 +429,9 @@ if (
           case "aiplex:evaluate_egress":
             sendResponse(await evaluateEgressCall(message.payload || {}));
             return;
+          case "aiplex:settle_egress":
+            sendResponse(await settleEgressCall(message.payload || {}));
+            return;
           case "aiplex:health_check":
             sendResponse(await checkHealth(message.payload || {}));
             return;
@@ -269,6 +456,7 @@ if (typeof module !== "undefined" && module.exports) {
     validateEndpointURL,
     readManagedPolicy,
     evaluateEgressCall,
+    settleEgressCall,
     checkHealth,
   };
 }

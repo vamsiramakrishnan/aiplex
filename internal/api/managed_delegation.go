@@ -17,6 +17,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/sharing"
 	"github.com/vamsiramakrishnan/aiplex/pkg/telemetry"
+	"github.com/vamsiramakrishnan/aiplex/pkg/trust"
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 )
 
@@ -115,7 +116,8 @@ func delegatedAccessError(err error) error {
 // Every provider dispatch rechecks the callers' access to the pinned chain,
 // the parent's publication revision and the access point's current admission.
 // The execution identity always remains the originally verified actor.
-func (h *ConnectedHandler) grantDelegateChild(ctx context.Context, tenant string, caller sharing.Caller, shared *agentplex.SharedAgent, ver *agentplex.SharedAgentVersion, pin agentplex.AgentPin, ap *AccessPoint, parentBody, childBody []byte) (*delegationGrant, error) {
+func (h *ConnectedHandler) grantDelegateChild(r *http.Request, tenant string, caller sharing.Caller, shared *agentplex.SharedAgent, ver *agentplex.SharedAgentVersion, pin agentplex.AgentPin, ap *AccessPoint, parentBody, childBody []byte) (*delegationGrant, error) {
+	ctx := r.Context()
 	prior := delegationFrom(ctx)
 	depth := 0
 	for g := prior; g != nil; g = g.parent {
@@ -132,6 +134,7 @@ func (h *ConnectedHandler) grantDelegateChild(ctx context.Context, tenant string
 	svc := h.agentPlexService()
 	lookup := h.agentTierLookup(tenant)
 	check := func(ctx context.Context) error {
+		reqWithCtx := r.WithContext(ctx)
 		ag, v, err := svc.ResolveForInvoke(ctx, caller, shared.ID, ver.Version, lookup)
 		if err != nil {
 			return delegatedAccessError(err)
@@ -143,8 +146,8 @@ func (h *ConnectedHandler) grantDelegateChild(ctx context.Context, tenant string
 		if err != nil {
 			return delegatedAccessError(err)
 		}
-		if ok, _, _, _ := h.checkAgentTrustAndRules(ctx, caller, ag.ID, "agentplex", v.Version, v.Digest, summary, parentBody, ap); !ok {
-			return quotaStatus(403, "DELEGATION_DENIED", "parent trust or access point policy refused the delegation")
+		if err = h.checkDelegatedAgentAdmission(ctx, reqWithCtx, tenant, caller, ag, v.Version, v.Digest, summary, parentBody, ap, "parent trust or access point policy refused the delegation"); err != nil {
+			return err
 		}
 		owner := resolveSharedAgentOwnerCaller(tenant, ag.Owner, v, caller)
 		if _, _, err = svc.ResolveForInvoke(ctx, owner, pin.AgentID, pin.Digest, lookup); err != nil {
@@ -161,8 +164,8 @@ func (h *ConnectedHandler) grantDelegateChild(ctx context.Context, tenant string
 		if err != nil {
 			return delegatedAccessError(err)
 		}
-		if ok, _, _, _ := h.checkAgentTrustAndRules(ctx, caller, child.ID, "agentplex", childVer.Version, pin.Digest, summary, childBody, ap); !ok {
-			return quotaStatus(403, "DELEGATION_DENIED", "child trust or access point policy refused dispatch")
+		if err = h.checkDelegatedAgentAdmission(ctx, reqWithCtx, tenant, caller, child, childVer.Version, pin.Digest, summary, childBody, ap, "child trust or access point policy refused dispatch"); err != nil {
+			return err
 		}
 		return nil
 	}
@@ -177,6 +180,27 @@ func (h *ConnectedHandler) grantDelegateChild(ctx context.Context, tenant string
 	return grant, nil
 }
 
+func (h *ConnectedHandler) checkDelegatedAgentAdmission(
+	ctx context.Context,
+	r *http.Request,
+	tenant string,
+	caller sharing.Caller,
+	ag *agentplex.SharedAgent,
+	version, digest string,
+	summary trust.Summary,
+	body []byte,
+	ap *AccessPoint,
+	denyMsg string,
+) error {
+	if ok, _, _, _ := h.checkAgentTrustAndLocalRules(ctx, caller, ag.ID, "agentplex", version, digest, summary, body, ap); !ok {
+		return quotaStatus(403, "DELEGATION_DENIED", denyMsg)
+	}
+	if _, _, polErr := h.evaluateAgentAccessPolicyWithStepUp(ctx, r, tenant, caller, sharedAgentAccessPolicyFacts(ag, summary), "invoke", body, ap, nil); polErr != nil {
+		return polErr
+	}
+	return nil
+}
+
 func (h *ConnectedHandler) invokeDelegateChildren(w http.ResponseWriter, r *http.Request, tenant string, caller sharing.Caller, shared *agentplex.SharedAgent, ver *agentplex.SharedAgentVersion, ap *AccessPoint, call *accessPointCall, parentID, parentAttemptID, input string, parentBody []byte) ([]agentplex.ChildInvocation, string, string, error) {
 	root := delegationFrom(r.Context()).run
 	inputBody, err := json.Marshal(map[string]string{"input": input})
@@ -186,7 +210,7 @@ func (h *ConnectedHandler) invokeDelegateChildren(w http.ResponseWriter, r *http
 	var completed []agentplex.ChildInvocation
 	var output strings.Builder
 	for _, pin := range ver.Spec.Delegation.Children {
-		grant, err := h.grantDelegateChild(r.Context(), tenant, caller, shared, ver, pin, ap, parentBody, inputBody)
+		grant, err := h.grantDelegateChild(r, tenant, caller, shared, ver, pin, ap, parentBody, inputBody)
 		if err != nil {
 			writeExecutionAdmissionError(w, r, err)
 			return completed, "", root.rootRequest, err
@@ -251,8 +275,32 @@ func writeDelegationFailure(w http.ResponseWriter, r *http.Request, status int, 
 	}
 	run := delegationFrom(r.Context()).run
 	details := map[string]any{"delegation_run_id": run.id, "root_request_id": run.rootRequest, "completed_children": completed}
+	mergeChildErrorDetails(details, headers, body)
+	for _, hdr := range []string{"WWW-Authenticate", elevationHeaderID, "Retry-After"} {
+		if v := headers.Get(hdr); v != "" {
+			w.Header().Set(hdr, v)
+		}
+	}
 	errorcode.Set(w.Header(), code)
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set(AccessPointRequestIDHeader, run.rootRequest)
 	JSON(w, status, models.APIError{Code: code, Message: message, Details: details, RequestID: run.rootRequest, TraceID: telemetry.TraceID(r.Context())})
+}
+
+func mergeChildErrorDetails(details map[string]any, headers http.Header, body []byte) {
+	if len(body) > 0 {
+		var childErr models.APIError
+		if json.Unmarshal(body, &childErr) == nil {
+			for k, v := range childErr.Details {
+				if _, exists := details[k]; !exists {
+					details[k] = v
+				}
+			}
+		}
+	}
+	if elevID := headers.Get(elevationHeaderID); elevID != "" {
+		if _, exists := details["elevation_id"]; !exists {
+			details["elevation_id"] = elevID
+		}
+	}
 }

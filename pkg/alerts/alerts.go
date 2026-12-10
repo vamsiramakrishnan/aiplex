@@ -13,7 +13,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/netip"
@@ -947,7 +949,12 @@ func (d *Dispatcher) Deliver(ctx context.Context, wh WebhookSpec, ev Event) (Del
 	req.Header.Set("X-Aiplex-Event", ev.Type)
 	req.Header.Set("X-Aiplex-Delivery", ev.ID)
 
-	if wh.SigningSecretRef != "" && d != nil && d.resolveSecret != nil {
+	if wh.SigningSecretRef != "" {
+		if d == nil || d.resolveSecret == nil {
+			res.Error = "signing secret reference unavailable"
+			res.DurationMS = time.Since(start).Milliseconds()
+			return res, errors.New("signing secret resolver unavailable")
+		}
 		secret, serr := d.resolveSecret(reqCtx, ev.TenantID, wh.SigningSecretRef)
 		if serr != nil {
 			res.Error = "signing secret reference unavailable"
@@ -963,7 +970,10 @@ func (d *Dispatcher) Deliver(ctx context.Context, wh WebhookSpec, ev Event) (Del
 		res.Error = "delivery failed"
 		return res, err
 	}
-	defer resp.Body.Close()
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+	}()
 	res.StatusCode = resp.StatusCode
 	res.Delivered = resp.StatusCode >= 200 && resp.StatusCode < 300
 	if !res.Delivered {

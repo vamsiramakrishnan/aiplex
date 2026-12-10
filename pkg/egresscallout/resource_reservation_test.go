@@ -366,3 +366,72 @@ func TestResourceReservationStoreBoundedTTLCleanup(t *testing.T) {
 		t.Fatalf("expected only res-fresh to remain, got %+v", recsAfterSecond)
 	}
 }
+
+func TestEgressSettleRetryPreservesTransformAfterAbortedLease(t *testing.T) {
+	resStore := NewResourceReservationStore(resources.NewMemoryStore())
+	var ledgerCalls atomic.Int64
+	eng := NewEngineWithBackend(resStore, EngineOptions{
+		ResponseHookEvaluator: func(_ context.Context, _ Reservation, _ SettleRequest) (HookOutcome, error) {
+			return HookOutcome{
+				Allowed:         true,
+				Decision:        "transform",
+				TransformedBody: json.RawMessage(`{"choices":[{"message":{"content":"[REDACTED]"}}]}`),
+				TransformedText: "[REDACTED]",
+			}, nil
+		},
+		LedgerRecorder: func(_ context.Context, _ Reservation, _ SettleRequest, _ *ObservedUsage, _ bool) (string, error) {
+			if ledgerCalls.Add(1) == 1 {
+				return "", errors.New("transient ledger outage")
+			}
+			return "rec-retry-1", nil
+		},
+	})
+
+	ctx := context.Background()
+	id := Identity{
+		TenantID:    "tenant-a",
+		PrincipalID: "alice",
+		CallerKind:  "user",
+	}
+	evalResp, err := eng.Evaluate(ctx, id, EvaluateRequest{
+		ProxyID:         "swp-1",
+		DestinationHost: "api.openai.com",
+		DestinationPath: "/v1/chat/completions",
+		Method:          "POST",
+		WireFormat:      WireOpenAI,
+		Body:            json.RawMessage(`{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}]}`),
+	})
+	if err != nil {
+		t.Fatalf("Evaluate: %v", err)
+	}
+	if evalResp.Decision != DecisionAllow || evalResp.ReservationID == "" {
+		t.Fatalf("unexpected Evaluate response: %+v", evalResp)
+	}
+
+	settleReq := SettleRequest{
+		ReservationID:       evalResp.ReservationID,
+		HTTPStatus:          200,
+		ResponseContentType: "application/json",
+		ResponseBody:        json.RawMessage(`{"choices":[{"message":{"content":"secret token sk-123"}}]}`),
+	}
+	if _, err := eng.Settle(ctx, id, settleReq); err == nil {
+		t.Fatalf("expected initial Settle to fail on transient ledger error")
+	}
+
+	retryResp, err := eng.Settle(ctx, id, settleReq)
+	if err != nil {
+		t.Fatalf("retry Settle: %v", err)
+	}
+	if !retryResp.Settled {
+		t.Fatalf("expected retry Settled=true, got %+v", retryResp)
+	}
+	if retryResp.HookDecision != "transform" {
+		t.Fatalf("HookDecision = %q, want transform", retryResp.HookDecision)
+	}
+	if len(retryResp.TransformedBody) == 0 {
+		t.Fatalf("expected non-empty TransformedBody on settle retry, got empty (%+v)", retryResp)
+	}
+	if retryResp.TransformedText != "[REDACTED]" {
+		t.Fatalf("TransformedText = %q, want [REDACTED]", retryResp.TransformedText)
+	}
+}

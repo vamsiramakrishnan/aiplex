@@ -321,27 +321,30 @@ Examples:
   aiplex policies explain --model claude-opus-4-6 --group interns --candidate candidate.yaml
 
 Flags:
-      --access-point string     Access point ID
-      --agent string            Agent ID (agent plane)
-      --alias string            Access point model alias (defaults to --model if unset)
-      --args string             Optional JSON arguments payload
-      --caller-kind string      Caller kind: user, agent, or client (default "user")
-      --candidate string        Optional unsaved YAML/JSON candidate policy file
-      --connection string       MCP tool connection ID (tool plane)
-      --group strings           Verified caller group ID, repeatable
-      --group-provider string   User identity provider ID the group and user members belong to (see: aiplex identity user-providers list); default: the identity provider you are signed in with
-  -h, --help                    help for explain
-      --label strings           Model labels as key=value, repeatable
-      --model string            Canonical model ID
-      --native-model string     Upstream native model name
-      --operation string        Operation ID
-      --plane string            Plane: model, tool, skill, agent, or memory (default "model")
-      --principal string        Caller principal ID
-      --protocol string         Wire protocol
-      --provider string         Provider ID
-      --skill string            Skill ID (skill plane)
-      --surface string          Model surface ID
-      --tool string             MCP tool name (tool plane)
+      --access-point string       Access point ID
+      --agent string              Agent ID (agent plane)
+      --alias string              Access point model alias (defaults to --model if unset)
+      --args string               Optional JSON arguments payload
+      --caller-kind string        Caller kind: user, agent, or client (default "user")
+      --candidate string          Optional unsaved YAML/JSON candidate policy file
+      --connection string         MCP tool connection ID (tool plane)
+      --group strings             Verified caller group ID, repeatable
+      --group-provider string     User identity provider ID the group and user members belong to (see: aiplex identity user-providers list); default: the identity provider you are signed in with
+  -h, --help                      help for explain
+      --label strings             Model labels as key=value, repeatable
+      --memory-action string      Memory operation, e.g. memory.get, memory.put, memory.list, memory.search, or memory.delete (memory plane)
+      --memory-key string         Memory entry key (memory plane)
+      --memory-namespace string   Memory namespace ID (memory plane)
+      --model string              Canonical model ID
+      --native-model string       Upstream native model name
+      --operation string          Operation ID
+      --plane string              Plane: model, tool, skill, agent, or memory (default "model")
+      --principal string          Caller principal ID
+      --protocol string           Wire protocol
+      --provider string           Provider ID
+      --skill string              Skill ID (skill plane)
+      --surface string            Model surface ID
+      --tool string               MCP tool name (tool plane)
 
 Global Flags:
       --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
@@ -412,27 +415,30 @@ Examples:
   aiplex policies test interns-no-opus -f draft.yaml --model claude-opus-4-6 --group interns
 
 Flags:
-      --access-point string     Access point ID
-      --agent string            Agent ID (agent plane)
-      --alias string            Access point model alias (defaults to --model if unset)
-      --args string             Optional JSON arguments payload
-      --caller-kind string      Caller kind: user, agent, or client (default "user")
-      --connection string       MCP tool connection ID (tool plane)
-  -f, --file string             Optional unsaved YAML/JSON policy file to evaluate instead of saved policy
-      --group strings           Verified caller group ID, repeatable
-      --group-provider string   User identity provider ID the group and user members belong to (see: aiplex identity user-providers list); default: the identity provider you are signed in with
-  -h, --help                    help for test
-      --label strings           Model labels as key=value, repeatable
-      --model string            Canonical model ID
-      --native-model string     Upstream native model name
-      --operation string        Operation ID
-      --plane string            Plane: model, tool, skill, agent, or memory (default "model")
-      --principal string        Caller principal ID
-      --protocol string         Wire protocol
-      --provider string         Provider ID
-      --skill string            Skill ID (skill plane)
-      --surface string          Model surface ID
-      --tool string             MCP tool name (tool plane)
+      --access-point string       Access point ID
+      --agent string              Agent ID (agent plane)
+      --alias string              Access point model alias (defaults to --model if unset)
+      --args string               Optional JSON arguments payload
+      --caller-kind string        Caller kind: user, agent, or client (default "user")
+      --connection string         MCP tool connection ID (tool plane)
+  -f, --file string               Optional unsaved YAML/JSON policy file to evaluate instead of saved policy
+      --group strings             Verified caller group ID, repeatable
+      --group-provider string     User identity provider ID the group and user members belong to (see: aiplex identity user-providers list); default: the identity provider you are signed in with
+  -h, --help                      help for test
+      --label strings             Model labels as key=value, repeatable
+      --memory-action string      Memory operation, e.g. memory.get, memory.put, memory.list, memory.search, or memory.delete (memory plane)
+      --memory-key string         Memory entry key (memory plane)
+      --memory-namespace string   Memory namespace ID (memory plane)
+      --model string              Canonical model ID
+      --native-model string       Upstream native model name
+      --operation string          Operation ID
+      --plane string              Plane: model, tool, skill, agent, or memory (default "model")
+      --principal string          Caller principal ID
+      --protocol string           Wire protocol
+      --provider string           Provider ID
+      --skill string              Skill ID (skill plane)
+      --surface string            Model surface ID
+      --tool string               MCP tool name (tool plane)
 
 Global Flags:
       --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
