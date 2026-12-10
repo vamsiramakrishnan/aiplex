@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -22,11 +23,13 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/pkg/accesspolicy"
 	"github.com/vamsiramakrishnan/aiplex/pkg/budgets"
+	"github.com/vamsiramakrishnan/aiplex/pkg/capability"
 	"github.com/vamsiramakrishnan/aiplex/pkg/contracts"
 	"github.com/vamsiramakrishnan/aiplex/pkg/egresscallout"
 	"github.com/vamsiramakrishnan/aiplex/pkg/errorcode"
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 	"github.com/vamsiramakrishnan/aiplex/pkg/hooks"
+	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/sharing"
@@ -264,6 +267,15 @@ func (h *EgressCalloutHandler) Evaluate(w http.ResponseWriter, r *http.Request) 
 		egressError(w, reqCtxReq, status, code, msg)
 		return
 	}
+	if resp.Decision == egresscallout.DecisionDeny && resp.Code != "" {
+		errorcode.Set(w.Header(), resp.Code)
+	}
+	if resp.ElevationID != "" {
+		w.Header().Set(elevationHeaderID, resp.ElevationID)
+	}
+	if resp.WWWAuthenticate != "" {
+		w.Header().Set("WWW-Authenticate", resp.WWWAuthenticate)
+	}
 	JSON(w, http.StatusOK, resp)
 }
 
@@ -317,6 +329,9 @@ func (h *EgressCalloutHandler) Settle(w http.ResponseWriter, r *http.Request) {
 		}
 		egressError(w, reqCtxReq, status, code, msg)
 		return
+	}
+	if resp.Decision == egresscallout.DecisionDeny && resp.Code != "" {
+		errorcode.Set(w.Header(), resp.Code)
 	}
 	JSON(w, http.StatusOK, resp)
 }
@@ -410,6 +425,9 @@ func (h *EgressCalloutHandler) evaluatePolicy(ctx context.Context, id egresscall
 	dec := accesspolicy.EvaluateCompiledStack(ctx, compiled, in)
 	auditRules := formatEgressAuditRules(dec.AuditHits)
 	if !dec.Allowed {
+		if dec.Decision == accesspolicy.DecisionRequireApproval {
+			return h.evaluateEgressStepUp(ctx, state, id, target, req, apID, surfaceID, modelAlias, dec, auditRules)
+		}
 		if dec.Class == accesspolicy.ClassEvalError {
 			msg := "access policy evaluation unavailable"
 			if dec.Reason == accesspolicy.ReasonGroupsUnknown {
@@ -448,6 +466,89 @@ func (h *EgressCalloutHandler) evaluatePolicy(ctx context.Context, id egresscall
 		AuditPolicyRules: auditRules,
 		SurfaceID:        surfaceID,
 	}, nil
+}
+
+func (h *EgressCalloutHandler) evaluateEgressStepUp(
+	ctx context.Context,
+	state *egressExchangeState,
+	id egresscallout.Identity,
+	target egresscallout.ExtractedTarget,
+	req egresscallout.EvaluateRequest,
+	apID, surfaceID, modelAlias string,
+	dec accesspolicy.StackDecision,
+	auditRules []string,
+) (egresscallout.PolicyOutcome, error) {
+	if state == nil || state.r == nil {
+		return egresscallout.PolicyOutcome{}, &execution.StatusError{
+			Status:  http.StatusServiceUnavailable,
+			Code:    "APPROVAL_UNAVAILABLE",
+			Message: "HTTP request context required for step-up approval",
+		}
+	}
+	resID := surfaceID
+	if resID == "" {
+		resID = target.Provider
+	}
+	if resID == "" {
+		resID = "egress"
+	}
+	canonURI := capability.ForModel(id.TenantID, resID).WithSubresource(target.Model).String()
+	argsBytes := marshalModelApprovalArgs(surfaceID, target.Model, target.Operation, modelAlias, req.Body)
+	reqForElev := state.r
+	if apID != "" && accessPointCallFrom(reqForElev.Context()) == nil {
+		reqForElev = reqForElev.WithContext(withAccessPointCall(reqForElev.Context(), &accessPointCall{ID: apID}))
+	}
+	approvedID, ch, stepErr := h.Connected.resolveStepUpApproval(
+		ctx,
+		reqForElev,
+		id.TenantID,
+		accesspolicy.PlaneModel,
+		resID,
+		target.Operation,
+		canonURI,
+		argsBytes,
+		dec,
+		nil,
+	)
+	if stepErr == nil {
+		return egresscallout.PolicyOutcome{
+			Allowed:          true,
+			ApprovalID:       approvedID,
+			PolicyID:         dec.PolicyID,
+			PolicyRule:       dec.RuleID,
+			AuditPolicyRules: auditRules,
+			SurfaceID:        surfaceID,
+		}, nil
+	}
+	if ch != nil {
+		return egresscallout.PolicyOutcome{
+			Allowed:          false,
+			Code:             "APPROVAL_REQUIRED",
+			Message:          ch.Message,
+			PolicyID:         dec.PolicyID,
+			PolicyRule:       dec.RuleID,
+			AuditPolicyRules: auditRules,
+			SurfaceID:        surfaceID,
+			ElevationID:      ch.ElevationID,
+			WWWAuthenticate:  ch.WWWAuthenticate,
+		}, nil
+	}
+	var statusErr *execution.StatusError
+	if errors.As(stepErr, &statusErr) && statusErr != nil {
+		if statusErr.Status >= http.StatusInternalServerError || statusErr.Status == http.StatusUnauthorized {
+			return egresscallout.PolicyOutcome{}, statusErr
+		}
+		return egresscallout.PolicyOutcome{
+			Allowed:          false,
+			Code:             statusErr.Code,
+			Message:          statusErr.Message,
+			PolicyID:         dec.PolicyID,
+			PolicyRule:       dec.RuleID,
+			AuditPolicyRules: auditRules,
+			SurfaceID:        surfaceID,
+		}, nil
+	}
+	return egresscallout.PolicyOutcome{}, stepErr
 }
 
 func (h *EgressCalloutHandler) evaluateAccessPointPolicy(ctx context.Context, id egresscallout.Identity, target egresscallout.ExtractedTarget, _ egresscallout.EvaluateRequest, apID string, state *egressExchangeState) (accesspolicy.AccessPoint, string, string, string, *egresscallout.PolicyOutcome, error) {
@@ -724,6 +825,22 @@ func (h *EgressCalloutHandler) evaluateRequestHooks(ctx context.Context, id egre
 	if decision == "" {
 		decision = usageledger.HookAllow
 	}
+	if decision == hooks.Transform {
+		trimmed := bytes.TrimSpace(out.Body)
+		if len(trimmed) == 0 || modelapi.ValidateJSON(trimmed) != nil {
+			return egresscallout.HookOutcome{
+				Allowed:  false,
+				Decision: usageledger.HookDeny,
+				Code:     "HOOK_TRANSFORM_INVALID",
+				Message:  "request content hook transform returned invalid or empty JSON body",
+			}, nil
+		}
+		return egresscallout.HookOutcome{
+			Allowed:         true,
+			Decision:        hooks.Transform,
+			TransformedBody: json.RawMessage(bytes.Clone(trimmed)),
+		}, nil
+	}
 	return egresscallout.HookOutcome{
 		Allowed:  true,
 		Decision: decision,
@@ -746,19 +863,13 @@ func (h *EgressCalloutHandler) evaluateResponseHooks(ctx context.Context, res eg
 	if len(resolved.Hooks) == 0 || !resolved.HasPhase(hooks.PhaseResponse) {
 		return egresscallout.HookOutcome{Allowed: true}, nil
 	}
+	rawResp := req.RawResponseBytes()
+	mediaType := egressResponseMediaType(req)
 	format := egressHookFormat(res.Target)
 	var content *hooks.Content
 	var extractErr error
-	if format != "" && len(req.ResponseBody) > 0 {
-		mediaType := "application/json"
-		if req.ResponseContentType != "" {
-			if parsed, _, perr := mime.ParseMediaType(req.ResponseContentType); perr == nil && parsed != "" {
-				mediaType = parsed
-			} else {
-				mediaType = req.ResponseContentType
-			}
-		}
-		content, extractErr = hooks.ExtractResponse(format, mediaType, req.ResponseBody)
+	if format != "" && len(rawResp) > 0 {
+		content, extractErr = hooks.ExtractResponse(format, mediaType, rawResp)
 		if extractErr != nil {
 			content = nil
 		}
@@ -779,6 +890,23 @@ func (h *EgressCalloutHandler) evaluateResponseHooks(ctx context.Context, res eg
 		state.respHookResults = append(state.respHookResults, out.Results...)
 		state.respUninspected += out.Uninspected
 	}
+	return egressResponseHookOutcome(mediaType, out)
+}
+
+func egressResponseMediaType(req egresscallout.SettleRequest) string {
+	if req.ResponseContentType != "" {
+		if parsed, _, perr := mime.ParseMediaType(req.ResponseContentType); perr == nil && parsed != "" {
+			return parsed
+		}
+		return req.ResponseContentType
+	}
+	if req.ResponseText != "" {
+		return "text/event-stream"
+	}
+	return "application/json"
+}
+
+func egressResponseHookOutcome(mediaType string, out hooks.Outcome) (egresscallout.HookOutcome, error) {
 	if out.Code == hooks.CodeUnavailable {
 		return egresscallout.HookOutcome{
 			Allowed:  false,
@@ -787,11 +915,50 @@ func (h *EgressCalloutHandler) evaluateResponseHooks(ctx context.Context, res eg
 			Message:  out.Message,
 		}, errors.New(out.Message)
 	}
+	if out.Refused() {
+		return egresscallout.HookOutcome{
+			Allowed:  false,
+			Decision: out.Action,
+			Code:     out.Code,
+			Message:  out.Message,
+		}, nil
+	}
+	if out.Action != hooks.Transform {
+		return egresscallout.HookOutcome{
+			Allowed:  true,
+			Decision: out.Action,
+			Code:     out.Code,
+			Message:  out.Message,
+		}, nil
+	}
+	if len(out.Body) == 0 {
+		return egresscallout.HookOutcome{
+			Allowed:  false,
+			Decision: usageledger.HookDeny,
+			Code:     "HOOK_TRANSFORM_INVALID",
+			Message:  "response content hook transform returned empty body",
+		}, nil
+	}
+	if strings.EqualFold(mediaType, "text/event-stream") {
+		return egresscallout.HookOutcome{
+			Allowed:         true,
+			Decision:        hooks.Transform,
+			TransformedText: string(out.Body),
+		}, nil
+	}
+	trimmed := bytes.TrimSpace(out.Body)
+	if len(trimmed) == 0 || modelapi.ValidateJSON(trimmed) != nil {
+		return egresscallout.HookOutcome{
+			Allowed:  false,
+			Decision: usageledger.HookDeny,
+			Code:     "HOOK_TRANSFORM_INVALID",
+			Message:  "response content hook transform returned invalid JSON body",
+		}, nil
+	}
 	return egresscallout.HookOutcome{
-		Allowed:  !out.Refused(),
-		Decision: out.Action,
-		Code:     out.Code,
-		Message:  out.Message,
+		Allowed:         true,
+		Decision:        hooks.Transform,
+		TransformedBody: json.RawMessage(bytes.Clone(trimmed)),
 	}, nil
 }
 
@@ -1250,6 +1417,7 @@ func (h *EgressCalloutHandler) recordLedger(ctx context.Context, res egresscallo
 		Hooks:            hookSummary,
 		PolicyID:         res.PolicyID,
 		PolicyRule:       res.PolicyRule,
+		ApprovalID:       res.ApprovalID,
 		AuditPolicyRules: append([]string(nil), res.AuditPolicyRules...),
 	}
 

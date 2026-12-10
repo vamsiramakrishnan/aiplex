@@ -6,7 +6,7 @@ This directory contains a zero-secret Manifest V3 companion extension scaffold f
 
 - `manifest.json` — Manifest V3 extension descriptor requesting minimal permissions (`storage`, `identity`), host permission scoped to `https://antigravity.google/*`, optional runtime hosts, and `storage.managed_schema`.
 - `managed_schema.json` — Chrome/Edge managed storage schema matching `pkg/mdm/browser.go` (`aiplex_base_url`, `access_point_id`, `egress_callout_url`, `mode`, `allowed_workspace_domains`).
-- `policy_bridge.js` — Service worker reading `chrome.storage.managed` and exposing fail-closed `evaluateEgressCall` and `checkHealth` helpers targeting `<egress_callout_url>/evaluate` with a caller-supplied runtime OIDC bearer token. Never stores, logs, or fabricates credentials.
+- `policy_bridge.js` — Service worker reading `chrome.storage.managed` and exposing fail-closed `evaluateEgressCall` (`/api/v1/egress/evaluate` using canonical `EvaluateRequest` with transformed body and RFC 9470 step-up challenge propagation), `settleEgressCall` (`/api/v1/egress/settle` with JSON or SSE `response_text`), and `checkHealth` (`/readyz`) helpers using a caller-supplied runtime OIDC bearer token. Never stores, logs, or fabricates credentials.
 
 ## Enterprise MDM Rollout
 

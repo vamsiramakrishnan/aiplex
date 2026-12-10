@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"mime"
 	"net/http"
 	"net/netip"
 	"regexp"
@@ -2004,16 +2005,21 @@ type PolicyOutcome struct {
 	Message          string
 	PolicyID         string
 	PolicyRule       string
+	ApprovalID       string
+	ElevationID      string
+	WWWAuthenticate  string
 	AuditPolicyRules []string
 	SurfaceID        string
 }
 
 // HookOutcome is returned by request/response hook callbacks.
 type HookOutcome struct {
-	Allowed  bool
-	Decision string
-	Code     string
-	Message  string
+	Allowed         bool
+	Decision        string
+	Code            string
+	Message         string
+	TransformedBody json.RawMessage
+	TransformedText string
 }
 
 // QuotaReservation is returned by EngineOptions.QuotaReserver.
@@ -2149,8 +2155,9 @@ func (e *Engine) Evaluate(ctx context.Context, id Identity, req EvaluateRequest)
 	if resp := e.evaluatePolicyStep(ctx, id, target, norm, &res); resp != nil {
 		return resp.resp, resp.err
 	}
-	if resp := e.evaluateRequestHookStep(ctx, id, target, norm, &res); resp != nil {
-		return resp.resp, resp.err
+	transformedBody, hookDeny := e.evaluateRequestHookStep(ctx, id, target, norm, &res)
+	if hookDeny != nil {
+		return hookDeny.resp, hookDeny.err
 	}
 	if resp := e.evaluateQuotaStep(ctx, id, target, norm, &res); resp != nil {
 		return resp.resp, resp.err
@@ -2183,6 +2190,7 @@ func (e *Engine) Evaluate(ctx context.Context, id Identity, req EvaluateRequest)
 		ObservedModel:    target.Model,
 		ObservedProvider: target.Provider,
 		UsageUnknownHint: stored.UsageUnknownHint,
+		TransformedBody:  transformedBody,
 	}, nil
 }
 
@@ -2204,6 +2212,7 @@ func (e *Engine) evaluatePolicyStep(ctx context.Context, id Identity, target Ext
 	}
 	res.PolicyID = po.PolicyID
 	res.PolicyRule = po.PolicyRule
+	res.ApprovalID = po.ApprovalID
 	res.SurfaceID = po.SurfaceID
 	res.AuditPolicyRules = append([]string(nil), po.AuditPolicyRules...)
 	if !po.Allowed {
@@ -2220,18 +2229,19 @@ func (e *Engine) evaluatePolicyStep(ctx context.Context, id Identity, target Ext
 			PolicyID: po.PolicyID, PolicyRule: po.PolicyRule,
 			AuditPolicyRules: append([]string(nil), po.AuditPolicyRules...),
 			ObservedModel:    target.Model, ObservedProvider: target.Provider,
+			ElevationID: po.ElevationID, WWWAuthenticate: po.WWWAuthenticate,
 		}}
 	}
 	return nil
 }
 
-func (e *Engine) evaluateRequestHookStep(ctx context.Context, id Identity, target ExtractedTarget, norm EvaluateRequest, res *Reservation) *evaluateDenyResult {
+func (e *Engine) evaluateRequestHookStep(ctx context.Context, id Identity, target ExtractedTarget, norm EvaluateRequest, res *Reservation) (json.RawMessage, *evaluateDenyResult) {
 	if e.opts.RequestHookEvaluator == nil {
-		return nil
+		return nil, nil
 	}
 	ho, err := e.opts.RequestHookEvaluator(ctx, id, target, norm)
 	if err != nil {
-		return &evaluateDenyResult{resp: EvaluateResponse{
+		return nil, &evaluateDenyResult{resp: EvaluateResponse{
 			Decision: DecisionDeny, Code: "HOOK_UNAVAILABLE", Message: "request content hook evaluation failed",
 			PolicyID: res.PolicyID, PolicyRule: res.PolicyRule,
 			AuditPolicyRules: append([]string(nil), res.AuditPolicyRules...),
@@ -2248,14 +2258,27 @@ func (e *Engine) evaluateRequestHookStep(ctx context.Context, id Identity, targe
 		if msg == "" {
 			msg = "egress request refused by content hook"
 		}
-		return &evaluateDenyResult{resp: EvaluateResponse{
+		return nil, &evaluateDenyResult{resp: EvaluateResponse{
 			Decision: DecisionDeny, Code: code, Message: msg,
 			PolicyID: res.PolicyID, PolicyRule: res.PolicyRule,
 			AuditPolicyRules: append([]string(nil), res.AuditPolicyRules...),
 			HookDecision:     ho.Decision, ObservedModel: target.Model, ObservedProvider: target.Provider,
 		}}
 	}
-	return nil
+	if ho.Decision == "transform" {
+		trimmed := bytes.TrimSpace(ho.TransformedBody)
+		if len(trimmed) == 0 || modelapi.ValidateJSON(trimmed) != nil {
+			res.RequestHookDecision = "deny"
+			return nil, &evaluateDenyResult{resp: EvaluateResponse{
+				Decision: DecisionDeny, Code: "HOOK_TRANSFORM_INVALID", Message: "request content hook transform returned invalid or empty JSON body",
+				PolicyID: res.PolicyID, PolicyRule: res.PolicyRule,
+				AuditPolicyRules: append([]string(nil), res.AuditPolicyRules...),
+				HookDecision:     "deny", ObservedModel: target.Model, ObservedProvider: target.Provider,
+			}}
+		}
+		return json.RawMessage(bytes.Clone(trimmed)), nil
+	}
+	return nil, nil
 }
 
 func (e *Engine) evaluateQuotaStep(ctx context.Context, id Identity, target ExtractedTarget, norm EvaluateRequest, res *Reservation) *evaluateDenyResult {
@@ -2338,8 +2361,11 @@ func resolveSettleUsage(res Reservation, req SettleRequest) (*ObservedUsage, boo
 	hasRespBody := len(bytes.TrimSpace(req.ResponseBody)) > 0 && !bytes.Equal(bytes.TrimSpace(req.ResponseBody), []byte("null"))
 	var extracted *ObservedUsage
 	var hasExtracted bool
-	if hasRespBody {
+	switch {
+	case hasRespBody:
 		extracted, hasExtracted = ExtractUsageFromResponse(res.Target.WireFormat, req.ResponseBody)
+	case req.ResponseText != "" && isSSEResponse(req.ResponseContentType, req.ResponseText):
+		extracted, hasExtracted = extractUsageFromSSE(res.Target.WireFormat, []byte(req.ResponseText))
 	}
 	if req.ObservedUsage != nil && req.ObservedUsage.Known() && hasExtracted && usagesConflict(req.ObservedUsage, extracted) {
 		return nil, true, true
@@ -2357,6 +2383,80 @@ func resolveSettleUsage(res Reservation, req SettleRequest) (*ObservedUsage, boo
 		}
 	}
 	return usage, unknownExposure, false
+}
+
+func isSSEResponse(contentType, text string) bool {
+	if contentType != "" {
+		if mediaType, _, err := mime.ParseMediaType(contentType); err == nil && mediaType != "" {
+			return mediaType == "text/event-stream"
+		}
+		return strings.EqualFold(strings.TrimSpace(contentType), "text/event-stream")
+	}
+	return strings.Contains(text, "data:")
+}
+
+func extractUsageFromSSE(wireFormat string, raw []byte) (*ObservedUsage, bool) {
+	normalized := bytes.ReplaceAll(raw, []byte("\r\n"), []byte("\n"))
+	blocks := bytes.Split(normalized, []byte("\n\n"))
+	var merged *ObservedUsage
+	for _, block := range blocks {
+		dataPayload := extractSSEBlockData(block)
+		if len(dataPayload) == 0 || bytes.Equal(dataPayload, []byte("[DONE]")) {
+			continue
+		}
+		u, ok := ExtractUsageFromResponse(wireFormat, dataPayload)
+		if !ok || u == nil {
+			continue
+		}
+		merged = mergeLatestSSEUsage(merged, u)
+	}
+	if merged == nil || !merged.Known() {
+		return nil, false
+	}
+	return merged, true
+}
+
+func extractSSEBlockData(block []byte) []byte {
+	var dataLines [][]byte
+	for _, line := range bytes.Split(block, []byte("\n")) {
+		if !bytes.HasPrefix(line, []byte("data:")) {
+			continue
+		}
+		val := bytes.TrimPrefix(line, []byte("data:"))
+		if bytes.HasPrefix(val, []byte(" ")) {
+			val = val[1:]
+		}
+		dataLines = append(dataLines, val)
+	}
+	if len(dataLines) == 0 {
+		return nil
+	}
+	return bytes.TrimSpace(bytes.Join(dataLines, []byte("\n")))
+}
+
+func mergeLatestSSEUsage(dst, latest *ObservedUsage) *ObservedUsage {
+	if latest == nil {
+		return dst
+	}
+	if dst == nil {
+		return latest.Clone()
+	}
+	update := func(target **int64, next *int64) {
+		if next != nil {
+			v := *next
+			*target = &v
+		}
+	}
+	update(&dst.InputTokens, latest.InputTokens)
+	update(&dst.OutputTokens, latest.OutputTokens)
+	update(&dst.CachedTokens, latest.CachedTokens)
+	update(&dst.CacheWriteTokens, latest.CacheWriteTokens)
+	update(&dst.ThoughtTokens, latest.ThoughtTokens)
+	update(&dst.TotalTokens, latest.TotalTokens)
+	if !latest.UsageUnknown {
+		dst.UsageUnknown = false
+	}
+	return dst
 }
 
 func mergeObservedUsage(obs, ext *ObservedUsage, hasExtracted bool) *ObservedUsage {
@@ -2383,6 +2483,38 @@ func mergeObservedUsage(obs, ext *ObservedUsage, hasExtracted bool) *ObservedUsa
 		merged.UsageUnknown = ext.UsageUnknown
 	}
 	return merged
+}
+
+type settleHookState struct {
+	decision        string
+	denied          bool
+	code            string
+	message         string
+	transformedBody json.RawMessage
+	transformedText string
+}
+
+func buildSettleSuccessResponse(res Reservation, sh settleHookState, unknownExposure bool) SettleResponse {
+	if sh.denied {
+		return SettleResponse{
+			Settled:         true,
+			Decision:        DecisionDeny,
+			LedgerRecordID:  res.LedgerRecordID,
+			HookDecision:    sh.decision,
+			UnknownExposure: unknownExposure,
+			Code:            sh.code,
+			Message:         sh.message,
+		}
+	}
+	return SettleResponse{
+		Settled:         true,
+		Decision:        DecisionAllow,
+		LedgerRecordID:  res.LedgerRecordID,
+		HookDecision:    sh.decision,
+		UnknownExposure: unknownExposure,
+		TransformedBody: sh.transformedBody,
+		TransformedText: sh.transformedText,
+	}
 }
 
 func (e *Engine) settleWithLease(ctx context.Context, leaseBackend SettleLeaseBackend, id Identity, req SettleRequest) (SettleResponse, error) {
@@ -2413,7 +2545,7 @@ func (e *Engine) settleWithLease(ctx context.Context, leaseBackend SettleLeaseBa
 		}, fmt.Errorf("%w: observed_usage conflicts with response_body usage", ErrInvalidRequest)
 	}
 
-	hookDecision, resp, err := e.executeSettleCallbacks(ctx, &res, req, usage, unknownExposure)
+	sh, resp, err := e.executeSettleCallbacks(ctx, &res, req, usage, unknownExposure)
 	if err != nil {
 		e.abortSettleLease(ctx, leaseBackend, req.ReservationID, id.TenantID, id.PrincipalID, leaseToken, res)
 		return resp, err
@@ -2424,12 +2556,7 @@ func (e *Engine) settleWithLease(ctx context.Context, leaseBackend SettleLeaseBa
 		return settleBackendError(err)
 	}
 
-	return SettleResponse{
-		Settled:         true,
-		LedgerRecordID:  res.LedgerRecordID,
-		HookDecision:    hookDecision,
-		UnknownExposure: unknownExposure,
-	}, nil
+	return buildSettleSuccessResponse(res, sh, unknownExposure), nil
 }
 
 func (e *Engine) settleDirect(ctx context.Context, id Identity, req SettleRequest) (SettleResponse, error) {
@@ -2456,38 +2583,87 @@ func (e *Engine) settleDirect(ctx context.Context, id Identity, req SettleReques
 			Message:         "observed_usage conflicts with response_body usage",
 		}, fmt.Errorf("%w: observed_usage conflicts with response_body usage", ErrInvalidRequest)
 	}
-	hookDecision, resp, err := e.executeSettleCallbacks(ctx, &res, req, usage, unknownExposure)
+	sh, resp, err := e.executeSettleCallbacks(ctx, &res, req, usage, unknownExposure)
 	if err != nil {
 		return resp, err
 	}
-	return SettleResponse{
-		Settled:         true,
-		LedgerRecordID:  res.LedgerRecordID,
-		HookDecision:    hookDecision,
-		UnknownExposure: unknownExposure,
-	}, nil
+	return buildSettleSuccessResponse(res, sh, unknownExposure), nil
 }
 
-func (e *Engine) executeSettleCallbacks(ctx context.Context, res *Reservation, req SettleRequest, usage *ObservedUsage, unknownExposure bool) (string, SettleResponse, error) {
+func (e *Engine) evaluateSettleResponseHook(ctx context.Context, res *Reservation, req SettleRequest) settleHookState {
 	hookDecision := res.ResponseHookDecision
 	if hookDecision == "" {
 		hookDecision = res.RequestHookDecision
 	}
-	if e.opts.ResponseHookEvaluator != nil && (res.ResponseHookDecision == "" || res.ResponseHookDecision == "error") {
-		ho, herr := e.opts.ResponseHookEvaluator(ctx, *res, req)
-		if herr != nil {
-			hookDecision = "error"
-		} else if ho.Decision != "" {
-			hookDecision = ho.Decision
-		}
-		res.ResponseHookDecision = hookDecision
+	sh := settleHookState{decision: hookDecision}
+	if res.ResponseHookDecision == "deny" {
+		sh.denied = true
+		sh.code = "HOOK_DENIED"
+		sh.message = "egress response refused by content hook"
 	}
+	if e.opts.ResponseHookEvaluator == nil || (res.ResponseHookDecision != "" && res.ResponseHookDecision != "error") {
+		return sh
+	}
+	ho, herr := e.opts.ResponseHookEvaluator(ctx, *res, req)
+	if herr != nil {
+		res.ResponseHookDecision = "error"
+		sh.decision = "error"
+		sh.denied = true
+		sh.code = ho.Code
+		if sh.code == "" {
+			sh.code = "HOOK_UNAVAILABLE"
+		}
+		sh.message = ho.Message
+		if sh.message == "" {
+			sh.message = "response content hook evaluation failed"
+		}
+		return sh
+	}
+	if ho.Decision != "" {
+		hookDecision = ho.Decision
+	}
+	sh.decision = hookDecision
+	res.ResponseHookDecision = hookDecision
+	if !ho.Allowed {
+		sh.denied = true
+		sh.code = ho.Code
+		if sh.code == "" {
+			sh.code = "HOOK_DENIED"
+		}
+		sh.message = ho.Message
+		if sh.message == "" {
+			sh.message = "egress response refused by content hook"
+		}
+		return sh
+	}
+	if hookDecision == "transform" {
+		trimmed := bytes.TrimSpace(ho.TransformedBody)
+		hasBody := len(trimmed) > 0
+		hasText := ho.TransformedText != ""
+		if (!hasBody && !hasText) || (hasBody && modelapi.ValidateJSON(trimmed) != nil) {
+			sh.denied = true
+			sh.decision = "deny"
+			res.ResponseHookDecision = "deny"
+			sh.code = "HOOK_TRANSFORM_INVALID"
+			sh.message = "response content hook transform returned invalid or empty body"
+			return sh
+		}
+		if hasBody {
+			sh.transformedBody = json.RawMessage(bytes.Clone(trimmed))
+		}
+		sh.transformedText = ho.TransformedText
+	}
+	return sh
+}
+
+func (e *Engine) executeSettleCallbacks(ctx context.Context, res *Reservation, req SettleRequest, usage *ObservedUsage, unknownExposure bool) (settleHookState, SettleResponse, error) {
+	sh := e.evaluateSettleResponseHook(ctx, res, req)
 
 	if e.opts.QuotaSettler != nil && !res.QuotaSettled {
 		if err := e.opts.QuotaSettler(ctx, *res, req, usage, unknownExposure); err != nil {
-			return hookDecision, SettleResponse{
+			return sh, SettleResponse{
 				Settled:         false,
-				HookDecision:    hookDecision,
+				HookDecision:    sh.decision,
 				UnknownExposure: unknownExposure,
 				Code:            "QUOTA_SETTLE_FAILED",
 				Message:         err.Error(),
@@ -2499,9 +2675,9 @@ func (e *Engine) executeSettleCallbacks(ctx context.Context, res *Reservation, r
 	if e.opts.LedgerRecorder != nil && res.LedgerRecordID == "" {
 		ledgerID, err := e.opts.LedgerRecorder(ctx, *res, req, usage, unknownExposure)
 		if err != nil {
-			return hookDecision, SettleResponse{
+			return sh, SettleResponse{
 				Settled:         false,
-				HookDecision:    hookDecision,
+				HookDecision:    sh.decision,
 				UnknownExposure: unknownExposure,
 				Code:            "LEDGER_WRITE_FAILED",
 				Message:         err.Error(),
@@ -2509,7 +2685,7 @@ func (e *Engine) executeSettleCallbacks(ctx context.Context, res *Reservation, r
 		}
 		res.LedgerRecordID = ledgerID
 	}
-	return hookDecision, SettleResponse{}, nil
+	return sh, SettleResponse{}, nil
 }
 
 func (e *Engine) abortSettleLease(ctx context.Context, leaseBackend SettleLeaseBackend, id, tenant, principal, leaseToken string, progress Reservation) {

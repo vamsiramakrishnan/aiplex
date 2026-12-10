@@ -18,6 +18,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/alerts"
 	"github.com/vamsiramakrishnan/aiplex/pkg/budgets"
 	"github.com/vamsiramakrishnan/aiplex/pkg/egresscallout"
+	"github.com/vamsiramakrishnan/aiplex/pkg/elevation"
 	"github.com/vamsiramakrishnan/aiplex/pkg/errorcode"
 	"github.com/vamsiramakrishnan/aiplex/pkg/hooks"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
@@ -558,8 +559,8 @@ func TestEgressCalloutSurfaceMetadataResponseHooksTokenQuotaAndAlerts(t *testing
 	if err := json.Unmarshal(wSettle.Body.Bytes(), &sr); err != nil {
 		t.Fatal(err)
 	}
-	if wSettle.Code != http.StatusOK || !sr.Settled || sr.HookDecision != hooks.Transform {
-		t.Fatalf("expected transform from surface-scoped response hook + vendor+json content-type, got %d %+v", wSettle.Code, sr)
+	if wSettle.Code != http.StatusOK || !sr.Settled || sr.HookDecision != hooks.Transform || !strings.Contains(string(sr.TransformedBody), "[SECRET_TOK]") || strings.Contains(string(sr.TransformedBody), "SECRET_42") {
+		t.Fatalf("expected redacted transformed_body from surface-scoped response hook + vendor+json content-type, got %d %+v transformed=%s", wSettle.Code, sr, string(sr.TransformedBody))
 	}
 
 	// Verify tokens quota consumed 150 tokens (not 0!).
@@ -592,8 +593,8 @@ func TestEgressCalloutSurfaceMetadataResponseHooksTokenQuotaAndAlerts(t *testing
 	}`, allow2.ReservationID))
 	var sr2 egresscallout.SettleResponse
 	_ = json.Unmarshal(wSettle2.Body.Bytes(), &sr2)
-	if wSettle2.Code != http.StatusOK || sr2.HookDecision != hooks.Deny {
-		t.Fatalf("expected text/plain response_content_type to trigger OnUninspectable=deny, got %d %+v", wSettle2.Code, sr2)
+	if wSettle2.Code != http.StatusOK || !sr2.Settled || sr2.Decision != egresscallout.DecisionDeny || sr2.HookDecision != hooks.Deny || sr2.Code == "" || wSettle2.Header().Get(errorcode.Header) == "" {
+		t.Fatalf("expected settled=true decision=deny HookDecision=deny + error code/header, got %d hdr=%q %+v", wSettle2.Code, wSettle2.Header().Get(errorcode.Header), sr2)
 	}
 
 	// 4. Error responses from Settle include X-Aiplex-Error-Code and RequestID.
@@ -604,5 +605,207 @@ func TestEgressCalloutSurfaceMetadataResponseHooksTokenQuotaAndAlerts(t *testing
 	var missErr models.APIError
 	if err := json.Unmarshal(wMiss.Body.Bytes(), &missErr); err != nil || missErr.RequestID != "req-egress-1" || missErr.Code != "RESERVATION_NOT_FOUND" {
 		t.Fatalf("missing reservation APIError = %+v err=%v", missErr, err)
+	}
+}
+
+func TestEgressCalloutTransformDenialSSEAndStepUpApproval(t *testing.T) {
+	f := newEgressAPIFixture(t, true)
+	sink := &egressCaptureSink{}
+	f.h.Alerts = sink
+	elevStore := elevation.NewStore(f.store, elevation.WithRequestTTL(5*time.Minute))
+	f.h.Elevations = elevStore
+	elevH := NewElevationHandler(elevStore, func(*http.Request) (string, error) { return "tenant", nil }, sink, "https://aiplex.example.com", false)
+	elevH.Now = f.h.now
+
+	// Wire approvals control-plane routes onto a dedicated router sharing f.h + f.eh.
+	r := chi.NewRouter()
+	r.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			ctx := context.WithValue(req.Context(), keyRequestID, "req-egress-stepup")
+			if req.Header.Get("X-Test-Reviewer") == "true" {
+				rev := apUser("reviewer", "security-approvers")
+				acc := &models.ResolvedAccess{Identity: *rev, Roles: []models.IAMRole{models.RoleAdmin}}
+				ctx = context.WithValue(ctx, keyWIFIdentity, rev)
+				ctx = context.WithValue(ctx, keyWIFAccess, acc)
+			} else if f.identity != nil {
+				ctx = context.WithValue(ctx, keyWIFIdentity, f.identity)
+				ctx = context.WithValue(ctx, keyWIFAccess, f.access)
+			}
+			next.ServeHTTP(w, req.WithContext(ctx))
+		})
+	})
+	r.Route("/api/v1", func(r chi.Router) {
+		f.eh.MountAPI(r)
+		elevH.Mount(r)
+	})
+
+	callAPI := func(method, path, body string, headers ...string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		for i := 0; i+1 < len(headers); i += 2 {
+			req.Header.Set(headers[i], headers[i+1])
+		}
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w
+	}
+
+	// Hooks policy: mask REQSECRET on request, mask RESPSECRET on response, deny BADRESP on response.
+	f.put(hooks.Kind, "egress-redact-and-deny", hooks.Policy{
+		ID:     "egress-redact-and-deny",
+		Scope:  hooks.Scope{Kind: hooks.ScopeTenant},
+		Planes: []string{hooks.PlaneModels},
+		Hooks: []hooks.Hook{
+			{
+				ID:     "req-mask",
+				Type:   hooks.TypeRedact,
+				Phases: []string{hooks.PhaseRequest},
+				Redact: &hooks.RedactConfig{
+					Rules: []hooks.RedactRule{{ID: "req-secret", Pattern: `REQSECRET_[0-9]+`, Action: hooks.ActionMask}},
+				},
+			},
+			{
+				ID:     "resp-mask-and-deny",
+				Type:   hooks.TypeRedact,
+				Phases: []string{hooks.PhaseResponse},
+				Redact: &hooks.RedactConfig{
+					Rules: []hooks.RedactRule{
+						{ID: "resp-secret", Pattern: `RESPSECRET_[0-9]+`, Action: hooks.ActionMask},
+						{ID: "resp-bad", Pattern: `BADRESP`, Action: hooks.ActionDeny},
+					},
+				},
+			},
+		},
+	})
+
+	// Seed a tokens budget for engineering so quota hold/settle/release is verified end-to-end.
+	f.put(BudgetKind, "egress-tok-cap", budgets.Budget{
+		ID:      "egress-tok-cap",
+		Limit:   budgets.Limit{Unit: budgets.UnitTokens, Amount: "1000"},
+		Window:  budgets.Window{Kind: budgets.WindowCalendar, Unit: "month", TimeZone: "UTC"},
+		Members: budgets.Members{Groups: []quotaplex.GroupRef{{Source: auth.MembershipSource(apIssuer, "people"), ID: "engineering"}}},
+	})
+	f.h.budgetCache().Invalidate("tenant")
+
+	// Access policy: gpt-4o requires approval (max_uses=1).
+	putAccessPolicy(t, f.store, accesspolicy.Policy{
+		ID:            "egress-stepup-policy",
+		Scope:         accesspolicy.Scope{Kind: accesspolicy.ScopeTenant},
+		Planes:        []string{accesspolicy.PlaneModel},
+		Mode:          accesspolicy.ModeEnforce,
+		DefaultEffect: accesspolicy.EffectAllow,
+		Rules: []accesspolicy.Rule{{
+			ID:       "approve-gpt4o",
+			Planes:   []string{accesspolicy.PlaneModel},
+			Effect:   accesspolicy.EffectRequireApproval,
+			Subjects: accesspolicy.SubjectSpec{Any: true},
+			Targets:  accesspolicy.TargetSpec{Models: []string{"gpt-4o"}},
+			Approval: &accesspolicy.ApprovalSpec{
+				TTLSeconds: 600,
+				MaxUses:    1,
+			},
+		}},
+	})
+
+	alice := apUser("alice", "engineering")
+	alice.VerifiedEvidence = &models.IdentityEvidence{
+		Issuer: apIssuer, PoolID: "people", Subject: "alice",
+		IssuedAt: apQuotaNow.Add(-time.Minute), ExpiresAt: apCredentialExpiry(),
+		LifetimeValid: true, GroupsPresent: true, GroupsValid: true, Groups: []string{"engineering"},
+	}
+	f.as(alice, apAllScopes...)
+
+	// 1. Evaluate gpt-4o -> decision=deny, code=APPROVAL_REQUIRED, elevation_id & WWW-Authenticate challenge.
+	evalBody := `{"proxy_id":"swp-1","destination_host":"api.openai.com","destination_path":"/v1/chat/completions","method":"POST","wire_format":"openai","body":{"model":"gpt-4o","messages":[{"role":"user","content":"send REQSECRET_123"}]}}`
+	wChall := callAPI(http.MethodPost, "/api/v1/egress/evaluate", evalBody)
+	if wChall.Code != http.StatusOK || wChall.Header().Get(errorcode.Header) != "APPROVAL_REQUIRED" || wChall.Header().Get("WWW-Authenticate") == "" {
+		t.Fatalf("expected 200 CHALLENGE with APPROVAL_REQUIRED + WWW-Authenticate headers, got %d code=%q www=%q body=%s",
+			wChall.Code, wChall.Header().Get(errorcode.Header), wChall.Header().Get("WWW-Authenticate"), wChall.Body.String())
+	}
+	var challMap map[string]any
+	_ = json.Unmarshal(wChall.Body.Bytes(), &challMap)
+	elevID, _ := challMap["elevation_id"].(string)
+	if elevID == "" {
+		t.Fatalf("expected non-empty elevation_id in evaluate response: %s", wChall.Body.String())
+	}
+
+	// Reviewer approves elevation.
+	wApp := callAPI(http.MethodPost, "/api/v1/approvals/"+elevID+"/approve", `{"reason":"ok"}`, "X-Test-Reviewer", "true")
+	if wApp.Code != http.StatusOK {
+		t.Fatalf("approve failed = %d body=%s", wApp.Code, wApp.Body.String())
+	}
+
+	// 2. Retry Evaluate with X-Aiplex-Elevation-Id -> allow + non-empty redacted transformed_body.
+	wAllow := callAPI(http.MethodPost, "/api/v1/egress/evaluate", evalBody, elevationHeaderID, elevID)
+	if wAllow.Code != http.StatusOK {
+		t.Fatalf("retry evaluate = %d body=%s", wAllow.Code, wAllow.Body.String())
+	}
+	var allowMap map[string]any
+	_ = json.Unmarshal(wAllow.Body.Bytes(), &allowMap)
+	if allowMap["decision"] != "allow" || allowMap["hook_decision"] != hooks.Transform {
+		t.Fatalf("expected allow + transform, got %s", wAllow.Body.String())
+	}
+	tbRaw, _ := json.Marshal(allowMap["transformed_body"])
+	if !strings.Contains(string(tbRaw), "[REQ_SECRET]") || strings.Contains(string(tbRaw), "REQSECRET_123") {
+		t.Fatalf("expected transformed_body to mask REQSECRET_123, got %s", string(tbRaw))
+	}
+
+	// Single-use grant cannot be replayed on a second request.
+	wReplay := callAPI(http.MethodPost, "/api/v1/egress/evaluate", evalBody, elevationHeaderID, elevID)
+	var replayMap map[string]any
+	_ = json.Unmarshal(wReplay.Body.Bytes(), &replayMap)
+	if replayMap["decision"] == "allow" {
+		t.Fatalf("single-use elevation grant unexpectedly replayed on second evaluate: %s", wReplay.Body.String())
+	}
+
+	// 3. Settle with raw SSE response_text -> usage extracted + response redacted in transformed_text + ApprovalID in ledger.
+	resID, _ := allowMap["reservation_id"].(string)
+	sseStream := "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"secret is RESPSECRET_77\"}}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5,\"total_tokens\":15}}\n\ndata: [DONE]\n\n"
+	settleSSE, _ := json.Marshal(map[string]any{
+		"reservation_id":        resID,
+		"http_status":           200,
+		"response_content_type": "text/event-stream",
+		"response_text":         sseStream,
+	})
+	wSettleSSE := callAPI(http.MethodPost, "/api/v1/egress/settle", string(settleSSE))
+	if wSettleSSE.Code != http.StatusOK {
+		t.Fatalf("settle SSE = %d body=%s", wSettleSSE.Code, wSettleSSE.Body.String())
+	}
+	var sseMap map[string]any
+	_ = json.Unmarshal(wSettleSSE.Body.Bytes(), &sseMap)
+	tt, _ := sseMap["transformed_text"].(string)
+	if sseMap["settled"] != true || sseMap["decision"] != "allow" || sseMap["hook_decision"] != hooks.Transform || !strings.Contains(tt, "[RESP_SECRET]") || strings.Contains(tt, "RESPSECRET_77") {
+		t.Fatalf("expected settled allow + redacted SSE transformed_text, got %s", wSettleSSE.Body.String())
+	}
+	recs := f.records()
+	if len(recs) == 0 || recs[len(recs)-1].ApprovalID != elevID || recs[len(recs)-1].Usage == nil || *recs[len(recs)-1].Usage.TotalTokens != 15 {
+		t.Fatalf("expected ledger ApprovalID=%s and SSE usage TotalTokens=15, got %+v", elevID, recs)
+	}
+
+	// 4. Response hook deny (BADRESP) settles quota/ledger (settled=true, Held=0) AND returns decision="deny" + error header!
+	evalSafe := `{"proxy_id":"swp-1","destination_host":"api.openai.com","destination_path":"/v1/chat/completions","method":"POST","wire_format":"openai","body":{"model":"gpt-4o-mini","messages":[{"role":"user","content":"hello"}]}}`
+	wAllow2 := callAPI(http.MethodPost, "/api/v1/egress/evaluate", evalSafe)
+	var allow2Map map[string]any
+	_ = json.Unmarshal(wAllow2.Body.Bytes(), &allow2Map)
+	res2ID, _ := allow2Map["reservation_id"].(string)
+
+	wDenySettle := callAPI(http.MethodPost, "/api/v1/egress/settle", fmt.Sprintf(`{
+		"reservation_id":%q,
+		"http_status":200,
+		"response_content_type":"application/json",
+		"response_body":{"choices":[{"message":{"role":"assistant","content":"contains BADRESP"}}]},
+		"observed_usage":{"input_tokens":5,"output_tokens":5,"total_tokens":10}
+	}`, res2ID))
+	var denySettleMap map[string]any
+	_ = json.Unmarshal(wDenySettle.Body.Bytes(), &denySettleMap)
+	if denySettleMap["settled"] != true || denySettleMap["decision"] != "deny" || denySettleMap["hook_decision"] != hooks.Deny || wDenySettle.Header().Get(errorcode.Header) == "" {
+		t.Fatalf("expected settled=true decision=deny hook_decision=deny + errorcode header, got code=%d hdr=%q body=%s",
+			wDenySettle.Code, wDenySettle.Header().Get(errorcode.Header), wDenySettle.Body.String())
+	}
+	bSpec, _ := f.store.Get(context.Background(), "tenant", BudgetKind, "egress-tok-cap")
+	tokBudget, _ := budgets.Decode("egress-tok-cap", bSpec.Spec)
+	draws, _ := tokBudget.Draws(0, "")
+	bal, bErr := f.h.Quota.Engines()["tenant"].DrawBalance(context.Background(), "tenant", draws[0], apQuotaNow)
+	if bErr != nil || bal.Consumed != 25 || bal.Held != 0 {
+		t.Fatalf("expected token budget Consumed=25 Held=0 after response-hook deny settle, got %+v err=%v", bal, bErr)
 	}
 }

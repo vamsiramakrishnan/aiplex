@@ -99,9 +99,12 @@ type EvaluateResponse struct {
 	HookDecision      string   `json:"hook_decision,omitempty"`
 	BudgetIDs         []string `json:"budget_ids,omitempty"`
 	RetryAfterSeconds int64    `json:"retry_after_seconds,omitempty"`
-	ObservedModel     string   `json:"observed_model,omitempty"`
-	ObservedProvider  string   `json:"observed_provider,omitempty"`
-	UsageUnknownHint  bool     `json:"usage_unknown_hint,omitempty"`
+	ObservedModel     string          `json:"observed_model,omitempty"`
+	ObservedProvider  string          `json:"observed_provider,omitempty"`
+	UsageUnknownHint  bool            `json:"usage_unknown_hint,omitempty"`
+	TransformedBody   json.RawMessage `json:"transformed_body,omitempty"`
+	ElevationID       string          `json:"elevation_id,omitempty"`
+	WWWAuthenticate   string          `json:"www_authenticate,omitempty"`
 }
 
 // ObservedUsage carries provider-normalized token counts with nil preserving
@@ -216,17 +219,34 @@ type SettleRequest struct {
 	LatencyMS           int64           `json:"latency_ms,omitempty"`
 	ResponseContentType string          `json:"response_content_type,omitempty"`
 	ResponseBody        json.RawMessage `json:"response_body,omitempty"`
+	ResponseText        string          `json:"response_text,omitempty"`
 	ObservedUsage       *ObservedUsage  `json:"observed_usage,omitempty"`
+}
+
+// RawResponseBytes returns response_body when present (and not JSON null),
+// or response_text bytes when non-empty.
+func (r SettleRequest) RawResponseBytes() []byte {
+	trimmedResp := bytes.TrimSpace(r.ResponseBody)
+	if len(trimmedResp) > 0 && !bytes.Equal(trimmedResp, []byte("null")) {
+		return r.ResponseBody
+	}
+	if r.ResponseText != "" {
+		return []byte(r.ResponseText)
+	}
+	return nil
 }
 
 // SettleResponse reports the settlement and usage ledger disposition.
 type SettleResponse struct {
-	Settled         bool   `json:"settled"`
-	LedgerRecordID  string `json:"ledger_record_id,omitempty"`
-	HookDecision    string `json:"hook_decision,omitempty"`
-	UnknownExposure bool   `json:"unknown_exposure,omitempty"`
-	Code            string `json:"code,omitempty"`
-	Message         string `json:"message,omitempty"`
+	Settled         bool            `json:"settled"`
+	Decision        string          `json:"decision,omitempty"`
+	LedgerRecordID  string          `json:"ledger_record_id,omitempty"`
+	HookDecision    string          `json:"hook_decision,omitempty"`
+	UnknownExposure bool            `json:"unknown_exposure,omitempty"`
+	Code            string          `json:"code,omitempty"`
+	Message         string          `json:"message,omitempty"`
+	TransformedBody json.RawMessage `json:"transformed_body,omitempty"`
+	TransformedText string          `json:"transformed_text,omitempty"`
 }
 
 // Reservation binds an admitted outbound request to verified caller identity
@@ -252,6 +272,7 @@ type Reservation struct {
 	BudgetIDs            []string        `json:"budget_ids,omitempty"`
 	PolicyID             string          `json:"policy_id,omitempty"`
 	PolicyRule           string          `json:"policy_rule,omitempty"`
+	ApprovalID           string          `json:"approval_id,omitempty"`
 	AuditPolicyRules     []string        `json:"audit_policy_rules,omitempty"`
 	RequestHookDecision  string          `json:"request_hook_decision,omitempty"`
 	UsageUnknownHint     bool            `json:"usage_unknown_hint,omitempty"`
@@ -383,10 +404,20 @@ func (r SettleRequest) Validate() error {
 		return fmt.Errorf("%w: response_body exceeds max %d bytes", ErrInvalidRequest, MaxBodyBytes)
 	}
 	trimmedResp := bytes.TrimSpace(r.ResponseBody)
-	if len(trimmedResp) > 0 && !bytes.Equal(trimmedResp, []byte("null")) {
+	hasRespBody := len(trimmedResp) > 0 && !bytes.Equal(trimmedResp, []byte("null"))
+	if hasRespBody {
 		if err := modelapi.ValidateJSON(trimmedResp); err != nil {
 			return fmt.Errorf("%w: invalid response_body JSON: %v", ErrInvalidRequest, err)
 		}
+	}
+	if len(r.ResponseText) > MaxBodyBytes {
+		return fmt.Errorf("%w: response_text exceeds max %d bytes", ErrInvalidRequest, MaxBodyBytes)
+	}
+	if r.ResponseText != "" && !utf8.ValidString(r.ResponseText) {
+		return fmt.Errorf("%w: response_text must be valid UTF-8", ErrInvalidRequest)
+	}
+	if hasRespBody && r.ResponseText != "" {
+		return fmt.Errorf("%w: response_body and response_text are mutually exclusive", ErrInvalidRequest)
 	}
 	if err := r.ObservedUsage.Validate(); err != nil {
 		return err
