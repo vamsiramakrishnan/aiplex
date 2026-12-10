@@ -16,11 +16,13 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/agentplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/alerts"
 	"github.com/vamsiramakrishnan/aiplex/pkg/marketplace"
+	"github.com/vamsiramakrishnan/aiplex/pkg/memplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/sharing"
 	"github.com/vamsiramakrishnan/aiplex/pkg/skillsplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/toolcredential"
+	"github.com/vamsiramakrishnan/aiplex/pkg/trust"
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 )
 
@@ -349,5 +351,340 @@ func TestAlertsBridge_MarketplacePolicyDenialSanitizesAndDelivers(t *testing.T) 
 	}
 	if ev.TenantID != "acme" || ev.Type != alerts.EventPolicyDenial || ev.Title != "Marketplace policy denial" || strings.ContainsAny(ev.Reason, "\r\n") {
 		t.Fatalf("unexpected sanitized alert payload: %+v", ev)
+	}
+}
+
+func decodeMarketplaceEntryIDs(t *testing.T, rec *httptest.ResponseRecorder) ([]string, map[string]marketplace.CatalogEntry) {
+	t.Helper()
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET marketplace returned %d: %s", rec.Code, rec.Body.String())
+	}
+	var page marketplace.CatalogPage
+	if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil {
+		t.Fatalf("decode marketplace page: %v (%s)", err, rec.Body.String())
+	}
+	ids := make([]string, 0, len(page.Entries))
+	byID := make(map[string]marketplace.CatalogEntry, len(page.Entries))
+	for _, entry := range page.Entries {
+		ids = append(ids, entry.ID)
+		byID[entry.ID] = entry
+	}
+	return ids, byID
+}
+
+func TestMarketplaceHandler_ToolPlanePolicyNameAndTrustFacts(t *testing.T) {
+	fx := newMarketplaceTestFixture(t)
+	ctx := context.Background()
+
+	aliceID := fx.setCaller("tenant-a", "alice", "", nil, []string{"eng"})
+	bobID := auth.CanonicalPrincipalID(apIssuer, "people", "bob")
+	adminCaller := sharing.Caller{TenantID: "tenant-a", PrincipalID: aliceID, CallerKind: CallerUser, IsAdmin: true}
+
+	seedTool := func(spec map[string]any) {
+		id := spec["id"].(string)
+		raw, _ := json.Marshal(spec)
+		if _, err := fx.store.Put(ctx, resources.Record{TenantID: "tenant-a", Kind: marketplace.KindToolConnection, ID: id, Spec: raw}, 0); err != nil {
+			t.Fatal(err)
+		}
+		aclRaw, _ := json.Marshal(map[string]any{
+			"tenant_id":     "tenant-a",
+			"connection_id": id,
+			"owner":         sharing.Owner{PrincipalID: bobID},
+			"visibility":    sharing.VisibilityTenant,
+		})
+		if _, err := fx.store.Put(ctx, resources.Record{TenantID: "tenant-a", Kind: marketplace.KindToolConnectionACL, ID: id, Spec: aclRaw}, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	seedTool(map[string]any{
+		"id":           "tool-safe",
+		"name":         "Safe Search Tools",
+		"resource_url": "https://safe.example",
+		"client":       map[string]any{"id": "c-safe"},
+		"execution":    map[string]any{"id": "tool-safe", "endpoint": "https://safe.example"},
+	})
+	seedTool(map[string]any{
+		"id":           "tool-restricted",
+		"resource_url": "https://restricted.example",
+		"client":       map[string]any{"id": "c-restricted"},
+		"execution":    map[string]any{"id": "tool-restricted", "endpoint": "https://restricted.example"},
+		"provenance":   map[string]any{"name": "Restricted Shell Tools", "version": "1.0.0"},
+	})
+	seedTool(map[string]any{
+		"id":           "tool-unverified",
+		"name":         "Unverified Search Tools",
+		"resource_url": "https://unverified.example",
+		"client":       map[string]any{"id": "c-unverified"},
+		"execution":    map[string]any{"id": "tool-unverified", "endpoint": "https://unverified.example"},
+	})
+
+	_, before := decodeMarketplaceEntryIDs(t, fx.doGet("/api/v1/marketplace?plane=tool"))
+	ts := fx.connected.trustService()
+	if _, err := ts.Attest(ctx, adminCaller, usageledger.PlaneMCP, "tool-safe", before["tool-safe"].LatestDigest, "audited"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ts.Attest(ctx, adminCaller, usageledger.PlaneMCP, "tool-restricted", before["tool-restricted"].LatestDigest, "audited"); err != nil {
+		t.Fatal(err)
+	}
+
+	pol := accesspolicy.Policy{
+		ID:     "tool-facts-policy",
+		Mode:   accesspolicy.ModeEnforce,
+		Planes: []string{accesspolicy.PlaneTool},
+		Scope:  accesspolicy.Scope{Kind: accesspolicy.ScopeTenant},
+		Rules: []accesspolicy.Rule{
+			{ID: "deny-restricted-name", Planes: []string{accesspolicy.PlaneTool}, Effect: accesspolicy.EffectDeny, When: `tool.name == "Restricted Shell Tools"`},
+			{ID: "deny-unverified", Planes: []string{accesspolicy.PlaneTool}, Effect: accesspolicy.EffectDeny, When: `trust.tier == "unverified" || trust.quarantined`},
+		},
+	}
+	polRaw, _ := json.Marshal(pol)
+	if _, err := fx.store.Put(ctx, resources.Record{TenantID: "tenant-a", Kind: accesspolicy.Kind, ID: pol.ID, Spec: polRaw}, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	ids, _ := decodeMarketplaceEntryIDs(t, fx.doGet("/api/v1/marketplace?plane=tool"))
+	if len(ids) != 1 || ids[0] != "tool-safe" {
+		t.Fatalf("expected only [tool-safe] after name+trust filtering, got %v", ids)
+	}
+
+	// Quarantine tool-safe and verify default catalog excludes it while policy filter sees trust.quarantined.
+	if _, err := ts.Quarantine(ctx, adminCaller, usageledger.PlaneMCP, "tool-safe", before["tool-safe"].LatestDigest, "incident"); err != nil {
+		t.Fatal(err)
+	}
+	idsAfterQuarantine, _ := decodeMarketplaceEntryIDs(t, fx.doGet("/api/v1/marketplace?plane=tool"))
+	if len(idsAfterQuarantine) != 0 {
+		t.Fatalf("expected quarantined tool-safe to be excluded from default catalog, got %v", idsAfterQuarantine)
+	}
+	compiled, cErr := fx.connected.compiledAccessPolicies(ctx, "tenant-a")
+	if cErr != nil {
+		t.Fatal(cErr)
+	}
+	policyFilter := fx.handler.buildCatalogPolicyFilter(
+		"tenant-a",
+		http.MethodGet,
+		"/api/v1/marketplace",
+		"req-quarantine-check",
+		sharing.Caller{TenantID: "tenant-a", PrincipalID: aliceID, CallerKind: CallerUser, Groups: []string{"eng"}, GroupsKnown: true},
+		accesspolicy.Caller{Principal: aliceID, Kind: "user", Groups: []string{"eng"}, GroupsKnown: true},
+		compiled,
+		time.Now().UTC(),
+	)
+	allowedQuarantined, fErr := policyFilter(ctx, marketplace.PlaneTool, "tool-safe", marketplace.KindToolConnection)
+	if fErr != nil {
+		t.Fatalf("unexpected policy filter error: %v", fErr)
+	}
+	if allowedQuarantined {
+		t.Fatalf("expected quarantined tool-safe to be denied by trust.quarantined policy rule")
+	}
+}
+
+func TestMarketplaceHandler_AgentConnectionPolicyNameOwnerVisibilityFacts(t *testing.T) {
+	fx := newMarketplaceTestFixture(t)
+	ctx := context.Background()
+
+	aliceID := fx.setCaller("tenant-a", "alice", "", nil, []string{"eng"})
+	bobID := auth.CanonicalPrincipalID(apIssuer, "people", "bob")
+	carolID := auth.CanonicalPrincipalID(apIssuer, "people", "carol")
+
+	seedConn := func(id, name string, specOwner sharing.Owner, specVis sharing.Visibility, aclOwner sharing.Owner, aclVis sharing.Visibility, writeACL bool) {
+		raw, _ := json.Marshal(map[string]any{
+			"id":           id,
+			"tenant_id":    "tenant-a",
+			"name":         name,
+			"provider":     "a2a",
+			"endpoint":     "https://a2a.example/" + id,
+			"resource_id":  id,
+			"identity_ref": "sec-" + id,
+			"owner":        specOwner,
+			"visibility":   specVis,
+		})
+		if _, err := fx.store.Put(ctx, resources.Record{TenantID: "tenant-a", Kind: agentplex.KindAgentConnection, ID: id, Spec: raw}, 0); err != nil {
+			t.Fatal(err)
+		}
+		if writeACL {
+			aclRaw, _ := json.Marshal(AgentConnectionACL{
+				ConnectionID: id,
+				TenantID:     "tenant-a",
+				Owner:        aclOwner,
+				Visibility:   aclVis,
+			})
+			if _, err := fx.store.Put(ctx, resources.Record{TenantID: "tenant-a", Kind: marketplace.KindAgentConnectionACL, ID: id, Spec: aclRaw}, 0); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	seedConn("conn-blocked-name", "Blocked Connection", sharing.Owner{PrincipalID: carolID}, sharing.VisibilityTenant, sharing.Owner{PrincipalID: carolID}, sharing.VisibilityTenant, true)
+	seedConn("conn-acl-override", "Override Target", sharing.Owner{PrincipalID: carolID}, sharing.VisibilityShared, sharing.Owner{PrincipalID: bobID}, sharing.VisibilityTenant, true)
+	seedConn("conn-private-norm", "Private Helper", sharing.Owner{PrincipalID: aliceID}, "", sharing.Owner{PrincipalID: aliceID}, "", true)
+	seedConn("conn-allowed", "Allowed Support Agent", sharing.Owner{PrincipalID: carolID}, sharing.VisibilityTenant, sharing.Owner{PrincipalID: carolID}, sharing.VisibilityTenant, true)
+
+	pol := accesspolicy.Policy{
+		ID:     "agent-conn-facts-policy",
+		Mode:   accesspolicy.ModeEnforce,
+		Planes: []string{accesspolicy.PlaneAgent},
+		Scope:  accesspolicy.Scope{Kind: accesspolicy.ScopeTenant},
+		Rules: []accesspolicy.Rule{
+			{ID: "deny-name", Planes: []string{accesspolicy.PlaneAgent}, Effect: accesspolicy.EffectDeny, When: `agent.name == "Blocked Connection"`},
+			{ID: "deny-acl-override", Planes: []string{accesspolicy.PlaneAgent}, Effect: accesspolicy.EffectDeny, When: `agent.owner == "` + bobID + `" && agent.visibility == "tenant"`},
+			{ID: "deny-private-norm", Planes: []string{accesspolicy.PlaneAgent}, Effect: accesspolicy.EffectDeny, When: `agent.owner == "` + aliceID + `" && agent.visibility == "private"`},
+		},
+	}
+	polRaw, _ := json.Marshal(pol)
+	if _, err := fx.store.Put(ctx, resources.Record{TenantID: "tenant-a", Kind: accesspolicy.Kind, ID: pol.ID, Spec: polRaw}, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	ids, _ := decodeMarketplaceEntryIDs(t, fx.doGet("/api/v1/marketplace?plane=agent"))
+	if len(ids) != 1 || ids[0] != "conn-allowed" {
+		t.Fatalf("expected only [conn-allowed] after agent-connection facts filtering, got %v", ids)
+	}
+}
+
+func TestMarketplaceHandler_MemoryPlanePolicyTrustFacts(t *testing.T) {
+	fx := newMarketplaceTestFixture(t)
+	ctx := context.Background()
+
+	aliceID := fx.setCaller("tenant-a", "alice", "", nil, []string{"eng"})
+	bobID := auth.CanonicalPrincipalID(apIssuer, "people", "bob")
+	adminCaller := sharing.Caller{TenantID: "tenant-a", PrincipalID: aliceID, CallerKind: CallerUser, IsAdmin: true}
+	bobCaller := sharing.Caller{TenantID: "tenant-a", PrincipalID: bobID, CallerKind: CallerUser}
+
+	memSvc := memplex.NewService(fx.store)
+	for _, id := range []string{"ns-verified", "ns-unverified"} {
+		if _, err := memSvc.CreateNamespace(ctx, bobCaller, memplex.NamespaceSpec{
+			ID:          id,
+			DisplayName: id,
+			Visibility:  sharing.VisibilityTenant,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	_, before := decodeMarketplaceEntryIDs(t, fx.doGet("/api/v1/marketplace?plane=memory"))
+	if _, err := fx.connected.trustService().Attest(ctx, adminCaller, usageledger.PlaneMemory, "ns-verified", before["ns-verified"].LatestDigest, "trusted mem"); err != nil {
+		t.Fatal(err)
+	}
+
+	pol := accesspolicy.Policy{
+		ID:     "memory-trust-policy",
+		Mode:   accesspolicy.ModeEnforce,
+		Planes: []string{accesspolicy.PlaneMemory},
+		Scope:  accesspolicy.Scope{Kind: accesspolicy.ScopeTenant},
+		Rules: []accesspolicy.Rule{
+			{ID: "deny-unverified-mem", Planes: []string{accesspolicy.PlaneMemory}, Effect: accesspolicy.EffectDeny, When: `trust.tier == "` + trust.TierUnverified + `"`},
+		},
+	}
+	polRaw, _ := json.Marshal(pol)
+	if _, err := fx.store.Put(ctx, resources.Record{TenantID: "tenant-a", Kind: accesspolicy.Kind, ID: pol.ID, Spec: polRaw}, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	ids, _ := decodeMarketplaceEntryIDs(t, fx.doGet("/api/v1/marketplace?plane=memory"))
+	if len(ids) != 1 || ids[0] != "ns-verified" {
+		t.Fatalf("expected only [ns-verified] after memory trust filtering, got %v", ids)
+	}
+}
+
+func TestMarketplaceHandler_StoreAndTrustErrorsFailClosedInPolicyFacts(t *testing.T) {
+	fx := newMarketplaceTestFixture(t)
+	ctx := context.Background()
+
+	aliceID := fx.setCaller("tenant-a", "alice", "", nil, []string{"eng"})
+	bobID := auth.CanonicalPrincipalID(apIssuer, "people", "bob")
+	bobCaller := sharing.Caller{TenantID: "tenant-a", PrincipalID: bobID, CallerKind: CallerUser}
+
+	toolRaw, _ := json.Marshal(map[string]any{
+		"id":           "tool-err",
+		"resource_url": "https://mcp.example",
+		"client":       map[string]any{"id": "c-err"},
+		"execution":    map[string]any{"id": "tool-err", "endpoint": "https://mcp.example"},
+	})
+	if _, err := fx.store.Put(ctx, resources.Record{TenantID: "tenant-a", Kind: marketplace.KindToolConnection, ID: "tool-err", Spec: toolRaw}, 0); err != nil {
+		t.Fatal(err)
+	}
+	toolACL, _ := json.Marshal(map[string]any{"tenant_id": "tenant-a", "connection_id": "tool-err", "owner": sharing.Owner{PrincipalID: bobID}, "visibility": sharing.VisibilityTenant})
+	if _, err := fx.store.Put(ctx, resources.Record{TenantID: "tenant-a", Kind: marketplace.KindToolConnectionACL, ID: "tool-err", Spec: toolACL}, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	agentRaw, _ := json.Marshal(map[string]any{
+		"id":           "agent-err",
+		"tenant_id":    "tenant-a",
+		"provider":     "a2a",
+		"endpoint":     "https://a2a.example",
+		"resource_id":  "agent-err",
+		"identity_ref": "sec",
+	})
+	if _, err := fx.store.Put(ctx, resources.Record{TenantID: "tenant-a", Kind: agentplex.KindAgentConnection, ID: "agent-err", Spec: agentRaw}, 0); err != nil {
+		t.Fatal(err)
+	}
+	agentACL, _ := json.Marshal(AgentConnectionACL{ConnectionID: "agent-err", TenantID: "tenant-a", Owner: sharing.Owner{PrincipalID: bobID}, Visibility: sharing.VisibilityTenant})
+	if _, err := fx.store.Put(ctx, resources.Record{TenantID: "tenant-a", Kind: marketplace.KindAgentConnectionACL, ID: "agent-err", Spec: agentACL}, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	memSvc := memplex.NewService(fx.store)
+	if _, err := memSvc.CreateNamespace(ctx, bobCaller, memplex.NamespaceSpec{ID: "mem-err", Visibility: sharing.VisibilityTenant}); err != nil {
+		t.Fatal(err)
+	}
+
+	pol := accesspolicy.Policy{
+		ID:            "trigger-all-planes",
+		Mode:          accesspolicy.ModeEnforce,
+		DefaultEffect: accesspolicy.EffectDeny,
+		Planes:        []string{accesspolicy.PlaneTool, accesspolicy.PlaneAgent, accesspolicy.PlaneMemory},
+		Scope:         accesspolicy.Scope{Kind: accesspolicy.ScopeTenant},
+		Rules: []accesspolicy.Rule{
+			{ID: "allow-all", Planes: []string{accesspolicy.PlaneTool, accesspolicy.PlaneAgent, accesspolicy.PlaneMemory}, Effect: accesspolicy.EffectAllow, When: "true"},
+		},
+	}
+	polRaw, _ := json.Marshal(pol)
+	if _, err := fx.store.Put(ctx, resources.Record{TenantID: "tenant-a", Kind: accesspolicy.Kind, ID: pol.ID, Spec: polRaw}, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	callWithDeps := func(deps MarketplaceDeps, target string) int {
+		h := NewMarketplaceHandlerWithDeps(deps)
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		id := models.WIFIdentity{PrincipalID: aliceID, Subject: "alice", Provider: apIssuer, PoolID: "people", IsWorkforce: true, Groups: []string{"eng"}, GroupsKnown: true}
+		rctx := context.WithValue(req.Context(), keyWIFIdentity, &id)
+		rctx = context.WithValue(rctx, keyWIFAccess, &models.ResolvedAccess{Identity: id})
+		rec := httptest.NewRecorder()
+		h.GetMarketplace(rec, req.WithContext(rctx))
+		return rec.Code
+	}
+
+	for _, tc := range []struct {
+		name     string
+		failKind string
+		target   string
+	}{
+		{name: "tool connection store error", failKind: marketplace.KindToolConnection, target: "/api/v1/marketplace?plane=tool"},
+		{name: "tool ACL store error", failKind: marketplace.KindToolConnectionACL, target: "/api/v1/marketplace?plane=tool"},
+		{name: "agent ACL store error", failKind: marketplace.KindAgentConnectionACL, target: "/api/v1/marketplace?plane=agent"},
+	} {
+		deps := fx.handler.deps
+		deps.Store = failingGetStore{Store: fx.store, failKind: tc.failKind, err: errors.New("backend down")}
+		if code := callWithDeps(deps, tc.target); code != http.StatusInternalServerError {
+			t.Fatalf("%s: expected 500 fail-closed, got %d", tc.name, code)
+		}
+	}
+
+	depsToolTrust := fx.handler.deps
+	depsToolTrust.EvaluateToolTrust = func(context.Context, string, string, string, sharing.Owner) (trust.Summary, error) {
+		return trust.Summary{}, errors.New("trust down")
+	}
+	if code := callWithDeps(depsToolTrust, "/api/v1/marketplace?plane=tool"); code != http.StatusInternalServerError {
+		t.Fatalf("tool trust error: expected 500 fail-closed, got %d", code)
+	}
+
+	depsMemTrust := fx.handler.deps
+	depsMemTrust.EvaluateMemoryTrust = func(context.Context, string, *memplex.NamespaceSpec, string) (trust.Summary, error) {
+		return trust.Summary{}, errors.New("trust down")
+	}
+	if code := callWithDeps(depsMemTrust, "/api/v1/marketplace?plane=memory"); code != http.StatusInternalServerError {
+		t.Fatalf("memory trust error: expected 500 fail-closed, got %d", code)
 	}
 }

@@ -43,7 +43,9 @@ type MarketplaceDeps struct {
 	EvaluateSkillTrust      func(ctx context.Context, tenant string, sk *skillsplex.Skill, digest string) (trust.Summary, error)
 	EvaluateAgentTrust      func(ctx context.Context, tenant string, ag *agentplex.SharedAgent, digest string) (trust.Summary, error)
 	EvaluateConnectionTrust func(ctx context.Context, tenant, connID, connDigest string) (trust.Summary, error)
+	EvaluateToolTrust       func(ctx context.Context, tenant, connID, connDigest string, owner sharing.Owner) (trust.Summary, error)
 	EvaluateModelTrust      func(ctx context.Context, tenant, surfaceID, surfaceDigest string) (trust.Summary, error)
+	EvaluateMemoryTrust     func(ctx context.Context, tenant string, ns *memplex.NamespaceSpec, nsDigest string) (trust.Summary, error)
 }
 
 // MarketplaceHandler serves tenant-scoped catalog discovery (/api/v1/marketplace)
@@ -56,6 +58,47 @@ type MarketplaceHandler struct {
 // narrow dependencies (useful for modular wiring and unit tests).
 func NewMarketplaceHandlerWithDeps(deps MarketplaceDeps) *MarketplaceHandler {
 	return &MarketplaceHandler{deps: deps}
+}
+
+func wireMarketplaceTrustEvaluators(ts *trust.Service, deps *MarketplaceDeps) {
+	if ts == nil || deps == nil {
+		return
+	}
+	deps.EvaluateToolTrust = func(ctx context.Context, tenant, connID, connDigest string, owner sharing.Owner) (trust.Summary, error) {
+		return ts.Evaluate(ctx, trust.Target{
+			TenantID:     tenant,
+			Plane:        usageledger.PlaneMCP,
+			ResourceID:   connID,
+			TargetDigest: connDigest,
+			Owner:        owner,
+		})
+	}
+	deps.EvaluateModelTrust = func(ctx context.Context, tenant, surfaceID, surfaceDigest string) (trust.Summary, error) {
+		return ts.Evaluate(ctx, trust.Target{
+			TenantID:     tenant,
+			Plane:        usageledger.PlaneLLM,
+			ResourceID:   surfaceID,
+			TargetDigest: surfaceDigest,
+		})
+	}
+	deps.EvaluateMemoryTrust = func(ctx context.Context, tenant string, ns *memplex.NamespaceSpec, nsDigest string) (trust.Summary, error) {
+		var owner sharing.Owner
+		var prov sharing.Provenance
+		var nsID string
+		if ns != nil {
+			nsID = ns.ID
+			owner = ns.Owner
+			prov = ns.Provenance
+		}
+		return ts.Evaluate(ctx, trust.Target{
+			TenantID:     tenant,
+			Plane:        usageledger.PlaneMemory,
+			ResourceID:   nsID,
+			TargetDigest: nsDigest,
+			Owner:        owner,
+			Provenance:   prov,
+		})
+	}
 }
 
 // NewMarketplaceHandler constructs a standalone MarketplaceHandler adapting
@@ -76,16 +119,7 @@ func NewMarketplaceHandler(connected *ConnectedHandler, ledger usageledger.Store
 		deps.EvaluateSkillTrust = connected.evaluateSkillTrust
 		deps.EvaluateAgentTrust = connected.evaluateAgentTrust
 		deps.EvaluateConnectionTrust = connected.evaluateConnectionTrust
-		if ts := connected.trustService(); ts != nil {
-			deps.EvaluateModelTrust = func(ctx context.Context, tenant, surfaceID, surfaceDigest string) (trust.Summary, error) {
-				return ts.Evaluate(ctx, trust.Target{
-					TenantID:     tenant,
-					Plane:        usageledger.PlaneLLM,
-					ResourceID:   surfaceID,
-					TargetDigest: surfaceDigest,
-				})
-			}
-		}
+		wireMarketplaceTrustEvaluators(connected.trustService(), &deps)
 		deps.IsOperator = func(r *http.Request) bool {
 			return privilegedOrDevelopment(r, connected.Development, models.RoleAdmin, models.RoleDeployer)
 		}
@@ -263,6 +297,10 @@ func (h *MarketplaceHandler) buildCatalogPolicyFilter(
 			}
 			return agentVisibleCompiledByAccessPolicy(ctx, compiledPolicies, tenant, caller, facts, nil, now), nil
 		case marketplace.PlaneTool:
+			toolFacts, trustFacts, fErr := h.loadToolFacts(ctx, tenant, id)
+			if fErr != nil {
+				return false, fErr
+			}
 			return accesspolicy.VisibleCompiled(ctx, compiledPolicies, accesspolicy.EvalInput{
 				Plane:  accesspolicy.PlaneTool,
 				Now:    now,
@@ -273,9 +311,8 @@ func (h *MarketplaceHandler) buildCatalogPolicyFilter(
 					Path:     reqPath,
 					TraceID:  reqTraceID,
 				},
-				Tool: accesspolicy.ToolFacts{
-					ConnectionID: id,
-				},
+				Tool:  toolFacts,
+				Trust: trustFacts,
 			}), nil
 		case marketplace.PlaneModel:
 			modelFacts, surfaceFacts, trustFacts, fErr := h.loadModelFacts(ctx, tenant, id)
@@ -298,7 +335,7 @@ func (h *MarketplaceHandler) buildCatalogPolicyFilter(
 				Trust:   trustFacts,
 			}), nil
 		case marketplace.PlaneMemory:
-			memFacts, fErr := h.loadMemoryFacts(ctx, tenant, id)
+			memFacts, trustFacts, fErr := h.loadMemoryFacts(ctx, tenant, id)
 			if fErr != nil {
 				return false, fErr
 			}
@@ -313,6 +350,7 @@ func (h *MarketplaceHandler) buildCatalogPolicyFilter(
 					TraceID:  reqTraceID,
 				},
 				Memory: memFacts,
+				Trust:  trustFacts,
 			}), nil
 		default:
 			return false, nil
@@ -569,6 +607,10 @@ func (h *MarketplaceHandler) loadAgentFacts(ctx context.Context, tenant, id, kin
 		}
 		return facts, nil
 	}
+	return h.loadAgentConnectionFacts(ctx, tenant, id, facts)
+}
+
+func (h *MarketplaceHandler) loadAgentConnectionFacts(ctx context.Context, tenant, id string, facts accesspolicy.AgentFacts) (accesspolicy.AgentFacts, error) {
 	rec, err := h.deps.Store.Get(ctx, tenant, agentplex.KindAgentConnection, id)
 	if err != nil {
 		if errors.Is(err, resources.ErrNotFound) {
@@ -577,10 +619,35 @@ func (h *MarketplaceHandler) loadAgentFacts(ctx context.Context, tenant, id, kin
 		return facts, err
 	}
 	var conn struct {
-		Provider string `json:"provider"`
+		Name       string             `json:"name"`
+		Provider   string             `json:"provider"`
+		Owner      sharing.Owner      `json:"owner"`
+		Visibility sharing.Visibility `json:"visibility"`
 	}
 	if json.Unmarshal(rec.Spec, &conn) == nil {
+		if name := strings.TrimSpace(conn.Name); name != "" {
+			facts.Name = name
+		}
 		facts.Protocol = conn.Provider
+		owner := conn.Owner
+		vis := conn.Visibility
+		aclRec, aclErr := h.deps.Store.Get(ctx, tenant, marketplace.KindAgentConnectionACL, id)
+		if aclErr != nil {
+			if !errors.Is(aclErr, resources.ErrNotFound) {
+				return facts, aclErr
+			}
+		} else {
+			var acl AgentConnectionACL
+			if json.Unmarshal(aclRec.Spec, &acl) == nil && acl.TenantID == tenant && acl.ConnectionID == id {
+				owner = acl.Owner
+				vis = acl.Visibility
+			}
+		}
+		facts.Owner = owner.PrincipalID
+		if vis == "" {
+			vis = sharing.VisibilityPrivate
+		}
+		facts.Visibility = string(vis)
 	}
 	if h.deps.EvaluateConnectionTrust != nil {
 		sum, tErr := h.deps.EvaluateConnectionTrust(ctx, tenant, id, agentConnectionDigest(rec.Spec))
@@ -592,6 +659,64 @@ func (h *MarketplaceHandler) loadAgentFacts(ctx context.Context, tenant, id, kin
 		}
 	}
 	return facts, nil
+}
+
+func (h *MarketplaceHandler) loadToolFacts(ctx context.Context, tenant, id string) (accesspolicy.ToolFacts, *accesspolicy.TrustFacts, error) {
+	facts := accesspolicy.ToolFacts{
+		ConnectionID: id,
+		Name:         id,
+	}
+	if h.deps.Store == nil {
+		return facts, nil, nil
+	}
+	rec, err := h.deps.Store.Get(ctx, tenant, marketplace.KindToolConnection, id)
+	if err != nil {
+		if errors.Is(err, resources.ErrNotFound) {
+			return facts, nil, nil
+		}
+		return facts, nil, err
+	}
+	var spec struct {
+		Name       string        `json:"name"`
+		Owner      sharing.Owner `json:"owner"`
+		Provenance *struct {
+			Name string `json:"name"`
+		} `json:"provenance"`
+	}
+	var trustFacts *accesspolicy.TrustFacts
+	if json.Unmarshal(rec.Spec, &spec) == nil {
+		name := strings.TrimSpace(spec.Name)
+		if name == "" && spec.Provenance != nil {
+			name = strings.TrimSpace(spec.Provenance.Name)
+		}
+		if name != "" {
+			facts.Name = name
+		}
+		owner := spec.Owner
+		aclRec, aclErr := h.deps.Store.Get(ctx, tenant, marketplace.KindToolConnectionACL, id)
+		if aclErr != nil {
+			if !errors.Is(aclErr, resources.ErrNotFound) {
+				return facts, nil, aclErr
+			}
+		} else {
+			var acl struct {
+				ConnectionID string        `json:"connection_id"`
+				TenantID     string        `json:"tenant_id"`
+				Owner        sharing.Owner `json:"owner"`
+			}
+			if json.Unmarshal(aclRec.Spec, &acl) == nil && acl.TenantID == tenant && acl.ConnectionID == id {
+				owner = acl.Owner
+			}
+		}
+		if h.deps.EvaluateToolTrust != nil {
+			sum, tErr := h.deps.EvaluateToolTrust(ctx, tenant, id, agentConnectionDigest(rec.Spec), owner)
+			if tErr != nil {
+				return facts, nil, tErr
+			}
+			trustFacts = accessPolicyTrustFacts(sum)
+		}
+	}
+	return facts, trustFacts, nil
 }
 
 func (h *MarketplaceHandler) loadModelFacts(ctx context.Context, tenant, id string) (accesspolicy.ModelFacts, accesspolicy.SurfaceFacts, *accesspolicy.TrustFacts, error) {
@@ -629,24 +754,38 @@ func (h *MarketplaceHandler) loadModelFacts(ctx context.Context, tenant, id stri
 	return modelFacts, surfaceFacts, trustFacts, nil
 }
 
-func (h *MarketplaceHandler) loadMemoryFacts(ctx context.Context, tenant, id string) (accesspolicy.MemoryFacts, error) {
+func (h *MarketplaceHandler) loadMemoryFacts(ctx context.Context, tenant, id string) (accesspolicy.MemoryFacts, *accesspolicy.TrustFacts, error) {
 	facts := accesspolicy.MemoryFacts{Namespace: id}
 	if h.deps.Store == nil {
-		return facts, nil
+		return facts, nil, nil
 	}
 	rec, err := h.deps.Store.Get(ctx, tenant, memplex.KindNamespace, id)
 	if err != nil {
 		if errors.Is(err, resources.ErrNotFound) {
-			return facts, nil
+			return facts, nil, nil
 		}
-		return facts, err
+		return facts, nil, err
 	}
 	var ns memplex.NamespaceSpec
+	var trustFacts *accesspolicy.TrustFacts
 	if json.Unmarshal(rec.Spec, &ns) == nil {
 		facts.Visibility = string(ns.Visibility)
 		facts.Tags = accessPolicyMapTags(ns.Tags)
+		if h.deps.EvaluateMemoryTrust != nil {
+			cp := ns.Clone()
+			cp.Revision = 0
+			rawNS, mErr := json.Marshal(cp)
+			if mErr != nil {
+				return facts, nil, mErr
+			}
+			sum, tErr := h.deps.EvaluateMemoryTrust(ctx, tenant, &ns, agentConnectionDigest(rawNS))
+			if tErr != nil {
+				return facts, nil, tErr
+			}
+			trustFacts = accessPolicyTrustFacts(sum)
+		}
 	}
-	return facts, nil
+	return facts, trustFacts, nil
 }
 
 func (h *MarketplaceHandler) emitAlert(_ context.Context, tenant, evType, kind, id, reason string) {
