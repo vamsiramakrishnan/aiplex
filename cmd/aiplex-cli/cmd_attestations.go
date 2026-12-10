@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/attestation"
 	"github.com/vamsiramakrishnan/aiplex/pkg/receipts"
@@ -140,103 +141,26 @@ func attestationsGetCmd() *cobra.Command {
 	}
 }
 
+type createAttestationFlagValues struct {
+	filePath, id, runID, requestID, accessPoint, canonicalURI string
+	beforeHash, afterHash, diffDigest, snapshotID, parentID   string
+	changedFiles, addedFiles, modifiedFiles, deletedFiles     int
+	runtime, isolationLevel, networkPolicy                    string
+	seccompEnforced, readOnlyBase                             bool
+	runnerKeyID, runnerPubPEMPath, runnerSignature            string
+}
+
 func attestationsCreateCmd() *cobra.Command {
-	var (
-		filePath, id, runID, requestID, accessPoint, canonicalURI string
-		beforeHash, afterHash, diffDigest, snapshotID, parentID   string
-		changedFiles, addedFiles, modifiedFiles, deletedFiles     int
-		runtime, isolationLevel, networkPolicy                    string
-		seccompEnforced, readOnlyBase                             bool
-		runnerKeyID, runnerPubPEMPath, runnerSignature            string
-	)
+	var v createAttestationFlagValues
 	cmd := &cobra.Command{
 		Use:     "create",
 		Short:   "Submit a workspace snapshot and sandbox posture attestation",
 		Example: "  aiplex attestations create -f snapshot.json\n  aiplex attestations create --run-id run-1 --before-tree-hash sha256:... --runtime bwrap",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			var req aiplex.CreateAttestationRequest
-			if strings.TrimSpace(filePath) != "" {
-				if err := readSpecFile(filePath, &req); err != nil {
-					return usageError("read attestation file: " + err.Error())
-				}
-			}
-			fl := cmd.Flags()
-			if fl.Changed("id") {
-				req.ID = id
-			}
-			if fl.Changed("run-id") {
-				req.RunID = runID
-			}
-			if fl.Changed("request-id") {
-				req.RequestID = requestID
-			}
-			if fl.Changed("access-point") {
-				req.AccessPointID = accessPoint
-			}
-			if fl.Changed("canonical-uri") {
-				req.CanonicalURI = canonicalURI
-			}
-			if fl.Changed("before-tree-hash") {
-				req.Workspace.BeforeTreeHash = beforeHash
-			}
-			if fl.Changed("after-tree-hash") {
-				req.Workspace.AfterTreeHash = afterHash
-			}
-			if fl.Changed("diff-digest") {
-				req.Workspace.DiffDigest = diffDigest
-			}
-			if fl.Changed("snapshot-id") {
-				req.Workspace.SnapshotID = snapshotID
-			}
-			if fl.Changed("parent-snapshot-id") {
-				req.Workspace.ParentSnapshotID = parentID
-			}
-			if fl.Changed("changed-files") {
-				v := changedFiles
-				req.Workspace.ChangedFiles = &v
-			}
-			if fl.Changed("added-files") {
-				v := addedFiles
-				req.Workspace.AddedFiles = &v
-			}
-			if fl.Changed("modified-files") {
-				v := modifiedFiles
-				req.Workspace.ModifiedFiles = &v
-			}
-			if fl.Changed("deleted-files") {
-				v := deletedFiles
-				req.Workspace.DeletedFiles = &v
-			}
-			if fl.Changed("runtime") {
-				req.Sandbox.Runtime = runtime
-			}
-			if fl.Changed("isolation-level") {
-				req.Sandbox.IsolationLevel = isolationLevel
-			}
-			if fl.Changed("network-policy") {
-				req.Sandbox.NetworkPolicy = networkPolicy
-			}
-			if fl.Changed("seccomp-enforced") {
-				v := seccompEnforced
-				req.Sandbox.SeccompEnforced = &v
-			}
-			if fl.Changed("read-only-base") {
-				v := readOnlyBase
-				req.Sandbox.ReadOnlyBase = &v
-			}
-			if fl.Changed("runner-key-id") {
-				req.RunnerKeyID = runnerKeyID
-			}
-			if fl.Changed("runner-pubkey-pem") {
-				rawPEM, err := os.ReadFile(runnerPubPEMPath)
-				if err != nil {
-					return fmt.Errorf("read runner public key: %w", err)
-				}
-				req.RunnerPublicKeyPEM = string(rawPEM)
-			}
-			if fl.Changed("runner-signature") {
-				req.RunnerSignature = runnerSignature
+			req, err := buildCreateAttestationRequest(cmd, v)
+			if err != nil {
+				return err
 			}
 			created, err := newClient().CreateAttestation(cmd.Context(), req)
 			if err != nil {
@@ -249,31 +173,134 @@ func attestationsCreateCmd() *cobra.Command {
 			return nil
 		},
 	}
-	fl := cmd.Flags()
-	fl.StringVarP(&filePath, "file", "f", "", "Read attestation JSON or YAML from file (or - for stdin)")
-	fl.StringVar(&id, "id", "", "Optional attestation ID (att_...)")
-	fl.StringVar(&runID, "run-id", "", "Run ID")
-	fl.StringVar(&requestID, "request-id", "", "Request ID")
-	fl.StringVar(&accessPoint, "access-point", "", "Access point ID")
-	fl.StringVar(&canonicalURI, "canonical-uri", "", "Canonical capability URI")
-	fl.StringVar(&beforeHash, "before-tree-hash", "", "Workspace tree digest before execution (sha256:...)")
-	fl.StringVar(&afterHash, "after-tree-hash", "", "Workspace tree digest after execution (sha256:...)")
-	fl.StringVar(&diffDigest, "diff-digest", "", "Patch/diff digest (sha256:...)")
-	fl.StringVar(&snapshotID, "snapshot-id", "", "Workspace snapshot ID")
-	fl.StringVar(&parentID, "parent-snapshot-id", "", "Parent workspace snapshot ID")
-	fl.IntVar(&changedFiles, "changed-files", 0, "Changed file count")
-	fl.IntVar(&addedFiles, "added-files", 0, "Added file count")
-	fl.IntVar(&modifiedFiles, "modified-files", 0, "Modified file count")
-	fl.IntVar(&deletedFiles, "deleted-files", 0, "Deleted file count")
-	fl.StringVar(&runtime, "runtime", "", "Sandbox runtime: bwrap, container, microsandbox, direct, or unknown")
-	fl.StringVar(&isolationLevel, "isolation-level", "", "Isolation level: kernel, container, microvm, none, or unknown")
-	fl.StringVar(&networkPolicy, "network-policy", "", "Network policy: deny_all, allowlist, unrestricted, or unknown")
-	fl.BoolVar(&seccompEnforced, "seccomp-enforced", false, "Whether seccomp enforcement is active")
-	fl.BoolVar(&readOnlyBase, "read-only-base", false, "Whether the rootfs/base tree is mounted read-only")
-	fl.StringVar(&runnerKeyID, "runner-key-id", "", "Runner Ed25519 signing key ID")
-	fl.StringVar(&runnerPubPEMPath, "runner-pubkey-pem", "", "Path to runner Ed25519 PKIX PEM public key")
-	fl.StringVar(&runnerSignature, "runner-signature", "", "Base64 Ed25519 runner signature")
+	bindCreateAttestationFlags(cmd, &v)
 	return cmd
+}
+
+func bindCreateAttestationFlags(cmd *cobra.Command, v *createAttestationFlagValues) {
+	fl := cmd.Flags()
+	fl.StringVarP(&v.filePath, "file", "f", "", "Read attestation JSON or YAML from file (or - for stdin)")
+	fl.StringVar(&v.id, "id", "", "Optional attestation ID (att_...)")
+	fl.StringVar(&v.runID, "run-id", "", "Run ID")
+	fl.StringVar(&v.requestID, "request-id", "", "Request ID")
+	fl.StringVar(&v.accessPoint, "access-point", "", "Access point ID")
+	fl.StringVar(&v.canonicalURI, "canonical-uri", "", "Canonical capability URI")
+	fl.StringVar(&v.beforeHash, "before-tree-hash", "", "Workspace tree digest before execution (sha256:...)")
+	fl.StringVar(&v.afterHash, "after-tree-hash", "", "Workspace tree digest after execution (sha256:...)")
+	fl.StringVar(&v.diffDigest, "diff-digest", "", "Patch/diff digest (sha256:...)")
+	fl.StringVar(&v.snapshotID, "snapshot-id", "", "Workspace snapshot ID")
+	fl.StringVar(&v.parentID, "parent-snapshot-id", "", "Parent workspace snapshot ID")
+	fl.IntVar(&v.changedFiles, "changed-files", 0, "Changed file count")
+	fl.IntVar(&v.addedFiles, "added-files", 0, "Added file count")
+	fl.IntVar(&v.modifiedFiles, "modified-files", 0, "Modified file count")
+	fl.IntVar(&v.deletedFiles, "deleted-files", 0, "Deleted file count")
+	fl.StringVar(&v.runtime, "runtime", "", "Sandbox runtime: bwrap, container, microsandbox, direct, or unknown")
+	fl.StringVar(&v.isolationLevel, "isolation-level", "", "Isolation level: kernel, container, microvm, none, or unknown")
+	fl.StringVar(&v.networkPolicy, "network-policy", "", "Network policy: deny_all, allowlist, unrestricted, or unknown")
+	fl.BoolVar(&v.seccompEnforced, "seccomp-enforced", false, "Whether seccomp enforcement is active")
+	fl.BoolVar(&v.readOnlyBase, "read-only-base", false, "Whether the rootfs/base tree is mounted read-only")
+	fl.StringVar(&v.runnerKeyID, "runner-key-id", "", "Runner Ed25519 signing key ID")
+	fl.StringVar(&v.runnerPubPEMPath, "runner-pubkey-pem", "", "Path to runner Ed25519 PKIX PEM public key")
+	fl.StringVar(&v.runnerSignature, "runner-signature", "", "Base64 Ed25519 runner signature")
+}
+
+func buildCreateAttestationRequest(cmd *cobra.Command, v createAttestationFlagValues) (aiplex.CreateAttestationRequest, error) {
+	var req aiplex.CreateAttestationRequest
+	if strings.TrimSpace(v.filePath) != "" {
+		if err := readSpecFile(v.filePath, &req); err != nil {
+			return req, usageError("read attestation file: " + err.Error())
+		}
+	}
+	fl := cmd.Flags()
+	applyAttestationIdentityFlags(fl, &req, v)
+	applyAttestationWorkspaceFlags(fl, &req, v)
+	applyAttestationSandboxAndSignerFlags(fl, &req, v)
+	if fl.Changed("runner-pubkey-pem") {
+		rawPEM, err := os.ReadFile(v.runnerPubPEMPath)
+		if err != nil {
+			return req, fmt.Errorf("read runner public key: %w", err)
+		}
+		req.RunnerPublicKeyPEM = string(rawPEM)
+	}
+	return req, nil
+}
+
+func applyAttestationIdentityFlags(fl *pflag.FlagSet, req *aiplex.CreateAttestationRequest, v createAttestationFlagValues) {
+	if fl.Changed("id") {
+		req.ID = v.id
+	}
+	if fl.Changed("run-id") {
+		req.RunID = v.runID
+	}
+	if fl.Changed("request-id") {
+		req.RequestID = v.requestID
+	}
+	if fl.Changed("access-point") {
+		req.AccessPointID = v.accessPoint
+	}
+	if fl.Changed("canonical-uri") {
+		req.CanonicalURI = v.canonicalURI
+	}
+}
+
+func applyAttestationWorkspaceFlags(fl *pflag.FlagSet, req *aiplex.CreateAttestationRequest, v createAttestationFlagValues) {
+	if fl.Changed("before-tree-hash") {
+		req.Workspace.BeforeTreeHash = v.beforeHash
+	}
+	if fl.Changed("after-tree-hash") {
+		req.Workspace.AfterTreeHash = v.afterHash
+	}
+	if fl.Changed("diff-digest") {
+		req.Workspace.DiffDigest = v.diffDigest
+	}
+	if fl.Changed("snapshot-id") {
+		req.Workspace.SnapshotID = v.snapshotID
+	}
+	if fl.Changed("parent-snapshot-id") {
+		req.Workspace.ParentSnapshotID = v.parentID
+	}
+	if fl.Changed("changed-files") {
+		val := v.changedFiles
+		req.Workspace.ChangedFiles = &val
+	}
+	if fl.Changed("added-files") {
+		val := v.addedFiles
+		req.Workspace.AddedFiles = &val
+	}
+	if fl.Changed("modified-files") {
+		val := v.modifiedFiles
+		req.Workspace.ModifiedFiles = &val
+	}
+	if fl.Changed("deleted-files") {
+		val := v.deletedFiles
+		req.Workspace.DeletedFiles = &val
+	}
+}
+
+func applyAttestationSandboxAndSignerFlags(fl *pflag.FlagSet, req *aiplex.CreateAttestationRequest, v createAttestationFlagValues) {
+	if fl.Changed("runtime") {
+		req.Sandbox.Runtime = v.runtime
+	}
+	if fl.Changed("isolation-level") {
+		req.Sandbox.IsolationLevel = v.isolationLevel
+	}
+	if fl.Changed("network-policy") {
+		req.Sandbox.NetworkPolicy = v.networkPolicy
+	}
+	if fl.Changed("seccomp-enforced") {
+		val := v.seccompEnforced
+		req.Sandbox.SeccompEnforced = &val
+	}
+	if fl.Changed("read-only-base") {
+		val := v.readOnlyBase
+		req.Sandbox.ReadOnlyBase = &val
+	}
+	if fl.Changed("runner-key-id") {
+		req.RunnerKeyID = v.runnerKeyID
+	}
+	if fl.Changed("runner-signature") {
+		req.RunnerSignature = v.runnerSignature
+	}
 }
 
 func attestationsVerifyCmd() *cobra.Command {

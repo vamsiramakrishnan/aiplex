@@ -408,116 +408,122 @@ func (h *ConnectedHandler) resolveStepUpApproval(
 		}
 	}
 
+	match, authErr := buildStepUpCallerMatch(r, canonicalURI, rawArgs, h.Development, dec, usage)
+	if authErr != nil {
+		return "", nil, authErr
+	}
+	now := h.now()
+
+	if elevID := strings.TrimSpace(r.Header.Get(elevationHeaderID)); elevID != "" {
+		return h.consumeExplicitElevation(ctx, tenant, elevID, match, now, dec, usage)
+	}
+
+	approvedID, consumed, stepErr := h.tryReuseApprovedElevation(ctx, tenant, match, now, dec, usage)
+	if consumed || stepErr != nil {
+		return approvedID, nil, stepErr
+	}
+
+	return h.issueStepUpChallenge(ctx, r, tenant, plane, resourceID, action, match, now, dec, usage)
+}
+
+func buildStepUpCallerMatch(r *http.Request, canonicalURI string, rawArgs []byte, dev bool, dec accesspolicy.StackDecision, usage *usageCapture) (elevation.CallerMatch, *execution.StatusError) {
 	var principalID, actorID string
 	if identity := GetWIFIdentity(r.Context()); identity != nil && identity.PrincipalID != "" {
 		principalID = identity.PrincipalID
 		actorID = identity.ActorID
-	} else if h.Development && strings.HasPrefix(r.URL.Path, "/api/") {
+	} else if dev && strings.HasPrefix(r.URL.Path, "/api/") {
 		principalID = DevLocalPrincipalID
 	} else {
 		usage.accessPolicyDecision(dec.PolicyID, dec.RuleID, "unauthenticated")
-		return "", nil, &execution.StatusError{
+		return elevation.CallerMatch{}, &execution.StatusError{
 			Status:  http.StatusUnauthorized,
 			Code:    "UNAUTHENTICATED",
 			Message: "verified identity required for step-up approval",
 		}
 	}
-
 	argsDigest := ""
 	if canon := canonicalizeArgsBytes(rawArgs); len(canon) > 0 {
 		argsDigest = elevation.ComputeArgsDigest(canon)
 	}
-	match := elevation.CallerMatch{
+	return elevation.CallerMatch{
 		PrincipalID:  principalID,
 		ActorID:      actorID,
 		CanonicalURI: canonicalURI,
 		ArgsDigest:   argsDigest,
-	}
-	now := h.now()
+	}, nil
+}
 
-	if elevID := strings.TrimSpace(r.Header.Get(elevationHeaderID)); elevID != "" {
-		consumed, err := h.Elevations.ConsumeGrant(ctx, tenant, elevID, match, now)
-		if err != nil {
-			usage.accessPolicyDecision(dec.PolicyID, dec.RuleID, "approval_invalid")
-			msg := "step-up approval grant is invalid, expired, consumed, or does not match call parameters"
-			switch {
-			case errors.Is(err, elevation.ErrExpired):
-				msg = "step-up approval grant has expired"
-			case errors.Is(err, elevation.ErrCallerMismatch):
-				msg = "step-up approval grant does not match caller, resource, or arguments"
-			case errors.Is(err, elevation.ErrNotFound):
-				msg = "step-up approval grant was not found"
-			}
-			return "", nil, &execution.StatusError{
-				Status:  http.StatusForbidden,
-				Code:    "APPROVAL_INVALID",
-				Message: msg,
-			}
+func (h *ConnectedHandler) consumeExplicitElevation(ctx context.Context, tenant, elevID string, match elevation.CallerMatch, now time.Time, dec accesspolicy.StackDecision, usage *usageCapture) (string, *stepUpChallenge, *execution.StatusError) {
+	consumed, err := h.Elevations.ConsumeGrant(ctx, tenant, elevID, match, now)
+	if err != nil {
+		usage.accessPolicyDecision(dec.PolicyID, dec.RuleID, "approval_invalid")
+		return "", nil, &execution.StatusError{
+			Status:  http.StatusForbidden,
+			Code:    "APPROVAL_INVALID",
+			Message: elevationInvalidMessage(err),
 		}
-		usage.setApprovalID(consumed.ID)
-		return consumed.ID, nil, nil
 	}
+	usage.setApprovalID(consumed.ID)
+	return consumed.ID, nil, nil
+}
 
+func elevationInvalidMessage(err error) string {
+	switch {
+	case errors.Is(err, elevation.ErrExpired):
+		return "step-up approval grant has expired"
+	case errors.Is(err, elevation.ErrCallerMismatch):
+		return "step-up approval grant does not match caller, resource, or arguments"
+	case errors.Is(err, elevation.ErrNotFound):
+		return "step-up approval grant was not found"
+	default:
+		return "step-up approval grant is invalid, expired, consumed, or does not match call parameters"
+	}
+}
+
+func (h *ConnectedHandler) tryReuseApprovedElevation(ctx context.Context, tenant string, match elevation.CallerMatch, now time.Time, dec accesspolicy.StackDecision, usage *usageCapture) (string, bool, *execution.StatusError) {
 	found, ok, err := h.Elevations.FindActiveApproved(ctx, tenant, match, now)
 	if err != nil {
 		usage.accessPolicyDecision(dec.PolicyID, dec.RuleID, "approval_unavailable")
-		return "", nil, &execution.StatusError{
+		return "", false, &execution.StatusError{
 			Status:  http.StatusServiceUnavailable,
 			Code:    "APPROVAL_UNAVAILABLE",
 			Message: "step-up approval check unavailable; operation refused",
 		}
 	}
-	if ok {
-		consumed, cErr := h.Elevations.ConsumeGrant(ctx, tenant, found.ID, match, now)
-		if cErr == nil {
-			usage.setApprovalID(consumed.ID)
-			return consumed.ID, nil, nil
-		}
-		if !errors.Is(cErr, elevation.ErrConflict) && !errors.Is(cErr, elevation.ErrExpired) && !errors.Is(cErr, elevation.ErrInvalidTransition) {
-			usage.accessPolicyDecision(dec.PolicyID, dec.RuleID, "approval_unavailable")
-			return "", nil, &execution.StatusError{
-				Status:  http.StatusServiceUnavailable,
-				Code:    "APPROVAL_UNAVAILABLE",
-				Message: "step-up approval grant consumption failed",
-			}
+	if !ok {
+		return "", false, nil
+	}
+	consumed, cErr := h.Elevations.ConsumeGrant(ctx, tenant, found.ID, match, now)
+	if cErr == nil {
+		usage.setApprovalID(consumed.ID)
+		return consumed.ID, true, nil
+	}
+	if !errors.Is(cErr, elevation.ErrConflict) && !errors.Is(cErr, elevation.ErrExpired) && !errors.Is(cErr, elevation.ErrInvalidTransition) {
+		usage.accessPolicyDecision(dec.PolicyID, dec.RuleID, "approval_unavailable")
+		return "", false, &execution.StatusError{
+			Status:  http.StatusServiceUnavailable,
+			Code:    "APPROVAL_UNAVAILABLE",
+			Message: "step-up approval grant consumption failed",
 		}
 	}
+	return "", false, nil
+}
 
+func (h *ConnectedHandler) issueStepUpChallenge(ctx context.Context, r *http.Request, tenant, plane, resourceID, action string, match elevation.CallerMatch, now time.Time, dec accesspolicy.StackDecision, usage *usageCapture) (string, *stepUpChallenge, *execution.StatusError) {
 	var apID string
 	if call := accessPointCallFrom(r.Context()); call != nil {
 		apID = call.ID
 	}
-	grantTTL := elevation.DefaultGrantTTLSeconds
-	maxUses := elevation.DefaultMaxUses
-	var approverRoles, approverGroups []string
-	var requireJustification bool
-	if dec.Approval != nil {
-		if dec.Approval.TTLSeconds > 0 {
-			grantTTL = dec.Approval.TTLSeconds
-		}
-		if dec.Approval.MaxUses > 0 {
-			maxUses = dec.Approval.MaxUses
-		}
-		approverRoles = dec.Approval.ApproverRoles
-		for _, gr := range dec.Approval.ApproverGroups {
-			if gr.Source != "" && gr.ID != "" {
-				approverGroups = append(approverGroups, gr.Source+":"+gr.ID)
-			} else if gr.ID != "" {
-				approverGroups = append(approverGroups, gr.ID)
-			}
-		}
-		requireJustification = dec.Approval.RequireJustification
-	}
-
+	grantTTL, maxUses, approverRoles, approverGroups, requireJustification := approvalSettingsFromDecision(dec.Approval)
 	pending, created, err := h.Elevations.CreateOrReusePending(ctx, elevation.Request{
 		TenantID:             tenant,
-		CanonicalURI:         canonicalURI,
+		CanonicalURI:         match.CanonicalURI,
 		Plane:                plane,
 		ResourceID:           resourceID,
 		Action:               action,
-		ArgsDigest:           argsDigest,
-		PrincipalID:          principalID,
-		ActorID:              actorID,
+		ArgsDigest:           match.ArgsDigest,
+		PrincipalID:          match.PrincipalID,
+		ActorID:              match.ActorID,
 		AccessPointID:        apID,
 		PolicyID:             dec.PolicyID,
 		RuleID:               dec.RuleID,
@@ -569,4 +575,27 @@ func (h *ConnectedHandler) resolveStepUpApproval(
 			elevationHeaderID:  pending.ID,
 		},
 	}
+}
+
+func approvalSettingsFromDecision(spec *accesspolicy.ApprovalSpec) (grantTTL, maxUses int, roles, groups []string, requireJustification bool) {
+	grantTTL = elevation.DefaultGrantTTLSeconds
+	maxUses = elevation.DefaultMaxUses
+	if spec == nil {
+		return grantTTL, maxUses, nil, nil, false
+	}
+	if spec.TTLSeconds > 0 {
+		grantTTL = spec.TTLSeconds
+	}
+	if spec.MaxUses > 0 {
+		maxUses = spec.MaxUses
+	}
+	roles = append([]string(nil), spec.ApproverRoles...)
+	for _, gr := range spec.ApproverGroups {
+		if gr.Source != "" && gr.ID != "" {
+			groups = append(groups, gr.Source+":"+gr.ID)
+		} else if gr.ID != "" {
+			groups = append(groups, gr.ID)
+		}
+	}
+	return grantTTL, maxUses, roles, groups, spec.RequireJustification
 }

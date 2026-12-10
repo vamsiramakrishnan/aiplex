@@ -60,50 +60,61 @@ func (s *Service) SearchEntries(ctx context.Context, caller sharing.Caller, q Se
 
 	results := make([]SearchResult, 0)
 	for _, e := range entries {
-		var lexScore float64
-		if len(queryTokens) > 0 {
-			docTokens := entryTokenSet(e)
-			lexScore = tokenOverlapScore(queryTokens, docTokens)
+		score, ok := scoreSearchCandidate(e, queryTokens, queryEmb)
+		if !ok {
+			continue
 		}
-
-		var vecScore float64
-		hasVec := false
-		if len(queryEmb) > 0 && len(e.Embedding) == len(queryEmb) {
-			if cos, ok := cosineSimilarity(queryEmb, e.Embedding); ok {
-				vecScore = clamp01((cos + 1.0) / 2.0)
-				hasVec = true
-			}
-		}
-
-		var score float64
-		switch {
-		case len(queryTokens) > 0 && len(queryEmb) > 0:
-			if lexScore == 0 && !hasVec {
-				continue
-			}
-			if hasVec {
-				score = 0.5*lexScore + 0.5*vecScore
-			} else {
-				score = 0.5 * lexScore
-			}
-		case len(queryTokens) > 0:
-			if lexScore == 0 {
-				continue
-			}
-			score = lexScore
-		default:
-			if !hasVec || vecScore <= 0 {
-				continue
-			}
-			score = vecScore
-		}
-
 		results = append(results, SearchResult{
 			Score: score,
 			Entry: e.Clone(),
 		})
 	}
 
+	sortSearchResults(results)
+	if len(results) > limit {
+		results = results[:limit]
+	}
+	return results, nil
+}
+
+func scoreSearchCandidate(e *Entry, queryTokens map[string]struct{}, queryEmb []float32) (float64, bool) {
+	var lexScore float64
+	if len(queryTokens) > 0 {
+		lexScore = tokenOverlapScore(queryTokens, entryTokenSet(e))
+	}
+
+	var vecScore float64
+	hasVec := false
+	if len(queryEmb) > 0 && len(e.Embedding) == len(queryEmb) {
+		if cos, ok := cosineSimilarity(queryEmb, e.Embedding); ok {
+			vecScore = clamp01((cos + 1.0) / 2.0)
+			hasVec = true
+		}
+	}
+
+	switch {
+	case len(queryTokens) > 0 && len(queryEmb) > 0:
+		if lexScore == 0 && !hasVec {
+			return 0, false
+		}
+		if hasVec {
+			return 0.5*lexScore + 0.5*vecScore, true
+		}
+		return 0.5 * lexScore, true
+	case len(queryTokens) > 0:
+		if lexScore == 0 {
+			return 0, false
+		}
+		return lexScore, true
+	default:
+		if !hasVec || vecScore <= 0 {
+			return 0, false
+		}
+		return vecScore, true
+	}
+}
+
+func sortSearchResults(results []SearchResult) {
 	sort.Slice(results, func(i, j int) bool {
 		if results[i].Score != results[j].Score {
 			return results[i].Score > results[j].Score
@@ -113,11 +124,6 @@ func (s *Service) SearchEntries(ctx context.Context, caller sharing.Caller, q Se
 		}
 		return results[i].Entry.Key < results[j].Entry.Key
 	})
-
-	if len(results) > limit {
-		results = results[:limit]
-	}
-	return results, nil
 }
 
 func tokenizeToSet(s string) map[string]struct{} {

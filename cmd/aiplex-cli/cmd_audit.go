@@ -394,7 +394,7 @@ on any broken link, sequence gap, missing/invalid signature, or trailing bytes.`
 				if err != nil {
 					return fmt.Errorf("open audit export: %w", err)
 				}
-				defer f.Close()
+				defer func() { _ = f.Close() }()
 				r = f
 			}
 			report, verifyErr := receipts.VerifyNDJSONAuditStream(r, pinnedPub)

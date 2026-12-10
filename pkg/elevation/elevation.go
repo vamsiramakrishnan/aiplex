@@ -202,6 +202,28 @@ func validatePendingInput(req *Request, now time.Time, defaultTTL time.Duration)
 	if req == nil {
 		return fmt.Errorf("%w: request is required", ErrInvalid)
 	}
+	if err := validatePendingCoreFields(req); err != nil {
+		return err
+	}
+	if err := validateApproverSelectors(req); err != nil {
+		return err
+	}
+	if req.GrantTTLSeconds < 0 || (req.GrantTTLSeconds > 0 && (req.GrantTTLSeconds < MinGrantTTLSeconds || req.GrantTTLSeconds > MaxGrantTTLSeconds)) {
+		return fmt.Errorf("%w: grant_ttl_seconds must be 0 or between %d and %d", ErrInvalid, MinGrantTTLSeconds, MaxGrantTTLSeconds)
+	}
+	if req.GrantTTLSeconds == 0 {
+		req.GrantTTLSeconds = DefaultGrantTTLSeconds
+	}
+	if req.MaxUses < 0 || req.MaxUses > MaxMaxUses {
+		return fmt.Errorf("%w: max_uses must be between 0 and %d", ErrInvalid, MaxMaxUses)
+	}
+	if req.MaxUses == 0 {
+		req.MaxUses = DefaultMaxUses
+	}
+	return normalizePendingExpiry(req, now, defaultTTL)
+}
+
+func validatePendingCoreFields(req *Request) error {
 	if req.ID != "" && !ValidRequestID(req.ID) {
 		return fmt.Errorf("%w: invalid id %q", ErrInvalid, req.ID)
 	}
@@ -236,6 +258,10 @@ func validatePendingInput(req *Request, now time.Time, defaultTTL time.Duration)
 	if req.Justification != "" && !isPrintableBounded(req.Justification, maxURIFieldBytes, true) {
 		return fmt.Errorf("%w: invalid justification", ErrInvalid)
 	}
+	return nil
+}
+
+func validateApproverSelectors(req *Request) error {
 	if len(req.ApproverRoles) > maxSelectorItems {
 		return fmt.Errorf("%w: approver_roles exceeds max %d", ErrInvalid, maxSelectorItems)
 	}
@@ -252,28 +278,20 @@ func validatePendingInput(req *Request, now time.Time, defaultTTL time.Duration)
 			return fmt.Errorf("%w: invalid approver group %q", ErrInvalid, grp)
 		}
 	}
-	if req.GrantTTLSeconds < 0 || (req.GrantTTLSeconds > 0 && (req.GrantTTLSeconds < MinGrantTTLSeconds || req.GrantTTLSeconds > MaxGrantTTLSeconds)) {
-		return fmt.Errorf("%w: grant_ttl_seconds must be 0 or between %d and %d", ErrInvalid, MinGrantTTLSeconds, MaxGrantTTLSeconds)
-	}
-	if req.GrantTTLSeconds == 0 {
-		req.GrantTTLSeconds = DefaultGrantTTLSeconds
-	}
-	if req.MaxUses < 0 || req.MaxUses > MaxMaxUses {
-		return fmt.Errorf("%w: max_uses must be between 0 and %d", ErrInvalid, MaxMaxUses)
-	}
-	if req.MaxUses == 0 {
-		req.MaxUses = DefaultMaxUses
-	}
+	return nil
+}
+
+func normalizePendingExpiry(req *Request, now time.Time, defaultTTL time.Duration) error {
 	if req.ExpiresAt.IsZero() {
 		req.ExpiresAt = now.Add(defaultTTL)
-	} else {
-		req.ExpiresAt = req.ExpiresAt.UTC()
-		if !req.ExpiresAt.After(now) {
-			return fmt.Errorf("%w: expires_at must be in the future", ErrInvalid)
-		}
-		if req.ExpiresAt.Sub(now) > MaxRequestTTL {
-			return fmt.Errorf("%w: expires_at exceeds maximum request TTL", ErrInvalid)
-		}
+		return nil
+	}
+	req.ExpiresAt = req.ExpiresAt.UTC()
+	if !req.ExpiresAt.After(now) {
+		return fmt.Errorf("%w: expires_at must be in the future", ErrInvalid)
+	}
+	if req.ExpiresAt.Sub(now) > MaxRequestTTL {
+		return fmt.Errorf("%w: expires_at exceeds maximum request TTL", ErrInvalid)
 	}
 	return nil
 }

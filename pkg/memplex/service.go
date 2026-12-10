@@ -401,35 +401,9 @@ func (s *Service) UpdateNamespace(ctx context.Context, caller sharing.Caller, id
 	if !ValidNamespaceID(id) {
 		return nil, ErrNotFound
 	}
-	if in.DisplayName != nil {
-		if err := validateBoundedText(*in.DisplayName, MaxDisplayNameBytes, "display_name", false); err != nil {
-			return nil, err
-		}
-	}
-	if in.Description != nil {
-		if err := validateBoundedText(*in.Description, MaxDescriptionBytes, "description", true); err != nil {
-			return nil, err
-		}
-	}
-	if in.MaxEntries != nil && (*in.MaxEntries < 1 || *in.MaxEntries > MaxEntriesLimit) {
-		return nil, fmt.Errorf("%w: max_entries must be between 1 and %d", ErrInvalid, MaxEntriesLimit)
-	}
-	if in.MaxValueBytes != nil && (*in.MaxValueBytes < 1 || *in.MaxValueBytes > MaxValueBytesLimit) {
-		return nil, fmt.Errorf("%w: max_value_bytes must be between 1 and %d", ErrInvalid, MaxValueBytesLimit)
-	}
-	if in.MaxTTLSeconds != nil && (*in.MaxTTLSeconds < 1 || *in.MaxTTLSeconds > MaxTTLSecondsLimit) {
-		return nil, fmt.Errorf("%w: max_ttl_seconds must be between 1 and %d", ErrInvalid, MaxTTLSecondsLimit)
-	}
-	if in.DefaultTTLSeconds != nil && *in.DefaultTTLSeconds < 0 {
-		return nil, fmt.Errorf("%w: default_ttl_seconds must be non-negative", ErrInvalid)
-	}
-	var validatedTags map[string]string
-	if in.Tags != nil {
-		var err error
-		validatedTags, err = validateTags(in.Tags)
-		if err != nil {
-			return nil, err
-		}
+	validatedTags, err := validateUpdateNamespaceInput(in)
+	if err != nil {
+		return nil, err
 	}
 
 	maxAttempts := 16
@@ -445,40 +419,9 @@ func (s *Service) UpdateNamespace(ctx context.Context, caller sharing.Caller, id
 		if in.ExpectedRevision != 0 && rec.Revision != in.ExpectedRevision {
 			return nil, ErrConflict
 		}
-
-		if in.DisplayName != nil {
-			ns.DisplayName = *in.DisplayName
-		}
-		if in.Description != nil {
-			ns.Description = *in.Description
-		}
-		if in.MaxEntries != nil {
-			ns.MaxEntries = *in.MaxEntries
-		}
-		if in.MaxValueBytes != nil {
-			ns.MaxValueBytes = *in.MaxValueBytes
-		}
-		if in.MaxTTLSeconds != nil {
-			ns.MaxTTLSeconds = *in.MaxTTLSeconds
-		}
-		if in.DefaultTTLSeconds != nil {
-			ns.DefaultTTLSeconds = *in.DefaultTTLSeconds
-		}
-		if _, _, _, _, err := validateNamespaceLimits(ns.MaxEntries, ns.MaxValueBytes, ns.DefaultTTLSeconds, ns.MaxTTLSeconds); err != nil {
+		if err := applyNamespacePatch(ns, in, validatedTags, now); err != nil {
 			return nil, err
 		}
-		if in.ClearTags {
-			ns.Tags = nil
-		} else if in.Tags != nil {
-			ns.Tags = validatedTags
-		}
-		if in.EnableHooks != nil {
-			b := *in.EnableHooks
-			ns.EnableHooks = &b
-		}
-		ns.UpdatedAt = now
-		ns.Revision = 0
-
 		specBytes, err := json.Marshal(ns)
 		if err != nil {
 			return nil, err
@@ -502,6 +445,71 @@ func (s *Service) UpdateNamespace(ctx context.Context, caller sharing.Caller, id
 		return ns.Clone(), nil
 	}
 	return nil, ErrConflict
+}
+
+func validateUpdateNamespaceInput(in UpdateNamespaceInput) (map[string]string, error) {
+	if in.DisplayName != nil {
+		if err := validateBoundedText(*in.DisplayName, MaxDisplayNameBytes, "display_name", false); err != nil {
+			return nil, err
+		}
+	}
+	if in.Description != nil {
+		if err := validateBoundedText(*in.Description, MaxDescriptionBytes, "description", true); err != nil {
+			return nil, err
+		}
+	}
+	if in.MaxEntries != nil && (*in.MaxEntries < 1 || *in.MaxEntries > MaxEntriesLimit) {
+		return nil, fmt.Errorf("%w: max_entries must be between 1 and %d", ErrInvalid, MaxEntriesLimit)
+	}
+	if in.MaxValueBytes != nil && (*in.MaxValueBytes < 1 || *in.MaxValueBytes > MaxValueBytesLimit) {
+		return nil, fmt.Errorf("%w: max_value_bytes must be between 1 and %d", ErrInvalid, MaxValueBytesLimit)
+	}
+	if in.MaxTTLSeconds != nil && (*in.MaxTTLSeconds < 1 || *in.MaxTTLSeconds > MaxTTLSecondsLimit) {
+		return nil, fmt.Errorf("%w: max_ttl_seconds must be between 1 and %d", ErrInvalid, MaxTTLSecondsLimit)
+	}
+	if in.DefaultTTLSeconds != nil && *in.DefaultTTLSeconds < 0 {
+		return nil, fmt.Errorf("%w: default_ttl_seconds must be non-negative", ErrInvalid)
+	}
+	if in.Tags != nil {
+		return validateTags(in.Tags)
+	}
+	return nil, nil
+}
+
+func applyNamespacePatch(ns *NamespaceSpec, in UpdateNamespaceInput, validatedTags map[string]string, now time.Time) error {
+	if in.DisplayName != nil {
+		ns.DisplayName = *in.DisplayName
+	}
+	if in.Description != nil {
+		ns.Description = *in.Description
+	}
+	if in.MaxEntries != nil {
+		ns.MaxEntries = *in.MaxEntries
+	}
+	if in.MaxValueBytes != nil {
+		ns.MaxValueBytes = *in.MaxValueBytes
+	}
+	if in.MaxTTLSeconds != nil {
+		ns.MaxTTLSeconds = *in.MaxTTLSeconds
+	}
+	if in.DefaultTTLSeconds != nil {
+		ns.DefaultTTLSeconds = *in.DefaultTTLSeconds
+	}
+	if _, _, _, _, err := validateNamespaceLimits(ns.MaxEntries, ns.MaxValueBytes, ns.DefaultTTLSeconds, ns.MaxTTLSeconds); err != nil {
+		return err
+	}
+	if in.ClearTags {
+		ns.Tags = nil
+	} else if in.Tags != nil {
+		ns.Tags = validatedTags
+	}
+	if in.EnableHooks != nil {
+		b := *in.EnableHooks
+		ns.EnableHooks = &b
+	}
+	ns.UpdatedAt = now
+	ns.Revision = 0
+	return nil
 }
 
 // ShareNamespace updates visibility, grants, and optional ownership on namespace id (requires VerbManage).
@@ -652,38 +660,9 @@ func (s *Service) PutEntry(ctx context.Context, caller sharing.Caller, in PutEnt
 	if err := s.requireCaller(caller); err != nil {
 		return nil, err
 	}
-	if !ValidNamespaceID(in.Namespace) {
-		return nil, fmt.Errorf("%w: invalid namespace id %q", ErrInvalid, in.Namespace)
-	}
-	if err := ValidateKey(in.Key); err != nil {
-		return nil, err
-	}
-	trimmedVal := bytes.TrimSpace(in.Value)
-	if len(trimmedVal) == 0 && in.Text == "" {
-		return nil, fmt.Errorf("%w: value or text is required", ErrInvalid)
-	}
-	if len(trimmedVal) > 0 && !json.Valid(trimmedVal) {
-		return nil, fmt.Errorf("%w: value must be valid JSON", ErrInvalid)
-	}
-	if err := validateBoundedText(in.Text, MaxValueBytesLimit, "text", true); err != nil {
-		return nil, err
-	}
-	if err := validateBoundedText(in.SourceRequestID, MaxSourceRequestIDBytes, "source_request_id", false); err != nil {
-		return nil, err
-	}
-	tags, err := validateTags(in.Tags)
+	tags, emb, trimmedVal, err := validatePutEntryInput(in)
 	if err != nil {
 		return nil, err
-	}
-	emb, err := ValidateEmbedding(in.Embedding)
-	if err != nil {
-		return nil, err
-	}
-	if in.TTLSeconds < 0 {
-		return nil, fmt.Errorf("%w: ttl_seconds must be non-negative", ErrInvalid)
-	}
-	if in.TTLSeconds > 0 && in.ExpiresAt != nil {
-		return nil, fmt.Errorf("%w: specify either ttl_seconds or expires_at, not both", ErrInvalid)
 	}
 
 	now := s.currentTime()
@@ -691,82 +670,21 @@ func (s *Service) PutEntry(ctx context.Context, caller sharing.Caller, in PutEnt
 	if err != nil {
 		return nil, err
 	}
-
-	if len(in.Value) > ns.MaxValueBytes {
-		return nil, fmt.Errorf("%w: value size %d exceeds namespace max_value_bytes %d", ErrInvalid, len(in.Value), ns.MaxValueBytes)
+	if err := validatePutEntrySizes(len(in.Value), len(in.Text), ns); err != nil {
+		return nil, err
 	}
-	if len(in.Text) > ns.MaxValueBytes {
-		return nil, fmt.Errorf("%w: text size %d exceeds namespace max_value_bytes %d", ErrInvalid, len(in.Text), ns.MaxValueBytes)
-	}
-
 	expiresAt, err := resolveEntryExpiry(now, ns, in.TTLSeconds, in.ExpiresAt)
 	if err != nil {
 		return nil, err
 	}
 
-	textVal := in.Text
-	var jsonVal json.RawMessage
-	if len(trimmedVal) > 0 {
-		var buf bytes.Buffer
-		if err := json.Compact(&buf, trimmedVal); err != nil {
-			return nil, fmt.Errorf("%w: invalid json value: %v", ErrInvalid, err)
-		}
-		jsonVal = json.RawMessage(buf.Bytes())
+	jsonVal, textVal, err := normalizePutEntryPayload(ctx, s.hook, ns, trimmedVal, in.Text)
+	if err != nil {
+		return nil, err
 	}
-
-	if s.hook != nil && ns.HooksEnabled() {
-		if textVal != "" {
-			redacted, denied, reason, hErr := s.hook(ctx, textVal)
-			if hErr != nil {
-				return nil, fmt.Errorf("%w: hook evaluation failed: %v", ErrHookDenied, hErr)
-			}
-			if denied {
-				if reason != "" {
-					return nil, fmt.Errorf("%w: %s", ErrHookDenied, reason)
-				}
-				return nil, ErrHookDenied
-			}
-			if redacted != "" {
-				textVal = redacted
-			}
-		}
-		if len(jsonVal) > 0 {
-			redacted, denied, reason, hErr := s.hook(ctx, string(jsonVal))
-			if hErr != nil {
-				return nil, fmt.Errorf("%w: hook evaluation failed: %v", ErrHookDenied, hErr)
-			}
-			if denied {
-				if reason != "" {
-					return nil, fmt.Errorf("%w: %s", ErrHookDenied, reason)
-				}
-				return nil, ErrHookDenied
-			}
-			if redacted != "" {
-				rBytes := bytes.TrimSpace([]byte(redacted))
-				if len(rBytes) > 0 && json.Valid(rBytes) {
-					var buf bytes.Buffer
-					if err := json.Compact(&buf, rBytes); err != nil {
-						return nil, fmt.Errorf("%w: redacted json invalid: %v", ErrHookDenied, err)
-					}
-					jsonVal = json.RawMessage(buf.Bytes())
-				} else {
-					quoted, mErr := json.Marshal(redacted)
-					if mErr != nil {
-						return nil, fmt.Errorf("%w: failed to encode redacted value: %v", ErrHookDenied, mErr)
-					}
-					jsonVal = json.RawMessage(quoted)
-				}
-			}
-		}
+	if err := validatePutEntrySizes(len(jsonVal), len(textVal), ns); err != nil {
+		return nil, err
 	}
-
-	if len(jsonVal) > ns.MaxValueBytes {
-		return nil, fmt.Errorf("%w: value size %d exceeds namespace max_value_bytes %d", ErrInvalid, len(jsonVal), ns.MaxValueBytes)
-	}
-	if len(textVal) > ns.MaxValueBytes {
-		return nil, fmt.Errorf("%w: text size %d exceeds namespace max_value_bytes %d", ErrInvalid, len(textVal), ns.MaxValueBytes)
-	}
-
 	digest, err := ComputeContentDigest(jsonVal, textVal)
 	if err != nil {
 		return nil, err
@@ -785,50 +703,9 @@ func (s *Service) PutEntry(ctx context.Context, caller sharing.Caller, in PutEnt
 		return nil, fmt.Errorf("%w: payload exceeds updated namespace max_value_bytes %d", ErrInvalid, ns.MaxValueBytes)
 	}
 
-	recID := EntryRecordID(ns.ID, in.Key)
-	var expectedPutRev uint64
-	createdAt := writeNow
-	needCapacitySlot := true
-
-	curRec, getErr := s.store.Get(ctx, caller.TenantID, KindEntry, recID)
-	switch {
-	case getErr == nil:
-		existing, decErr := decodeEntryRecord(curRec, caller.TenantID, ns.ID)
-		if decErr != nil {
-			return nil, decErr
-		}
-		if !existing.IsExpired(writeNow) {
-			if in.ExpectedRevision != nil && *in.ExpectedRevision != curRec.Revision {
-				return nil, ErrConflict
-			}
-			createdAt = existing.CreatedAt
-			expectedPutRev = curRec.Revision
-			needCapacitySlot = false
-		} else {
-			if in.ExpectedRevision != nil && *in.ExpectedRevision > 0 {
-				return nil, ErrConflict
-			}
-			expectedPutRev = curRec.Revision
-			needCapacitySlot = true
-		}
-	case errors.Is(getErr, resources.ErrNotFound):
-		if in.ExpectedRevision != nil && *in.ExpectedRevision > 0 {
-			return nil, ErrConflict
-		}
-		expectedPutRev = 0
-		needCapacitySlot = true
-	default:
-		return nil, getErr
-	}
-
-	if needCapacitySlot {
-		liveCount, cErr := s.countLiveEntries(ctx, caller.TenantID, ns.ID, writeNow)
-		if cErr != nil {
-			return nil, cErr
-		}
-		if liveCount >= ns.MaxEntries {
-			return nil, fmt.Errorf("%w: namespace %q max_entries (%d) reached", ErrCapacityExceeded, ns.ID, ns.MaxEntries)
-		}
+	recID, expectedPutRev, createdAt, err := s.preparePutEntrySlot(ctx, caller.TenantID, ns, in.Key, in.ExpectedRevision, writeNow)
+	if err != nil {
+		return nil, err
 	}
 
 	entry := &Entry{
@@ -866,6 +743,168 @@ func (s *Service) PutEntry(ctx context.Context, caller sharing.Caller, in PutEnt
 	}
 	entry.Revision = saved.Revision
 	return entry.Clone(), nil
+}
+
+func validatePutEntryInput(in PutEntryInput) (map[string]string, []float32, []byte, error) {
+	if !ValidNamespaceID(in.Namespace) {
+		return nil, nil, nil, fmt.Errorf("%w: invalid namespace id %q", ErrInvalid, in.Namespace)
+	}
+	if err := ValidateKey(in.Key); err != nil {
+		return nil, nil, nil, err
+	}
+	trimmedVal := bytes.TrimSpace(in.Value)
+	if len(trimmedVal) == 0 && in.Text == "" {
+		return nil, nil, nil, fmt.Errorf("%w: value or text is required", ErrInvalid)
+	}
+	if len(trimmedVal) > 0 && !json.Valid(trimmedVal) {
+		return nil, nil, nil, fmt.Errorf("%w: value must be valid JSON", ErrInvalid)
+	}
+	if err := validateBoundedText(in.Text, MaxValueBytesLimit, "text", true); err != nil {
+		return nil, nil, nil, err
+	}
+	if err := validateBoundedText(in.SourceRequestID, MaxSourceRequestIDBytes, "source_request_id", false); err != nil {
+		return nil, nil, nil, err
+	}
+	tags, err := validateTags(in.Tags)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	emb, err := ValidateEmbedding(in.Embedding)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if in.TTLSeconds < 0 {
+		return nil, nil, nil, fmt.Errorf("%w: ttl_seconds must be non-negative", ErrInvalid)
+	}
+	if in.TTLSeconds > 0 && in.ExpiresAt != nil {
+		return nil, nil, nil, fmt.Errorf("%w: specify either ttl_seconds or expires_at, not both", ErrInvalid)
+	}
+	return tags, emb, trimmedVal, nil
+}
+
+func validatePutEntrySizes(valBytes, textBytes int, ns *NamespaceSpec) error {
+	if valBytes > ns.MaxValueBytes {
+		return fmt.Errorf("%w: value size %d exceeds namespace max_value_bytes %d", ErrInvalid, valBytes, ns.MaxValueBytes)
+	}
+	if textBytes > ns.MaxValueBytes {
+		return fmt.Errorf("%w: text size %d exceeds namespace max_value_bytes %d", ErrInvalid, textBytes, ns.MaxValueBytes)
+	}
+	return nil
+}
+
+func normalizePutEntryPayload(ctx context.Context, hook HookFunc, ns *NamespaceSpec, trimmedVal []byte, textVal string) (json.RawMessage, string, error) {
+	var jsonVal json.RawMessage
+	if len(trimmedVal) > 0 {
+		var buf bytes.Buffer
+		if err := json.Compact(&buf, trimmedVal); err != nil {
+			return nil, "", fmt.Errorf("%w: invalid json value: %v", ErrInvalid, err)
+		}
+		jsonVal = json.RawMessage(buf.Bytes())
+	}
+	if hook == nil || !ns.HooksEnabled() {
+		return jsonVal, textVal, nil
+	}
+	if textVal != "" {
+		redacted, err := evalMemoryHook(ctx, hook, textVal)
+		if err != nil {
+			return nil, "", err
+		}
+		if redacted != "" {
+			textVal = redacted
+		}
+	}
+	if len(jsonVal) > 0 {
+		redacted, err := evalMemoryHook(ctx, hook, string(jsonVal))
+		if err != nil {
+			return nil, "", err
+		}
+		if redacted != "" {
+			encoded, encErr := compactOrQuoteHookJSON(redacted)
+			if encErr != nil {
+				return nil, "", encErr
+			}
+			jsonVal = encoded
+		}
+	}
+	return jsonVal, textVal, nil
+}
+
+func evalMemoryHook(ctx context.Context, hook HookFunc, input string) (string, error) {
+	redacted, denied, reason, err := hook(ctx, input)
+	if err != nil {
+		return "", fmt.Errorf("%w: hook evaluation failed: %v", ErrHookDenied, err)
+	}
+	if denied {
+		if reason != "" {
+			return "", fmt.Errorf("%w: %s", ErrHookDenied, reason)
+		}
+		return "", ErrHookDenied
+	}
+	return redacted, nil
+}
+
+func compactOrQuoteHookJSON(redacted string) (json.RawMessage, error) {
+	rBytes := bytes.TrimSpace([]byte(redacted))
+	if len(rBytes) > 0 && json.Valid(rBytes) {
+		var buf bytes.Buffer
+		if err := json.Compact(&buf, rBytes); err != nil {
+			return nil, fmt.Errorf("%w: redacted json invalid: %v", ErrHookDenied, err)
+		}
+		return json.RawMessage(buf.Bytes()), nil
+	}
+	quoted, err := json.Marshal(redacted)
+	if err != nil {
+		return nil, fmt.Errorf("%w: failed to encode redacted value: %v", ErrHookDenied, err)
+	}
+	return json.RawMessage(quoted), nil
+}
+
+func (s *Service) preparePutEntrySlot(ctx context.Context, tenantID string, ns *NamespaceSpec, key string, expectedRev *uint64, writeNow time.Time) (string, uint64, time.Time, error) {
+	recID := EntryRecordID(ns.ID, key)
+	var expectedPutRev uint64
+	createdAt := writeNow
+	var needCapacitySlot bool
+
+	curRec, getErr := s.store.Get(ctx, tenantID, KindEntry, recID)
+	switch {
+	case getErr == nil:
+		existing, decErr := decodeEntryRecord(curRec, tenantID, ns.ID)
+		if decErr != nil {
+			return "", 0, time.Time{}, decErr
+		}
+		if !existing.IsExpired(writeNow) {
+			if expectedRev != nil && *expectedRev != curRec.Revision {
+				return "", 0, time.Time{}, ErrConflict
+			}
+			createdAt = existing.CreatedAt
+			expectedPutRev = curRec.Revision
+			needCapacitySlot = false
+		} else {
+			if expectedRev != nil && *expectedRev > 0 {
+				return "", 0, time.Time{}, ErrConflict
+			}
+			expectedPutRev = curRec.Revision
+			needCapacitySlot = true
+		}
+	case errors.Is(getErr, resources.ErrNotFound):
+		if expectedRev != nil && *expectedRev > 0 {
+			return "", 0, time.Time{}, ErrConflict
+		}
+		needCapacitySlot = true
+	default:
+		return "", 0, time.Time{}, getErr
+	}
+
+	if needCapacitySlot {
+		liveCount, cErr := s.countLiveEntries(ctx, tenantID, ns.ID, writeNow)
+		if cErr != nil {
+			return "", 0, time.Time{}, cErr
+		}
+		if liveCount >= ns.MaxEntries {
+			return "", 0, time.Time{}, fmt.Errorf("%w: namespace %q max_entries (%d) reached", ErrCapacityExceeded, ns.ID, ns.MaxEntries)
+		}
+	}
+	return recID, expectedPutRev, createdAt, nil
 }
 
 func resolveEntryExpiry(now time.Time, ns *NamespaceSpec, ttlSeconds int, explicitExpires *time.Time) (*time.Time, error) {

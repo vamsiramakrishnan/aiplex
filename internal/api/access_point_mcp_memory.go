@@ -240,141 +240,24 @@ func (h *ConnectedHandler) mcpMemoryToolCall(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	var key string
 	var payload any
+	var handled bool
 	switch toolShortName {
 	case "get":
-		var args struct {
-			Namespace string `json:"namespace"`
-			Key       string `json:"key"`
-		}
-		if err := decodeJSONStrictBytes(rawArgs, &args); err != nil || strings.TrimSpace(args.Key) == "" {
-			writeMemoryMCPInvalidParams(w, usageW, id, "memory get requires valid namespace and key")
-			return
-		}
-		key = args.Key
-		if !h.enforceMemoryPolicyMCP(w, r, tenant, ns, key, op, rawArgs, usage, id, usageW) {
-			return
-		}
-		payload, err = h.MemPlex.GetEntry(r.Context(), caller, nsID, args.Key)
-
+		payload, err, handled = h.mcpMemoryGet(w, r, tenant, caller, ns, op, rawArgs, usage, id, usageW)
 	case "put":
-		var args struct {
-			Namespace        string            `json:"namespace"`
-			Key              string            `json:"key"`
-			Value            json.RawMessage   `json:"value,omitempty"`
-			Text             string            `json:"text,omitempty"`
-			Tags             map[string]string `json:"tags,omitempty"`
-			Embedding        []float32         `json:"embedding,omitempty"`
-			TTLSeconds       int               `json:"ttl_seconds,omitempty"`
-			ExpiresAt        *time.Time        `json:"expires_at,omitempty"`
-			ExpectedRevision *uint64           `json:"expected_revision,omitempty"`
-		}
-		if err := decodeJSONStrictBytes(rawArgs, &args); err != nil || strings.TrimSpace(args.Key) == "" {
-			writeMemoryMCPInvalidParams(w, usageW, id, "memory put requires valid namespace, key, and optional value/text")
-			return
-		}
-		key = args.Key
-		if !h.enforceMemoryPolicyMCP(w, r, tenant, ns, key, op, rawArgs, usage, id, usageW) {
-			return
-		}
-		payload, err = h.MemPlex.PutEntry(r.Context(), caller, memplex.PutEntryInput{
-			Namespace:        nsID,
-			Key:              args.Key,
-			Value:            args.Value,
-			Text:             args.Text,
-			Tags:             args.Tags,
-			Embedding:        args.Embedding,
-			TTLSeconds:       args.TTLSeconds,
-			ExpiresAt:        args.ExpiresAt,
-			SourceRequestID:  GetRequestID(r.Context()),
-			ExpectedRevision: args.ExpectedRevision,
-		})
-
+		payload, err, handled = h.mcpMemoryPut(w, r, tenant, caller, ns, op, rawArgs, usage, id, usageW)
 	case "delete":
-		var args struct {
-			Namespace        string  `json:"namespace"`
-			Key              string  `json:"key"`
-			ExpectedRevision *uint64 `json:"expected_revision,omitempty"`
-		}
-		if err := decodeJSONStrictBytes(rawArgs, &args); err != nil || strings.TrimSpace(args.Key) == "" {
-			writeMemoryMCPInvalidParams(w, usageW, id, "memory delete requires valid namespace and key")
-			return
-		}
-		key = args.Key
-		if !h.enforceMemoryPolicyMCP(w, r, tenant, ns, key, op, rawArgs, usage, id, usageW) {
-			return
-		}
-		if args.ExpectedRevision != nil {
-			err = h.MemPlex.DeleteEntry(r.Context(), caller, nsID, args.Key, *args.ExpectedRevision)
-		} else {
-			err = h.MemPlex.DeleteEntry(r.Context(), caller, nsID, args.Key)
-		}
-		if err == nil {
-			payload = map[string]any{"deleted": true, "namespace": nsID, "key": args.Key}
-		}
-
+		payload, err, handled = h.mcpMemoryDelete(w, r, tenant, caller, ns, op, rawArgs, usage, id, usageW)
 	case "list":
-		var args struct {
-			Namespace string            `json:"namespace"`
-			Prefix    string            `json:"prefix,omitempty"`
-			Tag       string            `json:"tag,omitempty"`
-			Tags      map[string]string `json:"tags,omitempty"`
-			Limit     int               `json:"limit,omitempty"`
-			Cursor    string            `json:"cursor,omitempty"`
-		}
-		if err := decodeJSONStrictBytes(rawArgs, &args); err != nil {
-			writeMemoryMCPInvalidParams(w, usageW, id, "invalid memory list arguments")
-			return
-		}
-		if !h.enforceMemoryPolicyMCP(w, r, tenant, ns, "", op, rawArgs, usage, id, usageW) {
-			return
-		}
-		payload, err = h.MemPlex.ListEntries(r.Context(), caller, memplex.ListEntriesQuery{
-			Namespace: nsID,
-			Prefix:    args.Prefix,
-			Tag:       args.Tag,
-			Tags:      args.Tags,
-			Limit:     args.Limit,
-			Cursor:    args.Cursor,
-		})
-
+		payload, err, handled = h.mcpMemoryList(w, r, tenant, caller, ns, op, rawArgs, usage, id, usageW)
 	case "search":
-		var args struct {
-			Namespace      string            `json:"namespace"`
-			Query          string            `json:"query,omitempty"`
-			QueryEmbedding []float32         `json:"query_embedding,omitempty"`
-			Prefix         string            `json:"prefix,omitempty"`
-			Tag            string            `json:"tag,omitempty"`
-			Tags           map[string]string `json:"tags,omitempty"`
-			Limit          int               `json:"limit,omitempty"`
-		}
-		if err := decodeJSONStrictBytes(rawArgs, &args); err != nil {
-			writeMemoryMCPInvalidParams(w, usageW, id, "invalid memory search arguments")
-			return
-		}
-		if !h.enforceMemoryPolicyMCP(w, r, tenant, ns, "", op, rawArgs, usage, id, usageW) {
-			return
-		}
-		var res []memplex.SearchResult
-		res, err = h.MemPlex.SearchEntries(r.Context(), caller, memplex.SearchQuery{
-			Namespace:      nsID,
-			Query:          args.Query,
-			QueryEmbedding: args.QueryEmbedding,
-			Prefix:         args.Prefix,
-			Tag:            args.Tag,
-			Tags:           args.Tags,
-			Limit:          args.Limit,
-		})
-		if err == nil {
-			if res == nil {
-				res = []memplex.SearchResult{}
-			}
-			payload = map[string]any{"results": res}
-		}
-
+		payload, err, handled = h.mcpMemorySearch(w, r, tenant, caller, ns, op, rawArgs, usage, id, usageW)
 	default:
 		writeMemoryMCPInvalidParams(w, usageW, id, "unknown memory tool: "+toolShortName)
+		return
+	}
+	if handled {
 		return
 	}
 
@@ -393,6 +276,143 @@ func (h *ConnectedHandler) mcpMemoryToolCall(w http.ResponseWriter, r *http.Requ
 	writeRPCResult(w, http.StatusOK, id, map[string]any{
 		"content": []map[string]any{{"type": "text", "text": string(encoded)}},
 	})
+}
+
+func (h *ConnectedHandler) mcpMemoryGet(w http.ResponseWriter, r *http.Request, tenant string, caller sharing.Caller, ns *memplex.NamespaceSpec, op string, rawArgs json.RawMessage, usage *usageCapture, id json.RawMessage, usageW http.ResponseWriter) (any, error, bool) {
+	var args struct {
+		Namespace string `json:"namespace"`
+		Key       string `json:"key"`
+	}
+	if err := decodeJSONStrictBytes(rawArgs, &args); err != nil || strings.TrimSpace(args.Key) == "" {
+		writeMemoryMCPInvalidParams(w, usageW, id, "memory get requires valid namespace and key")
+		return nil, nil, true
+	}
+	if !h.enforceMemoryPolicyMCP(w, r, tenant, ns, args.Key, op, rawArgs, usage, id, usageW) {
+		return nil, nil, true
+	}
+	entry, err := h.MemPlex.GetEntry(r.Context(), caller, ns.ID, args.Key)
+	return entry, err, false
+}
+
+func (h *ConnectedHandler) mcpMemoryPut(w http.ResponseWriter, r *http.Request, tenant string, caller sharing.Caller, ns *memplex.NamespaceSpec, op string, rawArgs json.RawMessage, usage *usageCapture, id json.RawMessage, usageW http.ResponseWriter) (any, error, bool) {
+	var args struct {
+		Namespace        string            `json:"namespace"`
+		Key              string            `json:"key"`
+		Value            json.RawMessage   `json:"value,omitempty"`
+		Text             string            `json:"text,omitempty"`
+		Tags             map[string]string `json:"tags,omitempty"`
+		Embedding        []float32         `json:"embedding,omitempty"`
+		TTLSeconds       int               `json:"ttl_seconds,omitempty"`
+		ExpiresAt        *time.Time        `json:"expires_at,omitempty"`
+		ExpectedRevision *uint64           `json:"expected_revision,omitempty"`
+	}
+	if err := decodeJSONStrictBytes(rawArgs, &args); err != nil || strings.TrimSpace(args.Key) == "" {
+		writeMemoryMCPInvalidParams(w, usageW, id, "memory put requires valid namespace, key, and optional value/text")
+		return nil, nil, true
+	}
+	if !h.enforceMemoryPolicyMCP(w, r, tenant, ns, args.Key, op, rawArgs, usage, id, usageW) {
+		return nil, nil, true
+	}
+	entry, err := h.MemPlex.PutEntry(r.Context(), caller, memplex.PutEntryInput{
+		Namespace:        ns.ID,
+		Key:              args.Key,
+		Value:            args.Value,
+		Text:             args.Text,
+		Tags:             args.Tags,
+		Embedding:        args.Embedding,
+		TTLSeconds:       args.TTLSeconds,
+		ExpiresAt:        args.ExpiresAt,
+		SourceRequestID:  GetRequestID(r.Context()),
+		ExpectedRevision: args.ExpectedRevision,
+	})
+	return entry, err, false
+}
+
+func (h *ConnectedHandler) mcpMemoryDelete(w http.ResponseWriter, r *http.Request, tenant string, caller sharing.Caller, ns *memplex.NamespaceSpec, op string, rawArgs json.RawMessage, usage *usageCapture, id json.RawMessage, usageW http.ResponseWriter) (any, error, bool) {
+	var args struct {
+		Namespace        string  `json:"namespace"`
+		Key              string  `json:"key"`
+		ExpectedRevision *uint64 `json:"expected_revision,omitempty"`
+	}
+	if err := decodeJSONStrictBytes(rawArgs, &args); err != nil || strings.TrimSpace(args.Key) == "" {
+		writeMemoryMCPInvalidParams(w, usageW, id, "memory delete requires valid namespace and key")
+		return nil, nil, true
+	}
+	if !h.enforceMemoryPolicyMCP(w, r, tenant, ns, args.Key, op, rawArgs, usage, id, usageW) {
+		return nil, nil, true
+	}
+	var err error
+	if args.ExpectedRevision != nil {
+		err = h.MemPlex.DeleteEntry(r.Context(), caller, ns.ID, args.Key, *args.ExpectedRevision)
+	} else {
+		err = h.MemPlex.DeleteEntry(r.Context(), caller, ns.ID, args.Key)
+	}
+	if err != nil {
+		return nil, err, false
+	}
+	return map[string]any{"deleted": true, "namespace": ns.ID, "key": args.Key}, nil, false
+}
+
+func (h *ConnectedHandler) mcpMemoryList(w http.ResponseWriter, r *http.Request, tenant string, caller sharing.Caller, ns *memplex.NamespaceSpec, op string, rawArgs json.RawMessage, usage *usageCapture, id json.RawMessage, usageW http.ResponseWriter) (any, error, bool) {
+	var args struct {
+		Namespace string            `json:"namespace"`
+		Prefix    string            `json:"prefix,omitempty"`
+		Tag       string            `json:"tag,omitempty"`
+		Tags      map[string]string `json:"tags,omitempty"`
+		Limit     int               `json:"limit,omitempty"`
+		Cursor    string            `json:"cursor,omitempty"`
+	}
+	if err := decodeJSONStrictBytes(rawArgs, &args); err != nil {
+		writeMemoryMCPInvalidParams(w, usageW, id, "invalid memory list arguments")
+		return nil, nil, true
+	}
+	if !h.enforceMemoryPolicyMCP(w, r, tenant, ns, "", op, rawArgs, usage, id, usageW) {
+		return nil, nil, true
+	}
+	page, err := h.MemPlex.ListEntries(r.Context(), caller, memplex.ListEntriesQuery{
+		Namespace: ns.ID,
+		Prefix:    args.Prefix,
+		Tag:       args.Tag,
+		Tags:      args.Tags,
+		Limit:     args.Limit,
+		Cursor:    args.Cursor,
+	})
+	return page, err, false
+}
+
+func (h *ConnectedHandler) mcpMemorySearch(w http.ResponseWriter, r *http.Request, tenant string, caller sharing.Caller, ns *memplex.NamespaceSpec, op string, rawArgs json.RawMessage, usage *usageCapture, id json.RawMessage, usageW http.ResponseWriter) (any, error, bool) {
+	var args struct {
+		Namespace      string            `json:"namespace"`
+		Query          string            `json:"query,omitempty"`
+		QueryEmbedding []float32         `json:"query_embedding,omitempty"`
+		Prefix         string            `json:"prefix,omitempty"`
+		Tag            string            `json:"tag,omitempty"`
+		Tags           map[string]string `json:"tags,omitempty"`
+		Limit          int               `json:"limit,omitempty"`
+	}
+	if err := decodeJSONStrictBytes(rawArgs, &args); err != nil {
+		writeMemoryMCPInvalidParams(w, usageW, id, "invalid memory search arguments")
+		return nil, nil, true
+	}
+	if !h.enforceMemoryPolicyMCP(w, r, tenant, ns, "", op, rawArgs, usage, id, usageW) {
+		return nil, nil, true
+	}
+	res, err := h.MemPlex.SearchEntries(r.Context(), caller, memplex.SearchQuery{
+		Namespace:      ns.ID,
+		Query:          args.Query,
+		QueryEmbedding: args.QueryEmbedding,
+		Prefix:         args.Prefix,
+		Tag:            args.Tag,
+		Tags:           args.Tags,
+		Limit:          args.Limit,
+	})
+	if err != nil {
+		return nil, err, false
+	}
+	if res == nil {
+		res = []memplex.SearchResult{}
+	}
+	return map[string]any{"results": res}, nil, false
 }
 
 func (h *ConnectedHandler) enforceMemoryPolicyMCP(w http.ResponseWriter, r *http.Request, tenant string, ns *memplex.NamespaceSpec, key, op string, rawArgs []byte, usage *usageCapture, id json.RawMessage, usageW http.ResponseWriter) bool {

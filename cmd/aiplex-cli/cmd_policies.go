@@ -488,7 +488,7 @@ func policiesExplainCmd() *cobra.Command {
 			}
 			fmt.Printf("Decision: %s (allowed=%t evaluated=%d)\n", dec.Decision, dec.Allowed, dec.Evaluated)
 			if dec.RequiresApproval {
-				fmt.Println("Requires Approval: true")
+				_, _ = fmt.Println("Requires Approval: true")
 			}
 			if dec.PolicyID != "" || dec.RuleID != "" {
 				fmt.Printf("Policy:   %s  Rule: %s\n", dec.PolicyID, dec.RuleID)
@@ -679,7 +679,7 @@ func policiesTestCmd() *cobra.Command {
 			}
 			fmt.Printf("Decision: %s (allowed=%t rule=%s reason=%s)\n", dec.Decision, dec.Allowed, usageDash(dec.RuleID), usageDash(dec.Reason))
 			if dec.RequiresApproval {
-				fmt.Println("Requires Approval: true")
+				_, _ = fmt.Println("Requires Approval: true")
 			}
 			if dec.Message != "" {
 				fmt.Printf("Message:  %s\n", dec.Message)

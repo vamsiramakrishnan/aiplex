@@ -46,75 +46,13 @@ func writeCanonicalJSON(buf *bytes.Buffer, v any) error {
 			buf.WriteString("false")
 		}
 	case json.Number:
-		s := x.String()
-		if !strings.ContainsAny(s, ".eE") {
-			if i, err := strconv.ParseInt(s, 10, 64); err == nil {
-				buf.WriteString(strconv.FormatInt(i, 10))
-				return nil
-			}
-			if u, err := strconv.ParseUint(s, 10, 64); err == nil {
-				buf.WriteString(strconv.FormatUint(u, 10))
-				return nil
-			}
-		}
-		f, err := x.Float64()
-		if err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
-			if f == 0 {
-				buf.WriteByte('0')
-				return nil
-			}
-			if f >= math.MinInt64 && f <= math.MaxInt64 && math.Trunc(f) == f {
-				buf.WriteString(strconv.FormatInt(int64(f), 10))
-				return nil
-			}
-			b, err := json.Marshal(f)
-			if err != nil {
-				return err
-			}
-			buf.Write(b)
-			return nil
-		}
-		buf.WriteString(s)
+		return writeCanonicalNumber(buf, x)
 	case string:
-		enc := json.NewEncoder(buf)
-		enc.SetEscapeHTML(false)
-		if err := enc.Encode(x); err != nil {
-			return err
-		}
-		if b := buf.Bytes(); len(b) > 0 && b[len(b)-1] == '\n' {
-			buf.Truncate(len(b) - 1)
-		}
+		return writeCanonicalString(buf, x)
 	case []any:
-		buf.WriteByte('[')
-		for i, elem := range x {
-			if i > 0 {
-				buf.WriteByte(',')
-			}
-			if err := writeCanonicalJSON(buf, elem); err != nil {
-				return err
-			}
-		}
-		buf.WriteByte(']')
+		return writeCanonicalSlice(buf, x)
 	case map[string]any:
-		keys := make([]string, 0, len(x))
-		for k := range x {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		buf.WriteByte('{')
-		for i, k := range keys {
-			if i > 0 {
-				buf.WriteByte(',')
-			}
-			if err := writeCanonicalJSON(buf, k); err != nil {
-				return err
-			}
-			buf.WriteByte(':')
-			if err := writeCanonicalJSON(buf, x[k]); err != nil {
-				return err
-			}
-		}
-		buf.WriteByte('}')
+		return writeCanonicalObject(buf, x)
 	default:
 		b, err := json.Marshal(x)
 		if err != nil {
@@ -122,6 +60,88 @@ func writeCanonicalJSON(buf *bytes.Buffer, v any) error {
 		}
 		buf.Write(b)
 	}
+	return nil
+}
+
+func writeCanonicalNumber(buf *bytes.Buffer, x json.Number) error {
+	s := x.String()
+	if !strings.ContainsAny(s, ".eE") {
+		if i, err := strconv.ParseInt(s, 10, 64); err == nil {
+			buf.WriteString(strconv.FormatInt(i, 10))
+			return nil
+		}
+		if u, err := strconv.ParseUint(s, 10, 64); err == nil {
+			buf.WriteString(strconv.FormatUint(u, 10))
+			return nil
+		}
+	}
+	f, err := x.Float64()
+	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+		buf.WriteString(s)
+		return nil
+	}
+	if f == 0 {
+		buf.WriteByte('0')
+		return nil
+	}
+	if f >= math.MinInt64 && f <= math.MaxInt64 && math.Trunc(f) == f {
+		buf.WriteString(strconv.FormatInt(int64(f), 10))
+		return nil
+	}
+	b, err := json.Marshal(f)
+	if err != nil {
+		return err
+	}
+	buf.Write(b)
+	return nil
+}
+
+func writeCanonicalString(buf *bytes.Buffer, s string) error {
+	enc := json.NewEncoder(buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(s); err != nil {
+		return err
+	}
+	if b := buf.Bytes(); len(b) > 0 && b[len(b)-1] == '\n' {
+		buf.Truncate(len(b) - 1)
+	}
+	return nil
+}
+
+func writeCanonicalSlice(buf *bytes.Buffer, items []any) error {
+	buf.WriteByte('[')
+	for i, elem := range items {
+		if i > 0 {
+			buf.WriteByte(',')
+		}
+		if err := writeCanonicalJSON(buf, elem); err != nil {
+			return err
+		}
+	}
+	buf.WriteByte(']')
+	return nil
+}
+
+func writeCanonicalObject(buf *bytes.Buffer, obj map[string]any) error {
+	keys := make([]string, 0, len(obj))
+	for k := range obj {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	buf.WriteByte('{')
+	for i, k := range keys {
+		if i > 0 {
+			buf.WriteByte(',')
+		}
+		if err := writeCanonicalJSON(buf, k); err != nil {
+			return err
+		}
+		buf.WriteByte(':')
+		if err := writeCanonicalJSON(buf, obj[k]); err != nil {
+			return err
+		}
+	}
+	buf.WriteByte('}')
 	return nil
 }
 

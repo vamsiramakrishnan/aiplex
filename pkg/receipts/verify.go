@@ -126,57 +126,9 @@ func VerifyNDJSONAuditStream(r io.Reader, pinnedPub ed25519.PublicKey) (VerifyRe
 	}
 
 	var report VerifyReport
-	var events []audit.Event
-	var trailer audit.ExportTrailer
-	seenTrailer := false
-
-	br := bufio.NewReaderSize(r, 64*1024)
-	lineNum := 0
-	for {
-		lineBytes, readErr := br.ReadBytes('\n')
-		if readErr != nil && !errors.Is(readErr, io.EOF) {
-			report.Errors = append(report.Errors, fmt.Sprintf("read stream line %d: %v", lineNum+1, readErr))
-			return report, readErr
-		}
-		trimmed := bytes.TrimSpace(lineBytes)
-		if len(trimmed) > 0 {
-			lineNum++
-			var probe struct {
-				ExportStatus *string `json:"export_status"`
-			}
-			if err := json.Unmarshal(trimmed, &probe); err != nil {
-				msg := fmt.Sprintf("line %d: invalid JSON: %v", lineNum, err)
-				report.Errors = append(report.Errors, msg)
-				return report, fmt.Errorf("%s", msg)
-			}
-			if probe.ExportStatus != nil {
-				if seenTrailer {
-					report.Errors = append(report.Errors, fmt.Sprintf("line %d: duplicate export trailer", lineNum))
-				}
-				var tr audit.ExportTrailer
-				if err := json.Unmarshal(trimmed, &tr); err != nil {
-					msg := fmt.Sprintf("line %d: invalid export trailer: %v", lineNum, err)
-					report.Errors = append(report.Errors, msg)
-					return report, fmt.Errorf("%s", msg)
-				}
-				seenTrailer = true
-				trailer = tr
-			} else {
-				if seenTrailer {
-					report.Errors = append(report.Errors, fmt.Sprintf("line %d: unexpected audit event after export trailer", lineNum))
-				}
-				var ev audit.Event
-				if err := json.Unmarshal(trimmed, &ev); err != nil {
-					msg := fmt.Sprintf("line %d: invalid audit event: %v", lineNum, err)
-					report.Errors = append(report.Errors, msg)
-					return report, fmt.Errorf("%s", msg)
-				}
-				events = append(events, ev)
-			}
-		}
-		if errors.Is(readErr, io.EOF) {
-			break
-		}
+	events, trailer, seenTrailer, parseErr := parseNDJSONAuditStream(r, &report)
+	if parseErr != nil {
+		return report, parseErr
 	}
 
 	report.EventCount = len(events)
@@ -194,6 +146,74 @@ func VerifyNDJSONAuditStream(r io.Reader, pinnedPub ed25519.PublicKey) (VerifyRe
 		return report, nil
 	}
 
+	verifyTrailerAgainstStream(trailer, events, chainRes, pinnedPub, &report)
+	report.Valid = len(report.BrokenLinks) == 0 && len(report.Errors) == 0 && report.SignatureValid && (len(pinnedPub) == 0 || report.KeyPinned)
+	return report, nil
+}
+
+func parseNDJSONAuditStream(r io.Reader, report *VerifyReport) ([]audit.Event, audit.ExportTrailer, bool, error) {
+	var events []audit.Event
+	var trailer audit.ExportTrailer
+	seenTrailer := false
+
+	br := bufio.NewReaderSize(r, 64*1024)
+	lineNum := 0
+	for {
+		lineBytes, readErr := br.ReadBytes('\n')
+		if readErr != nil && !errors.Is(readErr, io.EOF) {
+			report.Errors = append(report.Errors, fmt.Sprintf("read stream line %d: %v", lineNum+1, readErr))
+			return nil, trailer, false, readErr
+		}
+		if trimmed := bytes.TrimSpace(lineBytes); len(trimmed) > 0 {
+			lineNum++
+			if err := consumeNDJSONLine(lineNum, trimmed, &events, &trailer, &seenTrailer, report); err != nil {
+				return nil, trailer, false, err
+			}
+		}
+		if errors.Is(readErr, io.EOF) {
+			break
+		}
+	}
+	return events, trailer, seenTrailer, nil
+}
+
+func consumeNDJSONLine(lineNum int, trimmed []byte, events *[]audit.Event, trailer *audit.ExportTrailer, seenTrailer *bool, report *VerifyReport) error {
+	var probe struct {
+		ExportStatus *string `json:"export_status"`
+	}
+	if err := json.Unmarshal(trimmed, &probe); err != nil {
+		msg := fmt.Sprintf("line %d: invalid JSON: %v", lineNum, err)
+		report.Errors = append(report.Errors, msg)
+		return fmt.Errorf("%s", msg)
+	}
+	if probe.ExportStatus != nil {
+		if *seenTrailer {
+			report.Errors = append(report.Errors, fmt.Sprintf("line %d: duplicate export trailer", lineNum))
+		}
+		var tr audit.ExportTrailer
+		if err := json.Unmarshal(trimmed, &tr); err != nil {
+			msg := fmt.Sprintf("line %d: invalid export trailer: %v", lineNum, err)
+			report.Errors = append(report.Errors, msg)
+			return fmt.Errorf("%s", msg)
+		}
+		*seenTrailer = true
+		*trailer = tr
+		return nil
+	}
+	if *seenTrailer {
+		report.Errors = append(report.Errors, fmt.Sprintf("line %d: unexpected audit event after export trailer", lineNum))
+	}
+	var ev audit.Event
+	if err := json.Unmarshal(trimmed, &ev); err != nil {
+		msg := fmt.Sprintf("line %d: invalid audit event: %v", lineNum, err)
+		report.Errors = append(report.Errors, msg)
+		return fmt.Errorf("%s", msg)
+	}
+	*events = append(*events, ev)
+	return nil
+}
+
+func verifyTrailerAgainstStream(trailer audit.ExportTrailer, events []audit.Event, chainRes chainVerification, pinnedPub ed25519.PublicKey, report *VerifyReport) {
 	trCopy := trailer
 	report.Trailer = &trCopy
 	report.TenantID = trailer.TenantID
@@ -212,25 +232,7 @@ func VerifyNDJSONAuditStream(r io.Reader, pinnedPub ed25519.PublicKey) (VerifyRe
 			}
 		}
 	}
-
-	if chainRes.ChainedCount == 0 {
-		if trailer.FirstSeq != 0 || trailer.LastSeq != 0 || trailer.ChainHeadSeq != 0 || trailer.ChainHeadHash != "" {
-			report.Errors = append(report.Errors, "trailer declares chain metadata but stream contains no chained events")
-		}
-	} else {
-		if trailer.FirstSeq != chainRes.FirstSeq {
-			report.Errors = append(report.Errors, fmt.Sprintf("trailer first_seq %d does not match stream minimum chained seq %d", trailer.FirstSeq, chainRes.FirstSeq))
-		}
-		if trailer.LastSeq != chainRes.LastSeq {
-			report.Errors = append(report.Errors, fmt.Sprintf("trailer last_seq %d does not match stream maximum chained seq %d", trailer.LastSeq, chainRes.LastSeq))
-		}
-		if trailer.ChainHeadSeq != chainRes.LastSeq {
-			report.Errors = append(report.Errors, fmt.Sprintf("trailer chain_head_seq %d does not match stream maximum chained seq %d", trailer.ChainHeadSeq, chainRes.LastSeq))
-		}
-		if trailer.ChainHeadHash != chainRes.HeadHash {
-			report.Errors = append(report.Errors, fmt.Sprintf("trailer chain_head_hash %q does not match max chained event entry_hash %q", trailer.ChainHeadHash, chainRes.HeadHash))
-		}
-	}
+	verifyTrailerChainBounds(trailer, chainRes, report)
 
 	sigValid, keyPinned, sigErr := VerifyExportTrailer(trailer, pinnedPub)
 	report.SignatureValid = sigValid
@@ -243,7 +245,25 @@ func VerifyNDJSONAuditStream(r io.Reader, pinnedPub ed25519.PublicKey) (VerifyRe
 	if len(pinnedPub) > 0 && !keyPinned {
 		report.Errors = append(report.Errors, "export trailer public key is not pinned")
 	}
+}
 
-	report.Valid = len(report.BrokenLinks) == 0 && len(report.Errors) == 0 && report.SignatureValid && (len(pinnedPub) == 0 || report.KeyPinned)
-	return report, nil
+func verifyTrailerChainBounds(trailer audit.ExportTrailer, chainRes chainVerification, report *VerifyReport) {
+	if chainRes.ChainedCount == 0 {
+		if trailer.FirstSeq != 0 || trailer.LastSeq != 0 || trailer.ChainHeadSeq != 0 || trailer.ChainHeadHash != "" {
+			report.Errors = append(report.Errors, "trailer declares chain metadata but stream contains no chained events")
+		}
+		return
+	}
+	if trailer.FirstSeq != chainRes.FirstSeq {
+		report.Errors = append(report.Errors, fmt.Sprintf("trailer first_seq %d does not match stream minimum chained seq %d", trailer.FirstSeq, chainRes.FirstSeq))
+	}
+	if trailer.LastSeq != chainRes.LastSeq {
+		report.Errors = append(report.Errors, fmt.Sprintf("trailer last_seq %d does not match stream maximum chained seq %d", trailer.LastSeq, chainRes.LastSeq))
+	}
+	if trailer.ChainHeadSeq != chainRes.LastSeq {
+		report.Errors = append(report.Errors, fmt.Sprintf("trailer chain_head_seq %d does not match stream maximum chained seq %d", trailer.ChainHeadSeq, chainRes.LastSeq))
+	}
+	if trailer.ChainHeadHash != chainRes.HeadHash {
+		report.Errors = append(report.Errors, fmt.Sprintf("trailer chain_head_hash %q does not match max chained event entry_hash %q", trailer.ChainHeadHash, chainRes.HeadHash))
+	}
 }
