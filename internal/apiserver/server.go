@@ -598,12 +598,12 @@ func initServerHandlersAndModules(
 	connectedH.AttachBudgetAdjustments()
 	connectedH.Elevations = elevation.NewStore(st.resources)
 	connectedH.MemPlex = memplex.NewService(st.resources, memplex.WithHook(api.DefaultMemPlexHook()))
-	attStore, err := buildAttestationStore(st.resources)
+	attStore, err := buildAttestationStore(cfg, st.resources)
 	if err != nil {
 		return serverHandlers{}, serverModules{}, fmt.Errorf("attestation configuration failed: %w", err)
 	}
 	usageH.Attestations = attStore
-	auditSigner, err := buildAuditSigner()
+	auditSigner, err := buildAuditSigner(cfg)
 	if err != nil {
 		return serverHandlers{}, serverModules{}, fmt.Errorf("audit signer configuration failed: %w", err)
 	}
@@ -1154,7 +1154,7 @@ func mountAuxiliaryRoutes(r chi.Router, cfg *config.Config, h serverHandlers, mo
 	return nil
 }
 
-func buildAuditSigner() (*receipts.Ed25519Signer, error) {
+func buildAuditSigner(cfg *config.Config) (*receipts.Ed25519Signer, error) {
 	keyID := strings.TrimSpace(os.Getenv("AIPLEX_AUDIT_SIGNING_KEY_ID"))
 	if keyID == "" {
 		keyID = "aiplex-audit-primary"
@@ -1179,17 +1179,28 @@ func buildAuditSigner() (*receipts.Ed25519Signer, error) {
 		}
 		return receipts.NewEd25519Signer(keyID, priv)
 	}
-	return receipts.NewEphemeralEd25519Signer(keyID)
+	if cfg != nil && cfg.DevelopmentMode {
+		return receipts.NewEphemeralEd25519Signer(keyID)
+	}
+	if strings.TrimSpace(os.Getenv("AIPLEX_AUDIT_ALLOW_EPHEMERAL_SIGNER")) == "1" {
+		log.Warn().Msg("AIPLEX_AUDIT_ALLOW_EPHEMERAL_SIGNER=1 enabled in production — ephemeral Ed25519 key rotates on restart")
+		return receipts.NewEphemeralEd25519Signer(keyID)
+	}
+	log.Warn().Msg("audit signing key not configured; signed checkpoints disabled in production — set AIPLEX_AUDIT_SIGNING_KEY_PEM or AIPLEX_AUDIT_SIGNING_KEY_FILE")
+	return nil, nil
 }
 
-func buildAttestationStore(res resources.Store) (*attestation.Store, error) {
+func buildAttestationStore(cfg *config.Config, res resources.Store) (*attestation.Store, error) {
 	var opts []attestation.Option
+	devMode := cfg != nil && cfg.DevelopmentMode
 	if pemText := strings.TrimSpace(os.Getenv("AIPLEX_ATTESTATION_RUNNER_PUBKEY_PEM")); pemText != "" {
 		pub, err := attestation.ParseRunnerPublicKeyPEM(pemText)
 		if err != nil {
 			return nil, fmt.Errorf("parse AIPLEX_ATTESTATION_RUNNER_PUBKEY_PEM: %w", err)
 		}
-		opts = append(opts, attestation.WithPinnedPublicKey(pub))
+		opts = append(opts, attestation.WithPinnedPublicKey(pub), attestation.WithRequirePinnedKey(true))
+	} else if !devMode && strings.TrimSpace(os.Getenv("AIPLEX_ATTESTATION_ALLOW_UNPINNED_KEY")) != "1" {
+		opts = append(opts, attestation.WithRequirePinnedKey(true))
 	}
 	return attestation.NewStore(res, opts...), nil
 }
