@@ -671,3 +671,42 @@ func TestApprovalEventTypesWebhookValidation(t *testing.T) {
 		t.Fatalf("FormatPayload slack failed for approval.decided: %v", err)
 	}
 }
+
+func TestWebhookDeliverFailsClosedWhenSigningSecretResolverMissing(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	d := NewDispatcher(nil, nil, true)
+	defer d.Close()
+
+	wh := WebhookSpec{
+		ID:               "signed-hook",
+		Enabled:          true,
+		Format:           FormatGeneric,
+		URL:              srv.URL + "/hook",
+		SigningSecretRef: "projects/demo/secrets/hmac/versions/latest",
+		Events:           []string{EventPolicyDenial},
+	}
+	ev := Event{
+		ID:           "alrt_hmac_1",
+		Type:         EventPolicyDenial,
+		Timestamp:    time.Date(2026, 12, 10, 1, 0, 0, 0, time.UTC),
+		TenantID:     "acme",
+		Severity:     "warning",
+		Title:        "Policy denied",
+		Summary:      "Denied request",
+		ResourceKind: "model",
+		ResourceID:   "gpt-4o",
+	}
+	res, err := d.Deliver(context.Background(), wh, ev)
+	if err == nil || res.Delivered {
+		t.Fatalf("expected Deliver to fail closed without secret resolver, got res=%+v err=%v", res, err)
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("expected 0 HTTP requests when signing secret cannot be resolved, got %d", hits.Load())
+	}
+}

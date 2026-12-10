@@ -188,6 +188,19 @@ func Scan(repoRoot string) (Report, error) {
 						Detail: "Finish",
 					})
 				}
+			case *ast.DeferStmt:
+				if node.Call == nil {
+					return true
+				}
+				sel, ok := node.Call.Fun.(*ast.SelectorExpr)
+				if ok && sel.Sel.Name == "Finish" {
+					pos := fset.Position(node.Pos())
+					rep.SwallowedFinishErrors = append(rep.SwallowedFinishErrors, Finding{
+						File:   rel,
+						Line:   pos.Line,
+						Detail: "defer Finish",
+					})
+				}
 			}
 			return true
 		})

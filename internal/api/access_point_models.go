@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/rs/zerolog/log"
 	"github.com/vamsiramakrishnan/aiplex/pkg/accesspolicy"
 	"github.com/vamsiramakrishnan/aiplex/pkg/clientplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/errorcode"
@@ -702,7 +703,11 @@ func (h *ConnectedHandler) dispatchAccessPointModel(w http.ResponseWriter, r *ht
 	outW := w
 	if brw, ok := newBridgeResponseWriter(w, *entry, in); ok {
 		outW = brw
-		defer brw.Finish()
+		defer func() {
+			if finishErr := brw.Finish(); finishErr != nil {
+				log.Warn().Err(finishErr).Str("request_id", GetRequestID(r.Context())).Msg("bridge response finish failed")
+			}
+		}()
 	}
 	writer := &nativeErrorWriter{ResponseWriter: outW, protocol: in.protocol, call: call}
 	defer writer.finish()

@@ -144,6 +144,12 @@ func TestBaselineFailsOnPlantedSleepAndSwallowedStoreError(t *testing.T) {
 	if _, _, err := CheckBaseline(dir, basePath); err == nil || !strings.Contains(err.Error(), "swallowed_finish_errors") {
 		t.Fatalf("expected planted swallowed Finish error to fail baseline, got %v", err)
 	}
+	if err := os.WriteFile(finishFile, []byte("package sample\ntype L struct{}\nfunc (L) Finish() error { return nil }\nfunc f(lease L) { defer lease.Finish() }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := CheckBaseline(dir, basePath); err == nil || !strings.Contains(err.Error(), "swallowed_finish_errors") {
+		t.Fatalf("expected planted defer Finish error to fail baseline, got %v", err)
+	}
 }
 
 func TestExecAllowlistFailsOnPlantedImport(t *testing.T) {

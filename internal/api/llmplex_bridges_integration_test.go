@@ -796,7 +796,7 @@ func TestOptInBridge_GenAIToAnthropic_VertexAndCaching(t *testing.T) {
 }
 
 func TestOptInBridge_OpenAIChatToAnthropic_UnarySSEAndErrorPassthrough(t *testing.T) {
-	var forceErr atomic.Bool
+	var forceErr, forceMalformed atomic.Bool
 	var lastPath, lastBody string
 	var mu sync.Mutex
 
@@ -806,6 +806,12 @@ func TestOptInBridge_OpenAIChatToAnthropic_UnarySSEAndErrorPassthrough(t *testin
 		lastPath, lastBody = r.URL.Path, string(raw)
 		mu.Unlock()
 
+		if forceMalformed.Load() {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, `{"id":`)
+			return
+		}
 		if forceErr.Load() {
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("Retry-After", "7")
@@ -966,5 +972,17 @@ func TestOptInBridge_OpenAIChatToAnthropic_UnarySSEAndErrorPassthrough(t *testin
 	router.ServeHTTP(wErr, reqErr)
 	if wErr.Code != http.StatusTooManyRequests || wErr.Header().Get("Retry-After") != "7" || strings.TrimSpace(wErr.Body.String()) != `{"type":"error","error":{"type":"rate_limit_error","message":"upstream rate limited"}}` {
 		t.Fatalf("expected unmodified 429 passthrough, got %d retry=%q body=%s", wErr.Code, wErr.Header().Get("Retry-After"), wErr.Body.String())
+	}
+
+	// 5. Upstream 200 invalid JSON triggers brw.Finish error and translates to 502 bridge error cleanly.
+	forceErr.Store(false)
+	forceMalformed.Store(true)
+	wBad := httptest.NewRecorder()
+	reqBad := httptest.NewRequest(http.MethodPost, "/ap/oai2anth/v1/chat/completions", strings.NewReader(`{"model":"gpt-bridged","messages":[{"role":"user","content":"hi"}],"max_tokens":16}`))
+	reqBad.Header.Set("Authorization", "Bearer jwt-alice")
+	reqBad.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(wBad, reqBad)
+	if wBad.Code != http.StatusBadGateway {
+		t.Fatalf("expected 502 on malformed unary bridge upstream body, got %d body=%s", wBad.Code, wBad.Body.String())
 	}
 }
