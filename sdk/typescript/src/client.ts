@@ -294,6 +294,38 @@ import {
   toWireHookPolicyTest,
   type PolicyPage,
 } from "./admin.js";
+import {
+  encodeMemoryKeyPath,
+  formatMemoryTagsQuery,
+  parseApprovalList,
+  parseApprovalRequest,
+  parseAuditCheckpoint,
+  parseMemoryEntriesPage,
+  parseMemoryEntry,
+  parseMemoryNamespace,
+  parseMemoryNamespaceList,
+  parseMemorySearchResults,
+  parseWorkspaceAttestation,
+  parseWorkspaceAttestationList,
+  type ApprovalListOptions,
+  type ApprovalRequest,
+  type ApproverRequirement,
+  type AttestationListOptions,
+  type AuditCheckpoint,
+  type CreateAttestationRequest,
+  type CreateMemoryNamespaceRequest,
+  type ListMemoryEntriesOptions,
+  type ListMemoryNamespacesOptions,
+  type MemoryEntriesPage,
+  type MemoryEntry,
+  type MemoryNamespace,
+  type MemorySearchResult,
+  type PutMemoryEntryRequest,
+  type SearchMemoryRequest,
+  type UpdateMemoryNamespaceRequest,
+  type UpdateMemorySharesRequest,
+  type WorkspaceAttestation,
+} from "./trust.js";
 
 const USER_AGENT = "aiplex-sdk-ts/0.1.0";
 
@@ -3374,5 +3406,272 @@ export class AiplexClient {
     await this.#request("DELETE", `/api/v1/mcp/connections/${encodeResourceId(id)}/authorization`, {
       expectNoContent: true,
     });
+  }
+
+  // ---------------------------------------------------------------- Audit checkpoints
+
+  public async getAuditCheckpoint(): Promise<AuditCheckpoint> {
+    return parseAuditCheckpoint(
+      await this.#request("GET", "/api/v1/audit/checkpoint"),
+    );
+  }
+
+  // ---------------------------------------------------------------- JIT step-up approvals
+
+  public async listApprovals(opts?: ApprovalListOptions): Promise<ApprovalRequest[]> {
+    if (opts?.limit !== undefined) {
+      validateLimit(opts.limit);
+    }
+    return parseApprovalList(
+      await this.#request("GET", "/api/v1/approvals", {
+        query: queryParams({
+          status: opts?.status?.trim(),
+          principal_id: opts?.principalId?.trim(),
+          plane: opts?.plane?.trim(),
+          limit: opts?.limit,
+        }),
+      }),
+    );
+  }
+
+  public async getApproval(id: string): Promise<ApprovalRequest> {
+    validateId(id, "id");
+    return parseApprovalRequest(
+      await this.#request("GET", `/api/v1/approvals/${encodeResourceId(id)}`),
+    );
+  }
+
+  public async approveRequest(id: string, reason?: string): Promise<ApprovalRequest> {
+    validateId(id, "id");
+    return parseApprovalRequest(
+      await this.#request("POST", `/api/v1/approvals/${encodeResourceId(id)}/approve`, {
+        body: reason !== undefined && reason !== "" ? { reason } : {},
+      }),
+    );
+  }
+
+  public async denyRequest(id: string, reason?: string): Promise<ApprovalRequest> {
+    validateId(id, "id");
+    return parseApprovalRequest(
+      await this.#request("POST", `/api/v1/approvals/${encodeResourceId(id)}/deny`, {
+        body: reason !== undefined && reason !== "" ? { reason } : {},
+      }),
+    );
+  }
+
+  public async revokeApproval(id: string, reason?: string): Promise<ApprovalRequest> {
+    validateId(id, "id");
+    return parseApprovalRequest(
+      await this.#request("POST", `/api/v1/approvals/${encodeResourceId(id)}/revoke`, {
+        body: reason !== undefined && reason !== "" ? { reason } : {},
+      }),
+    );
+  }
+
+  // ---------------------------------------------------------------- MemPlex namespaces & entries
+
+  public async listMemoryNamespaces(opts?: ListMemoryNamespacesOptions): Promise<MemoryNamespace[]> {
+    const query = queryParams({
+      owner_principal_id: opts?.ownerPrincipalId?.trim(),
+      owner_group: opts?.ownerGroup?.trim(),
+      visibility: opts?.visibility?.trim(),
+      q: opts?.q?.trim(),
+    });
+    const tagsQuery = formatMemoryTagsQuery(opts?.tags);
+    if (tagsQuery) query.set("tags", tagsQuery);
+    return parseMemoryNamespaceList(
+      await this.#request("GET", "/api/v1/memory/namespaces", { query }),
+    );
+  }
+
+  public async createMemoryNamespace(req: CreateMemoryNamespaceRequest): Promise<MemoryNamespace> {
+    if (!req || typeof req !== "object") {
+      throw new TypeError("req must be a CreateMemoryNamespaceRequest object");
+    }
+    validateId(req.id, "req.id");
+    return parseMemoryNamespace(
+      await this.#request("POST", "/api/v1/memory/namespaces", { body: req }),
+    );
+  }
+
+  public async getMemoryNamespace(id: string): Promise<MemoryNamespace> {
+    validateId(id, "id");
+    return parseMemoryNamespace(
+      await this.#request("GET", `/api/v1/memory/namespaces/${encodeResourceId(id)}`),
+    );
+  }
+
+  public async updateMemoryNamespace(
+    id: string,
+    req: UpdateMemoryNamespaceRequest,
+    expectedRevision?: Revision,
+  ): Promise<MemoryNamespace> {
+    validateId(id, "id");
+    if (!req || typeof req !== "object") {
+      throw new TypeError("req must be an UpdateMemoryNamespaceRequest object");
+    }
+    const headers: Record<string, string> = {};
+    if (expectedRevision !== undefined && expectedRevision !== 0 && expectedRevision !== 0n) {
+      headers["If-Match"] = revisionHeader(expectedRevision);
+    }
+    return parseMemoryNamespace(
+      await this.#request("PUT", `/api/v1/memory/namespaces/${encodeResourceId(id)}`, {
+        body: req,
+        headers,
+      }),
+    );
+  }
+
+  public async updateMemoryNamespaceShares(
+    id: string,
+    req: UpdateMemorySharesRequest,
+    expectedRevision?: Revision,
+  ): Promise<MemoryNamespace> {
+    validateId(id, "id");
+    if (!req || typeof req !== "object") {
+      throw new TypeError("req must be an UpdateMemorySharesRequest object");
+    }
+    const headers: Record<string, string> = {};
+    if (expectedRevision !== undefined && expectedRevision !== 0 && expectedRevision !== 0n) {
+      headers["If-Match"] = revisionHeader(expectedRevision);
+    }
+    return parseMemoryNamespace(
+      await this.#request("PUT", `/api/v1/memory/namespaces/${encodeResourceId(id)}/shares`, {
+        body: req,
+        headers,
+      }),
+    );
+  }
+
+  public async deleteMemoryNamespace(id: string, expectedRevision?: Revision): Promise<void> {
+    validateId(id, "id");
+    const headers: Record<string, string> = {};
+    if (expectedRevision !== undefined && expectedRevision !== 0 && expectedRevision !== 0n) {
+      headers["If-Match"] = revisionHeader(expectedRevision);
+    }
+    await this.#request("DELETE", `/api/v1/memory/namespaces/${encodeResourceId(id)}`, {
+      headers,
+      expectNoContent: true,
+    });
+  }
+
+  public async listMemoryEntries(
+    namespace: string,
+    opts?: ListMemoryEntriesOptions,
+  ): Promise<MemoryEntriesPage> {
+    validateId(namespace, "namespace");
+    if (opts?.limit !== undefined) {
+      validateLimit(opts.limit);
+    }
+    const query = queryParams({
+      prefix: opts?.prefix?.trim(),
+      tag: opts?.tag?.trim(),
+      limit: opts?.limit,
+      cursor: opts?.cursor?.trim(),
+    });
+    const tagsQuery = formatMemoryTagsQuery(opts?.tags);
+    if (tagsQuery) query.set("tags", tagsQuery);
+    return parseMemoryEntriesPage(
+      await this.#request("GET", `/api/v1/memory/namespaces/${encodeResourceId(namespace)}/entries`, {
+        query,
+      }),
+    );
+  }
+
+  public async getMemoryEntry(namespace: string, key: string): Promise<MemoryEntry> {
+    validateId(namespace, "namespace");
+    return parseMemoryEntry(
+      await this.#request(
+        "GET",
+        `/api/v1/memory/namespaces/${encodeResourceId(namespace)}/entries/${encodeMemoryKeyPath(key)}`,
+      ),
+    );
+  }
+
+  public async putMemoryEntry(
+    namespace: string,
+    key: string,
+    req: PutMemoryEntryRequest,
+    expectedRevision?: Revision,
+  ): Promise<MemoryEntry> {
+    validateId(namespace, "namespace");
+    if (!req || typeof req !== "object") {
+      throw new TypeError("req must be a PutMemoryEntryRequest object");
+    }
+    const headers: Record<string, string> = {};
+    if (expectedRevision !== undefined && expectedRevision !== 0 && expectedRevision !== 0n) {
+      headers["If-Match"] = revisionHeader(expectedRevision);
+    }
+    return parseMemoryEntry(
+      await this.#request(
+        "PUT",
+        `/api/v1/memory/namespaces/${encodeResourceId(namespace)}/entries/${encodeMemoryKeyPath(key)}`,
+        { body: req, headers },
+      ),
+    );
+  }
+
+  public async deleteMemoryEntry(
+    namespace: string,
+    key: string,
+    expectedRevision?: Revision,
+  ): Promise<void> {
+    validateId(namespace, "namespace");
+    const headers: Record<string, string> = {};
+    if (expectedRevision !== undefined && expectedRevision !== 0 && expectedRevision !== 0n) {
+      headers["If-Match"] = revisionHeader(expectedRevision);
+    }
+    await this.#request(
+      "DELETE",
+      `/api/v1/memory/namespaces/${encodeResourceId(namespace)}/entries/${encodeMemoryKeyPath(key)}`,
+      { headers, expectNoContent: true },
+    );
+  }
+
+  public async searchMemory(namespace: string, req: SearchMemoryRequest): Promise<MemorySearchResult[]> {
+    validateId(namespace, "namespace");
+    if (!req || typeof req !== "object") {
+      throw new TypeError("req must be a SearchMemoryRequest object");
+    }
+    return parseMemorySearchResults(
+      await this.#request("POST", `/api/v1/memory/namespaces/${encodeResourceId(namespace)}/search`, {
+        body: req,
+      }),
+    );
+  }
+
+  // ---------------------------------------------------------------- Workspace snapshot attestations
+
+  public async createAttestation(req: CreateAttestationRequest): Promise<WorkspaceAttestation> {
+    if (!req || typeof req !== "object") {
+      throw new TypeError("req must be a CreateAttestationRequest object");
+    }
+    return parseWorkspaceAttestation(
+      await this.#request("POST", "/api/v1/attestations", { body: req }),
+    );
+  }
+
+  public async listAttestations(opts?: AttestationListOptions): Promise<WorkspaceAttestation[]> {
+    if (opts?.limit !== undefined) {
+      validateLimit(opts.limit);
+    }
+    return parseWorkspaceAttestationList(
+      await this.#request("GET", "/api/v1/attestations", {
+        query: queryParams({
+          run_id: opts?.runId?.trim(),
+          request_id: opts?.requestId?.trim(),
+          actor_id: opts?.actorId?.trim(),
+          principal_id: opts?.principalId?.trim(),
+          limit: opts?.limit,
+        }),
+      }),
+    );
+  }
+
+  public async getAttestation(id: string): Promise<WorkspaceAttestation> {
+    validateId(id, "id");
+    return parseWorkspaceAttestation(
+      await this.#request("GET", `/api/v1/attestations/${encodeResourceId(id)}`),
+    );
   }
 }

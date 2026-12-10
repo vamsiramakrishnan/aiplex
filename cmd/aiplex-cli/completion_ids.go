@@ -564,9 +564,41 @@ var completionTable = map[string][]idSource{
 	"alerts apply":  {srcAlertWebhooks},
 	"alerts delete": {srcAlertWebhooks},
 	"alerts test":   {srcAlertWebhooks},
+
+	"approvals get":     {srcApprovals},
+	"approvals approve": {srcApprovals},
+	"approvals deny":    {srcApprovals},
+	"approvals revoke":  {srcApprovals},
+
+	"memory namespaces get":    {srcMemoryNamespaces},
+	"memory namespaces update": {srcMemoryNamespaces},
+	"memory namespaces share":  {srcMemoryNamespaces},
+	"memory namespaces delete": {srcMemoryNamespaces},
+	"memory entries list":      {srcMemoryNamespaces},
+	"memory entries get":       {srcMemoryNamespaces},
+	"memory entries put":       {srcMemoryNamespaces},
+	"memory entries delete":    {srcMemoryNamespaces},
+	"memory search":            {srcMemoryNamespaces},
+
+	"attestations get": {srcAttestations},
 }
 
 var srcAlertWebhooks = fromLister("alerts")
+
+func srcApprovals(ctx context.Context, c *aiplex.Client, _ []string) ([]string, error) {
+	list, err := c.ListApprovals(ctx, &aiplex.ApprovalListOptions{Limit: completionMaxIDs})
+	return idsOf(list, err, func(a aiplex.ApprovalRequest) string { return a.ID })
+}
+
+func srcMemoryNamespaces(ctx context.Context, c *aiplex.Client, _ []string) ([]string, error) {
+	list, err := c.ListMemoryNamespaces(ctx, nil)
+	return idsOf(list, err, func(ns aiplex.MemoryNamespace) string { return ns.ID })
+}
+
+func srcAttestations(ctx context.Context, c *aiplex.Client, _ []string) ([]string, error) {
+	list, err := c.ListAttestations(ctx, &aiplex.AttestationListOptions{Limit: completionMaxIDs})
+	return idsOf(list, err, func(a aiplex.WorkspaceAttestation) string { return a.ID })
+}
 
 func srcTenants(ctx context.Context, c *aiplex.Client, _ []string) ([]string, error) {
 	resp, err := c.ListTenants(ctx, "")

@@ -426,6 +426,135 @@ var planeTools = []tool{
 		}),
 		run: runListPolicyDenials,
 	},
+	{
+		name:        "get_audit_checkpoint",
+		title:       "Get audit chain checkpoint",
+		description: "Return the Ed25519-signed SHA-256 audit hash-chain head checkpoint for the caller's verified tenant.",
+		schema:      objectSchema(nil, map[string]any{}),
+		run: func(ctx context.Context, s *Server, _ json.RawMessage) (any, error) {
+			return s.Client.GetAuditCheckpoint(ctx)
+		},
+	},
+	{
+		name:        "list_approvals",
+		title:       "List step-up approval requests",
+		description: "List visible JIT step-up elevation requests in the caller's verified tenant. Unknown or omitted counts stay null/omitted.",
+		schema: objectSchema(nil, map[string]any{
+			"status":       strEnum("Filter by approval status.", "pending", "approved", "denied", "expired", "consumed", "revoked"),
+			"principal_id": str("Filter by requesting principal ID."),
+			"plane":        strEnum("Filter by asset plane.", "model", "tool", "skill", "agent", "memory"),
+			"limit":        intProp(1, maxDenialsPage, "Maximum approval requests to return (1 to 1000)."),
+		}),
+		run: runListApprovals,
+	},
+	{
+		name:        "list_memory_namespaces",
+		title:       "List MemPlex memory namespaces",
+		description: "List governed MemPlex memory namespaces visible to the caller in the verified tenant.",
+		schema: objectSchema(nil, map[string]any{
+			"owner_principal_id": str("Filter by owner principal ID."),
+			"owner_group":        str("Filter by owner group."),
+			"visibility":         strEnum("Filter by visibility tier.", visibilityEnumVals...),
+			"q":                  str("Substring search across namespace ID, display name, and description."),
+		}),
+		run: runListMemoryNamespaces,
+	},
+	{
+		name:        "list_workspace_attestations",
+		title:       "List workspace snapshot attestations",
+		description: "List workspace snapshot and sandbox posture attestations visible to the caller. Omitted file counts and boolean posture flags stay unknown (null), never zero or false.",
+		schema: objectSchema(nil, map[string]any{
+			"run_id":       str("Filter by execution run ID."),
+			"request_id":   str("Filter by request correlation ID."),
+			"actor_id":     str("Filter by actor ID."),
+			"principal_id": str("Filter by principal ID."),
+			"limit":        intProp(1, maxDenialsPage, "Maximum attestations to return (1 to 1000)."),
+		}),
+		run: runListWorkspaceAttestations,
+	},
+}
+
+func runListApprovals(ctx context.Context, s *Server, args json.RawMessage) (any, error) {
+	var a struct {
+		Status      string `json:"status"`
+		PrincipalID string `json:"principal_id"`
+		Plane       string `json:"plane"`
+		Limit       int    `json:"limit"`
+	}
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	if a.Limit < 0 || a.Limit > maxDenialsPage {
+		return nil, fmt.Errorf("limit must be between 1 and %d", maxDenialsPage)
+	}
+	list, err := s.Client.ListApprovals(ctx, &aiplex.ApprovalListOptions{
+		Status:      strings.TrimSpace(a.Status),
+		PrincipalID: strings.TrimSpace(a.PrincipalID),
+		Plane:       strings.TrimSpace(a.Plane),
+		Limit:       a.Limit,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if list == nil {
+		list = []aiplex.ApprovalRequest{}
+	}
+	return map[string]any{"approvals": list}, nil
+}
+
+func runListMemoryNamespaces(ctx context.Context, s *Server, args json.RawMessage) (any, error) {
+	var a struct {
+		OwnerPrincipalID string `json:"owner_principal_id"`
+		OwnerGroup       string `json:"owner_group"`
+		Visibility       string `json:"visibility"`
+		Q                string `json:"q"`
+	}
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	list, err := s.Client.ListMemoryNamespaces(ctx, &aiplex.ListMemoryNamespacesOptions{
+		OwnerPrincipalID: strings.TrimSpace(a.OwnerPrincipalID),
+		OwnerGroup:       strings.TrimSpace(a.OwnerGroup),
+		Visibility:       strings.TrimSpace(a.Visibility),
+		Query:            strings.TrimSpace(a.Q),
+	})
+	if err != nil {
+		return nil, err
+	}
+	if list == nil {
+		list = []aiplex.MemoryNamespace{}
+	}
+	return map[string]any{"namespaces": list}, nil
+}
+
+func runListWorkspaceAttestations(ctx context.Context, s *Server, args json.RawMessage) (any, error) {
+	var a struct {
+		RunID       string `json:"run_id"`
+		RequestID   string `json:"request_id"`
+		ActorID     string `json:"actor_id"`
+		PrincipalID string `json:"principal_id"`
+		Limit       int    `json:"limit"`
+	}
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	if a.Limit < 0 || a.Limit > maxDenialsPage {
+		return nil, fmt.Errorf("limit must be between 1 and %d", maxDenialsPage)
+	}
+	list, err := s.Client.ListAttestations(ctx, &aiplex.AttestationListOptions{
+		RunID:       strings.TrimSpace(a.RunID),
+		RequestID:   strings.TrimSpace(a.RequestID),
+		ActorID:     strings.TrimSpace(a.ActorID),
+		PrincipalID: strings.TrimSpace(a.PrincipalID),
+		Limit:       a.Limit,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if list == nil {
+		list = []aiplex.WorkspaceAttestation{}
+	}
+	return map[string]any{"attestations": list}, nil
 }
 
 func allTools() []tool {

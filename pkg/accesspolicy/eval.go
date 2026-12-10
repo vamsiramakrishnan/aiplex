@@ -23,6 +23,7 @@ var (
 		"args",
 		"skill",
 		"agent",
+		"memory",
 		"trust",
 	}
 
@@ -99,6 +100,13 @@ var (
 			"skills":     {},
 			"trust":      {},
 		},
+		"memory": {
+			"namespace":  {},
+			"key":        {},
+			"operation":  {},
+			"visibility": {},
+			"tags":       {},
+		},
 		"trust": {
 			"available":                     {},
 			"verified":                      {},
@@ -142,16 +150,19 @@ type CompiledPolicy struct {
 
 // Decision captures the outcome of evaluating a single policy or policy rule.
 type Decision struct {
-	Allowed  bool   `json:"allowed"`
-	Decision string `json:"decision"`
-	Class    string `json:"class"`
-	Reason   string `json:"reason"`
-	PolicyID string `json:"policy_id,omitempty"`
-	RuleID   string `json:"rule_id,omitempty"`
-	Mode     string `json:"mode,omitempty"`
-	Scope    Scope  `json:"scope,omitempty"`
-	Message  string `json:"message,omitempty"`
-	Error    string `json:"error,omitempty"`
+	Allowed              bool                  `json:"allowed"`
+	Decision             string                `json:"decision"`
+	RequiresApproval     bool                  `json:"requires_approval,omitempty"`
+	Approval             *ApprovalSpec         `json:"approval,omitempty"`
+	ApprovalRequirements []ApprovalRequirement `json:"approval_requirements,omitempty"`
+	Class                string                `json:"class"`
+	Reason               string                `json:"reason"`
+	PolicyID             string                `json:"policy_id,omitempty"`
+	RuleID               string                `json:"rule_id,omitempty"`
+	Mode                 string                `json:"mode,omitempty"`
+	Scope                Scope                 `json:"scope,omitempty"`
+	Message              string                `json:"message,omitempty"`
+	Error                string                `json:"error,omitempty"`
 }
 
 func newCELEnv() (*cel.Env, error) {
@@ -166,14 +177,15 @@ func newCELEnv() (*cel.Env, error) {
 	return cel.NewEnv(opts...)
 }
 
-// CompilePolicy validates p, compiles all CEL expressions, and enforces AST safety bounds.
+// CompilePolicy validates p, normalizes defaults, compiles all CEL expressions, and enforces AST safety bounds.
 func CompilePolicy(p Policy) (*CompiledPolicy, error) {
-	if err := p.Validate(); err != nil {
+	norm, err := p.Normalize()
+	if err != nil {
 		return nil, err
 	}
 	var env *cel.Env
-	compiledRules := make([]compiledRule, 0, len(p.Rules))
-	for _, r := range p.Rules {
+	compiledRules := make([]compiledRule, 0, len(norm.Rules))
+	for _, r := range norm.Rules {
 		cr := compiledRule{
 			rule:   r,
 			planes: sliceToSet(r.Planes),
@@ -211,8 +223,8 @@ func CompilePolicy(p Policy) (*CompiledPolicy, error) {
 		compiledRules = append(compiledRules, cr)
 	}
 	return &CompiledPolicy{
-		Policy: p,
-		planes: sliceToSet(p.Planes),
+		Policy: norm,
+		planes: sliceToSet(norm.Planes),
 		rules:  compiledRules,
 	}, nil
 }
@@ -389,7 +401,7 @@ func (cp *CompiledPolicy) evaluate(ctx context.Context, in EvalInput, discoveryM
 	if p.Subjects != nil {
 		matched, unknownGroups := matchSubjectSpec(in.Caller, *p.Subjects)
 		if unknownGroups {
-			if p.EffectiveDefault() == EffectDeny || cp.hasUnexpiredDenyRuleForPlane(in.Plane, now) {
+			if p.EffectiveDefault() == EffectDeny || cp.hasUnexpiredRestrictiveRuleForPlane(in.Plane, now) {
 				base.Decision = DecisionDeny
 				base.Class = ClassEvalError
 				base.Reason = ReasonGroupsUnknown
@@ -412,6 +424,7 @@ func (cp *CompiledPolicy) evaluate(ctx context.Context, in EvalInput, discoveryM
 
 	var act map[string]any
 	var firstAllow *compiledRule
+	var requireApprovals []*compiledRule
 	var firstErr *Decision
 	var unknownAllowErr *Decision
 	allowUndecidable := false
@@ -428,7 +441,7 @@ func (cp *CompiledPolicy) evaluate(ctx context.Context, in EvalInput, discoveryM
 			}
 		}
 
-		missingOp := len(r.Targets.Operations) > 0 && firstNonEmpty(in.Model.Operation, in.Request.Operation) == ""
+		missingOp := len(r.Targets.Operations) > 0 && firstNonEmpty(in.Model.Operation, in.Request.Operation, in.Memory.Operation) == ""
 		missingArgs := cr.usesArgs && len(in.Args) == 0
 		undecidableInDiscovery := discoveryMode && (missingOp || missingArgs)
 
@@ -444,7 +457,7 @@ func (cp *CompiledPolicy) evaluate(ctx context.Context, in EvalInput, discoveryM
 				d.Reason = ReasonGroupsUnknown
 				d.RuleID = r.ID
 				d.Message = "verified caller groups unavailable"
-				if r.Effect == EffectDeny {
+				if r.Effect == EffectDeny || r.Effect == EffectRequireApproval {
 					if firstErr == nil {
 						firstErr = &d
 					}
@@ -466,7 +479,7 @@ func (cp *CompiledPolicy) evaluate(ctx context.Context, in EvalInput, discoveryM
 				d.Reason = ReasonGroupsUnknown
 				d.RuleID = r.ID
 				d.Message = "verified caller groups unavailable"
-				if r.Effect == EffectDeny {
+				if r.Effect == EffectDeny || r.Effect == EffectRequireApproval {
 					if firstErr == nil {
 						firstErr = &d
 					}
@@ -539,6 +552,10 @@ func (cp *CompiledPolicy) evaluate(ctx context.Context, in EvalInput, discoveryM
 			d.Message = r.Message
 			return d
 		}
+		if r.Effect == EffectRequireApproval {
+			requireApprovals = append(requireApprovals, cr)
+			continue
+		}
 		if firstAllow == nil {
 			firstAllow = cr
 		}
@@ -546,6 +563,21 @@ func (cp *CompiledPolicy) evaluate(ctx context.Context, in EvalInput, discoveryM
 
 	if firstErr != nil {
 		return *firstErr
+	}
+	if len(requireApprovals) > 0 {
+		first := requireApprovals[0]
+		reqs := buildApprovalRequirements(p, requireApprovals)
+		d := base
+		d.Allowed = false
+		d.Decision = DecisionRequireApproval
+		d.RequiresApproval = true
+		d.ApprovalRequirements = reqs
+		d.Approval = CombineApprovalSpecs(reqs)
+		d.Class = ClassRequireApproval
+		d.Reason = ReasonApprovalRequired
+		d.RuleID = first.rule.ID
+		d.Message = firstRequireApprovalMessage(requireApprovals)
+		return d
 	}
 	if firstAllow != nil {
 		d := base
@@ -584,7 +616,66 @@ func (cp *CompiledPolicy) evaluate(ctx context.Context, in EvalInput, discoveryM
 	return d
 }
 
-func (cp *CompiledPolicy) hasUnexpiredDenyRuleForPlane(plane string, now time.Time) bool {
+func buildApprovalRequirements(p Policy, rules []*compiledRule) []ApprovalRequirement {
+	reqs := make([]ApprovalRequirement, 0, len(rules))
+	for _, cr := range rules {
+		reqs = append(reqs, ApprovalRequirement{
+			PolicyID: p.ID,
+			RuleID:   cr.rule.ID,
+			Scope:    p.Scope,
+			Approval: cr.rule.Approval.Normalize(),
+		})
+	}
+	return reqs
+}
+
+func firstRequireApprovalMessage(rules []*compiledRule) string {
+	for _, cr := range rules {
+		if cr.rule.Message != "" {
+			return cr.rule.Message
+		}
+	}
+	return ""
+}
+
+func collectDecisionApprovalRequirements(decisions []*Decision) ([]ApprovalRequirement, string) {
+	var reqs []ApprovalRequirement
+	var msg string
+	for _, dec := range decisions {
+		if dec == nil {
+			continue
+		}
+		if msg == "" && dec.Message != "" {
+			msg = dec.Message
+		}
+		if len(dec.ApprovalRequirements) > 0 {
+			for _, r := range dec.ApprovalRequirements {
+				rc := r.Clone()
+				if rc.PolicyID == "" {
+					rc.PolicyID = dec.PolicyID
+				}
+				if rc.RuleID == "" {
+					rc.RuleID = dec.RuleID
+				}
+				if rc.Scope.Kind == "" {
+					rc.Scope = dec.Scope
+				}
+				rc.Approval = rc.Approval.Normalize()
+				reqs = append(reqs, rc)
+			}
+			continue
+		}
+		reqs = append(reqs, ApprovalRequirement{
+			PolicyID: dec.PolicyID,
+			RuleID:   dec.RuleID,
+			Scope:    dec.Scope,
+			Approval: dec.Approval.Normalize(),
+		})
+	}
+	return reqs, msg
+}
+
+func (cp *CompiledPolicy) hasUnexpiredRestrictiveRuleForPlane(plane string, now time.Time) bool {
 	for _, cr := range cp.rules {
 		if cr.rule.ExpiresAt != nil && !now.Before(*cr.rule.ExpiresAt) {
 			continue
@@ -594,7 +685,7 @@ func (cp *CompiledPolicy) hasUnexpiredDenyRuleForPlane(plane string, now time.Ti
 				continue
 			}
 		}
-		if cr.rule.Effect == EffectDeny {
+		if cr.rule.Effect == EffectDeny || cr.rule.Effect == EffectRequireApproval {
 			return true
 		}
 	}
@@ -673,7 +764,7 @@ func matchTargetSpec(in EvalInput, t TargetSpec, ignoreOperations bool) bool {
 		}
 	}
 	if len(t.Operations) > 0 && !ignoreOperations {
-		op := firstNonEmpty(in.Model.Operation, in.Request.Operation)
+		op := firstNonEmpty(in.Model.Operation, in.Request.Operation, in.Memory.Operation)
 		if op == "" || !matchAnyPattern(t.Operations, op) {
 			return false
 		}
@@ -875,6 +966,13 @@ func buildActivation(in EvalInput) (map[string]any, error) {
 			"protocol":   in.Agent.Protocol,
 			"skills":     nonNilStrings(in.Agent.Skills),
 			"trust":      trustActivationMap(in.Agent.Trust),
+		},
+		"memory": map[string]any{
+			"namespace":  in.Memory.Namespace,
+			"key":        in.Memory.Key,
+			"operation":  in.Memory.Operation,
+			"visibility": in.Memory.Visibility,
+			"tags":       nonNilStrings(in.Memory.Tags),
 		},
 		"trust": trustActivationMap(in.EffectiveTrust()),
 	}, nil

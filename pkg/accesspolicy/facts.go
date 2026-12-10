@@ -186,6 +186,15 @@ type AgentFacts struct {
 	Trust      TrustFacts `json:"trust,omitempty"`
 }
 
+// MemoryFacts describes the resolved memory namespace, key, and operation for memory-plane requests.
+type MemoryFacts struct {
+	Namespace  string   `json:"namespace,omitempty"`
+	Key        string   `json:"key,omitempty"`
+	Operation  string   `json:"operation,omitempty"`
+	Visibility string   `json:"visibility,omitempty"`
+	Tags       []string `json:"tags,omitempty"`
+}
+
 // EvalInput holds all facts supplied when evaluating an access policy stack.
 type EvalInput struct {
 	Plane       string          `json:"plane"`
@@ -199,6 +208,7 @@ type EvalInput struct {
 	Args        json.RawMessage `json:"args,omitempty"`
 	Skill       SkillFacts      `json:"skill,omitempty"`
 	Agent       AgentFacts      `json:"agent,omitempty"`
+	Memory      MemoryFacts     `json:"memory,omitempty"`
 	Trust       *TrustFacts     `json:"trust,omitempty"`
 }
 

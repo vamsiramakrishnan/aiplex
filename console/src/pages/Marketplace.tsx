@@ -52,6 +52,7 @@ const PLANES: readonly { id: '' | MarketplacePlane; label: string }[] = [
   { id: 'tool', label: 'Tools' },
   { id: 'skill', label: 'Skills' },
   { id: 'agent', label: 'Agents' },
+  { id: 'memory', label: 'Memory' },
 ]
 
 const TRUST_TIERS: readonly { id: '' | TrustTier; label: string }[] = [
@@ -126,7 +127,7 @@ function buildExplainRequest(
     tenantId?: string
   },
 ): AccessPolicyExplainRequest {
-  const plane = entry.plane === 'model' || entry.plane === 'tool' || entry.plane === 'skill' || entry.plane === 'agent'
+  const plane = entry.plane === 'model' || entry.plane === 'tool' || entry.plane === 'skill' || entry.plane === 'agent' || entry.plane === 'memory'
     ? entry.plane
     : 'skill'
   const base: AccessPolicyExplainRequest = {
@@ -177,6 +178,11 @@ function buildExplainRequest(
       name: entry.name,
       visibility: entry.visibility,
       trust: trustFacts,
+    }
+  } else if (plane === 'memory') {
+    base.input.memory = {
+      namespace: entry.id,
+      visibility: entry.visibility,
     }
   }
   return base

@@ -402,6 +402,7 @@ class AccessPointSpec:
     qos: dict[str, Any] | None = None
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
     agents: list[AccessPointAgent] = field(default_factory=list)
+    memory_namespaces: list[str] = field(default_factory=list)
     min_skill_trust_tier: str | None = None
     min_agent_trust_tier: str | None = None
     skill_rules: list[dict[str, Any]] = field(default_factory=list)
@@ -412,7 +413,7 @@ class AccessPointSpec:
     max_telemetry_body_bytes: int | None = None
     browser_policy: dict[str, Any] | None = None
     _keys: ClassVar[frozenset[str]] = frozenset({
-        "id", "display_name", "caller_kinds", "subjects", "models", "tools", "skills", "agents", "qos",
+        "id", "display_name", "caller_kinds", "subjects", "models", "tools", "skills", "agents", "memory_namespaces", "qos",
         "min_skill_trust_tier", "min_agent_trust_tier", "skill_rules", "agent_rules", "project", "labels",
         "telemetry_ack_verbs", "max_telemetry_body_bytes", "browser_policy",
     })
@@ -432,6 +433,7 @@ class AccessPointSpec:
             tools=[AccessPointTool.from_wire(x) for x in _dict_list(d, "tools")],
             skills=[AccessPointSkill.from_wire(x) for x in _dict_list(d, "skills")],
             agents=[AccessPointAgent.from_wire(x) for x in _dict_list(d, "agents")],
+            memory_namespaces=_str_list(d, "memory_namespaces"),
             min_skill_trust_tier=_opt_str(d, "min_skill_trust_tier"), min_agent_trust_tier=_opt_str(d, "min_agent_trust_tier"),
             skill_rules=copy.deepcopy(_dict_list(d, "skill_rules")), agent_rules=copy.deepcopy(_dict_list(d, "agent_rules")),
             qos=copy.deepcopy(_opt_dict(d, "qos")), project=_opt_str(d, "project"),
@@ -447,7 +449,7 @@ class AccessPointSpec:
         values = {key: getattr(self, key) for key in self._keys}
         for key in ("models", "tools", "skills", "agents"):
             values[key] = _wire_list(self.raw, key, [x.to_wire() if hasattr(x, "to_wire") else dict(x) for x in getattr(self, key)])
-        for key in ("skill_rules", "agent_rules"):
+        for key in ("memory_namespaces", "skill_rules", "agent_rules"):
             values[key] = _wire_list(self.raw, key, getattr(self, key))
         result = _wire_object(self.raw, self._keys, values)
         _assert_canonical_spec("AccessPoint", result)
@@ -781,6 +783,7 @@ class UsageRecord:
     policy_id: str | None = None
     policy_rule: str | None = None
     audit_policy_rules: list[str] = field(default_factory=list)
+    approval_id: str | None = None
 
     @classmethod
     def from_wire(cls, data: Any) -> UsageRecord:
@@ -815,6 +818,7 @@ class UsageRecord:
             policy_id=_opt_str(d, "policy_id"),
             policy_rule=_opt_str(d, "policy_rule"),
             audit_policy_rules=_str_list(d, "audit_policy_rules"),
+            approval_id=_opt_str(d, "approval_id"),
             id=_opt_str(d, "id"),
             tenant_id=_opt_str(d, "tenant_id"),
             started_at=_opt_str(d, "started_at"),
@@ -2859,6 +2863,7 @@ class AccessPolicyRule(_WireModel):
     description: str | None = None
     planes: list[str] = _list_field()
     effect: str | None = None
+    approval: dict[str, Any] | None = None
     subjects: AccessPolicySubjectSpec | None = None
     except_subjects: AccessPolicySubjectSpec | None = None
     targets: AccessPolicyTargetSpec | None = None
@@ -2871,6 +2876,7 @@ class AccessPolicyRule(_WireModel):
         "description": ("description", "str"),
         "planes": ("planes", "strs"),
         "effect": ("effect", "str"),
+        "approval": ("approval", "dict"),
         "subjects": ("subjects", AccessPolicySubjectSpec),
         "except_subjects": ("except", AccessPolicySubjectSpec),
         "targets": ("targets", AccessPolicyTargetSpec),
@@ -2970,6 +2976,9 @@ class AccessPolicyDecision(_WireModel):
 
     allowed: bool | None = None
     decision: str | None = None
+    requires_approval: bool | None = None
+    approval: dict[str, Any] | None = None
+    approval_requirements: list[dict[str, Any]] = _list_field()
     class_: str | None = None
     reason: str | None = None
     policy_id: str | None = None
@@ -2982,6 +2991,9 @@ class AccessPolicyDecision(_WireModel):
     _FIELDS = {
         "allowed": ("allowed", "bool"),
         "decision": ("decision", "str"),
+        "requires_approval": ("requires_approval", "bool"),
+        "approval": ("approval", "dict"),
+        "approval_requirements": ("approval_requirements", "dicts"),
         "class_": ("class", "str"),
         "reason": ("reason", "str"),
         "policy_id": ("policy_id", "str"),
@@ -3003,6 +3015,9 @@ class AccessPolicyStackDecision(_WireModel):
 
     allowed: bool | None = None
     decision: str | None = None
+    requires_approval: bool | None = None
+    approval: dict[str, Any] | None = None
+    approval_requirements: list[dict[str, Any]] = _list_field()
     class_: str | None = None
     reason: str | None = None
     policy_id: str | None = None
@@ -3017,6 +3032,9 @@ class AccessPolicyStackDecision(_WireModel):
     _FIELDS = {
         "allowed": ("allowed", "bool"),
         "decision": ("decision", "str"),
+        "requires_approval": ("requires_approval", "bool"),
+        "approval": ("approval", "dict"),
+        "approval_requirements": ("approval_requirements", "dicts"),
         "class_": ("class", "str"),
         "reason": ("reason", "str"),
         "policy_id": ("policy_id", "str"),
@@ -3396,4 +3414,23 @@ from ._models_wave4 import (  # noqa: E402,F401
     UserProviderView,
     UserVerifyResponse,
     VoidBudgetAdjustmentResult,
+)
+from ._models_trust import (  # noqa: E402,F401
+    ApprovalDecisionRequest,
+    ApprovalRequest,
+    ApproverRequirement,
+    AuditCheckpoint,
+    CreateAttestationRequest,
+    CreateMemoryNamespaceRequest,
+    MemoryEntriesPage,
+    MemoryEntry,
+    MemoryNamespace,
+    MemorySearchResult,
+    PutMemoryEntryRequest,
+    SandboxPosture,
+    SearchMemoryRequest,
+    UpdateMemoryNamespaceRequest,
+    UpdateMemorySharesRequest,
+    WorkspaceAttestation,
+    WorkspaceSnapshot,
 )

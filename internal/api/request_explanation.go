@@ -74,6 +74,7 @@ func (h *UsageHandler) ExplainRequest(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
+	h.populateExplanationAttestations(r, tenant, visibility, &out)
 	w.Header().Set("Cache-Control", "no-store")
 	JSON(w, http.StatusOK, out)
 }

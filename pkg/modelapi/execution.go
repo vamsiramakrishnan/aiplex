@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -163,6 +164,11 @@ func (r *executionRun) close() {
 func writeAuthorizeError(w http.ResponseWriter, err error) {
 	var status *execution.StatusError
 	if errors.As(err, &status) && status != nil {
+		for k, v := range status.Headers {
+			if k != "" && v != "" && !strings.ContainsAny(k, "\r\n") && !strings.ContainsAny(v, "\r\n") {
+				w.Header().Set(k, v)
+			}
+		}
 		httpStatus := status.Status
 		if httpStatus == 0 {
 			httpStatus = http.StatusForbidden

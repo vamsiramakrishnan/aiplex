@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/audit"
+	"github.com/vamsiramakrishnan/aiplex/pkg/receipts"
 	"github.com/vamsiramakrishnan/aiplex/sdk/aiplex"
 )
 
@@ -78,18 +80,20 @@ func buildAuditListOptions(cmd *cobra.Command, f auditFilterFlags, limit int, fo
 func auditCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "audit",
-		Short: "Inspect and export tenant audit logs",
-		Long: `Browse and export the content-free, tenant-scoped audit log of configuration
-mutations. Audit entries store canonical identifiers and routing metadata;
-prompts, tokens and secret values are never recorded.
+		Short: "Inspect, export, and cryptographically verify tenant audit logs",
+		Long: `Browse, export, and offline-verify the content-free, hash-chained audit log
+of configuration mutations. Audit entries store canonical identifiers and
+routing metadata; prompts, tokens and secret values are never recorded.
 
 When the API has no audit store configured, audit commands fail closed with
 503 AUDIT_UNAVAILABLE rather than reporting an empty log.`,
 		Example: `  aiplex audit list --limit 20
   aiplex audit list --resource-kind budget --since 24h
-  aiplex audit export --since 7d -o json`,
+  aiplex audit export --since 7d > audit.ndjson
+  aiplex audit checkpoint
+  aiplex audit verify audit.ndjson`,
 	}
-	cmd.AddCommand(auditListCmd(), auditExportCmd())
+	cmd.AddCommand(auditListCmd(), auditExportCmd(), auditCheckpointCmd(), auditVerifyCmd())
 	return cmd
 }
 
@@ -334,4 +338,96 @@ func checkAuditExportTrailer(cmd *cobra.Command, trailer *aiplex.AuditExportTrai
 	default:
 		return newCLIError(exitError, fmt.Sprintf("audit export returned unrecognized export_status %q; treating export as incomplete", trailer.ExportStatus))
 	}
+}
+
+func auditCheckpointCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:     "checkpoint",
+		Short:   "Fetch the signed per-tenant audit chain head checkpoint",
+		Example: "  aiplex audit checkpoint\n  aiplex audit checkpoint -o json",
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			cp, err := newClient().GetAuditCheckpoint(cmd.Context())
+			if err != nil {
+				return fmt.Errorf("get audit checkpoint: %w", err)
+			}
+			if spStructured(cmd, cp) {
+				return nil
+			}
+			out := cmd.OutOrStdout()
+			_, _ = fmt.Fprintf(out, "Tenant:     %s\n", orUnknown(cp.TenantID))
+			_, _ = fmt.Fprintf(out, "Key ID:     %s\n", spDash(cp.KeyID))
+			_, _ = fmt.Fprintf(out, "Algorithm:  %s\n", spDash(cp.Algorithm))
+			_, _ = fmt.Fprintf(out, "Chain Seq:  %d\n", cp.ChainSeq)
+			_, _ = fmt.Fprintf(out, "Events:     %d\n", cp.EventCount)
+			_, _ = fmt.Fprintf(out, "Head Hash:  %s\n", spDash(cp.HeadHash))
+			_, _ = fmt.Fprintf(out, "Generated:  %s\n", runsTime(cp.GeneratedAt))
+			_, _ = fmt.Fprintf(out, "Signature:  %s\n", spDash(cp.Signature))
+			return nil
+		},
+	}
+}
+
+func auditVerifyCmd() *cobra.Command {
+	var pubPEMFile, pubBase64 string
+	cmd := &cobra.Command{
+		Use:   "verify [file]",
+		Short: "Offline-verify an exported NDJSON audit stream hash chain and Ed25519 signature",
+		Long: `Verify the SHA-256 hash chain, contiguous sequence numbers, terminating export
+trailer, and Ed25519 signature of an exported audit NDJSON stream without calling
+an API server.
+
+Reads from stdin when no file or "-" is passed. Fails closed with exit code 1
+on any broken link, sequence gap, missing/invalid signature, or trailing bytes.`,
+		Example: `  aiplex audit export > audit.ndjson
+  aiplex audit verify audit.ndjson
+  aiplex audit export | aiplex audit verify --pubkey-pem audit-pub.pem`,
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			pinnedPub, err := parsePinnedEd25519KeyFlags(pubPEMFile, pubBase64)
+			if err != nil {
+				return usageError(err.Error())
+			}
+			var r io.Reader = cmd.InOrStdin()
+			if len(args) == 1 && strings.TrimSpace(args[0]) != "" && strings.TrimSpace(args[0]) != "-" {
+				f, err := os.Open(strings.TrimSpace(args[0]))
+				if err != nil {
+					return fmt.Errorf("open audit export: %w", err)
+				}
+				defer func() { _ = f.Close() }()
+				r = f
+			}
+			report, verifyErr := receipts.VerifyNDJSONAuditStream(r, pinnedPub)
+			if spStructured(cmd, report) {
+				if verifyErr != nil || !report.Valid {
+					msg := "audit verification failed"
+					if verifyErr != nil {
+						msg = verifyErr.Error()
+					}
+					return newCLIError(exitError, msg)
+				}
+				return nil
+			}
+			out := cmd.OutOrStdout()
+			_, _ = fmt.Fprintf(out, "Valid:        %t\n", report.Valid && verifyErr == nil)
+			_, _ = fmt.Fprintf(out, "Tenant:       %s\n", spDash(report.TenantID))
+			_, _ = fmt.Fprintf(out, "Events:       %d (chained=%d legacy=%d)\n", report.EventCount, report.ChainedCount, report.LegacyCount)
+			_, _ = fmt.Fprintf(out, "Head Hash:    %s (seq=%d)\n", spDash(report.ChainHeadHash), report.ChainHeadSeq)
+			_, _ = fmt.Fprintf(out, "Signature OK: %t (key_pinned=%t key_id=%s)\n", report.SignatureValid, report.KeyPinned, spDash(report.KeyID))
+			if verifyErr != nil || !report.Valid {
+				msg := "audit export verification failed"
+				if verifyErr != nil {
+					msg = verifyErr.Error()
+				} else if len(report.Errors) > 0 {
+					msg = strings.Join(report.Errors, "; ")
+				}
+				return newCLIError(exitError, msg)
+			}
+			return nil
+		},
+	}
+	fl := cmd.Flags()
+	fl.StringVar(&pubPEMFile, "pubkey-pem", "", "Path to pinned Ed25519 PKIX PEM public key")
+	fl.StringVar(&pubBase64, "pubkey-base64", "", "Pinned base64-encoded 32-byte Ed25519 public key")
+	return cmd
 }

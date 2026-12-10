@@ -13,10 +13,11 @@ import (
 
 // Marketplace plane constants supported by ListMarketplace and GetMarketplaceAnalytics.
 const (
-	MarketplacePlaneSkill = marketplace.PlaneSkill
-	MarketplacePlaneTool  = marketplace.PlaneTool
-	MarketplacePlaneAgent = marketplace.PlaneAgent
-	MarketplacePlaneModel = marketplace.PlaneModel
+	MarketplacePlaneSkill  = marketplace.PlaneSkill
+	MarketplacePlaneTool   = marketplace.PlaneTool
+	MarketplacePlaneAgent  = marketplace.PlaneAgent
+	MarketplacePlaneModel  = marketplace.PlaneModel
+	MarketplacePlaneMemory = marketplace.PlaneMemory
 )
 
 // Marketplace wire types alias pkg/marketplace so SDK consumers and the API

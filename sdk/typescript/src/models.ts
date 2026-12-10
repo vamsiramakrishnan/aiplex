@@ -5,7 +5,7 @@ import type { Revision } from "./transport.js";
 
 export type { Revision };
 
-export const PLANES = ["llmplex", "mcplex", "a2aplex", "skillsplex"] as const;
+export const PLANES = ["llmplex", "mcplex", "a2aplex", "skillsplex", "memplex"] as const;
 export type Plane = (typeof PLANES)[number];
 
 export const MODULE_PLANES = [
@@ -19,7 +19,7 @@ export const MODULE_PLANES = [
 ] as const;
 export type ModulePlane = (typeof MODULE_PLANES)[number];
 
-export const MARKETPLACE_PLANES = ["skill", "tool", "agent", "model"] as const;
+export const MARKETPLACE_PLANES = ["skill", "tool", "agent", "model", "memory"] as const;
 export type MarketplacePlane = (typeof MARKETPLACE_PLANES)[number];
 
 export type ProbeStatus = "healthy" | "unhealthy" | "not_checked";
@@ -419,7 +419,7 @@ const TOOL_KEYS = new Set(["connection_ref", "expose", "rules"]);
 const SKILL_KEYS = new Set(["instance_ref"]);
 const AGENT_KEYS = new Set(["name", "connection_ref"]);
 const ACCESS_POINT_KEYS = new Set([
-  "id", "display_name", "caller_kinds", "subjects", "models", "tools", "skills", "agents", "qos",
+  "id", "display_name", "caller_kinds", "subjects", "models", "tools", "skills", "agents", "memory_namespaces", "qos",
   "min_skill_trust_tier", "min_agent_trust_tier", "skill_rules", "agent_rules", "project", "labels",
   "telemetry_ack_verbs", "max_telemetry_body_bytes", "browser_policy",
 ]);
@@ -579,6 +579,7 @@ export interface AccessPointSpec {
   skills: AccessPointSkill[];
   qos: Record<string, unknown> | null;
   agents?: AccessPointAgent[];
+  memoryNamespaces?: string[];
   minSkillTrustTier?: string | null;
   minAgentTrustTier?: string | null;
   skillRules?: Record<string, unknown>[];
@@ -604,6 +605,7 @@ export function parseAccessPointSpec(value: unknown): AccessPointSpec {
     tools: objectList(obj, "tools", "AccessPointSpec").map(parseAccessPointTool),
     skills: objectList(obj, "skills", "AccessPointSpec").map(parseAccessPointSkill),
     agents: objectList(obj, "agents", "AccessPointSpec").map(parseAccessPointAgent),
+    memoryNamespaces: stringList(obj, "memory_namespaces", "AccessPointSpec"),
     minSkillTrustTier: optString(obj, "min_skill_trust_tier", "AccessPointSpec"),
     minAgentTrustTier: optString(obj, "min_agent_trust_tier", "AccessPointSpec"),
     skillRules: structuredClone(objectList(obj, "skill_rules", "AccessPointSpec")),
@@ -633,6 +635,7 @@ export function toWireAccessPointSpec(spec: AccessPointSpec): Record<string, unk
     id: spec.id, display_name: spec.displayName, caller_kinds: spec.callerKinds, subjects: spec.subjects,
     models: wireList(spec.raw, "models", models), tools: wireList(spec.raw, "tools", tools),
     skills: wireList(spec.raw, "skills", skills), agents: wireList(spec.raw, "agents", agents),
+    memory_namespaces: wireList(spec.raw, "memory_namespaces", spec.memoryNamespaces),
     min_skill_trust_tier: spec.minSkillTrustTier, min_agent_trust_tier: spec.minAgentTrustTier,
     skill_rules: wireList(spec.raw, "skill_rules", spec.skillRules), agent_rules: wireList(spec.raw, "agent_rules", spec.agentRules),
     qos: spec.qos, project: spec.project, labels: spec.labels,

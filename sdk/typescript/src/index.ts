@@ -198,3 +198,4 @@ export {
 export * from "./platform.js";
 export * from "./identity.js";
 export * from "./commerce.js";
+export * from "./trust.js";

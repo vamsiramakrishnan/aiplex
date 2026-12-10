@@ -130,6 +130,24 @@ from ._models_wave4 import (
     UserVerifyResponse,
     VoidBudgetAdjustmentResult,
 )
+from ._models_trust import (
+    ApprovalDecisionRequest,
+    ApprovalRequest,
+    AuditCheckpoint,
+    CreateAttestationRequest,
+    CreateMemoryNamespaceRequest,
+    MemoryEntriesPage,
+    MemoryEntry,
+    MemoryNamespace,
+    MemorySearchResult,
+    PutMemoryEntryRequest,
+    SandboxPosture,
+    SearchMemoryRequest,
+    UpdateMemoryNamespaceRequest,
+    UpdateMemorySharesRequest,
+    WorkspaceAttestation,
+    WorkspaceSnapshot,
+)
 from .errors import AiplexError
 from .models import ToolAuth, ToolConnection, ToolConnectionChange, ToolPolicy, ToolSchemaPinPolicy
 
@@ -182,6 +200,38 @@ def _quote_segment(value: str, name: str = "id") -> str:
             return encoded
         current = decoded
     raise ValueError(f"{name} contains excessive path encoding")
+
+
+def _quote_memory_key_path(key: str) -> str:
+    if (
+        not isinstance(key, str)
+        or not key
+        or key.startswith("/")
+        or key.endswith("/")
+        or any(c in key for c in "\\\x00\r\n")
+    ):
+        raise ValueError("memory key must be a non-empty relative path without traversal or control characters")
+    parts = key.split("/")
+    out: list[str] = []
+    for part in parts:
+        if part in {"", ".", ".."}:
+            raise ValueError("memory key contains invalid or traversal path segment")
+        out.append(_quote_segment(part, "key"))
+    return "/".join(out)
+
+
+def _format_memory_tags_query(tags: dict[str, str] | None) -> str | None:
+    if not tags:
+        return None
+    if not isinstance(tags, dict):
+        raise ValueError("tags must be a dict of string pairs")
+    pairs: list[str] = []
+    for k in sorted(tags):
+        v = tags[k]
+        if not isinstance(k, str) or not isinstance(v, str) or not k.strip() or not v.strip():
+            raise ValueError("memory tag filter keys and values must be non-empty strings")
+        pairs.append(f"{k.strip()}={v.strip()}")
+    return ",".join(pairs) if pairs else None
 
 
 def validate_tenant_id(tenant_id: str, name: str = "id") -> str:
@@ -2703,3 +2753,273 @@ class _ClientWave4Mixin:
         """Submit a device attestation/verification receipt."""
         body = _to_wire_payload(receipt, "receipt")
         return FleetReceiptResult.from_wire(self._request("POST", "/api/v1/fleet/receipts", json_body=body))
+
+    # ---------------------------------------------------------------- Audit checkpoints
+
+    def get_audit_checkpoint(self) -> AuditCheckpoint:
+        """Fetch the signed audit chain checkpoint for the caller's tenant."""
+        return AuditCheckpoint.from_wire(self._request("GET", "/api/v1/audit/checkpoint"))
+
+    # ---------------------------------------------------------------- JIT step-up approvals
+
+    def list_approvals(
+        self,
+        *,
+        status: str | None = None,
+        principal_id: str | None = None,
+        plane: str | Plane | None = None,
+        limit: int | None = None,
+    ) -> list[ApprovalRequest]:
+        """List step-up approval requests visible in the caller's tenant."""
+        _validate_usage_limit(limit)
+        params: dict[str, str] = {}
+        for k, v in (("status", status), ("principal_id", principal_id), ("plane", plane)):
+            cleaned = _clean_optional_param(v, k)
+            if cleaned is not None:
+                params[k] = cleaned
+        if limit is not None:
+            params["limit"] = str(limit)
+        data = _expect_dict(self._request("GET", "/api/v1/approvals", params=params), "approvals")
+        return [ApprovalRequest.from_wire(x) for x in _expect_array_or_null(data.get("approvals"), "approvals")]
+
+    def get_approval(self, id: str) -> ApprovalRequest:
+        """Fetch one visible step-up approval request."""
+        quoted = _quote_segment(id, "id")
+        return ApprovalRequest.from_wire(self._request("GET", f"/api/v1/approvals/{quoted}"))
+
+    def _decide_approval(self, id: str, action: str, reason: str | None = None) -> ApprovalRequest:
+        quoted = _quote_segment(id, "id")
+        body = ApprovalDecisionRequest(reason=reason).to_wire()
+        return ApprovalRequest.from_wire(
+            self._request("POST", f"/api/v1/approvals/{quoted}/{action}", json_body=body)
+        )
+
+    def approve_request(self, id: str, reason: str | None = None) -> ApprovalRequest:
+        """Approve a pending step-up approval request."""
+        return self._decide_approval(id, "approve", reason)
+
+    def deny_request(self, id: str, reason: str | None = None) -> ApprovalRequest:
+        """Deny a pending step-up approval request."""
+        return self._decide_approval(id, "deny", reason)
+
+    def revoke_approval(self, id: str, reason: str | None = None) -> ApprovalRequest:
+        """Revoke a pending or approved step-up grant."""
+        return self._decide_approval(id, "revoke", reason)
+
+    # ---------------------------------------------------------------- MemPlex namespaces & entries
+
+    def list_memory_namespaces(
+        self,
+        *,
+        owner_principal_id: str | None = None,
+        owner_group: str | None = None,
+        visibility: str | None = None,
+        tags: dict[str, str] | None = None,
+        q: str | None = None,
+    ) -> list[MemoryNamespace]:
+        """List MemPlex namespaces visible to the caller."""
+        params: dict[str, str] = {}
+        for k, v in (
+            ("owner_principal_id", owner_principal_id),
+            ("owner_group", owner_group),
+            ("visibility", visibility),
+            ("q", q),
+        ):
+            cleaned = _clean_optional_param(v, k)
+            if cleaned is not None:
+                params[k] = cleaned
+        tags_q = _format_memory_tags_query(tags)
+        if tags_q is not None:
+            params["tags"] = tags_q
+        data = _expect_dict(self._request("GET", "/api/v1/memory/namespaces", params=params), "namespaces")
+        return [MemoryNamespace.from_wire(x) for x in _expect_array_or_null(data.get("namespaces"), "namespaces")]
+
+    def create_memory_namespace(self, request: CreateMemoryNamespaceRequest | dict[str, Any]) -> MemoryNamespace:
+        """Create a governed MemPlex namespace."""
+        body = _to_wire_payload(request, "request")
+        ns_id = body.get("id")
+        if not isinstance(ns_id, str) or not ns_id.strip():
+            raise ValueError("request.id must be a non-empty string")
+        return MemoryNamespace.from_wire(self._request("POST", "/api/v1/memory/namespaces", json_body=body))
+
+    def get_memory_namespace(self, id: str) -> MemoryNamespace:
+        """Fetch one visible MemPlex namespace."""
+        quoted = _quote_segment(id, "id")
+        return MemoryNamespace.from_wire(self._request("GET", f"/api/v1/memory/namespaces/{quoted}"))
+
+    def update_memory_namespace(
+        self,
+        id: str,
+        request: UpdateMemoryNamespaceRequest | dict[str, Any],
+        expected_revision: int | None = None,
+    ) -> MemoryNamespace:
+        """Update mutable metadata and quotas on a MemPlex namespace."""
+        quoted = _quote_segment(id, "id")
+        body = _to_wire_payload(request, "request")
+        headers: dict[str, str] | None = None
+        if expected_revision is not None and expected_revision > 0:
+            _validate_positive_revision(expected_revision)
+            headers = {"If-Match": str(expected_revision)}
+        return MemoryNamespace.from_wire(
+            self._request("PUT", f"/api/v1/memory/namespaces/{quoted}", json_body=body, headers=headers)
+        )
+
+    def update_memory_namespace_shares(
+        self,
+        id: str,
+        request: UpdateMemorySharesRequest | dict[str, Any],
+        expected_revision: int | None = None,
+    ) -> MemoryNamespace:
+        """Update visibility, grants, and owner on a MemPlex namespace."""
+        quoted = _quote_segment(id, "id")
+        body = _to_wire_payload(request, "request")
+        headers: dict[str, str] | None = None
+        if expected_revision is not None and expected_revision > 0:
+            _validate_positive_revision(expected_revision)
+            headers = {"If-Match": str(expected_revision)}
+        return MemoryNamespace.from_wire(
+            self._request("PUT", f"/api/v1/memory/namespaces/{quoted}/shares", json_body=body, headers=headers)
+        )
+
+    def delete_memory_namespace(self, id: str, expected_revision: int | None = None) -> None:
+        """Delete a MemPlex namespace."""
+        quoted = _quote_segment(id, "id")
+        headers: dict[str, str] | None = None
+        if expected_revision is not None and expected_revision > 0:
+            _validate_positive_revision(expected_revision)
+            headers = {"If-Match": str(expected_revision)}
+        self._request(
+            "DELETE",
+            f"/api/v1/memory/namespaces/{quoted}",
+            headers=headers,
+            expect_no_content=True,
+        )
+
+    def list_memory_entries(
+        self,
+        namespace: str,
+        *,
+        prefix: str | None = None,
+        tag: str | None = None,
+        tags: dict[str, str] | None = None,
+        limit: int | None = None,
+        cursor: str | None = None,
+    ) -> MemoryEntriesPage:
+        """List live entries in a MemPlex namespace."""
+        quoted_ns = _quote_segment(namespace, "namespace")
+        _validate_usage_limit(limit)
+        params: dict[str, str] = {}
+        for k, v in (("prefix", prefix), ("tag", tag), ("cursor", cursor)):
+            cleaned = _clean_optional_param(v, k)
+            if cleaned is not None:
+                params[k] = cleaned
+        tags_q = _format_memory_tags_query(tags)
+        if tags_q is not None:
+            params["tags"] = tags_q
+        if limit is not None:
+            params["limit"] = str(limit)
+        return MemoryEntriesPage.from_wire(
+            self._request("GET", f"/api/v1/memory/namespaces/{quoted_ns}/entries", params=params)
+        )
+
+    def get_memory_entry(self, namespace: str, key: str) -> MemoryEntry:
+        """Fetch one live entry from a MemPlex namespace."""
+        quoted_ns = _quote_segment(namespace, "namespace")
+        encoded_key = _quote_memory_key_path(key)
+        return MemoryEntry.from_wire(
+            self._request("GET", f"/api/v1/memory/namespaces/{quoted_ns}/entries/{encoded_key}")
+        )
+
+    def put_memory_entry(
+        self,
+        namespace: str,
+        key: str,
+        request: PutMemoryEntryRequest | dict[str, Any],
+        expected_revision: int | None = None,
+    ) -> MemoryEntry:
+        """Write or update an entry in a MemPlex namespace."""
+        quoted_ns = _quote_segment(namespace, "namespace")
+        encoded_key = _quote_memory_key_path(key)
+        body = _to_wire_payload(request, "request")
+        headers: dict[str, str] | None = None
+        if expected_revision is not None and expected_revision > 0:
+            _validate_positive_revision(expected_revision)
+            headers = {"If-Match": str(expected_revision)}
+        return MemoryEntry.from_wire(
+            self._request(
+                "PUT",
+                f"/api/v1/memory/namespaces/{quoted_ns}/entries/{encoded_key}",
+                json_body=body,
+                headers=headers,
+            )
+        )
+
+    def delete_memory_entry(self, namespace: str, key: str, expected_revision: int | None = None) -> None:
+        """Delete an entry from a MemPlex namespace."""
+        quoted_ns = _quote_segment(namespace, "namespace")
+        encoded_key = _quote_memory_key_path(key)
+        headers: dict[str, str] | None = None
+        if expected_revision is not None and expected_revision > 0:
+            _validate_positive_revision(expected_revision)
+            headers = {"If-Match": str(expected_revision)}
+        self._request(
+            "DELETE",
+            f"/api/v1/memory/namespaces/{quoted_ns}/entries/{encoded_key}",
+            headers=headers,
+            expect_no_content=True,
+        )
+
+    def search_memory(
+        self,
+        namespace: str,
+        request: SearchMemoryRequest | dict[str, Any],
+    ) -> list[MemorySearchResult]:
+        """Search live entries in a MemPlex namespace."""
+        quoted_ns = _quote_segment(namespace, "namespace")
+        body = _to_wire_payload(request, "request")
+        data = _expect_dict(
+            self._request("POST", f"/api/v1/memory/namespaces/{quoted_ns}/search", json_body=body),
+            "search_memory",
+        )
+        return [MemorySearchResult.from_wire(x) for x in _expect_array_or_null(data.get("results"), "results")]
+
+    # ---------------------------------------------------------------- Workspace attestations
+
+    def create_attestation(self, request: CreateAttestationRequest | dict[str, Any]) -> WorkspaceAttestation:
+        """Create and verify a workspace snapshot attestation."""
+        body = _to_wire_payload(request, "request")
+        return WorkspaceAttestation.from_wire(self._request("POST", "/api/v1/attestations", json_body=body))
+
+    def list_attestations(
+        self,
+        *,
+        run_id: str | None = None,
+        request_id: str | None = None,
+        actor_id: str | None = None,
+        principal_id: str | None = None,
+        limit: int | None = None,
+    ) -> list[WorkspaceAttestation]:
+        """List workspace snapshot attestations visible to the caller."""
+        _validate_usage_limit(limit)
+        params: dict[str, str] = {}
+        for k, v in (
+            ("run_id", run_id),
+            ("request_id", request_id),
+            ("actor_id", actor_id),
+            ("principal_id", principal_id),
+        ):
+            cleaned = _clean_optional_param(v, k)
+            if cleaned is not None:
+                params[k] = cleaned
+        if limit is not None:
+            params["limit"] = str(limit)
+        data = _expect_dict(self._request("GET", "/api/v1/attestations", params=params), "attestations")
+        return [
+            WorkspaceAttestation.from_wire(x)
+            for x in _expect_array_or_null(data.get("attestations"), "attestations")
+        ]
+
+    def get_attestation(self, id: str) -> WorkspaceAttestation:
+        """Fetch one visible workspace snapshot attestation."""
+        quoted = _quote_segment(id, "id")
+        return WorkspaceAttestation.from_wire(self._request("GET", f"/api/v1/attestations/{quoted}"))

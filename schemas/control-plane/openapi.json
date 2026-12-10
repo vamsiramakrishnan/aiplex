@@ -467,6 +467,15 @@
               "additionalProperties": false
             }
           },
+          "memory_namespaces": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
           "min_skill_trust_tier": {
             "type": "string"
           },
@@ -1436,6 +1445,15 @@
                   "additionalProperties": false
                 }
               },
+              "memory_namespaces": {
+                "type": [
+                  "null",
+                  "array"
+                ],
+                "items": {
+                  "type": "string"
+                }
+              },
               "min_skill_trust_tier": {
                 "type": "string"
               },
@@ -1890,6 +1908,54 @@
                 "effect": {
                   "type": "string"
                 },
+                "approval": {
+                  "type": [
+                    "null",
+                    "object"
+                  ],
+                  "properties": {
+                    "ttl_seconds": {
+                      "type": "integer"
+                    },
+                    "max_uses": {
+                      "type": "integer"
+                    },
+                    "approver_roles": {
+                      "type": [
+                        "null",
+                        "array"
+                      ],
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "approver_groups": {
+                      "type": [
+                        "null",
+                        "array"
+                      ],
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "source": {
+                            "type": "string"
+                          },
+                          "id": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "require_justification": {
+                      "type": "boolean"
+                    }
+                  },
+                  "additionalProperties": false
+                },
                 "subjects": {
                   "type": "object",
                   "properties": {
@@ -2214,6 +2280,143 @@
           },
           "decision": {
             "type": "string"
+          },
+          "requires_approval": {
+            "type": "boolean"
+          },
+          "approval": {
+            "type": [
+              "null",
+              "object"
+            ],
+            "properties": {
+              "ttl_seconds": {
+                "type": "integer"
+              },
+              "max_uses": {
+                "type": "integer"
+              },
+              "approver_roles": {
+                "type": [
+                  "null",
+                  "array"
+                ],
+                "items": {
+                  "type": "string"
+                }
+              },
+              "approver_groups": {
+                "type": [
+                  "null",
+                  "array"
+                ],
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "source": {
+                      "type": "string"
+                    },
+                    "id": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "require_justification": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
+          },
+          "approval_requirements": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "policy_id": {
+                  "type": "string"
+                },
+                "rule_id": {
+                  "type": "string"
+                },
+                "scope": {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "type": "string"
+                    },
+                    "id": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "kind"
+                  ],
+                  "additionalProperties": false
+                },
+                "approval": {
+                  "type": [
+                    "null",
+                    "object"
+                  ],
+                  "properties": {
+                    "ttl_seconds": {
+                      "type": "integer"
+                    },
+                    "max_uses": {
+                      "type": "integer"
+                    },
+                    "approver_roles": {
+                      "type": [
+                        "null",
+                        "array"
+                      ],
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "approver_groups": {
+                      "type": [
+                        "null",
+                        "array"
+                      ],
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "source": {
+                            "type": "string"
+                          },
+                          "id": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "require_justification": {
+                      "type": "boolean"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "rule_id",
+                "scope",
+                "approval"
+              ],
+              "additionalProperties": false
+            }
           },
           "class": {
             "type": "string"
@@ -2728,6 +2931,33 @@
                 },
                 "additionalProperties": false
               },
+              "memory": {
+                "type": "object",
+                "properties": {
+                  "namespace": {
+                    "type": "string"
+                  },
+                  "key": {
+                    "type": "string"
+                  },
+                  "operation": {
+                    "type": "string"
+                  },
+                  "visibility": {
+                    "type": "string"
+                  },
+                  "tags": {
+                    "type": [
+                      "null",
+                      "array"
+                    ],
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "additionalProperties": false
+              },
               "trust": {
                 "type": [
                   "null",
@@ -2963,6 +3193,54 @@
                     },
                     "effect": {
                       "type": "string"
+                    },
+                    "approval": {
+                      "type": [
+                        "null",
+                        "object"
+                      ],
+                      "properties": {
+                        "ttl_seconds": {
+                          "type": "integer"
+                        },
+                        "max_uses": {
+                          "type": "integer"
+                        },
+                        "approver_roles": {
+                          "type": [
+                            "null",
+                            "array"
+                          ],
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "approver_groups": {
+                          "type": [
+                            "null",
+                            "array"
+                          ],
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "source": {
+                                "type": "string"
+                              },
+                              "id": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "id"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "require_justification": {
+                          "type": "boolean"
+                        }
+                      },
+                      "additionalProperties": false
                     },
                     "subjects": {
                       "type": "object",
@@ -3717,6 +3995,54 @@
                     "effect": {
                       "type": "string"
                     },
+                    "approval": {
+                      "type": [
+                        "null",
+                        "object"
+                      ],
+                      "properties": {
+                        "ttl_seconds": {
+                          "type": "integer"
+                        },
+                        "max_uses": {
+                          "type": "integer"
+                        },
+                        "approver_roles": {
+                          "type": [
+                            "null",
+                            "array"
+                          ],
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "approver_groups": {
+                          "type": [
+                            "null",
+                            "array"
+                          ],
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "source": {
+                                "type": "string"
+                              },
+                              "id": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "id"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "require_justification": {
+                          "type": "boolean"
+                        }
+                      },
+                      "additionalProperties": false
+                    },
                     "subjects": {
                       "type": "object",
                       "properties": {
@@ -4052,6 +4378,143 @@
           "decision": {
             "type": "string"
           },
+          "requires_approval": {
+            "type": "boolean"
+          },
+          "approval": {
+            "type": [
+              "null",
+              "object"
+            ],
+            "properties": {
+              "ttl_seconds": {
+                "type": "integer"
+              },
+              "max_uses": {
+                "type": "integer"
+              },
+              "approver_roles": {
+                "type": [
+                  "null",
+                  "array"
+                ],
+                "items": {
+                  "type": "string"
+                }
+              },
+              "approver_groups": {
+                "type": [
+                  "null",
+                  "array"
+                ],
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "source": {
+                      "type": "string"
+                    },
+                    "id": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "require_justification": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
+          },
+          "approval_requirements": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "policy_id": {
+                  "type": "string"
+                },
+                "rule_id": {
+                  "type": "string"
+                },
+                "scope": {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "type": "string"
+                    },
+                    "id": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "kind"
+                  ],
+                  "additionalProperties": false
+                },
+                "approval": {
+                  "type": [
+                    "null",
+                    "object"
+                  ],
+                  "properties": {
+                    "ttl_seconds": {
+                      "type": "integer"
+                    },
+                    "max_uses": {
+                      "type": "integer"
+                    },
+                    "approver_roles": {
+                      "type": [
+                        "null",
+                        "array"
+                      ],
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "approver_groups": {
+                      "type": [
+                        "null",
+                        "array"
+                      ],
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "source": {
+                            "type": "string"
+                          },
+                          "id": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "require_justification": {
+                      "type": "boolean"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "rule_id",
+                "scope",
+                "approval"
+              ],
+              "additionalProperties": false
+            }
+          },
           "class": {
             "type": "string"
           },
@@ -4101,6 +4564,143 @@
                 },
                 "decision": {
                   "type": "string"
+                },
+                "requires_approval": {
+                  "type": "boolean"
+                },
+                "approval": {
+                  "type": [
+                    "null",
+                    "object"
+                  ],
+                  "properties": {
+                    "ttl_seconds": {
+                      "type": "integer"
+                    },
+                    "max_uses": {
+                      "type": "integer"
+                    },
+                    "approver_roles": {
+                      "type": [
+                        "null",
+                        "array"
+                      ],
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "approver_groups": {
+                      "type": [
+                        "null",
+                        "array"
+                      ],
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "source": {
+                            "type": "string"
+                          },
+                          "id": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "require_justification": {
+                      "type": "boolean"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "approval_requirements": {
+                  "type": [
+                    "null",
+                    "array"
+                  ],
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "policy_id": {
+                        "type": "string"
+                      },
+                      "rule_id": {
+                        "type": "string"
+                      },
+                      "scope": {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string"
+                          },
+                          "id": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "kind"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "approval": {
+                        "type": [
+                          "null",
+                          "object"
+                        ],
+                        "properties": {
+                          "ttl_seconds": {
+                            "type": "integer"
+                          },
+                          "max_uses": {
+                            "type": "integer"
+                          },
+                          "approver_roles": {
+                            "type": [
+                              "null",
+                              "array"
+                            ],
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "approver_groups": {
+                            "type": [
+                              "null",
+                              "array"
+                            ],
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "source": {
+                                  "type": "string"
+                                },
+                                "id": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "id"
+                              ],
+                              "additionalProperties": false
+                            }
+                          },
+                          "require_justification": {
+                            "type": "boolean"
+                          }
+                        },
+                        "additionalProperties": false
+                      }
+                    },
+                    "required": [
+                      "rule_id",
+                      "scope",
+                      "approval"
+                    ],
+                    "additionalProperties": false
+                  }
                 },
                 "class": {
                   "type": "string"
@@ -4161,6 +4761,143 @@
                 },
                 "decision": {
                   "type": "string"
+                },
+                "requires_approval": {
+                  "type": "boolean"
+                },
+                "approval": {
+                  "type": [
+                    "null",
+                    "object"
+                  ],
+                  "properties": {
+                    "ttl_seconds": {
+                      "type": "integer"
+                    },
+                    "max_uses": {
+                      "type": "integer"
+                    },
+                    "approver_roles": {
+                      "type": [
+                        "null",
+                        "array"
+                      ],
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "approver_groups": {
+                      "type": [
+                        "null",
+                        "array"
+                      ],
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "source": {
+                            "type": "string"
+                          },
+                          "id": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "require_justification": {
+                      "type": "boolean"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "approval_requirements": {
+                  "type": [
+                    "null",
+                    "array"
+                  ],
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "policy_id": {
+                        "type": "string"
+                      },
+                      "rule_id": {
+                        "type": "string"
+                      },
+                      "scope": {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string"
+                          },
+                          "id": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "kind"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "approval": {
+                        "type": [
+                          "null",
+                          "object"
+                        ],
+                        "properties": {
+                          "ttl_seconds": {
+                            "type": "integer"
+                          },
+                          "max_uses": {
+                            "type": "integer"
+                          },
+                          "approver_roles": {
+                            "type": [
+                              "null",
+                              "array"
+                            ],
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "approver_groups": {
+                            "type": [
+                              "null",
+                              "array"
+                            ],
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "source": {
+                                  "type": "string"
+                                },
+                                "id": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "id"
+                              ],
+                              "additionalProperties": false
+                            }
+                          },
+                          "require_justification": {
+                            "type": "boolean"
+                          }
+                        },
+                        "additionalProperties": false
+                      }
+                    },
+                    "required": [
+                      "rule_id",
+                      "scope",
+                      "approval"
+                    ],
+                    "additionalProperties": false
+                  }
                 },
                 "class": {
                   "type": "string"
@@ -4367,6 +5104,54 @@
                     },
                     "effect": {
                       "type": "string"
+                    },
+                    "approval": {
+                      "type": [
+                        "null",
+                        "object"
+                      ],
+                      "properties": {
+                        "ttl_seconds": {
+                          "type": "integer"
+                        },
+                        "max_uses": {
+                          "type": "integer"
+                        },
+                        "approver_roles": {
+                          "type": [
+                            "null",
+                            "array"
+                          ],
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "approver_groups": {
+                          "type": [
+                            "null",
+                            "array"
+                          ],
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "source": {
+                                "type": "string"
+                              },
+                              "id": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "id"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "require_justification": {
+                          "type": "boolean"
+                        }
+                      },
+                      "additionalProperties": false
                     },
                     "subjects": {
                       "type": "object",
@@ -5147,6 +5932,33 @@
                 },
                 "additionalProperties": false
               },
+              "memory": {
+                "type": "object",
+                "properties": {
+                  "namespace": {
+                    "type": "string"
+                  },
+                  "key": {
+                    "type": "string"
+                  },
+                  "operation": {
+                    "type": "string"
+                  },
+                  "visibility": {
+                    "type": "string"
+                  },
+                  "tags": {
+                    "type": [
+                      "null",
+                      "array"
+                    ],
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "additionalProperties": false
+              },
               "trust": {
                 "type": [
                   "null",
@@ -5855,6 +6667,562 @@
         ],
         "additionalProperties": false
       },
+      "ApprovalDecisionRequest": {
+        "type": "object",
+        "properties": {
+          "reason": {
+            "type": "string"
+          }
+        },
+        "title": "ApprovalDecisionRequest",
+        "additionalProperties": false
+      },
+      "ApprovalListResponse": {
+        "type": "object",
+        "properties": {
+          "approvals": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "tenant_id": {
+                  "type": "string"
+                },
+                "canonical_uri": {
+                  "type": "string"
+                },
+                "plane": {
+                  "type": "string"
+                },
+                "resource_id": {
+                  "type": "string"
+                },
+                "action": {
+                  "type": "string"
+                },
+                "args_digest": {
+                  "type": "string"
+                },
+                "principal_id": {
+                  "type": "string"
+                },
+                "actor_id": {
+                  "type": "string"
+                },
+                "access_point_id": {
+                  "type": "string"
+                },
+                "policy_id": {
+                  "type": "string"
+                },
+                "rule_id": {
+                  "type": "string"
+                },
+                "policy_context_hash": {
+                  "type": "string"
+                },
+                "approver_roles": {
+                  "type": [
+                    "null",
+                    "array"
+                  ],
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "approver_groups": {
+                  "type": [
+                    "null",
+                    "array"
+                  ],
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "approver_requirements": {
+                  "type": [
+                    "null",
+                    "array"
+                  ],
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "policy_id": {
+                        "type": "string"
+                      },
+                      "rule_id": {
+                        "type": "string"
+                      },
+                      "approver_roles": {
+                        "type": [
+                          "null",
+                          "array"
+                        ],
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "approver_groups": {
+                        "type": [
+                          "null",
+                          "array"
+                        ],
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                },
+                "require_justification": {
+                  "type": "boolean"
+                },
+                "justification": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "created_at": {
+                  "type": "string"
+                },
+                "expires_at": {
+                  "type": "string"
+                },
+                "grant_ttl_seconds": {
+                  "type": "integer"
+                },
+                "grant_expires_at": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "max_uses": {
+                  "type": "integer"
+                },
+                "use_count": {
+                  "type": "integer"
+                },
+                "decided_by": {
+                  "type": "string"
+                },
+                "decided_at": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "decision_reason": {
+                  "type": "string"
+                },
+                "request_id": {
+                  "type": "string"
+                },
+                "revision": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "format": "uint64"
+                }
+              },
+              "required": [
+                "id",
+                "tenant_id",
+                "canonical_uri",
+                "plane",
+                "principal_id",
+                "status",
+                "created_at",
+                "expires_at",
+                "grant_ttl_seconds",
+                "max_uses",
+                "use_count"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "title": "ApprovalListResponse",
+        "required": [
+          "approvals"
+        ],
+        "additionalProperties": false
+      },
+      "ApprovalRequest": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "tenant_id": {
+            "type": "string"
+          },
+          "canonical_uri": {
+            "type": "string"
+          },
+          "plane": {
+            "type": "string"
+          },
+          "resource_id": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string"
+          },
+          "args_digest": {
+            "type": "string"
+          },
+          "principal_id": {
+            "type": "string"
+          },
+          "actor_id": {
+            "type": "string"
+          },
+          "access_point_id": {
+            "type": "string"
+          },
+          "policy_id": {
+            "type": "string"
+          },
+          "rule_id": {
+            "type": "string"
+          },
+          "policy_context_hash": {
+            "type": "string"
+          },
+          "approver_roles": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "approver_groups": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "approver_requirements": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "policy_id": {
+                  "type": "string"
+                },
+                "rule_id": {
+                  "type": "string"
+                },
+                "approver_roles": {
+                  "type": [
+                    "null",
+                    "array"
+                  ],
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "approver_groups": {
+                  "type": [
+                    "null",
+                    "array"
+                  ],
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "require_justification": {
+            "type": "boolean"
+          },
+          "justification": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "expires_at": {
+            "type": "string"
+          },
+          "grant_ttl_seconds": {
+            "type": "integer"
+          },
+          "grant_expires_at": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "max_uses": {
+            "type": "integer"
+          },
+          "use_count": {
+            "type": "integer"
+          },
+          "decided_by": {
+            "type": "string"
+          },
+          "decided_at": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "decision_reason": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0,
+            "format": "uint64"
+          }
+        },
+        "title": "ApprovalRequest",
+        "required": [
+          "id",
+          "tenant_id",
+          "canonical_uri",
+          "plane",
+          "principal_id",
+          "status",
+          "created_at",
+          "expires_at",
+          "grant_ttl_seconds",
+          "max_uses",
+          "use_count"
+        ],
+        "additionalProperties": false
+      },
+      "AttestationListResponse": {
+        "type": "object",
+        "properties": {
+          "attestations": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "tenant_id": {
+                  "type": "string"
+                },
+                "run_id": {
+                  "type": "string"
+                },
+                "request_id": {
+                  "type": "string"
+                },
+                "access_point_id": {
+                  "type": "string"
+                },
+                "canonical_uri": {
+                  "type": "string"
+                },
+                "principal_id": {
+                  "type": "string"
+                },
+                "actor_id": {
+                  "type": "string"
+                },
+                "workspace": {
+                  "type": "object",
+                  "properties": {
+                    "before_tree_hash": {
+                      "type": "string"
+                    },
+                    "after_tree_hash": {
+                      "type": "string"
+                    },
+                    "diff_digest": {
+                      "type": "string"
+                    },
+                    "snapshot_id": {
+                      "type": "string"
+                    },
+                    "parent_snapshot_id": {
+                      "type": "string"
+                    },
+                    "changed_files": {
+                      "type": [
+                        "null",
+                        "integer"
+                      ]
+                    },
+                    "added_files": {
+                      "type": [
+                        "null",
+                        "integer"
+                      ]
+                    },
+                    "modified_files": {
+                      "type": [
+                        "null",
+                        "integer"
+                      ]
+                    },
+                    "deleted_files": {
+                      "type": [
+                        "null",
+                        "integer"
+                      ]
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "sandbox": {
+                  "type": "object",
+                  "properties": {
+                    "runtime": {
+                      "type": "string"
+                    },
+                    "isolation_level": {
+                      "type": "string"
+                    },
+                    "network_policy": {
+                      "type": "string"
+                    },
+                    "seccomp_enforced": {
+                      "type": [
+                        "null",
+                        "boolean"
+                      ]
+                    },
+                    "read_only_base": {
+                      "type": [
+                        "null",
+                        "boolean"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "runtime",
+                    "isolation_level",
+                    "network_policy"
+                  ],
+                  "additionalProperties": false
+                },
+                "runner_key_id": {
+                  "type": "string"
+                },
+                "runner_public_key_pem": {
+                  "type": "string"
+                },
+                "runner_signature": {
+                  "type": "string"
+                },
+                "signature_status": {
+                  "type": "string"
+                },
+                "attestation_hash": {
+                  "type": "string"
+                },
+                "created_at": {
+                  "type": "string"
+                },
+                "revision": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "format": "uint64"
+                }
+              },
+              "required": [
+                "id",
+                "tenant_id",
+                "workspace",
+                "sandbox",
+                "signature_status",
+                "attestation_hash",
+                "created_at",
+                "revision"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "title": "AttestationListResponse",
+        "required": [
+          "attestations"
+        ],
+        "additionalProperties": false
+      },
+      "AuditCheckpoint": {
+        "type": "object",
+        "properties": {
+          "tenant_id": {
+            "type": "string"
+          },
+          "key_id": {
+            "type": "string"
+          },
+          "algorithm": {
+            "type": "string"
+          },
+          "chain_seq": {
+            "type": "integer",
+            "minimum": 0,
+            "format": "uint64"
+          },
+          "head_hash": {
+            "type": "string"
+          },
+          "public_key_pem": {
+            "type": "string"
+          },
+          "event_count": {
+            "type": "integer",
+            "minimum": 0,
+            "format": "uint64"
+          },
+          "generated_at": {
+            "type": "string"
+          },
+          "signature": {
+            "type": "string"
+          }
+        },
+        "title": "AuditCheckpoint",
+        "required": [
+          "tenant_id",
+          "key_id",
+          "algorithm",
+          "chain_seq",
+          "head_hash",
+          "public_key_pem",
+          "event_count",
+          "generated_at",
+          "signature"
+        ],
+        "additionalProperties": false
+      },
       "AuditEvent": {
         "type": "object",
         "properties": {
@@ -5903,6 +7271,20 @@
           },
           "summary": {
             "type": "string"
+          },
+          "chain_seq": {
+            "type": "integer",
+            "minimum": 0,
+            "format": "uint64"
+          },
+          "prev_hash": {
+            "type": "string"
+          },
+          "entry_hash": {
+            "type": "string"
+          },
+          "canonical_uri": {
+            "type": "string"
           }
         },
         "title": "AuditEvent",
@@ -5944,6 +7326,39 @@
             "type": "string"
           },
           "error": {
+            "type": "string"
+          },
+          "tenant_id": {
+            "type": "string"
+          },
+          "first_seq": {
+            "type": "integer",
+            "minimum": 0,
+            "format": "uint64"
+          },
+          "last_seq": {
+            "type": "integer",
+            "minimum": 0,
+            "format": "uint64"
+          },
+          "chain_head_seq": {
+            "type": "integer",
+            "minimum": 0,
+            "format": "uint64"
+          },
+          "chain_head_hash": {
+            "type": "string"
+          },
+          "key_id": {
+            "type": "string"
+          },
+          "algorithm": {
+            "type": "string"
+          },
+          "signature": {
+            "type": "string"
+          },
+          "public_key_pem": {
             "type": "string"
           }
         },
@@ -6009,6 +7424,20 @@
                   "type": "string"
                 },
                 "summary": {
+                  "type": "string"
+                },
+                "chain_seq": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "format": "uint64"
+                },
+                "prev_hash": {
+                  "type": "string"
+                },
+                "entry_hash": {
+                  "type": "string"
+                },
+                "canonical_uri": {
                   "type": "string"
                 }
               },
@@ -8056,6 +9485,235 @@
         "title": "CapabilityList",
         "required": [
           "capabilities"
+        ],
+        "additionalProperties": false
+      },
+      "CreateAttestationRequest": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "access_point_id": {
+            "type": "string"
+          },
+          "canonical_uri": {
+            "type": "string"
+          },
+          "workspace": {
+            "type": "object",
+            "properties": {
+              "before_tree_hash": {
+                "type": "string"
+              },
+              "after_tree_hash": {
+                "type": "string"
+              },
+              "diff_digest": {
+                "type": "string"
+              },
+              "snapshot_id": {
+                "type": "string"
+              },
+              "parent_snapshot_id": {
+                "type": "string"
+              },
+              "changed_files": {
+                "type": [
+                  "null",
+                  "integer"
+                ]
+              },
+              "added_files": {
+                "type": [
+                  "null",
+                  "integer"
+                ]
+              },
+              "modified_files": {
+                "type": [
+                  "null",
+                  "integer"
+                ]
+              },
+              "deleted_files": {
+                "type": [
+                  "null",
+                  "integer"
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          "sandbox": {
+            "type": "object",
+            "properties": {
+              "runtime": {
+                "type": "string"
+              },
+              "isolation_level": {
+                "type": "string"
+              },
+              "network_policy": {
+                "type": "string"
+              },
+              "seccomp_enforced": {
+                "type": [
+                  "null",
+                  "boolean"
+                ]
+              },
+              "read_only_base": {
+                "type": [
+                  "null",
+                  "boolean"
+                ]
+              }
+            },
+            "required": [
+              "runtime",
+              "isolation_level",
+              "network_policy"
+            ],
+            "additionalProperties": false
+          },
+          "runner_key_id": {
+            "type": "string"
+          },
+          "runner_public_key_pem": {
+            "type": "string"
+          },
+          "runner_signature": {
+            "type": "string"
+          }
+        },
+        "title": "CreateAttestationRequest",
+        "required": [
+          "workspace",
+          "sandbox"
+        ],
+        "additionalProperties": false
+      },
+      "CreateMemoryNamespaceRequest": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "visibility": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "object",
+            "properties": {
+              "principal_id": {
+                "type": "string"
+              },
+              "group": {
+                "type": "string"
+              },
+              "agent_id": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          },
+          "grants": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "subject_kind": {
+                  "type": "string"
+                },
+                "subject": {
+                  "type": "string"
+                },
+                "verbs": {
+                  "type": [
+                    "null",
+                    "array"
+                  ],
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "pinned_version": {
+                  "type": "string"
+                },
+                "pinned_digest": {
+                  "type": "string"
+                },
+                "min_trust_tier": {
+                  "type": "string"
+                },
+                "expires_at": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "granted_by": {
+                  "type": "string"
+                },
+                "granted_at": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "subject_kind",
+                "subject",
+                "verbs"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "max_entries": {
+            "type": "integer"
+          },
+          "max_value_bytes": {
+            "type": "integer"
+          },
+          "default_ttl_seconds": {
+            "type": "integer"
+          },
+          "max_ttl_seconds": {
+            "type": "integer"
+          },
+          "tags": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "enable_hooks": {
+            "type": [
+              "null",
+              "boolean"
+            ]
+          }
+        },
+        "title": "CreateMemoryNamespaceRequest",
+        "required": [
+          "id"
         ],
         "additionalProperties": false
       },
@@ -12817,6 +14475,568 @@
         ],
         "additionalProperties": false
       },
+      "MemoryEntriesPage": {
+        "type": "object",
+        "properties": {
+          "entries": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": [
+                "null",
+                "object"
+              ],
+              "properties": {
+                "tenant_id": {
+                  "type": "string"
+                },
+                "namespace": {
+                  "type": "string"
+                },
+                "key": {
+                  "type": "string"
+                },
+                "value": true,
+                "text": {
+                  "type": "string"
+                },
+                "tags": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                },
+                "embedding": {
+                  "type": [
+                    "null",
+                    "array"
+                  ],
+                  "items": {
+                    "type": "number"
+                  }
+                },
+                "content_digest": {
+                  "type": "string"
+                },
+                "written_by_principal": {
+                  "type": "string"
+                },
+                "written_by_actor": {
+                  "type": "string"
+                },
+                "written_by_kind": {
+                  "type": "string"
+                },
+                "source_request_id": {
+                  "type": "string"
+                },
+                "created_at": {
+                  "type": "string"
+                },
+                "updated_at": {
+                  "type": "string"
+                },
+                "expires_at": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "revision": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "format": "uint64"
+                }
+              },
+              "required": [
+                "namespace",
+                "key",
+                "content_digest",
+                "created_at",
+                "updated_at",
+                "revision"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "next_cursor": {
+            "type": "string"
+          }
+        },
+        "title": "MemoryEntriesPage",
+        "required": [
+          "entries"
+        ],
+        "additionalProperties": false
+      },
+      "MemoryEntry": {
+        "type": "object",
+        "properties": {
+          "tenant_id": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "value": true,
+          "text": {
+            "type": "string"
+          },
+          "tags": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "embedding": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "number"
+            }
+          },
+          "content_digest": {
+            "type": "string"
+          },
+          "written_by_principal": {
+            "type": "string"
+          },
+          "written_by_actor": {
+            "type": "string"
+          },
+          "written_by_kind": {
+            "type": "string"
+          },
+          "source_request_id": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          },
+          "expires_at": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0,
+            "format": "uint64"
+          }
+        },
+        "title": "MemoryEntry",
+        "required": [
+          "namespace",
+          "key",
+          "content_digest",
+          "created_at",
+          "updated_at",
+          "revision"
+        ],
+        "additionalProperties": false
+      },
+      "MemoryNamespace": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "tenant_id": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "visibility": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "object",
+            "properties": {
+              "principal_id": {
+                "type": "string"
+              },
+              "group": {
+                "type": "string"
+              },
+              "agent_id": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          },
+          "grants": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "subject_kind": {
+                  "type": "string"
+                },
+                "subject": {
+                  "type": "string"
+                },
+                "verbs": {
+                  "type": [
+                    "null",
+                    "array"
+                  ],
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "pinned_version": {
+                  "type": "string"
+                },
+                "pinned_digest": {
+                  "type": "string"
+                },
+                "min_trust_tier": {
+                  "type": "string"
+                },
+                "expires_at": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "granted_by": {
+                  "type": "string"
+                },
+                "granted_at": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "subject_kind",
+                "subject",
+                "verbs"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "provenance": {
+            "type": "object",
+            "properties": {
+              "created_by_principal_id": {
+                "type": "string"
+              },
+              "created_by_agent_id": {
+                "type": "string"
+              },
+              "created_by_caller_kind": {
+                "type": "string"
+              },
+              "created_at": {
+                "type": "string"
+              },
+              "forked_from": {
+                "type": [
+                  "null",
+                  "object"
+                ],
+                "properties": {
+                  "resource_kind": {
+                    "type": "string"
+                  },
+                  "resource_id": {
+                    "type": "string"
+                  },
+                  "version": {
+                    "type": "string"
+                  },
+                  "digest": {
+                    "type": "string"
+                  },
+                  "owner_principal_id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "resource_kind",
+                  "resource_id"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "created_at"
+            ],
+            "additionalProperties": false
+          },
+          "max_entries": {
+            "type": "integer"
+          },
+          "max_value_bytes": {
+            "type": "integer"
+          },
+          "default_ttl_seconds": {
+            "type": "integer"
+          },
+          "max_ttl_seconds": {
+            "type": "integer"
+          },
+          "tags": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "enable_hooks": {
+            "type": [
+              "null",
+              "boolean"
+            ]
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0,
+            "format": "uint64"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          }
+        },
+        "title": "MemoryNamespace",
+        "required": [
+          "id",
+          "visibility",
+          "owner",
+          "max_entries",
+          "max_value_bytes",
+          "max_ttl_seconds",
+          "revision",
+          "created_at",
+          "updated_at"
+        ],
+        "additionalProperties": false
+      },
+      "MemoryNamespaceListResponse": {
+        "type": "object",
+        "properties": {
+          "namespaces": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "tenant_id": {
+                  "type": "string"
+                },
+                "display_name": {
+                  "type": "string"
+                },
+                "description": {
+                  "type": "string"
+                },
+                "visibility": {
+                  "type": "string"
+                },
+                "owner": {
+                  "type": "object",
+                  "properties": {
+                    "principal_id": {
+                      "type": "string"
+                    },
+                    "group": {
+                      "type": "string"
+                    },
+                    "agent_id": {
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "grants": {
+                  "type": [
+                    "null",
+                    "array"
+                  ],
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "subject_kind": {
+                        "type": "string"
+                      },
+                      "subject": {
+                        "type": "string"
+                      },
+                      "verbs": {
+                        "type": [
+                          "null",
+                          "array"
+                        ],
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "pinned_version": {
+                        "type": "string"
+                      },
+                      "pinned_digest": {
+                        "type": "string"
+                      },
+                      "min_trust_tier": {
+                        "type": "string"
+                      },
+                      "expires_at": {
+                        "type": [
+                          "null",
+                          "string"
+                        ]
+                      },
+                      "granted_by": {
+                        "type": "string"
+                      },
+                      "granted_at": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "subject_kind",
+                      "subject",
+                      "verbs"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "provenance": {
+                  "type": "object",
+                  "properties": {
+                    "created_by_principal_id": {
+                      "type": "string"
+                    },
+                    "created_by_agent_id": {
+                      "type": "string"
+                    },
+                    "created_by_caller_kind": {
+                      "type": "string"
+                    },
+                    "created_at": {
+                      "type": "string"
+                    },
+                    "forked_from": {
+                      "type": [
+                        "null",
+                        "object"
+                      ],
+                      "properties": {
+                        "resource_kind": {
+                          "type": "string"
+                        },
+                        "resource_id": {
+                          "type": "string"
+                        },
+                        "version": {
+                          "type": "string"
+                        },
+                        "digest": {
+                          "type": "string"
+                        },
+                        "owner_principal_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "resource_kind",
+                        "resource_id"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "created_at"
+                  ],
+                  "additionalProperties": false
+                },
+                "max_entries": {
+                  "type": "integer"
+                },
+                "max_value_bytes": {
+                  "type": "integer"
+                },
+                "default_ttl_seconds": {
+                  "type": "integer"
+                },
+                "max_ttl_seconds": {
+                  "type": "integer"
+                },
+                "tags": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                },
+                "enable_hooks": {
+                  "type": [
+                    "null",
+                    "boolean"
+                  ]
+                },
+                "revision": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "format": "uint64"
+                },
+                "created_at": {
+                  "type": "string"
+                },
+                "updated_at": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "visibility",
+                "owner",
+                "max_entries",
+                "max_value_bytes",
+                "max_ttl_seconds",
+                "revision",
+                "created_at",
+                "updated_at"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "title": "MemoryNamespaceListResponse",
+        "required": [
+          "namespaces"
+        ],
+        "additionalProperties": false
+      },
       "OAuthAuthorizationCallbackRequest": {
         "type": "object",
         "properties": {
@@ -13699,6 +15919,15 @@
                     "connection_ref"
                   ],
                   "additionalProperties": false
+                }
+              },
+              "memory_namespaces": {
+                "type": [
+                  "null",
+                  "array"
+                ],
+                "items": {
+                  "type": "string"
                 }
               },
               "min_skill_trust_tier": {
@@ -18949,6 +21178,49 @@
         ],
         "additionalProperties": false
       },
+      "PutMemoryEntryRequest": {
+        "type": "object",
+        "properties": {
+          "value": true,
+          "text": {
+            "type": "string"
+          },
+          "tags": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "embedding": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "number"
+            }
+          },
+          "ttl_seconds": {
+            "type": "integer"
+          },
+          "expires_at": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "expected_revision": {
+            "type": [
+              "null",
+              "integer"
+            ],
+            "minimum": 0,
+            "format": "uint64"
+          }
+        },
+        "title": "PutMemoryEntryRequest",
+        "additionalProperties": false
+      },
       "ReadinessReport": {
         "type": "object",
         "properties": {
@@ -19094,6 +21366,9 @@
                   "items": {
                     "type": "string"
                   }
+                },
+                "approval_id": {
+                  "type": "string"
                 },
                 "dispatch": {
                   "type": "string"
@@ -19455,6 +21730,152 @@
               "additionalProperties": false
             }
           },
+          "attestations": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "tenant_id": {
+                  "type": "string"
+                },
+                "run_id": {
+                  "type": "string"
+                },
+                "request_id": {
+                  "type": "string"
+                },
+                "access_point_id": {
+                  "type": "string"
+                },
+                "canonical_uri": {
+                  "type": "string"
+                },
+                "principal_id": {
+                  "type": "string"
+                },
+                "actor_id": {
+                  "type": "string"
+                },
+                "workspace": {
+                  "type": "object",
+                  "properties": {
+                    "before_tree_hash": {
+                      "type": "string"
+                    },
+                    "after_tree_hash": {
+                      "type": "string"
+                    },
+                    "diff_digest": {
+                      "type": "string"
+                    },
+                    "snapshot_id": {
+                      "type": "string"
+                    },
+                    "parent_snapshot_id": {
+                      "type": "string"
+                    },
+                    "changed_files": {
+                      "type": [
+                        "null",
+                        "integer"
+                      ]
+                    },
+                    "added_files": {
+                      "type": [
+                        "null",
+                        "integer"
+                      ]
+                    },
+                    "modified_files": {
+                      "type": [
+                        "null",
+                        "integer"
+                      ]
+                    },
+                    "deleted_files": {
+                      "type": [
+                        "null",
+                        "integer"
+                      ]
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "sandbox": {
+                  "type": "object",
+                  "properties": {
+                    "runtime": {
+                      "type": "string"
+                    },
+                    "isolation_level": {
+                      "type": "string"
+                    },
+                    "network_policy": {
+                      "type": "string"
+                    },
+                    "seccomp_enforced": {
+                      "type": [
+                        "null",
+                        "boolean"
+                      ]
+                    },
+                    "read_only_base": {
+                      "type": [
+                        "null",
+                        "boolean"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "runtime",
+                    "isolation_level",
+                    "network_policy"
+                  ],
+                  "additionalProperties": false
+                },
+                "runner_key_id": {
+                  "type": "string"
+                },
+                "runner_public_key_pem": {
+                  "type": "string"
+                },
+                "runner_signature": {
+                  "type": "string"
+                },
+                "signature_status": {
+                  "type": "string"
+                },
+                "attestation_hash": {
+                  "type": "string"
+                },
+                "created_at": {
+                  "type": "string"
+                },
+                "revision": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "format": "uint64"
+                }
+              },
+              "required": [
+                "id",
+                "tenant_id",
+                "workspace",
+                "sandbox",
+                "signature_status",
+                "attestation_hash",
+                "created_at",
+                "revision"
+              ],
+              "additionalProperties": false
+            }
+          },
           "truncated": {
             "type": "boolean"
           }
@@ -19710,6 +22131,146 @@
           "runs",
           "scanned",
           "truncated"
+        ],
+        "additionalProperties": false
+      },
+      "SearchMemoryRequest": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string"
+          },
+          "query_embedding": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "number"
+            }
+          },
+          "prefix": {
+            "type": "string"
+          },
+          "tag": {
+            "type": "string"
+          },
+          "tags": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "limit": {
+            "type": "integer"
+          }
+        },
+        "title": "SearchMemoryRequest",
+        "additionalProperties": false
+      },
+      "SearchMemoryResponse": {
+        "type": "object",
+        "properties": {
+          "results": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "score": {
+                  "type": "number"
+                },
+                "entry": {
+                  "type": [
+                    "null",
+                    "object"
+                  ],
+                  "properties": {
+                    "tenant_id": {
+                      "type": "string"
+                    },
+                    "namespace": {
+                      "type": "string"
+                    },
+                    "key": {
+                      "type": "string"
+                    },
+                    "value": true,
+                    "text": {
+                      "type": "string"
+                    },
+                    "tags": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    },
+                    "embedding": {
+                      "type": [
+                        "null",
+                        "array"
+                      ],
+                      "items": {
+                        "type": "number"
+                      }
+                    },
+                    "content_digest": {
+                      "type": "string"
+                    },
+                    "written_by_principal": {
+                      "type": "string"
+                    },
+                    "written_by_actor": {
+                      "type": "string"
+                    },
+                    "written_by_kind": {
+                      "type": "string"
+                    },
+                    "source_request_id": {
+                      "type": "string"
+                    },
+                    "created_at": {
+                      "type": "string"
+                    },
+                    "updated_at": {
+                      "type": "string"
+                    },
+                    "expires_at": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    },
+                    "revision": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "format": "uint64"
+                    }
+                  },
+                  "required": [
+                    "namespace",
+                    "key",
+                    "content_digest",
+                    "created_at",
+                    "updated_at",
+                    "revision"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "score",
+                "entry"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "title": "SearchMemoryResponse",
+        "required": [
+          "results"
         ],
         "additionalProperties": false
       },
@@ -21071,6 +23632,20 @@
                 },
                 "summary": {
                   "type": "string"
+                },
+                "chain_seq": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "format": "uint64"
+                },
+                "prev_hash": {
+                  "type": "string"
+                },
+                "entry_hash": {
+                  "type": "string"
+                },
+                "canonical_uri": {
+                  "type": "string"
                 }
               },
               "required": [
@@ -22291,6 +24866,161 @@
         ],
         "additionalProperties": false
       },
+      "UpdateMemoryNamespaceRequest": {
+        "type": "object",
+        "properties": {
+          "display_name": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "description": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "max_entries": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "max_value_bytes": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "default_ttl_seconds": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "max_ttl_seconds": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "tags": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "clear_tags": {
+            "type": "boolean"
+          },
+          "enable_hooks": {
+            "type": [
+              "null",
+              "boolean"
+            ]
+          },
+          "expected_revision": {
+            "type": "integer",
+            "minimum": 0,
+            "format": "uint64"
+          }
+        },
+        "title": "UpdateMemoryNamespaceRequest",
+        "additionalProperties": false
+      },
+      "UpdateMemorySharesRequest": {
+        "type": "object",
+        "properties": {
+          "expected_revision": {
+            "type": "integer",
+            "minimum": 0,
+            "format": "uint64"
+          },
+          "visibility": {
+            "type": "string"
+          },
+          "grants": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "subject_kind": {
+                  "type": "string"
+                },
+                "subject": {
+                  "type": "string"
+                },
+                "verbs": {
+                  "type": [
+                    "null",
+                    "array"
+                  ],
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "pinned_version": {
+                  "type": "string"
+                },
+                "pinned_digest": {
+                  "type": "string"
+                },
+                "min_trust_tier": {
+                  "type": "string"
+                },
+                "expires_at": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "granted_by": {
+                  "type": "string"
+                },
+                "granted_at": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "subject_kind",
+                "subject",
+                "verbs"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "owner": {
+            "type": [
+              "null",
+              "object"
+            ],
+            "properties": {
+              "principal_id": {
+                "type": "string"
+              },
+              "group": {
+                "type": "string"
+              },
+              "agent_id": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "title": "UpdateMemorySharesRequest",
+        "required": [
+          "visibility"
+        ],
+        "additionalProperties": false
+      },
       "UsageCost": {
         "type": "object",
         "properties": {
@@ -23299,6 +26029,9 @@
                     "type": "string"
                   }
                 },
+                "approval_id": {
+                  "type": "string"
+                },
                 "attempts": {
                   "type": [
                     "null",
@@ -24277,6 +27010,9 @@
               "type": "string"
             }
           },
+          "approval_id": {
+            "type": "string"
+          },
           "attempts": {
             "type": [
               "null",
@@ -25241,6 +27977,9 @@
             "items": {
               "type": "string"
             }
+          },
+          "approval_id": {
+            "type": "string"
           },
           "attempts": {
             "type": [
@@ -27002,6 +29741,147 @@
           "deployment_scoped"
         ],
         "additionalProperties": false
+      },
+      "WorkspaceAttestation": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "tenant_id": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "access_point_id": {
+            "type": "string"
+          },
+          "canonical_uri": {
+            "type": "string"
+          },
+          "principal_id": {
+            "type": "string"
+          },
+          "actor_id": {
+            "type": "string"
+          },
+          "workspace": {
+            "type": "object",
+            "properties": {
+              "before_tree_hash": {
+                "type": "string"
+              },
+              "after_tree_hash": {
+                "type": "string"
+              },
+              "diff_digest": {
+                "type": "string"
+              },
+              "snapshot_id": {
+                "type": "string"
+              },
+              "parent_snapshot_id": {
+                "type": "string"
+              },
+              "changed_files": {
+                "type": [
+                  "null",
+                  "integer"
+                ]
+              },
+              "added_files": {
+                "type": [
+                  "null",
+                  "integer"
+                ]
+              },
+              "modified_files": {
+                "type": [
+                  "null",
+                  "integer"
+                ]
+              },
+              "deleted_files": {
+                "type": [
+                  "null",
+                  "integer"
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          "sandbox": {
+            "type": "object",
+            "properties": {
+              "runtime": {
+                "type": "string"
+              },
+              "isolation_level": {
+                "type": "string"
+              },
+              "network_policy": {
+                "type": "string"
+              },
+              "seccomp_enforced": {
+                "type": [
+                  "null",
+                  "boolean"
+                ]
+              },
+              "read_only_base": {
+                "type": [
+                  "null",
+                  "boolean"
+                ]
+              }
+            },
+            "required": [
+              "runtime",
+              "isolation_level",
+              "network_policy"
+            ],
+            "additionalProperties": false
+          },
+          "runner_key_id": {
+            "type": "string"
+          },
+          "runner_public_key_pem": {
+            "type": "string"
+          },
+          "runner_signature": {
+            "type": "string"
+          },
+          "signature_status": {
+            "type": "string"
+          },
+          "attestation_hash": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0,
+            "format": "uint64"
+          }
+        },
+        "title": "WorkspaceAttestation",
+        "required": [
+          "id",
+          "tenant_id",
+          "workspace",
+          "sandbox",
+          "signature_status",
+          "attestation_hash",
+          "created_at",
+          "revision"
+        ],
+        "additionalProperties": false
       }
     },
     "securitySchemes": {
@@ -28475,6 +31355,451 @@
         "x-aiplex-tenant-scoped": true
       }
     },
+    "/api/v1/approvals": {
+      "get": {
+        "operationId": "listApprovals",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "status",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "principal_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "plane",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 100,
+              "maximum": 1000,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApprovalListResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "authenticated",
+        "x-aiplex-clients": {
+          "go": "ListApprovals",
+          "python": "list_approvals",
+          "typescript": "listApprovals"
+        },
+        "x-aiplex-tenant-scoped": true
+      }
+    },
+    "/api/v1/approvals/{id}": {
+      "get": {
+        "operationId": "getApproval",
+        "parameters": [
+          {
+            "description": "One resource path segment; encode once, refuse traversal and nested path separators.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApprovalRequest"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "authenticated",
+        "x-aiplex-clients": {
+          "go": "GetApproval",
+          "python": "get_approval",
+          "typescript": "getApproval"
+        },
+        "x-aiplex-tenant-scoped": true
+      }
+    },
+    "/api/v1/approvals/{id}/approve": {
+      "post": {
+        "operationId": "approveRequest",
+        "parameters": [
+          {
+            "description": "One resource path segment; encode once, refuse traversal and nested path separators.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApprovalDecisionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApprovalRequest"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "authenticated",
+        "x-aiplex-clients": {
+          "go": "ApproveRequest",
+          "python": "approve_request",
+          "typescript": "approveRequest"
+        },
+        "x-aiplex-tenant-scoped": true
+      }
+    },
+    "/api/v1/approvals/{id}/deny": {
+      "post": {
+        "operationId": "denyRequest",
+        "parameters": [
+          {
+            "description": "One resource path segment; encode once, refuse traversal and nested path separators.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApprovalDecisionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApprovalRequest"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "authenticated",
+        "x-aiplex-clients": {
+          "go": "DenyRequest",
+          "python": "deny_request",
+          "typescript": "denyRequest"
+        },
+        "x-aiplex-tenant-scoped": true
+      }
+    },
+    "/api/v1/approvals/{id}/revoke": {
+      "post": {
+        "operationId": "revokeApproval",
+        "parameters": [
+          {
+            "description": "One resource path segment; encode once, refuse traversal and nested path separators.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApprovalDecisionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApprovalRequest"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "authenticated",
+        "x-aiplex-clients": {
+          "go": "RevokeApproval",
+          "python": "revoke_approval",
+          "typescript": "revokeApproval"
+        },
+        "x-aiplex-tenant-scoped": true
+      }
+    },
+    "/api/v1/attestations": {
+      "get": {
+        "operationId": "listAttestations",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "run_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "request_id",
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "actor_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "principal_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 100,
+              "maximum": 1000,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AttestationListResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "authenticated",
+        "x-aiplex-clients": {
+          "go": "ListAttestations",
+          "python": "list_attestations",
+          "typescript": "listAttestations"
+        },
+        "x-aiplex-tenant-scoped": true
+      },
+      "post": {
+        "operationId": "createAttestation",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateAttestationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceAttestation"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "authenticated",
+        "x-aiplex-clients": {
+          "go": "CreateAttestation",
+          "python": "create_attestation",
+          "typescript": "createAttestation"
+        },
+        "x-aiplex-tenant-scoped": true
+      }
+    },
+    "/api/v1/attestations/{id}": {
+      "get": {
+        "operationId": "getAttestation",
+        "parameters": [
+          {
+            "description": "One resource path segment; encode once, refuse traversal and nested path separators.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceAttestation"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "authenticated",
+        "x-aiplex-clients": {
+          "go": "GetAttestation",
+          "python": "get_attestation",
+          "typescript": "getAttestation"
+        },
+        "x-aiplex-tenant-scoped": true
+      }
+    },
     "/api/v1/audit": {
       "get": {
         "operationId": "listAuditEvents",
@@ -28582,6 +31907,41 @@
           "go": "ListAuditEvents",
           "python": "list_audit_events",
           "typescript": "listAuditEvents"
+        },
+        "x-aiplex-tenant-scoped": true
+      }
+    },
+    "/api/v1/audit/checkpoint": {
+      "get": {
+        "operationId": "getAuditCheckpoint",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditCheckpoint"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "operator",
+        "x-aiplex-clients": {
+          "go": "GetAuditCheckpoint",
+          "python": "get_audit_checkpoint",
+          "typescript": "getAuditCheckpoint"
         },
         "x-aiplex-tenant-scoped": true
       }
@@ -32694,6 +36054,670 @@
           "go": "TestToolRules",
           "python": "test_tool_rules",
           "typescript": "testToolRules"
+        },
+        "x-aiplex-tenant-scoped": true
+      }
+    },
+    "/api/v1/memory/namespaces": {
+      "get": {
+        "operationId": "listMemoryNamespaces",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "owner_principal_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "owner_group",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "visibility",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "tags",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryNamespaceListResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "authenticated",
+        "x-aiplex-clients": {
+          "go": "ListMemoryNamespaces",
+          "python": "list_memory_namespaces",
+          "typescript": "listMemoryNamespaces"
+        },
+        "x-aiplex-tenant-scoped": true
+      },
+      "post": {
+        "operationId": "createMemoryNamespace",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateMemoryNamespaceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryNamespace"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "authenticated",
+        "x-aiplex-clients": {
+          "go": "CreateMemoryNamespace",
+          "python": "create_memory_namespace",
+          "typescript": "createMemoryNamespace"
+        },
+        "x-aiplex-tenant-scoped": true
+      }
+    },
+    "/api/v1/memory/namespaces/{id}": {
+      "delete": {
+        "operationId": "deleteMemoryNamespace",
+        "parameters": [
+          {
+            "description": "One resource path segment; encode once, refuse traversal and nested path separators.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exact uint64 revision (optionally quoted) of the current record. Required and positive: a missing or 0 value is 428 REVISION_REQUIRED, and a stale value is 409 REVISION_CONFLICT.",
+            "in": "header",
+            "name": "If-Match",
+            "required": false,
+            "schema": {
+              "pattern": "^(?:[0-9]+|\"[0-9]+\")$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "authenticated",
+        "x-aiplex-clients": {
+          "go": "DeleteMemoryNamespace",
+          "python": "delete_memory_namespace",
+          "typescript": "deleteMemoryNamespace"
+        },
+        "x-aiplex-tenant-scoped": true
+      },
+      "get": {
+        "operationId": "getMemoryNamespace",
+        "parameters": [
+          {
+            "description": "One resource path segment; encode once, refuse traversal and nested path separators.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryNamespace"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "authenticated",
+        "x-aiplex-clients": {
+          "go": "GetMemoryNamespace",
+          "python": "get_memory_namespace",
+          "typescript": "getMemoryNamespace"
+        },
+        "x-aiplex-tenant-scoped": true
+      },
+      "put": {
+        "operationId": "updateMemoryNamespace",
+        "parameters": [
+          {
+            "description": "One resource path segment; encode once, refuse traversal and nested path separators.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exact uint64 revision (optionally quoted). PUT 0 creates; replacement and DELETE require the current revision. DELETE must be positive; stale values return 409.",
+            "in": "header",
+            "name": "If-Match",
+            "required": false,
+            "schema": {
+              "pattern": "^(?:[0-9]+|\"[0-9]+\")$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateMemoryNamespaceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryNamespace"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "authenticated",
+        "x-aiplex-clients": {
+          "go": "UpdateMemoryNamespace",
+          "python": "update_memory_namespace",
+          "typescript": "updateMemoryNamespace"
+        },
+        "x-aiplex-tenant-scoped": true
+      }
+    },
+    "/api/v1/memory/namespaces/{id}/entries": {
+      "get": {
+        "operationId": "listMemoryEntries",
+        "parameters": [
+          {
+            "description": "One resource path segment; encode once, refuse traversal and nested path separators.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "prefix",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "tag",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "tags",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 100,
+              "maximum": 1000,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryEntriesPage"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "authenticated",
+        "x-aiplex-clients": {
+          "go": "ListMemoryEntries",
+          "python": "list_memory_entries",
+          "typescript": "listMemoryEntries"
+        },
+        "x-aiplex-tenant-scoped": true
+      }
+    },
+    "/api/v1/memory/namespaces/{id}/entries/{key}": {
+      "delete": {
+        "operationId": "deleteMemoryEntry",
+        "parameters": [
+          {
+            "description": "One resource path segment; encode once, refuse traversal and nested path separators.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "One path segment; encode once and refuse traversal.",
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exact uint64 revision (optionally quoted) of the current record. Required and positive: a missing or 0 value is 428 REVISION_REQUIRED, and a stale value is 409 REVISION_CONFLICT.",
+            "in": "header",
+            "name": "If-Match",
+            "required": false,
+            "schema": {
+              "pattern": "^(?:[0-9]+|\"[0-9]+\")$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "authenticated",
+        "x-aiplex-clients": {
+          "go": "DeleteMemoryEntry",
+          "python": "delete_memory_entry",
+          "typescript": "deleteMemoryEntry"
+        },
+        "x-aiplex-tenant-scoped": true
+      },
+      "get": {
+        "operationId": "getMemoryEntry",
+        "parameters": [
+          {
+            "description": "One resource path segment; encode once, refuse traversal and nested path separators.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "One path segment; encode once and refuse traversal.",
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryEntry"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "authenticated",
+        "x-aiplex-clients": {
+          "go": "GetMemoryEntry",
+          "python": "get_memory_entry",
+          "typescript": "getMemoryEntry"
+        },
+        "x-aiplex-tenant-scoped": true
+      },
+      "put": {
+        "operationId": "putMemoryEntry",
+        "parameters": [
+          {
+            "description": "One resource path segment; encode once, refuse traversal and nested path separators.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "One path segment; encode once and refuse traversal.",
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exact uint64 revision (optionally quoted). PUT 0 creates; replacement and DELETE require the current revision. DELETE must be positive; stale values return 409.",
+            "in": "header",
+            "name": "If-Match",
+            "required": false,
+            "schema": {
+              "pattern": "^(?:[0-9]+|\"[0-9]+\")$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutMemoryEntryRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryEntry"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "authenticated",
+        "x-aiplex-clients": {
+          "go": "PutMemoryEntry",
+          "python": "put_memory_entry",
+          "typescript": "putMemoryEntry"
+        },
+        "x-aiplex-tenant-scoped": true
+      }
+    },
+    "/api/v1/memory/namespaces/{id}/search": {
+      "post": {
+        "operationId": "searchMemory",
+        "parameters": [
+          {
+            "description": "One resource path segment; encode once, refuse traversal and nested path separators.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SearchMemoryRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SearchMemoryResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "authenticated",
+        "x-aiplex-clients": {
+          "go": "SearchMemory",
+          "python": "search_memory",
+          "typescript": "searchMemory"
+        },
+        "x-aiplex-tenant-scoped": true
+      }
+    },
+    "/api/v1/memory/namespaces/{id}/shares": {
+      "put": {
+        "operationId": "updateMemoryNamespaceShares",
+        "parameters": [
+          {
+            "description": "One resource path segment; encode once, refuse traversal and nested path separators.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exact uint64 revision (optionally quoted). PUT 0 creates; replacement and DELETE require the current revision. DELETE must be positive; stale values return 409.",
+            "in": "header",
+            "name": "If-Match",
+            "required": false,
+            "schema": {
+              "pattern": "^(?:[0-9]+|\"[0-9]+\")$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateMemorySharesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryNamespace"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "authenticated",
+        "x-aiplex-clients": {
+          "go": "UpdateMemoryNamespaceShares",
+          "python": "update_memory_namespace_shares",
+          "typescript": "updateMemoryNamespaceShares"
         },
         "x-aiplex-tenant-scoped": true
       }

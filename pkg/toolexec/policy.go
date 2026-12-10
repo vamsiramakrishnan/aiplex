@@ -89,7 +89,9 @@ type Denial struct {
 	Reason  string
 	Message string
 	// Rule is the identifier of the policy rule that decided, when one did.
-	Rule string
+	Rule    string
+	Details map[string]string
+	Headers map[string]string
 }
 
 func (d *Denial) Error() string { return d.Message }

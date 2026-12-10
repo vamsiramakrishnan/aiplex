@@ -36,6 +36,7 @@ const sidebars: SidebarsConfig = {
         {type: 'doc', id: 'guides/mcplex', label: 'Connect MCP tools & pin schemas'},
         {type: 'doc', id: 'guides/skillsplex', label: 'Share skills & browse Marketplace'},
         {type: 'doc', id: 'guides/a2aplex', label: 'Connect & invoke AI agents'},
+        {type: 'doc', id: 'guides/memplex', label: 'Governed memory (MemPlex)'},
         {type: 'doc', id: 'guides/quotaplex', label: 'Set budgets & track spend'},
         {type: 'doc', id: 'guides/policies-and-safety', label: 'Access policies, hooks & redaction'},
         {type: 'doc', id: 'guides/identity', label: 'Sign in with SSO & agent identity'},

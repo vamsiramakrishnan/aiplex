@@ -22,6 +22,8 @@ from ._client_wave4 import (
     _dump_json_strict,
     _expect_array,
     _expect_array_or_null,
+    _format_memory_tags_query,
+    _quote_memory_key_path,
     _quote_segment,
     _validate_non_negative_revision,
     _validate_positive_revision,
@@ -47,6 +49,24 @@ from ._models_wave4 import (
     SharedAgentInvokeInput,
     SharedAgentInvokeResult,
     ToolCallResult,
+)
+from ._models_trust import (
+    ApprovalDecisionRequest,
+    ApprovalRequest,
+    AuditCheckpoint,
+    CreateAttestationRequest,
+    CreateMemoryNamespaceRequest,
+    MemoryEntriesPage,
+    MemoryEntry,
+    MemoryNamespace,
+    MemorySearchResult,
+    PutMemoryEntryRequest,
+    SandboxPosture,
+    SearchMemoryRequest,
+    UpdateMemoryNamespaceRequest,
+    UpdateMemorySharesRequest,
+    WorkspaceAttestation,
+    WorkspaceSnapshot,
 )
 from .errors import (
     AiplexError,
@@ -1674,3 +1694,278 @@ class AsyncClient(_ClientBase):
         """Fetch a single execution run asynchronously."""
         quoted = _quote_segment(id, "id")
         return ExecutionRun.from_wire(await self._request("GET", f"/api/v1/runs/{quoted}"))
+
+    async def get_audit_checkpoint(self) -> AuditCheckpoint:
+        """Fetch the signed audit chain checkpoint asynchronously."""
+        return AuditCheckpoint.from_wire(await self._request("GET", "/api/v1/audit/checkpoint"))
+
+    async def list_approvals(
+        self,
+        *,
+        status: str | None = None,
+        principal_id: str | None = None,
+        plane: str | Plane | None = None,
+        limit: int | None = None,
+    ) -> list[ApprovalRequest]:
+        """List step-up approval requests asynchronously."""
+        _validate_usage_limit(limit)
+        params: dict[str, str] = {}
+        for k, v in (("status", status), ("principal_id", principal_id), ("plane", plane)):
+            cleaned = _clean_optional_param(v, k)
+            if cleaned is not None:
+                params[k] = cleaned
+        if limit is not None:
+            params["limit"] = str(limit)
+        data = await self._request("GET", "/api/v1/approvals", params=params)
+        if not isinstance(data, dict):
+            raise ValueError("approvals response must be a JSON object")
+        return [ApprovalRequest.from_wire(x) for x in _expect_array_or_null(data.get("approvals"), "approvals")]
+
+    async def get_approval(self, id: str) -> ApprovalRequest:
+        """Fetch one visible step-up approval request asynchronously."""
+        quoted = _quote_segment(id, "id")
+        return ApprovalRequest.from_wire(await self._request("GET", f"/api/v1/approvals/{quoted}"))
+
+    async def _decide_approval(self, id: str, action: str, reason: str | None = None) -> ApprovalRequest:
+        quoted = _quote_segment(id, "id")
+        body = ApprovalDecisionRequest(reason=reason).to_wire()
+        return ApprovalRequest.from_wire(
+            await self._request("POST", f"/api/v1/approvals/{quoted}/{action}", json_body=body)
+        )
+
+    async def approve_request(self, id: str, reason: str | None = None) -> ApprovalRequest:
+        """Approve a pending step-up approval request asynchronously."""
+        return await self._decide_approval(id, "approve", reason)
+
+    async def deny_request(self, id: str, reason: str | None = None) -> ApprovalRequest:
+        """Deny a pending step-up approval request asynchronously."""
+        return await self._decide_approval(id, "deny", reason)
+
+    async def revoke_approval(self, id: str, reason: str | None = None) -> ApprovalRequest:
+        """Revoke a pending or approved step-up grant asynchronously."""
+        return await self._decide_approval(id, "revoke", reason)
+
+    async def list_memory_namespaces(
+        self,
+        *,
+        owner_principal_id: str | None = None,
+        owner_group: str | None = None,
+        visibility: str | None = None,
+        tags: dict[str, str] | None = None,
+        q: str | None = None,
+    ) -> list[MemoryNamespace]:
+        """List MemPlex namespaces visible to the caller asynchronously."""
+        params: dict[str, str] = {}
+        for k, v in (
+            ("owner_principal_id", owner_principal_id),
+            ("owner_group", owner_group),
+            ("visibility", visibility),
+            ("q", q),
+        ):
+            cleaned = _clean_optional_param(v, k)
+            if cleaned is not None:
+                params[k] = cleaned
+        tags_q = _format_memory_tags_query(tags)
+        if tags_q is not None:
+            params["tags"] = tags_q
+        data = await self._request("GET", "/api/v1/memory/namespaces", params=params)
+        if not isinstance(data, dict):
+            raise ValueError("namespaces response must be a JSON object")
+        return [MemoryNamespace.from_wire(x) for x in _expect_array_or_null(data.get("namespaces"), "namespaces")]
+
+    async def create_memory_namespace(
+        self, request: CreateMemoryNamespaceRequest | dict[str, Any]
+    ) -> MemoryNamespace:
+        """Create a governed MemPlex namespace asynchronously."""
+        body = request.to_wire() if hasattr(request, "to_wire") else dict(request)
+        ns_id = body.get("id")
+        if not isinstance(ns_id, str) or not ns_id.strip():
+            raise ValueError("request.id must be a non-empty string")
+        return MemoryNamespace.from_wire(await self._request("POST", "/api/v1/memory/namespaces", json_body=body))
+
+    async def get_memory_namespace(self, id: str) -> MemoryNamespace:
+        """Fetch one visible MemPlex namespace asynchronously."""
+        quoted = _quote_segment(id, "id")
+        return MemoryNamespace.from_wire(await self._request("GET", f"/api/v1/memory/namespaces/{quoted}"))
+
+    async def update_memory_namespace(
+        self,
+        id: str,
+        request: UpdateMemoryNamespaceRequest | dict[str, Any],
+        expected_revision: int | None = None,
+    ) -> MemoryNamespace:
+        """Update a MemPlex namespace asynchronously."""
+        quoted = _quote_segment(id, "id")
+        body = request.to_wire() if hasattr(request, "to_wire") else dict(request)
+        headers: dict[str, str] | None = None
+        if expected_revision is not None and expected_revision > 0:
+            _validate_positive_revision(expected_revision)
+            headers = {"If-Match": str(expected_revision)}
+        return MemoryNamespace.from_wire(
+            await self._request("PUT", f"/api/v1/memory/namespaces/{quoted}", json_body=body, headers=headers)
+        )
+
+    async def update_memory_namespace_shares(
+        self,
+        id: str,
+        request: UpdateMemorySharesRequest | dict[str, Any],
+        expected_revision: int | None = None,
+    ) -> MemoryNamespace:
+        """Update sharing ACLs on a MemPlex namespace asynchronously."""
+        quoted = _quote_segment(id, "id")
+        body = request.to_wire() if hasattr(request, "to_wire") else dict(request)
+        headers: dict[str, str] | None = None
+        if expected_revision is not None and expected_revision > 0:
+            _validate_positive_revision(expected_revision)
+            headers = {"If-Match": str(expected_revision)}
+        return MemoryNamespace.from_wire(
+            await self._request("PUT", f"/api/v1/memory/namespaces/{quoted}/shares", json_body=body, headers=headers)
+        )
+
+    async def delete_memory_namespace(self, id: str, expected_revision: int | None = None) -> None:
+        """Delete a MemPlex namespace asynchronously."""
+        quoted = _quote_segment(id, "id")
+        headers: dict[str, str] | None = None
+        if expected_revision is not None and expected_revision > 0:
+            _validate_positive_revision(expected_revision)
+            headers = {"If-Match": str(expected_revision)}
+        await self._request(
+            "DELETE",
+            f"/api/v1/memory/namespaces/{quoted}",
+            headers=headers,
+            expect_no_content=True,
+        )
+
+    async def list_memory_entries(
+        self,
+        namespace: str,
+        *,
+        prefix: str | None = None,
+        tag: str | None = None,
+        tags: dict[str, str] | None = None,
+        limit: int | None = None,
+        cursor: str | None = None,
+    ) -> MemoryEntriesPage:
+        """List live entries in a MemPlex namespace asynchronously."""
+        quoted_ns = _quote_segment(namespace, "namespace")
+        _validate_usage_limit(limit)
+        params: dict[str, str] = {}
+        for k, v in (("prefix", prefix), ("tag", tag), ("cursor", cursor)):
+            cleaned = _clean_optional_param(v, k)
+            if cleaned is not None:
+                params[k] = cleaned
+        tags_q = _format_memory_tags_query(tags)
+        if tags_q is not None:
+            params["tags"] = tags_q
+        if limit is not None:
+            params["limit"] = str(limit)
+        return MemoryEntriesPage.from_wire(
+            await self._request("GET", f"/api/v1/memory/namespaces/{quoted_ns}/entries", params=params)
+        )
+
+    async def get_memory_entry(self, namespace: str, key: str) -> MemoryEntry:
+        """Fetch one live entry from a MemPlex namespace asynchronously."""
+        quoted_ns = _quote_segment(namespace, "namespace")
+        encoded_key = _quote_memory_key_path(key)
+        return MemoryEntry.from_wire(
+            await self._request("GET", f"/api/v1/memory/namespaces/{quoted_ns}/entries/{encoded_key}")
+        )
+
+    async def put_memory_entry(
+        self,
+        namespace: str,
+        key: str,
+        request: PutMemoryEntryRequest | dict[str, Any],
+        expected_revision: int | None = None,
+    ) -> MemoryEntry:
+        """Write or update an entry in a MemPlex namespace asynchronously."""
+        quoted_ns = _quote_segment(namespace, "namespace")
+        encoded_key = _quote_memory_key_path(key)
+        body = request.to_wire() if hasattr(request, "to_wire") else dict(request)
+        headers: dict[str, str] | None = None
+        if expected_revision is not None and expected_revision > 0:
+            _validate_positive_revision(expected_revision)
+            headers = {"If-Match": str(expected_revision)}
+        return MemoryEntry.from_wire(
+            await self._request(
+                "PUT",
+                f"/api/v1/memory/namespaces/{quoted_ns}/entries/{encoded_key}",
+                json_body=body,
+                headers=headers,
+            )
+        )
+
+    async def delete_memory_entry(
+        self, namespace: str, key: str, expected_revision: int | None = None
+    ) -> None:
+        """Delete an entry from a MemPlex namespace asynchronously."""
+        quoted_ns = _quote_segment(namespace, "namespace")
+        encoded_key = _quote_memory_key_path(key)
+        headers: dict[str, str] | None = None
+        if expected_revision is not None and expected_revision > 0:
+            _validate_positive_revision(expected_revision)
+            headers = {"If-Match": str(expected_revision)}
+        await self._request(
+            "DELETE",
+            f"/api/v1/memory/namespaces/{quoted_ns}/entries/{encoded_key}",
+            headers=headers,
+            expect_no_content=True,
+        )
+
+    async def search_memory(
+        self,
+        namespace: str,
+        request: SearchMemoryRequest | dict[str, Any],
+    ) -> list[MemorySearchResult]:
+        """Search live entries in a MemPlex namespace asynchronously."""
+        quoted_ns = _quote_segment(namespace, "namespace")
+        body = request.to_wire() if hasattr(request, "to_wire") else dict(request)
+        data = await self._request("POST", f"/api/v1/memory/namespaces/{quoted_ns}/search", json_body=body)
+        if not isinstance(data, dict):
+            raise ValueError("search_memory response must be a JSON object")
+        return [MemorySearchResult.from_wire(x) for x in _expect_array_or_null(data.get("results"), "results")]
+
+    async def create_attestation(
+        self, request: CreateAttestationRequest | dict[str, Any]
+    ) -> WorkspaceAttestation:
+        """Create and verify a workspace snapshot attestation asynchronously."""
+        body = request.to_wire() if hasattr(request, "to_wire") else dict(request)
+        return WorkspaceAttestation.from_wire(
+            await self._request("POST", "/api/v1/attestations", json_body=body)
+        )
+
+    async def list_attestations(
+        self,
+        *,
+        run_id: str | None = None,
+        request_id: str | None = None,
+        actor_id: str | None = None,
+        principal_id: str | None = None,
+        limit: int | None = None,
+    ) -> list[WorkspaceAttestation]:
+        """List workspace snapshot attestations asynchronously."""
+        _validate_usage_limit(limit)
+        params: dict[str, str] = {}
+        for k, v in (
+            ("run_id", run_id),
+            ("request_id", request_id),
+            ("actor_id", actor_id),
+            ("principal_id", principal_id),
+        ):
+            cleaned = _clean_optional_param(v, k)
+            if cleaned is not None:
+                params[k] = cleaned
+        if limit is not None:
+            params["limit"] = str(limit)
+        data = await self._request("GET", "/api/v1/attestations", params=params)
+        if not isinstance(data, dict):
+            raise ValueError("attestations response must be a JSON object")
+        return [
+            WorkspaceAttestation.from_wire(x)
+            for x in _expect_array_or_null(data.get("attestations"), "attestations")
+        ]
+
+    async def get_attestation(self, id: str) -> WorkspaceAttestation:
+        """Fetch one visible workspace snapshot attestation asynchronously."""
+        quoted = _quote_segment(id, "id")
+        return WorkspaceAttestation.from_wire(await self._request("GET", f"/api/v1/attestations/{quoted}"))

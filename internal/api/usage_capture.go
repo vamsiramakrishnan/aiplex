@@ -159,6 +159,15 @@ func (c *usageCapture) set(fn func(*usageledger.Record)) {
 	fn(&c.record)
 }
 
+func (c *usageCapture) setApprovalID(id string) {
+	if c == nil || id == "" {
+		return
+	}
+	c.set(func(r *usageledger.Record) {
+		r.ApprovalID = id
+	})
+}
+
 // agent records the provider and logical operation of a native agent call.
 func (c *usageCapture) agent(provider cloudagents.Provider, operation string) {
 	c.set(func(r *usageledger.Record) {

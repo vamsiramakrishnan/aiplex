@@ -630,3 +630,44 @@ func TestAlertUnknownExposureFormattingValidationAndDedup(t *testing.T) {
 		t.Fatalf("expected deduplication to suppress repeat within window, got %d", rec.count())
 	}
 }
+
+func TestApprovalEventTypesWebhookValidation(t *testing.T) {
+	all := AllEventTypes()
+	if !slices.Contains(all, EventApprovalRequired) || !slices.Contains(all, EventApprovalDecided) {
+		t.Fatalf("AllEventTypes missing approval events: %v", all)
+	}
+	wh := WebhookSpec{
+		ID:      "approval-hooks",
+		Enabled: true,
+		Format:  FormatGeneric,
+		URL:     "https://hooks.example.com/approvals",
+		Events:  []string{EventApprovalRequired, EventApprovalDecided},
+	}
+	if err := wh.Validate(false); err != nil {
+		t.Fatalf("expected approval webhook spec valid: %v", err)
+	}
+	if !wh.Subscribes(EventApprovalRequired, "") || !wh.Subscribes(EventApprovalDecided, "") {
+		t.Fatalf("expected webhook to subscribe to both approval events")
+	}
+
+	ev := Event{
+		ID:           "alrt_elev_1",
+		Type:         EventApprovalRequired,
+		Timestamp:    time.Date(2026, 12, 10, 1, 0, 0, 0, time.UTC),
+		TenantID:     "acme",
+		Severity:     "warning",
+		Title:        "Elevation approval required",
+		Summary:      "Tool execution requires approval",
+		ResourceKind: "elevation-request",
+		ResourceID:   "elev_0123456789abcdef01234567",
+		Reason:       "approval_required",
+	}
+	if _, err := FormatPayload(FormatGeneric, ev); err != nil {
+		t.Fatalf("FormatPayload generic failed for approval.required: %v", err)
+	}
+	ev.Type = EventApprovalDecided
+	ev.Reason = "approved"
+	if _, err := FormatPayload(FormatSlack, ev); err != nil {
+		t.Fatalf("FormatPayload slack failed for approval.decided: %v", err)
+	}
+}

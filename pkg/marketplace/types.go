@@ -20,10 +20,11 @@ import (
 
 // Marketplace asset planes.
 const (
-	PlaneSkill = accesspolicy.PlaneSkill // "skill"
-	PlaneTool  = accesspolicy.PlaneTool  // "tool"
-	PlaneAgent = accesspolicy.PlaneAgent // "agent"
-	PlaneModel = accesspolicy.PlaneModel // "model"
+	PlaneSkill  = accesspolicy.PlaneSkill // "skill"
+	PlaneTool   = accesspolicy.PlaneTool  // "tool"
+	PlaneAgent  = accesspolicy.PlaneAgent // "agent"
+	PlaneModel  = accesspolicy.PlaneModel // "model"
+	PlaneMemory = "memory"                // matches accesspolicy.PlaneMemory
 )
 
 // Control-plane resource kinds exposed by the marketplace catalog.
@@ -32,6 +33,7 @@ const (
 	KindToolConnection     = "tool-connection"
 	KindToolConnectionACL  = "tool-connection-acl"
 	KindAgentConnectionACL = "agent-connection-acl"
+	KindMemoryNamespace    = "memory-namespace"
 )
 
 // Pagination bounds for catalog and analytics queries.
@@ -50,7 +52,7 @@ var (
 // ValidPlane reports whether plane is a supported marketplace plane.
 func ValidPlane(plane string) bool {
 	switch plane {
-	case PlaneSkill, PlaneTool, PlaneAgent, PlaneModel:
+	case PlaneSkill, PlaneTool, PlaneAgent, PlaneModel, PlaneMemory:
 		return true
 	default:
 		return false

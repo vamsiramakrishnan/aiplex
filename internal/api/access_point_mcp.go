@@ -230,6 +230,7 @@ func (h *ConnectedHandler) AccessPointMCP(w http.ResponseWriter, r *http.Request
 	r = r.WithContext(withAlertSink(r.Context(), h.alertSink()))
 	hasTools := h.moduleEnabled("mcplex")
 	hasSkills := h.moduleEnabled("skillsplex")
+	hasMemory := h.MemPlex != nil && len(ap.MemoryNamespaces) > 0
 	if connection != "" {
 		if !hasTools {
 			writeRPCError(w, http.StatusNotFound, id, rpcInvalidRequest, "MODULE_DISABLED", "tool endpoints are disabled", nil)
@@ -239,7 +240,7 @@ func (h *ConnectedHandler) AccessPointMCP(w http.ResponseWriter, r *http.Request
 			writeRPCError(w, http.StatusNotFound, id, rpcInvalidRequest, "NOT_FOUND", "connection is not exposed by this access point", nil)
 			return
 		}
-	} else if !hasTools && !hasSkills {
+	} else if !hasTools && !hasSkills && !hasMemory {
 		writeRPCError(w, http.StatusNotFound, id, rpcInvalidRequest, "MODULE_DISABLED", "tool and skill endpoints are disabled", nil)
 		return
 	}
@@ -282,17 +283,17 @@ func (h *ConnectedHandler) AccessPointMCP(w http.ResponseWriter, r *http.Request
 	case "ping":
 		writeRPCResult(w, http.StatusOK, id, map[string]any{})
 	case "tools/list":
-		if !hasTools {
+		if !hasTools && (connection != "" || !hasMemory) {
 			writeRPCError(w, http.StatusNotFound, id, rpcInvalidRequest, "MODULE_DISABLED", "tool endpoints are disabled", nil)
 			return
 		}
-		h.mcpToolsList(w, r, call, ap, connection, id, message.Params)
+		h.mcpToolsList(w, r, tenant, call, ap, connection, id, message.Params)
 	case "tools/call":
-		if !hasTools {
+		if !hasTools && (connection != "" || !hasMemory) {
 			writeRPCError(w, http.StatusNotFound, id, rpcInvalidRequest, "MODULE_DISABLED", "tool endpoints are disabled", nil)
 			return
 		}
-		h.mcpToolsCall(w, r, call, ap, connection, id, message.Params)
+		h.mcpToolsCall(w, r, tenant, call, ap, connection, id, message.Params)
 	case "skills/list":
 		if connection != "" {
 			writeRPCError(w, http.StatusOK, id, rpcMethodNotFound, "METHOD_NOT_FOUND", "method not found: "+message.Method, nil)
@@ -537,7 +538,7 @@ func (h *ConnectedHandler) mcpInitialize(w http.ResponseWriter, r *http.Request,
 		info["title"] = ap.DisplayName
 	}
 	capabilities := map[string]any{}
-	if connection != "" || h.moduleEnabled("mcplex") {
+	if connection != "" || h.moduleEnabled("mcplex") || (h.MemPlex != nil && len(ap.MemoryNamespaces) > 0) {
 		capabilities["tools"] = map[string]any{"listChanged": false}
 	}
 	if connection == "" && h.moduleEnabled("skillsplex") && h.skillsPlexService() != nil {
@@ -741,7 +742,7 @@ func renameTool(entry json.RawMessage, connection string, tool AccessPointTool) 
 	return renamed, err == nil
 }
 
-func (h *ConnectedHandler) mcpToolsList(w http.ResponseWriter, r *http.Request, call *accessPointCall, ap AccessPoint, connection string, id, rawParams json.RawMessage) {
+func (h *ConnectedHandler) mcpToolsList(w http.ResponseWriter, r *http.Request, tenant string, call *accessPointCall, ap AccessPoint, connection string, id, rawParams json.RawMessage) {
 	var params struct {
 		Cursor *string         `json:"cursor"`
 		Meta   json.RawMessage `json:"_meta"`
@@ -791,12 +792,21 @@ func (h *ConnectedHandler) mcpToolsList(w http.ResponseWriter, r *http.Request, 
 	}
 	// Optional connection failures are omitted. A request-wide authority
 	// failure terminates the aggregate, including already gathered entries.
-	tools, truncated, upstreamMeta, err := h.aggregateTools(r, call, ap, meta)
-	if err != nil {
-		if !writeMCPAuthorityFailure(w, id, err) {
-			writeRPCError(w, http.StatusServiceUnavailable, id, rpcInternalError, "TOOL_LISTING_UNAVAILABLE", "tool listing unavailable", nil)
+	tools := []json.RawMessage{}
+	var truncated []aggregateTruncation
+	var upstreamMeta map[string]json.RawMessage
+	if h.moduleEnabled("mcplex") {
+		var err error
+		tools, truncated, upstreamMeta, err = h.aggregateTools(r, call, ap, meta)
+		if err != nil {
+			if !writeMCPAuthorityFailure(w, id, err) {
+				writeRPCError(w, http.StatusServiceUnavailable, id, rpcInternalError, "TOOL_LISTING_UNAVAILABLE", "tool listing unavailable", nil)
+			}
+			return
 		}
-		return
+	}
+	if memTools := h.memoryMCPTools(r.Context(), r, tenant, ap); len(memTools) > 0 {
+		tools = append(tools, memTools...)
 	}
 	result := map[string]any{"tools": tools}
 	if len(upstreamMeta) > 0 || len(truncated) > 0 {
@@ -817,7 +827,7 @@ func (h *ConnectedHandler) mcpToolsList(w http.ResponseWriter, r *http.Request, 
 	writeRPCResult(w, http.StatusOK, id, result)
 }
 
-func (h *ConnectedHandler) mcpToolsCall(w http.ResponseWriter, r *http.Request, call *accessPointCall, ap AccessPoint, connection string, id, rawParams json.RawMessage) {
+func (h *ConnectedHandler) mcpToolsCall(w http.ResponseWriter, r *http.Request, tenant string, call *accessPointCall, ap AccessPoint, connection string, id, rawParams json.RawMessage) {
 	var params struct {
 		Name      string          `json:"name"`
 		Arguments json.RawMessage `json:"arguments"`
@@ -839,6 +849,10 @@ func (h *ConnectedHandler) mcpToolsCall(w http.ResponseWriter, r *http.Request, 
 		before, after, found := strings.Cut(params.Name, toolNamespaceSeparator)
 		if !found || before == "" || after == "" {
 			writeRPCError(w, http.StatusOK, id, rpcInvalidParams, "INVALID_PARAMS", "unknown tool: aggregate tool names are {connection}__{tool}", nil)
+			return
+		}
+		if before == memoryMCPNamespace {
+			h.mcpMemoryToolCall(w, r, tenant, call, ap, id, after, params.Arguments)
 			return
 		}
 		target, name = before, after
@@ -899,6 +913,12 @@ func writeManagedToolResponse(w http.ResponseWriter, id json.RawMessage, out *bu
 	}
 	if attempt := out.header.Get("X-Aiplex-Attempt-ID"); attempt != "" {
 		w.Header().Set("X-Aiplex-Attempt-ID", attempt)
+	}
+	if authChal := out.header.Get("WWW-Authenticate"); authChal != "" {
+		w.Header().Set("WWW-Authenticate", authChal)
+	}
+	if elevID := out.header.Get(elevationHeaderID); elevID != "" {
+		w.Header().Set(elevationHeaderID, elevID)
 	}
 	if writeMCPAuthorityFailure(w, id, out.authorityFailure()) {
 		return

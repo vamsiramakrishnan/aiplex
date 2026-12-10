@@ -12,6 +12,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
+	"github.com/vamsiramakrishnan/aiplex/pkg/attestation"
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 )
 
@@ -22,6 +23,7 @@ type UsageHandler struct {
 	// VisibleQuotaState reads an attempt with the same authorization as quota attempt detail.
 	VisibleQuotaState func(*http.Request, string, string) string
 	Ledger            usageledger.Store
+	Attestations      *attestation.Store
 	Tenant            TenantResolver
 	Development       bool
 	// Prices reads the tenant's model prices for back-estimation.
@@ -146,9 +148,9 @@ func parseUsageFilter(r *http.Request, allowed []string) (usageledger.Filter, er
 		f.Tags = tags
 	}
 	switch f.Plane {
-	case "", usageledger.PlaneLLM, usageledger.PlaneMCP, usageledger.PlaneA2A, usageledger.PlaneSkills:
+	case "", usageledger.PlaneLLM, usageledger.PlaneMCP, usageledger.PlaneA2A, usageledger.PlaneSkills, usageledger.PlaneMemory:
 	default:
-		return f, errors.New("plane must be llmplex, mcplex, a2aplex or skillsplex")
+		return f, errors.New("plane must be llmplex, mcplex, a2aplex, skillsplex or memplex")
 	}
 	switch f.CallerKind {
 	case "", "agent", "user", "client":

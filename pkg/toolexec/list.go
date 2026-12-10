@@ -132,6 +132,8 @@ func rpcDenied(w http.ResponseWriter, id json.RawMessage, err error) {
 	code, reason, message, rule := RPCForbidden, "denied", "tool invocation denied", ""
 	status := http.StatusForbidden
 	var denial *Denial
+	var details map[string]string
+	var headers map[string]string
 	if errors.As(err, &denial) {
 		if denial.Status >= 400 && denial.Status <= 599 {
 			status = denial.Status
@@ -146,6 +148,8 @@ func rpcDenied(w http.ResponseWriter, id json.RawMessage, err error) {
 			message = denial.Message
 		}
 		rule = denial.Rule
+		details = denial.Details
+		headers = denial.Headers
 	}
 	type rpcError struct {
 		Code    int               `json:"code"`
@@ -156,11 +160,21 @@ func rpcDenied(w http.ResponseWriter, id json.RawMessage, err error) {
 	if rule != "" {
 		data["rule"] = rule
 	}
+	for k, v := range details {
+		if k != "" && v != "" {
+			data[k] = v
+		}
+	}
 	body, _ := json.Marshal(struct {
 		JSONRPC string          `json:"jsonrpc"`
 		ID      json.RawMessage `json:"id"`
 		Error   rpcError        `json:"error"`
 	}{"2.0", id, rpcError{code, message, data}})
+	for k, v := range headers {
+		if k != "" && v != "" && !strings.ContainsAny(k, "\r\n") && !strings.ContainsAny(v, "\r\n") {
+			w.Header().Set(k, v)
+		}
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	// The denial's reason is the producer's own token (hook_denied, scope,

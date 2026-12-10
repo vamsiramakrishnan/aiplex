@@ -88,7 +88,7 @@ function UsageFilters({ draft, onChange, onApply }: { draft: FilterDraft; onChan
   )
   return <FilterBar label="Usage filters" onApply={onApply} onReset={() => onChange(emptyDraft)} actions={more}>
         <TimeRangeField value={draft.preset} onChange={(preset) => onChange({ ...draft, preset })} />
-        <Field label="Plane">{(c) => <select {...c} className={selectClass} value={draft.plane} onChange={set('plane')}><option value="">All planes</option><option value="llmplex">LLMPlex (models)</option><option value="mcplex">MCPlex (tools)</option><option value="a2aplex">A2APlex (agents)</option></select>}</Field>
+        <Field label="Plane">{(c) => <select {...c} className={selectClass} value={draft.plane} onChange={set('plane')}><option value="">All planes</option><option value="llmplex">LLMPlex (models)</option><option value="mcplex">MCPlex (tools)</option><option value="skillsplex">SkillsPlex (skills)</option><option value="a2aplex">A2APlex (agents)</option><option value="memplex">MemPlex (memory)</option></select>}</Field>
         <Field label="Status">{(c) => <select {...c} className={selectClass} value={draft.status} onChange={set('status')}><option value="">Any status</option><option value="ok">ok</option><option value="error">error</option><option value="denied">denied</option><option value="unknown">unknown</option></select>}</Field>
         <Field label="Model">{(c) => <input {...c} className={inputClass} value={draft.model_id} onChange={set('model_id')} placeholder="e.g. gemini-2.5-flash" />}</Field>
         <Field label="Tool">{(c) => <input {...c} className={inputClass} value={draft.tool_name} onChange={set('tool_name')} placeholder="e.g. search_curriculum" />}</Field>

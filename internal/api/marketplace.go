@@ -17,6 +17,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/agentplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/alerts"
 	"github.com/vamsiramakrishnan/aiplex/pkg/marketplace"
+	"github.com/vamsiramakrishnan/aiplex/pkg/memplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/sharing"
 	"github.com/vamsiramakrishnan/aiplex/pkg/skillsplex"
@@ -101,6 +102,9 @@ func NewMarketplaceHandler(connected *ConnectedHandler, ledger usageledger.Store
 			if as := connected.agentPlexService(); as != nil {
 				opts = append(opts, marketplace.WithAgentsService(as))
 			}
+			if ms := connected.MemPlex; ms != nil {
+				opts = append(opts, marketplace.WithMemPlexService(ms))
+			}
 			deps.Catalog = marketplace.NewCatalogService(connected.Store, opts...)
 		}
 	} else {
@@ -151,9 +155,9 @@ func (h *MarketplaceHandler) parseMarketplaceCatalogParams(w http.ResponseWriter
 	plane := strings.TrimSpace(q.Get("plane"))
 	if plane != "" {
 		switch plane {
-		case marketplace.PlaneSkill, marketplace.PlaneTool, marketplace.PlaneAgent, marketplace.PlaneModel:
+		case marketplace.PlaneSkill, marketplace.PlaneTool, marketplace.PlaneAgent, marketplace.PlaneModel, marketplace.PlaneMemory:
 		default:
-			Error(w, r, http.StatusBadRequest, "INVALID_QUERY", "plane must be one of skill, tool, agent, model")
+			Error(w, r, http.StatusBadRequest, "INVALID_QUERY", "plane must be one of skill, tool, agent, model, memory")
 			return marketplaceCatalogParams{}, false
 		}
 	}
@@ -292,6 +296,23 @@ func (h *MarketplaceHandler) buildCatalogPolicyFilter(
 				Model:   modelFacts,
 				Surface: surfaceFacts,
 				Trust:   trustFacts,
+			}), nil
+		case marketplace.PlaneMemory:
+			memFacts, fErr := h.loadMemoryFacts(ctx, tenant, id)
+			if fErr != nil {
+				return false, fErr
+			}
+			return accesspolicy.VisibleCompiled(ctx, compiledPolicies, accesspolicy.EvalInput{
+				Plane:  accesspolicy.PlaneMemory,
+				Now:    now,
+				Caller: apCaller,
+				Request: accesspolicy.RequestFacts{
+					TenantID: tenant,
+					Method:   reqMethod,
+					Path:     reqPath,
+					TraceID:  reqTraceID,
+				},
+				Memory: memFacts,
 			}), nil
 		default:
 			return false, nil
@@ -606,6 +627,26 @@ func (h *MarketplaceHandler) loadModelFacts(ctx context.Context, tenant, id stri
 		}
 	}
 	return modelFacts, surfaceFacts, trustFacts, nil
+}
+
+func (h *MarketplaceHandler) loadMemoryFacts(ctx context.Context, tenant, id string) (accesspolicy.MemoryFacts, error) {
+	facts := accesspolicy.MemoryFacts{Namespace: id}
+	if h.deps.Store == nil {
+		return facts, nil
+	}
+	rec, err := h.deps.Store.Get(ctx, tenant, memplex.KindNamespace, id)
+	if err != nil {
+		if errors.Is(err, resources.ErrNotFound) {
+			return facts, nil
+		}
+		return facts, err
+	}
+	var ns memplex.NamespaceSpec
+	if json.Unmarshal(rec.Spec, &ns) == nil {
+		facts.Visibility = string(ns.Visibility)
+		facts.Tags = accessPolicyMapTags(ns.Tags)
+	}
+	return facts, nil
 }
 
 func (h *MarketplaceHandler) emitAlert(_ context.Context, tenant, evType, kind, id, reason string) {

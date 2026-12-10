@@ -335,7 +335,7 @@ Flags:
       --model string            Canonical model ID
       --native-model string     Upstream native model name
       --operation string        Operation ID
-      --plane string            Plane: model, tool, skill, or agent (default "model")
+      --plane string            Plane: model, tool, skill, agent, or memory (default "model")
       --principal string        Caller principal ID
       --protocol string         Wire protocol
       --provider string         Provider ID
@@ -426,7 +426,7 @@ Flags:
       --model string            Canonical model ID
       --native-model string     Upstream native model name
       --operation string        Operation ID
-      --plane string            Plane: model, tool, skill, or agent (default "model")
+      --plane string            Plane: model, tool, skill, agent, or memory (default "model")
       --principal string        Caller principal ID
       --protocol string         Wire protocol
       --provider string         Provider ID

@@ -9,8 +9,42 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/rs/zerolog/log"
 	"github.com/vamsiramakrishnan/aiplex/pkg/audit"
+	"github.com/vamsiramakrishnan/aiplex/pkg/capability"
+	"github.com/vamsiramakrishnan/aiplex/pkg/receipts"
 	"github.com/vamsiramakrishnan/aiplex/pkg/telemetry"
 )
+
+func auditCanonicalURI(tenant, kind, resID string) string {
+	if tenant == "" || resID == "" {
+		return ""
+	}
+	var plane string
+	switch kind {
+	case "model_surface", "llm_route", "llm_provider":
+		plane = capability.PlaneModel
+	case "tool_connection":
+		plane = capability.PlaneTool
+	case "skill":
+		plane = capability.PlaneSkill
+	case "agent_connection", "shared_agent", "agent":
+		plane = capability.PlaneAgent
+	case "memory_namespace":
+		plane = capability.PlaneMemory
+	case "access_point":
+		plane = capability.PlaneAccessPoint
+	case "budget":
+		plane = capability.PlaneBudget
+	case "access_policy", "hook_policy":
+		plane = capability.PlanePolicy
+	case "execution_run":
+		plane = capability.PlaneRun
+	case "workspace_attestation":
+		plane = capability.PlaneWorkspace
+	default:
+		return ""
+	}
+	return capability.FormatCanonical(tenant, plane, resID)
+}
 
 // AuditLogWithStore logs and persists every control-plane mutation (POST, PUT,
 // PATCH, DELETE) with verified principal, actor, tenant, request_id, and
@@ -55,6 +89,7 @@ func AuditLogWithStore(store audit.Store, tenant TenantResolver) func(http.Handl
 				Action:       action,
 				ResourceKind: kind,
 				ResourceID:   resID,
+				CanonicalURI: auditCanonicalURI(tenantID, kind, resID),
 				StatusCode:   rc.statusCode,
 				DurationMS:   durationMS,
 				RequestID:    GetRequestID(r.Context()),
@@ -85,16 +120,18 @@ func AuditLogWithStore(store audit.Store, tenant TenantResolver) func(http.Handl
 	}
 }
 
-// AuditHandler exposes tenant-scoped audit query and NDJSON SIEM export.
+// AuditHandler exposes tenant-scoped audit query, signed chain checkpoints, and NDJSON SIEM export.
 type AuditHandler struct {
 	Store  audit.Store
 	Tenant TenantResolver
+	Signer *receipts.Ed25519Signer
 }
 
-// Mount registers /api/v1/audit and /api/v1/audit/export.
+// Mount registers /api/v1/audit, /api/v1/audit/checkpoint, and /api/v1/audit/export.
 func (h *AuditHandler) Mount(r chi.Router) {
 	r.Route("/audit", func(r chi.Router) {
 		r.Get("/", h.List)
+		r.Get("/checkpoint", h.Checkpoint)
 		r.Get("/export", h.Export)
 	})
 }
@@ -169,6 +206,37 @@ func (h *AuditHandler) List(w http.ResponseWriter, r *http.Request) {
 	JSON(w, http.StatusOK, page)
 }
 
+// Checkpoint returns a signed snapshot of the tenant's latest tamper-evident audit hash-chain head.
+// GET /api/v1/audit/checkpoint (operator/tenant)
+func (h *AuditHandler) Checkpoint(w http.ResponseWriter, r *http.Request) {
+	tenantID, err := h.Tenant(r)
+	if err != nil {
+		Error(w, r, http.StatusForbidden, "TENANT_REQUIRED", err.Error())
+		return
+	}
+	if h.Store == nil || h.Signer == nil {
+		Error(w, r, http.StatusServiceUnavailable, "AUDIT_CHECKPOINT_UNAVAILABLE", "audit checkpoint signing is unavailable")
+		return
+	}
+	chStore, ok := h.Store.(audit.ChainHeadStore)
+	if !ok {
+		Error(w, r, http.StatusServiceUnavailable, "AUDIT_CHECKPOINT_UNAVAILABLE", "audit store does not support hash-chain checkpoints")
+		return
+	}
+	head, err := chStore.ChainHead(r.Context(), tenantID)
+	if err != nil {
+		Error(w, r, http.StatusServiceUnavailable, "AUDIT_CHECKPOINT_UNAVAILABLE", "could not read audit chain head")
+		return
+	}
+	cp, err := h.Signer.SignChainHead(head)
+	if err != nil {
+		Error(w, r, http.StatusServiceUnavailable, "AUDIT_CHECKPOINT_UNAVAILABLE", "could not sign audit checkpoint")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	JSON(w, http.StatusOK, cp)
+}
+
 // Export streams matching control-plane audit events as NDJSON for SIEM ingestion.
 // GET /api/v1/audit/export (admin/tenant)
 func (h *AuditHandler) Export(w http.ResponseWriter, r *http.Request) {
@@ -196,10 +264,14 @@ func (h *AuditHandler) Export(w http.ResponseWriter, r *http.Request) {
 		Error(w, r, http.StatusServiceUnavailable, "AUDIT_UNAVAILABLE", "could not export audit log")
 		return
 	}
+	var signer audit.ExportSigner
+	if h.Signer != nil {
+		signer = h.Signer
+	}
 	w.Header().Set("Content-Type", "application/x-ndjson")
 	w.Header().Set("Content-Disposition", `attachment; filename="aiplex-audit-`+tenantID+`.ndjson"`)
 	w.WriteHeader(http.StatusOK)
-	if _, err := audit.WriteExportNDJSON(r.Context(), h.Store, tenantID, f, firstPage, w); err != nil {
+	if _, err := audit.WriteSignedExportNDJSON(r.Context(), h.Store, tenantID, f, firstPage, w, signer); err != nil {
 		log.Error().Err(err).Str("tenant_id", tenantID).Str("request_id", GetRequestID(r.Context())).Msg("audit export interrupted")
 	}
 }

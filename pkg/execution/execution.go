@@ -93,6 +93,7 @@ type StatusError struct {
 	Code       string
 	Message    string
 	RetryAfter time.Duration
+	Headers    map[string]string
 }
 
 func (e *StatusError) Error() string { return e.Code + ": " + e.Message }

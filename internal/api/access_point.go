@@ -17,6 +17,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/internal/registry"
 	"github.com/vamsiramakrishnan/aiplex/pkg/clientplex"
+	"github.com/vamsiramakrishnan/aiplex/pkg/memplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi/bridge"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
@@ -54,6 +55,7 @@ type AccessPoint struct {
 	Tools             []AccessPointTool   `json:"tools,omitempty"`
 	Skills            []AccessPointSkill  `json:"skills,omitempty"`
 	Agents            []AccessPointAgent  `json:"agents,omitempty"`
+	MemoryNamespaces  []string            `json:"memory_namespaces,omitempty"`
 	MinSkillTrustTier string              `json:"min_skill_trust_tier,omitempty"`
 	MinAgentTrustTier string              `json:"min_agent_trust_tier,omitempty"`
 	SkillRules        []toolpolicy.Rule   `json:"skill_rules,omitempty"`
@@ -349,7 +351,32 @@ func decodeAccessPoint(id string, raw []byte) (AccessPoint, error) {
 			m.SurfaceRef, m.NativeModel, m.derived = m.Backends[0].SurfaceRef, m.Backends[0].NativeModel, true
 		}
 	}
+	if len(ap.MemoryNamespaces) > 64 {
+		return ap, withField("memory_namespaces", fmt.Errorf("memory_namespaces is bounded to 64 namespaces"))
+	}
+	seenMemory := make(map[string]bool, len(ap.MemoryNamespaces))
+	for i, ns := range ap.MemoryNamespaces {
+		if !memplex.ValidNamespaceID(ns) {
+			return ap, withField(fmt.Sprintf("memory_namespaces/%d", i), fmt.Errorf("invalid memory namespace id %q", ns))
+		}
+		if seenMemory[ns] {
+			return ap, withField(fmt.Sprintf("memory_namespaces/%d", i), fmt.Errorf("duplicate memory namespace %q", ns))
+		}
+		seenMemory[ns] = true
+	}
 	return ap, nil
+}
+
+func (ap AccessPoint) exposesMemory(ns string) bool {
+	if ns == "" {
+		return false
+	}
+	for _, candidate := range ap.MemoryNamespaces {
+		if candidate == ns {
+			return true
+		}
+	}
+	return false
 }
 
 func validateBrowserPolicy(p AccessPointBrowserPolicy) error {
@@ -457,8 +484,8 @@ func (h *ConnectedHandler) validateAccessPoint(ctx context.Context, tenant, id s
 	if err = h.validateAccessPointSubjects(ctx, tenant, ap.Subjects, legacyAgents); err != nil {
 		return ap, err
 	}
-	if len(ap.Models)+len(ap.Tools)+len(ap.Skills)+len(ap.Agents) == 0 && ap.MinSkillTrustTier == "" && ap.MinAgentTrustTier == "" && len(ap.SkillRules) == 0 && len(ap.AgentRules) == 0 {
-		return ap, fmt.Errorf("an access point exposes at least one model, tool connection, skill or agent")
+	if len(ap.Models)+len(ap.Tools)+len(ap.Skills)+len(ap.Agents)+len(ap.MemoryNamespaces) == 0 && ap.MinSkillTrustTier == "" && ap.MinAgentTrustTier == "" && len(ap.SkillRules) == 0 && len(ap.AgentRules) == 0 {
+		return ap, fmt.Errorf("an access point exposes at least one model, tool connection, skill, agent or memory namespace")
 	}
 	if ap.MinSkillTrustTier != "" {
 		if rank, ok := trust.TierRank(ap.MinSkillTrustTier); !ok || rank < 0 {

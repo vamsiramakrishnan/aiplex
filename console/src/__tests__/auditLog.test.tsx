@@ -6,7 +6,7 @@ import AuditLog from '../pages/AuditLog'
 import * as auditApi from '../api/audit'
 
 vi.mock('../hooks/useAuth', () => { const session = { user: { sub: 'principal-a', roles: ['admin'], scopes: [] } }; return { useAuth: () => session, useOptionalAuth: () => session } })
-vi.mock('../api/audit', () => ({ listAuditEvents: vi.fn(), exportAuditNDJSON: vi.fn() }))
+vi.mock('../api/audit', () => ({ listAuditEvents: vi.fn(), getAuditCheckpoint: vi.fn(), exportAuditNDJSON: vi.fn() }))
 
 const event = { id: 'a1', timestamp: '2026-12-02T22:00:00Z', tenant_id: 'default', principal_id: 'p', method: 'PUT', path: '/x', action: 'upsert', resource_kind: 'budget', status_code: 200, duration_ms: 3 }
 

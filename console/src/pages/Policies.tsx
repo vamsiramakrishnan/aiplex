@@ -15,7 +15,7 @@ import {
   inputClass, selectClass, textareaClass,
 } from '../components/ui'
 
-type Plane = 'model' | 'tool' | 'skill' | 'agent'
+type Plane = 'model' | 'tool' | 'skill' | 'agent' | 'memory'
 type Editor = { mode: 'create' } | { mode: 'edit'; record: AccessPolicyRecord }
 type DryRunResult =
   | { kind: 'stack'; data: AccessPolicyStackDecision }
@@ -412,6 +412,7 @@ const TARGET_LABEL: Record<Plane, { label: string; placeholder: string; hint: st
   tool: { label: 'Tool name', placeholder: 'e.g. search_files', hint: 'Optional MCP tool name.' },
   skill: { label: 'Skill ID', placeholder: 'e.g. code-review', hint: 'Optional shared skill ID.' },
   agent: { label: 'Agent ID', placeholder: 'e.g. research-agent', hint: 'Optional A2A agent ID.' },
+  memory: { label: 'Memory namespace', placeholder: 'e.g. team-notes', hint: 'Optional MemPlex namespace ID.' },
 }
 
 function DryRun({
@@ -463,6 +464,7 @@ function DryRun({
       ...(plane === 'tool' && target ? { tool: { name: target } } : {}),
       ...(plane === 'skill' && target ? { skill: { id: target, name: target } } : {}),
       ...(plane === 'agent' && target ? { agent: { id: target, name: target } } : {}),
+      ...(plane === 'memory' && target ? { memory: { namespace: target } } : {}),
     }
   }
 
@@ -506,6 +508,7 @@ function DryRun({
                   <option value="tool">tool</option>
                   <option value="skill">skill</option>
                   <option value="agent">agent</option>
+                  <option value="memory">memory</option>
                 </select>
               )}
             </Field>
@@ -579,16 +582,17 @@ function DryRunDecision({ result }: { result: DryRunResult }) {
   return (
     <div role="status" aria-label="Dry run result" className="space-y-4 border-t border-line pt-4 text-sm">
       <div className="flex flex-wrap items-center gap-2">
-        <StatusBadge status={decisionLabel} tone={dec.allowed ? 'ok' : 'denied'} />
+        <StatusBadge status={decisionLabel} tone={dec.allowed ? 'ok' : dec.requires_approval ? 'warning' : 'denied'} />
         <span>
           {result.kind === 'single' ? <>Policy <Code>{result.policyId}</Code>: </> : null}
-          {dec.allowed ? 'Allowed.' : 'Denied.'}
+          {dec.allowed ? 'Allowed.' : dec.requires_approval ? 'Requires step-up approval.' : 'Denied.'}
         </span>
       </div>
 
       <DescriptionList
         items={[
           { term: 'Decision', detail: decisionLabel },
+          ...(dec.requires_approval ? [{ term: 'Requires approval', detail: 'yes' }] : []),
           { term: 'Class', detail: <Code>{dec.class || 'unknown'}</Code> },
           { term: 'Reason', detail: <Code>{dec.reason || 'unknown'}</Code> },
           { term: 'Policy', detail: dec.policy_id ? <Code>{dec.policy_id}</Code> : '—' },

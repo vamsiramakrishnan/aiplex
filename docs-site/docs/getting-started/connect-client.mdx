@@ -95,7 +95,7 @@ For headless orchestrated turns that exchange signed workload assertions for tur
 
 ## Give your agent read-only awareness of AIPlex (optional)
 
-`aiplex mcp serve` exposes **27 read-only inspection tools** (including `whoami`, `list_models`, `budget_status`, `usage_summary`, `list_shared_skills`, `explain_access_policy`, `search_marketplace`, and `list_runs`) and **3 snapshot resources** (`aiplex://whoami`, `aiplex://access-points`, `aiplex://marketplace`) over stdio.
+`aiplex mcp serve` exposes **31 read-only inspection tools** (including `whoami`, `list_models`, `budget_status`, `usage_summary`, `list_shared_skills`, `explain_access_policy`, `search_marketplace`, `list_runs`, `get_audit_checkpoint`, `list_approvals`, `list_memory_namespaces`, and `list_workspace_attestations`) and **3 snapshot resources** (`aiplex://whoami`, `aiplex://access-points`, `aiplex://marketplace`) over stdio.
 
 - **Claude Code / Gemini CLI / Antigravity:** automatically wired by `aiplex connect <ap> --client <client> --write` (or via bundled extensions in `integrations/claude-code` and `integrations/gemini-cli`).
 - **Codex CLI:** run `codex mcp add aiplex -- aiplex mcp serve`.

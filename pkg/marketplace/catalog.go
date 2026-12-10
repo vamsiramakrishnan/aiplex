@@ -14,6 +14,7 @@ import (
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/agentplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/cloudagents"
+	"github.com/vamsiramakrishnan/aiplex/pkg/memplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/sharing"
@@ -46,6 +47,13 @@ func WithAgentsService(svc *agentplex.Service) CatalogOption {
 	}
 }
 
+// WithMemPlexService overrides the MemPlex service used to list memory namespaces.
+func WithMemPlexService(svc *memplex.Service) CatalogOption {
+	return func(s *CatalogService) {
+		s.memplex = svc
+	}
+}
+
 // WithTrustService wires an optional trust evaluator (for example *trust.Service).
 func WithTrustService(eval TrustEvaluator) CatalogOption {
 	return func(s *CatalogService) {
@@ -70,11 +78,13 @@ func WithClock(now func() time.Time) CatalogOption {
 }
 
 // CatalogService aggregates sanitized, sharing-authorized, policy-filtered
-// assets across skills, shared agents, tool connections, and agent connections.
+// assets across skills, shared agents, tool connections, agent connections,
+// model surfaces, and memory namespaces.
 type CatalogService struct {
 	store         resources.Store
 	skills        *skillsplex.Service
 	agents        *agentplex.Service
+	memplex       *memplex.Service
 	trust         TrustEvaluator
 	policyChecker PolicyChecker
 	now           func() time.Time
@@ -97,6 +107,9 @@ func NewCatalogService(store resources.Store, opts ...CatalogOption) *CatalogSer
 		}
 		if s.agents == nil {
 			s.agents = agentplex.NewService(s.store, agentplex.WithTierRank(trust.TierRank), agentplex.WithClock(s.now))
+		}
+		if s.memplex == nil {
+			s.memplex = memplex.NewService(s.store, memplex.WithClock(s.now))
 		}
 	}
 	return s
@@ -333,6 +346,13 @@ func (s *CatalogService) collectCatalogEntries(
 			return nil, err
 		}
 		entries = append(entries, modelEntries...)
+	}
+	if (vq.plane == "" || vq.plane == PlaneMemory) && s.memplex != nil {
+		memEntries, err := s.collectMemoryNamespaces(ctx, vq.tenantID, vq.effectiveCaller, vq.includeUnadmitted, vq.visFilter, vq.minTier, tagFilter, queryFilter, now, tc, checkPolicy)
+		if err != nil {
+			return nil, err
+		}
+		entries = append(entries, memEntries...)
 	}
 	return entries, nil
 }
@@ -1063,6 +1083,88 @@ func (s *CatalogService) modelSurfaceEntry(
 		DistinctGroups:         copyInt64Ptr(info.distinctGroups),
 		Capabilities:           caps,
 	}, true, nil
+}
+
+func (s *CatalogService) collectMemoryNamespaces(
+	ctx context.Context,
+	tenantID string,
+	caller sharing.Caller,
+	includeUnadmitted bool,
+	visFilter sharing.Visibility,
+	minTier, tagFilter, queryFilter string,
+	now time.Time,
+	tc *trustCache,
+	checkPolicy func(plane, id, kind string) (bool, error),
+) ([]CatalogEntry, error) {
+	namespaces, err := s.memplex.ListNamespaces(ctx, caller, memplex.ListNamespacesFilter{})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]CatalogEntry, 0, len(namespaces))
+	for _, ns := range namespaces {
+		if ns == nil || (ns.TenantID != "" && ns.TenantID != tenantID) {
+			continue
+		}
+		vis := normalizeVisibility(ns.Visibility)
+		if visFilter != "" && vis != visFilter {
+			continue
+		}
+		name := strings.TrimSpace(ns.DisplayName)
+		if name == "" {
+			name = ns.ID
+		}
+		tags := sanitizeTags(ns.Tags)
+		if !matchesTagFilter(tags, tagFilter) || !matchesQueryFilter(ns.ID, name, ns.Description, nil, queryFilter) {
+			continue
+		}
+		digest, dErr := canonicalNamespaceDigest(ns)
+		if dErr != nil {
+			return nil, dErr
+		}
+		info, err := tc.resolve(ctx, tenantID, usageledger.PlaneMemory, ns.ID, digest, ns.Owner, ns.Provenance)
+		if err != nil {
+			return nil, err
+		}
+		dec := sharing.Authorize(caller, tenantID, ns.Owner, vis, ns.Grants, sharing.VerbRead, "", digest, info.tier, trust.TierRank, now)
+		if !dec.Allowed || (info.quarantined && !includeUnadmitted) || (minTier != "" && !trust.MeetTier(info.tier, minTier)) {
+			continue
+		}
+		allowed, err := checkPolicy(PlaneMemory, ns.ID, KindMemoryNamespace)
+		if err != nil {
+			return nil, err
+		}
+		if !allowed {
+			continue
+		}
+		out = append(out, CatalogEntry{
+			ID:                     ns.ID,
+			Plane:                  PlaneMemory,
+			ResourceKind:           KindMemoryNamespace,
+			Name:                   name,
+			Description:            ns.Description,
+			LatestDigest:           digest,
+			Owner:                  ns.Owner,
+			Visibility:             vis,
+			Tags:                   tags,
+			TrustTier:              info.tier,
+			TrustScore:             copyFloat64Ptr(info.score),
+			SampleCount:            copyInt64Ptr(info.sampleCount),
+			DistinctPrincipals:     copyInt64Ptr(info.distinctPrincipals),
+			DistinctWorkforceUsers: copyInt64Ptr(info.distinctWorkforceUsers),
+			DistinctGroups:         copyInt64Ptr(info.distinctGroups),
+		})
+	}
+	return out, nil
+}
+
+func canonicalNamespaceDigest(ns *memplex.NamespaceSpec) (string, error) {
+	cp := ns.Clone()
+	cp.Revision = 0
+	raw, err := json.Marshal(cp)
+	if err != nil {
+		return "", err
+	}
+	return canonicalSpecDigest(raw), nil
 }
 
 func modelSurfaceEffectiveProvider(protocol string, provider *struct {

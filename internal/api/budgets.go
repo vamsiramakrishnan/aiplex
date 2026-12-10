@@ -519,7 +519,10 @@ func budgetAmount(b budgets.Budget, v int64, scale uint8) string {
 }
 
 func (h *ConnectedHandler) now() time.Time {
-	if h.Quota != nil && h.Quota.clock != nil {
+	if h != nil && h.clock != nil {
+		return h.clock().UTC()
+	}
+	if h != nil && h.Quota != nil && h.Quota.clock != nil {
 		return h.Quota.clock().UTC()
 	}
 	return time.Now().UTC()

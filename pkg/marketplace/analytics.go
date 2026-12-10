@@ -555,6 +555,10 @@ func (s *AnalyticsService) resolveRecordKey(
 		mPlane = PlaneModel
 		kind = KindModelSurface
 		resID = firstNonEmpty(r.ResourceID, r.ModelID)
+	case usageledger.PlaneMemory:
+		mPlane = PlaneMemory
+		kind = KindMemoryNamespace
+		resID = r.ResourceID
 	default:
 		return rowKey{}, false, nil
 	}
@@ -899,6 +903,8 @@ func normalizeAnalyticsPlane(plane string) (string, error) {
 		return usageledger.PlaneA2A, nil
 	case PlaneModel, usageledger.PlaneLLM:
 		return usageledger.PlaneLLM, nil
+	case PlaneMemory, usageledger.PlaneMemory:
+		return usageledger.PlaneMemory, nil
 	default:
 		return "", fmt.Errorf("%w: unsupported plane %q", ErrInvalidQuery, plane)
 	}

@@ -172,6 +172,8 @@ def test_every_declared_operation_sends_its_manifest_method_and_path():
             AlertWebhookSpec,
             BudgetAdjustment,
             BudgetTopUpRequest,
+            CreateAttestationRequest,
+            CreateMemoryNamespaceRequest,
             EgressEvaluateRequest,
             EgressSettleRequest,
             EnvoyLiteRequest,
@@ -180,11 +182,15 @@ def test_every_declared_operation_sends_its_manifest_method_and_path():
             OIDCDiscoveryRequest,
             PolicyDenial,
             PriceCatalogImportRequest,
+            PutMemoryEntryRequest,
             RecordSkillInvocationRequest,
+            SearchMemoryRequest,
             SharedAgentInvokeInput,
             TenantSpec,
             ToolAuthorizationResponse,
             ToolRulesTestRequest,
+            UpdateMemoryNamespaceRequest,
+            UpdateMemorySharesRequest,
             UserProviderRequest,
         )
 
@@ -218,6 +224,26 @@ def test_every_declared_operation_sends_its_manifest_method_and_path():
             "testAlertWebhook": lambda: client.test_alert_webhook(resource_id),
             "listAuditEvents": client.list_audit_events,
             "exportAuditEvents": client.export_audit_events,
+            "getAuditCheckpoint": client.get_audit_checkpoint,
+            "listApprovals": client.list_approvals,
+            "getApproval": lambda: client.get_approval(resource_id),
+            "approveRequest": lambda: client.approve_request(resource_id, "approved"),
+            "denyRequest": lambda: client.deny_request(resource_id, "denied"),
+            "revokeApproval": lambda: client.revoke_approval(resource_id, "revoked"),
+            "listMemoryNamespaces": client.list_memory_namespaces,
+            "createMemoryNamespace": lambda: client.create_memory_namespace(CreateMemoryNamespaceRequest(id="team-notes", visibility="tenant")),
+            "getMemoryNamespace": lambda: client.get_memory_namespace(resource_id),
+            "updateMemoryNamespace": lambda: client.update_memory_namespace(resource_id, UpdateMemoryNamespaceRequest(display_name="Team Notes"), 3),
+            "updateMemoryNamespaceShares": lambda: client.update_memory_namespace_shares(resource_id, UpdateMemorySharesRequest(visibility="shared"), 3),
+            "deleteMemoryNamespace": lambda: client.delete_memory_namespace(resource_id, 3),
+            "listMemoryEntries": lambda: client.list_memory_entries(resource_id),
+            "getMemoryEntry": lambda: client.get_memory_entry(resource_id, resource_id),
+            "putMemoryEntry": lambda: client.put_memory_entry(resource_id, resource_id, PutMemoryEntryRequest(text="hello"), 3),
+            "deleteMemoryEntry": lambda: client.delete_memory_entry(resource_id, resource_id, 3),
+            "searchMemory": lambda: client.search_memory(resource_id, SearchMemoryRequest(query="hello")),
+            "createAttestation": lambda: client.create_attestation(CreateAttestationRequest(run_id="run-1")),
+            "listAttestations": client.list_attestations,
+            "getAttestation": lambda: client.get_attestation(resource_id),
             "listBudgets": client.list_budgets,
             "getBudget": lambda: client.get_budget(resource_id),
             "putBudget": lambda: client.put_budget(budget, 3),
@@ -338,6 +364,7 @@ def test_every_declared_operation_sends_its_manifest_method_and_path():
                         .replace("{clientId}", quoted)
                         .replace("{group}", quoted)
                         .replace("{adj_id}", quote(adj_id, safe=""))
+                        .replace("{key}", quoted)
                     )
                 assert urlsplit(str(request.url)).path.rstrip("/") == expected_path.rstrip("/")
                 seen.add(operation["operationId"])

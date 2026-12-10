@@ -33,6 +33,7 @@ description: Every aiplex command, generated from the CLI's own help output.
 | [`aiplex quickstart`](./quickstart.md) | Deploy AIPlex and an example workload to Google Cloud |
 | [`aiplex access-points`](./access-points.md) | Create and manage access points: one URL with identity, access and quota |
 | [`aiplex policies`](./policies.md) | Access policies — group and context rules across models, tools, skills and agents |
+| [`aiplex approvals`](./approvals.md) | Inspect and decide just-in-time step-up approval requests |
 | [`aiplex who`](./who.md) | See every caller: how it signs in, what it can reach and its usage |
 | [`aiplex identity`](./identity.md) | Let people sign in with your corporate identity provider |
 | [`aiplex iam`](./iam.md) | Map identity-provider groups to roles (admin, deployer, viewer) with role bindings |
@@ -55,14 +56,16 @@ description: Every aiplex command, generated from the CLI's own help output.
 | [`aiplex infra`](./infra.md) | Review, execute and inspect saved infrastructure plans |
 | [`aiplex native`](./native.md) | Read and apply native cloud governance plans |
 | [`aiplex catalog`](./catalog.md) | Browse templates you can deploy |
-| [`aiplex marketplace`](./marketplace.md) | Browse shared skills, tools, agents and models and inspect their usage analytics |
+| [`aiplex marketplace`](./marketplace.md) | Browse shared skills, tools, agents, models and memory namespaces and inspect usage analytics |
+| [`aiplex memory`](./memory.md) | Manage governed MemPlex namespaces, entries and search |
+| [`aiplex attestations`](./attestations.md) | Record, inspect and offline-verify workspace snapshot attestations |
 | [`aiplex deploy`](./deploy.md) | Deploy an instance from a catalog template |
 | [`aiplex undeploy`](./undeploy.md) | Remove a deployed instance |
 | [`aiplex list`](./list.md) | List instances, agents, delegations or policy denials |
 | [`aiplex get`](./get.md) | Show one instance, agent or delegation |
 | [`aiplex logs`](./logs.md) | Stream logs from a deployed instance |
 | [`aiplex runs`](./runs.md) | Inspect and operate agent runs |
-| [`aiplex audit`](./audit.md) | Inspect and export tenant audit logs |
+| [`aiplex audit`](./audit.md) | Inspect, export and cryptographically verify tenant audit logs |
 | [`aiplex alerts`](./alerts.md) | Manage alert webhooks and inspect supported alert event types |
 | [`aiplex egress`](./egress.md) | Evaluate and settle outbound proxy egress callouts |
 | [`aiplex serve`](./serve.md) | Run the AIPlex API server |
@@ -134,6 +137,7 @@ Get started:
 Access and identity:
   access-points Create and manage access points: one URL with identity, access and quota
   policies      Access policies — group and context rules across models, tools, skills and agents
+  approvals     Inspect and decide just-in-time step-up approval requests
   who           See every caller: how it signs in, what it can reach and its usage
   identity      Let people sign in with your corporate identity provider
   iam           Map identity-provider groups to roles (admin, deployer, viewer) with role bindings
@@ -160,14 +164,16 @@ Operate:
   infra         Review, execute and inspect saved infrastructure plans
   native        Read and apply native cloud governance plans
   catalog       Browse templates you can deploy
-  marketplace   Browse shared skills, tools, agents and models and inspect their usage analytics
+  marketplace   Browse shared skills, tools, agents, models and memory namespaces and inspect usage analytics
+  memory        Manage governed MemPlex namespaces, entries and search
+  attestations  Record, inspect and offline-verify workspace snapshot attestations
   deploy        Deploy an instance from a catalog template
   undeploy      Remove a deployed instance
   list          List instances, agents, delegations or policy denials
   get           Show one instance, agent or delegation
   logs          Stream logs from a deployed instance
   runs          Inspect and operate agent runs
-  audit         Inspect and export tenant audit logs
+  audit         Inspect, export and cryptographically verify tenant audit logs
   alerts        Manage alert webhooks and inspect supported alert event types
   egress        Evaluate and settle outbound proxy egress callouts
   serve         Run the AIPlex API server
