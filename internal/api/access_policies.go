@@ -867,82 +867,6 @@ func agentEvalInput(tenant string, caller sharing.Caller, agent accesspolicy.Age
 	}
 }
 
-func recordPlanePolicyOutcome(ctx context.Context, plane string, dec accesspolicy.StackDecision, defaultDenyMsg string) (allowed bool, ruleID, errClass, message string) {
-	for _, hit := range dec.AuditHits {
-		outcome := "deny"
-		if hit.Class == accesspolicy.ClassEvalError {
-			outcome = "error"
-		}
-		telemetry.Metrics().RecordAccessPolicy(ctx, plane, accesspolicy.ModeAudit, outcome)
-	}
-	enforceEvaluated := dec.Evaluated - len(auditMatchedCount(dec.Matched))
-	if !dec.Allowed {
-		outcome := "deny"
-		class := "access_policy_denied"
-		if dec.Class == accesspolicy.ClassEvalError {
-			outcome = "error"
-			class = "access_policy_unavailable"
-		} else if dec.Decision == accesspolicy.DecisionRequireApproval {
-			outcome = "require_approval"
-			class = "approval_required"
-		}
-		telemetry.Metrics().RecordAccessPolicy(ctx, plane, accesspolicy.ModeEnforce, outcome)
-		msg := dec.Message
-		if dec.Class == accesspolicy.ClassEvalError {
-			if dec.Reason == accesspolicy.ReasonGroupsUnknown {
-				msg = "verified group membership is required to evaluate access policy"
-			} else {
-				msg = "access policy could not be evaluated; the request was refused"
-			}
-		} else if msg == "" {
-			msg = defaultDenyMsg
-		}
-		return false, dec.RuleID, class, msg
-	}
-	if enforceEvaluated > 0 {
-		telemetry.Metrics().RecordAccessPolicy(ctx, plane, accesspolicy.ModeEnforce, "allow")
-	}
-	return true, "", "", ""
-}
-
-func (h *ConnectedHandler) evaluateSkillAccessPolicy(
-	ctx context.Context,
-	tenant string,
-	caller sharing.Caller,
-	skill accesspolicy.SkillFacts,
-	version, digest string,
-	ap *AccessPoint,
-) (allowed bool, ruleID, errClass, message string) {
-	if h == nil || h.Store == nil {
-		return true, "", "", ""
-	}
-	if tenant == "" {
-		tenant = caller.TenantID
-	}
-	compiled, err := h.compiledAccessPolicies(ctx, tenant)
-	if err != nil {
-		telemetry.Metrics().RecordAccessPolicy(ctx, accesspolicy.PlaneSkill, accesspolicy.ModeEnforce, "error")
-		return false, "", "access_policy_unavailable", "access policy evaluation unavailable"
-	}
-	if len(compiled) == 0 {
-		return true, "", "", ""
-	}
-	var rawArgs []byte
-	if version != "" || digest != "" {
-		rawArgs, _ = json.Marshal(map[string]any{"version": version, "digest": digest})
-	}
-	dec := accesspolicy.EvaluateCompiledStack(ctx, compiled, skillEvalInput(tenant, caller, skill, rawArgs, ap, h.now()))
-	allowed, ruleID, errClass, msg := recordPlanePolicyOutcome(ctx, accesspolicy.PlaneSkill, dec, fmt.Sprintf("skill %q denied by access policy", skill.ID))
-	if !allowed && errClass == "access_policy_denied" {
-		reason := "access_policy_denied"
-		if ruleID != "" {
-			reason = "rule:" + ruleID
-		}
-		emitPolicyDenialAlert(h.alertSink(), tenant, accesspolicy.PlaneSkill, skill.ID, reason)
-	}
-	return allowed, ruleID, errClass, msg
-}
-
 func skillVisibleCompiledByAccessPolicy(
 	ctx context.Context,
 	compiled []*accesspolicy.CompiledPolicy,
@@ -956,40 +880,6 @@ func skillVisibleCompiledByAccessPolicy(
 		return true
 	}
 	return accesspolicy.VisibleCompiled(ctx, compiled, skillEvalInput(tenant, caller, skill, nil, ap, now))
-}
-
-func (h *ConnectedHandler) evaluateAgentAccessPolicy(
-	ctx context.Context,
-	tenant string,
-	caller sharing.Caller,
-	agent accesspolicy.AgentFacts,
-	rawArgs []byte,
-	ap *AccessPoint,
-) (allowed bool, ruleID, errClass, message string) {
-	if h == nil || h.Store == nil {
-		return true, "", "", ""
-	}
-	if tenant == "" {
-		tenant = caller.TenantID
-	}
-	compiled, err := h.compiledAccessPolicies(ctx, tenant)
-	if err != nil {
-		telemetry.Metrics().RecordAccessPolicy(ctx, accesspolicy.PlaneAgent, accesspolicy.ModeEnforce, "error")
-		return false, "", "access_policy_unavailable", "access policy evaluation unavailable"
-	}
-	if len(compiled) == 0 {
-		return true, "", "", ""
-	}
-	dec := accesspolicy.EvaluateCompiledStack(ctx, compiled, agentEvalInput(tenant, caller, agent, rawArgs, ap, h.now()))
-	allowed, ruleID, errClass, msg := recordPlanePolicyOutcome(ctx, accesspolicy.PlaneAgent, dec, fmt.Sprintf("agent %q denied by access policy", agent.ID))
-	if !allowed && errClass == "access_policy_denied" {
-		reason := "access_policy_denied"
-		if ruleID != "" {
-			reason = "rule:" + ruleID
-		}
-		emitPolicyDenialAlert(h.alertSink(), tenant, accesspolicy.PlaneAgent, agent.ID, reason)
-	}
-	return allowed, ruleID, errClass, msg
 }
 
 func agentVisibleCompiledByAccessPolicy(

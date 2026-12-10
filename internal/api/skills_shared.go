@@ -1362,24 +1362,6 @@ func (h *ConnectedHandler) checkSkillTrustAndLocalRules(
 	return true, "", "", ""
 }
 
-func (h *ConnectedHandler) checkSkillTrustAndRules(
-	ctx context.Context,
-	caller sharing.Caller,
-	sk *skillsplex.Skill,
-	ver *skillsplex.SkillVersion,
-	sum trust.Summary,
-	minTier string,
-	ap *AccessPoint,
-) (allowed bool, ruleID, errClass, message string) {
-	if ok, ruleID, errClass, msg := h.checkSkillTrustAndLocalRules(ctx, caller, sk, ver, sum, minTier, ap); !ok {
-		return false, ruleID, errClass, msg
-	}
-	if ok, ruleID, errClass, msg := h.evaluateSkillAccessPolicy(ctx, caller.TenantID, caller, skillAccessPolicyFacts(sk, sum), ver.Version, ver.Digest, ap); !ok {
-		return false, ruleID, errClass, msg
-	}
-	return true, "", "", ""
-}
-
 func (h *ConnectedHandler) serveManagedSkillBundle(
 	w http.ResponseWriter,
 	r *http.Request,

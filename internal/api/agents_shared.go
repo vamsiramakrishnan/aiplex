@@ -1551,39 +1551,6 @@ func (h *ConnectedHandler) checkAgentTrustAndLocalRules(
 	return true, "", "", ""
 }
 
-func (h *ConnectedHandler) checkAgentTrustAndRules(
-	ctx context.Context,
-	caller sharing.Caller,
-	agentName string,
-	connLabel string,
-	version string,
-	digest string,
-	sum trust.Summary,
-	rawArgs []byte,
-	ap *AccessPoint,
-) (allowed bool, ruleID, errClass, message string) {
-	if ok, ruleID, errClass, msg := h.checkAgentTrustAndLocalRules(ctx, caller, agentName, connLabel, version, digest, sum, rawArgs, ap); !ok {
-		return false, ruleID, errClass, msg
-	}
-	agentID := agentName
-	proto := ""
-	if connLabel == "agentplex" {
-		proto = "agentplex"
-	} else if connLabel != "" {
-		agentID = connLabel
-	}
-	if ok, ruleID, errClass, msg := h.evaluateAgentAccessPolicy(ctx, caller.TenantID, caller, accesspolicy.AgentFacts{
-		ID:       agentID,
-		Name:     agentName,
-		TenantID: caller.TenantID,
-		Protocol: proto,
-		Trust:    *accessPolicyTrustFacts(sum),
-	}, rawArgs, ap); !ok {
-		return false, ruleID, errClass, msg
-	}
-	return true, "", "", ""
-}
-
 var canonicalInvocationFieldList = []string{
 	"operation",
 	"session_id",
@@ -2896,74 +2863,7 @@ func (h *ConnectedHandler) prepareSharedAgentQuotaLease(
 	svc := h.agentPlexService()
 	approvalArgs := sharedAgentAccessPolicyArgs(rawBody, delegateForwardBody)
 	reauthorize := func(callCtx context.Context) error {
-		if svc == nil {
-			return quotaStatus(http.StatusServiceUnavailable, "QUOTA_AGENT_UNAVAILABLE", "agent registry unavailable")
-		}
-		freshAg, freshVer, rErr := svc.ResolveForInvoke(callCtx, caller, shared.ID, ver.Version, h.agentTierLookup(tenant))
-		if rErr != nil || freshVer.Digest != ver.Digest {
-			return quotaStatus(http.StatusForbidden, "QUOTA_AGENT_GRANT_REVOKED", "current shared agent access required")
-		}
-		freshSum, tErr := h.evaluateAgentTrust(callCtx, tenant, freshAg, freshVer.Digest)
-		if tErr != nil {
-			return quotaStatus(http.StatusServiceUnavailable, "QUOTA_AGENT_UNAVAILABLE", "shared agent trust evaluation unavailable")
-		}
-		stillAllowed, _, _, _ := h.checkAgentTrustAndLocalRules(callCtx, caller, freshAg.ID, "agentplex", freshVer.Version, freshVer.Digest, freshSum, delegateForwardBody, ap)
-		if !stillAllowed {
-			return quotaStatus(http.StatusForbidden, "QUOTA_AGENT_POLICY_DENIED", "shared agent trust or policy check denied dispatch")
-		}
-		if freshVer.Spec.DelegateConnectionID != "" && !bytes.Equal(rawBody, delegateForwardBody) {
-			rawAllowed, _, _, _ := h.checkAgentTrustAndLocalRules(callCtx, caller, freshAg.ID, "agentplex", freshVer.Version, freshVer.Digest, freshSum, rawBody, ap)
-			if !rawAllowed {
-				return quotaStatus(http.StatusForbidden, "QUOTA_AGENT_POLICY_DENIED", "shared agent trust or policy check denied dispatch")
-			}
-		}
-		if _, _, polErr := h.evaluateAgentAccessPolicyWithStepUp(callCtx, r, tenant, caller, sharedAgentAccessPolicyFacts(freshAg, freshSum), "invoke", approvalArgs, ap, nil); polErr != nil {
-			return polErr
-		}
-		if freshVer.Spec.DelegateConnectionID != "" {
-			connID := freshVer.Spec.DelegateConnectionID
-			exposedName := connID
-			if ap != nil {
-				for _, entry := range ap.Agents {
-					if entry.ConnectionRef == connID {
-						exposedName = entry.Name
-						break
-					}
-				}
-			}
-			connRec, gErr := h.Store.Get(callCtx, tenant, "agent-connection", connID)
-			if gErr != nil {
-				return quotaStatus(http.StatusForbidden, "QUOTA_AGENT_GRANT_REVOKED", "delegate connection unavailable")
-			}
-			var connMeta struct {
-				Provider string `json:"provider"`
-			}
-			_ = json.Unmarshal(connRec.Spec, &connMeta)
-			connDigest := agentConnectionDigest(connRec.Spec)
-			connSum, ctErr := h.evaluateConnectionTrust(callCtx, tenant, connID, connDigest)
-			if ctErr != nil {
-				return quotaStatus(http.StatusServiceUnavailable, "QUOTA_AGENT_UNAVAILABLE", "delegate connection trust evaluation unavailable")
-			}
-			connAllowed, _, _, _ := h.checkAgentTrustAndLocalRules(callCtx, caller, exposedName, connID, "", connDigest, connSum, delegateForwardBody, ap)
-			if !connAllowed {
-				return quotaStatus(http.StatusForbidden, "QUOTA_AGENT_POLICY_DENIED", "delegate connection trust or policy check denied dispatch")
-			}
-			connFacts := accesspolicy.AgentFacts{
-				ID:       connID,
-				Name:     exposedName,
-				TenantID: tenant,
-				Protocol: connMeta.Provider,
-				Trust:    *accessPolicyTrustFacts(connSum),
-			}
-			if _, _, connPolErr := h.evaluateAgentAccessPolicyWithStepUp(callCtx, r, tenant, caller, connFacts, delegateOp, delegateForwardBody, ap, nil); connPolErr != nil {
-				return connPolErr
-			}
-			allowedConn, cErr := h.authorizeDelegateConnection(callCtx, caller, connID)
-			if cErr != nil || !allowedConn {
-				return quotaStatus(http.StatusForbidden, "QUOTA_AGENT_GRANT_REVOKED", "delegate connection authorization revoked")
-			}
-		}
-		return nil
+		return h.reauthorizeSharedAgentQuotaLease(callCtx, r, tenant, caller, svc, shared, ver, delegateOp, delegateForwardBody, rawBody, approvalArgs, ap)
 	}
 	ctx = withAlertSink(ctx, h.alertSink())
 	return h.Quota.Prepare(ctx, r, QuotaInvocation{
@@ -2981,6 +2881,103 @@ func (h *ConnectedHandler) prepareSharedAgentQuotaLease(
 		Configuration: configSnap,
 		Reauthorize:   reauthorize,
 	})
+}
+
+func (h *ConnectedHandler) reauthorizeSharedAgentQuotaLease(
+	callCtx context.Context,
+	r *http.Request,
+	tenant string,
+	caller sharing.Caller,
+	svc *agentplex.Service,
+	shared *agentplex.SharedAgent,
+	ver *agentplex.SharedAgentVersion,
+	delegateOp string,
+	delegateForwardBody []byte,
+	rawBody []byte,
+	approvalArgs []byte,
+	ap *AccessPoint,
+) error {
+	if svc == nil {
+		return quotaStatus(http.StatusServiceUnavailable, "QUOTA_AGENT_UNAVAILABLE", "agent registry unavailable")
+	}
+	freshAg, freshVer, rErr := svc.ResolveForInvoke(callCtx, caller, shared.ID, ver.Version, h.agentTierLookup(tenant))
+	if rErr != nil || freshVer.Digest != ver.Digest {
+		return quotaStatus(http.StatusForbidden, "QUOTA_AGENT_GRANT_REVOKED", "current shared agent access required")
+	}
+	freshSum, tErr := h.evaluateAgentTrust(callCtx, tenant, freshAg, freshVer.Digest)
+	if tErr != nil {
+		return quotaStatus(http.StatusServiceUnavailable, "QUOTA_AGENT_UNAVAILABLE", "shared agent trust evaluation unavailable")
+	}
+	stillAllowed, _, _, _ := h.checkAgentTrustAndLocalRules(callCtx, caller, freshAg.ID, "agentplex", freshVer.Version, freshVer.Digest, freshSum, delegateForwardBody, ap)
+	if !stillAllowed {
+		return quotaStatus(http.StatusForbidden, "QUOTA_AGENT_POLICY_DENIED", "shared agent trust or policy check denied dispatch")
+	}
+	if freshVer.Spec.DelegateConnectionID != "" && !bytes.Equal(rawBody, delegateForwardBody) {
+		rawAllowed, _, _, _ := h.checkAgentTrustAndLocalRules(callCtx, caller, freshAg.ID, "agentplex", freshVer.Version, freshVer.Digest, freshSum, rawBody, ap)
+		if !rawAllowed {
+			return quotaStatus(http.StatusForbidden, "QUOTA_AGENT_POLICY_DENIED", "shared agent trust or policy check denied dispatch")
+		}
+	}
+	if _, _, polErr := h.evaluateAgentAccessPolicyWithStepUp(callCtx, r, tenant, caller, sharedAgentAccessPolicyFacts(freshAg, freshSum), "invoke", approvalArgs, ap, nil); polErr != nil {
+		return polErr
+	}
+	if freshVer.Spec.DelegateConnectionID != "" {
+		return h.reauthorizeSharedAgentDelegateConn(callCtx, r, tenant, caller, freshVer.Spec.DelegateConnectionID, delegateOp, delegateForwardBody, ap)
+	}
+	return nil
+}
+
+func (h *ConnectedHandler) reauthorizeSharedAgentDelegateConn(
+	callCtx context.Context,
+	r *http.Request,
+	tenant string,
+	caller sharing.Caller,
+	connID string,
+	delegateOp string,
+	delegateForwardBody []byte,
+	ap *AccessPoint,
+) error {
+	exposedName := connID
+	if ap != nil {
+		for _, entry := range ap.Agents {
+			if entry.ConnectionRef == connID {
+				exposedName = entry.Name
+				break
+			}
+		}
+	}
+	connRec, gErr := h.Store.Get(callCtx, tenant, "agent-connection", connID)
+	if gErr != nil {
+		return quotaStatus(http.StatusForbidden, "QUOTA_AGENT_GRANT_REVOKED", "delegate connection unavailable")
+	}
+	var connMeta struct {
+		Provider string `json:"provider"`
+	}
+	_ = json.Unmarshal(connRec.Spec, &connMeta)
+	connDigest := agentConnectionDigest(connRec.Spec)
+	connSum, ctErr := h.evaluateConnectionTrust(callCtx, tenant, connID, connDigest)
+	if ctErr != nil {
+		return quotaStatus(http.StatusServiceUnavailable, "QUOTA_AGENT_UNAVAILABLE", "delegate connection trust evaluation unavailable")
+	}
+	connAllowed, _, _, _ := h.checkAgentTrustAndLocalRules(callCtx, caller, exposedName, connID, "", connDigest, connSum, delegateForwardBody, ap)
+	if !connAllowed {
+		return quotaStatus(http.StatusForbidden, "QUOTA_AGENT_POLICY_DENIED", "delegate connection trust or policy check denied dispatch")
+	}
+	connFacts := accesspolicy.AgentFacts{
+		ID:       connID,
+		Name:     exposedName,
+		TenantID: tenant,
+		Protocol: connMeta.Provider,
+		Trust:    *accessPolicyTrustFacts(connSum),
+	}
+	if _, _, connPolErr := h.evaluateAgentAccessPolicyWithStepUp(callCtx, r, tenant, caller, connFacts, delegateOp, delegateForwardBody, ap, nil); connPolErr != nil {
+		return connPolErr
+	}
+	allowedConn, cErr := h.authorizeDelegateConnection(callCtx, caller, connID)
+	if cErr != nil || !allowedConn {
+		return quotaStatus(http.StatusForbidden, "QUOTA_AGENT_GRANT_REVOKED", "delegate connection authorization revoked")
+	}
+	return nil
 }
 
 func beginSharedAgentQuotaLease(
