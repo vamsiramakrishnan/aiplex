@@ -127,7 +127,11 @@ func initServerInfra(ctx context.Context, cfg *config.Config, opts serverOptions
 		log.Warn().Err(err).Msg("secret manager init failed — secret validation disabled")
 	}
 	if sm != nil {
-		s.closers = append(s.closers, func() { sm.Close() })
+		s.closers = append(s.closers, func() {
+			if err := sm.Close(); err != nil {
+				log.Warn().Err(err).Msg("secret manager close failed")
+			}
+		})
 	}
 	return serverInfra{
 		k8sClient:    k8sClient,

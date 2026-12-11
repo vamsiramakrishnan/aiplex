@@ -111,7 +111,11 @@ func openServerStorage(ctx context.Context, cfg *config.Config, opts serverOptio
 		if ferr != nil {
 			return serverStorage{}, fmt.Errorf("firestore init failed: %w", ferr)
 		}
-		s.closers = append(s.closers, func() { fs.Close() })
+		s.closers = append(s.closers, func() {
+			if err := fs.Close(); err != nil {
+				log.Warn().Err(err).Msg("firestore store close failed")
+			}
+		})
 		st.store, st.resources, st.audit, st.backend = fs, fs.ModuleResources(), fs.AuditStore(), "firestore"
 		log.Info().Str("project", st.projectID).Str("database", databaseID).Msg("using Firestore store")
 	case choice == "memory":
@@ -123,6 +127,14 @@ func openServerStorage(ctx context.Context, cfg *config.Config, opts serverOptio
 	return st, nil
 }
 
+func seedTemplates(ctx context.Context, store registry.Store, source string, templates []models.Template) {
+	for i := range templates {
+		if err := store.PutTemplate(ctx, &templates[i]); err != nil {
+			log.Warn().Err(err).Str("source", source).Str("template_id", templates[i].ID).Msg("catalog template seed failed")
+		}
+	}
+}
+
 func buildCatalogAggregator(ctx context.Context, cfg *config.Config, opts serverOptions, store registry.Store) (*catalog.Aggregator, error) {
 	providers := catalog.NewBuiltInProviders()
 	builtinSkills := catalog.NewBuiltInSkills()
@@ -131,22 +143,16 @@ func buildCatalogAggregator(ctx context.Context, cfg *config.Config, opts server
 		if err != nil {
 			return nil, fmt.Errorf("built-in LLM catalog templates failed: %w", err)
 		}
-		for i := range llmTemplates {
-			store.PutTemplate(ctx, &llmTemplates[i])
-		}
+		seedTemplates(ctx, store, "builtin-llm", llmTemplates)
 		skillTemplates, _ := builtinSkills.Fetch(ctx)
-		for i := range skillTemplates {
-			store.PutTemplate(ctx, &skillTemplates[i])
-		}
+		seedTemplates(ctx, store, "builtin-skills", skillTemplates)
 	}
 	if strings.TrimSpace(cfg.CatalogSeedFile) != "" {
 		seeded, err := catalog.LoadTemplatesFile(cfg.CatalogSeedFile)
 		if err != nil {
 			return nil, fmt.Errorf("catalog seed file failed: %w", err)
 		}
-		for i := range seeded {
-			store.PutTemplate(ctx, &seeded[i])
-		}
+		seedTemplates(ctx, store, "seed-file", seeded)
 	}
 
 	sources := []catalog.Source{}
