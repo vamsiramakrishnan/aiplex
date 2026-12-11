@@ -225,12 +225,13 @@ describe('Integrations', () => {
 })
 
 describe('Platform', () => {
-  it('does not claim validation or a persistent audit log it lacks', async () => {
+  it('does not claim Postgres live validation and shows durable Firestore audit persistence', async () => {
     mount(<Platform />)
     expect(await screen.findByText('in memory')).toBeInTheDocument()
     expect(screen.queryByText(/Litestream/)).not.toBeInTheDocument()
     expect(screen.getByText(/not yet validated against live instances/)).toBeInTheDocument()
-    expect(screen.getByText(/the audit log stays in memory/)).toBeInTheDocument()
+    expect(screen.getByText(/durable hash-chained audit log/)).toBeInTheDocument()
+    expect(screen.queryByText(/the audit log stays in memory/)).not.toBeInTheDocument()
   })
 
   it('shows not_checked otel and iap probes as receiver only and off instead of degraded', async () => {

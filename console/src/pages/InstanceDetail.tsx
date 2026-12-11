@@ -3,7 +3,7 @@ import { useParams, useNavigate } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { getInstance, undeployInstance, getInstanceHistory } from '../api/client'
 import {
-  Page, PageHeader, Notice, Section, Panel, Button, ConfirmAction, Table, Th, Td, Time, EmptyState, Loading, LoadError, DescriptionList, Code, CodeBlock, StatusBadge,
+  Page, PageHeader, Notice, Section, Panel, Button, ConfirmAction, Table, Th, Td, Time, EmptyState, Loading, LoadError, DescriptionList, Code, CodeBlock, StatusBadge, type Tone,
 } from '../components/ui'
 import { useToast } from '../components/Toast'
 import { UNKNOWN } from '../api/usage'
@@ -111,15 +111,32 @@ export default function InstanceDetail() {
       </Panel>
 
       <Section title="Health">
-          {inst.health ? (
+        {(() => {
+          const readinessBadge: { label: string; tone: Tone } = (() => {
+            switch (inst.readiness?.state) {
+              case 'ready':
+                return { label: 'ready', tone: 'ok' }
+              case 'not_ready':
+                return { label: 'not ready', tone: 'denied' }
+              case 'not_checked':
+                return { label: 'not checked', tone: 'unknown' }
+              default:
+                return { label: inst.readiness?.state || UNKNOWN, tone: 'unknown' }
+            }
+          })()
+          return (
             <DescriptionList items={[
-              { term: 'Status', detail: inst.health.status ? <StatusBadge status={inst.health.status} /> : UNKNOWN },
-              { term: 'Last check', detail: <Time value={inst.health.last_check} /> },
-              { term: 'Latency', detail: inst.health.latency_ms === null || inst.health.latency_ms === undefined ? UNKNOWN : `${inst.health.latency_ms} ms` },
+              { term: 'Readiness', detail: <StatusBadge status={readinessBadge.label} tone={readinessBadge.tone} /> },
+              { term: 'Readiness checked', detail: <Time value={inst.readiness?.checked_at} /> },
+              { term: 'Readiness detail', detail: text(inst.readiness?.detail) },
+              ...(inst.health ? [
+                { term: 'Status', detail: inst.health.status ? <StatusBadge status={inst.health.status} /> : UNKNOWN },
+                { term: 'Last check', detail: <Time value={inst.health.last_check} /> },
+                { term: 'Latency', detail: inst.health.latency_ms === null || inst.health.latency_ms === undefined ? UNKNOWN : `${inst.health.latency_ms} ms` },
+              ] : []),
             ]} />
-          ) : (
-            <EmptyState>No health data available.</EmptyState>
-          )}
+          )
+        })()}
       </Section>
 
       <Section title="Scopes">

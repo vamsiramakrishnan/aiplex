@@ -72,6 +72,7 @@ export interface Instance {
   updated_at: string
   deployed_by: string
   health?: { last_check: string; status: string; latency_ms: number }
+  readiness?: { state: string; checked_at?: string; detail?: string }
 }
 
 export interface Template {
@@ -91,13 +92,14 @@ export interface Template {
 }
 
 export interface Agent {
- revision?: number
+  revision?: number
   client_id: string
   display_name: string
   description?: string
   auth_method: string
   grant_types: string[]
   allowed_scopes: string[]
+  tenant_id?: string
   status: string
   registered_at: string
   redirect_uris?: string[]

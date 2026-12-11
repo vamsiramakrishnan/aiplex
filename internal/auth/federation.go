@@ -163,7 +163,7 @@ func (f *AgentFederation) VerifyFederated(r *http.Request, token string) (map[st
 }
 
 func (f *AgentFederation) verifyCandidate(r *http.Request, token string, candidate *agentfederation.Binding, matchedTenant string) (map[string]any, string, error) {
-	result := f.Engine.Evaluate(r.Context(), agentfederation.Input{Token: token, Pinned: candidate, Live: true})
+	result := f.Engine.Evaluate(r.Context(), agentfederation.Input{Token: token, Pinned: candidate, Tenant: matchedTenant, Live: true})
 	claims, binding := result.VerifiedClaims(), result.MatchedBinding()
 	if claims == nil || binding == nil {
 		failed := "verification"

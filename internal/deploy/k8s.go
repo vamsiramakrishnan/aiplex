@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/rs/zerolog/log"
+	"github.com/vamsiramakrishnan/aiplex/internal/models"
 )
 
 // K8sClient abstracts Kubernetes operations.
@@ -22,6 +23,13 @@ type CapabilityDiscovery interface {
 	CapabilityDiscoveryEnabled() bool
 }
 
+// ReadinessProber probes cluster workload readiness after deployment manifests
+// are applied. Local stubs, dry-run clients, and gateway-only planes report
+// not_checked without probing cluster endpoints.
+type ReadinessProber interface {
+	ProbeReadiness(ctx context.Context, inst *models.Instance) *models.InstanceReadiness
+}
+
 // NoOpK8sClient is a stub that logs operations without touching a real cluster.
 // Used for local development and testing.
 type NoOpK8sClient struct{}
@@ -31,6 +39,13 @@ func NewNoOpK8sClient() *NoOpK8sClient {
 }
 
 func (*NoOpK8sClient) CapabilityDiscoveryEnabled() bool { return false }
+
+func (*NoOpK8sClient) ProbeReadiness(_ context.Context, _ *models.Instance) *models.InstanceReadiness {
+	return &models.InstanceReadiness{
+		State:  models.ReadinessNotChecked,
+		Detail: "no-op cluster client; workload readiness not checked",
+	}
+}
 
 func (n *NoOpK8sClient) Apply(_ context.Context, m Manifest) error {
 	log.Info().

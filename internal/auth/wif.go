@@ -73,6 +73,7 @@ type WIFValidator struct {
 	acceptIAPHeader         bool
 	requiredIAPAccessLevels []string
 	requiredIAPAudience     string
+	homeTenant              string
 	now                     func() time.Time
 }
 
@@ -107,6 +108,9 @@ type WIFConfig struct {
 	// must identify an explicitly configured IAP source; other bearer sources
 	// and federation fallback cannot satisfy this edge requirement.
 	RequiredIAPAudience string
+	// HomeTenant identifies the deployment's home tenant so legacy empty-TenantID
+	// agent registrations remain visible only in static/single-tenant pools for that tenant.
+	HomeTenant string
 	// Now supplies the clock for authorization evidence freshness. It defaults
 	// to time.Now; injected federation/directory clocks should use the same time.
 	Now func() time.Time
@@ -146,6 +150,7 @@ func NewWIFValidator(store IdentityStore, cfg WIFConfig) *WIFValidator {
 		acceptIAPHeader:         acceptIAP,
 		requiredIAPAccessLevels: append([]string(nil), cfg.RequiredIAPAccessLevels...),
 		requiredIAPAudience:     cfg.RequiredIAPAudience,
+		homeTenant:              cfg.HomeTenant,
 		now:                     now,
 	}
 	v.configErr = validateSources(v.sources)
@@ -169,6 +174,14 @@ func NewWIFValidatorFromSources(store IdentityStore, sources []IdentitySource) (
 // verified Google Cloud IAP assertions (e.g., accessPolicies/123/accessLevels/corp).
 func (v *WIFValidator) SetRequiredIAPAccessLevels(levels []string) {
 	v.requiredIAPAccessLevels = append([]string(nil), levels...)
+}
+
+// SetHomeTenant sets the deployment home tenant used to scope legacy
+// empty-TenantID agent registrations.
+func (v *WIFValidator) SetHomeTenant(homeTenant string) {
+	if v != nil {
+		v.homeTenant = homeTenant
+	}
 }
 
 // StaticSources returns a shallow copy of the statically configured identity
@@ -630,10 +643,50 @@ func (v *WIFValidator) resolveBindings(identity *models.WIFIdentity, bindings []
 	return access
 }
 
+func delegatedAgentVisible(ag *models.Agent, identity *models.WIFIdentity, homeTenant string) bool {
+	if ag == nil || identity == nil {
+		return false
+	}
+	if fedTenant, ok := strings.CutPrefix(identity.PoolID, "agent-federation/"); ok {
+		if fedTenant == "" {
+			return false
+		}
+		return ag.VisibleToTenant(fedTenant, homeTenant)
+	}
+	if fedTenant, ok := strings.CutPrefix(identity.PoolID, "user-federation/"); ok {
+		if fedTenant == "" {
+			return false
+		}
+		return ag.VisibleToTenant(fedTenant, homeTenant)
+	}
+	if identity.FederatedTenantID != "" {
+		return ag.VisibleToTenant(identity.FederatedTenantID, homeTenant)
+	}
+	return true
+}
+
+func delegatedAgentMatches(ag *models.Agent, identity *models.WIFIdentity, homeTenant string) bool {
+	if !delegatedAgentVisible(ag, identity, homeTenant) {
+		return false
+	}
+	return ag.ClientID == identity.ActorID ||
+		(identity.ActorSubject != "" && AgentActorSubject(ag) == identity.ActorSubject) ||
+		CanonicalPrincipalID(identity.Provider, identity.PoolID, AgentActorSubject(ag)) == identity.ActorID
+}
+
 // LookupDelegatedAgent resolves a registered models.Agent matching a verified
 // delegated actor (by direct ClientID, ActorSubject, or canonical ActorID).
-// Non-ErrNotFound store errors are returned rather than treated as absent.
+// Federated pools require explicit TenantID ownership unless LookupDelegatedAgentForHome
+// supplies a non-empty homeTenant.
 func LookupDelegatedAgent(ctx context.Context, store any, identity *models.WIFIdentity) (*models.Agent, error) {
+	return LookupDelegatedAgentForHome(ctx, store, identity, "")
+}
+
+// LookupDelegatedAgentForHome resolves a registered models.Agent matching a
+// verified delegated actor while enforcing tenant ownership for federated pools
+// and restricting legacy empty-TenantID registrations to homeTenant.
+// Non-ErrNotFound store errors are returned rather than treated as absent.
+func LookupDelegatedAgentForHome(ctx context.Context, store any, identity *models.WIFIdentity, homeTenant string) (*models.Agent, error) {
 	if identity == nil || identity.ActorID == "" || store == nil {
 		return nil, nil
 	}
@@ -643,7 +696,10 @@ func LookupDelegatedAgent(ctx context.Context, store any, identity *models.WIFId
 	if hasGetter {
 		ag, err := getter.GetAgent(ctx, identity.ActorID)
 		if err == nil && ag != nil {
-			return ag, nil
+			if delegatedAgentVisible(ag, identity, homeTenant) {
+				return ag, nil
+			}
+			return nil, nil
 		}
 		if err != nil && !errors.Is(err, registry.ErrNotFound) {
 			return nil, fmt.Errorf("lookup delegated agent: %w", err)
@@ -651,9 +707,10 @@ func LookupDelegatedAgent(ctx context.Context, store any, identity *models.WIFId
 		if identity.ActorSubject != "" {
 			ag, err = getter.GetAgent(ctx, identity.ActorSubject)
 			if err == nil && ag != nil {
-				if CanonicalPrincipalID(identity.Provider, identity.PoolID, AgentActorSubject(ag)) == identity.ActorID || ag.ClientID == identity.ActorSubject {
+				if (CanonicalPrincipalID(identity.Provider, identity.PoolID, AgentActorSubject(ag)) == identity.ActorID || ag.ClientID == identity.ActorSubject) && delegatedAgentVisible(ag, identity, homeTenant) {
 					return ag, nil
 				}
+				return nil, nil
 			} else if err != nil && !errors.Is(err, registry.ErrNotFound) {
 				return nil, fmt.Errorf("lookup delegated agent: %w", err)
 			}
@@ -669,9 +726,7 @@ func LookupDelegatedAgent(ctx context.Context, store any, identity *models.WIFId
 		}
 		for i := range agents {
 			ag := &agents[i]
-			if ag.ClientID == identity.ActorID ||
-				(identity.ActorSubject != "" && AgentActorSubject(ag) == identity.ActorSubject) ||
-				CanonicalPrincipalID(identity.Provider, identity.PoolID, AgentActorSubject(ag)) == identity.ActorID {
+			if delegatedAgentMatches(ag, identity, homeTenant) {
 				cp := *ag
 				return &cp, nil
 			}
@@ -723,7 +778,7 @@ func (v *WIFValidator) SyncUserScopes(ctx context.Context, identity *models.WIFI
 	access.Scopes = mergeScopes(manual, access.GroupScopes)
 	if identity.ActorID != "" {
 		access.Roles = nil
-		ag, err := LookupDelegatedAgent(ctx, v.store, identity)
+		ag, err := LookupDelegatedAgentForHome(ctx, v.store, identity, v.homeTenant)
 		if err != nil {
 			return nil, err
 		}

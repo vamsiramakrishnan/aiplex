@@ -125,6 +125,7 @@ type serverModules struct {
 }
 
 type serverHandlers struct {
+	homeTenant      string
 	store           registry.Store
 	auditStore      audit.Store
 	k8sClient       deploy.K8sClient
@@ -298,7 +299,7 @@ func openServerStorage(ctx context.Context, cfg *config.Config, opts serverOptio
 			return serverStorage{}, fmt.Errorf("firestore init failed: %w", ferr)
 		}
 		s.closers = append(s.closers, func() { fs.Close() })
-		st.store, st.resources, st.backend = fs, fs.ModuleResources(), "firestore"
+		st.store, st.resources, st.audit, st.backend = fs, fs.ModuleResources(), fs.AuditStore(), "firestore"
 		log.Info().Str("project", st.projectID).Str("database", databaseID).Msg("using Firestore store")
 	case choice == "memory":
 		st.store, st.backend = registry.NewMemoryStore(), "memory"
@@ -715,10 +716,18 @@ func buildHandlerBundle(
 	iamH.DeploymentScoped = deploymentScope(cfg)
 	iamH.TenancyMode = func() string { return tenantsH.TenancyMode(context.Background()) }
 
+	agentH := api.NewAgentHandler(st.store, agentHydra)
+	agentH.Tenant = connectedH.Tenant
+	agentH.HomeTenant = tenantsRes.homeTenant
+	authH := api.NewAuthHandler(infra.hydraClient, st.store)
+	authH.Tenant = connectedH.Tenant
+	authH.HomeTenant = tenantsRes.homeTenant
+
 	return serverHandlers{
-		store: st.store, auditStore: st.audit, k8sClient: infra.k8sClient,
+		homeTenant: tenantsRes.homeTenant,
+		store:      st.store, auditStore: st.audit, k8sClient: infra.k8sClient,
 		catalogH: api.NewCatalogHandler(aggregator, st.store), instanceH: instanceH,
-		agentH: api.NewAgentHandler(st.store, agentHydra), authH: api.NewAuthHandler(infra.hydraClient, st.store),
+		agentH: agentH, authH: authH,
 		llmH: llmH, a2aH: api.NewA2AHandler(st.store), skillsH: api.NewSkillsHandler(st.store),
 		dashH: dashH, iamH: iamH, connectedH: connectedH, clientH: clientH,
 		federationH: federationH, userFederationH: userFederationH, identityH: identityH,
@@ -1048,6 +1057,7 @@ func mountAPIv1Routes(r chi.Router, cfg *config.Config, h serverHandlers, mods s
 		h.alertsH.Mount(r)
 		h.integrationsH.MountAPI(r)
 		overviewH := api.NewOverviewHandler(h.connectedH, h.usageH.Ledger, h.store, h.federationH.Bindings)
+		overviewH.HomeTenant = h.homeTenant
 		overviewH.Retention = cfg.EffectiveUsageRetention()
 		overviewH.Mount(r)
 		h.marketplaceH.MountAPI(r)
@@ -1205,8 +1215,8 @@ func buildAttestationStore(cfg *config.Config, res resources.Store) (*attestatio
 	return attestation.NewStore(res, opts...), nil
 }
 
-// auditProbeDetail names where the audit log is kept. Only the SQL backends persist it; with any other backend,
-// Firestore included, it stays in memory and is lost on restart, so the probe must not name the storage backend.
+// auditProbeDetail names where the audit log is kept. SQL and Firestore backends
+// persist it; memory-only stays in memory and is lost on restart, so the probe reports "memory".
 func auditProbeDetail(store audit.Store, storageBackend string) string {
 	if _, inMemory := store.(*audit.MemoryStore); inMemory {
 		return "memory"

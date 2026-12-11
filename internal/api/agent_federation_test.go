@@ -48,7 +48,11 @@ func newFederationAPI(t *testing.T) *federationAPI {
 	t.Cleanup(server.Close)
 	roots := server.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs
 	agents := registry.NewMemoryStore()
-	for _, a := range []models.Agent{{ClientID: "tutor-agent", DisplayName: "Tutor", Status: "active", SpiffeID: "spiffe://aiplex.test/sa/tutor-agent"}, {ClientID: "research-agent", DisplayName: "Research", Status: "active"}} {
+	for _, a := range []models.Agent{
+		{ClientID: "tutor-agent", DisplayName: "Tutor", TenantID: "tenant-a", Status: "active", SpiffeID: "spiffe://aiplex.test/sa/tutor-agent"},
+		{ClientID: "research-agent", DisplayName: "Research", TenantID: "tenant-a", Status: "active"},
+		{ClientID: "research-agent-b", DisplayName: "Research B", TenantID: "tenant-b", Status: "active"},
+	} {
 		agent := a
 		if err := agents.PutAgent(context.Background(), &agent); err != nil {
 			t.Fatal(err)
@@ -161,7 +165,7 @@ func TestAgentIdentityBindingLifecycle(t *testing.T) {
 	if w := f.do(t, "GET", path, "admin", "tenant-b", "", nil); w.Code != 404 {
 		t.Fatalf("cross-tenant read = %d", w.Code)
 	}
-	if w := f.do(t, "PUT", "/api/v1/agents/research-agent/identities/worker", "admin", "tenant-b", "", f.binding("workload-7")); w.Code != 201 {
+	if w := f.do(t, "PUT", "/api/v1/agents/research-agent-b/identities/worker", "admin", "tenant-b", "", f.binding("workload-7")); w.Code != 201 {
 		t.Fatalf("tenant-b create = %d %s", w.Code, w.Body)
 	}
 	// Agent must exist; inputs are validated strictly.

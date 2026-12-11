@@ -19,8 +19,10 @@ import (
 
 // AgentHandler serves agent registration and permission endpoints.
 type AgentHandler struct {
-	store registry.AgentStore
-	hydra *auth.HydraClient
+	store      registry.AgentStore
+	hydra      *auth.HydraClient
+	Tenant     func(*http.Request) (string, error)
+	HomeTenant string
 }
 
 // NewAgentHandler creates an agent API handler.
@@ -32,13 +34,47 @@ func NewAgentHandler(store registry.AgentStore, hydra ...*auth.HydraClient) *Age
 	return h
 }
 
-// List returns all registered agents.
+func (h *AgentHandler) resolveTenant(w http.ResponseWriter, r *http.Request) (string, bool) {
+	if h.Tenant == nil {
+		return "", true
+	}
+	tenant, err := h.Tenant(r)
+	if err != nil || tenant == "" {
+		Error(w, r, http.StatusForbidden, "TENANT_REQUIRED", "verified tenant binding required")
+		return "", false
+	}
+	return tenant, true
+}
+
+func applyRegisterTenant(w http.ResponseWriter, r *http.Request, agent *models.Agent, tenant string) bool {
+	if agent.TenantID != "" && agent.TenantID != tenant {
+		Error(w, r, http.StatusBadRequest, "INVALID_TENANT", "tenant_id must match verified tenant")
+		return false
+	}
+	agent.TenantID = tenant
+	return true
+}
+
+// List returns all registered agents visible to the caller's tenant.
 // GET /api/v1/agents
 func (h *AgentHandler) List(w http.ResponseWriter, r *http.Request) {
+	tenant, ok := h.resolveTenant(w, r)
+	if !ok {
+		return
+	}
 	agents, err := h.store.ListAgents(r.Context())
 	if err != nil {
 		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", "agent registry unavailable")
 		return
+	}
+	if tenant != "" {
+		visible := make([]models.Agent, 0, len(agents))
+		for i := range agents {
+			if agents[i].VisibleToTenant(tenant, h.HomeTenant) {
+				visible = append(visible, agents[i])
+			}
+		}
+		agents = visible
 	}
 	JSON(w, http.StatusOK, agents)
 }
@@ -46,6 +82,10 @@ func (h *AgentHandler) List(w http.ResponseWriter, r *http.Request) {
 // Get returns a single agent by client ID.
 // GET /api/v1/agents/{clientId}
 func (h *AgentHandler) Get(w http.ResponseWriter, r *http.Request) {
+	tenant, ok := h.resolveTenant(w, r)
+	if !ok {
+		return
+	}
 	clientID := r.PathValue("clientId")
 	agent, err := h.store.GetAgent(r.Context(), clientID)
 	if err != nil {
@@ -56,6 +96,10 @@ func (h *AgentHandler) Get(w http.ResponseWriter, r *http.Request) {
 		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", "agent registry unavailable")
 		return
 	}
+	if !agent.VisibleToTenant(tenant, h.HomeTenant) {
+		Error(w, r, http.StatusNotFound, "NOT_FOUND", "agent not found")
+		return
+	}
 	configurationETag(w, agent.Revision)
 	JSON(w, http.StatusOK, agent)
 }
@@ -63,84 +107,20 @@ func (h *AgentHandler) Get(w http.ResponseWriter, r *http.Request) {
 // Register creates a new agent (OAuth client).
 // POST /api/v1/agents
 func (h *AgentHandler) Register(w http.ResponseWriter, r *http.Request) {
+	tenant, ok := h.resolveTenant(w, r)
+	if !ok {
+		return
+	}
 	var agent models.Agent
 	if err := decodeAuthJSON(r, &agent, true); err != nil {
 		Error(w, r, http.StatusBadRequest, "BAD_REQUEST", "invalid request body")
 		return
 	}
-	if !agentClientID.MatchString(agent.ClientID) || agent.ClientID == "." || agent.ClientID == ".." || strings.TrimSpace(agent.DisplayName) == "" {
-		Error(w, r, http.StatusBadRequest, "BAD_REQUEST", "client_id and display_name are required")
+	if !applyRegisterTenant(w, r, &agent, tenant) {
 		return
 	}
-
-	// Validate auth method
-	validAuthMethods := map[string]bool{
-		"client_credentials": true,
-		"authorization_code": true,
-		"device_code":        true,
-	}
-	if !validAuthMethods[agent.AuthMethod] {
-		Error(w, r, http.StatusBadRequest, "INVALID_AUTH_METHOD",
-			fmt.Sprintf("auth_method must be one of: client_credentials, authorization_code, device_code; got %q", agent.AuthMethod))
+	if !validateRegisterAgent(w, r, &agent) {
 		return
-	}
-
-	var err error
-	agent.AllowedScopes, err = auth.NormalizeScopes(agent.AllowedScopes)
-	if err != nil {
-		Error(w, r, 400, "INVALID_SCOPE", err.Error())
-		return
-	}
-	for _, scope := range agent.AllowedScopes {
-		if !strings.HasPrefix(scope, "mcp:") && !strings.HasPrefix(scope, "a2a:") && !strings.HasPrefix(scope, "llm:") && !strings.HasPrefix(scope, "skill:") && !strings.HasPrefix(scope, "aiplex:") {
-			Error(w, r, 400, "INVALID_SCOPE", "scope must belong to a configured Aiplex namespace")
-			return
-		}
-	}
-	primary := map[string]string{"client_credentials": "client_credentials", "authorization_code": "authorization_code", "device_code": "urn:ietf:params:oauth:grant-type:device_code"}[agent.AuthMethod]
-	if len(agent.GrantTypes) == 0 {
-		agent.GrantTypes = []string{primary}
-	}
-	found := false
-	seenGrants := map[string]bool{}
-	for _, grant := range agent.GrantTypes {
-		if seenGrants[grant] || (grant != primary && (grant != "refresh_token" || agent.AuthMethod == "client_credentials")) {
-			Error(w, r, 400, "INVALID_GRANT_TYPES", "grant_types must match the selected auth_method")
-			return
-		}
-		seenGrants[grant] = true
-		if grant == primary {
-			found = true
-		}
-	}
-	if !found {
-		Error(w, r, 400, "INVALID_GRANT_TYPES", "grant_types must include the selected auth_method")
-		return
-	}
-	if agent.SpiffeID != "" && !validAgentSPIFFE(agent.SpiffeID) {
-		Error(w, r, 400, "INVALID_SPIFFE_ID", "credential-free immutable SPIFFE subject required")
-		return
-	}
-	// Caller-supplied credentials are never persisted or echoed as issued data.
-	if agent.ClientSecret != "" {
-		Error(w, r, 400, "INVALID_CLIENT_SECRET", "client credentials are issued by the configured authorization server")
-		return
-	}
-
-	// Validate redirect URIs for authorization_code flow
-	if agent.AuthMethod == "authorization_code" {
-		if len(agent.RedirectURIs) == 0 {
-			Error(w, r, http.StatusBadRequest, "MISSING_REDIRECT_URIS",
-				"authorization_code flow requires at least one redirect_uri")
-			return
-		}
-		for _, uri := range agent.RedirectURIs {
-			if err := toolauth.ValidateRedirectURI(uri); err != nil {
-				Error(w, r, http.StatusBadRequest, "INVALID_REDIRECT_URI",
-					fmt.Sprintf("redirect_uri %q must use HTTPS (or http://localhost for dev)", uri))
-				return
-			}
-		}
 	}
 
 	versioned, generation, ok := configurationStore(w, r, h.store)
@@ -151,7 +131,7 @@ func (h *AgentHandler) Register(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	// Check if agent already exists
+	// Check if agent already exists across any tenant without revealing the owning tenant.
 	if _, err := h.store.GetAgent(r.Context(), agent.ClientID); err == nil {
 		Error(w, r, http.StatusConflict, "CONFLICT", "agent already exists")
 		return
@@ -160,7 +140,6 @@ func (h *AgentHandler) Register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Validate WIF principal if provided
 	if agent.WIFPrincipal != "" {
 		if err := auth.ValidateWIFPrincipal(agent.WIFPrincipal); err != nil {
 			Error(w, r, http.StatusBadRequest, "INVALID_WIF_PRINCIPAL", err.Error())
@@ -186,49 +165,150 @@ func (h *AgentHandler) Register(w http.ResponseWriter, r *http.Request) {
 	// A configured authorization server must successfully issue the OAuth client
 	// before an active local registration can be persisted.
 	if h.hydra != nil {
-		grantTypes := agent.GrantTypes
-		oauthClient := auth.OAuthClient{
-			ClientID:                agent.ClientID,
-			ClientName:              agent.DisplayName,
-			GrantTypes:              grantTypes,
-			Scope:                   strings.Join(agent.AllowedScopes, " "),
-			RedirectURIs:            agent.RedirectURIs,
-			TokenEndpointAuthMethod: "client_secret_basic",
-		}
-		if agent.AuthMethod == "authorization_code" {
-			oauthClient.ResponseTypes = []string{"code"}
-		}
-		resp, err := h.hydra.CreateClient(r.Context(), oauthClient)
-		if err != nil {
-			zerolog.Ctx(r.Context()).Warn().Err(err).Str("client_id", agent.ClientID).Msg("Hydra OAuth client issuance failed")
-			Error(w, r, http.StatusBadGateway, "OAUTH_REGISTRATION_FAILED", "authorization server did not issue the client")
+		if !h.provisionHydraClient(w, r, versioned, &agent) {
 			return
 		}
-		if resp == nil || resp.ClientID != agent.ClientID || resp.ClientSecret == "" {
-			Error(w, r, http.StatusBadGateway, "OAUTH_REGISTRATION_FAILED", "authorization server returned incomplete credentials; provisioning claim retained for reconciliation")
-			return
-		}
-		agent.ClientSecret = resp.ClientSecret
-	}
-
-	// Secrets are returned once, never stored even by the memory backend.
-	if h.hydra != nil {
-		persisted = agent
-		persisted.ClientSecret = ""
-		persisted.Status = "active"
-		if !putConfiguration(w, r, versioned, registry.ConfigAgent, agent.ClientID, &persisted, agent.Revision, -1) {
-			return
-		}
-		agent.Status = "active"
-		agent.Revision, agent.ResourceVersion = persisted.Revision, persisted.ResourceVersion
 	}
 	configurationETag(w, agent.Revision)
 	JSON(w, http.StatusCreated, agent)
 }
 
+func validateRegisterAgent(w http.ResponseWriter, r *http.Request, agent *models.Agent) bool {
+	if !agentClientID.MatchString(agent.ClientID) || agent.ClientID == "." || agent.ClientID == ".." || strings.TrimSpace(agent.DisplayName) == "" {
+		Error(w, r, http.StatusBadRequest, "BAD_REQUEST", "client_id and display_name are required")
+		return false
+	}
+	if !validateAgentScopesAndGrants(w, r, agent) {
+		return false
+	}
+	if agent.SpiffeID != "" && !validAgentSPIFFE(agent.SpiffeID) {
+		Error(w, r, 400, "INVALID_SPIFFE_ID", "credential-free immutable SPIFFE subject required")
+		return false
+	}
+	// Caller-supplied credentials are never persisted or echoed as issued data.
+	if agent.ClientSecret != "" {
+		Error(w, r, 400, "INVALID_CLIENT_SECRET", "client credentials are issued by the configured authorization server")
+		return false
+	}
+	return validateAgentRedirectURIs(w, r, agent)
+}
+
+func validateAgentScopesAndGrants(w http.ResponseWriter, r *http.Request, agent *models.Agent) bool {
+	primaryByMethod := map[string]string{
+		"client_credentials": "client_credentials",
+		"authorization_code": "authorization_code",
+		"device_code":        "urn:ietf:params:oauth:grant-type:device_code",
+	}
+	primary, validMethod := primaryByMethod[agent.AuthMethod]
+	if !validMethod {
+		Error(w, r, http.StatusBadRequest, "INVALID_AUTH_METHOD",
+			fmt.Sprintf("auth_method must be one of: client_credentials, authorization_code, device_code; got %q", agent.AuthMethod))
+		return false
+	}
+	var err error
+	agent.AllowedScopes, err = auth.NormalizeScopes(agent.AllowedScopes)
+	if err != nil {
+		Error(w, r, 400, "INVALID_SCOPE", err.Error())
+		return false
+	}
+	for _, scope := range agent.AllowedScopes {
+		if !hasValidAgentScopeNamespace(scope) {
+			Error(w, r, 400, "INVALID_SCOPE", "scope must belong to a configured Aiplex namespace")
+			return false
+		}
+	}
+	if len(agent.GrantTypes) == 0 {
+		agent.GrantTypes = []string{primary}
+	}
+	found := false
+	seenGrants := map[string]bool{}
+	for _, grant := range agent.GrantTypes {
+		if seenGrants[grant] || (grant != primary && (grant != "refresh_token" || agent.AuthMethod == "client_credentials")) {
+			Error(w, r, 400, "INVALID_GRANT_TYPES", "grant_types must match the selected auth_method")
+			return false
+		}
+		seenGrants[grant] = true
+		if grant == primary {
+			found = true
+		}
+	}
+	if !found {
+		Error(w, r, 400, "INVALID_GRANT_TYPES", "grant_types must include the selected auth_method")
+		return false
+	}
+	return true
+}
+
+func hasValidAgentScopeNamespace(scope string) bool {
+	return strings.HasPrefix(scope, "mcp:") ||
+		strings.HasPrefix(scope, "a2a:") ||
+		strings.HasPrefix(scope, "llm:") ||
+		strings.HasPrefix(scope, "skill:") ||
+		strings.HasPrefix(scope, "aiplex:")
+}
+
+func validateAgentRedirectURIs(w http.ResponseWriter, r *http.Request, agent *models.Agent) bool {
+	if agent.AuthMethod != "authorization_code" {
+		return true
+	}
+	if len(agent.RedirectURIs) == 0 {
+		Error(w, r, http.StatusBadRequest, "MISSING_REDIRECT_URIS",
+			"authorization_code flow requires at least one redirect_uri")
+		return false
+	}
+	for _, uri := range agent.RedirectURIs {
+		if err := toolauth.ValidateRedirectURI(uri); err != nil {
+			Error(w, r, http.StatusBadRequest, "INVALID_REDIRECT_URI",
+				fmt.Sprintf("redirect_uri %q must use HTTPS (or http://localhost for dev)", uri))
+			return false
+		}
+	}
+	return true
+}
+
+func (h *AgentHandler) provisionHydraClient(w http.ResponseWriter, r *http.Request, versioned registry.VersionedConfigurationStore, agent *models.Agent) bool {
+	oauthClient := auth.OAuthClient{
+		ClientID:                agent.ClientID,
+		ClientName:              agent.DisplayName,
+		GrantTypes:              agent.GrantTypes,
+		Scope:                   strings.Join(agent.AllowedScopes, " "),
+		RedirectURIs:            agent.RedirectURIs,
+		TokenEndpointAuthMethod: "client_secret_basic",
+	}
+	if agent.AuthMethod == "authorization_code" {
+		oauthClient.ResponseTypes = []string{"code"}
+	}
+	resp, err := h.hydra.CreateClient(r.Context(), oauthClient)
+	if err != nil {
+		zerolog.Ctx(r.Context()).Warn().Err(err).Str("client_id", agent.ClientID).Msg("Hydra OAuth client issuance failed")
+		Error(w, r, http.StatusBadGateway, "OAUTH_REGISTRATION_FAILED", "authorization server did not issue the client")
+		return false
+	}
+	if resp == nil || resp.ClientID != agent.ClientID || resp.ClientSecret == "" {
+		Error(w, r, http.StatusBadGateway, "OAUTH_REGISTRATION_FAILED", "authorization server returned incomplete credentials; provisioning claim retained for reconciliation")
+		return false
+	}
+	agent.ClientSecret = resp.ClientSecret
+
+	// Secrets are returned once, never stored even by the memory backend.
+	persisted := *agent
+	persisted.ClientSecret = ""
+	persisted.Status = "active"
+	if !putConfiguration(w, r, versioned, registry.ConfigAgent, agent.ClientID, &persisted, agent.Revision, -1) {
+		return false
+	}
+	agent.Status = "active"
+	agent.Revision, agent.ResourceVersion = persisted.Revision, persisted.ResourceVersion
+	return true
+}
+
 // Delete removes an agent registration.
 // DELETE /api/v1/agents/{clientId}
 func (h *AgentHandler) Delete(w http.ResponseWriter, r *http.Request) {
+	tenant, ok := h.resolveTenant(w, r)
+	if !ok {
+		return
+	}
 	clientID := r.PathValue("clientId")
 	versioned, generation, ok := configurationStore(w, r, h.store)
 	if !ok {
@@ -241,6 +321,10 @@ func (h *AgentHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		} else {
 			Error(w, r, 500, "STORE_ERROR", "agent registry unavailable")
 		}
+		return
+	}
+	if !agent.VisibleToTenant(tenant, h.HomeTenant) {
+		Error(w, r, http.StatusNotFound, "NOT_FOUND", "agent not found")
 		return
 	}
 
@@ -272,6 +356,10 @@ func (h *AgentHandler) Delete(w http.ResponseWriter, r *http.Request) {
 // GetPermissions returns a cross-plane view of an agent's effective permissions.
 // GET /api/v1/agents/{clientId}/permissions
 func (h *AgentHandler) GetPermissions(w http.ResponseWriter, r *http.Request) {
+	tenant, ok := h.resolveTenant(w, r)
+	if !ok {
+		return
+	}
 	clientID := r.PathValue("clientId")
 	agent, err := h.store.GetAgent(r.Context(), clientID)
 	if err != nil {
@@ -280,6 +368,10 @@ func (h *AgentHandler) GetPermissions(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", "agent registry unavailable")
+		return
+	}
+	if !agent.VisibleToTenant(tenant, h.HomeTenant) {
+		Error(w, r, http.StatusNotFound, "NOT_FOUND", "agent not found")
 		return
 	}
 

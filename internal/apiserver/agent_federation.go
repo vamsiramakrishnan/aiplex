@@ -116,14 +116,18 @@ func agentFederation(cfg *config.Config, agents registry.AgentStore, store resou
 	if network.AllowLoopback && !cfg.DevelopmentMode {
 		return nil, fmt.Errorf("loopback JWKS endpoints require development mode")
 	}
+	homeTenant := cfg.TenantID
+	if homeTenant == "" && cfg.DevelopmentMode {
+		homeTenant = "development"
+	}
 	keys := auth.NewJWKSKeyResolver(network)
-	engine := &agentfederation.Engine{Keys: keys, Agents: api.AgentLookup(agents)}
+	engine := &agentfederation.Engine{Keys: keys, Agents: api.AgentLookupForTenant(agents, homeTenant)}
 	bindings := agentfederation.NewStore(store)
 	audience := strings.TrimSpace(os.Getenv("AIPLEX_AGENT_FEDERATION_AUDIENCE"))
 	if audience == "" {
 		audience = strings.TrimSuffix(cfg.PublicURL, "/")
 	}
-	handler := &api.AgentFederationHandler{Bindings: bindings, Agents: agents, Engine: engine, Tenant: tenant, DefaultAudience: audience, PublicURL: cfg.PublicURL}
+	handler := &api.AgentFederationHandler{Bindings: bindings, Agents: agents, Engine: engine, Tenant: tenant, HomeTenant: homeTenant, DefaultAudience: audience, PublicURL: cfg.PublicURL}
 	handler.ValidateJWKS = func(raw string) error {
 		u, err := url.Parse(raw)
 		if err != nil {
@@ -156,11 +160,7 @@ func agentFederation(cfg *config.Config, agents registry.AgentStore, store resou
 		}
 		return nil, fmt.Errorf("AIPLEX_AGENT_FEDERATION=enabled requires AIPLEX_TENANT_ID (or use AIPLEX_AGENT_FEDERATION=multi-tenant)")
 	case "multi-tenant":
-		home := cfg.TenantID
-		if home == "" && cfg.DevelopmentMode {
-			home = "development"
-		}
-		tenantsFn := activeFederationTenants(store, home)
+		tenantsFn := activeFederationTenants(store, homeTenant)
 		wif.WithFederation(&auth.AgentFederation{Tenants: tenantsFn, Bindings: bindings, Engine: engine})
 		handler.LiveEnabled = true
 		handler.LiveForTenant = tenantLiveChecker(tenantsFn)

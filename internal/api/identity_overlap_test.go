@@ -64,7 +64,7 @@ func newIdentityAPI(t *testing.T, keys userfederation.KeyResolver, dirs *auth.Us
 		fk.v = v
 	}
 	agents := registry.NewMemoryStore()
-	agent := models.Agent{ClientID: "tutor-agent", DisplayName: "Tutor", Status: "active", SpiffeID: "spiffe://aiplex.test/sa/tutor-agent"}
+	agent := models.Agent{ClientID: "tutor-agent", DisplayName: "Tutor", TenantID: "tenant-a", Status: "active", SpiffeID: "spiffe://aiplex.test/sa/tutor-agent"}
 	if err := agents.PutAgent(context.Background(), &agent); err != nil {
 		t.Fatal(err)
 	}

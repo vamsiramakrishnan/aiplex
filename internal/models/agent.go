@@ -23,7 +23,8 @@ type Agent struct {
 	RedirectURIs []string `json:"redirect_uris,omitempty"`
 
 	// Organization
-	Labels map[string]string `json:"labels,omitempty"`
+	TenantID string            `json:"tenant_id,omitempty"`
+	Labels   map[string]string `json:"labels,omitempty"`
 
 	// Metadata
 	ResourceVersion int64     `json:"resource_version"` // Compatibility projection of Revision on persisted agents.
@@ -36,6 +37,23 @@ const (
 	AgentStatusActive    = "active"
 	AgentStatusSuspended = "suspended"
 )
+
+// VisibleToTenant reports whether this agent registration belongs to tenant.
+// Legacy registrations with an empty TenantID belong only to homeTenant when
+// homeTenant is configured (failing closed when homeTenant is empty);
+// standalone/unscoped callers pass tenant == "".
+func (a *Agent) VisibleToTenant(tenant, homeTenant string) bool {
+	if a == nil {
+		return false
+	}
+	if tenant == "" {
+		return true
+	}
+	if a.TenantID != "" {
+		return a.TenantID == tenant
+	}
+	return homeTenant != "" && tenant == homeTenant
+}
 
 // AgentPermissions provides a cross-plane view of an agent's effective permissions.
 type AgentPermissions struct {

@@ -16,9 +16,11 @@ import (
 
 // AuthHandler serves Ory Hydra webhook endpoints.
 type AuthHandler struct {
-	hydra   *auth.HydraClient
-	consent *auth.ConsentHandler
-	store   registry.IdentityReader
+	hydra      *auth.HydraClient
+	consent    *auth.ConsentHandler
+	store      registry.IdentityReader
+	Tenant     func(*http.Request) (string, error)
+	HomeTenant string
 }
 
 // NewAuthHandler creates auth webhook handlers.
@@ -30,47 +32,78 @@ func NewAuthHandler(hydra *auth.HydraClient, store registry.IdentityReader) *Aut
 	}
 }
 
-// ConsentGet handles the consent challenge redirect from Hydra.
-// Hydra redirects the user here with ?consent_challenge=<challenge>.
-// In production, this renders the consent UI in the Console.
-// GET /auth/consent
-func (h *AuthHandler) ConsentGet(w http.ResponseWriter, r *http.Request) {
-	challenge := r.URL.Query().Get("consent_challenge")
-	if challenge == "" {
-		Error(w, r, http.StatusBadRequest, "BAD_REQUEST", "missing consent_challenge")
-		return
+func (h *AuthHandler) resolveTenant(w http.ResponseWriter, r *http.Request) (string, bool) {
+	if h.Tenant == nil {
+		return "", true
 	}
+	tenant, err := h.Tenant(r)
+	if err != nil || tenant == "" {
+		Error(w, r, http.StatusForbidden, "TENANT_REQUIRED", "verified tenant binding required")
+		return "", false
+	}
+	return tenant, true
+}
 
-	// Fetch consent request details from Hydra
-	cr, err := h.hydra.GetConsentRequest(r.Context(), challenge)
-	if err != nil {
-		Error(w, r, http.StatusBadGateway, "HYDRA_ERROR", "failed to fetch consent request: "+err.Error())
-		return
-	}
-
-	if strings.TrimSpace(cr.Subject) == "" || strings.TrimSpace(cr.Client.ClientID) == "" {
-		Error(w, r, http.StatusBadGateway, "HYDRA_ERROR", "consent request requires subject and client")
-		return
-	}
-	if access := GetWIFAccess(r.Context()); access != nil && !consentCallerMatches(access, cr.Subject) {
-		Error(w, r, http.StatusForbidden, "FORBIDDEN", "consent subject does not match verified caller")
-		return
-	}
-	// Look up agent ceiling (Dimension A) and user ceiling (Dimension B)
-	agent, err := h.store.GetAgent(r.Context(), cr.Client.ClientID)
+func (h *AuthHandler) loadVisibleConsentAgent(w http.ResponseWriter, r *http.Request, clientID, tenant string) (*models.Agent, bool) {
+	agent, err := h.store.GetAgent(r.Context(), clientID)
 	if err != nil {
 		if errors.Is(err, registry.ErrNotFound) {
 			Error(w, r, http.StatusNotFound, "NOT_FOUND", "agent not registered")
 		} else {
 			Error(w, r, http.StatusServiceUnavailable, "STORE_ERROR", "agent policy unavailable")
 		}
-		return
+		return nil, false
 	}
-	if agent.Status != "active" {
+	if agent.Status != "active" || !agent.VisibleToTenant(tenant, h.HomeTenant) {
 		Error(w, r, http.StatusForbidden, "OAUTH_AGENT_DENIED", "registered active agent required")
+		return nil, false
+	}
+	return agent, true
+}
+
+func (h *AuthHandler) fetchConsentRequestForCaller(w http.ResponseWriter, r *http.Request, challenge string) (*auth.ConsentRequest, bool) {
+	cr, err := h.hydra.GetConsentRequest(r.Context(), challenge)
+	if err != nil {
+		Error(w, r, http.StatusBadGateway, "HYDRA_ERROR", "failed to fetch consent request: "+err.Error())
+		return nil, false
+	}
+	if cr == nil || strings.TrimSpace(cr.Subject) == "" || strings.TrimSpace(cr.Client.ClientID) == "" {
+		Error(w, r, http.StatusBadGateway, "HYDRA_ERROR", "consent request requires subject and client")
+		return nil, false
+	}
+	if access := GetWIFAccess(r.Context()); access != nil && !consentCallerMatches(access, cr.Subject) {
+		Error(w, r, http.StatusForbidden, "FORBIDDEN", "consent subject does not match verified caller")
+		return nil, false
+	}
+	return cr, true
+}
+
+// ConsentGet handles the consent challenge redirect from Hydra.
+// Hydra redirects the user here with ?consent_challenge=<challenge>.
+// In production, this renders the consent UI in the Console.
+// GET /auth/consent
+func (h *AuthHandler) ConsentGet(w http.ResponseWriter, r *http.Request) {
+	tenant, ok := h.resolveTenant(w, r)
+	if !ok {
 		return
 	}
+	challenge := r.URL.Query().Get("consent_challenge")
+	if challenge == "" {
+		Error(w, r, http.StatusBadRequest, "BAD_REQUEST", "missing consent_challenge")
+		return
+	}
+
+	cr, ok := h.fetchConsentRequestForCaller(w, r, challenge)
+	if !ok {
+		return
+	}
+	agent, ok := h.loadVisibleConsentAgent(w, r, cr.Client.ClientID, tenant)
+	if !ok {
+		return
+	}
+
 	var userScopes []string
+	var err error
 	if access := GetWIFAccess(r.Context()); access != nil {
 		userScopes = access.Scopes
 	} else {
@@ -103,6 +136,10 @@ func (h *AuthHandler) ConsentGet(w http.ResponseWriter, r *http.Request) {
 // ConsentAccept processes the user's consent decision.
 // POST /auth/consent
 func (h *AuthHandler) ConsentAccept(w http.ResponseWriter, r *http.Request) {
+	tenant, ok := h.resolveTenant(w, r)
+	if !ok {
+		return
+	}
 	var req struct {
 		Challenge     string    `json:"challenge"`
 		GrantedScopes *[]string `json:"granted_scopes"`
@@ -118,18 +155,14 @@ func (h *AuthHandler) ConsentAccept(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Deny {
-		cr, err := h.hydra.GetConsentRequest(r.Context(), req.Challenge)
-		if err != nil {
-			Error(w, r, http.StatusBadGateway, "HYDRA_ERROR", "failed to fetch consent request")
+		cr, ok := h.fetchConsentRequestForCaller(w, r, req.Challenge)
+		if !ok {
 			return
 		}
-		if strings.TrimSpace(cr.Subject) == "" || strings.TrimSpace(cr.Client.ClientID) == "" {
-			Error(w, r, http.StatusBadGateway, "HYDRA_ERROR", "consent request requires subject and client")
-			return
-		}
-		if access := GetWIFAccess(r.Context()); access != nil && !consentCallerMatches(access, cr.Subject) {
-			Error(w, r, http.StatusForbidden, "FORBIDDEN", "consent subject does not match verified caller")
-			return
+		if h.Tenant != nil {
+			if _, ok := h.loadVisibleConsentAgent(w, r, cr.Client.ClientID, tenant); !ok {
+				return
+			}
 		}
 		redirectURL, err := h.hydra.RejectConsent(r.Context(), req.Challenge, "user_denied", "User denied consent")
 		if err != nil {
@@ -143,6 +176,15 @@ func (h *AuthHandler) ConsentAccept(w http.ResponseWriter, r *http.Request) {
 	if req.GrantedScopes == nil {
 		Error(w, r, http.StatusBadRequest, "BAD_REQUEST", "granted_scopes is required")
 		return
+	}
+	if h.Tenant != nil {
+		cr, ok := h.fetchConsentRequestForCaller(w, r, req.Challenge)
+		if !ok {
+			return
+		}
+		if _, ok := h.loadVisibleConsentAgent(w, r, cr.Client.ClientID, tenant); !ok {
+			return
+		}
 	}
 	var redirectURL string
 	var err error

@@ -465,21 +465,28 @@ func (c *Client) GetTemplate(ctx context.Context, id string) (*Template, error) 
 
 // --- Instances ---
 
+type InstanceReadiness struct {
+	State     string     `json:"state"`
+	CheckedAt *time.Time `json:"checked_at,omitempty"`
+	Detail    string     `json:"detail,omitempty"`
+}
+
 type Instance struct {
-	ID          string         `json:"id"`
-	Plane       string         `json:"plane"`
-	TemplateID  string         `json:"template_id"`
-	Owner       string         `json:"owner"`
-	Namespace   string         `json:"namespace"`
-	SpiffeID    string         `json:"spiffe_id,omitempty"`
-	Scopes      []string       `json:"scopes"`
-	Config      map[string]any `json:"config,omitempty"`
-	Status      string         `json:"status"`
-	Replicas    int            `json:"replicas"`
-	DisplayName string         `json:"display_name,omitempty"`
-	DeployedAt  time.Time      `json:"deployed_at"`
-	UpdatedAt   time.Time      `json:"updated_at"`
-	DeployedBy  string         `json:"deployed_by"`
+	ID          string             `json:"id"`
+	Plane       string             `json:"plane"`
+	TemplateID  string             `json:"template_id"`
+	Owner       string             `json:"owner"`
+	Namespace   string             `json:"namespace"`
+	SpiffeID    string             `json:"spiffe_id,omitempty"`
+	Scopes      []string           `json:"scopes"`
+	Config      map[string]any     `json:"config,omitempty"`
+	Status      string             `json:"status"`
+	Replicas    int                `json:"replicas"`
+	DisplayName string             `json:"display_name,omitempty"`
+	DeployedAt  time.Time          `json:"deployed_at"`
+	UpdatedAt   time.Time          `json:"updated_at"`
+	DeployedBy  string             `json:"deployed_by"`
+	Readiness   *InstanceReadiness `json:"readiness,omitempty"`
 }
 
 type DeployRequest struct {
@@ -556,6 +563,7 @@ type Agent struct {
 	AuthMethod    string    `json:"auth_method"`
 	GrantTypes    []string  `json:"grant_types"`
 	AllowedScopes []string  `json:"allowed_scopes"`
+	TenantID      string    `json:"tenant_id,omitempty"`
 	WIFPrincipal  string    `json:"wif_principal,omitempty"`
 	SpiffeID      string    `json:"spiffe_id,omitempty"`
 	RedirectURIs  []string  `json:"redirect_uris,omitempty"`

@@ -101,6 +101,7 @@ func newOverviewFixture(t *testing.T) *ovFixture {
 	}
 	base.h.PublicURL = "https://gateway.example"
 	h := NewOverviewHandler(base.h, f.ledger, f.reg, bindingStore)
+	h.HomeTenant = "tenant"
 	h.Now = func() time.Time { return f.now }
 	router := chi.NewRouter()
 	router.Use(func(next http.Handler) http.Handler {

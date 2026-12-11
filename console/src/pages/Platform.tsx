@@ -30,7 +30,7 @@ const STORAGE_OPTIONS = [
     id: 'firestore',
     name: 'Google Cloud Firestore',
     fit: 'Serverless or GKE on Google Cloud',
-    managed: 'Firestore in native mode; the audit log stays in memory',
+    managed: 'Firestore in native mode; durable hash-chained audit log',
     env: 'AIPLEX_STORAGE_BACKEND=firestore\nGCP_PROJECT=my-project',
   },
 ]
