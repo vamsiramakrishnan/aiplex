@@ -27,8 +27,6 @@ import (
 	"google.golang.org/protobuf/types/known/structpb"
 )
 
-func int64Ptr(v int64) *int64 { return &v }
-
 func headerOptMap(opts []*corev3.HeaderValueOption) map[string]string {
 	out := make(map[string]string, len(opts))
 	for _, opt := range opts {

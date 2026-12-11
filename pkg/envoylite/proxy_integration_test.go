@@ -465,6 +465,8 @@ func availableProxyPorts(t *testing.T) (int, int) {
 	return a.Addr().(*net.TCPAddr).Port, b.Addr().(*net.TCPAddr).Port
 }
 
+var dockerEnvoyBaseID atomic.Int64
+
 func startDockerEnvoy(t *testing.T, image, config string, adminPort int) string {
 	t.Helper()
 	file := filepath.Join(t.TempDir(), "envoy.yaml")
@@ -486,7 +488,8 @@ func startDockerEnvoy(t *testing.T, image, config string, adminPort int) string 
 		t.Fatalf("actual Envoy rejected generated config: %v\n%s\n%s", err, validated, config)
 	}
 	t.Logf("validated generated bootstrap with %s: %s", image, strings.TrimSpace(string(validated)))
-	output, err := dockerCommand(30*time.Second, "run", "--detach", "--name", name, "--network", "host", "--pull", "never", "--mount", mount, image, "-c", "/etc/envoy/envoy.yaml", "--concurrency", "1", "--log-level", "warning")
+	baseID := strconv.FormatInt(dockerEnvoyBaseID.Add(1), 10)
+	output, err := dockerCommand(30*time.Second, "run", "--detach", "--name", name, "--network", "host", "--pull", "never", "--mount", mount, image, "-c", "/etc/envoy/envoy.yaml", "--base-id", baseID, "--concurrency", "1", "--log-level", "warning")
 	if err != nil {
 		t.Fatalf("start Envoy: %v\n%s", err, output)
 	}
