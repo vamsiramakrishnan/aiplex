@@ -176,3 +176,110 @@ func TestDoctorSurfacesDelegatedActorAndH14Fields(t *testing.T) {
 		}
 	}
 }
+
+func TestDoctorOperatorDiagnostics(t *testing.T) {
+	cases := []struct {
+		name           string
+		roles          string
+		diagStatus     int
+		diagBody       string
+		wantDiagHits   int64
+		wantSubstrings []string
+		forbidSubstr   []string
+	}{
+		{
+			name:         "admin renders BAIC guardrail warnings",
+			roles:        `["admin"]`,
+			diagStatus:   http.StatusOK,
+			diagBody:     `{"warnings":[{"code":"BAIC_SHARED_SA_WITH_PER_PRINCIPAL_BUDGET","severity":"warning","surface_id":"baic-1","identity_ref":"id-adc","budget_id":"seat-1","message":"shared sa cannot isolate quota","remediation":"use delegated-oauth"}]}`,
+			wantDiagHits: 1,
+			wantSubstrings: []string{
+				"[WARN] BAIC_SHARED_SA_WITH_PER_PRINCIPAL_BUDGET: shared sa cannot isolate quota (use delegated-oauth)",
+				"warning(s)",
+			},
+		},
+		{
+			name:         "deployer ignores 404 from older server silently",
+			roles:        `["deployer"]`,
+			diagStatus:   http.StatusNotFound,
+			diagBody:     `{"code":"NOT_FOUND","message":"unknown route"}`,
+			wantDiagHits: 1,
+			forbidSubstr: []string{
+				"Operator diagnostics unavailable",
+				"BAIC_SHARED_SA_WITH_PER_PRINCIPAL_BUDGET",
+			},
+		},
+		{
+			name:         "deployer ignores 501 from older server silently",
+			roles:        `["deployer"]`,
+			diagStatus:   http.StatusNotImplemented,
+			diagBody:     `{"code":"NOT_IMPLEMENTED","message":"not implemented"}`,
+			wantDiagHits: 1,
+			forbidSubstr: []string{
+				"Operator diagnostics unavailable",
+			},
+		},
+		{
+			name:         "admin warns cleanly on 500 error",
+			roles:        `["admin"]`,
+			diagStatus:   http.StatusInternalServerError,
+			diagBody:     `{"code":"INTERNAL","message":"boom"}`,
+			wantDiagHits: 1,
+			wantSubstrings: []string{
+				"[WARN] Operator diagnostics unavailable",
+			},
+		},
+		{
+			name:         "viewer does not query diagnostics",
+			roles:        `["viewer"]`,
+			diagStatus:   http.StatusOK,
+			diagBody:     `{"warnings":[]}`,
+			wantDiagHits: 0,
+			forbidSubstr: []string{
+				"Operator diagnostics unavailable",
+				"BAIC_SHARED_SA_WITH_PER_PRINCIPAL_BUDGET",
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var diagHits atomic.Int64
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/healthz":
+					w.WriteHeader(http.StatusOK)
+				case "/api/v1/iam/whoami":
+					_, _ = w.Write([]byte(`{"identity":{"principal_id":"u1","email":"op@example.com","groups":[]},"roles":` + tc.roles + `,"scopes":[]}`))
+				case "/api/v1/overview/diagnostics":
+					diagHits.Add(1)
+					w.WriteHeader(tc.diagStatus)
+					_, _ = w.Write([]byte(tc.diagBody))
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer server.Close()
+			healthEnv(t, server.URL, healthTestToken)
+
+			cmd := doctorCmd()
+			out, err := captureStdout(t, func() error { return cmd.RunE(cmd, nil) })
+			if err != nil {
+				t.Fatalf("doctor failed: %v\n%s", err, out)
+			}
+			if got := diagHits.Load(); got != tc.wantDiagHits {
+				t.Fatalf("diagnostics hits = %d, want %d\n%s", got, tc.wantDiagHits, out)
+			}
+			for _, want := range tc.wantSubstrings {
+				if !strings.Contains(out, want) {
+					t.Errorf("missing %q in:\n%s", want, out)
+				}
+			}
+			for _, forbid := range tc.forbidSubstr {
+				if strings.Contains(out, forbid) {
+					t.Errorf("unexpected %q in:\n%s", forbid, out)
+				}
+			}
+		})
+	}
+}

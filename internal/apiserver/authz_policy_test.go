@@ -308,6 +308,7 @@ var intendedRoutePolicy = map[string]string{
 	"GET /api/v1/overview/subjects/{kind}/{id}": "op/t",
 	"GET /api/v1/overview/access-points":        "op/t",
 	"GET /api/v1/overview/access-points/{id}":   "op/t",
+	"GET /api/v1/overview/diagnostics":          "op/t",
 	// Any verified caller; the handler answers only for an access point that
 	// admits the caller (404 otherwise) and trims operator-only detail.
 	"GET /api/v1/overview/access-points/{id}/connect": "auth/t",

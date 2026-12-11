@@ -199,6 +199,7 @@ func (h *ConnectedHandler) budgetPreview(w http.ResponseWriter, r *http.Request)
 	}
 	res := tree.ResolvePreviewForPlane(facts, plane, false)
 	populateBudgetPreviewOutcome(&out, res, req.Draft, plane, h.now())
+	h.appendBudgetPreviewGuardrailNotes(r.Context(), tenant, plane, req, &out)
 	JSON(w, http.StatusOK, out)
 }
 

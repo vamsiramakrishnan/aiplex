@@ -227,6 +227,7 @@ import {
   type OverviewAccessPointDetail,
   type OverviewAccessPointPage,
   type OverviewAccessPointSummary,
+  type OverviewDiagnostics,
   type OverviewSubject,
   type OverviewSubjectDetail,
   type OverviewSubjectPage,
@@ -243,6 +244,7 @@ import {
   parseModelSurface,
   parseOverviewAccessPointDetail,
   parseOverviewAccessPointPage,
+  parseOverviewDiagnostics,
   parseOverviewSubjectDetail,
   parseOverviewSubjectPage,
   parseToolConnection,
@@ -900,6 +902,14 @@ export class AiplexClient {
       { query },
     );
     return parseOverviewAccessPointDetail(data);
+  }
+
+  /**
+   * Returns tenant-wide operator validation warnings.
+   */
+  public async getOverviewDiagnostics(): Promise<OverviewDiagnostics> {
+    const data = await this.#request("GET", "/api/v1/overview/diagnostics");
+    return parseOverviewDiagnostics(data);
   }
 
   /**

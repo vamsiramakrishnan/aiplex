@@ -3337,6 +3337,55 @@ class AccessPolicyTestRequest:
         return _wire_object(self.raw, self._KEYS, {"input": inp, "policy": pol})
 
 
+@dataclass(frozen=True)
+class OperatorWarning:
+    """Actionable configuration guardrail warning for operators."""
+
+    code: str
+    severity: str
+    message: str
+    surface_id: str | None = None
+    identity_ref: str | None = None
+    budget_id: str | None = None
+    remediation: str | None = None
+    raw: dict[str, Any] = field(default_factory=dict, repr=False)
+
+    @classmethod
+    def from_wire(cls, data: Any) -> OperatorWarning:
+        d = _expect_dict(data, "operator_warning")
+        return cls(
+            code=_req_str(d, "code"),
+            severity=_req_str(d, "severity"),
+            surface_id=_opt_str(d, "surface_id"),
+            identity_ref=_opt_str(d, "identity_ref"),
+            budget_id=_opt_str(d, "budget_id"),
+            message=_req_str(d, "message"),
+            remediation=_opt_str(d, "remediation"),
+            raw=copy.deepcopy(d),
+        )
+
+
+@dataclass(frozen=True)
+class OverviewDiagnostics:
+    """Tenant-wide operator validation warnings."""
+
+    warnings: list[OperatorWarning] = field(default_factory=list)
+    raw: dict[str, Any] = field(default_factory=dict, repr=False)
+
+    @classmethod
+    def from_wire(cls, data: Any) -> OverviewDiagnostics:
+        d = _expect_dict(data, "overview_diagnostics")
+        raw_warnings = d.get("warnings")
+        if raw_warnings is None:
+            warnings: list[OperatorWarning] = []
+        else:
+            warnings = [
+                OperatorWarning.from_wire(item)
+                for item in _expect_list(raw_warnings, "overview_diagnostics.warnings")
+            ]
+        return cls(warnings=warnings, raw=copy.deepcopy(d))
+
+
 from ._models_wave4 import (  # noqa: E402,F401
     HEADER_CLIENT_REQUEST_ID,
     HEADER_TAGS,

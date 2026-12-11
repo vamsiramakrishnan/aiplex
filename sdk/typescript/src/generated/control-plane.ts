@@ -1443,6 +1443,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/overview/diagnostics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getOverviewDiagnostics"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/overview/subjects": {
         parameters: {
             query?: never;
@@ -5750,6 +5766,16 @@ export interface components {
         OperatorAuditList: {
             audit: components["schemas"]["OperatorAudit"][] | null;
         };
+        /** OperatorWarning */
+        OperatorWarning: {
+            code: string;
+            severity: string;
+            surface_id?: string;
+            identity_ref?: string;
+            budget_id?: string;
+            message: string;
+            remediation?: string;
+        };
         /** OverviewAccessPoint */
         OverviewAccessPoint: {
             access_point: {
@@ -6421,6 +6447,18 @@ export interface components {
                 content: string;
             }[];
             notes: null | string[];
+        };
+        /** OverviewDiagnostics */
+        OverviewDiagnostics: {
+            warnings: null | {
+                code: string;
+                severity: string;
+                surface_id?: string;
+                identity_ref?: string;
+                budget_id?: string;
+                message: string;
+                remediation?: string;
+            }[];
         };
         /** OverviewSubjectDetail */
         OverviewSubjectDetail: {
@@ -13605,6 +13643,35 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OverviewConnect"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    getOverviewDiagnostics: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OverviewDiagnostics"];
                 };
             };
             /** @description Structured refusal; no success should be inferred from an unavailable dependency. */

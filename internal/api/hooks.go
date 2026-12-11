@@ -306,6 +306,33 @@ func (m *modelHooks) Request(ctx context.Context, x modelapi.HookExchange, body 
 	return m.request(ctx, x, body)
 }
 
+func (m *modelHooks) planResponseInspection(ctx context.Context) (bool, error) {
+	if !m.resolved.HasPhase(hooks.PhaseResponse) {
+		return false, nil
+	}
+	switch {
+	case m.streaming && m.resolved.Streaming == hooks.StreamingPassthrough:
+		m.skipResponse(ctx, "streaming_passthrough")
+		return false, nil
+	case m.streaming && m.resolved.Streaming == hooks.StreamingBuffer && hooks.StreamBufferable(m.format):
+		return true, nil
+	case m.streaming && m.resolved.Streaming == hooks.StreamingBuffer:
+		return false, m.refuse(ctx, hooks.PhaseResponse, "streaming_unsupported", hooks.MessageStreaming)
+	case m.streaming:
+		return false, m.refuse(ctx, hooks.PhaseResponse, "streaming", hooks.MessageStreaming)
+	case hooks.Inspectable(m.format):
+		return true, nil
+	default:
+		// No response extractor: decide now, before any upstream cost.
+		out := hooks.Run(ctx, m.h.hookRuntime(m.tenant), m.resolved, m.meta, hooks.PhaseResponse, nil, hooks.ErrUninspectable)
+		m.record(ctx, out)
+		if out.Refused() {
+			return false, refusal(out)
+		}
+		return false, nil
+	}
+}
+
 func (m *modelHooks) request(ctx context.Context, x modelapi.HookExchange, body []byte) ([]byte, bool, error) {
 	if err := m.load(ctx, m.target()); err != nil {
 		return nil, false, &modelapi.HookRefusal{Status: http.StatusServiceUnavailable, Code: hooks.CodeUnavailableConfig, Message: "hook policies are unavailable; the request was refused"}
@@ -319,33 +346,14 @@ func (m *modelHooks) request(ctx context.Context, x modelapi.HookExchange, body 
 	}
 	m.format = modelHookFormat(x.Surface, x.Operation, body)
 	m.streaming = streamingRequest(x.Operation, body)
-	inspectResponse := false
-	if m.resolved.HasPhase(hooks.PhaseResponse) {
-		switch {
-		case m.streaming && m.resolved.Streaming == hooks.StreamingPassthrough:
-			m.skipResponse(ctx, "streaming_passthrough")
-		case m.streaming && m.resolved.Streaming == hooks.StreamingBuffer && hooks.StreamBufferable(m.format):
-			inspectResponse = true
-		case m.streaming && m.resolved.Streaming == hooks.StreamingBuffer:
-			return nil, false, m.refuse(ctx, hooks.PhaseResponse, "streaming_unsupported", hooks.MessageStreaming)
-		case m.streaming:
-			return nil, false, m.refuse(ctx, hooks.PhaseResponse, "streaming", hooks.MessageStreaming)
-		case hooks.Inspectable(m.format):
-			inspectResponse = true
-		default:
-			// No response extractor: decide now, before any upstream cost.
-			out := hooks.Run(ctx, m.h.hookRuntime(m.tenant), m.resolved, m.meta, hooks.PhaseResponse, nil, hooks.ErrUninspectable)
-			m.record(ctx, out)
-			if out.Refused() {
-				return nil, false, refusal(out)
-			}
-		}
+	inspectResponse, err := m.planResponseInspection(ctx)
+	if err != nil {
+		return nil, false, err
 	}
 	if !m.resolved.HasPhase(hooks.PhaseRequest) || (len(body) == 0 && !m.resolved.HasHook(hooks.TypeModelArmor, hooks.PhaseRequest)) {
 		return body, inspectResponse, nil
 	}
 	var content *hooks.Content
-	var err error
 	if m.format != "" {
 		content, err = hooks.ExtractRequest(m.format, body)
 	} else {

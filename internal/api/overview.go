@@ -78,6 +78,7 @@ func (h *OverviewHandler) Mount(r chi.Router) {
 			r.Get("/subjects/{kind}", h.usageScoped((*OverviewHandler).Subject)) // ?id=… for ids that contain "/"
 			r.Get("/access-points", h.usageScoped((*OverviewHandler).AccessPointList))
 			r.Get("/access-points/{id}", h.usageScoped((*OverviewHandler).AccessPointOverview))
+			r.Get("/diagnostics", h.Diagnostics)
 		})
 		// Client configuration is the one overview route any verified caller
 		// may read, for an access point that admits it (see ConnectForCaller).
@@ -424,4 +425,25 @@ func overviewUsageGroups(s overviewScan, groupBy []string) []OverviewUsageGroup 
 		out = append(out, item)
 	}
 	return out
+}
+
+// Diagnostics returns tenant-wide operator validation warnings.
+func (h *OverviewHandler) Diagnostics(w http.ResponseWriter, r *http.Request) {
+	if err := overviewParams(r); err != nil {
+		overviewQueryError(w, r, err.Error())
+		return
+	}
+	tenant, ok := h.tenant(w, r)
+	if !ok {
+		return
+	}
+	warnings, err := h.Connected.businessAICodeSharedSAWarnings(r.Context(), tenant, nil)
+	if err != nil {
+		Error(w, r, http.StatusInternalServerError, "DIAGNOSTICS_FAILED", err.Error())
+		return
+	}
+	if warnings == nil {
+		warnings = []OperatorWarning{}
+	}
+	JSON(w, http.StatusOK, OverviewDiagnostics{Warnings: warnings})
 }

@@ -301,5 +301,6 @@ func (h *ConnectedHandler) AccessPointQuotaPlan(w http.ResponseWriter, r *http.R
 			plan.Validation.Error = err.Error()
 		}
 	}
+	h.appendQuotaPlanGuardrailWarnings(r.Context(), tenant, ap, &plan)
 	JSON(w, http.StatusOK, plan)
 }

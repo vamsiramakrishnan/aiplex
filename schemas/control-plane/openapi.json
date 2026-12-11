@@ -15875,6 +15875,39 @@
         ],
         "type": "object"
       },
+      "OperatorWarning": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "severity": {
+            "type": "string"
+          },
+          "surface_id": {
+            "type": "string"
+          },
+          "identity_ref": {
+            "type": "string"
+          },
+          "budget_id": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "remediation": {
+            "type": "string"
+          }
+        },
+        "title": "OperatorWarning",
+        "required": [
+          "code",
+          "severity",
+          "message"
+        ],
+        "additionalProperties": false
+      },
       "OverviewAccessPoint": {
         "type": "object",
         "properties": {
@@ -18575,6 +18608,54 @@
           "auth",
           "snippets",
           "notes"
+        ],
+        "additionalProperties": false
+      },
+      "OverviewDiagnostics": {
+        "type": "object",
+        "properties": {
+          "warnings": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string"
+                },
+                "severity": {
+                  "type": "string"
+                },
+                "surface_id": {
+                  "type": "string"
+                },
+                "identity_ref": {
+                  "type": "string"
+                },
+                "budget_id": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                },
+                "remediation": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "code",
+                "severity",
+                "message"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "title": "OverviewDiagnostics",
+        "required": [
+          "warnings"
         ],
         "additionalProperties": false
       },
@@ -37264,6 +37345,41 @@
           "go": "ConnectAccessPoint",
           "python": "connect_access_point",
           "typescript": "connectAccessPoint"
+        },
+        "x-aiplex-tenant-scoped": true
+      }
+    },
+    "/api/v1/overview/diagnostics": {
+      "get": {
+        "operationId": "getOverviewDiagnostics",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OverviewDiagnostics"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "operator",
+        "x-aiplex-clients": {
+          "go": "GetOverviewDiagnostics",
+          "python": "get_overview_diagnostics",
+          "typescript": "getOverviewDiagnostics"
         },
         "x-aiplex-tenant-scoped": true
       }
