@@ -113,6 +113,9 @@ func (f Filter) Matches(r Record) bool {
 		{f.ActorOrigin, r.EffectiveActorOrigin()},
 		{f.Harness, r.Harness},
 		{f.CostBasis, r.Cost.Basis},
+		{f.BillingTier, r.EffectiveBillingTier()},
+		{f.WorkflowLoop, r.EffectiveWorkflowLoop()},
+		{f.ActorOrigin, r.EffectiveActorOrigin()},
 	} {
 		if c[0] != "" && c[0] != c[1] {
 			return false

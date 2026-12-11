@@ -80,11 +80,48 @@ func (a *resourceAdapter) ListPage(ctx context.Context, tenant, kind string, q r
 		}
 		page.Scanned++
 		if len(page.Records) == limit {
-			page.NextCursor = resources.EncodeCursor(tenant, kind, page.Records[len(page.Records)-1].ID)
+			page.NextCursor = resources.EncodeCursorWithPrefix(tenant, kind, q.Prefix, page.Records[len(page.Records)-1].ID)
 			return nil
 		}
 		page.Records = append(page.Records, record)
 		return nil
+	}
+	if q.Prefix != "" {
+		col := "id"
+		if a.s.dialect == DialectPostgres {
+			col = `id COLLATE "C"`
+		}
+		upper, hasUpper := resources.PrefixUpperBound(q.Prefix)
+		query := fmt.Sprintf(
+			`SELECT tenant_id, kind, id, revision, spec_json FROM module_resources WHERE tenant_id = ? AND kind = ? AND deleted = 0 AND %s > ? AND %s >= ?`,
+			col, col,
+		)
+		args := []any{tenant, kind, after, q.Prefix}
+		if hasUpper {
+			query += fmt.Sprintf(` AND %s < ?`, col)
+			args = append(args, upper)
+		}
+		query += fmt.Sprintf(` ORDER BY %s ASC LIMIT ?`, col)
+		args = append(args, limit+1)
+		rows, qerr := a.s.db.QueryContext(ctx, a.s.rebind(query), args...)
+		if qerr != nil {
+			return resources.Page{}, qerr
+		}
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var t, k, id, spec string
+			var revision int64
+			if err := rows.Scan(&t, &k, &id, &revision, &spec); err != nil {
+				return resources.Page{}, err
+			}
+			if err := add(t, k, id, revision, spec); err != nil {
+				return resources.Page{}, err
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return resources.Page{}, err
+		}
+		return page, nil
 	}
 	if a.s.dialect == DialectPostgres {
 		rows, err := postgresqueries.New(a.s.db).ListResourcePage(ctx, postgresqueries.ListResourcePageParams{TenantID: tenant, Kind: kind, AfterID: after, PageLimit: int32(limit + 1)})
@@ -275,3 +312,121 @@ func (a *resourceAdapter) Delete(ctx context.Context, tenant, kind, id string, e
 		return err
 	})
 }
+
+func (a *resourceAdapter) ApplyBatch(ctx context.Context, tenant, kind string, ops []resources.BatchOp) ([]resources.Record, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if len(ops) > resources.MaxBatchChunkOps {
+		return nil, fmt.Errorf("batch size %d exceeds max chunk ops %d", len(ops), resources.MaxBatchChunkOps)
+	}
+	if err := resources.ValidateBatchOps(tenant, kind, ops); err != nil {
+		return nil, err
+	}
+	if len(ops) == 0 {
+		return []resources.Record{}, nil
+	}
+
+	// Sort indices by resource ID to eliminate deadlock cycles across concurrent batch writers.
+	order := make([]int, len(ops))
+	for i := range ops {
+		order[i] = i
+	}
+	sortIndicesByID(order, ops)
+
+	out := make([]resources.Record, len(ops))
+	err := a.s.withWriteTx(ctx, true, func(tx *sql.Tx) error {
+		now := time.Now().UTC().UnixNano()
+		for _, idx := range order {
+			op := ops[idx]
+			id := op.Record.ID
+			var curRev int64
+			var deleted int
+			err := tx.QueryRowContext(
+				ctx,
+				a.s.rebind(`SELECT revision, deleted FROM module_resources WHERE tenant_id = ? AND kind = ? AND id = ?`),
+				tenant, kind, id,
+			).Scan(&curRev, &deleted)
+			exists := true
+			if scanErrNotFound(err) {
+				exists = false
+				curRev = 0
+				deleted = 0
+			} else if err != nil {
+				return err
+			}
+
+			if op.Delete {
+				if !exists || deleted != 0 {
+					if !op.Unconditional {
+						return resources.ErrNotFound
+					}
+					out[idx] = resources.Record{TenantID: tenant, Kind: kind, ID: id}
+					continue
+				}
+				if !op.Unconditional && uint64(curRev) != op.Expected {
+					return resources.ErrConflict
+				}
+				if _, err := tx.ExecContext(
+					ctx,
+					a.s.rebind(`UPDATE module_resources SET deleted = 1, spec_json = 'null', updated_at_ns = ? WHERE tenant_id = ? AND kind = ? AND id = ?`),
+					now, tenant, kind, id,
+				); err != nil {
+					return err
+				}
+				out[idx] = resources.Record{TenantID: tenant, Kind: kind, ID: id, Revision: uint64(curRev)}
+				continue
+			}
+
+			if !op.Unconditional {
+				if (exists && deleted != 0 && op.Expected != 0) || ((!exists || deleted == 0) && uint64(curRev) != op.Expected) {
+					return resources.ErrConflict
+				}
+			}
+			if curRev == math.MaxInt64 {
+				return resources.ErrConflict
+			}
+			nextRev := curRev + 1
+			specStr := string(op.Record.Spec)
+			if exists {
+				_, err = tx.ExecContext(
+					ctx,
+					a.s.rebind(`UPDATE module_resources SET revision = ?, deleted = 0, spec_json = ?, updated_at_ns = ? WHERE tenant_id = ? AND kind = ? AND id = ?`),
+					nextRev, specStr, now, tenant, kind, id,
+				)
+			} else {
+				_, err = tx.ExecContext(
+					ctx,
+					a.s.rebind(`INSERT INTO module_resources (tenant_id, kind, id, revision, deleted, spec_json, updated_at_ns) VALUES (?, ?, ?, ?, 0, ?, ?)`),
+					tenant, kind, id, nextRev, specStr, now,
+				)
+			}
+			if err != nil {
+				return err
+			}
+			saved := op.Record
+			saved.Revision = uint64(nextRev)
+			saved.Spec = append(json.RawMessage(nil), op.Record.Spec...)
+			out[idx] = saved
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func sortIndicesByID(order []int, ops []resources.BatchOp) {
+	for i := 1; i < len(order); i++ {
+		cur := order[i]
+		j := i - 1
+		for j >= 0 && ops[order[j]].Record.ID > ops[cur].Record.ID {
+			order[j+1] = order[j]
+			j--
+		}
+		order[j+1] = cur
+	}
+}
+
+var _ resources.BatchStore = (*resourceAdapter)(nil)

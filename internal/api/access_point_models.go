@@ -998,12 +998,18 @@ func (h *ConnectedHandler) accessPointBackendRequest(r *http.Request, tenant str
 		if protocol == WireGenAI {
 			clientStream = in.method == "streamGenerateContent"
 		}
+		injectCache := spec.TargetWire == bridge.WireAnthropic &&
+			connection.Surface.PromptCacheInjection != modelapi.PromptCacheInjectionOff &&
+			(h.Quota == nil || h.Quota.allowsAnthropicCacheControl(tenant, connection.Surface, backend.NativeModel, clientStream))
 		translated, bridgeStream, tErr := bridge.TranslateRequestWithOptions(
 			in.bridge,
 			backend.NativeModel,
 			clientStream,
 			data,
-			bridge.TranslateOptions{PromptCacheInjection: connection.Surface.PromptCacheInjection},
+			bridge.TranslateOptions{
+				PromptCacheInjection: connection.Surface.PromptCacheInjection,
+				InjectPromptCache:    injectCache,
+			},
 		)
 		if tErr != nil {
 			return nil, &backendFailure{http.StatusBadRequest, "INVALID_REQUEST", tErr.Error()}
@@ -1350,6 +1356,7 @@ func (h *ConnectedHandler) AccessPointListModels(w http.ResponseWriter, r *http.
 		refuseNative(w, protocol, http.StatusNotFound, "MODULE_DISABLED", "model endpoints are disabled")
 		return
 	}
+	r = r.WithContext(withAccessPointCall(r.Context(), call))
 	listed := h.listedModels(r, tenant, ap)
 	data := make([]map[string]any, 0, len(listed))
 	for _, m := range listed {
@@ -1395,6 +1402,7 @@ func (h *ConnectedHandler) AccessPointListGenAIModels(w http.ResponseWriter, r *
 		refuseNative(w, WireGenAI, http.StatusNotFound, "MODULE_DISABLED", "model endpoints are disabled")
 		return
 	}
+	r = r.WithContext(withAccessPointCall(r.Context(), call))
 	models := []map[string]any{}
 	for _, m := range h.listedModels(r, tenant, ap) {
 		for _, p := range m.Protocols {

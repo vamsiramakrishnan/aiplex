@@ -130,6 +130,10 @@ func (h *IntegrationsHandler) RenderMDM(w http.ResponseWriter, r *http.Request) 
 				return
 			}
 		}
+		if missing := clientplex.MissingPinnedModels(agy.AllowedModels, req.PinnedClientModels); len(missing) > 0 {
+			Error(w, r, http.StatusBadRequest, "PINNED_MODEL_DENIED", fmt.Sprintf("pinned_client_models %s are denied or missing by access policy for group %q; ensure lightweight/fast-tier client models remain permitted so background operations do not 403", strings.Join(missing, ", "), group))
+			return
+		}
 		if len(req.AllowedModels) == 0 {
 			req.AllowedModels = agy.AllowedModels
 		}

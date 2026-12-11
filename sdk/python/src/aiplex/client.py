@@ -146,6 +146,7 @@ _VALID_GROUP_BY = frozenset(
         "client_id",
         "access_point_id",
         "caller_kind",
+        "billing_tier",
         "budget",
         "status",
         "source",
@@ -677,6 +678,8 @@ class Client(_ClientBase, _ClientWave4Mixin, _ClientEnterpriseMixin):
         *,
         scope_key: str | None = None,
         model: str | None = None,
+        include_zero_usage_seats: bool = False,
+        roster_id: str | None = None,
     ) -> BudgetStatus:
         """Counters of a budget in its current window.
 
@@ -692,6 +695,13 @@ class Client(_ClientBase, _ClientWave4Mixin, _ClientEnterpriseMixin):
         cleaned_model = _clean_optional_param(model, "model")
         if cleaned_model is not None:
             params["model"] = cleaned_model
+        cleaned_roster = _clean_optional_param(roster_id, "roster_id")
+        if include_zero_usage_seats:
+            params["include_zero_usage_seats"] = "true"
+            if cleaned_roster is not None:
+                params["roster_id"] = cleaned_roster
+        elif cleaned_roster is not None:
+            raise ValueError("roster_id applies only when include_zero_usage_seats is True")
         return BudgetStatus.from_wire(self._request("GET", f"/api/v1/budgets/{quoted}/status", params=params))
 
     def list_budgets(self) -> list[BudgetRecord]:
@@ -1017,6 +1027,8 @@ class Client(_ClientBase, _ClientWave4Mixin, _ClientEnterpriseMixin):
         bucket: str | None = None,
         merge_sources: bool = False,
         feedback: bool = False,
+        include_zero_usage_seats: bool = False,
+        roster_id: str | None = None,
     ) -> UsageSummary:
         """Return aggregated usage summary statistics.
 
@@ -1052,6 +1064,13 @@ class Client(_ClientBase, _ClientWave4Mixin, _ClientEnterpriseMixin):
             params["merge_sources"] = "true"
         if feedback:
             params["feedback"] = "true"
+        cleaned_roster = _clean_optional_param(roster_id, "roster_id")
+        if include_zero_usage_seats:
+            params["include_zero_usage_seats"] = "true"
+            if cleaned_roster is not None:
+                params["roster_id"] = cleaned_roster
+        elif cleaned_roster is not None:
+            raise ValueError("roster_id applies only when include_zero_usage_seats is True")
 
         data = self._request("GET", "/api/v1/usage/summary", params=params)
         return UsageSummary.from_wire(data)
@@ -1549,6 +1568,8 @@ class AsyncClient(_ClientBase, _AsyncClientEnterpriseMixin):
         *,
         scope_key: str | None = None,
         model: str | None = None,
+        include_zero_usage_seats: bool = False,
+        roster_id: str | None = None,
     ) -> BudgetStatus:
         """Fetch counters of a budget in its current window."""
         quoted = _quote_segment(id, "id")
@@ -1559,6 +1580,13 @@ class AsyncClient(_ClientBase, _AsyncClientEnterpriseMixin):
         cleaned_model = _clean_optional_param(model, "model")
         if cleaned_model is not None:
             params["model"] = cleaned_model
+        cleaned_roster = _clean_optional_param(roster_id, "roster_id")
+        if include_zero_usage_seats:
+            params["include_zero_usage_seats"] = "true"
+            if cleaned_roster is not None:
+                params["roster_id"] = cleaned_roster
+        elif cleaned_roster is not None:
+            raise ValueError("roster_id applies only when include_zero_usage_seats is True")
         return BudgetStatus.from_wire(await self._request("GET", f"/api/v1/budgets/{quoted}/status", params=params))
 
     async def list_marketplace(

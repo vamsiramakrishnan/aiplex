@@ -140,3 +140,60 @@ func TestFirestoreResourcePagesEmulator(t *testing.T) {
 		t.Fatal(ids)
 	}
 }
+
+func TestFirestorePrefixPaginationAndChunkedApplyBatchWire(t *testing.T) {
+	store, wire := queryWireFixture(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	mr := store.ModuleResources()
+
+	// Seed 520 records via ApplyChunkedBatch (>500 Firestore limit) across two prefixes and verify tx sizes <= 250.
+	ops := make([]resources.BatchOp, 520)
+	for i := range ops {
+		prefix := "budget:b1/"
+		if i >= 510 {
+			prefix = "budget:b2/"
+		}
+		ops[i] = resources.BatchOp{
+			Record: resources.Record{
+				TenantID: "acme",
+				Kind:     "budget-adjustment",
+				ID:       fmt.Sprintf("%s%04d", prefix, i),
+				Spec:     json.RawMessage(`{"n":1}`),
+			},
+			Unconditional: true,
+		}
+	}
+	res, err := resources.ApplyChunkedBatch(ctx, mr, "acme", "budget-adjustment", ops)
+	if err != nil || len(res) != 520 {
+		t.Fatalf("ApplyChunkedBatch wire: len=%d err=%v", len(res), err)
+	}
+	if len(wire.readBatchSizes) < 3 {
+		t.Fatalf("expected >=3 tx chunks for 520 ops, got %v", wire.readBatchSizes)
+	}
+	for _, sz := range wire.readBatchSizes {
+		if sz > resources.MaxBatchChunkOps {
+			t.Fatalf("Firestore tx exceeded MaxBatchChunkOps (%d): %d", resources.MaxBatchChunkOps, sz)
+		}
+	}
+
+	// Prefix-scoped pagination sees only budget:b2/ without returning budget:b1/ records.
+	var b2IDs []string
+	q := resources.Query{Prefix: "budget:b2/", Limit: 4}
+	for {
+		page, err := resources.ListPage(ctx, mr, "acme", "budget-adjustment", q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, rec := range page.Records {
+			b2IDs = append(b2IDs, rec.ID)
+		}
+		if page.NextCursor == "" {
+			break
+		}
+		q.Cursor = page.NextCursor
+	}
+	if len(b2IDs) != 10 {
+		t.Fatalf("expected 10 budget:b2/ records via prefix page, got %d: %v", len(b2IDs), b2IDs)
+	}
+}

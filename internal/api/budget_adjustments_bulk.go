@@ -13,7 +13,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/vamsiramakrishnan/aiplex/pkg/budgets"
+	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 )
 
@@ -25,6 +27,25 @@ const (
 	maxBulkIdempotencyKeyBytes  = 128
 	maxBulkAdjustmentReasonLen  = 256
 	maxBulkAdjustmentExpiryDays = 100 * 365 * 86400
+
+	// MaxBulkControlBodyBytes caps POST /adjustments:bulk and
+	// POST /usage/licensed-roster:sync payloads at 32 MiB to support 20,000+
+	// seat / principal updates while bounding single-request RAM.
+	MaxBulkControlBodyBytes int64 = 32 << 20
+
+	// MaxBulkAdjustmentItems caps one override-group bulk budget adjustment request.
+	MaxBulkAdjustmentItems = 25000
+
+	// BulkAdjustmentChunkSize bounds each transactional storage chunk well under
+	// Cloud Firestore's 500-write transaction ceiling.
+	BulkAdjustmentChunkSize = resources.MaxBatchChunkOps
+)
+
+// Bulk adjustment mutation modes for BulkBudgetAdjustmentsRequest.
+const (
+	BulkAdjustmentModeReplace = "replace"
+	BulkAdjustmentModeTopUp   = "top_up"
+	BulkAdjustmentModeDelete  = "delete"
 )
 
 // BulkAdjustmentRequest is the request payload for POST /api/v1/budgets/{id}/adjustments:bulk.
@@ -202,6 +223,745 @@ func writeBulkDecodeError(w http.ResponseWriter, r *http.Request, err error) {
 	Error(w, r, http.StatusBadRequest, "INVALID_JSON", err.Error())
 }
 
+// BulkBudgetAdjustmentsRequest submits up to 25,000 per-principal or per-actor
+// adjustment mutations in one control-plane call, executed server-side in
+// bounded transactional chunks.
+type BulkBudgetAdjustmentsRequest struct {
+	BatchID string                     `json:"batch_id,omitempty"`
+	Mode    string                     `json:"mode"`
+	Items   []BulkBudgetAdjustmentItem `json:"items"`
+}
+
+// BulkBudgetAdjustmentItem describes one target scope's replacement entries,
+// idempotent top-up grant, or deletion in a bulk request.
+type BulkBudgetAdjustmentItem struct {
+	ScopeKey         string                    `json:"scope_key"`
+	PrincipalID      string                    `json:"principal_id,omitempty"`
+	Entries          []budgets.AdjustmentEntry `json:"entries,omitzero"`
+	EntryID          string                    `json:"entry_id,omitempty"`
+	Amount           string                    `json:"amount,omitempty"`
+	Unit             string                    `json:"unit,omitempty"`
+	Currency         string                    `json:"currency,omitempty"`
+	Model            string                    `json:"model,omitempty"`
+	WindowID         string                    `json:"window_id,omitempty"`
+	WindowStart      *time.Time                `json:"window_start,omitempty"`
+	ExpiresAt        *time.Time                `json:"expires_at,omitempty"`
+	ExpiresInSeconds int64                     `json:"expires_in_seconds,omitempty"`
+	Reason           string                    `json:"reason,omitempty"`
+}
+
+// BulkBudgetAdjustmentsReceipt returns a bounded summary (< 2 KiB) of one bulk
+// budget adjustment operation rather than echoing 20K+ resource records.
+type BulkBudgetAdjustmentsReceipt struct {
+	BatchID           string `json:"batch_id,omitempty"`
+	TargetKind        string `json:"target_kind"`
+	TargetID          string `json:"target_id"`
+	Mode              string `json:"mode"`
+	Total             int    `json:"total"`
+	Applied           int    `json:"applied"`
+	SkippedIdempotent int    `json:"skipped_idempotent"`
+	SkippedMissing    int    `json:"skipped_missing"`
+	Chunks            int    `json:"chunks"`
+	ChunkSize         int    `json:"chunk_size"`
+}
+
+func (c *budgetAdjustmentsController) bulkGroup(w http.ResponseWriter, r *http.Request) {
+	c.bulk(w, r, budgets.AdjustmentTargetOverrideGroup, chi.URLParam(r, "group"))
+}
+
+type preparedBulkReplace struct {
+	record resources.Record
+}
+
+type preparedBulkTopUp struct {
+	adjID             string
+	scopeKey          string
+	entry             budgets.AdjustmentEntry
+	explicitExpiresAt bool
+}
+
+type preparedBulkDelete struct {
+	adjID string
+}
+
+type preparedBulkPlan struct {
+	replaces []preparedBulkReplace
+	topUps   []preparedBulkTopUp
+	deletes  []preparedBulkDelete
+}
+
+func (c *budgetAdjustmentsController) bulk(w http.ResponseWriter, r *http.Request, targetKind, targetID string) {
+	if !c.h.requireBudgetAdministrator(w, r) {
+		return
+	}
+	tenant, ok := c.h.tenant(w, r)
+	if !ok {
+		return
+	}
+	target, err := c.loadTarget(r.Context(), tenant, targetKind, targetID)
+	if err != nil {
+		writeAdjustmentTargetError(w, r, err)
+		return
+	}
+	req, batchID, mode, ok := parseBulkAdjustmentsRequest(w, r)
+	if !ok {
+		return
+	}
+	now := c.h.now().UTC()
+	var grantedBy string
+	if identity := GetWIFIdentity(r.Context()); identity != nil {
+		grantedBy = boundedPrintable(identity.PrincipalID, 256)
+	}
+	plan, ok := c.prepareBulkPlan(w, r, tenant, targetKind, targetID, target, req, batchID, mode, grantedBy, now)
+	if !ok {
+		return
+	}
+
+	defer c.cache.Invalidate(tenant)
+
+	receipt := BulkBudgetAdjustmentsReceipt{
+		BatchID:    batchID,
+		TargetKind: targetKind,
+		TargetID:   targetID,
+		Mode:       mode,
+		Total:      len(req.Items),
+		ChunkSize:  BulkAdjustmentChunkSize,
+	}
+	switch mode {
+	case BulkAdjustmentModeReplace:
+		if !c.applyBulkReplace(w, r, tenant, plan.replaces, &receipt) {
+			return
+		}
+	case BulkAdjustmentModeTopUp:
+		if !c.applyBulkTopUps(w, r, tenant, targetKind, targetID, plan.topUps, &receipt) {
+			return
+		}
+	case BulkAdjustmentModeDelete:
+		if !c.applyBulkDeletes(w, r, tenant, plan.deletes, &receipt) {
+			return
+		}
+	}
+	JSON(w, http.StatusOK, receipt)
+}
+
+func parseBulkAdjustmentsRequest(w http.ResponseWriter, r *http.Request) (BulkBudgetAdjustmentsRequest, string, string, bool) {
+	raw, err := io.ReadAll(io.LimitReader(r.Body, MaxBulkControlBodyBytes+1))
+	var maxBytesErr *http.MaxBytesError
+	if errors.As(err, &maxBytesErr) || int64(len(raw)) > MaxBulkControlBodyBytes {
+		Error(w, r, http.StatusRequestEntityTooLarge, "BODY_TOO_LARGE", fmt.Sprintf("request body exceeds %d bytes", MaxBulkControlBodyBytes))
+		return BulkBudgetAdjustmentsRequest{}, "", "", false
+	}
+	if err != nil {
+		Error(w, r, http.StatusBadRequest, "INVALID_SPEC", "bounded JSON required")
+		return BulkBudgetAdjustmentsRequest{}, "", "", false
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		Error(w, r, http.StatusBadRequest, "INVALID_SPEC", "JSON object required")
+		return BulkBudgetAdjustmentsRequest{}, "", "", false
+	}
+	if err := modelapi.ValidateJSON(trimmed); err != nil {
+		Error(w, r, http.StatusBadRequest, "INVALID_SPEC", err.Error())
+		return BulkBudgetAdjustmentsRequest{}, "", "", false
+	}
+	var req BulkBudgetAdjustmentsRequest
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		budgetFieldError(w, r, err)
+		return BulkBudgetAdjustmentsRequest{}, "", "", false
+	}
+	if err := dec.Decode(new(any)); err != io.EOF {
+		Error(w, r, http.StatusBadRequest, "INVALID_SPEC", "trailing JSON data")
+		return BulkBudgetAdjustmentsRequest{}, "", "", false
+	}
+	batchID, mode, ok := validateBulkAdjustmentsHeader(w, r, req)
+	return req, batchID, mode, ok
+}
+
+func validateBulkAdjustmentsHeader(w http.ResponseWriter, r *http.Request, req BulkBudgetAdjustmentsRequest) (string, string, bool) {
+	batchID := strings.TrimSpace(req.BatchID)
+	if req.BatchID != "" {
+		bp := boundedPrintable(batchID, 128)
+		if bp == "" {
+			budgetFieldError(w, r, withField("batch_id", fmt.Errorf("batch_id must be bounded printable text (<= 128 chars)")))
+			return "", "", false
+		}
+		batchID = bp
+	}
+	mode := strings.TrimSpace(req.Mode)
+	switch mode {
+	case BulkAdjustmentModeReplace, BulkAdjustmentModeTopUp, BulkAdjustmentModeDelete:
+	default:
+		budgetFieldError(w, r, withField("mode", fmt.Errorf("mode must be replace, top_up, or delete")))
+		return "", "", false
+	}
+	if len(req.Items) == 0 {
+		budgetFieldError(w, r, withField("items", fmt.Errorf("at least 1 item is required")))
+		return "", "", false
+	}
+	if len(req.Items) > MaxBulkAdjustmentItems {
+		budgetFieldError(w, r, withField("items", fmt.Errorf("at most %d items permitted per bulk request", MaxBulkAdjustmentItems)))
+		return "", "", false
+	}
+	return batchID, mode, true
+}
+
+func (c *budgetAdjustmentsController) prepareBulkPlan(w http.ResponseWriter, r *http.Request, tenant, targetKind, targetID string, target adjustmentTargetSpec, req BulkBudgetAdjustmentsRequest, batchID, mode, grantedBy string, now time.Time) (preparedBulkPlan, bool) {
+	var plan preparedBulkPlan
+	switch mode {
+	case BulkAdjustmentModeReplace:
+		plan.replaces = make([]preparedBulkReplace, 0, len(req.Items))
+	case BulkAdjustmentModeTopUp:
+		plan.topUps = make([]preparedBulkTopUp, 0, len(req.Items))
+	case BulkAdjustmentModeDelete:
+		plan.deletes = make([]preparedBulkDelete, 0, len(req.Items))
+	}
+
+	seenScopes := make(map[string]struct{}, len(req.Items))
+	for i, item := range req.Items {
+		itemPrefix := fmt.Sprintf("items/%d", i)
+		normScope, serr := normalizeBudgetScopeKey(target.refBudget, item.ScopeKey)
+		if serr != nil {
+			budgetFieldError(w, r, withField(itemPrefix+"/scope_key", serr))
+			return preparedBulkPlan{}, false
+		}
+		if _, dup := seenScopes[normScope]; dup {
+			budgetFieldError(w, r, withField(itemPrefix+"/scope_key", fmt.Errorf("duplicate normalized scope_key %q in bulk request", normScope)))
+			return preparedBulkPlan{}, false
+		}
+		seenScopes[normScope] = struct{}{}
+		adjID := budgets.AdjustmentResourceID(targetKind, targetID, normScope)
+
+		switch mode {
+		case BulkAdjustmentModeReplace:
+			rep, ok := c.prepareBulkReplaceItem(w, r, tenant, targetKind, targetID, target, itemPrefix, adjID, normScope, item, grantedBy, now)
+			if !ok {
+				return preparedBulkPlan{}, false
+			}
+			plan.replaces = append(plan.replaces, rep)
+		case BulkAdjustmentModeTopUp:
+			tu, ok := c.prepareBulkTopUpItem(w, r, tenant, batchID, targetKind, targetID, target, itemPrefix, adjID, normScope, item, grantedBy, now)
+			if !ok {
+				return preparedBulkPlan{}, false
+			}
+			plan.topUps = append(plan.topUps, tu)
+		case BulkAdjustmentModeDelete:
+			del, ok := prepareBulkDeleteItem(w, r, itemPrefix, adjID, item)
+			if !ok {
+				return preparedBulkPlan{}, false
+			}
+			plan.deletes = append(plan.deletes, del)
+		}
+	}
+	return plan, true
+}
+
+func (c *budgetAdjustmentsController) prepareBulkReplaceItem(w http.ResponseWriter, r *http.Request, tenant, targetKind, targetID string, target adjustmentTargetSpec, itemPrefix, adjID, normScope string, item BulkBudgetAdjustmentItem, grantedBy string, now time.Time) (preparedBulkReplace, bool) {
+	if item.Entries == nil {
+		budgetFieldError(w, r, withField(itemPrefix+"/entries", fmt.Errorf("entries array is required for mode=replace")))
+		return preparedBulkReplace{}, false
+	}
+	if hasBulkTopUpFields(item) {
+		budgetFieldError(w, r, withField(itemPrefix, fmt.Errorf("top-up fields apply only to mode=top_up")))
+		return preparedBulkReplace{}, false
+	}
+	adj := budgets.Adjustment{
+		ID:          adjID,
+		TargetKind:  targetKind,
+		TargetID:    targetID,
+		ScopeKey:    normScope,
+		PrincipalID: item.PrincipalID,
+		Entries:     make([]budgets.AdjustmentEntry, len(item.Entries)),
+	}
+	copy(adj.Entries, item.Entries)
+	for j := range adj.Entries {
+		if adj.Entries[j].GrantedBy == "" && grantedBy != "" {
+			adj.Entries[j].GrantedBy = grantedBy
+		}
+		if adj.Entries[j].CreatedAt.IsZero() {
+			adj.Entries[j].CreatedAt = now
+		}
+	}
+	if err := validateBulkAdjustmentAgainstTarget(adj, target.members, target.refBudget); err != nil {
+		budgetFieldError(w, r, withField(itemPrefix, err))
+		return preparedBulkReplace{}, false
+	}
+	if err := c.validateEntriesAgainstTarget(tenant, target, adj.Entries); err != nil {
+		budgetFieldError(w, r, withField(itemPrefix, err))
+		return preparedBulkReplace{}, false
+	}
+	spec, merr := json.Marshal(adj)
+	if merr != nil {
+		Error(w, r, http.StatusBadRequest, "INVALID_SPEC", merr.Error())
+		return preparedBulkReplace{}, false
+	}
+	return preparedBulkReplace{
+		record: resources.Record{
+			TenantID: tenant,
+			Kind:     budgets.KindAdjustment,
+			ID:       adjID,
+			Spec:     spec,
+		},
+	}, true
+}
+
+func (c *budgetAdjustmentsController) prepareBulkTopUpItem(w http.ResponseWriter, r *http.Request, tenant, batchID, targetKind, targetID string, target adjustmentTargetSpec, itemPrefix, adjID, normScope string, item BulkBudgetAdjustmentItem, grantedBy string, now time.Time) (preparedBulkTopUp, bool) {
+	if item.Entries != nil {
+		budgetFieldError(w, r, withField(itemPrefix+"/entries", fmt.Errorf("entries apply only to mode=replace")))
+		return preparedBulkTopUp{}, false
+	}
+	if item.PrincipalID != "" && boundedPrintable(item.PrincipalID, 1024) == "" {
+		budgetFieldError(w, r, withField(itemPrefix+"/principal_id", fmt.Errorf("principal_id must be bounded printable text")))
+		return preparedBulkTopUp{}, false
+	}
+	entry, explicitExp, ferr := buildBulkTopUpEntry(c, tenant, batchID, normScope, target, itemPrefix, item, grantedBy, now)
+	if ferr != nil {
+		budgetFieldError(w, r, ferr)
+		return preparedBulkTopUp{}, false
+	}
+	probe := budgets.Adjustment{
+		ID:          adjID,
+		TargetKind:  targetKind,
+		TargetID:    targetID,
+		ScopeKey:    normScope,
+		PrincipalID: strings.TrimSpace(item.PrincipalID),
+		Entries:     []budgets.AdjustmentEntry{entry},
+	}
+	if err := validateBulkAdjustmentAgainstTarget(probe, target.members, target.refBudget); err != nil {
+		budgetFieldError(w, r, withField(itemPrefix, err))
+		return preparedBulkTopUp{}, false
+	}
+	return preparedBulkTopUp{
+		adjID:             adjID,
+		scopeKey:          normScope,
+		entry:             entry,
+		explicitExpiresAt: explicitExp,
+	}, true
+}
+
+func prepareBulkDeleteItem(w http.ResponseWriter, r *http.Request, itemPrefix, adjID string, item BulkBudgetAdjustmentItem) (preparedBulkDelete, bool) {
+	if item.Entries != nil {
+		budgetFieldError(w, r, withField(itemPrefix+"/entries", fmt.Errorf("entries apply only to mode=replace")))
+		return preparedBulkDelete{}, false
+	}
+	if hasBulkTopUpFields(item) {
+		budgetFieldError(w, r, withField(itemPrefix, fmt.Errorf("top-up fields apply only to mode=top_up")))
+		return preparedBulkDelete{}, false
+	}
+	if item.PrincipalID != "" {
+		budgetFieldError(w, r, withField(itemPrefix+"/principal_id", fmt.Errorf("principal_id applies only to replace or top_up")))
+		return preparedBulkDelete{}, false
+	}
+	return preparedBulkDelete{adjID: adjID}, true
+}
+
+func (c *budgetAdjustmentsController) applyBulkReplace(w http.ResponseWriter, r *http.Request, tenant string, replaces []preparedBulkReplace, receipt *BulkBudgetAdjustmentsReceipt) bool {
+	ops := make([]resources.BatchOp, len(replaces))
+	for i, p := range replaces {
+		ops[i] = resources.BatchOp{Record: p.record, Unconditional: true}
+	}
+	chunks, cerr := splitBatchOps(tenant, budgets.KindAdjustment, ops)
+	if cerr != nil {
+		budgetFieldError(w, r, cerr)
+		return false
+	}
+	for _, chunk := range chunks {
+		if _, perr := resources.ApplyChunkedBatch(r.Context(), c.h.Store, tenant, budgets.KindAdjustment, chunk); perr != nil {
+			budgetStoreError(w, r, perr)
+			return false
+		}
+		receipt.Applied += len(chunk)
+		receipt.Chunks++
+	}
+	return true
+}
+
+func (c *budgetAdjustmentsController) applyBulkTopUps(w http.ResponseWriter, r *http.Request, tenant, targetKind, targetID string, topUps []preparedBulkTopUp, receipt *BulkBudgetAdjustmentsReceipt) bool {
+	const maxCASRetries = 8
+	for start := 0; start < len(topUps); start += BulkAdjustmentChunkSize {
+		end := start + BulkAdjustmentChunkSize
+		if end > len(topUps) {
+			end = len(topUps)
+		}
+		pending := topUps[start:end]
+		var committed bool
+		for attempt := 0; attempt < maxCASRetries; attempt++ {
+			var stop bool
+			pending, committed, stop = c.attemptBulkTopUpChunk(w, r, tenant, targetKind, targetID, pending, receipt)
+			if stop {
+				return false
+			}
+			if committed {
+				break
+			}
+		}
+		if !committed {
+			budgetStoreError(w, r, resources.ErrConflict)
+			return false
+		}
+	}
+	return true
+}
+
+func (c *budgetAdjustmentsController) attemptBulkTopUpChunk(w http.ResponseWriter, r *http.Request, tenant, targetKind, targetID string, pending []preparedBulkTopUp, receipt *BulkBudgetAdjustmentsReceipt) ([]preparedBulkTopUp, bool, bool) {
+	chunkOps, pendingWriteItems, chunkSkipped, stop := c.buildBulkTopUpOps(w, r, tenant, targetKind, targetID, pending)
+	if stop {
+		return nil, false, true
+	}
+	if len(chunkOps) == 0 {
+		receipt.SkippedIdempotent += chunkSkipped
+		return nil, true, false
+	}
+	subChunks, serr := splitBatchOps(tenant, budgets.KindAdjustment, chunkOps)
+	if serr != nil {
+		budgetFieldError(w, r, serr)
+		return nil, false, true
+	}
+	receipt.SkippedIdempotent += chunkSkipped
+	offset := 0
+	for _, sub := range subChunks {
+		if _, perr := resources.ApplyChunkedBatch(r.Context(), c.h.Store, tenant, budgets.KindAdjustment, sub); perr != nil {
+			if errors.Is(perr, resources.ErrConflict) {
+				return pendingWriteItems[offset:], false, false
+			}
+			budgetStoreError(w, r, perr)
+			return nil, false, true
+		}
+		receipt.Applied += len(sub)
+		receipt.Chunks++
+		offset += len(sub)
+	}
+	return nil, true, false
+}
+
+func (c *budgetAdjustmentsController) buildBulkTopUpOps(w http.ResponseWriter, r *http.Request, tenant, targetKind, targetID string, pending []preparedBulkTopUp) ([]resources.BatchOp, []preparedBulkTopUp, int, bool) {
+	var chunkOps []resources.BatchOp
+	pendingWriteItems := pending[:0:0]
+	var chunkSkipped int
+
+	for _, item := range pending {
+		op, skipped, stop := c.buildOneBulkTopUpOp(w, r, tenant, targetKind, targetID, item)
+		if stop {
+			return nil, nil, 0, true
+		}
+		if skipped {
+			chunkSkipped++
+			continue
+		}
+		chunkOps = append(chunkOps, op)
+		pendingWriteItems = append(pendingWriteItems, item)
+	}
+	return chunkOps, pendingWriteItems, chunkSkipped, false
+}
+
+func (c *budgetAdjustmentsController) buildOneBulkTopUpOp(w http.ResponseWriter, r *http.Request, tenant, targetKind, targetID string, item preparedBulkTopUp) (resources.BatchOp, bool, bool) {
+	var expectedRev uint64
+	var adj budgets.Adjustment
+	rec, gerr := c.h.Store.Get(r.Context(), tenant, budgets.KindAdjustment, item.adjID)
+	switch {
+	case errors.Is(gerr, resources.ErrNotFound):
+		adj = budgets.Adjustment{
+			ID:         item.adjID,
+			TargetKind: targetKind,
+			TargetID:   targetID,
+			ScopeKey:   item.scopeKey,
+		}
+	case gerr != nil:
+		budgetStoreError(w, r, gerr)
+		return resources.BatchOp{}, false, true
+	default:
+		expectedRev = rec.Revision
+		decoded, derr := budgets.DecodeAdjustment(rec.ID, rec.Spec)
+		if derr == nil {
+			derr = decoded.Validate()
+		}
+		if derr != nil || decoded.TargetKind != targetKind || decoded.TargetID != targetID {
+			Error(w, r, http.StatusConflict, "BUDGETS_INVALID", fmt.Sprintf("saved adjustment %q is invalid", rec.ID))
+			return resources.BatchOp{}, false, true
+		}
+		matched, stop := checkExistingBulkTopUpEntry(w, r, decoded.Entries, item)
+		if stop {
+			return resources.BatchOp{}, false, true
+		}
+		if matched {
+			return resources.BatchOp{}, true, false
+		}
+		if len(decoded.Entries) >= budgets.MaxAdjustmentEntries {
+			budgetFieldError(w, r, withField("entries", fmt.Errorf("scope_key %q already has the maximum %d adjustment entries", item.scopeKey, budgets.MaxAdjustmentEntries)))
+			return resources.BatchOp{}, false, true
+		}
+		adj = decoded
+	}
+
+	adj.Entries = append(adj.Entries, item.entry)
+	if verr := adj.Validate(); verr != nil {
+		budgetFieldError(w, r, verr)
+		return resources.BatchOp{}, false, true
+	}
+	spec, merr := json.Marshal(adj)
+	if merr != nil {
+		Error(w, r, http.StatusBadRequest, "INVALID_SPEC", merr.Error())
+		return resources.BatchOp{}, false, true
+	}
+	return resources.BatchOp{
+		Record: resources.Record{
+			TenantID: tenant,
+			Kind:     budgets.KindAdjustment,
+			ID:       item.adjID,
+			Spec:     spec,
+		},
+		Expected: expectedRev,
+	}, false, false
+}
+
+func checkExistingBulkTopUpEntry(w http.ResponseWriter, r *http.Request, entries []budgets.AdjustmentEntry, item preparedBulkTopUp) (bool, bool) {
+	for _, existing := range entries {
+		if existing.ID != item.entry.ID {
+			continue
+		}
+		if !bulkTopUpMatches(existing, item.entry, item.explicitExpiresAt) {
+			Error(w, r, http.StatusConflict, "TOP_UP_CONFLICT", fmt.Sprintf("entry_id %q already exists on %s with conflicting top-up parameters", item.entry.ID, item.scopeKey))
+			return false, true
+		}
+		return true, false
+	}
+	return false, false
+}
+
+func (c *budgetAdjustmentsController) applyBulkDeletes(w http.ResponseWriter, r *http.Request, tenant string, deletes []preparedBulkDelete, receipt *BulkBudgetAdjustmentsReceipt) bool {
+	const maxCASRetries = 8
+	for start := 0; start < len(deletes); start += BulkAdjustmentChunkSize {
+		end := start + BulkAdjustmentChunkSize
+		if end > len(deletes) {
+			end = len(deletes)
+		}
+		chunkItems := deletes[start:end]
+		var committed bool
+		for attempt := 0; attempt < maxCASRetries; attempt++ {
+			done, stop := c.attemptBulkDeleteChunk(w, r, tenant, chunkItems, receipt)
+			if stop {
+				return false
+			}
+			if done {
+				committed = true
+				break
+			}
+		}
+		if !committed {
+			budgetStoreError(w, r, resources.ErrConflict)
+			return false
+		}
+	}
+	return true
+}
+
+func (c *budgetAdjustmentsController) attemptBulkDeleteChunk(w http.ResponseWriter, r *http.Request, tenant string, chunkItems []preparedBulkDelete, receipt *BulkBudgetAdjustmentsReceipt) (bool, bool) {
+	var chunkOps []resources.BatchOp
+	var chunkMissing int
+	for _, item := range chunkItems {
+		rec, gerr := c.h.Store.Get(r.Context(), tenant, budgets.KindAdjustment, item.adjID)
+		switch {
+		case errors.Is(gerr, resources.ErrNotFound):
+			chunkMissing++
+		case gerr != nil:
+			budgetStoreError(w, r, gerr)
+			return false, true
+		default:
+			chunkOps = append(chunkOps, resources.BatchOp{
+				Record: resources.Record{
+					TenantID: tenant,
+					Kind:     budgets.KindAdjustment,
+					ID:       rec.ID,
+				},
+				Expected: rec.Revision,
+				Delete:   true,
+			})
+		}
+	}
+	if len(chunkOps) == 0 {
+		receipt.SkippedMissing += chunkMissing
+		return true, false
+	}
+	if _, perr := resources.ApplyChunkedBatch(r.Context(), c.h.Store, tenant, budgets.KindAdjustment, chunkOps); perr != nil {
+		if errors.Is(perr, resources.ErrConflict) {
+			return false, false
+		}
+		budgetStoreError(w, r, perr)
+		return false, true
+	}
+	receipt.Applied += len(chunkOps)
+	receipt.SkippedMissing += chunkMissing
+	receipt.Chunks++
+	return true, false
+}
+
+func hasBulkTopUpFields(item BulkBudgetAdjustmentItem) bool {
+	return item.EntryID != "" ||
+		item.Amount != "" ||
+		item.Unit != "" ||
+		item.Currency != "" ||
+		item.Model != "" ||
+		item.WindowID != "" ||
+		item.WindowStart != nil ||
+		item.ExpiresAt != nil ||
+		item.ExpiresInSeconds != 0 ||
+		item.Reason != ""
+}
+
+func validateBulkAdjustmentAgainstTarget(adj budgets.Adjustment, members []budgets.Budget, ref budgets.Budget) error {
+	if len(members) == 0 {
+		return adj.ValidateForBudget(ref)
+	}
+	for _, member := range members {
+		if err := adj.ValidateForBudget(member); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func buildBulkTopUpEntry(c *budgetAdjustmentsController, tenant, batchID, normScope string, target adjustmentTargetSpec, itemPrefix string, item BulkBudgetAdjustmentItem, grantedBy string, now time.Time) (budgets.AdjustmentEntry, bool, error) {
+	wantUnit := target.refBudget.EffectiveUnit()
+	wantCurrency := target.refBudget.EffectiveCurrency()
+	unit := strings.TrimSpace(item.Unit)
+	if unit == "" {
+		unit = wantUnit
+	} else if unit != wantUnit {
+		return budgets.AdjustmentEntry{}, false, withField(itemPrefix+"/unit", fmt.Errorf("unit %q must match budget unit %q", unit, wantUnit))
+	}
+	currency := strings.TrimSpace(item.Currency)
+	if wantUnit == budgets.UnitCost {
+		if currency == "" {
+			currency = wantCurrency
+		} else if currency != wantCurrency {
+			return budgets.AdjustmentEntry{}, false, withField(itemPrefix+"/currency", fmt.Errorf("currency %q must match budget currency %q", currency, wantCurrency))
+		}
+	} else if currency != "" {
+		return budgets.AdjustmentEntry{}, false, withField(itemPrefix+"/currency", fmt.Errorf("currency applies only to cost budgets"))
+	}
+
+	scale := target.scale
+	if wantUnit == budgets.UnitCost && c.h.budgetEngine(tenant) == nil {
+		if _, frac, ok := strings.Cut(item.Amount, "."); ok && uint8(len(frac)) > scale {
+			if len(frac) > 18 {
+				return budgets.AdjustmentEntry{}, false, withField(itemPrefix+"/amount", fmt.Errorf("amount %q exceeds maximum cost precision", item.Amount))
+			}
+			scale = uint8(len(frac))
+		}
+	}
+	parsedAmount, err := budgets.ParseAmount(item.Amount, scale)
+	if err != nil {
+		return budgets.AdjustmentEntry{}, false, withField(itemPrefix+"/amount", err)
+	}
+	if parsedAmount <= 0 {
+		return budgets.AdjustmentEntry{}, false, withField(itemPrefix+"/amount", fmt.Errorf("top-up amount must be positive"))
+	}
+
+	var exp time.Time
+	var explicitExp bool
+	switch {
+	case item.ExpiresAt != nil && item.ExpiresInSeconds != 0:
+		return budgets.AdjustmentEntry{}, false, withField(itemPrefix+"/expires_at", fmt.Errorf("specify expires_at or expires_in_seconds, not both"))
+	case item.ExpiresAt != nil:
+		exp = item.ExpiresAt.UTC()
+		explicitExp = true
+		if exp.IsZero() || !exp.After(now) {
+			return budgets.AdjustmentEntry{}, false, withField(itemPrefix+"/expires_at", fmt.Errorf("expires_at must be in the future"))
+		}
+	case item.ExpiresInSeconds > 0:
+		const maxTopUpSeconds = 100 * 365 * 86400
+		if item.ExpiresInSeconds > maxTopUpSeconds {
+			return budgets.AdjustmentEntry{}, false, withField(itemPrefix+"/expires_in_seconds", fmt.Errorf("expires_in_seconds exceeds maximum duration"))
+		}
+		exp = now.Add(time.Duration(item.ExpiresInSeconds) * time.Second)
+	default:
+		return budgets.AdjustmentEntry{}, false, withField(itemPrefix+"/expires_at", fmt.Errorf("future expires_at or positive expires_in_seconds is required"))
+	}
+
+	entryID := strings.TrimSpace(item.EntryID)
+	if entryID == "" {
+		if batchID == "" {
+			return budgets.AdjustmentEntry{}, false, withField(itemPrefix+"/entry_id", fmt.Errorf("entry_id or top-level batch_id is required for mode=top_up"))
+		}
+		// budgets.Adjustment.Validate requires entry IDs to match [A-Za-z0-9][A-Za-z0-9._-]{0,63}
+		// (colons are rejected), so derive a hyphenated deterministic identifier.
+		sum := sha256.Sum256([]byte(batchID + "\x00" + normScope))
+		entryID = "bulk-" + hex.EncodeToString(sum[:])[:24]
+	}
+
+	return budgets.AdjustmentEntry{
+		ID:          entryID,
+		Mode:        budgets.AdjustmentModeTopUp,
+		Unit:        unit,
+		Currency:    currency,
+		Amount:      item.Amount,
+		WindowID:    item.WindowID,
+		Model:       item.Model,
+		WindowStart: item.WindowStart,
+		ExpiresAt:   &exp,
+		Reason:      item.Reason,
+		GrantedBy:   grantedBy,
+		CreatedAt:   now,
+	}, explicitExp, nil
+}
+
+func bulkTopUpMatches(a, b budgets.AdjustmentEntry, checkExpiresAt bool) bool {
+	if a.Mode != b.Mode ||
+		a.Unit != b.Unit ||
+		a.Currency != b.Currency ||
+		a.Amount != b.Amount ||
+		a.WindowID != b.WindowID ||
+		a.Model != b.Model ||
+		a.Reason != b.Reason ||
+		!timePtrEqual(a.WindowStart, b.WindowStart) {
+		return false
+	}
+	if checkExpiresAt && !timePtrEqual(a.ExpiresAt, b.ExpiresAt) {
+		return false
+	}
+	return true
+}
+
+func timePtrEqual(a, b *time.Time) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return a.UTC().Equal(b.UTC())
+}
+
+// splitBatchOps partitions ops into sub-slices bounded by both
+// BulkAdjustmentChunkSize (250 ops) and resources.MaxBatchChunkBytes so every
+// slice executes in a single ApplyChunkedBatch transaction.
+func splitBatchOps(tenant, kind string, ops []resources.BatchOp) ([][]resources.BatchOp, error) {
+	if err := resources.ValidateBatchOps(tenant, kind, ops); err != nil {
+		return nil, err
+	}
+	var out [][]resources.BatchOp
+	var cur []resources.BatchOp
+	var curBytes int
+	for _, op := range ops {
+		sz := len(op.Record.TenantID) + len(op.Record.Kind) + len(op.Record.ID) + len(op.Record.Spec) + 128
+		if sz > resources.MaxBatchChunkBytes {
+			return nil, fmt.Errorf("record %q exceeds chunk byte limit", op.Record.ID)
+		}
+		if len(cur) > 0 && (len(cur) >= BulkAdjustmentChunkSize || curBytes+sz > resources.MaxBatchChunkBytes) {
+			out = append(out, cur)
+			cur = nil
+			curBytes = 0
+		}
+		cur = append(cur, op)
+		curBytes += sz
+	}
+	if len(cur) > 0 {
+		out = append(out, cur)
+	}
+	return out, nil
+}
+
 func (c *budgetAdjustmentsController) validateBulkHeader(r *http.Request, budgetID string, target adjustmentTargetSpec, req BulkAdjustmentRequest) (validatedBulkHeader, error) {
 	var hdr validatedBulkHeader
 	key := strings.TrimSpace(req.IdempotencyKey)
@@ -369,12 +1129,33 @@ func (c *budgetAdjustmentsController) checkBulkIdempotency(ctx context.Context, 
 }
 
 func (c *budgetAdjustmentsController) loadExistingAdjustmentsMap(ctx context.Context, tenant, budgetID string) (map[string]resources.Record, error) {
+	prefix := fmt.Sprintf("%s:%s/", budgets.AdjustmentTargetBudget, budgetID)
+	out := make(map[string]resources.Record)
+	if paged, ok := c.h.Store.(resources.PagedStore); ok {
+		cursor := ""
+		for {
+			page, err := paged.ListPage(ctx, tenant, budgets.KindAdjustment, resources.Query{
+				Prefix: prefix,
+				Limit:  resources.MaxLimit,
+				Cursor: cursor,
+			})
+			if err != nil {
+				return nil, err
+			}
+			for _, rec := range page.Records {
+				out[rec.ID] = rec
+			}
+			if page.NextCursor == "" {
+				break
+			}
+			cursor = page.NextCursor
+		}
+		return out, nil
+	}
 	recs, err := c.h.Store.List(ctx, tenant, budgets.KindAdjustment)
 	if err != nil {
 		return nil, err
 	}
-	prefix := fmt.Sprintf("%s:%s/", budgets.AdjustmentTargetBudget, budgetID)
-	out := make(map[string]resources.Record)
 	for _, rec := range recs {
 		if strings.HasPrefix(rec.ID, prefix) {
 			out[rec.ID] = rec
@@ -785,7 +1566,27 @@ func buildBatchRound(tenant, budgetID string, rows []stagedBulkRow, existing map
 
 func (c *budgetAdjustmentsController) execBatchPut(ctx context.Context, items []resources.BatchPutItem) ([]resources.BatchPutResult, error) {
 	if bp, ok := c.h.Store.(resources.BatchPutter); ok {
-		return bp.PutBatch(ctx, items)
+		out := make([]resources.BatchPutResult, 0, len(items))
+		for start := 0; start < len(items); {
+			end := start
+			bytesUsed := 0
+			for end < len(items) && end-start < BulkAdjustmentChunkSize {
+				it := items[end]
+				sz := len(it.Record.TenantID) + len(it.Record.Kind) + len(it.Record.ID) + len(it.Record.Spec) + 128
+				if end > start && bytesUsed+sz > resources.MaxBatchChunkBytes {
+					break
+				}
+				bytesUsed += sz
+				end++
+			}
+			chunkRes, err := bp.PutBatch(ctx, items[start:end])
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, chunkRes...)
+			start = end
+		}
+		return out, nil
 	}
 	out := make([]resources.BatchPutResult, len(items))
 	for i, item := range items {

@@ -327,3 +327,103 @@ func TestBusinessAICodeGatewayDispatchStreamingWrappedResponseAndControlOps(t *t
 		t.Fatalf("fetchLicenses = %d %s", licRec.Code, licRec.Body.String())
 	}
 }
+
+func TestBusinessAICodeBillingModeAndResolvedTier(t *testing.T) {
+	ops, err := SelectOperations(BusinessAICodeGenerateOperation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := Surface{
+		ID:         "baic-billing",
+		Protocol:   ProtocolBusinessAICode,
+		Origin:     "https://businessaicode.googleapis.com",
+		APIVersion: "v1beta",
+		Project:    "ge-prod",
+		Location:   "global",
+		Models:     []string{"gemini-2.5-pro"},
+		Operations: ops,
+		BusinessAICode: &BusinessAICodeConfig{
+			UserTier:    "gcp-ge-plus-tier",
+			BillingMode: BusinessAICodeBillingModeIncludedPool,
+		},
+	}
+	if err := base.Validate(); err != nil {
+		t.Fatalf("valid included_pool surface rejected: %v", err)
+	}
+	if got := base.ResolvedBillingTier(); got != BillingTierIncludedPool {
+		t.Fatalf("included_pool ResolvedBillingTier = %q, want %q", got, BillingTierIncludedPool)
+	}
+
+	paygo := base
+	cfgPaygo := *base.BusinessAICode
+	cfgPaygo.BillingMode = BusinessAICodeBillingModePayGo
+	paygo.BusinessAICode = &cfgPaygo
+	paygo.Models = []string{"claude-sonnet-4-5"}
+	if err := paygo.Validate(); err != nil {
+		t.Fatalf("valid paygo surface rejected: %v", err)
+	}
+	if got := paygo.ResolvedBillingTier(); got != BillingTierPayGo {
+		t.Fatalf("paygo ResolvedBillingTier = %q, want %q", got, BillingTierPayGo)
+	}
+
+	overage := base
+	cfgOverage := *base.BusinessAICode
+	cfgOverage.AllowOverage = true
+	overage.BusinessAICode = &cfgOverage
+	if err := overage.Validate(); err != nil {
+		t.Fatalf("allow_overage surface rejected: %v", err)
+	}
+	if got := overage.ResolvedBillingTier(); got != BillingTierUnknown {
+		t.Fatalf("allow_overage ResolvedBillingTier = %q, want %q", got, BillingTierUnknown)
+	}
+
+	mixedMode := base
+	cfgMixed := *base.BusinessAICode
+	cfgMixed.BillingMode = BusinessAICodeBillingModeMixed
+	mixedMode.BusinessAICode = &cfgMixed
+	if err := mixedMode.Validate(); err != nil {
+		t.Fatalf("mixed billing_mode surface rejected: %v", err)
+	}
+	if got := mixedMode.ResolvedBillingTier(); got != BillingTierUnknown {
+		t.Fatalf("mixed mode ResolvedBillingTier = %q, want %q", got, BillingTierUnknown)
+	}
+
+	mixedFamilies := base
+	mixedFamilies.Models = []string{"gemini-2.5-pro", "claude-opus-4-5"}
+	if !mixedFamilies.HasMixedModelFamilies() {
+		t.Fatalf("expected HasMixedModelFamilies=true for %v", mixedFamilies.Models)
+	}
+	if got := mixedFamilies.ResolvedBillingTier(); got != BillingTierUnknown {
+		t.Fatalf("mixed families ResolvedBillingTier = %q, want %q", got, BillingTierUnknown)
+	}
+
+	emptyModels := base
+	emptyModels.Models = nil
+	if got := emptyModels.ResolvedBillingTier(); got != BillingTierUnknown {
+		t.Fatalf("empty models ResolvedBillingTier = %q, want %q", got, BillingTierUnknown)
+	}
+
+	omitCfg := base
+	omitCfg.BusinessAICode = nil
+	if got := omitCfg.ResolvedBillingTier(); got != BillingTierUnknown {
+		t.Fatalf("nil BusinessAICode ResolvedBillingTier = %q, want %q", got, BillingTierUnknown)
+	}
+
+	nonBAIC := Surface{
+		ID:       "openai-std",
+		Protocol: ProtocolOpenAIChat,
+		Provider: &Provider{ID: ProviderOpenAI},
+		Models:   []string{"gpt-4o"},
+	}
+	if got := nonBAIC.ResolvedBillingTier(); got != "" {
+		t.Fatalf("non-BAIC ResolvedBillingTier = %q, want empty", got)
+	}
+
+	invalid := base
+	cfgBad := *base.BusinessAICode
+	cfgBad.BillingMode = "invalid_mode"
+	invalid.BusinessAICode = &cfgBad
+	if err := invalid.Validate(); err == nil {
+		t.Fatal("expected invalid billing_mode to fail validation")
+	}
+}

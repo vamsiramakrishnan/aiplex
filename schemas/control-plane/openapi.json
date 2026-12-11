@@ -180,6 +180,28 @@
                 "bridge": {
                   "type": "string"
                 },
+                "capabilities": {
+                  "type": [
+                    "null",
+                    "object"
+                  ],
+                  "properties": {
+                    "default_tier": {
+                      "type": "string"
+                    },
+                    "input_token_limit": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "output_token_limit": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "thinking_supported": {
+                      "type": "boolean"
+                    }
+                  }
+                },
                 "backends": {
                   "type": [
                     "null",
@@ -276,6 +298,9 @@
                         },
                         "on_quota_denied": {
                           "type": "string"
+                        },
+                        "on_rate_limited": {
+                          "type": "string"
                         }
                       },
                       "additionalProperties": false
@@ -360,28 +385,6 @@
                     "ttl"
                   ],
                   "additionalProperties": false
-                },
-                "capabilities": {
-                  "type": [
-                    "null",
-                    "object"
-                  ],
-                  "properties": {
-                    "default_tier": {
-                      "type": "string"
-                    },
-                    "input_token_limit": {
-                      "type": "integer",
-                      "format": "int64"
-                    },
-                    "output_token_limit": {
-                      "type": "integer",
-                      "format": "int64"
-                    },
-                    "thinking_supported": {
-                      "type": "boolean"
-                    }
-                  }
                 }
               },
               "required": [
@@ -799,6 +802,28 @@
           "bridge": {
             "type": "string"
           },
+          "capabilities": {
+            "type": [
+              "null",
+              "object"
+            ],
+            "properties": {
+              "default_tier": {
+                "type": "string"
+              },
+              "input_token_limit": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "output_token_limit": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "thinking_supported": {
+                "type": "boolean"
+              }
+            }
+          },
           "backends": {
             "type": [
               "null",
@@ -895,6 +920,9 @@
                   },
                   "on_quota_denied": {
                     "type": "string"
+                  },
+                  "on_rate_limited": {
+                    "type": "string"
                   }
                 },
                 "additionalProperties": false
@@ -979,28 +1007,6 @@
               "ttl"
             ],
             "additionalProperties": false
-          },
-          "capabilities": {
-            "type": [
-              "null",
-              "object"
-            ],
-            "properties": {
-              "default_tier": {
-                "type": "string"
-              },
-              "input_token_limit": {
-                "type": "integer",
-                "format": "int64"
-              },
-              "output_token_limit": {
-                "type": "integer",
-                "format": "int64"
-              },
-              "thinking_supported": {
-                "type": "boolean"
-              }
-            }
           }
         },
         "title": "AccessPointModel",
@@ -1202,6 +1208,28 @@
                     "bridge": {
                       "type": "string"
                     },
+                    "capabilities": {
+                      "type": [
+                        "null",
+                        "object"
+                      ],
+                      "properties": {
+                        "default_tier": {
+                          "type": "string"
+                        },
+                        "input_token_limit": {
+                          "type": "integer",
+                          "format": "int64"
+                        },
+                        "output_token_limit": {
+                          "type": "integer",
+                          "format": "int64"
+                        },
+                        "thinking_supported": {
+                          "type": "boolean"
+                        }
+                      }
+                    },
                     "backends": {
                       "type": [
                         "null",
@@ -1298,6 +1326,9 @@
                             },
                             "on_quota_denied": {
                               "type": "string"
+                            },
+                            "on_rate_limited": {
+                              "type": "string"
                             }
                           },
                           "additionalProperties": false
@@ -1382,28 +1413,6 @@
                         "ttl"
                       ],
                       "additionalProperties": false
-                    },
-                    "capabilities": {
-                      "type": [
-                        "null",
-                        "object"
-                      ],
-                      "properties": {
-                        "default_tier": {
-                          "type": "string"
-                        },
-                        "input_token_limit": {
-                          "type": "integer",
-                          "format": "int64"
-                        },
-                        "output_token_limit": {
-                          "type": "integer",
-                          "format": "int64"
-                        },
-                        "thinking_supported": {
-                          "type": "boolean"
-                        }
-                      }
                     }
                   },
                   "required": [
@@ -8023,13 +8032,45 @@
         "additionalProperties": false
       },
       "BudgetAdjustmentList": {
-        "items": {
-          "$ref": "#/components/schemas/BudgetAdjustmentRecord"
-        },
-        "type": [
-          "array",
-          "null"
+        "oneOf": [
+          {
+            "items": {
+              "$ref": "#/components/schemas/BudgetAdjustmentRecord"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          {
+            "$ref": "#/components/schemas/BudgetAdjustmentPage"
+          }
         ]
+      },
+      "BudgetAdjustmentPage": {
+        "description": "Continue while next_cursor is present, including an empty records page. scanned counts backend work, not total matches.",
+        "properties": {
+          "next_cursor": {
+            "type": "string"
+          },
+          "records": {
+            "items": {
+              "$ref": "#/components/schemas/BudgetAdjustmentRecord"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "scanned": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "records"
+        ],
+        "type": "object"
       },
       "BudgetAdjustmentRecord": {
         "type": "object",
@@ -9674,6 +9715,12 @@
                       },
                       "exact": {
                         "type": "string"
+                      },
+                      "gross_amount": {
+                        "type": "string"
+                      },
+                      "gross_exact": {
+                        "type": "string"
                       }
                     },
                     "required": [
@@ -9699,6 +9746,54 @@
               "additionalProperties": false
             }
           },
+          "licensed_roster_id": {
+            "type": "string"
+          },
+          "licensed_seats_total": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "zero_usage_seats_total": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "zero_usage_seats_truncated": {
+            "type": "boolean"
+          },
+          "zero_usage_seats": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "principal_id": {
+                  "type": "string"
+                },
+                "display_name": {
+                  "type": "string"
+                },
+                "email": {
+                  "type": "string"
+                },
+                "department": {
+                  "type": "string"
+                },
+                "tier": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "principal_id"
+              ],
+              "additionalProperties": false
+            }
+          },
           "notes": {
             "type": [
               "null",
@@ -9713,10 +9808,6 @@
         "required": [
           "id",
           "unit",
-          "limit",
-          "spent",
-          "reserved",
-          "remaining",
           "window"
         ],
         "additionalProperties": false
@@ -9959,6 +10050,189 @@
           "total",
           "applied",
           "failed"
+        ],
+        "additionalProperties": false
+      },
+      "BulkBudgetAdjustmentsReceipt": {
+        "type": "object",
+        "properties": {
+          "batch_id": {
+            "type": "string"
+          },
+          "target_kind": {
+            "type": "string"
+          },
+          "target_id": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "total": {
+            "type": "integer"
+          },
+          "applied": {
+            "type": "integer"
+          },
+          "skipped_idempotent": {
+            "type": "integer"
+          },
+          "skipped_missing": {
+            "type": "integer"
+          },
+          "chunks": {
+            "type": "integer"
+          },
+          "chunk_size": {
+            "type": "integer"
+          }
+        },
+        "title": "BulkBudgetAdjustmentsReceipt",
+        "required": [
+          "target_kind",
+          "target_id",
+          "mode",
+          "total",
+          "applied",
+          "skipped_idempotent",
+          "skipped_missing",
+          "chunks",
+          "chunk_size"
+        ],
+        "additionalProperties": false
+      },
+      "BulkBudgetAdjustmentsRequest": {
+        "type": "object",
+        "properties": {
+          "batch_id": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "items": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "scope_key": {
+                  "type": "string"
+                },
+                "principal_id": {
+                  "type": "string"
+                },
+                "entries": {
+                  "type": [
+                    "null",
+                    "array"
+                  ],
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "mode": {
+                        "type": "string"
+                      },
+                      "unit": {
+                        "type": "string"
+                      },
+                      "currency": {
+                        "type": "string"
+                      },
+                      "amount": {
+                        "type": "string"
+                      },
+                      "window_id": {
+                        "type": "string"
+                      },
+                      "model": {
+                        "type": "string"
+                      },
+                      "window_start": {
+                        "type": [
+                          "null",
+                          "string"
+                        ]
+                      },
+                      "expires_at": {
+                        "type": [
+                          "null",
+                          "string"
+                        ]
+                      },
+                      "reason": {
+                        "type": "string"
+                      },
+                      "granted_by": {
+                        "type": "string"
+                      },
+                      "created_at": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "mode",
+                      "unit",
+                      "amount"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "entry_id": {
+                  "type": "string"
+                },
+                "amount": {
+                  "type": "string"
+                },
+                "unit": {
+                  "type": "string"
+                },
+                "currency": {
+                  "type": "string"
+                },
+                "model": {
+                  "type": "string"
+                },
+                "window_id": {
+                  "type": "string"
+                },
+                "window_start": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "expires_at": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "expires_in_seconds": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "scope_key"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "title": "BulkBudgetAdjustmentsRequest",
+        "required": [
+          "mode",
+          "items"
         ],
         "additionalProperties": false
       },
@@ -10719,6 +10993,12 @@
                         },
                         "exact": {
                           "type": "string"
+                        },
+                        "gross_amount": {
+                          "type": "string"
+                        },
+                        "gross_exact": {
+                          "type": "string"
                         }
                       },
                       "required": [
@@ -10826,6 +11106,12 @@
                   "format": "int64"
                 },
                 "exact": {
+                  "type": "string"
+                },
+                "gross_amount": {
+                  "type": "string"
+                },
+                "gross_exact": {
                   "type": "string"
                 }
               },
@@ -11921,6 +12207,19 @@
                   "null",
                   "string"
                 ]
+              },
+              "gross_amount": {
+                "type": "string"
+              },
+              "gross_exact": {
+                "type": "string"
+              },
+              "discount_basis_points": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "discount_id": {
+                "type": "string"
               }
             },
             "required": [
@@ -14433,6 +14732,256 @@
         ],
         "additionalProperties": false
       },
+      "LicensedRosterDeleteReceipt": {
+        "type": "object",
+        "properties": {
+          "roster_id": {
+            "type": "string"
+          },
+          "deleted": {
+            "type": "integer"
+          },
+          "chunks": {
+            "type": "integer"
+          }
+        },
+        "title": "LicensedRosterDeleteReceipt",
+        "required": [
+          "roster_id",
+          "deleted",
+          "chunks"
+        ],
+        "additionalProperties": false
+      },
+      "LicensedRosterList": {
+        "type": "object",
+        "properties": {
+          "roster_id": {
+            "type": "string"
+          },
+          "items": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "roster_id": {
+                  "type": "string"
+                },
+                "principal_id": {
+                  "type": "string"
+                },
+                "display_name": {
+                  "type": "string"
+                },
+                "email": {
+                  "type": "string"
+                },
+                "department": {
+                  "type": "string"
+                },
+                "tier": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "effective_from": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "effective_until": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "updated_at": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "roster_id",
+                "principal_id"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "next_cursor": {
+            "type": "string"
+          },
+          "total_returned": {
+            "type": "integer"
+          }
+        },
+        "title": "LicensedRosterList",
+        "required": [
+          "roster_id",
+          "items",
+          "total_returned"
+        ],
+        "additionalProperties": false
+      },
+      "LicensedRosterSeat": {
+        "type": "object",
+        "properties": {
+          "roster_id": {
+            "type": "string"
+          },
+          "principal_id": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "department": {
+            "type": "string"
+          },
+          "tier": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "effective_from": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "effective_until": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "updated_at": {
+            "type": "string"
+          }
+        },
+        "title": "LicensedRosterSeat",
+        "required": [
+          "roster_id",
+          "principal_id"
+        ],
+        "additionalProperties": false
+      },
+      "LicensedRosterSyncReceipt": {
+        "type": "object",
+        "properties": {
+          "roster_id": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "received": {
+            "type": "integer"
+          },
+          "upserted": {
+            "type": "integer"
+          },
+          "deleted": {
+            "type": "integer"
+          },
+          "active_seats": {
+            "type": "integer"
+          },
+          "chunks": {
+            "type": "integer"
+          },
+          "chunk_size": {
+            "type": "integer"
+          }
+        },
+        "title": "LicensedRosterSyncReceipt",
+        "required": [
+          "roster_id",
+          "mode",
+          "received",
+          "upserted",
+          "deleted",
+          "active_seats",
+          "chunks",
+          "chunk_size"
+        ],
+        "additionalProperties": false
+      },
+      "LicensedRosterSyncRequest": {
+        "type": "object",
+        "properties": {
+          "roster_id": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "seats": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "roster_id": {
+                  "type": "string"
+                },
+                "principal_id": {
+                  "type": "string"
+                },
+                "display_name": {
+                  "type": "string"
+                },
+                "email": {
+                  "type": "string"
+                },
+                "department": {
+                  "type": "string"
+                },
+                "tier": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "effective_from": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "effective_until": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "updated_at": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "roster_id",
+                "principal_id"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "title": "LicensedRosterSyncRequest",
+        "required": [
+          "seats"
+        ],
+        "additionalProperties": false
+      },
       "LicensedSeat": {
         "type": "object",
         "properties": {
@@ -14947,6 +15496,18 @@
               "type": "string"
             }
           },
+          "model_discovery": {
+            "type": "string"
+          },
+          "pinned_client_models": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
           "token_proxy_addr": {
             "type": "string"
           },
@@ -15121,6 +15682,12 @@
                       },
                       "exact": {
                         "type": "string"
+                      },
+                      "gross_amount": {
+                        "type": "string"
+                      },
+                      "gross_exact": {
+                        "type": "string"
                       }
                     },
                     "required": [
@@ -15261,6 +15828,12 @@
                             "format": "int64"
                           },
                           "exact": {
+                            "type": "string"
+                          },
+                          "gross_amount": {
+                            "type": "string"
+                          },
+                          "gross_exact": {
                             "type": "string"
                           }
                         },
@@ -16008,6 +16581,12 @@
                       },
                       "exact": {
                         "type": "string"
+                      },
+                      "gross_amount": {
+                        "type": "string"
+                      },
+                      "gross_exact": {
+                        "type": "string"
                       }
                     },
                     "required": [
@@ -16322,6 +16901,12 @@
                         "format": "int64"
                       },
                       "exact": {
+                        "type": "string"
+                      },
+                      "gross_amount": {
+                        "type": "string"
+                      },
+                      "gross_exact": {
                         "type": "string"
                       }
                     },
@@ -16638,6 +17223,12 @@
                       },
                       "exact": {
                         "type": "string"
+                      },
+                      "gross_amount": {
+                        "type": "string"
+                      },
+                      "gross_exact": {
+                        "type": "string"
                       }
                     },
                     "required": [
@@ -16953,6 +17544,12 @@
                       },
                       "exact": {
                         "type": "string"
+                      },
+                      "gross_amount": {
+                        "type": "string"
+                      },
+                      "gross_exact": {
+                        "type": "string"
                       }
                     },
                     "required": [
@@ -17262,6 +17859,12 @@
                       "format": "int64"
                     },
                     "exact": {
+                      "type": "string"
+                    },
+                    "gross_amount": {
+                      "type": "string"
+                    },
+                    "gross_exact": {
                       "type": "string"
                     }
                   },
@@ -18666,6 +19269,28 @@
                     "bridge": {
                       "type": "string"
                     },
+                    "capabilities": {
+                      "type": [
+                        "null",
+                        "object"
+                      ],
+                      "properties": {
+                        "default_tier": {
+                          "type": "string"
+                        },
+                        "input_token_limit": {
+                          "type": "integer",
+                          "format": "int64"
+                        },
+                        "output_token_limit": {
+                          "type": "integer",
+                          "format": "int64"
+                        },
+                        "thinking_supported": {
+                          "type": "boolean"
+                        }
+                      }
+                    },
                     "backends": {
                       "type": [
                         "null",
@@ -18762,6 +19387,9 @@
                             },
                             "on_quota_denied": {
                               "type": "string"
+                            },
+                            "on_rate_limited": {
+                              "type": "string"
                             }
                           },
                           "additionalProperties": false
@@ -18846,28 +19474,6 @@
                         "ttl"
                       ],
                       "additionalProperties": false
-                    },
-                    "capabilities": {
-                      "type": [
-                        "null",
-                        "object"
-                      ],
-                      "properties": {
-                        "default_tier": {
-                          "type": "string"
-                        },
-                        "input_token_limit": {
-                          "type": "integer",
-                          "format": "int64"
-                        },
-                        "output_token_limit": {
-                          "type": "integer",
-                          "format": "int64"
-                        },
-                        "thinking_supported": {
-                          "type": "boolean"
-                        }
-                      }
                     }
                   },
                   "required": [
@@ -23703,6 +24309,42 @@
           },
           "dry_run": {
             "type": "boolean"
+          },
+          "discounts": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "percent_basis_points": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "effective_from": {
+                  "type": "string"
+                },
+                "effective_until": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "note": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "percent_basis_points",
+                "effective_from"
+              ],
+              "additionalProperties": false
+            }
           }
         },
         "title": "PriceCatalogImportRequest",
@@ -25292,6 +25934,19 @@
                         "null",
                         "string"
                       ]
+                    },
+                    "gross_amount": {
+                      "type": "string"
+                    },
+                    "gross_exact": {
+                      "type": "string"
+                    },
+                    "discount_basis_points": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "discount_id": {
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -26484,6 +27139,12 @@
                           },
                           "exact": {
                             "type": "string"
+                          },
+                          "gross_amount": {
+                            "type": "string"
+                          },
+                          "gross_exact": {
+                            "type": "string"
                           }
                         },
                         "required": [
@@ -26756,6 +27417,12 @@
                           "format": "int64"
                         },
                         "exact": {
+                          "type": "string"
+                        },
+                        "gross_amount": {
+                          "type": "string"
+                        },
+                        "gross_exact": {
                           "type": "string"
                         }
                       },
@@ -27064,6 +27731,12 @@
                       "format": "int64"
                     },
                     "exact": {
+                      "type": "string"
+                    },
+                    "gross_amount": {
+                      "type": "string"
+                    },
+                    "gross_exact": {
                       "type": "string"
                     }
                   },
@@ -28454,6 +29127,19 @@
               "null",
               "string"
             ]
+          },
+          "gross_amount": {
+            "type": "string"
+          },
+          "gross_exact": {
+            "type": "string"
+          },
+          "discount_basis_points": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "discount_id": {
+            "type": "string"
           }
         },
         "title": "UsageCost",
@@ -29176,6 +29862,19 @@
                         "null",
                         "string"
                       ]
+                    },
+                    "gross_amount": {
+                      "type": "string"
+                    },
+                    "gross_exact": {
+                      "type": "string"
+                    },
+                    "discount_basis_points": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "discount_id": {
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -30214,6 +30913,19 @@
                   "null",
                   "string"
                 ]
+              },
+              "gross_amount": {
+                "type": "string"
+              },
+              "gross_exact": {
+                "type": "string"
+              },
+              "discount_basis_points": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "discount_id": {
+                "type": "string"
               }
             },
             "required": [
@@ -31239,6 +31951,19 @@
                   "null",
                   "string"
                 ]
+              },
+              "gross_amount": {
+                "type": "string"
+              },
+              "gross_exact": {
+                "type": "string"
+              },
+              "discount_basis_points": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "discount_id": {
+                "type": "string"
               }
             },
             "required": [
@@ -32070,6 +32795,12 @@
                       },
                       "exact": {
                         "type": "string"
+                      },
+                      "gross_amount": {
+                        "type": "string"
+                      },
+                      "gross_exact": {
+                        "type": "string"
                       }
                     },
                     "required": [
@@ -32284,6 +33015,21 @@
             "items": {
               "type": "string"
             }
+          },
+          "licensed_roster_id": {
+            "type": "string"
+          },
+          "licensed_seats_total": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "zero_usage_seats_count": {
+            "type": [
+              "null",
+              "integer"
+            ]
           }
         },
         "title": "UsageSummary",
@@ -35760,6 +36506,23 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 100,
+              "maximum": 1000,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -35920,6 +36683,63 @@
           "go": "DeleteOverrideGroupAdjustment",
           "python": "delete_override_group_adjustment",
           "typescript": "deleteOverrideGroupAdjustment"
+        },
+        "x-aiplex-tenant-scoped": true
+      }
+    },
+    "/api/v1/budgets/override-groups/{group}/adjustments:bulk": {
+      "post": {
+        "description": "Apply up to 25,000 override-group adjustments (replace, idempotent top_up, or delete) in bounded transactional storage chunks.",
+        "operationId": "bulkOverrideGroupAdjustments",
+        "parameters": [
+          {
+            "description": "One path segment; encode once and refuse traversal.",
+            "in": "path",
+            "name": "group",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkBudgetAdjustmentsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkBudgetAdjustmentsReceipt"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "admin",
+        "x-aiplex-clients": {
+          "go": "BulkOverrideGroupAdjustments",
+          "python": "bulk_override_group_adjustments",
+          "typescript": "bulkOverrideGroupAdjustments"
         },
         "x-aiplex-tenant-scoped": true
       }
@@ -36228,6 +37048,23 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 100,
+              "maximum": 1000,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -36473,6 +37310,20 @@
           {
             "in": "query",
             "name": "model",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "include_zero_usage_seats",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "roster_id",
             "schema": {
               "type": "string"
             }
@@ -43289,6 +44140,160 @@
         "x-aiplex-tenant-scoped": true
       }
     },
+    "/api/v1/usage/licensed-roster": {
+      "get": {
+        "description": "List seats in a tenant's imported licensed roster using prefix-scoped cursor pagination.",
+        "operationId": "listLicensedRoster",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "roster_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 100,
+              "maximum": 1000,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LicensedRosterList"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "admin",
+        "x-aiplex-clients": {
+          "go": "ListLicensedRoster",
+          "python": "list_licensed_roster",
+          "typescript": "listLicensedRoster"
+        },
+        "x-aiplex-tenant-scoped": true
+      }
+    },
+    "/api/v1/usage/licensed-roster/{roster_id}": {
+      "delete": {
+        "description": "Delete every seat in the named licensed roster idempotently in bounded chunks.",
+        "operationId": "deleteLicensedRoster",
+        "parameters": [
+          {
+            "description": "One path segment; encode once and refuse traversal.",
+            "in": "path",
+            "name": "roster_id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LicensedRosterDeleteReceipt"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "admin",
+        "x-aiplex-clients": {
+          "go": "DeleteLicensedRoster",
+          "python": "delete_licensed_roster",
+          "typescript": "deleteLicensedRoster"
+        },
+        "x-aiplex-tenant-scoped": true
+      }
+    },
+    "/api/v1/usage/licensed-roster:sync": {
+      "post": {
+        "description": "Import or reconcile up to 25,000 seats in a licensed roster in bounded 250-op chunks.",
+        "operationId": "syncLicensedRoster",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LicensedRosterSyncRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LicensedRosterSyncReceipt"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "admin",
+        "x-aiplex-clients": {
+          "go": "SyncLicensedRoster",
+          "python": "sync_licensed_roster",
+          "typescript": "syncLicensedRoster"
+        },
+        "x-aiplex-tenant-scoped": true
+      }
+    },
     "/api/v1/usage/licensed-seats": {
       "get": {
         "description": "List licensed-seat roster resources used for zero-usage seat export joins.",
@@ -44366,6 +45371,20 @@
             "name": "feedback",
             "schema": {
               "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "include_zero_usage_seats",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "roster_id",
+            "schema": {
+              "type": "string"
             }
           }
         ],

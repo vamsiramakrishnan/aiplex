@@ -93,6 +93,7 @@ describe('operation route conformance', () => {
       putOverrideGroupAdjustment: () => client.putOverrideGroupAdjustment(group, { id: 'a1', target_kind: 'override_group', target_id: group, scope_key: 'user:1', entries: [] }, 3),
       deleteOverrideGroupAdjustment: () => client.deleteOverrideGroupAdjustment(group, adjId, 3),
       createOverrideGroupTopUp: () => client.createOverrideGroupTopUp(group, { scope_key: 'user:1', amount: '10.00' }, 3),
+      bulkOverrideGroupAdjustments: () => client.bulkOverrideGroupAdjustments(group, { mode: 'replace', items: [] }),
       listOverviewAccessPoints: () => client.listOverviewAccessPoints(),
       getOverviewAccessPoint: () => client.getOverviewAccessPoint(id),
       connectAccessPoint: () => client.connectAccessPoint(id),
@@ -110,6 +111,9 @@ describe('operation route conformance', () => {
       explainRequest: () => client.explainRequest(id),
       searchPriceCatalog: () => client.searchPriceCatalog(),
       importPriceCatalog: () => client.importPriceCatalog({ ids: ['openai/gpt-4o'] }),
+      listLicensedRoster: () => client.listLicensedRoster(),
+      syncLicensedRoster: () => client.syncLicensedRoster({ seats: [] }),
+      deleteLicensedRoster: () => client.deleteLicensedRoster(id),
       inspectionCoverage: () => client.inspectionCoverage(),
       previewInspection: () => client.previewInspection({ surface: 'demo' }),
       listAccessPolicies: () => client.listPolicies(),
@@ -253,6 +257,7 @@ describe('operation route conformance', () => {
         .replace('{adj_id}', encodeURIComponent(adjId))
         .replace('{key}', encodeURIComponent(adjId))
         .replace('{clientId}', encodeURIComponent(clientId))
+        .replace('{roster_id}', encodeURIComponent(id))
         .replace(/\/$/, '');
     const seen: string[] = [];
     const withoutMethod: string[] = [];

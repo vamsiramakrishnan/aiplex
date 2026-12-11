@@ -1,0 +1,121 @@
+{
+  "max_tokens": 1024,
+  "messages": [
+    {
+      "content": [
+        {
+          "text": "Inspect alpha",
+          "type": "text"
+        }
+      ],
+      "role": "user"
+    },
+    {
+      "content": [
+        {
+          "signature": "sig-thought",
+          "thinking": "Plan step",
+          "type": "thinking"
+        },
+        {
+          "id": "toolu_1_1",
+          "input": {
+            "id": "alpha"
+          },
+          "name": "lookup",
+          "type": "tool_use"
+        }
+      ],
+      "role": "assistant"
+    },
+    {
+      "content": [
+        {
+          "content": "{\"result\": \"found\"}",
+          "tool_use_id": "toolu_1_1",
+          "type": "tool_result"
+        }
+      ],
+      "role": "user"
+    },
+    {
+      "content": [
+        {
+          "signature": "sig-2",
+          "thinking": "Another thought",
+          "type": "thinking"
+        },
+        {
+          "cache_control": {
+            "type": "ephemeral"
+          },
+          "text": "Alpha is ready.",
+          "type": "text"
+        }
+      ],
+      "role": "assistant"
+    },
+    {
+      "content": [
+        {
+          "text": "Transient reminder: summarize now",
+          "type": "text"
+        }
+      ],
+      "role": "user"
+    }
+  ],
+  "model": "claude-sonnet-4-6",
+  "system": [
+    {
+      "text": "You are an architecture reviewer.",
+      "type": "text"
+    },
+    {
+      "cache_control": {
+        "type": "ephemeral"
+      },
+      "text": "Follow workspace rules.",
+      "type": "text"
+    },
+    {
+      "text": "<system-reminder>turn=42</system-reminder>",
+      "type": "text"
+    }
+  ],
+  "tools": [
+    {
+      "description": "Lookup symbol",
+      "input_schema": {
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "name": "lookup"
+    },
+    {
+      "cache_control": {
+        "type": "ephemeral"
+      },
+      "description": "Check weather",
+      "input_schema": {
+        "properties": {
+          "city": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "city"
+        ],
+        "type": "object"
+      },
+      "name": "weather"
+    }
+  ]
+}

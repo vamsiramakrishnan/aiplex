@@ -110,9 +110,11 @@ var routeRules = func() []api.RouteRule {
 		tenantRule(post, "/api/v1/budgets/{id}/adjustments:bulk", api.RouteAdmin),
 		tenantRule([]string{http.MethodDelete}, "/api/v1/budgets/{id}/adjustments/{adj_id}", api.RouteAdmin),
 		tenantRule([]string{http.MethodDelete}, "/api/v1/budgets/{id}/adjustments/{adj_prefix}/{adj_digest}", api.RouteAdmin),
+		tenantRule(post, "/api/v1/budgets/{id}/adjustments:bulk", api.RouteAdmin),
 		tenantRule(post, "/api/v1/budgets/{id}/top-ups", api.RouteAdmin),
 		tenantRule(get, "/api/v1/budgets/override-groups/{group}/adjustments", api.RouteOperator),
 		tenantRule([]string{http.MethodPut}, "/api/v1/budgets/override-groups/{group}/adjustments", api.RouteAdmin),
+		tenantRule(post, "/api/v1/budgets/override-groups/{group}/adjustments:bulk", api.RouteAdmin),
 		tenantRule([]string{http.MethodDelete}, "/api/v1/budgets/override-groups/{group}/adjustments/{adj_id}", api.RouteAdmin),
 		tenantRule([]string{http.MethodDelete}, "/api/v1/budgets/override-groups/{group}/adjustments/{adj_prefix}/{adj_digest}", api.RouteAdmin),
 		tenantRule(post, "/api/v1/budgets/override-groups/{group}/top-ups", api.RouteAdmin),
@@ -163,6 +165,9 @@ var routeRules = func() []api.RouteRule {
 		tenantRule(get, "/api/v1/marketplace/analytics", api.RouteOperator),
 		// Back-estimation rewrites unknown costs in the ledger: admins only.
 		tenantRule(post, "/api/v1/usage/backfill", api.RouteAdmin),
+		tenantRule(get, "/api/v1/usage/licensed-roster", api.RouteAdmin),
+		tenantRule(post, "/api/v1/usage/licensed-roster:sync", api.RouteAdmin),
+		tenantRule([]string{http.MethodDelete}, "/api/v1/usage/licensed-roster/{roster_id}", api.RouteAdmin),
 		tenantRule(get, "/api/v1/usage/config", api.RouteAuthenticated),
 		// Feedback: the record's own principal or actor, or an operator (the
 		// handler checks which; an invisible record answers as missing).

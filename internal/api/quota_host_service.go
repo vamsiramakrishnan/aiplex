@@ -23,6 +23,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/budgets"
 	"github.com/vamsiramakrishnan/aiplex/pkg/contracts"
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
+	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/tenants"
 )
@@ -915,4 +916,66 @@ func parentQuotaAttemptsFrom(ctx context.Context) []string {
 		return nil
 	}
 	return append([]string(nil), v...)
+}
+
+func anthropicMessagesOperationID(s modelapi.Surface, stream bool) string {
+	hasOp := func(id string) bool {
+		for _, op := range s.Operations {
+			if op.ID == id {
+				return true
+			}
+		}
+		return false
+	}
+	if s.Provider != nil {
+		switch s.Provider.ID {
+		case modelapi.ProviderAzureOpenAI:
+			return modelapi.AzureAnthropicMessagesOperation
+		case modelapi.ProviderBedrock:
+			if s.BedrockMantle() || hasOp(modelapi.BedrockMantleMessagesOperation) {
+				return modelapi.BedrockMantleMessagesOperation
+			}
+			if stream && hasOp("bedrock.invoke-stream") {
+				return "bedrock.invoke-stream"
+			}
+			return "bedrock.invoke"
+		case modelapi.ProviderAnthropic:
+			return "anthropic.messages"
+		}
+	}
+	if stream && hasOp("models.streamRawPredict") {
+		return "models.streamRawPredict"
+	}
+	if !stream && hasOp("models.rawPredict") {
+		return "models.rawPredict"
+	}
+	if hasOp("anthropic.messages") {
+		return "anthropic.messages"
+	}
+	if hasOp("models.rawPredict") {
+		return "models.rawPredict"
+	}
+	return "anthropic.messages"
+}
+
+func (h *QuotaHost) allowsAnthropicCacheControl(tenant string, surface modelapi.Surface, nativeModel string, stream bool) bool {
+	if h == nil {
+		return true
+	}
+	opID := anthropicMessagesOperationID(surface, stream)
+	binding, ok := h.bindings[quotaBindingKey(tenant, "llmplex", surface.ID, opID, nativeModel)]
+	if !ok && nativeModel != "" {
+		binding, ok = h.bindings[quotaBindingKey(tenant, "llmplex", surface.ID, opID, "")]
+	}
+	if !ok {
+		return true
+	}
+	if !quotaStrictProfile(binding.Profile) {
+		return true
+	}
+	if binding.Profile == quotaProfileAnthropic || binding.Profile == quotaProfileAnthropicAgentic {
+		writes, valid := quotaBindingCacheWrites(binding)
+		return valid && len(writes) > 0
+	}
+	return true
 }

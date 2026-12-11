@@ -73,6 +73,7 @@ model "gpt" backend 2 (emb/m) serves openai-embeddings, but backend 1 (a/m) serv
 | `fallback.disabled` | false | Only the first chosen backend is tried. |
 | `fallback.on` | `connect_error, rate_limited, overloaded, unavailable, capacity_refused` | Outcome classes that move to the next backend. May add the opt-in retry classes. |
 | `fallback.on_quota_denied` | `fail` | `next_backend` lets a QuotaPlex denial on one backend fall through to the next (below). |
+| `fallback.on_rate_limited` | unset (follows `fallback.on`) | `fail` refuses upstream HTTP 429 instead of failing over (conflicts if `fallback.on` includes `rate_limited`); `next_backend` enables spillover failover across backends. |
 | `breaker.failure_threshold`, `breaker.open_ms` | 5, 30000 | Consecutive failures that open a backend's breaker, and how long it stays open before one probe. `breaker.disabled: true` turns it off. |
 | `lowest_cost.input_weight`, `lowest_cost.output_weight` | 3, 1 | Weighting of input and output token rates. |
 | `lowest_cost.require_price` | false | Exclude backends whose price is unknown instead of trying them last. |

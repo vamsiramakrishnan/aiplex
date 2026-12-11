@@ -17,6 +17,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/pkg/endpointpolicy"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
+	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/routing"
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
@@ -505,5 +506,200 @@ func TestRoutedModelRefusalsKeepTheCallersProtocol(t *testing.T) {
 	}
 	if got := outcomes(f.records()[0]); got != "a:refused" {
 		t.Fatalf("attempts %s", got)
+	}
+}
+
+func TestRoutedModelQuotaDeniedAndRateLimitedFailover(t *testing.T) {
+	t.Run("on_rate_limited next_backend spills over HTTP 429 and fail suppresses default failover", func(t *testing.T) {
+		f := newRouteFixture(t)
+		f.a.Name = "a"
+
+		// Explicit OnRateLimited=next_backend fails over HTTP 429 even when Fallback.On omits rate_limited.
+		f.model(AccessPointModel{
+			Name:     "m",
+			Backends: backends("a/m-fault-s429-ra9", "b/m-b"),
+			Routing: &routing.Routing{
+				Retry:    &routing.Retry{MaxAttempts: 1},
+				Fallback: &routing.Fallback{On: []string{routing.OutcomeUnavailable}, OnRateLimited: routing.RateLimitedNextBackend},
+			},
+		})
+		w := f.chat(hello)
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "[b]") {
+			t.Fatalf("expected HTTP 429 spillover to b, got %d %s", w.Code, w.Body.String())
+		}
+		recs := f.records()
+		if got := outcomes(recs[len(recs)-1]); got != "a:rate_limited,b:ok" {
+			t.Fatalf("expected a:rate_limited,b:ok attempts, got %s", got)
+		}
+
+		// Explicit OnRateLimited=fail overrides DefaultFallbackOn and stops on HTTP 429.
+		bBefore := len(f.b.Requests())
+		f.model(AccessPointModel{
+			Name:     "m",
+			Backends: backends("a/m-fault-s429-ra9", "b/m-b"),
+			Routing: &routing.Routing{
+				Retry:    &routing.Retry{MaxAttempts: 1},
+				Fallback: &routing.Fallback{OnRateLimited: routing.RateLimitedFail},
+			},
+		})
+		w2 := f.chat(hello)
+		if w2.Code != http.StatusTooManyRequests || len(f.b.Requests()) != bBefore {
+			t.Fatalf("expected 429 final failure without hitting b, got %d b_delta=%d body=%s", w2.Code, len(f.b.Requests())-bBefore, w2.Body.String())
+		}
+	})
+
+	t.Run("local QuotaPlex OutcomeQuotaDenied fails over only when on_quota_denied=next_backend", func(t *testing.T) {
+		f := newRouteFixture(t)
+		f.a.Name = "a"
+		now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+		clock := func() time.Time { return now }
+		f.h.clock = clock
+		f.h.authorizationClock = clock
+		alice := apUser("alice", "devs")
+		alice.VerifiedEvidence = &models.IdentityEvidence{
+			Issuer: apIssuer, PoolID: "people", Subject: "alice",
+			IssuedAt: now.Add(-time.Minute), ExpiresAt: now.Add(time.Hour),
+			LifetimeValid: true, GroupsPresent: true, GroupsValid: true, Groups: []string{"devs"},
+		}
+		f.as(alice, "llm:surface:a:*", "llm:surface:b:*", "llm:model:*")
+		f.h.ResolveAccess = func(context.Context, *models.WIFIdentity) (*models.ResolvedAccess, error) {
+			return &models.ResolvedAccess{Identity: *alice, Scopes: f.scopes, Roles: []models.IAMRole{models.RoleAdmin}}, nil
+		}
+
+		qPolicy := quotaplex.Policy{
+			Version:     quotaplex.Version,
+			TenantID:    "tenant",
+			ID:          "p-failover",
+			Revision:    1,
+			EffectiveAt: now.Add(-time.Hour),
+			Meters: map[string]quotaplex.Meter{
+				"requests": {ID: "requests", Unit: "requests"},
+			},
+			Accounts: []quotaplex.Account{{ID: "corp", TenantWide: true}},
+			Budgets: []quotaplex.BudgetRule{
+				{
+					ID:      "limit-a",
+					Scope:   quotaplex.Scope{Kind: "tenant"},
+					Match:   quotaplex.Match{Plane: "llmplex", ResourceID: "a"},
+					MeterID: "requests",
+					Period:  quotaplex.Period{Kind: "fixed", Start: now.Add(-time.Hour), End: now.Add(time.Hour)},
+					Limit:   1,
+				},
+				{
+					ID:      "limit-b",
+					Scope:   quotaplex.Scope{Kind: "tenant"},
+					Match:   quotaplex.Match{Plane: "llmplex", ResourceID: "b"},
+					MeterID: "requests",
+					Period:  quotaplex.Period{Kind: "fixed", Start: now.Add(-time.Hour), End: now.Add(time.Hour)},
+					Limit:   10,
+				},
+			},
+			Concurrency: []quotaplex.ConcurrencyRule{{ID: "c1", Scope: quotaplex.Scope{Kind: "tenant"}, Limit: 4}},
+		}
+		qHost, err := NewQuotaHost(context.Background(), QuotaHostConfig{
+			Tenants: []QuotaTenantConfig{{Policy: qPolicy, Activate: true}},
+			Bindings: []QuotaBinding{
+				{ID: "ba", TenantID: "tenant", Plane: "llmplex", ResourceID: "a", OperationID: "compat.chat-completions", Provider: modelapi.ProviderOpenAICompatible, Model: "m", ModelVersion: "m", Profile: quotaProfileRequests, FundingAccountID: "corp", Meters: map[string]string{"requests": "requests"}},
+				{ID: "bb", TenantID: "tenant", Plane: "llmplex", ResourceID: "b", OperationID: "compat.chat-completions", Provider: modelapi.ProviderOpenAICompatible, Model: "m-b", ModelVersion: "m-b", Profile: quotaProfileRequests, FundingAccountID: "corp", Meters: map[string]string{"requests": "requests"}},
+			},
+		}, quotaplex.NewMemoryStore(), clock, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.h.Quota = qHost
+
+		// First call succeeds on backend a and consumes its 1-request limit.
+		f.model(AccessPointModel{
+			Name:     "m",
+			Backends: backends("a/m", "b/m-b"),
+			Routing: &routing.Routing{
+				Retry:    &routing.Retry{MaxAttempts: 1},
+				Fallback: &routing.Fallback{OnQuotaDenied: routing.QuotaDeniedFail},
+			},
+		})
+		if w1 := f.chat(hello); w1.Code != http.StatusOK || !strings.Contains(w1.Body.String(), "[a]") {
+			t.Fatalf("call 1 want 200 [a], got %d %s", w1.Code, w1.Body.String())
+		}
+		// Second call with QuotaDeniedFail must stop with 429 and not touch b.
+		if w2 := f.chat(hello); w2.Code != http.StatusTooManyRequests || len(f.b.Requests()) != 0 {
+			t.Fatalf("call 2 with QuotaDeniedFail want 429 without hitting b, got %d b=%d body=%s", w2.Code, len(f.b.Requests()), w2.Body.String())
+		}
+
+		// Switching on_quota_denied to next_backend spills over locally denied request to backend b.
+		f.model(AccessPointModel{
+			Name:     "m",
+			Backends: backends("a/m", "b/m-b"),
+			Routing: &routing.Routing{
+				Retry:    &routing.Retry{MaxAttempts: 1},
+				Fallback: &routing.Fallback{OnQuotaDenied: routing.QuotaDeniedNextBackend},
+			},
+		})
+		w3 := f.chat(hello)
+		if w3.Code != http.StatusOK || !strings.Contains(w3.Body.String(), "[b]") {
+			t.Fatalf("call 3 with QuotaDeniedNextBackend want 200 [b], got %d %s", w3.Code, w3.Body.String())
+		}
+		recs := f.records()
+		if got := outcomes(recs[len(recs)-1]); got != "a:quota_denied,b:ok" {
+			t.Fatalf("expected a:quota_denied,b:ok attempts, got %s", got)
+		}
+	})
+}
+
+func TestRoutedBAICWithOverageRecordsUnknownBillingTier(t *testing.T) {
+	f := newRouteFixture(t)
+	baicUp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":5,"totalTokenCount":15}}`))
+	}))
+	defer baicUp.Close()
+
+	t.Setenv("BAIC_TEST_TOKEN", "host-secret")
+	allowed := []string{baicUp.URL, f.aURL}
+	rt, err := connections.New(connections.Config{
+		Network:    endpointpolicy.Config{AllowedOrigins: allowed, AllowLoopback: true, Timeout: 3 * time.Second},
+		Identities: []connections.Identity{{ID: "host", TenantID: "tenant", Type: "bearer-env", TokenEnv: "BAIC_TEST_TOKEN", AllowedOrigins: allowed}},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.h.Runtime = rt
+	installProviderCredentials(t, f.h)
+
+	baicOps, err := modelapi.SelectOperations(modelapi.BusinessAICodeGenerateOperation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baicConn := ModelConnection{
+		Surface: modelapi.Surface{
+			ID:         "baic-overage",
+			Protocol:   modelapi.ProtocolBusinessAICode,
+			Origin:     baicUp.URL,
+			APIVersion: "v1beta",
+			Project:    "ge-prod",
+			Location:   "global",
+			Models:     []string{"gemini-2.5-pro"},
+			Operations: baicOps,
+			BusinessAICode: &modelapi.BusinessAICodeConfig{
+				UserTier:     "gcp-ge-plus-tier",
+				AllowOverage: true,
+				BillingMode:  modelapi.BusinessAICodeBillingModeIncludedPool,
+			},
+		},
+		IdentityRef: "host",
+	}
+	putProviderSurface(t, f.store, baicConn)
+	f.as(apUser("alice"), "llm:surface:baic-overage:*", "llm:model:*")
+	f.model(AccessPointModel{Name: "gemini-2.5-pro", SurfaceRef: "baic-overage", NativeModel: "gemini-2.5-pro"})
+
+	req := httptest.NewRequest(http.MethodPost, "/ap/r/v1beta/projects/ge-prod/locations/global:generateContent", strings.NewReader(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"aicode":{"experience":"gemini-2.5-pro"}}`))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	f.router.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("BAIC call failed: %d %s", w.Code, w.Body.String())
+	}
+	recs := f.records()
+	if len(recs) == 0 || recs[len(recs)-1].BillingTier != modelapi.BillingTierUnknown {
+		t.Fatalf("expected billing_tier=%q on overage BAIC ledger record, got %+v", modelapi.BillingTierUnknown, recs)
 	}
 }

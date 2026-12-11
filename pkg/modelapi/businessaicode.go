@@ -66,6 +66,14 @@ const (
 	UserAgentPolicyDefault          = "default"
 	UserAgentPolicyOverride         = "override"
 	UserAgentPolicyRequireSubstring = "require_substring"
+
+	BusinessAICodeBillingModeIncludedPool = "included_pool"
+	BusinessAICodeBillingModePayGo        = "paygo"
+	BusinessAICodeBillingModeMixed        = "mixed"
+
+	BillingTierIncludedPool = "included_pool"
+	BillingTierPayGo        = "paygo"
+	BillingTierUnknown      = "unknown"
 )
 
 var businessAICodeTierPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
@@ -94,6 +102,13 @@ type BusinessAICodeConfig struct {
 	// RequiredUserAgentSubstring names a substring an incoming User-Agent must
 	// carry before it is preserved under "default" or "require_substring".
 	RequiredUserAgentSubstring string `json:"required_user_agent_substring,omitempty"`
+	// AllowOverage indicates pooled requests may spill into PAYG billing
+	// silently without HTTP 429; ResolvedBillingTier treats any BAIC surface
+	// with overage enabled as "unknown".
+	AllowOverage bool `json:"allow_overage,omitempty"`
+	// BillingMode declares the operator's commercial configuration on this BAIC
+	// surface: "", "included_pool", "paygo", or "mixed".
+	BillingMode string `json:"billing_mode,omitempty"`
 }
 
 func cloneBusinessAICode(in *BusinessAICodeConfig) *BusinessAICodeConfig {
@@ -141,6 +156,61 @@ func validJSONArrayField(raw json.RawMessage) bool {
 // IsBusinessAICode reports whether s is a Google Cloud Business AI Code surface.
 func (s Surface) IsBusinessAICode() bool {
 	return s.Protocol == ProtocolBusinessAICode || s.BusinessAICode != nil
+}
+
+func is1PGoogleModel(m string) bool {
+	lower := strings.ToLower(strings.TrimSpace(m))
+	lower = strings.TrimPrefix(lower, "models/")
+	if strings.HasPrefix(lower, "publishers/") {
+		return strings.HasPrefix(lower, "publishers/google/")
+	}
+	for _, prefix := range []string{"gemini", "gemma", "imagen", "veo", "text-embedding", "embedding", "learnlm"} {
+		if lower == prefix || strings.HasPrefix(lower, prefix+"-") {
+			return true
+		}
+	}
+	return false
+}
+
+// HasMixedModelFamilies reports whether s mixes 1P Google models and 3P/other
+// models on one surface (where billing attribution is inherently unknown).
+func (s Surface) HasMixedModelFamilies() bool {
+	var has1P, hasOther bool
+	for _, m := range s.Models {
+		if strings.TrimSpace(m) == "" {
+			continue
+		}
+		if is1PGoogleModel(m) {
+			has1P = true
+		} else {
+			hasOther = true
+		}
+		if has1P && hasOther {
+			return true
+		}
+	}
+	return false
+}
+
+// ResolvedBillingTier returns the static billing tier attributable to s:
+// "" on non-BAIC surfaces; otherwise "included_pool" or "paygo" only when
+// BillingMode explicitly pins it, AllowOverage is false, Models is non-empty,
+// and model families are not mixed; otherwise "unknown".
+func (s Surface) ResolvedBillingTier() string {
+	if !s.IsBusinessAICode() {
+		return ""
+	}
+	if s.BusinessAICode == nil || s.BusinessAICode.AllowOverage || len(s.Models) == 0 || s.HasMixedModelFamilies() {
+		return BillingTierUnknown
+	}
+	switch s.BusinessAICode.BillingMode {
+	case BusinessAICodeBillingModeIncludedPool:
+		return BillingTierIncludedPool
+	case BusinessAICodeBillingModePayGo:
+		return BillingTierPayGo
+	default:
+		return BillingTierUnknown
+	}
 }
 
 // BusinessAICodeHost returns the canonical Google Cloud hostname for a
@@ -282,6 +352,11 @@ func (s Surface) validateBusinessAICode() error {
 			}
 		default:
 			return fmt.Errorf("unsupported business_ai_code user_agent_policy %q", s.BusinessAICode.UserAgentPolicy)
+		}
+		switch s.BusinessAICode.BillingMode {
+		case "", BusinessAICodeBillingModeIncludedPool, BusinessAICodeBillingModePayGo, BusinessAICodeBillingModeMixed:
+		default:
+			return fmt.Errorf("unsupported business_ai_code billing_mode %q", s.BusinessAICode.BillingMode)
 		}
 	}
 	if len(s.Operations) == 0 {

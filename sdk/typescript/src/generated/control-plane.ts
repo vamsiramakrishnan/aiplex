@@ -533,6 +533,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/budgets/override-groups/{group}/adjustments:bulk": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Apply up to 25,000 override-group adjustments (replace, idempotent top_up, or delete) in bounded transactional storage chunks. */
+        post: operations["bulkOverrideGroupAdjustments"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/budgets/override-groups/{group}/top-ups": {
         parameters: {
             query?: never;
@@ -2068,6 +2085,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/usage/licensed-roster": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description List seats in a tenant's imported licensed roster using prefix-scoped cursor pagination. */
+        get: operations["listLicensedRoster"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/usage/licensed-roster/{roster_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** @description Delete every seat in the named licensed roster idempotently in bounded chunks. */
+        delete: operations["deleteLicensedRoster"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/usage/licensed-roster:sync": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Import or reconcile up to 25,000 seats in a licensed roster in bounded 250-op chunks. */
+        post: operations["syncLicensedRoster"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/usage/licensed-seats": {
         parameters: {
             query?: never;
@@ -2287,6 +2355,14 @@ export interface components {
                 surface_ref?: string;
                 native_model?: string;
                 bridge?: string;
+                capabilities?: null | {
+                    default_tier?: string;
+                    /** Format: int64 */
+                    input_token_limit?: number;
+                    /** Format: int64 */
+                    output_token_limit?: number;
+                    thinking_supported?: boolean;
+                };
                 backends?: null | {
                     surface_ref: string;
                     native_model: string;
@@ -2310,6 +2386,7 @@ export interface components {
                         disabled?: boolean;
                         on?: null | string[];
                         on_quota_denied?: string;
+                        on_rate_limited?: string;
                     };
                     breaker?: null | {
                         disabled?: boolean;
@@ -2334,14 +2411,6 @@ export interface components {
                     scope?: string;
                     /** Format: int64 */
                     max_entry_bytes?: number;
-                };
-                capabilities?: null | {
-                    default_tier?: string;
-                    /** Format: int64 */
-                    input_token_limit?: number;
-                    /** Format: int64 */
-                    output_token_limit?: number;
-                    thinking_supported?: boolean;
                 };
             }[];
             tools?: null | {
@@ -2437,6 +2506,14 @@ export interface components {
             surface_ref?: string;
             native_model?: string;
             bridge?: string;
+            capabilities?: null | {
+                default_tier?: string;
+                /** Format: int64 */
+                input_token_limit?: number;
+                /** Format: int64 */
+                output_token_limit?: number;
+                thinking_supported?: boolean;
+            };
             backends?: null | {
                 surface_ref: string;
                 native_model: string;
@@ -2460,6 +2537,7 @@ export interface components {
                     disabled?: boolean;
                     on?: null | string[];
                     on_quota_denied?: string;
+                    on_rate_limited?: string;
                 };
                 breaker?: null | {
                     disabled?: boolean;
@@ -2484,14 +2562,6 @@ export interface components {
                 scope?: string;
                 /** Format: int64 */
                 max_entry_bytes?: number;
-            };
-            capabilities?: null | {
-                default_tier?: string;
-                /** Format: int64 */
-                input_token_limit?: number;
-                /** Format: int64 */
-                output_token_limit?: number;
-                thinking_supported?: boolean;
             };
         };
         /** @description Continue while next_cursor is present, including an empty records page. scanned counts backend work, not total matches. */
@@ -2540,6 +2610,14 @@ export interface components {
                     surface_ref?: string;
                     native_model?: string;
                     bridge?: string;
+                    capabilities?: null | {
+                        default_tier?: string;
+                        /** Format: int64 */
+                        input_token_limit?: number;
+                        /** Format: int64 */
+                        output_token_limit?: number;
+                        thinking_supported?: boolean;
+                    };
                     backends?: null | {
                         surface_ref: string;
                         native_model: string;
@@ -2563,6 +2641,7 @@ export interface components {
                             disabled?: boolean;
                             on?: null | string[];
                             on_quota_denied?: string;
+                            on_rate_limited?: string;
                         };
                         breaker?: null | {
                             disabled?: boolean;
@@ -2587,14 +2666,6 @@ export interface components {
                         scope?: string;
                         /** Format: int64 */
                         max_entry_bytes?: number;
-                    };
-                    capabilities?: null | {
-                        default_tier?: string;
-                        /** Format: int64 */
-                        input_token_limit?: number;
-                        /** Format: int64 */
-                        output_token_limit?: number;
-                        thinking_supported?: boolean;
                     };
                 }[];
                 tools?: null | {
@@ -4075,7 +4146,13 @@ export interface components {
                 created_at?: string;
             }[];
         };
-        BudgetAdjustmentList: components["schemas"]["BudgetAdjustmentRecord"][] | null;
+        BudgetAdjustmentList: (components["schemas"]["BudgetAdjustmentRecord"][] | null) | components["schemas"]["BudgetAdjustmentPage"];
+        /** @description Continue while next_cursor is present, including an empty records page. scanned counts backend work, not total matches. */
+        BudgetAdjustmentPage: {
+            next_cursor?: string;
+            records: components["schemas"]["BudgetAdjustmentRecord"][] | null;
+            scanned?: number;
+        };
         /** BudgetAdjustmentRecord */
         BudgetAdjustmentRecord: {
             id: string;
@@ -4391,10 +4468,10 @@ export interface components {
             parent?: string;
             unit: string;
             currency?: string;
-            limit: string;
-            spent: string;
-            reserved: string;
-            remaining: string;
+            limit?: string;
+            spent?: string;
+            reserved?: string;
+            remaining?: string;
             over_limit?: boolean;
             window: {
                 start: string;
@@ -4454,9 +4531,22 @@ export interface components {
                     /** Format: int64 */
                     records: number;
                     exact?: string;
+                    gross_amount?: string;
+                    gross_exact?: string;
                 }[];
                 /** Format: int64 */
                 unknown_cost_records: number;
+            }[];
+            licensed_roster_id?: string;
+            licensed_seats_total?: null | number;
+            zero_usage_seats_total?: null | number;
+            zero_usage_seats_truncated?: boolean;
+            zero_usage_seats?: null | {
+                principal_id: string;
+                display_name?: string;
+                email?: string;
+                department?: string;
+                tier?: string;
             }[];
             notes?: null | string[];
         };
@@ -4525,6 +4615,53 @@ export interface components {
                 error?: string;
                 /** Format: uint64 */
                 revision?: number;
+            }[];
+        };
+        /** BulkBudgetAdjustmentsReceipt */
+        BulkBudgetAdjustmentsReceipt: {
+            batch_id?: string;
+            target_kind: string;
+            target_id: string;
+            mode: string;
+            total: number;
+            applied: number;
+            skipped_idempotent: number;
+            skipped_missing: number;
+            chunks: number;
+            chunk_size: number;
+        };
+        /** BulkBudgetAdjustmentsRequest */
+        BulkBudgetAdjustmentsRequest: {
+            batch_id?: string;
+            mode: string;
+            items: null | {
+                scope_key: string;
+                principal_id?: string;
+                entries?: null | {
+                    id: string;
+                    mode: string;
+                    unit: string;
+                    currency?: string;
+                    amount: string;
+                    window_id?: string;
+                    model?: string;
+                    window_start?: null | string;
+                    expires_at?: null | string;
+                    reason?: string;
+                    granted_by?: string;
+                    created_at?: string;
+                }[];
+                entry_id?: string;
+                amount?: string;
+                unit?: string;
+                currency?: string;
+                model?: string;
+                window_id?: string;
+                window_start?: null | string;
+                expires_at?: null | string;
+                /** Format: int64 */
+                expires_in_seconds?: number;
+                reason?: string;
             }[];
         };
         /** BulkLicensedSeatsRequest */
@@ -4734,6 +4871,8 @@ export interface components {
                         /** Format: int64 */
                         records: number;
                         exact?: string;
+                        gross_amount?: string;
+                        gross_exact?: string;
                     }[];
                 };
             };
@@ -4759,6 +4898,8 @@ export interface components {
                 /** Format: int64 */
                 records: number;
                 exact?: string;
+                gross_amount?: string;
+                gross_exact?: string;
             }[];
             /** Format: int64 */
             daily_tokens: null | number;
@@ -5060,6 +5201,11 @@ export interface components {
                 exact?: string;
                 price_id?: string;
                 backfilled_at?: null | string;
+                gross_amount?: string;
+                gross_exact?: string;
+                /** Format: int64 */
+                discount_basis_points?: number;
+                discount_id?: string;
             };
             compacted: boolean;
             compacted_at?: null | string;
@@ -5641,6 +5787,71 @@ export interface components {
             not_before: string;
             scope: string;
         };
+        /** LicensedRosterDeleteReceipt */
+        LicensedRosterDeleteReceipt: {
+            roster_id: string;
+            deleted: number;
+            chunks: number;
+        };
+        /** LicensedRosterList */
+        LicensedRosterList: {
+            roster_id: string;
+            items: null | {
+                roster_id: string;
+                principal_id: string;
+                display_name?: string;
+                email?: string;
+                department?: string;
+                tier?: string;
+                status?: string;
+                effective_from?: null | string;
+                effective_until?: null | string;
+                updated_at?: string;
+            }[];
+            next_cursor?: string;
+            total_returned: number;
+        };
+        /** LicensedRosterSeat */
+        LicensedRosterSeat: {
+            roster_id: string;
+            principal_id: string;
+            display_name?: string;
+            email?: string;
+            department?: string;
+            tier?: string;
+            status?: string;
+            effective_from?: null | string;
+            effective_until?: null | string;
+            updated_at?: string;
+        };
+        /** LicensedRosterSyncReceipt */
+        LicensedRosterSyncReceipt: {
+            roster_id: string;
+            mode: string;
+            received: number;
+            upserted: number;
+            deleted: number;
+            active_seats: number;
+            chunks: number;
+            chunk_size: number;
+        };
+        /** LicensedRosterSyncRequest */
+        LicensedRosterSyncRequest: {
+            roster_id?: string;
+            mode?: string;
+            seats: null | {
+                roster_id: string;
+                principal_id: string;
+                display_name?: string;
+                email?: string;
+                department?: string;
+                tier?: string;
+                status?: string;
+                effective_from?: null | string;
+                effective_until?: null | string;
+                updated_at?: string;
+            }[];
+        };
         /** LicensedSeat */
         LicensedSeat: {
             principal_id: string;
@@ -5755,6 +5966,8 @@ export interface components {
             group?: string;
             group_source?: string;
             allowed_models?: null | string[];
+            model_discovery?: string;
+            pinned_client_models?: null | string[];
             token_proxy_addr?: string;
             guardrails: {
                 disable_bypass_permissions: boolean;
@@ -5805,6 +6018,8 @@ export interface components {
                     /** Format: int64 */
                     records: number;
                     exact?: string;
+                    gross_amount?: string;
+                    gross_exact?: string;
                 }[];
                 /** Format: int64 */
                 unknown_cost_count: number;
@@ -5858,6 +6073,8 @@ export interface components {
                         /** Format: int64 */
                         records: number;
                         exact?: string;
+                        gross_amount?: string;
+                        gross_exact?: string;
                     }[];
                     /** Format: int64 */
                     managed_unknown_cost_records?: number;
@@ -6040,6 +6257,8 @@ export interface components {
                     /** Format: int64 */
                     records: number;
                     exact?: string;
+                    gross_amount?: string;
+                    gross_exact?: string;
                 }[];
                 /** Format: int64 */
                 unknown_cost_records: number;
@@ -6141,6 +6360,8 @@ export interface components {
                     /** Format: int64 */
                     records: number;
                     exact?: string;
+                    gross_amount?: string;
+                    gross_exact?: string;
                 }[];
                 /** Format: int64 */
                 unknown_cost_records: number;
@@ -6242,6 +6463,8 @@ export interface components {
                     /** Format: int64 */
                     records: number;
                     exact?: string;
+                    gross_amount?: string;
+                    gross_exact?: string;
                 }[];
                 /** Format: int64 */
                 unknown_cost_records: number;
@@ -6343,6 +6566,8 @@ export interface components {
                     /** Format: int64 */
                     records: number;
                     exact?: string;
+                    gross_amount?: string;
+                    gross_exact?: string;
                 }[];
                 /** Format: int64 */
                 unknown_cost_records: number;
@@ -6444,6 +6669,8 @@ export interface components {
                     /** Format: int64 */
                     records: number;
                     exact?: string;
+                    gross_amount?: string;
+                    gross_exact?: string;
                 }[];
                 /** Format: int64 */
                 unknown_cost_records: number;
@@ -6804,6 +7031,14 @@ export interface components {
                     surface_ref?: string;
                     native_model?: string;
                     bridge?: string;
+                    capabilities?: null | {
+                        default_tier?: string;
+                        /** Format: int64 */
+                        input_token_limit?: number;
+                        /** Format: int64 */
+                        output_token_limit?: number;
+                        thinking_supported?: boolean;
+                    };
                     backends?: null | {
                         surface_ref: string;
                         native_model: string;
@@ -6827,6 +7062,7 @@ export interface components {
                             disabled?: boolean;
                             on?: null | string[];
                             on_quota_denied?: string;
+                            on_rate_limited?: string;
                         };
                         breaker?: null | {
                             disabled?: boolean;
@@ -6851,14 +7087,6 @@ export interface components {
                         scope?: string;
                         /** Format: int64 */
                         max_entry_bytes?: number;
-                    };
-                    capabilities?: null | {
-                        default_tier?: string;
-                        /** Format: int64 */
-                        input_token_limit?: number;
-                        /** Format: int64 */
-                        output_token_limit?: number;
-                        thinking_supported?: boolean;
                     };
                 }[];
                 tools?: null | {
@@ -8092,6 +8320,14 @@ export interface components {
             accept_partial?: boolean;
             reasoning_included?: boolean;
             dry_run?: boolean;
+            discounts?: null | {
+                id: string;
+                /** Format: int64 */
+                percent_basis_points: number;
+                effective_from: string;
+                effective_until?: null | string;
+                note?: string;
+            }[];
         };
         /** PriceCatalogImportResponse */
         PriceCatalogImportResponse: {
@@ -8525,6 +8761,11 @@ export interface components {
                     exact?: string;
                     price_id?: string;
                     backfilled_at?: null | string;
+                    gross_amount?: string;
+                    gross_exact?: string;
+                    /** Format: int64 */
+                    discount_basis_points?: number;
+                    discount_id?: string;
                 };
                 compacted: boolean;
                 compacted_at?: null | string;
@@ -8857,6 +9098,8 @@ export interface components {
                         /** Format: int64 */
                         records: number;
                         exact?: string;
+                        gross_amount?: string;
+                        gross_exact?: string;
                     }[];
                 };
             }[];
@@ -8931,6 +9174,8 @@ export interface components {
                         /** Format: int64 */
                         records: number;
                         exact?: string;
+                        gross_amount?: string;
+                        gross_exact?: string;
                     }[];
                 };
             };
@@ -9010,6 +9255,8 @@ export interface components {
                     /** Format: int64 */
                     records: number;
                     exact?: string;
+                    gross_amount?: string;
+                    gross_exact?: string;
                 }[];
             };
         };
@@ -9358,6 +9605,11 @@ export interface components {
             exact?: string;
             price_id?: string;
             backfilled_at?: null | string;
+            gross_amount?: string;
+            gross_exact?: string;
+            /** Format: int64 */
+            discount_basis_points?: number;
+            discount_id?: string;
         };
         /** UsageCounters */
         UsageCounters: {
@@ -9574,6 +9826,11 @@ export interface components {
                     exact?: string;
                     price_id?: string;
                     backfilled_at?: null | string;
+                    gross_amount?: string;
+                    gross_exact?: string;
+                    /** Format: int64 */
+                    discount_basis_points?: number;
+                    discount_id?: string;
                 };
                 provider_limits?: null | {
                     provider: string;
@@ -9853,6 +10110,11 @@ export interface components {
                 exact?: string;
                 price_id?: string;
                 backfilled_at?: null | string;
+                gross_amount?: string;
+                gross_exact?: string;
+                /** Format: int64 */
+                discount_basis_points?: number;
+                discount_id?: string;
             };
             provider_limits?: null | {
                 provider: string;
@@ -10129,6 +10391,11 @@ export interface components {
                 exact?: string;
                 price_id?: string;
                 backfilled_at?: null | string;
+                gross_amount?: string;
+                gross_exact?: string;
+                /** Format: int64 */
+                discount_basis_points?: number;
+                discount_id?: string;
             };
             provider_limits?: null | {
                 provider: string;
@@ -10351,6 +10618,8 @@ export interface components {
                     /** Format: int64 */
                     records: number;
                     exact?: string;
+                    gross_amount?: string;
+                    gross_exact?: string;
                 }[];
                 /** Format: int64 */
                 unknown_cost_records: number;
@@ -10413,6 +10682,9 @@ export interface components {
             /** Format: int64 */
             excluded_correlated_reported?: number;
             notes?: null | string[];
+            licensed_roster_id?: string;
+            licensed_seats_total?: null | number;
+            zero_usage_seats_count?: null | number;
         };
         /** UserIdentityPlan */
         UserIdentityPlan: {
@@ -12031,6 +12303,8 @@ export interface operations {
         parameters: {
             query?: {
                 scope_key?: string;
+                limit?: number;
+                cursor?: string;
             };
             header?: never;
             path: {
@@ -12125,6 +12399,42 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    bulkOverrideGroupAdjustments: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description One path segment; encode once and refuse traversal. */
+                group: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BulkBudgetAdjustmentsRequest"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BulkBudgetAdjustmentsReceipt"];
+                };
             };
             /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
             default: {
@@ -12321,6 +12631,8 @@ export interface operations {
         parameters: {
             query?: {
                 scope_key?: string;
+                limit?: number;
+                cursor?: string;
             };
             header?: never;
             path: {
@@ -12468,6 +12780,8 @@ export interface operations {
             query?: {
                 scope_key?: string;
                 model?: string;
+                include_zero_usage_seats?: boolean;
+                roster_id?: string;
             };
             header?: never;
             path: {
@@ -16408,6 +16722,104 @@ export interface operations {
             };
         };
     };
+    listLicensedRoster: {
+        parameters: {
+            query?: {
+                roster_id?: string;
+                limit?: number;
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LicensedRosterList"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    deleteLicensedRoster: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description One path segment; encode once and refuse traversal. */
+                roster_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LicensedRosterDeleteReceipt"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    syncLicensedRoster: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LicensedRosterSyncRequest"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LicensedRosterSyncReceipt"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
     listLicensedSeats: {
         parameters: {
             query?: {
@@ -16850,6 +17262,8 @@ export interface operations {
                 bucket?: string;
                 merge_sources?: boolean;
                 feedback?: boolean;
+                include_zero_usage_seats?: boolean;
+                roster_id?: string;
             };
             header?: never;
             path?: never;

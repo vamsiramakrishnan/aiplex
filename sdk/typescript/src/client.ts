@@ -130,6 +130,7 @@ import {
   encodeBudgetAdjustmentId,
   parseA2AGatewayRPCResponse,
   parseBudgetAdjustmentList,
+  parseBudgetAdjustmentPage,
   parseBudgetAdjustmentRecord,
   parseDelegation,
   parseDelegationChain,
@@ -236,6 +237,7 @@ import {
   type UsageRecordPage,
   type UsageSummary,
   type Whoami,
+  asObject,
   parseCapabilityList,
   parseAccessPointRecord,
   parseConnectConfig,
@@ -380,6 +382,7 @@ const VALID_GROUP_BY = new Set<string>([
   "client_id",
   "access_point_id",
   "caller_kind",
+  "billing_tier",
   "budget",
   "status",
   "source",
@@ -801,7 +804,12 @@ export class AiplexClient {
    */
   public async getBudgetStatus(
     id: string,
-    options?: { scopeKey?: string; model?: string },
+    options?: {
+      scopeKey?: string;
+      model?: string;
+      includeZeroUsageSeats?: boolean;
+      rosterId?: string;
+    },
   ): Promise<BudgetStatus> {
     validateId(id, "id");
     const model = options?.model?.trim();
@@ -816,10 +824,19 @@ export class AiplexClient {
         }
       }
     }
+    const rosterId = options?.rosterId?.trim();
+    if (rosterId !== undefined && rosterId !== "") {
+      if (!options?.includeZeroUsageSeats) {
+        throw new TypeError("rosterId applies only when includeZeroUsageSeats is true");
+      }
+      validateId(rosterId, "rosterId");
+    }
     const data = await this.#request("GET", `/api/v1/budgets/${encodeResourceId(id)}/status`, {
       query: queryParams({
         scope_key: options?.scopeKey,
         model: model || undefined,
+        include_zero_usage_seats: options?.includeZeroUsageSeats ? "true" : undefined,
+        roster_id: options?.includeZeroUsageSeats && rosterId ? rosterId : undefined,
       }),
     });
     return parseBudgetStatus(data);
@@ -1154,6 +1171,10 @@ export class AiplexClient {
       mergeSources?: boolean;
       /** Add latest-feedback totals to every group. */
       feedback?: boolean;
+      /** Left-join an imported licensed roster to emit zero-usage member groups. */
+      includeZeroUsageSeats?: boolean;
+      /** Override which imported licensed roster ID to join. */
+      rosterId?: string;
     },
   ): Promise<UsageSummary> {
     const query = new URLSearchParams();
@@ -1195,6 +1216,19 @@ export class AiplexClient {
     }
     if (options?.feedback) {
       query.set("feedback", "true");
+    }
+    const rosterId = options?.rosterId?.trim();
+    if (rosterId !== undefined && rosterId !== "") {
+      if (!options?.includeZeroUsageSeats) {
+        throw new TypeError("rosterId applies only when includeZeroUsageSeats is true");
+      }
+      validateId(rosterId, "rosterId");
+    }
+    if (options?.includeZeroUsageSeats) {
+      query.set("include_zero_usage_seats", "true");
+      if (rosterId) {
+        query.set("roster_id", rosterId);
+      }
     }
 
     const data = await this.#request("GET", "/api/v1/usage/summary", { query });
@@ -2372,6 +2406,21 @@ export class AiplexClient {
     return parseBudgetAdjustmentList(data);
   }
 
+  public async listBudgetAdjustmentsPage(
+    budgetId: string,
+    limit = 100,
+    cursor?: string,
+  ): Promise<ResourcePage<BudgetAdjustmentRecord>> {
+    validateId(budgetId, "budgetId");
+    validateLimit(limit);
+    const data = await this.#request(
+      "GET",
+      `/api/v1/budgets/${encodeResourceId(budgetId)}/adjustments`,
+      { query: queryParams({ limit, cursor }) },
+    );
+    return parseBudgetAdjustmentPage(data);
+  }
+
   public async getBudgetAdjustment(
     budgetId: string,
     scopeKey: string,
@@ -2462,6 +2511,21 @@ export class AiplexClient {
     return parseBudgetAdjustmentList(data);
   }
 
+  public async listOverrideGroupAdjustmentsPage(
+    group: string,
+    limit = 100,
+    cursor?: string,
+  ): Promise<ResourcePage<BudgetAdjustmentRecord>> {
+    validateId(group, "group");
+    validateLimit(limit);
+    const data = await this.#request(
+      "GET",
+      `/api/v1/budgets/override-groups/${encodeResourceId(group)}/adjustments`,
+      { query: queryParams({ limit, cursor }) },
+    );
+    return parseBudgetAdjustmentPage(data);
+  }
+
   public async getOverrideGroupAdjustment(
     group: string,
     scopeKey: string,
@@ -2537,6 +2601,62 @@ export class AiplexClient {
     options: { revision: Revision },
   ): Promise<void> {
     return this.deleteOverrideGroupAdjustment(group, adjId, options.revision);
+  }
+
+  public async bulkOverrideGroupAdjustments(
+    group: string,
+    req: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    validateId(group, "group");
+    if (!req || typeof req !== "object") {
+      throw new TypeError("req must be an object");
+    }
+    return asObject(
+      await this.#request("POST", `/api/v1/budgets/override-groups/${encodeResourceId(group)}/adjustments:bulk`, {
+        body: req,
+      }),
+      "BulkBudgetAdjustmentsReceipt",
+    );
+  }
+
+  public async listLicensedRoster(options?: {
+    rosterId?: string;
+    limit?: number;
+    cursor?: string;
+  }): Promise<Record<string, unknown>> {
+    const query = queryParams({
+      roster_id: options?.rosterId,
+      limit: options?.limit,
+      cursor: options?.cursor,
+    });
+    return asObject(
+      await this.#request("GET", "/api/v1/usage/licensed-roster", { query }),
+      "LicensedRosterList",
+    );
+  }
+
+  public async syncLicensedRoster(
+    req: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    if (!req || typeof req !== "object") {
+      throw new TypeError("req must be an object");
+    }
+    return asObject(
+      await this.#request("POST", "/api/v1/usage/licensed-roster:sync", {
+        body: req,
+      }),
+      "LicensedRosterSyncReceipt",
+    );
+  }
+
+  public async deleteLicensedRoster(
+    rosterId: string,
+  ): Promise<Record<string, unknown>> {
+    validateId(rosterId, "rosterId");
+    return asObject(
+      await this.#request("DELETE", `/api/v1/usage/licensed-roster/${encodeResourceId(rosterId)}`),
+      "LicensedRosterDeleteReceipt",
+    );
   }
 
   // ---------------------------------------------------------------- identityplex (discovery, oauth profiles, user providers, agent federation)

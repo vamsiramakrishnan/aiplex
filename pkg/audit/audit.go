@@ -586,6 +586,7 @@ var actionOnlyRoutes = map[string]string{
 	"/api/v1/integrations/mdm/render":        "render",
 	"/api/v1/integrations/envoylite/render":  "render",
 	"/api/v1/usage/price-catalog/import":     "import",
+	"/api/v1/usage/licensed-roster:sync":     "sync",
 	"/api/v1/budgets/preview":                "preview",
 	"/api/v1/quota/preview":                  "preview",
 	"/api/v1/quota/policy/validate":          "validate",
@@ -629,6 +630,8 @@ var mutationRules = []auditRouteRule{
 	{"/api/v1/policies", "access_policy"},
 	{"/api/v1/usage/prices", "model_price"},
 	{"/api/v1/usage/price-catalog", "price_catalog"},
+	{"/api/v1/usage/licensed-roster:sync", "licensed_roster"},
+	{"/api/v1/usage/licensed-roster", "licensed_roster"},
 	{"/api/v1/usage/backfill", "usage_backfill"},
 	{"/api/v1/usage/records", "usage_feedback"},
 	{"/api/v1/quota/loans", "quota_loan"},
@@ -705,6 +708,8 @@ func ClassifyMutation(method, path string) (resourceKind, resourceID, action str
 						action = sub
 					case "purge", "return", "apply", "approve", "deny", "revoke", "execute", "observe", "invalidate", "redrive", "reconcile", "cancel", "signal", "compensate", "compact", "feedback":
 						action = sub
+					case "adjustments:bulk":
+						action = "bulk"
 					case "identities":
 						resourceKind = "agent_identity"
 					case "authorization":

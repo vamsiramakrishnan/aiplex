@@ -46,6 +46,13 @@ const (
 	// POSIXManagedCLIPath is the canonical root-owned CLI path deployed by MDM
 	// on macOS and Linux workstations.
 	POSIXManagedCLIPath = "/opt/aiplex/bin/aiplex"
+
+	// ModelDiscoveryStatic emits a static models.list allowlist in Antigravity
+	// managed settings when AllowedModels or PinnedClientModels is non-empty.
+	ModelDiscoveryStatic = "static"
+	// ModelDiscoveryDynamic omits models.list in Antigravity managed settings so
+	// the client discovers caller-permitted models dynamically via /v1beta/models.
+	ModelDiscoveryDynamic = "dynamic"
 )
 
 var (
@@ -133,6 +140,8 @@ type Request struct {
 	Group              string            `json:"group,omitempty"`
 	GroupSource        string            `json:"group_source,omitempty"`
 	AllowedModels      []string          `json:"allowed_models,omitempty"`
+	ModelDiscovery     string            `json:"model_discovery,omitempty"`
+	PinnedClientModels []string          `json:"pinned_client_models,omitempty"`
 	TokenProxyAddr     string            `json:"token_proxy_addr,omitempty"`
 	Guardrails         Guardrails        `json:"guardrails"`
 }
@@ -157,6 +166,33 @@ type Bundle struct {
 	NextSteps     []string   `json:"next_steps"`
 }
 
+func validatePinnedClientModels(models []string) ([]string, error) {
+	if len(models) > 32 {
+		return nil, fmt.Errorf("pinned_client_models is bounded to 32 entries")
+	}
+	if len(models) == 0 {
+		return nil, nil
+	}
+	out := make([]string, 0, len(models))
+	seen := make(map[string]bool, len(models))
+	for _, raw := range models {
+		m := strings.TrimSpace(raw)
+		if m == "" || len(m) > 256 {
+			return nil, fmt.Errorf("pinned_client_models entries must be non-empty strings up to 256 bytes")
+		}
+		for _, r := range m {
+			if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) || r == 0xFFFD {
+				return nil, fmt.Errorf("pinned_client_models entry %q contains invalid characters", m)
+			}
+		}
+		if !seen[m] {
+			seen[m] = true
+			out = append(out, m)
+		}
+	}
+	return out, nil
+}
+
 // Render validates req and returns a deterministic, zero-secret MDM bundle.
 func Render(req Request) (Bundle, error) {
 	req.AccessPointID = strings.TrimSpace(req.AccessPointID)
@@ -179,6 +215,17 @@ func Render(req Request) (Bundle, error) {
 	if len(req.Clients) == 0 {
 		return Bundle{}, fmt.Errorf("at least one client must be selected")
 	}
+	req.ModelDiscovery = strings.TrimSpace(req.ModelDiscovery)
+	switch req.ModelDiscovery {
+	case "", ModelDiscoveryStatic, ModelDiscoveryDynamic:
+	default:
+		return Bundle{}, fmt.Errorf("unsupported model_discovery %q (allowed: static, dynamic)", req.ModelDiscovery)
+	}
+	pinnedModels, err := validatePinnedClientModels(req.PinnedClientModels)
+	if err != nil {
+		return Bundle{}, err
+	}
+	req.PinnedClientModels = pinnedModels
 	seen := make(map[string]bool, len(req.Clients))
 	cleanClients := make([]string, 0, len(req.Clients))
 	for _, c := range req.Clients {
@@ -363,6 +410,14 @@ func Render(req Request) (Bundle, error) {
 		bundle.Warnings = append(bundle.Warnings,
 			"Antigravity Enterprise Gateway replaces normal Google sign-in. Google's documented centralized-service-account deployment uses PAYG, not included seat quota. A custom AIPlex Business AI Code upstream does not prove seat entitlement or billing preservation; live qualification is required.",
 			"Antigravity App >=2.15.0, agy CLI >=1.2.15 and ACP >=1.3.0 are the documented gateway minimums. ACP supports GenAI only. App/IDE loading and live BAIC model turns have not been qualified by this exporter.")
+		if req.ModelDiscovery == ModelDiscoveryDynamic {
+			bundle.Warnings = append(bundle.Warnings,
+				"Dynamic model discovery (model_discovery=dynamic) omits models.list from Antigravity admin_settings.json so the client discovers models via /v1beta/models. Client-side Tier 1 vs. Tier 3 precedence is an external client contract that must be verified empirically against the installed Antigravity build, and any client-pinned lightweight/fast-tier models (e.g. Flash-Lite) must remain permitted in every caller's access policy so background operations do not 403.")
+			if len(req.PinnedClientModels) > 0 {
+				bundle.Warnings = append(bundle.Warnings,
+					fmt.Sprintf("Because model_discovery=dynamic omits models.list, pinned_client_models (%s) are not statically listed in admin_settings.json; confirm they are advertised by /v1beta/models and permitted by caller ACLs.", strings.Join(req.PinnedClientModels, ", ")))
+			}
+		}
 	}
 	bundle.NextSteps = append(bundle.NextSteps, "Restart the intended client, make an authorized test model request, and match its managed AIPlex usage record. Separately test denial of direct-provider egress and the required inspection failure path; an MCP tool call or reported telemetry record is not model-path evidence.")
 	enrollment := enrollmentFor(req, bundle.Artifacts)
@@ -1017,7 +1072,8 @@ func buildAntigravityModelsConfig(req Request) map[string]any {
 	if req.ModelTiers != nil {
 		flashLite = req.ModelTiers.FlashLite
 	}
-	if req.DefaultModel == "" && len(req.AllowedModels) == 0 && flashLite == "" {
+	isDynamic := req.ModelDiscovery == ModelDiscoveryDynamic
+	if req.DefaultModel == "" && flashLite == "" && (isDynamic || (len(req.AllowedModels) == 0 && len(req.PinnedClientModels) == 0)) {
 		return nil
 	}
 	modelsCfg := map[string]any{}
@@ -1027,28 +1083,31 @@ func buildAntigravityModelsConfig(req Request) map[string]any {
 	if flashLite != "" {
 		modelsCfg["tiers"] = map[string]any{"flashLite": flashLite}
 	}
-	if len(req.AllowedModels) > 0 || flashLite != "" {
-		list := make([]map[string]string, 0, len(req.AllowedModels)+2)
-		seenModels := make(map[string]bool, len(req.AllowedModels)+2)
-		for _, m := range req.AllowedModels {
+	if !isDynamic && (len(req.AllowedModels) > 0 || len(req.PinnedClientModels) > 0 || flashLite != "") {
+		list := make([]map[string]string, 0, len(req.AllowedModels)+len(req.PinnedClientModels)+2)
+		seenModels := make(map[string]bool, len(req.AllowedModels)+len(req.PinnedClientModels)+2)
+		appendModel := func(m string) {
 			m = strings.TrimSpace(m)
 			if m == "" || seenModels[m] {
-				continue
+				return
 			}
 			seenModels[m] = true
 			list = append(list, map[string]string{"modelId": m})
 		}
-		if req.DefaultModel != "" && !seenModels[req.DefaultModel] {
-			seenModels[req.DefaultModel] = true
-			list = append(list, map[string]string{"modelId": req.DefaultModel})
+		for _, m := range req.AllowedModels {
+			appendModel(m)
 		}
-		if flashLite != "" && !seenModels[flashLite] {
-			seenModels[flashLite] = true
-			list = append(list, map[string]string{"modelId": flashLite})
+		for _, m := range req.PinnedClientModels {
+			appendModel(m)
 		}
+		appendModel(req.DefaultModel)
+		appendModel(flashLite)
 		if len(list) > 0 {
 			modelsCfg["list"] = list
 		}
+	}
+	if len(modelsCfg) == 0 {
+		return nil
 	}
 	return modelsCfg
 }

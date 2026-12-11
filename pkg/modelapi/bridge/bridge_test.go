@@ -89,8 +89,19 @@ func TestGenAIToAnthropicRequestTranslationAndSecurity(t *testing.T) {
 	if err := json.Unmarshal(out, &doc); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
-	if doc["model"] != "claude-sonnet-4-5" || doc["system"] != "be concise" || doc["stream"] != true {
+	if doc["model"] != "claude-sonnet-4-5" || doc["stream"] != true {
 		t.Fatalf("unexpected top-level fields: %s", out)
+	}
+	sysBlocks, _ := doc["system"].([]any)
+	if len(sysBlocks) != 1 {
+		t.Fatalf("expected 1 structured system block, got %+v", doc["system"])
+	}
+	sys0, _ := sysBlocks[0].(map[string]any)
+	if sys0["type"] != "text" || sys0["text"] != "be concise" {
+		t.Fatalf("unexpected system block: %+v", sys0)
+	}
+	if cc, _ := sys0["cache_control"].(map[string]any); cc["type"] != "ephemeral" {
+		t.Fatalf("expected ephemeral cache_control on stable system block: %+v", sys0)
 	}
 	if doc["max_tokens"] != float64(2048) || doc["temperature"] != 0.4 || doc["top_p"] != 0.9 || doc["top_k"] != float64(40) {
 		t.Fatalf("unexpected generation params: %s", out)
@@ -216,8 +227,19 @@ func TestOpenAIChatToAnthropicRequestTranslationAndSecurity(t *testing.T) {
 	if err := json.Unmarshal(out, &doc); err != nil {
 		t.Fatal(err)
 	}
-	if doc["model"] != "claude-opus-4-6" || doc["system"] != "follow policy" || doc["max_tokens"] != float64(1024) || doc["stream"] != true {
+	if doc["model"] != "claude-opus-4-6" || doc["max_tokens"] != float64(1024) || doc["stream"] != true {
 		t.Fatalf("unexpected OpenAI->Anthropic output: %s", out)
+	}
+	sysBlocks, _ := doc["system"].([]any)
+	if len(sysBlocks) != 1 {
+		t.Fatalf("expected 1 structured system block, got %+v", doc["system"])
+	}
+	sys0, _ := sysBlocks[0].(map[string]any)
+	if sys0["type"] != "text" || sys0["text"] != "follow policy" {
+		t.Fatalf("unexpected system block: %+v", sys0)
+	}
+	if cc, _ := sys0["cache_control"].(map[string]any); cc["type"] != "ephemeral" {
+		t.Fatalf("expected ephemeral cache_control on stable system block: %+v", sys0)
 	}
 	th, _ := doc["thinking"].(map[string]any)
 	oc, _ := doc["output_config"].(map[string]any)

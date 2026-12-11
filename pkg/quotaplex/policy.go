@@ -352,7 +352,8 @@ func validatePolicyAccounts(in []Account) (map[string]Account, error) {
 
 func validatePolicyPriceBooks(policy Policy) error {
 	books := map[string]bool{}
-	for _, book := range policy.PriceBooks {
+	for bi := range policy.PriceBooks {
+		book := &policy.PriceBooks[bi]
 		if policyText(book.ID, false) != nil || books[book.ID] || book.Revision == 0 || len(book.Prices) == 0 || len(book.Prices) > 128 {
 			return fmt.Errorf("bounded uniquely versioned price book required")
 		}
@@ -360,6 +361,9 @@ func validatePolicyPriceBooks(policy Policy) error {
 			return err
 		}
 		if err := ValidatePrices(policy.Meters, book.Prices); err != nil {
+			return err
+		}
+		if err := validateAndNormalizeContractDiscounts(book.Discounts); err != nil {
 			return err
 		}
 		books[book.ID] = true
@@ -483,6 +487,13 @@ func finalizeCompiledPolicy(compiled *CompiledPolicy) (*CompiledPolicy, error) {
 			}
 			return x.MeterID < y.MeterID
 		})
+		sort.Slice(compiled.policy.PriceBooks[i].Discounts, func(a, b int) bool {
+			x, y := compiled.policy.PriceBooks[i].Discounts[a], compiled.policy.PriceBooks[i].Discounts[b]
+			if x.EffectiveFrom.Equal(y.EffectiveFrom) {
+				return x.ID < y.ID
+			}
+			return x.EffectiveFrom.Before(y.EffectiveFrom)
+		})
 	}
 	sort.Slice(compiled.policy.Budgets, func(i, j int) bool { return compiled.policy.Budgets[i].ID < compiled.policy.Budgets[j].ID })
 	sort.Slice(compiled.policy.Rates, func(i, j int) bool { return compiled.policy.Rates[i].ID < compiled.policy.Rates[j].ID })
@@ -603,6 +614,36 @@ func validateDemandTextAndDigests(demand Demand) error {
 	return nil
 }
 
+func validateDemandActor(demand Demand) error {
+	if demand.Actor == nil {
+		if demand.Context.ActorID != "" {
+			return fmt.Errorf("trusted actor snapshot is missing")
+		}
+		return nil
+	}
+	if demand.Context.ActorID != demand.Actor.ID || demand.Actor.Kind != "agent" {
+		return fmt.Errorf("agent actor does not bind the trusted context")
+	}
+	return policyMembershipStatic(*demand.Actor, demand.Context.TenantID)
+}
+
+func validateDemandParentAttempts(demand Demand) error {
+	if len(demand.ParentAttemptIDs) > 8 {
+		return fmt.Errorf("too many parent attempt identifiers")
+	}
+	if len(demand.ParentAttemptIDs) == 0 {
+		return nil
+	}
+	seenParents := make(map[string]bool, len(demand.ParentAttemptIDs))
+	for _, pid := range demand.ParentAttemptIDs {
+		if pid == "" || policyText(pid, true) != nil || pid == demand.AttemptID || seenParents[pid] {
+			return fmt.Errorf("invalid parent attempt identifier")
+		}
+		seenParents[pid] = true
+	}
+	return nil
+}
+
 func validateDemandSubjectsAndParents(demand Demand) error {
 	if err := policyMembershipStatic(demand.Principal, demand.Context.TenantID); err != nil {
 		return err
@@ -610,27 +651,11 @@ func validateDemandSubjectsAndParents(demand Demand) error {
 	if demand.Context.MembershipSnapshotRef == nil || *demand.Context.MembershipSnapshotRef != demand.Principal.Membership.Ref {
 		return fmt.Errorf("principal membership reference does not bind the trusted context")
 	}
-	if demand.Actor != nil {
-		if demand.Context.ActorID != demand.Actor.ID || demand.Actor.Kind != "agent" {
-			return fmt.Errorf("agent actor does not bind the trusted context")
-		}
-		if err := policyMembershipStatic(*demand.Actor, demand.Context.TenantID); err != nil {
-			return err
-		}
-	} else if demand.Context.ActorID != "" {
-		return fmt.Errorf("trusted actor snapshot is missing")
+	if err := validateDemandActor(demand); err != nil {
+		return err
 	}
-	if len(demand.ParentAttemptIDs) > 8 {
-		return fmt.Errorf("too many parent attempt identifiers")
-	}
-	if len(demand.ParentAttemptIDs) > 0 {
-		seenParents := make(map[string]bool, len(demand.ParentAttemptIDs))
-		for _, pid := range demand.ParentAttemptIDs {
-			if pid == "" || policyText(pid, true) != nil || pid == demand.AttemptID || seenParents[pid] {
-				return fmt.Errorf("invalid parent attempt identifier")
-			}
-			seenParents[pid] = true
-		}
+	if err := validateDemandParentAttempts(demand); err != nil {
+		return err
 	}
 	return nil
 }
@@ -787,7 +812,7 @@ func (c *CompiledPolicy) resolveValidated(demand Demand, now time.Time) (Plan, e
 		DiscountNum: demand.DiscountNum,
 		DiscountDen: demand.DiscountDen,
 	}
-	selected, grossMoney, err := c.resolvePriceBook(demand, payer.ID, &plan)
+	selected, grossMoney, err := c.resolvePriceBook(demand, payer.ID, &plan, now)
 	if err != nil {
 		return Plan{}, err
 	}
@@ -866,7 +891,7 @@ func (c *CompiledPolicy) checkBoundsMeters(bounds Vector) error {
 	return nil
 }
 
-func (c *CompiledPolicy) resolvePriceBook(demand Demand, payerID string, plan *Plan) (*PriceBook, Vector, error) {
+func (c *CompiledPolicy) resolvePriceBook(demand Demand, payerID string, plan *Plan, now time.Time) (*PriceBook, Vector, error) {
 	var selected *PriceBook
 	for i := range c.policy.PriceBooks {
 		book := &c.policy.PriceBooks[i]
@@ -891,7 +916,15 @@ func (c *CompiledPolicy) resolvePriceBook(demand Demand, payerID string, plan *P
 	if err := c.checkPriceBookCoverage(selected, moneyMeters, demand.Bounds); err != nil {
 		return nil, nil, err
 	}
-	netMoney, grossMoney, err := priceUsageGrossAndNet(demand.Bounds, selected.Prices, c.policy.Meters, demand.DiscountNum, demand.DiscountDen)
+	if plan.DiscountDen == 0 {
+		if active := activeContractDiscount(selected.Discounts, now); active != nil {
+			plan.Discount = active
+			plan.DiscountID = active.ID
+			plan.DiscountNum = 10000 - active.PercentBasisPoints
+			plan.DiscountDen = 10000
+		}
+	}
+	netMoney, grossMoney, err := priceUsageGrossAndNet(demand.Bounds, selected.Prices, c.policy.Meters, plan.DiscountNum, plan.DiscountDen)
 	if err != nil {
 		tolerant, firstDeny := drawsPriceTolerance(demand.Budgets)
 		if len(moneyMeters) > 0 || !(tolerant || firstDeny != "") {
@@ -1101,4 +1134,72 @@ func (c *CompiledPolicy) preResolveValidAt(demand Demand, plan Plan, resolveErr 
 		}
 	}
 	return true
+}
+
+func validateAndNormalizeContractDiscounts(discounts []ContractDiscount) error {
+	if len(discounts) > 64 {
+		return fmt.Errorf("price book takes at most 64 contract discounts")
+	}
+	seenIDs := map[string]bool{}
+	for i := range discounts {
+		d := &discounts[i]
+		if policyText(d.ID, false) != nil || seenIDs[d.ID] {
+			return fmt.Errorf("contract discount requires a unique bounded identity")
+		}
+		seenIDs[d.ID] = true
+		if d.PercentBasisPoints < 1 || d.PercentBasisPoints > 10000 {
+			return fmt.Errorf("contract discount percent_basis_points must be between 1 and 10000")
+		}
+		if d.EffectiveFrom.IsZero() || !validAccountingTime(d.EffectiveFrom.UTC()) {
+			return fmt.Errorf("contract discount requires a valid UTC effective_from")
+		}
+		d.EffectiveFrom = d.EffectiveFrom.UTC()
+		if d.EffectiveUntil != nil {
+			u := d.EffectiveUntil.UTC()
+			if !validAccountingTime(u) || !u.After(d.EffectiveFrom) {
+				return fmt.Errorf("contract discount effective_until must be after effective_from")
+			}
+			d.EffectiveUntil = &u
+		}
+		if policyText(d.Note, true) != nil {
+			return fmt.Errorf("contract discount note must be bounded printable text")
+		}
+		for j := 0; j < i; j++ {
+			prev := discounts[j]
+			overlaps := (d.EffectiveUntil == nil || prev.EffectiveFrom.Before(*d.EffectiveUntil)) &&
+				(prev.EffectiveUntil == nil || d.EffectiveFrom.Before(*prev.EffectiveUntil))
+			if overlaps {
+				return fmt.Errorf("contract discount windows %q and %q overlap", prev.ID, d.ID)
+			}
+		}
+	}
+	return nil
+}
+
+func activeContractDiscount(discounts []ContractDiscount, now time.Time) *ContractDiscount {
+	if len(discounts) == 0 || now.IsZero() {
+		return nil
+	}
+	at := now.UTC()
+	for _, d := range discounts {
+		from := d.EffectiveFrom.UTC()
+		if at.Before(from) {
+			continue
+		}
+		if d.EffectiveUntil != nil && !at.Before(d.EffectiveUntil.UTC()) {
+			continue
+		}
+		out := ContractDiscount{
+			ID:                 d.ID,
+			PercentBasisPoints: d.PercentBasisPoints,
+			EffectiveFrom:      from,
+			Note:               d.Note,
+		}
+		if d.EffectiveUntil != nil {
+			u := d.EffectiveUntil.UTC()
+			out.EffectiveUntil = &u
+		}
+		return &out
+	}
+	return nil
 }

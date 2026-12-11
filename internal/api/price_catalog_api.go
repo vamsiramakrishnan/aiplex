@@ -3,12 +3,15 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/vamsiramakrishnan/aiplex/pkg/pricecatalog"
+	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 )
@@ -63,6 +66,22 @@ func (h *PriceCatalogHandler) Search(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func cloneLedgerDiscounts(in []usageledger.ContractDiscount) []usageledger.ContractDiscount {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]usageledger.ContractDiscount, len(in))
+	for i, d := range in {
+		out[i] = d
+		out[i].EffectiveFrom = d.EffectiveFrom.UTC()
+		if d.EffectiveUntil != nil {
+			u := d.EffectiveUntil.UTC()
+			out[i].EffectiveUntil = &u
+		}
+	}
+	return out
+}
+
 // Import converts selected catalogue entries into tenant model-price resources.
 // POST /api/v1/usage/price-catalog/import (admin/tenant)
 func (h *PriceCatalogHandler) Import(w http.ResponseWriter, r *http.Request) {
@@ -72,12 +91,13 @@ func (h *PriceCatalogHandler) Import(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Source            string   `json:"source,omitempty"`
-		IDs               []string `json:"ids"`
-		Replace           bool     `json:"replace,omitempty"`
-		AcceptPartial     bool     `json:"accept_partial,omitempty"`
-		ReasoningIncluded bool     `json:"reasoning_included,omitempty"`
-		DryRun            bool     `json:"dry_run,omitempty"`
+		Source            string                         `json:"source,omitempty"`
+		IDs               []string                       `json:"ids"`
+		Replace           bool                           `json:"replace,omitempty"`
+		AcceptPartial     bool                           `json:"accept_partial,omitempty"`
+		ReasoningIncluded bool                           `json:"reasoning_included,omitempty"`
+		DryRun            bool                           `json:"dry_run,omitempty"`
+		Discounts         []usageledger.ContractDiscount `json:"discounts,omitempty"`
 	}
 	if err := decodeStrictJSON(r, &req); err != nil {
 		Error(w, r, http.StatusBadRequest, "BAD_REQUEST", err.Error())
@@ -86,6 +106,17 @@ func (h *PriceCatalogHandler) Import(w http.ResponseWriter, r *http.Request) {
 	if len(req.IDs) == 0 || len(req.IDs) > 100 {
 		Error(w, r, http.StatusBadRequest, "BAD_REQUEST", "ids must contain between 1 and 100 <provider>/<model> entries")
 		return
+	}
+	if len(req.Discounts) > 0 {
+		probe := usageledger.Price{
+			ID: "probe", ModelID: "probe", Currency: "USD", Scale: 6,
+			Meters:    map[string]usageledger.Rational{usageledger.MeterRequests: {Numerator: 0, Denominator: 1}},
+			Discounts: cloneLedgerDiscounts(req.Discounts),
+		}
+		if err := probe.Validate(); err != nil {
+			Error(w, r, http.StatusBadRequest, "INVALID_DISCOUNT", err.Error())
+			return
+		}
 	}
 	source := strings.TrimSpace(req.Source)
 	if source == "" {
@@ -122,6 +153,13 @@ func (h *PriceCatalogHandler) Import(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		for _, price := range plan.Prices {
+			if len(req.Discounts) > 0 {
+				price.Discounts = cloneLedgerDiscounts(req.Discounts)
+				if verr := price.Validate(); verr != nil {
+					results = append(results, itemResult{CatalogID: cid, PriceID: price.ID, Action: "error", Error: verr.Error()})
+					continue
+				}
+			}
 			if req.DryRun {
 				results = append(results, itemResult{CatalogID: cid, PriceID: price.ID, Action: "dry_run", Warnings: warnings})
 				importedCount++
@@ -165,4 +203,63 @@ func (h *PriceCatalogHandler) Import(w http.ResponseWriter, r *http.Request) {
 		"imported": importedCount,
 		"results":  results,
 	})
+}
+
+// QuotaPriceBookFromModelPrice translates a tenant usageledger.Price (including
+// its effective-dated ContractDiscounts) into a QuotaPlex PriceBook using
+// meterMap (QuotaPlex meterID -> usageledger meter name, or usageledger meter ->
+// QuotaPlex meterID if keys match price.Meters) into moneyMeterID. Callers pass
+// meterMap[quotaMeterID] = usageledgerMeterName so multiple QuotaPlex meters
+// (for example, uncached_input_tokens and input_tokens) can cleanly share a
+// ledger rate and keep QuotaPlex budgets and usageledger settlement aligned.
+func QuotaPriceBookFromModelPrice(id string, revision uint64, match quotaplex.Match, price usageledger.Price, moneyMeterID string, meterMap map[string]string) (quotaplex.PriceBook, error) {
+	if strings.TrimSpace(id) == "" || revision == 0 || strings.TrimSpace(moneyMeterID) == "" {
+		return quotaplex.PriceBook{}, fmt.Errorf("id, positive revision, and moneyMeterID are required")
+	}
+	if err := price.Validate(); err != nil {
+		return quotaplex.PriceBook{}, err
+	}
+	if len(meterMap) == 0 {
+		return quotaplex.PriceBook{}, fmt.Errorf("meterMap is required")
+	}
+	quotaMeters := make([]string, 0, len(meterMap))
+	for qm := range meterMap {
+		quotaMeters = append(quotaMeters, qm)
+	}
+	sort.Strings(quotaMeters)
+	unitPrices := make([]quotaplex.UnitPrice, 0, len(quotaMeters))
+	for _, qm := range quotaMeters {
+		lm := meterMap[qm]
+		rate, ok := price.Meters[lm]
+		if !ok {
+			return quotaplex.PriceBook{}, fmt.Errorf("price %q does not declare meter %q for quota meter %q", price.ID, lm, qm)
+		}
+		unitPrices = append(unitPrices, quotaplex.UnitPrice{
+			MeterID:      qm,
+			MoneyMeterID: moneyMeterID,
+			Numerator:    rate.Numerator,
+			Denominator:  rate.Denominator,
+		})
+	}
+	discounts := make([]quotaplex.ContractDiscount, 0, len(price.Discounts))
+	for _, d := range price.Discounts {
+		qd := quotaplex.ContractDiscount{
+			ID:                 d.ID,
+			PercentBasisPoints: d.PercentBasisPoints,
+			EffectiveFrom:      d.EffectiveFrom.UTC(),
+			Note:               d.Note,
+		}
+		if d.EffectiveUntil != nil {
+			u := d.EffectiveUntil.UTC()
+			qd.EffectiveUntil = &u
+		}
+		discounts = append(discounts, qd)
+	}
+	return quotaplex.PriceBook{
+		ID:        id,
+		Revision:  revision,
+		Match:     match,
+		Prices:    unitPrices,
+		Discounts: discounts,
+	}, nil
 }

@@ -82,4 +82,47 @@ func TestMDMExportWithGroupProjection(t *testing.T) {
 	if code == exitOK || !strings.Contains(errText, "denied") {
 		t.Fatalf("expected error for denied --default-model, got code=%d err=%s", code, errText)
 	}
+
+	// Dynamic mode omits models.list while allowing permitted pinned fast-tier model.
+	dynOut, errText, code := gpRun(t,
+		"mdm", "export",
+		"--target", "files", "--os", "macos",
+		"--access-point", "ide",
+		"--clients", "antigravity",
+		"--group", "interns",
+		"--model-discovery", "dynamic",
+		"--pinned-client-model", "gemini-2.5-flash",
+		"-o", "json",
+	)
+	if code != exitOK {
+		t.Fatalf("mdm export dynamic failed: code=%d err=%s", code, errText)
+	}
+	var bundle struct {
+		Artifacts []struct {
+			Path    string `json:"path"`
+			Content string `json:"content"`
+		} `json:"artifacts"`
+	}
+	if err := json.Unmarshal([]byte(dynOut), &bundle); err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range bundle.Artifacts {
+		if a.Path == "managed/antigravity-admin-settings.json" && strings.Contains(a.Content, `"list"`) {
+			t.Fatalf("dynamic CLI export must suppress models.list, got:\n%s", a.Content)
+		}
+	}
+
+	// Denied --pinned-client-model must fail closed in CLI just like RenderMDM.
+	_, errText, code = gpRun(t,
+		"mdm", "export",
+		"--target", "files", "--os", "macos",
+		"--access-point", "ide",
+		"--clients", "antigravity",
+		"--group", "interns",
+		"--model-discovery", "dynamic",
+		"--pinned-client-model", "gemini-2.5-pro",
+	)
+	if code == exitOK || !strings.Contains(errText, "denied") {
+		t.Fatalf("expected error for denied --pinned-client-model, got code=%d err=%s", code, errText)
+	}
 }

@@ -180,7 +180,7 @@ func translateAnthropicToOpenAIChat(targetModel string, isStream bool, body []by
 			var toolCalls []any
 			for _, b := range msg.blocks {
 				switch b.kind {
-				case "thinking":
+				case "thinking", "redacted_thinking":
 					// OpenAI Chat request messages do not carry Anthropic thinking blocks.
 				case "text":
 					textParts = append(textParts, b.text)
@@ -321,6 +321,8 @@ func translateAnthropicToGenAI(targetModel string, isStream bool, body []byte) (
 					p["thoughtSignature"] = b.signature
 				}
 				parts = append(parts, p)
+			case "redacted_thinking":
+				// Encrypted Anthropic redacted_thinking blocks have no GenAI representation.
 			case "tool_use":
 				parts = append(parts, map[string]any{
 					"functionCall": map[string]any{
@@ -357,6 +359,9 @@ func translateAnthropicToGenAI(targetModel string, isStream bool, body []byte) (
 					})
 				}
 			}
+		}
+		if len(parts) == 0 {
+			return nil, false, fmt.Errorf("%s message has no translatable blocks", msg.role)
 		}
 		appendContent(role, parts)
 	}
@@ -501,7 +506,7 @@ func parseAnthropicRequest(isStream bool, body []byte, isGenAI bool) (parsedAnth
 		switch key {
 		case "model", "messages", "system", "max_tokens", "stream",
 			"temperature", "top_p", "stop_sequences",
-			"tools", "tool_choice", "thinking", "output_config":
+			"tools", "tool_choice", "thinking", "output_config", "cache_control":
 		case "top_k":
 			if !isGenAI {
 				return out, fmt.Errorf("unsupported Anthropic field %q for OpenAI Chat bridge", key)
@@ -512,6 +517,12 @@ func parseAnthropicRequest(isStream bool, body []byte, isGenAI bool) (parsedAnth
 			}
 		default:
 			return out, fmt.Errorf("unsupported Anthropic field %q", key)
+		}
+	}
+
+	if rawCC, exists := doc["cache_control"]; exists {
+		if err := validateAnthropicCacheControl(rawCC, "cache_control"); err != nil {
+			return out, err
 		}
 	}
 
@@ -760,8 +771,13 @@ func parseAnthropicSystem(raw json.RawMessage) (string, error) {
 			return "", err
 		}
 		for k := range blk {
-			if k != "type" && k != "text" {
+			if k != "type" && k != "text" && k != "cache_control" {
 				return "", fmt.Errorf("unsupported system block field %q", k)
+			}
+		}
+		if rawCC, hasCC := blk["cache_control"]; hasCC {
+			if err := validateAnthropicCacheControl(rawCC, fmt.Sprintf("system[%d].cache_control", i)); err != nil {
+				return "", err
 			}
 		}
 		t, err := parseString(blk["type"], "system[].type")
@@ -837,7 +853,7 @@ func parseAnthropicContentBlock(msgIdx, blkIdx int, role string, rawBlk json.Raw
 		return out, fmt.Errorf("messages[%d].content[%d] must be an object", msgIdx, blkIdx)
 	}
 	if err := checkCaseSpelling(blk,
-		"type", "text", "thinking", "signature", "source",
+		"type", "text", "thinking", "signature", "data", "source",
 		"id", "name", "input", "tool_use_id", "content", "is_error",
 		"cache_control", "citations",
 	); err != nil {
@@ -852,8 +868,13 @@ func parseAnthropicContentBlock(msgIdx, blkIdx int, role string, rawBlk json.Raw
 	switch kind {
 	case "text":
 		for k := range blk {
-			if k != "type" && k != "text" {
+			if k != "type" && k != "text" && k != "cache_control" {
 				return out, fmt.Errorf("unsupported text block field %q", k)
+			}
+		}
+		if rawCC, hasCC := blk["cache_control"]; hasCC {
+			if err := validateAnthropicCacheControl(rawCC, fmt.Sprintf("messages[%d].content[%d].cache_control", msgIdx, blkIdx)); err != nil {
+				return out, err
 			}
 		}
 		txt, err := parseString(blk["text"], "content[].text")
@@ -868,8 +889,13 @@ func parseAnthropicContentBlock(msgIdx, blkIdx int, role string, rawBlk json.Raw
 			return out, fmt.Errorf("image blocks are only valid in user messages")
 		}
 		for k := range blk {
-			if k != "type" && k != "source" {
+			if k != "type" && k != "source" && k != "cache_control" {
 				return out, fmt.Errorf("unsupported image block field %q", k)
+			}
+		}
+		if rawCC, hasCC := blk["cache_control"]; hasCC {
+			if err := validateAnthropicCacheControl(rawCC, fmt.Sprintf("messages[%d].content[%d].cache_control", msgIdx, blkIdx)); err != nil {
+				return out, err
 			}
 		}
 		img, err := parseAnthropicImageSource(blk["source"])
@@ -903,13 +929,33 @@ func parseAnthropicContentBlock(msgIdx, blkIdx int, role string, rawBlk json.Raw
 		}
 		return out, nil
 
+	case "redacted_thinking":
+		if role != "assistant" {
+			return out, fmt.Errorf("redacted_thinking blocks are only valid in assistant messages")
+		}
+		for k := range blk {
+			if k != "type" && k != "data" {
+				return out, fmt.Errorf("unsupported redacted_thinking block field %q", k)
+			}
+		}
+		data, err := parseString(blk["data"], "redacted_thinking.data")
+		if err != nil || strings.TrimSpace(data) == "" {
+			return out, fmt.Errorf("redacted_thinking.data must be a non-empty string")
+		}
+		return out, nil
+
 	case "tool_use":
 		if role != "assistant" {
 			return out, fmt.Errorf("tool_use blocks are only valid in assistant messages")
 		}
 		for k := range blk {
-			if k != "type" && k != "id" && k != "name" && k != "input" {
+			if k != "type" && k != "id" && k != "name" && k != "input" && k != "cache_control" {
 				return out, fmt.Errorf("unsupported tool_use block field %q", k)
+			}
+		}
+		if rawCC, hasCC := blk["cache_control"]; hasCC {
+			if err := validateAnthropicCacheControl(rawCC, fmt.Sprintf("messages[%d].content[%d].cache_control", msgIdx, blkIdx)); err != nil {
+				return out, err
 			}
 		}
 		id, err := parseString(blk["id"], "tool_use.id")
@@ -945,8 +991,13 @@ func parseAnthropicContentBlock(msgIdx, blkIdx int, role string, rawBlk json.Raw
 			return out, fmt.Errorf("tool_result blocks are only valid in user messages")
 		}
 		for k := range blk {
-			if k != "type" && k != "tool_use_id" && k != "content" && k != "is_error" {
+			if k != "type" && k != "tool_use_id" && k != "content" && k != "is_error" && k != "cache_control" {
 				return out, fmt.Errorf("unsupported tool_result block field %q", k)
+			}
+		}
+		if rawCC, hasCC := blk["cache_control"]; hasCC {
+			if err := validateAnthropicCacheControl(rawCC, fmt.Sprintf("messages[%d].content[%d].cache_control", msgIdx, blkIdx)); err != nil {
+				return out, err
 			}
 		}
 		id, err := parseString(blk["tool_use_id"], "tool_result.tool_use_id")
@@ -972,12 +1023,12 @@ func parseAnthropicContentBlock(msgIdx, blkIdx int, role string, rawBlk json.Raw
 				if err := json.Unmarshal(rawC, &nested); err != nil {
 					return out, fmt.Errorf("tool_result.content must be a string or array of blocks")
 				}
-				for _, nb := range nested {
+				for nIdx, nb := range nested {
 					var nObj map[string]json.RawMessage
 					if err := json.Unmarshal(nb, &nObj); err != nil || nObj == nil {
 						return out, fmt.Errorf("tool_result content part must be an object")
 					}
-					if err := checkCaseSpelling(nObj, "type", "text", "source"); err != nil {
+					if err := checkCaseSpelling(nObj, "type", "text", "source", "cache_control"); err != nil {
 						return out, err
 					}
 					nt, err := parseString(nObj["type"], "tool_result.content[].type")
@@ -987,8 +1038,13 @@ func parseAnthropicContentBlock(msgIdx, blkIdx int, role string, rawBlk json.Raw
 					switch nt {
 					case "text":
 						for k := range nObj {
-							if k != "type" && k != "text" {
+							if k != "type" && k != "text" && k != "cache_control" {
 								return out, fmt.Errorf("unsupported tool_result text block field %q", k)
+							}
+						}
+						if rawCC, hasCC := nObj["cache_control"]; hasCC {
+							if err := validateAnthropicCacheControl(rawCC, fmt.Sprintf("messages[%d].content[%d].content[%d].cache_control", msgIdx, blkIdx, nIdx)); err != nil {
+								return out, err
 							}
 						}
 						txt, err := parseString(nObj["text"], "tool_result.content[].text")
@@ -998,8 +1054,13 @@ func parseAnthropicContentBlock(msgIdx, blkIdx int, role string, rawBlk json.Raw
 						out.trTexts = append(out.trTexts, txt)
 					case "image":
 						for k := range nObj {
-							if k != "type" && k != "source" {
+							if k != "type" && k != "source" && k != "cache_control" {
 								return out, fmt.Errorf("unsupported tool_result image block field %q", k)
+							}
+						}
+						if rawCC, hasCC := nObj["cache_control"]; hasCC {
+							if err := validateAnthropicCacheControl(rawCC, fmt.Sprintf("messages[%d].content[%d].content[%d].cache_control", msgIdx, blkIdx, nIdx)); err != nil {
+								return out, err
 							}
 						}
 						img, err := parseAnthropicImageSource(nObj["source"])
@@ -1080,13 +1141,18 @@ func parseAnthropicTools(raw json.RawMessage, isGenAI bool) ([]parsedAnthropicTo
 		}
 		for k := range t {
 			switch k {
-			case "type", "name", "description", "input_schema":
+			case "type", "name", "description", "input_schema", "cache_control":
 			case "strict":
 				if isGenAI {
 					return nil, fmt.Errorf("unsupported Anthropic tool field %q for GenAI bridge", k)
 				}
 			default:
 				return nil, fmt.Errorf("unsupported Anthropic tool field %q", k)
+			}
+		}
+		if rawCC, hasCC := t["cache_control"]; hasCC {
+			if err := validateAnthropicCacheControl(rawCC, fmt.Sprintf("tools[%d].cache_control", i)); err != nil {
+				return nil, err
 			}
 		}
 		if rawType, hasType := t["type"]; hasType {

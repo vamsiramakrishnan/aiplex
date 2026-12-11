@@ -177,6 +177,7 @@ type (
 	RoutingLowestCost = routing.LowestCost
 	ResponseCacheSet  = routing.Cache
 	BreakerState      = routing.BreakerState
+	ModelCapabilities = modelapi.ModelCapabilities
 )
 
 // AccessPointRouting is the operator view of an access point's routed

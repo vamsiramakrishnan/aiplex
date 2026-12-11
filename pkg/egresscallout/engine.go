@@ -2013,6 +2013,7 @@ type PolicyOutcome struct {
 	SurfaceID        string
 	Tags             map[string]string
 	APLabels         map[string]string
+	BillingTier      string
 }
 
 // HookOutcome is returned by request/response hook callbacks.
@@ -2221,6 +2222,10 @@ func (e *Engine) evaluatePolicyStep(ctx context.Context, id Identity, target Ext
 	res.PolicyRule = po.PolicyRule
 	res.ApprovalID = po.ApprovalID
 	res.SurfaceID = po.SurfaceID
+	res.BillingTier = po.BillingTier
+	if res.BillingTier == "" && (target.WireFormat == WireBusinessAICode || target.Provider == modelapi.ProviderBusinessAICode) {
+		res.BillingTier = modelapi.BillingTierUnknown
+	}
 	res.AuditPolicyRules = append([]string(nil), po.AuditPolicyRules...)
 	if po.Tags != nil {
 		res.Tags = maps.Clone(po.Tags)

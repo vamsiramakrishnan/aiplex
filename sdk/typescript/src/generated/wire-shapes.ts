@@ -35,6 +35,14 @@ export const wireShapes = {
             "surface_ref": {},
             "native_model": {},
             "bridge": {},
+            "capabilities": {
+              "properties": {
+                "default_tier": {},
+                "input_token_limit": {},
+                "output_token_limit": {},
+                "thinking_supported": {}
+              }
+            },
             "backends": {
               "items": {
                 "properties": {
@@ -66,7 +74,8 @@ export const wireShapes = {
                     "on": {
                       "items": {}
                     },
-                    "on_quota_denied": {}
+                    "on_quota_denied": {},
+                    "on_rate_limited": {}
                   }
                 },
                 "breaker": {
@@ -97,14 +106,6 @@ export const wireShapes = {
                 "ttl": {},
                 "scope": {},
                 "max_entry_bytes": {}
-              }
-            },
-            "capabilities": {
-              "properties": {
-                "default_tier": {},
-                "input_token_limit": {},
-                "output_token_limit": {},
-                "thinking_supported": {}
               }
             }
           }

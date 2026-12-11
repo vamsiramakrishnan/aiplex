@@ -73,6 +73,11 @@ type Summary struct {
 	ExcludedCorrelatedReported int64 `json:"excluded_correlated_reported,omitempty"`
 	// Notes explain how sources were treated, in plain words.
 	Notes []string `json:"notes,omitempty"`
+	// LicensedRosterID, LicensedSeatsTotal, and ZeroUsageSeatsCount report
+	// zero-usage licensed seat reconciliation when include_zero_usage_seats=true.
+	LicensedRosterID    string `json:"licensed_roster_id,omitempty"`
+	LicensedSeatsTotal  *int   `json:"licensed_seats_total,omitempty"`
+	ZeroUsageSeatsCount *int   `json:"zero_usage_seats_count,omitempty"`
 }
 
 // SummaryGroup totals one group. Token sums only include records where that
@@ -164,7 +169,9 @@ type CostTotal struct {
 	// Exact is the unrounded total in minor units as a fraction, set by
 	// back-estimation results when Amount was rounded up, so totals of several
 	// pages can be added before rounding (see SumCostTotals).
-	Exact string `json:"exact,omitempty"`
+	Exact       string `json:"exact,omitempty"`
+	GrossAmount string `json:"gross_amount,omitempty"`
+	GrossExact  string `json:"gross_exact,omitempty"`
 }
 
 // MarshalJSON adds amount_decimal, the exact decimal form of amount at scale
@@ -172,10 +179,15 @@ type CostTotal struct {
 func (c CostTotal) MarshalJSON() ([]byte, error) {
 	type plain CostTotal
 	decimal, _ := DecimalString(c.Amount, c.Scale)
+	var grossDecimal string
+	if c.GrossAmount != "" {
+		grossDecimal, _ = DecimalString(c.GrossAmount, c.Scale)
+	}
 	return json.Marshal(struct {
 		plain
-		AmountDecimal string `json:"amount_decimal,omitempty"`
-	}{plain(c), decimal})
+		AmountDecimal      string `json:"amount_decimal,omitempty"`
+		GrossAmountDecimal string `json:"gross_amount_decimal,omitempty"`
+	}{plain(c), decimal, grossDecimal})
 }
 
 // ParseGroupBy validates a comma-separated group_by parameter.
@@ -295,11 +307,13 @@ func groupActorPolicyValue(r Record, field string) (string, bool) {
 }
 
 type costAccumulator struct {
-	// sum is exact, in minor units at scale: records that carry an Exact
-	// fraction add it, so rounding happens once, on the total.
-	sum     *big.Rat
-	scale   uint8
-	records int64
+	// sum and grossSum are exact, in minor units at scale: records carrying an
+	// Exact/GrossExact fraction add it, so rounding happens once on the total.
+	sum         *big.Rat
+	grossSum    *big.Rat
+	hasDiscount bool
+	scale       uint8
+	records     int64
 }
 
 type decimalCostAccumulator struct {
@@ -370,6 +384,65 @@ func nearestRankPercentile(sorted []int64, p float64) int64 {
 		idx = len(sorted) - 1
 	}
 	return sorted[idx]
+}
+
+func newCostAccumulator(scale uint8) *costAccumulator {
+	return &costAccumulator{sum: new(big.Rat), grossSum: new(big.Rat), scale: scale}
+}
+
+func (c *costAccumulator) addCost(netAmt *big.Int, netExact, grossAmount, grossExact string, costScale uint8) {
+	netVal := new(big.Rat).SetInt(netAmt)
+	if netExact != "" {
+		if exact, ok := new(big.Rat).SetString(netExact); ok {
+			netVal = exact
+		}
+	}
+	grossVal := netVal
+	if grossAmount != "" {
+		if gAmt, ok := new(big.Int).SetString(grossAmount, 10); ok {
+			c.hasDiscount = true
+			grossVal = new(big.Rat).SetInt(gAmt)
+			if grossExact != "" {
+				if gExact, ok := new(big.Rat).SetString(grossExact); ok {
+					grossVal = gExact
+				}
+			}
+		}
+	}
+	switch {
+	case costScale > c.scale:
+		factor := new(big.Rat).SetInt(pow10(costScale - c.scale))
+		c.sum.Mul(c.sum, factor)
+		c.grossSum.Mul(c.grossSum, factor)
+		c.scale = costScale
+	case costScale < c.scale:
+		factor := new(big.Rat).SetInt(pow10(c.scale - costScale))
+		netVal = new(big.Rat).Mul(netVal, factor)
+		grossVal = new(big.Rat).Mul(grossVal, factor)
+	}
+	c.sum.Add(c.sum, netVal)
+	c.grossSum.Add(c.grossSum, grossVal)
+	c.records++
+}
+
+func (c *costAccumulator) total(currency, basis string, includeExact bool) CostTotal {
+	out := CostTotal{
+		Currency: currency,
+		Basis:    basis,
+		Amount:   ceilRat(c.sum).String(),
+		Scale:    c.scale,
+		Records:  c.records,
+	}
+	if includeExact && !c.sum.IsInt() {
+		out.Exact = c.sum.String()
+	}
+	if c.hasDiscount {
+		out.GrossAmount = ceilRat(c.grossSum).String()
+		if includeExact && !c.grossSum.IsInt() {
+			out.GrossExact = c.grossSum.String()
+		}
+	}
+	return out
 }
 
 func (g *groupAccumulator) add(r Record) error {
@@ -475,24 +548,10 @@ func (g *groupAccumulator) addCost(r Record) {
 	key := [2]string{r.Cost.Currency, r.Cost.Basis}
 	c := g.costs[key]
 	if c == nil {
-		c = &costAccumulator{sum: new(big.Rat), scale: r.Cost.Scale}
+		c = newCostAccumulator(r.Cost.Scale)
 		g.costs[key] = c
 	}
-	value := new(big.Rat).SetInt(amount)
-	if r.Cost.Exact != "" {
-		if exact, ok := new(big.Rat).SetString(r.Cost.Exact); ok {
-			value = exact
-		}
-	}
-	switch {
-	case r.Cost.Scale > c.scale:
-		c.sum.Mul(c.sum, new(big.Rat).SetInt(pow10(r.Cost.Scale-c.scale)))
-		c.scale = r.Cost.Scale
-	case r.Cost.Scale < c.scale:
-		value = new(big.Rat).Mul(value, new(big.Rat).SetInt(pow10(c.scale-r.Cost.Scale)))
-	}
-	c.sum.Add(c.sum, value)
-	c.records++
+	c.addCost(amount, r.Cost.Exact, r.Cost.GrossAmount, r.Cost.GrossExact, r.Cost.Scale)
 }
 
 func bucketStart(t time.Time, bucket string) time.Time {
@@ -631,7 +690,7 @@ func (a *Aggregator) Result() Summary {
 			group.UncachedInputTokens = &uncached
 		}
 		for key, c := range g.costs {
-			group.Cost = append(group.Cost, CostTotal{Currency: key[0], Basis: key[1], Amount: ceilRat(c.sum).String(), Scale: c.scale, Records: c.records})
+			group.Cost = append(group.Cost, c.total(key[0], key[1], false))
 		}
 		sort.Slice(group.Cost, func(i, j int) bool {
 			if group.Cost[i].Currency == group.Cost[j].Currency {

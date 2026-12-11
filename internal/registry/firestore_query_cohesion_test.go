@@ -105,8 +105,14 @@ func wireMatches(doc *pb.Document, filter *pb.StructuredQuery_Filter) (bool, err
 		switch field.Op {
 		case pb.StructuredQuery_FieldFilter_EQUAL:
 			return comparison == 0, nil
+		case pb.StructuredQuery_FieldFilter_GREATER_THAN:
+			return comparison > 0, nil
 		case pb.StructuredQuery_FieldFilter_GREATER_THAN_OR_EQUAL:
 			return comparison >= 0, nil
+		case pb.StructuredQuery_FieldFilter_LESS_THAN:
+			return comparison < 0, nil
+		case pb.StructuredQuery_FieldFilter_LESS_THAN_OR_EQUAL:
+			return comparison <= 0, nil
 		default:
 			return false, fmt.Errorf("unsupported fixture comparison")
 		}
@@ -180,6 +186,28 @@ func (s *queryWireServer) RunQuery(request *pb.RunQueryRequest, stream pb.Firest
 		}
 		return documents[i].Name < documents[j].Name
 	})
+	if query.StartAt != nil && len(query.StartAt.Values) > 0 {
+		filtered := make([]*pb.Document, 0, len(documents))
+		for _, doc := range documents {
+			cmp := 0
+			for i, val := range query.StartAt.Values {
+				if i >= len(query.OrderBy) {
+					break
+				}
+				cmp = wireCompare(wireField(doc, query.OrderBy[i].Field.FieldPath), val)
+				if cmp != 0 {
+					if query.OrderBy[i].Direction == pb.StructuredQuery_DESCENDING {
+						cmp = -cmp
+					}
+					break
+				}
+			}
+			if (query.StartAt.Before && cmp >= 0) || (!query.StartAt.Before && cmp > 0) {
+				filtered = append(filtered, doc)
+			}
+		}
+		documents = filtered
+	}
 	if query.Limit != nil && int(query.Limit.Value) < len(documents) {
 		documents = documents[:query.Limit.Value]
 	}

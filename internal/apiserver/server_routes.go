@@ -64,6 +64,8 @@ func mountServerMiddleware(r chi.Router, cfg *config.Config, connectedH *api.Con
 				limit = cfg.EffectiveMaxAgentBodyBytes()
 			case strings.HasPrefix(r.URL.Path, "/api/v1/egress/"):
 				limit = max(cfg.EffectiveMaxControlBodyBytes(), int64(egresscallout.MaxEnvelopeBytes))
+			case r.Method == http.MethodPost && ((strings.HasPrefix(r.URL.Path, "/api/v1/budgets/") && strings.HasSuffix(r.URL.Path, "/adjustments:bulk")) || r.URL.Path == "/api/v1/usage/licensed-roster:sync"):
+				limit = max(cfg.EffectiveMaxControlBodyBytes(), api.MaxBulkControlBodyBytes)
 			case nativeInvocation(r):
 				limit = max(cfg.EffectiveMaxModelBodyBytes(), modelapi.MaxMaxBodyBytes)
 			}

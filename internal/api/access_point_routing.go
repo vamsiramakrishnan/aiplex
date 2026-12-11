@@ -565,7 +565,7 @@ func (x *routeExchange) prices(ctx context.Context) []routing.Price {
 		} else if connection.Surface.Provider != nil {
 			provider = connection.Surface.Provider.ID
 		}
-		now := time.Now().UTC()
+		now := x.h.now().UTC()
 		rec := usageledger.Record{Plane: usageledger.PlaneLLM, Provider: provider, ModelID: modelID, ResourceID: b.SurfaceRef, StartedAt: now, FinishedAt: now, Requests: 1, Usage: &usageledger.Usage{InputTokens: &in, OutputTokens: &outTokens}}
 		cost := usageledger.Estimate(prices, rec)
 		amount, ok := cost.AmountInt()

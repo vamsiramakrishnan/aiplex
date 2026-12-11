@@ -145,3 +145,31 @@ func ProjectAntigravityModels(proj accesspolicy.GroupProjection) AntigravityMode
 	}
 	return out
 }
+
+// MissingPinnedModels returns the sorted, deduplicated pinned client models
+// that are absent from allowed. Callers use this to fail closed before emitting
+// MDM bundles when a required lightweight/fast-tier client model (for example
+// a Flash-Lite routing model) would be denied at runtime.
+func MissingPinnedModels(allowed, pinned []string) []string {
+	if len(pinned) == 0 {
+		return nil
+	}
+	allowedSet := make(map[string]bool, len(allowed))
+	for _, m := range allowed {
+		if trimmed := strings.TrimSpace(m); trimmed != "" {
+			allowedSet[trimmed] = true
+		}
+	}
+	seenMissing := map[string]bool{}
+	var missing []string
+	for _, m := range pinned {
+		trimmed := strings.TrimSpace(m)
+		if trimmed == "" || allowedSet[trimmed] || seenMissing[trimmed] {
+			continue
+		}
+		seenMissing[trimmed] = true
+		missing = append(missing, trimmed)
+	}
+	sort.Strings(missing)
+	return missing
+}

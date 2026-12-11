@@ -122,7 +122,7 @@ type UsageRecordsQuery struct {
 // UsageSummaryQuery groups the records selected by the filter. GroupBy takes
 // wire names (plane, provider, resource_id, operation, model_id, tool_name,
 // skill, resource_digest, actor_id, principal_id, client_id, access_point_id,
-// caller_kind, status, source, error_class, usage_bound, batch);
+// caller_kind, billing_tier, status, source, error_class, usage_bound, batch);
 // NormalizeUsageGroupBy accepts friendly aliases and is applied by SummarizeUsage.
 //
 // With no Source filter, managed and reported records are separate groups
@@ -132,10 +132,12 @@ type UsageRecordsQuery struct {
 // totals to every group.
 type UsageSummaryQuery struct {
 	UsageFilter
-	GroupBy      []string
-	Bucket       string // "", "hour" or "day"
-	MergeSources bool
-	Feedback     bool
+	GroupBy               []string
+	Bucket                string // "", "hour" or "day"
+	MergeSources          bool
+	Feedback              bool
+	IncludeZeroUsageSeats bool
+	RosterID              string
 }
 
 var usageGroupAliases = map[string]string{
@@ -149,8 +151,8 @@ var usageGroupAliases = map[string]string{
 	"bound": "usage_bound", "usage-bound": "usage_bound",
 	"hook": "hook_decision", "hooks": "hook_decision", "hook-decision": "hook_decision",
 	"budget": "budget", "budgets": "budget",
+	"billing-tier": "billing_tier", "billing_tier": "billing_tier", "billingtier": "billing_tier",
 	"caller-kind": "caller_kind", "caller_kind": "caller_kind", "callerkind": "caller_kind",
-	"billing-tier": "billing_tier", "billingtier": "billing_tier",
 	"workflow-loop": "workflow_loop", "workflowloop": "workflow_loop",
 	"actor-origin": "actor_origin", "actororigin": "actor_origin",
 }
@@ -328,6 +330,14 @@ func (c *Client) SummarizeUsage(ctx context.Context, q UsageSummaryQuery) (*Usag
 	}
 	if q.Feedback {
 		values.Set("feedback", "true")
+	}
+	if q.IncludeZeroUsageSeats {
+		values.Set("include_zero_usage_seats", "true")
+		if q.RosterID != "" {
+			values.Set("roster_id", q.RosterID)
+		}
+	} else if q.RosterID != "" {
+		return nil, fmt.Errorf("aiplex: roster_id applies only when IncludeZeroUsageSeats is true")
 	}
 	var out UsageLedgerSummary
 	if err = c.do(ctx, http.MethodGet, withQuery("/api/v1/usage/summary", values), nil, &out); err != nil {

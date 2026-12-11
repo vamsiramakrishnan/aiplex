@@ -12,16 +12,46 @@ type anthropicMessage struct {
 	Content []any  `json:"content"`
 }
 
-func translateGenAIToAnthropic(targetModel string, isStream bool, body []byte) ([]byte, bool, error) {
-	return translateGenAIToAnthropicWithOptions(targetModel, isStream, body, TranslateOptions{})
+func validateAndDecodeGenAIRequest(body []byte) (map[string]json.RawMessage, error) {
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(body, &doc); err != nil || doc == nil {
+		return nil, fmt.Errorf("JSON object required")
+	}
+	if err := checkCaseSpelling(doc,
+		"model", "contents",
+		"systemInstruction", "system_instruction",
+		"generationConfig", "generation_config",
+		"tools", "toolConfig", "tool_config",
+		"labels", "cachedContent", "cached_content",
+		"safetySettings", "safety_settings",
+	); err != nil {
+		return nil, err
+	}
+	for key := range doc {
+		switch key {
+		case "model", "contents", "systemInstruction", "system_instruction",
+			"generationConfig", "generation_config", "tools", "toolConfig", "tool_config", "labels":
+		default:
+			return nil, fmt.Errorf("unsupported GenAI field %q", key)
+		}
+	}
+	if rawModel := doc["model"]; rawModel != nil && !isJSONNull(rawModel) {
+		if _, err := parseString(rawModel, "model"); err != nil {
+			return nil, err
+		}
+	}
+	if rawLabels := doc["labels"]; rawLabels != nil && !isJSONNull(rawLabels) {
+		var labels map[string]string
+		if err := json.Unmarshal(rawLabels, &labels); err != nil {
+			return nil, fmt.Errorf("labels must be a string map")
+		}
+	}
+	return doc, nil
 }
 
 func translateGenAIToAnthropicWithOptions(targetModel string, isStream bool, body []byte, opts TranslateOptions) ([]byte, bool, error) {
-	var doc map[string]json.RawMessage
-	if err := json.Unmarshal(body, &doc); err != nil || doc == nil {
-		return nil, false, fmt.Errorf("JSON object required")
-	}
-	if err := validateGenAIToAnthropicDoc(doc); err != nil {
+	doc, err := validateAndDecodeGenAIRequest(body)
+	if err != nil {
 		return nil, false, err
 	}
 
@@ -29,17 +59,20 @@ func translateGenAIToAnthropicWithOptions(targetModel string, isStream bool, bod
 		"model": targetModel,
 	}
 
+	var systemBlocks []map[string]any
+	stablePrefixIdx := -1
 	sysRaw, err := pickCamelSnake(doc, "systemInstruction", "system_instruction")
 	if err != nil {
 		return nil, false, err
 	}
 	if sysRaw != nil && !isJSONNull(sysRaw) {
-		sysText, err := parseGenAISystemInstruction(sysRaw)
+		sysParts, err := parseGenAISystemInstruction(sysRaw)
 		if err != nil {
 			return nil, false, err
 		}
-		if sysText != "" {
-			out["system"] = sysText
+		systemBlocks, stablePrefixIdx = splitSystemBlocks(sysParts)
+		if len(systemBlocks) > 0 {
+			out["system"] = systemBlocks
 		}
 	}
 
@@ -61,50 +94,19 @@ func translateGenAIToAnthropicWithOptions(targetModel string, isStream bool, bod
 		return nil, false, err
 	}
 
+	if opts.shouldInjectPromptCache() {
+		applyAnthropicPromptCaching(out, systemBlocks, stablePrefixIdx, messages)
+	}
+
 	if isStream {
 		out["stream"] = true
 	}
-
-	applyPromptCacheOptions(out, opts)
 
 	encoded, err := json.Marshal(out)
 	if err != nil {
 		return nil, false, err
 	}
 	return encoded, isStream, nil
-}
-
-func validateGenAIToAnthropicDoc(doc map[string]json.RawMessage) error {
-	if err := checkCaseSpelling(doc,
-		"model", "contents",
-		"systemInstruction", "system_instruction",
-		"generationConfig", "generation_config",
-		"tools", "toolConfig", "tool_config",
-		"labels", "cachedContent", "cached_content",
-		"safetySettings", "safety_settings",
-	); err != nil {
-		return err
-	}
-	for key := range doc {
-		switch key {
-		case "model", "contents", "systemInstruction", "system_instruction",
-			"generationConfig", "generation_config", "tools", "toolConfig", "tool_config", "labels":
-		default:
-			return fmt.Errorf("unsupported GenAI field %q", key)
-		}
-	}
-	if rawModel := doc["model"]; rawModel != nil && !isJSONNull(rawModel) {
-		if _, err := parseString(rawModel, "model"); err != nil {
-			return err
-		}
-	}
-	if rawLabels := doc["labels"]; rawLabels != nil && !isJSONNull(rawLabels) {
-		var labels map[string]string
-		if err := json.Unmarshal(rawLabels, &labels); err != nil {
-			return fmt.Errorf("labels must be a string map")
-		}
-	}
-	return nil
 }
 
 func applyGenAIToolsAndConfig(doc map[string]json.RawMessage, out map[string]any) error {
@@ -159,52 +161,52 @@ func pickCamelSnake(obj map[string]json.RawMessage, camel, snake string) (json.R
 	return nil, nil
 }
 
-func parseGenAISystemInstruction(raw json.RawMessage) (string, error) {
+func parseGenAISystemInstruction(raw json.RawMessage) ([]string, error) {
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
-		return "", fmt.Errorf("systemInstruction must be an object")
+		return nil, fmt.Errorf("systemInstruction must be an object")
 	}
 	if err := checkCaseSpelling(obj, "role", "parts"); err != nil {
-		return "", err
+		return nil, err
 	}
 	for k := range obj {
 		if k != "role" && k != "parts" {
-			return "", fmt.Errorf("unsupported systemInstruction field %q", k)
+			return nil, fmt.Errorf("unsupported systemInstruction field %q", k)
 		}
 	}
 	if rawRole := obj["role"]; rawRole != nil && !isJSONNull(rawRole) {
 		role, err := parseString(rawRole, "systemInstruction.role")
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		if role != "system" && role != "user" {
-			return "", fmt.Errorf("invalid systemInstruction role %q", role)
+			return nil, fmt.Errorf("invalid systemInstruction role %q", role)
 		}
 	}
 	if isJSONNull(obj["parts"]) {
-		return "", fmt.Errorf("systemInstruction.parts is required")
+		return nil, fmt.Errorf("systemInstruction.parts is required")
 	}
 	var parts []map[string]json.RawMessage
 	if err := json.Unmarshal(obj["parts"], &parts); err != nil || len(parts) == 0 {
-		return "", fmt.Errorf("systemInstruction.parts must be a non-empty array")
+		return nil, fmt.Errorf("systemInstruction.parts must be a non-empty array")
 	}
 	var texts []string
 	for _, p := range parts {
 		if p == nil {
-			return "", fmt.Errorf("systemInstruction part must be an object")
+			return nil, fmt.Errorf("systemInstruction part must be an object")
 		}
 		for k := range p {
 			if k != "text" {
-				return "", fmt.Errorf("unsupported systemInstruction part field %q", k)
+				return nil, fmt.Errorf("unsupported systemInstruction part field %q", k)
 			}
 		}
 		t, err := parseString(p["text"], "systemInstruction.parts[].text")
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		texts = append(texts, t)
 	}
-	return strings.Join(texts, "\n\n"), nil
+	return texts, nil
 }
 
 func parseGenAIContents(contents []json.RawMessage) ([]anthropicMessage, error) {

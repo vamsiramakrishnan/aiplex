@@ -562,3 +562,123 @@ func containsSubstring(items []string, sub string) bool {
 	}
 	return false
 }
+
+func TestBAICOverageAndMixedBillingUnknownWarnings(t *testing.T) {
+	f := newOverviewFixture(t)
+	f.roles = []models.IAMRole{models.RoleAdmin}
+	f.h.Runtime = testConnectionsRuntime(t,
+		connections.Identity{ID: "id-oauth", TenantID: "tenant", Type: "delegated-oauth", OAuthProfileRef: "prof-google"},
+		connections.Identity{ID: "id-wif-direct", TenantID: "tenant", Type: "gcp-wif-sts", SubjectTokenSource: "inbound_jwt", Audience: "//iam.googleapis.com/locations/global/workforcePools/corp/providers/oidc"},
+	)
+
+	overageSurf := testBAICSurface("baic-overage-delegated")
+	overageSurf.Models = []string{"gemini-2.5-pro"}
+	overageSurf.BusinessAICode.AllowOverage = true
+	overageSurf.BusinessAICode.BillingMode = modelapi.BusinessAICodeBillingModeIncludedPool
+	mustPutResource(t, f.h.Store, "tenant", "model-surface", overageSurf.ID, ModelConnection{
+		Surface:     overageSurf,
+		IdentityRef: "id-oauth",
+	})
+
+	mixedSurf := testBAICSurface("baic-mixed-wif")
+	mixedSurf.Models = []string{"gemini-2.5-pro"}
+	mixedSurf.BusinessAICode.BillingMode = modelapi.BusinessAICodeBillingModeMixed
+	mustPutResource(t, f.h.Store, "tenant", "model-surface", mixedSurf.ID, ModelConnection{
+		Surface:     mixedSurf,
+		IdentityRef: "id-wif-direct",
+	})
+
+	mixedFamSurf := testBAICSurface("baic-mixed-families")
+	mixedFamSurf.Models = []string{"gemini-2.5-pro", "claude-sonnet-4-5"}
+	mixedFamSurf.BusinessAICode.BillingMode = modelapi.BusinessAICodeBillingModeIncludedPool
+	mustPutResource(t, f.h.Store, "tenant", "model-surface", mixedFamSurf.ID, ModelConnection{
+		Surface:     mixedFamSurf,
+		IdentityRef: "id-oauth",
+	})
+
+	cleanSurf := testBAICSurface("baic-clean-pool")
+	cleanSurf.Models = []string{"gemini-2.5-pro"}
+	cleanSurf.BusinessAICode.BillingMode = modelapi.BusinessAICodeBillingModeIncludedPool
+	mustPutResource(t, f.h.Store, "tenant", "model-surface", cleanSurf.ID, ModelConnection{
+		Surface:     cleanSurf,
+		IdentityRef: "id-oauth",
+	})
+
+	for apID, surfID := range map[string]string{
+		"ap-overage":  overageSurf.ID,
+		"ap-mixed":    mixedSurf.ID,
+		"ap-clean":    cleanSurf.ID,
+		"ap-families": mixedFamSurf.ID,
+	} {
+		mustPutResource(t, f.h.Store, "tenant", AccessPointKind, apID, AccessPoint{
+			ID:          apID,
+			CallerKinds: []string{CallerUser},
+			Models:      []AccessPointModel{{Name: "code", SurfaceRef: surfID, NativeModel: "gemini-2.5-pro"}},
+			QoS:         &AccessPointQoS{Class: "interactive", Weight: 2, Limits: &AccessPointLimit{RequestsPerMinute: 60}},
+		})
+	}
+
+	// 1. Diagnostics endpoint includes BAIC_OVERAGE_BILLING_TIER_UNKNOWN for overage/mixed/mixed-family surfaces even on delegated OAuth & WIF STS, but excludes clean surface.
+	w := f.get("/api/v1/overview/diagnostics")
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/overview/diagnostics status=%d body=%s", w.Code, w.Body.String())
+	}
+	var diag OverviewDiagnostics
+	if err := json.Unmarshal(w.Body.Bytes(), &diag); err != nil {
+		t.Fatalf("unmarshal diagnostics: %v", err)
+	}
+	gotWarn := map[string]bool{}
+	for _, warn := range diag.Warnings {
+		if warn.Code == WarningCodeBAICOverageBillingTierUnknown {
+			gotWarn[warn.SurfaceID] = true
+		}
+	}
+	for _, wantID := range []string{overageSurf.ID, mixedSurf.ID, mixedFamSurf.ID} {
+		if !gotWarn[wantID] {
+			t.Fatalf("expected %s warning for %s, got %+v", WarningCodeBAICOverageBillingTierUnknown, wantID, diag.Warnings)
+		}
+	}
+	if gotWarn[cleanSurf.ID] {
+		t.Fatalf("did not expect overage warning for clean surface %s: %+v", cleanSurf.ID, diag.Warnings)
+	}
+
+	// 2. Access point overview Notes and quota-plan Warnings include the overage warning for ap-overage and exclude ap-clean.
+	apf := newAPFixture(t)
+	apf.access.Roles = []models.IAMRole{models.RoleAdmin}
+	apf.h.Store = f.h.Store
+	apf.h.Runtime = f.h.Runtime
+
+	for _, apID := range []string{"ap-overage", "ap-mixed"} {
+		ovW := f.get("/api/v1/overview/access-points/" + apID)
+		if ovW.Code != http.StatusOK {
+			t.Fatalf("overview %s = %d %s", apID, ovW.Code, ovW.Body.String())
+		}
+		var ov OverviewAccessPoint
+		_ = json.Unmarshal(ovW.Body.Bytes(), &ov)
+		if !containsSubstring(ov.Notes, WarningCodeBAICOverageBillingTierUnknown) {
+			t.Fatalf("expected %s in overview notes for %s, got %v", WarningCodeBAICOverageBillingTierUnknown, apID, ov.Notes)
+		}
+		qpW := apf.do(http.MethodPost, "/api/v1/access-points/"+apID+"/quota-plan", "")
+		if qpW.Code != http.StatusOK {
+			t.Fatalf("quota-plan %s = %d %s", apID, qpW.Code, qpW.Body.String())
+		}
+		var plan AccessPointQuotaPlan
+		_ = json.Unmarshal(qpW.Body.Bytes(), &plan)
+		if !containsSubstring(plan.Warnings, WarningCodeBAICOverageBillingTierUnknown) {
+			t.Fatalf("expected %s in quota-plan warnings for %s, got %v", WarningCodeBAICOverageBillingTierUnknown, apID, plan.Warnings)
+		}
+	}
+
+	cleanOvW := f.get("/api/v1/overview/access-points/ap-clean")
+	var cleanOv OverviewAccessPoint
+	_ = json.Unmarshal(cleanOvW.Body.Bytes(), &cleanOv)
+	if containsSubstring(cleanOv.Notes, WarningCodeBAICOverageBillingTierUnknown) {
+		t.Fatalf("unexpected overage note on ap-clean: %v", cleanOv.Notes)
+	}
+	cleanQpW := apf.do(http.MethodPost, "/api/v1/access-points/ap-clean/quota-plan", "")
+	var cleanPlan AccessPointQuotaPlan
+	_ = json.Unmarshal(cleanQpW.Body.Bytes(), &cleanPlan)
+	if containsSubstring(cleanPlan.Warnings, WarningCodeBAICOverageBillingTierUnknown) {
+		t.Fatalf("unexpected overage warning on ap-clean quota plan: %v", cleanPlan.Warnings)
+	}
+}

@@ -302,3 +302,123 @@ func (c *Client) CreateOverrideGroupTopUp(ctx context.Context, group string, req
 func (c *Client) VoidOverrideGroupAdjustmentEntry(ctx context.Context, group, scopeKey, entryID string, expectedRevision ...uint64) (*VoidBudgetAdjustmentResult, error) {
 	return c.voidAdjustmentEntry(ctx, BudgetAdjustmentTargetOverrideGroup, group, scopeKey, entryID, expectedRevision)
 }
+
+// BudgetAdjustmentListQuery selects one prefix-indexed page of adjustments.
+type BudgetAdjustmentListQuery struct {
+	ScopeKey string
+	Limit    int
+	Cursor   string
+}
+
+// BudgetAdjustmentPage holds one paginated page of decoded adjustment records.
+type BudgetAdjustmentPage struct {
+	Records    []BudgetAdjustmentRecord `json:"records"`
+	NextCursor string                   `json:"next_cursor,omitempty"`
+	Scanned    int                      `json:"scanned,omitempty"`
+}
+
+// BulkBudgetAdjustmentsRequest submits up to 25,000 per-principal or per-actor
+// adjustment mutations executed server-side in bounded chunks.
+type BulkBudgetAdjustmentsRequest struct {
+	BatchID string                     `json:"batch_id,omitempty"`
+	Mode    string                     `json:"mode"`
+	Items   []BulkBudgetAdjustmentItem `json:"items"`
+}
+
+// BulkBudgetAdjustmentItem represents one scope's mutation in a bulk request.
+type BulkBudgetAdjustmentItem struct {
+	ScopeKey         string                  `json:"scope_key"`
+	PrincipalID      string                  `json:"principal_id,omitempty"`
+	Entries          []BudgetAdjustmentEntry `json:"entries,omitzero"`
+	EntryID          string                  `json:"entry_id,omitempty"`
+	Amount           string                  `json:"amount,omitempty"`
+	Unit             string                  `json:"unit,omitempty"`
+	Currency         string                  `json:"currency,omitempty"`
+	Model            string                  `json:"model,omitempty"`
+	WindowID         string                  `json:"window_id,omitempty"`
+	WindowStart      *time.Time              `json:"window_start,omitempty"`
+	ExpiresAt        *time.Time              `json:"expires_at,omitempty"`
+	ExpiresInSeconds int64                   `json:"expires_in_seconds,omitempty"`
+	Reason           string                  `json:"reason,omitempty"`
+}
+
+// BulkBudgetAdjustmentsReceipt summarizes a completed bulk mutation.
+type BulkBudgetAdjustmentsReceipt struct {
+	BatchID           string `json:"batch_id,omitempty"`
+	TargetKind        string `json:"target_kind"`
+	TargetID          string `json:"target_id"`
+	Mode              string `json:"mode"`
+	Total             int    `json:"total"`
+	Applied           int    `json:"applied"`
+	SkippedIdempotent int    `json:"skipped_idempotent"`
+	SkippedMissing    int    `json:"skipped_missing"`
+	Chunks            int    `json:"chunks"`
+	ChunkSize         int    `json:"chunk_size"`
+}
+
+func (c *Client) listAdjustmentsPage(ctx context.Context, targetKind, targetID string, query BudgetAdjustmentListQuery) (*BudgetAdjustmentPage, error) {
+	if strings.TrimSpace(query.ScopeKey) != "" {
+		recs, err := c.listAdjustments(ctx, targetKind, targetID, query.ScopeKey)
+		if err != nil {
+			return nil, err
+		}
+		return &BudgetAdjustmentPage{Records: recs}, nil
+	}
+	base, err := budgetAdjustmentBasePath(targetKind, targetID)
+	if err != nil {
+		return nil, err
+	}
+	q := url.Values{}
+	limit := query.Limit
+	if limit <= 0 {
+		limit = 100
+	}
+	q.Set("limit", strconv.Itoa(limit))
+	if query.Cursor != "" {
+		q.Set("cursor", query.Cursor)
+	}
+	var rawPage resources.Page
+	if err := c.do(ctx, http.MethodGet, withQuery(base+"/adjustments", q), nil, &rawPage); err != nil {
+		return nil, err
+	}
+	records := make([]BudgetAdjustmentRecord, 0, len(rawPage.Records))
+	for _, rec := range rawPage.Records {
+		item, err := decodeBudgetAdjustmentRecord(rec)
+		if err != nil {
+			return nil, err
+		}
+		records = append(records, item)
+	}
+	return &BudgetAdjustmentPage{
+		Records:    records,
+		NextCursor: rawPage.NextCursor,
+		Scanned:    rawPage.Scanned,
+	}, nil
+}
+
+func (c *Client) bulkAdjustments(ctx context.Context, targetKind, targetID string, req BulkBudgetAdjustmentsRequest) (*BulkBudgetAdjustmentsReceipt, error) {
+	base, err := budgetAdjustmentBasePath(targetKind, targetID)
+	if err != nil {
+		return nil, err
+	}
+	var out BulkBudgetAdjustmentsReceipt
+	if err := c.do(ctx, http.MethodPost, base+"/adjustments:bulk", req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ListBudgetAdjustmentsPage lists one paginated page of adjustments for a budget.
+func (c *Client) ListBudgetAdjustmentsPage(ctx context.Context, budgetID string, query BudgetAdjustmentListQuery) (*BudgetAdjustmentPage, error) {
+	return c.listAdjustmentsPage(ctx, BudgetAdjustmentTargetBudget, budgetID, query)
+}
+
+// ListOverrideGroupAdjustmentsPage lists one paginated page of adjustments for an override group.
+func (c *Client) ListOverrideGroupAdjustmentsPage(ctx context.Context, group string, query BudgetAdjustmentListQuery) (*BudgetAdjustmentPage, error) {
+	return c.listAdjustmentsPage(ctx, BudgetAdjustmentTargetOverrideGroup, group, query)
+}
+
+// BulkOverrideGroupAdjustments applies up to 25,000 adjustments on an override group in bounded chunks (admin only).
+func (c *Client) BulkOverrideGroupAdjustments(ctx context.Context, group string, req BulkBudgetAdjustmentsRequest) (*BulkBudgetAdjustmentsReceipt, error) {
+	return c.bulkAdjustments(ctx, BudgetAdjustmentTargetOverrideGroup, group, req)
+}

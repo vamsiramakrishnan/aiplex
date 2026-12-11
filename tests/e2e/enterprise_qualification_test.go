@@ -456,7 +456,11 @@ func TestEnterpriseQualificationBAICPoolSpilloverSelfServiceTopUpAndFinOps(t *te
 			"id": "baic-primary", "protocol": modelapi.ProtocolBusinessAICode, "origin": baicSrv.URL,
 			"api_version": "v1beta", "project": "qual-proj", "location": "global",
 			"models": []string{"gemini-2.5-pro"}, "operations": baicOps,
-			"business_ai_code": map[string]any{"user_tier": "gcp-ge-standard-tier"},
+			"business_ai_code": map[string]any{
+				"user_tier":     "gcp-ge-standard-tier",
+				"billing_mode":  modelapi.BusinessAICodeBillingModeIncludedPool,
+				"allow_overage": false,
+			},
 		},
 	})
 	putSurface("vertex-payg", map[string]any{

@@ -2407,6 +2407,7 @@ class PriceCatalogImportRequest(_WireModel):
     accept_partial: bool = False
     reasoning_included: bool = False
     dry_run: bool = False
+    discounts: list[dict[str, Any]] = _list_field()
     raw: dict[str, Any] = _raw_field()
     _FIELDS = {
         "source": ("source", "str"),
@@ -2415,6 +2416,7 @@ class PriceCatalogImportRequest(_WireModel):
         "accept_partial": ("accept_partial", "bool"),
         "reasoning_included": ("reasoning_included", "bool"),
         "dry_run": ("dry_run", "bool"),
+        "discounts": ("discounts", "dicts"),
     }
 
 
@@ -2849,9 +2851,11 @@ class MDMRenderRequest(_WireModel):
     context_name: str | None = None
     organization: str | None = None
     default_model: str | None = None
+    model_discovery: str | None = None
     group: str | None = None
     group_source: str | None = None
     allowed_models: list[str] = _list_field()
+    pinned_client_models: list[str] = _list_field()
     token_proxy_addr: str | None = None
     previous_enrollment: dict[str, Any] | None = None
     browser_policy: dict[str, Any] | None = None
@@ -2869,9 +2873,11 @@ class MDMRenderRequest(_WireModel):
         "os": ("os", "str"),
         "clients": ("clients", "strs"),
         "default_model": ("default_model", "str"),
+        "model_discovery": ("model_discovery", "str"),
         "group": ("group", "str"),
         "group_source": ("group_source", "str"),
         "allowed_models": ("allowed_models", "strs"),
+        "pinned_client_models": ("pinned_client_models", "strs"),
         "token_proxy_addr": ("token_proxy_addr", "str"),
         "guardrails": ("guardrails", "dict"),
         "model_tiers": ("model_tiers", "dict"),

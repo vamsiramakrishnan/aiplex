@@ -127,6 +127,12 @@ var (
 	loadOnce sync.Once
 	loaded   *Catalog
 	loadErr  error
+
+	extMu      sync.RWMutex
+	extPath    string
+	extModNano int64
+	extSize    int64
+	extCatalog *Catalog
 )
 
 // Embedded returns the active default price catalogue: the external file named
@@ -134,7 +140,28 @@ var (
 // binary (verified against its recorded checksum).
 func Embedded() (*Catalog, error) {
 	if path := strings.TrimSpace(os.Getenv(EnvCatalogFile)); path != "" {
-		return LoadFile(path)
+		info, err := os.Stat(path)
+		if err != nil {
+			return nil, fmt.Errorf("price catalogue file: %w", err)
+		}
+		modNano := info.ModTime().UnixNano()
+		size := info.Size()
+		extMu.RLock()
+		if extCatalog != nil && extPath == path && extModNano == modNano && extSize == size {
+			c := extCatalog
+			extMu.RUnlock()
+			return c, nil
+		}
+		extMu.RUnlock()
+
+		c, err := LoadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		extMu.Lock()
+		extPath, extModNano, extSize, extCatalog = path, modNano, size, c
+		extMu.Unlock()
+		return c, nil
 	}
 	loadOnce.Do(func() {
 		if err := VerifyEmbedded(); err != nil {

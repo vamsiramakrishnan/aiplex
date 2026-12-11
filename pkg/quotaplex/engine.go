@@ -75,7 +75,9 @@ type attemptRecord struct {
 	DispatchAt       time.Time     `json:"dispatch_at"`
 	UnknownReason    string        `json:"unknown_reason,omitempty"`
 	SettlementDigest string        `json:"settlement_digest,omitempty"`
+	Unpriced         bool          `json:"unpriced,omitempty"`
 	Actual           Vector        `json:"actual,omitempty"`
+	GrossActual      Vector        `json:"gross_actual,omitempty"`
 	ProviderResource string        `json:"provider_resource,omitempty"`
 	// ConcurrencyReferences counts live descendants sharing each permit owned
 	// by this attempt. A terminal owner retains its permit until the last child
@@ -154,7 +156,9 @@ type AttemptInfo struct {
 	Claim                 DispatchClaim    `json:"claim"`
 	DispatchAt            time.Time        `json:"dispatch_at"`
 	UnknownReason         string           `json:"unknown_reason,omitempty"`
+	Unpriced              bool             `json:"unpriced,omitempty"`
 	Actual                Vector           `json:"actual,omitempty"`
+	GrossActual           Vector           `json:"gross_actual,omitempty"`
 	ProviderResource      string           `json:"provider_resource,omitempty"`
 	ConcurrencyReferences map[string]int64 `json:"concurrency_references,omitempty"`
 }
@@ -1002,7 +1006,7 @@ func (e *Engine) GetAttempt(ctx context.Context, tenant, attempt string) (Attemp
 	if err != nil {
 		return AttemptInfo{}, err
 	}
-	return AttemptInfo{Demand: record.Demand, Plan: record.Plan, Decision: record.Decision, AdmittedAt: record.AdmittedAt, Claim: record.DispatchClaim, DispatchAt: record.DispatchAt, UnknownReason: record.UnknownReason, Actual: record.Actual, ProviderResource: record.ProviderResource, ConcurrencyReferences: record.ConcurrencyReferences}, nil
+	return AttemptInfo{Demand: record.Demand, Plan: record.Plan, Decision: record.Decision, AdmittedAt: record.AdmittedAt, Claim: record.DispatchClaim, DispatchAt: record.DispatchAt, UnknownReason: record.UnknownReason, Unpriced: record.Unpriced, Actual: record.Actual, GrossActual: CloneVector(record.GrossActual), ProviderResource: record.ProviderResource, ConcurrencyReferences: record.ConcurrencyReferences}, nil
 }
 
 func (e *Engine) BudgetBalance(ctx context.Context, tenant, key string) (BudgetBalance, error) {

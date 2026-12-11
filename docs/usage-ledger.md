@@ -37,7 +37,7 @@ deployer gets the overview's configuration view with usage withheld (see
 | `GET /api/v1/usage/records/{id}` | One record, with its latest `feedback` when it has any. |
 | `GET /api/v1/usage/records/{id}/feedback` | The record's feedback history, newest first. |
 | `POST /api/v1/usage/records/{id}/feedback` | Add feedback to a record: the record's own principal or actor, or an operator (admin or deployer). See [feedback](#feedback). |
-| `GET /api/v1/usage/summary` | Totals. Accepts the same filters, except `limit` and `cursor`, plus `group_by`, `bucket=hour\|day`, `merge_sources=true` and `feedback=true`. Returns requests, errors, token sums, `cache_hit_ratio` and `uncached_input_tokens` (omitted when either `input_tokens` or `cache_read_tokens` is unknown for any record in the group), records with unknown usage, cost per currency, and FinOps `gross_cost_usd`/`net_cost_usd` USD totals when known. Managed and reported records are separate groups: see [sources in summaries](#sources-in-summaries). |
+| `GET /api/v1/usage/summary` | Totals. Accepts the same filters, except `limit` and `cursor`, plus `group_by`, `bucket=hour\|day`, `merge_sources=true`, `feedback=true`, and `include_zero_usage_seats=true` (optional `roster_id`) to left-join active licensed seats. Returns requests, errors, token sums, `cache_hit_ratio` and `uncached_input_tokens` (omitted when either `input_tokens` or `cache_read_tokens` is unknown for any record in the group), records with unknown usage, cost per currency (with `gross_amount` / `gross_amount_decimal` / `gross_exact` when a `ContractDiscount` applies; per-record costs also include `discount_basis_points` and `discount_id`), and FinOps `gross_cost_usd`/`net_cost_usd` USD totals when known. Managed and reported records are separate groups: see [sources in summaries](#sources-in-summaries). |
 | `GET /api/v1/usage/export` | Export records or grouped summaries as CSV (`format=csv`, formula-injection-neutralized) or JSONL (`format=jsonl`), with optional `include_zero_usage_seats=true` against the licensed-seat roster (`admin` and `finops_viewer`). See [FinOps CSV/JSONL export](#finops-csvjsonl-export-and-licensed-seats). |
 | `POST /api/v1/usage/productivity` | Submit metadata-only tool acceptance and PR correlation events attributed strictly to the verified caller's `tenant` and `principal_id`/`actor_origin` (`403 FINOPS_FORBIDDEN` for `finops_viewer`). See [productivity telemetry](#productivity-telemetry). |
 | `GET /api/v1/usage/config` | The deployment's usage settings the Console reads: the trace viewer link template, whether feedback and feedback comments are on, and the tag keys a caller may set. No secrets. |
@@ -50,11 +50,14 @@ deployer gets the overview's configuration view with usage withheld (see
 | `GET /api/v1/usage/licensed-seats/{id}` | Get one `licensed-seat` by deterministic `seat_<sha256(principal)>` ID (admin). |
 | `PUT /api/v1/usage/licensed-seats/{id}` | Create or update one `licensed-seat` (`If-Match`; admin). |
 | `DELETE /api/v1/usage/licensed-seats/{id}` | Delete one `licensed-seat` (`If-Match`; admin). |
-| `GET /api/v1/usage/prices` | List model-price resources. |
+| `GET /api/v1/usage/prices` | List model-price resources (each supports effective-dated `discounts` in basis points synced from the price catalogue import). |
 | `GET /api/v1/usage/prices/{id}` | One price with its revision. |
 | `PUT /api/v1/usage/prices/{id}` | Create or replace a price. Send the current revision in `If-Match`; `0` creates. |
 | `DELETE /api/v1/usage/prices/{id}` | Delete a price. Send the current revision in `If-Match`. |
 | `POST /api/v1/usage/backfill` | Price records whose cost was unknown when written (admin). See [back-estimation](#back-estimation). |
+| `GET /api/v1/usage/licensed-roster` | List stored licensed-seat entries for the tenant (admin; optional `roster_id`, paginated via `limit` and `cursor`; active-window filtering applies when reconciling zero-usage reports). |
+| `POST /api/v1/usage/licensed-roster:sync` | Sync an authoritative licensed-user roster (`mode: replace` or `upsert`, bounded chunks) used by `include_zero_usage_seats=true` (admin). |
+| `DELETE /api/v1/usage/licensed-roster/{id}` | Delete all seats for one imported `roster_id` (admin). |
 
 Unknown query parameters, repeated parameters, and unknown `group_by` fields are rejected with
 `400 INVALID_QUERY`. The valid `group_by` fields are `plane`, `provider`,
@@ -70,7 +73,7 @@ Filter values are checked before the query runs:
 | --- | --- |
 | `plane` | `llmplex`, `mcplex`, `a2aplex`, `skillsplex`, `memplex` |
 | `caller_kind` | `agent`, `user`, `client` |
-| `billing_tier` | `included_pool`, `1p_payg`, `3p_payg`, `unknown` |
+| `billing_tier` | `included_pool`, `1p_payg`, `3p_payg`, `paygo`, `unknown` |
 | `workflow_loop` | `inner_loop`, `outer_loop`, `unknown` |
 | `actor_origin` | `human`, `agent`, `unknown` |
 | `status` | `ok`, `error`, `denied`, `unknown` |

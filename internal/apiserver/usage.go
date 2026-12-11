@@ -86,6 +86,9 @@ func mountUsageLedger(r chi.Router, usage *api.UsageHandler, connected *api.Conn
 		r.Post("/backfill", usage.Backfill)
 		r.Get("/config", usage.Config)
 		usage.MountFinOps(r)
+		r.Get("/licensed-roster", usage.ListLicensedRoster)
+		r.Post("/licensed-roster:sync", usage.SyncLicensedRoster)
+		r.Delete("/licensed-roster/{roster_id}", usage.DeleteLicensedRoster)
 		r.Route("/prices", func(r chi.Router) { resourceRoutes(r, connected, usageledger.PriceKind) })
 		if priceCatalog != nil {
 			priceCatalog.Mount(r)
