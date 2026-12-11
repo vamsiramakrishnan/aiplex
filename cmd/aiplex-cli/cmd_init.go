@@ -210,7 +210,7 @@ Examples:
 			if ok, warning := validateDomain(domain); !ok {
 				fmt.Printf("  [WARN] %s\n", warning)
 				fmt.Println("  Continuing with this domain — you can update later with:")
-				fmt.Println("    aiplex config set-context --domain <your-domain>")
+				fmt.Println("    aiplex config set-context <name> --domain <your-domain> --url https://<your-domain>")
 				fmt.Println()
 			}
 
@@ -356,6 +356,12 @@ Examples:
 				}
 			}
 
+			if !dryRun {
+				if err := checkContextChange(cfg, ctxName, "https://"+domain); err != nil {
+					return err
+				}
+			}
+
 			// Generate terraform.tfvars
 			fmt.Println("[5/6] Generating configuration...")
 			{
@@ -386,8 +392,8 @@ Examples:
 			fmt.Println("[6/6] Configuring CLI...")
 			{
 				apiURL := fmt.Sprintf("https://%s", domain)
-				cfg.SetContext(ctxName, apiURL, project, region, domain)
 				if !dryRun {
+					cfg.SetContext(ctxName, apiURL, project, region, domain)
 					if err := cfg.Save(); err != nil {
 						return fmt.Errorf("save config: %w", err)
 					}

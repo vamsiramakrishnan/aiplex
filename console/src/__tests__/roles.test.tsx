@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import type { ReactNode } from 'react'
 import { AuthProvider, useAuth } from '../hooks/useAuth'
+import { openableBy } from '../components/navigation'
 import { accessFrom } from '../hooks/useAccess'
 import { ErrorNotice, RequireRole } from '../components/Forbidden'
 import ShortId from '../components/ShortId'
@@ -18,6 +19,19 @@ const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider 
 
 beforeEach(() => { localStorage.clear(); global.fetch = fetchMock; fetchMock.mockReset() })
 afterEach(() => { global.fetch = original })
+
+describe('run visibility', () => {
+  const runs = { to: '/runs', label: 'Runs', group: 'Governance', need: 'operator' } as const
+  it('requires both the operator role and the API read grant', () => {
+    for (const scope of ['aiplex:runs:read', 'aiplex:runs:*', 'aiplex:*']) {
+      expect(openableBy(runs, accessFrom(['deployer'], [scope]))).toBe(true)
+      expect(openableBy(runs, accessFrom([], [scope]))).toBe(false)
+    }
+    for (const scope of ['*', 'aiplex:runs:read:cross_tenant', 'aiplex:runs:cancel', '']) {
+      expect(openableBy(runs, accessFrom(['admin'], [scope]))).toBe(false)
+    }
+  })
+})
 
 describe('sign-in from the server identity', () => {
   it('uses a session the server provides without a stored token (the local development Console)', async () => {

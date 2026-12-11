@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -59,10 +60,7 @@ Examples:
 			}
 
 			// Resolve which context to use
-			ctxName := contextName
-			if ctxName == "" {
-				ctxName = cfg.CurrentContext
-			}
+			ctxName := firstNonEmpty(contextName, os.Getenv("AIPLEX_CONTEXT"), cfg.CurrentContext)
 			if ctxName == "" {
 				return fmt.Errorf("no context set — run: aiplex config set-context <name> --url <url>")
 			}
@@ -109,8 +107,8 @@ Examples:
 				fmt.Fprintln(out, "To get a token:")
 				fmt.Fprintf(out, "  1. Open %s/auth/login in your browser\n", cliCtx.URL)
 				fmt.Fprintln(out, "  2. Copy the access token from the response")
-				fmt.Fprintln(out, "  3. Run: aiplex login --token <your-token>")
-				return nil
+				fmt.Fprintf(out, "  3. Run: aiplex login --context %s --token <your-token>\n", shellQuoteArg(ctxName))
+				return newCLIError(exitAuth, "device sign-in unavailable; credentials were not updated")
 			}
 
 			// Show user the code

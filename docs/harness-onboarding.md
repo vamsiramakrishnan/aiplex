@@ -46,7 +46,7 @@ Supported clients and the files they touch (user scope; paths are under your hom
 | `codex` | `~/.codex/config.toml` (or `$CODEX_HOME/config.toml`) | `model_provider`, `model`, `[model_providers.aiplex]`, `[mcp_servers.aiplex-<id>]`; with `--with-telemetry aiplex`, also emits `[otel]` `metrics_exporter` pointing to `/v1/metrics` alongside log export so Delta `codex.skill.injected` metrics arrive without prompt capture |
 | `gemini-cli` | `~/.gemini/settings.json` (`./.gemini/settings.json` with `--scope project`) | `mcpServers.aiplex-<id>`, `security.auth.selectedType = "gemini-api-key"`, `model.name` (the first Google GenAI model of the access point, or `--model`) |
 | `antigravity` | `~/.gemini/config/mcp_config.json` (`./.agents/mcp_config.json` with `--scope project`) | MCP only: `mcpServers.aiplex` = the stdio server `aiplex mcp serve`. The access point's own MCP endpoint is not written (see below). Model and gateway settings stay print-only |
-| `branchyard` | `./branchyard.toml` (must exist), or the file named with `--file` (created when missing) | `[secrets] aiplex` (or `auth = "token-proxy"` with `--token-helper`), `[models.backends.aiplex-<id>-{anthropic,openai,genai,google-businessaicode}]`, optional `[models.telemetry]` (`--with-telemetry aiplex`), and one `[[models.routes]]` per model. See [Branchyard](#branchyard) |
+| `branchyard` | `./branchyard.toml` (must exist), `~/.config/branchyard/config.toml` with `--scope user`, or the file named with `--file` (created when missing) | `[secrets] aiplex` (or `auth = "token-proxy"` with `--token-helper`), `[models.backends.aiplex-<id>-{anthropic,openai,genai,google-businessaicode}]`, optional `[models.telemetry]` (`--with-telemetry aiplex`), and one `[[models.routes]]` per model. See [Branchyard](#branchyard) |
 
 ### What it does to your files
 
@@ -107,7 +107,20 @@ mode and is not rewritten into an AIPlex gateway provider.
 
 ### Branchyard
 
-`--client branchyard` is not a harness: Branchyard runs harnesses, and its model gateway is what talks to AIPlex. The command writes the `[models]` tables that make the access point a Branchyard backend (`control_plane = "aiplex"` across `anthropic`, `openai`, `genai` and `google-businessaicode`), with the token named as `AIPLEX_TOKEN` (or managed via `auth = "token-proxy"` with `--token-helper`) and never written. `--with-telemetry aiplex` adds `[models.telemetry]` pointing at the first AIPlex backend over `http/protobuf`. It differs from the other targets in three ways: the default file is `./branchyard.toml`, which must exist (otherwise the tables are printed and nothing is created; `--file PATH` creates one); `--scope user`, `--model`, and `--with-telemetry` values other than `aiplex` do not apply and are refused; and the TOML is edited in place, entry by entry, rather than as AIPlex-owned blocks, so you may keep your own routes next to the AIPlex ones. A route that would mix an AIPlex backend with a plain one is refused by name. The whole integration, including what AIPlex records for a Branchyard call, is in [Branchyard](branchyard.md).
+`aiplex connect <id> --client branchyard --write` configures Branchyard’s model gateway.
+It merges the `[models]` tables into the existing `./branchyard.toml`. To configure a user,
+pass `--scope user` for `~/.config/branchyard/config.toml`. To name a file or create
+one, use `--file PATH` instead.
+
+The CLI marks each AIPlex backend with `control_plane = "aiplex"` and creates routes
+for supported models across `anthropic`, `openai`, `genai` and `google-businessaicode`.
+It preserves other routes and refuses a route mixing AIPlex and plain backends.
+The config references `AIPLEX_TOKEN` or uses `auth = "token-proxy"` with `--token-helper`.
+The CLI never writes a token value.
+
+`--with-telemetry aiplex` adds `[models.telemetry]` targeting the first AIPlex backend
+over `http/protobuf`. The CLI refuses other telemetry targets and the `--model` flag.
+See [Branchyard](branchyard.md) for the full integration.
 
 ### `--with-telemetry <otlp-endpoint>`
 

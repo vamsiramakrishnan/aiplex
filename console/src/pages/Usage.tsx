@@ -96,6 +96,7 @@ export const emptyDraft: FilterDraft = {
   actor_origin: '',
 }
 
+const SOURCES = ['managed', 'reported', 'egress_callout']
 const STATUSES = ['ok', 'error', 'denied', 'unknown']
 const BILLING_TIERS = ['included_pool', '1p_payg', '3p_payg', 'unknown']
 const WORKFLOW_LOOPS = ['inner_loop', 'outer_loop', 'unknown']
@@ -104,6 +105,7 @@ const ACTOR_ORIGINS = ['human', 'agent', 'unknown']
 /** The filter a link asks for: /usage?status=denied&since=24h. Only known values are taken; anything else is ignored. */
 export function draftFromQuery(search: string): FilterDraft {
   const q = new URLSearchParams(search)
+  const source = q.get('source') ?? ''
   const status = q.get('status') ?? ''
   const since = q.get('since') ?? ''
   const tier = q.get('billing_tier') ?? ''
@@ -112,6 +114,8 @@ export function draftFromQuery(search: string): FilterDraft {
   return {
     ...emptyDraft,
     status: STATUSES.includes(status) ? status : '',
+    access_point_id: q.get('access_point_id')?.trim() ?? '',
+    source: SOURCES.includes(source) ? source : '',
     preset: api.TIME_PRESETS.find((p) => p.id === since)?.id ?? emptyDraft.preset,
     policy_id: q.get('policy_id')?.trim() ?? '',
     policy_rule: q.get('policy_rule')?.trim() ?? '',
@@ -165,7 +169,7 @@ function UsageFilters({
   onApply: () => void
 }) {
   const set = (name: keyof FilterDraft) => (e: { target: { value: string } }) => onChange({ ...draft, [name]: e.target.value })
-  const [expanded, setExpanded] = useState(false)
+  const [expanded, setExpanded] = useState(() => !!draft.source)
   const active = activeMoreFilters(draft)
   // Collapsed filters that hold a value are still applied; the count stays on the toggle.
   const grid = 'grid gap-4 sm:grid-cols-2 lg:grid-cols-3'

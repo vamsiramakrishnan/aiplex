@@ -17,8 +17,8 @@ vi.mock('../components/CommandPalette', () => ({ default: () => null }))
 vi.mock('../pages/Usage', () => ({ default: () => <p>Usage screen</p> }))
 
 describe('/quotaplex/usage', () => {
-  it('redirects to the Usage screen, so the ledger has one home', () => {
+  it('redirects to the Usage screen, so the ledger has one home', async () => {
     render(<MemoryRouter initialEntries={['/quotaplex/usage']}><App /></MemoryRouter>)
-    expect(screen.getByText('Usage screen')).toBeInTheDocument()
+    expect(await screen.findByText('Usage screen')).toBeInTheDocument()
   })
 })

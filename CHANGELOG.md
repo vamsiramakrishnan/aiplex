@@ -4,6 +4,27 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-12
+
+### Added
+
+- Run `aiplex config check` for an offline explanation of context, URL and credential selection. Run `aiplex doctor --client` to verify API health and identity without a cloud or Kubernetes toolchain.
+- Choose a client from Overview or Home, preview its settings, and check the latest managed request in Usage. Search access points by name or resource. Copy preview, apply and restore commands for Claude Code, Codex, Gemini CLI, Antigravity and Branchyard.
+
+### Changed
+
+- The Console loads screens on demand, supports task searches from the keyboard and gives each page a descriptive browser title. A failed screen download offers a reload without losing navigation.
+- CLI contexts require HTTPS or loopback HTTP. Overriding the server URL no longer sends a saved credential to a different server. Review scripts that use HTTP on private networks or repoint a signed-in context.
+
+### Fixed
+
+- Cross-tab sign-in changes clear private view state and ignore stale verification results. A temporary identity service outage no longer erases a shared token.
+- Conflicts preserve unsaved access point edits. Failed and incomplete usage reads stay visible. Batch, quota and run screens check the relevant permissions before requesting data.
+
+### Testing
+
+- Console and CLI pull requests now exercise real setup commands and key browser journeys. Scheduled checks cover desktop and phone layouts, both themes, role boundaries, accessibility and read-only navigation.
+
 ## [0.6.2] - 2026-12-12
 
 ### Fixed
@@ -458,7 +479,8 @@ An existing deployment needs steps before the Helm upgrade: the secret, Firestor
 - The API reference states the role each route needs and the code it returns, corrected from a running API: 43 read routes were documented as open to any verified identity and are operator-only, and the 403 code is `ROLE_REQUIRED`. `tools/apidoc-authz-check.py` repeats the check.
 - `docs/naming.md` defines the vocabulary (plex, caller, surface, wire, connection) and `docs/project-status.md` holds the inventory of what is implemented and validated; the README carries the summary.
 
-[Unreleased]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.6.2...HEAD
+[Unreleased]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.6.2...v0.7.0
 [0.6.2]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.5.0...v0.6.0

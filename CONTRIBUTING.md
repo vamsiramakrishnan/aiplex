@@ -35,7 +35,7 @@ make examples-test              # every example in examples/, against `aiplex de
 ```bash
 npm --prefix console ci
 npm --prefix console test
-npm --prefix console run build   # tsc, then vite build into console/dist
+npm --prefix console run build   # tsc, then vite build into console/built
 ```
 
 Build the Console before `make build` if you want it embedded in the CLI (`aiplex dev` serves it when present).

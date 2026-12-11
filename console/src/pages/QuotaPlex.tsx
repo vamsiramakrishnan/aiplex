@@ -3,6 +3,7 @@ import type { ReactNode } from 'react'
 import * as api from '../api/quota'
 import { formatCount, formatMoney } from '../api/usage'
 import { useAuth } from '../hooks/useAuth'
+import { scopeAllowed } from '../hooks/useAccess'
 import ShortId from '../components/ShortId'
 import { Button, Code, CodeBlock, DescriptionList, EmptyState, Field, LoadError, Loading, Notice, Pager, Panel, Section, Stat, Table, Td, Th, Time, inputClass, selectClass, textareaClass, ReloadButton } from '../components/ui'
 
@@ -98,6 +99,9 @@ const BUSY = 'Another operation is in progress.'
 const NO_POLICY = 'The active policy has not loaded.'
 export default function QuotaPlex() {
   const { user } = useAuth()
+  const scopes = user?.scopes ?? []
+  const canRead = scopeAllowed(scopes, 'aiplex:quota:read')
+  const canApprove = scopeAllowed(scopes, 'aiplex:quota:reconcile:approve')
   const [operationNonce, setOperationNonce] = useState('initial')
   const [policy, setPolicy] = useState<api.QuotaPolicy | null>(null)
   const meters = metersOf(policy)
@@ -114,6 +118,7 @@ export default function QuotaPlex() {
   const [busy, setBusy] = useState(false)
   const [revision, setRevision] = useState(0)
   const [attemptID, setAttemptID] = useState('')
+  const [inspected, setInspected] = useState<Opened | null>(null)
   const [draft, setDraft] = useState('')
   const [artifact, setArtifact] = useState<unknown>(null)
   const [loanRule, setLoanRule] = useState('')
@@ -131,6 +136,8 @@ export default function QuotaPlex() {
   const [confirmation, setConfirmation] = useState('')
   const [applyStarted, setApplyStarted] = useState(false)
   useEffect(() => {
+    // Operators can inspect their own attempts without a tenant-wide read grant.
+    if (!canRead) return
     let active = true
     setPage(null); setLoadError(null)
     Promise.all([api.quotaPolicy(), api.quotaInventory(kind, after)]).then(([p, rows]) => {
@@ -138,7 +145,7 @@ export default function QuotaPlex() {
       setPolicy(p); setPage(rows); setLoadError(null)
     }).catch(e => { if (active) setLoadError(String(e instanceof Error ? e.message : e)) })
     return () => { active = false }
-  }, [kind, after, revision])
+  }, [canRead, kind, after, revision])
   const operationOwner = JSON.stringify([user?.sub, user?.actor_id, policy?.policy.tenant_id])
   useEffect(() => { try { setOperationNonce(sessionStorage.getItem(`aiplex-quota-nonce:${operationOwner}`) ?? 'initial') } catch { setError('Browser operation storage is unavailable. Use the CLI for quota changes.') } }, [operationOwner])
   const operationScope = JSON.stringify([operationOwner, operationNonce])
@@ -161,7 +168,10 @@ export default function QuotaPlex() {
     : undefined
   return <>
     {error && <Notice tone="denied" role="alert">{error}</Notice>}
-    {policy && <section aria-label="Active quota policy" className="space-y-3">
+    {!canRead && <Notice tone="unknown" role="note">
+      You can inspect your own attempts and view budgets. Ask an administrator for <Code>aiplex:quota:read</Code> to see the active policy and tenant records.
+    </Notice>}
+    {canRead && policy && <section aria-label="Active quota policy" className="space-y-3">
       <p className="text-sm text-muted">Active policy <Code>{`${policy.policy.id} · revision ${policy.policy.revision}`}</Code></p>
       <div className="grid gap-4 sm:grid-cols-3">
         <Stat label="Budget rules" value={policy.policy.budgets?.length ?? 0} />
@@ -169,7 +179,7 @@ export default function QuotaPlex() {
         <Stat label="Concurrency rules" value={policy.policy.concurrency?.length ?? 0} />
       </div>
     </section>}
-    <Section title="Records" description="Inspect what QuotaPlex holds for your tenant, one page at a time.">
+    {canRead && <Section title="Records" description="Inspect what QuotaPlex holds for your tenant, one page at a time.">
       <div className="flex flex-wrap items-end gap-3">
         <Field label="Inventory" className="w-56">{c => <select {...c} className={selectClass} value={kind} onChange={e => { setKind(e.target.value); setAfters(['']) }}>{KINDS.map(k => <option key={k} value={k}>{KIND_LABEL[k] ?? k}</option>)}</select>}</Field>
         <ReloadButton onClick={() => setRevision(v => v + 1)} fetching={busy} />
@@ -186,20 +196,29 @@ export default function QuotaPlex() {
         <Pager page={afters.length} hasPrevious={afters.length > 1} hasNext={!page.done} disabled={busy} onPrevious={() => setAfters(a => a.slice(0, -1))} onNext={() => setAfters(a => [...a, page.next_after_id ?? ''])} />
       </>}
       {opened && <RecordDetails opened={opened} meters={meters} />}
-    </Section>
+    </Section>}
     <Section title="Inspect an attempt" description="Unknown work retains its hold. A timeout does not establish zero usage.">
-      <div className="flex flex-wrap items-end gap-3">
+      <form className="flex flex-wrap items-end gap-3" onSubmit={event => {
+        event.preventDefault()
+        const id = attemptID.trim()
+        if (!id) return
+        void run(async () => {
+          setInspected(null)
+          setInspected({ kind: 'attempts', id, value: await api.quotaAttempt(id) })
+        })
+      }}>
         <Field label="Attempt ID" className="w-72">{c => <input {...c} className={inputClass} value={attemptID} onChange={e => setAttemptID(e.target.value)} />}</Field>
-        <Button disabled={busy} disabledReason={!attemptID ? 'Enter an attempt ID.' : undefined} onClick={() => void run(async () => setOpened({ kind: 'attempts', id: attemptID, value: await api.quotaAttempt(attemptID) }))}>Inspect attempt</Button>
-      </div>
+        <Button type="submit" disabled={busy} disabledReason={!attemptID.trim() ? 'Enter an attempt ID.' : undefined}>Inspect attempt</Button>
+      </form>
+      {inspected && inspected.id === attemptID.trim() && <RecordDetails opened={inspected} meters={meters} />}
     </Section>
-    <Section title="Review a policy revision" description="Validate a draft against the active policy. The resulting artifact requires a coordinated deployment.">
+    {canRead && scopeAllowed(scopes, 'aiplex:quota:simulate') && <Section title="Review a policy revision" description="Validate a draft against the active policy. The resulting artifact requires a coordinated deployment.">
       <div><Button disabled={busy} disabledReason={!planLoaded ? NO_POLICY : undefined} onClick={() => { if (policy) setDraft(JSON.stringify(policy.policy, null, 2)) }}>Start from active policy</Button></div>
       <Field label="Draft quota policy">{c => <textarea {...c} className={`${textareaClass} h-48`} value={draft} onChange={e => { setDraft(e.target.value); setArtifact(null) }} />}</Field>
       <div><Button disabled={busy} disabledReason={!policy ? NO_POLICY : !draft ? 'Enter or load a draft policy.' : undefined} onClick={() => void run(async () => setArtifact(await api.validateQuotaPolicy(api.safeQuotaJSON(draft), policy!.active.digest)))}>Validate policy artifact</Button></div>
       {artifact !== null && <Details value={artifact} />}
-    </Section>
-    <Section title="Share unused allocation" description="Loans follow configured lending rules and original budget windows. Repeated submissions reuse the operation ID. Inspect uncertain outcomes before starting another operation."
+    </Section>}
+    {canRead && scopeAllowed(scopes, 'aiplex:quota:loans') && <Section title="Share unused allocation" description="Loans follow configured lending rules and original budget windows. Repeated submissions reuse the operation ID. Inspect uncertain outcomes before starting another operation."
       actions={<Button variant="ghost" disabled={busy} onClick={() => void run(async () => { const nonce = crypto.randomUUID(); sessionStorage.setItem(`aiplex-quota-nonce:${operationOwner}`, nonce); setOperationNonce(nonce) })}>Start a new operation</Button>}>
       <Panel className="space-y-3">
         <div className="grid gap-3 sm:grid-cols-3">
@@ -213,8 +232,8 @@ export default function QuotaPlex() {
         <Field label="Loan ID to return" className="w-72">{c => <input {...c} className={inputClass} value={returnID} onChange={e => setReturnID(e.target.value)} />}</Field>
         <Button disabled={busy} disabledReason={!policy ? NO_POLICY : !returnID ? 'Enter a loan ID.' : undefined} onClick={() => void run(async () => { setDetail(await api.quotaMutation(`/loans/${encodeURIComponent(returnID)}/return`, {}, await api.quotaOperationKey(operationScope, 'return-loan', returnID))); setRevision(v => v + 1) })}>Return unused amount</Button>
       </div>
-    </Section>
-    <Section title="Plan a reconciliation" description="Use verified terminal raw counters. Original evidence and prices remain recorded; correcting one attempt does not reopen a quarantined binding.">
+    </Section>}
+    {canRead && scopeAllowed(scopes, 'aiplex:quota:reconcile:plan') && <Section title="Plan a reconciliation" description="Use verified terminal raw counters. Original evidence and prices remain recorded; correcting one attempt does not reopen a quarantined binding.">
       <Panel className="space-y-3">
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label="Attempt">{c => <input {...c} className={inputClass} value={attemptID} onChange={e => setAttemptID(e.target.value)} />}</Field>
@@ -227,18 +246,20 @@ export default function QuotaPlex() {
         <Field label="Raw usage by policy meter">{c => <textarea {...c} className={`${textareaClass} h-24`} value={usage} onChange={e => setUsage(e.target.value)} />}</Field>
         <Button disabled={busy} disabledReason={!policy ? NO_POLICY : !attemptID ? 'Enter an attempt.' : !evidence ? 'Enter an evidence reference.' : !reason ? 'Enter a reason.' : !expires ? 'Enter a plan expiry.' : undefined} onClick={() => void run(async () => { const fields = { attempt_id: attemptID, reason, evidence_ref: evidence, usage: api.safeQuotaJSON(usage), model_version: version, provider_resource_id: resourceID, expires_at: new Date(expires).toISOString() }; const id = await api.quotaOperationKey(operationScope, 'reconciliation-plan', fields); const plan = await api.quotaMutation<api.Reconciliation>('/reconciliations', { id, ...fields }, id); setPlanID(plan.id); setReview({ plan }); setConfirmation(''); setApplyStarted(false) })}>Create reconciliation plan</Button>
       </Panel>
-    </Section>
-    <Section title="Review and apply reconciliation">
+    </Section>}
+    {canRead && <Section title={canApprove ? 'Review and apply reconciliation' : 'Review reconciliation'}>
       <div className="flex flex-wrap items-end gap-3">
         <Field label="Reconciliation plan ID" className="w-72">{c => <input {...c} className={inputClass} value={planID} onChange={e => { setPlanID(e.target.value); setReview(null); setConfirmation('') }} />}</Field>
         <Button disabled={busy} disabledReason={!planID ? 'Enter a plan ID.' : undefined} onClick={() => void run(() => inspectPlan(planID))}>Load saved plan</Button>
       </div>
       {review && <>
         <Details value={review} />
+      </>}
+      {review && canApprove && <>
         <p className="text-sm text-fg">{review.plan.independent_approval ? 'A different authorized principal must approve this plan.' : 'Approval follows this deployment’s configured policy.'}</p>
         <Field label="Reviewed reconciliation digest" hint="Enter the digest shown above to confirm you reviewed this plan.">{c => <input {...c} className={`${inputClass} font-mono`} value={confirmation} onChange={e => setConfirmation(e.target.value)} />}</Field>
         <div><Button variant="primary" disabled={busy} disabledReason={applyReason} onClick={() => void run(async () => { setApplyStarted(true); try { await api.quotaMutation(`/reconciliations/${encodeURIComponent(review.plan.id)}/apply`, { digest: confirmation }, await api.quotaOperationKey(operationScope, 'reconciliation-apply', [review.plan.id, confirmation])); setReview(await api.quotaReconciliation(review.plan.id)); setRevision(v => v + 1) } catch (e) { try { setReview(await api.quotaReconciliation(review.plan.id)) } catch { /* Keep the reviewed plan; never automatically retry a write. */ } throw e } })}>Apply reviewed reconciliation</Button></div>
       </>}
-    </Section>
+    </Section>}
   </>
 }

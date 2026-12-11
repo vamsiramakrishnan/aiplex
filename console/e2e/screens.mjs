@@ -4,7 +4,8 @@
 //
 //   node e2e/screens.mjs --harness harness.json --console http://127.0.0.1:19090 \
 //        [--as admin|deployer|norole] [--out e2e/shots] [--variants 1440-light,1440-dark,390-light,390-dark]
-import { chromium, parseArgs, loadHarness, newSession, settle, shotPath, a11yScan, Report } from './lib.mjs'
+import fs from 'node:fs'
+import { launchBrowser, unexpectedProblems, parseArgs, loadHarness, newSession, settle, shotPath, a11yScan, Report } from './lib.mjs'
 
 const args = parseArgs()
 const h = loadHarness(args.harness ?? 'harness.json')
@@ -14,15 +15,25 @@ const who = args.as ?? 'admin'
 const variants = (args.variants ?? '1440-light,1440-dark,390-light,390-dark').split(',')
 const token = { admin: h.admin_token, deployer: h.deployer_token, norole: h.norole_token, anonymous: null }[who]
 
+if (token === undefined) throw new Error('Expected a seeded role or anonymous')
+if (!variants.every(v => /^\d{3,4}-(light|dark)$/.test(v))) throw new Error('Invalid viewport or theme')
+
 export const ROUTES = [
   ['overview', '/overview'], ['dashboard', '/dashboard'], ['mcplex', '/mcplex'], ['a2aplex', '/a2aplex'], ['llmplex', '/llmplex'],
   ['skillsplex', '/skillsplex'], ['clientplex', '/clientplex'], ['quotaplex', '/quotaplex'], ['usage', '/usage'], ['agents', '/agents'],
   ['access-points', '/access-points'], ['access-point-new', '/access-points/new'], ['access-point-local', '/access-points/local'],
+  ['access-point-edit', '/access-points/local/edit'], ['marketplace', '/marketplace'], ['memory', '/memory'],
+  ['me', '/me'], ['my-budgets', '/me/budgets'], ['inspectionplex', '/inspectionplex'], ['approvals', '/approvals'],
+  ['integrations', '/integrations'], ['quota-budgets', '/quotaplex/budgets'], ['organization', '/quotaplex/organization'],
+  ['oauth-profiles', '/identity/oauth-profiles'], ['agent-federation', '/identity/agents'],
+  ['fleet', '/fleet'], ['rings', '/fleet/rings'], ['devices', '/fleet/devices'], ['policies', '/policies'],
+  ['hooks', '/hooks'], ['audit', '/audit'], ['alerts', '/alerts'], ['networking', '/networking'],
+  ['platform', '/platform'], ['tenants', '/tenants'],
   ['user-identity', '/identity/users'], ['runs', '/runs'], ['deploy', '/deploy'], ['permissions', '/permissions'],
 ]
 
 const report = new Report()
-const browser = await chromium.launch()
+const browser = await launchBrowser()
 const summary = []
 for (const v of variants) {
   const [w, theme] = v.split('-')
@@ -31,19 +42,23 @@ for (const v of variants) {
   for (const [name, route] of routes) {
     s.problems.length = 0
     await s.page.goto(base + route)
-    await settle(s.page, 600)
+    await settle(s.page, 200)
     await s.page.screenshot({ path: shotPath(`${out}/${who}`, `${name}-${v}.png`), fullPage: true })
     const a11y = await a11yScan(s.page)
     const url = new URL(s.page.url()).pathname
-    summary.push({ who, variant: v, name, route, landed: url, problems: [...s.problems], a11y })
-    const bad = s.problems.filter((p) => !(p.kind === 'console' && /Failed to load resource/.test(p.text)))
-    console.log(`${who} ${v} ${name} -> ${url} problems=${s.problems.length} a11y=${a11y.length}`)
-    for (const p of s.problems) console.log(`     ${p.kind}: ${p.text}`)
-    if (v === variants[0]) for (const i of a11y) console.log(`     a11y ${i.rule}: ${i.el}`)
-    report.ok(`${who} ${name} ${v} loads without page errors`, !bad.some((p) => p.kind === 'pageerror'))
+    const problems = await unexpectedProblems(s)
+    summary.push({ who, variant: v, name, route, landed: url, problems, a11y })
+    console.log(`${who} ${v} ${name} -> ${url} problems=${problems.length} a11y=${a11y.length}`)
+    for (const p of problems) console.log(`     ${p.kind}: ${p.text}`)
+    for (const i of a11y) console.log(`     a11y ${i.rule}: ${i.el}`)
+    const label = `${who} ${name} ${v}`
+    report.ok(`${label} stays on the expected page`, url === route, url)
+    report.ok(`${label} loads without browser or API errors`, problems.length === 0)
+    report.ok(`${label} passes accessibility and layout checks`, a11y.length === 0)
+    report.ok(`${label} renders the requested screen`, !await s.page.getByRole('heading', { name: /^(Could not open this screen|Page not found)$/ }).count())
   }
   await s.context.close()
 }
 await browser.close()
-import('node:fs').then((fs) => fs.writeFileSync(shotPath(`${out}/${who}`, 'summary.json'), JSON.stringify(summary, null, 1)))
+fs.writeFileSync(shotPath(`${out}/${who}`, 'summary.json'), JSON.stringify(summary, null, 1))
 report.finish()

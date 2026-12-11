@@ -35,13 +35,19 @@ export default function SubjectsPanel({ kind, since, onOpen }: { kind: SubjectKi
     // The long explanation of the source is in the Details panel; here it is the tooltip.
     detail: <span title={s.identity.detail || undefined}>{s.identity.source}</span>,
   }))
-  // The server's limitations and the derivation of users, said once.
-  const limitations = [
-    ...(page.limitations ?? []),
-    ...(page.derived_from && page.derived_from.length > 0 && kind === 'user' ? [`Users are derived from: ${derivedFromText(page.derived_from)}.`] : []),
-  ]
+  // Group the directory explanation, keeping every other server warning in view.
+  const userSources = kind === 'user' && !!page.derived_from?.length
+  const directory = (note: string) => userSources && (
+    note.startsWith('There is no user directory.') || note.startsWith('Users who have not appeared in the ledger window')
+  )
+  const limitations = (page.limitations ?? []).filter(note => !directory(note))
   return (
     <div className="space-y-3">
+      {userSources && <details className="text-xs text-muted">
+        <summary className="cursor-pointer">Which users appear here?</summary>
+        <p className="mt-2">This list uses {derivedFromText(page.derived_from ?? [])}.</p>
+        <p className="mt-1">{(page.limitations ?? []).filter(directory).join(' ')}</p>
+      </details>}
       {limitations.length > 0 && <p className="text-xs text-muted">{limitations.join(' ')}</p>}
       <UsageTruncationNotice truncated={page.usage_truncated} subject="Usage" />
       {!page.usage_available && <Notice tone="warning" role="note">The usage ledger is not configured, so usage and last seen are unavailable (shown as unknown).</Notice>}

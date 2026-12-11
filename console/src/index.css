@@ -32,3 +32,13 @@ body {
 
 .sr-only-focusable:not(:focus):not(:focus-within) { @apply sr-only; }
 
+
+/* Fit the complete admin menu on a laptop without sacrificing mobile targets. */
+@media (min-width: 768px) and (max-height: 1120px) {
+  #primary-nav .nav-item { height: clamp(1.5rem, calc((100dvh - 15rem) / 28), 2rem); }
+}
+
+/* Keep the keyboard target below the sticky workspace header. */
+main :where(a, button, input, select, textarea, summary, [tabindex]) {
+  scroll-margin-block: 4rem 1rem;
+}

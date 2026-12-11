@@ -231,10 +231,14 @@ func runConnectWrite(cmd *cobra.Command, ap, client string, f *connectWriteFlags
 // environment: it is told the context explicitly. That only works when the
 // context has a stored token.
 func tokenHelperContext() (string, error) {
-	t := resolveTarget()
+	t := resolveTargetOpts(false)
 	hint := "Create and sign in to a context first: aiplex config set-context NAME --url URL, then aiplex login --context NAME. Or drop --token-helper and export the token in the shell that starts the client."
 	if t.Context == "" {
 		return "", usageError("--token-helper needs a stored context, and none is selected; your credentials come only from the environment or flags", hint)
+	}
+	cfg, err := cliconfig.Load()
+	if err != nil || !matchesContextURL(cfg.Contexts[t.Context], t.URL) {
+		return "", usageError("--token-helper needs the API URL of its stored context", "Check the selected URL with: aiplex config check")
 	}
 	creds, err := cliconfig.LoadCredentials()
 	if err != nil || creds.GetToken(t.Context) == nil || creds.GetToken(t.Context).AccessToken == "" {

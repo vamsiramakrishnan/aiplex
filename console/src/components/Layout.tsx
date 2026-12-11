@@ -1,8 +1,9 @@
-import { useEffect, useId, useState } from 'react'
+import { Suspense, useEffect, useId, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { accessPointView, getAccessPoint } from '../api/accessPoints'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
-import { Button, Notice, Code, Badge, ModuleDot } from './ui'
+import { Button, Notice, Code, Badge, Loading, ModuleDot } from './ui'
+import ErrorBoundary from './ErrorBoundary'
 import { useAuth } from '../hooks/useAuth'
 import { useModules } from '../hooks/useModules'
 import { consoleModules } from '../modules'
@@ -72,7 +73,7 @@ function CrumbList({ crumbs }: { crumbs: Crumb[] }) {
   )
 }
 
-const navItem = 'flex h-8 items-center justify-between gap-2 rounded-md px-2 text-sm whitespace-nowrap focus-visible:outline-ink-fg'
+const navItem = 'nav-item flex h-10 md:h-8 items-center justify-between gap-2 rounded-md px-2 text-sm whitespace-nowrap focus-visible:outline-ink-fg'
 
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
 
@@ -89,6 +90,14 @@ export default function Layout() {
   const navigate = useNavigate()
   // A phone shows the navigation as a drawer: modal while open, closed after navigating.
   useEffect(() => { setOpen(false) }, [location.pathname])
+  // Do not leave a keyboard trap on the desktop after rotating a tablet.
+  useEffect(() => {
+    if (!open || !window.matchMedia) return
+    const desktop = window.matchMedia('(min-width: 768px)')
+    const closeOnDesktop = () => { if (desktop.matches) setOpen(false) }
+    desktop.addEventListener('change', closeOnDesktop)
+    return () => desktop.removeEventListener('change', closeOnDesktop)
+  }, [open])
   const drawerRef = useFocusTrap<HTMLElement>(open, () => setOpen(false))
 
   function handleLogout() {
@@ -116,7 +125,9 @@ export default function Layout() {
         ref={drawerRef}
         tabIndex={-1}
         aria-label="Primary"
-        className={`${open ? 'fixed inset-y-0 left-0 z-40 flex w-64 overflow-y-auto' : 'hidden'} shrink-0 flex-col border-r border-ink-line bg-ink text-ink-fg md:sticky md:top-0 md:z-auto md:flex md:h-screen md:w-60`}
+        role={open ? 'dialog' : undefined}
+        aria-modal={open || undefined}
+        className={`${open ? 'fixed inset-y-0 left-0 z-40 flex w-72 max-w-full overflow-y-auto' : 'hidden'} shrink-0 flex-col border-r border-ink-line bg-ink text-ink-fg md:sticky md:top-0 md:z-auto md:flex md:h-screen md:w-64`}
       >
         <div className="flex h-12 shrink-0 items-center justify-between gap-2 px-4">
           {/* The sidebar is always dark, so it uses the reversed lockup in both themes. */}
@@ -129,13 +140,13 @@ export default function Layout() {
         <nav aria-label="Main" className="flex-1 overflow-y-auto px-2 pb-1">
           {groups.map(({ label, items }) => (
             <div key={label} role="group" aria-label={label}>
-              <p aria-hidden="true" className="flex h-6 items-end px-2 pb-0.5 text-xs font-medium text-ink-muted">{label}</p>
+              <p aria-hidden="true" className="flex h-6 items-end px-2 pb-0.5 text-xs font-semibold text-ink-fg">{label}</p>
               <ul>
                 {items.map((item) => {
                   const canOpen = openableBy(item, access)
                   const blockedByScope = item.deploymentOnly && access.isAdmin && !access.isDeploymentScoped
-                  const blockLabel = blockedByScope ? 'Platform admin only' : 'Admin only'
-                  const blockTitle = blockedByScope ? DEPLOYMENT_ADMIN_REASON : ADMIN_REASON
+                  const blockLabel = item.to === '/runs' ? 'Read grant required' : blockedByScope ? 'Platform admin only' : 'Admin only'
+                  const blockTitle = item.to === '/runs' ? 'You need the aiplex:runs:read scope.' : blockedByScope ? DEPLOYMENT_ADMIN_REASON : ADMIN_REASON
                   // Only module entries carry a purpose in the navigation; the palette shows the rest.
                   const module = MODULE_OF[item.to]
                   const purposeId = module && item.purpose ? `${navId}-${item.to}-purpose` : undefined
@@ -195,18 +206,18 @@ export default function Layout() {
             <Button size="sm" className="md:hidden" aria-expanded={open} aria-controls="primary-nav" onClick={() => setOpen((v) => !v)}>Menu</Button>
             <Breadcrumbs />
           </div>
-          <div className="flex shrink-0 items-center gap-3 text-xs">
+          <div className="flex min-w-0 items-center gap-3 text-xs">
             {activeTenant && (() => {
               const scope = (
                 <>
                   <span className="sr-only text-muted lg:not-sr-only">Tenant</span>
-                  <Code>{activeTenant}</Code>
+                  <span className="min-w-0 truncate" title={activeTenant}><Code>{activeTenant}</Code></span>
                   {access.isAdmin && access.isDeploymentScoped && <span className="hidden lg:inline"><Badge>{access.tenancyMode === 'unknown' ? 'Tenant mode unknown' : access.tenancyMode === 'multi' ? 'Multi-tenant' : 'Single-tenant'}</Badge></span>}
                 </>
               )
               return access.isAdmin && access.isDeploymentScoped
-                ? <Link to="/tenants" title={tenantTitle} className="inline-flex items-center gap-1.5 hover:underline">{scope}</Link>
-                : <span title={tenantTitle} className="inline-flex items-center gap-1.5">{scope}</span>
+                ? <Link to="/tenants" title={tenantTitle} className="inline-flex min-w-0 items-center gap-1.5 hover:underline">{scope}</Link>
+                : <span title={tenantTitle} className="inline-flex min-w-0 items-center gap-1.5">{scope}</span>
             })()}
             {posture?.storage_backend && access.isOperator && (
               <Link to="/platform" title="Active control-plane storage backend" className="hidden items-center text-muted hover:text-fg lg:inline-flex">
@@ -222,7 +233,11 @@ export default function Layout() {
 
         <main id="main" tabIndex={-1} className="min-w-0 flex-1 bg-canvas px-4 py-4 text-sm md:px-8 md:py-6 focus:outline-none">
           {error && !onModuleRoute && <Notice tone="denied" role="alert" className="mb-4">Could not load modules: {error}. Module navigation is hidden.</Notice>}
-          <Outlet />
+          <ErrorBoundary key={location.pathname} inline>
+            <Suspense fallback={<Loading label="Loading screen" />}>
+              <Outlet />
+            </Suspense>
+          </ErrorBoundary>
         </main>
       </div>
     </div>

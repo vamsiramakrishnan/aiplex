@@ -97,10 +97,35 @@ describe('access point list', () => {
     const row = within(table).getByRole('link', { name: 'IDE team' }).closest('tr')!
     const cells = within(row).getAllByRole('cell').map(c => c.textContent)
     // name and ID, callers, models, tools, skills, QoS class and limit scope, quota coverage, revision
-    expect(cells).toEqual(['IDE teamide-team', 'user, client', '1', '2', '1', 'interactiveper caller (default)', 'Quota covered', '3'])
+    expect(cells).toEqual(['IDE teamide-team', 'user, client', '1', '2', '1', 'interactiveper caller (default)', 'Quota covered', '3', 'Connect'])
     // A covered access point needs no explanation under its badge; the sentence is the badge's title.
     expect(within(row).getByText('Quota covered').closest('span[title]')).toHaveAttribute('title', '1 active binding')
     expect(within(row).queryByText(`${window.location.origin}/ap/ide-team`)).toBeNull()
+  })
+
+  it('finds every backend by model or surface and connects without visiting the detail page', async () => {
+    const ap = { id: 'high-availability', revision: 3, spec: { ...spec, id: 'high-availability', display_name: 'Failover',
+      models: [{ name: 'auto', backends: [{ surface_ref: 'east', native_model: 'flash' }, { surface_ref: 'west', native_model: 'sonnet' }] }],
+    } }
+    vi.mocked(api.listAccessPoints).mockResolvedValue([record, ap])
+    vi.mocked(overview.listClientProfiles).mockResolvedValue([])
+    show('/access-points')
+    const search = await screen.findByRole('searchbox', { name: 'Search access points' })
+    for (const value of ['unknown-surface', 'auto', ' West ', 'SONNET', 'failover']) {
+      fireEvent.change(search, { target: { value } })
+      expect(screen.queryByRole('link', { name: 'IDE team' })).toBeNull()
+      if (value === 'unknown-surface') {
+        expect(screen.queryByRole('table')).toBeNull()
+        fireEvent.click(screen.getByRole('button', { name: 'Clear search' }))
+        expect(screen.getByRole('link', { name: 'IDE team' })).toBeInTheDocument()
+      } else {
+        expect(screen.getByText('1 of 2')).toBeInTheDocument()
+      }
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Connect a client to high-availability' }))
+    expect(await screen.findByRole('dialog', { name: 'Connect a client to high-availability' })).toBeInTheDocument()
+    expect(api.getAccessPoint).not.toHaveBeenCalled()
+    expect(api.listAccessPoints).toHaveBeenCalledTimes(1)
   })
 
   it('explains an empty list and a forbidden list', async () => {
@@ -296,6 +321,25 @@ describe('detail', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Confirm delete' }))
     expect(await screen.findByText(/Nothing was saved; load latest/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Reload latest version' })).toBeInTheDocument()
+  })
+
+  it('blocks deletion when a background refresh changes the revision during confirmation', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={['/access-points/ide-team']}><Routes><Route path="/access-points/*" element={<AccessPoints />} /></Routes></MemoryRouter>
+      </QueryClientProvider>,
+    )
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
+    expect(screen.getByRole('alertdialog')).toHaveTextContent('revision 3')
+    client.setQueryData(['access-point', 'ide-team'], { ...record, revision: 4 })
+    await screen.findByText(/Cancel and review the latest revision/)
+    expect(screen.getByRole('button', { name: 'Confirm delete' })).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm delete' }))
+    await waitFor(() => expect(api.deleteAccessPoint).toHaveBeenCalledWith('ide-team', 4))
+    expect(api.deleteAccessPoint).toHaveBeenCalledTimes(1)
   })
 
   it('shows a not-found state', async () => {
@@ -586,6 +630,17 @@ describe('routing panel', () => {
   }
   const otherPoint = (id: string) => ({ ...record, id, spec: { ...spec, id, display_name: id } })
 
+  it('closes deletion confirmation on access point changes, even with a warm cache', async () => {
+    vi.mocked(api.getAccessPoint).mockImplementation(async (id) => otherPoint(id))
+    showSwitchable('/access-points/ap-1')
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
+    expect(screen.getByRole('alertdialog')).toHaveTextContent('ap-1')
+    fireEvent.click(screen.getByRole('button', { name: 'Go to /access-points/ap-2' }))
+    await screen.findByRole('heading', { level: 1, name: 'ap-2' })
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(api.deleteAccessPoint).not.toHaveBeenCalled()
+  })
+
   it('forgets a purge result when the user moves to another access point in the same view', async () => {
     vi.mocked(api.getAccessPoint).mockImplementation(async (id: string) => otherPoint(id))
     vi.mocked(api.getAccessPointRouting).mockImplementation(async (id: string) => ({ ...routing, access_point_id: id }))
@@ -772,6 +827,22 @@ describe('access point editor revision and routing safety', () => {
     expect(await screen.findByText(/saved revision is missing or cannot be represented safely/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Save changes' })).toBeDisabled()
     expect(api.putAccessPoint).not.toHaveBeenCalled()
+  })
+
+  it('saves against the original revision even if the breadcrumb loads a newer version', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={['/access-points/ide-team/edit']}><Routes><Route path="/access-points/*" element={<AccessPoints />} /></Routes></MemoryRouter>
+      </QueryClientProvider>,
+    )
+    fireEvent.change(await screen.findByLabelText('Display name'), { target: { value: 'My change' } })
+    const replacement = { ...record, revision: 4, spec: { ...spec, display_name: 'Their change' } }
+    client.setQueryData(['access-point', 'ide-team'], replacement)
+    vi.mocked(api.putAccessPoint).mockRejectedValue(apiError('conflict', 409, 'REVISION_CONFLICT'))
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+    await screen.findByRole('button', { name: 'Reload latest version' })
+    expect(api.putAccessPoint).toHaveBeenCalledWith(expect.objectContaining({ display_name: 'My change' }), 3)
   })
 
   it('allows a display-name edit for routed models while preserving every backend', async () => {

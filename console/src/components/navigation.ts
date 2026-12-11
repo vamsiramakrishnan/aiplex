@@ -1,5 +1,5 @@
 import { useModules } from '../hooks/useModules'
-import { useAccess, type Access } from '../hooks/useAccess'
+import { canReadRuns, useAccess, type Access } from '../hooks/useAccess'
 import type { ConsoleModule } from '../modules'
 import { NAV_GROUPS, NAV_SPEC, type NavItem } from './navItems'
 
@@ -16,7 +16,8 @@ export function resolveNav(modules: readonly Pick<ConsoleModule, 'path' | 'label
 export const visibleTo = (item: NavItem, access: Pick<Access, 'isOperator'>) => item.need !== 'operator' || access.isOperator
 
 /** An admin-only or deployment-wide entry is shown as unavailable unless the caller holds the right role and deployment scope. */
-export const openableBy = (item: NavItem, access: Pick<Access, 'isOperator' | 'isAdmin' | 'isDeploymentScoped'>) => {
+export const openableBy = (item: NavItem, access: Pick<Access, 'isOperator' | 'isAdmin' | 'isDeploymentScoped' | 'scopes'>) => {
+  if (item.to === '/runs' && !canReadRuns(access.scopes)) return false
   if (!visibleTo(item, access)) return false
   if (item.need === 'admin' && !access.isAdmin) return false
   if (item.deploymentOnly && access.isDeploymentScoped === false) return false

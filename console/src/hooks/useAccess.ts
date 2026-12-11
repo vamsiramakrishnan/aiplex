@@ -23,6 +23,17 @@ export interface Access {
   reason: (need: 'admin' | 'operator') => string | undefined
 }
 
+// Matches scopeAllowed in internal/api/connected.go.
+export function scopeAllowed(scopes: readonly string[], required: string) {
+  return scopes.some(s => s === required || (typeof s === 'string' && s.endsWith(':*') && required.startsWith(s.slice(0, -1))))
+}
+
+// RequireRunsScope("read") applies to every role.
+// A more specific cross-tenant grant does not grant read access on its own.
+export function canReadRuns(scopes: readonly string[]) {
+  return scopeAllowed(scopes, 'aiplex:runs:read')
+}
+
 export const ADMIN_REASON = 'You need the admin role for this.'
 export const OPERATOR_REASON = 'You need the admin or deployer role for this.'
 export const DEPLOYMENT_ADMIN_REASON = 'This screen manages deployment-wide state and is limited to platform administrators.'

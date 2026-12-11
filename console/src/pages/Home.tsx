@@ -5,10 +5,10 @@ import { IdentityCard, YourAccessPoints, YourUsage } from '../components/YourAcc
 export default function Home() {
   return (
     <Page>
-      <PageHeader title="Overview" description="Who you are, the access points that admit you, and your own usage." />
-      <IdentityCard />
+      <PageHeader title="Overview" description="Connect a client, check your requests and review the identity AIPlex verified." />
       <YourAccessPoints />
       <YourUsage />
+      <IdentityCard />
     </Page>
   )
 }

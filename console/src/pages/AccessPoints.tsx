@@ -1,6 +1,6 @@
-import { useRef, useState } from 'react'
+import { useState } from 'react'
 import { Route, Routes, useNavigate, useParams } from 'react-router-dom'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import {
   accessPointView, qosScopeLabel, deleteAccessPoint, errorStatus, fieldIssue, type FieldIssue, getAccessPoint, isCanonicalPrincipalId, isRevisionConflict, legacyAgentSelectors, listAccessPoints, putAccessPoint,
   type AccessPointRecord, type AccessPointSpec,
@@ -19,7 +19,7 @@ import { useAccess, ADMIN_REASON } from '../hooks/useAccess'
 import { ForbiddenNotice } from '../components/Forbidden'
 import { YourAccessPoints, endpointLabel } from '../components/YourAccess'
 import SubjectTable, { type SubjectRow } from '../components/SubjectTable'
-import { Button, Code, ConfirmAction, DescriptionList, EmptyState, Loading, LoadError as GenericLoadError, LinkButton, Notice, Page, PageHeader, Section, Table, TextLink, Td, Th } from '../components/ui'
+import { Button, Code, ConfirmAction, DescriptionList, EmptyState, Loading, LoadError as GenericLoadError, LinkButton, Notice, Page, PageHeader, ReloadButton, SearchField, Section, Table, TextLink, Td, Th } from '../components/ui'
 
 /** A failed load: a refused or missing access point is said as such; anything else is the shared load error. */
 function LoadError({ error, what, onRetry }: { error: unknown; what: string; onRetry?: () => void }) {
@@ -46,12 +46,27 @@ function ReducedList() {
   )
 }
 
+function matchesAccessPoint({ id, spec }: AccessPointRecord, term: string) {
+  if (!term) return true
+  const matches = (value?: string) => value?.toLowerCase().includes(term)
+  return matches(id) || matches(spec.display_name)
+    || spec.models?.some(m => matches(m.name) || matches(m.surface_ref) || matches(m.native_model)
+      || m.backends?.some(b => matches(b.surface_ref) || matches(b.native_model)))
+    || spec.tools?.some(t => matches(t.connection_ref) || t.expose?.some(matches))
+    || spec.skills?.some(s => matches(s.instance_ref))
+    || spec.agents?.some(a => matches(a.name) || matches(a.connection_ref))
+}
+
 function OperatorList() {
   const access = useAccess()
   const list = useQuery({ queryKey: ['access-points'], queryFn: listAccessPoints })
+  const [search, setSearch] = useState('')
+  const [connecting, setConnecting] = useState<string | null>(null)
+  const term = search.trim().toLowerCase()
+  const rows = list.data?.filter(row => matchesAccessPoint(row, term)) ?? []
   // The same one-call coverage list the Overview uses.
   const coverage = useQuery({ queryKey: ['overview-access-point-list'], queryFn: listAllOverviewAccessPoints, retry: false })
-  const coverageById = new Map((coverage.data ?? []).map(row => [row.id, row.quota_coverage]))
+  const coverageById = new Map((coverage.isError ? [] : coverage.data ?? []).map(row => [row.id, row.quota_coverage]))
   const create = access.isAdmin
     ? <LinkButton to="/access-points/new" variant="primary">Create access point</LinkButton>
     : <Button variant="primary" disabledReason={ADMIN_REASON}>Create access point</Button>
@@ -60,63 +75,88 @@ function OperatorList() {
       <PageHeader
         title="Access points"
         description="One stable URL per team, tool or client that enforces who can reach which models, tools and skills."
-        actions={create}
+        actions={<>
+          <ReloadButton fetching={list.isFetching || coverage.isFetching} onClick={() => { void list.refetch(); void coverage.refetch() }} />
+          {create}
+        </>}
       />
       {list.isLoading && <Loading label="Loading access points" />}
       {list.isError && <LoadError error={list.error} what="access points" onRetry={() => void list.refetch()} />}
-      {list.data && list.data.length === 0 && (
+      {!list.isError && list.data?.length === 0 && (
         <EmptyState>No access points yet. Create one to give IDEs, agents and users a single URL for models and tools.</EmptyState>
       )}
-      {!!list.data?.length && (
-        <Table caption="Access points">
-          <thead>
-            <tr>
-              <Th>Access point</Th>
-              <Th>Callers</Th>
-              <Th align="right">Models</Th>
-              <Th align="right">Tools</Th>
-              <Th align="right">Skills</Th>
-              <Th>QoS class</Th>
-              <Th>Quota coverage</Th>
-              <Th align="right">Revision</Th>
-            </tr>
-          </thead>
-          <tbody>
-            {list.data.map(r => (
-              <tr key={r.id}>
-                <Td>
-                  <TextLink to={`/access-points/${encodeURIComponent(r.id)}`} className="font-medium">{r.spec.display_name || r.id}</TextLink>
-                  {r.spec.display_name && <div><Code nowrap>{r.id}</Code></div>}
-                </Td>
-                <Td>{r.spec.caller_kinds.join(', ') || '—'}</Td>
-                <Td numeric>{r.spec.models?.length ?? 0}</Td>
-                <Td numeric>{r.spec.tools?.length ?? 0}</Td>
-                <Td numeric>{r.spec.skills?.length ?? 0}</Td>
-                <Td muted={!r.spec.qos}>
-                  {r.spec.qos ? r.spec.qos.class : 'none'}
-                  {r.spec.qos && <div className="text-xs text-muted">{qosScopeLabel(r.spec.qos.scope)}</div>}
-                </Td>
-                <Td>
-                  {coverageById.get(r.id)
-                    ? <CoverageCell coverage={coverageById.get(r.id)!} />
-                    : <span className="text-muted">{coverage.isLoading ? 'checking…' : 'unknown'}</span>}
-                </Td>
-                <Td numeric>{r.revision}</Td>
-              </tr>
-            ))}
-          </tbody>
-        </Table>
+      {!!list.data?.length && !list.isError && (
+        <div className="space-y-3">
+          <div className="flex items-end gap-3">
+            <SearchField label="Search access points" value={search} onChange={setSearch} className="min-w-0 flex-1"
+              placeholder="Name, ID, model, tool or skill" />
+            <span role="status" className="py-2 text-sm tabular-nums text-muted">{rows.length} of {list.data.length}</span>
+          </div>
+          {coverage.isError && <Notice tone="warning" role="note">Quota coverage is unknown. Reload to check it again.</Notice>}
+          {rows.length === 0
+            ? <EmptyState action={<Button onClick={() => setSearch('')}>Clear search</Button>}>No access point matches your search.</EmptyState>
+            : <Table caption="Access points">
+              <thead>
+                <tr>
+                  <Th>Access point</Th>
+                  <Th>Callers</Th>
+                  <Th align="right">Models</Th>
+                  <Th align="right">Tools</Th>
+                  <Th align="right">Skills</Th>
+                  <Th>QoS class</Th>
+                  <Th>Quota coverage</Th>
+                  <Th align="right">Revision</Th>
+                  <Th className="sticky right-0 border-l border-line lg:static lg:border-l-0"><span className="sr-only">Actions</span></Th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map(r => (
+                  <tr key={r.id}>
+                    <Td>
+                      <TextLink to={`/access-points/${encodeURIComponent(r.id)}`} className="font-medium">{r.spec.display_name || r.id}</TextLink>
+                      {r.spec.display_name && <div><Code nowrap>{r.id}</Code></div>}
+                    </Td>
+                    <Td>{r.spec.caller_kinds.join(', ') || '—'}</Td>
+                    <Td numeric>{r.spec.models?.length ?? 0}</Td>
+                    <Td numeric>{r.spec.tools?.length ?? 0}</Td>
+                    <Td numeric>{r.spec.skills?.length ?? 0}</Td>
+                    <Td muted={!r.spec.qos}>
+                      {r.spec.qos ? r.spec.qos.class : 'none'}
+                      {r.spec.qos && <div className="text-xs text-muted">{qosScopeLabel(r.spec.qos.scope)}</div>}
+                    </Td>
+                    <Td>
+                      {coverageById.get(r.id)
+                        ? <CoverageCell coverage={coverageById.get(r.id)!} />
+                        : <span className="text-muted">{coverage.isLoading ? 'checking…' : 'unknown'}</span>}
+                    </Td>
+                    <Td numeric>{r.revision}</Td>
+                    <Td className="sticky right-0 border-l border-line bg-canvas lg:static lg:border-l-0"><Button variant="link" aria-label={`Connect a client to ${r.id}`} aria-haspopup="dialog" onClick={() => setConnecting(r.id)}>Connect</Button></Td>
+                  </tr>
+                ))}
+              </tbody>
+            </Table>}
+        </div>
       )}
+      {connecting && <ConnectWizard accessPointId={connecting} onClose={() => setConnecting(null)} />}
     </Page>
   )
 }
 
 // ---- create / edit ---------------------------------------------------------
 
+function refreshAccessPointLists(client: QueryClient, id: string) {
+  for (const key of ['access-points', 'access-point-views', 'overview-access-point-list']) {
+    void client.invalidateQueries({ queryKey: [key] })
+  }
+  // Never offer a cached configuration or route from the previous revision.
+  for (const key of ['ap-connect', 'ap-routing']) client.removeQueries({ queryKey: [key, id] })
+}
+
 function AccessPointEditor() {
+  const { id } = useParams()
   const access = useAccess()
   if (!access.isAdmin) return <ForbiddenNotice need="admin" what="Creating and editing access points" />
-  return <AccessPointEditorForm />
+  return <AccessPointEditorForm key={id} />
 }
 
 function AccessPointEditorForm() {
@@ -129,9 +169,9 @@ function AccessPointEditorForm() {
   const [error, setError] = useState<FieldIssue | null>(null)
   const [formKey, setFormKey] = useState(0)
 
-  // The form is keyed by formKey and the record never refetches by itself, so a
-  // background refresh cannot replace what the user is typing.
-  const record = useQuery({ queryKey: ['access-point', id], queryFn: () => getAccessPoint(id!), enabled: editing, staleTime: Infinity, refetchOnWindowFocus: false })
+  // The breadcrumb refreshes ['access-point', id]. Keep the editable
+  // snapshot and its If-Match revision together until an explicit reload.
+  const record = useQuery({ queryKey: ['access-point-edit', id], queryFn: () => getAccessPoint(id!), enabled: editing, staleTime: Infinity, gcTime: 0, refetchOnWindowFocus: false })
   const hasRevision = Number.isSafeInteger(record.data?.revision) && (record.data?.revision ?? 0) > 0
   const revisionError = editing && record.data && !hasRevision ? 'The saved revision is missing or cannot be represented safely. Reload before editing, or use the CLI or API with the exact current revision.' : null
 
@@ -142,7 +182,7 @@ function AccessPointEditorForm() {
     },
     onSuccess: (saved) => {
       queryClient.setQueryData(['access-point', saved.id], saved)
-      void queryClient.invalidateQueries({ queryKey: ['access-points'] })
+      refreshAccessPointLists(queryClient, saved.id)
       navigate(`/access-points/${encodeURIComponent(saved.id)}`)
     },
     onError: (e) => {
@@ -163,6 +203,7 @@ function AccessPointEditorForm() {
   const reload = async () => {
     try {
       const latest = await getAccessPoint(id!)
+      queryClient.setQueryData(['access-point-edit', id], latest)
       queryClient.setQueryData(['access-point', id], latest)
       setConflict(null); setConflictError(null); setError(null); save.reset(); setFormKey(k => k + 1)
     } catch (e) {
@@ -221,7 +262,8 @@ function subjectRows(spec: AccessPointSpec): SubjectRow[] {
 
 function AccessPointDetail() {
   const access = useAccess()
-  return access.isOperator ? <OperatorDetail /> : <ReducedDetail />
+  const { id } = useParams()
+  return access.isOperator ? <OperatorDetail key={id} /> : <ReducedDetail key={id} />
 }
 
 /** What a caller who is not an operator sees of one access point: server-built endpoints, how to connect, their own usage. */
@@ -263,31 +305,25 @@ function OperatorDetail() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const record = useQuery({ queryKey: ['access-point', id], queryFn: () => getAccessPoint(id) })
-  const [confirming, setConfirming] = useState(false)
-  const [conflict, setConflict] = useState(false)
-  const [conflictError, setConflictError] = useState<unknown>(null)
+  const [deleting, setDeleting] = useState<AccessPointRecord | null>(null)
   const [connecting, setConnecting] = useState(false)
-  const deleteRef = useRef<HTMLButtonElement>(null)
   const connect = useQuery({ queryKey: ['ap-connect', id, 'generic'], queryFn: () => getConnect(id, 'generic'), retry: false })
 
   const remove = useMutation({
     mutationFn: (r: AccessPointRecord) => deleteAccessPoint(r.id, r.revision),
     onSuccess: () => {
       queryClient.removeQueries({ queryKey: ['access-point', id] })
-      void queryClient.invalidateQueries({ queryKey: ['access-points'] })
+      refreshAccessPointLists(queryClient, id)
       navigate('/access-points')
     },
-    onError: (e) => {
-      if (isRevisionConflict(e) || isRevisionRequired(e)) {
-        setConflict(true)
-        setConflictError(e)
-      }
-    },
   })
+  const conflict = remove.isError && (isRevisionConflict(remove.error) || isRevisionRequired(remove.error))
 
   if (record.isLoading) return <Loading label="Loading access point" />
   if (record.isError) return <Page><PageHeader title="Access point" back={{ to: '/access-points', label: 'All access points', breadcrumbs: true }} /><LoadError error={record.error} what="this access point" onRetry={() => void record.refetch()} /></Page>
   const r = record.data!
+  const unsafeRevision = !Number.isSafeInteger(r.revision) || r.revision < 1
+  const changed = deleting && deleting.revision !== r.revision
   const spec = r.spec
   const rows = subjectRows(spec)
   const limits = spec.qos?.limits
@@ -313,27 +349,27 @@ function OperatorDetail() {
           {access.isAdmin
             ? <LinkButton to={`/access-points/${encodeURIComponent(id)}/edit`}>Edit</LinkButton>
             : <Button disabledReason={ADMIN_REASON}>Edit</Button>}
-          <Button ref={deleteRef} variant="danger" onClick={() => setConfirming(true)} aria-expanded={confirming} disabledReason={access.reason('admin')}>Delete</Button>
+          <Button variant="danger" onClick={() => setDeleting(deleting ?? r)} aria-expanded={!!deleting}
+            disabledReason={access.reason('admin') ?? (unsafeRevision ? 'Reload a valid revision before deleting this access point.' : undefined)}>Delete</Button>
         </>}
       />
 
       {connecting && <ConnectWizard accessPointId={id} onClose={() => setConnecting(false)} />}
-      {confirming && (
+      {deleting && (
         <ConfirmAction
-          message={<>Delete access point <strong>{spec.id}</strong>? Clients using <Code>/ap/{spec.id}</Code> will stop working. This cannot be undone.</>}
+          message={<>Delete access point <strong>{spec.id}</strong> at revision {deleting.revision}? Clients using <Code>/ap/{spec.id}</Code> will stop working. This cannot be undone.</>}
           pending={remove.isPending} pendingLabel="Deleting…"
-          onConfirm={() => remove.mutate(r)}
-          onCancel={() => { setConfirming(false); setConflict(false); setConflictError(null); remove.reset(); setTimeout(() => deleteRef.current?.focus(), 0) }} />
+          disabledReason={changed || conflict ? 'Review the latest revision before deleting.' : undefined}
+          error={changed ? 'The access point changed. Cancel and review the latest revision.' : remove.isError && !conflict ? `Could not delete: ${describeApiError(remove.error).summary}` : undefined}
+          onConfirm={() => remove.mutate(deleting)}
+          onCancel={() => { if (!remove.isPending) { setDeleting(null); remove.reset() } }} />
       )}
       {conflict && (
         <RevisionConflictNotice
-          error={conflictError}
-          onReload={() => { setConflict(false); setConflictError(null); setConfirming(false); remove.reset(); void record.refetch() }}
+          error={remove.error}
+          onReload={() => { setDeleting(null); remove.reset(); void record.refetch() }}
           resource={`access point ${spec.id}`}
         />
-      )}
-      {remove.isError && !conflict && (
-        <Notice tone="denied" role="alert">Could not delete: {describeApiError(remove.error).summary}</Notice>
       )}
 
       <Section title="Who may call" description={<>Caller kinds: <strong>{spec.caller_kinds.join(', ') || 'none'}</strong>. Principals, groups and agents form one identity constraint; client registrations are a separate constraint that is AND-ed with it.</>}>
@@ -364,8 +400,8 @@ function OperatorDetail() {
                 return (
                   <tr key={m.name}>
                     <Td mono>{m.name}</Td>
-                    <Td mono>{m.surface_ref}</Td>
-                    <Td mono>{m.native_model}</Td>
+                    <Td mono>{m.backends?.length ? m.backends.map((b, i) => <div key={i}>{b.surface_ref}</div>) : m.surface_ref || 'unknown'}</Td>
+                    <Td mono>{m.backends?.length ? m.backends.map((b, i) => <div key={i}>{b.native_model}</div>) : m.native_model || 'unknown'}</Td>
                     <Td mono={bridgeSummary !== 'None'} muted={bridgeSummary === 'None'}>{bridgeSummary}</Td>
                     <Td mono={affinitySummary !== 'None'} muted={affinitySummary === 'None'}>{affinitySummary}</Td>
                   </tr>
@@ -398,9 +434,9 @@ function OperatorDetail() {
         </Section>
       </Section>
 
-      {/* Keyed by access point: switching to another one remounts the panel, so no success message or open confirmation carries over. */}
-      <AccessPointRoutingPanel key={spec.id} accessPointId={spec.id} isAdmin={access.isAdmin} />
-      <EndpointList spec={spec} connect={connect.data} connectLoading={connect.isLoading} connectError={connect.isError ? connectErrorMessage(connect.error) : undefined} />
+      {/* The detail view remounts when the access point changes. */}
+      <AccessPointRoutingPanel accessPointId={spec.id} isAdmin={access.isAdmin} />
+      <EndpointList spec={spec} connect={connect.isError ? undefined : connect.data} connectLoading={connect.isLoading} connectError={connect.isError ? connectErrorMessage(connect.error) : undefined} />
       <QuotaPlanPanel spec={spec} />
       <AccessPointUsagePanel accessPointId={spec.id} />
     </Page>

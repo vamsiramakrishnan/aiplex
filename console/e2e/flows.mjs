@@ -2,14 +2,14 @@
 // each screen does. Every check is a regression test for a defect found in the
 // first browser pass. Run (see console/README.md):
 //   node e2e/flows.mjs --harness harness.json [--console http://127.0.0.1:19090] [--only access-points,usage,...]
-import { chromium, parseArgs, loadHarness, newSession, settle, Report, a11yScan } from './lib.mjs'
+import { launchBrowser, parseArgs, loadHarness, newSession, settle, Report, a11yScan } from './lib.mjs'
 
 const args = parseArgs()
 const h = loadHarness(args.harness ?? 'harness.json')
 const base = args.console ?? 'http://127.0.0.1:19090'
 const only = args.only ? String(args.only).split(',') : null
 const report = new Report()
-const browser = await chromium.launch()
+const browser = await launchBrowser()
 
 const api = async (who, method, path, body, headers = {}) => {
   const token = { admin: h.admin_token, deployer: h.deployer_token, norole: h.norole_token }[who]
@@ -27,7 +27,7 @@ async function session(who, opts) {
 const section = async (name, fn) => {
   if (only && !only.includes(name)) return
   console.log(`\n== ${name}`)
-  try { await fn() } catch (e) { report.ok(`${name} ran to completion`, false, e.message.split('\n')[0]) }
+  try { await fn() } catch (e) { report.ok(`${name} ran to completion`, false, e.message.split('\n')[0] + ' ' + (e.stack.match(/flows.mjs:\d+/)?.[0] ?? '')) }
 }
 
 await section('access-points', async () => {
@@ -71,8 +71,12 @@ await section('access-points', async () => {
   await api('admin', 'PUT', '/api/v1/access-points/e2e-created', { ...cur.json.spec, display_name: 'Changed elsewhere' }, { 'If-Match': `"${cur.json.revision}"` })
   await page.getByLabel('Display name').fill('Mine')
   await page.getByRole('button', { name: 'Save changes' }).click()
-  await page.getByText(/changed by someone else/).waitFor({ timeout: 5000 }).catch(() => {})
-  report.ok('conflict is reported', await page.getByText(/changed by someone else/).isVisible().catch(() => false))
+  const conflict = page.getByRole('alert').filter({ hasText: 'Revision conflict' })
+  await conflict.waitFor()
+  report.ok('conflict preserves the draft and blocks overwrite',
+    await page.getByRole('button', { name: 'Save changes' }).isDisabled()
+    && await page.getByLabel('Display name').inputValue() === 'Mine'
+    && (await api('admin', 'GET', '/api/v1/access-points/e2e-created')).json.spec.display_name === 'Changed elsewhere')
   await page.getByRole('button', { name: 'Reload latest version' }).click()
   await settle(page)
   report.ok('reload shows the other change', (await page.getByLabel('Display name').inputValue()) === 'Changed elsewhere')
@@ -442,12 +446,13 @@ await section('deployer', async () => {
   const s = await session('deployer')
   const { page } = s
   const main = async () => (await page.textContent('main')) ?? ''
-  for (const route of ['/overview', '/marketplace', '/mcplex', '/llmplex', '/agents', '/identity/users', '/quotaplex/budgets', '/quotaplex/organization', '/access-points', '/access-points/local', '/usage', '/dashboard', '/permissions']) {
+  for (const route of ['/overview', '/marketplace', '/mcplex', '/llmplex', '/agents', '/identity/users', '/runs', '/quotaplex', '/quotaplex/budgets', '/quotaplex/organization', '/access-points', '/access-points/local', '/usage', '/dashboard', '/permissions']) {
     s.problems.length = 0
     await page.goto(base + route)
     await settle(page, 400)
     const text = await main()
     const stuck = (await page.getByRole('status').allTextContents()).some((t) => /^Loading|Verifying/.test(t.trim()))
+    if (route === '/runs') report.ok('Runs explains the missing read grant', text.includes('aiplex:runs:read'))
     report.ok(`deployer ${route}: no infinite spinner`, !stuck)
     report.ok(`deployer ${route}: no raw 403 or JSON on the page`, !/ROLE_REQUIRED|insufficient role|\{"code"|HTTP 403/.test(text), text.slice(0, 120))
     const refused = s.problems.filter((p) => p.kind === 'http' && /-> 403/.test(p.text))
@@ -459,10 +464,15 @@ await section('deployer', async () => {
   await page.goto(base + '/access-points/local')
   await settle(page)
   report.ok('deployer sees Edit and Delete disabled', await page.getByRole('button', { name: 'Edit' }).isDisabled() && await page.getByRole('button', { name: 'Delete' }).isDisabled())
+  const batchCalls = []
+  page.on('request', request => {
+    if (new URL(request.url()).pathname === '/api/v1/llm/batches') batchCalls.push(request.method())
+  })
   await page.goto(base + '/llmplex')
   await settle(page)
   await page.getByRole('tab', { name: 'Batches' }).click()
   await settle(page)
+  report.ok('batches makes no admin request for a deployer', batchCalls.length === 0)
   report.ok('batches for a deployer says the admin role is needed', /You need the admin role for this/.test(await main()))
   await page.goto(base + '/quotaplex/organization')
   await settle(page)
@@ -536,6 +546,82 @@ await section('dashboard', async () => {
   await s.context.close()
 })
 
+await section('navigation', async () => {
+  const s = await session('admin', { width: 390, height: 640, dark: true })
+  const { page } = s
+  page.setDefaultTimeout(10000)
+  try {
+    await page.goto(base + '/overview')
+    const menu = page.getByRole('button', { name: 'Menu', exact: true })
+    await menu.click()
+    const drawer = page.getByRole('dialog', { name: 'Primary' })
+    await drawer.waitFor()
+    await page.keyboard.press('Control+k')
+    report.ok('a shortcut cannot stack two modal focus traps', await page.getByRole('dialog').count() === 1)
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await drawer.waitFor({ state: 'hidden' })
+    const nav = page.getByRole('navigation', { name: 'Main' })
+    await nav.getByRole('link', { name: 'QuotaPlex' }).waitFor()
+    const box = await nav.evaluate(el => ({
+      width: el.clientWidth, contentWidth: el.scrollWidth, height: el.clientHeight, contentHeight: el.scrollHeight,
+    }))
+    report.ok('desktop navigation fits without clipping or scrolling',
+      box.contentWidth <= box.width + 1 && box.contentHeight <= box.height + 1, JSON.stringify(box))
+    await page.getByRole('button', { name: 'Search', exact: true }).click()
+    const search = page.getByRole('combobox', { name: 'Command' })
+    await search.fill('manage budgets')
+    await search.press('Enter')
+    await page.waitForURL('**/quotaplex/budgets')
+    await page.getByRole('heading', { name: 'QuotaPlex', level: 1 }).waitFor()
+    report.ok('task search opens a module action and labels the tab', await page.title() === 'QuotaPlex · AIPlex')
+    report.ok('desktop navigation has no failed requests', s.problems.length === 0, s.problems.map(p => p.kind).join(', '))
+
+    // A user can navigate across a deployment while the old JS is cached.
+    // Simulate one unavailable page chunk. Navigation must remain available.
+    let missed = 0
+    await page.route('**/assets/Fleet-*.js', route => { missed++; return route.abort() })
+    await nav.getByRole('link', { name: 'Fleet', exact: true }).click()
+    await page.getByRole('button', { name: 'Reload screen' }).waitFor()
+    report.ok('missing chunks fail inside the page and preserve the menu', missed === 1 && await nav.isVisible())
+    await nav.getByRole('link', { name: 'Overview', exact: true }).click()
+    await page.getByRole('heading', { name: 'Overview', level: 1 }).waitFor()
+    report.ok('another route recovers after a failed import', !await page.getByRole('button', { name: 'Reload screen' }).count())
+  } finally {
+    await s.context.close()
+  }
+})
+
+await section('sessions', async () => {
+  // No storage injection on navigation. Both tabs use real sign-in and storage events.
+  const { context, page } = await session('none')
+  context.setDefaultTimeout(10000)
+  const signIn = async token => {
+    await page.goto(base + '/login')
+    await page.getByLabel('Bearer token').fill(token)
+    await page.getByRole('button', { name: 'Sign in' }).click()
+    await page.waitForURL('**/overview')
+  }
+  try {
+    await signIn(h.admin_token)
+    const other = await context.newPage()
+    await other.goto(base + '/overview')
+    const callers = other.getByRole('heading', { name: 'Callers' })
+    await callers.waitFor()
+    await page.reload()
+    await page.getByRole('heading', { name: 'Callers' }).waitFor()
+    report.ok('reload preserves the other signed-in tab', await callers.isVisible() && new URL(other.url()).pathname === '/overview')
+
+    await signIn(h.norole_token)
+    await other.getByRole('heading', { name: 'Your identity' }).waitFor()
+    report.ok('changing account clears operator data in the other tab', !(await callers.count()) && await other.getByRole('heading', { name: 'Your usage' }).isVisible())
+    await page.getByRole('button', { name: 'Sign out' }).click()
+    await other.getByLabel('Bearer token').waitFor()
+    report.ok('sign-out hides the second account in both tabs', new URL(other.url()).pathname === '/login' && !(await other.getByRole('heading', { name: 'Your identity' }).count()))
+  } finally {
+    await context.close()
+  }
+})
+
 await section('keyboard-and-login', async () => {
   const s = await session('admin')
   const { page } = s
@@ -569,7 +655,7 @@ await section('keyboard-and-login', async () => {
     const a = await newSession(browser, base, null, { dark, width: dark ? 1440 : 390, height: 800 })
     await a.page.goto(base + '/login')
     await settle(a.page)
-    const issues = (await a11yScan(a.page)).filter((i) => i.rule !== 'h1-missing')
+    const issues = await a11yScan(a.page)
     report.ok(`login (${dark ? 'dark' : 'light'}) passes the accessibility scan`, issues.length === 0, JSON.stringify(issues).slice(0, 300))
     report.ok(`login (${dark ? 'dark' : 'light'}) follows the theme`, (await a.page.evaluate(() => getComputedStyle(document.body).backgroundColor)) === (dark ? 'rgb(11, 13, 19)' : 'rgb(255, 255, 255)'))
     await a.page.getByLabel('Bearer token').fill('not-a-token')

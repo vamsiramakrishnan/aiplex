@@ -33,6 +33,35 @@ shows callers of kind agent. [Naming](naming.md) defines each.
 ([reliability and routing](reliability-and-routing.md)). The request order that hooks, routing, budgets
 and tool rules apply is in [request lifecycle](request-lifecycle.md).
 
+## Set up a workstation
+
+For an existing deployment, save its API URL and check it before signing in.
+
+```bash
+aiplex config set-context prod --url https://aiplex.example.com
+aiplex config check
+aiplex login --context prod
+aiplex doctor --client
+```
+
+On a managed workstation, start with `aiplex config check`. If the context and URL are correct,
+sign in to that context. To try the built-in mocks, run `aiplex dev --detach` followed by
+`aiplex doctor --client`. The local stack creates the context and credentials.
+
+| Command | What it checks |
+| --- | --- |
+| `aiplex config show` | Lists saved contexts by name. A stored token still needs verification. |
+| `aiplex --context prod config check -o json` | Reports the effective context, whether its settings are managed, the API URL, the sources of these settings and the token, any recorded expiry, problems and the next step. Also supports `-o yaml`. |
+| `aiplex doctor --client` | Checks CLI settings, calls `/healthz` without credentials and asks `/api/v1/iam/whoami` to verify access. Skips cloud tools, cluster checks and operator diagnostics. |
+| `aiplex doctor` | Adds platform checks for operators. |
+
+`config check` works offline. It never creates a profile, attempts a refresh or prints a token.
+It exits 2 with `ok: false` for missing or invalid targets, unreadable settings or selected credentials,
+a missing context selection by name, or a different URL overriding a context without an explicit token.
+An explicitly configured URL can be valid before sign-in. Check `token_source` to see whether a token
+is available. To verify it, run `doctor --client`. An identity response of 401 or 403 exits 3 in
+client mode. Both modes require a 2xx health response and refuse redirects.
+
 ## Finding the API and the token
 
 Every command resolves three things, in this order. The first source that is set wins.
@@ -40,13 +69,37 @@ Every command resolves three things, in this order. The first source that is set
 | Setting | Order | Notes |
 | --- | --- | --- |
 | API URL | `--url`, then `AIPLEX_URL`, then the URL of the context, then `http://localhost:8080` | The last one is the default when nothing else is set. |
-| Token | `--token`, then `AIPLEX_TOKEN`, then the token stored for the context | A stored token that is within five minutes of its recorded expiry is refreshed first, when it has a refresh token. The refresh prints nothing and keeps the stored refresh token when the token endpoint does not send a new one. |
+| Token | `--token`, then `AIPLEX_TOKEN`, then the token stored for the context if its URL matches | A stored token that is within five minutes of its recorded expiry is refreshed first, when it has a refresh token. The refresh prints nothing and keeps the stored refresh token when the token endpoint does not send a new one. |
 | Context | `--context`, then `AIPLEX_CONTEXT`, then the current context | A name that does not exist stops the command with exit 2. |
 
 A context is a named URL and credential pair. The CLI keeps contexts in `~/.aiplex/config.json` and tokens in
 `~/.aiplex/credentials.json`. `aiplex login` signs in to the current context (`aiplex login --context prod` for
 another) with the device grant and stores the token there. Switch contexts with `aiplex ctx <name>` or
 `aiplex config use-context <name>`, and list them with `aiplex config show`.
+
+The URL for a new context must use HTTPS or loopback HTTP. Keep credentials, queries and fragments out
+of the URL. A path prefix such as `https://aiplex.example.com/team` is allowed. If `--url` or
+`AIPLEX_URL` points to a different base URL, including a different prefix, the CLI skips stored
+credentials and refresh. Trailing slashes do not affect this comparison. A token supplied by flag or
+environment still takes precedence. When moving from a local dev shell to a remote context, clear
+the shell overrides first.
+
+```bash
+unset AIPLEX_URL AIPLEX_TOKEN AIPLEX_CONTEXT
+aiplex --context prod config check
+aiplex --context prod doctor --client
+```
+
+`config set-context` preserves unspecified fields. Clear a field explicitly with
+`aiplex config set-context prod --project=`. To change the URL of a signed-in context, pick a new
+name or run `aiplex --context prod logout` before updating `prod`. A conflicting URL exits 5.
+`login` honors `AIPLEX_CONTEXT` when `--context` is absent. If the device flow is unavailable,
+the CLI prints manual steps and exits 3 without changing credentials.
+
+The CLI writes configuration and credentials through separate private temporary files and renames
+each into place. It reads legacy plaintext credentials and encrypts the next save. Deleting a local
+context removes its credentials first. A managed context comes from the organization and can be
+signed out locally.
 
 `aiplex whoami` shows which of these the CLI is using. Against a local `aiplex dev`, after `eval "$(aiplex dev env)"`:
 

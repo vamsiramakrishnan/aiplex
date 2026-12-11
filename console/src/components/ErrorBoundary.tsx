@@ -3,44 +3,32 @@ import { Button, PageHeader } from './ui'
 
 interface Props {
   children: ReactNode
+  inline?: boolean
 }
 
-interface State {
-  hasError: boolean
-  error: Error | null
-}
+// A failed screen (including a stale chunk after a deploy) leaves the rest
+// of the workspace usable. A reload fetches the new HTML and chunk map.
+// Never put a thrown message, stack or a request URL in the rendered page.
+export default class ErrorBoundary extends Component<Props, { failed: boolean }> {
+  state = { failed: false }
 
-export default class ErrorBoundary extends Component<Props, State> {
-  state: State = { hasError: false, error: null }
-
-  static getDerivedStateFromError(error: Error): State {
-    return { hasError: true, error }
+  static getDerivedStateFromError() {
+    return { failed: true }
   }
 
   render() {
-    if (this.state.hasError) {
-      return (
-        <div className="flex min-h-screen items-center justify-center bg-canvas px-4 text-fg">
-          <div className="w-full max-w-md">
-            <PageHeader
-              title="Something went wrong"
-              description={this.state.error?.message || 'An unexpected error occurred.'}
-              actions={
-                <Button
-                  variant="primary"
-                  onClick={() => {
-                    this.setState({ hasError: false, error: null })
-                    window.location.href = '/'
-                  }}
-                >
-                  Go to overview
-                </Button>
-              }
-            />
-          </div>
-        </div>
-      )
-    }
-    return this.props.children
+    if (!this.state.failed) return this.props.children
+    return (
+      <div role="alert" className={this.props.inline ? '' : 'flex min-h-screen items-center justify-center bg-canvas px-4 text-fg'}>
+        <PageHeader
+          title="Could not open this screen"
+          description="Reload to get the latest Console. If this happens again, go back to the overview."
+          actions={<>
+            <Button variant="primary" onClick={() => window.location.reload()}>Reload screen</Button>
+            <Button onClick={() => window.location.assign('/')}>Go to overview</Button>
+          </>}
+        />
+      </div>
+    )
   }
 }

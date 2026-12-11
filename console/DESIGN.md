@@ -129,9 +129,10 @@ Rules that follow:
 
 ## The frame
 
-- The navigation is `bg-ink`. Items are 32 px rows. The selected item is `bg-ink-raised text-ink-fg`. Module items
+- The navigation is `bg-ink`. Rows adapt from 24 to 32 px on desktop and use 40 px touch targets on phones. The selected item is `bg-ink-raised text-ink-fg`. Module items
   carry their dot and a short purpose ("MCP tools"); other items carry no hint. An admin's full navigation fits a
-  1440 × 900 window without scrolling.
+  1440 × 900 window without scrolling. Search matches task words as well as screen names. Disabled destinations
+  explain which role or scope the caller needs and stay out of search results.
 - The top bar is 48 px on `bg-canvas`, with a bottom border. The right side shows the tenant, the store and Search
   (Ctrl K, or ⌘K on a Mac).
 - Breadcrumbs appear from the lg width, and only on an object's pages whose parent is a screen: an access point and

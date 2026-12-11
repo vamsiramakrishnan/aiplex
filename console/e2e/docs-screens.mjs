@@ -26,7 +26,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { chromium, parseArgs, loadHarness, settle } from './lib.mjs'
+import { launchBrowser, parseArgs, loadHarness, settle } from './lib.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const root = path.resolve(here, '..', '..')
@@ -73,7 +73,7 @@ for (const s of seedSections) {
 }
 
 fs.mkdirSync(out, { recursive: true })
-const browser = await chromium.launch()
+const browser = await launchBrowser()
 const encoder = await browser.newPage()
 const webp = (png) => encoder.evaluate(async ([data, q]) => {
   const img = new Image()

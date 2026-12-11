@@ -17,6 +17,7 @@ Examples:
   aiplex config set-context prod --url https://aiplex.example.com --project my-gcp-project
   aiplex config use-context prod
   aiplex config show
+  aiplex config check
 
 Usage:
   aiplex config [flags]
@@ -28,6 +29,7 @@ Examples:
 
 Available Commands:
   show            Show current configuration
+  check           Check the effective API URL and token source offline
   set-context     Create or update a named context
   use-context     Switch to a different context
   delete-context  Delete a named context
@@ -89,6 +91,41 @@ Exit codes:
   6  the API could not be reached
 ```
 
+### `aiplex config check`
+
+```text
+Explain which context, API URL and token source a command would use.
+Reads local and managed settings without contacting the API, refreshing
+credentials, printing tokens or writing files. Use whoami to verify access.
+
+Usage:
+  aiplex config check [flags]
+
+Examples:
+  aiplex config check
+  aiplex --context prod config check -o json
+
+Flags:
+  -h, --help   help for check
+
+Global Flags:
+      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug            Show debug output, including raw API errors
+      --no-color         Disable colour (also: NO_COLOR=1)
+  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string     Bearer token (env: AIPLEX_TOKEN)
+      --url string       AIPlex API URL (env: AIPLEX_URL)
+
+Exit codes:
+  0  success
+  1  error (including server errors)
+  2  invalid input: bad flags or arguments, or a specification the server rejected
+  3  not signed in, token rejected, or not permitted
+  4  not found
+  5  conflict: the resource changed since it was read, or already exists
+  6  the API could not be reached
+```
+
 ### `aiplex config set-context`
 
 ```text
@@ -106,7 +143,7 @@ Flags:
   -h, --help             help for set-context
       --project string   GCP project ID
       --region string    GCP region
-      --url string       API URL
+      --url string       API base URL (required for a new context, HTTPS or loopback HTTP)
 
 Global Flags:
       --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)

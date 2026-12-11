@@ -44,6 +44,14 @@ func TestBasicsHealthDoctorWhoamiAndContexts(t *testing.T) {
 			t.Fatal(r)
 		}
 		contains(t, r.Out, e.stack.APIURL, "config show")
+		r = e.mustCLI("config", "check", "-o", "json")
+		contains(t, r.Out, `"ok": true`, "config check")
+		contains(t, r.Out, `"token_source": "AIPLEX_TOKEN"`, "config check source")
+		notContains(t, r.Out+r.Err, e.stack.Token, "config check")
+		r = e.cliEnv([]string{"AIPLEX_CONTEXT=missing"}, "config", "check", "-o", "json")
+		if r.Code != 2 || !strings.Contains(r.Out, `"ok": false`) || !strings.Contains(r.Out, "unset AIPLEX_CONTEXT") {
+			t.Fatalf("expected a stale context diagnostic with an actionable fix: %s", r)
+		}
 		r = e.cliEnv(nil, "config", "use-context", "missing")
 		if r.Code == 0 {
 			t.Fatalf("use-context of a missing context succeeded: %s", r)
@@ -89,6 +97,9 @@ func TestBasicsHealthDoctorWhoamiAndContexts(t *testing.T) {
 		contains(t, r.Out, "API healthy", "doctor")
 		contains(t, r.Out, "Authenticated as developer@localhost", "doctor")
 		notContains(t, r.Out, "[FAIL]", "doctor against a local API")
+		r = e.mustCLI("doctor", "--client")
+		contains(t, r.Out, "Authenticated as developer@localhost", "workstation identity")
+		notContains(t, r.Out+r.Err, e.stack.Token, "workstation diagnostics")
 	})
 
 	t.Run("health", func(t *testing.T) {

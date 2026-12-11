@@ -157,6 +157,11 @@ func Load() (*Config, error) {
 			cfg.Contexts = make(map[string]*Context)
 		}
 	}
+	for name, ctx := range cfg.Contexts {
+		if ctx == nil {
+			return nil, fmt.Errorf("parse config: context %q is null; replace it with a context object in config.json", name)
+		}
+	}
 	if ent := loadEnterpriseConfig(); ent != nil {
 		cfg.inherited = make(map[string]Context)
 		for name, ctx := range ent.Contexts {
@@ -208,7 +213,7 @@ func (c *Config) Save() error {
 	if err != nil {
 		return fmt.Errorf("marshal config: %w", err)
 	}
-	return os.WriteFile(filepath.Join(dir, "config.json"), data, 0600)
+	return writePrivateFile(dir, "config.json", data)
 }
 
 // Current returns the active context, or an error if none is set.
@@ -217,7 +222,7 @@ func (c *Config) Current() (*Context, error) {
 		return nil, ErrNoContext
 	}
 	ctx, ok := c.Contexts[c.CurrentContext]
-	if !ok {
+	if !ok || ctx == nil {
 		return nil, fmt.Errorf("context %q: %w", c.CurrentContext, ErrNotFound)
 	}
 	return ctx, nil
@@ -234,7 +239,6 @@ func (c *Config) UseContext(name string) {
 // SetContext creates or updates a named context and makes it current.
 func (c *Config) SetContext(name, url, project, region, domain string) {
 	delete(c.inherited, name)
-	c.inheritedDefault = ""
 	c.Contexts[name] = &Context{
 		Name:    name,
 		URL:     url,
@@ -242,7 +246,27 @@ func (c *Config) SetContext(name, url, project, region, domain string) {
 		Region:  region,
 		Domain:  domain,
 	}
-	c.CurrentContext = name
+	c.UseContext(name)
+}
+
+// IsInherited reports whether the settings for name came from the managed
+// configuration and have no local copy.
+func (c *Config) IsInherited(name string) bool {
+	_, ok := c.inherited[name]
+	return ok
+}
+
+// DeleteContext removes local settings without persisting a one-command
+// override or clearing an unrelated saved selection.
+func (c *Config) DeleteContext(name string) {
+	delete(c.Contexts, name)
+	if c.overridden {
+		c.CurrentContext = c.persisted
+		c.overridden = false
+	}
+	if c.CurrentContext == name {
+		c.CurrentContext = ""
+	}
 }
 
 // LoadCredentials reads tokens from ~/.aiplex/credentials.json.
@@ -290,10 +314,31 @@ func (c *Credentials) Save() error {
 	}
 	encrypted, err := encrypt(data, credentialKey())
 	if err != nil {
-		// Fall back to plaintext if encryption fails
-		return os.WriteFile(filepath.Join(dir, "credentials.json"), data, 0600)
+		return fmt.Errorf("encrypt credentials: %w", err)
 	}
-	return os.WriteFile(filepath.Join(dir, "credentials.json"), encrypted, 0600)
+	return writePrivateFile(dir, "credentials.json", encrypted)
+}
+
+// Publish complete files only. A failed write leaves the previous version
+// intact, and replacing an old, permissive file resets its mode to 0600.
+func writePrivateFile(dir, name string, data []byte) error {
+	tmp, err := os.CreateTemp(dir, "."+name+"-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), filepath.Join(dir, name))
 }
 
 // GetToken returns the token for the given context, or nil.

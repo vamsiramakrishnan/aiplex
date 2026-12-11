@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useEffect, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { ModuleDot } from './ModuleName'
 
@@ -15,6 +15,11 @@ export function PageHeader({ title, description, actions, back, module, meta }: 
   module?: string
   meta?: ReactNode
 }) {
+  useEffect(() => {
+    const original = document.title
+    document.title = title + ' · AIPlex'
+    return () => { document.title = original }
+  }, [title])
   return (
     <header className="space-y-2">
       {back && (
