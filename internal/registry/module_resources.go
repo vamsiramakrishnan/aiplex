@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strings"
 
 	"cloud.google.com/go/firestore"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
@@ -121,7 +122,14 @@ func (s *firestoreResources) ListPage(ctx context.Context, tenant, kind string, 
 	if err != nil {
 		return resources.Page{}, err
 	}
-	query := s.client.Collection("module_resources").Where("tenant_id", "==", tenant).Where("kind", "==", kind).OrderBy("id", firestore.Asc).Limit(limit + 1)
+	query := s.client.Collection("module_resources").Where("tenant_id", "==", tenant).Where("kind", "==", kind)
+	if q.Prefix != "" {
+		query = query.Where("id", ">=", q.Prefix)
+		if upper, hasUpper := resources.PrefixUpperBound(q.Prefix); hasUpper {
+			query = query.Where("id", "<", upper)
+		}
+	}
+	query = query.OrderBy("id", firestore.Asc).Limit(limit + 1)
 	if after != "" {
 		query = query.StartAfter(after)
 	}
@@ -141,7 +149,7 @@ func (s *firestoreResources) ListPage(ctx context.Context, tenant, kind string, 
 		if err != nil {
 			return resources.Page{}, err
 		}
-		if record.TenantID != tenant || record.Kind != kind || record.ID <= after {
+		if record.TenantID != tenant || record.Kind != kind || record.ID <= after || (q.Prefix != "" && !strings.HasPrefix(record.ID, q.Prefix)) {
 			return resources.Page{}, fmt.Errorf("resource page namespace or order mismatch")
 		}
 		page.Scanned++
@@ -150,7 +158,7 @@ func (s *firestoreResources) ListPage(ctx context.Context, tenant, kind string, 
 			continue
 		}
 		if len(page.Records) == limit {
-			page.NextCursor = resources.EncodeCursor(tenant, kind, page.Records[len(page.Records)-1].ID)
+			page.NextCursor = resources.EncodeCursorWithPrefix(tenant, kind, q.Prefix, page.Records[len(page.Records)-1].ID)
 			return page, nil
 		}
 		page.Records = append(page.Records, record)
@@ -158,10 +166,108 @@ func (s *firestoreResources) ListPage(ctx context.Context, tenant, kind string, 
 	// Old documents omit deleted=false, so tombstones are filtered after reading.
 	// A page of tombstones is still resumable and never means exhaustion.
 	if page.Scanned == limit+1 {
-		page.NextCursor = resources.EncodeCursor(tenant, kind, last)
+		page.NextCursor = resources.EncodeCursorWithPrefix(tenant, kind, q.Prefix, last)
 	}
 	return page, nil
 }
+
+func (s *firestoreResources) ApplyBatch(ctx context.Context, tenant, kind string, ops []resources.BatchOp) ([]resources.Record, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if len(ops) > resources.MaxBatchChunkOps {
+		return nil, fmt.Errorf("batch size %d exceeds max chunk ops %d", len(ops), resources.MaxBatchChunkOps)
+	}
+	if err := resources.ValidateBatchOps(tenant, kind, ops); err != nil {
+		return nil, err
+	}
+	if len(ops) == 0 {
+		return []resources.Record{}, nil
+	}
+
+	refs := make([]*firestore.DocumentRef, len(ops))
+	for i, op := range ops {
+		refs[i] = s.ref(tenant, kind, op.Record.ID)
+	}
+	var out []resources.Record
+	err := s.client.RunTransaction(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
+		snaps, gerr := tx.GetAll(refs)
+		if gerr != nil {
+			return gerr
+		}
+		if len(snaps) != len(ops) {
+			return fmt.Errorf("firestore batch get count mismatch: got %d want %d", len(snaps), len(ops))
+		}
+		docs := make([]resourceDoc, len(ops))
+		writeDoc := make([]bool, len(ops))
+		out = make([]resources.Record, len(ops))
+		for i, op := range ops {
+			snap := snaps[i]
+			var current uint64
+			var deleted bool
+			if snap.Exists() {
+				old, tombstone, derr := decodeResourceState(snap)
+				if derr != nil {
+					return derr
+				}
+				if !sameNamespace(old, tenant, kind, op.Record.ID) {
+					return fmt.Errorf("resource namespace mismatch")
+				}
+				current = old.Revision
+				deleted = tombstone
+			}
+			if op.Delete {
+				if !snap.Exists() || deleted {
+					if !op.Unconditional {
+						return resources.ErrNotFound
+					}
+					out[i] = resources.Record{TenantID: tenant, Kind: kind, ID: op.Record.ID}
+					continue
+				}
+				if !op.Unconditional && current != op.Expected {
+					return resources.ErrConflict
+				}
+				docs[i] = resourceDoc{TenantID: tenant, Kind: kind, ID: op.Record.ID, Revision: int64(current), Spec: "null", Deleted: true}
+				writeDoc[i] = true
+				out[i] = resources.Record{TenantID: tenant, Kind: kind, ID: op.Record.ID, Revision: current}
+				continue
+			}
+			if !op.Unconditional {
+				if (deleted && op.Expected != 0) || (!deleted && current != op.Expected) {
+					return resources.ErrConflict
+				}
+			}
+			if current >= math.MaxInt64 {
+				return resources.ErrConflict
+			}
+			saved := op.Record
+			saved.Revision = current + 1
+			saved.Spec = append(json.RawMessage(nil), op.Record.Spec...)
+			doc, derr := resourceDocument(saved)
+			if derr != nil {
+				return derr
+			}
+			docs[i] = doc
+			writeDoc[i] = true
+			out[i] = saved
+		}
+		for i := range ops {
+			if writeDoc[i] {
+				if serr := tx.Set(refs[i], docs[i]); serr != nil {
+					return serr
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+var _ resources.BatchStore = (*firestoreResources)(nil)
+
 func (s *firestoreResources) Put(ctx context.Context, r resources.Record, expected uint64) (resources.Record, error) {
 	if e := r.Validate(); e != nil {
 		return resources.Record{}, e

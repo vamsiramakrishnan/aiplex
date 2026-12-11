@@ -156,11 +156,22 @@ type ConcurrencyRule struct {
 	Limit int64  `json:"limit"`
 }
 
+// ContractDiscount represents an effective-dated percentage discount applied to
+// a price book at admission time and pinned on the Plan for settlement.
+type ContractDiscount struct {
+	ID                 string     `json:"id"`
+	PercentBasisPoints int64      `json:"percent_basis_points"`
+	EffectiveFrom      time.Time  `json:"effective_from"`
+	EffectiveUntil     *time.Time `json:"effective_until,omitempty"`
+	Note               string     `json:"note,omitempty"`
+}
+
 type PriceBook struct {
-	ID       string      `json:"id"`
-	Revision uint64      `json:"revision"`
-	Match    Match       `json:"match"`
-	Prices   []UnitPrice `json:"prices"`
+	ID        string             `json:"id"`
+	Revision  uint64             `json:"revision"`
+	Match     Match              `json:"match"`
+	Prices    []UnitPrice        `json:"prices"`
+	Discounts []ContractDiscount `json:"discounts,omitempty"`
 }
 
 // LoanRule explicitly permits lending uncommitted allocation between two
@@ -278,6 +289,7 @@ type Plan struct {
 	Prices            []UnitPrice        `json:"prices,omitempty"`
 	PriceBookID       string             `json:"price_book_id,omitempty"`
 	PriceBookRevision uint64             `json:"price_book_revision,omitempty"`
+	Discount          *ContractDiscount  `json:"discount,omitempty"`
 	Budgets           []BudgetLimit      `json:"budgets,omitempty"`
 	Rates             []RateLimit        `json:"rates,omitempty"`
 	Concurrency       []ConcurrencyLimit `json:"concurrency,omitempty"`

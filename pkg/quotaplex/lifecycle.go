@@ -281,12 +281,19 @@ func settleTx(tx Tx, settlement Settlement, eventDigest, settlementDigest string
 	if err != nil {
 		return err
 	}
+	var grossActual Vector
+	if !settlement.Unpriced && record.Plan.DiscountDen > 0 && len(grossMoney) > 0 {
+		grossActual, err = AddVectors(CloneVector(settlement.Usage), grossMoney)
+		if err != nil {
+			return err
+		}
+	}
 	overrun := settlementHasOverrun(record.Plan, actual, changes)
 	record.Decision.State, record.Decision.Reason, record.Decision.Overrun = "settled", ReasonSettled, overrun
 	if overrun {
 		record.Decision.Reason = ReasonSettledOverrun
 	}
-	record.Actual, record.SettlementDigest, record.ProviderResource = actual, settlementDigest, settlement.ProviderResourceID
+	record.Actual, record.GrossActual, record.SettlementDigest, record.ProviderResource = actual, grossActual, settlementDigest, settlement.ProviderResourceID
 	if err := tx.Put(attemptKind, settlement.AttemptID, record); err != nil {
 		return err
 	}

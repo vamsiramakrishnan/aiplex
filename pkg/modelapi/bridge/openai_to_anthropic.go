@@ -7,66 +7,7 @@ import (
 	"strings"
 )
 
-func translateOpenAIChatToAnthropic(targetModel string, isStream bool, body []byte) ([]byte, bool, error) {
-	return translateOpenAIChatToAnthropicWithOptions(targetModel, isStream, body, TranslateOptions{})
-}
-
-func translateOpenAIChatToAnthropicWithOptions(targetModel string, isStream bool, body []byte, opts TranslateOptions) ([]byte, bool, error) {
-	var doc map[string]json.RawMessage
-	if err := json.Unmarshal(body, &doc); err != nil || doc == nil {
-		return nil, false, fmt.Errorf("JSON object required")
-	}
-	if err := validateOpenAIChatHeader(doc); err != nil {
-		return nil, false, err
-	}
-
-	out := map[string]any{
-		"model": targetModel,
-	}
-
-	effectiveStream, err := applyOpenAIStreamAndOptions(doc, isStream, out)
-	if err != nil {
-		return nil, false, err
-	}
-	if err := applyOpenAIMaxTokens(doc, out); err != nil {
-		return nil, false, err
-	}
-	if err := applyOpenAIGenParams(doc, out); err != nil {
-		return nil, false, err
-	}
-
-	// Messages.
-	rawMessages := doc["messages"]
-	if isJSONNull(rawMessages) {
-		return nil, false, fmt.Errorf("messages is required")
-	}
-	var inMsgs []json.RawMessage
-	if err := json.Unmarshal(rawMessages, &inMsgs); err != nil || len(inMsgs) == 0 {
-		return nil, false, fmt.Errorf("messages must be a non-empty array")
-	}
-	systemText, messages, err := parseOpenAIMessages(inMsgs)
-	if err != nil {
-		return nil, false, err
-	}
-	if systemText != "" {
-		out["system"] = systemText
-	}
-	out["messages"] = messages
-
-	if err := applyOpenAIToolsAndChoice(doc, out); err != nil {
-		return nil, false, err
-	}
-
-	applyPromptCacheOptions(out, opts)
-
-	encoded, err := json.Marshal(out)
-	if err != nil {
-		return nil, false, err
-	}
-	return encoded, effectiveStream, nil
-}
-
-func applyOpenAIStreamAndOptions(doc map[string]json.RawMessage, isStream bool, out map[string]any) (bool, error) {
+func parseOpenAIStreamSettings(isStream bool, doc map[string]json.RawMessage, out map[string]any) (bool, error) {
 	effectiveStream := isStream
 	hasBodyStream := false
 	if rawStream := doc["stream"]; rawStream != nil && !isJSONNull(rawStream) {
@@ -105,28 +46,80 @@ func applyOpenAIStreamAndOptions(doc map[string]json.RawMessage, isStream bool, 
 	return effectiveStream, nil
 }
 
-func applyOpenAIMaxTokens(doc map[string]json.RawMessage, out map[string]any) error {
+func parseOpenAIMaxTokens(doc map[string]json.RawMessage) (int64, error) {
 	hasMCT := doc["max_completion_tokens"] != nil && !isJSONNull(doc["max_completion_tokens"])
 	hasMT := doc["max_tokens"] != nil && !isJSONNull(doc["max_tokens"])
 	if hasMCT && hasMT {
-		return fmt.Errorf("conflicting max_completion_tokens and max_tokens")
+		return 0, fmt.Errorf("conflicting max_completion_tokens and max_tokens")
 	}
-	maxTokens := defaultMaxTokens
 	if hasMCT {
-		n, err := parsePositiveInt(doc["max_completion_tokens"], "max_completion_tokens")
-		if err != nil {
-			return err
-		}
-		maxTokens = n
-	} else if hasMT {
-		n, err := parsePositiveInt(doc["max_tokens"], "max_tokens")
-		if err != nil {
-			return err
-		}
-		maxTokens = n
+		return parsePositiveInt(doc["max_completion_tokens"], "max_completion_tokens")
+	}
+	if hasMT {
+		return parsePositiveInt(doc["max_tokens"], "max_tokens")
+	}
+	return defaultMaxTokens, nil
+}
+
+func translateOpenAIChatToAnthropicWithOptions(targetModel string, isStream bool, body []byte, opts TranslateOptions) ([]byte, bool, error) {
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(body, &doc); err != nil || doc == nil {
+		return nil, false, fmt.Errorf("JSON object required")
+	}
+	if err := validateOpenAIChatHeader(doc); err != nil {
+		return nil, false, err
+	}
+
+	out := map[string]any{
+		"model": targetModel,
+	}
+
+	effectiveStream, err := parseOpenAIStreamSettings(isStream, doc, out)
+	if err != nil {
+		return nil, false, err
+	}
+	maxTokens, err := parseOpenAIMaxTokens(doc)
+	if err != nil {
+		return nil, false, err
 	}
 	out["max_tokens"] = maxTokens
-	return nil
+
+	if err := applyOpenAIGenParams(doc, out); err != nil {
+		return nil, false, err
+	}
+
+	// Messages.
+	rawMessages := doc["messages"]
+	if isJSONNull(rawMessages) {
+		return nil, false, fmt.Errorf("messages is required")
+	}
+	var inMsgs []json.RawMessage
+	if err := json.Unmarshal(rawMessages, &inMsgs); err != nil || len(inMsgs) == 0 {
+		return nil, false, fmt.Errorf("messages must be a non-empty array")
+	}
+	systemParts, messages, err := parseOpenAIMessages(inMsgs)
+	if err != nil {
+		return nil, false, err
+	}
+	systemBlocks, stablePrefixIdx := splitSystemBlocks(systemParts)
+	if len(systemBlocks) > 0 {
+		out["system"] = systemBlocks
+	}
+	out["messages"] = messages
+
+	if err := applyOpenAIToolsAndChoice(doc, out); err != nil {
+		return nil, false, err
+	}
+
+	if opts.shouldInjectPromptCache() {
+		applyAnthropicPromptCaching(out, systemBlocks, stablePrefixIdx, messages)
+	}
+
+	encoded, err := json.Marshal(out)
+	if err != nil {
+		return nil, false, err
+	}
+	return encoded, effectiveStream, nil
 }
 
 func validateOpenAIChatHeader(doc map[string]json.RawMessage) error {
@@ -366,7 +359,159 @@ func parseDataImageURI(raw string) (string, string, error) {
 	return mediaType, b64, nil
 }
 
-func parseOpenAIMessages(inMsgs []json.RawMessage) (string, []anthropicMessage, error) {
+func parseOpenAIMessageEnvelope(idx int, rawMsg json.RawMessage) (string, map[string]json.RawMessage, error) {
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(rawMsg, &m); err != nil || m == nil {
+		return "", nil, fmt.Errorf("messages[%d] must be an object", idx)
+	}
+	if err := checkCaseSpelling(m, "role", "content", "name", "tool_calls", "tool_call_id", "refusal", "reasoning_content"); err != nil {
+		return "", nil, err
+	}
+	for k := range m {
+		switch k {
+		case "role", "content", "name", "tool_calls", "tool_call_id", "refusal", "reasoning_content":
+		default:
+			return "", nil, fmt.Errorf("unsupported OpenAI message field %q", k)
+		}
+	}
+	role, err := parseString(m["role"], "messages[].role")
+	if err != nil {
+		return "", nil, err
+	}
+	return role, m, nil
+}
+
+func parseOpenAISystemParts(role string, rawContent json.RawMessage) ([]string, error) {
+	if isJSONNull(rawContent) {
+		return nil, fmt.Errorf("%s message requires content", role)
+	}
+	blocks, _, err := parseOpenAITextParts(rawContent)
+	if err != nil {
+		return nil, err
+	}
+	var parts []string
+	for _, b := range blocks {
+		bm, ok := b.(map[string]any)
+		if !ok || bm["type"] != "text" {
+			return nil, fmt.Errorf("%s message cannot contain non-text parts", role)
+		}
+		if txt, _ := bm["text"].(string); txt != "" {
+			parts = append(parts, txt)
+		}
+	}
+	return parts, nil
+}
+
+func parseOpenAIToolCall(tc map[string]json.RawMessage) (map[string]any, error) {
+	if tc == nil {
+		return nil, fmt.Errorf("tool_call must be an object")
+	}
+	for k := range tc {
+		if k != "id" && k != "type" && k != "function" {
+			return nil, fmt.Errorf("unsupported tool_call field %q", k)
+		}
+	}
+	tcID, err := parseString(tc["id"], "tool_calls[].id")
+	if err != nil || strings.TrimSpace(tcID) == "" {
+		return nil, fmt.Errorf("tool_calls[].id is required")
+	}
+	tcType, err := parseString(tc["type"], "tool_calls[].type")
+	if err != nil || tcType != "function" {
+		return nil, fmt.Errorf("unsupported tool_call type %q", tcType)
+	}
+	var fn map[string]json.RawMessage
+	if err := json.Unmarshal(tc["function"], &fn); err != nil || fn == nil {
+		return nil, fmt.Errorf("tool_calls[].function must be an object")
+	}
+	fnName, err := parseString(fn["name"], "tool_calls[].function.name")
+	if err != nil || strings.TrimSpace(fnName) == "" {
+		return nil, fmt.Errorf("tool_calls[].function.name is required")
+	}
+	argsStr := "{}"
+	if fn["arguments"] != nil && !isJSONNull(fn["arguments"]) {
+		argsStr, err = parseString(fn["arguments"], "tool_calls[].function.arguments")
+		if err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(argsStr) == "" {
+			argsStr = "{}"
+		}
+	}
+	var input map[string]any
+	if err := json.Unmarshal([]byte(argsStr), &input); err != nil || input == nil {
+		return nil, fmt.Errorf("tool_calls[].function.arguments must decode to a JSON object")
+	}
+	return map[string]any{
+		"type":  "tool_use",
+		"id":    tcID,
+		"name":  fnName,
+		"input": input,
+	}, nil
+}
+
+func parseOpenAIAssistantBlocks(m map[string]json.RawMessage) ([]any, error) {
+	var blocks []any
+	if m["content"] != nil && !isJSONNull(m["content"]) {
+		cBlocks, text, err := parseOpenAITextParts(m["content"])
+		if err != nil {
+			return nil, err
+		}
+		for _, b := range cBlocks {
+			if bm, ok := b.(map[string]any); ok && bm["type"] != "text" {
+				return nil, fmt.Errorf("assistant message cannot contain non-text content parts")
+			}
+		}
+		if text != "" || len(cBlocks) > 0 {
+			// Skip empty string content when tool_calls are present.
+			if !(text == "" && m["tool_calls"] != nil && !isJSONNull(m["tool_calls"])) {
+				blocks = append(blocks, cBlocks...)
+			}
+		}
+	}
+	if m["tool_calls"] != nil && !isJSONNull(m["tool_calls"]) {
+		var toolCalls []map[string]json.RawMessage
+		if err := json.Unmarshal(m["tool_calls"], &toolCalls); err != nil {
+			return nil, fmt.Errorf("tool_calls must be an array")
+		}
+		for _, tc := range toolCalls {
+			block, err := parseOpenAIToolCall(tc)
+			if err != nil {
+				return nil, err
+			}
+			blocks = append(blocks, block)
+		}
+	}
+	if len(blocks) == 0 {
+		return nil, fmt.Errorf("assistant message must have content or tool_calls")
+	}
+	return blocks, nil
+}
+
+func parseOpenAIToolResultBlock(m map[string]json.RawMessage) (map[string]any, error) {
+	callID, err := parseString(m["tool_call_id"], "tool_call_id")
+	if err != nil || strings.TrimSpace(callID) == "" {
+		return nil, fmt.Errorf("tool message requires tool_call_id")
+	}
+	var content any = ""
+	if m["content"] != nil && !isJSONNull(m["content"]) {
+		if s, err := parseString(m["content"], "tool.content"); err == nil {
+			content = s
+		} else {
+			blocks, _, err := parseOpenAITextParts(m["content"])
+			if err != nil {
+				return nil, err
+			}
+			content = blocks
+		}
+	}
+	return map[string]any{
+		"type":        "tool_result",
+		"tool_use_id": callID,
+		"content":     content,
+	}, nil
+}
+
+func parseOpenAIMessages(inMsgs []json.RawMessage) ([]string, []anthropicMessage, error) {
 	var systemParts []string
 	var messages []anthropicMessage
 
@@ -379,165 +524,54 @@ func parseOpenAIMessages(inMsgs []json.RawMessage) (string, []anthropicMessage, 
 	}
 
 	for idx, rawMsg := range inMsgs {
-		var m map[string]json.RawMessage
-		if err := json.Unmarshal(rawMsg, &m); err != nil || m == nil {
-			return "", nil, fmt.Errorf("messages[%d] must be an object", idx)
-		}
-		if err := checkCaseSpelling(m, "role", "content", "name", "tool_calls", "tool_call_id", "refusal", "reasoning_content"); err != nil {
-			return "", nil, err
-		}
-		for k := range m {
-			switch k {
-			case "role", "content", "name", "tool_calls", "tool_call_id", "refusal", "reasoning_content":
-			default:
-				return "", nil, fmt.Errorf("unsupported OpenAI message field %q", k)
-			}
-		}
-		role, err := parseString(m["role"], "messages[].role")
+		role, m, err := parseOpenAIMessageEnvelope(idx, rawMsg)
 		if err != nil {
-			return "", nil, err
+			return nil, nil, err
 		}
 		switch role {
 		case "system", "developer":
-			if isJSONNull(m["content"]) {
-				return "", nil, fmt.Errorf("%s message requires content", role)
-			}
-			blocks, text, err := parseOpenAITextParts(m["content"])
+			parts, err := parseOpenAISystemParts(role, m["content"])
 			if err != nil {
-				return "", nil, err
+				return nil, nil, err
 			}
-			for _, b := range blocks {
-				if bm, ok := b.(map[string]any); ok && bm["type"] != "text" {
-					return "", nil, fmt.Errorf("%s message cannot contain non-text parts", role)
-				}
-			}
-			if text != "" {
-				systemParts = append(systemParts, text)
-			}
+			systemParts = append(systemParts, parts...)
 
 		case "user":
 			if isJSONNull(m["content"]) {
-				return "", nil, fmt.Errorf("user message requires content")
+				return nil, nil, fmt.Errorf("user message requires content")
 			}
 			blocks, _, err := parseOpenAITextParts(m["content"])
-			if err != nil || len(blocks) == 0 {
-				if err != nil {
-					return "", nil, err
-				}
-				return "", nil, fmt.Errorf("user message requires non-empty content")
+			if err != nil {
+				return nil, nil, err
+			}
+			if len(blocks) == 0 {
+				return nil, nil, fmt.Errorf("user message requires non-empty content")
 			}
 			appendMsg("user", blocks)
 
 		case "assistant":
-			var blocks []any
-			if m["content"] != nil && !isJSONNull(m["content"]) {
-				cBlocks, text, err := parseOpenAITextParts(m["content"])
-				if err != nil {
-					return "", nil, err
-				}
-				for _, b := range cBlocks {
-					if bm, ok := b.(map[string]any); ok && bm["type"] != "text" {
-						return "", nil, fmt.Errorf("assistant message cannot contain non-text content parts")
-					}
-				}
-				if text != "" || len(cBlocks) > 0 {
-					// Skip empty string content when tool_calls are present.
-					if !(text == "" && m["tool_calls"] != nil && !isJSONNull(m["tool_calls"])) {
-						blocks = append(blocks, cBlocks...)
-					}
-				}
-			}
-			if m["tool_calls"] != nil && !isJSONNull(m["tool_calls"]) {
-				var toolCalls []map[string]json.RawMessage
-				if err := json.Unmarshal(m["tool_calls"], &toolCalls); err != nil {
-					return "", nil, fmt.Errorf("tool_calls must be an array")
-				}
-				for _, tc := range toolCalls {
-					if tc == nil {
-						return "", nil, fmt.Errorf("tool_call must be an object")
-					}
-					for k := range tc {
-						if k != "id" && k != "type" && k != "function" {
-							return "", nil, fmt.Errorf("unsupported tool_call field %q", k)
-						}
-					}
-					tcID, err := parseString(tc["id"], "tool_calls[].id")
-					if err != nil || strings.TrimSpace(tcID) == "" {
-						return "", nil, fmt.Errorf("tool_calls[].id is required")
-					}
-					tcType, err := parseString(tc["type"], "tool_calls[].type")
-					if err != nil || tcType != "function" {
-						return "", nil, fmt.Errorf("unsupported tool_call type %q", tcType)
-					}
-					var fn map[string]json.RawMessage
-					if err := json.Unmarshal(tc["function"], &fn); err != nil || fn == nil {
-						return "", nil, fmt.Errorf("tool_calls[].function must be an object")
-					}
-					fnName, err := parseString(fn["name"], "tool_calls[].function.name")
-					if err != nil || strings.TrimSpace(fnName) == "" {
-						return "", nil, fmt.Errorf("tool_calls[].function.name is required")
-					}
-					argsStr := "{}"
-					if fn["arguments"] != nil && !isJSONNull(fn["arguments"]) {
-						argsStr, err = parseString(fn["arguments"], "tool_calls[].function.arguments")
-						if err != nil {
-							return "", nil, err
-						}
-						if strings.TrimSpace(argsStr) == "" {
-							argsStr = "{}"
-						}
-					}
-					var input map[string]any
-					if err := json.Unmarshal([]byte(argsStr), &input); err != nil || input == nil {
-						return "", nil, fmt.Errorf("tool_calls[].function.arguments must decode to a JSON object")
-					}
-					blocks = append(blocks, map[string]any{
-						"type":  "tool_use",
-						"id":    tcID,
-						"name":  fnName,
-						"input": input,
-					})
-				}
-			}
-			if len(blocks) == 0 {
-				return "", nil, fmt.Errorf("assistant message must have content or tool_calls")
+			blocks, err := parseOpenAIAssistantBlocks(m)
+			if err != nil {
+				return nil, nil, err
 			}
 			appendMsg("assistant", blocks)
 
 		case "tool":
-			callID, err := parseString(m["tool_call_id"], "tool_call_id")
-			if err != nil || strings.TrimSpace(callID) == "" {
-				return "", nil, fmt.Errorf("tool message requires tool_call_id")
+			block, err := parseOpenAIToolResultBlock(m)
+			if err != nil {
+				return nil, nil, err
 			}
-			var content any = ""
-			if m["content"] != nil && !isJSONNull(m["content"]) {
-				if s, err := parseString(m["content"], "tool.content"); err == nil {
-					content = s
-				} else {
-					blocks, _, err := parseOpenAITextParts(m["content"])
-					if err != nil {
-						return "", nil, err
-					}
-					content = blocks
-				}
-			}
-			appendMsg("user", []any{
-				map[string]any{
-					"type":        "tool_result",
-					"tool_use_id": callID,
-					"content":     content,
-				},
-			})
+			appendMsg("user", []any{block})
 
 		default:
-			return "", nil, fmt.Errorf("unsupported OpenAI message role %q", role)
+			return nil, nil, fmt.Errorf("unsupported OpenAI message role %q", role)
 		}
 	}
 
 	if len(messages) == 0 || messages[0].Role != "user" {
-		return "", nil, fmt.Errorf("messages must contain at least one non-system user message first")
+		return nil, nil, fmt.Errorf("messages must contain at least one non-system user message first")
 	}
-	return strings.Join(systemParts, "\n\n"), messages, nil
+	return systemParts, messages, nil
 }
 
 func parseOpenAITools(raw json.RawMessage) ([]map[string]any, error) {

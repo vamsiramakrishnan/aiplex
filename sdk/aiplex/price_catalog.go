@@ -8,15 +8,17 @@ import (
 	"strings"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/pricecatalog"
+	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 )
 
 // Price catalog wire types alias pkg/pricecatalog. Missing rates stay empty string
 // ("unknown", never "0").
 type (
-	PriceCatalogMeta  = pricecatalog.Meta
-	PriceCatalogRates = pricecatalog.Rates
-	PriceCatalogTier  = pricecatalog.Tier
-	PriceCatalogEntry = pricecatalog.Entry
+	PriceCatalogMeta      = pricecatalog.Meta
+	PriceCatalogRates     = pricecatalog.Rates
+	PriceCatalogTier      = pricecatalog.Tier
+	PriceCatalogEntry     = pricecatalog.Entry
+	PriceContractDiscount = usageledger.ContractDiscount
 )
 
 // Price catalog source identifiers.
@@ -46,12 +48,13 @@ type PriceCatalogSearchResponse struct {
 // PriceCatalogImportRequest imports one or more price catalog entries into
 // tenant model-price resources (POST /api/v1/usage/price-catalog/import).
 type PriceCatalogImportRequest struct {
-	Source            string   `json:"source,omitempty"`
-	IDs               []string `json:"ids"`
-	Replace           bool     `json:"replace,omitempty"`
-	AcceptPartial     bool     `json:"accept_partial,omitempty"`
-	ReasoningIncluded bool     `json:"reasoning_included,omitempty"`
-	DryRun            bool     `json:"dry_run,omitempty"`
+	Source            string                  `json:"source,omitempty"`
+	IDs               []string                `json:"ids"`
+	Replace           bool                    `json:"replace,omitempty"`
+	AcceptPartial     bool                    `json:"accept_partial,omitempty"`
+	ReasoningIncluded bool                    `json:"reasoning_included,omitempty"`
+	DryRun            bool                    `json:"dry_run,omitempty"`
+	Discounts         []PriceContractDiscount `json:"discounts,omitempty"`
 }
 
 // PriceCatalogImportItemResult describes the disposition of one imported entry.

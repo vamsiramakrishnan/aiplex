@@ -124,6 +124,10 @@ def test_resource_pages_and_capabilities_have_explicit_shapes():
         assert client.list_access_points_page().next_cursor == "opaque"
         assert client.list_budgets_page(5, "opaque").scanned == 12
         assert requests[-1].url.params["cursor"] == "opaque"
+        assert client.list_budget_adjustments_page("seat", 5, "opaque").scanned == 12
+        assert requests[-1].url.path == "/api/v1/budgets/seat/adjustments"
+        assert client.list_override_group_adjustments_page("grp", 5, "opaque").next_cursor == "opaque"
+        assert requests[-1].url.path == "/api/v1/budgets/override-groups/grp/adjustments"
         assert client.list_capabilities().capabilities == []
 
 
@@ -303,10 +307,12 @@ def test_every_declared_operation_sends_its_manifest_method_and_path():
             "putBudgetAdjustment": lambda: client.put_budget_adjustment(resource_id, BudgetAdjustment(id=resource_id, scope_key="user:u"), 1),
             "deleteBudgetAdjustment": lambda: client.delete_budget_adjustment(resource_id, adj_id, 1),
             "createBudgetTopUp": lambda: client.create_budget_top_up(resource_id, BudgetTopUpRequest(scope_key="user:u", amount="10")),
+            "bulkBudgetAdjustments": lambda: client.bulk_budget_adjustments(resource_id, {"idempotency_key": "ik-1", "mode": "top_up", "unit": "usd", "items": []}),
             "listOverrideGroupAdjustments": lambda: client.list_override_group_adjustments(resource_id),
             "putOverrideGroupAdjustment": lambda: client.put_override_group_adjustment(resource_id, BudgetAdjustment(id=resource_id, scope_key="user:u"), 1),
             "deleteOverrideGroupAdjustment": lambda: client.delete_override_group_adjustment(resource_id, adj_id, 1),
             "createOverrideGroupTopUp": lambda: client.create_override_group_top_up(resource_id, BudgetTopUpRequest(scope_key="user:u", amount="10")),
+            "bulkOverrideGroupAdjustments": lambda: client.bulk_override_group_adjustments(resource_id, {"mode": "replace", "items": []}),
             "listPolicyDenials": client.list_policy_denials,
             "recordPolicyDenial": lambda: client.record_policy_denial(PolicyDenial(id="d", plane="llm", agent_id="a", user_id="u", action="deny", scope="s", reason="r", request_id="req")),
             "getDashboardStats": client.get_dashboard_stats,
@@ -382,6 +388,9 @@ def test_every_declared_operation_sends_its_manifest_method_and_path():
             "getTenantSummary": lambda: client.get_tenant_summary(tenant_id),
             "searchPriceCatalog": client.search_price_catalog,
             "importPriceCatalog": lambda: client.import_price_catalog(PriceCatalogImportRequest(ids=["openai/gpt-4o"])),
+            "listLicensedRoster": client.list_licensed_roster,
+            "syncLicensedRoster": lambda: client.sync_licensed_roster({"seats": []}),
+            "deleteLicensedRoster": lambda: client.delete_licensed_roster(resource_id),
             "explainRequest": lambda: client.explain_request(resource_id),
             "queryUsageRecords": client.list_usage_records,
             "getUsageRecord": lambda: client.get_usage_record(resource_id),
@@ -463,6 +472,7 @@ def test_every_declared_operation_sends_its_manifest_method_and_path():
                         .replace("{group}", quoted)
                         .replace("{adj_id}", quote(adj_id, safe=""))
                         .replace("{key}", quoted)
+                        .replace("{roster_id}", quoted)
                     )
                 assert urlsplit(str(request.url)).path.rstrip("/") == expected_path.rstrip("/")
                 seen.add(operation["operationId"])

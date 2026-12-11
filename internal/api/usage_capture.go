@@ -281,6 +281,7 @@ func (c *usageCapture) instrumentModel(opts *modelapi.Options, connection ModelC
 	if len(connection.Surface.Operations) == 1 {
 		c.anthropicRaw = connection.Surface.ExclusiveInputUsage(connection.Surface.Operations[0])
 	}
+	c.record.BillingTier = connection.Surface.ResolvedBillingTier()
 	c.mu.Unlock()
 	observeDispatch := opts.ObserveDispatch
 	opts.ObserveDispatch = func(ctx context.Context, outcome modelapi.DispatchOutcome) {
@@ -1363,7 +1364,7 @@ func (h *QuotaHost) settledCost(ctx context.Context, tenant, attempt string) (us
 		return usageledger.Cost{}, false
 	}
 	info, err := value.engine.GetAttempt(ctx, tenant, attempt)
-	if err != nil || info.Decision.State != "settled" {
+	if err != nil || info.Decision.State != "settled" || info.Unpriced || len(info.Plan.Prices) == 0 {
 		return usageledger.Cost{}, false
 	}
 	var found *usageledger.Cost
@@ -1373,6 +1374,13 @@ func (h *QuotaHost) settledCost(ctx context.Context, tenant, attempt string) (us
 			continue
 		}
 		cost := usageledger.Cost{Basis: usageledger.BasisSettled, Currency: meter.Currency, Amount: strconv.FormatInt(quantity, 10), Scale: meter.Scale}
+		if info.Plan.Discount != nil {
+			if grossQty, gok := info.GrossActual[meterID]; gok && grossQty >= quantity {
+				cost.GrossAmount = strconv.FormatInt(grossQty, 10)
+				cost.DiscountBasisPoints = info.Plan.Discount.PercentBasisPoints
+				cost.DiscountID = info.Plan.Discount.ID
+			}
+		}
 		if found != nil && *found != cost {
 			return usageledger.Cost{}, false
 		}
@@ -1392,8 +1400,14 @@ func (h *QuotaHost) settledCostAll(ctx context.Context, tenant string, attempts 
 	var currency string
 	var scale uint8
 	total := new(big.Int)
+	grossTotal := new(big.Int)
 	haveCost := false
+	hasDiscount := false
 	missingMoney := false
+	var commonDiscountID string
+	var commonDiscountBPS int64
+	discountConsistent := true
+	sawDiscountCheck := false
 	for _, attempt := range attempts {
 		info, err := value.engine.GetAttempt(ctx, tenant, attempt)
 		if err != nil {
@@ -1415,6 +1429,22 @@ func (h *QuotaHost) settledCostAll(ctx context.Context, tenant string, attempts 
 				unsettled = true
 				continue
 			}
+			grossAmt := amt
+			if c.GrossAmount != "" {
+				parsedGross, gok := new(big.Int).SetString(c.GrossAmount, 10)
+				if !gok {
+					unsettled = true
+					continue
+				}
+				grossAmt = parsedGross
+				hasDiscount = true
+			}
+			if !sawDiscountCheck {
+				commonDiscountID, commonDiscountBPS = c.DiscountID, c.DiscountBasisPoints
+				sawDiscountCheck = true
+			} else if c.DiscountID != commonDiscountID || c.DiscountBasisPoints != commonDiscountBPS {
+				discountConsistent = false
+			}
 			if !haveCost {
 				currency, scale, haveCost = c.Currency, c.Scale, true
 			} else if c.Currency != currency || c.Scale != scale {
@@ -1422,6 +1452,7 @@ func (h *QuotaHost) settledCostAll(ctx context.Context, tenant string, attempts 
 				continue
 			}
 			total.Add(total, amt)
+			grossTotal.Add(grossTotal, grossAmt)
 		default:
 			unsettled = true
 		}
@@ -1433,6 +1464,13 @@ func (h *QuotaHost) settledCostAll(ctx context.Context, tenant string, attempts 
 		return usageledger.Cost{}, settledTurns, false, false
 	}
 	out := usageledger.Cost{Basis: usageledger.BasisSettled, Currency: currency, Amount: total.String(), Scale: scale}
+	if hasDiscount {
+		out.GrossAmount = grossTotal.String()
+		if discountConsistent && commonDiscountID != "" {
+			out.DiscountID = commonDiscountID
+			out.DiscountBasisPoints = commonDiscountBPS
+		}
+	}
 	if out.Validate() != nil {
 		return usageledger.Cost{}, settledTurns, false, true
 	}

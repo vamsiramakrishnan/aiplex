@@ -20,6 +20,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/pkg/attestation"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
+	"github.com/vamsiramakrishnan/aiplex/pkg/roster"
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 )
 
@@ -62,13 +63,6 @@ type UsageHandler struct {
 
 func NewUsageHandler(ledger usageledger.Store, tenant TenantResolver, development bool) *UsageHandler {
 	return &UsageHandler{Ledger: ledger, Tenant: tenant, Development: development}
-}
-
-func (h *UsageHandler) now() time.Time {
-	if h != nil && h.Now != nil {
-		return h.Now().UTC()
-	}
-	return time.Now().UTC()
 }
 
 var (
@@ -179,7 +173,7 @@ var traceIDPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
 var (
 	usageFilterParams  = []string{"plane", "provider", "resource_id", "operation", "model_id", "tool_name", "skill", "resource_digest", "actor_id", "principal_id", "client_id", "access_point_id", "caller_kind", "budget_id", "status", "source", "error_class", "policy_id", "policy_rule", "usage_bound", "batch", "harness", "hook_decision", "cost_basis", "billing_tier", "workflow_loop", "actor_origin", "request_id", "client_request_id", "parent_request_id", "trace_id", "since", "until"}
 	usageListParams    = append(append([]string{}, usageFilterParams...), "limit", "cursor")
-	usageSummaryParams = append(append([]string{}, usageFilterParams...), "group_by", "by", "bucket", "merge_sources", "feedback")
+	usageSummaryParams = append(append([]string{}, usageFilterParams...), "group_by", "by", "bucket", "merge_sources", "feedback", "include_zero_usage_seats", "roster_id")
 )
 
 // finopsScope resolves the verified tenant, record visibility, and whether
@@ -680,15 +674,104 @@ func (h *UsageHandler) Summary(w http.ResponseWriter, r *http.Request) {
 		usageQueryError(w, r, "feedback must be true or false")
 		return
 	}
+	var includeZeroSeats bool
+	switch r.URL.Query().Get("include_zero_usage_seats") {
+	case "", "false":
+	case "true":
+		includeZeroSeats = true
+	default:
+		usageQueryError(w, r, "include_zero_usage_seats must be true or false")
+		return
+	}
+	rosterID := strings.TrimSpace(r.URL.Query().Get("roster_id"))
+	if rosterID != "" && !includeZeroSeats {
+		usageQueryError(w, r, "roster_id applies only when include_zero_usage_seats=true")
+		return
+	}
+	if includeZeroSeats {
+		if visibility != nil {
+			Error(w, r, http.StatusForbidden, "FORBIDDEN", "zero-usage licensed seat reporting requires the admin role")
+			return
+		}
+		if len(groupBy) != 1 || groupBy[0] != "principal_id" || bucket != "" {
+			usageQueryError(w, r, "include_zero_usage_seats=true requires group_by=principal_id without bucket")
+			return
+		}
+		if rosterID == "" {
+			rosterID = roster.DefaultRosterID
+		}
+		if !roster.ValidRosterID(rosterID) {
+			usageQueryError(w, r, "roster_id must match [A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+			return
+		}
+		if h.Store == nil {
+			Error(w, r, http.StatusServiceUnavailable, "ROSTER_UNAVAILABLE", "licensed roster storage is unavailable")
+			return
+		}
+	}
+
 	summary, err := usageledger.Summarize(r.Context(), h.Ledger, tenant, query)
 	if err != nil {
 		h.storeError(w, r, err)
+		return
+	}
+	if includeZeroSeats && !h.attachZeroUsageSeats(w, r, tenant, rosterID, filter.PrincipalID, &summary) {
 		return
 	}
 	if masked {
 		h.maskSummary(tenant, &summary)
 	}
 	JSON(w, http.StatusOK, summary)
+}
+
+func (h *UsageHandler) attachZeroUsageSeats(w http.ResponseWriter, r *http.Request, tenant, rosterID, principalFilter string, summary *usageledger.Summary) bool {
+	seats, serr := roster.LoadActiveSeats(r.Context(), h.Store, tenant, rosterID, h.now())
+	if serr != nil {
+		rosterStoreError(w, r, serr)
+		return false
+	}
+	if principalFilter != "" {
+		filtered := seats[:0]
+		for _, seat := range seats {
+			if seat.PrincipalID == principalFilter {
+				filtered = append(filtered, seat)
+			}
+		}
+		seats = filtered
+	}
+	summary.LicensedRosterID = rosterID
+	totalSeats := len(seats)
+	summary.LicensedSeatsTotal = &totalSeats
+	if summary.Truncated {
+		summary.ZeroUsageSeatsCount = nil
+		summary.Notes = append(summary.Notes, "summary was truncated; zero-usage licensed seats cannot be determined and were omitted")
+		return true
+	}
+	seenPrincipals := make(map[string]struct{}, len(summary.Groups))
+	for _, g := range summary.Groups {
+		if pid := g.Key["principal_id"]; pid != "" {
+			seenPrincipals[pid] = struct{}{}
+		}
+	}
+	zeroCount := 0
+	for _, seat := range seats {
+		if _, ok := seenPrincipals[seat.PrincipalID]; ok {
+			continue
+		}
+		g := usageledger.SummaryGroup{
+			Key:           map[string]string{"principal_id": seat.PrincipalID},
+			Tokens:        map[string]int64{},
+			TokensUnknown: map[string]int64{},
+			Cost:          []usageledger.CostTotal{},
+		}
+		if seat.DisplayName != "" {
+			g.Labels = map[string]string{"principal_id": seat.DisplayName}
+		}
+		summary.Groups = append(summary.Groups, g)
+		zeroCount++
+	}
+	summary.ZeroUsageSeatsCount = &zeroCount
+	return true
 }
 
 func (h *UsageHandler) storeError(w http.ResponseWriter, r *http.Request, err error) {

@@ -38,6 +38,18 @@ func TestDefaultsRetryOnlyNotExecutedSignals(t *testing.T) {
 	if !q.FallsOver(OutcomeQuotaDenied) {
 		t.Error("on_quota_denied next_backend")
 	}
+	rlFail := (&Routing{Fallback: &Fallback{OnRateLimited: RateLimitedFail}}).Effective()
+	if rlFail.FallsOver(OutcomeRateLimited) {
+		t.Error("on_rate_limited fail must suppress default rate_limited fallback")
+	}
+	rlNext := (&Routing{Fallback: &Fallback{On: []string{OutcomeUnavailable}, OnRateLimited: RateLimitedNextBackend}}).Effective()
+	if !rlNext.FallsOver(OutcomeRateLimited) || !rlNext.FallsOver(OutcomeUnavailable) {
+		t.Error("on_rate_limited next_backend must enable rate_limited fallback alongside configured outcomes")
+	}
+	rlOff := (&Routing{Fallback: &Fallback{Disabled: true, OnRateLimited: RateLimitedNextBackend}}).Effective()
+	if rlOff.FallsOver(OutcomeRateLimited) {
+		t.Error("disabled fallback must suppress on_rate_limited next_backend")
+	}
 	off := (&Routing{Fallback: &Fallback{Disabled: true}}).Effective()
 	if off.FallsOver(OutcomeRateLimited) || !off.FallsOver(OutcomeNotGranted) {
 		t.Error("disabled fallback still skips ungranted backends but does not fall over")
@@ -53,6 +65,8 @@ func TestValidate(t *testing.T) {
 		{Retry: &Retry{BaseBackoffMS: 5000, MaxBackoffMS: 100}},
 		{Fallback: &Fallback{On: []string{"refused"}}},
 		{Fallback: &Fallback{OnQuotaDenied: "maybe"}},
+		{Fallback: &Fallback{OnRateLimited: "maybe"}},
+		{Fallback: &Fallback{On: []string{OutcomeRateLimited}, OnRateLimited: RateLimitedFail}},
 		{LowestCost: &LowestCost{InputWeight: 1}},
 		{DeadlineMS: int64(time.Hour / time.Millisecond)},
 	}
@@ -61,7 +75,7 @@ func TestValidate(t *testing.T) {
 			t.Errorf("case %d validated", i)
 		}
 	}
-	good := &Routing{Strategy: StrategyLowestCost, LowestCost: &LowestCost{InputWeight: 1, OutputWeight: 1, RequirePrice: true}, Retry: &Retry{On: []string{"server_error"}}}
+	good := &Routing{Strategy: StrategyLowestCost, LowestCost: &LowestCost{InputWeight: 1, OutputWeight: 1, RequirePrice: true}, Retry: &Retry{On: []string{"server_error"}}, Fallback: &Fallback{On: []string{OutcomeUnavailable}, OnQuotaDenied: QuotaDeniedNextBackend, OnRateLimited: RateLimitedNextBackend}}
 	if err := good.Validate(2); err != nil {
 		t.Fatal(err)
 	}

@@ -73,6 +73,8 @@ class UsageFilter:
     hook_decision: str | None = None
     #: settled, estimated, reported, cached or unknown.
     cost_basis: str | None = None
+    #: included_pool, paygo, or unknown.
+    billing_tier: str | None = None
     #: The record of one call, by exact match: AIPlex's request id (the
     #: X-Aiplex-Request-Id response header), the caller's X-Client-Request-Id
     #: and the W3C trace id (32 lower-case hexadecimal characters).
@@ -1209,6 +1211,9 @@ class UsageSummary:
     records_examined: int | None = None
     pages_read: int | None = None
     scan_limit_reason: str | None = None
+    licensed_roster_id: str | None = None
+    licensed_seats_total: int | None = None
+    zero_usage_seats_count: int | None = None
 
     @classmethod
     def from_wire(cls, data: Any) -> UsageSummary:
@@ -1231,6 +1236,9 @@ class UsageSummary:
             source_split=_opt_bool(d, "source_split"),
             excluded_correlated_reported=_opt_int(d, "excluded_correlated_reported"),
             notes=_str_list(d, "notes"),
+            licensed_roster_id=_opt_str(d, "licensed_roster_id"),
+            licensed_seats_total=_opt_int(d, "licensed_seats_total"),
+            zero_usage_seats_count=_opt_int(d, "zero_usage_seats_count"),
             raw=dict(d),
         )
 
@@ -1753,10 +1761,10 @@ class BudgetStatus:
 
     id: str
     unit: str
-    limit: str
-    spent: str
-    reserved: str
-    remaining: str
+    limit: str | None = None
+    spent: str | None = None
+    reserved: str | None = None
+    remaining: str | None = None
     display_name: str | None = None
     parent: str | None = None
     currency: str | None = None
@@ -1778,6 +1786,11 @@ class BudgetStatus:
     threshold_events: list[dict[str, Any]] = field(default_factory=list)
     children: list[dict[str, Any]] = field(default_factory=list)
     top_spenders: list[dict[str, Any]] = field(default_factory=list)
+    licensed_roster_id: str | None = None
+    licensed_seats_total: int | None = None
+    zero_usage_seats_total: int | None = None
+    zero_usage_seats_truncated: bool = False
+    zero_usage_seats: list[dict[str, Any]] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
 
@@ -1801,10 +1814,10 @@ class BudgetStatus:
         return cls(
             id=req("id"),
             unit=req("unit"),
-            limit=req("limit"),
-            spent=req("spent"),
-            reserved=req("reserved"),
-            remaining=req("remaining"),
+            limit=_opt_str(d, "limit"),
+            spent=_opt_str(d, "spent"),
+            reserved=_opt_str(d, "reserved"),
+            remaining=_opt_str(d, "remaining"),
             display_name=_opt_str(d, "display_name"),
             parent=_opt_str(d, "parent"),
             currency=_opt_str(d, "currency"),
@@ -1825,6 +1838,11 @@ class BudgetStatus:
             threshold_events=dicts("threshold_events"),
             children=dicts("children"),
             top_spenders=dicts("top_spenders"),
+            licensed_roster_id=_opt_str(d, "licensed_roster_id"),
+            licensed_seats_total=_opt_int(d, "licensed_seats_total"),
+            zero_usage_seats_total=_opt_int(d, "zero_usage_seats_total"),
+            zero_usage_seats_truncated=bool(_opt_bool(d, "zero_usage_seats_truncated")),
+            zero_usage_seats=dicts("zero_usage_seats"),
             notes=_str_list(d, "notes"),
             raw=dict(d),
         )

@@ -986,3 +986,137 @@ func TestOptInBridge_OpenAIChatToAnthropic_UnarySSEAndErrorPassthrough(t *testin
 		t.Fatalf("expected 502 on malformed unary bridge upstream body, got %d body=%s", wBad.Code, wBad.Body.String())
 	}
 }
+
+func TestOptInBridge_PromptCacheMeteringGate(t *testing.T) {
+	runCase := func(t *testing.T, withCacheMeter bool) string {
+		t.Helper()
+		var lastBody string
+		var mu sync.Mutex
+		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw, _ := io.ReadAll(r.Body)
+			mu.Lock()
+			lastBody = string(raw)
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			if strings.Contains(string(raw), "cache_control") {
+				_, _ = io.WriteString(w, `{"id":"msg_cache_gate","type":"message","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":10,"cache_creation_input_tokens":5,"output_tokens":4}}`)
+				return
+			}
+			_, _ = io.WriteString(w, `{"id":"msg_cache_gate","type":"message","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":10,"cache_creation_input_tokens":0,"output_tokens":4}}`)
+		}))
+		defer up.Close()
+
+		t.Setenv("COHESION_HOST_CREDENTIAL", "host-tok")
+		now := time.Now().UTC()
+		resStore := resources.NewMemoryStore()
+		iamStore := registry.NewMemoryStore()
+		_ = iamStore.PutRoleBinding(context.Background(), &models.RoleBinding{
+			ID: "devs", Group: "devs", Role: models.RoleViewer,
+			Scopes: []string{"llm:surface:*", "llm:model:*"},
+		})
+		validator := auth.NewWIFValidator(iamStore, auth.WIFConfig{
+			Verifier: multiCallerVerifier{
+				now: func() time.Time { return now },
+				users: map[string]struct {
+					sub    string
+					groups []any
+				}{"jwt-alice": {sub: "alice", groups: []any{"devs"}}},
+			},
+			TrustedIssuers: []string{apIssuer}, WorkforcePoolID: "people", IsWorkforce: true,
+		})
+		rt, _ := connections.New(connections.Config{
+			Network: endpointpolicy.Config{AllowedOrigins: []string{up.URL}, AllowLoopback: true},
+		}, nil)
+
+		metersDef := map[string]quotaplex.Meter{
+			"requests":              {ID: "requests", Unit: "requests"},
+			"uncached_input_tokens": {ID: "uncached_input_tokens", Unit: "tokens"},
+			"cached_tokens":         {ID: "cached_tokens", Unit: "tokens"},
+			"output_tokens":         {ID: "output_tokens", Unit: "tokens"},
+		}
+		tokenMeters := map[string]string{
+			"requests":              "requests",
+			"uncached_input_tokens": "uncached_input_tokens",
+			"cached_tokens":         "cached_tokens",
+			"output_tokens":         "output_tokens",
+		}
+		if withCacheMeter {
+			metersDef["cache_write_tokens"] = quotaplex.Meter{ID: "cache_write_tokens", Unit: "tokens"}
+			tokenMeters["cache_write_tokens"] = "cache_write_tokens"
+		}
+		qPolicy := quotaplex.Policy{
+			Version: quotaplex.Version, TenantID: "tenant", ID: "p-cache-gate", Revision: 1, EffectiveAt: now.Add(-time.Hour),
+			Meters:      metersDef,
+			Accounts:    []quotaplex.Account{{ID: "corp", TenantWide: true}},
+			Concurrency: []quotaplex.ConcurrencyRule{{ID: "c1", Scope: quotaplex.Scope{Kind: "tenant"}, Limit: 8}},
+		}
+		qHost, err := NewQuotaHost(context.Background(), QuotaHostConfig{
+			Tenants: []QuotaTenantConfig{{Policy: qPolicy, Activate: true}},
+			Bindings: []QuotaBinding{
+				{ID: "b-anth", TenantID: "tenant", Plane: "llmplex", ResourceID: "anth-cloud", OperationID: "anthropic.messages", Provider: modelapi.ProviderAnthropic, Model: "claude-sonnet-4-6", ModelVersion: "claude-sonnet-4-6", Profile: quotaProfileAnthropic, FundingAccountID: "corp", Meters: tokenMeters},
+			},
+		}, quotaplex.NewMemoryStore(), func() time.Time { return now }, nil, &quotaHostTestBounds{input: 200, expiry: now.Add(time.Hour)})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		h := NewConnectedHandler(resStore, rt, func(*http.Request) (string, error) { return "tenant", nil }, nil, true)
+		h.Quota = qHost
+		h.ResolveAccess = validator.SyncUserScopes
+		installProviderCredentials(t, h)
+
+		anthOps, err := modelapi.SelectProviderOperations(modelapi.ProviderAnthropic, "anthropic.messages")
+		if err != nil {
+			t.Fatal(err)
+		}
+		cohesionRecord(t, resStore, "model-surface", "anth-cloud", ModelConnection{
+			Surface: modelapi.Surface{
+				ID: "anth-cloud", Protocol: clientplex.Messages, Origin: up.URL,
+				Models: []string{"claude-sonnet-4-6"}, Operations: anthOps,
+				Provider: &modelapi.Provider{ID: modelapi.ProviderAnthropic, AnthropicVersion: "2023-06-01"},
+			},
+			Auth: anthropicRef,
+		})
+		ap := AccessPoint{
+			ID: "oai2anth", CallerKinds: []string{CallerUser},
+			Models: []AccessPointModel{
+				{Name: "gpt-bridged", SurfaceRef: "anth-cloud", NativeModel: "claude-sonnet-4-6", Bridge: bridge.OpenAIChatToAnthropic},
+			},
+		}
+		rawAP, _ := json.Marshal(ap)
+		if _, err := h.validateAccessPoint(context.Background(), "tenant", "oai2anth", rawAP); err != nil {
+			t.Fatalf("validateAccessPoint failed: %v", err)
+		}
+		cohesionRecord(t, resStore, AccessPointKind, "oai2anth", ap)
+
+		router := chi.NewRouter()
+		router.Use(RequestID, NativeKeyHeaders, WIFAuthMode(validator, false))
+		h.MountAccessPointEndpoints(router)
+
+		body := `{"model":"gpt-bridged","messages":[{"role":"system","content":"be brief"},{"role":"user","content":"turn 1"},{"role":"assistant","content":"ok 1"},{"role":"user","content":"turn 2"}],"max_completion_tokens":32}`
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/ap/oai2anth/v1/chat/completions", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer jwt-alice")
+		req.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("withCacheMeter=%v: expected 200 OK, got %d %s", withCacheMeter, w.Code, w.Body.String())
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		return lastBody
+	}
+
+	unmetered := runCase(t, false)
+	if !strings.Contains(unmetered, `"system":[{"text":"be brief","type":"text"}]`) {
+		t.Fatalf("expected structured system array even when cache writes unmetered, got %s", unmetered)
+	}
+	if strings.Contains(unmetered, "cache_control") {
+		t.Fatalf("did not expect cache_control when QuotaHost omits cache_write_tokens meter, got %s", unmetered)
+	}
+
+	metered := runCase(t, true)
+	if !strings.Contains(metered, `"cache_control":{"type":"ephemeral"}`) {
+		t.Fatalf("expected ephemeral cache_control when QuotaHost meters cache_write_tokens, got %s", metered)
+	}
+}

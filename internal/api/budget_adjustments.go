@@ -451,6 +451,7 @@ func (h *ConnectedHandler) MountBudgetAdjustments(r chi.Router, caches ...*Adjus
 
 	r.Get("/override-groups/{group}/adjustments", ctl.listGroup)
 	r.Put("/override-groups/{group}/adjustments", ctl.putGroup)
+	r.Post("/override-groups/{group}/adjustments:bulk", ctl.bulkGroup)
 	r.Delete("/override-groups/{group}/adjustments/{adj_id}", ctl.deleteGroup)
 	r.Delete("/override-groups/{group}/adjustments/{adj_prefix}/{adj_digest}", ctl.deleteGroupSplit)
 	r.Post("/override-groups/{group}/top-ups", ctl.topUpGroup)
@@ -609,7 +610,16 @@ func (c *budgetAdjustmentsController) list(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	q, paged, ok := resourcePageQuery(w, r)
+	if !ok {
+		return
+	}
+
 	if rawScope := strings.TrimSpace(r.URL.Query().Get("scope_key")); rawScope != "" {
+		if paged {
+			budgetFieldError(w, r, withField("scope_key", fmt.Errorf("scope_key cannot be combined with limit or cursor")))
+			return
+		}
 		normScope, serr := normalizeBudgetScopeKey(target.refBudget, rawScope)
 		if serr != nil {
 			Error(w, r, http.StatusBadRequest, "INVALID_SCOPE_KEY", serr.Error())
@@ -637,28 +647,72 @@ func (c *budgetAdjustmentsController) list(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	records, err := c.h.Store.List(r.Context(), tenant, budgets.KindAdjustment)
-	if err != nil {
-		budgetStoreError(w, r, err)
-		return
-	}
 	prefix := fmt.Sprintf("%s:%s/", targetKind, targetID)
-	out := make([]resources.Record, 0)
-	for _, rec := range records {
-		if !strings.HasPrefix(rec.ID, prefix) {
-			continue
-		}
+	validateRecord := func(rec resources.Record) bool {
 		adj, derr := budgets.DecodeAdjustment(rec.ID, rec.Spec)
 		if derr == nil {
 			derr = adj.Validate()
 		}
 		if derr != nil {
 			Error(w, r, http.StatusConflict, "BUDGETS_INVALID", fmt.Sprintf("stored adjustment %q is invalid: %v", rec.ID, derr))
+			return false
+		}
+		if adj.TargetKind != targetKind || adj.TargetID != targetID {
+			Error(w, r, http.StatusConflict, "BUDGETS_INVALID", fmt.Sprintf("stored adjustment %q does not belong to %s %q", rec.ID, targetKind, targetID))
+			return false
+		}
+		return true
+	}
+
+	if paged {
+		q.Prefix = prefix
+		if _, _, nerr := resources.NormalizeQuery(tenant, budgets.KindAdjustment, q); nerr != nil {
+			Error(w, r, http.StatusBadRequest, "INVALID_PAGE", nerr.Error())
 			return
 		}
-		if adj.TargetKind == targetKind && adj.TargetID == targetID {
+		page, perr := resources.ListPage(r.Context(), c.h.Store, tenant, budgets.KindAdjustment, q)
+		if perr != nil {
+			if errors.Is(perr, resources.ErrInvalidQuery) {
+				Error(w, r, http.StatusBadRequest, "INVALID_PAGE", perr.Error())
+				return
+			}
+			budgetStoreError(w, r, perr)
+			return
+		}
+		if page.Records == nil {
+			page.Records = []resources.Record{}
+		}
+		for _, rec := range page.Records {
+			if !validateRecord(rec) {
+				return
+			}
+		}
+		JSON(w, http.StatusOK, page)
+		return
+	}
+
+	out := make([]resources.Record, 0)
+	cursor := ""
+	for {
+		page, perr := resources.ListPage(r.Context(), c.h.Store, tenant, budgets.KindAdjustment, resources.Query{
+			Prefix: prefix,
+			Limit:  resources.MaxLimit,
+			Cursor: cursor,
+		})
+		if perr != nil {
+			budgetStoreError(w, r, perr)
+			return
+		}
+		for _, rec := range page.Records {
+			if !validateRecord(rec) {
+				return
+			}
 			out = append(out, rec)
 		}
+		if page.NextCursor == "" {
+			break
+		}
+		cursor = page.NextCursor
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	JSON(w, http.StatusOK, out)

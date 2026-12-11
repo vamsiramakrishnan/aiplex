@@ -199,7 +199,7 @@ func TestEgressCalloutRecordLedgerFinOpsDimensionsAndContractDiscounts(t *testin
 			rec.GrossCostUSD, rec.NetCostUSD, rec.DiscountID, rec.DiscountPct, rec.Cost)
 	}
 
-	// 2. Non-workforce workload/agent calling BusinessAICode -> included_pool, outer_loop, agent!
+	// 2a. Non-workforce workload/agent calling unconfigured BusinessAICode (no surface) -> unknown billing_tier, outer_loop, agent!
 	f.identity = makeVerifiedWIFIdentity(t, "ci-bot", "ci-bot@example.com", []string{"ci"}, false, now)
 	wEval2 := f.call(http.MethodPost, "/api/v1/egress/evaluate",
 		`{"proxy_id":"swp-1","destination_host":"businessaicode.googleapis.com","destination_path":"/v1beta/projects/p1/locations/global:generateContent","method":"POST","wire_format":"businessaicode","body":{"aicode":{"experience":"gemini-2.5-pro"},"contents":[{"parts":[{"text":"hi"}]}]}}`)
@@ -232,11 +232,82 @@ func TestEgressCalloutRecordLedgerFinOpsDimensionsAndContractDiscounts(t *testin
 	if rec2 == nil {
 		t.Fatalf("missing gemini-2.5-pro BAIC ledger record in %+v", recs)
 	}
-	if rec2.BillingTier != usageledger.BillingTierIncludedPool ||
+	if rec2.BillingTier != usageledger.BillingTierUnknown ||
 		rec2.WorkflowLoop != usageledger.WorkflowLoopOuter ||
 		rec2.ActorOrigin != usageledger.ActorOriginAgent {
-		t.Fatalf("unexpected BAIC workload FinOps dimensions: tier=%q loop=%q origin=%q",
+		t.Fatalf("unexpected unconfigured BAIC workload FinOps dimensions: tier=%q loop=%q origin=%q",
 			rec2.BillingTier, rec2.WorkflowLoop, rec2.ActorOrigin)
+	}
+
+	// 2b. Non-workforce workload/agent calling a configured non-overage included_pool BAIC surface -> included_pool, outer_loop, agent!
+	baicOps, err := modelapi.SelectOperations(modelapi.BusinessAICodeGenerateOperation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.put("model-surface", "baic-included", ModelConnection{
+		Surface: modelapi.Surface{
+			ID:         "baic-included",
+			Protocol:   modelapi.ProtocolBusinessAICode,
+			Origin:     "https://businessaicode.googleapis.com",
+			APIVersion: "v1beta",
+			Project:    "p1",
+			Location:   "global",
+			Models:     []string{"gemini-2.5-pro"},
+			Operations: baicOps,
+			BusinessAICode: &modelapi.BusinessAICodeConfig{
+				UserTier:     "gcp-ge-plus-tier",
+				AllowOverage: false,
+				BillingMode:  modelapi.BusinessAICodeBillingModeIncludedPool,
+			},
+		},
+		IdentityRef: "host",
+	})
+	f.put(AccessPointKind, "ap-baic-included", AccessPoint{
+		ID:          "ap-baic-included",
+		CallerKinds: []string{CallerAgent, CallerUser},
+		Models: []AccessPointModel{
+			{Name: "gemini-2.5-pro", SurfaceRef: "baic-included", NativeModel: "gemini-2.5-pro"},
+		},
+	})
+	savedAccess := f.access
+	f.as(f.identity, "llm:surface:*", "llm:model:*")
+	wEval2b := f.call(http.MethodPost, "/api/v1/egress/evaluate",
+		`{"proxy_id":"swp-1","access_point_id":"ap-baic-included","destination_host":"businessaicode.googleapis.com","destination_path":"/v1beta/projects/p1/locations/global:generateContent","method":"POST","wire_format":"businessaicode","body":{"aicode":{"experience":"gemini-2.5-pro"},"contents":[{"parts":[{"text":"hi"}]}]}}`)
+	f.access = savedAccess
+	if wEval2b.Code != http.StatusOK {
+		t.Fatalf("configured baic evaluate = %d %s", wEval2b.Code, wEval2b.Body.String())
+	}
+	var evResp2b egresscallout.EvaluateResponse
+	if err := json.Unmarshal(wEval2b.Body.Bytes(), &evResp2b); err != nil {
+		t.Fatal(err)
+	}
+	if evResp2b.Decision != egresscallout.DecisionAllow || evResp2b.ReservationID == "" {
+		t.Fatalf("expected configured BAIC allow reservation, got %+v", evResp2b)
+	}
+	wSettle2b := f.call(http.MethodPost, "/api/v1/egress/settle",
+		`{"reservation_id":"`+evResp2b.ReservationID+`","http_status":200,"latency_ms":15,"observed_usage":{"input_tokens":100,"output_tokens":50}}`)
+	if wSettle2b.Code != http.StatusOK {
+		t.Fatalf("configured baic settle = %d %s", wSettle2b.Code, wSettle2b.Body.String())
+	}
+	recs = f.records()
+	if len(recs) != 3 {
+		t.Fatalf("expected 3 ledger records, got %d", len(recs))
+	}
+	var rec2b *usageledger.Record
+	for i := range recs {
+		if recs[i].AccessPointID == "ap-baic-included" {
+			rec2b = &recs[i]
+			break
+		}
+	}
+	if rec2b == nil {
+		t.Fatalf("missing ap-baic-included ledger record in %+v", recs)
+	}
+	if rec2b.BillingTier != usageledger.BillingTierIncludedPool ||
+		rec2b.WorkflowLoop != usageledger.WorkflowLoopOuter ||
+		rec2b.ActorOrigin != usageledger.ActorOriginAgent {
+		t.Fatalf("unexpected configured BAIC workload FinOps dimensions: tier=%q loop=%q origin=%q",
+			rec2b.BillingTier, rec2b.WorkflowLoop, rec2b.ActorOrigin)
 	}
 
 	// 3. Ambiguous tying contract discounts MUST fail closed on ledger cost (BasisUnknown, empty gross/net).

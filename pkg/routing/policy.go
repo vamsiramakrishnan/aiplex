@@ -35,6 +35,11 @@ const (
 const (
 	QuotaDeniedFail        = "fail"
 	QuotaDeniedNextBackend = "next_backend"
+
+	// RateLimitedFail and RateLimitedNextBackend control fallback behaviour
+	// after an upstream HTTP 429 rate-limited response.
+	RateLimitedFail        = "fail"
+	RateLimitedNextBackend = "next_backend"
 )
 
 // Cache scopes.
@@ -138,6 +143,7 @@ type Fallback struct {
 	// OnQuotaDenied is fail (default: a quota denial is final) or
 	// next_backend.
 	OnQuotaDenied string `json:"on_quota_denied,omitempty"`
+	OnRateLimited string `json:"on_rate_limited,omitempty"`
 }
 
 // Breaker configures the per-backend circuit breaker.
@@ -259,6 +265,8 @@ type Effective struct {
 	Fallback               bool
 	FallbackOn             []string
 	QuotaFallback          bool
+	OnRateLimitedSet       bool
+	RateLimitedFallback    bool
 	Breaker                bool
 	BreakerFailures        int
 	BreakerOpen            time.Duration
@@ -316,6 +324,10 @@ func (r *Routing) Effective() Effective {
 			e.FallbackOn = f.On
 		}
 		e.QuotaFallback = f.OnQuotaDenied == QuotaDeniedNextBackend
+		if f.OnRateLimited != "" {
+			e.OnRateLimitedSet = true
+			e.RateLimitedFallback = f.OnRateLimited == RateLimitedNextBackend
+		}
 	}
 	if b := r.Breaker; b != nil {
 		e.Breaker = !b.Disabled
@@ -358,6 +370,10 @@ func (e Effective) FallsOver(outcome string) bool {
 		return true
 	case OutcomeQuotaDenied:
 		return e.Fallback && e.QuotaFallback
+	case OutcomeRateLimited:
+		if e.OnRateLimitedSet {
+			return e.Fallback && e.RateLimitedFallback
+		}
 	}
 	return e.Fallback && member(outcome, e.FallbackOn)
 }
@@ -433,6 +449,16 @@ func (r *Routing) Validate(n int) error {
 		case "", QuotaDeniedFail, QuotaDeniedNextBackend:
 		default:
 			return fieldErr("routing/fallback/on_quota_denied", "routing.fallback.on_quota_denied must be fail or next_backend")
+		}
+		switch f.OnRateLimited {
+		case "":
+		case RateLimitedFail:
+			if member(OutcomeRateLimited, f.On) {
+				return fieldErr("routing/fallback/on_rate_limited", "routing.fallback.on_rate_limited=fail conflicts with routing.fallback.on containing rate_limited")
+			}
+		case RateLimitedNextBackend:
+		default:
+			return fieldErr("routing/fallback/on_rate_limited", "routing.fallback.on_rate_limited must be fail or next_backend")
 		}
 	}
 	if b := r.Breaker; b != nil {

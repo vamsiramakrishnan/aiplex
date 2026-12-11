@@ -62,10 +62,7 @@ func ValidatePrices(meters map[string]Meter, prices []UnitPrice) error {
 }
 
 // PriceUsage derives exact monetary quantities from cumulative raw work. It
-// sums rational terms per monetary meter before rounding up once. Hosts must
-// price cumulative terminal usage, never sum individually rounded stream chunks.
-// No conversion or implicit currency interoperability occurs between meters.
-func PriceUsage(usage Vector, prices []UnitPrice, meters map[string]Meter) (Vector, error) {
+func priceUsageRats(usage Vector, prices []UnitPrice, meters map[string]Meter) (map[string]*big.Rat, error) {
 	if err := ValidateVector(usage); err != nil {
 		return nil, err
 	}
@@ -100,8 +97,38 @@ func PriceUsage(usage Vector, prices []UnitPrice, meters map[string]Meter) (Vect
 			}
 		}
 	}
+	return totals, nil
+}
+
+// PriceUsage converts raw resource quantities into integer monetary units using
+// exact rational rates, without rounding intermediate quantities. PriceUsage
+// sums rational terms per monetary meter before rounding up once. Hosts must
+// price cumulative terminal usage, never sum individually rounded stream chunks.
+// No conversion or implicit currency interoperability occurs between meters.
+func PriceUsage(usage Vector, prices []UnitPrice, meters map[string]Meter) (Vector, error) {
+	return PriceUsageWithDiscount(usage, prices, meters, nil)
+}
+
+// PriceUsageWithDiscount converts raw quantities into monetary units, multiplying
+// each monetary meter's unrounded rational total by (10000 - bps)/10000 when
+// discount is non-nil before rounding up once.
+func PriceUsageWithDiscount(usage Vector, prices []UnitPrice, meters map[string]Meter, discount *ContractDiscount) (Vector, error) {
+	totals, err := priceUsageRats(usage, prices, meters)
+	if err != nil {
+		return nil, err
+	}
+	var discountFactor *big.Rat
+	if discount != nil {
+		if discount.PercentBasisPoints < 1 || discount.PercentBasisPoints > 10000 {
+			return nil, fmt.Errorf("contract discount basis points out of range: %d", discount.PercentBasisPoints)
+		}
+		discountFactor = new(big.Rat).SetFrac(big.NewInt(10000-discount.PercentBasisPoints), big.NewInt(10000))
+	}
 	out := make(Vector, len(totals))
 	for moneyID, total := range totals {
+		if discountFactor != nil {
+			total = new(big.Rat).Mul(total, discountFactor)
+		}
 		whole, remainder := new(big.Int), new(big.Int)
 		whole.QuoRem(total.Num(), total.Denom(), remainder)
 		if remainder.Sign() > 0 {

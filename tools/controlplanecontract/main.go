@@ -113,7 +113,7 @@ var operations = []operation{
 	{ID: "getBudget", Method: "get", Path: "/api/v1/budgets/{id}", Access: "operator", Response: "BudgetRecord", Go: "GetBudget", Python: "get_budget", TypeScript: "getBudget", ETag: true},
 	{ID: "putBudget", Method: "put", Path: "/api/v1/budgets/{id}", Access: "admin", Response: "BudgetRecord", Request: "Budget", Go: "PutBudget", Python: "put_budget", TypeScript: "putBudget", IfMatch: ifMatchCreateOrReplace},
 	{ID: "deleteBudget", Method: "delete", Path: "/api/v1/budgets/{id}", Access: "admin", Go: "DeleteBudget", Python: "delete_budget", TypeScript: "deleteBudget", IfMatch: ifMatchRequired},
-	{ID: "getBudgetStatus", Method: "get", Path: "/api/v1/budgets/{id}/status", Access: "authenticated", Response: "BudgetStatus", Go: "GetBudgetStatus", Python: "get_budget_status", TypeScript: "getBudgetStatus", Query: []string{"scope_key", "model"}},
+	{ID: "getBudgetStatus", Method: "get", Path: "/api/v1/budgets/{id}/status", Access: "authenticated", Response: "BudgetStatus", Go: "GetBudgetStatus", Python: "get_budget_status", TypeScript: "getBudgetStatus", Query: []string{"scope_key", "model", "include_zero_usage_seats", "roster_id"}},
 	{ID: "previewBudget", Method: "post", Path: "/api/v1/budgets/preview", Access: "admin", Response: "BudgetPreview", Request: "BudgetPreviewRequest", Go: "PreviewBudgets", Python: "preview_budget", TypeScript: "previewBudget"},
 	{ID: "queryUsageRecords", Method: "get", Path: "/api/v1/usage/records", Access: "authenticated", Response: "UsagePage", Go: "QueryUsageRecords", Python: "list_usage_records", TypeScript: "listUsageRecords"},
 	{ID: "getUsageRecord", Method: "get", Path: "/api/v1/usage/records/{id}", Access: "authenticated", Response: "UsageRecordDetail", Go: "GetUsageLedgerRecord", Python: "get_usage_record", TypeScript: "getUsageRecord"},
@@ -333,6 +333,7 @@ func addListPageSchemas(schemas object) {
 		{"AccessPoint", apItem},
 		{"AccessPolicy", ref("AccessPolicyRecord")},
 		{"Budget", ref("BudgetRecord")},
+		{"BudgetAdjustment", ref("BudgetAdjustmentRecord")},
 		{"FleetRing", ref("FleetRingRecord")},
 		{"FleetRollout", ref("FleetRolloutRecord")},
 		{"FleetDevice", ref("FleetDeviceRecord")},
@@ -439,7 +440,7 @@ func buildOperationParams(op operation, filters []string) []any {
 		query = append(append([]string{}, filters...), "limit", "cursor")
 	}
 	if op.ID == "summarizeUsage" {
-		query = append(append([]string{}, filters...), "group_by", "by", "bucket", "merge_sources", "feedback")
+		query = append(append([]string{}, filters...), "group_by", "by", "bucket", "merge_sources", "feedback", "include_zero_usage_seats", "roster_id")
 	}
 	if op.ID == "exportUsage" {
 		query = append(append([]string{}, filters...), "format", "group", "group_by", "by", "bucket", "merge_sources", "include_zero_usage_seats")

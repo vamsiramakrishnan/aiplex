@@ -2,17 +2,9 @@ package bridge
 
 import (
 	"strings"
-
-	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 )
 
 const maxAnthropicCacheBreakpoints = 4
-
-func applyPromptCacheOptions(doc map[string]any, opts TranslateOptions) {
-	if opts.PromptCacheInjection == modelapi.PromptCacheInjectionAuto {
-		InjectAnthropicPromptCache(doc)
-	}
-}
 
 func ephemeralCacheControl() map[string]any {
 	return map[string]any{"type": "ephemeral"}

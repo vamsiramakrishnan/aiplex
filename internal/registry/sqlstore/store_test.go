@@ -480,3 +480,71 @@ func TestSQLiteResourcesPutBatch1000AndMixedConflicts(t *testing.T) {
 		t.Fatalf("listed count = %d, err = %v (want 1050)", len(listed), err)
 	}
 }
+
+func TestSQLiteResourcesPrefixPaginationAndChunkedBatch(t *testing.T) {
+	ctx := context.Background()
+	store, err := Open(ctx, DialectSQLite, filepath.Join(t.TempDir(), "batch.db"))
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	defer store.Close()
+	mr := store.ModuleResources()
+
+	ops := make([]resources.BatchOp, 520)
+	for i := range ops {
+		pfx := "budget:a/"
+		if i >= 510 {
+			pfx = "café/"
+		}
+		ops[i] = resources.BatchOp{
+			Record: resources.Record{
+				TenantID: "acme",
+				Kind:     "budget-adjustment",
+				ID:       pfx + string(rune('a'+(i%26))) + "-" + time.Date(2026, 1, 1, 0, 0, 0, i, time.UTC).Format("000") + "-" + string([]byte{byte('0' + (i/100)%10), byte('0' + (i/10)%10), byte('0' + i%10)}),
+				Spec:     json.RawMessage(`{"v":1}`),
+			},
+			Unconditional: true,
+		}
+	}
+	saved, err := resources.ApplyChunkedBatch(ctx, mr, "acme", "budget-adjustment", ops)
+	if err != nil || len(saved) != 520 {
+		t.Fatalf("ApplyChunkedBatch len=%d err=%v", len(saved), err)
+	}
+
+	// Verify UTF-8 prefix isolation & cursor continuation.
+	var gotCafe []string
+	q := resources.Query{Prefix: "café/", Limit: 3}
+	for {
+		page, err := resources.ListPage(ctx, mr, "acme", "budget-adjustment", q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, rec := range page.Records {
+			gotCafe = append(gotCafe, rec.ID)
+		}
+		if page.NextCursor == "" {
+			break
+		}
+		if _, err := resources.ListPage(ctx, mr, "acme", "budget-adjustment", resources.Query{Prefix: "budget:a/", Cursor: page.NextCursor}); !errors.Is(err, resources.ErrInvalidQuery) {
+			t.Fatalf("expected ErrInvalidQuery on prefix mismatch cursor, got %v", err)
+		}
+		q.Cursor = page.NextCursor
+	}
+	if len(gotCafe) != 10 {
+		t.Fatalf("expected 10 café/ records, got %d: %v", len(gotCafe), gotCafe)
+	}
+
+	// Verify transactional rollback on CAS mismatch within ApplyBatch.
+	id0 := saved[0].ID
+	id1 := saved[1].ID
+	if _, err := mr.(resources.BatchStore).ApplyBatch(ctx, "acme", "budget-adjustment", []resources.BatchOp{
+		{Record: resources.Record{TenantID: "acme", Kind: "budget-adjustment", ID: id0, Spec: json.RawMessage(`{"v":99}`)}, Unconditional: true},
+		{Record: resources.Record{TenantID: "acme", Kind: "budget-adjustment", ID: id1, Spec: json.RawMessage(`{"v":99}`)}, Expected: 999},
+	}); !errors.Is(err, resources.ErrConflict) {
+		t.Fatalf("expected ErrConflict, got %v", err)
+	}
+	check0, _ := mr.Get(ctx, "acme", "budget-adjustment", id0)
+	if string(check0.Spec) != `{"v":1}` {
+		t.Fatalf("SQLite batch rollback failed: %s", string(check0.Spec))
+	}
+}

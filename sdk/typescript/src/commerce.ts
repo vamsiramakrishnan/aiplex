@@ -10,6 +10,7 @@ import {
   optRevision,
   optString,
   parseCostTotal,
+  parseResourcePage,
   reqInt,
   reqRevision,
   reqString,
@@ -17,6 +18,7 @@ import {
   stringMap,
   type CostTotal,
   type MarketplacePlane,
+  type ResourcePage,
 } from "./models.js";
 import type { Revision } from "./transport.js";
 import type { components } from "./wire.js";
@@ -351,6 +353,10 @@ export function parseBudgetAdjustmentRecord(value: unknown): BudgetAdjustmentRec
 
 export function parseBudgetAdjustmentList(value: unknown): BudgetAdjustmentRecord[] {
   return parseNullableArray(value, "BudgetAdjustmentList", parseBudgetAdjustmentRecord);
+}
+
+export function parseBudgetAdjustmentPage(value: unknown): ResourcePage<BudgetAdjustmentRecord> {
+  return parseResourcePage(value, parseBudgetAdjustmentRecord);
 }
 
 // ---------------------------------------------------------------- egress

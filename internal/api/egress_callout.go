@@ -382,7 +382,7 @@ func (h *EgressCalloutHandler) evaluatePolicy(ctx context.Context, id egresscall
 		return *denied, nil
 	}
 
-	modelLabels, surfaceLocation, surfacePublisher, err := h.loadEgressModelSurface(ctx, id.TenantID, surfaceID, target.Model, nativeModel)
+	modelLabels, surfaceLocation, surfacePublisher, surfaceBillingTier, err := h.loadEgressModelSurface(ctx, id.TenantID, surfaceID, target.Model, nativeModel)
 	if err != nil {
 		return egresscallout.PolicyOutcome{}, err
 	}
@@ -394,10 +394,11 @@ func (h *EgressCalloutHandler) evaluatePolicy(ctx context.Context, id egresscall
 	}
 	if len(compiled) == 0 {
 		return egresscallout.PolicyOutcome{
-			Allowed:   true,
-			SurfaceID: surfaceID,
-			Tags:      apTags,
-			APLabels:  apLabels,
+			Allowed:     true,
+			SurfaceID:   surfaceID,
+			Tags:        apTags,
+			APLabels:    apLabels,
+			BillingTier: surfaceBillingTier,
 		}, nil
 	}
 
@@ -440,7 +441,11 @@ func (h *EgressCalloutHandler) evaluatePolicy(ctx context.Context, id egresscall
 	auditRules := formatEgressAuditRules(dec.AuditHits)
 	if !dec.Allowed {
 		if dec.Decision == accesspolicy.DecisionRequireApproval {
-			return h.evaluateEgressStepUp(ctx, state, id, target, req, apID, surfaceID, modelAlias, dec, auditRules)
+			out, stepErr := h.evaluateEgressStepUp(ctx, state, id, target, req, apID, surfaceID, modelAlias, dec, auditRules)
+			if stepErr == nil && out.BillingTier == "" {
+				out.BillingTier = surfaceBillingTier
+			}
+			return out, stepErr
 		}
 		if dec.Class == accesspolicy.ClassEvalError {
 			msg := "access policy evaluation unavailable"
@@ -470,6 +475,7 @@ func (h *EgressCalloutHandler) evaluatePolicy(ctx context.Context, id egresscall
 			PolicyRule:       dec.RuleID,
 			AuditPolicyRules: auditRules,
 			SurfaceID:        surfaceID,
+			BillingTier:      surfaceBillingTier,
 		}, nil
 	}
 
@@ -481,6 +487,7 @@ func (h *EgressCalloutHandler) evaluatePolicy(ctx context.Context, id egresscall
 		SurfaceID:        surfaceID,
 		Tags:             apTags,
 		APLabels:         apLabels,
+		BillingTier:      surfaceBillingTier,
 	}, nil
 }
 
@@ -861,26 +868,26 @@ func (h *EgressCalloutHandler) matchEgressAccessPointModel(ctx context.Context, 
 	return best[0], "", nil
 }
 
-func (h *EgressCalloutHandler) loadEgressModelSurface(ctx context.Context, tenant, surfaceID, model, nativeModel string) (map[string]string, string, string, error) {
+func (h *EgressCalloutHandler) loadEgressModelSurface(ctx context.Context, tenant, surfaceID, model, nativeModel string) (map[string]string, string, string, string, error) {
 	if surfaceID == "" || h == nil || h.Connected == nil || h.Connected.Store == nil {
-		return nil, "", "", nil
+		return nil, "", "", "", nil
 	}
 	rec, err := h.Connected.Store.Get(ctx, tenant, "model-surface", surfaceID)
 	if err != nil {
 		if errors.Is(err, resources.ErrNotFound) {
-			return nil, "", "", nil
+			return nil, "", "", "", nil
 		}
-		return nil, "", "", err
+		return nil, "", "", "", err
 	}
 	var conn ModelConnection
 	if json.Unmarshal(rec.Spec, &conn) != nil || conn.Surface.ID != surfaceID || conn.Surface.Validate() != nil {
-		return nil, "", "", nil
+		return nil, "", "", "", nil
 	}
 	labels := conn.Surface.LabelsForModel(model)
 	if len(labels) == 0 && nativeModel != "" && nativeModel != model {
 		labels = conn.Surface.LabelsForModel(nativeModel)
 	}
-	return labels, conn.Surface.Location, conn.Surface.Publisher, nil
+	return labels, conn.Surface.Location, conn.Surface.Publisher, conn.Surface.ResolvedBillingTier(), nil
 }
 
 func buildEgressAccessPolicyCaller(connected *ConnectedHandler, id egresscallout.Identity, state *egressExchangeState) accesspolicy.Caller {
@@ -1675,22 +1682,7 @@ func (h *EgressCalloutHandler) recordLedger(ctx context.Context, res egresscallo
 		resourceID = res.ProxyID
 	}
 
-	clientID, callerGroups, tags := egressCallerMetadata(ctx, finishedAt)
-	if clientID == "" {
-		clientID = res.ClientID
-	}
-	if len(tags) == 0 && len(res.Tags) > 0 {
-		tags = maps.Clone(res.Tags)
-	}
-	actorID, actorDisplay := res.ActorID, res.ActorDisplay
-	if state := egressStateFrom(ctx); state != nil && state.identity != nil {
-		if actorID == "" {
-			actorID = state.identity.ActorID
-		}
-		if actorDisplay == "" {
-			actorDisplay = boundedDisplay(state.identity.ActorSubject)
-		}
-	}
+	clientID, callerGroups, tags, actorID, actorDisplay := egressCallerActorMetadata(ctx, res, finishedAt)
 
 	status, errClass := egressLedgerStatus(req, unknownExposure)
 
@@ -1702,6 +1694,9 @@ func (h *EgressCalloutHandler) recordLedger(ctx context.Context, res egresscallo
 
 	hookSummary := egressHookSummary(ctx)
 	billingTier := h.deriveEgressBillingTier(ctx, res)
+	if res.BillingTier == usageledger.BillingTierUnknown {
+		billingTier = usageledger.BillingTierUnknown
+	}
 	actorOrigin := deriveEgressActorOrigin(ctx, res)
 
 	rec := usageledger.Record{
@@ -1750,8 +1745,17 @@ func (h *EgressCalloutHandler) recordLedger(ctx context.Context, res egresscallo
 	}
 	rec.WorkflowLoop = deriveEgressWorkflowLoop(res, rec)
 
-	if !unknownExposure && !res.Target.ControlOp && req.HTTPStatus >= 200 && req.HTTPStatus < 300 && rec.Usage != nil && h.Connected.Store != nil {
-		h.applyEgressLedgerPricing(ctx, res, &rec)
+	if !unknownExposure && !res.Target.ControlOp && req.HTTPStatus >= 200 && req.HTTPStatus < 300 {
+		settled := false
+		if !res.UsageUnknownHint && res.QuotaAttemptID != "" && h.Connected.Quota != nil {
+			if c, _, ok, unsettled := h.Connected.Quota.settledCostAll(ctx, res.TenantID, []string{res.QuotaAttemptID}); ok && !unsettled {
+				rec.Cost = c
+				settled = true
+			}
+		}
+		if !settled && rec.Usage != nil && h.Connected.Store != nil {
+			h.applyEgressLedgerPricing(ctx, res, &rec)
+		}
 	}
 
 	if err := rec.ValidateWith(usageledger.ValidationOptions{MaxTokens: usageledger.MaxRecordTokens}); err != nil {
@@ -1761,6 +1765,26 @@ func (h *EgressCalloutHandler) recordLedger(ctx context.Context, res egresscallo
 		return "", err
 	}
 	return rec.ID, nil
+}
+
+func egressCallerActorMetadata(ctx context.Context, res egresscallout.Reservation, finishedAt time.Time) (clientID string, callerGroups []string, tags map[string]string, actorID, actorDisplay string) {
+	clientID, callerGroups, tags = egressCallerMetadata(ctx, finishedAt)
+	if clientID == "" {
+		clientID = res.ClientID
+	}
+	if len(tags) == 0 && len(res.Tags) > 0 {
+		tags = maps.Clone(res.Tags)
+	}
+	actorID, actorDisplay = res.ActorID, res.ActorDisplay
+	if state := egressStateFrom(ctx); state != nil && state.identity != nil {
+		if actorID == "" {
+			actorID = state.identity.ActorID
+		}
+		if actorDisplay == "" {
+			actorDisplay = boundedDisplay(state.identity.ActorSubject)
+		}
+	}
+	return clientID, callerGroups, tags, actorID, actorDisplay
 }
 
 func (h *EgressCalloutHandler) applyEgressLedgerPricing(ctx context.Context, res egresscallout.Reservation, rec *usageledger.Record) {

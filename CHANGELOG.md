@@ -4,6 +4,21 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-11
+
+### Added
+
+- **Override-group 20K bulk adjustments & UTF-8 prefix pagination (`pkg/resources`, `internal/api/budget_adjustments_bulk.go`):** Prefix-indexed `ListPage` pagination (`?limit=&cursor=`) across Memory, SQLite, Postgres (`COLLATE "C"`), and Firestore (with UTF-8 rune-safe `PrefixUpperBound` and tombstone continuation), chunked `ApplyChunkedBatch` (`MaxBatchChunkOps = 250`, `MaxBatchChunkBytes = 4 MiB`), prefix-paginated/chunked execution on `POST /api/v1/budgets/{id}/adjustments:bulk`, and `POST /api/v1/budgets/override-groups/{group}/adjustments:bulk` (32 MiB POST carve-out, up to 25,000 items, deterministic `bulk-<sha256[:24]>` top-ups, `< 2 KiB` receipt).
+- **Imported licensed-user roster & zero-usage reconciliation (`pkg/roster`, `internal/api/licensed_roster.go`):** Admin endpoints `GET /api/v1/usage/licensed-roster`, `POST /api/v1/usage/licensed-roster:sync`, and `DELETE /api/v1/usage/licensed-roster/{roster_id}`, plus `?include_zero_usage_seats=true[&roster_id=...]` reconciliation on `GET /api/v1/usage/summary` and `GET /api/v1/budgets/{id}/status` with strict `unknown != zero` (`null` on omitted/truncated metrics).
+- **Runtime tenant contract discounts (`pkg/quotaplex`, `pkg/usageledger`, `PriceCatalogHandler.Import`):** Effective-dated non-overlapping UTC `ContractDiscount` rules (`1..10000` bps, up to 64 windows) applied via exact `*big.Rat` math across QuotaPlex pre-dispatch holds/settlements, `lowest_cost` routing, and `usageledger` estimates/backfill/summaries (`gross_amount`, `gross_amount_decimal`, `gross_exact`, `discount_basis_points`, `discount_id`).
+- **Dynamic Antigravity MDM discovery & pinned-model ACL checks (`pkg/mdm`, `internal/api`):** Added `ModelDiscovery` (`--model-discovery static|dynamic`) to omit static `models.list` on Antigravity clients when dynamic discovery via `/v1beta/models` is enabled, and enforced `PinnedClientModels` (`PINNED_MODEL_DENIED`) checks in API and CLI.
+- **BAIC billing attribution & rate-limited failover (`pkg/modelapi`, `pkg/routing`):** Explicit `AllowOverage`, `BillingMode`, `billing_tier` preservation (`unknown` when overage is enabled rather than assuming `included_pool`), `BAIC_OVERAGE_BILLING_TIER_UNKNOWN` diagnostics across BAIC surfaces, `routing.fallback.on_rate_limited`, and Envoy `ext_proc` single-hop scope invariant tests (`pkg/egresscallout/extproc`).
+
+### Changed
+
+- **Anthropic prompt caching across protocol bridges (`pkg/modelapi/bridge`):** Outbound `genai-to-anthropic` and `openai-chat-to-anthropic` bridges serialize `system` as structured block arrays splitting stable prefix blocks from volatile tail markers, skip `thinking`/`redacted_thinking`/empty blocks, and place `ephemeral` breakpoints on the penultimate cacheable block (preserving caller markers via `QuotaHost.allowsAnthropicCacheControl`). Inbound `anthropic_request.go` validates and intentionally strips `cache_control` when bridging to OpenAI Chat or GenAI.
+- **OpenAPI contract, CLI docs & 3-SDK parity (`schemas/control-plane/openapi.json`, `sdk/aiplex`, `sdk/python`, `sdk/typescript`):** Updated OpenAPI spec, generated CLI reference docs (`docs-site/docs/reference/cli/mdm.md`), runtime key guards, Go/Python/TypeScript SDK models, and paginated adjustment / override-group bulk / roster client methods.
+
 ## [0.6.0] - 2026-12-11
 
 ### Added
@@ -429,7 +444,8 @@ An existing deployment needs steps before the Helm upgrade: the secret, Firestor
 - The API reference states the role each route needs and the code it returns, corrected from a running API: 43 read routes were documented as open to any verified identity and are operator-only, and the 403 code is `ROLE_REQUIRED`. `tools/apidoc-authz-check.py` repeats the check.
 - `docs/naming.md` defines the vocabulary (plex, caller, surface, wire, connection) and `docs/project-status.md` holds the inventory of what is implemented and validated; the README carries the summary.
 
-[Unreleased]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.3.1...v0.4.0

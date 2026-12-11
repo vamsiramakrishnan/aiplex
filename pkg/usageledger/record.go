@@ -74,6 +74,7 @@ const (
 	BillingTierIncludedPool = "included_pool"
 	BillingTier1PPAYG       = "1p_payg"
 	BillingTier3PPAYG       = "3p_payg"
+	BillingTierPayGo        = "paygo"
 	BillingTierUnknown      = "unknown"
 
 	// FinOps workflow loop dimensions.
@@ -238,6 +239,12 @@ type Cost struct {
 	// BackfilledAt is set when the cost was computed after the record was
 	// written, for a record whose cost was unknown at write time.
 	BackfilledAt *time.Time `json:"backfilled_at,omitempty"`
+	// GrossAmount and GrossExact record the undiscounted cost in the same
+	// currency and scale when a ContractDiscount applied; Amount holds the net.
+	GrossAmount         string `json:"gross_amount,omitempty"`
+	GrossExact          string `json:"gross_exact,omitempty"`
+	DiscountBasisPoints int64  `json:"discount_basis_points,omitempty"`
+	DiscountID          string `json:"discount_id,omitempty"`
 }
 
 // MarshalJSON omits the scale of an unknown cost so it cannot be read as zero.
@@ -252,10 +259,15 @@ func (c Cost) MarshalJSON() ([]byte, error) {
 	}
 	type plain Cost
 	decimal, _ := DecimalString(c.Amount, c.Scale)
+	var grossDecimal string
+	if c.GrossAmount != "" {
+		grossDecimal, _ = DecimalString(c.GrossAmount, c.Scale)
+	}
 	return json.Marshal(struct {
 		plain
-		AmountDecimal string `json:"amount_decimal,omitempty"`
-	}{plain(c), decimal})
+		AmountDecimal      string `json:"amount_decimal,omitempty"`
+		GrossAmountDecimal string `json:"gross_amount_decimal,omitempty"`
+	}{plain(c), decimal, grossDecimal})
 }
 
 // DecimalString writes a decimal-integer string of minor units at scale decimal
@@ -716,9 +728,9 @@ func validNonNegDecimal(v string) bool {
 
 func (r Record) validateFinOpsAndProductivity() error {
 	switch r.BillingTier {
-	case "", BillingTierIncludedPool, BillingTier1PPAYG, BillingTier3PPAYG, BillingTierUnknown:
+	case "", BillingTierIncludedPool, BillingTier1PPAYG, BillingTier3PPAYG, BillingTierPayGo, BillingTierUnknown:
 	default:
-		return invalid("billing_tier must be included_pool, 1p_payg, 3p_payg or unknown")
+		return invalid("billing_tier must be included_pool, 1p_payg, 3p_payg, paygo or unknown")
 	}
 	switch r.WorkflowLoop {
 	case "", WorkflowLoopInner, WorkflowLoopOuter, WorkflowLoopUnknown:
@@ -827,27 +839,63 @@ func SanitizeCallerGroups(groups []string) []string {
 func (c Cost) Validate() error {
 	switch c.Basis {
 	case BasisUnknown:
-		if c.Currency != "" || c.Amount != "" || c.Scale != 0 || c.Exact != "" || c.PriceID != "" || c.BackfilledAt != nil {
+		if c.Currency != "" || c.Amount != "" || c.Scale != 0 || c.Exact != "" || c.PriceID != "" || c.BackfilledAt != nil || c.GrossAmount != "" || c.GrossExact != "" || c.DiscountBasisPoints != 0 || c.DiscountID != "" {
 			return invalid("unknown cost cannot carry an amount")
 		}
 		return nil
 	case BasisCached:
+		if c.GrossAmount != "" || c.GrossExact != "" || c.DiscountBasisPoints != 0 || c.DiscountID != "" {
+			return invalid("cached cost cannot carry gross or discount fields")
+		}
 		return validateCachedCost(c)
 	case BasisSettled, BasisEstimated, BasisReported:
 		if !ValidCurrency(c.Currency) || c.Scale > MaxScale {
 			return invalid("cost needs a three-letter currency and scale up to %d", MaxScale)
 		}
-		if _, ok := c.AmountInt(); !ok || len(c.Amount) > 64 {
+		netAmt, ok := c.AmountInt()
+		if !ok || len(c.Amount) > 64 {
 			return invalid("cost amount must be a nonnegative decimal integer")
 		}
 		if !validText(c.PriceID, false) {
 			return invalid("cost price_id is not bounded printable text")
 		}
+		var netRat *big.Rat
 		if c.Exact != "" {
 			exact, ok := new(big.Rat).SetString(c.Exact)
-			amount, _ := c.AmountInt()
-			if !ok || len(c.Exact) > 128 || exact.IsInt() || exact.Sign() < 0 || new(big.Rat).SetInt(amount).Cmp(exact) < 0 || new(big.Rat).SetInt(new(big.Int).Sub(amount, big.NewInt(1))).Cmp(exact) >= 0 {
+			if !ok || len(c.Exact) > 128 || exact.IsInt() || exact.Sign() < 0 || new(big.Rat).SetInt(netAmt).Cmp(exact) < 0 || new(big.Rat).SetInt(new(big.Int).Sub(netAmt, big.NewInt(1))).Cmp(exact) >= 0 {
 				return invalid("cost exact must be a fraction rounded up to amount")
+			}
+			netRat = exact
+		} else {
+			netRat = new(big.Rat).SetInt(netAmt)
+		}
+		if c.GrossExact != "" && c.GrossAmount == "" {
+			return invalid("cost gross_exact requires gross_amount")
+		}
+		if c.DiscountBasisPoints != 0 {
+			if c.DiscountBasisPoints < 1 || c.DiscountBasisPoints > 10000 || c.GrossAmount == "" {
+				return invalid("cost discount_basis_points must be between 1 and 10000 with gross_amount")
+			}
+		}
+		if c.DiscountID != "" && (!validText(c.DiscountID, true) || c.GrossAmount == "") {
+			return invalid("cost discount_id requires bounded printable text and gross_amount")
+		}
+		if c.GrossAmount != "" {
+			grossAmt, ok := new(big.Int).SetString(c.GrossAmount, 10)
+			if !ok || grossAmt.Sign() < 0 || grossAmt.String() != c.GrossAmount || len(c.GrossAmount) > 64 {
+				return invalid("cost gross_amount must be a nonnegative decimal integer")
+			}
+			if grossAmt.Cmp(netAmt) < 0 {
+				return invalid("cost gross_amount must not be less than net amount")
+			}
+			if c.GrossExact != "" {
+				grossRat, ok := new(big.Rat).SetString(c.GrossExact)
+				if !ok || len(c.GrossExact) > 128 || grossRat.IsInt() || grossRat.Sign() < 0 || new(big.Rat).SetInt(grossAmt).Cmp(grossRat) < 0 || new(big.Rat).SetInt(new(big.Int).Sub(grossAmt, big.NewInt(1))).Cmp(grossRat) >= 0 {
+					return invalid("cost gross_exact must be a fraction rounded up to gross_amount")
+				}
+				if grossRat.Cmp(netRat) < 0 {
+					return invalid("cost gross_exact must not be less than net cost")
+				}
 			}
 		}
 		return nil

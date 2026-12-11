@@ -167,6 +167,16 @@ type BudgetWindowStatus struct {
 	Window    BudgetWindow `json:"window"`
 }
 
+// BudgetZeroUsageSeat identifies an active licensed-roster principal with no
+// ledger requests observed under the budget during the active window.
+type BudgetZeroUsageSeat struct {
+	PrincipalID string `json:"principal_id"`
+	DisplayName string `json:"display_name,omitempty"`
+	Email       string `json:"email,omitempty"`
+	Department  string `json:"department,omitempty"`
+	Tier        string `json:"tier,omitempty"`
+}
+
 // BudgetStatus is a budget's counters in its current window. Members see the
 // first block (spent, reserved, remaining); operators see all of it.
 type BudgetStatus struct {
@@ -175,10 +185,10 @@ type BudgetStatus struct {
 	Parent      string               `json:"parent,omitempty"`
 	Unit        string               `json:"unit"`
 	Currency    string               `json:"currency,omitempty"`
-	Limit       string               `json:"limit"`
-	Spent       string               `json:"spent"`
-	Reserved    string               `json:"reserved"`
-	Remaining   string               `json:"remaining"`
+	Limit       string               `json:"limit,omitempty"`
+	Spent       string               `json:"spent,omitempty"`
+	Reserved    string               `json:"reserved,omitempty"`
+	Remaining   string               `json:"remaining,omitempty"`
 	OverLimit   bool                 `json:"over_limit,omitempty"`
 	Window      BudgetWindow         `json:"window"`
 	Windows     []BudgetWindowStatus `json:"windows,omitempty"`
@@ -189,15 +199,20 @@ type BudgetStatus struct {
 	IncludeAgentCalls bool `json:"include_agent_calls,omitempty"`
 	IncludeSkillCalls bool `json:"include_skill_calls,omitempty"`
 
-	OverrideGroup       string                 `json:"override_group,omitempty"`
-	Precedence          int                    `json:"precedence,omitempty"`
-	UnknownCostRequests *int64                 `json:"unknown_cost_requests,omitempty"`
-	OnUnknownCost       string                 `json:"on_unknown_cost,omitempty"`
-	Thresholds          []int                  `json:"thresholds,omitempty"`
-	ThresholdEvents     []BudgetThresholdEvent `json:"threshold_events,omitempty"`
-	Children            []BudgetChild          `json:"children,omitempty"`
-	TopSpenders         []BudgetSpender        `json:"top_spenders,omitempty"`
-	Notes               []string               `json:"notes,omitempty"`
+	OverrideGroup           string                 `json:"override_group,omitempty"`
+	Precedence              int                    `json:"precedence,omitempty"`
+	UnknownCostRequests     *int64                 `json:"unknown_cost_requests,omitempty"`
+	OnUnknownCost           string                 `json:"on_unknown_cost,omitempty"`
+	Thresholds              []int                  `json:"thresholds,omitempty"`
+	ThresholdEvents         []BudgetThresholdEvent `json:"threshold_events,omitempty"`
+	Children                []BudgetChild          `json:"children,omitempty"`
+	TopSpenders             []BudgetSpender        `json:"top_spenders,omitempty"`
+	LicensedRosterID        string                 `json:"licensed_roster_id,omitempty"`
+	LicensedSeatsTotal      *int                   `json:"licensed_seats_total,omitempty"`
+	ZeroUsageSeatsTotal     *int                   `json:"zero_usage_seats_total,omitempty"`
+	ZeroUsageSeatsTruncated bool                   `json:"zero_usage_seats_truncated,omitempty"`
+	ZeroUsageSeats          []BudgetZeroUsageSeat  `json:"zero_usage_seats,omitempty"`
+	Notes                   []string               `json:"notes,omitempty"`
 }
 
 // BudgetStatusOptions scopes or filters a budget status query.
@@ -206,6 +221,11 @@ type BudgetStatusOptions struct {
 	ScopeKey string
 	// Model filters model-scoped budget counters.
 	Model string
+	// IncludeZeroUsageSeats reconciles active licensed roster seats with zero
+	// usage under the budget in the active window (admin only).
+	IncludeZeroUsageSeats bool
+	// RosterID selects the roster for zero-usage reconciliation (default "default").
+	RosterID string
 }
 
 // GetBudgetStatus returns a budget's counters. A caller that is not a direct
@@ -221,7 +241,7 @@ func (c *Client) BudgetStatusWithScope(ctx context.Context, id, scopeKey string)
 }
 
 // GetBudgetStatusWithOptions returns a budget's counters, optionally scoped by
-// ScopeKey (operators only) and filtered by Model.
+// ScopeKey (operators only), filtered by Model, and enriched with zero-usage seats.
 func (c *Client) GetBudgetStatusWithOptions(ctx context.Context, id string, opts BudgetStatusOptions) (*BudgetStatus, error) {
 	path, err := budgetPath(id)
 	if err != nil {
@@ -233,6 +253,14 @@ func (c *Client) GetBudgetStatusWithOptions(ctx context.Context, id string, opts
 	}
 	if opts.Model != "" {
 		q.Set("model", opts.Model)
+	}
+	if opts.IncludeZeroUsageSeats {
+		q.Set("include_zero_usage_seats", "true")
+		if opts.RosterID != "" {
+			q.Set("roster_id", opts.RosterID)
+		}
+	} else if opts.RosterID != "" {
+		return nil, inputErr("roster_id applies only when include_zero_usage_seats is true")
 	}
 	path = withQuery(path+"/status", q)
 	var out BudgetStatus

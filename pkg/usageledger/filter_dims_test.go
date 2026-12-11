@@ -59,7 +59,7 @@ func TestEveryFilterDimensionIsGroupable(t *testing.T) {
 	for _, f := range GroupByFields {
 		groupable[f] = true
 	}
-	for _, f := range []string{"plane", "provider", "model_id", "tool_name", "actor_id", "principal_id", "client_id", "access_point_id", "caller_kind", "status", "source", "error_class", "policy_id", "policy_rule", "usage_bound", "batch"} {
+	for _, f := range []string{"plane", "provider", "model_id", "tool_name", "actor_id", "principal_id", "client_id", "access_point_id", "caller_kind", "status", "source", "error_class", "policy_id", "policy_rule", "usage_bound", "batch", "billing_tier"} {
 		if !groupable[f] {
 			t.Errorf("filterable dimension %s is not in GroupByFields", f)
 		}
@@ -68,13 +68,22 @@ func TestEveryFilterDimensionIsGroupable(t *testing.T) {
 	s := NewMemoryStore()
 	a := record("t", "a", base)
 	b := record("t", "b", base.Add(time.Second))
-	b.Batch, b.Source, b.ErrorClass, b.UsageBound = true, SourceReported, "timeout", UsagePartial
+	b.Batch, b.Source, b.ErrorClass, b.UsageBound, b.BillingTier = true, SourceReported, "timeout", UsagePartial, BillingTierUnknown
 	for _, r := range []Record{a, b} {
 		if err := s.Append(ctx, r); err != nil {
 			t.Fatal(err)
 		}
 	}
-	by, err := ParseGroupBy("source,error_class,usage_bound,batch")
+	filtered, err := s.List(ctx, "t", Query{Filter: Filter{BillingTier: BillingTierUnknown}, Limit: 10})
+	if err != nil || len(filtered.Records) != 2 {
+		t.Fatalf("billing_tier=unknown filter should match unset legacy and explicit unknown, got %+v err=%v", filtered, err)
+	}
+	bad := record("t", "bad-bt", base)
+	bad.BillingTier = "enterprise"
+	if err := bad.Validate(); err == nil {
+		t.Fatal("expected invalid billing_tier to fail Validate")
+	}
+	by, err := ParseGroupBy("source,error_class,usage_bound,batch,billing_tier")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,10 +92,10 @@ func TestEveryFilterDimensionIsGroupable(t *testing.T) {
 		t.Fatalf("%+v %v", sum, err)
 	}
 	// Groups sort by key values: managed (a) before reported (b).
-	if g := sum.Groups[0]; g.Key["batch"] != "false" || g.Key["usage_bound"] != "" || g.Key["error_class"] != "" {
-		t.Fatalf("absent dimensions group as empty/false: %+v", g.Key)
+	if g := sum.Groups[0]; g.Key["batch"] != "false" || g.Key["usage_bound"] != "" || g.Key["error_class"] != "" || g.Key["billing_tier"] != BillingTierUnknown {
+		t.Fatalf("absent dimensions group as empty/false (and billing_tier as unknown): %+v", g.Key)
 	}
-	if g := sum.Groups[1]; g.Key["batch"] != "true" || g.Key["source"] != SourceReported || g.Key["error_class"] != "timeout" {
+	if g := sum.Groups[1]; g.Key["batch"] != "true" || g.Key["source"] != SourceReported || g.Key["error_class"] != "timeout" || g.Key["billing_tier"] != BillingTierUnknown {
 		t.Fatalf("%+v", g.Key)
 	}
 }

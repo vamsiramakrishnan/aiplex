@@ -130,33 +130,15 @@ func Backfill(ctx context.Context, store Store, tenant string, prices []Price, q
 			result.Updated++
 		}
 		amount, _ := cost.AmountInt()
-		value := new(big.Rat).SetInt(amount)
-		if cost.Exact != "" {
-			if exact, ok := new(big.Rat).SetString(cost.Exact); ok {
-				value = exact
-			}
-		}
 		acc := totals[cost.Currency]
 		if acc == nil {
-			acc = &costAccumulator{sum: new(big.Rat), scale: cost.Scale}
+			acc = newCostAccumulator(cost.Scale)
 			totals[cost.Currency] = acc
 		}
-		switch {
-		case cost.Scale > acc.scale:
-			acc.sum.Mul(acc.sum, new(big.Rat).SetInt(pow10(cost.Scale-acc.scale)))
-			acc.scale = cost.Scale
-		case cost.Scale < acc.scale:
-			value = new(big.Rat).Mul(value, new(big.Rat).SetInt(pow10(acc.scale-cost.Scale)))
-		}
-		acc.sum.Add(acc.sum, value)
-		acc.records++
+		acc.addCost(amount, cost.Exact, cost.GrossAmount, cost.GrossExact, cost.Scale)
 	}
 	for currency, acc := range totals {
-		total := CostTotal{Currency: currency, Basis: BasisEstimated, Amount: ceilRat(acc.sum).String(), Scale: acc.scale, Records: acc.records}
-		if !acc.sum.IsInt() {
-			total.Exact = acc.sum.String()
-		}
-		result.Totals = append(result.Totals, total)
+		result.Totals = append(result.Totals, acc.total(currency, BasisEstimated, true))
 	}
 	sort.Slice(result.Totals, func(i, j int) bool { return result.Totals[i].Currency < result.Totals[j].Currency })
 	result.NextCursor = page.NextCursor
@@ -175,36 +157,21 @@ func SumCostTotals(parts ...[]CostTotal) []CostTotal {
 			if !ok {
 				continue
 			}
-			value := new(big.Rat).SetInt(amount)
-			if t.Exact != "" {
-				if exact, ok := new(big.Rat).SetString(t.Exact); ok {
-					value = exact
-				}
-			}
 			acc := sums[t.Currency]
 			if acc == nil {
-				acc = &costAccumulator{sum: new(big.Rat), scale: t.Scale}
+				acc = newCostAccumulator(t.Scale)
 				sums[t.Currency] = acc
 				basis[t.Currency] = t.Basis
 			}
-			switch {
-			case t.Scale > acc.scale:
-				acc.sum.Mul(acc.sum, new(big.Rat).SetInt(pow10(t.Scale-acc.scale)))
-				acc.scale = t.Scale
-			case t.Scale < acc.scale:
-				value = new(big.Rat).Mul(value, new(big.Rat).SetInt(pow10(acc.scale-t.Scale)))
+			acc.addCost(amount, t.Exact, t.GrossAmount, t.GrossExact, t.Scale)
+			if t.Records != 1 {
+				acc.records += t.Records - 1
 			}
-			acc.sum.Add(acc.sum, value)
-			acc.records += t.Records
 		}
 	}
 	out := []CostTotal{}
 	for currency, acc := range sums {
-		total := CostTotal{Currency: currency, Basis: basis[currency], Amount: ceilRat(acc.sum).String(), Scale: acc.scale, Records: acc.records}
-		if !acc.sum.IsInt() {
-			total.Exact = acc.sum.String()
-		}
-		out = append(out, total)
+		out = append(out, acc.total(currency, basis[currency], true))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Currency < out[j].Currency })
 	return out

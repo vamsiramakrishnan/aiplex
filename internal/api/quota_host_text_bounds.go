@@ -20,11 +20,12 @@ func quotaTextValue(raw json.RawMessage) bool {
 	var text string
 	return raw != nil && !isJSONNull(raw) && json.Unmarshal(raw, &text) == nil
 }
-func quotaMessages(raw json.RawMessage) bool { return quotaMessagesWith(raw, false) }
+func quotaMessages(raw json.RawMessage) bool { return quotaMessagesWith(raw, false, false) }
 
-// quotaMessagesWith accepts inline text messages. With cacheBlocks, Anthropic
-// text content blocks carrying a cache_control breakpoint are accepted too.
-func quotaMessagesWith(raw json.RawMessage, cacheBlocks bool) bool {
+// quotaMessagesWith accepts inline text messages. With allowAnthropicTextBlocks,
+// Anthropic text content blocks are accepted; cache_control breakpoints require
+// cacheBlocks to be true as well.
+func quotaMessagesWith(raw json.RawMessage, cacheBlocks, allowAnthropicTextBlocks bool) bool {
 	var messages []map[string]json.RawMessage
 	if json.Unmarshal(raw, &messages) != nil || len(messages) == 0 || len(messages) > 1024 {
 		return false
@@ -37,7 +38,7 @@ func quotaMessagesWith(raw json.RawMessage, cacheBlocks bool) bool {
 		if json.Unmarshal(m["role"], &role) != nil || (role != "user" && role != "system" && role != "developer" && role != "assistant") {
 			return false
 		}
-		if !quotaTextValue(m["content"]) && !(cacheBlocks && quotaAnthropicTextBlocks(m["content"])) {
+		if !quotaTextValue(m["content"]) && !(allowAnthropicTextBlocks && quotaAnthropicTextBlocksWith(m["content"], cacheBlocks)) {
 			return false
 		}
 	}
@@ -58,10 +59,10 @@ func quotaAnthropicCacheControl(raw json.RawMessage) bool {
 	return true
 }
 
-// quotaAnthropicTextBlocks accepts a bounded array of text blocks, each with
-// an optional cache_control breakpoint. Media, documents and tool blocks are
-// still refused.
-func quotaAnthropicTextBlocks(raw json.RawMessage) bool {
+// quotaAnthropicTextBlocksWith accepts a bounded array of text blocks, allowing
+// optional cache_control breakpoints only when cacheBlocks is true. Media,
+// documents and tool blocks are still refused.
+func quotaAnthropicTextBlocksWith(raw json.RawMessage, cacheBlocks bool) bool {
 	var blocks []map[string]json.RawMessage
 	if json.Unmarshal(raw, &blocks) != nil || len(blocks) == 0 || len(blocks) > 1024 {
 		return false
@@ -71,7 +72,7 @@ func quotaAnthropicTextBlocks(raw json.RawMessage) bool {
 		if !quotaOnlyFields(block, "type", "text", "cache_control") || json.Unmarshal(block["type"], &kind) != nil || kind != "text" || !quotaTextValue(block["text"]) {
 			return false
 		}
-		if block["cache_control"] != nil && !quotaAnthropicCacheControl(block["cache_control"]) {
+		if block["cache_control"] != nil && (!cacheBlocks || !quotaAnthropicCacheControl(block["cache_control"])) {
 			return false
 		}
 	}
@@ -254,10 +255,10 @@ func quotaProviderTextOutput(binding QuotaBinding, body []byte) (int64, error) {
 		}
 		return quotaPositiveInteger(object["max_completion_tokens"])
 	case quotaProfileAnthropic:
-		if !quotaOnlyFields(object, "model", "messages", "system", "max_tokens", "stream", "anthropic_version", "temperature", "top_p", "top_k", "stop_sequences", "thinking", "output_config", "cache_control") || !quotaMessagesWith(object["messages"], cache) {
+		if !quotaOnlyFields(object, "model", "messages", "system", "max_tokens", "stream", "anthropic_version", "temperature", "top_p", "top_k", "stop_sequences", "thinking", "output_config", "cache_control") || !quotaMessagesWith(object["messages"], cache, true) {
 			return 0, fmt.Errorf("inline text messages required")
 		}
-		if raw := object["system"]; raw != nil && !quotaTextValue(raw) && !(cache && quotaAnthropicTextBlocks(raw)) {
+		if raw := object["system"]; raw != nil && !quotaTextValue(raw) && !quotaAnthropicTextBlocksWith(raw, cache) {
 			return 0, fmt.Errorf("inline text system prompt required")
 		}
 		// Top-level cache_control is automatic caching: Claude places the

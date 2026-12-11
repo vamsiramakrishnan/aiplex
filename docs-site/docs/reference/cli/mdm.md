@@ -111,9 +111,11 @@ Flags:
   -h, --help                                help for export
       --managed-only                        Enforce managed-only hooks, MCP servers, and permissions (default true)
       --managed-origins strings             Exact canonical HTTPS/loopback origins allowed for browser companion extension runtime_allowed_hosts
+      --model-discovery string              Antigravity model discovery mode: static (emit models.list) or dynamic (omit models.list for /v1beta/models discovery)
       --organization string                 Organization name placed in MDM profiles (default "AIPlex Enterprise")
       --os string                           Target OS: macos, windows, or linux (default "macos")
       --out-dir string                      Write rendered artifacts under this directory
+      --pinned-client-model strings         Lightweight/fast-tier models pinned by the client that must remain permitted by access policy
       --previous string                     Previous enrollment.json to embed in installers and drift checks
       --proxy-pac-url string                Corporate forward-proxy / SWP PAC URL for managed Chrome/Edge
       --target string                       MDM platform: jamf, kandji, intune, fleet, or files (default "jamf")

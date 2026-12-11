@@ -894,6 +894,16 @@ export interface Cost {
   priceId: string | null;
   /** Set when the cost was unknown at write time and priced afterwards. */
   backfilledAt: string | null;
+  /** Undiscounted gross minor units when a ContractDiscount applied. */
+  grossAmountMinor?: string | null;
+  /** Undiscounted gross decimal amount when a ContractDiscount applied. */
+  grossAmountDecimal?: string | null;
+  /** Unrounded gross minor units fraction when a ContractDiscount rounded. */
+  grossExact?: string | null;
+  /** Applied contract discount in basis points (1..10000). */
+  discountBasisPoints?: number | null;
+  /** Identifier of the applied ContractDiscount rule. */
+  discountId?: string | null;
   raw: Record<string, unknown>;
 }
 
@@ -915,6 +925,14 @@ export function parseCost(value: unknown): Cost {
   if (amountDecimal === null && amountMinor !== null && scale !== null) {
     amountDecimal = formatMinorDecimal(amountMinor, scale);
   }
+  const grossAmountMinor = basis === "unknown" ? null : optString(obj, "gross_amount", "Cost");
+  if (grossAmountMinor !== null && !/^-?\d+$/.test(grossAmountMinor.trim())) {
+    throw decodeError(`Cost.gross_amount: invalid integer string "${grossAmountMinor}"`);
+  }
+  let grossAmountDecimal = basis === "unknown" ? null : optString(obj, "gross_amount_decimal", "Cost");
+  if (grossAmountDecimal === null && grossAmountMinor !== null && scale !== null) {
+    grossAmountDecimal = formatMinorDecimal(grossAmountMinor, scale);
+  }
   return {
     basis,
     currency,
@@ -924,6 +942,11 @@ export function parseCost(value: unknown): Cost {
     exact: basis === "unknown" ? null : optString(obj, "exact", "Cost"),
     priceId: basis === "unknown" ? null : optString(obj, "price_id", "Cost"),
     backfilledAt: basis === "unknown" ? null : optString(obj, "backfilled_at", "Cost"),
+    grossAmountMinor,
+    grossAmountDecimal,
+    grossExact: basis === "unknown" ? null : optString(obj, "gross_exact", "Cost"),
+    discountBasisPoints: basis === "unknown" ? null : optInt(obj, "discount_basis_points", "Cost"),
+    discountId: basis === "unknown" ? null : optString(obj, "discount_id", "Cost"),
     raw: obj,
   };
 }
@@ -938,6 +961,9 @@ export interface CostTotal {
   scale: number | null;
   amountDecimal: string | null;
   exact?: string | null;
+  grossAmountMinor?: string | null;
+  grossAmountDecimal?: string | null;
+  grossExact?: string | null;
   records: number | null;
   raw: Record<string, unknown>;
 }
@@ -963,6 +989,16 @@ export function parseCostTotal(value: unknown): CostTotal {
   if (amountDecimal === null && amountMinor !== null && scale !== null) {
     amountDecimal = formatMinorDecimal(amountMinor, scale);
   }
+  const grossAmountMinor = basis === "unknown" ? null : optString(obj, "gross_amount", "CostTotal");
+  if (grossAmountMinor !== null && !/^-?\d+$/.test(grossAmountMinor.trim())) {
+    throw decodeError(
+      `CostTotal.gross_amount: invalid integer string "${grossAmountMinor}"`,
+    );
+  }
+  let grossAmountDecimal = basis === "unknown" ? null : optString(obj, "gross_amount_decimal", "CostTotal");
+  if (grossAmountDecimal === null && grossAmountMinor !== null && scale !== null) {
+    grossAmountDecimal = formatMinorDecimal(grossAmountMinor, scale);
+  }
   return {
     currency,
     basis,
@@ -970,6 +1006,9 @@ export function parseCostTotal(value: unknown): CostTotal {
     scale,
     amountDecimal,
     exact: basis === "unknown" ? null : optString(obj, "exact", "CostTotal"),
+    grossAmountMinor,
+    grossAmountDecimal,
+    grossExact: basis === "unknown" ? null : optString(obj, "gross_exact", "CostTotal"),
     records,
     raw: obj,
   };
@@ -1132,6 +1171,8 @@ export interface UsageRecord {
   source: string | null;
   /** Processing tier the provider reported (default, standard, flex, priority, mixed). */
   serviceTier: string | null;
+  /** Billing attribution tier (included_pool, paygo, unknown). */
+  billingTier?: string | null;
   /** Provider-side tool requests by kind; empty when none were reported. */
   serverTools: Record<string, number>;
   streaming: boolean | null;
@@ -1190,7 +1231,6 @@ export interface UsageRecord {
   policyId?: string | null;
   policyRule?: string | null;
   auditPolicyRules?: string[];
-  billingTier?: string | null;
   workflowLoop?: string | null;
   actorOrigin?: string | null;
   grossCostUsd?: string | null;
@@ -1292,6 +1332,7 @@ export function parseUsageRecord(value: unknown): UsageRecord {
     status: optString(obj, "status", "UsageRecord"),
     source: optString(obj, "source", "UsageRecord"),
     serviceTier: optString(obj, "service_tier", "UsageRecord"),
+    billingTier: optString(obj, "billing_tier", "UsageRecord"),
     serverTools: intMap(obj, "server_tools", "UsageRecord"),
     streaming: optBoolean(obj, "streaming", "UsageRecord"),
     httpStatus: optInt(obj, "http_status", "UsageRecord"),
@@ -1327,7 +1368,6 @@ export function parseUsageRecord(value: unknown): UsageRecord {
       optObject(obj, "cached_response_usage", "UsageRecord") !== null
         ? parseUsageCounters(obj["cached_response_usage"])
         : null,
-    billingTier: optString(obj, "billing_tier", "UsageRecord"),
     workflowLoop: optString(obj, "workflow_loop", "UsageRecord"),
     actorOrigin: optString(obj, "actor_origin", "UsageRecord"),
     grossCostUsd: optString(obj, "gross_cost_usd", "UsageRecord"),
@@ -1507,6 +1547,9 @@ export interface UsageSummary {
   excludedCorrelatedReported: number | null;
   /** How sources were treated, in plain words. */
   notes: string[];
+  licensedRosterId?: string | null;
+  licensedSeatsTotal?: number | null;
+  zeroUsageSeatsCount?: number | null;
   raw: Record<string, unknown>;
 }
 
@@ -1552,6 +1595,9 @@ export function parseUsageSummary(value: unknown): UsageSummary {
       "UsageSummary",
     ),
     notes: stringList(obj, "notes", "UsageSummary"),
+    licensedRosterId: optString(obj, "licensed_roster_id", "UsageSummary"),
+    licensedSeatsTotal: optInt(obj, "licensed_seats_total", "UsageSummary"),
+    zeroUsageSeatsCount: optInt(obj, "zero_usage_seats_count", "UsageSummary"),
     raw: obj,
   };
 }
@@ -2203,10 +2249,10 @@ export interface BudgetStatus {
   parent: string | null;
   unit: string;
   currency: string | null;
-  limit: string;
-  spent: string;
-  reserved: string;
-  remaining: string;
+  limit: string | null;
+  spent: string | null;
+  reserved: string | null;
+  remaining: string | null;
   overLimit: boolean;
   windowStart: string | null;
   windowEnd: string | null;
@@ -2224,6 +2270,11 @@ export interface BudgetStatus {
   thresholdEvents: Array<Record<string, unknown>>;
   children: Array<Record<string, unknown>>;
   topSpenders: Array<Record<string, unknown>>;
+  licensedRosterId?: string | null;
+  licensedSeatsTotal?: number | null;
+  zeroUsageSeatsTotal?: number | null;
+  zeroUsageSeatsTruncated?: boolean;
+  zeroUsageSeats?: Array<Record<string, unknown>>;
   notes?: string[];
   raw: Record<string, unknown>;
 }
@@ -2278,10 +2329,10 @@ export function parseBudgetStatus(data: unknown): BudgetStatus {
     parent: optString(obj, "parent", "BudgetStatus"),
     unit: reqString(obj, "unit", "BudgetStatus"),
     currency: optString(obj, "currency", "BudgetStatus"),
-    limit: reqString(obj, "limit", "BudgetStatus"),
-    spent: reqString(obj, "spent", "BudgetStatus"),
-    reserved: reqString(obj, "reserved", "BudgetStatus"),
-    remaining: reqString(obj, "remaining", "BudgetStatus"),
+    limit: optString(obj, "limit", "BudgetStatus"),
+    spent: optString(obj, "spent", "BudgetStatus"),
+    reserved: optString(obj, "reserved", "BudgetStatus"),
+    remaining: optString(obj, "remaining", "BudgetStatus"),
     overLimit: optBoolean(obj, "over_limit", "BudgetStatus") === true,
     windowStart: optString(window, "start", "BudgetStatus.window"),
     windowEnd: optString(window, "end", "BudgetStatus.window"),
@@ -2299,6 +2350,11 @@ export function parseBudgetStatus(data: unknown): BudgetStatus {
     thresholdEvents: budgetObjectList(obj, "threshold_events"),
     children: budgetObjectList(obj, "children"),
     topSpenders: budgetObjectList(obj, "top_spenders"),
+    licensedRosterId: optString(obj, "licensed_roster_id", "BudgetStatus"),
+    licensedSeatsTotal: optInt(obj, "licensed_seats_total", "BudgetStatus"),
+    zeroUsageSeatsTotal: optInt(obj, "zero_usage_seats_total", "BudgetStatus"),
+    zeroUsageSeatsTruncated: optBoolean(obj, "zero_usage_seats_truncated", "BudgetStatus") === true,
+    zeroUsageSeats: budgetObjectList(obj, "zero_usage_seats"),
     notes: stringList(obj, "notes", "BudgetStatus"),
     raw: obj,
   };

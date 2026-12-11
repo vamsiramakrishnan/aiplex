@@ -164,6 +164,119 @@ func TestRenderWithPolicyAllowedModels(t *testing.T) {
 	}
 }
 
+func TestRenderAntigravityDynamicVsStaticDiscovery(t *testing.T) {
+	// 1. Dynamic mode suppresses models.list for Antigravity & Antigravity ACP
+	//    while preserving gateway + defaultModelId and Branchyard allow=[...].
+	dynBundle, err := Render(Request{
+		AccessPointID:      "ide",
+		BaseURL:            "https://aiplex.example.com",
+		MDMTarget:          TargetFiles,
+		OS:                 OSMacOS,
+		Clients:            []string{ClientAntigravity, ClientAntigravityACP, ClientBranchyard},
+		DefaultModel:       "gemini-2.5-flash-lite",
+		AllowedModels:      []string{"gemini-2.5-flash", "gemini-2.5-pro"},
+		ModelDiscovery:     ModelDiscoveryDynamic,
+		PinnedClientModels: []string{"gemini-2.5-flash-lite"},
+	})
+	if err != nil {
+		t.Fatalf("Render dynamic failed: %v", err)
+	}
+	var checkedAgy, checkedACP, checkedBY bool
+	for _, a := range dynBundle.Artifacts {
+		switch a.Path {
+		case "managed/antigravity-admin-settings.json", "managed/antigravity-acp-admin-settings.json":
+			var cfg map[string]any
+			if err := json.Unmarshal([]byte(a.Content), &cfg); err != nil {
+				t.Fatal(err)
+			}
+			gw, _ := cfg["gateway"].(map[string]any)
+			if gw["enabled"] != true || gw["wireProtocol"] != "genai" {
+				t.Fatalf("%s missing gateway config: %s", a.Path, a.Content)
+			}
+			modelsCfg, _ := cfg["models"].(map[string]any)
+			if modelsCfg["defaultModelId"] != "gemini-2.5-flash-lite" {
+				t.Fatalf("%s expected defaultModelId, got %s", a.Path, a.Content)
+			}
+			if _, hasList := modelsCfg["list"]; hasList {
+				t.Fatalf("%s dynamic mode must omit models.list, got %s", a.Path, a.Content)
+			}
+			if a.Path == "managed/antigravity-admin-settings.json" {
+				checkedAgy = true
+			} else {
+				checkedACP = true
+			}
+		case "managed/branchyard-aiplex.toml":
+			checkedBY = true
+			if !strings.Contains(a.Content, `allow = ["gemini-2.5-flash", "gemini-2.5-pro"]`) {
+				t.Fatalf("branchyard config lost allowlist in dynamic mode:\n%s", a.Content)
+			}
+		}
+	}
+	if !checkedAgy || !checkedACP || !checkedBY {
+		t.Fatalf("missing artifacts: agy=%v acp=%v by=%v", checkedAgy, checkedACP, checkedBY)
+	}
+	joinedWarnings := strings.Join(dynBundle.Warnings, "\n")
+	if !strings.Contains(joinedWarnings, "Tier 1 vs. Tier 3") {
+		t.Fatalf("expected external Tier 1 vs Tier 3 precedence warning, got %v", dynBundle.Warnings)
+	}
+
+	// Dynamic mode without DefaultModel omits models block altogether.
+	noDef, err := Render(Request{
+		AccessPointID:  "ide",
+		BaseURL:        "https://aiplex.example.com",
+		MDMTarget:      TargetFiles,
+		OS:             OSLinux,
+		Clients:        []string{ClientAntigravity},
+		AllowedModels:  []string{"gemini-2.5-flash"},
+		ModelDiscovery: ModelDiscoveryDynamic,
+	})
+	if err != nil {
+		t.Fatalf("Render dynamic without default failed: %v", err)
+	}
+	for _, a := range noDef.Artifacts {
+		if a.Path == "managed/antigravity-admin-settings.json" {
+			var cfg map[string]any
+			if err := json.Unmarshal([]byte(a.Content), &cfg); err != nil {
+				t.Fatal(err)
+			}
+			if _, hasModels := cfg["models"]; hasModels {
+				t.Fatalf("dynamic mode without defaultModelId must omit models block, got %s", a.Content)
+			}
+		}
+	}
+
+	// 2. Static mode includes PinnedClientModels even if AllowedModels is empty.
+	staticPinned, err := Render(Request{
+		AccessPointID:      "ide",
+		BaseURL:            "https://aiplex.example.com",
+		MDMTarget:          TargetFiles,
+		OS:                 OSMacOS,
+		Clients:            []string{ClientAntigravity},
+		ModelDiscovery:     ModelDiscoveryStatic,
+		PinnedClientModels: []string{"gemini-2.5-flash-lite"},
+	})
+	if err != nil {
+		t.Fatalf("Render static with pinned failed: %v", err)
+	}
+	for _, a := range staticPinned.Artifacts {
+		if a.Path == "managed/antigravity-admin-settings.json" && !strings.Contains(a.Content, `"modelId": "gemini-2.5-flash-lite"`) {
+			t.Fatalf("expected pinned_client_models in static models.list, got %s", a.Content)
+		}
+	}
+
+	// 3. Invalid model_discovery fails closed.
+	if _, err := Render(Request{
+		AccessPointID:  "ide",
+		BaseURL:        "https://aiplex.example.com",
+		MDMTarget:      TargetFiles,
+		OS:             OSMacOS,
+		Clients:        []string{ClientAntigravity},
+		ModelDiscovery: "bogus",
+	}); err == nil {
+		t.Fatal("expected error for invalid model_discovery")
+	}
+}
+
 func TestMDMCanonicalCLIPathAndDefaultTokenProxyAddr(t *testing.T) {
 	if DefaultTokenProxyAddr != "127.0.0.1:8787" {
 		t.Fatalf("DefaultTokenProxyAddr = %q, want 127.0.0.1:8787", DefaultTokenProxyAddr)

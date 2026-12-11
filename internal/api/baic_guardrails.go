@@ -19,6 +19,11 @@ import (
 // a per_principal seat budget.
 const WarningCodeBAICSharedSAPerPrincipal = "BAIC_SHARED_SA_WITH_PER_PRINCIPAL_BUDGET"
 
+// WarningCodeBAICOverageBillingTierUnknown identifies a google-businessaicode
+// surface where overage or mixed billing prevents deterministic attribution to
+// included_pool vs paygo.
+const WarningCodeBAICOverageBillingTierUnknown = "BAIC_OVERAGE_BILLING_TIER_UNKNOWN"
+
 // OperatorWarning describes an actionable configuration guardrail warning for operators.
 type OperatorWarning struct {
 	Code        string `json:"code"`
@@ -447,7 +452,7 @@ func (h *ConnectedHandler) appendAccessPointOverviewGuardrailNotes(ctx context.C
 	if len(apSurfaces) == 0 {
 		return
 	}
-	warnings, err := h.businessAICodeSharedSAWarningsScoped(ctx, tenant, apSurfaces, &ap)
+	warnings, err := h.businessAICodeGuardrailWarningsScoped(ctx, tenant, apSurfaces, &ap)
 	if err != nil {
 		return
 	}
@@ -464,11 +469,89 @@ func (h *ConnectedHandler) appendQuotaPlanGuardrailWarnings(ctx context.Context,
 	if len(apSurfaces) == 0 {
 		return
 	}
-	warnings, err := h.businessAICodeSharedSAWarningsScoped(ctx, tenant, apSurfaces, &ap)
+	warnings, err := h.businessAICodeGuardrailWarningsScoped(ctx, tenant, apSurfaces, &ap)
 	if err != nil {
 		return
 	}
 	for _, w := range warnings {
 		plan.Warnings = appendUniqueNote(plan.Warnings, formatOperatorWarningNote(w))
 	}
+}
+
+func (h *ConnectedHandler) businessAICodeGuardrailWarnings(ctx context.Context, tenant string, filterSurfaces []string, extraBudgets ...budgets.Budget) ([]OperatorWarning, error) {
+	return h.businessAICodeGuardrailWarningsScoped(ctx, tenant, filterSurfaces, nil, extraBudgets...)
+}
+
+func (h *ConnectedHandler) businessAICodeGuardrailWarningsScoped(ctx context.Context, tenant string, filterSurfaces []string, targetAP *AccessPoint, extraBudgets ...budgets.Budget) ([]OperatorWarning, error) {
+	shared, err := h.businessAICodeSharedSAWarningsScoped(ctx, tenant, filterSurfaces, targetAP, extraBudgets...)
+	if err != nil {
+		return nil, err
+	}
+	overage, err := h.businessAICodeOverageWarnings(ctx, tenant, filterSurfaces)
+	if err != nil {
+		return nil, err
+	}
+	if len(overage) == 0 {
+		return shared, nil
+	}
+	out := make([]OperatorWarning, 0, len(shared)+len(overage))
+	out = append(out, shared...)
+	out = append(out, overage...)
+	return out, nil
+}
+
+func (h *ConnectedHandler) businessAICodeOverageWarnings(ctx context.Context, tenant string, filterSurfaces []string) ([]OperatorWarning, error) {
+	if h == nil || h.Store == nil || tenant == "" {
+		return nil, nil
+	}
+	records, err := h.Store.List(ctx, tenant, "model-surface")
+	if err != nil {
+		return nil, err
+	}
+	var want map[string]bool
+	if len(filterSurfaces) > 0 {
+		want = make(map[string]bool, len(filterSurfaces))
+		for _, id := range filterSurfaces {
+			want[id] = true
+		}
+	}
+	var out []OperatorWarning
+	for _, rec := range records {
+		if rec.TenantID != tenant || rec.Kind != "model-surface" {
+			continue
+		}
+		var conn ModelConnection
+		if json.Unmarshal(rec.Spec, &conn) != nil {
+			continue
+		}
+		if conn.Surface.ID == "" {
+			conn.Surface.ID = rec.ID
+		}
+		if !conn.Surface.IsBusinessAICode() {
+			continue
+		}
+		if want != nil && !want[conn.Surface.ID] {
+			continue
+		}
+		overage := conn.Surface.BusinessAICode != nil && (conn.Surface.BusinessAICode.AllowOverage || conn.Surface.BusinessAICode.BillingMode == modelapi.BusinessAICodeBillingModeMixed)
+		mixedFamilies := conn.Surface.HasMixedModelFamilies()
+		if !overage && !mixedFamilies {
+			continue
+		}
+		out = append(out, OperatorWarning{
+			Code:        WarningCodeBAICOverageBillingTierUnknown,
+			Severity:    "warning",
+			SurfaceID:   conn.Surface.ID,
+			IdentityRef: conn.IdentityRef,
+			Message: fmt.Sprintf(
+				"google-businessaicode surface %q may spill into pay-as-you-go billing or serves mixed model families; runtime billing_tier is recorded as %q.",
+				conn.Surface.ID, modelapi.BillingTierUnknown,
+			),
+			Remediation: "Separate included-pool Gemini and PAYG/3P models onto distinct surfaces without allow_overage to obtain deterministic billing_tier attribution.",
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].SurfaceID < out[j].SurfaceID
+	})
+	return out, nil
 }

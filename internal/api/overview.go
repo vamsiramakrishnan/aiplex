@@ -437,7 +437,7 @@ func (h *OverviewHandler) Diagnostics(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	warnings, err := h.Connected.businessAICodeSharedSAWarnings(r.Context(), tenant, nil)
+	warnings, err := h.Connected.businessAICodeGuardrailWarnings(r.Context(), tenant, nil)
 	if err != nil {
 		Error(w, r, http.StatusInternalServerError, "DIAGNOSTICS_FAILED", err.Error())
 		return

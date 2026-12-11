@@ -42,6 +42,8 @@ type mdmExportOpts struct {
 	defaultModel              string
 	group                     string
 	groupProvider             string
+	modelDiscovery            string
+	pinnedClientModels        []string
 	tokenAddr                 string
 	clients                   []string
 	previousBundle            string
@@ -87,6 +89,8 @@ func registerMDMExportFlags(cmd *cobra.Command, opts *mdmExportOpts) {
 	cmd.Flags().StringVar(&opts.flashLiteModel, "flash-lite-model", "", "Optional Flash Lite tier model ID")
 	cmd.Flags().StringVar(&opts.group, "group", "", "Project policy-allowed models for a verified caller group")
 	cmd.Flags().StringVar(&opts.groupProvider, "group-provider", "", groupProviderHelp)
+	cmd.Flags().StringVar(&opts.modelDiscovery, "model-discovery", "", "Antigravity model discovery mode: static (emit models.list) or dynamic (omit models.list for /v1beta/models discovery)")
+	cmd.Flags().StringSliceVar(&opts.pinnedClientModels, "pinned-client-model", nil, "Lightweight/fast-tier models pinned by the client that must remain permitted by access policy")
 	cmd.Flags().StringVar(&opts.tokenAddr, "token-proxy-addr", mdm.DefaultTokenProxyAddr, "Loopback listen address for aiplex auth token-proxy")
 	cmd.Flags().StringSliceVar(&opts.clients, "clients", nil, "Clients to include (claude-code,codex,gemini-cli,antigravity,antigravity-acp,antigravity-web,chrome-enterprise,edge-enterprise,branchyard)")
 	cmd.Flags().StringVar(&opts.previousBundle, "previous", "", "Previous enrollment.json to embed in installers and drift checks")
@@ -143,6 +147,8 @@ func runMDMExport(cmd *cobra.Command, opts mdmExportOpts) error {
 		Group:              strings.TrimSpace(opts.group),
 		GroupSource:        groupSource,
 		AllowedModels:      allowedModels,
+		ModelDiscovery:     strings.TrimSpace(opts.modelDiscovery),
+		PinnedClientModels: opts.pinnedClientModels,
 		TokenProxyAddr:     opts.tokenAddr,
 		BrowserPolicy:      buildMDMBrowserPolicy(cmd, opts),
 		Guardrails: mdm.Guardrails{
@@ -155,7 +161,7 @@ func runMDMExport(cmd *cobra.Command, opts mdmExportOpts) error {
 		},
 	})
 	if err != nil {
-		return usageError(err.Error(), "Check --target (jamf|kandji|intune|fleet|files), --os (macos|windows|linux), and --clients")
+		return usageError(err.Error(), "Check --target (jamf|kandji|intune|fleet|files), --os (macos|windows|linux), --clients, and --model-discovery (static|dynamic)")
 	}
 	bundle.Warnings = append(bundle.Warnings, policyWarnings...)
 	if opts.outDir != "" {
@@ -190,6 +196,12 @@ func resolveMDMGroupPolicy(cmd *cobra.Command, opts *mdmExportOpts) (allowedMode
 	agy := clientplex.ProjectAntigravityModels(*proj)
 	if opts.defaultModel != "" && !slices.Contains(agy.AllowedModels, opts.defaultModel) {
 		return nil, "", nil, "", usageError(fmt.Sprintf("--default-model %q is denied by access policy for group %q", opts.defaultModel, opts.group), "Pick an allowed model or omit --default-model")
+	}
+	if missing := clientplex.MissingPinnedModels(agy.AllowedModels, opts.pinnedClientModels); len(missing) > 0 {
+		return nil, "", nil, "", usageError(
+			fmt.Sprintf("--pinned-client-model %s is denied or missing by access policy for group %q", strings.Join(missing, ", "), opts.group),
+			"Permit pinned lightweight/fast-tier models in access policy so client background operations do not 403",
+		)
 	}
 	if opts.defaultModel == "" {
 		opts.defaultModel = agy.DefaultModel

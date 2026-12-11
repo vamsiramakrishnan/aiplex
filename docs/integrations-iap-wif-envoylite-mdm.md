@@ -112,8 +112,11 @@ aiplex mdm export \
   --access-point eng \
   --base-url https://aiplex.example.com \
   --clients claude-code,codex,gemini-cli,antigravity \
+  --model-discovery dynamic \
   --out-dir ./mdm-bundle
 ```
+
+For Antigravity clients (`antigravity` / `antigravity-acp`), `--model-discovery dynamic` omits static `models.list` from the rendered MDM settings (keeping `gateway` and optional `defaultModelId`) so Tier 3 runtime discovery via `/v1beta/models` stays authoritative, while `--model-discovery static` (or the default when static `AllowedModels` is configured without dynamic mode) emits `models.list`. Pinned client background/utility models (such as Flash-Lite tier models) are checked against every active caller ACL (`clientplex.MissingPinnedModels`) so background client calls do not fail with `403`.
 
 ---
 
@@ -128,7 +131,7 @@ aiplex mdm export \
   original method/path handling, credential/query isolation, request and buffered
   response denial, AP-only routing, exact health exceptions, and processor
   outage. The job retains the image identity and test log as an artifact.
-- **Not validated against live external services**: live Google Cloud IAP load balancer, live Jamf Pro / Kandji / Intune / FleetDM enrollment, live AWS/Azure/GCP WIF exchanges, or a production Envoy/processor deployment.
+- **Not validated against live external services**: live Google Cloud IAP load balancer, live Jamf Pro / Kandji / Intune / FleetDM enrollment, live AWS/Azure/GCP WIF exchanges, live Antigravity client Tier 1 vs. Tier 3 `/v1beta/models` precedence against an external desktop client build, or a production Envoy/processor deployment.
 
 Generated Envoy bootstraps are decoded and validated against official Envoy v3
 protobuf types in regression tests. This checks configuration structure and

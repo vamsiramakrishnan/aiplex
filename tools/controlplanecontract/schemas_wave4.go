@@ -19,6 +19,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/marketplace"
 	"github.com/vamsiramakrishnan/aiplex/pkg/mdm"
 	"github.com/vamsiramakrishnan/aiplex/pkg/pricecatalog"
+	"github.com/vamsiramakrishnan/aiplex/pkg/roster"
 	"github.com/vamsiramakrishnan/aiplex/pkg/tenants"
 	"github.com/vamsiramakrishnan/aiplex/pkg/toolauth"
 	"github.com/vamsiramakrishnan/aiplex/pkg/userfederation"
@@ -130,6 +131,13 @@ func registerGovernanceAndIdentityTypes(types map[string]reflect.Type) {
 	types["BudgetAdjustment"] = reflect.TypeFor[budgets.Adjustment]()
 	types["BudgetAdjustmentRecord"] = reflect.TypeFor[sdk.BudgetAdjustmentRecord]()
 	types["BudgetTopUpRequest"] = reflect.TypeFor[sdk.BudgetTopUpRequest]()
+	types["BulkBudgetAdjustmentsRequest"] = reflect.TypeFor[api.BulkBudgetAdjustmentsRequest]()
+	types["BulkBudgetAdjustmentsReceipt"] = reflect.TypeFor[api.BulkBudgetAdjustmentsReceipt]()
+	types["LicensedRosterSeat"] = reflect.TypeFor[roster.Seat]()
+	types["LicensedRosterList"] = reflect.TypeFor[api.LicensedRosterList]()
+	types["LicensedRosterSyncRequest"] = reflect.TypeFor[api.LicensedRosterSyncRequest]()
+	types["LicensedRosterSyncReceipt"] = reflect.TypeFor[api.LicensedRosterSyncReceipt]()
+	types["LicensedRosterDeleteReceipt"] = reflect.TypeFor[api.LicensedRosterDeleteReceipt]()
 	types["PriceCatalogEntry"] = reflect.TypeFor[pricecatalog.Entry]()
 	types["PriceCatalogSearchResponse"] = reflect.TypeFor[sdk.PriceCatalogSearchResponse]()
 	types["PriceCatalogImportRequest"] = reflect.TypeFor[sdk.PriceCatalogImportRequest]()
@@ -189,7 +197,6 @@ func addCompositeSchemas(schemas object) {
 		"required":   []string{"shared_agents"},
 		"properties": object{"shared_agents": array(ref("SharedAgent"))},
 	}
-	schemas["BudgetAdjustmentList"] = array(ref("BudgetAdjustmentRecord"))
 	schemas["OAuthProfileList"] = array(ref("OAuthProfileRecord"))
 	schemas["UserProviderViewList"] = array(ref("UserProviderView"))
 	schemas["BindingViewList"] = array(ref("BindingView"))

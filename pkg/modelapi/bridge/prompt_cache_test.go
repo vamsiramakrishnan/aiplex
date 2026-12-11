@@ -106,7 +106,7 @@ func assertEphemeralCacheControl(t *testing.T, cc any, loc string) {
 	}
 }
 
-func TestTranslateRequestWithOptionsDefaultOffPreservesByteForByte(t *testing.T) {
+func TestTranslateRequestWithOptionsOffSuppressesCacheControl(t *testing.T) {
 	genaiBody := []byte(`{
 		"systemInstruction": {"parts": [{"text": "You are concise."}]},
 		"contents": [{"role": "user", "parts": [{"text": "hello"}]}],
@@ -116,21 +116,27 @@ func TestTranslateRequestWithOptionsDefaultOffPreservesByteForByte(t *testing.T)
 	if err != nil {
 		t.Fatalf("TranslateRequest(GenAIToAnthropic) error = %v", err)
 	}
+	if baseStream {
+		t.Fatalf("expected non-streaming")
+	}
+	if !strings.Contains(string(baseGenAI), `"cache_control"`) {
+		t.Fatalf("expected default TranslateRequest to inject cache_control per WS3.1: %s", baseGenAI)
+	}
 	offGenAI, offStream, err := TranslateRequestWithOptions(GenAIToAnthropic, "claude-sonnet-4-5", false, genaiBody, TranslateOptions{
 		PromptCacheInjection: modelapi.PromptCacheInjectionOff,
 	})
 	if err != nil {
 		t.Fatalf("TranslateRequestWithOptions(off) error = %v", err)
 	}
-	if baseStream != offStream || !bytes.Equal(baseGenAI, offGenAI) {
-		t.Fatalf("GenAIToAnthropic off output differed:\nbase=%s\noff=%s", baseGenAI, offGenAI)
+	if baseStream != offStream || strings.Contains(string(offGenAI), `"cache_control"`) {
+		t.Fatalf("GenAIToAnthropic off should suppress cache_control: off=%s", offGenAI)
 	}
 	var gDoc map[string]any
 	if err := json.Unmarshal(offGenAI, &gDoc); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := gDoc["system"].(string); !ok {
-		t.Fatalf("expected string system when off, got %T", gDoc["system"])
+	if sysBlocks, ok := gDoc["system"].([]any); !ok || len(sysBlocks) != 1 {
+		t.Fatalf("expected structured system array when off per WS3.1, got %T (%#v)", gDoc["system"], gDoc["system"])
 	}
 
 	openaiBody := []byte(`{
@@ -140,18 +146,14 @@ func TestTranslateRequestWithOptionsDefaultOffPreservesByteForByte(t *testing.T)
 		],
 		"tools": [{"type": "function", "function": {"name": "ping", "description": "Ping", "parameters": {"type": "object"}}}]
 	}`)
-	baseOpenAI, _, err := TranslateRequest(OpenAIChatToAnthropic, "claude-sonnet-4-5", false, openaiBody)
-	if err != nil {
-		t.Fatalf("TranslateRequest(OpenAIChatToAnthropic) error = %v", err)
-	}
 	offOpenAI, _, err := TranslateRequestWithOptions(OpenAIChatToAnthropic, "claude-sonnet-4-5", false, openaiBody, TranslateOptions{
 		PromptCacheInjection: modelapi.PromptCacheInjectionOff,
 	})
 	if err != nil {
 		t.Fatalf("TranslateRequestWithOptions(OpenAIChatToAnthropic, off) error = %v", err)
 	}
-	if !bytes.Equal(baseOpenAI, offOpenAI) {
-		t.Fatalf("OpenAIChatToAnthropic off output differed:\nbase=%s\noff=%s", baseOpenAI, offOpenAI)
+	if strings.Contains(string(offOpenAI), `"cache_control"`) {
+		t.Fatalf("OpenAIChatToAnthropic off should suppress cache_control: %s", offOpenAI)
 	}
 }
 
@@ -200,10 +202,10 @@ func TestTranslateRequestGenAIToAnthropicAutoCacheInjection(t *testing.T) {
 	doc := assertValidAnthropicCacheRequest(t, out)
 
 	sysBlocks, ok := doc["system"].([]any)
-	if !ok || len(sysBlocks) != 1 {
-		t.Fatalf("expected converted system slice of len 1, got %#v", doc["system"])
+	if !ok || len(sysBlocks) != 2 {
+		t.Fatalf("expected converted system slice of len 2, got %#v", doc["system"])
 	}
-	assertEphemeralCacheControl(t, sysBlocks[0].(map[string]any)["cache_control"], "system[0]")
+	assertEphemeralCacheControl(t, sysBlocks[1].(map[string]any)["cache_control"], "system[1]")
 
 	tools := doc["tools"].([]any)
 	if len(tools) != 2 {
@@ -215,22 +217,23 @@ func TestTranslateRequestGenAIToAnthropicAutoCacheInjection(t *testing.T) {
 	assertEphemeralCacheControl(t, tools[1].(map[string]any)["cache_control"], "tools[1]")
 
 	msgs := doc["messages"].([]any)
-	lastBlocks := msgs[len(msgs)-1].(map[string]any)["content"].([]any)
-	var toolResultCached bool
-	for _, raw := range lastBlocks {
+	// Penultimate cacheable block sits on msgs[1] tool_use (skipping thinking block & trailing whitespace text block).
+	penultBlocks := msgs[1].(map[string]any)["content"].([]any)
+	var toolUseCached bool
+	for _, raw := range penultBlocks {
 		b := raw.(map[string]any)
-		if b["type"] == "tool_result" {
-			assertEphemeralCacheControl(t, b["cache_control"], "tool_result")
-			toolResultCached = true
+		if b["type"] == "tool_use" {
+			assertEphemeralCacheControl(t, b["cache_control"], "penultimate tool_use")
+			toolUseCached = true
 		}
-		if b["type"] == "text" {
+		if b["type"] == "thinking" {
 			if _, exists := b["cache_control"]; exists {
-				t.Fatalf("unexpected cache_control on whitespace text block")
+				t.Fatalf("unexpected cache_control on thinking block")
 			}
 		}
 	}
-	if !toolResultCached {
-		t.Fatalf("expected cache_control on latest tool_result block, got %#v", lastBlocks)
+	if !toolUseCached {
+		t.Fatalf("expected cache_control on penultimate tool_use block, got %#v", penultBlocks)
 	}
 }
 
@@ -257,20 +260,20 @@ func TestTranslateRequestOpenAIChatToAnthropicAutoCacheSkipsThinkingAndEmpty(t *
 	doc := assertValidAnthropicCacheRequest(t, out)
 
 	sysBlocks := doc["system"].([]any)
-	if len(sysBlocks) != 1 || !strings.Contains(sysBlocks[0].(map[string]any)["text"].(string), "Developer rules.") {
-		t.Fatalf("expected merged developer+system block, got %#v", sysBlocks)
+	if len(sysBlocks) != 2 || !strings.Contains(sysBlocks[0].(map[string]any)["text"].(string), "Developer rules.") {
+		t.Fatalf("expected developer+system structured blocks, got %#v", sysBlocks)
 	}
-	assertEphemeralCacheControl(t, sysBlocks[0].(map[string]any)["cache_control"], "merged system")
+	assertEphemeralCacheControl(t, sysBlocks[1].(map[string]any)["cache_control"], "system[1]")
 
 	tools := doc["tools"].([]any)
 	assertEphemeralCacheControl(t, tools[1].(map[string]any)["cache_control"], "last tool")
 
 	msgs := doc["messages"].([]any)
-	lastBlocks := msgs[len(msgs)-1].(map[string]any)["content"].([]any)
-	if lastBlocks[len(lastBlocks)-1].(map[string]any)["type"] != "text" {
-		t.Fatalf("expected trailing text block, got %#v", lastBlocks)
+	penultBlocks := msgs[0].(map[string]any)["content"].([]any)
+	if penultBlocks[0].(map[string]any)["type"] != "text" {
+		t.Fatalf("expected user text block, got %#v", penultBlocks)
 	}
-	assertEphemeralCacheControl(t, lastBlocks[len(lastBlocks)-1].(map[string]any)["cache_control"], "latest text")
+	assertEphemeralCacheControl(t, penultBlocks[0].(map[string]any)["cache_control"], "penultimate message block")
 }
 
 func TestInjectAnthropicPromptCacheSkipsThinkingAndEmptyTrailingBlocks(t *testing.T) {

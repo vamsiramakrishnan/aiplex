@@ -113,10 +113,10 @@ type AccessPointModel struct {
 	SurfaceRef   string                      `json:"surface_ref,omitempty"`
 	NativeModel  string                      `json:"native_model,omitempty"`
 	Bridge       string                      `json:"bridge,omitempty"`
+	Capabilities *modelapi.ModelCapabilities `json:"capabilities,omitempty"`
 	Backends     []routing.Backend           `json:"backends,omitempty"`
 	Routing      *routing.Routing            `json:"routing,omitempty"`
 	Cache        *routing.Cache              `json:"cache,omitempty"`
-	Capabilities *modelapi.ModelCapabilities `json:"capabilities,omitempty"`
 	// derived marks SurfaceRef/NativeModel filled from Backends[0] when the
 	// specification was decoded (see decodeAccessPoint); never serialized.
 	derived bool
@@ -344,6 +344,11 @@ func decodeAccessPoint(id string, raw []byte) (AccessPoint, error) {
 	for i := range ap.Models {
 		if ap.Models[i].Bridge != "" && !bridge.Supported(ap.Models[i].Bridge) {
 			return ap, withField(fmt.Sprintf("models/%d/bridge", i), fmt.Errorf("unsupported model bridge %q: allowed values are %s, %s, %s, %s", ap.Models[i].Bridge, bridge.GenAIToAnthropic, bridge.OpenAIChatToAnthropic, bridge.AnthropicToOpenAIChat, bridge.AnthropicToGenAI))
+		}
+		if ap.Models[i].Capabilities != nil {
+			if err := ap.Models[i].Capabilities.Validate(); err != nil {
+				return ap, withField(fmt.Sprintf("models/%d/capabilities", i), err)
+			}
 		}
 		// A backends list fills the single-backend fields with its first
 		// backend, so readers that describe one surface per model (connect,

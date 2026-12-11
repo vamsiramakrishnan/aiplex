@@ -408,12 +408,23 @@ class Cost:
     price_id: str | None = None
     #: Set when the cost was unknown at write time and priced afterwards.
     backfilled_at: str | None = None
+    #: Undiscounted gross minor units when a ContractDiscount applied.
+    gross_amount_minor: int | None = None
+    #: Undiscounted gross decimal amount when a ContractDiscount applied.
+    gross_amount: Decimal | None = None
+    #: Unrounded gross minor units fraction when a ContractDiscount rounded.
+    gross_exact: str | None = None
+    #: Applied contract discount in basis points (1..10000).
+    discount_basis_points: int | None = None
+    #: Identifier of the applied ContractDiscount rule.
+    discount_id: str | None = None
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
 
     @classmethod
     def from_wire(cls, data: Any) -> Cost:
         d = _expect_dict(data, "cost")
         basis, currency, amount_minor, scale, amount = _parse_cost_fields(d)
+        gross_minor, gross_amount, gross_exact = _parse_gross_fields(d, basis, scale, "cost")
         return cls(
             basis=basis,
             currency=currency,
@@ -423,8 +434,42 @@ class Cost:
             exact=_opt_str(d, "exact") if basis != "unknown" else None,
             price_id=_opt_str(d, "price_id") if basis != "unknown" else None,
             backfilled_at=_opt_str(d, "backfilled_at") if basis != "unknown" else None,
+            gross_amount_minor=gross_minor,
+            gross_amount=gross_amount,
+            gross_exact=gross_exact,
+            discount_basis_points=_opt_int(d, "discount_basis_points") if basis != "unknown" else None,
+            discount_id=_opt_str(d, "discount_id") if basis != "unknown" else None,
             raw=dict(d),
         )
+
+
+def _parse_gross_fields(
+    d: dict[str, Any], basis: str | None, scale: int | None, ctx: str
+) -> tuple[int | None, Decimal | None, str | None]:
+    if basis == "unknown":
+        return None, None, None
+    gross_minor: int | None = None
+    gross_amount: Decimal | None = None
+    gross_str = _opt_str(d, "gross_amount")
+    gross_dec_str = _opt_str(d, "gross_amount_decimal")
+    if gross_str is not None:
+        try:
+            gross_minor = int(gross_str, 10)
+        except ValueError as exc:
+            raise _decode_err(f"invalid {ctx} gross_amount '{gross_str}'") from exc
+    if gross_dec_str is not None:
+        try:
+            gross_amount = Decimal(gross_dec_str)
+        except InvalidOperation as exc:
+            raise _decode_err(f"invalid {ctx} gross_amount_decimal '{gross_dec_str}'") from exc
+    elif gross_str is not None and scale is not None:
+        try:
+            gross_amount = Decimal(gross_str).scaleb(-scale)
+        except InvalidOperation as exc:
+            raise _decode_err(f"invalid {ctx} gross_amount '{gross_str}'") from exc
+    if gross_amount is not None and not gross_amount.is_finite():
+        raise _decode_err(f"{ctx} gross_amount must be a finite decimal")
+    return gross_minor, gross_amount, _opt_str(d, "gross_exact")
 
 
 @dataclass(frozen=True)
@@ -438,12 +483,16 @@ class CostTotal:
     amount: Decimal | None = None
     records: int | None = None
     exact: str | None = None
+    gross_amount_minor: int | None = None
+    gross_amount: Decimal | None = None
+    gross_exact: str | None = None
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
 
     @classmethod
     def from_wire(cls, data: Any) -> CostTotal:
         d = _expect_dict(data, "cost_total")
         basis, currency, amount_minor, scale, amount = _parse_cost_fields(d)
+        gross_minor, gross_amount, gross_exact = _parse_gross_fields(d, basis, scale, "cost_total")
         return cls(
             currency=currency,
             basis=basis,
@@ -452,6 +501,9 @@ class CostTotal:
             amount=amount,
             records=_opt_int(d, "records"),
             exact=_opt_str(d, "exact") if basis != "unknown" else None,
+            gross_amount_minor=gross_minor,
+            gross_amount=gross_amount,
+            gross_exact=gross_exact,
             raw=dict(d),
         )
 

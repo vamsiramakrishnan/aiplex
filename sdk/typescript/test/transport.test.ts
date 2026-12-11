@@ -109,6 +109,8 @@ describe("shared HTTP and wire mechanisms", () => {
     const client = new AiplexClient({ baseUrl: "https://aiplex.invalid", token: "session", fetch: fetcher });
     expect(await client.listAccessPointsPage()).toEqual({ records: [], nextCursor: "opaque", scanned: 12 });
     expect(await client.listBudgetsPage(5, "opaque")).toEqual({ records: [], nextCursor: "opaque", scanned: 12 });
+    expect(await client.listBudgetAdjustmentsPage("seat", 5, "opaque")).toEqual({ records: [], nextCursor: "opaque", scanned: 12 });
+    expect(await client.listOverrideGroupAdjustmentsPage("grp", 5, "opaque")).toEqual({ records: [], nextCursor: "opaque", scanned: 12 });
     expect(new URL(fetcher.mock.calls[1]?.[0]).searchParams.get("cursor")).toBe("opaque");
   });
 

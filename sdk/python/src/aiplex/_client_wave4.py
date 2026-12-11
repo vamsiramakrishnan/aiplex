@@ -149,7 +149,7 @@ from ._models_trust import (
     WorkspaceSnapshot,
 )
 from .errors import AiplexError
-from .models import ToolAuth, ToolConnection, ToolConnectionChange, ToolPolicy, ToolSchemaPinPolicy
+from .models import ResourcePage, ToolAuth, ToolConnection, ToolConnectionChange, ToolPolicy, ToolSchemaPinPolicy
 
 _USE_DEFAULT_TIMEOUT = object()
 
@@ -1068,6 +1068,17 @@ class _ClientWave4Mixin:
         data = self._request("GET", f"{base}/adjustments", params=params)
         return [BudgetAdjustmentRecord.from_wire(x) for x in _expect_array_or_null(data, "adjustments")]
 
+    def _list_adjustments_page(
+        self, target_kind: str, target_id: str, limit: int = 100, cursor: str | None = None
+    ) -> ResourcePage[BudgetAdjustmentRecord]:
+        base = _budget_adjustment_base_path(target_kind, target_id)
+        _validate_usage_limit(limit)
+        params = {"limit": str(limit)}
+        if cursor is not None:
+            params["cursor"] = cursor
+        data = self._request("GET", f"{base}/adjustments", params=params)
+        return ResourcePage.from_wire(data, BudgetAdjustmentRecord.from_wire)
+
     def _get_adjustment(self, target_kind: str, target_id: str, scope_key: str) -> BudgetAdjustmentRecord:
         sk = _clean_required_param(scope_key, "scope_key")
         records = self._list_adjustments(target_kind, target_id, sk)
@@ -1166,6 +1177,12 @@ class _ClientWave4Mixin:
         """List adjustments for a budget, optionally filtered by ``scope_key``."""
         return self._list_adjustments("budget", budget_id, scope_key)
 
+    def list_budget_adjustments_page(
+        self, budget_id: str, limit: int = 100, cursor: str | None = None
+    ) -> ResourcePage[BudgetAdjustmentRecord]:
+        """Read one prefix-paginated adjustment page for a budget."""
+        return self._list_adjustments_page("budget", budget_id, limit, cursor)
+
     def get_budget_adjustment(self, budget_id: str, scope_key: str) -> BudgetAdjustmentRecord:
         """Fetch one budget adjustment record by ``scope_key``."""
         return self._get_adjustment("budget", budget_id, scope_key)
@@ -1208,6 +1225,12 @@ class _ClientWave4Mixin:
         """List adjustments for a budget override group."""
         return self._list_adjustments("override_group", group, scope_key)
 
+    def list_override_group_adjustments_page(
+        self, group: str, limit: int = 100, cursor: str | None = None
+    ) -> ResourcePage[BudgetAdjustmentRecord]:
+        """Read one prefix-paginated adjustment page for a budget override group."""
+        return self._list_adjustments_page("override_group", group, limit, cursor)
+
     def get_override_group_adjustment(self, group: str, scope_key: str) -> BudgetAdjustmentRecord:
         """Fetch one override-group adjustment record by ``scope_key``."""
         return self._get_adjustment("override_group", group, scope_key)
@@ -1243,6 +1266,48 @@ class _ClientWave4Mixin:
     ) -> VoidBudgetAdjustmentResult:
         """Void a single adjustment entry on an override group."""
         return self._void_adjustment_entry("override_group", group, scope_key, entry_id, revision)
+
+    def bulk_override_group_adjustments(self, group: str, request: dict[str, Any]) -> dict[str, Any]:
+        """Apply up to 25,000 adjustments on an override group in bounded chunks (admin only)."""
+        base = _budget_adjustment_base_path("override_group", group)
+        data = self._request("POST", f"{base}/adjustments:bulk", json_body=dict(request))
+        return _expect_dict(data, "bulk_budget_adjustments_receipt")
+
+    def list_licensed_roster(
+        self,
+        *,
+        roster_id: str | None = None,
+        limit: int | None = None,
+        cursor: str | None = None,
+    ) -> dict[str, Any]:
+        """List seats in an imported licensed roster using prefix-scoped pagination (admin only)."""
+        params: dict[str, str] = {}
+        cleaned_roster = _clean_optional_param(roster_id, "roster_id")
+        if cleaned_roster is not None:
+            params["roster_id"] = cleaned_roster
+        if limit is not None:
+            if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1 or limit > 1000:
+                raise ValueError("limit must be between 1 and 1000")
+            params["limit"] = str(limit)
+        cleaned_cursor = _clean_optional_param(cursor, "cursor")
+        if cleaned_cursor is not None:
+            params["cursor"] = cleaned_cursor
+        return _expect_dict(self._request("GET", "/api/v1/usage/licensed-roster", params=params), "licensed_roster_list")
+
+    def sync_licensed_roster(self, request: dict[str, Any]) -> dict[str, Any]:
+        """Import or reconcile up to 25,000 seats in a licensed roster (admin only)."""
+        return _expect_dict(
+            self._request("POST", "/api/v1/usage/licensed-roster:sync", json_body=dict(request)),
+            "licensed_roster_sync_receipt",
+        )
+
+    def delete_licensed_roster(self, roster_id: str) -> dict[str, Any]:
+        """Delete every seat in the named licensed roster idempotently (admin only)."""
+        quoted = _quote_segment(roster_id, "roster_id")
+        return _expect_dict(
+            self._request("DELETE", f"/api/v1/usage/licensed-roster/{quoted}"),
+            "licensed_roster_delete_receipt",
+        )
 
     # ---- Price Catalog & Usage Backfill ----
 

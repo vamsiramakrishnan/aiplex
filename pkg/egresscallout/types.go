@@ -264,6 +264,7 @@ type Reservation struct {
 	ClientID             string            `json:"client_id,omitempty"`
 	AccessPointID        string            `json:"access_point_id,omitempty"`
 	SurfaceID            string            `json:"surface_id,omitempty"`
+	BillingTier          string            `json:"billing_tier,omitempty"`
 	ProxyID              string            `json:"proxy_id"`
 	Target               ExtractedTarget   `json:"target"`
 	DestinationHost      string            `json:"destination_host"`

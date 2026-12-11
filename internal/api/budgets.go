@@ -20,6 +20,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/clientplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
+	"github.com/vamsiramakrishnan/aiplex/pkg/roster"
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 )
 
@@ -389,16 +390,26 @@ type BudgetWindowStatus struct {
 
 // BudgetStatus is the read model of a budget's counters. Members see the
 // top block only (spent, reserved, remaining); operators see all of it.
+// BudgetZeroUsageSeat identifies an active licensed-roster principal with no
+// ledger requests observed under the budget during the active window.
+type BudgetZeroUsageSeat struct {
+	PrincipalID string `json:"principal_id"`
+	DisplayName string `json:"display_name,omitempty"`
+	Email       string `json:"email,omitempty"`
+	Department  string `json:"department,omitempty"`
+	Tier        string `json:"tier,omitempty"`
+}
+
 type BudgetStatus struct {
 	ID          string               `json:"id"`
 	DisplayName string               `json:"display_name,omitempty"`
 	Parent      string               `json:"parent,omitempty"`
 	Unit        string               `json:"unit"`
 	Currency    string               `json:"currency,omitempty"`
-	Limit       string               `json:"limit"`
-	Spent       string               `json:"spent"`
-	Reserved    string               `json:"reserved"`
-	Remaining   string               `json:"remaining"`
+	Limit       string               `json:"limit,omitempty"`
+	Spent       string               `json:"spent,omitempty"`
+	Reserved    string               `json:"reserved,omitempty"`
+	Remaining   string               `json:"remaining,omitempty"`
 	OverLimit   bool                 `json:"over_limit,omitempty"`
 	Window      BudgetWindow         `json:"window"`
 	Windows     []BudgetWindowStatus `json:"windows,omitempty"`
@@ -410,15 +421,20 @@ type BudgetStatus struct {
 	IncludeAgentCalls bool `json:"include_agent_calls,omitempty"`
 	IncludeSkillCalls bool `json:"include_skill_calls,omitempty"`
 	// The fields below are operator-only.
-	OverrideGroup       string                 `json:"override_group,omitempty"`
-	Precedence          int                    `json:"precedence,omitempty"`
-	UnknownCostRequests *int64                 `json:"unknown_cost_requests,omitempty"`
-	OnUnknownCost       string                 `json:"on_unknown_cost,omitempty"`
-	Thresholds          []int                  `json:"thresholds,omitempty"`
-	ThresholdEvents     []BudgetThresholdEvent `json:"threshold_events,omitempty"`
-	Children            []BudgetChild          `json:"children,omitempty"`
-	TopSpenders         []BudgetSpender        `json:"top_spenders,omitempty"`
-	Notes               []string               `json:"notes,omitempty"`
+	OverrideGroup           string                 `json:"override_group,omitempty"`
+	Precedence              int                    `json:"precedence,omitempty"`
+	UnknownCostRequests     *int64                 `json:"unknown_cost_requests,omitempty"`
+	OnUnknownCost           string                 `json:"on_unknown_cost,omitempty"`
+	Thresholds              []int                  `json:"thresholds,omitempty"`
+	ThresholdEvents         []BudgetThresholdEvent `json:"threshold_events,omitempty"`
+	Children                []BudgetChild          `json:"children,omitempty"`
+	TopSpenders             []BudgetSpender        `json:"top_spenders,omitempty"`
+	LicensedRosterID        string                 `json:"licensed_roster_id,omitempty"`
+	LicensedSeatsTotal      *int                   `json:"licensed_seats_total,omitempty"`
+	ZeroUsageSeatsTotal     *int                   `json:"zero_usage_seats_total,omitempty"`
+	ZeroUsageSeatsTruncated bool                   `json:"zero_usage_seats_truncated,omitempty"`
+	ZeroUsageSeats          []BudgetZeroUsageSeat  `json:"zero_usage_seats,omitempty"`
+	Notes                   []string               `json:"notes,omitempty"`
 }
 
 // budgetCounters reads one shared budget's primary window counters in the current window.
@@ -527,11 +543,11 @@ func (h *ConnectedHandler) now() time.Time {
 	return time.Now().UTC()
 }
 
-func (h *ConnectedHandler) budgetStatusForModel(ctx context.Context, tenant string, tree *budgets.Tree, b budgets.Budget, scopeKey, model string, full, spenders bool) (BudgetStatus, error) {
+func (h *ConnectedHandler) budgetStatusForModelImpl(ctx context.Context, tenant string, tree *budgets.Tree, b budgets.Budget, scopeKey, model string, full, spenders bool) (BudgetStatus, quotaplex.Window, *usageledger.Summary, error) {
 	now := h.now()
 	bals, scale, err := h.budgetAllWindowCountersForModel(ctx, tenant, b, scopeKey, model, now)
 	if err != nil {
-		return BudgetStatus{}, err
+		return BudgetStatus{}, quotaplex.Window{}, nil, err
 	}
 	bal := bals[0]
 	unit := b.EffectiveUnit()
@@ -572,7 +588,7 @@ func (h *ConnectedHandler) budgetStatusForModel(ctx context.Context, tenant stri
 		}
 	}
 	if !full {
-		return st, nil
+		return st, bal.Window, nil, nil
 	}
 	st.OverrideGroup = b.OverrideGroup
 	st.Precedence = b.Precedence
@@ -633,14 +649,137 @@ func (h *ConnectedHandler) budgetStatusForModel(ctx context.Context, tenant stri
 	if b.EffectiveOnUnknownCost() == budgets.OnUnknownCostAllowAndFlag && unknown > 0 {
 		st.Notes = append(st.Notes, fmt.Sprintf("%d request(s) in this window could not be costed and are not in spent", unknown))
 	}
+	var fullSummary *usageledger.Summary
 	if spenders {
-		top, note := h.budgetSpenders(ctx, tenant, b, spendersWin)
+		top, summary, note := h.budgetWindowSummaryAndSpenders(ctx, tenant, b, spendersWin)
 		st.TopSpenders = top
+		fullSummary = summary
 		if note != "" {
 			st.Notes = append(st.Notes, note)
 		}
 	}
+	return st, spendersWin, fullSummary, nil
+}
+
+const maxBudgetZeroUsageSeatsReturned = 1000
+
+func (h *ConnectedHandler) budgetPartitionWindowForZeroSeats(tenant string, b budgets.Budget, now time.Time) (quotaplex.Window, quotaplex.Window, error) {
+	var scale uint8
+	if b.EffectiveUnit() == budgets.UnitCost {
+		if eng := h.budgetEngine(tenant); eng != nil {
+			var err error
+			scale, err = budgetDrawScale(b, eng.PolicyMeters())
+			if err != nil {
+				return quotaplex.Window{}, quotaplex.Window{}, err
+			}
+		} else {
+			scale = 6
+		}
+	}
+	draws, err := b.Draws(scale, "principal:probe")
+	if err != nil {
+		return quotaplex.Window{}, quotaplex.Window{}, err
+	}
+	primary, err := quotaplex.ResolveWindow(draws[0].Period, now)
+	if err != nil {
+		return quotaplex.Window{}, quotaplex.Window{}, err
+	}
+	wide := primary
+	for _, d := range draws[1:] {
+		w, err := quotaplex.ResolveWindow(d.Period, now)
+		if err != nil {
+			return quotaplex.Window{}, quotaplex.Window{}, err
+		}
+		if w.Start.Before(wide.Start) {
+			wide.Start = w.Start
+		}
+		if w.End.After(wide.End) {
+			wide.End = w.End
+		}
+	}
+	return primary, wide, nil
+}
+
+func (h *ConnectedHandler) budgetStatusPartitionedZeroSeats(ctx context.Context, tenant string, b budgets.Budget, rosterID string) (BudgetStatus, error) {
+	now := h.now()
+	primary, wide, err := h.budgetPartitionWindowForZeroSeats(tenant, b, now)
+	if err != nil {
+		return BudgetStatus{}, err
+	}
+	st := BudgetStatus{
+		ID:                b.ID,
+		DisplayName:       b.DisplayName,
+		Parent:            b.Parent,
+		Unit:              b.EffectiveUnit(),
+		Currency:          b.EffectiveCurrency(),
+		Window:            BudgetWindow{Start: primary.Start, End: primary.End},
+		Partition:         b.Partition,
+		IncludeToolCalls:  b.IncludeToolCalls,
+		IncludeAgentCalls: b.IncludeAgentCalls,
+		IncludeSkillCalls: b.IncludeSkillCalls,
+		OverrideGroup:     b.OverrideGroup,
+		Precedence:        b.Precedence,
+		Thresholds:        b.EffectiveThresholds(),
+		Notes:             []string{"partitioned budget counters omitted without ?scope_key=; reporting zero-usage licensed seats across the active window"},
+	}
+	top, summary, note := h.budgetWindowSummaryAndSpenders(ctx, tenant, b, wide)
+	st.TopSpenders = top
+	if note != "" {
+		st.Notes = append(st.Notes, note)
+	}
+	if err := h.applyBudgetZeroUsageSeats(ctx, tenant, &st, summary, rosterID, now); err != nil {
+		return BudgetStatus{}, err
+	}
 	return st, nil
+}
+
+func (h *ConnectedHandler) applyBudgetZeroUsageSeats(ctx context.Context, tenant string, st *BudgetStatus, summary *usageledger.Summary, rosterID string, now time.Time) error {
+	seats, err := roster.LoadActiveSeats(ctx, h.Store, tenant, rosterID, now)
+	if err != nil {
+		return err
+	}
+	st.LicensedRosterID = rosterID
+	totalSeats := len(seats)
+	st.LicensedSeatsTotal = &totalSeats
+	if h.Ledger == nil || h.Ledger.Store() == nil || summary == nil {
+		st.ZeroUsageSeatsTotal = nil
+		st.ZeroUsageSeats = nil
+		return nil
+	}
+	if summary.Truncated {
+		st.ZeroUsageSeatsTotal = nil
+		st.ZeroUsageSeats = nil
+		st.Notes = append(st.Notes, "usage summary was truncated; zero-usage licensed seats cannot be determined and were omitted")
+		return nil
+	}
+	used := make(map[string]struct{}, len(summary.Groups))
+	for _, g := range summary.Groups {
+		if pid := g.Key["principal_id"]; pid != "" {
+			used[pid] = struct{}{}
+		}
+	}
+	zero := make([]BudgetZeroUsageSeat, 0)
+	for _, seat := range seats {
+		if _, ok := used[seat.PrincipalID]; ok {
+			continue
+		}
+		zero = append(zero, BudgetZeroUsageSeat{
+			PrincipalID: seat.PrincipalID,
+			DisplayName: seat.DisplayName,
+			Email:       seat.Email,
+			Department:  seat.Department,
+			Tier:        seat.Tier,
+		})
+	}
+	zeroTotal := len(zero)
+	st.ZeroUsageSeatsTotal = &zeroTotal
+	if zeroTotal > maxBudgetZeroUsageSeatsReturned {
+		st.ZeroUsageSeatsTruncated = true
+		zero = zero[:maxBudgetZeroUsageSeatsReturned]
+		st.Notes = append(st.Notes, fmt.Sprintf("zero_usage_seats capped at %d of %d matching principals", maxBudgetZeroUsageSeatsReturned, zeroTotal))
+	}
+	st.ZeroUsageSeats = zero
+	return nil
 }
 
 // spenderTokenRank orders token spenders. The ledger's token counters overlap
@@ -659,12 +798,17 @@ func spenderTokenRank(tokens map[string]int64) int64 {
 // its current window. The ledger is a separate record from the budget's
 // counters; see docs/budgets.md for how the two relate.
 func (h *ConnectedHandler) budgetSpenders(ctx context.Context, tenant string, b budgets.Budget, w quotaplex.Window) ([]BudgetSpender, string) {
+	top, _, note := h.budgetWindowSummaryAndSpenders(ctx, tenant, b, w)
+	return top, note
+}
+
+func (h *ConnectedHandler) budgetWindowSummaryAndSpenders(ctx context.Context, tenant string, b budgets.Budget, w quotaplex.Window) ([]BudgetSpender, *usageledger.Summary, string) {
 	if h.Ledger == nil || h.Ledger.Store() == nil {
-		return nil, "top spenders need the usage ledger, which is not configured"
+		return nil, nil, "top spenders need the usage ledger, which is not configured"
 	}
 	summary, err := usageledger.Summarize(ctx, h.Ledger.Store(), tenant, usageledger.SummaryQuery{Filter: usageledger.Filter{BudgetID: b.ID, Since: w.Start, Until: w.End}, GroupBy: []string{"principal_id"}})
 	if err != nil {
-		return nil, "top spenders are unavailable: the usage ledger could not be read"
+		return nil, nil, "top spenders are unavailable: the usage ledger could not be read"
 	}
 	unit := b.EffectiveUnit()
 	currency := b.EffectiveCurrency()
@@ -692,7 +836,7 @@ func (h *ConnectedHandler) budgetSpenders(ctx context.Context, tenant string, b 
 		}
 		return newBigRank(fmt.Sprint(g.Requests), 0)
 	}
-	groups := summary.Groups
+	groups := append([]usageledger.SummaryGroup(nil), summary.Groups...)
 	sort.SliceStable(groups, func(i, j int) bool {
 		if unit == budgets.UnitCost {
 			si, ei := costRanks(groups[i])
@@ -721,7 +865,7 @@ func (h *ConnectedHandler) budgetSpenders(ctx context.Context, tenant string, b 
 	if summary.Truncated {
 		note = "top spenders cover the newest ledger records only"
 	}
-	return out, note
+	return out, &summary, note
 }
 
 // callerFacts returns the matching facts for the verified caller: one set
@@ -804,6 +948,34 @@ func (h *ConnectedHandler) callerFacts(ctx context.Context, tenant string, ident
 	return out, nil
 }
 
+func parseBudgetZeroUsageQuery(w http.ResponseWriter, r *http.Request) (bool, string, bool) {
+	var include bool
+	switch r.URL.Query().Get("include_zero_usage_seats") {
+	case "", "false":
+	case "true":
+		include = true
+	default:
+		Error(w, r, http.StatusBadRequest, "INVALID_SPEC", "include_zero_usage_seats must be true or false")
+		return false, "", false
+	}
+	rosterID := strings.TrimSpace(r.URL.Query().Get("roster_id"))
+	if rosterID != "" && !include {
+		Error(w, r, http.StatusBadRequest, "INVALID_SPEC", "roster_id applies only when include_zero_usage_seats=true")
+		return false, "", false
+	}
+	if !include {
+		return false, "", true
+	}
+	if rosterID == "" {
+		rosterID = roster.DefaultRosterID
+	}
+	if !roster.ValidRosterID(rosterID) {
+		Error(w, r, http.StatusBadRequest, "INVALID_SPEC", "roster_id must match [A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+		return false, "", false
+	}
+	return true, rosterID, true
+}
+
 func (h *ConnectedHandler) budgetStatusHandler(w http.ResponseWriter, r *http.Request) {
 	tenant, ok := h.tenant(w, r)
 	if !ok {
@@ -820,6 +992,14 @@ func (h *ConnectedHandler) budgetStatusHandler(w http.ResponseWriter, r *http.Re
 		Error(w, r, http.StatusForbidden, "FORBIDDEN", "inspecting another subject's partition requires the admin or deployer role")
 		return
 	}
+	includeZeroSeats, rosterID, ok := parseBudgetZeroUsageQuery(w, r)
+	if !ok {
+		return
+	}
+	if includeZeroSeats && !h.isAdmin(r) {
+		Error(w, r, http.StatusForbidden, "FORBIDDEN", "zero-usage licensed seat reporting requires the admin role")
+		return
+	}
 	model, ok := parseBudgetStatusModelQuery(w, r)
 	if !ok {
 		return
@@ -832,14 +1012,29 @@ func (h *ConnectedHandler) budgetStatusHandler(w http.ResponseWriter, r *http.Re
 	if !operator && !h.verifyBudgetStatusMember(w, r, tenant, tree, id, identity) {
 		return
 	}
+	if includeZeroSeats && b.IsPartitioned() && b.EffectivePartition() == budgets.PartitionPerPrincipal && requestedScope == "" {
+		st, err := h.budgetStatusPartitionedZeroSeats(r.Context(), tenant, b, rosterID)
+		if err != nil {
+			Error(w, r, http.StatusServiceUnavailable, "BUDGET_STATUS_UNAVAILABLE", "budget status or licensed roster is unavailable")
+			return
+		}
+		JSON(w, http.StatusOK, st)
+		return
+	}
 	scopeKey, ok := resolveBudgetStatusScopeKey(w, r, b, identity, requestedScope)
 	if !ok {
 		return
 	}
-	st, err := h.budgetStatusForModel(r.Context(), tenant, tree, b, scopeKey, model, operator, operator && h.isAdmin(r))
+	st, _, summary, err := h.budgetStatusForModelImpl(r.Context(), tenant, tree, b, scopeKey, model, operator, operator && h.isAdmin(r))
 	if err != nil {
 		Error(w, r, http.StatusServiceUnavailable, "BUDGET_STATUS_UNAVAILABLE", "budget counters are unavailable")
 		return
+	}
+	if includeZeroSeats {
+		if err := h.applyBudgetZeroUsageSeats(r.Context(), tenant, &st, summary, rosterID, h.now()); err != nil {
+			Error(w, r, http.StatusServiceUnavailable, "ROSTER_UNAVAILABLE", "licensed roster storage is unavailable")
+			return
+		}
 	}
 	if operator && !h.isAdmin(r) {
 		st.Notes = append(st.Notes, "top spenders are usage data and require the admin role")

@@ -84,6 +84,16 @@ type PriceSource struct {
 	SourceURL   string `json:"source_url,omitempty"`
 }
 
+// ContractDiscount represents an effective-dated percentage discount applied
+// to a tenant model price on [EffectiveFrom, EffectiveUntil).
+type ContractDiscount struct {
+	ID                 string     `json:"id"`
+	PercentBasisPoints int64      `json:"percent_basis_points"`
+	EffectiveFrom      time.Time  `json:"effective_from"`
+	EffectiveUntil     *time.Time `json:"effective_until,omitempty"`
+	Note               string     `json:"note,omitempty"`
+}
+
 // Price is the spec of a model-price resource.
 type Price struct {
 	ID             string              `json:"id"`
@@ -107,6 +117,8 @@ type Price struct {
 	ServiceTier string `json:"service_tier,omitempty"`
 	// Tiers are context-length overrides of Meters (see PriceTier).
 	Tiers []PriceTier `json:"tiers,omitempty"`
+	// Discounts are effective-dated tenant contract discounts on this price.
+	Discounts []ContractDiscount `json:"discounts,omitempty"`
 	// Source is optional provenance for imported prices.
 	Source *PriceSource `json:"source,omitempty"`
 }
@@ -135,7 +147,7 @@ func (p Price) Validate() error {
 	if p.EffectiveFrom != nil && p.EffectiveUntil != nil && !p.EffectiveUntil.After(*p.EffectiveFrom) {
 		return invalid("effective_until must be after effective_from")
 	}
-	return nil
+	return validateContractDiscounts(p.Discounts)
 }
 
 func (p Price) validateMetadata() error {
@@ -170,6 +182,59 @@ func (p Price) validateTiers() error {
 				return invalid("a price tier must price exactly the meters of the base price")
 			}
 		}
+	}
+	return nil
+}
+
+func validateContractDiscounts(discounts []ContractDiscount) error {
+	if len(discounts) > 64 {
+		return invalid("price takes at most 64 contract discounts")
+	}
+	seenIDs := map[string]bool{}
+	for i, d := range discounts {
+		if !validText(d.ID, true) || seenIDs[d.ID] {
+			return invalid("contract discount id must be unique bounded printable text")
+		}
+		seenIDs[d.ID] = true
+		if d.PercentBasisPoints < 1 || d.PercentBasisPoints > 10000 {
+			return invalid("contract discount percent_basis_points must be between 1 and 10000")
+		}
+		if d.EffectiveFrom.IsZero() {
+			return invalid("contract discount effective_from is required")
+		}
+		if d.EffectiveUntil != nil && !d.EffectiveUntil.After(d.EffectiveFrom) {
+			return invalid("contract discount effective_until must be after effective_from")
+		}
+		if !validText(d.Note, false) {
+			return invalid("contract discount note is not bounded printable text")
+		}
+		for j := 0; j < i; j++ {
+			prev := discounts[j]
+			overlaps := (d.EffectiveUntil == nil || prev.EffectiveFrom.Before(*d.EffectiveUntil)) &&
+				(prev.EffectiveUntil == nil || d.EffectiveFrom.Before(*prev.EffectiveUntil))
+			if overlaps {
+				return invalid("contract discount windows %q and %q overlap", prev.ID, d.ID)
+			}
+		}
+	}
+	return nil
+}
+
+func activeContractDiscount(discounts []ContractDiscount, at time.Time) *ContractDiscount {
+	if len(discounts) == 0 || at.IsZero() {
+		return nil
+	}
+	atUTC := at.UTC()
+	for _, d := range discounts {
+		from := d.EffectiveFrom.UTC()
+		if atUTC.Before(from) {
+			continue
+		}
+		if d.EffectiveUntil != nil && !atUTC.Before(d.EffectiveUntil.UTC()) {
+			continue
+		}
+		out := d
+		return &out
 	}
 	return nil
 }
@@ -359,13 +424,46 @@ func roundedCostFromRat(p Price, total *big.Rat) Cost {
 	return cost
 }
 
-// EstimateWith prices a record with one chosen price.
+// EstimateWith prices a record with one chosen price, applying any
+// effective-dated ContractDiscount configured on the price.
 func EstimateWith(p Price, r Record) Cost {
 	total, ok := estimateExactRat(p, r)
 	if !ok {
 		return UnknownCost()
 	}
+	if disc := activeContractDiscount(p.Discounts, r.StartedAt); disc != nil {
+		return applyDiscountToRat(p, total, *disc)
+	}
 	return roundedCostFromRat(p, total)
+}
+
+func applyDiscountToRat(p Price, total *big.Rat, disc ContractDiscount) Cost {
+	whole, remainder := new(big.Int), new(big.Int)
+	whole.QuoRem(total.Num(), total.Denom(), remainder)
+	cost := Cost{
+		Basis:               BasisEstimated,
+		Currency:            p.Currency,
+		Scale:               p.Scale,
+		PriceID:             p.ID,
+		DiscountBasisPoints: disc.PercentBasisPoints,
+		DiscountID:          disc.ID,
+	}
+	grossWhole := new(big.Int).Set(whole)
+	if remainder.Sign() > 0 {
+		grossWhole.Add(grossWhole, big.NewInt(1))
+		cost.GrossExact = total.String()
+	}
+	cost.GrossAmount = grossWhole.String()
+	factor := new(big.Rat).SetFrac(big.NewInt(10000-disc.PercentBasisPoints), big.NewInt(10000))
+	netTotal := new(big.Rat).Mul(total, factor)
+	whole, remainder = new(big.Int), new(big.Int)
+	whole.QuoRem(netTotal.Num(), netTotal.Denom(), remainder)
+	if remainder.Sign() > 0 {
+		whole.Add(whole, big.NewInt(1))
+		cost.Exact = netTotal.String()
+	}
+	cost.Amount = whole.String()
+	return cost
 }
 
 func estimateExactRat(p Price, r Record) (*big.Rat, bool) {

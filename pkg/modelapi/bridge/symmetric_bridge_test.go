@@ -266,7 +266,12 @@ func TestAnthropicToOpenAIChatRequestTranslationAndSecurity(t *testing.T) {
 		`{"max_tokens":32,"messages":[{"role":"assistant","content":"hi"}]}`,
 		`{"max_tokens":32,"messages":[{"role":"system","content":"hi"}]}`,
 		`{"max_tokens":32,"messages":[{"role":"user","content":"hi"}],"top_k":10}`,
-		`{"max_tokens":32,"messages":[{"role":"user","content":"hi"}],"cache_control":{"type":"ephemeral"}}`,
+		`{"max_tokens":32,"messages":[{"role":"user","content":"hi"}],"cache_control":{"type":"persistent"}}`,
+		`{"max_tokens":32,"messages":[{"role":"user","content":"hi"}],"cache_control":{"type":"ephemeral","ttl":"2h"}}`,
+		`{"max_tokens":32,"system":[{"type":"text","text":"sys","cache_control":{"type":"persistent"}}],"messages":[{"role":"user","content":"hi"}]}`,
+		`{"max_tokens":32,"messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"t","signature":"s","cache_control":{"type":"ephemeral"}},{"type":"text","text":"ok"}]},{"role":"user","content":"hi"}]}`,
+		`{"max_tokens":32,"messages":[{"role":"assistant","content":[{"type":"redacted_thinking","data":"enc","cache_control":{"type":"ephemeral"}},{"type":"text","text":"ok"}]},{"role":"user","content":"hi"}]}`,
+		`{"max_tokens":32,"messages":[{"role":"assistant","content":[{"type":"redacted_thinking","data":"enc"}]}]}`,
 		`{"max_tokens":32,"messages":[{"role":"user","content":"hi"}],"unknown_field":true}`,
 		`{"max_tokens":32,"messages":[{"role":"user","content":"hi"}],"Max_Tokens":64}`,
 		`{"max_tokens":32,"messages":[{"role":"user","content":"hi"}],"thinking":null}`,
@@ -298,6 +303,32 @@ func TestAnthropicToOpenAIChatRequestTranslationAndSecurity(t *testing.T) {
 	}
 	if _, _, err := bridge.TranslateRequest(bridge.AnthropicToOpenAIChat, "gpt-5", true, []byte(`{"max_tokens":16,"stream":false,"messages":[{"role":"user","content":"hi"}]}`)); err == nil {
 		t.Fatal("expected conflicting stream flags to fail closed")
+	}
+
+	validCached := `{
+		"max_tokens": 64,
+		"cache_control": {"type": "ephemeral", "ttl": "1h"},
+		"system": [{"type": "text", "text": "Be precise.", "cache_control": {"type": "ephemeral"}}],
+		"tools": [{"name": "lookup", "input_schema": {"type": "object", "properties": {"q": {"type": "string"}}}, "cache_control": {"type": "ephemeral"}}],
+		"messages": [
+			{"role": "user", "content": [{"type": "text", "text": "find a", "cache_control": {"type": "ephemeral"}}]},
+			{"role": "assistant", "content": [
+				{"type": "redacted_thinking", "data": "encrypted_blob"},
+				{"type": "tool_use", "id": "call_1", "name": "lookup", "input": {"q": "a"}, "cache_control": {"type": "ephemeral"}}
+			]},
+			{"role": "user", "content": [
+				{"type": "tool_result", "tool_use_id": "call_1", "cache_control": {"type": "ephemeral"}, "content": [{"type": "text", "text": "done", "cache_control": {"type": "ephemeral"}}]}
+			]}
+		]
+	}`
+	for _, brName := range []string{bridge.AnthropicToOpenAIChat, bridge.AnthropicToGenAI} {
+		outCached, _, err := bridge.TranslateRequest(brName, "target-m", false, []byte(validCached))
+		if err != nil {
+			t.Fatalf("%s failed on valid cached Anthropic SDK payload: %v", brName, err)
+		}
+		if strings.Contains(string(outCached), "cache_control") {
+			t.Fatalf("%s leaked cache_control into target wire output: %s", brName, outCached)
+		}
 	}
 }
 

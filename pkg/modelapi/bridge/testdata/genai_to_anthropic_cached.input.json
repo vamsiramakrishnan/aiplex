@@ -1,0 +1,60 @@
+{
+  "systemInstruction": {
+    "role": "system",
+    "parts": [
+      {"text": "You are an architecture reviewer."},
+      {"text": "Follow workspace rules. <system-reminder>turn=42</system-reminder>"}
+    ]
+  },
+  "tools": [
+    {
+      "functionDeclarations": [
+        {
+          "name": "lookup",
+          "description": "Lookup symbol",
+          "parameters": {"type": "OBJECT", "properties": {"id": {"type": "STRING"}}, "required": ["id"]}
+        },
+        {
+          "name": "weather",
+          "description": "Check weather",
+          "parameters": {"type": "OBJECT", "properties": {"city": {"type": "STRING"}}, "required": ["city"]}
+        }
+      ]
+    }
+  ],
+  "contents": [
+    {
+      "role": "user",
+      "parts": [{"text": "Inspect alpha"}]
+    },
+    {
+      "role": "model",
+      "parts": [
+        {"thought": true, "text": "Plan step", "thoughtSignature": "sig-thought"},
+        {"functionCall": {"name": "lookup", "args": {"id": "alpha"}}}
+      ]
+    },
+    {
+      "role": "user",
+      "parts": [
+        {"functionResponse": {"name": "lookup", "response": {"result": "found"}}}
+      ]
+    },
+    {
+      "role": "model",
+      "parts": [
+        {"thought": true, "text": "Another thought", "thoughtSignature": "sig-2"},
+        {"text": "Alpha is ready."}
+      ]
+    },
+    {
+      "role": "user",
+      "parts": [
+        {"text": "Transient reminder: summarize now"}
+      ]
+    }
+  ],
+  "generationConfig": {
+    "maxOutputTokens": 1024
+  }
+}
