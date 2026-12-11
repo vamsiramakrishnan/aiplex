@@ -1,9 +1,9 @@
 import type { ReactNode, TdHTMLAttributes, ThHTMLAttributes } from 'react'
 
-export function Table({ children, caption, className }: { children: ReactNode; caption?: string; className?: string }) {
+export function Table({ children, caption, className, compact = false }: { children: ReactNode; caption?: string; className?: string; compact?: boolean }) {
   return (
     <div className={'overflow-x-auto rounded-md border border-line ' + (className ?? '')}>
-      <table className="w-full border-collapse text-sm [&_tbody_tr:last-child>*]:border-b-0">
+      <table className={'w-full border-collapse text-sm [&_tbody_tr:last-child>*]:border-b-0' + (compact ? ' [&_th]:px-2 [&_td]:px-2' : '')}>
         {caption && <caption className="sr-only">{caption}</caption>}
         {children}
       </table>
@@ -15,10 +15,10 @@ export function Table({ children, caption, className }: { children: ReactNode; c
  * A column header, or with `rowHeader` the header cell of a row (scope="row"). A row header names its row, so it
  * reads like the cells beside it (text-sm, normal weight, text-fg, baseline-aligned), not like a column header.
  */
-export function Th({ children, align, rowHeader, className, ...rest }: ThHTMLAttributes<HTMLTableCellElement> & { align?: 'left' | 'right'; rowHeader?: boolean }) {
+export function Th({ children, align, rowHeader, wrap, className, ...rest }: ThHTMLAttributes<HTMLTableCellElement> & { align?: 'left' | 'right'; rowHeader?: boolean; wrap?: boolean }) {
   const look = rowHeader ? 'align-baseline bg-canvas text-sm font-normal text-fg ' : 'bg-surface text-xs font-medium text-muted '
   return (
-    <th scope={rowHeader ? 'row' : 'col'} {...rest} className={'border-b border-line px-3 py-2 ' + look + (align === 'right' ? 'text-right' : 'text-left') + (className ? ' ' + className : '')}>
+    <th scope={rowHeader ? 'row' : 'col'} {...rest} className={'border-b border-line px-3 py-2 ' + look + (wrap ? '[overflow-wrap:anywhere] ' : '') + (align === 'right' ? 'text-right' : 'text-left') + (className ? ' ' + className : '')}>
       {children}
     </th>
   )

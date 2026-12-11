@@ -102,6 +102,9 @@ await section('usage', async () => {
   const { page } = s
   await page.goto(base + '/usage')
   await settle(page)
+  const breakdown = page.getByRole('table', { name: 'Usage breakdown' })
+  const widths = await breakdown.evaluate(t => ({ content: t.scrollWidth, available: t.parentElement.clientWidth }))
+  report.ok('usage breakdown fits the desktop viewport without scrolling', widths.content <= widths.available + 1, JSON.stringify(widths))
   const rows = async () => page.getByRole('region', { name: 'Requests', exact: true }).locator('tbody tr').evaluateAll((trs) => trs.map((tr) => [tr.querySelector('button')?.getAttribute('aria-label') ?? '', ...[...tr.querySelectorAll('th,td')].slice(1).map((c) => c.textContent.trim())]))
   const filters = page.getByRole('form', { name: 'Usage filters' })
   const fld = (name) => filters.getByLabel(name, { exact: true })

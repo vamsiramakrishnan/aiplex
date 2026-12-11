@@ -99,6 +99,20 @@ describe('Usage summary', () => {
     expect(m2).toHaveTextContent('usage: 10cost: 10')
   })
 
+  it('keeps exact contracted amounts, missing values and each cost basis in the compact breakdown', async () => {
+    const group = { ...summary.groups[0], gross_cost_usd: '2.500000', unknown_net_cost_records: 1 }
+    routes['GET /api/v1/usage/summary'] = () => ({ body: { ...summary, groups: [group] } })
+    show()
+    const table = await screen.findByRole('table', { name: 'Usage breakdown' })
+    expect(within(table).getByRole('columnheader', { name: 'Gross / net USD' })).toBeInTheDocument()
+    const row = rowOf(table, 'm1')
+    expect(row).toHaveTextContent('USD 0.001135 estimated')
+    expect(row).toHaveTextContent('USD 2.50 settled')
+    expect(within(row).getByText('Gross 2.500000')).toBeInTheDocument()
+    expect(within(row).getByText('Net unknown')).toBeInTheDocument()
+    expect(within(row).getByText('1 unknown')).toBeInTheDocument()
+  })
+
   it('sorts by each measure and keeps unknown last in both directions', async () => {
     show()
     const table = await screen.findByRole('table', { name: 'Usage breakdown' })
