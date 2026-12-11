@@ -7616,6 +7616,9 @@
               "minutes": {
                 "type": "integer"
               },
+              "anchor": {
+                "type": "string"
+              },
               "day_of_month": {
                 "type": "integer"
               },
@@ -7681,6 +7684,9 @@
                     },
                     "minutes": {
                       "type": "integer"
+                    },
+                    "anchor": {
+                      "type": "string"
                     },
                     "day_of_month": {
                       "type": "integer"
@@ -7788,7 +7794,25 @@
                   "type": "string"
                 }
               },
+              "surfaces": {
+                "type": [
+                  "null",
+                  "array"
+                ],
+                "items": {
+                  "type": "string"
+                }
+              },
               "models": {
+                "type": [
+                  "null",
+                  "array"
+                ],
+                "items": {
+                  "type": "string"
+                }
+              },
+              "model_prefixes": {
                 "type": [
                   "null",
                   "array"
@@ -8110,6 +8134,9 @@
           "project": {
             "type": "string"
           },
+          "surface": {
+            "type": "string"
+          },
           "draws": {
             "type": [
               "null",
@@ -8168,6 +8195,9 @@
                     },
                     "minutes": {
                       "type": "integer"
+                    },
+                    "anchor": {
+                      "type": "string"
                     },
                     "day_of_month": {
                       "type": "integer"
@@ -8235,6 +8265,9 @@
                           "minutes": {
                             "type": "integer"
                           },
+                          "anchor": {
+                            "type": "string"
+                          },
                           "day_of_month": {
                             "type": "integer"
                           },
@@ -8262,10 +8295,61 @@
                     "additionalProperties": false
                   }
                 },
+                "window_start": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "window_end": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "resolved_windows": {
+                  "type": [
+                    "null",
+                    "array"
+                  ],
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "window_id": {
+                        "type": "string"
+                      },
+                      "window_start": {
+                        "type": "string"
+                      },
+                      "window_end": {
+                        "type": "string"
+                      },
+                      "unit": {
+                        "type": "string"
+                      },
+                      "currency": {
+                        "type": "string"
+                      },
+                      "limit": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "window_start",
+                      "window_end",
+                      "unit",
+                      "limit"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
                 "partition": {
                   "type": "string"
                 },
                 "override_group": {
+                  "type": "string"
+                },
+                "counter_scope": {
                   "type": "string"
                 },
                 "precedence": {
@@ -8312,6 +8396,191 @@
               "required": [
                 "id",
                 "reason"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "superseded": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "display_name": {
+                  "type": "string"
+                },
+                "override_group": {
+                  "type": "string"
+                },
+                "precedence": {
+                  "type": "integer"
+                },
+                "winner_id": {
+                  "type": "string"
+                },
+                "winner_precedence": {
+                  "type": "integer"
+                },
+                "reasons": {
+                  "type": [
+                    "null",
+                    "array"
+                  ],
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "id",
+                "override_group",
+                "precedence",
+                "winner_id",
+                "winner_precedence"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "override_groups": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "override_group": {
+                  "type": "string"
+                },
+                "winner_id": {
+                  "type": "string"
+                },
+                "winner_precedence": {
+                  "type": "integer"
+                },
+                "superseded": {
+                  "type": [
+                    "null",
+                    "array"
+                  ],
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "display_name": {
+                        "type": "string"
+                      },
+                      "override_group": {
+                        "type": "string"
+                      },
+                      "precedence": {
+                        "type": "integer"
+                      },
+                      "winner_id": {
+                        "type": "string"
+                      },
+                      "winner_precedence": {
+                        "type": "integer"
+                      },
+                      "reasons": {
+                        "type": [
+                          "null",
+                          "array"
+                        ],
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "override_group",
+                      "precedence",
+                      "winner_id",
+                      "winner_precedence"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "conflict": {
+                  "type": [
+                    "null",
+                    "object"
+                  ],
+                  "properties": {
+                    "override_group": {
+                      "type": "string"
+                    },
+                    "precedence": {
+                      "type": "integer"
+                    },
+                    "budget_ids": {
+                      "type": [
+                        "null",
+                        "array"
+                      ],
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "override_group",
+                    "precedence",
+                    "budget_ids",
+                    "message"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "override_group"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "conflicts": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "override_group": {
+                  "type": "string"
+                },
+                "precedence": {
+                  "type": "integer"
+                },
+                "budget_ids": {
+                  "type": [
+                    "null",
+                    "array"
+                  ],
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "override_group",
+                "precedence",
+                "budget_ids",
+                "message"
               ],
               "additionalProperties": false
             }
@@ -8428,6 +8697,9 @@
           "provider": {
             "type": "string"
           },
+          "surface": {
+            "type": "string"
+          },
           "model": {
             "type": "string"
           },
@@ -8482,6 +8754,9 @@
                   },
                   "minutes": {
                     "type": "integer"
+                  },
+                  "anchor": {
+                    "type": "string"
                   },
                   "day_of_month": {
                     "type": "integer"
@@ -8548,6 +8823,9 @@
                         },
                         "minutes": {
                           "type": "integer"
+                        },
+                        "anchor": {
+                          "type": "string"
                         },
                         "day_of_month": {
                           "type": "integer"
@@ -8655,7 +8933,25 @@
                       "type": "string"
                     }
                   },
+                  "surfaces": {
+                    "type": [
+                      "null",
+                      "array"
+                    ],
+                    "items": {
+                      "type": "string"
+                    }
+                  },
                   "models": {
+                    "type": [
+                      "null",
+                      "array"
+                    ],
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "model_prefixes": {
                     "type": [
                       "null",
                       "array"
@@ -8779,6 +9075,9 @@
                   "minutes": {
                     "type": "integer"
                   },
+                  "anchor": {
+                    "type": "string"
+                  },
                   "day_of_month": {
                     "type": "integer"
                   },
@@ -8844,6 +9143,9 @@
                         },
                         "minutes": {
                           "type": "integer"
+                        },
+                        "anchor": {
+                          "type": "string"
                         },
                         "day_of_month": {
                           "type": "integer"
@@ -8951,7 +9253,25 @@
                       "type": "string"
                     }
                   },
+                  "surfaces": {
+                    "type": [
+                      "null",
+                      "array"
+                    ],
+                    "items": {
+                      "type": "string"
+                    }
+                  },
                   "models": {
+                    "type": [
+                      "null",
+                      "array"
+                    ],
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "model_prefixes": {
                     "type": [
                       "null",
                       "array"

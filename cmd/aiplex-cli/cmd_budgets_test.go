@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -302,5 +303,424 @@ func TestBudgetsEnterpriseMultiWindowRollingPartitionOverrideAndScopeKey(t *test
 	}
 	if !strings.Contains(postBody, `"provider":"google-gemini-enterprise"`) || !strings.Contains(postBody, `"model":"gemini-2.5-pro"`) {
 		t.Fatalf("preview POST missing provider/model: %s", postBody)
+	}
+}
+
+func TestBudgetsCreateAndUpdateAnchorSurfaceAndModelPrefix(t *testing.T) {
+	anchor1 := "2026-03-10T06:00:00Z"
+	anchor2 := "2026-04-01T00:00:00Z"
+	anchoredSpec := `{"tenant_id":"t","kind":"budget","id":"vertex-1p","revision":2,"spec":{"id":"vertex-1p","display_name":"Vertex 1P","partition":"per_principal","override_group":"dev-tiers","counter_scope":"override_group","precedence":20,"limit":{"unit":"cost","currency":"USD","amount":"50.00"},"window":{"kind":"tumbling","hours":336,"anchor":"` + anchor1 + `"},"members":{"principals":["alice"],"surfaces":["vertex-shared","vertex-backup"],"model_prefixes":["gemini-","gemini-2.5-"]}}}`
+	calendarSpec := `{"tenant_id":"t","kind":"budget","id":"cal-b","revision":1,"spec":{"id":"cal-b","limit":{"unit":"requests","amount":"100"},"window":{"kind":"calendar","unit":"month","time_zone":"UTC"}}}`
+	rollingSpec := `{"tenant_id":"t","kind":"budget","id":"roll-b","revision":1,"spec":{"id":"roll-b","limit":{"unit":"requests","amount":"100"},"window":{"kind":"rolling","hours":5}}}`
+	multiSpec := `{"tenant_id":"t","kind":"budget","id":"multi-b","revision":1,"spec":{"id":"multi-b","windows":[{"id":"w1","limit":{"unit":"requests","amount":"10"},"window":{"kind":"tumbling","hours":6}},{"id":"w2","limit":{"unit":"requests","amount":"50"},"window":{"kind":"calendar","unit":"month","time_zone":"UTC"}}]}}`
+
+	var calls []spCall
+	spServer(t, &calls, map[string]string{
+		"GET /api/v1/iam/whoami":        `{"identity":{"provider":"https://idp.example","pool_id":"people"}}`,
+		"GET /api/v1/budgets":           "[" + anchoredSpec + "]",
+		"GET /api/v1/budgets/vertex-1p": anchoredSpec,
+		"PUT /api/v1/budgets/vertex-1p": anchoredSpec,
+		"PUT /api/v1/budgets/new-1p":    `{"tenant_id":"t","kind":"budget","id":"new-1p","revision":1,"spec":{"id":"new-1p"}}`,
+		"GET /api/v1/budgets/cal-b":     calendarSpec,
+		"PUT /api/v1/budgets/cal-b":     calendarSpec,
+		"GET /api/v1/budgets/roll-b":    rollingSpec,
+		"GET /api/v1/budgets/multi-b":   multiSpec,
+	})
+
+	lastPutBody := func() map[string]any {
+		t.Helper()
+		for i := len(calls) - 1; i >= 0; i-- {
+			if calls[i].method == "PUT" {
+				var m map[string]any
+				if err := json.Unmarshal([]byte(calls[i].body), &m); err != nil {
+					t.Fatalf("unmarshal PUT body: %v\n%s", err, calls[i].body)
+				}
+				return m
+			}
+		}
+		t.Fatalf("no PUT call recorded: %+v", calls)
+		return nil
+	}
+
+	// 1. create with --window 336h --anchor, repeatable --surface, and case-sensitive --model-prefix.
+	out, err := runSP(t, "", budgetsCmd(), "create", "new-1p",
+		"--unit", "cost", "--currency", "USD", "--amount", "50.00",
+		"--window", "336h", "--anchor", anchor1,
+		"--user", "alice",
+		"--surface", "vertex-shared", "--surface", "vertex-backup",
+		"--model-prefix", "gemini-", "--model-prefix", "Gemini-2.5-")
+	if err != nil {
+		t.Fatalf("create with anchor/surface/model-prefix failed: %v", err)
+	}
+	if !strings.Contains(out, "every 336h (anchor "+anchor1+")") {
+		t.Fatalf("create output missing anchor summary:\n%s", out)
+	}
+	body := lastPutBody()
+	win := body["window"].(map[string]any)
+	if win["kind"] != "tumbling" || win["hours"] != float64(336) || win["anchor"] != anchor1 {
+		t.Fatalf("unexpected create window: %+v", win)
+	}
+	mem := body["members"].(map[string]any)
+	if got := mem["surfaces"].([]any); len(got) != 2 || got[0] != "vertex-shared" || got[1] != "vertex-backup" {
+		t.Fatalf("unexpected create surfaces: %+v", got)
+	}
+	if got := mem["model_prefixes"].([]any); len(got) != 2 || got[0] != "gemini-" || got[1] != "Gemini-2.5-" {
+		t.Fatalf("unexpected create model_prefixes: %+v", got)
+	}
+
+	// 2. create with --window tumbling --hours 24 --anchor also works.
+	calls = nil
+	if _, err := runSP(t, "", budgetsCmd(), "create", "new-1p", "--unit", "requests", "--amount", "10", "--window", "tumbling", "--hours", "24", "--anchor", anchor1); err != nil {
+		t.Fatalf("create tumbling --hours failed: %v", err)
+	}
+	win = lastPutBody()["window"].(map[string]any)
+	if win["kind"] != "tumbling" || win["hours"] != float64(24) || win["anchor"] != anchor1 {
+		t.Fatalf("unexpected tumbling --hours window: %+v", win)
+	}
+
+	// 3. create rejects --anchor on non-tumbling windows and invalid timestamps before any HTTP request.
+	for name, args := range map[string][]string{
+		"calendar_day":   {"create", "new-1p", "--unit", "requests", "--amount", "5", "--window", "day", "--anchor", anchor1},
+		"calendar_month": {"create", "new-1p", "--unit", "requests", "--amount", "5", "--window", "month", "--anchor", anchor1},
+		"rolling":        {"create", "new-1p", "--unit", "requests", "--amount", "5", "--window", "rolling", "--hours", "5", "--anchor", anchor1},
+		"rolling_prefix": {"create", "new-1p", "--unit", "requests", "--amount", "5", "--window", "rolling-5h", "--anchor", anchor1},
+		"non_utc_offset": {"create", "new-1p", "--unit", "requests", "--amount", "5", "--window", "6h", "--anchor", "2026-03-10T06:00:00+02:00"},
+		"lowercase_z":    {"create", "new-1p", "--unit", "requests", "--amount", "5", "--window", "6h", "--anchor", "2026-03-10T06:00:00z"},
+		"empty_anchor":   {"create", "new-1p", "--unit", "requests", "--amount", "5", "--window", "6h", "--anchor", ""},
+		"bad_timestamp":  {"create", "new-1p", "--unit", "requests", "--amount", "5", "--window", "6h", "--anchor", "not-a-time"},
+	} {
+		calls = nil
+		if _, err := runSP(t, "", budgetsCmd(), args...); err == nil {
+			t.Errorf("%s: expected error, got nil", name)
+		}
+		if len(calls) != 0 {
+			t.Errorf("%s: invalid input should not make HTTP requests, got %+v", name, calls)
+		}
+	}
+
+	// 4. list & get render surfaces, model prefixes, anchor, and counter_scope cleanly.
+	listOut, err := runSP(t, "", budgetsCmd(), "list")
+	if err != nil || !strings.Contains(listOut, "every 336h (anchor "+anchor1+")") || !strings.Contains(listOut, " 5 ") {
+		t.Fatalf("list output missing anchor/member count: err=%v\n%s", err, listOut)
+	}
+	getOut, err := runSP(t, "", budgetsCmd(), "get", "vertex-1p")
+	if err != nil {
+		t.Fatalf("get failed: %v", err)
+	}
+	for _, want := range []string{
+		"every 336h (anchor " + anchor1 + ")",
+		"Counter scope: override_group",
+		"Member:   surface vertex-shared",
+		"Member:   surface vertex-backup",
+		"Member:   model prefix gemini-",
+		"Member:   model prefix gemini-2.5-",
+	} {
+		if !strings.Contains(getOut, want) {
+			t.Fatalf("get output missing %q:\n%s", want, getOut)
+		}
+	}
+
+	// 5. update --amount preserves existing Anchor, Surfaces, and ModelPrefixes.
+	calls = nil
+	if _, err := runSP(t, "", budgetsCmd(), "update", "vertex-1p", "--amount", "75.00"); err != nil {
+		t.Fatalf("update --amount failed: %v", err)
+	}
+	body = lastPutBody()
+	win = body["window"].(map[string]any)
+	mem = body["members"].(map[string]any)
+	if win["anchor"] != anchor1 || len(mem["surfaces"].([]any)) != 2 || len(mem["model_prefixes"].([]any)) != 2 {
+		t.Fatalf("update --amount did not preserve anchor/surfaces/model_prefixes: %+v", body)
+	}
+
+	// 6. update --window 12h preserves existing Anchor; --anchor replaces it; --clear-anchor removes it.
+	calls = nil
+	if _, err := runSP(t, "", budgetsCmd(), "update", "vertex-1p", "--window", "12h"); err != nil {
+		t.Fatalf("update --window 12h failed: %v", err)
+	}
+	win = lastPutBody()["window"].(map[string]any)
+	if win["hours"] != float64(12) || win["anchor"] != anchor1 {
+		t.Fatalf("update --window 12h lost anchor: %+v", win)
+	}
+
+	calls = nil
+	if _, err := runSP(t, "", budgetsCmd(), "update", "vertex-1p", "--anchor", anchor2); err != nil {
+		t.Fatalf("update --anchor failed: %v", err)
+	}
+	win = lastPutBody()["window"].(map[string]any)
+	if win["hours"] != float64(336) || win["anchor"] != anchor2 {
+		t.Fatalf("update --anchor did not update anchor cleanly: %+v", win)
+	}
+
+	calls = nil
+	if _, err := runSP(t, "", budgetsCmd(), "update", "vertex-1p", "--clear-anchor"); err != nil {
+		t.Fatalf("update --clear-anchor failed: %v", err)
+	}
+	win = lastPutBody()["window"].(map[string]any)
+	if _, hasAnchor := win["anchor"]; hasAnchor || win["kind"] != "tumbling" || win["hours"] != float64(336) {
+		t.Fatalf("update --clear-anchor did not remove anchor: %+v", win)
+	}
+
+	// 7. update switching anchored tumbling -> calendar month clears anchor cleanly without error;
+	// switching calendar -> tumbling with --anchor works cleanly too.
+	calls = nil
+	if _, err := runSP(t, "", budgetsCmd(), "update", "vertex-1p", "--window", "month"); err != nil {
+		t.Fatalf("update --window month from anchored tumbling failed: %v", err)
+	}
+	win = lastPutBody()["window"].(map[string]any)
+	if win["kind"] != "calendar" || win["unit"] != "month" || win["anchor"] != nil {
+		t.Fatalf("unexpected calendar window after switching from tumbling: %+v", win)
+	}
+
+	calls = nil
+	if _, err := runSP(t, "", budgetsCmd(), "update", "cal-b", "--window", "24h", "--anchor", anchor2); err != nil {
+		t.Fatalf("update calendar -> anchored tumbling failed: %v", err)
+	}
+	win = lastPutBody()["window"].(map[string]any)
+	if win["kind"] != "tumbling" || win["hours"] != float64(24) || win["anchor"] != anchor2 {
+		t.Fatalf("unexpected window after switching calendar -> anchored tumbling: %+v", win)
+	}
+
+	// 8. update rejects invalid anchor combinations cleanly without PUT.
+	for name, args := range map[string][]string{
+		"anchor_and_clear":      {"update", "vertex-1p", "--anchor", anchor1, "--clear-anchor"},
+		"anchor_on_calendar":    {"update", "cal-b", "--anchor", anchor1},
+		"anchor_on_rolling":     {"update", "roll-b", "--anchor", anchor1},
+		"anchor_with_month":     {"update", "vertex-1p", "--window", "month", "--anchor", anchor1},
+		"anchor_on_multi":       {"update", "multi-b", "--anchor", anchor1},
+		"clear_anchor_on_multi": {"update", "multi-b", "--clear-anchor"},
+		"mix_surface_flags":     {"update", "vertex-1p", "--surface", "s1", "--add", "surface=s2"},
+		"mix_prefix_flags":      {"update", "vertex-1p", "--model-prefix", "p1", "--remove", "model-prefix=p2"},
+	} {
+		calls = nil
+		if _, err := runSP(t, "", budgetsCmd(), args...); err == nil {
+			t.Errorf("%s: expected error, got nil", name)
+		}
+		for _, c := range calls {
+			if c.method == "PUT" {
+				t.Errorf("%s: invalid update sent PUT: %s", name, c.body)
+			}
+		}
+	}
+
+	// 9. update --add/--remove surface and model-prefix, plus direct --surface/--model-prefix replace & clear.
+	calls = nil
+	if _, err := runSP(t, "", budgetsCmd(), "update", "vertex-1p",
+		"--add", "surface=vertex-eu", "--remove", "surface=vertex-backup",
+		"--add", "model-prefix=claude-", "--remove", "model-prefix=gemini-2.5-"); err != nil {
+		t.Fatalf("update --add/--remove surface/model-prefix failed: %v", err)
+	}
+	mem = lastPutBody()["members"].(map[string]any)
+	if got := mem["surfaces"].([]any); len(got) != 2 || got[0] != "vertex-shared" || got[1] != "vertex-eu" {
+		t.Fatalf("unexpected surfaces after --add/--remove: %+v", got)
+	}
+	if got := mem["model_prefixes"].([]any); len(got) != 2 || got[0] != "gemini-" || got[1] != "claude-" {
+		t.Fatalf("unexpected model_prefixes after --add/--remove: %+v", got)
+	}
+
+	calls = nil
+	if _, err := runSP(t, "", budgetsCmd(), "update", "vertex-1p", "--surface", "only-surf", "--model-prefix", "Opus-"); err != nil {
+		t.Fatalf("update direct --surface/--model-prefix failed: %v", err)
+	}
+	mem = lastPutBody()["members"].(map[string]any)
+	if got := mem["surfaces"].([]any); len(got) != 1 || got[0] != "only-surf" {
+		t.Fatalf("unexpected surfaces after --surface replace: %+v", got)
+	}
+	if got := mem["model_prefixes"].([]any); len(got) != 1 || got[0] != "Opus-" {
+		t.Fatalf("unexpected model_prefixes after --model-prefix replace: %+v", got)
+	}
+
+	calls = nil
+	if _, err := runSP(t, "", budgetsCmd(), "update", "vertex-1p", "--surface", "", "--model-prefix", ""); err != nil {
+		t.Fatalf("update clear --surface/--model-prefix failed: %v", err)
+	}
+	mem = lastPutBody()["members"].(map[string]any)
+	if _, ok := mem["surfaces"]; ok {
+		t.Fatalf("expected surfaces cleared, got %+v", mem)
+	}
+	if _, ok := mem["model_prefixes"]; ok {
+		t.Fatalf("expected model_prefixes cleared, got %+v", mem)
+	}
+}
+
+func TestBudgetsPreviewSurfaceResolvedWindowsOverrideTiersAndConflicts(t *testing.T) {
+	previewJSON := `{
+		"hypothetical": true,
+		"plane": "llmplex",
+		"surface": "vertex-shared",
+		"draws": [
+			{
+				"id": "tier-pro",
+				"display_name": "Pro Dev Tier",
+				"parent": "org-parent",
+				"direct": true,
+				"reasons": ["principal:alice", "surface:vertex-shared", "model_prefix:gemini-2.5-"],
+				"unit": "cost",
+				"currency": "USD",
+				"limit": "10.00",
+				"window": {"kind": "rolling", "hours": 5},
+				"windows": [
+					{"id": "w5h", "limit": {"unit": "cost", "currency": "USD", "amount": "10.00"}, "window": {"kind": "rolling", "hours": 5}},
+					{"id": "w14d", "limit": {"unit": "cost", "currency": "USD", "amount": "50.00"}, "window": {"kind": "tumbling", "hours": 336, "anchor": "2026-12-10T06:00:00Z"}}
+				],
+				"window_start": "2026-12-20T05:30:00Z",
+				"window_end": "2026-12-20T10:30:00Z",
+				"resolved_windows": [
+					{"window_id": "w5h", "window_start": "2026-12-20T05:30:00Z", "window_end": "2026-12-20T10:30:00Z", "unit": "cost", "currency": "USD", "limit": "10.00"},
+					{"window_id": "w14d", "window_start": "2026-12-10T06:00:00Z", "window_end": "2026-12-24T06:00:00Z", "unit": "cost", "currency": "USD", "limit": "50.00"}
+				],
+				"partition": "per_principal",
+				"override_group": "dev-tiers",
+				"counter_scope": "budget",
+				"precedence": 50
+			},
+			{
+				"id": "org-parent",
+				"direct": false,
+				"via_child": "tier-pro",
+				"unit": "requests",
+				"limit": "500",
+				"window": {"kind": "calendar", "unit": "month", "time_zone": "UTC"},
+				"window_start": "2026-12-01T00:00:00Z",
+				"window_end": "2027-01-01T00:00:00Z"
+			}
+		],
+		"skipped": [],
+		"superseded": [
+			{
+				"id": "tier-base",
+				"display_name": "Base Dev Tier",
+				"override_group": "dev-tiers",
+				"precedence": 10,
+				"winner_id": "tier-pro",
+				"winner_precedence": 50,
+				"reasons": ["group:eng", "surface:vertex-shared", "model_prefix:gemini-"]
+			}
+		],
+		"override_groups": [
+			{
+				"override_group": "dev-tiers",
+				"winner_id": "tier-pro",
+				"winner_precedence": 50,
+				"superseded": [
+					{
+						"id": "tier-base",
+						"display_name": "Base Dev Tier",
+						"override_group": "dev-tiers",
+						"precedence": 10,
+						"winner_id": "tier-pro",
+						"winner_precedence": 50,
+						"reasons": ["group:eng", "surface:vertex-shared", "model_prefix:gemini-"]
+					}
+				]
+			},
+			{
+				"override_group": "conflict-grp",
+				"conflict": {
+					"override_group": "conflict-grp",
+					"precedence": 40,
+					"budget_ids": ["tie-a", "tie-b"],
+					"message": "ambiguous override_group \"conflict-grp\": equal precedence 40 between budgets tie-a, tie-b"
+				}
+			}
+		],
+		"conflicts": [
+			{
+				"override_group": "conflict-grp",
+				"precedence": 40,
+				"budget_ids": ["tie-a", "tie-b"],
+				"message": "ambiguous override_group \"conflict-grp\": equal precedence 40 between budgets tie-a, tie-b"
+			}
+		],
+		"notes": ["a real request would be refused with 409 QUOTA_BUDGET_AMBIGUOUS: ambiguous override_group \"conflict-grp\": equal precedence 40 between budgets tie-a, tie-b"]
+	}`
+
+	var calls []spCall
+	spServer(t, &calls, map[string]string{
+		"POST /api/v1/budgets/preview": previewJSON,
+		"GET /api/v1/iam/whoami":       `{"identity":{"provider":"https://idp.example","pool_id":"people"}}`,
+	})
+
+	out, err := runSP(t, "", budgetsCmd(), "preview",
+		"--user", "alice", "--group", "eng",
+		"--surface", "vertex-shared", "--model", "gemini-2.5-pro")
+	if err != nil {
+		t.Fatalf("preview failed: %v", err)
+	}
+
+	var reqBody map[string]any
+	for _, c := range calls {
+		if c.method == "POST" {
+			if err := json.Unmarshal([]byte(c.body), &reqBody); err != nil {
+				t.Fatalf("unmarshal POST body: %v", err)
+			}
+		}
+	}
+	if reqBody["surface"] != "vertex-shared" || reqBody["model"] != "gemini-2.5-pro" {
+		t.Fatalf("preview request missing surface/model: %+v", reqBody)
+	}
+
+	for _, want := range []string{
+		"Preview for plane llmplex, surface vertex-shared",
+		"WARNING: Override group conflicts",
+		"conflict-grp (precedence 40, budgets [tie-a, tie-b])",
+		"Resolved windows (window_start -> window_end / next reset)",
+		"2026-12-20T05:30:00Z -> 2026-12-20T10:30:00Z",
+		"2026-12-10T06:00:00Z -> 2026-12-24T06:00:00Z",
+		"2026-12-01T00:00:00Z -> 2027-01-01T00:00:00Z",
+		"Override groups",
+		"winner",
+		"superseded",
+		"tier-base",
+		"tier-pro (precedence 50)",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("preview output missing %q:\n%s", want, out)
+		}
+	}
+
+	// -o json preserves all fields losslessly.
+	output = "json"
+	jsonOut, err := runSP(t, "", budgetsCmd(), "preview", "--user", "alice", "--surface", "vertex-shared", "--model", "gemini-2.5-pro")
+	output = "table"
+	if err != nil {
+		t.Fatalf("preview -o json failed: %v", err)
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(jsonOut), &parsed); err != nil {
+		t.Fatalf("preview -o json invalid JSON: %v\n%s", err, jsonOut)
+	}
+	if parsed["surface"] != "vertex-shared" {
+		t.Fatalf("preview -o json missing surface: %s", jsonOut)
+	}
+	if len(parsed["conflicts"].([]any)) != 1 || len(parsed["superseded"].([]any)) != 1 || len(parsed["override_groups"].([]any)) != 2 {
+		t.Fatalf("preview -o json dropped override diagnostics: %s", jsonOut)
+	}
+	draws := parsed["draws"].([]any)
+	firstDraw := draws[0].(map[string]any)
+	if firstDraw["window_start"] != "2026-12-20T05:30:00Z" || len(firstDraw["resolved_windows"].([]any)) != 2 || firstDraw["counter_scope"] != "budget" {
+		t.Fatalf("preview -o json dropped resolved window fields: %s", jsonOut)
+	}
+
+	// Empty draws with conflicts + superseded without override_groups fallback still renders cleanly.
+	var fallbackCalls []spCall
+	spServer(t, &fallbackCalls, map[string]string{
+		"POST /api/v1/budgets/preview": `{
+			"hypothetical": true,
+			"plane": "llmplex",
+			"draws": [],
+			"skipped": [],
+			"superseded": [{"id":"low","override_group":"tiers","precedence":10,"winner_id":"high","winner_precedence":50,"reasons":["surface:s1"]}],
+			"conflicts": [{"override_group":"tie-g","precedence":20,"budget_ids":["a","b"],"message":"tie conflict"}],
+			"notes": []
+		}`,
+	})
+	fallbackOut, err := runSP(t, "", budgetsCmd(), "preview", "--surface", "s1")
+	if err != nil {
+		t.Fatalf("fallback preview failed: %v", err)
+	}
+	for _, want := range []string{"WARNING: Override group conflicts", "tie-g (precedence 20, budgets [a, b]): tie conflict", "This request would draw from no budget.", "high (precedence 50)", "superseded"} {
+		if !strings.Contains(fallbackOut, want) {
+			t.Fatalf("fallback preview missing %q:\n%s", want, fallbackOut)
+		}
 	}
 }

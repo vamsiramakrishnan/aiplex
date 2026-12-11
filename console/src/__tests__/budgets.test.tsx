@@ -473,6 +473,23 @@ describe('budgets api', () => {
     expect(m.isRevisionConflict(err(409, 'REVISION_CONFLICT', ''))).toBe(true)
     expect(m.isRevisionConflict(err(409, 'QUOTAPLEX_REQUIRED', ''))).toBe(false)
   })
+
+  it('forwards surface on previewBudgets when provided and omits it when blank', async () => {
+    const m = await real()
+    await m.previewBudgets({ subject: { principal: 'alice' }, surface: '  vertex-shared  ' })
+    const withSurf = vi.mocked(authenticatedRequest).mock.lastCall!
+    expect(withSurf[0]).toBe('/api/v1/budgets/preview')
+    expect(JSON.parse((withSurf[1] as { body: string }).body)).toEqual({
+      subject: { principal: 'alice' },
+      surface: 'vertex-shared',
+    })
+
+    await m.previewBudgets({ subject: { principal: 'alice' }, surface: '   ' })
+    const blankSurf = vi.mocked(authenticatedRequest).mock.lastCall!
+    const parsedBlank = JSON.parse((blankSurf[1] as { body: string }).body) as Record<string, unknown>
+    expect(parsedBlank).toEqual({ subject: { principal: 'alice' } })
+    expect('surface' in parsedBlank).toBe(false)
+  })
 })
 
 const deferred = <T,>() => { let resolve!: (v: T) => void; const promise = new Promise<T>((r) => { resolve = r }); return { promise, resolve } }
@@ -723,4 +740,228 @@ it('rejects ambiguous Budget field aliases before exposing a typed editable reco
   const real = await vi.importActual<typeof import('../api/budgets')>('../api/budgets')
   vi.mocked(authenticatedRequest).mockResolvedValue([{ ...team, spec: { ...team.spec, Limit: { unit: 'requests', amount: '999' } } }])
   await expect(real.listBudgets()).rejects.toThrow(/canonical spelling/)
+})
+
+describe('custom tumbling anchor, surface/model-prefix selectors, and enhanced preview', () => {
+  it('displays tumbling anchor and surface/model_prefix summaries and creates a budget with them', async () => {
+    const anchored: api.BudgetRecord = {
+      id: 'cap-1p',
+      revision: 2,
+      spec: {
+        id: 'cap-1p',
+        display_name: '1P Gemini Cap',
+        limit: { unit: 'requests', amount: '20' },
+        window: { kind: 'tumbling', hours: 24, anchor: '2026-03-01T00:00:00Z' },
+        members: { principals: ['alice@example.com'], surfaces: ['vertex-shared'], model_prefixes: ['gemini-'] },
+      },
+    }
+    vi.mocked(api.listBudgets).mockResolvedValue([anchored])
+    vi.mocked(api.getBudgetStatus).mockResolvedValue({ id: 'cap-1p', unit: 'requests', limit: '20', spent: '1', reserved: '0', remaining: '19' })
+    vi.mocked(api.putBudget).mockResolvedValue(anchored)
+    show()
+    await screen.findByText('1P Gemini Cap')
+    const r = row('cap-1p')
+    expect(within(r).getByText('every 24 hours (anchor 2026-03-01T00:00:00Z)')).toBeInTheDocument()
+    expect(within(r).getByText('1 principal, 1 surface, 1 model prefix')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByText('Add budget'))
+    fireEvent.change(screen.getByLabelText('Budget ID'), { target: { value: 'cap-3p' } })
+    fireEvent.change(screen.getByLabelText('Limit unit'), { target: { value: 'requests' } })
+    fireEvent.change(screen.getByLabelText('Limit amount'), { target: { value: '10' } })
+    fireEvent.change(screen.getByLabelText('Window kind'), { target: { value: 'tumbling' } })
+    fireEvent.change(screen.getByLabelText('Window hours'), { target: { value: '336' } })
+    fireEvent.change(screen.getByLabelText('Window anchor (UTC RFC 3339)'), { target: { value: ' 2026-03-10T06:00:00Z ' } })
+    fireEvent.change(screen.getByLabelText('Principals'), { target: { value: 'alice@example.com' } })
+    fireEvent.change(screen.getByLabelText('Providers'), { target: { value: 'vertex' } })
+    fireEvent.change(screen.getByLabelText('Surfaces'), { target: { value: 'vertex-shared' } })
+    fireEvent.change(screen.getByLabelText('Models'), { target: { value: 'claude-opus-4-6' } })
+    fireEvent.change(screen.getByLabelText('Model prefixes'), { target: { value: 'claude-' } })
+    fireEvent.click(screen.getByText('Create budget'))
+
+    await waitFor(() => expect(api.putBudget).toHaveBeenCalledTimes(1))
+    expect(vi.mocked(api.putBudget).mock.calls[0]).toEqual([
+      {
+        id: 'cap-3p',
+        limit: { unit: 'requests', amount: '10' },
+        window: { kind: 'tumbling', hours: 336, anchor: '2026-03-10T06:00:00Z' },
+        members: {
+          principals: ['alice@example.com'],
+          providers: ['vertex'],
+          surfaces: ['vertex-shared'],
+          models: ['claude-opus-4-6'],
+          model_prefixes: ['claude-'],
+        },
+      },
+      0,
+    ])
+  })
+
+  it('omits window.anchor when blank on create and when cleared on edit while preserving surfaces and model_prefixes', async () => {
+    const anchored: api.BudgetRecord = {
+      id: 'cap-edit',
+      revision: 5,
+      spec: {
+        id: 'cap-edit',
+        limit: { unit: 'requests', amount: '50' },
+        window: { kind: 'tumbling', hours: 24, anchor: '2026-03-01T00:00:00Z' },
+        members: {
+          principals: ['alice@example.com'],
+          providers: ['google'],
+          surfaces: ['vertex-shared'],
+          models: ['gemini-2.5-pro'],
+          model_prefixes: ['gemini-'],
+        },
+      },
+    }
+    vi.mocked(api.listBudgets).mockResolvedValue([anchored])
+    vi.mocked(api.getBudgetStatus).mockResolvedValue({ id: 'cap-edit', unit: 'requests', limit: '50', spent: '0', reserved: '0', remaining: '50' })
+    vi.mocked(api.putBudget).mockResolvedValue(anchored)
+
+    show()
+    fireEvent.click(await screen.findByLabelText('Edit cap-edit'))
+    expect(screen.getByLabelText('Window anchor (UTC RFC 3339)')).toHaveValue('2026-03-01T00:00:00Z')
+    expect(screen.getByLabelText('Surfaces')).toHaveValue('vertex-shared')
+    expect(screen.getByLabelText('Model prefixes')).toHaveValue('gemini-')
+    expect(screen.getByLabelText('Providers')).toHaveValue('google')
+    expect(screen.getByLabelText('Models')).toHaveValue('gemini-2.5-pro')
+
+    fireEvent.change(screen.getByLabelText('Window anchor (UTC RFC 3339)'), { target: { value: '   ' } })
+    fireEvent.click(screen.getByText('Save changes'))
+    await waitFor(() => expect(api.putBudget).toHaveBeenCalledTimes(1))
+    const edited = vi.mocked(api.putBudget).mock.calls[0]![0]
+    expect(edited.window).toEqual({ kind: 'tumbling', hours: 24 })
+    expect('anchor' in edited.window).toBe(false)
+    expect(edited.members).toEqual({
+      principals: ['alice@example.com'],
+      providers: ['google'],
+      surfaces: ['vertex-shared'],
+      models: ['gemini-2.5-pro'],
+      model_prefixes: ['gemini-'],
+    })
+
+    // Creating a tumbling budget with blank anchor also omits window.anchor.
+    await waitFor(() => expect(screen.getByText('Add budget')).toBeEnabled())
+    fireEvent.click(screen.getByText('Add budget'))
+    fireEvent.change(screen.getByLabelText('Budget ID'), { target: { value: 'unanchored' } })
+    fireEvent.change(screen.getByLabelText('Limit unit'), { target: { value: 'requests' } })
+    fireEvent.change(screen.getByLabelText('Limit amount'), { target: { value: '15' } })
+    fireEvent.change(screen.getByLabelText('Window kind'), { target: { value: 'tumbling' } })
+    fireEvent.change(screen.getByLabelText('Window hours'), { target: { value: '12' } })
+    fireEvent.change(screen.getByLabelText('Window anchor (UTC RFC 3339)'), { target: { value: '   ' } })
+    fireEvent.click(screen.getByText('Create budget'))
+    await waitFor(() => expect(api.putBudget).toHaveBeenCalledTimes(2))
+    const created = vi.mocked(api.putBudget).mock.calls[1]![0]
+    expect(created.window).toEqual({ kind: 'tumbling', hours: 12 })
+    expect('anchor' in created.window).toBe(false)
+  })
+
+  it('surfaces server window/anchor field validation errors', async () => {
+    vi.mocked(api.putBudget).mockRejectedValue(err(400, 'INVALID_SPEC', 'tumbling window anchor must be a UTC RFC3339 timestamp ending in Z', { field: 'window/anchor' }))
+    show(); await screen.findByText('Team A')
+    fireEvent.click(screen.getByText('Add budget'))
+    fireEvent.change(screen.getByLabelText('Budget ID'), { target: { value: 'bad-anchor' } })
+    fireEvent.change(screen.getByLabelText('Limit unit'), { target: { value: 'requests' } })
+    fireEvent.change(screen.getByLabelText('Limit amount'), { target: { value: '5' } })
+    fireEvent.change(screen.getByLabelText('Window kind'), { target: { value: 'tumbling' } })
+    fireEvent.change(screen.getByLabelText('Window hours'), { target: { value: '24' } })
+    fireEvent.change(screen.getByLabelText('Window anchor (UTC RFC 3339)'), { target: { value: '2026-03-10T06:00:00+02:00' } })
+    fireEvent.click(screen.getByText('Create budget'))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not save: tumbling window anchor must be a UTC RFC3339 timestamp ending in Z (field window/anchor)')
+  })
+
+  it('sends surface in Preview and renders resolved windows, superseded tiers, and equal-precedence conflicts', async () => {
+    vi.mocked(api.previewBudgets).mockResolvedValue({
+      hypothetical: true,
+      plane: 'llmplex',
+      surface: 'vertex-shared',
+      draft: { valid: true },
+      draws: [
+        {
+          id: 'tier-pro',
+          display_name: 'Pro Dev Tier',
+          direct: true,
+          unit: 'requests',
+          limit: '20',
+          window: { kind: 'rolling', hours: 5 },
+          window_start: '2026-12-20T05:30:00Z',
+          window_end: '2026-12-20T10:30:00Z',
+          resolved_windows: [
+            { window_id: 'w5h', window_start: '2026-12-20T05:30:00Z', window_end: '2026-12-20T10:30:00Z', unit: 'requests', limit: '20' },
+            { window_id: 'w14d', window_start: '2026-12-10T06:00:00Z', window_end: '2026-12-24T06:00:00Z', unit: 'requests', limit: '200' },
+          ],
+          override_group: 'dev-tiers',
+          counter_scope: 'budget',
+          precedence: 50,
+          reasons: ['principal:alice', 'surface:vertex-shared', 'model_prefix:gemini-2.5-'],
+        },
+        {
+          id: 'single-anchored',
+          direct: true,
+          unit: 'requests',
+          limit: '5',
+          window: { kind: 'tumbling', hours: 24, anchor: '2026-12-01T00:00:00Z' },
+          window_start: '2026-12-20T00:00:00Z',
+          window_end: '2026-12-21T00:00:00Z',
+        },
+      ],
+      superseded: [
+        {
+          id: 'tier-base',
+          display_name: 'Base Dev Tier',
+          override_group: 'dev-tiers',
+          precedence: 10,
+          winner_id: 'tier-pro',
+          winner_precedence: 50,
+          reasons: ['group:engineering', 'surface:vertex-shared'],
+        },
+      ],
+      conflicts: [
+        {
+          override_group: 'conflict-grp',
+          precedence: 40,
+          budget_ids: ['tie-a', 'tie-b'],
+          message: 'ambiguous override_group "conflict-grp": equal precedence 40 between budgets tie-a, tie-b',
+        },
+      ],
+      skipped: [],
+      notes: ['a real request would be refused with 409 QUOTA_BUDGET_AMBIGUOUS: ambiguous override_group "conflict-grp": equal precedence 40 between budgets tie-a, tie-b'],
+    })
+
+    show(); await screen.findByText('Team A')
+    fireEvent.click(screen.getByLabelText('Edit team-a'))
+    fireEvent.change(screen.getByLabelText('Preview principal'), { target: { value: 'alice' } })
+    fireEvent.change(screen.getByLabelText('Preview surface'), { target: { value: ' vertex-shared ' } })
+    fireEvent.click(screen.getByText('Preview'))
+
+    const result = await screen.findByRole('region', { name: 'Preview result' })
+    expect(vi.mocked(api.previewBudgets).mock.calls[0]![0]).toMatchObject({
+      subject: { principal: 'alice' },
+      surface: 'vertex-shared',
+      plane: 'llmplex',
+    })
+    expect(result).toHaveTextContent('surface vertex-shared')
+
+    // Prominent conflict banner shows override_group, precedence, tied budget_ids, and message.
+    const alert = within(result).getByRole('alert')
+    expect(alert).toHaveTextContent('conflict-grp')
+    expect(alert).toHaveTextContent('precedence 40')
+    expect(alert).toHaveTextContent('tie-a, tie-b')
+    expect(alert).toHaveTextContent('ambiguous override_group "conflict-grp": equal precedence 40 between budgets tie-a, tie-b')
+
+    // Matched draws show resolved windows (both window_start/window_end and multi-window resolved_windows) and override metadata.
+    expect(result).toHaveTextContent('Pro Dev Tier: 20 requests')
+    expect(result).toHaveTextContent('override group dev-tiers, precedence 50, counter scope budget')
+    expect(result).toHaveTextContent('w5h:')
+    expect(result).toHaveTextContent('w14d:')
+    expect(within(result).getByTitle('2026-12-20T05:30:00.000Z')).toBeInTheDocument()
+    expect(within(result).getByTitle('2026-12-20T10:30:00.000Z')).toBeInTheDocument()
+    expect(within(result).getByTitle('2026-12-10T06:00:00.000Z')).toBeInTheDocument()
+    expect(within(result).getByTitle('2026-12-24T06:00:00.000Z')).toBeInTheDocument()
+    expect(within(result).getByTitle('2026-12-20T00:00:00.000Z')).toBeInTheDocument()
+    expect(within(result).getByTitle('2026-12-21T00:00:00.000Z')).toBeInTheDocument()
+
+    // Superseded override tiers show lower-precedence tier, group, precedence numbers, and winner.
+    const supSection = within(result).getByText('Superseded override tiers').closest('section')!
+    expect(supSection).toHaveTextContent('Base Dev Tier (tier-base) in override group dev-tiers (precedence 10) was superseded by tier-pro (precedence 50)')
+  })
 })

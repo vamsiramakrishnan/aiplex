@@ -12,6 +12,7 @@ import (
 	"math"
 	"mime"
 	"net/http"
+	"net/url"
 	"slices"
 	"sort"
 	"strings"
@@ -550,7 +551,7 @@ func (h *EgressCalloutHandler) evaluateEgressStepUp(
 	return egresscallout.PolicyOutcome{}, stepErr
 }
 
-func (h *EgressCalloutHandler) evaluateAccessPointPolicy(ctx context.Context, id egresscallout.Identity, target egresscallout.ExtractedTarget, _ egresscallout.EvaluateRequest, apID string, state *egressExchangeState) (accesspolicy.AccessPoint, string, string, string, *egresscallout.PolicyOutcome, error) {
+func (h *EgressCalloutHandler) evaluateAccessPointPolicy(ctx context.Context, id egresscallout.Identity, target egresscallout.ExtractedTarget, req egresscallout.EvaluateRequest, apID string, state *egressExchangeState) (accesspolicy.AccessPoint, string, string, string, *egresscallout.PolicyOutcome, error) {
 	if apID == "" {
 		return accesspolicy.AccessPoint{}, "", "", "", nil, nil
 	}
@@ -591,24 +592,16 @@ func (h *EgressCalloutHandler) evaluateAccessPointPolicy(ctx context.Context, id
 	}
 	var surfaceID, modelAlias, nativeModel string
 	if !target.ControlOp && len(ap.Models) > 0 {
-		matchedModel := false
-		for _, m := range ap.Models {
-			if m.Name == target.Model || m.NativeModel == target.Model {
-				matchedModel = true
-				surfaceID = m.primary().SurfaceRef
-				modelAlias = m.Name
-				nativeModel = m.NativeModel
-				break
-			}
+		match, denialCode, merr := h.matchEgressAccessPointModel(ctx, id.TenantID, ap, target, req)
+		if merr != nil {
+			return accesspolicy.AccessPoint{}, "", "", "", nil, merr
 		}
-		if !matchedModel {
-			h.emitEgressPolicyDenial(id.TenantID, target.Model, "", apID, "", "model_not_allowed")
-			return accesspolicy.AccessPoint{}, "", "", "", &egresscallout.PolicyOutcome{
-				Allowed: false,
-				Code:    "MODEL_NOT_ALLOWED",
-				Message: fmt.Sprintf("model %q is not permitted on access point %q", target.Model, apID),
-			}, nil
+		if denialCode != "" {
+			return accesspolicy.AccessPoint{}, "", "", "", h.denyEgressModelMatch(id.TenantID, apID, target.Model, req.DestinationHost, denialCode), nil
 		}
+		surfaceID = match.surfaceRef
+		modelAlias = match.modelAlias
+		nativeModel = match.nativeModel
 	}
 	apFacts := accesspolicy.AccessPoint{ID: ap.ID, Labels: ap.Labels}
 	if state != nil {
@@ -623,6 +616,214 @@ func (h *EgressCalloutHandler) evaluateAccessPointPolicy(ctx context.Context, id
 		}
 	}
 	return apFacts, surfaceID, modelAlias, nativeModel, nil, nil
+}
+
+type egressModelMatch struct {
+	modelAlias  string
+	surfaceRef  string
+	nativeModel string
+	exactNative bool
+}
+
+func (h *EgressCalloutHandler) denyEgressModelMatch(tenant, apID, model, destHost, code string) *egresscallout.PolicyOutcome {
+	if code == "SURFACE_AMBIGUOUS" {
+		h.emitEgressPolicyDenial(tenant, model, "", apID, "", "surface_ambiguous")
+		return &egresscallout.PolicyOutcome{
+			Allowed: false,
+			Code:    "SURFACE_AMBIGUOUS",
+			Message: fmt.Sprintf("multiple surfaces on access point %q match model %q for destination %q", apID, model, destHost),
+		}
+	}
+	h.emitEgressPolicyDenial(tenant, model, "", apID, "", "model_not_allowed")
+	return &egresscallout.PolicyOutcome{
+		Allowed: false,
+		Code:    "MODEL_NOT_ALLOWED",
+		Message: fmt.Sprintf("model %q is not permitted on access point %q", model, apID),
+	}
+}
+
+func collectEgressModelCandidates(ap AccessPoint, targetModel string) []egressModelMatch {
+	if targetModel == "" {
+		return nil
+	}
+	bySurface := make(map[string]int)
+	var out []egressModelMatch
+	for _, m := range ap.Models {
+		for _, b := range m.allBackends() {
+			exact := b.NativeModel == targetModel
+			if !exact && m.Name != targetModel {
+				continue
+			}
+			cand := egressModelMatch{
+				modelAlias:  m.Name,
+				surfaceRef:  b.SurfaceRef,
+				nativeModel: b.NativeModel,
+				exactNative: exact,
+			}
+			if idx, seen := bySurface[b.SurfaceRef]; seen {
+				if exact && !out[idx].exactNative {
+					out[idx] = cand
+				}
+				continue
+			}
+			bySurface[b.SurfaceRef] = len(out)
+			out = append(out, cand)
+		}
+	}
+	return out
+}
+
+func (h *EgressCalloutHandler) loadEgressSurfaceSpec(ctx context.Context, tenant, surfaceID string) (modelapi.Surface, bool, error) {
+	if surfaceID == "" || h == nil || h.Connected == nil || h.Connected.Store == nil {
+		return modelapi.Surface{}, false, nil
+	}
+	rec, err := h.Connected.Store.Get(ctx, tenant, "model-surface", surfaceID)
+	if err != nil {
+		if errors.Is(err, resources.ErrNotFound) {
+			return modelapi.Surface{}, false, nil
+		}
+		return modelapi.Surface{}, false, err
+	}
+	var conn ModelConnection
+	if json.Unmarshal(rec.Spec, &conn) != nil || conn.Surface.ID != surfaceID || conn.Surface.Validate() != nil {
+		return modelapi.Surface{}, false, nil
+	}
+	return conn.Surface, true, nil
+}
+
+func egressDestinationHints(destHost, destPath string) (host, loc, pub string, isVertex bool) {
+	host = strings.ToLower(strings.TrimSpace(destHost))
+	parts := strings.Split(strings.SplitN(destPath, "?", 2)[0], "/")
+	for i := 0; i+1 < len(parts); i++ {
+		switch parts[i] {
+		case "locations":
+			if parts[i+1] != "" && loc == "" {
+				loc = parts[i+1]
+			}
+		case "publishers":
+			if parts[i+1] != "" && pub == "" {
+				pub = parts[i+1]
+			}
+		}
+	}
+	if loc == "" && strings.HasSuffix(host, "-aiplatform.googleapis.com") {
+		loc = strings.TrimSuffix(host, "-aiplatform.googleapis.com")
+	}
+	isVertex = host == "aiplatform.googleapis.com" || strings.HasSuffix(host, "-aiplatform.googleapis.com") || strings.Contains(destPath, "/projects/")
+	return host, loc, pub, isVertex
+}
+
+func egressSurfaceOriginIsLoopback(rawOrigin string) bool {
+	parsed, err := url.Parse(rawOrigin)
+	if err != nil {
+		return false
+	}
+	return isLoopbackSurfaceHost(strings.ToLower(parsed.Hostname()))
+}
+
+func egressWireMatchesProtocol(protocol, wireFormat string) bool {
+	switch wireFormat {
+	case egresscallout.WireGenAI:
+		return protocol == "" || protocol == modelapi.ProtocolGoogleGenAI
+	case egresscallout.WireOpenAI:
+		return protocol == modelapi.ProtocolOpenAIChat || protocol == modelapi.ProtocolOpenAIResponses
+	case egresscallout.WireAnthropic:
+		return protocol == modelapi.ProtocolAnthropicMessages || protocol == modelapi.ProtocolGoogleGenAI
+	case egresscallout.WireBusinessAICode:
+		return protocol == modelapi.ProtocolBusinessAICode
+	case egresscallout.WireCloudCodePA:
+		return protocol == modelapi.ProtocolCloudCodePA
+	case egresscallout.WireAntigravityWeb:
+		return protocol == modelapi.ProtocolBusinessAICode || protocol == modelapi.ProtocolCloudCodePA || protocol == modelapi.ProtocolGoogleGenAI
+	default:
+		return false
+	}
+}
+
+func egressSurfaceCompatible(surf modelapi.Surface, target egresscallout.ExtractedTarget, req egresscallout.EvaluateRequest) bool {
+	if surf.IsBusinessAICode() || target.Provider == modelapi.ProviderBusinessAICode {
+		return surf.IsBusinessAICode() && target.Provider == modelapi.ProviderBusinessAICode
+	}
+	if surf.IsCloudCodePA() || target.Provider == modelapi.ProviderCloudCodePA {
+		return surf.IsCloudCodePA() && target.Provider == modelapi.ProviderCloudCodePA
+	}
+	_, _, _, isVertexDest := egressDestinationHints(req.DestinationHost, req.DestinationPath)
+	if surf.Provider != nil {
+		switch surf.Provider.ID {
+		case modelapi.ProviderAnthropic:
+			return target.Provider == modelapi.ProviderAnthropic && !isVertexDest
+		case modelapi.ProviderAzureOpenAI:
+			return target.Provider == modelapi.ProviderOpenAI && strings.HasPrefix(target.Operation, "azure.")
+		case modelapi.ProviderOpenAI, modelapi.ProviderOpenAICompatible:
+			return target.Provider == modelapi.ProviderOpenAI && !strings.HasPrefix(target.Operation, "azure.")
+		default:
+			return surf.Provider.ID == target.Provider && !isVertexDest
+		}
+	}
+	if isVertexDest || target.Provider == "google" || target.Provider == modelapi.ProviderGeminiDeveloper {
+		return true
+	}
+	return egressSurfaceOriginIsLoopback(surf.Origin) && egressWireMatchesProtocol(surf.Protocol, target.WireFormat)
+}
+
+func isLoopbackSurfaceHost(host string) bool {
+	return host == "" || host == "127.0.0.1" || host == "::1" || host == "localhost"
+}
+
+func scoreEgressSurfaceCandidate(surf modelapi.Surface, exists bool, exactNative bool, req egresscallout.EvaluateRequest) int {
+	score := 0
+	if exactNative {
+		score++
+	}
+	if !exists {
+		return score
+	}
+	destHost, destLoc, destPub, _ := egressDestinationHints(req.DestinationHost, req.DestinationPath)
+	if parsed, err := url.Parse(surf.Origin); err == nil {
+		originHost := strings.ToLower(parsed.Hostname())
+		if !isLoopbackSurfaceHost(originHost) && originHost == destHost {
+			score += 8
+		}
+	}
+	if surf.Location != "" && destLoc != "" && surf.Location == destLoc {
+		score += 4
+	}
+	if surf.Publisher != "" && destPub != "" && surf.Publisher == destPub {
+		score += 2
+	}
+	return score
+}
+
+func (h *EgressCalloutHandler) matchEgressAccessPointModel(ctx context.Context, tenant string, ap AccessPoint, target egresscallout.ExtractedTarget, req egresscallout.EvaluateRequest) (egressModelMatch, string, error) {
+	candidates := collectEgressModelCandidates(ap, target.Model)
+	if len(candidates) == 0 {
+		return egressModelMatch{}, "MODEL_NOT_ALLOWED", nil
+	}
+	var best []egressModelMatch
+	bestScore := -1
+	for _, cand := range candidates {
+		surf, exists, err := h.loadEgressSurfaceSpec(ctx, tenant, cand.surfaceRef)
+		if err != nil {
+			return egressModelMatch{}, "", err
+		}
+		if exists && !egressSurfaceCompatible(surf, target, req) {
+			continue
+		}
+		sc := scoreEgressSurfaceCandidate(surf, exists, cand.exactNative, req)
+		if sc > bestScore {
+			bestScore = sc
+			best = []egressModelMatch{cand}
+		} else if sc == bestScore {
+			best = append(best, cand)
+		}
+	}
+	if len(best) == 0 {
+		return egressModelMatch{}, "MODEL_NOT_ALLOWED", nil
+	}
+	if len(best) > 1 {
+		return egressModelMatch{}, "SURFACE_AMBIGUOUS", nil
+	}
+	return best[0], "", nil
 }
 
 func (h *EgressCalloutHandler) loadEgressModelSurface(ctx context.Context, tenant, surfaceID, model, nativeModel string) (map[string]string, string, string, error) {
@@ -1062,11 +1263,20 @@ func (h *EgressCalloutHandler) resolveEgressQuotaBudgets(
 		}
 	}
 
+	facts := budgetFactsWithModel(principal, actor, identity, qTarget, apProject, target.Model)
+	surfaceID, earlyDeny, err := h.resolvedEgressSurfaceID(ctx, id.TenantID, state, apObj, target, req)
+	if err != nil {
+		return quotaplex.Subject{}, nil, nil, quotaplex.Target{}, budgetDraws{}, nil, err
+	}
+	if earlyDeny != nil {
+		return quotaplex.Subject{}, nil, nil, quotaplex.Target{}, budgetDraws{}, earlyDeny, nil
+	}
+	facts.SurfaceID = surfaceID
 	budgetSet, err := h.Connected.Quota.resolveBudgets(
 		ctx,
 		id.TenantID,
 		tenantQuota,
-		budgetFactsWithModel(principal, actor, identity, qTarget, apProject, target.Model),
+		facts,
 		budgets.PlaneModels,
 		false,
 	)
@@ -1083,6 +1293,37 @@ func (h *EgressCalloutHandler) resolveEgressQuotaBudgets(
 		return quotaplex.Subject{}, nil, nil, quotaplex.Target{}, budgetDraws{}, nil, err
 	}
 	return principal, actor, identity, qTarget, budgetSet, nil, nil
+}
+
+func (h *EgressCalloutHandler) resolvedEgressSurfaceID(
+	ctx context.Context,
+	tenant string,
+	state *egressExchangeState,
+	apObj *AccessPoint,
+	target egresscallout.ExtractedTarget,
+	req egresscallout.EvaluateRequest,
+) (string, *egresscallout.QuotaReservation, error) {
+	if state != nil && state.surfaceID != "" {
+		return state.surfaceID, nil, nil
+	}
+	if apObj == nil || target.Model == "" || len(apObj.Models) == 0 {
+		return "", nil, nil
+	}
+	match, denialCode, err := h.matchEgressAccessPointModel(ctx, tenant, *apObj, target, req)
+	if err != nil {
+		return "", nil, err
+	}
+	if denialCode == "SURFACE_AMBIGUOUS" {
+		return "", &egresscallout.QuotaReservation{
+			Allowed: false,
+			Code:    "SURFACE_AMBIGUOUS",
+			Message: fmt.Sprintf("multiple surfaces on access point %q match model %q for destination %q", apObj.ID, target.Model, req.DestinationHost),
+		}, nil
+	}
+	if denialCode != "" {
+		return "", nil, nil
+	}
+	return match.surfaceRef, nil, nil
 }
 
 func (h *EgressCalloutHandler) admitEgressQuotaDemand(

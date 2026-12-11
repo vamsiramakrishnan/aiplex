@@ -178,12 +178,14 @@ Examples:
   aiplex budgets create platform-chat --parent engineering --unit tokens --amount 10000000 --window week --access-point ide
   aiplex budgets create ci --unit requests --amount 5000 --window 6h --agent spiffe://example/ci
   aiplex budgets create seat --unit cost --currency USD --amount 10.00 --window rolling --hours 5 --partition per_principal
+  aiplex budgets create vertex-1p --unit cost --currency USD --amount 50.00 --window 336h --anchor 2026-03-10T06:00:00Z --surface vertex-shared --model-prefix gemini- --group platform-eng
   aiplex budgets create entra-eng --unit tokens --amount 5000000 --window month --group eng --group-provider entra
 
 Flags:
       --access-point strings     Member access point ID, repeatable
       --agent strings            Member agent ID, repeatable
       --amount string            Limit as an exact decimal, such as 250.00 (cost) or 1000000 (tokens, requests)
+      --anchor string            RFC 3339 UTC timestamp ending in Z anchoring tumbling windows (for example 2026-03-10T06:00:00Z)
       --client strings           Member client registration ID, repeatable
       --currency string          Currency for a cost budget (for example USD); must match a money meter of the quota policy
       --expected-revision uint   Revision the budget must be at (pinned, not read for you; a positive one needs --update, 0 requires that it does not exist)
@@ -196,6 +198,7 @@ Flags:
       --include-tool-calls       Cost budgets: also count managed tool calls at their price (off by default: model calls only; deployment actions are never counted by it); --include-tool-calls=false turns it off
       --minutes int              Window duration in minutes for rolling (or tumbling) windows
       --model strings            Restrict matches to model ID, repeatable
+      --model-prefix strings     Restrict matches to models starting with a case-sensitive prefix, repeatable
       --name string              Display name
       --on-unknown-cost string   Cost budgets: deny (default) refuses a model with no price; allow_and_flag admits it and counts it as unknown cost
       --override-group string    Override group ID for partitioned precedence competition
@@ -204,6 +207,7 @@ Flags:
       --precedence int           Precedence within override-group (higher wins)
       --project strings          Member project label (set on an access point with its project field), repeatable
       --provider strings         Restrict matches to provider ID, repeatable
+      --surface strings          Restrict matches to model-surface ID, repeatable
       --threshold ints           Alert threshold in percent, repeatable (default 50, 80, 100)
       --timezone string          IANA time zone of a calendar window (default UTC)
       --unit string              What the budget caps: cost, tokens or requests
@@ -235,10 +239,11 @@ Exit codes:
 Reads the budget, applies the flags you give and saves it with the revision it
 read, so a concurrent change is not overwritten. Fields you do not name are
 kept. Members are changed with --add KIND=VALUE and --remove KIND=VALUE, where
-KIND is group, user, agent, client, access-point, project, provider or model.
-Groups and user subjects are qualified with the identity provider you are
-signed in with; --group-provider <user-provider-id> names another configured
-user identity provider for every group= and user= value.
+KIND is group, user, agent, client, access-point, project, provider, surface,
+model or model-prefix (--surface and --model-prefix can also replace those
+selectors directly). Groups and user subjects are qualified with the identity
+provider you are signed in with; --group-provider <user-provider-id> names
+another configured user identity provider for every group= and user= value.
 Changing the unit, currency, partition or window starts a new counter; changing
 only the amount keeps the spend so far.
 
@@ -259,12 +264,15 @@ Examples:
   aiplex budgets update platform --add group=data-eng --remove project=old
   aiplex budgets update platform --add group=eng --group-provider entra
   aiplex budgets update platform --include-tool-calls
+  aiplex budgets update platform --window 336h --anchor 2026-03-10T06:00:00Z
   aiplex budgets get platform -o yaml > budget.yaml   # edit, then:
   aiplex budgets update platform -f budget.yaml
 
 Flags:
-      --add stringArray          Add a member: KIND=VALUE (group, user, agent, client, access-point, project, provider, model), repeatable
+      --add stringArray          Add a member: KIND=VALUE (group, user, agent, client, access-point, project, provider, surface, model, model-prefix), repeatable
       --amount string            Limit as an exact decimal, such as 250.00 (cost) or 1000000 (tokens, requests)
+      --anchor string            RFC 3339 UTC timestamp ending in Z anchoring tumbling windows (for example 2026-03-10T06:00:00Z)
+      --clear-anchor             Remove the tumbling window anchor (reverts to the default UTC midnight anchor)
       --currency string          Currency for a cost budget (for example USD); must match a money meter of the quota policy
       --expected-revision uint   With -f: revision the budget must be at (pinned, not read for you). Default: the revision of a record file, else the current one, read for you
   -f, --file string              Replace the whole specification from a JSON or YAML file or budget record (fields it omits are removed), or - for stdin
@@ -274,6 +282,7 @@ Flags:
       --include-agent-calls      Cost and tokens budgets: also count agent-to-agent calls (a2aplex); --include-agent-calls=false turns it off
       --include-tool-calls       Cost budgets: also count managed tool calls at their price (off by default: model calls only; deployment actions are never counted by it); --include-tool-calls=false turns it off
       --minutes int              Window duration in minutes for rolling (or tumbling) windows
+      --model-prefix strings     Restrict matches to models starting with a case-sensitive prefix, repeatable
       --name string              Display name
       --on-unknown-cost string   Cost budgets: deny (default) refuses a model with no price; allow_and_flag admits it and counts it as unknown cost
       --override-group string    Override group ID for partitioned precedence competition
@@ -281,6 +290,7 @@ Flags:
       --partition string         Counter partition mode: shared (default), per_principal or per_actor
       --precedence int           Precedence within override-group (higher wins)
       --remove stringArray       Remove a member: KIND=VALUE, repeatable
+      --surface strings          Restrict matches to model-surface ID, repeatable
       --threshold ints           Alert threshold in percent, repeatable (default 50, 80, 100)
       --timezone string          IANA time zone of a calendar window (default UTC)
       --unit string              What the budget caps: cost, tokens or requests
@@ -397,6 +407,7 @@ Examples:
   aiplex budgets preview --group platform-eng --access-point ide
   aiplex budgets preview --user alice@localhost --plane mcplex
   aiplex budgets preview --group platform-eng --provider openai --model gpt-4o
+  aiplex budgets preview --group platform-eng --surface vertex-shared --model gemini-2.5-pro
   aiplex budgets preview --group platform-eng -f new-budget.yaml
 
 Flags:
@@ -410,6 +421,7 @@ Flags:
       --model string            Target model ID
       --plane string            llmplex (default), mcplex or a2aplex
       --provider string         Target provider ID
+      --surface string          Target model-surface ID
       --user string             Caller's user (principal id or name@localhost)
 
 Global Flags:

@@ -10,11 +10,13 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/budgets"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
@@ -76,10 +78,14 @@ func budgetLimitText(unit, currency, amount string) string {
 func budgetWindowText(w budgets.Window) string {
 	switch w.Kind {
 	case budgets.WindowTumbling:
+		base := fmt.Sprintf("every %dh", w.Hours)
 		if w.Minutes > 0 {
-			return fmt.Sprintf("every %dm", w.Minutes)
+			base = fmt.Sprintf("every %dm", w.Minutes)
 		}
-		return fmt.Sprintf("every %dh", w.Hours)
+		if w.Anchor != "" {
+			return base + " (anchor " + w.Anchor + ")"
+		}
+		return base
 	case budgets.WindowRolling:
 		if w.Minutes > 0 {
 			return fmt.Sprintf("rolling %dm", w.Minutes)
@@ -111,7 +117,7 @@ func budgetSummaryLimitAndWindow(s budgets.Budget) (string, string) {
 }
 
 func budgetMemberCount(m budgets.Members) int {
-	return len(m.Groups) + len(m.Principals) + len(m.Agents) + len(m.ClientRegistrations) + len(m.AccessPoints) + len(m.Projects) + len(m.Providers) + len(m.Models)
+	return len(m.Groups) + len(m.Principals) + len(m.Agents) + len(m.ClientRegistrations) + len(m.AccessPoints) + len(m.Projects) + len(m.Providers) + len(m.Surfaces) + len(m.Models) + len(m.ModelPrefixes)
 }
 
 func budgetsListCmd() *cobra.Command {
@@ -159,78 +165,107 @@ func budgetsGetCmd() *cobra.Command {
 			if spStructured(cmd, r) {
 				return nil
 			}
-			out, s := cmd.OutOrStdout(), r.Spec
-			fmt.Fprintf(out, "Budget %s (revision %d)\n", r.ID, r.Revision)
-			if s.DisplayName != "" {
-				fmt.Fprintf(out, "  Name:     %s\n", s.DisplayName)
-			}
-			if s.Parent != "" {
-				fmt.Fprintf(out, "  Parent:   %s\n", s.Parent)
-			}
-			if len(s.Windows) > 0 {
-				for _, ws := range s.Windows {
-					fmt.Fprintf(out, "  Window %s: %s per %s\n", ws.ID, budgetLimitText(ws.Limit.Unit, ws.Limit.Currency, ws.Limit.Amount), budgetWindowText(ws.Window))
-				}
-			} else {
-				fmt.Fprintf(out, "  Limit:    %s per %s\n", budgetLimitText(s.Limit.Unit, s.Limit.Currency, s.Limit.Amount), budgetWindowText(s.Window))
-			}
-			if s.EffectivePartition() != budgets.PartitionShared {
-				fmt.Fprintf(out, "  Partition: %s\n", s.EffectivePartition())
-			}
-			if s.OverrideGroup != "" {
-				fmt.Fprintf(out, "  Override: group %s (precedence %d)\n", s.OverrideGroup, s.Precedence)
-			} else if s.Precedence != 0 {
-				fmt.Fprintf(out, "  Precedence: %d\n", s.Precedence)
-			}
-			if s.EffectiveUnit() == budgets.UnitCost {
-				fmt.Fprintf(out, "  Unknown cost: %s\n", s.EffectiveOnUnknownCost())
-			}
-			if s.IncludeToolCalls && s.IncludeAgentCalls {
-				fmt.Fprintln(out, "  Counts:   model, tool and agent calls")
-			} else if s.IncludeToolCalls {
-				fmt.Fprintln(out, "  Counts:   model and tool calls")
-			} else if s.IncludeAgentCalls {
-				fmt.Fprintln(out, "  Counts:   model and agent calls")
-			}
-			m := s.Members
-			if m.Empty() {
-				fmt.Fprintln(out, "  Members:  none directly (draws only through child budgets)")
-			}
-			for _, g := range m.Groups {
-				fmt.Fprintf(out, "  Member:   group %s (source %s)\n", g.ID, g.Source)
-			}
-			for _, kv := range []struct {
-				kind   string
-				values []string
-			}{{"principal", m.Principals}, {"agent", m.Agents}, {"client registration", m.ClientRegistrations}, {"access point", m.AccessPoints}, {"project", m.Projects}, {"provider", m.Providers}, {"model", m.Models}} {
-				for _, v := range kv.values {
-					fmt.Fprintf(out, "  Member:   %s %s\n", kv.kind, v)
-				}
-			}
-			fmt.Fprintf(out, "  Alerts:   %s %%\n", intsText(s.EffectiveThresholds()))
-			if st, err := c.GetBudgetStatus(cmd.Context(), args[0]); err == nil {
-				unit := st.Unit
-				if st.Currency != "" {
-					unit = st.Currency
-				}
-				fmt.Fprintf(out, "\nThis window (%s to %s)\n", st.Window.Start.UTC().Format("2006-01-02 15:04Z"), st.Window.End.UTC().Format("2006-01-02 15:04Z"))
-				fmt.Fprintf(out, "  Spent %s, reserved %s, remaining %s of %s %s\n", st.Spent, st.Reserved, st.Remaining, st.Limit, unit)
-			} else {
-				reason := err.Error()
-				var apiErr *aiplex.Error
-				if errors.As(err, &apiErr) {
-					if apiErr.Message != "" {
-						reason = apiErr.Message
-					} else if apiErr.Code != "" {
-						reason = apiErr.Code
-					}
-				}
-				fmt.Fprintf(out, "\nCounters are unavailable: %s\n", reason)
-			}
-			fmt.Fprintf(out, "Next: aiplex budgets status %s    aiplex budgets preview --access-point <id>\n", r.ID)
+			renderBudgetRecord(cmd.Context(), cmd.OutOrStdout(), c, r)
 			return nil
 		},
 	}
+}
+
+func renderBudgetRecord(ctx context.Context, out io.Writer, c *aiplex.Client, r *aiplex.BudgetRecord) {
+	s := r.Spec
+	fmt.Fprintf(out, "Budget %s (revision %d)\n", r.ID, r.Revision)
+	if s.DisplayName != "" {
+		fmt.Fprintf(out, "  Name:     %s\n", s.DisplayName)
+	}
+	if s.Parent != "" {
+		fmt.Fprintf(out, "  Parent:   %s\n", s.Parent)
+	}
+	if len(s.Windows) > 0 {
+		for _, ws := range s.Windows {
+			fmt.Fprintf(out, "  Window %s: %s per %s\n", ws.ID, budgetLimitText(ws.Limit.Unit, ws.Limit.Currency, ws.Limit.Amount), budgetWindowText(ws.Window))
+		}
+	} else {
+		fmt.Fprintf(out, "  Limit:    %s per %s\n", budgetLimitText(s.Limit.Unit, s.Limit.Currency, s.Limit.Amount), budgetWindowText(s.Window))
+	}
+	if s.EffectivePartition() != budgets.PartitionShared {
+		fmt.Fprintf(out, "  Partition: %s\n", s.EffectivePartition())
+	}
+	if s.OverrideGroup != "" {
+		fmt.Fprintf(out, "  Override: group %s (precedence %d)\n", s.OverrideGroup, s.Precedence)
+		if s.CounterScope != "" && s.CounterScope != budgets.CounterScopeBudget {
+			fmt.Fprintf(out, "  Counter scope: %s\n", s.CounterScope)
+		}
+	} else if s.Precedence != 0 {
+		fmt.Fprintf(out, "  Precedence: %d\n", s.Precedence)
+	}
+	if s.EffectiveUnit() == budgets.UnitCost {
+		fmt.Fprintf(out, "  Unknown cost: %s\n", s.EffectiveOnUnknownCost())
+	}
+	renderBudgetCountsLine(out, "  Counts:   ", s.IncludeToolCalls, s.IncludeAgentCalls)
+	renderBudgetRecordMembers(out, s.Members)
+	fmt.Fprintf(out, "  Alerts:   %s %%\n", intsText(s.EffectiveThresholds()))
+	renderBudgetRecordCounters(ctx, out, c, r.ID)
+	fmt.Fprintf(out, "Next: aiplex budgets status %s    aiplex budgets preview --access-point <id>\n", r.ID)
+}
+
+func renderBudgetCountsLine(out io.Writer, prefix string, includeTools, includeAgents bool) {
+	if includeTools && includeAgents {
+		fmt.Fprintf(out, "%smodel, tool and agent calls\n", prefix)
+	} else if includeTools {
+		fmt.Fprintf(out, "%smodel and tool calls\n", prefix)
+	} else if includeAgents {
+		fmt.Fprintf(out, "%smodel and agent calls\n", prefix)
+	}
+}
+
+func renderBudgetRecordMembers(out io.Writer, m budgets.Members) {
+	if m.Empty() {
+		fmt.Fprintln(out, "  Members:  none directly (draws only through child budgets)")
+	}
+	for _, g := range m.Groups {
+		fmt.Fprintf(out, "  Member:   group %s (source %s)\n", g.ID, g.Source)
+	}
+	for _, kv := range []struct {
+		kind   string
+		values []string
+	}{
+		{"principal", m.Principals},
+		{"agent", m.Agents},
+		{"client registration", m.ClientRegistrations},
+		{"access point", m.AccessPoints},
+		{"project", m.Projects},
+		{"provider", m.Providers},
+		{"surface", m.Surfaces},
+		{"model", m.Models},
+		{"model prefix", m.ModelPrefixes},
+	} {
+		for _, v := range kv.values {
+			fmt.Fprintf(out, "  Member:   %s %s\n", kv.kind, v)
+		}
+	}
+}
+
+func renderBudgetRecordCounters(ctx context.Context, out io.Writer, c *aiplex.Client, id string) {
+	st, err := c.GetBudgetStatus(ctx, id)
+	if err == nil {
+		unit := st.Unit
+		if st.Currency != "" {
+			unit = st.Currency
+		}
+		fmt.Fprintf(out, "\nThis window (%s to %s)\n", st.Window.Start.UTC().Format("2006-01-02 15:04Z"), st.Window.End.UTC().Format("2006-01-02 15:04Z"))
+		fmt.Fprintf(out, "  Spent %s, reserved %s, remaining %s of %s %s\n", st.Spent, st.Reserved, st.Remaining, st.Limit, unit)
+		return
+	}
+	reason := err.Error()
+	var apiErr *aiplex.Error
+	if errors.As(err, &apiErr) {
+		if apiErr.Message != "" {
+			reason = apiErr.Message
+		} else if apiErr.Code != "" {
+			reason = apiErr.Code
+		}
+	}
+	fmt.Fprintf(out, "\nCounters are unavailable: %s\n", reason)
 }
 
 func intsText(v []int) string {
@@ -243,19 +278,24 @@ func intsText(v []int) string {
 
 // budgetSpecFlags are the flags that define a budget.
 type budgetSpecFlags struct {
-	name, parent, unit, currency, amount, window, timezone, onUnknown string
-	partition, overrideGroup                                          string
-	hours, minutes, precedence                                        int
-	groups, users, agents, clients, accessPoints, projects            []string
-	providers, models                                                 []string
-	thresholds                                                        []int
-	update, includeToolCalls, includeAgentCalls                       bool
+	name, parent, unit, currency, amount, window, timezone, anchor, onUnknown string
+	partition, overrideGroup                                                  string
+	hours, minutes, precedence                                                int
+	groups, users, agents, clients, accessPoints, projects                    []string
+	providers, surfaces, models, modelPrefixes                                []string
+	thresholds                                                                []int
+	update, includeToolCalls, includeAgentCalls, clearAnchor                  bool
 	// groupProvider is --group-provider; source is the member source resolved
 	// from it (or from the caller's own identity), once per command, and
 	// sourceUsed records whether a group or user was qualified with it.
 	groupProvider string
 	source        *memberSource
 	sourceUsed    bool
+}
+
+type budgetMemberValues struct {
+	groups, users, agents, clients, accessPoints, projects []string
+	providers, surfaces, models, modelPrefixes             []string
 }
 
 func (f *budgetSpecFlags) bind(cmd *cobra.Command, forCreate bool) {
@@ -269,6 +309,7 @@ func (f *budgetSpecFlags) bind(cmd *cobra.Command, forCreate bool) {
 	fl.IntVar(&f.hours, "hours", 0, "Window duration in hours for rolling (or tumbling) windows")
 	fl.IntVar(&f.minutes, "minutes", 0, "Window duration in minutes for rolling (or tumbling) windows")
 	fl.StringVar(&f.timezone, "timezone", "", "IANA time zone of a calendar window (default UTC)")
+	fl.StringVar(&f.anchor, "anchor", "", "RFC 3339 UTC timestamp ending in Z anchoring tumbling windows (for example 2026-03-10T06:00:00Z)")
 	fl.StringVar(&f.partition, "partition", "", "Counter partition mode: shared (default), per_principal or per_actor")
 	fl.StringVar(&f.overrideGroup, "override-group", "", "Override group ID for partitioned precedence competition")
 	fl.IntVar(&f.precedence, "precedence", 0, "Precedence within override-group (higher wins)")
@@ -277,6 +318,8 @@ func (f *budgetSpecFlags) bind(cmd *cobra.Command, forCreate bool) {
 	fl.BoolVar(&f.includeToolCalls, "include-tool-calls", false, "Cost budgets: also count managed tool calls at their price (off by default: model calls only; deployment actions are never counted by it); --include-tool-calls=false turns it off")
 	fl.BoolVar(&f.includeAgentCalls, "include-agent-calls", false, "Cost and tokens budgets: also count agent-to-agent calls (a2aplex); --include-agent-calls=false turns it off")
 	fl.StringVar(&f.groupProvider, "group-provider", "", groupProviderHelp)
+	fl.StringSliceVar(&f.surfaces, "surface", nil, "Restrict matches to model-surface ID, repeatable")
+	fl.StringSliceVar(&f.modelPrefixes, "model-prefix", nil, "Restrict matches to models starting with a case-sensitive prefix, repeatable")
 	if forCreate {
 		fl.StringSliceVar(&f.groups, "group", nil, "Member group name from your identity provider (or the one named by --group-provider), repeatable")
 		fl.StringSliceVar(&f.users, "user", nil, "Member user (subject at the identity provider, principal id, or name@localhost in aiplex dev), repeatable")
@@ -287,61 +330,124 @@ func (f *budgetSpecFlags) bind(cmd *cobra.Command, forCreate bool) {
 		fl.StringSliceVar(&f.providers, "provider", nil, "Restrict matches to provider ID, repeatable")
 		fl.StringSliceVar(&f.models, "model", nil, "Restrict matches to model ID, repeatable")
 		fl.BoolVar(&f.update, "update", false, "If the budget exists, replace its whole specification at the current revision (fields you omit are removed)")
+	} else {
+		fl.BoolVar(&f.clearAnchor, "clear-anchor", false, "Remove the tumbling window anchor (reverts to the default UTC midnight anchor)")
 	}
 }
 
-func parseBudgetWindowWithDuration(window, zone string, hours, minutes int) (budgets.Window, error) {
+func isCalendarWindowArg(window string) bool {
+	return window == "day" || window == "week" || window == "month"
+}
+
+func isTumblingWindowArg(window string) bool {
+	return window == "tumbling" || budgetWindowHours.MatchString(window) || budgetWindowMinutes.MatchString(window)
+}
+
+func parseBudgetWindowWithDuration(window, zone, anchor string, hours, minutes int) (budgets.Window, error) {
 	switch window {
 	case "day", "week", "month":
 		if hours != 0 || minutes != 0 {
 			return budgets.Window{}, usageError("--hours and --minutes apply only to rolling or tumbling windows")
+		}
+		if anchor != "" {
+			return budgets.Window{}, usageError("--anchor applies only to tumbling windows")
 		}
 		if zone == "" {
 			zone = "UTC"
 		}
 		return budgets.Window{Kind: budgets.WindowCalendar, Unit: window, TimeZone: zone}, nil
 	case "rolling":
-		if zone != "" {
-			return budgets.Window{}, usageError("--timezone applies only to day, week and month windows")
-		}
-		if hours > 0 && minutes > 0 {
-			return budgets.Window{}, usageError("--hours and --minutes are mutually exclusive")
-		}
-		if hours <= 0 && minutes <= 0 {
-			return budgets.Window{}, usageError("rolling window requires --hours or --minutes", "Example: --window rolling --hours 5")
-		}
-		return budgets.Window{Kind: budgets.WindowRolling, Hours: hours, Minutes: minutes}, nil
+		return parseRollingBudgetWindow(zone, anchor, hours, minutes)
+	case "tumbling":
+		return parseTumblingDurationWindow(zone, anchor, hours, minutes)
 	}
 	if strings.HasPrefix(window, "rolling-") || strings.HasPrefix(window, "rolling:") {
-		rest := window[len("rolling")+1:]
-		if zone != "" {
-			return budgets.Window{}, usageError("--timezone applies only to day, week and month windows")
-		}
-		if m := budgetWindowHours.FindStringSubmatch(rest); m != nil {
-			h, _ := strconv.Atoi(m[1])
-			return budgets.Window{Kind: budgets.WindowRolling, Hours: h}, nil
-		}
-		if m := budgetWindowMinutes.FindStringSubmatch(rest); m != nil {
-			mins, _ := strconv.Atoi(m[1])
-			return budgets.Window{Kind: budgets.WindowRolling, Minutes: mins}, nil
-		}
-		return budgets.Window{}, usageError("invalid rolling window duration; use --window rolling --hours 5 or --minutes 15")
+		return parsePrefixedRollingWindow(window[len("rolling")+1:], zone, anchor)
 	}
+	return parseLiteralTumblingWindow(window, zone, anchor, hours, minutes)
+}
+
+func parseRollingBudgetWindow(zone, anchor string, hours, minutes int) (budgets.Window, error) {
+	if zone != "" {
+		return budgets.Window{}, usageError("--timezone applies only to day, week and month windows")
+	}
+	if anchor != "" {
+		return budgets.Window{}, usageError("--anchor applies only to tumbling windows")
+	}
+	if hours > 0 && minutes > 0 {
+		return budgets.Window{}, usageError("--hours and --minutes are mutually exclusive")
+	}
+	if hours <= 0 && minutes <= 0 {
+		return budgets.Window{}, usageError("rolling window requires --hours or --minutes", "Example: --window rolling --hours 5")
+	}
+	return budgets.Window{Kind: budgets.WindowRolling, Hours: hours, Minutes: minutes}, nil
+}
+
+func parsePrefixedRollingWindow(rest, zone, anchor string) (budgets.Window, error) {
+	if zone != "" {
+		return budgets.Window{}, usageError("--timezone applies only to day, week and month windows")
+	}
+	if anchor != "" {
+		return budgets.Window{}, usageError("--anchor applies only to tumbling windows")
+	}
+	if m := budgetWindowHours.FindStringSubmatch(rest); m != nil {
+		h, _ := strconv.Atoi(m[1])
+		return budgets.Window{Kind: budgets.WindowRolling, Hours: h}, nil
+	}
+	if m := budgetWindowMinutes.FindStringSubmatch(rest); m != nil {
+		mins, _ := strconv.Atoi(m[1])
+		return budgets.Window{Kind: budgets.WindowRolling, Minutes: mins}, nil
+	}
+	return budgets.Window{}, usageError("invalid rolling window duration; use --window rolling --hours 5 or --minutes 15")
+}
+
+func parseTumblingDurationWindow(zone, anchor string, hours, minutes int) (budgets.Window, error) {
+	if zone != "" {
+		return budgets.Window{}, usageError("--timezone applies only to day, week and month windows")
+	}
+	if hours > 0 && minutes > 0 {
+		return budgets.Window{}, usageError("--hours and --minutes are mutually exclusive")
+	}
+	if hours <= 0 && minutes <= 0 {
+		return budgets.Window{}, usageError("tumbling window requires --hours or --minutes (or a duration like 6h)", "Example: --window 6h")
+	}
+	return validateTumblingWindow(budgets.Window{Kind: budgets.WindowTumbling, Hours: hours, Minutes: minutes, Anchor: anchor})
+}
+
+func parseLiteralTumblingWindow(window, zone, anchor string, hours, minutes int) (budgets.Window, error) {
 	if m := budgetWindowHours.FindStringSubmatch(window); m != nil {
 		if zone != "" {
 			return budgets.Window{}, usageError("--timezone applies only to day, week and month windows")
 		}
+		if hours != 0 || minutes != 0 {
+			return budgets.Window{}, usageError("--hours and --minutes cannot be combined with a duration in --window")
+		}
 		h, _ := strconv.Atoi(m[1])
-		return budgets.Window{Kind: budgets.WindowTumbling, Hours: h}, nil
+		return validateTumblingWindow(budgets.Window{Kind: budgets.WindowTumbling, Hours: h, Anchor: anchor})
 	}
 	if m := budgetWindowMinutes.FindStringSubmatch(window); m != nil {
 		if zone != "" {
 			return budgets.Window{}, usageError("--timezone applies only to day, week and month windows")
 		}
+		if hours != 0 || minutes != 0 {
+			return budgets.Window{}, usageError("--hours and --minutes cannot be combined with a duration in --window")
+		}
 		mins, _ := strconv.Atoi(m[1])
-		return budgets.Window{Kind: budgets.WindowTumbling, Minutes: mins}, nil
+		return validateTumblingWindow(budgets.Window{Kind: budgets.WindowTumbling, Minutes: mins, Anchor: anchor})
 	}
 	return budgets.Window{}, usageError("--window must be month, week, day, rolling (with --hours/--minutes), or a tumbling window such as 6h")
+}
+
+func validateTumblingWindow(w budgets.Window) (budgets.Window, error) {
+	check := budgets.Budget{
+		ID:     "validate",
+		Limit:  budgets.Limit{Unit: budgets.UnitRequests, Amount: "1"},
+		Window: w,
+	}
+	if err := check.Validate(); err != nil {
+		return budgets.Window{}, usageError(err.Error())
+	}
+	return w, nil
 }
 
 // memberSource resolves, once, the identity provider and pool that group and
@@ -376,20 +482,21 @@ func (f *budgetSpecFlags) checkGroupProvider() error {
 
 // addMembers qualifies and appends members. userFlag names the flag the
 // users came from, for error messages ("--user", or "--add user").
-func (f *budgetSpecFlags) addMembers(ctx context.Context, c *aiplex.Client, m *budgets.Members, userFlag string, groups, users, agents, clients, aps, projects, providers, models []string) error {
-	if len(nonEmpty(groups))+len(nonEmpty(users)) > 0 {
+func (f *budgetSpecFlags) addMembers(ctx context.Context, c *aiplex.Client, m *budgets.Members, userFlag string, vals budgetMemberValues) error {
+	groups, users := nonEmpty(vals.groups), nonEmpty(vals.users)
+	if len(groups)+len(users) > 0 {
 		src, err := f.memberSource(ctx, c)
 		if err != nil {
 			return err
 		}
-		if len(nonEmpty(groups)) > 0 && src.issuer == "" {
+		if len(groups) > 0 && src.issuer == "" {
 			return usageError("--group needs a signed-in identity to know which identity provider the groups belong to", "Sign in (aiplex login, or eval \"$(aiplex dev env)\"), name the provider with --group-provider, or use a file with members.groups")
 		}
-		for _, g := range nonEmpty(groups) {
+		for _, g := range groups {
 			m.Groups = append(m.Groups, src.group(g))
 			f.sourceUsed = true
 		}
-		for _, u := range nonEmpty(users) {
+		for _, u := range users {
 			p, derived, err := resolveUserPrincipal(ctx, c, u, userFlag, src)
 			if err != nil {
 				return err
@@ -398,12 +505,14 @@ func (f *budgetSpecFlags) addMembers(ctx context.Context, c *aiplex.Client, m *b
 			m.Principals = append(m.Principals, p)
 		}
 	}
-	m.Agents = append(m.Agents, nonEmpty(agents)...)
-	m.ClientRegistrations = append(m.ClientRegistrations, nonEmpty(clients)...)
-	m.AccessPoints = append(m.AccessPoints, nonEmpty(aps)...)
-	m.Projects = append(m.Projects, nonEmpty(projects)...)
-	m.Providers = append(m.Providers, nonEmpty(providers)...)
-	m.Models = append(m.Models, nonEmpty(models)...)
+	m.Agents = append(m.Agents, nonEmpty(vals.agents)...)
+	m.ClientRegistrations = append(m.ClientRegistrations, nonEmpty(vals.clients)...)
+	m.AccessPoints = append(m.AccessPoints, nonEmpty(vals.accessPoints)...)
+	m.Projects = append(m.Projects, nonEmpty(vals.projects)...)
+	m.Providers = append(m.Providers, nonEmpty(vals.providers)...)
+	m.Surfaces = append(m.Surfaces, nonEmpty(vals.surfaces)...)
+	m.Models = append(m.Models, nonEmpty(vals.models)...)
+	m.ModelPrefixes = append(m.ModelPrefixes, nonEmpty(vals.modelPrefixes)...)
 	return nil
 }
 
@@ -441,106 +550,130 @@ positive one needs --update, and 0 requires that the budget does not exist.`,
   aiplex budgets create platform-chat --parent engineering --unit tokens --amount 10000000 --window week --access-point ide
   aiplex budgets create ci --unit requests --amount 5000 --window 6h --agent spiffe://example/ci
   aiplex budgets create seat --unit cost --currency USD --amount 10.00 --window rolling --hours 5 --partition per_principal
+  aiplex budgets create vertex-1p --unit cost --currency USD --amount 50.00 --window 336h --anchor 2026-03-10T06:00:00Z --surface vertex-shared --model-prefix gemini- --group platform-eng
   aiplex budgets create entra-eng --unit tokens --amount 5000000 --window month --group eng --group-provider entra`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			id := args[0]
-			spec := budgets.Budget{ID: id}
-			var fileRevision *uint64
-			if file != "" {
-				raw, err := spReadSpec(file, cmd.InOrStdin())
-				if err != nil {
-					return err
-				}
-				if spec, fileRevision, err = spDecodeBudget(raw, id); err != nil {
-					return err
-				}
-				if fileRevision != nil && *fileRevision > 0 && !f.update {
-					return usageError(fmt.Sprintf("the file is the record of budget %q at revision %d, and create only creates", id, *fileRevision),
-						"To replace that revision, add --update, or run: aiplex budgets update "+id+" -f <file>",
-						"To create it new (for example in another deployment), remove the revision from the file")
-				}
-			} else {
-				if f.unit == "" || f.amount == "" || f.window == "" {
-					return usageError("a budget needs --unit, --amount and --window", "Example: aiplex budgets create platform --unit cost --currency USD --amount 250.00 --window month --group platform-eng")
-				}
-				w, err := parseBudgetWindowWithDuration(f.window, f.timezone, f.hours, f.minutes)
-				if err != nil {
-					return err
-				}
-				spec = budgets.Budget{
-					ID:                id,
-					DisplayName:       f.name,
-					Parent:            f.parent,
-					Limit:             budgets.Limit{Unit: f.unit, Currency: f.currency, Amount: f.amount},
-					Window:            w,
-					Partition:         f.partition,
-					OverrideGroup:     f.overrideGroup,
-					Precedence:        f.precedence,
-					OnUnknownCost:     f.onUnknown,
-					Thresholds:        f.thresholds,
-					IncludeToolCalls:  f.includeToolCalls,
-					IncludeAgentCalls: f.includeAgentCalls,
-				}
-			}
-			rev, err := spPinRevision(cmd, expected, fileRevision)
-			if err != nil {
-				return err
-			}
-			if rev.pinned && rev.value > 0 && !f.update {
-				return usageError(fmt.Sprintf("--expected-revision %d names an existing budget, and create only creates", rev.value),
-					"Add --update to replace its whole specification at that revision (fields you omit are removed)")
-			}
-			c := newClient()
-			if file == "" {
-				if err := f.addMembers(cmd.Context(), c, &spec.Members, "--user", f.groups, f.users, f.agents, f.clients, f.accessPoints, f.projects, f.providers, f.models); err != nil {
-					return err
-				}
-			}
-			if err := f.checkGroupProvider(); err != nil {
-				return err
-			}
-			if !rev.pinned {
-				existing, err := c.GetBudget(cmd.Context(), id)
-				switch {
-				case err == nil:
-					if !f.update {
-						return newCLIError(exitConflict, fmt.Sprintf("budget %q already exists (revision %d)", id, existing.Revision),
-							"Replace its whole specification with the same command and --update (fields you omit are removed)",
-							"Or change only some fields: aiplex budgets update "+id+" --amount ...")
-					}
-					rev.read(existing.Revision)
-				case spIsNotFound(err):
-				default:
-					return fmt.Errorf("read budget: %w", err)
-				}
-			}
-			saved, err := c.PutBudget(cmd.Context(), spec, rev.value)
-			if err != nil {
-				return fmt.Errorf("save budget: %w", err)
-			}
-			if spStructured(cmd, saved) {
-				return nil
-			}
-			// A write at a positive revision replaced the whole specification.
-			verb := "Created"
-			if rev.value > 0 {
-				verb = "Replaced"
-			}
-			limitText, winText := budgetSummaryLimitAndWindow(spec)
-			fmt.Fprintf(cmd.OutOrStdout(), "%s budget %s (revision %d): %s per %s\n", verb, saved.ID, saved.Revision, limitText, winText)
-			rev.print(cmd.OutOrStdout())
-			if note := f.sourceNote("Group and user members were"); note != "" {
-				fmt.Fprintln(cmd.OutOrStdout(), note)
-			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Next: aiplex budgets preview --access-point <id>    aiplex budgets status %s\n", saved.ID)
-			return nil
+			return runBudgetsCreate(cmd, args[0], file, expected, &f)
 		},
 	}
 	f.bind(cmd, true)
 	cmd.Flags().StringVarP(&file, "file", "f", "", "JSON or YAML specification or budget record, or - for stdin (instead of the flags)")
 	cmd.Flags().Uint64Var(&expected, "expected-revision", 0, "Revision the budget must be at (pinned, not read for you; a positive one needs --update, 0 requires that it does not exist)")
 	return cmd
+}
+
+func buildBudgetSpecFromFlags(cmd *cobra.Command, id string, f *budgetSpecFlags) (budgets.Budget, error) {
+	if f.unit == "" || f.amount == "" || f.window == "" {
+		return budgets.Budget{}, usageError("a budget needs --unit, --amount and --window", "Example: aiplex budgets create platform --unit cost --currency USD --amount 250.00 --window month --group platform-eng")
+	}
+	if cmd.Flags().Changed("anchor") && f.anchor == "" {
+		return budgets.Budget{}, usageError("--anchor must be a non-empty RFC3339 UTC timestamp ending in Z (for example 2026-03-10T06:00:00Z)")
+	}
+	w, err := parseBudgetWindowWithDuration(f.window, f.timezone, f.anchor, f.hours, f.minutes)
+	if err != nil {
+		return budgets.Budget{}, err
+	}
+	return budgets.Budget{
+		ID:                id,
+		DisplayName:       f.name,
+		Parent:            f.parent,
+		Limit:             budgets.Limit{Unit: f.unit, Currency: f.currency, Amount: f.amount},
+		Window:            w,
+		Partition:         f.partition,
+		OverrideGroup:     f.overrideGroup,
+		Precedence:        f.precedence,
+		OnUnknownCost:     f.onUnknown,
+		Thresholds:        f.thresholds,
+		IncludeToolCalls:  f.includeToolCalls,
+		IncludeAgentCalls: f.includeAgentCalls,
+	}, nil
+}
+
+func loadCreateBudgetSpec(cmd *cobra.Command, id, file string, f *budgetSpecFlags) (budgets.Budget, *uint64, error) {
+	if file == "" {
+		spec, err := buildBudgetSpecFromFlags(cmd, id, f)
+		return spec, nil, err
+	}
+	raw, err := spReadSpec(file, cmd.InOrStdin())
+	if err != nil {
+		return budgets.Budget{}, nil, err
+	}
+	spec, fileRevision, err := spDecodeBudget(raw, id)
+	if err != nil {
+		return budgets.Budget{}, nil, err
+	}
+	if fileRevision != nil && *fileRevision > 0 && !f.update {
+		return budgets.Budget{}, nil, usageError(
+			fmt.Sprintf("the file is the record of budget %q at revision %d, and create only creates", id, *fileRevision),
+			"To replace that revision, add --update, or run: aiplex budgets update "+id+" -f <file>",
+			"To create it new (for example in another deployment), remove the revision from the file",
+		)
+	}
+	return spec, fileRevision, nil
+}
+
+func runBudgetsCreate(cmd *cobra.Command, id, file string, expected uint64, f *budgetSpecFlags) error {
+	spec, fileRevision, err := loadCreateBudgetSpec(cmd, id, file, f)
+	if err != nil {
+		return err
+	}
+	rev, err := spPinRevision(cmd, expected, fileRevision)
+	if err != nil {
+		return err
+	}
+	if rev.pinned && rev.value > 0 && !f.update {
+		return usageError(fmt.Sprintf("--expected-revision %d names an existing budget, and create only creates", rev.value),
+			"Add --update to replace its whole specification at that revision (fields you omit are removed)")
+	}
+	c := newClient()
+	if file == "" {
+		vals := budgetMemberValues{
+			groups: f.groups, users: f.users, agents: f.agents, clients: f.clients,
+			accessPoints: f.accessPoints, projects: f.projects, providers: f.providers,
+			surfaces: f.surfaces, models: f.models, modelPrefixes: f.modelPrefixes,
+		}
+		if err := f.addMembers(cmd.Context(), c, &spec.Members, "--user", vals); err != nil {
+			return err
+		}
+	}
+	if err := f.checkGroupProvider(); err != nil {
+		return err
+	}
+	if !rev.pinned {
+		existing, err := c.GetBudget(cmd.Context(), id)
+		switch {
+		case err == nil:
+			if !f.update {
+				return newCLIError(exitConflict, fmt.Sprintf("budget %q already exists (revision %d)", id, existing.Revision),
+					"Replace its whole specification with the same command and --update (fields you omit are removed)",
+					"Or change only some fields: aiplex budgets update "+id+" --amount ...")
+			}
+			rev.read(existing.Revision)
+		case spIsNotFound(err):
+		default:
+			return fmt.Errorf("read budget: %w", err)
+		}
+	}
+	saved, err := c.PutBudget(cmd.Context(), spec, rev.value)
+	if err != nil {
+		return fmt.Errorf("save budget: %w", err)
+	}
+	if spStructured(cmd, saved) {
+		return nil
+	}
+	verb := "Created"
+	if rev.value > 0 {
+		verb = "Replaced"
+	}
+	limitText, winText := budgetSummaryLimitAndWindow(spec)
+	fmt.Fprintf(cmd.OutOrStdout(), "%s budget %s (revision %d): %s per %s\n", verb, saved.ID, saved.Revision, limitText, winText)
+	rev.print(cmd.OutOrStdout())
+	if note := f.sourceNote("Group and user members were"); note != "" {
+		fmt.Fprintln(cmd.OutOrStdout(), note)
+	}
+	fmt.Fprintf(cmd.OutOrStdout(), "Next: aiplex budgets preview --access-point <id>    aiplex budgets status %s\n", saved.ID)
+	return nil
 }
 
 func budgetsUpdateCmd() *cobra.Command {
@@ -554,10 +687,11 @@ func budgetsUpdateCmd() *cobra.Command {
 		Long: `Reads the budget, applies the flags you give and saves it with the revision it
 read, so a concurrent change is not overwritten. Fields you do not name are
 kept. Members are changed with --add KIND=VALUE and --remove KIND=VALUE, where
-KIND is group, user, agent, client, access-point, project, provider or model.
-Groups and user subjects are qualified with the identity provider you are
-signed in with; --group-provider <user-provider-id> names another configured
-user identity provider for every group= and user= value.
+KIND is group, user, agent, client, access-point, project, provider, surface,
+model or model-prefix (--surface and --model-prefix can also replace those
+selectors directly). Groups and user subjects are qualified with the identity
+provider you are signed in with; --group-provider <user-provider-id> names
+another configured user identity provider for every group= and user= value.
 Changing the unit, currency, partition or window starts a new counter; changing
 only the amount keeps the spend so far.
 
@@ -573,173 +707,269 @@ before the write.`,
   aiplex budgets update platform --add group=data-eng --remove project=old
   aiplex budgets update platform --add group=eng --group-provider entra
   aiplex budgets update platform --include-tool-calls
+  aiplex budgets update platform --window 336h --anchor 2026-03-10T06:00:00Z
   aiplex budgets get platform -o yaml > budget.yaml   # edit, then:
   aiplex budgets update platform -f budget.yaml`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			var spec budgets.Budget
-			var rev spWriteRevision
-			if file == "" && cmd.Flags().Changed("expected-revision") {
-				return usageError("--expected-revision applies to a whole specification given with -f",
-					"Without -f, update changes the fields you name on the revision it reads just before the write")
-			}
-			if file != "" {
-				raw, err := spReadSpec(file, cmd.InOrStdin())
-				if err != nil {
-					return err
-				}
-				var fileRevision *uint64
-				if spec, fileRevision, err = spDecodeBudget(raw, args[0]); err != nil {
-					return err
-				}
-				if rev, err = spPinRevision(cmd, expected, fileRevision); err != nil {
-					return err
-				}
-				if rev.pinned && rev.value == 0 {
-					return usageError("update changes an existing budget, so its expected revision must be positive",
-						"To create a budget, run: aiplex budgets create "+args[0]+" -f <file>")
-				}
-			}
-			c := newClient()
-			if !rev.pinned {
-				cur, err := c.GetBudget(cmd.Context(), args[0])
-				if err != nil {
-					return fmt.Errorf("read budget: %w", err)
-				}
-				if file == "" {
-					spec = cur.Spec
-				}
-				rev.read(cur.Revision)
-			}
-			var err error
-			fl := cmd.Flags()
-			if fl.Changed("name") {
-				spec.DisplayName = f.name
-			}
-			if fl.Changed("parent") {
-				spec.Parent = f.parent
-			}
-			if fl.Changed("partition") {
-				spec.Partition = f.partition
-			}
-			if fl.Changed("override-group") {
-				spec.OverrideGroup = f.overrideGroup
-			}
-			if fl.Changed("precedence") {
-				spec.Precedence = f.precedence
-			}
-			if fl.Changed("unit") {
-				if len(spec.Windows) > 0 {
-					for i := range spec.Windows {
-						spec.Windows[i].Limit.Unit = f.unit
-					}
-				} else {
-					spec.Limit.Unit = f.unit
-				}
-			}
-			if fl.Changed("currency") {
-				if len(spec.Windows) > 0 {
-					for i := range spec.Windows {
-						spec.Windows[i].Limit.Currency = f.currency
-					}
-				} else {
-					spec.Limit.Currency = f.currency
-				}
-			}
-			if fl.Changed("amount") {
-				switch len(spec.Windows) {
-				case 0:
-					spec.Limit.Amount = f.amount
-				case 1:
-					spec.Windows[0].Limit.Amount = f.amount
-				default:
-					return usageError(fmt.Sprintf("budget %q has %d windows; edit multi-window amounts with -f <spec-file>", spec.ID, len(spec.Windows)))
-				}
-			}
-			if fl.Changed("on-unknown-cost") {
-				spec.OnUnknownCost = f.onUnknown
-			}
-			if fl.Changed("threshold") {
-				spec.Thresholds = f.thresholds
-			}
-			if fl.Changed("include-tool-calls") {
-				spec.IncludeToolCalls = f.includeToolCalls
-			}
-			if fl.Changed("include-agent-calls") {
-				spec.IncludeAgentCalls = f.includeAgentCalls
-			}
-			if fl.Changed("window") || fl.Changed("timezone") || fl.Changed("hours") || fl.Changed("minutes") {
-				if len(spec.Windows) > 1 {
-					return usageError(fmt.Sprintf("budget %q has %d windows; edit multi-window schedules with -f <spec-file>", spec.ID, len(spec.Windows)))
-				}
-				targetWin := &spec.Window
-				if len(spec.Windows) == 1 {
-					targetWin = &spec.Windows[0].Window
-				}
-				window := f.window
-				if window == "" {
-					window = targetWin.Unit
-					if targetWin.Kind == budgets.WindowTumbling {
-						if targetWin.Minutes > 0 {
-							window = fmt.Sprintf("%dm", targetWin.Minutes)
-						} else {
-							window = fmt.Sprintf("%dh", targetWin.Hours)
-						}
-					} else if targetWin.Kind == budgets.WindowRolling {
-						window = "rolling"
-					}
-				}
-				zone := f.timezone
-				if zone == "" && targetWin.Kind == budgets.WindowCalendar {
-					zone = targetWin.TimeZone
-				}
-				hours := f.hours
-				minutes := f.minutes
-				if !fl.Changed("hours") && !fl.Changed("minutes") && targetWin.Kind == budgets.WindowRolling {
-					hours = targetWin.Hours
-					minutes = targetWin.Minutes
-				}
-				*targetWin, err = parseBudgetWindowWithDuration(window, zone, hours, minutes)
-				if err != nil {
-					return err
-				}
-			}
-			if err = budgetApplyMembers(cmd.Context(), c, &f, &spec.Members, adds, removes); err != nil {
-				return err
-			}
-			if err = f.checkGroupProvider(); err != nil {
-				return err
-			}
-			saved, err := c.PutBudget(cmd.Context(), spec, rev.value)
-			if err != nil {
-				return fmt.Errorf("update budget: %w", err)
-			}
-			if spStructured(cmd, saved) {
-				return nil
-			}
-			// -f sends the file's whole specification; without it only the
-			// named fields of the budget just read changed.
-			verb := "Updated"
-			if file != "" {
-				verb = "Replaced"
-			}
-			limitText, winText := budgetSummaryLimitAndWindow(spec)
-			fmt.Fprintf(cmd.OutOrStdout(), "%s budget %s (revision %d): %s per %s\n", verb, saved.ID, saved.Revision, limitText, winText)
-			if file != "" {
-				rev.print(cmd.OutOrStdout())
-			}
-			if note := f.sourceNote("Group and user members were"); note != "" {
-				fmt.Fprintln(cmd.OutOrStdout(), note)
-			}
-			return nil
+			return runBudgetsUpdate(cmd, args[0], file, expected, &f, adds, removes)
 		},
 	}
 	f.bind(cmd, false)
-	cmd.Flags().StringArrayVar(&adds, "add", nil, "Add a member: KIND=VALUE (group, user, agent, client, access-point, project, provider, model), repeatable")
+	cmd.Flags().StringArrayVar(&adds, "add", nil, "Add a member: KIND=VALUE (group, user, agent, client, access-point, project, provider, surface, model, model-prefix), repeatable")
 	cmd.Flags().StringArrayVar(&removes, "remove", nil, "Remove a member: KIND=VALUE, repeatable")
 	cmd.Flags().StringVarP(&file, "file", "f", "", "Replace the whole specification from a JSON or YAML file or budget record (fields it omits are removed), or - for stdin")
 	cmd.Flags().Uint64Var(&expected, "expected-revision", 0, "With -f: revision the budget must be at (pinned, not read for you). Default: the revision of a record file, else the current one, read for you")
 	return cmd
+}
+
+func runBudgetsUpdate(cmd *cobra.Command, id, file string, expected uint64, f *budgetSpecFlags, adds, removes []string) error {
+	spec, rev, err := loadUpdateBudgetSpec(cmd, id, file, expected)
+	if err != nil {
+		return err
+	}
+	c := newClient()
+	if !rev.pinned {
+		cur, gerr := c.GetBudget(cmd.Context(), id)
+		if gerr != nil {
+			return fmt.Errorf("read budget: %w", gerr)
+		}
+		if file == "" {
+			spec = cur.Spec
+		}
+		rev.read(cur.Revision)
+	}
+	if err := applyBudgetUpdateFlags(cmd.Context(), c, cmd.Flags(), f, &spec, adds, removes); err != nil {
+		return err
+	}
+	if err := f.checkGroupProvider(); err != nil {
+		return err
+	}
+	saved, err := c.PutBudget(cmd.Context(), spec, rev.value)
+	if err != nil {
+		return fmt.Errorf("update budget: %w", err)
+	}
+	if spStructured(cmd, saved) {
+		return nil
+	}
+	verb := "Updated"
+	if file != "" {
+		verb = "Replaced"
+	}
+	limitText, winText := budgetSummaryLimitAndWindow(spec)
+	fmt.Fprintf(cmd.OutOrStdout(), "%s budget %s (revision %d): %s per %s\n", verb, saved.ID, saved.Revision, limitText, winText)
+	if file != "" {
+		rev.print(cmd.OutOrStdout())
+	}
+	if note := f.sourceNote("Group and user members were"); note != "" {
+		fmt.Fprintln(cmd.OutOrStdout(), note)
+	}
+	return nil
+}
+
+func loadUpdateBudgetSpec(cmd *cobra.Command, id, file string, expected uint64) (budgets.Budget, spWriteRevision, error) {
+	var spec budgets.Budget
+	var rev spWriteRevision
+	if file == "" {
+		if cmd.Flags().Changed("expected-revision") {
+			return spec, rev, usageError("--expected-revision applies to a whole specification given with -f",
+				"Without -f, update changes the fields you name on the revision it reads just before the write")
+		}
+		return spec, rev, nil
+	}
+	raw, err := spReadSpec(file, cmd.InOrStdin())
+	if err != nil {
+		return spec, rev, err
+	}
+	var fileRevision *uint64
+	if spec, fileRevision, err = spDecodeBudget(raw, id); err != nil {
+		return spec, rev, err
+	}
+	if rev, err = spPinRevision(cmd, expected, fileRevision); err != nil {
+		return spec, rev, err
+	}
+	if rev.pinned && rev.value == 0 {
+		return spec, rev, usageError("update changes an existing budget, so its expected revision must be positive",
+			"To create a budget, run: aiplex budgets create "+id+" -f <file>")
+	}
+	return spec, rev, nil
+}
+
+func applyBudgetUpdateFlags(ctx context.Context, c *aiplex.Client, fl *pflag.FlagSet, f *budgetSpecFlags, spec *budgets.Budget, adds, removes []string) error {
+	if fl.Changed("name") {
+		spec.DisplayName = f.name
+	}
+	if fl.Changed("parent") {
+		spec.Parent = f.parent
+	}
+	if fl.Changed("partition") {
+		spec.Partition = f.partition
+	}
+	if fl.Changed("override-group") {
+		spec.OverrideGroup = f.overrideGroup
+	}
+	if fl.Changed("precedence") {
+		spec.Precedence = f.precedence
+	}
+	if fl.Changed("on-unknown-cost") {
+		spec.OnUnknownCost = f.onUnknown
+	}
+	if fl.Changed("threshold") {
+		spec.Thresholds = f.thresholds
+	}
+	if fl.Changed("include-tool-calls") {
+		spec.IncludeToolCalls = f.includeToolCalls
+	}
+	if fl.Changed("include-agent-calls") {
+		spec.IncludeAgentCalls = f.includeAgentCalls
+	}
+	if err := applyBudgetLimitUpdate(fl, f, spec); err != nil {
+		return err
+	}
+	if err := applyBudgetWindowUpdate(fl, f, spec); err != nil {
+		return err
+	}
+	if err := applyBudgetDirectMemberSelectors(fl, f, &spec.Members, adds, removes); err != nil {
+		return err
+	}
+	return budgetApplyMembers(ctx, c, f, &spec.Members, adds, removes)
+}
+
+func applyBudgetLimitUpdate(fl *pflag.FlagSet, f *budgetSpecFlags, spec *budgets.Budget) error {
+	if fl.Changed("unit") {
+		if len(spec.Windows) > 0 {
+			for i := range spec.Windows {
+				spec.Windows[i].Limit.Unit = f.unit
+			}
+		} else {
+			spec.Limit.Unit = f.unit
+		}
+	}
+	if fl.Changed("currency") {
+		if len(spec.Windows) > 0 {
+			for i := range spec.Windows {
+				spec.Windows[i].Limit.Currency = f.currency
+			}
+		} else {
+			spec.Limit.Currency = f.currency
+		}
+	}
+	if fl.Changed("amount") {
+		switch len(spec.Windows) {
+		case 0:
+			spec.Limit.Amount = f.amount
+		case 1:
+			spec.Windows[0].Limit.Amount = f.amount
+		default:
+			return usageError(fmt.Sprintf("budget %q has %d windows; edit multi-window amounts with -f <spec-file>", spec.ID, len(spec.Windows)))
+		}
+	}
+	return nil
+}
+
+func anyFlagChanged(fl *pflag.FlagSet, names ...string) bool {
+	for _, name := range names {
+		if fl.Changed(name) {
+			return true
+		}
+	}
+	return false
+}
+
+func applyBudgetWindowUpdate(fl *pflag.FlagSet, f *budgetSpecFlags, spec *budgets.Budget) error {
+	if fl.Changed("anchor") && f.clearAnchor {
+		return usageError("use --anchor to set a tumbling window anchor or --clear-anchor to remove it, not both")
+	}
+	if fl.Changed("anchor") && f.anchor == "" {
+		return usageError("--anchor cannot be empty; pass an RFC3339 UTC timestamp ending in Z or use --clear-anchor")
+	}
+	if !anyFlagChanged(fl, "window", "timezone", "hours", "minutes", "anchor", "clear-anchor") {
+		return nil
+	}
+	if len(spec.Windows) > 1 {
+		return usageError(fmt.Sprintf("budget %q has %d windows; edit multi-window schedules with -f <spec-file>", spec.ID, len(spec.Windows)))
+	}
+	targetWin := &spec.Window
+	if len(spec.Windows) == 1 {
+		targetWin = &spec.Windows[0].Window
+	}
+	window := resolveBudgetUpdateWindowArg(fl, f, *targetWin)
+	zone, anchor, hours, minutes := resolveBudgetWindowDefaults(fl, f, *targetWin, window)
+	parsed, err := parseBudgetWindowWithDuration(window, zone, anchor, hours, minutes)
+	if err != nil {
+		return err
+	}
+	if parsed.Kind == budgets.WindowCalendar && targetWin.Kind == budgets.WindowCalendar && parsed.Unit == targetWin.Unit {
+		parsed.DayOfMonth = targetWin.DayOfMonth
+		parsed.Weekday = targetWin.Weekday
+		parsed.ResetHour = targetWin.ResetHour
+	}
+	*targetWin = parsed
+	return nil
+}
+
+func resolveBudgetWindowDefaults(fl *pflag.FlagSet, f *budgetSpecFlags, cur budgets.Window, window string) (zone, anchor string, hours, minutes int) {
+	zone = f.timezone
+	if zone == "" && cur.Kind == budgets.WindowCalendar && (!fl.Changed("window") || isCalendarWindowArg(window)) {
+		zone = cur.TimeZone
+	}
+	hours, minutes = f.hours, f.minutes
+	if !fl.Changed("hours") && !fl.Changed("minutes") {
+		if cur.Kind == budgets.WindowRolling || (cur.Kind == budgets.WindowTumbling && window == "tumbling") {
+			hours, minutes = cur.Hours, cur.Minutes
+		}
+	}
+	anchor = f.anchor
+	if !fl.Changed("anchor") && !f.clearAnchor && cur.Kind == budgets.WindowTumbling && isTumblingWindowArg(window) {
+		anchor = cur.Anchor
+	}
+	return zone, anchor, hours, minutes
+}
+
+func resolveBudgetUpdateWindowArg(fl *pflag.FlagSet, f *budgetSpecFlags, cur budgets.Window) string {
+	if f.window != "" {
+		return f.window
+	}
+	switch cur.Kind {
+	case budgets.WindowTumbling:
+		if fl.Changed("hours") || fl.Changed("minutes") {
+			return "tumbling"
+		}
+		if cur.Minutes > 0 {
+			return fmt.Sprintf("%dm", cur.Minutes)
+		}
+		return fmt.Sprintf("%dh", cur.Hours)
+	case budgets.WindowRolling:
+		return "rolling"
+	default:
+		return cur.Unit
+	}
+}
+
+func hasMemberKindOp(kvs []string, target string) bool {
+	for _, kv := range kvs {
+		kind, _, ok := strings.Cut(kv, "=")
+		if ok && kind == target {
+			return true
+		}
+	}
+	return false
+}
+
+func applyBudgetDirectMemberSelectors(fl *pflag.FlagSet, f *budgetSpecFlags, m *budgets.Members, adds, removes []string) error {
+	if fl.Changed("surface") {
+		if hasMemberKindOp(adds, "surface") || hasMemberKindOp(removes, "surface") {
+			return usageError("use either --surface or --add/--remove surface=..., not both")
+		}
+		m.Surfaces = nonEmpty(f.surfaces)
+	}
+	if fl.Changed("model-prefix") {
+		if hasMemberKindOp(adds, "model-prefix") || hasMemberKindOp(removes, "model-prefix") {
+			return usageError("use either --model-prefix or --add/--remove model-prefix=..., not both")
+		}
+		m.ModelPrefixes = nonEmpty(f.modelPrefixes)
+	}
+	return nil
 }
 
 // spDecodeBudget reads a budget file: a bare specification or the record
@@ -763,83 +993,106 @@ func spDecodeBudget(raw []byte, id string) (budgets.Budget, *uint64, error) {
 	return spec, file.revision, nil
 }
 
+const budgetMemberKindHelp = "KIND is group, user, agent, client, access-point, project, provider, surface, model or model-prefix"
+
 func budgetApplyMembers(ctx context.Context, c *aiplex.Client, f *budgetSpecFlags, m *budgets.Members, adds, removes []string) error {
 	split := func(kv string) (string, string, error) {
 		kind, value, ok := strings.Cut(kv, "=")
 		if !ok || kind == "" || value == "" {
-			return "", "", usageError(fmt.Sprintf("%q is not KIND=VALUE", kv), "KIND is group, user, agent, client, access-point, project, provider or model")
+			return "", "", usageError(fmt.Sprintf("%q is not KIND=VALUE", kv), budgetMemberKindHelp)
 		}
 		return kind, value, nil
 	}
-	var groups, users, agents, clients, aps, projects, providers, models []string
+	var vals budgetMemberValues
 	for _, kv := range adds {
 		kind, value, err := split(kv)
 		if err != nil {
 			return err
 		}
-		switch kind {
-		case "group":
-			groups = append(groups, value)
-		case "user":
-			users = append(users, value)
-		case "agent":
-			agents = append(agents, value)
-		case "client":
-			clients = append(clients, value)
-		case "access-point":
-			aps = append(aps, value)
-		case "project":
-			projects = append(projects, value)
-		case "provider":
-			providers = append(providers, value)
-		case "model":
-			models = append(models, value)
-		default:
-			return usageError(fmt.Sprintf("unknown member kind %q", kind), "KIND is group, user, agent, client, access-point, project, provider or model")
+		if err := budgetAppendMember(&vals, kind, value); err != nil {
+			return err
 		}
 	}
-	if len(removes) > 0 {
-		var src memberSource
-		for _, kv := range removes {
-			kind, value, err := split(kv)
-			if err != nil {
-				return err
-			}
-			switch kind {
-			case "group", "user":
-				if src, err = f.memberSource(ctx, c); err != nil {
-					return err
-				}
-			}
-			switch kind {
-			case "group":
-				m.Groups = removeGroup(m.Groups, src.group(value))
-				f.sourceUsed = true
-			case "user":
-				p, derived, err := resolveUserPrincipal(ctx, c, value, "--remove user", src)
-				if err != nil {
-					return err
-				}
-				f.sourceUsed = f.sourceUsed || derived
-				m.Principals = removeString(m.Principals, p)
-			case "agent":
-				m.Agents = removeString(m.Agents, value)
-			case "client":
-				m.ClientRegistrations = removeString(m.ClientRegistrations, value)
-			case "access-point":
-				m.AccessPoints = removeString(m.AccessPoints, value)
-			case "project":
-				m.Projects = removeString(m.Projects, value)
-			case "provider":
-				m.Providers = removeString(m.Providers, value)
-			case "model":
-				m.Models = removeString(m.Models, value)
-			default:
-				return usageError(fmt.Sprintf("unknown member kind %q", kind), "KIND is group, user, agent, client, access-point, project, provider or model")
-			}
+	for _, kv := range removes {
+		kind, value, err := split(kv)
+		if err != nil {
+			return err
+		}
+		if err := budgetRemoveMember(ctx, c, f, m, kind, value); err != nil {
+			return err
 		}
 	}
-	return f.addMembers(ctx, c, m, "--add user", groups, users, agents, clients, aps, projects, providers, models)
+	return f.addMembers(ctx, c, m, "--add user", vals)
+}
+
+func budgetAppendMember(vals *budgetMemberValues, kind, value string) error {
+	switch kind {
+	case "group":
+		vals.groups = append(vals.groups, value)
+	case "user":
+		vals.users = append(vals.users, value)
+	case "agent":
+		vals.agents = append(vals.agents, value)
+	case "client":
+		vals.clients = append(vals.clients, value)
+	case "access-point":
+		vals.accessPoints = append(vals.accessPoints, value)
+	case "project":
+		vals.projects = append(vals.projects, value)
+	case "provider":
+		vals.providers = append(vals.providers, value)
+	case "surface":
+		vals.surfaces = append(vals.surfaces, value)
+	case "model":
+		vals.models = append(vals.models, value)
+	case "model-prefix":
+		vals.modelPrefixes = append(vals.modelPrefixes, value)
+	default:
+		return usageError(fmt.Sprintf("unknown member kind %q", kind), budgetMemberKindHelp)
+	}
+	return nil
+}
+
+func budgetRemoveMember(ctx context.Context, c *aiplex.Client, f *budgetSpecFlags, m *budgets.Members, kind, value string) error {
+	switch kind {
+	case "group":
+		src, err := f.memberSource(ctx, c)
+		if err != nil {
+			return err
+		}
+		m.Groups = removeGroup(m.Groups, src.group(value))
+		f.sourceUsed = true
+	case "user":
+		src, err := f.memberSource(ctx, c)
+		if err != nil {
+			return err
+		}
+		p, derived, err := resolveUserPrincipal(ctx, c, value, "--remove user", src)
+		if err != nil {
+			return err
+		}
+		f.sourceUsed = f.sourceUsed || derived
+		m.Principals = removeString(m.Principals, p)
+	case "agent":
+		m.Agents = removeString(m.Agents, value)
+	case "client":
+		m.ClientRegistrations = removeString(m.ClientRegistrations, value)
+	case "access-point":
+		m.AccessPoints = removeString(m.AccessPoints, value)
+	case "project":
+		m.Projects = removeString(m.Projects, value)
+	case "provider":
+		m.Providers = removeString(m.Providers, value)
+	case "surface":
+		m.Surfaces = removeString(m.Surfaces, value)
+	case "model":
+		m.Models = removeString(m.Models, value)
+	case "model-prefix":
+		m.ModelPrefixes = removeString(m.ModelPrefixes, value)
+	default:
+		return usageError(fmt.Sprintf("unknown member kind %q", kind), budgetMemberKindHelp)
+	}
+	return nil
 }
 
 func removeString(list []string, v string) []string {
@@ -1025,16 +1278,16 @@ func renderBudgetStatus(out io.Writer, st *aiplex.BudgetStatus) {
 	}
 }
 
+type budgetPreviewOpts struct {
+	groups, agents           []string
+	user, client             string
+	accessPoint, plane       string
+	provider, surface, model string
+	draft, groupProvider     string
+}
+
 func budgetsPreviewCmd() *cobra.Command {
-	var (
-		groups, agents  []string
-		user, client    string
-		accessPoint     string
-		plane           string
-		provider, model string
-		draft           string
-		groupProvider   string
-	)
+	var opts budgetPreviewOpts
 	cmd := &cobra.Command{
 		Use:   "preview",
 		Short: "Which budgets would a request draw from, and why (admin; changes nothing)",
@@ -1047,110 +1300,310 @@ The caller is hypothetical: nothing in it is verified. A real request uses the
 groups of its verified token. --group and --user are qualified with the
 identity provider you are signed in with, or with the user identity provider
 named by --group-provider, and the output names it.`,
-		Example: "  aiplex budgets preview --group platform-eng --access-point ide\n  aiplex budgets preview --user alice@localhost --plane mcplex\n  aiplex budgets preview --group platform-eng --provider openai --model gpt-4o\n  aiplex budgets preview --group platform-eng -f new-budget.yaml",
+		Example: "  aiplex budgets preview --group platform-eng --access-point ide\n  aiplex budgets preview --user alice@localhost --plane mcplex\n  aiplex budgets preview --group platform-eng --provider openai --model gpt-4o\n  aiplex budgets preview --group platform-eng --surface vertex-shared --model gemini-2.5-pro\n  aiplex budgets preview --group platform-eng -f new-budget.yaml",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			c := newClient()
-			req := aiplex.BudgetPreviewRequest{AccessPoint: accessPoint, Plane: plane, Provider: provider, Model: model}
-			var members budgets.Members
-			var userList []string
-			if user != "" {
-				userList = []string{user}
-			}
-			sf := &budgetSpecFlags{groupProvider: groupProvider}
-			if err := sf.addMembers(cmd.Context(), c, &members, "--user", groups, userList, nil, nil, nil, nil, nil, nil); err != nil {
-				return err
-			}
-			if err := sf.checkGroupProvider(); err != nil {
-				return err
-			}
-			req.Subject.Groups = members.Groups
-			if len(members.Principals) > 0 {
-				req.Subject.Principal = members.Principals[0]
-			}
-			if len(agents) > 0 {
-				req.Subject.Agent = agents[0]
-			}
-			req.Subject.Client = client
-			if draft != "" {
-				raw, err := spReadSpec(draft, cmd.InOrStdin())
-				if err != nil {
-					return err
-				}
-				var b budgets.Budget
-				if err = spStrictDecode(raw, &b); err != nil {
-					return fmt.Errorf("invalid draft budget: %w", err)
-				}
-				req.Draft = &b
-			}
-			p, err := c.PreviewBudgets(cmd.Context(), req)
-			if err != nil {
-				return fmt.Errorf("budget preview: %w", err)
-			}
-			if spStructured(cmd, p) {
-				return nil
-			}
-			out := cmd.OutOrStdout()
-			fmt.Fprintf(out, "Preview for plane %s", p.Plane)
-			if p.AccessPoint != "" {
-				fmt.Fprintf(out, ", access point %s", p.AccessPoint)
-				if p.Project != "" {
-					fmt.Fprintf(out, " (project %s)", p.Project)
-				}
-			}
-			fmt.Fprintln(out)
-			if p.Draft != nil {
-				if p.Draft.Valid {
-					fmt.Fprintln(out, "Draft: valid")
-				} else {
-					fmt.Fprintf(out, "Draft: INVALID (%s): %s\n", spDash(p.Draft.Field), p.Draft.Error)
-				}
-			}
-			if len(p.Draws) == 0 {
-				fmt.Fprintln(out, "\nThis request would draw from no budget.")
-			} else {
-				fmt.Fprintln(out, "\nWould draw from")
-				t := newTable(keyCol("BUDGET"), col("NAME"), col("LIMIT"), col("WINDOW"), col("MATCH"), col("WHY"))
-				for _, d := range p.Draws {
-					match, why := "direct", strings.Join(d.Reasons, ",")
-					if !d.Direct {
-						match, why = "parent", "via "+d.ViaChild
-					}
-					id := d.ID
-					if d.Draft {
-						id += " (draft)"
-					}
-					limitText, winText := budgetLimitText(d.Unit, d.Currency, d.Limit), budgetWindowText(d.Window)
-					if len(d.Windows) > 0 {
-						limitText, winText = budgetSummaryLimitAndWindow(budgets.Budget{Windows: d.Windows})
-					}
-					t.add(id, spDash(d.DisplayName), limitText, winText, match, spDash(why))
-				}
-				t.render(out)
-			}
-			for _, s := range p.Skipped {
-				fmt.Fprintf(out, "\nSkipped %s: %s\n", s.ID, s.Reason)
-			}
-			for _, n := range p.Notes {
-				fmt.Fprintf(out, "\nNote: %s\n", n)
-			}
-			if note := sf.sourceNote("The caller's groups and user were"); note != "" {
-				fmt.Fprintf(out, "\nNote: %s\n", note)
-			}
-			return nil
+			return runBudgetsPreview(cmd, opts)
 		},
 	}
-	cmd.Flags().StringSliceVar(&groups, "group", nil, "Caller's group name, repeatable")
-	cmd.Flags().StringVar(&user, "user", "", "Caller's user (principal id or name@localhost)")
-	cmd.Flags().StringSliceVar(&agents, "agent", nil, "Caller's agent ID")
-	cmd.Flags().StringVar(&client, "client", "", "Caller's client registration ID")
-	cmd.Flags().StringVar(&accessPoint, "access-point", "", "Access point the request enters through (its project label applies)")
-	cmd.Flags().StringVar(&plane, "plane", "", "llmplex (default), mcplex or a2aplex")
-	cmd.Flags().StringVar(&provider, "provider", "", "Target provider ID")
-	cmd.Flags().StringVar(&model, "model", "", "Target model ID")
-	cmd.Flags().StringVarP(&draft, "file", "f", "", "A draft budget (JSON or YAML) to validate and include; not saved")
-	cmd.Flags().StringVar(&groupProvider, "group-provider", "", "User identity provider ID the caller's --group and --user belong to (see: aiplex identity user-providers list); default: the identity provider you are signed in with")
+	fl := cmd.Flags()
+	fl.StringSliceVar(&opts.groups, "group", nil, "Caller's group name, repeatable")
+	fl.StringVar(&opts.user, "user", "", "Caller's user (principal id or name@localhost)")
+	fl.StringSliceVar(&opts.agents, "agent", nil, "Caller's agent ID")
+	fl.StringVar(&opts.client, "client", "", "Caller's client registration ID")
+	fl.StringVar(&opts.accessPoint, "access-point", "", "Access point the request enters through (its project label applies)")
+	fl.StringVar(&opts.plane, "plane", "", "llmplex (default), mcplex or a2aplex")
+	fl.StringVar(&opts.provider, "provider", "", "Target provider ID")
+	fl.StringVar(&opts.surface, "surface", "", "Target model-surface ID")
+	fl.StringVar(&opts.model, "model", "", "Target model ID")
+	fl.StringVarP(&opts.draft, "file", "f", "", "A draft budget (JSON or YAML) to validate and include; not saved")
+	fl.StringVar(&opts.groupProvider, "group-provider", "", "User identity provider ID the caller's --group and --user belong to (see: aiplex identity user-providers list); default: the identity provider you are signed in with")
 	return cmd
+}
+
+func runBudgetsPreview(cmd *cobra.Command, opts budgetPreviewOpts) error {
+	c := newClient()
+	req := aiplex.BudgetPreviewRequest{
+		AccessPoint: opts.accessPoint,
+		Plane:       opts.plane,
+		Provider:    opts.provider,
+		Surface:     opts.surface,
+		Model:       opts.model,
+	}
+	var members budgets.Members
+	var userList []string
+	if opts.user != "" {
+		userList = []string{opts.user}
+	}
+	sf := &budgetSpecFlags{groupProvider: opts.groupProvider}
+	if err := sf.addMembers(cmd.Context(), c, &members, "--user", budgetMemberValues{groups: opts.groups, users: userList}); err != nil {
+		return err
+	}
+	if err := sf.checkGroupProvider(); err != nil {
+		return err
+	}
+	req.Subject.Groups = members.Groups
+	if len(members.Principals) > 0 {
+		req.Subject.Principal = members.Principals[0]
+	}
+	if len(opts.agents) > 0 {
+		req.Subject.Agent = opts.agents[0]
+	}
+	req.Subject.Client = opts.client
+	if opts.draft != "" {
+		raw, err := spReadSpec(opts.draft, cmd.InOrStdin())
+		if err != nil {
+			return err
+		}
+		var b budgets.Budget
+		if err = spStrictDecode(raw, &b); err != nil {
+			return fmt.Errorf("invalid draft budget: %w", err)
+		}
+		req.Draft = &b
+	}
+	p, err := c.PreviewBudgets(cmd.Context(), req)
+	if err != nil {
+		return fmt.Errorf("budget preview: %w", err)
+	}
+	if spStructured(cmd, p) {
+		return nil
+	}
+	renderBudgetPreview(cmd.OutOrStdout(), p, sf)
+	return nil
+}
+
+func renderBudgetPreview(out io.Writer, p *aiplex.BudgetPreview, sf *budgetSpecFlags) {
+	fmt.Fprintf(out, "Preview for plane %s", p.Plane)
+	if p.AccessPoint != "" {
+		fmt.Fprintf(out, ", access point %s", p.AccessPoint)
+		if p.Project != "" {
+			fmt.Fprintf(out, " (project %s)", p.Project)
+		}
+	}
+	if p.Surface != "" {
+		fmt.Fprintf(out, ", surface %s", p.Surface)
+	}
+	fmt.Fprintln(out)
+	if p.Draft != nil {
+		if p.Draft.Valid {
+			fmt.Fprintln(out, "Draft: valid")
+		} else {
+			fmt.Fprintf(out, "Draft: INVALID (%s): %s\n", spDash(p.Draft.Field), p.Draft.Error)
+		}
+	}
+	renderPreviewConflicts(out, collectPreviewConflicts(p))
+	renderPreviewDraws(out, p.Draws)
+	renderPreviewResolvedWindows(out, p.Draws)
+	renderPreviewOverrideGroups(out, p)
+	for _, s := range p.Skipped {
+		fmt.Fprintf(out, "\nSkipped %s: %s\n", s.ID, s.Reason)
+	}
+	for _, n := range p.Notes {
+		fmt.Fprintf(out, "\nNote: %s\n", n)
+	}
+	if note := sf.sourceNote("The caller's groups and user were"); note != "" {
+		fmt.Fprintf(out, "\nNote: %s\n", note)
+	}
+}
+
+func collectPreviewConflicts(p *aiplex.BudgetPreview) []budgets.OverrideGroupConflict {
+	seen := make(map[string]bool, len(p.Conflicts))
+	var out []budgets.OverrideGroupConflict
+	for _, c := range p.Conflicts {
+		seen[c.OverrideGroup] = true
+		out = append(out, c)
+	}
+	for _, og := range p.OverrideGroups {
+		if og.Conflict != nil && !seen[og.Conflict.OverrideGroup] {
+			seen[og.Conflict.OverrideGroup] = true
+			out = append(out, *og.Conflict)
+		}
+	}
+	return out
+}
+
+func renderPreviewConflicts(out io.Writer, conflicts []budgets.OverrideGroupConflict) {
+	if len(conflicts) == 0 {
+		return
+	}
+	fmt.Fprintln(out, "\nWARNING: Override group conflicts detected (real requests would fail closed with 409 QUOTA_BUDGET_AMBIGUOUS)")
+	for _, c := range conflicts {
+		ids := strings.Join(c.BudgetIDs, ", ")
+		if c.Message != "" {
+			fmt.Fprintf(out, "  - override_group %s (precedence %d, budgets [%s]): %s\n", c.OverrideGroup, c.Precedence, ids, c.Message)
+		} else {
+			fmt.Fprintf(out, "  - override_group %s (precedence %d, budgets [%s])\n", c.OverrideGroup, c.Precedence, ids)
+		}
+	}
+}
+
+func renderPreviewDraws(out io.Writer, draws []aiplex.BudgetPreviewDraw) {
+	if len(draws) == 0 {
+		fmt.Fprintln(out, "\nThis request would draw from no budget.")
+		return
+	}
+	fmt.Fprintln(out, "\nWould draw from")
+	t := newTable(keyCol("BUDGET"), col("NAME"), col("LIMIT"), col("WINDOW"), col("MATCH"), col("WHY"))
+	for _, d := range draws {
+		match, why := "direct", strings.Join(d.Reasons, ",")
+		if !d.Direct {
+			match, why = "parent", "via "+d.ViaChild
+		}
+		id := d.ID
+		if d.Draft {
+			id += " (draft)"
+		}
+		limitText, winText := budgetLimitText(d.Unit, d.Currency, d.Limit), budgetWindowText(d.Window)
+		if len(d.Windows) > 0 {
+			limitText, winText = budgetSummaryLimitAndWindow(budgets.Budget{Windows: d.Windows})
+		}
+		t.add(id, spDash(d.DisplayName), limitText, winText, match, spDash(why))
+	}
+	t.render(out)
+}
+
+func formatPreviewTimePtr(t *time.Time) string {
+	if t == nil || t.IsZero() {
+		return "-"
+	}
+	return t.UTC().Format(time.RFC3339)
+}
+
+func renderPreviewResolvedWindows(out io.Writer, draws []aiplex.BudgetPreviewDraw) {
+	t := newTable(keyCol("BUDGET"), col("WINDOW"), col("LIMIT"), col("WINDOW_START -> WINDOW_END (NEXT RESET)").trunc(truncNever))
+	for _, d := range draws {
+		id := d.ID
+		if d.Draft {
+			id += " (draft)"
+		}
+		if len(d.ResolvedWindows) > 0 {
+			for _, rw := range d.ResolvedWindows {
+				unit, currency, limit := rw.Unit, rw.Currency, rw.Limit
+				if unit == "" {
+					unit, currency, limit = d.Unit, d.Currency, d.Limit
+				}
+				interval := rw.WindowStart.UTC().Format(time.RFC3339) + " -> " + rw.WindowEnd.UTC().Format(time.RFC3339)
+				t.add(id, spDash(rw.WindowID), budgetLimitText(unit, currency, limit), interval)
+			}
+			continue
+		}
+		if d.WindowStart != nil || d.WindowEnd != nil {
+			interval := formatPreviewTimePtr(d.WindowStart) + " -> " + formatPreviewTimePtr(d.WindowEnd)
+			t.add(id, "-", budgetLimitText(d.Unit, d.Currency, d.Limit), interval)
+		}
+	}
+	if len(t.rows) == 0 {
+		return
+	}
+	fmt.Fprintln(out, "\nResolved windows (window_start -> window_end / next reset)")
+	t.render(out)
+}
+
+func renderPreviewOverrideGroups(out io.Writer, p *aiplex.BudgetPreview) {
+	drawReasons := make(map[string]string, len(p.Draws))
+	drawByGroup := map[string][]aiplex.BudgetPreviewDraw{}
+	for _, d := range p.Draws {
+		if len(d.Reasons) > 0 {
+			drawReasons[d.ID] = strings.Join(d.Reasons, ",")
+		}
+		if d.OverrideGroup != "" {
+			drawByGroup[d.OverrideGroup] = append(drawByGroup[d.OverrideGroup], d)
+		}
+	}
+	supByGroup := mergePreviewSuperseded(p)
+	groupOrder, outcomeByGroup := collectPreviewOverrideGroupOrder(p, supByGroup, drawByGroup)
+	if len(groupOrder) == 0 {
+		return
+	}
+	t := newTable(keyCol("GROUP"), col("STATUS"), col("BUDGET"), col("PRECEDENCE"), col("WINNER"), col("WHY"))
+	for _, grp := range groupOrder {
+		og := outcomeByGroup[grp]
+		if og.Conflict != nil {
+			t.add(grp, "conflict", strings.Join(og.Conflict.BudgetIDs, ", "), strconv.Itoa(og.Conflict.Precedence), "-", spDash(og.Conflict.Message))
+			continue
+		}
+		sup := supByGroup[grp]
+		winID, winPrec := previewOverrideGroupWinner(og, drawByGroup[grp], sup)
+		winLabel := "-"
+		if winID != "" {
+			winLabel = fmt.Sprintf("%s (precedence %d)", winID, winPrec)
+			t.add(grp, "winner", winID, strconv.Itoa(winPrec), winLabel, spDash(drawReasons[winID]))
+		}
+		for _, s := range sup {
+			sWinLabel := winLabel
+			if s.WinnerID != "" {
+				sWinLabel = fmt.Sprintf("%s (precedence %d)", s.WinnerID, s.WinnerPrecedence)
+			}
+			t.add(grp, "superseded", s.ID, strconv.Itoa(s.Precedence), sWinLabel, spDash(strings.Join(s.Reasons, ",")))
+		}
+	}
+	if len(t.rows) == 0 {
+		return
+	}
+	fmt.Fprintln(out, "\nOverride groups")
+	t.render(out)
+}
+
+func mergePreviewSuperseded(p *aiplex.BudgetPreview) map[string][]budgets.SupersededBudget {
+	out := map[string][]budgets.SupersededBudget{}
+	seen := map[string]bool{}
+	add := func(s budgets.SupersededBudget) {
+		key := s.OverrideGroup + "\x00" + s.ID
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		out[s.OverrideGroup] = append(out[s.OverrideGroup], s)
+	}
+	for _, og := range p.OverrideGroups {
+		for _, s := range og.Superseded {
+			add(s)
+		}
+	}
+	for _, s := range p.Superseded {
+		add(s)
+	}
+	return out
+}
+
+func collectPreviewOverrideGroupOrder(p *aiplex.BudgetPreview, supByGroup map[string][]budgets.SupersededBudget, drawByGroup map[string][]aiplex.BudgetPreviewDraw) ([]string, map[string]budgets.OverrideGroupOutcome) {
+	outcomeByGroup := make(map[string]budgets.OverrideGroupOutcome, len(p.OverrideGroups))
+	order := make([]string, 0, len(p.OverrideGroups))
+	for _, og := range p.OverrideGroups {
+		if _, exists := outcomeByGroup[og.OverrideGroup]; !exists {
+			order = append(order, og.OverrideGroup)
+		}
+		outcomeByGroup[og.OverrideGroup] = og
+	}
+	var extra []string
+	seenExtra := map[string]bool{}
+	for grp := range supByGroup {
+		if _, exists := outcomeByGroup[grp]; !exists && !seenExtra[grp] {
+			seenExtra[grp] = true
+			extra = append(extra, grp)
+		}
+	}
+	for grp := range drawByGroup {
+		if _, exists := outcomeByGroup[grp]; !exists && !seenExtra[grp] {
+			seenExtra[grp] = true
+			extra = append(extra, grp)
+		}
+	}
+	sort.Strings(extra)
+	return append(order, extra...), outcomeByGroup
+}
+
+func previewOverrideGroupWinner(og budgets.OverrideGroupOutcome, draws []aiplex.BudgetPreviewDraw, sup []budgets.SupersededBudget) (string, int) {
+	if og.WinnerID != "" {
+		return og.WinnerID, og.WinnerPrecedence
+	}
+	if len(draws) > 0 {
+		return draws[0].ID, draws[0].Precedence
+	}
+	if len(sup) > 0 {
+		return sup[0].WinnerID, sup[0].WinnerPrecedence
+	}
+	return "", 0
 }
 
 // spRenderBudgets prints the budgets block of a subject or access point.

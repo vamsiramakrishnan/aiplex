@@ -257,29 +257,45 @@ type BudgetPreviewRequest struct {
 	AccessPoint string               `json:"access_point,omitempty"`
 	Plane       string               `json:"plane,omitempty"`
 	Provider    string               `json:"provider,omitempty"`
+	Surface     string               `json:"surface,omitempty"`
 	Model       string               `json:"model,omitempty"`
 	// Draft is a specification validated as if saved and included in the
 	// answer; it is never stored.
 	Draft *Budget `json:"draft,omitempty"`
 }
 
+// BudgetPreviewResolvedWindow is one concrete resolved window interval for a
+// matched budget at the preview evaluation time.
+type BudgetPreviewResolvedWindow struct {
+	WindowID    string    `json:"window_id,omitempty"`
+	WindowStart time.Time `json:"window_start"`
+	WindowEnd   time.Time `json:"window_end"`
+	Unit        string    `json:"unit"`
+	Currency    string    `json:"currency,omitempty"`
+	Limit       string    `json:"limit"`
+}
+
 // BudgetPreviewDraw is one budget the hypothetical request would draw from.
 type BudgetPreviewDraw struct {
-	ID            string               `json:"id"`
-	DisplayName   string               `json:"display_name,omitempty"`
-	Parent        string               `json:"parent,omitempty"`
-	Direct        bool                 `json:"direct"`
-	Reasons       []string             `json:"reasons,omitempty"`
-	ViaChild      string               `json:"via_child,omitempty"`
-	Unit          string               `json:"unit"`
-	Currency      string               `json:"currency,omitempty"`
-	Limit         string               `json:"limit"`
-	Window        budgets.Window       `json:"window"`
-	Windows       []budgets.WindowSpec `json:"windows,omitempty"`
-	Partition     string               `json:"partition,omitempty"`
-	OverrideGroup string               `json:"override_group,omitempty"`
-	Precedence    int                  `json:"precedence,omitempty"`
-	Draft         bool                 `json:"draft,omitempty"`
+	ID              string                        `json:"id"`
+	DisplayName     string                        `json:"display_name,omitempty"`
+	Parent          string                        `json:"parent,omitempty"`
+	Direct          bool                          `json:"direct"`
+	Reasons         []string                      `json:"reasons,omitempty"`
+	ViaChild        string                        `json:"via_child,omitempty"`
+	Unit            string                        `json:"unit"`
+	Currency        string                        `json:"currency,omitempty"`
+	Limit           string                        `json:"limit"`
+	Window          budgets.Window                `json:"window"`
+	Windows         []budgets.WindowSpec          `json:"windows,omitempty"`
+	WindowStart     *time.Time                    `json:"window_start,omitempty"`
+	WindowEnd       *time.Time                    `json:"window_end,omitempty"`
+	ResolvedWindows []BudgetPreviewResolvedWindow `json:"resolved_windows,omitempty"`
+	Partition       string                        `json:"partition,omitempty"`
+	OverrideGroup   string                        `json:"override_group,omitempty"`
+	CounterScope    string                        `json:"counter_scope,omitempty"`
+	Precedence      int                           `json:"precedence,omitempty"`
+	Draft           bool                          `json:"draft,omitempty"`
 	// IncludeToolCalls is set on a cost budget that also counts tool calls.
 	IncludeToolCalls  bool `json:"include_tool_calls,omitempty"`
 	IncludeAgentCalls bool `json:"include_agent_calls,omitempty"`
@@ -301,14 +317,18 @@ type BudgetPreviewDraft struct {
 
 // BudgetPreview is the dry-run answer.
 type BudgetPreview struct {
-	Hypothetical bool                   `json:"hypothetical"`
-	Plane        string                 `json:"plane"`
-	AccessPoint  string                 `json:"access_point,omitempty"`
-	Project      string                 `json:"project,omitempty"`
-	Draws        []BudgetPreviewDraw    `json:"draws"`
-	Skipped      []BudgetPreviewSkipped `json:"skipped"`
-	Draft        *BudgetPreviewDraft    `json:"draft,omitempty"`
-	Notes        []string               `json:"notes"`
+	Hypothetical   bool                            `json:"hypothetical"`
+	Plane          string                          `json:"plane"`
+	AccessPoint    string                          `json:"access_point,omitempty"`
+	Project        string                          `json:"project,omitempty"`
+	Surface        string                          `json:"surface,omitempty"`
+	Draws          []BudgetPreviewDraw             `json:"draws"`
+	Skipped        []BudgetPreviewSkipped          `json:"skipped"`
+	Superseded     []budgets.SupersededBudget      `json:"superseded,omitempty"`
+	OverrideGroups []budgets.OverrideGroupOutcome  `json:"override_groups,omitempty"`
+	Conflicts      []budgets.OverrideGroupConflict `json:"conflicts,omitempty"`
+	Draft          *BudgetPreviewDraft             `json:"draft,omitempty"`
+	Notes          []string                        `json:"notes"`
 }
 
 // PreviewBudgets answers which budgets a hypothetical request would draw from

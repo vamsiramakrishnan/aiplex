@@ -218,6 +218,7 @@ export const wireShapes = {
           "time_zone": {},
           "hours": {},
           "minutes": {},
+          "anchor": {},
           "day_of_month": {},
           "weekday": {},
           "reset_hour": {}
@@ -241,6 +242,7 @@ export const wireShapes = {
                 "time_zone": {},
                 "hours": {},
                 "minutes": {},
+                "anchor": {},
                 "day_of_month": {},
                 "weekday": {},
                 "reset_hour": {}
@@ -277,7 +279,13 @@ export const wireShapes = {
           "providers": {
             "items": {}
           },
+          "surfaces": {
+            "items": {}
+          },
           "models": {
+            "items": {}
+          },
+          "model_prefixes": {
             "items": {}
           }
         }
