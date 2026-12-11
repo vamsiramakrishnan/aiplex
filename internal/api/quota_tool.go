@@ -162,7 +162,7 @@ func (h *ConnectedHandler) NativeTool(w http.ResponseWriter, r *http.Request) {
 	}), Context: func(req *http.Request) (contracts.RequestContext, error) { return h.trusted(req, id) }, Authorize: func(ctx context.Context, _ contracts.RequestContext, _ toolexec.Connection, request toolexec.Request) error {
 		requestedTool = request.Name
 		return h.authorizeCurrent(ctx, r, "mcp:tools:"+request.Name)
-	}, AllowHTTPForTests: h.Development}
+	}, Now: h.clock, AllowHTTPForTests: h.Development}
 	opts.BeforeDispatch = func(ctx context.Context) error {
 		if err := h.executionAdmission(r.WithContext(ctx), tenant); err != nil {
 			return err

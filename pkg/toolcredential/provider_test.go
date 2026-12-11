@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -161,19 +162,26 @@ func TestSecretReferencesAreTenantScopedAndFailClosed(t *testing.T) {
 
 type tokenServer struct {
 	*httptest.Server
-	calls   atomic.Int32
-	mu      sync.Mutex
-	forms   []url.Values
-	auths   []string
-	status  int
-	expires int64
-	release chan struct{}
+	calls     atomic.Int32
+	startOnce sync.Once
+	started   chan struct{}
+	mu        sync.Mutex
+	forms     []url.Values
+	auths     []string
+	status    int
+	expires   int64
+	release   chan struct{}
 }
 
 func newTokenServer(t *testing.T) *tokenServer {
-	s := &tokenServer{status: 200, expires: 300}
+	s := &tokenServer{
+		status:  200,
+		expires: 300,
+		started: make(chan struct{}),
+	}
 	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		n := s.calls.Add(1)
+		s.startOnce.Do(func() { close(s.started) })
 		_ = r.ParseForm()
 		s.mu.Lock()
 		s.forms = append(s.forms, r.PostForm)
@@ -337,11 +345,13 @@ func TestClientCredentialsSingleFlight(t *testing.T) {
 	auth := Auth{Type: OAuthClientCredentials, TokenEndpoint: tokens.URL + "/token", ClientID: "svc", ClientSecretRef: "client", ClientAuthMethod: ClientSecretPost}
 	target := Target{TenantID: "tenant", ConnectionID: "c", Revision: 1, Resource: resource.URL}
 	var wg sync.WaitGroup
+	var entered atomic.Int32
 	results := make(chan string, 16)
 	for i := 0; i < 16; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			entered.Add(1)
 			credential, err := p.Acquire(context.Background(), auth, target)
 			if err != nil {
 				results <- "error"
@@ -352,10 +362,21 @@ func TestClientCredentialsSingleFlight(t *testing.T) {
 			results <- req.Header.Get("Authorization")
 		}()
 	}
-	for tokens.calls.Load() == 0 {
-		time.Sleep(time.Millisecond)
+	<-tokens.started
+	if entered.Load() < 16 {
+		ticker := time.NewTicker(time.Millisecond)
+		defer ticker.Stop()
+		timer := time.NewTimer(2 * time.Second)
+		defer timer.Stop()
+		for entered.Load() < 16 {
+			select {
+			case <-timer.C:
+				t.Fatalf("timed out waiting for goroutines to enter Acquire: %d/16", entered.Load())
+			case <-ticker.C:
+			}
+		}
 	}
-	time.Sleep(20 * time.Millisecond)
+	runtime.Gosched()
 	close(tokens.release)
 	wg.Wait()
 	close(results)

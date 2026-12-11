@@ -82,6 +82,7 @@ type Runtime struct {
 	Secrets            *secrets.Manager
 	OAuthBroker        *identityplex.OAuthBroker
 	OAuthProfiles      func(ctx context.Context, tenant, profileRef string) (identityplex.OAuthProfile, error)
+	Now                func() time.Time
 	mu                 sync.Mutex
 	sources            map[string]oauth2.TokenSource
 	azure              map[string]*azidentity.DefaultAzureCredential
@@ -452,6 +453,13 @@ func (r *Runtime) maxTokenResponseBytes() int64 {
 		return r.Config.TokenCache.MaxResponseBytes
 	}
 	return maxTokenResponseBytes
+}
+
+func (r *Runtime) now() time.Time {
+	if r != nil && r.Now != nil {
+		return r.Now().UTC()
+	}
+	return time.Now().UTC()
 }
 
 // Identity returns a defensive copy of the configured tenant identity profile.

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
+	"github.com/vamsiramakrishnan/aiplex/internal/testutil/wait"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/providerlimits"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
@@ -206,9 +207,16 @@ func TestCooldownRejectsBeforeCredentialUpstreamAndQuota(t *testing.T) {
 }
 
 func TestCooldownProbeThatIsThrottledAgainRestartsTheCooldown(t *testing.T) {
+	var throttles atomic.Int32
 	f, _, _ := capacityQuotaFixture(t, &providerlimits.Policy{CooldownEnabled: true, MaxCooldownSeconds: 20}, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Retry-After", "1")
+		if throttles.Add(1) == 1 {
+			w.Header().Set("Retry-After", "1")
+		} else {
+			// modelapi stamps ObservedAt with wall time, so use a Retry-After
+			// longer than the +2s fake-clock offset to keep the new cooldown active.
+			w.Header().Set("Retry-After", "10")
+		}
 		w.WriteHeader(429)
 		fmt.Fprint(w, `{"error":{"type":"rate_limit_error"}}`)
 	})
@@ -218,7 +226,7 @@ func TestCooldownProbeThatIsThrottledAgainRestartsTheCooldown(t *testing.T) {
 	if w := f.chat("k1b"); w.Code != 429 || f.calls.Load() != 1 {
 		t.Fatalf("not gated during the cooldown: calls=%d", f.calls.Load())
 	}
-	time.Sleep(1100 * time.Millisecond)
+	capacityClock.Add(2)
 	probe := f.chat("k2") // the probe, throttled again
 	if probe.Code != 429 || f.calls.Load() != 2 {
 		t.Fatalf("probe not dispatched: %d calls=%d", probe.Code, f.calls.Load())
@@ -588,9 +596,7 @@ func TestHalfOpenLetsOneConcurrentRequestProbeTheProvider(t *testing.T) {
 		}
 		rejected++
 	}
-	for deadline := time.Now().Add(2 * time.Second); f.calls.Load() < 2 && time.Now().Before(deadline); {
-		time.Sleep(time.Millisecond)
-	}
+	wait.Until(t, 2*time.Second, "single probe dispatched", func() bool { return f.calls.Load() >= 2 })
 	if f.calls.Load() != 2 { // the original throttled call plus exactly one probe
 		t.Fatalf("thundering herd: %d upstream calls", f.calls.Load())
 	}

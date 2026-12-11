@@ -5,9 +5,13 @@ package e2e
 import (
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/vamsiramakrishnan/aiplex/internal/devstack"
+	"github.com/vamsiramakrishnan/aiplex/internal/testutil/wait"
 )
 
 // 1. Health, readiness, doctor, whoami and CLI config/context commands.
@@ -120,16 +124,30 @@ func TestDevelopmentModeRefusesNonLoopbackBind(t *testing.T) {
 		contains(t, string(out), "AIPLEX_DEV_MODE requires a loopback HOST", "refusal for HOST="+host)
 	}
 	// With HOST unset, development mode binds loopback.
+	port, err := devstack.FreePort()
+	if err != nil {
+		t.Fatal(err)
+	}
 	cmd := exec.Command(apiBin)
-	cmd.Env = append(cleanEnvWithout("HOST"), "AIPLEX_DEV_MODE=true", "PORT=0")
+	cmd.Env = append(cleanEnvWithout("HOST", "PORT"), "AIPLEX_DEV_MODE=true", "PORT="+strconv.Itoa(port))
+	stderr := &syncBuffer{}
+	cmd.Stderr = stderr
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
-	time.Sleep(1500 * time.Millisecond)
-	if cmd.ProcessState != nil {
-		t.Fatal("development API with HOST unset exited")
-	}
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+	defer func() { _ = cmd.Process.Kill(); <-exited }()
+	wait.Until(t, 10*time.Second, "development API with HOST unset binds loopback", func() bool {
+		select {
+		case err := <-exited:
+			exited <- err
+			t.Fatalf("development API with HOST unset exited: %v\nstderr:\n%s", err, stderr.String())
+		default:
+		}
+		out := stderr.String()
+		return strings.Contains(out, "aiplex-api starting") && strings.Contains(out, "127.0.0.1")
+	})
 }
 
 func cleanEnvWithout(names ...string) []string {

@@ -479,8 +479,11 @@ func startDockerEnvoy(t *testing.T, image, config string, adminPort int) string 
 	transport := &http.Transport{Proxy: nil}
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Transport: transport, Timeout: 500 * time.Millisecond}
-	deadline := time.Now().Add(20 * time.Second)
-	for time.Now().Before(deadline) {
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	timer := time.NewTimer(20 * time.Second)
+	defer timer.Stop()
+	for {
 		resp, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/ready", adminPort))
 		if err == nil {
 			_, _ = io.Copy(io.Discard, resp.Body)
@@ -489,16 +492,22 @@ func startDockerEnvoy(t *testing.T, image, config string, adminPort int) string 
 				return name
 			}
 		}
-		time.Sleep(100 * time.Millisecond)
+		select {
+		case <-timer.C:
+			t.Fatal("Envoy admin did not become ready within 20 seconds")
+			return ""
+		case <-ticker.C:
+		}
 	}
-	t.Fatal("Envoy admin did not become ready within 20 seconds")
-	return ""
 }
 
 func waitForEnvoyAccessLog(t *testing.T, container, method string, code int) string {
 	t.Helper()
-	deadline := time.Now().Add(6 * time.Second)
-	for time.Now().Before(deadline) {
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	timer := time.NewTimer(6 * time.Second)
+	defer timer.Stop()
+	for {
 		output, err := dockerCommand(2*time.Second, "logs", container)
 		if err != nil {
 			t.Fatalf("read Envoy logs: %v\n%s", err, output)
@@ -509,10 +518,13 @@ func waitForEnvoyAccessLog(t *testing.T, container, method string, code int) str
 				return string(output)
 			}
 		}
-		time.Sleep(100 * time.Millisecond)
+		select {
+		case <-timer.C:
+			t.Fatal("Envoy did not emit the completed request's structured access record within 6 seconds")
+			return ""
+		case <-ticker.C:
+		}
 	}
-	t.Fatal("Envoy did not emit the completed request's structured access record within 6 seconds")
-	return ""
 }
 
 func dockerCommand(timeout time.Duration, args ...string) ([]byte, error) {

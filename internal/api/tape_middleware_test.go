@@ -5,6 +5,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/vamsiramakrishnan/aiplex/internal/api"
+	"github.com/vamsiramakrishnan/aiplex/internal/testutil/wait"
 )
 
 // ── BearerToken ───────────────────────────────────────────────────────────
@@ -298,9 +300,18 @@ func idempotentPost(srv http.Handler, ctx context.Context, key, body string) *ht
 func TestIdempotency_ConcurrentIdenticalRequests_RunOnce(t *testing.T) {
 	const n = 16
 	var hits int32
+	var entered atomic.Int32
 	started := make(chan struct{})
 	release := make(chan struct{})
-	srv := mountWith(api.Idempotency(func(r *http.Request) string { return "x" }),
+	idem := api.Idempotency(func(r *http.Request) string { return "x" })
+	mw := func(next http.Handler) http.Handler {
+		wrapped := idem(next)
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			entered.Add(1)
+			wrapped.ServeHTTP(w, r)
+		})
+	}
+	srv := mountWith(mw,
 		func(w http.ResponseWriter, r *http.Request) {
 			if atomic.AddInt32(&hits, 1) == 1 {
 				close(started)
@@ -316,7 +327,8 @@ func TestIdempotency_ConcurrentIdenticalRequests_RunOnce(t *testing.T) {
 		go func() { results <- idempotentPost(srv, context.Background(), "same", `{"a":1}`) }()
 	}
 	<-started
-	time.Sleep(50 * time.Millisecond) // let the others join the in-flight call
+	wait.Until(t, 2*time.Second, "all concurrent callers entered middleware", func() bool { return entered.Load() == int32(n) })
+	runtime.Gosched()
 	close(release)
 
 	replays := 0
@@ -396,11 +408,10 @@ func TestIdempotency_ExpiredEntryRunsAgain(t *testing.T) {
 			w.WriteHeader(http.StatusOK)
 		})
 	idempotentPost(srv, context.Background(), "k", `{}`)
-	time.Sleep(40 * time.Millisecond)
-	idempotentPost(srv, context.Background(), "k", `{}`)
-	if h := atomic.LoadInt32(&hits); h != 2 {
-		t.Errorf("expected an expired entry to run again, got %d runs", h)
-	}
+	wait.Until(t, 2*time.Second, "expired idempotency entry runs again", func() bool {
+		idempotentPost(srv, context.Background(), "k", `{}`)
+		return atomic.LoadInt32(&hits) == 2
+	})
 }
 
 func TestIdempotency_FirstCallerCancellationDoesNotAbortHandler(t *testing.T) {

@@ -318,7 +318,7 @@ func clampExpiry(upstream, caller time.Time) time.Time {
 }
 
 func (r *Runtime) gcpWIFSTSToken(ctx context.Context, tenant, ref string, id Identity) (string, error) {
-	now := time.Now().UTC()
+	now := r.now()
 	principalID, subjectToken, callerExp, err := resolveSubjectToken(ctx, id, now)
 	if err != nil {
 		return "", err
@@ -362,7 +362,7 @@ func (r *Runtime) gcpWIFSTSToken(ctx context.Context, tenant, ref string, id Ide
 
 	maxResp := r.maxTokenResponseBytes()
 	client := r.httpClient()
-	stsToken, stsExp, err := exchangeGCPSTS(ctx, client, tokenURL, id.Audience, subjectToken, subjectTokenType, stsScopes, maxResp)
+	stsToken, stsExp, err := r.exchangeGCPSTS(ctx, client, tokenURL, id.Audience, subjectToken, subjectTokenType, stsScopes, maxResp)
 	if err != nil {
 		return "", err
 	}
@@ -385,7 +385,7 @@ func (r *Runtime) gcpWIFSTSToken(ctx context.Context, tenant, ref string, id Ide
 	}
 
 	clampedExp := clampExpiry(upstreamExp, callerExp)
-	if !clampedExp.After(time.Now().UTC()) {
+	if !clampedExp.After(r.now()) {
 		return "", fmt.Errorf("exchanged token is already expired")
 	}
 	if r.stsTokens != nil {
@@ -394,7 +394,7 @@ func (r *Runtime) gcpWIFSTSToken(ctx context.Context, tenant, ref string, id Ide
 	return finalToken, nil
 }
 
-func exchangeGCPSTS(ctx context.Context, client *http.Client, tokenURL, audience, subjectToken, subjectTokenType string, scopes []string, maxRespBytes int64) (string, time.Time, error) {
+func (r *Runtime) exchangeGCPSTS(ctx context.Context, client *http.Client, tokenURL, audience, subjectToken, subjectTokenType string, scopes []string, maxRespBytes int64) (string, time.Time, error) {
 	if maxRespBytes <= 0 {
 		maxRespBytes = maxTokenResponseBytes
 	}
@@ -438,11 +438,11 @@ func exchangeGCPSTS(ctx context.Context, client *http.Client, tokenURL, audience
 	if doc.AccessToken == "" || !ok {
 		return "", time.Time{}, fmt.Errorf("GCP STS response missing token or expiry")
 	}
-	return doc.AccessToken, time.Now().UTC().Add(time.Duration(expSec) * time.Second), nil
+	return doc.AccessToken, r.now().Add(time.Duration(expSec) * time.Second), nil
 }
 
 func (r *Runtime) azureWIFToken(ctx context.Context, tenant, ref string, id Identity) (string, error) {
-	now := time.Now().UTC()
+	now := r.now()
 	principalID, subjectToken, callerExp, err := resolveSubjectToken(ctx, id, now)
 	if err != nil {
 		return "", err
@@ -502,9 +502,9 @@ func (r *Runtime) azureWIFToken(ctx context.Context, tenant, ref string, id Iden
 	if doc.AccessToken == "" || !ok {
 		return "", fmt.Errorf("Azure WIF response missing token or expiry")
 	}
-	upstreamExp := time.Now().UTC().Add(time.Duration(expSec) * time.Second)
+	upstreamExp := r.now().Add(time.Duration(expSec) * time.Second)
 	clampedExp := clampExpiry(upstreamExp, callerExp)
-	if !clampedExp.After(time.Now().UTC()) {
+	if !clampedExp.After(r.now()) {
 		return "", fmt.Errorf("Azure WIF token is already expired")
 	}
 	if r.azureWIFTokens != nil {
@@ -557,7 +557,7 @@ type awsAssumeRoleWithWebIdentityResponse struct {
 }
 
 func (r *Runtime) awsSTSWebIdentity(ctx context.Context, tenant, ref string, id Identity) (aws.Credentials, string, error) {
-	now := time.Now().UTC()
+	now := r.now()
 	principalID, subjectToken, callerExp, err := resolveSubjectToken(ctx, id, now)
 	if err != nil {
 		return aws.Credentials{}, "", err
@@ -623,11 +623,11 @@ func (r *Runtime) awsSTSWebIdentity(ctx context.Context, tenant, ref string, id 
 		return aws.Credentials{}, "", fmt.Errorf("invalid AWS STS credential expiration")
 	}
 	upstreamExp = upstreamExp.UTC()
-	if !upstreamExp.After(time.Now().UTC()) {
+	if !upstreamExp.After(r.now()) {
 		return aws.Credentials{}, "", fmt.Errorf("AWS STS credentials are already expired")
 	}
 	clampedExp := clampExpiry(upstreamExp, callerExp)
-	if !clampedExp.After(time.Now().UTC()) {
+	if !clampedExp.After(r.now()) {
 		return aws.Credentials{}, "", fmt.Errorf("AWS STS credentials outlive caller session")
 	}
 	creds := aws.Credentials{

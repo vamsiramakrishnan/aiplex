@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -95,11 +96,22 @@ func jsonResult(w http.ResponseWriter, _ *http.Request) {
 // at least 1.
 func TestToolUsageCompleteResponseRecordsBytesAndDuration(t *testing.T) {
 	for _, profile := range []string{"", "request-count", MeteringProfileToolUsage} {
+		var mu sync.Mutex
+		now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+		clock := func() time.Time {
+			mu.Lock()
+			defer mu.Unlock()
+			return now
+		}
 		slow := func(w http.ResponseWriter, r *http.Request) {
-			time.Sleep(20 * time.Millisecond)
+			mu.Lock()
+			now = now.Add(20 * time.Millisecond)
+			mu.Unlock()
 			jsonResult(w, r)
 		}
-		run := runToolUsage(t, slow, profile, nil)
+		run := runToolUsage(t, slow, profile, func(_ *Connection, o *Options) {
+			o.Now = clock
+		})
 		if run.code != 200 {
 			t.Fatalf("%q: %d", profile, run.code)
 		}

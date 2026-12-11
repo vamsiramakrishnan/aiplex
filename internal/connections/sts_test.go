@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -299,16 +300,26 @@ func TestGCPWIFSTSInboundJWTIsolationClampingAndChaining(t *testing.T) {
 	}
 
 	// Short caller expiry clamps cached lifetime so expired caller sessions do not reuse upstream 3600s token.
+	var clockMu sync.Mutex
+	fakeNow := time.Now().UTC()
+	clock := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return fakeNow
+	}
+	rt.Now = clock
 	shortCtx := WithSubjectToken(context.Background(), SubjectToken{
 		PrincipalID: "principal-short",
 		Token:       shortJWT,
-		ExpiresAt:   time.Now().UTC().Add(80 * time.Millisecond),
+		ExpiresAt:   clock().Add(80 * time.Millisecond),
 	})
 	tokShort, err := rt.Token(shortCtx, "tenant-a", "wif-direct")
 	if err != nil || tokShort != "sts-"+shortJWT {
 		t.Fatalf("short token=%q err=%v", tokShort, err)
 	}
-	time.Sleep(100 * time.Millisecond)
+	clockMu.Lock()
+	fakeNow = fakeNow.Add(100 * time.Millisecond)
+	clockMu.Unlock()
 	if _, err := rt.Token(shortCtx, "tenant-a", "wif-direct"); err == nil {
 		t.Fatal("expected clamped caller session expiry to fail after caller expiry elapsed")
 	}

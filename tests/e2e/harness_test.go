@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/vamsiramakrishnan/aiplex/internal/devstack"
+	"github.com/vamsiramakrishnan/aiplex/internal/testutil/wait"
 )
 
 var (
@@ -316,15 +317,5 @@ func notContains(t *testing.T, haystack, needle, what string) {
 // eventually retries f until it returns nil or the timeout passes.
 func eventually(t *testing.T, timeout time.Duration, f func() error) {
 	t.Helper()
-	deadline := time.Now().Add(timeout)
-	for {
-		err := f()
-		if err == nil {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatal(err)
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
+	wait.UntilErr(t, timeout, "e2e condition", f)
 }

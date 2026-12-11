@@ -4,11 +4,13 @@ package e2e
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/vamsiramakrishnan/aiplex/internal/devstack"
+	"github.com/vamsiramakrishnan/aiplex/internal/testutil/wait"
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 )
 
@@ -16,18 +18,14 @@ import (
 func routedRecords(t *testing.T, e *env, ap string) []usageledger.Record {
 	t.Helper()
 	var page usageledger.Page
-	var last error
-	for i := 0; i < 40; i++ {
+	wait.UntilErr(t, 5*time.Second, "read usage records", func() error {
 		r := e.do("GET", "/api/v1/usage/records?access_point_id="+ap+"&limit=200", "", e.auth()...)
-		if r.Status == 200 {
-			if last = json.Unmarshal([]byte(r.Body), &page); last == nil {
-				return page.Records
-			}
+		if r.Status != 200 {
+			return fmt.Errorf("status %d: %s", r.Status, r.Body)
 		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	t.Fatalf("read records: %v", last)
-	return nil
+		return json.Unmarshal([]byte(r.Body), &page)
+	})
+	return page.Records
 }
 
 // recordFor waits for the record of one request (by X-Request-Id order: the
@@ -198,8 +196,10 @@ models:
 		out := e.mustCLI("access-points", "routing", "routed").Out
 		contains(t, out, "open", "routing shows the open breaker")
 		contains(t, out, "unavailable(503)", "routing shows recent outcomes")
-		time.Sleep(1600 * time.Millisecond)
-		chat("br", "")
+		wait.Until(t, 5*time.Second, "half-open probe reaches a", func() bool {
+			chat("br", "")
+			return len(a.Requests())-before >= 3
+		})
 		if got := len(a.Requests()) - before; got != 3 {
 			t.Fatalf("half-open probe reaches a: %d", got)
 		}

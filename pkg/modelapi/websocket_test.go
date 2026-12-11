@@ -109,6 +109,30 @@ func realtimeGateway(t *testing.T, origin string, observed *[]UsageObservation, 
 	return g
 }
 
+func waitUntilWS(t testing.TB, timeout time.Duration, desc string, cond func() bool) {
+	t.Helper()
+	if cond() {
+		return
+	}
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ticker.C:
+			if cond() {
+				return
+			}
+		case <-timer.C:
+			if cond() {
+				return
+			}
+			t.Fatalf("timed out waiting for %s", desc)
+		}
+	}
+}
+
 func TestRealtimeRelayCredentialsModelPinLimitsAndTranscription(t *testing.T) {
 	script := &wsScript{messages: []string{
 		`{"type":"session.created","session":{"type":"realtime","model":"fixture-model-c"}}`,
@@ -141,18 +165,11 @@ func TestRealtimeRelayCredentialsModelPinLimitsAndTranscription(t *testing.T) {
 		t.Fatal("model switch not refused", err)
 	}
 	// Wait for the relay's session-end observation before reading shared state.
-	for deadline := time.Now().Add(2 * time.Second); ; {
+	waitUntilWS(t, 2*time.Second, "session end", func() bool {
 		observedMu.Lock()
-		ended := len(observed) > 0 && (observed[len(observed)-1].Terminal || observed[len(observed)-1].Bound != "")
-		observedMu.Unlock()
-		if ended {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("session end not observed")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+		defer observedMu.Unlock()
+		return len(observed) > 0 && (observed[len(observed)-1].Terminal || observed[len(observed)-1].Bound != "")
+	})
 	observedMu.Lock()
 	defer observedMu.Unlock()
 	script.mu.Lock()
@@ -277,25 +294,22 @@ func TestLiveSessionUsageLabels(t *testing.T) {
 			}
 			_ = conn.WriteMessage(websocket.TextMessage, []byte(test.setup))
 			_ = drain(conn)
-			deadline := time.Now().Add(2 * time.Second)
-			for {
+			var last UsageObservation
+			waitUntilWS(t, 2*time.Second, "session end", func() bool {
 				mu.Lock()
-				n := len(observed)
-				var last UsageObservation
-				if n > 0 {
-					last = observed[n-1]
+				defer mu.Unlock()
+				if len(observed) == 0 {
+					return false
 				}
-				mu.Unlock()
-				if n > 0 && (last.Terminal || last.Bound != "") {
-					if last.Bound != test.want || last.Terminal != (test.want == "") {
-						t.Fatalf("want bound %q, got %+v", test.want, last)
-					}
-					return
+				cur := observed[len(observed)-1]
+				if cur.Terminal || cur.Bound != "" {
+					last = cur
+					return true
 				}
-				if time.Now().After(deadline) {
-					t.Fatal("session end not observed", observed)
-				}
-				time.Sleep(10 * time.Millisecond)
+				return false
+			})
+			if last.Bound != test.want || last.Terminal != (test.want == "") {
+				t.Fatalf("want bound %q, got %+v", test.want, last)
 			}
 		})
 	}

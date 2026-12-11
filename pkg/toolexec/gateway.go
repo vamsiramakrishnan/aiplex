@@ -530,9 +530,9 @@ func (g *Gateway) serveToolCall(w http.ResponseWriter, r *http.Request, trusted 
 	}
 	repeatable := g.options.Retry != nil && g.options.Retry.Call != nil && g.options.Retry.Call(r.Context(), copyRequest(request))
 	sendContext, connected := execution.ConnectionTrace(r.Context())
-	// The duration runs on the monotonic clock from the first dispatch to
-	// the end of the response body (time.Since uses the monotonic reading).
-	dispatchedAt := time.Now()
+	// The duration runs on the gateway clock (monotonic when using time.Now)
+	// from the first dispatch to the end of the response body.
+	dispatchedAt := g.options.Now()
 	credential, response, err := g.sendWithSession(sendContext, upstreamBody, repeatable, reqSessionID)
 	if err != nil {
 		g.handleToolSendFailure(w, r.Context(), err, connected(), metered, finishEarly)
@@ -542,7 +542,7 @@ func (g *Gateway) serveToolCall(w http.ResponseWriter, r *http.Request, trusted 
 	uncertainStatus = response.StatusCode
 	g.unauthorized(r.Context(), response, credential)
 	responseBody, readErr := io.ReadAll(io.LimitReader(response.Body, g.options.MaxResponseBytes+1))
-	elapsed := time.Since(dispatchedAt)
+	elapsed := g.options.Now().Sub(dispatchedAt)
 	complete := readErr == nil && int64(len(responseBody)) <= g.options.MaxResponseBytes
 	media, _, mediaErr := mime.ParseMediaType(response.Header.Get("Content-Type"))
 	validResponse := media == "application/json" && ValidateResponse(responseBody, request.ID) == nil

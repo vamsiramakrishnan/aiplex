@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -165,11 +166,21 @@ func (f *toolUsageFixture) held(t *testing.T, info quotaplex.AttemptInfo) int64 
 // A complete call settles requests, calls, response bytes and duration
 // together; the ledger record carries bytes and duration.
 func TestToolUsageCompleteCallSettlesBytesAndDuration(t *testing.T) {
+	var mu sync.Mutex
+	var fakeNow time.Time
 	f := newToolUsageFixture(t, toolUsageOptions{bytes: true, duration: true, maxBytes: 4096, maxSeconds: 30, handler: func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(15 * time.Millisecond)
+		mu.Lock()
+		fakeNow = fakeNow.Add(15 * time.Millisecond)
+		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, managedToolResponse)
 	}})
+	fakeNow = f.now
+	f.h.clock = func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return fakeNow
+	}
 	w := f.call("complete")
 	if w.Code != 200 {
 		t.Fatalf("%d %s", w.Code, w.Body.String())
@@ -393,17 +404,27 @@ func TestToolUsageDrawsFromCostBudgets(t *testing.T) {
 func TestToolUsagePricedDurationAndBothMetersDrawTheirSum(t *testing.T) {
 	spend := budgets.Budget{ID: "spend", DisplayName: "Tool spend", Limit: budgets.Limit{Unit: budgets.UnitCost, Currency: "USD", Amount: "100.00"}, Window: budgets.Window{Kind: budgets.WindowCalendar, Unit: "month", TimeZone: "UTC"}, Members: budgets.Members{Principals: []string{toolUsagePrincipal()}}, IncludeToolCalls: true}
 	draw, _ := spend.Draw(6)
-	slow := func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(5 * time.Millisecond)
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, managedToolResponse)
-	}
 	for name, o := range map[string]toolUsageOptions{
 		"duration only": {duration: true, maxSeconds: 30, msPrice: [2]int64{3, 2}},
 		"both":          {bytes: true, duration: true, maxBytes: 4096, maxSeconds: 30, bytePrice: 10, msPrice: [2]int64{3, 2}},
 	} {
-		o.budgets, o.handler = []budgets.Budget{spend}, slow
+		var mu sync.Mutex
+		var fakeNow time.Time
+		o.budgets = []budgets.Budget{spend}
+		o.handler = func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			fakeNow = fakeNow.Add(5 * time.Millisecond)
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, managedToolResponse)
+		}
 		f := newToolUsageFixture(t, o)
+		fakeNow = f.now
+		f.h.clock = func() time.Time {
+			mu.Lock()
+			defer mu.Unlock()
+			return fakeNow
+		}
 		w := f.call("priced")
 		if w.Code != 200 {
 			t.Fatalf("%s: %d %s", name, w.Code, w.Body.String())

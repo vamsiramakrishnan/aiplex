@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -300,12 +301,19 @@ func TestSTSIntrospectSecurityHardening(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	var clockMu sync.Mutex
+	fakeNow := now
 	verifier, err := NewSTSIntrospectVerifier(STSIntrospectConfig{
 		EndpointURL:   srv.URL + "/introspect",
 		Issuer:        "https://idp.example",
 		Audience:      "aiplex-api",
 		PoolID:        "workforce-pool",
 		AllowLoopback: true,
+		Now: func() time.Time {
+			clockMu.Lock()
+			defer clockMu.Unlock()
+			return fakeNow
+		},
 	})
 	if err != nil {
 		t.Fatalf("NewSTSIntrospectVerifier failed: %v", err)
@@ -337,7 +345,9 @@ func TestSTSIntrospectSecurityHardening(t *testing.T) {
 	if !ok || iat1 <= 0 {
 		t.Fatalf("expected numeric float64 iat stamped when omitted, got %T %v", claims1["iat"], claims1["iat"])
 	}
-	time.Sleep(1100 * time.Millisecond)
+	clockMu.Lock()
+	fakeNow = fakeNow.Add(2 * time.Second)
+	clockMu.Unlock()
 	claims2, err := verifier.Verify(context.Background(), "valid-nbf-no-iat")
 	if err != nil {
 		t.Fatalf("cached valid-nbf-no-iat failed: %v", err)

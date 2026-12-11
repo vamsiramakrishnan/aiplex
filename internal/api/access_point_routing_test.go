@@ -289,6 +289,14 @@ func TestRoutedModelConnectErrorFallsOver(t *testing.T) {
 
 func TestRoutedModelBreakerOpensAndHalfOpens(t *testing.T) {
 	f := newRouteFixture(t)
+	var mu sync.Mutex
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	clock := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return now
+	}
+	f.h.Breakers = routing.NewBreakers(clock)
 	f.model(AccessPointModel{Name: "m", Backends: backends("a/m-fault-s503", "b/m-b"), Routing: &routing.Routing{Breaker: &routing.Breaker{FailureThreshold: 2, OpenMS: 200}}})
 	for i := 0; i < 2; i++ {
 		if w := f.chat(hello); w.Code != 200 {
@@ -303,7 +311,9 @@ func TestRoutedModelBreakerOpensAndHalfOpens(t *testing.T) {
 	if got := outcomes(recs[2]); got != "a:breaker_open,b:ok" {
 		t.Fatalf("attempts %s", got)
 	}
-	time.Sleep(250 * time.Millisecond)
+	mu.Lock()
+	now = now.Add(250 * time.Millisecond)
+	mu.Unlock()
 	if w = f.chat(hello); w.Code != 200 || len(f.a.Requests()) != 3 {
 		t.Fatalf("half-open probe reaches a: a=%d", len(f.a.Requests()))
 	}
