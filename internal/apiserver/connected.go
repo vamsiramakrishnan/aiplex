@@ -21,6 +21,8 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/internal/secrets"
 	"github.com/vamsiramakrishnan/aiplex/pkg/alerts"
+	"github.com/vamsiramakrishnan/aiplex/pkg/elevation"
+	"github.com/vamsiramakrishnan/aiplex/pkg/memplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modules"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/tenants"
@@ -74,6 +76,8 @@ type connectedDeps struct {
 	Drain         *api.DrainGate
 	Alerts        alerts.EventSink
 	MCPSessions   toolexec.SessionStore
+	Elevations    *elevation.Store
+	MemPlex       *memplex.Service
 }
 
 func loadConnectedConfig(path string, development bool) (connections.Config, error) {
@@ -106,6 +110,7 @@ func loadConnectedConfig(path string, development bool) (connections.Config, err
 	}
 	return cfg, nil
 }
+
 func validatePublicOrigin(publicURL string, developmentMode bool) error {
 	if publicURL == "" {
 		return nil
@@ -115,6 +120,37 @@ func validatePublicOrigin(publicURL string, developmentMode bool) error {
 		return fmt.Errorf("public URL must be a trusted HTTPS origin")
 	}
 	return nil
+}
+
+func buildToolAuthService(providerConfig connections.Config, sm *secrets.Manager, development bool) (*toolauth.Service, error) {
+	if len(providerConfig.Network.AllowedOrigins) == 0 {
+		return nil, nil
+	}
+	var credentials toolauth.CredentialStore = connections.SecretCredentials{Manager: sm}
+	if development && sm == nil {
+		credentials = toolauth.NewMemoryCredentials()
+	}
+	return toolauth.NewService(toolauth.Config{
+		Network:           providerConfig.Network,
+		Credentials:       credentials,
+		PreRegistered:     providerConfig.PreRegistered,
+		MetadataDocuments: providerConfig.MetadataDocuments,
+	})
+}
+
+func buildToolSessionsRuntime(tools *toolauth.Service, store resources.Store, sm *secrets.Manager, development bool) (*toolauth.Runtime, error) {
+	if tools == nil || (sm == nil && !development) {
+		return nil, nil
+	}
+	var vault toolauth.SessionVault = connections.SecretToolSessions{Manager: sm}
+	if sm == nil {
+		vault = toolauth.NewMemorySessionVault()
+	}
+	return toolauth.NewRuntime(toolauth.RuntimeConfig{
+		Registration: tools,
+		Store:        store,
+		Vault:        vault,
+	})
 }
 
 func connectedHandlers(deps connectedDeps) (*api.ConnectedHandler, *api.ClientHandler, error) {
@@ -139,52 +175,42 @@ func connectedHandlers(deps connectedDeps) (*api.ConnectedHandler, *api.ClientHa
 			return nil, nil, e
 		}
 	}
-	var tools *toolauth.Service
-	if len(providerConfig.Network.AllowedOrigins) > 0 {
-		var credentials toolauth.CredentialStore = connections.SecretCredentials{Manager: sm}
-		if cfg.DevelopmentMode && sm == nil {
-			credentials = toolauth.NewMemoryCredentials()
-		}
-		tools, e = toolauth.NewService(toolauth.Config{Network: providerConfig.Network, Credentials: credentials, PreRegistered: providerConfig.PreRegistered, MetadataDocuments: providerConfig.MetadataDocuments})
-		if e != nil {
-			return nil, nil, e
-		}
-	}
-	connected := api.NewConnectedHandler(store, runtime, tenantsRes.resolve, tools, cfg.DevelopmentMode)
-	connected.TenantPolicy = tenantsRes.policy
-	connected.TenantGate = tenantsRes.gate
-	if deps.ResolveAccess != nil {
-		connected.ResolveAccess = deps.ResolveAccess
-	}
-	connected.AccessPoint = deps.AccessPoint
-	if deps.Drain != nil {
-		connected.Drain = deps.Drain
-	}
-	if deps.Alerts != nil {
-		connected.Alerts = deps.Alerts
-	}
-	if deps.MCPSessions != nil {
-		connected.MCPSessions = deps.MCPSessions
-	}
-	if connected.ToolCredentials, e = toolCredentialProvider(runtime, sm, cfg.DevelopmentMode); e != nil {
+	tools, e := buildToolAuthService(providerConfig, sm, cfg.DevelopmentMode)
+	if e != nil {
 		return nil, nil, e
 	}
-	if tools != nil && (sm != nil || cfg.DevelopmentMode) {
-		var vault toolauth.SessionVault = connections.SecretToolSessions{Manager: sm}
-		if sm == nil {
-			vault = toolauth.NewMemorySessionVault()
-		}
-		connected.ToolSessions, e = toolauth.NewRuntime(toolauth.RuntimeConfig{Registration: tools, Store: store, Vault: vault})
-		if e != nil {
-			return nil, nil, e
-		}
+	toolCredentials, e := toolCredentialProvider(runtime, sm, cfg.DevelopmentMode)
+	if e != nil {
+		return nil, nil, e
 	}
-	connected.PublicURL = cfg.PublicURL
-	connected.RequireAccessPoint = cfg.RequireAccessPoint
-	connected.MaxControlBodyBytes = cfg.EffectiveMaxControlBodyBytes()
-	connected.MaxModelBodyBytes = cfg.EffectiveMaxModelBodyBytes()
-	connected.MaxAgentBodyBytes = cfg.EffectiveMaxAgentBodyBytes()
-	connected.WithEnabledModules(cfg.EnabledModules)
+	toolSessions, e := buildToolSessionsRuntime(tools, store, sm, cfg.DevelopmentMode)
+	if e != nil {
+		return nil, nil, e
+	}
+	connected := api.NewConnectedHandlerWithConfig(api.ConnectedHandlerConfig{
+		Store:               store,
+		Runtime:             runtime,
+		Tenant:              tenantsRes.resolve,
+		TenantPolicy:        tenantsRes.policy,
+		TenantGate:          tenantsRes.gate,
+		Tools:               tools,
+		ToolCredentials:     toolCredentials,
+		ToolSessions:        toolSessions,
+		ResolveAccess:       deps.ResolveAccess,
+		AccessPoint:         deps.AccessPoint,
+		Drain:               deps.Drain,
+		Alerts:              deps.Alerts,
+		MCPSessions:         deps.MCPSessions,
+		Elevations:          deps.Elevations,
+		MemPlex:             deps.MemPlex,
+		Development:         cfg.DevelopmentMode,
+		PublicURL:           cfg.PublicURL,
+		RequireAccessPoint:  cfg.RequireAccessPoint,
+		MaxControlBodyBytes: cfg.EffectiveMaxControlBodyBytes(),
+		MaxModelBodyBytes:   cfg.EffectiveMaxModelBodyBytes(),
+		MaxAgentBodyBytes:   cfg.EffectiveMaxAgentBodyBytes(),
+		EnabledModules:      cfg.EnabledModules,
+	})
 	if e := connected.ConfigureDeploymentProviders(); e != nil {
 		return nil, nil, e
 	}
@@ -193,7 +219,14 @@ func connectedHandlers(deps connectedDeps) (*api.ConnectedHandler, *api.ClientHa
 	}
 	return connected, api.NewClientHandler(store, tenantsRes.resolve, connected), nil
 }
+
 func extendConnectedModules(available map[string]*httpModule, h *api.ConnectedHandler, clients *api.ClientHandler) {
+	extendWorkloadConnectedModules(available, h)
+	extendSharingConnectedModules(available, h)
+	extendToolAndInfraModules(available, h, clients)
+}
+
+func extendWorkloadConnectedModules(available map[string]*httpModule, h *api.ConnectedHandler) {
 	if m := available["inspectionplex"]; m != nil && h != nil {
 		catalog := m.mount
 		m.mount = func(r chi.Router) {
@@ -215,6 +248,9 @@ func extendConnectedModules(available map[string]*httpModule, h *api.ConnectedHa
 		r.Handle("/llm/native/{id}/*", http.HandlerFunc(h.NativeModel))
 		r.Handle("/llm/gateway/{id}/*", http.HandlerFunc(h.ClientGateway))
 	}
+}
+
+func extendSharingConnectedModules(available map[string]*httpModule, h *api.ConnectedHandler) {
 	a2a := available["a2aplex"].mount
 	available["a2aplex"].descriptor.Capabilities = append(available["a2aplex"].descriptor.Capabilities, "a2aplex.managed-delegation")
 	available["a2aplex"].mount = func(r chi.Router) {
@@ -254,6 +290,9 @@ func extendConnectedModules(available map[string]*httpModule, h *api.ConnectedHa
 		r.Post("/skills/{id}/quarantine", h.QuarantineSharedSkill)
 		r.Delete("/skills/{id}/quarantine", h.ClearSharedSkillQuarantine)
 	}
+}
+
+func extendToolAndInfraModules(available map[string]*httpModule, h *api.ConnectedHandler, clients *api.ClientHandler) {
 	available["mcplex"].descriptor.APIPrefixes = []string{"/api/v1/mcp"}
 	available["mcplex"].descriptor.Commands = []modules.Command{
 		{Name: "mcp", Description: "Connect, test and call MCP tool servers"},
@@ -299,6 +338,7 @@ func extendConnectedModules(available map[string]*httpModule, h *api.ConnectedHa
 		r.Route("/network/profiles", func(r chi.Router) { resourceRoutes(r, h, "network-profile"); r.Post("/{id}/plan", h.NetworkPlan) })
 	}}
 }
+
 func resourceRoutes(r chi.Router, h *api.ConnectedHandler, kind string) {
 	handler := h.Resources(kind)
 	r.Get("/", handler)
@@ -306,6 +346,7 @@ func resourceRoutes(r chi.Router, h *api.ConnectedHandler, kind string) {
 	r.Put("/{id}", handler)
 	r.Delete("/{id}", handler)
 }
+
 func usesWorkloadRoutes(m *httpModule) bool {
 	for _, c := range m.descriptor.Capabilities {
 		if c == "workload.route" {
@@ -314,6 +355,7 @@ func usesWorkloadRoutes(m *httpModule) bool {
 	}
 	return false
 }
+
 func serverTLS(cfg *config.Config) (*tls.Config, error) {
 	if cfg.TLSCertFile == "" && cfg.TLSKeyFile == "" {
 		if cfg.ClientCAFile != "" {

@@ -1,0 +1,512 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/vamsiramakrishnan/aiplex/pkg/cloudagents"
+	"github.com/vamsiramakrishnan/aiplex/pkg/contracts"
+	"github.com/vamsiramakrishnan/aiplex/pkg/errorcode"
+	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
+	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
+	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
+	"github.com/vamsiramakrishnan/aiplex/pkg/telemetry"
+	"github.com/vamsiramakrishnan/aiplex/pkg/trust"
+	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
+)
+
+// AgentCredentialRejectedCode is the error code of an agent invocation whose
+// runtime refused the gateway's credential for the connection.
+const AgentCredentialRejectedCode = "AGENT_CREDENTIAL_REJECTED"
+
+func (h *ConnectedHandler) NativeModel(w http.ResponseWriter, r *http.Request) {
+	w, r, _ = ensureDispatchResponseWriter(w, r)
+	tenant, ok := h.tenant(w, r)
+	if !ok {
+		return
+	}
+	r, release, ok := h.requireExecutionAdmission(w, r, tenant)
+	if !ok {
+		return
+	}
+	defer release()
+	id := idParam(r)
+	w, r, usage := h.beginUsage(w, r, tenant, usageledger.PlaneLLM, id)
+	defer usage.finish()
+	record, connection, liveDialer, ok := h.prepareNativeModel(w, r, tenant, id)
+	if !ok {
+		return
+	}
+	oauthState := &delegatedOAuthState{}
+	opts, ok := h.nativeModelOptions(w, r, tenant, id, record, connection, liveDialer, oauthState, usage)
+	if !ok {
+		return
+	}
+	h.dispatchNativeModel(w, r, tenant, id, connection, opts, oauthState, usage)
+}
+
+func (h *ConnectedHandler) prepareNativeModel(w http.ResponseWriter, r *http.Request, tenant, id string) (resources.Record, ModelConnection, modelapi.LiveDialer, bool) {
+	record, e := h.Store.Get(r.Context(), tenant, "model-surface", id)
+	if e != nil {
+		resourceError(w, r, e)
+		return resources.Record{}, ModelConnection{}, nil, false
+	}
+	var connection ModelConnection
+	if e = json.Unmarshal(record.Spec, &connection); e != nil {
+		resourceError(w, r, e)
+		return resources.Record{}, ModelConnection{}, nil, false
+	}
+	if e = h.checkNetworkRef(r.Context(), tenant, connection.NetworkProfileRef); e != nil {
+		Error(w, r, 503, "NETWORK_PROFILE_UNAVAILABLE", "network profile unavailable")
+		return resources.Record{}, ModelConnection{}, nil, false
+	}
+	if e = h.checkModelDestination(tenant, connection); e != nil {
+		Error(w, r, 503, "CREDENTIAL_DESTINATION_DENIED", e.Error())
+		return resources.Record{}, ModelConnection{}, nil, false
+	}
+	policy := h.Runtime.Policy
+	if policy == nil {
+		Error(w, r, 503, "NETWORK_UNAVAILABLE", "native outbound policy unavailable")
+		return resources.Record{}, ModelConnection{}, nil, false
+	}
+	liveDialer, e := modelapi.NewLiveDialer(policy, nil)
+	if e != nil {
+		Error(w, r, 503, "LIVE_UNAVAILABLE", e.Error())
+		return resources.Record{}, ModelConnection{}, nil, false
+	}
+	return record, connection, tracingLiveDialer{liveDialer}, true
+}
+
+func (h *ConnectedHandler) nativeModelOptions(
+	w http.ResponseWriter,
+	r *http.Request,
+	tenant, id string,
+	record resources.Record,
+	connection ModelConnection,
+	liveDialer modelapi.LiveDialer,
+	oauthState *delegatedOAuthState,
+	usage *usageCapture,
+) (modelapi.Options, bool) {
+	headers := http.Header{}
+	if connection.BillingProject != "" {
+		headers.Set("X-Goog-User-Project", connection.BillingProject)
+	}
+	opts := modelapi.Options{
+		MaxBodyBytes:    min(effectiveSurfaceMaxBody(connection.Surface, h.maxModelBodyBytes()), modelapi.MaxMaxBodyBytes),
+		UpstreamHeaders: headers,
+		HTTPClient:      telemetry.Client(h.Runtime.Streaming),
+		TokenSource: modelapi.TokenSourceFunc(func(ctx context.Context) (string, error) {
+			tok, err := h.Runtime.Token(outboundTokenContextWithTenant(ctx, r, tenant), tenant, connection.IdentityRef)
+			if err != nil {
+				oauthState.record(tenant, connection.IdentityRef, err)
+			}
+			return tok, err
+		}),
+		Context: func(req *http.Request) (contracts.RequestContext, error) { return h.trusted(req, id) },
+		Authorize: func(ctx context.Context, request contracts.RequestContext, s modelapi.Surface, op modelapi.Operation, m modelapi.Metadata) error {
+			return h.authorizeNativeModel(r, tenant, id, s, op, m, usage)
+		},
+		AllowShared: func(ctx context.Context, request contracts.RequestContext, s modelapi.Surface, op modelapi.Operation) bool {
+			return h.authorize(r, "llm:surface:"+id+":shared-admin") == nil
+		},
+		Ownership:         resourceOwnership{store: h.Store, namespace: strconv.FormatUint(record.Revision, 10)},
+		LiveDialer:        liveDialer,
+		AllowHTTPForTests: h.Development,
+		BeforeDispatch: func(ctx context.Context) error {
+			return h.executionAdmission(r.WithContext(ctx), tenant)
+		},
+		Batches:      resourceBatchStore{store: h.Store},
+		BatchSettler: batchSettler{quota: h.Quota, capture: usage, tenant: tenant},
+	}
+	if h.Quota != nil {
+		opts.Execution = h.ModelExecutionPreparer(r, record, connection)
+	}
+	if connection.Surface.Provider != nil {
+		if e := h.configureProviderOptions(r, tenant, id, record, connection, &opts, usage); e != nil {
+			Error(w, r, 503, "CREDENTIAL_UNAVAILABLE", "provider credential is unavailable")
+			return modelapi.Options{}, false
+		}
+	}
+	usage.instrumentModel(&opts, connection)
+	h.installModelHooks(r, tenant, id, &opts, usage)
+	return opts, true
+}
+
+func (h *ConnectedHandler) authorizeNativeModel(
+	r *http.Request,
+	tenant, id string,
+	s modelapi.Surface,
+	op modelapi.Operation,
+	m modelapi.Metadata,
+	usage *usageCapture,
+) error {
+	// Every required grant is checked (not just the first) so a refusal
+	// through an access point can name all that are missing.
+	required := []string{"llm:surface:" + id + ":" + op.ID}
+	if m.Agent != "" {
+		required = append(required, "llm:agent:"+m.Agent)
+	}
+	if m.Model != "" {
+		model, e := s.ModelID(m.Model)
+		if e != nil {
+			return e
+		}
+		required = append(required, "llm:model:"+model)
+	}
+	var missing []string
+	for _, scope := range required {
+		if h.authorize(r, scope) != nil {
+			missing = append(missing, scope)
+		}
+	}
+	if len(missing) == 0 {
+		return h.evaluateModelAccessPolicy(r, tenant, id, s, op, m, usage)
+	}
+	if call := accessPointCallFrom(r.Context()); call != nil {
+		principal := ""
+		if identity := GetWIFIdentity(r.Context()); identity != nil {
+			principal = identity.PrincipalID
+		}
+		call.missingGrant = missingGrantMessage(principal, missing)
+	}
+	return fmt.Errorf("action grant required")
+}
+
+func (h *ConnectedHandler) dispatchNativeModel(
+	w http.ResponseWriter,
+	r *http.Request,
+	tenant, id string,
+	connection ModelConnection,
+	opts modelapi.Options,
+	oauthState *delegatedOAuthState,
+	usage *usageCapture,
+) {
+	defer h.installCapacityGate(r, tenant, id, connection, &opts, usage)()
+	if attempt := routeAttemptFrom(r.Context()); attempt != nil {
+		// One attempt of a routed access-point model (access_point_routing.go).
+		attempt.instrument(r, &opts, usage)
+	}
+	gateway, e := modelapi.NewGateway(connection.Surface, opts)
+	if e != nil {
+		Error(w, r, 503, "SURFACE_UNAVAILABLE", e.Error())
+		return
+	}
+	prefix := "/api/v1/llm/native/" + id
+	wrappedW := &delegatedOAuthResponseWriter{ResponseWriter: w, state: oauthState}
+	http.StripPrefix(prefix, gateway).ServeHTTP(wrappedW, r)
+	if oauthErr := oauthState.get(); oauthErr != nil && (wrappedW.intercepted || !wrappedW.wrote) {
+		w.Header().Del("Content-Length")
+		w.Header().Del("X-Content-Type-Options")
+		w.Header().Del("Content-Type")
+		w.Header().Del(errorcode.Header)
+		usage.uncosted()
+		usage.noteClass("delegated_oauth_required")
+		writeDelegatedOAuthRequired(w, r, oauthErr)
+	}
+}
+
+type agentInvocationSetup struct {
+	id         string
+	record     resources.Record
+	conn       cloudagents.Connection
+	connDigest string
+	trusted    contracts.RequestContext
+	rawInv     []byte
+	inv        cloudagents.Invocation
+	trust      trust.Summary
+}
+
+func (h *ConnectedHandler) InvokeAgent(w http.ResponseWriter, r *http.Request) {
+	w, r, _ = ensureDispatchResponseWriter(w, r)
+	tenant, ok := h.tenant(w, r)
+	if !ok {
+		return
+	}
+	r, release, ok := h.requireExecutionAdmission(w, r, tenant)
+	if !ok {
+		return
+	}
+	defer release()
+	r, setup, ok := h.loadAgentInvocationSetup(w, r, tenant, idParam(r))
+	if !ok {
+		return
+	}
+	if !h.authorizeAgentInvocationSetup(w, r, tenant, &setup) {
+		return
+	}
+	w, r, usage := h.beginUsage(w, r, tenant, usageledger.PlaneA2A, setup.id)
+	defer usage.finish()
+	usage.set(func(rec *usageledger.Record) {
+		rec.ResourceDigest = setup.connDigest
+	})
+	usage.agent(setup.conn.Provider, setup.inv.Operation)
+	r, invoker, ok := h.buildAgentInvoker(w, r, tenant, setup, usage)
+	if !ok {
+		return
+	}
+	h.dispatchAgentInvocation(w, r, invoker, setup, usage)
+}
+
+func (h *ConnectedHandler) loadAgentInvocationSetup(w http.ResponseWriter, r *http.Request, tenant, id string) (*http.Request, agentInvocationSetup, bool) {
+	record, e := h.Store.Get(r.Context(), tenant, "agent-connection", id)
+	if e != nil {
+		resourceError(w, r, e)
+		return r, agentInvocationSetup{}, false
+	}
+	var c cloudagents.Connection
+	if e = json.Unmarshal(record.Spec, &c); e != nil {
+		resourceError(w, r, e)
+		return r, agentInvocationSetup{}, false
+	}
+	connDigest := agentConnectionDigest(record.Spec)
+	r, _ = ensureRequestID(r)
+	trusted, e := h.trusted(r, id)
+	if e != nil {
+		Error(w, r, 401, "IDENTITY_REQUIRED", e.Error())
+		return r, agentInvocationSetup{}, false
+	}
+	maxAgent := h.maxAgentBodyBytes()
+	rawInv, e := io.ReadAll(io.LimitReader(r.Body, maxAgent+1))
+	if e != nil || int64(len(rawInv)) > maxAgent {
+		Error(w, r, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", "agent invocation body exceeds limit")
+		return r, agentInvocationSetup{}, false
+	}
+	if e = validateCanonicalAgentInvocationJSON(rawInv); e != nil {
+		Error(w, r, 400, "INVALID_INVOCATION", e.Error())
+		return r, agentInvocationSetup{}, false
+	}
+	var in cloudagents.Invocation
+	if e = json.NewDecoder(bytes.NewReader(rawInv)).Decode(&in); e != nil {
+		Error(w, r, 400, "INVALID_INVOCATION", "invalid native invocation")
+		return r, agentInvocationSetup{}, false
+	}
+	if strings.TrimSpace(in.Operation) == "" || in.Operation != strings.TrimSpace(in.Operation) {
+		// An empty operation would be checked as "a2a:agent:{id}:", which
+		// wildcard grants match.
+		Error(w, r, 400, "INVALID_INVOCATION", "operation required")
+		return r, agentInvocationSetup{}, false
+	}
+	return r, agentInvocationSetup{
+		id:         id,
+		record:     record,
+		conn:       c,
+		connDigest: connDigest,
+		trusted:    trusted,
+		rawInv:     rawInv,
+		inv:        in,
+	}, true
+}
+
+func (h *ConnectedHandler) authorizeAgentInvocationSetup(w http.ResponseWriter, r *http.Request, tenant string, setup *agentInvocationSetup) bool {
+	if e := h.authorize(r, "a2a:agent:"+setup.id+":"+setup.inv.Operation); e != nil {
+		if !h.authorizeAgentConnectionShareRequest(r.Context(), r, tenant, setup.id, setup.connDigest) {
+			Error(w, r, 403, "ACTION_DENIED", e.Error())
+			return false
+		}
+	}
+	sum, tErr := h.evaluateConnectionTrust(r.Context(), tenant, setup.id, setup.connDigest)
+	if tErr != nil {
+		writeAgentPlexError(w, r, tErr)
+		return false
+	}
+	if sum.Quarantined || sum.Tier == trust.TierQuarantined {
+		reason := sum.QuarantineReason
+		if reason == "" {
+			reason = "quarantined"
+		}
+		Error(w, r, http.StatusForbidden, "TRUST_POLICY_DENIED", fmt.Sprintf("agent %q (%s) is quarantined: %s", setup.id, setup.connDigest, reason))
+		return false
+	}
+	setup.trust = sum
+	return true
+}
+
+func (h *ConnectedHandler) buildAgentInvoker(w http.ResponseWriter, r *http.Request, tenant string, setup agentInvocationSetup, usage *usageCapture) (*http.Request, *cloudagents.Invoker, bool) {
+	c := setup.conn
+	if e := h.checkAgentGovernanceRef(r.Context(), tenant, c); e != nil {
+		Error(w, r, 503, "GOVERNANCE_BINDING_UNAVAILABLE", "native governance binding is unavailable or targets another runtime")
+		return r, nil, false
+	}
+	if e := h.checkNetworkRef(r.Context(), tenant, c.NetworkProfileRef); e != nil {
+		Error(w, r, 503, "NETWORK_PROFILE_UNAVAILABLE", "network profile unavailable")
+		return r, nil, false
+	}
+	if e := h.Runtime.CheckDestination(tenant, c.IdentityRef, c.Endpoint); e != nil {
+		Error(w, r, 503, "CREDENTIAL_DESTINATION_DENIED", e.Error())
+		return r, nil, false
+	}
+	if h.Runtime.Policy == nil {
+		Error(w, r, 503, "NETWORK_UNAVAILABLE", "native outbound policy unavailable")
+		return r, nil, false
+	}
+	identity, e := h.Runtime.Identity(tenant, c.IdentityRef)
+	if e != nil {
+		Error(w, r, 503, "IDENTITY_UNAVAILABLE", e.Error())
+		return r, nil, false
+	}
+	credential := h.agentCredential(r, tenant, c, identity.Type)
+	options := []cloudagents.Option{cloudagents.WithSessionStore(cloudSessions{h.Store}), cloudagents.AllowLoopbackHTTP(h.allowLoopback())}
+	if h.Quota != nil {
+		options = append(options, cloudagents.WithExecutionPreparer(usage.agentPreparer(h.AgentExecutionPreparer(w, r, setup.record, c))))
+	}
+	r = r.WithContext(withStepUpScope(r.Context()))
+	invoker, e := cloudagents.NewInvoker(c, cloudagents.AuthorizeFunc(func(ctx context.Context, a cloudagents.Action) error {
+		return h.authorizeAgentInvocation(ctx, r, tenant, setup, a, usage)
+	}), telemetry.Client(h.Runtime.Streaming), credential, options...)
+	if e != nil {
+		Error(w, r, 503, "AGENT_UNAVAILABLE", e.Error())
+		return r, nil, false
+	}
+	return r, invoker, true
+}
+
+func (h *ConnectedHandler) agentCredential(r *http.Request, tenant string, c cloudagents.Connection, identityType string) cloudagents.Authenticator {
+	if identityType == "aws-default" || identityType == "aws-sts-web-identity" {
+		service := "bedrock"
+		if c.Provider == cloudagents.AgentCoreRuntime {
+			service = "bedrock-agentcore"
+		}
+		return lazyAWSAgentCredentials{handler: h, request: r, tenant: tenant, connection: c, identityType: identityType, service: service}
+	}
+	return cloudagents.BearerCredentials{Token: func(ctx context.Context) (string, error) {
+		return h.Runtime.Token(outboundTokenContextWithTenant(ctx, r, tenant), tenant, c.IdentityRef)
+	}}
+}
+
+func (h *ConnectedHandler) authorizeAgentInvocation(ctx context.Context, r *http.Request, tenant string, setup agentInvocationSetup, a cloudagents.Action, usage *usageCapture) error {
+	if err := h.executionAdmission(r.WithContext(ctx), tenant); err != nil {
+		return err
+	}
+	if call := accessPointCallFrom(r.Context()); call != nil {
+		if err := call.recheckCall(ctx); err != nil {
+			return err
+		}
+	}
+	if err := h.authorizeCurrent(ctx, r, "a2a:agent:"+setup.id+":"+a.Operation); err != nil {
+		if isExecutionAuthorityError(err) {
+			return err
+		}
+		if !h.authorizeAgentConnectionShareRequest(ctx, r, tenant, setup.id, setup.connDigest) {
+			return quotaStatus(403, "ACTION_DENIED", "current native agent action grant required")
+		}
+	}
+	if err := h.evaluateDirectAgentAccessPolicy(ctx, r, tenant, setup.id, agentPolicyNameFrom(r.Context()), a.Operation, string(setup.conn.Provider), setup.trust, setup.rawInv, usage); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (h *ConnectedHandler) dispatchAgentInvocation(w http.ResponseWriter, r *http.Request, invoker *cloudagents.Invoker, setup agentInvocationSetup, usage *usageCapture) {
+	invokeCtx, cancel := context.WithTimeout(r.Context(), 30*time.Minute)
+	defer cancel()
+	response, e := invoker.Invoke(invokeCtx, setup.trusted, setup.inv)
+	if e != nil {
+		writeAgentInvokeError(w, r, setup.id, usage, e)
+		return
+	}
+	defer func() { _ = response.Body.Close() }()
+	writeAgentInvokeResponse(w, r, setup.id, usage, response)
+}
+
+func writeAgentInvokeError(w http.ResponseWriter, r *http.Request, id string, usage *usageCapture, e error) {
+	usage.noteError(e)
+	if writeDelegatedOAuthRequired(w, r, e) {
+		usage.uncosted()
+		usage.noteClass("delegated_oauth_required")
+		return
+	}
+	var failure *execution.StatusError
+	if errors.As(e, &failure) {
+		writeQuotaFailure(w, r, e)
+		return
+	}
+	Error(w, r, 502, "INVOCATION_FAILED", "agent connection "+id+": upstream agent invocation failed")
+}
+
+func writeAgentInvokeResponse(w http.ResponseWriter, r *http.Request, id string, usage *usageCapture, response *http.Response) {
+	if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
+		// The caller never supplies the credential the agent runtime sees: the
+		// gateway presents the connection's own. So the runtime's 401 or 403
+		// means that credential was refused, not the caller's. Answer 502 with a
+		// code that says so, as the model path does, and relay none of the
+		// runtime's body. The ledger notes the class upstream_auth.
+		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 1<<20))
+		usage.noteClass("upstream_auth")
+		Error(w, r, http.StatusBadGateway, AgentCredentialRejectedCode, "agent connection "+id+": the agent runtime refused the gateway's credential for it, so the request was not processed. This is not a problem with the credential you sent; ask the operator to check the connection's identity profile.")
+		return
+	}
+	for _, name := range []string{"Content-Type", "Cache-Control", "Retry-After"} {
+		if v := response.Header.Get(name); v != "" {
+			w.Header().Set(name, v)
+		}
+	}
+	if upstreamID := response.Header.Get("X-Request-Id"); upstreamID != "" {
+		w.Header().Set(UpstreamRequestIDHeader, upstreamID)
+	}
+	w.WriteHeader(response.StatusCode)
+	copyNativeStream(w, usage.agentBody(response.Body))
+}
+
+type resourceOwnership struct {
+	store     resources.Store
+	namespace string
+}
+
+func ownershipID(o modelapi.Owner, r modelapi.Resource) string {
+	b, _ := json.Marshal([]string{o.SurfaceID, r.Kind, r.ID})
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+func (s resourceOwnership) Bind(ctx context.Context, o modelapi.Owner, r modelapi.Resource) error {
+	id := ownershipID(modelapi.Owner{TenantID: o.TenantID, PrincipalID: o.PrincipalID, SurfaceID: o.SurfaceID + "@" + s.namespace}, r)
+	payload, _ := json.Marshal(o)
+	_, e := s.store.Put(ctx, resources.Record{TenantID: o.TenantID, Kind: "model-resource-owner", ID: id, Spec: payload}, 0)
+	if errors.Is(e, resources.ErrConflict) {
+		return s.Check(ctx, o, r)
+	}
+	return e
+}
+
+func (s resourceOwnership) Check(ctx context.Context, o modelapi.Owner, r modelapi.Resource) error {
+	rec, e := s.store.Get(ctx, o.TenantID, "model-resource-owner", ownershipID(modelapi.Owner{TenantID: o.TenantID, PrincipalID: o.PrincipalID, SurfaceID: o.SurfaceID + "@" + s.namespace}, r))
+	if e != nil {
+		return e
+	}
+	var owner modelapi.Owner
+	if e = json.Unmarshal(rec.Spec, &owner); e != nil {
+		return e
+	}
+	if owner != o {
+		return fmt.Errorf("resource owner mismatch")
+	}
+	return nil
+}
+
+func copyNativeStream(w http.ResponseWriter, reader io.Reader) {
+	buf := make([]byte, 32<<10)
+	for {
+		n, e := reader.Read(buf)
+		if n > 0 {
+			if _, writeErr := w.Write(buf[:n]); writeErr != nil {
+				return
+			}
+			if flush, ok := w.(http.Flusher); ok {
+				flush.Flush()
+			}
+		}
+		if e != nil {
+			return
+		}
+	}
+}

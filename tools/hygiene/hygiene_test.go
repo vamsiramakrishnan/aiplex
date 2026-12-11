@@ -197,13 +197,40 @@ func TestCheckFileComplexityDetectsComplexOrLongFunctions(t *testing.T) {
 	}
 }
 
+func checkNonTestGlobComplexity(t *testing.T, pattern string, maxCyclo, maxLines int) {
+	t.Helper()
+
+	matches, err := filepath.Glob(pattern)
+	if err != nil {
+		t.Fatalf("glob %s: %v", pattern, err)
+	}
+	matched := 0
+	for _, path := range matches {
+		if strings.HasSuffix(path, "_test.go") {
+			continue
+		}
+		matched++
+		if err := CheckFileComplexity(path, maxCyclo, maxLines); err != nil {
+			t.Errorf("complexity ratchet failed for %s: %v", path, err)
+		}
+	}
+	if matched == 0 {
+		t.Fatalf("glob %s matched 0 non-test files", pattern)
+	}
+}
+
 func TestServerComplexityRatchet(t *testing.T) {
 	t.Parallel()
 
-	serverPath := filepath.Join("..", "..", "internal", "apiserver", "server.go")
-	if err := CheckFileComplexity(serverPath, 25, 120); err != nil {
-		t.Fatalf("server complexity ratchet failed: %v", err)
-	}
+	pattern := filepath.Join("..", "..", "internal", "apiserver", "server*.go")
+	checkNonTestGlobComplexity(t, pattern, 25, 120)
+}
+
+func TestConnectedComplexityRatchet(t *testing.T) {
+	t.Parallel()
+
+	pattern := filepath.Join("..", "..", "internal", "api", "connected*.go")
+	checkNonTestGlobComplexity(t, pattern, 25, 120)
 }
 
 func TestPkgInternalImportAllowlist(t *testing.T) {
