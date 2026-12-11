@@ -65,7 +65,13 @@ func TestInvokeAgentStreamsTheReplyAsItArrives(t *testing.T) {
 
 func TestInvokeAgentIsNotCutOffByTheClientTimeout(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(150 * time.Millisecond)
+		timer := time.NewTimer(150 * time.Millisecond)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-r.Context().Done():
+			return
+		}
 		_, _ = io.WriteString(w, "late")
 	}))
 	defer srv.Close()

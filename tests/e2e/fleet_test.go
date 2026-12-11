@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/vamsiramakrishnan/aiplex/internal/devstack"
+	"github.com/vamsiramakrishnan/aiplex/internal/testutil/wait"
 	"github.com/vamsiramakrishnan/aiplex/pkg/fleet"
 	"github.com/vamsiramakrishnan/aiplex/pkg/mdm"
 )
@@ -428,7 +429,7 @@ hooks:
 			t.Fatalf("the refusal carries no X-Aiplex-Request-Id (%d %s): %v", chat.Status, chat.Body, chat.Header)
 		}
 		var res fleet.ReceiptResult
-		for attempt := 0; attempt < 20; attempt++ {
+		wait.Until(t, 10*time.Second, "content-policy exchange recorded", func() bool {
 			r := e.cliEnv(devEnv, "fleet", "report", "content-policy", "--request-id", id, "--harness", "other", "-o", "json")
 			if r.Code != 0 {
 				t.Fatalf("fleet report content-policy: %s", r)
@@ -437,11 +438,8 @@ hooks:
 				t.Fatalf("content-policy report is not JSON: %v\n%s", err, r.Out)
 			}
 			// The ledger records the refusal asynchronously.
-			if res.Reason != fleet.ReasonExchangeNotFound {
-				break
-			}
-			time.Sleep(250 * time.Millisecond)
-		}
+			return res.Reason != fleet.ReasonExchangeNotFound
+		})
 		return res, id
 	}
 	contentPolicy := func() fleet.EvidenceStatus {

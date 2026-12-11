@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/vamsiramakrishnan/aiplex/internal/cliconfig"
+	"github.com/vamsiramakrishnan/aiplex/internal/testutil/wait"
 )
 
 type lockedBuffer struct {
@@ -107,22 +108,17 @@ func TestTokenProxyForwardingAndAuthInjection(t *testing.T) {
 	}()
 
 	var proxyURL string
-	for start := time.Now(); time.Since(start) < 5*time.Second; {
+	wait.Until(t, 5*time.Second, "token proxy listening", func() bool {
 		out := outBuf.String()
 		if idx := strings.Index(out, "Listening on "); idx >= 0 {
 			line := out[idx+len("Listening on "):]
 			if nl := strings.Index(line, "\n"); nl >= 0 {
 				proxyURL = strings.TrimSpace(line[:nl])
-				break
+				return proxyURL != ""
 			}
 		}
-		time.Sleep(25 * time.Millisecond)
-	}
-
-	if proxyURL == "" {
-		cancel()
-		t.Fatalf("proxy failed to start, output: %s", outBuf.String())
-	}
+		return false
+	})
 
 	client := &http.Client{Timeout: 2 * time.Second}
 	req, _ := http.NewRequest("GET", proxyURL+"/chat", nil)
@@ -240,21 +236,17 @@ func TestTokenProxySecurityHardening(t *testing.T) {
 	go func() { errCh <- cmd.Execute() }()
 
 	var proxyURL string
-	for start := time.Now(); time.Since(start) < 5*time.Second; {
+	wait.Until(t, 5*time.Second, "token proxy listening", func() bool {
 		out := outBuf.String()
 		if idx := strings.Index(out, "Listening on "); idx >= 0 {
 			line := out[idx+len("Listening on "):]
 			if nl := strings.Index(line, "\n"); nl >= 0 {
 				proxyURL = strings.TrimSpace(line[:nl])
-				break
+				return proxyURL != ""
 			}
 		}
-		time.Sleep(15 * time.Millisecond)
-	}
-	if proxyURL == "" {
-		cancel()
-		t.Fatalf("proxy failed to start: %s", outBuf.String())
-	}
+		return false
+	})
 
 	client := &http.Client{Timeout: 2 * time.Second}
 
@@ -313,15 +305,14 @@ func TestTokenProxySecurityHardening(t *testing.T) {
 	}
 
 	// F-05: After 1s refresh failure, proxy must fail closed with 503 instead of serving stale token.
-	time.Sleep(1250 * time.Millisecond)
-	staleResp, err := client.Get(proxyURL + "/v1/models")
-	if err != nil {
-		t.Fatal(err)
-	}
-	staleResp.Body.Close()
-	if staleResp.StatusCode != http.StatusServiceUnavailable {
-		t.Fatalf("expected 503 after failed refresh, got %d", staleResp.StatusCode)
-	}
+	wait.Until(t, 5*time.Second, "failed refresh fails closed with 503", func() bool {
+		resp, err := client.Get(proxyURL + "/v1/models")
+		if err != nil {
+			return false
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode == http.StatusServiceUnavailable
+	})
 	if proxyHits != 0 {
 		t.Fatalf("ReverseProxy honored ambient HTTP_PROXY (%d hits)", proxyHits)
 	}

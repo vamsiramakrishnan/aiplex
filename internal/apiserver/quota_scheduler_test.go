@@ -19,6 +19,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/internal/config"
 	"github.com/vamsiramakrishnan/aiplex/internal/connections"
 	"github.com/vamsiramakrishnan/aiplex/internal/registry"
+	"github.com/vamsiramakrishnan/aiplex/internal/testutil/wait"
 	"github.com/vamsiramakrishnan/aiplex/pkg/contracts"
 	"github.com/vamsiramakrishnan/aiplex/pkg/endpointpolicy"
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
@@ -180,17 +181,10 @@ func TestQuotaScheduledAdmissionCancelledQueuedWorkNeverCreatesHold(t *testing.T
 	done := make(chan error, 1)
 	go func() { _, err := controller.Admit(ctx, engine, schedulingDemand(now, "cancel-queued")); done <- err }()
 	entry := controller.entries[schedulerCoordinate("tenant", "tool-capacity")]
-	deadline := time.Now().Add(time.Second)
-	for {
+	wait.Until(t, 2*time.Second, "request queued", func() bool {
 		status, err := entry.scheduler.Get(context.Background(), "cancel-queued")
-		if err == nil && status.State == "queued" {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("request never queued", status, err)
-		}
-		time.Sleep(time.Millisecond)
-	}
+		return err == nil && status.State == "queued"
+	})
 	cancel()
 	select {
 	case err := <-done:

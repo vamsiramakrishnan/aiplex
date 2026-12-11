@@ -228,9 +228,8 @@ func TestGRPCTapeAdmin_ContextDeadline_Honored(t *testing.T) {
 	admin := newAdmin(t)
 	defer admin.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 1*time.Millisecond)
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 	defer cancel()
-	time.Sleep(2 * time.Millisecond) // ensure the deadline has passed
 	if err := admin.Redrive(ctx, "run-8"); err == nil {
 		t.Error("expected context deadline error")
 	}

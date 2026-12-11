@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vamsiramakrishnan/aiplex/internal/testutil/wait"
 	"github.com/vamsiramakrishnan/aiplex/pkg/contracts"
 	"github.com/vamsiramakrishnan/aiplex/pkg/governance"
 	"github.com/vamsiramakrishnan/aiplex/pkg/nativeapi"
@@ -111,9 +112,20 @@ func TestNativeGovernanceProviderAndCallerDriftDenyBeforeWrite(t *testing.T) {
 }
 func TestNativeGovernanceConcurrentControllersApplyOnce(t *testing.T) {
 	store := resources.NewMemoryStore()
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var enterOnce sync.Once
+	var releaseOnce sync.Once
+	unlock := func() { releaseOnce.Do(func() { close(release) }) }
+
 	driver := &nativeDriver{}
-	driver.execute = func(context.Context, nativeapi.Operation) (nativeapi.Result, error) {
-		time.Sleep(5 * time.Millisecond)
+	driver.execute = func(ctx context.Context, _ nativeapi.Operation) (nativeapi.Result, error) {
+		enterOnce.Do(func() { close(entered) })
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return nativeapi.Result{}, ctx.Err()
+		}
 		return nativeapi.Result{StatusCode: 200, Body: json.RawMessage(`{}`)}, nil
 	}
 	cfg := nativeConfig(store, driver)
@@ -128,6 +140,7 @@ func TestNativeGovernanceConcurrentControllersApplyOnce(t *testing.T) {
 	revision := saveNativeBinding(t, store, nativeBinding())
 	plan := nativePlan(t, first, revision)
 	var wg sync.WaitGroup
+	var started, finished atomic.Int32
 	start := make(chan struct{})
 	for i := 0; i < 20; i++ {
 		wg.Add(1)
@@ -138,10 +151,25 @@ func TestNativeGovernanceConcurrentControllersApplyOnce(t *testing.T) {
 			if i%2 == 0 {
 				c = second
 			}
+			started.Add(1)
 			_, _ = c.Apply(context.Background(), nativeApply(plan))
+			finished.Add(1)
 		}(i)
 	}
+	defer func() {
+		unlock()
+		wg.Wait()
+	}()
 	close(start)
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for driver.execute to enter")
+	}
+	wait.Until(t, 2*time.Second, "concurrent controllers contended", func() bool {
+		return started.Load() == 20 && finished.Load() == 19
+	})
+	unlock()
 	wg.Wait()
 	if driver.writes.Load() != 1 {
 		t.Fatalf("external writes=%d", driver.writes.Load())
