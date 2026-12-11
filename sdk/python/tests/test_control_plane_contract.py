@@ -298,6 +298,7 @@ def test_every_declared_operation_sends_its_manifest_method_and_path():
             "listOverviewAccessPoints": client.list_overview_access_points,
             "getOverviewAccessPoint": lambda: client.get_overview_access_point(resource_id),
             "connectAccessPoint": lambda: client.connect_access_point(resource_id),
+            "getOverviewDiagnostics": client.get_overview_diagnostics,
             "listOverviewSubjects": lambda: client.list_overview_subjects("user"),
             "getOverviewSubject": lambda: client.get_overview_subject("user", resource_id),
             "getPlatformPosture": client.get_platform_posture,

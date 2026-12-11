@@ -268,3 +268,25 @@ func TestOverviewCalls(t *testing.T) {
 		t.Fatal("traversal accepted")
 	}
 }
+
+func TestOverviewDiagnostics(t *testing.T) {
+	var calls []seenCall
+	c := recordingServer(t, &calls, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/overview/diagnostics":
+			_, _ = w.Write([]byte(`{"warnings":[{"code":"BAIC_SHARED_SA_WITH_PER_PRINCIPAL_BUDGET","severity":"warning","surface_id":"baic-1","identity_ref":"id-adc","budget_id":"b-1","message":"shared sa","remediation":"use delegated-oauth"}]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	diag, err := c.GetOverviewDiagnostics(context.Background())
+	if err != nil {
+		t.Fatalf("GetOverviewDiagnostics: %v", err)
+	}
+	if len(calls) != 1 || calls[0].method != http.MethodGet || calls[0].path != "/api/v1/overview/diagnostics" {
+		t.Fatalf("unexpected calls = %+v", calls)
+	}
+	if len(diag.Warnings) != 1 || diag.Warnings[0].Code != "BAIC_SHARED_SA_WITH_PER_PRINCIPAL_BUDGET" || diag.Warnings[0].SurfaceID != "baic-1" {
+		t.Fatalf("unexpected diagnostics = %+v", diag)
+	}
+}

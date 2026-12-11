@@ -205,18 +205,30 @@ func nativeErrorBody(protocol string, status int, code, message string) []byte {
 		// AWS JSON protocol error: {"message"} plus the X-Amzn-ErrorType header.
 		value = map[string]any{"message": message}
 	default:
-		value = map[string]any{"error": map[string]any{"message": message, "type": openAIErrorType(status), "param": nil, "code": strings.ToLower(code)}}
+		errType := openAIErrorType(status)
+		errCode := strings.ToLower(code)
+		if nonRetryableQuotaExhaustion(status, code) {
+			errType = "insufficient_quota"
+			errCode = "insufficient_quota"
+		}
+		value = map[string]any{"error": map[string]any{"message": message, "type": errType, "param": nil, "code": errCode}}
 	}
-	if hookCode(code) || policyCode(code) {
-		// Request-hook refusals carry their stable code in each protocol's
-		// own place for a machine-readable reason.
+	if hookCode(code) || policyCode(code) || quotaCode(code) || capacityCode(code) {
+		// Refusals carry their stable code in each protocol's own place for a
+		// machine-readable reason.
 		switch protocol {
 		case WireAnthropic:
 			value.(map[string]any)["error"].(map[string]any)["code"] = strings.ToLower(code)
 		case WireGenAI, WireGeminiLive, WireBusinessAICode, WireCloudCodePA:
-			value.(map[string]any)["error"].(map[string]any)["details"] = []any{map[string]any{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": code, "domain": "aiplex"}}
+			errorInfo := map[string]any{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": code, "domain": "aiplex"}
+			if nonRetryableQuotaExhaustion(status, code) {
+				errorInfo["metadata"] = map[string]any{"retryable": "false"}
+			}
+			value.(map[string]any)["error"].(map[string]any)["details"] = []any{errorInfo}
 		case WireBedrockConverse, WireBedrockInvoke:
-			value.(map[string]any)["code"] = strings.ToLower(code)
+			if hookCode(code) || policyCode(code) || quotaCode(code) {
+				value.(map[string]any)["code"] = strings.ToLower(code)
+			}
 		}
 	}
 	body, _ := json.Marshal(value)
@@ -225,6 +237,14 @@ func nativeErrorBody(protocol string, status int, code, message string) []byte {
 
 // hookCode reports a request-hook refusal code (HOOK_DENIED and friends).
 func hookCode(code string) bool { return strings.HasPrefix(strings.ToUpper(code), "HOOK_") }
+
+func quotaCode(code string) bool { return strings.HasPrefix(strings.ToUpper(code), "QUOTA_") }
+
+func capacityCode(code string) bool { return strings.HasPrefix(strings.ToUpper(code), "CAPACITY_") }
+
+func nonRetryableQuotaExhaustion(status int, code string) bool {
+	return status == http.StatusTooManyRequests && strings.EqualFold(code, "QUOTA_BUDGET_EXHAUSTED")
+}
 
 // writeNativeError renders one refusal in a wire protocol's own shape. It
 // writes the body and status only; the producer of the refusal marks it with
@@ -237,8 +257,15 @@ func writeNativeError(w http.ResponseWriter, protocol string, status int, code, 
 	if status == http.StatusUnauthorized {
 		w.Header().Set("WWW-Authenticate", "Bearer")
 	}
+	if nonRetryableQuotaExhaustion(status, code) {
+		w.Header().Set("X-Should-Retry", "false")
+	}
 	if protocol == WireBedrockConverse || protocol == WireBedrockInvoke {
-		w.Header().Set("X-Amzn-ErrorType", bedrockErrorType(status))
+		errType := bedrockErrorType(status)
+		if nonRetryableQuotaExhaustion(status, code) {
+			errType = "ServiceQuotaExceededException"
+		}
+		w.Header().Set("X-Amzn-ErrorType", errType)
 	}
 	w.WriteHeader(status)
 	_, _ = w.Write(nativeErrorBody(protocol, status, code, message))
@@ -391,7 +418,7 @@ func (w *nativeErrorWriter) finish() {
 		return
 	}
 	if code, message, ok := aiplexError(w.Header().Get("Content-Type"), w.buf.Bytes()); ok {
-		if hdrCode := strings.TrimSpace(w.Header().Get("X-Aiplex-Error-Code")); code == "" && policyCode(hdrCode) {
+		if hdrCode := strings.TrimSpace(w.Header().Get("X-Aiplex-Error-Code")); code == "" && (policyCode(hdrCode) || quotaCode(hdrCode) || capacityCode(hdrCode)) {
 			code = hdrCode
 		}
 		if code == "" {

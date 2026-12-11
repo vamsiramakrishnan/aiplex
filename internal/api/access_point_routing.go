@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"math/rand/v2"
 	"net"
@@ -28,6 +29,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/contracts"
 	"github.com/vamsiramakrishnan/aiplex/pkg/errorcode"
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
+	"github.com/vamsiramakrishnan/aiplex/pkg/hooks"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi/bridge"
 	"github.com/vamsiramakrishnan/aiplex/pkg/routing"
@@ -109,6 +111,9 @@ type routeAttempt struct {
 	number  int // attempt number on this backend (1 = first)
 	breaker routing.Admission
 	started time.Time
+	req     *http.Request
+	call    *accessPointCall
+	in      accessPointClientRequest
 
 	mu           sync.Mutex
 	dispatched   bool
@@ -136,9 +141,24 @@ type deliveredRecord struct {
 
 // routeHooks is the request-hook result shared by the attempts.
 type routeHooks struct {
-	in, out []byte
-	inspect bool
-	m       modelHooks
+	canonical    bool
+	canonicalOut []byte
+	resolved     hooks.Resolved
+	in, out      []byte
+	inspect      bool
+	m            modelHooks
+}
+
+func (x *routeExchange) hookedClientBody() []byte {
+	if x == nil {
+		return nil
+	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if x.hooks == nil || !x.hooks.canonical {
+		return nil
+	}
+	return bytes.Clone(x.hooks.canonicalOut)
 }
 
 func (a *routeAttempt) set(fn func(*routeAttempt)) {
@@ -383,6 +403,9 @@ func (w *routeWriter) replay() {
 	}
 	body := w.buf.Bytes()
 	if w.overflow {
+		retryAfter := w.header.Get("Retry-After")
+		shouldRetry := w.header.Get("X-Should-Retry")
+		attemptID := w.header.Get("X-Aiplex-Attempt-ID")
 		// The held error body did not fit: answer with a protocol-native
 		// error instead of a truncated provider body.
 		for k := range w.header {
@@ -391,6 +414,15 @@ func (w *routeWriter) replay() {
 		w.header.Set("Content-Type", "text/plain; charset=utf-8")
 		// AIPlex writes this body, so it is AIPlex's refusal.
 		errorcode.Set(w.header, "UPSTREAM_RESPONSE_TOO_LARGE")
+		if retryAfter != "" {
+			w.header.Set("Retry-After", retryAfter)
+		}
+		if shouldRetry != "" {
+			w.header.Set("X-Should-Retry", shouldRetry)
+		}
+		if attemptID != "" {
+			w.header.Set("X-Aiplex-Attempt-ID", attemptID)
+		}
 		body = []byte("upstream error response exceeds the retained bound")
 	}
 	w.commit()
@@ -561,74 +593,19 @@ func (x *routeExchange) addAttempt(a usageledger.Attempt) {
 // serveRoutedModel serves one exchange of a routed access-point model.
 func (h *ConnectedHandler) serveRoutedModel(w http.ResponseWriter, r *http.Request, tenant string, ap AccessPoint, call *accessPointCall, entry AccessPointModel, in accessPointClientRequest) {
 	fail := modelErrorWriter(in.protocol)
-	x := &routeExchange{h: h, tenant: tenant, ap: ap, entry: entry, in: in, policy: entry.Routing.Effective(), backends: entry.allBackends(), started: time.Now(), header: r.Header.Clone()}
-	if identity := GetWIFIdentity(r.Context()); identity != nil {
-		x.principal = identity.PrincipalID
-	}
-	for _, b := range x.backends {
-		x.surfaces = append(x.surfaces, b.SurfaceRef)
-	}
-	x.deadline = x.started.Add(x.policy.Deadline)
-	if d, ok := r.Context().Deadline(); ok && d.Before(x.deadline) {
-		x.deadline = d
-	}
-	x.stateful = statefulRequest(in.protocol, in.data)
-	if entry.Cache != nil {
-		x.cache = &routeCacheState{config: entry.Cache}
-	}
+	x := h.newRouteExchange(r, tenant, ap, entry, in)
 	ctx, span := telemetry.Tracer().Start(r.Context(), "aiplex.route "+entry.Name, trace.WithSpanKind(trace.SpanKindInternal))
 	defer span.End()
 	x.span = span
 	r = r.WithContext(withAlertSink(ctx, h.alertSink()))
 	breakers := h.routeBreakers()
-
-	var order, excluded []routing.Choice
-	randIntN := func(n int) int { return rand.IntN(n) }
-	var prices []routing.Price
-	if x.policy.Strategy == routing.StrategyLowestCost {
-		prices = x.prices(ctx)
+	order := x.prepareBackendOrder(ctx)
+	if !h.checkRoutedWireSupported(w, r, x, fail) {
+		return
 	}
-	if x.policy.AffinityMode == routing.AffinityPrefixHash {
-		affinityHash := routing.PrefixHash(in.data, x.policy.AffinityMaxPrefixBytes)
-		var orderRandom func(int) int
-		if x.policy.Strategy != routing.StrategyLowestCost {
-			orderRandom = randIntN
-		}
-		order, excluded = routing.OrderWithAffinity(x.policy, x.backends, prices, orderRandom, affinityHash)
-	} else {
-		var orderRandom func(int) int
-		if x.policy.Strategy != routing.StrategyLowestCost {
-			orderRandom = randIntN
-		}
-		order, excluded = routing.Order(x.policy, x.backends, prices, orderRandom)
-	}
-	if x.stateful {
-		if owner, ok := x.owningBackend(ctx); ok {
-			// A follow-up goes only to the backend that holds its state.
-			order = []routing.Choice{{Index: owner, Reason: "state_owner"}}
-		}
-	}
-	for _, c := range excluded {
-		b := x.backends[c.Index]
-		x.addAttempt(usageledger.Attempt{SurfaceRef: b.SurfaceRef, NativeModel: b.NativeModel, Outcome: routing.OutcomeBackendMissing, Reason: c.Reason})
-	}
-	if len(entry.Backends) > 1 {
-		if commonWires := h.routedModelServedWires(ctx, tenant, entry); len(commonWires) > 0 && !slices.Contains(commonWires, in.protocol) {
-			paths := make([]string, 0, len(commonWires))
-			for _, p := range commonWires {
-				paths = append(paths, p+" ("+accessPointWirePath(p)+")")
-			}
-			fail(w, r, http.StatusBadRequest, "PROTOCOL_MISMATCH", fmt.Sprintf("model %q serves %s, not %s", entry.Name, strings.Join(paths, ", "), in.protocol))
-			h.routeLedgerWithoutAttempt(w, r, x, http.StatusBadRequest)
-			return
-		}
-	}
-
-	var final *routeAttempt
-	var held *routeAttempt
+	var final, held *routeAttempt
 	var heldWriter *routeWriter
-	asked := false // a backend has been sent (or offered) the request
-	idempotency := r.Header.Get("Idempotency-Key")
+	asked := false
 backends:
 	for _, choice := range order {
 		backend := x.backends[choice.Index]
@@ -647,15 +624,7 @@ backends:
 				telemetry.Metrics().RecordRoutingFallback(ctx, routing.OutcomeBreakerOpen)
 				continue backends
 			}
-			attempt := &routeAttempt{route: x, backend: backend, reason: choice.Reason, number: number, breaker: admission, started: time.Now()}
-			ar := r.WithContext(withRouteAttempt(ctx, attempt))
-			if number > 1 && idempotency != "" {
-				ar.Header = r.Header.Clone()
-				ar.Header.Set("Idempotency-Key", retryKey(idempotency, backend, number))
-			}
-			attemptIn := in
-			attemptIn.bridge = effectiveBackendBridge(entry, backend)
-			inner, failure := h.accessPointBackendRequest(ar, tenant, call, backend, attemptIn)
+			attempt, rw, failure := h.runRouteAttempt(w, r, x, call, backend, choice.Reason, number, admission)
 			if failure != nil {
 				breakers.Release(key, admission)
 				x.addAttempt(usageledger.Attempt{SurfaceRef: backend.SurfaceRef, NativeModel: backend.NativeModel, Outcome: routing.OutcomeBackendMissing, BreakerState: admission.State, Reason: choice.Reason})
@@ -666,61 +635,7 @@ backends:
 				}
 				continue backends
 			}
-			call.missingGrant = ""
-			// A delivered AIPlex refusal is re-rendered in the caller's
-			// protocol, exactly as for a single-backend model.
-			native := &nativeErrorWriter{ResponseWriter: w, protocol: in.protocol, call: call}
-			rw := &routeWriter{w: native, attempt: attempt, header: http.Header{}}
-			var outW http.ResponseWriter = rw
-			var brw *bridge.ResponseWriter
-			if b, ok := newBridgeResponseWriterForBridge(rw, attemptIn.bridge, attemptIn); ok {
-				outW = b
-				brw = b
-			}
-			h.ClientGateway(outW, inner)
-			if brw != nil {
-				if finishErr := brw.Finish(); finishErr != nil {
-					log.Warn().Err(finishErr).Str("request_id", GetRequestID(r.Context())).Msg("bridge response finish failed")
-				}
-			}
-			if !rw.decided {
-				// The handler returned without a status: an empty 200.
-				rw.WriteHeader(http.StatusOK)
-			}
-			if rw.committed {
-				native.finish()
-			}
-			attempt.mu.Lock()
-			outcome, upstream, hint, dispatched := attempt.outcome, attempt.upstream, attempt.retryAfter, attempt.dispatched
-			attempt.mu.Unlock()
-			if dispatched {
-				asked = true
-			}
-			if outcome == routing.OutcomeNotGranted {
-				identity := GetWIFIdentity(r.Context())
-				access := GetWIFAccess(r.Context())
-				isOperator := identity != nil && identity.ActorID == "" &&
-					(access == nil || access.Identity.ActorID == "") &&
-					HasRole(access, models.RoleAdmin, models.RoleDeployer)
-				if isOperator || (len(x.backends) > 0 && backend == x.backends[0]) {
-					x.mu.Lock()
-					if x.firstMissingGrant == "" {
-						x.firstMissingGrant = call.missingGrant
-					}
-					x.mu.Unlock()
-				}
-				breakers.Release(key, admission)
-			} else if outcome == routing.OutcomeBodyMismatch {
-				breakers.Release(key, admission)
-			} else {
-				breakers.Record(key, x.policy, admission, outcome, upstream)
-			}
-			summary := usageledger.Attempt{SurfaceRef: backend.SurfaceRef, NativeModel: backend.NativeModel, Outcome: outcome, UpstreamStatus: upstream, DurationMS: max(int64(0), time.Since(attempt.started).Milliseconds()), BreakerState: admission.State, Reason: choice.Reason}
-			if hint != nil {
-				ms := hint.Milliseconds()
-				summary.RetryAfterMS = &ms
-			}
-			x.addAttempt(summary)
+			outcome, hint := x.recordAttemptOutcome(r, call, breakers, key, attempt, &asked)
 			if rw.committed {
 				final = attempt
 				break backends
@@ -728,23 +643,12 @@ backends:
 			if held == nil || (outcome != routing.OutcomeNotGranted && outcome != routing.OutcomeBodyMismatch) {
 				held, heldWriter = attempt, rw
 			}
-			retry := x.policy.Retries(outcome) && number < x.policy.MaxAttempts && (!x.stateful || outcome == routing.OutcomeConnectError)
-			if retry {
-				var hinted time.Duration
-				if hint != nil {
-					hinted = *hint
-				}
-				wait, ok := routing.Wait(routing.Backoff(number, x.policy.BaseBackoff, x.policy.MaxBackoff, rand.Float64), hinted, hint != nil, x.policy.MaxRetryAfter, x.remaining())
-				if ok {
-					telemetry.Metrics().RecordRoutingRetry(ctx, outcome)
-					timer := time.NewTimer(wait)
-					select {
-					case <-timer.C:
-					case <-ctx.Done():
-						timer.Stop()
-						break backends
-					}
+			if x.policy.Retries(outcome) && number < x.policy.MaxAttempts && (!x.stateful || outcome == routing.OutcomeConnectError) {
+				if waitRouteRetry(ctx, x, outcome, number, hint) {
 					continue
+				}
+				if ctx.Err() != nil {
+					break backends
 				}
 			}
 			if x.policy.FallsOver(outcome) {
@@ -754,27 +658,226 @@ backends:
 			break backends
 		}
 	}
+	h.finishRouteExchange(w, r, x, call, final, held, heldWriter)
+}
+
+func (h *ConnectedHandler) newRouteExchange(r *http.Request, tenant string, ap AccessPoint, entry AccessPointModel, in accessPointClientRequest) *routeExchange {
+	x := &routeExchange{h: h, tenant: tenant, ap: ap, entry: entry, in: in, policy: entry.Routing.Effective(), backends: entry.allBackends(), started: time.Now(), header: r.Header.Clone()}
+	if identity := GetWIFIdentity(r.Context()); identity != nil {
+		x.principal = identity.PrincipalID
+	}
+	for _, b := range x.backends {
+		x.surfaces = append(x.surfaces, b.SurfaceRef)
+	}
+	x.deadline = x.started.Add(x.policy.Deadline)
+	if d, ok := r.Context().Deadline(); ok && d.Before(x.deadline) {
+		x.deadline = d
+	}
+	x.stateful = statefulRequest(in.protocol, in.data)
+	if entry.Cache != nil {
+		x.cache = &routeCacheState{config: entry.Cache}
+	}
+	return x
+}
+
+func (x *routeExchange) prepareBackendOrder(ctx context.Context) []routing.Choice {
+	var orderRandom func(int) int
+	var prices []routing.Price
+	if x.policy.Strategy == routing.StrategyLowestCost {
+		prices = x.prices(ctx)
+	} else {
+		orderRandom = func(n int) int { return rand.IntN(n) }
+	}
+	var order, excluded []routing.Choice
+	if x.policy.AffinityMode == routing.AffinityPrefixHash {
+		affinityHash := routing.PrefixHash(x.in.data, x.policy.AffinityMaxPrefixBytes)
+		order, excluded = routing.OrderWithAffinity(x.policy, x.backends, prices, orderRandom, affinityHash)
+	} else {
+		order, excluded = routing.Order(x.policy, x.backends, prices, orderRandom)
+	}
+	if x.stateful {
+		if owner, ok := x.owningBackend(ctx); ok {
+			// A follow-up goes only to the backend that holds its state.
+			order = []routing.Choice{{Index: owner, Reason: "state_owner"}}
+		}
+	}
+	for _, c := range excluded {
+		b := x.backends[c.Index]
+		x.addAttempt(usageledger.Attempt{SurfaceRef: b.SurfaceRef, NativeModel: b.NativeModel, Outcome: routing.OutcomeBackendMissing, Reason: c.Reason})
+	}
+	return order
+}
+
+func (h *ConnectedHandler) checkRoutedWireSupported(w http.ResponseWriter, r *http.Request, x *routeExchange, fail accessPointErrorWriter) bool {
+	if len(x.entry.Backends) <= 1 {
+		return true
+	}
+	commonWires := h.routedModelServedWires(r.Context(), x.tenant, x.entry)
+	if len(commonWires) == 0 || slices.Contains(commonWires, x.in.protocol) {
+		return true
+	}
+	paths := make([]string, 0, len(commonWires))
+	for _, p := range commonWires {
+		paths = append(paths, p+" ("+accessPointWirePath(p)+")")
+	}
+	fail(w, r, http.StatusBadRequest, "PROTOCOL_MISMATCH", fmt.Sprintf("model %q serves %s, not %s", x.entry.Name, strings.Join(paths, ", "), x.in.protocol))
+	h.routeLedgerWithoutAttempt(w, r, x, http.StatusBadRequest)
+	return false
+}
+
+func (h *ConnectedHandler) runRouteAttempt(
+	w http.ResponseWriter,
+	r *http.Request,
+	x *routeExchange,
+	call *accessPointCall,
+	backend routing.Backend,
+	reason string,
+	number int,
+	admission routing.Admission,
+) (*routeAttempt, *routeWriter, *backendFailure) {
+	attemptIn := x.in
+	if hooked := x.hookedClientBody(); hooked != nil {
+		attemptIn.data = hooked
+	}
+	attemptIn.bridge = effectiveBackendBridge(x.entry, backend)
+	attempt := &routeAttempt{
+		route:   x,
+		backend: backend,
+		reason:  reason,
+		number:  number,
+		breaker: admission,
+		started: time.Now(),
+		call:    call,
+		in:      attemptIn,
+	}
+	ar := r.WithContext(withRouteAttempt(r.Context(), attempt))
+	if number > 1 {
+		if idempotency := r.Header.Get("Idempotency-Key"); idempotency != "" {
+			ar.Header = r.Header.Clone()
+			ar.Header.Set("Idempotency-Key", retryKey(idempotency, backend, number))
+		}
+	}
+	attempt.req = ar
+	inner, failure := h.accessPointBackendRequest(ar, x.tenant, call, backend, attemptIn)
+	if failure != nil {
+		return attempt, nil, failure
+	}
+	call.missingGrant = ""
+	// A delivered AIPlex refusal is re-rendered in the caller's
+	// protocol, exactly as for a single-backend model.
+	native := &nativeErrorWriter{ResponseWriter: w, protocol: x.in.protocol, call: call}
+	rw := &routeWriter{w: native, attempt: attempt, header: http.Header{}}
+	var outW http.ResponseWriter = rw
+	var brw *bridge.ResponseWriter
+	if b, ok := newBridgeResponseWriterForBridge(rw, attemptIn.bridge, attemptIn); ok {
+		outW = b
+		brw = b
+	}
+	h.ClientGateway(outW, inner)
+	if brw != nil {
+		if finishErr := brw.Finish(); finishErr != nil {
+			log.Warn().Err(finishErr).Str("request_id", GetRequestID(r.Context())).Msg("bridge response finish failed")
+		}
+	}
+	if !rw.decided {
+		// The handler returned without a status: an empty 200.
+		rw.WriteHeader(http.StatusOK)
+	}
+	if rw.committed {
+		native.finish()
+	}
+	return attempt, rw, nil
+}
+
+func (x *routeExchange) recordAttemptOutcome(r *http.Request, call *accessPointCall, breakers *routing.Breakers, key string, attempt *routeAttempt, asked *bool) (string, *time.Duration) {
+	attempt.mu.Lock()
+	outcome, upstream, hint, dispatched := attempt.outcome, attempt.upstream, attempt.retryAfter, attempt.dispatched
+	attempt.mu.Unlock()
+	if dispatched {
+		*asked = true
+	}
+	switch outcome {
+	case routing.OutcomeNotGranted:
+		x.captureMissingGrant(r, call, attempt.backend)
+		breakers.Release(key, attempt.breaker)
+	case routing.OutcomeBodyMismatch:
+		breakers.Release(key, attempt.breaker)
+	default:
+		breakers.Record(key, x.policy, attempt.breaker, outcome, upstream)
+	}
+	summary := usageledger.Attempt{
+		SurfaceRef:     attempt.backend.SurfaceRef,
+		NativeModel:    attempt.backend.NativeModel,
+		Outcome:        outcome,
+		UpstreamStatus: upstream,
+		DurationMS:     max(int64(0), time.Since(attempt.started).Milliseconds()),
+		BreakerState:   attempt.breaker.State,
+		Reason:         attempt.reason,
+	}
+	if hint != nil {
+		ms := hint.Milliseconds()
+		summary.RetryAfterMS = &ms
+	}
+	x.addAttempt(summary)
+	return outcome, hint
+}
+
+func (x *routeExchange) captureMissingGrant(r *http.Request, call *accessPointCall, backend routing.Backend) {
+	identity := GetWIFIdentity(r.Context())
+	access := GetWIFAccess(r.Context())
+	isOperator := identity != nil && identity.ActorID == "" &&
+		(access == nil || access.Identity.ActorID == "") &&
+		HasRole(access, models.RoleAdmin, models.RoleDeployer)
+	if isOperator || (len(x.backends) > 0 && backend == x.backends[0]) {
+		x.mu.Lock()
+		if x.firstMissingGrant == "" {
+			x.firstMissingGrant = call.missingGrant
+		}
+		x.mu.Unlock()
+	}
+}
+
+func waitRouteRetry(ctx context.Context, x *routeExchange, outcome string, number int, hint *time.Duration) bool {
+	var hinted time.Duration
+	if hint != nil {
+		hinted = *hint
+	}
+	wait, ok := routing.Wait(routing.Backoff(number, x.policy.BaseBackoff, x.policy.MaxBackoff, rand.Float64), hinted, hint != nil, x.policy.MaxRetryAfter, x.remaining())
+	if !ok {
+		return false
+	}
+	telemetry.Metrics().RecordRoutingRetry(ctx, outcome)
+	timer := time.NewTimer(wait)
+	select {
+	case <-timer.C:
+		return true
+	case <-ctx.Done():
+		timer.Stop()
+		return false
+	}
+}
+
+func (h *ConnectedHandler) finishRouteExchange(w http.ResponseWriter, r *http.Request, x *routeExchange, call *accessPointCall, final, held *routeAttempt, heldWriter *routeWriter) {
 	if final == nil {
-		if heldWriter != nil {
-			// The exchange ends with the last answer that was held back:
-			// the last upstream error, in the provider's own shape.
-			call.missingGrant = ""
-			if held.outcome == routing.OutcomeNotGranted || held.outcome == routing.OutcomeBodyMismatch {
-				x.mu.Lock()
-				call.missingGrant = x.firstMissingGrant
-				x.mu.Unlock()
-			}
-			writer := &nativeErrorWriter{ResponseWriter: w, protocol: in.protocol, call: call}
-			heldWriter.w = writer
-			heldWriter.replay()
-			writer.finish()
-			final = held
-		} else {
+		if heldWriter == nil {
 			// No backend could be asked (all circuit breakers open, the
 			// deadline passed or no backend resolved).
 			h.routeUnavailable(w, r, x)
 			return
 		}
+		// The exchange ends with the last answer that was held back:
+		// the last upstream error, in the provider's own shape.
+		call.missingGrant = ""
+		if held.outcome == routing.OutcomeNotGranted || held.outcome == routing.OutcomeBodyMismatch {
+			x.mu.Lock()
+			call.missingGrant = x.firstMissingGrant
+			x.mu.Unlock()
+		}
+		writer := &nativeErrorWriter{ResponseWriter: w, protocol: x.in.protocol, call: call}
+		heldWriter.w = writer
+		heldWriter.replay()
+		writer.finish()
+		final = held
 	}
 	x.finalize(final)
 }
@@ -956,16 +1059,232 @@ func withoutModel(body []byte) ([]byte, string, string, bool) {
 	return body, "", "", false
 }
 
+// clientWireHookFormat maps the caller's access-point wire request to its
+// canonical hook extraction format, or "" when no canonical extractor covers it.
+func clientWireHookFormat(in accessPointClientRequest) string {
+	switch in.protocol {
+	case WireGenAI:
+		switch in.method {
+		case "generateContent", "streamGenerateContent", "countTokens", "computeTokens":
+			return hooks.FormatGemini
+		}
+	case WireBusinessAICode:
+		switch in.method {
+		case "generateContent", "streamGenerateContent":
+			return hooks.FormatGemini
+		}
+	case WireOpenAIChat:
+		return hooks.FormatOpenAIChat
+	case WireOpenAIResponses:
+		return hooks.FormatOpenAIResponses
+	case WireAnthropic:
+		return hooks.FormatAnthropicMessages
+	case WireOpenAIEmbeddings, WireOpenAIModerations:
+		return hooks.FormatOpenAIEmbeddings
+	case WireBedrockConverse:
+		return hooks.FormatBedrockConverse
+	case WireBedrockInvoke:
+		if anthropicShapedBody(in.data) {
+			return hooks.FormatAnthropicMessages
+		}
+	}
+	return ""
+}
+
+func (a *routeAttempt) retranslateBackendBody(surface modelapi.Surface, currentBackendBody, canonicalOut []byte) ([]byte, error) {
+	if a == nil || a.route == nil || a.route.h == nil || a.req == nil {
+		return nil, errors.New("route attempt unavailable")
+	}
+	cloned := a.req.Clone(a.req.Context())
+	copiedURL := *a.req.URL
+	cloned.URL = &copiedURL
+	cloned.Header = a.req.Header.Clone()
+	updatedIn := a.in
+	updatedIn.data = canonicalOut
+	inner, failure := a.route.h.accessPointBackendRequest(cloned, a.route.tenant, a.call, a.backend, updatedIn)
+	if failure != nil {
+		return nil, fmt.Errorf("%s: %s", failure.code, failure.message)
+	}
+	local := strings.TrimPrefix(inner.URL.Path, "/api/v1/llm/gateway/"+a.backend.SurfaceRef)
+	limit := effectiveSurfaceMaxBody(surface, a.route.h.maxModelBodyBytes())
+	_, translated, err := clientNativePathWithLimit(surface, inner, local, limit)
+	if err != nil {
+		return nil, err
+	}
+	retranslated := translated
+	if retranslated == nil {
+		retranslated, err = io.ReadAll(io.LimitReader(inner.Body, limit+1))
+		if err != nil || int64(len(retranslated)) > limit {
+			return nil, errors.New("retranslated body exceeds limit")
+		}
+	}
+	if err := modelapi.ValidateJSON(retranslated); err != nil {
+		return nil, err
+	}
+	return preserveBackendMutations(surface, a.in.protocol, currentBackendBody, retranslated)
+}
+
+func preserveBackendMutations(surface modelapi.Surface, clientWire string, currentBackendBody, retranslated []byte) ([]byte, error) {
+	out, err := preserveStreamIncludeUsage(currentBackendBody, retranslated)
+	if err != nil {
+		return nil, err
+	}
+	if surface.IsBusinessAICode() && clientWire == WireBusinessAICode {
+		return normalizeBusinessAICodeTransformedBody(out, currentBackendBody)
+	}
+	return out, nil
+}
+
+func normalizeBusinessAICodeTransformedBody(body, currentBackendBody []byte) ([]byte, error) {
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(body, &doc); err != nil || doc == nil {
+		return nil, errors.New("JSON object required")
+	}
+	needRewrite := false
+	if _, err := bodyBusinessAICodeUserTier(body); err != nil {
+		if tier, tErr := bodyBusinessAICodeUserTier(currentBackendBody); tErr == nil {
+			rawEnt, hasEnt := doc["entitlement"]
+			if hasEnt && !bytes.Equal(bytes.TrimSpace(rawEnt), []byte("null")) {
+				return nil, err
+			}
+			encodedTier, mErr := json.Marshal(map[string]string{"userTier": tier})
+			if mErr != nil {
+				return nil, mErr
+			}
+			doc["entitlement"] = encodedTier
+			needRewrite = true
+		}
+	}
+	for _, pair := range [][2]string{
+		{"systemInstruction", "system_instruction"},
+		{"toolConfig", "tool_config"},
+		{"generationConfig", "generation_config"},
+	} {
+		camel, snake := pair[0], pair[1]
+		_, hasC := doc[camel]
+		sRaw, hasS := doc[snake]
+		if hasC && hasS {
+			return nil, fmt.Errorf("conflicting %s and %s", camel, snake)
+		}
+		if hasS {
+			doc[camel] = sRaw
+			delete(doc, snake)
+			needRewrite = true
+		}
+	}
+	if !needRewrite {
+		return body, nil
+	}
+	normalized, err := json.Marshal(doc)
+	if err != nil {
+		return nil, err
+	}
+	return normalized, modelapi.ValidateJSON(normalized)
+}
+
+func preserveStreamIncludeUsage(currentBackendBody, retranslated []byte) ([]byte, error) {
+	if !hasStreamIncludeUsage(currentBackendBody) || hasStreamIncludeUsage(retranslated) {
+		return retranslated, nil
+	}
+	return injectStreamIncludeUsage(retranslated)
+}
+
+func hasStreamIncludeUsage(body []byte) bool {
+	var doc struct {
+		StreamOptions *struct {
+			IncludeUsage *bool `json:"include_usage"`
+		} `json:"stream_options"`
+	}
+	return json.Unmarshal(body, &doc) == nil && doc.StreamOptions != nil && doc.StreamOptions.IncludeUsage != nil && *doc.StreamOptions.IncludeUsage
+}
+
+func injectStreamIncludeUsage(body []byte) ([]byte, error) {
+	d := json.NewDecoder(bytes.NewReader(body))
+	if tok, err := d.Token(); err != nil || tok != json.Delim('{') {
+		return nil, errors.New("JSON object required")
+	}
+	for d.More() {
+		key, err := d.Token()
+		if err != nil {
+			return nil, err
+		}
+		var raw json.RawMessage
+		if err = d.Decode(&raw); err != nil {
+			return nil, err
+		}
+		if key != "stream_options" {
+			continue
+		}
+		end := int(d.InputOffset())
+		start := end - len(raw)
+		var members map[string]json.RawMessage
+		if json.Unmarshal(raw, &members) != nil || start < 0 || body[start] != '{' {
+			return nil, errors.New("stream_options must be an object")
+		}
+		insert := `"include_usage":true`
+		if len(members) > 0 {
+			insert += ","
+		}
+		out := append(append(append([]byte(nil), body[:start+1]...), insert...), body[start+1:]...)
+		return out, modelapi.ValidateJSON(out)
+	}
+	return injectTopLevelJSONField(body, "stream_options", map[string]bool{"include_usage": true})
+}
+
+func injectTopLevelJSONField(body []byte, name string, val any) ([]byte, error) {
+	d := json.NewDecoder(bytes.NewReader(body))
+	if tok, err := d.Token(); err != nil || tok != json.Delim('{') {
+		return nil, errors.New("JSON object required")
+	}
+	hasMembers := d.More()
+	open := bytes.IndexByte(body, '{')
+	if open < 0 {
+		return nil, errors.New("JSON object required")
+	}
+	encodedKey, err := json.Marshal(name)
+	if err != nil {
+		return nil, err
+	}
+	encodedVal, err := json.Marshal(val)
+	if err != nil {
+		return nil, err
+	}
+	insert := string(encodedKey) + ":" + string(encodedVal)
+	if hasMembers {
+		insert += ","
+	}
+	out := append(append(append([]byte(nil), body[:open+1]...), insert...), body[open+1:]...)
+	return out, modelapi.ValidateJSON(out)
+}
+
 // routedRequest runs the request hooks of a routed exchange once: the first
 // attempt runs them (with the union of every backend's surface policies) and
-// keeps the result; a later attempt reuses it, rewriting only the model (and
-// Business AI Code entitlement.userTier when present).
+// retains the canonical client-wire body; later attempts reuse it without
+// cross-wire body_mismatch while recomputing their own response-hook plan.
 func (m *modelHooks) routedRequest(ctx context.Context, x modelapi.HookExchange, body []byte, run func() ([]byte, bool, error)) ([]byte, bool, error) {
 	rx := m.route
 	rx.mu.Lock()
 	prior := rx.hooks
 	rx.mu.Unlock()
 	if prior == nil {
+		return m.routedFirstAttempt(ctx, x, body, run)
+	}
+	return m.routedRetryAttempt(ctx, x, body, prior)
+}
+
+func (m *modelHooks) routedFirstAttempt(ctx context.Context, x modelapi.HookExchange, body []byte, run func() ([]byte, bool, error)) ([]byte, bool, error) {
+	rx := m.route
+	if err := m.load(ctx, m.target()); err != nil {
+		return nil, false, &modelapi.HookRefusal{Status: http.StatusServiceUnavailable, Code: hooks.CodeUnavailableConfig, Message: "hook policies are unavailable; the request was refused"}
+	}
+	if len(m.resolved.Hooks) == 0 {
+		return body, false, nil
+	}
+	m.meta.Operation, m.meta.Provider, m.meta.Model = x.Operation.ID, x.Surface.ProviderID(), x.Metadata.Model
+	m.format = modelHookFormat(x.Surface, x.Operation, body)
+	m.streaming = streamingRequest(x.Operation, body)
+	clientFormat := clientWireHookFormat(rx.in)
+	if clientFormat == "" || len(rx.in.data) == 0 {
 		out, inspect, err := run()
 		if err == nil && len(m.resolved.Hooks) > 0 {
 			rx.mu.Lock()
@@ -976,7 +1295,58 @@ func (m *modelHooks) routedRequest(ctx context.Context, x modelapi.HookExchange,
 		}
 		return out, inspect, err
 	}
-	m.resolved, m.format, m.streaming, m.meta = prior.m.resolved, prior.m.format, prior.m.streaming, prior.m.meta
+	inspectResponse, err := m.planResponseInspection(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	canonicalOut := rx.in.data
+	backendBody := body
+	if m.resolved.HasPhase(hooks.PhaseRequest) {
+		content, extractErr := hooks.ExtractRequest(clientFormat, rx.in.data)
+		out := hooks.Run(ctx, m.h.hookRuntime(m.tenant), m.resolved, m.meta, hooks.PhaseRequest, content, extractErr)
+		m.record(ctx, out)
+		if out.Refused() {
+			return nil, false, refusal(out)
+		}
+		if out.Action == hooks.Transform {
+			canonicalOut = out.Body
+			attempt := routeAttemptFrom(ctx)
+			retranslated, reErr := attempt.retranslateBackendBody(x.Surface, body, canonicalOut)
+			if reErr != nil {
+				if attempt != nil {
+					attempt.set(func(a *routeAttempt) { a.bodyMismatch = true })
+				}
+				return nil, false, errRouteBodyMismatch
+			}
+			backendBody = retranslated
+		}
+	}
+	rx.mu.Lock()
+	if rx.hooks == nil {
+		rx.hooks = &routeHooks{
+			canonical:    true,
+			canonicalOut: bytes.Clone(canonicalOut),
+			resolved:     m.resolved,
+		}
+	}
+	rx.mu.Unlock()
+	return backendBody, inspectResponse, nil
+}
+
+func (m *modelHooks) routedRetryAttempt(ctx context.Context, x modelapi.HookExchange, body []byte, prior *routeHooks) ([]byte, bool, error) {
+	if prior.canonical {
+		m.resolved = prior.resolved
+		m.loaded = true
+		m.meta.Operation, m.meta.Provider, m.meta.Model = x.Operation.ID, x.Surface.ProviderID(), x.Metadata.Model
+		m.format = modelHookFormat(x.Surface, x.Operation, body)
+		m.streaming = streamingRequest(x.Operation, body)
+		inspectResponse, err := m.planResponseInspection(ctx)
+		if err != nil {
+			return nil, false, err
+		}
+		return body, inspectResponse, nil
+	}
+	m.resolved = prior.m.resolved
 	m.loaded = true
 	current, model, tier, aicode := withoutModel(body)
 	first, _, firstTier, firstAICode := withoutModel(prior.in)
@@ -1001,9 +1371,19 @@ func (m *modelHooks) routedRequest(ctx context.Context, x modelapi.HookExchange,
 			rewritten, err = rewriteBodyModel(out, model)
 		}
 		if err != nil {
+			if a := routeAttemptFrom(ctx); a != nil {
+				a.set(func(a *routeAttempt) { a.bodyMismatch = true })
+			}
 			return nil, false, errRouteBodyMismatch
 		}
 		out = rewritten
 	}
-	return append([]byte(nil), out...), prior.inspect, nil
+	m.meta.Operation, m.meta.Provider, m.meta.Model = x.Operation.ID, x.Surface.ProviderID(), x.Metadata.Model
+	m.format = modelHookFormat(x.Surface, x.Operation, out)
+	m.streaming = streamingRequest(x.Operation, out)
+	inspectResponse, err := m.planResponseInspection(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	return append([]byte(nil), out...), inspectResponse, nil
 }

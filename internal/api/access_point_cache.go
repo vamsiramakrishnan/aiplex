@@ -205,51 +205,37 @@ func (c *routeCache) Lookup(ctx context.Context, hx modelapi.HookExchange, body 
 		return nil, nil
 	}
 	x.mu.Lock()
-	decided, key := x.cache.info != nil, x.cache.key
+	decided := x.cache.info != nil
+	bypassed := decided && x.cache.info.Status == usageledger.CacheBypass
 	x.mu.Unlock()
+	if bypassed {
+		return nil, nil
+	}
+	key, bypassReason := c.buildCacheKey(hx, body)
+	if bypassReason != "" {
+		if !decided {
+			x.setCacheInfo(ctx, usageledger.CacheBypass, bypassReason)
+		}
+		return nil, nil
+	}
+	x.mu.Lock()
+	x.cache.key = key
+	x.mu.Unlock()
+	refresh := false
+	for _, v := range x.header.Values("Cache-Control") {
+		refresh = refresh || strings.Contains(strings.ToLower(v), "no-cache")
+	}
+	if entry, ok := x.h.responseCache().Get(key, time.Now()); ok && !refresh {
+		x.setCacheInfo(ctx, usageledger.CacheHit, "")
+		c.attempt.set(func(a *routeAttempt) { a.cacheHit = true })
+		if c.usage != nil {
+			c.usage.mu.Lock()
+			c.usage.cacheHit = &entry
+			c.usage.mu.Unlock()
+		}
+		return &modelapi.CachedResponse{Status: entry.Status, Header: entry.Header, Body: entry.Body}, nil
+	}
 	if !decided {
-		if reason := x.cacheBypass(hx.Operation, hx.Metadata, body); reason != "" {
-			x.setCacheInfo(ctx, usageledger.CacheBypass, reason)
-			return nil, nil
-		}
-		keyBody := body
-		if norm, _, _, aicode := withoutModel(body); aicode {
-			keyBody = norm
-		}
-		canonical, err := routing.CanonicalJSON(keyBody, x.entry.Name)
-		if err != nil {
-			x.setCacheInfo(ctx, usageledger.CacheBypass, "operation")
-			return nil, nil
-		}
-		parts := routing.CacheKeyParts{TenantID: x.tenant, AccessPoint: x.ap.ID, Model: x.entry.Name, Wire: x.in.protocol, Path: x.in.local, Scope: x.cache.config.EffectiveScope(), Body: canonical}
-		if parts.Scope == routing.CacheScopePrincipal {
-			if x.principal == "" {
-				x.setCacheInfo(ctx, usageledger.CacheBypass, "no_principal")
-				return nil, nil
-			}
-			parts.Principal = x.principal
-		}
-		for _, name := range []string{"Anthropic-Version", "Anthropic-Beta"} {
-			parts.Headers = append(parts.Headers, name+": "+strings.Join(x.header.Values(name), ","))
-		}
-		key = routing.CacheKey(parts)
-		x.mu.Lock()
-		x.cache.key = key
-		x.mu.Unlock()
-		refresh := false
-		for _, v := range x.header.Values("Cache-Control") {
-			refresh = refresh || strings.Contains(strings.ToLower(v), "no-cache")
-		}
-		if entry, ok := x.h.responseCache().Get(key, time.Now()); ok && !refresh {
-			x.setCacheInfo(ctx, usageledger.CacheHit, "")
-			c.attempt.set(func(a *routeAttempt) { a.cacheHit = true })
-			if c.usage != nil {
-				c.usage.mu.Lock()
-				c.usage.cacheHit = &entry
-				c.usage.mu.Unlock()
-			}
-			return &modelapi.CachedResponse{Status: entry.Status, Header: entry.Header, Body: entry.Body}, nil
-		}
 		reason := ""
 		if refresh {
 			reason = "no_cache"
@@ -262,40 +248,118 @@ func (c *routeCache) Lookup(ctx context.Context, hx modelapi.HookExchange, body 
 	if !miss || key == "" {
 		return nil, nil
 	}
+	return nil, c.storeResponse(key)
+}
+
+func (c *routeCache) buildCacheKey(hx modelapi.HookExchange, body []byte) (string, string) {
+	x := c.attempt.route
+	keyBody := body
+	if hooked := x.hookedClientBody(); hooked != nil {
+		keyBody = hooked
+	}
+	if reason := x.cacheBypass(hx.Operation, hx.Metadata, keyBody); reason != "" {
+		return "", reason
+	}
+	if norm, _, _, aicode := withoutModel(keyBody); aicode {
+		keyBody = norm
+	}
+	canonical, err := routing.CanonicalJSON(keyBody, x.entry.Name)
+	if err != nil {
+		return "", "operation"
+	}
+	parts := routing.CacheKeyParts{
+		TenantID:    x.tenant,
+		AccessPoint: x.ap.ID,
+		Model:       x.entry.Name,
+		Wire:        x.in.protocol,
+		Path:        x.in.local,
+		Scope:       x.cache.config.EffectiveScope(),
+		Body:        canonical,
+	}
+	if parts.Scope == routing.CacheScopePrincipal {
+		if x.principal == "" {
+			return "", "no_principal"
+		}
+		parts.Principal = x.principal
+	}
+	for _, name := range []string{"Anthropic-Version", "Anthropic-Beta"} {
+		parts.Headers = append(parts.Headers, name+": "+strings.Join(x.header.Values(name), ","))
+	}
+	if hx.Surface.IsBusinessAICode() {
+		parts.Headers = append(parts.Headers, "X-Aiplex-Cache-Envelope: business_ai_code")
+	} else if hx.Surface.IsCloudCodePA() {
+		parts.Headers = append(parts.Headers, "X-Aiplex-Cache-Envelope: cloudcode_pa")
+	}
+	if c.attempt != nil && c.attempt.in.bridge != "" {
+		parts.Headers = append(parts.Headers, "X-Aiplex-Cache-Bridge: "+c.attempt.in.bridge)
+	}
+	return routing.CacheKey(parts), ""
+}
+
+func (c *routeCache) storeResponse(key string) modelapi.CacheStore {
+	x := c.attempt.route
 	backend := c.attempt.backend
-	return nil, func(status int, header http.Header, data []byte) {
+	return func(status int, header http.Header, data []byte) {
 		if reason := responseCacheable(x.in.protocol, status, header, data, x.cache.config.EntryLimit()); reason != "" {
 			x.mu.Lock()
 			x.cache.info.Reason = "not_stored_" + reason
 			x.mu.Unlock()
 			return
 		}
-		counters, version := map[string]int64{}, ""
-		if c.usage != nil {
-			counters = c.usage.usage.Snapshot()
-			c.usage.mu.Lock()
-			leases := append([]*usageLease(nil), c.usage.leases...)
-			anthropic := c.usage.anthropicRaw
-			version = c.usage.record.ModelVersion
-			c.usage.mu.Unlock()
-			for _, l := range leases {
-				l.mu.Lock()
-				for k, v := range l.raw {
-					counters[k] += v
-				}
-				l.mu.Unlock()
-			}
-			if anthropic {
-				normalizeExclusiveInput(counters)
-			}
-		}
+		counters, version := c.snapshotCounters()
 		now := time.Now()
 		stored := http.Header{}
 		if v := header.Get("Content-Type"); v != "" {
 			stored.Set("Content-Type", v)
 		}
-		x.h.responseCache().Put(key, routing.CacheEntry{Status: status, Header: stored, Body: data, Counters: counters, ModelVersion: version, SurfaceRef: backend.SurfaceRef, NativeModel: backend.NativeModel, TenantID: x.tenant, AccessPoint: x.ap.ID, Model: x.entry.Name, StoredAt: now, Expires: now.Add(x.cache.config.TTLDuration())})
+		x.h.responseCache().Put(key, routing.CacheEntry{
+			Status:       status,
+			Header:       stored,
+			Body:         data,
+			Counters:     counters,
+			ModelVersion: version,
+			SurfaceRef:   backend.SurfaceRef,
+			NativeModel:  backend.NativeModel,
+			TenantID:     x.tenant,
+			AccessPoint:  x.ap.ID,
+			Model:        x.entry.Name,
+			StoredAt:     now,
+			Expires:      now.Add(x.cache.config.TTLDuration()),
+		})
 	}
+}
+
+func (c *routeCache) snapshotCounters() (map[string]int64, string) {
+	counters, version := map[string]int64{}, ""
+	if c.usage == nil {
+		return counters, version
+	}
+	counters = c.usage.usage.Snapshot()
+	c.usage.mu.Lock()
+	leases := append([]*usageLease(nil), c.usage.leases...)
+	anthropic := c.usage.anthropicRaw
+	version = c.usage.record.ModelVersion
+	c.usage.mu.Unlock()
+	for _, l := range leases {
+		l.mu.Lock()
+		for k, v := range l.raw {
+			counters[k] += v
+		}
+		l.mu.Unlock()
+	}
+	if anthropic {
+		normalizeExclusiveInput(counters)
+	}
+	return counters, version
+}
+
+type routedBackendMeta struct {
+	surfaceRef  string
+	nativeModel string
+	effBridge   string
+	hasExplicit bool
+	spec        bridge.BridgeSpec
+	wires       []string
 }
 
 // validateRoutedModel checks a model with backends, a routing block or a
@@ -331,75 +395,61 @@ func (h *ConnectedHandler) validateRoutedModel(ctx context.Context, tenant strin
 		// One backend: the surface_ref/native_model checks follow.
 		return nil
 	}
-	type backendWireMeta struct {
-		surfaceRef  string
-		nativeModel string
-		effBridge   string
-		hasExplicit bool
-		spec        bridge.BridgeSpec
-		wires       []string
-	}
-	metas := make([]backendWireMeta, len(m.Backends))
-	anyBridge := m.Bridge != ""
+	metas := make([]routedBackendMeta, len(m.Backends))
 	for j, b := range m.Backends {
-		field := func(name string) string { return fmt.Sprintf("backends/%d/%s", j, name) }
-		if !accessPointModelPattern.MatchString(b.NativeModel) || strings.Contains(b.NativeModel, "..") || b.SurfaceRef == "" {
-			return withField(at(field("native_model")), fmt.Errorf("model %q backend %d needs surface_ref and native_model ([A-Za-z0-9._@/:-], no '..')", m.Name, j+1))
-		}
-		connection, err := h.accessPointSurface(ctx, tenant, b.SurfaceRef)
+		meta, err := h.validateRoutedBackend(ctx, tenant, m, j, b, at)
 		if err != nil {
-			return withField(at(field("surface_ref")), err)
+			return err
 		}
-		effBridge := b.Bridge
-		if effBridge == "" {
-			effBridge = m.Bridge
-		}
-		var spec bridge.BridgeSpec
-		if effBridge != "" {
-			anyBridge = true
-			bridgeField := "bridge"
-			if b.Bridge != "" {
-				bridgeField = field("bridge")
-			}
-			var ok bool
-			spec, ok = bridge.LookupSpec(effBridge)
-			if !ok {
-				return withField(at(bridgeField), fmt.Errorf("unsupported model bridge %q", effBridge))
-			}
-			if err = validateModelBridgeTarget(connection.Surface, spec, b.NativeModel); err != nil {
-				return withField(at(bridgeField), err)
-			}
-		} else {
-			if err = accessPointSurfaceServes(connection.Surface, b.NativeModel); err != nil {
-				return withField(at(field("native_model")), fmt.Errorf("model surface %q cannot serve native model %q: %w", b.SurfaceRef, b.NativeModel, err))
-			}
-		}
-		if _, err = connection.Surface.ModelID(b.NativeModel); err != nil {
-			return withField(at(field("native_model")), fmt.Errorf("model surface %q does not list native model %q", b.SurfaceRef, b.NativeModel))
-		}
-		if m.Name != b.NativeModel && !accessPointAliasRewritable(connection.Surface) {
-			return withField(at(field("native_model")), fmt.Errorf("model %q backend %d: surface %q relays the request body verbatim, so its native_model must equal the model name", m.Name, j+1, b.SurfaceRef))
-		}
-		wires := accessPointServedWiresWithBridge(connection.Surface, b.NativeModel, effBridge)
-		metas[j] = backendWireMeta{
-			surfaceRef:  b.SurfaceRef,
-			nativeModel: b.NativeModel,
-			effBridge:   effBridge,
-			hasExplicit: b.Bridge != "",
-			spec:        spec,
-			wires:       wires,
-		}
+		metas[j] = meta
 	}
-	if !anyBridge {
-		firstWires := metas[0].wires
-		for j := 1; j < len(metas); j++ {
-			field := func(name string) string { return fmt.Sprintf("backends/%d/%s", j, name) }
-			if strings.Join(metas[j].wires, ",") != strings.Join(firstWires, ",") {
-				return withField(at(field("surface_ref")), fmt.Errorf("model %q backend %d (%s/%s) serves %s, but backend 1 (%s/%s) serves %s: every backend of a model must speak the same client wire protocols natively (AIPlex does not translate between protocols)", m.Name, j+1, metas[j].surfaceRef, metas[j].nativeModel, strings.Join(metas[j].wires, ", "), metas[0].surfaceRef, metas[0].nativeModel, strings.Join(firstWires, ", ")))
-			}
-		}
-		return nil
+	return validateRoutedWires(m, metas, at)
+}
+
+func (h *ConnectedHandler) validateRoutedBackend(ctx context.Context, tenant string, m AccessPointModel, j int, b routing.Backend, at func(string) string) (routedBackendMeta, error) {
+	field := func(name string) string { return fmt.Sprintf("backends/%d/%s", j, name) }
+	if !accessPointModelPattern.MatchString(b.NativeModel) || strings.Contains(b.NativeModel, "..") || b.SurfaceRef == "" {
+		return routedBackendMeta{}, withField(at(field("native_model")), fmt.Errorf("model %q backend %d needs surface_ref and native_model ([A-Za-z0-9._@/:-], no '..')", m.Name, j+1))
 	}
+	connection, err := h.accessPointSurface(ctx, tenant, b.SurfaceRef)
+	if err != nil {
+		return routedBackendMeta{}, withField(at(field("surface_ref")), err)
+	}
+	effBridge := effectiveBackendBridge(m, b)
+	var spec bridge.BridgeSpec
+	if effBridge != "" {
+		bridgeField := "bridge"
+		if b.Bridge != "" {
+			bridgeField = field("bridge")
+		}
+		var ok bool
+		spec, ok = bridge.LookupSpec(effBridge)
+		if !ok {
+			return routedBackendMeta{}, withField(at(bridgeField), fmt.Errorf("unsupported model bridge %q", effBridge))
+		}
+		if err = validateModelBridgeTarget(connection.Surface, spec, b.NativeModel); err != nil {
+			return routedBackendMeta{}, withField(at(bridgeField), err)
+		}
+	} else if err = accessPointSurfaceServes(connection.Surface, b.NativeModel); err != nil {
+		return routedBackendMeta{}, withField(at(field("native_model")), fmt.Errorf("model surface %q cannot serve native model %q: %w", b.SurfaceRef, b.NativeModel, err))
+	}
+	if _, err = connection.Surface.ModelID(b.NativeModel); err != nil {
+		return routedBackendMeta{}, withField(at(field("native_model")), fmt.Errorf("model surface %q does not list native model %q", b.SurfaceRef, b.NativeModel))
+	}
+	if m.Name != b.NativeModel && !accessPointAliasRewritable(connection.Surface) {
+		return routedBackendMeta{}, withField(at(field("native_model")), fmt.Errorf("model %q backend %d: surface %q relays the request body verbatim, so its native_model must equal the model name", m.Name, j+1, b.SurfaceRef))
+	}
+	return routedBackendMeta{
+		surfaceRef:  b.SurfaceRef,
+		nativeModel: b.NativeModel,
+		effBridge:   effBridge,
+		hasExplicit: b.Bridge != "",
+		spec:        spec,
+		wires:       accessPointServedWiresWithBridge(connection.Surface, b.NativeModel, effBridge),
+	}, nil
+}
+
+func validateRoutedWires(m AccessPointModel, metas []routedBackendMeta, at func(string) string) error {
 	common := append([]string(nil), metas[0].wires...)
 	for j := 1; j < len(metas); j++ {
 		next := make([]string, 0, len(common))
@@ -409,8 +459,8 @@ func (h *ConnectedHandler) validateRoutedModel(ctx context.Context, tenant strin
 			}
 		}
 		if len(next) == 0 {
-			field := func(name string) string { return fmt.Sprintf("backends/%d/%s", j, name) }
-			return withField(at(field("surface_ref")), fmt.Errorf("model %q backend %d (%s/%s) serves %s, which shares no common client wire protocol with backend 1 (%s/%s) serving %s", m.Name, j+1, metas[j].surfaceRef, metas[j].nativeModel, strings.Join(metas[j].wires, ", "), metas[0].surfaceRef, metas[0].nativeModel, strings.Join(metas[0].wires, ", ")))
+			field := fmt.Sprintf("backends/%d/surface_ref", j)
+			return withField(at(field), fmt.Errorf("model %q backend %d (%s/%s) serves %s, which shares no common client wire protocol with backend 1 (%s/%s) serving %s: every backend of a model must speak the same client wire natively or via a bridge", m.Name, j+1, metas[j].surfaceRef, metas[j].nativeModel, strings.Join(metas[j].wires, ", "), metas[0].surfaceRef, metas[0].nativeModel, strings.Join(metas[0].wires, ", ")))
 		}
 		common = next
 	}

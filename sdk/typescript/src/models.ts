@@ -2240,3 +2240,37 @@ export function parseAccessPointCallerView(value: unknown): AccessPointCallerVie
     endpoints: objectList(obj, "endpoints", "AccessPointCallerView").map((endpoint) => ({ kind: reqString(endpoint, "kind", "endpoint"), url: reqString(endpoint, "url", "endpoint") })),
   };
 }
+
+export interface OperatorWarning {
+  code: string;
+  severity: string;
+  surfaceId: string | null;
+  identityRef: string | null;
+  budgetId: string | null;
+  message: string;
+  remediation: string | null;
+}
+
+export interface OverviewDiagnostics {
+  warnings: OperatorWarning[];
+}
+
+export function parseOperatorWarning(value: unknown): OperatorWarning {
+  const obj = asObject(value, "OperatorWarning");
+  return {
+    code: reqString(obj, "code", "OperatorWarning"),
+    severity: reqString(obj, "severity", "OperatorWarning"),
+    surfaceId: optString(obj, "surface_id", "OperatorWarning"),
+    identityRef: optString(obj, "identity_ref", "OperatorWarning"),
+    budgetId: optString(obj, "budget_id", "OperatorWarning"),
+    message: reqString(obj, "message", "OperatorWarning"),
+    remediation: optString(obj, "remediation", "OperatorWarning"),
+  };
+}
+
+export function parseOverviewDiagnostics(value: unknown): OverviewDiagnostics {
+  const obj = asObject(value, "OverviewDiagnostics");
+  return {
+    warnings: objectList(obj, "warnings", "OverviewDiagnostics").map(parseOperatorWarning),
+  };
+}

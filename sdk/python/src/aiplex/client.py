@@ -108,6 +108,7 @@ from .models import (
     OverviewAccessPointDetail,
     OverviewAccessPointPage,
     OverviewAccessPointSummary,
+    OverviewDiagnostics,
     OverviewSubject,
     OverviewSubjectDetail,
     OverviewSubjectPage,
@@ -824,6 +825,11 @@ class Client(_ClientBase, _ClientWave4Mixin):
             params=params,
         )
         return OverviewAccessPointDetail.from_wire(data)
+
+    def get_overview_diagnostics(self) -> OverviewDiagnostics:
+        """Return tenant-wide operator validation warnings."""
+        data = self._request("GET", "/api/v1/overview/diagnostics")
+        return OverviewDiagnostics.from_wire(data)
 
     def list_overview_subjects(
         self,

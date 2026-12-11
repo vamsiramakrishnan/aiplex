@@ -241,16 +241,44 @@ func doctorCheckAPI(ctx context.Context, target string, local bool, counts *doct
 	switch {
 	case err == nil:
 		doctorReportIdentity(identity, time.Now(), counts)
+		doctorCheckOperatorDiagnostics(ctx, c, identity, counts)
 	case errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusUnauthorized:
-		fmt.Println("  [WARN] Token rejected or not signed in — run: aiplex login")
+		_, _ = fmt.Fprintln(os.Stdout, "  [WARN] Token rejected or not signed in — run: aiplex login")
 		counts.warnings++
 	case errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusForbidden:
-		fmt.Println("  [INFO] Signed in, but this identity lacks the role for the identity lookup")
+		_, _ = fmt.Fprintln(os.Stdout, "  [INFO] Signed in, but this identity lacks the role for the identity lookup")
 	default:
-		fmt.Printf("  [FAIL] Identity check failed (%s)\n", simplifyError(err))
+		_, _ = fmt.Fprintf(os.Stdout, "  [FAIL] Identity check failed (%s)\n", simplifyError(err))
 		counts.issues++
 	}
-	fmt.Println()
+	_, _ = fmt.Fprintln(os.Stdout)
+}
+
+func doctorCheckOperatorDiagnostics(ctx context.Context, c *aiplex.Client, identity aiplex.IdentityAccess, counts *doctorCounts) {
+	if c == nil || counts == nil {
+		return
+	}
+	if !slices.Contains(identity.Roles, "admin") && !slices.Contains(identity.Roles, "deployer") {
+		return
+	}
+	diag, err := c.GetOverviewDiagnostics(ctx)
+	if err != nil {
+		var apiErr *aiplex.Error
+		if errors.As(err, &apiErr) && (apiErr.StatusCode == http.StatusNotFound || apiErr.StatusCode == http.StatusNotImplemented) {
+			return
+		}
+		_, _ = fmt.Fprintf(os.Stdout, "  [WARN] Operator diagnostics unavailable (%s)\n", simplifyError(err))
+		counts.warnings++
+		return
+	}
+	for _, w := range diag.Warnings {
+		if w.Remediation != "" {
+			_, _ = fmt.Fprintf(os.Stdout, "  [WARN] %s: %s (%s)\n", w.Code, w.Message, w.Remediation)
+		} else {
+			_, _ = fmt.Fprintf(os.Stdout, "  [WARN] %s: %s\n", w.Code, w.Message)
+		}
+		counts.warnings++
+	}
 }
 
 func formatDoctorAuthenticatedLine(identity aiplex.IdentityAccess) string {

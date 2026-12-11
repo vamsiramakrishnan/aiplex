@@ -82,6 +82,8 @@ func registerObservabilityAndRunTypes(types map[string]reflect.Type) {
 	types["OverviewSubjectPage"] = reflect.TypeFor[api.OverviewSubjectPage]()
 	types["OverviewSubjectDetail"] = reflect.TypeFor[api.OverviewSubjectDetail]()
 	types["OverviewConnect"] = reflect.TypeFor[api.OverviewConnect]()
+	types["OperatorWarning"] = reflect.TypeFor[api.OperatorWarning]()
+	types["OverviewDiagnostics"] = reflect.TypeFor[api.OverviewDiagnostics]()
 	types["MarketplaceCatalogPage"] = reflect.TypeFor[marketplace.CatalogPage]()
 	types["MarketplaceAnalyticsReport"] = reflect.TypeFor[marketplace.AnalyticsReport]()
 	types["ExecutionRun"] = reflect.TypeFor[models.ExecutionRun]()

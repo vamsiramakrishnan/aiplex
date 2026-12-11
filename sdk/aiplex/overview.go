@@ -504,3 +504,31 @@ func (c *Client) ConnectAccessPointForGroup(ctx context.Context, id, client, gro
 	}
 	return &out, nil
 }
+
+// OperatorWarning describes an actionable configuration guardrail warning for operators.
+type OperatorWarning struct {
+	Code        string `json:"code"`
+	Severity    string `json:"severity"`
+	SurfaceID   string `json:"surface_id,omitempty"`
+	IdentityRef string `json:"identity_ref,omitempty"`
+	BudgetID    string `json:"budget_id,omitempty"`
+	Message     string `json:"message"`
+	Remediation string `json:"remediation,omitempty"`
+}
+
+// OverviewDiagnostics holds tenant-wide operator validation warnings.
+type OverviewDiagnostics struct {
+	Warnings []OperatorWarning `json:"warnings"`
+}
+
+// GetOverviewDiagnostics returns tenant-wide operator validation warnings.
+func (c *Client) GetOverviewDiagnostics(ctx context.Context) (*OverviewDiagnostics, error) {
+	var out OverviewDiagnostics
+	if err := c.do(ctx, http.MethodGet, "/api/v1/overview/diagnostics", nil, &out); err != nil {
+		return nil, err
+	}
+	if out.Warnings == nil {
+		out.Warnings = []OperatorWarning{}
+	}
+	return &out, nil
+}

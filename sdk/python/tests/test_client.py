@@ -742,3 +742,30 @@ def test_access_point_records_refuse_caller_views(fake_api: FakeAPI, client: Cli
     with pytest.raises(AiplexError, match="operator role; use list_visible_access_points"):
         client.list_access_points_page(limit=10)
     assert client.list_visible_access_points_page(limit=10).records[0].id == "ide"
+
+
+def test_get_overview_diagnostics(fake_api: FakeAPI, client: Client) -> None:
+    fake_api.route(
+        "GET",
+        "/api/v1/overview/diagnostics",
+        json={
+            "warnings": [
+                {
+                    "code": "BAIC_SHARED_SA_WITH_PER_PRINCIPAL_BUDGET",
+                    "severity": "warning",
+                    "surface_id": "baic-1",
+                    "identity_ref": "id-adc",
+                    "budget_id": "seat-1",
+                    "message": "shared credential",
+                    "remediation": "use delegated-oauth",
+                }
+            ]
+        },
+    )
+    diag = client.get_overview_diagnostics()
+    assert fake_api.requests[-1].method == "GET"
+    assert fake_api.requests[-1].path == "/api/v1/overview/diagnostics"
+    assert len(diag.warnings) == 1
+    assert diag.warnings[0].code == "BAIC_SHARED_SA_WITH_PER_PRINCIPAL_BUDGET"
+    assert diag.warnings[0].surface_id == "baic-1"
+    assert diag.warnings[0].budget_id == "seat-1"

@@ -716,5 +716,27 @@ describe("AiplexClient", () => {
         return true;
       },
     );
+
+    api.route("GET", "/api/v1/overview/diagnostics", {
+      json: {
+        warnings: [
+          {
+            code: "BAIC_SHARED_SA_WITH_PER_PRINCIPAL_BUDGET",
+            severity: "warning",
+            surface_id: "baic-1",
+            identity_ref: "id-adc",
+            budget_id: "seat-1",
+            message: "shared credential",
+            remediation: "use delegated-oauth",
+          },
+        ],
+      },
+    });
+    const diagnostics = await client.getOverviewDiagnostics();
+    expect(diagnostics.warnings).toHaveLength(1);
+    expect(diagnostics.warnings[0]?.code).toBe(
+      "BAIC_SHARED_SA_WITH_PER_PRINCIPAL_BUDGET",
+    );
+    expect(diagnostics.warnings[0]?.surfaceId).toBe("baic-1");
   });
 });

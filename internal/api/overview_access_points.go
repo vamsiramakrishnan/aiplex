@@ -307,5 +307,8 @@ func (h *OverviewHandler) AccessPointOverview(w http.ResponseWriter, r *http.Req
 			out.Notes = append(out.Notes, "The ledger scan reached its record bound; usage covers the newest records only.")
 		}
 	}
+	if h.Connected != nil {
+		h.Connected.appendAccessPointOverviewGuardrailNotes(r.Context(), tenant, ap, &out)
+	}
 	JSON(w, http.StatusOK, out)
 }

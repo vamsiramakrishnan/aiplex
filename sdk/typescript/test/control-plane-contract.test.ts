@@ -87,6 +87,7 @@ describe('operation route conformance', () => {
       listOverviewAccessPoints: () => client.listOverviewAccessPoints(),
       getOverviewAccessPoint: () => client.getOverviewAccessPoint(id),
       connectAccessPoint: () => client.connectAccessPoint(id),
+      getOverviewDiagnostics: () => client.getOverviewDiagnostics(),
       listOverviewSubjects: () => client.listOverviewSubjects(kind),
       getOverviewSubject: () => client.getOverviewSubject(kind, id),
       listMarketplace: () => client.listMarketplace(),
