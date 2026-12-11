@@ -8,6 +8,10 @@ export interface Access {
   isAdmin: boolean
   /** admin or deployer: may read configuration. */
   isOperator: boolean
+  /** finops_viewer: may read masked tenant usage, discounts and FinOps exports. */
+  isFinOpsViewer: boolean
+  /** admin, deployer, or finops_viewer: may inspect tenant-wide usage summaries. */
+  canReadTenantUsage: boolean
   /** True when the verified identity may administer deployment-wide state (home tenant or platform-scoped). */
   isDeploymentScoped: boolean
   /** Verified active tenant ID from identity claim or deployment default. */
@@ -30,12 +34,16 @@ export function accessFrom(
 ): Access {
   const isAdmin = roles.includes('admin')
   const isOperator = isAdmin || roles.includes('deployer')
+  const isFinOpsViewer = roles.includes('finops_viewer')
+  const canReadTenantUsage = isOperator || isFinOpsViewer
   const isDeploymentScoped = meta?.deploymentScoped ?? true
   return {
     roles: [...roles],
     scopes: [...scopes],
     isAdmin,
     isOperator,
+    isFinOpsViewer,
+    canReadTenantUsage,
     isDeploymentScoped,
     tenantId: meta?.tenantId,
     homeTenant: meta?.homeTenant,

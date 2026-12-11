@@ -6,7 +6,7 @@ import { Button, ConfirmAction, EmptyState, Field, Loading, LoadError, Notice, P
 import { ADMIN_REASON, useAccess } from '../hooks/useAccess'
 import { describeApiError } from '../api/errors'
 import {
-  ROLES, createRoleBinding, deleteRoleBinding, errorStatus, isRevisionConflict, isRevisionRequired, listRoleBindings, listRoles, updateRoleBinding,
+  ROLE_DESCRIPTIONS, ROLES, createRoleBinding, deleteRoleBinding, errorStatus, isRevisionConflict, isRevisionRequired, listRoleBindings, listRoles, updateRoleBinding,
   type IAMRole, type RoleBinding, type RoleInfo,
 } from '../api/roleBindings'
 
@@ -168,7 +168,7 @@ function BindingForm({ pinsRequired, form, roles, rolesError, onClose, onSaved, 
     <Section as="div" level={3} title={title} />
     <Field label="Group">{(c) => <input {...c} className={inputClass} value={group} disabled={locked} onChange={(e) => setGroup(e.target.value)} placeholder="Identity provider group, for example aiplex-admins" />}</Field>
     <div className="space-y-1.5">
-      <Field label="Role">{(c) => <select {...c} className={selectClass} value={role} disabled={locked} onChange={(e) => changeRole(e.target.value as IAMRole)}>{ROLES.map((r) => <option key={r} value={r}>{r}</option>)}</select>}</Field>
+      <Field label="Role" hint={ROLE_DESCRIPTIONS[role]}>{(c) => <select {...c} className={selectClass} value={role} disabled={locked} onChange={(e) => changeRole(e.target.value as IAMRole)}>{ROLES.map((r) => <option key={r} value={r}>{r}</option>)}</select>}</Field>
       {editing && reset && (defaultsFor(reset)
         ? <p role="status" className="text-xs text-muted">Scopes were reset to the default scopes for {reset}. Adjust them below before saving.</p>
         : <p className="text-xs text-muted">The default scopes for {reset} are unavailable{rolesError ? ` (${rolesError})` : ''}, so none are assumed.</p>)}

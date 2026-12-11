@@ -313,7 +313,7 @@ export interface RoleBinding {
  revision?: number
   id: string
   group: string
-  role: 'admin' | 'deployer' | 'viewer' | 'agent'
+  role: 'admin' | 'deployer' | 'viewer' | 'finops_viewer' | 'agent'
   provider?: string
   pool_id?: string
   description?: string

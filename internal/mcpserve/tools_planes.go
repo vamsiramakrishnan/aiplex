@@ -472,6 +472,43 @@ var planeTools = []tool{
 		}),
 		run: runListWorkspaceAttestations,
 	},
+	{
+		name:        "my_budgets",
+		title:       "Get my budgets",
+		description: "List effective direct budgets, current window headroom, and active top-ups for the caller's verified principal. Unknown or missing amounts stay null/omitted, never zero.",
+		schema:      objectSchema(nil, map[string]any{}),
+		run:         runMyBudgets,
+	},
+	{
+		name:        "my_usage",
+		title:       "Get my usage summary",
+		description: "Return the caller's own usage aggregated by model, billing tier, workflow loop, and time window. Use bucket day or hour to inspect daily or hourly windows.",
+		schema: objectSchema(nil, map[string]any{
+			"since":         str(sinceDesc),
+			"until":         str(untilDesc),
+			"bucket":        strEnum("Time bucket.", "hour", "day"),
+			"model_id":      str("Filter by model ID."),
+			"model":         str("Alias for model_id."),
+			"provider":      str("Filter by provider ID."),
+			"billing_tier":  str("Filter by billing tier (for example free, standard, batch, priority)."),
+			"workflow_loop": str("Filter by workflow loop (for example interactive, coding, review, ci)."),
+			"source":        strEnum("Filter by usage source.", sourceEnumVals...),
+			"merge_sources": boolProp("When true, merge managed and reported records instead of keeping sources separated."),
+		}),
+		run: runMyUsage,
+	},
+	{
+		name:        "list_top_up_requests",
+		title:       "List top-up requests",
+		description: "List budget top-up requests visible to the caller in the verified tenant (operators see tenant requests; optional filters narrow by status, principal_id, or budget_id).",
+		schema: objectSchema(nil, map[string]any{
+			"status":       strEnum("Filter by top-up request status.", "pending", "approving", "approved", "rejected", "expired", "canceled"),
+			"principal_id": str("Filter by requesting principal ID."),
+			"budget_id":    str("Filter by budget ID."),
+			"limit":        intProp(1, maxDenialsPage, "Maximum top-up requests to return (1 to 1000)."),
+		}),
+		run: runListTopUpRequests,
+	},
 }
 
 func runListApprovals(ctx context.Context, s *Server, args json.RawMessage) (any, error) {
@@ -555,6 +592,72 @@ func runListWorkspaceAttestations(ctx context.Context, s *Server, args json.RawM
 		list = []aiplex.WorkspaceAttestation{}
 	}
 	return map[string]any{"attestations": list}, nil
+}
+
+func runMyBudgets(ctx context.Context, s *Server, args json.RawMessage) (any, error) {
+	var empty struct{}
+	if err := decodeArgs(args, &empty); err != nil {
+		return nil, err
+	}
+	return s.Client.GetMyBudgets(ctx)
+}
+
+func runMyUsage(ctx context.Context, s *Server, args json.RawMessage) (any, error) {
+	var a struct {
+		Since        string `json:"since"`
+		Until        string `json:"until"`
+		Bucket       string `json:"bucket"`
+		ModelID      string `json:"model_id"`
+		Model        string `json:"model"`
+		Provider     string `json:"provider"`
+		BillingTier  string `json:"billing_tier"`
+		WorkflowLoop string `json:"workflow_loop"`
+		Source       string `json:"source"`
+		MergeSources *bool  `json:"merge_sources"`
+	}
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	sinceTime, untilTime, err := parseOptionalWindow(a.Since, a.Until, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	modelID := strings.TrimSpace(a.ModelID)
+	if modelID == "" {
+		modelID = strings.TrimSpace(a.Model)
+	}
+	return s.Client.GetMyUsage(ctx, &aiplex.MeUsageQuery{
+		Since:        sinceTime,
+		Until:        untilTime,
+		Bucket:       strings.TrimSpace(a.Bucket),
+		ModelID:      modelID,
+		Provider:     strings.TrimSpace(a.Provider),
+		BillingTier:  strings.TrimSpace(a.BillingTier),
+		WorkflowLoop: strings.TrimSpace(a.WorkflowLoop),
+		Source:       strings.TrimSpace(a.Source),
+		MergeSources: a.MergeSources,
+	})
+}
+
+func runListTopUpRequests(ctx context.Context, s *Server, args json.RawMessage) (any, error) {
+	var a struct {
+		Status      string `json:"status"`
+		PrincipalID string `json:"principal_id"`
+		BudgetID    string `json:"budget_id"`
+		Limit       int    `json:"limit"`
+	}
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	if a.Limit < 0 || a.Limit > maxDenialsPage {
+		return nil, fmt.Errorf("limit must be between 1 and %d", maxDenialsPage)
+	}
+	return s.Client.ListTopUpRequests(ctx, &aiplex.TopUpRequestFilter{
+		Status:      strings.TrimSpace(a.Status),
+		PrincipalID: strings.TrimSpace(a.PrincipalID),
+		BudgetID:    strings.TrimSpace(a.BudgetID),
+		Limit:       a.Limit,
+	})
 }
 
 func allTools() []tool {

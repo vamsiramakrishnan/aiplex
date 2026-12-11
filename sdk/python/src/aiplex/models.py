@@ -90,6 +90,9 @@ class UsageFilter:
     parent_request_id: str | None = None
     policy_id: str | None = None
     policy_rule: str | None = None
+    billing_tier: str | None = None
+    workflow_loop: str | None = None
+    actor_origin: str | None = None
 
     def to_query(self) -> dict[str, str]:
         """Convert filter fields to query string parameters."""
@@ -117,6 +120,9 @@ class UsageFilter:
             ("harness", self.harness),
             ("hook_decision", self.hook_decision),
             ("cost_basis", self.cost_basis),
+            ("billing_tier", self.billing_tier),
+            ("workflow_loop", self.workflow_loop),
+            ("actor_origin", self.actor_origin),
             ("request_id", self.request_id),
             ("client_request_id", self.client_request_id),
             ("trace_id", self.trace_id),
@@ -293,6 +299,47 @@ class ResponseCacheConfig:
 
 
 @dataclass(frozen=True)
+class AccessPointModelCapabilities:
+    """Optional capability metadata advertised on an access-point model."""
+
+    input_token_limit: int | None = None
+    output_token_limit: int | None = None
+    thinking_supported: bool | None = None
+    default_tier: str | None = None
+    raw: dict[str, Any] = field(default_factory=dict, repr=False)
+    _keys: ClassVar[frozenset[str]] = frozenset({
+        "input_token_limit",
+        "output_token_limit",
+        "thinking_supported",
+        "default_tier",
+    })
+
+    @classmethod
+    def from_wire(cls, data: Any) -> AccessPointModelCapabilities:
+        d = _expect_dict(data, "access_point.model.capabilities")
+        _check_wire_keys(d, cls._keys)
+        return cls(
+            input_token_limit=_opt_int(d, "input_token_limit"),
+            output_token_limit=_opt_int(d, "output_token_limit"),
+            thinking_supported=_opt_bool(d, "thinking_supported"),
+            default_tier=_opt_str(d, "default_tier"),
+            raw=copy.deepcopy(d),
+        )
+
+    def to_wire(self) -> dict[str, Any]:
+        return _wire_object(
+            self.raw,
+            self._keys,
+            {
+                "input_token_limit": self.input_token_limit,
+                "output_token_limit": self.output_token_limit,
+                "thinking_supported": self.thinking_supported,
+                "default_tier": self.default_tier,
+            },
+        )
+
+
+@dataclass(frozen=True)
 class AccessPointModel:
     """A named single-backend or routed model, including opaque extensions."""
 
@@ -303,26 +350,61 @@ class AccessPointModel:
     backends: list[RoutingBackend] = field(default_factory=list)
     routing: dict[str, Any] | None = None
     cache: ResponseCacheConfig | None = None
+    capabilities: AccessPointModelCapabilities | None = None
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
-    _keys: ClassVar[frozenset[str]] = frozenset({"name", "surface_ref", "native_model", "bridge", "backends", "routing", "cache"})
+    _keys: ClassVar[frozenset[str]] = frozenset({
+        "name",
+        "surface_ref",
+        "native_model",
+        "bridge",
+        "backends",
+        "routing",
+        "cache",
+        "capabilities",
+    })
 
     @classmethod
     def from_wire(cls, data: Any) -> AccessPointModel:
         d = _expect_dict(data, "access_point.model")
         _check_wire_keys(d, cls._keys)
-        return cls(name=_opt_str(d, "name"), surface_ref=_opt_str(d, "surface_ref"), native_model=_opt_str(d, "native_model"),
-                   bridge=_opt_str(d, "bridge"),
-                   backends=[RoutingBackend.from_wire(b) for b in _dict_list(d, "backends")],
-                   routing=copy.deepcopy(_opt_dict(d, "routing")),
-                   cache=ResponseCacheConfig.from_wire(d["cache"]) if d.get("cache") is not None else None,
-                   raw=copy.deepcopy(d))
+        return cls(
+            name=_opt_str(d, "name"),
+            surface_ref=_opt_str(d, "surface_ref"),
+            native_model=_opt_str(d, "native_model"),
+            bridge=_opt_str(d, "bridge"),
+            backends=[RoutingBackend.from_wire(b) for b in _dict_list(d, "backends")],
+            routing=copy.deepcopy(_opt_dict(d, "routing")),
+            cache=ResponseCacheConfig.from_wire(d["cache"]) if d.get("cache") is not None else None,
+            capabilities=(
+                AccessPointModelCapabilities.from_wire(d["capabilities"])
+                if d.get("capabilities") is not None
+                else None
+            ),
+            raw=copy.deepcopy(d),
+        )
 
     def to_wire(self) -> dict[str, Any]:
-        return _wire_object(self.raw, self._keys, {
-            "name": self.name, "surface_ref": self.surface_ref, "native_model": self.native_model, "bridge": self.bridge,
-            "backends": _wire_list(self.raw, "backends", [b.to_wire() for b in self.backends]),
-            "routing": self.routing, "cache": self.cache.to_wire() if self.cache is not None else None,
-        })
+        caps = (
+            self.capabilities.to_wire()
+            if hasattr(self.capabilities, "to_wire")
+            else copy.deepcopy(self.capabilities)
+            if self.capabilities is not None
+            else None
+        )
+        return _wire_object(
+            self.raw,
+            self._keys,
+            {
+                "name": self.name,
+                "surface_ref": self.surface_ref,
+                "native_model": self.native_model,
+                "bridge": self.bridge,
+                "backends": _wire_list(self.raw, "backends", [b.to_wire() for b in self.backends]),
+                "routing": self.routing,
+                "cache": self.cache.to_wire() if self.cache is not None else None,
+                "capabilities": caps,
+            },
+        )
 
 
 @dataclass(frozen=True)
@@ -697,6 +779,30 @@ class FeedbackTotals:
 
 
 @dataclass(frozen=True)
+class ProductivityMetrics:
+    """Productivity telemetry attached to a single usage record."""
+
+    tool_calls_accepted: int | None = None
+    tool_calls_modified: int | None = None
+    tool_calls_rejected: int | None = None
+    pr_correlation_id: str | None = None
+    pr_state: str | None = None
+    raw: dict[str, Any] = field(default_factory=dict, repr=False)
+
+    @classmethod
+    def from_wire(cls, data: Any) -> ProductivityMetrics:
+        d = _expect_dict(data, "productivity_metrics")
+        return cls(
+            tool_calls_accepted=_opt_int(d, "tool_calls_accepted"),
+            tool_calls_modified=_opt_int(d, "tool_calls_modified"),
+            tool_calls_rejected=_opt_int(d, "tool_calls_rejected"),
+            pr_correlation_id=_opt_str(d, "pr_correlation_id"),
+            pr_state=_opt_str(d, "pr_state"),
+            raw=dict(d),
+        )
+
+
+@dataclass(frozen=True)
 class UsageRecord:
     """Single usage ledger record."""
 
@@ -784,6 +890,14 @@ class UsageRecord:
     policy_rule: str | None = None
     audit_policy_rules: list[str] = field(default_factory=list)
     approval_id: str | None = None
+    billing_tier: str | None = None
+    workflow_loop: str | None = None
+    actor_origin: str | None = None
+    gross_cost_usd: str | None = None
+    net_cost_usd: str | None = None
+    discount_id: str | None = None
+    discount_pct: str | None = None
+    productivity: ProductivityMetrics | None = None
 
     @classmethod
     def from_wire(cls, data: Any) -> UsageRecord:
@@ -819,6 +933,14 @@ class UsageRecord:
             policy_rule=_opt_str(d, "policy_rule"),
             audit_policy_rules=_str_list(d, "audit_policy_rules"),
             approval_id=_opt_str(d, "approval_id"),
+            billing_tier=_opt_str(d, "billing_tier"),
+            workflow_loop=_opt_str(d, "workflow_loop"),
+            actor_origin=_opt_str(d, "actor_origin"),
+            gross_cost_usd=_opt_str(d, "gross_cost_usd"),
+            net_cost_usd=_opt_str(d, "net_cost_usd"),
+            discount_id=_opt_str(d, "discount_id"),
+            discount_pct=_opt_str(d, "discount_pct"),
+            productivity=ProductivityMetrics.from_wire(d["productivity"]) if d.get("productivity") is not None else None,
             id=_opt_str(d, "id"),
             tenant_id=_opt_str(d, "tenant_id"),
             started_at=_opt_str(d, "started_at"),
@@ -937,6 +1059,30 @@ class UsageRecordPage:
 
 
 @dataclass(frozen=True)
+class ProductivityTotals:
+    """Aggregated productivity totals for a usage summary group."""
+
+    tool_calls_accepted: int | None = None
+    tool_calls_modified: int | None = None
+    tool_calls_rejected: int | None = None
+    pr_correlated_events: int | None = None
+    tool_acceptance_rate: float | None = None
+    raw: dict[str, Any] = field(default_factory=dict, repr=False)
+
+    @classmethod
+    def from_wire(cls, data: Any) -> ProductivityTotals:
+        d = _expect_dict(data, "productivity_totals")
+        return cls(
+            tool_calls_accepted=_opt_int(d, "tool_calls_accepted"),
+            tool_calls_modified=_opt_int(d, "tool_calls_modified"),
+            tool_calls_rejected=_opt_int(d, "tool_calls_rejected"),
+            pr_correlated_events=_opt_int(d, "pr_correlated_events"),
+            tool_acceptance_rate=_opt_float(d, "tool_acceptance_rate"),
+            raw=dict(d),
+        )
+
+
+@dataclass(frozen=True)
 class UsageSummaryGroup:
     """Single grouped bucket in a usage summary response."""
 
@@ -975,6 +1121,11 @@ class UsageSummaryGroup:
     cached_response_records: int | None = None
     cache_hit_ratio: float | None = None
     uncached_input_tokens: int | None = None
+    gross_cost_usd: str | None = None
+    net_cost_usd: str | None = None
+    unknown_gross_cost_records: int | None = None
+    unknown_net_cost_records: int | None = None
+    productivity: ProductivityTotals | None = None
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
 
     @classmethod
@@ -1028,6 +1179,11 @@ class UsageSummaryGroup:
             cached_response_records=_opt_int(d, "cached_response_records"),
             cache_hit_ratio=_opt_float(d, "cache_hit_ratio"),
             uncached_input_tokens=_opt_int(d, "uncached_input_tokens"),
+            gross_cost_usd=_opt_str(d, "gross_cost_usd"),
+            net_cost_usd=_opt_str(d, "net_cost_usd"),
+            unknown_gross_cost_records=_opt_int(d, "unknown_gross_cost_records"),
+            unknown_net_cost_records=_opt_int(d, "unknown_net_cost_records"),
+            productivity=ProductivityTotals.from_wire(d["productivity"]) if d.get("productivity") is not None else None,
             raw=dict(d),
         )
 
@@ -1803,6 +1959,7 @@ class Budget(_WireModel):
     precedence: int | None = None
     include_agent_calls: bool | None = None
     include_skill_calls: bool | None = None
+    metering_basis: str | None = None
     _PRESERVE_WIRE_EMPTY = True
     _FIELDS = {
         "windows": ("windows", [BudgetWindowSpec]),
@@ -1812,6 +1969,7 @@ class Budget(_WireModel):
         "precedence": ("precedence", "int"),
         "include_agent_calls": ("include_agent_calls", "bool"),
         "include_skill_calls": ("include_skill_calls", "bool"),
+        "metering_basis": ("metering_basis", "str"),
         "id": ("id", "str"),
         "display_name": ("display_name", "str"),
         "parent": ("parent", "str"),
@@ -3586,4 +3744,30 @@ from ._models_trust import (  # noqa: E402,F401
     UpdateMemorySharesRequest,
     WorkspaceAttestation,
     WorkspaceSnapshot,
+)
+from ._models_enterprise import (  # noqa: E402,F401
+    BulkAdjustmentItem,
+    BulkAdjustmentRequest,
+    BulkAdjustmentResponse,
+    BulkAdjustmentRowResponse,
+    BulkLicensedSeatsRequest,
+    BulkLicensedSeatsResponse,
+    BulkLicensedSeatsRowError,
+    ContractDiscount,
+    ContractDiscountRecord,
+    CreateTopUpRequestBody,
+    DecideTopUpRequestBody,
+    LicensedSeat,
+    LicensedSeatRecord,
+    MeActiveTopUp,
+    MeBudget,
+    MeBudgetCategoryRollup,
+    MeBudgetWindow,
+    MeBudgetsResponse,
+    MeUsageResponse,
+    ProductivityReportRequest,
+    TopUpReceipt,
+    TopUpRequest,
+    TopUpRequestList,
+    TopUpSurveyQuestion,
 )

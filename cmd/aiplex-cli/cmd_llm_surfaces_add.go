@@ -82,6 +82,9 @@ type surfaceAddFlags struct {
 	provider, origin, secretRef, identityRef string
 	anthropicVersion, userTier               string
 	project, location                        string
+	promptCacheInjection, defaultTier        string
+	inputTokenLimit, outputTokenLimit        int64
+	thinkingSupported                        bool
 	models, operations, modelLabels          []string
 	update                                   bool
 }
@@ -242,6 +245,11 @@ Then expose the models on an access point:
 					surf["model_labels"] = parsedLabels
 				}
 			}
+			if surf, ok := generic["surface"].(map[string]any); ok {
+				if err := applySurfaceEnterpriseFlags(cmd, surf, models, f); err != nil {
+					return err
+				}
+			}
 			c := newClient()
 			if err := llmxExpandOperationIDs(generic, llmxClientCatalog(cmd.Context(), c)); err != nil {
 				return usageError(err.Error())
@@ -299,8 +307,56 @@ Then expose the models on an access point:
 	fl.StringVar(&f.location, "location", "", "Google Cloud location (for --provider google-businessaicode, default global)")
 	fl.StringVar(&f.userTier, "user-tier", "", "Pinned Business AI Code entitlement user tier (for --provider google-businessaicode, default gcp-ge-standard-tier)")
 	fl.StringSliceVar(&f.operations, "operations", nil, "Operation IDs to allow instead of the defaults (see: aiplex llm providers <provider>)")
+	fl.StringVar(&f.promptCacheInjection, "prompt-cache-injection", "", "Prompt cache breakpoint injection mode: auto or off")
+	fl.Int64Var(&f.inputTokenLimit, "input-token-limit", 0, "Per-model input token limit capability")
+	fl.Int64Var(&f.outputTokenLimit, "output-token-limit", 0, "Per-model output token limit capability")
+	fl.BoolVar(&f.thinkingSupported, "thinking-supported", false, "Whether surface models support extended thinking")
+	fl.StringVar(&f.defaultTier, "default-tier", "", "Default billing tier capability label for surface models")
 	fl.BoolVar(&f.update, "update", false, "If the surface exists, replace its whole specification at the current revision (settings you omit are removed)")
 	return cmd
+}
+
+func applySurfaceEnterpriseFlags(cmd *cobra.Command, surf map[string]any, models []string, f surfaceAddFlags) error {
+	fl := cmd.Flags()
+	if v := strings.TrimSpace(f.promptCacheInjection); v != "" {
+		switch v {
+		case modelapi.PromptCacheInjectionAuto, modelapi.PromptCacheInjectionOff:
+			surf["prompt_cache_injection"] = v
+		default:
+			return usageError("--prompt-cache-injection must be auto or off")
+		}
+	}
+	if !fl.Changed("input-token-limit") && !fl.Changed("output-token-limit") && !fl.Changed("thinking-supported") && !fl.Changed("default-tier") {
+		return nil
+	}
+	caps := modelapi.ModelCapabilities{}
+	if fl.Changed("input-token-limit") {
+		if f.inputTokenLimit <= 0 {
+			return usageError("--input-token-limit must be positive")
+		}
+		v := f.inputTokenLimit
+		caps.InputTokenLimit = &v
+	}
+	if fl.Changed("output-token-limit") {
+		if f.outputTokenLimit <= 0 {
+			return usageError("--output-token-limit must be positive")
+		}
+		v := f.outputTokenLimit
+		caps.OutputTokenLimit = &v
+	}
+	if fl.Changed("thinking-supported") {
+		v := f.thinkingSupported
+		caps.ThinkingSupported = &v
+	}
+	if fl.Changed("default-tier") {
+		caps.DefaultTier = strings.TrimSpace(f.defaultTier)
+	}
+	byModel := make(map[string]modelapi.ModelCapabilities, len(models))
+	for _, m := range models {
+		byModel[m] = caps
+	}
+	surf["model_capabilities"] = byModel
+	return nil
 }
 
 func parseSurfaceModelLabelFlags(flags []string) (map[string]map[string]string, error) {

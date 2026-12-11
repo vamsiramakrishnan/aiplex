@@ -35,6 +35,15 @@ describe('canonical specification keys', () => {
     await expect(client.putPolicy(nested, 1)).rejects.toThrow(/canonical spelling/);
     expect(fetcher).not.toHaveBeenCalled();
   });
+  it('rejects Budget.metering_basis and AccessPoint.models[].capabilities aliases before writes', async () => {
+    const budgetWire = { ...fixture('budget'), metering_basis: 'net', Metering_basis: 'gross' };
+    expect(() => parseBudgetSpec(budgetWire)).toThrow(/canonical spelling/);
+    const apWire = {
+      ...fixture('access-point'),
+      models: [{ name: 'm1', surface_ref: 's1', capabilities: { input_token_limit: 1000, Input_token_limit: 2000 } }],
+    };
+    expect(() => parseAccessPointSpec(apWire)).toThrow(/canonical spelling/);
+  });
 });
 
 describe('operation route conformance', () => {
@@ -195,6 +204,25 @@ describe('operation route conformance', () => {
       createAttestation: () => client.createAttestation({ run_id: 'run-1', workspace: {}, sandbox: {} }),
       listAttestations: () => client.listAttestations(),
       getAttestation: () => client.getAttestation(id),
+      bulkBudgetAdjustments: () => client.bulkBudgetAdjustments(id, { idempotency_key: 'ik-1', mode: 'top_up', unit: 'usd', items: [{ scope_key: 'user:alice', amount: '10.00' }] }),
+      getMyBudgets: () => client.getMyBudgets(),
+      getMyUsage: () => client.getMyUsage(),
+      listMyTopUpRequests: () => client.listMyTopUpRequests(),
+      createMyTopUpRequest: () => client.createMyTopUpRequest({ budget_id: id, requested_amount: '25.00', justification: 'release deadline' }),
+      listTopUpRequests: () => client.listTopUpRequests(),
+      getTopUpRequest: () => client.getTopUpRequest(id),
+      decideTopUpRequest: () => client.decideTopUpRequest(id, { decision: 'approve' }),
+      exportUsage: () => client.exportUsage(),
+      recordUsageProductivity: () => client.recordUsageProductivity({ client_request_id: 'cr-1', tool_calls_accepted: 3 }),
+      listContractDiscounts: () => client.listContractDiscounts(),
+      getContractDiscount: () => client.getContractDiscount(id),
+      putContractDiscount: () => client.putContractDiscount({ id, effective_from: '2026-01-01T00:00:00Z', discount_pct: '15.0' }, 3),
+      deleteContractDiscount: () => client.deleteContractDiscount(id, 3),
+      listLicensedSeats: () => client.listLicensedSeats(),
+      bulkPutLicensedSeats: () => client.bulkPutLicensedSeats({ seats: [{ principal_id: 'alice', active: true }] }),
+      getLicensedSeat: () => client.getLicensedSeat(id),
+      putLicensedSeat: () => client.putLicensedSeat(id, { principal_id: 'alice', active: true }, 3),
+      deleteLicensedSeat: () => client.deleteLicensedSeat(id, 3),
     };
     const fleetCalls: Record<string, () => Promise<unknown>> = {
       listFleetRings: () => client.listFleetRings(),

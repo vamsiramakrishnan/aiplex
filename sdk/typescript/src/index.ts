@@ -25,8 +25,10 @@ export {
   type AccessPolicyToolAnnotations,
   type AccessPolicyToolFacts,
   type AccessPolicyTrustFacts,
+  type Budget,
   type BudgetLimit,
   type BudgetMembers,
+  type BudgetMeteringBasis,
   type BudgetPreview,
   type BudgetPreviewConflict,
   type BudgetPreviewDraft,
@@ -87,6 +89,7 @@ export { AiplexError, type AiplexErrorInit, isRevisionConflict, isRevisionRequir
 export {
   type AccessPointAgent,
   type AccessPointModel,
+  type AccessPointModelCapabilities,
   type CacheInfo,
   type ResponseCacheConfig,
   type RouteAttempt,
@@ -117,6 +120,8 @@ export {
   type OverviewSubject,
   type OverviewSubjectDetail,
   type OverviewSubjectPage,
+  type ProductivityMetrics,
+  type ProductivityTotals,
   type ToolConnection,
   type UsageCounters,
   type UsageRecord,
@@ -155,6 +160,8 @@ export {
   parseBudgetStatus,
   parseOverviewSubjectDetail,
   parseOverviewSubjectPage,
+  parseProductivityMetrics,
+  parseProductivityTotals,
   parseToolConnection,
   parseUsageCounters,
   parseUsageRecord,
@@ -209,3 +216,4 @@ export * from "./platform.js";
 export * from "./identity.js";
 export * from "./commerce.js";
 export * from "./trust.js";
+export * from "./enterprise.js";

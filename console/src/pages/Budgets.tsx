@@ -354,6 +354,7 @@ function Detail({ record: r }: { record: BudgetRecord }) {
       ...(partition ? [{ term: 'Partition', detail: partition }] : []),
       ...(overrideGroup ? [{ term: 'Override group', detail: `${overrideGroup}${typeof r.spec.precedence === 'number' ? ` (precedence ${r.spec.precedence})` : ''}${str(r.spec.counter_scope) ? `, counter scope ${str(r.spec.counter_scope)}` : ''}` }] : []),
       { term: 'When a cost is unknown', detail: onUnknown },
+      ...(unit === 'cost' ? [{ term: 'Metering basis', detail: str(r.spec.metering_basis) ?? 'net (default)' }] : []),
       { term: 'Counts tool calls', detail: unit === 'cost' ? (r.spec.include_tool_calls === true ? 'yes' : 'no, model calls only') : 'not applicable' },
       { term: 'Thresholds', detail: isList(r.spec.thresholds) && r.spec.thresholds.length ? r.spec.thresholds.map((t) => `${t}%`).join(', ') : '50%, 80%, 100% (default)' },
       { term: 'Current window', detail: w && typeof w.start === 'string' && typeof w.end === 'string' ? <><Time value={w.start} /> to <Time value={w.end} /></> : 'unknown' },
@@ -454,7 +455,7 @@ interface FormValues {
   windowKind: string; windowUnit: string; timeZone: string; hours: string; anchor: string
   groups: GroupRef[]; principals: string; agents: string; clients: string; accessPoints: string; projects: string
   providers: string; surfaces: string; models: string; modelPrefixes: string
-  onUnknown: string; includeTools: boolean; thresholds: string
+  onUnknown: string; meteringBasis: string; includeTools: boolean; thresholds: string
 }
 
 export const UNITS = ['cost', 'tokens', 'requests']
@@ -513,7 +514,7 @@ function initial(spec: BudgetSpec | null): FormValues {
     groups: groupsOf(m.groups).map((g) => ({ ...g })), principals: lines(m.principals), agents: lines(m.agents), clients: lines(m.client_registrations),
     accessPoints: lines(m.access_points), projects: lines(m.projects),
     providers: lines(m.providers), surfaces: lines(m.surfaces), models: lines(m.models), modelPrefixes: lines(m.model_prefixes),
-    onUnknown: str(spec?.on_unknown_cost) ?? '', includeTools: spec?.include_tool_calls === true,
+    onUnknown: str(spec?.on_unknown_cost) ?? '', meteringBasis: str(spec?.metering_basis) ?? '', includeTools: spec?.include_tool_calls === true,
     thresholds: isList(spec?.thresholds) ? spec.thresholds.join(', ') : '',
   }
 }
@@ -563,6 +564,7 @@ function buildSpec(base: BudgetSpec | null, f: FormValues): BudgetSpec {
   setList('models', splitLines(f.models)); setList('model_prefixes', splitLines(f.modelPrefixes))
   if (Object.keys(members).length) spec.members = members; else delete spec.members
   if (cost) { if (f.onUnknown) spec.on_unknown_cost = f.onUnknown; else delete spec.on_unknown_cost } else if (modelled) delete spec.on_unknown_cost
+  if (cost) { if (f.meteringBasis) spec.metering_basis = f.meteringBasis; else delete spec.metering_basis } else if (modelled) delete spec.metering_basis
   if (cost) { if (f.includeTools) spec.include_tool_calls = true; else delete spec.include_tool_calls } else if (modelled) delete spec.include_tool_calls
   if (!keep.has('thresholds')) { const th = parseThresholds(f.thresholds); if (th && th.length) spec.thresholds = th; else delete spec.thresholds }
   return spec
@@ -661,6 +663,8 @@ function BudgetForm({ form, others, onClose, onSaved, onReload }: {
     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
       {cost && <Field label="On unknown cost">{(c) => <select {...c} className={selectClass} value={f.onUnknown} disabled={locked} onChange={(e) => set('onUnknown', e.target.value)}>
           <option value="">default (deny)</option><option value="deny">deny: refuse a request whose cost cannot be computed</option><option value="allow_and_flag">allow_and_flag: admit it and count it as unknown cost</option>{!['', 'deny', 'allow_and_flag'].includes(f.onUnknown) && <option value={f.onUnknown}>{f.onUnknown} {UNKNOWN_CONSOLE}</option>}</select>}</Field>}
+      {cost && <Field label="Metering basis" hint="Choose whether a cost budget meters contracted net or gross list spend.">{(c) => <select {...c} className={selectClass} value={f.meteringBasis} disabled={locked} onChange={(e) => set('meteringBasis', e.target.value)}>
+          <option value="">default (net)</option><option value="net">net: contracted spend after discounts</option><option value="gross">gross: list spend before discounts</option>{!['', 'net', 'gross'].includes(f.meteringBasis) && <option value={f.meteringBasis}>{f.meteringBasis} {UNKNOWN_CONSOLE}</option>}</select>}</Field>}
       {input('Thresholds (percent), optional', 'thresholds', { placeholder: 'Empty: 50, 80, 100' })}
     </div>
     {cost && <label className="flex items-start gap-2 text-sm"><input type="checkbox" className={`${checkboxClass} mt-0.5`} checked={f.includeTools} disabled={locked} onChange={(e) => set('includeTools', e.target.checked)} />

@@ -27,6 +27,7 @@ export type BudgetSpec = Omit<BudgetWire, 'limit' | 'window' | 'members'> & {
   limit: NonNullable<BudgetWire['limit']> & { [extra: string]: unknown }
   window: BudgetWindow
   members?: BudgetMembers | null
+  metering_basis?: 'net' | 'gross' | (string & {})
   [extra: string]: unknown
 }
 

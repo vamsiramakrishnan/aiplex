@@ -7,19 +7,23 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/sdk/aiplex"
 )
 
 type apCreateFlags struct {
-	name                   string
-	models, tools, callers []string
-	backends, strategies   []string
-	retries, caches        []string
-	users, groups, agents  []string
-	clients                []string
-	groupProvider          string
-	update                 bool
-	expectedRevision       uint64
+	name                              string
+	models, tools, callers            []string
+	backends, strategies              []string
+	retries, caches                   []string
+	users, groups, agents             []string
+	clients                           []string
+	groupProvider                     string
+	update                            bool
+	expectedRevision                  uint64
+	inputTokenLimit, outputTokenLimit int64
+	thinkingSupported                 bool
+	defaultTier                       string
 }
 
 func spAPCreateCmd() *cobra.Command {
@@ -98,7 +102,41 @@ routing settings use apply -f.`,
 	fl.StringArrayVar(&f.caches, "cache", nil, "Exact-match response cache for a model: name=ttl[:principal|access_point] (repeatable)")
 	fl.BoolVar(&f.update, "update", false, "If the access point exists, replace its whole specification at the current revision (fields you omit are removed)")
 	fl.Uint64Var(&f.expectedRevision, "expected-revision", 0, "With --update: revision the access point must be at (pinned, not read for you; 0 requires that it does not exist)")
+	fl.Int64Var(&f.inputTokenLimit, "input-token-limit", 0, "Optional model input token limit capability")
+	fl.Int64Var(&f.outputTokenLimit, "output-token-limit", 0, "Optional model output token limit capability")
+	fl.BoolVar(&f.thinkingSupported, "thinking-supported", false, "Optional model extended thinking capability")
+	fl.StringVar(&f.defaultTier, "default-tier", "", "Optional model default billing tier capability")
 	return cmd
+}
+
+func buildAPModelCapabilities(cmd *cobra.Command, f apCreateFlags) (*modelapi.ModelCapabilities, error) {
+	fl := cmd.Flags()
+	if !fl.Changed("input-token-limit") && !fl.Changed("output-token-limit") && !fl.Changed("thinking-supported") && !fl.Changed("default-tier") {
+		return nil, nil
+	}
+	caps := &modelapi.ModelCapabilities{}
+	if fl.Changed("input-token-limit") {
+		if f.inputTokenLimit <= 0 {
+			return nil, usageError("--input-token-limit must be positive")
+		}
+		v := f.inputTokenLimit
+		caps.InputTokenLimit = &v
+	}
+	if fl.Changed("output-token-limit") {
+		if f.outputTokenLimit <= 0 {
+			return nil, usageError("--output-token-limit must be positive")
+		}
+		v := f.outputTokenLimit
+		caps.OutputTokenLimit = &v
+	}
+	if fl.Changed("thinking-supported") {
+		v := f.thinkingSupported
+		caps.ThinkingSupported = &v
+	}
+	if fl.Changed("default-tier") {
+		caps.DefaultTier = strings.TrimSpace(f.defaultTier)
+	}
+	return caps, nil
 }
 
 func runAPCreate(cmd *cobra.Command, id string, f apCreateFlags) error {
@@ -107,6 +145,10 @@ func runAPCreate(cmd *cobra.Command, id string, f apCreateFlags) error {
 		if k != "user" && k != "agent" && k != "client" {
 			return usageError(fmt.Sprintf("--callers: %q is not a caller kind", k), "Use user, agent and/or client")
 		}
+	}
+	caps, err := buildAPModelCapabilities(cmd, f)
+	if err != nil {
+		return err
 	}
 	for _, m := range f.models {
 		name, rest, ok := strings.Cut(m, "=")
@@ -117,10 +159,17 @@ func runAPCreate(cmd *cobra.Command, id string, f apCreateFlags) error {
 		if native == "" {
 			native = name
 		}
-		spec.Models = append(spec.Models, aiplex.AccessPointModel{Name: name, SurfaceRef: surface, NativeModel: native})
+		spec.Models = append(spec.Models, aiplex.AccessPointModel{Name: name, SurfaceRef: surface, NativeModel: native, Capabilities: caps})
 	}
 	if err := applyRoutingFlags(&spec, f); err != nil {
 		return err
+	}
+	if caps != nil {
+		for i := range spec.Models {
+			if spec.Models[i].Capabilities == nil {
+				spec.Models[i].Capabilities = caps
+			}
+		}
 	}
 	for _, t := range f.tools {
 		if t = strings.TrimSpace(t); t != "" {

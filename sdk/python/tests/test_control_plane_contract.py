@@ -6,6 +6,8 @@ from urllib.parse import quote, urlsplit
 import httpx
 import pytest
 from aiplex import (
+    AccessPointModel,
+    AccessPointModelCapabilities,
     AccessPointSpec,
     AccessPolicy,
     AccessPolicyExplainRequest,
@@ -14,15 +16,26 @@ from aiplex import (
     AccessPolicyScope,
     AccessPolicyTestRequest,
     AiplexError,
+    AsyncClient,
     Budget,
     BudgetMembers,
     BudgetPreviewRequest,
     BudgetPreviewSubject,
     BudgetWindow,
     BudgetWindowSpec,
+    BulkAdjustmentItem,
+    BulkAdjustmentRequest,
+    BulkLicensedSeatsRequest,
     CapabilityList,
     Client,
+    ContractDiscount,
+    CreateTopUpRequestBody,
+    DecideTopUpRequestBody,
     EnvoyLiteRequest,
+    LicensedSeat,
+    MDMRenderRequest,
+    ProductivityReportRequest,
+    TenantSpec,
     UsageFilter,
     UsageRecord,
 )
@@ -34,10 +47,14 @@ SCHEMA = json.loads((ROOT / "schemas/control-plane/openapi.json").read_text())
 def test_all_current_access_point_budget_and_filter_fields_are_exposed():
     schemas = SCHEMA["components"]["schemas"]
     assert AccessPointSpec._keys == set(schemas["AccessPoint"]["properties"])
+    assert AccessPointModel._keys == set(schemas["AccessPoint"]["properties"]["models"]["items"]["properties"])
+    assert AccessPointModelCapabilities._keys == set(schemas["AccessPoint"]["properties"]["models"]["items"]["properties"]["capabilities"]["properties"])
     assert {v[0] for v in Budget._FIELDS.values()} == set(schemas["Budget"]["properties"])
     assert {v[0] for v in BudgetWindow._FIELDS.values()} == set(schemas["Budget"]["properties"]["window"]["properties"])
     assert {v[0] for v in BudgetMembers._FIELDS.values()} == set(schemas["Budget"]["properties"]["members"]["properties"])
     assert {v[0] for v in EnvoyLiteRequest._FIELDS.values()} == set(schemas["EnvoyLiteRequest"]["properties"])
+    assert {v[0] for v in MDMRenderRequest._FIELDS.values()} == set(schemas["MDMRenderRequest"]["properties"])
+    assert {v[0] for v in TenantSpec._FIELDS.values()} == set(schemas["TenantSpec"]["properties"])
     req = EnvoyLiteRequest(
         name="egress",
         mode="standalone",
@@ -50,6 +67,27 @@ def test_all_current_access_point_budget_and_filter_fields_are_exposed():
     query = UsageFilter(**values).to_query()
     assert set(query) == (set(schemas["UsageFilter"]["properties"]) - {"tags"}) | {"tag.experiment"}
     assert query["batch"] == "false"
+    enterprise_ops = {
+        "bulkBudgetAdjustments",
+        "getMyBudgets",
+        "getMyUsage",
+        "listMyTopUpRequests",
+        "createMyTopUpRequest",
+        "listTopUpRequests",
+        "getTopUpRequest",
+        "decideTopUpRequest",
+        "exportUsage",
+        "recordUsageProductivity",
+        "listContractDiscounts",
+        "getContractDiscount",
+        "putContractDiscount",
+        "deleteContractDiscount",
+        "listLicensedSeats",
+        "bulkPutLicensedSeats",
+        "getLicensedSeat",
+        "putLicensedSeat",
+        "deleteLicensedSeat",
+    }
     for path in SCHEMA["paths"].values():
         for operation in path.values():
             name = operation["x-aiplex-clients"].get("python")
@@ -58,6 +96,8 @@ def test_all_current_access_point_budget_and_filter_fields_are_exposed():
                 assert "Fleet" in operation["operationId"]
                 continue
             assert callable(getattr(Client, name))
+            if operation["operationId"] in enterprise_ops:
+                assert callable(getattr(AsyncClient, name))
 
 
 @pytest.mark.parametrize("name", ["budget", "budget-windows"])
@@ -347,6 +387,54 @@ def test_every_declared_operation_sends_its_manifest_method_and_path():
             "getUsageRecord": lambda: client.get_usage_record(resource_id),
             "summarizeUsage": client.usage_summary,
             "getReadiness": client.get_readiness,
+            "bulkBudgetAdjustments": lambda: client.bulk_budget_adjustments(
+                resource_id,
+                BulkAdjustmentRequest(
+                    idempotency_key="ik-1",
+                    mode="top_up",
+                    unit="usd",
+                    items=[BulkAdjustmentItem(scope_key="user:alice", amount="10.00")],
+                ),
+            ),
+            "getMyBudgets": client.my_budgets,
+            "getMyUsage": client.my_usage,
+            "listMyTopUpRequests": client.list_my_top_up_requests,
+            "createMyTopUpRequest": lambda: client.create_my_top_up_request(
+                CreateTopUpRequestBody(
+                    budget_id=resource_id,
+                    requested_amount="25.00",
+                    justification="release deadline",
+                )
+            ),
+            "listTopUpRequests": client.list_top_up_requests,
+            "getTopUpRequest": lambda: client.get_top_up_request(resource_id),
+            "decideTopUpRequest": lambda: client.decide_top_up_request(
+                resource_id, DecideTopUpRequestBody(decision="approve")
+            ),
+            "exportUsage": client.export_usage,
+            "recordUsageProductivity": lambda: client.record_usage_productivity(
+                ProductivityReportRequest(client_request_id="cr-1", tool_calls_accepted=3)
+            ),
+            "listContractDiscounts": client.list_contract_discounts,
+            "getContractDiscount": lambda: client.get_contract_discount(resource_id),
+            "putContractDiscount": lambda: client.put_contract_discount(
+                ContractDiscount(
+                    id=resource_id,
+                    effective_from="2026-01-01T00:00:00Z",
+                    discount_pct="15.0",
+                ),
+                3,
+            ),
+            "deleteContractDiscount": lambda: client.delete_contract_discount(resource_id, 3),
+            "listLicensedSeats": client.list_licensed_seats,
+            "bulkPutLicensedSeats": lambda: client.bulk_put_licensed_seats(
+                BulkLicensedSeatsRequest(seats=[LicensedSeat(principal_id="alice", active=True)])
+            ),
+            "getLicensedSeat": lambda: client.get_licensed_seat(resource_id),
+            "putLicensedSeat": lambda: client.put_licensed_seat(
+                resource_id, LicensedSeat(principal_id="alice", active=True), 3
+            ),
+            "deleteLicensedSeat": lambda: client.delete_licensed_seat(resource_id, 3),
         }
         seen = set()
         without_method = set()
@@ -380,3 +468,85 @@ def test_every_declared_operation_sends_its_manifest_method_and_path():
                 seen.add(operation["operationId"])
         assert seen == set(calls)
         assert len(without_method) == 16
+
+
+def test_async_enterprise_operations_send_manifest_methods_and_paths():
+    import asyncio
+    from aiplex import AsyncClient
+
+    enterprise_specs: list[tuple[str, str, str]] = [
+        ("bulkBudgetAdjustments", "POST", "/api/v1/budgets/{id}/adjustments:bulk"),
+        ("getMyBudgets", "GET", "/api/v1/me/budgets"),
+        ("getMyUsage", "GET", "/api/v1/me/usage"),
+        ("listMyTopUpRequests", "GET", "/api/v1/me/top-up-requests"),
+        ("createMyTopUpRequest", "POST", "/api/v1/me/top-up-requests"),
+        ("listTopUpRequests", "GET", "/api/v1/top-up-requests"),
+        ("getTopUpRequest", "GET", "/api/v1/top-up-requests/{id}"),
+        ("decideTopUpRequest", "POST", "/api/v1/top-up-requests/{id}/decide"),
+        ("exportUsage", "GET", "/api/v1/usage/export"),
+        ("recordUsageProductivity", "POST", "/api/v1/usage/productivity"),
+        ("listContractDiscounts", "GET", "/api/v1/usage/discounts"),
+        ("getContractDiscount", "GET", "/api/v1/usage/discounts/{id}"),
+        ("putContractDiscount", "PUT", "/api/v1/usage/discounts/{id}"),
+        ("deleteContractDiscount", "DELETE", "/api/v1/usage/discounts/{id}"),
+        ("listLicensedSeats", "GET", "/api/v1/usage/licensed-seats"),
+        ("bulkPutLicensedSeats", "PUT", "/api/v1/usage/licensed-seats"),
+        ("getLicensedSeat", "GET", "/api/v1/usage/licensed-seats/{id}"),
+        ("putLicensedSeat", "PUT", "/api/v1/usage/licensed-seats/{id}"),
+        ("deleteLicensedSeat", "DELETE", "/api/v1/usage/licensed-seats/{id}"),
+    ]
+
+    async def run() -> None:
+        requests: list[httpx.Request] = []
+        resource_id = "contract?probe"
+        quoted = quote(resource_id, safe="")
+
+        async def probe(request: httpx.Request) -> httpx.Response:
+            requests.append(request)
+            return httpx.Response(418, json={"code": "CONTRACT_PROBE", "message": "probe"})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(probe)) as transport:
+            client = AsyncClient("https://aiplex.invalid", "session", http_client=transport)
+            async_calls = {
+                "bulkBudgetAdjustments": lambda: client.bulk_budget_adjustments(
+                    resource_id,
+                    {"idempotency_key": "ik-1", "mode": "top_up", "unit": "usd", "items": []},
+                ),
+                "getMyBudgets": client.my_budgets,
+                "getMyUsage": client.my_usage,
+                "listMyTopUpRequests": client.list_my_top_up_requests,
+                "createMyTopUpRequest": lambda: client.create_my_top_up_request(
+                    {"budget_id": resource_id, "requested_amount": "10.00", "justification": "test"}
+                ),
+                "listTopUpRequests": client.list_top_up_requests,
+                "getTopUpRequest": lambda: client.get_top_up_request(resource_id),
+                "decideTopUpRequest": lambda: client.decide_top_up_request(
+                    resource_id, {"decision": "approve"}
+                ),
+                "exportUsage": client.export_usage,
+                "recordUsageProductivity": lambda: client.record_usage_productivity(
+                    {"client_request_id": "cr-1", "tool_calls_accepted": 1}
+                ),
+                "listContractDiscounts": client.list_contract_discounts,
+                "getContractDiscount": lambda: client.get_contract_discount(resource_id),
+                "putContractDiscount": lambda: client.put_contract_discount(
+                    {"id": resource_id, "effective_from": "2026-01-01T00:00:00Z", "discount_pct": "10"}, 3
+                ),
+                "deleteContractDiscount": lambda: client.delete_contract_discount(resource_id, 3),
+                "listLicensedSeats": client.list_licensed_seats,
+                "bulkPutLicensedSeats": lambda: client.bulk_put_licensed_seats({"seats": []}),
+                "getLicensedSeat": lambda: client.get_licensed_seat(resource_id),
+                "putLicensedSeat": lambda: client.put_licensed_seat(
+                    resource_id, {"principal_id": "alice", "active": True}, 3
+                ),
+                "deleteLicensedSeat": lambda: client.delete_licensed_seat(resource_id, 3),
+            }
+            for op_id, expected_method, tmpl_path in enterprise_specs:
+                with pytest.raises(AiplexError) as refusal:
+                    await async_calls[op_id]()
+                assert refusal.value.code == "CONTRACT_PROBE"
+                req = requests[-1]
+                assert req.method == expected_method
+                assert urlsplit(str(req.url)).path == tmpl_path.replace("{id}", quoted)
+
+    asyncio.run(run())

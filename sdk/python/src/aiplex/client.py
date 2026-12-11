@@ -14,6 +14,7 @@ from urllib.parse import urljoin, urlsplit
 
 import httpx
 
+from ._client_enterprise import _AsyncClientEnterpriseMixin, _ClientEnterpriseMixin
 from ._client_wave4 import (
     _USE_DEFAULT_TIMEOUT,
     _ClientWave4Mixin,
@@ -155,6 +156,9 @@ _VALID_GROUP_BY = frozenset(
         "batch",
         "hook_decision",
         "harness",
+        "billing_tier",
+        "workflow_loop",
+        "actor_origin",
     }
 )
 
@@ -331,6 +335,16 @@ class _ClientBase:
                 status_code=None,
             ) from None
 
+    def _decode_text_response(self, response: httpx.Response, url: str) -> str:
+        status = response.status_code
+        if status in _REDIRECT_STATUSES:
+            raise _redirect_refused(response, url)
+        if status < 200 or status >= 300:
+            raise self._parse_error(response)
+        if status == 204:
+            return ""
+        return response.text
+
     def _parse_error(self, response: httpx.Response) -> AiplexError:
         """Decode a refusal the way the Go and TypeScript SDKs do."""
         status = response.status_code
@@ -411,7 +425,7 @@ class _ClientBase:
         )
 
 
-class Client(_ClientBase, _ClientWave4Mixin):
+class Client(_ClientBase, _ClientWave4Mixin, _ClientEnterpriseMixin):
     """HTTP client for the AIPlex control-plane API."""
 
     def __init__(
@@ -524,6 +538,42 @@ class Client(_ClientBase, _ClientWave4Mixin):
             timeout=timeout,
         )
         return data
+
+    def _request_text(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: dict[str, str] | None = None,
+        headers: dict[str, str] | None = None,
+        timeout: Any = _USE_DEFAULT_TIMEOUT,
+    ) -> str:
+        url, clean_params, content, req_headers, req_timeout = self._prepare_request(
+            path,
+            params=params,
+            headers=headers,
+            timeout=timeout,
+        )
+        try:
+            response = self._client.request(
+                method=method,
+                url=url,
+                params=clean_params,
+                content=content,
+                headers=req_headers,
+                timeout=req_timeout,
+            )
+        except AiplexError:
+            raise
+        except Exception as exc:
+            cls_name = type(exc).__name__
+            raise AiplexError(
+                f"request failed: {cls_name}",
+                code="transport_error",
+                status_code=None,
+            ) from None
+
+        return self._decode_text_response(response, url)
 
     @contextlib.contextmanager
     def _open_stream(
@@ -1324,7 +1374,7 @@ class Client(_ClientBase, _ClientWave4Mixin):
         return AccessPolicyDecision.from_wire(data)
 
 
-class AsyncClient(_ClientBase):
+class AsyncClient(_ClientBase, _AsyncClientEnterpriseMixin):
     """Asynchronous HTTP client for the AIPlex control-plane API."""
 
     def __init__(
@@ -1435,6 +1485,42 @@ class AsyncClient(_ClientBase):
             timeout=timeout,
         )
         return data
+
+    async def _request_text(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: dict[str, str] | None = None,
+        headers: dict[str, str] | None = None,
+        timeout: Any = _USE_DEFAULT_TIMEOUT,
+    ) -> str:
+        url, clean_params, content, req_headers, req_timeout = self._prepare_request(
+            path,
+            params=params,
+            headers=headers,
+            timeout=timeout,
+        )
+        try:
+            response = await self._client.request(
+                method=method,
+                url=url,
+                params=clean_params,
+                content=content,
+                headers=req_headers,
+                timeout=req_timeout,
+            )
+        except AiplexError:
+            raise
+        except Exception as exc:
+            cls_name = type(exc).__name__
+            raise AiplexError(
+                f"request failed: {cls_name}",
+                code="transport_error",
+                status_code=None,
+            ) from None
+
+        return self._decode_text_response(response, url)
 
     async def whoami(self) -> Whoami:
         """Return the authenticated caller's identity, roles, and scopes."""

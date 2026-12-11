@@ -15,9 +15,9 @@ import AccessPointStrip from '../components/AccessPointStrip'
 import SubjectDetailPanel from '../components/SubjectDetailPanel'
 import SubjectsPanel from '../components/SubjectsPanel'
 import { UsageTruncationNotice } from '../components/UsageTruncationNotice'
-import { LinkButton, Loading, Notice, Page, PageHeader, Section, Stat, StatusBadge, Tabs, TextLink, TimeRangeField } from '../components/ui'
+import { Button, EmptyState, LinkButton, Loading, Notice, Page, PageHeader, Panel, Section, Stat, StatusBadge, Table, Tabs, Td, TextLink, Th, TimeRangeField } from '../components/ui'
 import { useAccess } from '../hooks/useAccess'
-import { UNKNOWN, countNoun, formatCount, presetSince, sumKnownCounts, usageSummary } from '../api/usage'
+import { UNKNOWN, countNoun, formatCount, formatTotal, presetSince, sumCounts, sumKnownCounts, usageSummary, type SummaryGroup } from '../api/usage'
 import Home from './Home'
 
 /** The ranges the subjects endpoint accepts: a subset of TIME_PRESETS. The control stays in the header, so a filter panel does not push the summary down. */
@@ -26,16 +26,221 @@ const SINCE_PRESETS = ['24h', '7d', '30d'] as const satisfies readonly SincePres
 const TAB_LABEL: Record<SubjectKind, string> = { agent: 'Agents', user: 'Users', client: 'Clients' }
 const TABS = SUBJECT_KINDS.map((k) => ({ id: k, label: TAB_LABEL[k] }))
 
-/** Landing page: callers, access points, quota coverage and recorded usage for operators; the reduced Home for everyone else. */
+function sumUsdStrings(values: readonly (string | undefined)[]): string | null {
+  const valid = values.filter((v): v is string => typeof v === 'string' && /^-?\d+(?:\.\d+)?$/.test(v.trim()))
+  if (valid.length === 0) return null
+  const scale = valid.reduce((m, v) => {
+    const dot = v.indexOf('.')
+    return dot === -1 ? m : Math.max(m, v.length - dot - 1)
+  }, 0)
+  let total = 0n
+  for (const v of valid) {
+    const neg = v.startsWith('-')
+    const [w, f = ''] = (neg ? v.slice(1) : v).split('.')
+    const scaled = BigInt(w + f.padEnd(scale, '0'))
+    total += neg ? -scaled : scaled
+  }
+  if (scale === 0) return total.toString()
+  const neg = total < 0n
+  const digits = (neg ? -total : total).toString().padStart(scale + 1, '0')
+  const cut = digits.length - scale
+  return `${neg ? '-' : ''}${digits.slice(0, cut)}.${digits.slice(cut)}`
+}
+
+function tierText(v: string | undefined): string {
+  if (v === 'included_pool') return '1P included pool'
+  if (v === '1p_payg') return '1P PAYG'
+  if (v === '3p_payg') return '3P PAYG'
+  return v || UNKNOWN
+}
+
+function loopText(v: string | undefined): string {
+  if (v === 'inner_loop') return 'Inner loop'
+  if (v === 'outer_loop') return 'Outer loop'
+  return v || UNKNOWN
+}
+
+function originText(v: string | undefined): string {
+  if (v === 'human') return 'Human'
+  if (v === 'agent') return 'Agent'
+  return v || UNKNOWN
+}
+
+function FinOpsGroupPanel({
+  title,
+  caption,
+  groups,
+  keyReader,
+}: {
+  title: string
+  caption: string
+  groups: SummaryGroup[]
+  keyReader: (g: SummaryGroup) => string
+}) {
+  return (
+    <Section level={3} title={title}>
+      {groups.length === 0 ? (
+        <EmptyState>No usage recorded in this window.</EmptyState>
+      ) : (
+        <Table caption={caption}>
+          <thead>
+            <tr>
+              <Th>Dimension</Th>
+              <Th align="right">Requests</Th>
+              <Th align="right">Ledger cost</Th>
+              <Th align="right">Gross / net USD</Th>
+            </tr>
+          </thead>
+          <tbody>
+            {groups.map((g, i) => (
+              <tr key={i}>
+                <Td>{keyReader(g)}</Td>
+                <Td numeric mono>{formatCount(g.requests)}</Td>
+                <Td numeric mono>{g.cost.length > 0 ? g.cost.map(formatTotal).join(', ') : UNKNOWN}</Td>
+                <Td numeric mono>
+                  {g.gross_cost_usd || g.net_cost_usd
+                    ? `${g.gross_cost_usd ? `USD ${g.gross_cost_usd}` : UNKNOWN} / ${g.net_cost_usd ? `USD ${g.net_cost_usd}` : UNKNOWN}`
+                    : UNKNOWN}
+                </Td>
+              </tr>
+            ))}
+          </tbody>
+        </Table>
+      )}
+    </Section>
+  )
+}
+
+/** Landing page: callers, access points, quota coverage and recorded usage for operators; FinOps summary for finops_viewer; the reduced Home for everyone else. */
 export default function Overview() {
   const access = useAccess()
-  return access.isOperator ? <OperatorOverview /> : <Home />
+  if (access.isOperator) return <OperatorOverview />
+  if (access.isFinOpsViewer) return <FinOpsOverview />
+  return <Home />
+}
+
+function FinOpsOverview() {
+  const [since, setSince] = useState<SincePreset>('24h')
+  const sinceIso = presetSince(since)
+  const totalsQuery = useQuery({
+    queryKey: ['finops-overview-totals', since],
+    queryFn: () => usageSummary({ since: sinceIso }, []),
+    retry: false,
+  })
+  const tierQuery = useQuery({
+    queryKey: ['finops-overview-tier', since],
+    queryFn: () => usageSummary({ since: sinceIso }, ['billing_tier']),
+    retry: false,
+  })
+  const loopQuery = useQuery({
+    queryKey: ['finops-overview-loop', since],
+    queryFn: () => usageSummary({ since: sinceIso }, ['workflow_loop']),
+    retry: false,
+  })
+  const originQuery = useQuery({
+    queryKey: ['finops-overview-origin', since],
+    queryFn: () => usageSummary({ since: sinceIso }, ['actor_origin']),
+    retry: false,
+  })
+
+  const groups = totalsQuery.data?.groups ?? []
+  const requests = sumKnownCounts(groups.map((g) => g.requests))
+  const grossUsd = sumUsdStrings(groups.map((g) => g.gross_cost_usd))
+  const netUsd = sumUsdStrings(groups.map((g) => g.net_cost_usd))
+  const hasProd = groups.some((g) => g.productivity !== undefined)
+  const accepted = sumCounts(groups.map((g) => g.productivity?.tool_calls_accepted))
+  const prEvents = sumCounts(groups.map((g) => g.productivity?.pr_correlated_events))
+
+  return (
+    <Page>
+      <PageHeader
+        title="Overview"
+        description="Masked tenant FinOps usage overview: billing tiers, inner vs outer loops, human vs agent traffic, and contracted spend."
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            <TimeRangeField className="w-40" value={since} onChange={(v) => setSince(v as SincePreset)} presets={SINCE_PRESETS} />
+            <LinkButton to="/usage" variant="primary">Open FinOps usage & export</LinkButton>
+            <LinkButton to="/me">My quotas</LinkButton>
+          </div>
+        }
+      />
+
+      <section aria-label="FinOps summary" className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <Stat
+          label={`Requests (${since})`}
+          value={totalsQuery.isPending ? '—' : totalsQuery.isError || !requests.known ? UNKNOWN : formatCount(requests.total.toString())}
+        />
+        <Stat
+          label="Gross cost (USD)"
+          value={totalsQuery.isPending ? '—' : grossUsd !== null ? `USD ${grossUsd}` : UNKNOWN}
+        />
+        <Stat
+          label="Net contracted cost (USD)"
+          value={totalsQuery.isPending ? '—' : netUsd !== null ? `USD ${netUsd}` : UNKNOWN}
+        />
+        <Stat
+          label="Productivity"
+          value={totalsQuery.isPending ? '—' : hasProd ? `${formatCount(accepted.toString())} accepted` : '—'}
+          detail={hasProd ? `${formatCount(prEvents.toString())} PR events` : 'No productivity events recorded'}
+        />
+      </section>
+
+      {totalsQuery.isSuccess && (
+        <UsageTruncationNotice
+          truncated={totalsQuery.data.truncated}
+          recordsScanned={totalsQuery.data.records_scanned}
+          completeness={totalsQuery.data.completeness}
+          excludedCorrelatedReported={totalsQuery.data.excluded_correlated_reported}
+          notes={totalsQuery.data.notes}
+          subject="Usage"
+        />
+      )}
+
+      {totalsQuery.isError && (
+        <Notice tone="denied" role="alert">Could not load FinOps summary: {describeApiError(totalsQuery.error).summary}</Notice>
+      )}
+
+      <div className="grid gap-6 lg:grid-cols-3">
+        <Panel>
+          {tierQuery.isPending ? <Loading label="Loading billing tiers" /> : tierQuery.isError ? <Notice tone="denied">{describeApiError(tierQuery.error).summary}</Notice> : (
+            <FinOpsGroupPanel
+              title="Billing tier spend"
+              caption="Spend by billing tier"
+              groups={tierQuery.data?.groups ?? []}
+              keyReader={(g) => tierText(g.key.billing_tier)}
+            />
+          )}
+        </Panel>
+        <Panel>
+          {loopQuery.isPending ? <Loading label="Loading workflow loops" /> : loopQuery.isError ? <Notice tone="denied">{describeApiError(loopQuery.error).summary}</Notice> : (
+            <FinOpsGroupPanel
+              title="Workflow loops"
+              caption="Spend by workflow loop"
+              groups={loopQuery.data?.groups ?? []}
+              keyReader={(g) => loopText(g.key.workflow_loop)}
+            />
+          )}
+        </Panel>
+        <Panel>
+          {originQuery.isPending ? <Loading label="Loading actor origins" /> : originQuery.isError ? <Notice tone="denied">{describeApiError(originQuery.error).summary}</Notice> : (
+            <FinOpsGroupPanel
+              title="Human vs agent"
+              caption="Spend by actor origin"
+              groups={originQuery.data?.groups ?? []}
+              keyReader={(g) => originText(g.key.actor_origin)}
+            />
+          )}
+        </Panel>
+      </div>
+    </Page>
+  )
 }
 
 function OperatorOverview() {
   const access = useAccess()
   const [chosen, setChosen] = useState<SubjectKind | null>(null)
   const [since, setSince] = useState<SincePreset>('24h')
+  const [showFinOps, setShowFinOps] = useState(false)
 
   // Open on the first tab that has rows (Users, Agents, Clients). The queries
   // share their cache keys with SubjectsPanel, so the chosen tab renders from
@@ -84,6 +289,26 @@ function OperatorOverview() {
     queryFn: () => usageSummary({ since: presetSince(since) }, []),
     retry: false,
   })
+
+  const finopsTierQuery = useQuery({
+    queryKey: ['overview-finops-tier', since],
+    queryFn: () => usageSummary({ since: presetSince(since) }, ['billing_tier']),
+    enabled: showFinOps,
+    retry: false,
+  })
+  const finopsLoopQuery = useQuery({
+    queryKey: ['overview-finops-loop', since],
+    queryFn: () => usageSummary({ since: presetSince(since) }, ['workflow_loop']),
+    enabled: showFinOps,
+    retry: false,
+  })
+  const finopsOriginQuery = useQuery({
+    queryKey: ['overview-finops-origin', since],
+    queryFn: () => usageSummary({ since: presetSince(since) }, ['actor_origin']),
+    enabled: showFinOps,
+    retry: false,
+  })
+
   const groups = summary.data?.groups ?? []
   const probesReady = probes.every((p) => !p.isLoading)
   const listsPaged = probes.some((p) => !!p.data?.next_cursor)
@@ -94,6 +319,13 @@ function OperatorOverview() {
   const totalErrors = sumKnownCounts(groups.map((g) => g.errors))
   const unpricedRecords = sumKnownCounts(groups.map((g) => g.unknown_cost_records))
   const usageError = summary.isError ? describeApiError(summary.error).summary : null
+
+  const hasContractedCost = groups.some((g) => g.gross_cost_usd !== undefined || g.net_cost_usd !== undefined)
+  const grossTotal = sumUsdStrings(groups.map((g) => g.gross_cost_usd))
+  const netTotal = sumUsdStrings(groups.map((g) => g.net_cost_usd))
+  const hasProd = groups.some((g) => g.productivity !== undefined)
+  const prodAccepted = sumCounts(groups.map((g) => g.productivity?.tool_calls_accepted))
+  const prodPr = sumCounts(groups.map((g) => g.productivity?.pr_correlated_events))
 
   const apRows = apOverviewQuery.data ?? []
   const uncoveredAPs = apRows.filter((r) => r.quota_coverage?.state === 'uncovered')
@@ -164,6 +396,27 @@ function OperatorOverview() {
         />
       </section>
 
+      {summary.isSuccess && (hasContractedCost || hasProd) && (
+        <section aria-label="FinOps summary" className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {hasContractedCost && (
+            <Stat
+              label="Contracted cost (USD)"
+              lines={[
+                `Gross: ${grossTotal !== null ? `USD ${grossTotal}` : UNKNOWN}`,
+                `Net: ${netTotal !== null ? `USD ${netTotal}` : UNKNOWN}`,
+              ]}
+            />
+          )}
+          {hasProd && (
+            <Stat
+              label="Productivity"
+              value={`${formatCount(prodAccepted.toString())} accepted`}
+              detail={`${formatCount(prodPr.toString())} PR events`}
+            />
+          )}
+        </section>
+      )}
+
       {summary.isSuccess && (
         <UsageTruncationNotice
           truncated={summary.data.truncated}
@@ -185,6 +438,39 @@ function OperatorOverview() {
           ))}
         </section>
       )}
+
+      <Section
+        title="FinOps breakdown"
+        description="View 1P included pool vs PAYG, inner vs outer loop, and human vs agent traffic."
+        actions={
+          <>
+            <Button size="sm" onClick={() => setShowFinOps((v) => !v)}>
+              {showFinOps ? 'Hide FinOps breakdown' : 'Show FinOps breakdown'}
+            </Button>
+            <LinkButton size="sm" to="/usage">Open FinOps usage & export</LinkButton>
+          </>
+        }
+      >
+        {showFinOps && (
+          <div className="grid gap-4 lg:grid-cols-3">
+            <Panel>
+              {finopsTierQuery.isPending ? <Loading label="Loading billing tiers" /> : (
+                <FinOpsGroupPanel title="Billing tier spend" caption="Billing tiers" groups={finopsTierQuery.data?.groups ?? []} keyReader={(g) => tierText(g.key.billing_tier)} />
+              )}
+            </Panel>
+            <Panel>
+              {finopsLoopQuery.isPending ? <Loading label="Loading workflow loops" /> : (
+                <FinOpsGroupPanel title="Workflow loops" caption="Workflow loops" groups={finopsLoopQuery.data?.groups ?? []} keyReader={(g) => loopText(g.key.workflow_loop)} />
+              )}
+            </Panel>
+            <Panel>
+              {finopsOriginQuery.isPending ? <Loading label="Loading actor origins" /> : (
+                <FinOpsGroupPanel title="Human vs agent" caption="Actor origins" groups={finopsOriginQuery.data?.groups ?? []} keyReader={(g) => originText(g.key.actor_origin)} />
+              )}
+            </Panel>
+          </div>
+        )}
+      </Section>
 
       {tenantsQuery.data && tenantsQuery.data.tenants.length > 1 && (
         <Section

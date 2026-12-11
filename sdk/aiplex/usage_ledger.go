@@ -70,8 +70,12 @@ type UsageFilter struct {
 	// Batch, when non-nil, selects batch (true) or non-batch (false) records.
 	Batch *bool
 	// Harness selects reported records from one harness (claude-code, codex,
-	// gemini-cli). Tags selects records carrying every key/value pair.
+	// gemini-cli). BillingTier, WorkflowLoop, and ActorOrigin select FinOps
+	// dimensions when set. Tags selects records carrying every key/value pair.
 	Harness      string
+	BillingTier  string
+	WorkflowLoop string
+	ActorOrigin  string
 	Tags         map[string]string
 	Since, Until time.Time
 }
@@ -85,7 +89,8 @@ func (f UsageFilter) values() url.Values {
 		"caller_kind": f.CallerKind, "budget_id": f.BudgetID, "status": f.Status, "source": f.Source,
 		"error_class": f.ErrorClass, "policy_id": f.PolicyID, "policy_rule": f.PolicyRule,
 		"usage_bound": f.UsageBound, "harness": f.Harness, "hook_decision": f.HookDecision,
-		"cost_basis": f.CostBasis, "request_id": f.RequestID, "parent_request_id": f.ParentRequestID,
+		"cost_basis": f.CostBasis, "billing_tier": f.BillingTier, "workflow_loop": f.WorkflowLoop, "actor_origin": f.ActorOrigin,
+		"request_id": f.RequestID, "parent_request_id": f.ParentRequestID,
 		"client_request_id": f.ClientRequestID, "trace_id": f.TraceID,
 	} {
 		if value != "" {
@@ -145,6 +150,9 @@ var usageGroupAliases = map[string]string{
 	"hook": "hook_decision", "hooks": "hook_decision", "hook-decision": "hook_decision",
 	"budget": "budget", "budgets": "budget",
 	"caller-kind": "caller_kind", "caller_kind": "caller_kind", "callerkind": "caller_kind",
+	"billing-tier": "billing_tier", "billingtier": "billing_tier",
+	"workflow-loop": "workflow_loop", "workflowloop": "workflow_loop",
+	"actor-origin": "actor_origin", "actororigin": "actor_origin",
 }
 
 // NormalizeUsageGroupBy maps friendly aliases (model, agent, user, client,

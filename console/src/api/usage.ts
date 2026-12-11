@@ -68,6 +68,42 @@ export interface UsageCost {
   backfilled_at?: string
 }
 
+export interface UsageProductivity {
+  tool_calls_accepted?: Count | null
+  tool_calls_modified?: Count | null
+  tool_calls_rejected?: Count | null
+  pr_correlation_id?: string
+  pr_state?: string
+}
+
+export interface SummaryProductivity {
+  tool_calls_accepted: Count
+  tool_calls_modified: Count
+  tool_calls_rejected: Count
+  pr_correlated_events: Count
+  tool_acceptance_rate?: number | null
+}
+
+export interface ContractDiscount {
+  id: string
+  display_name?: string
+  provider?: string
+  surface_id?: string
+  model_prefix?: string
+  effective_from: string
+  effective_to?: string
+  discount_pct: string
+  priority?: number
+}
+
+export interface ContractDiscountRecord {
+  id: string
+  tenant_id?: string
+  kind?: string
+  revision?: number
+  spec: ContractDiscount
+}
+
 interface UsageRecordView {
   id: string
   tenant_id: string
@@ -115,7 +151,16 @@ interface UsageRecordView {
   status: Status
   http_status?: number
   error_class?: string
-  source: 'managed' | 'reported'
+  source: 'managed' | 'reported' | 'egress_callout' | (string & {})
+  /** FinOps attribution dimensions and contracted cost breakdown. */
+  billing_tier?: string
+  workflow_loop?: string
+  actor_origin?: string
+  gross_cost_usd?: string
+  net_cost_usd?: string
+  discount_id?: string
+  discount_pct?: string
+  productivity?: UsageProductivity | null
   /** Provider rate-limit observation; shape is provider-defined, so it is shown as received. */
   provider_limits?: Record<string, unknown>
   /** True for an exchange that belongs to a provider batch job (its creation, or the results fetch that settled it). Omitted when false. */
@@ -146,9 +191,14 @@ export interface UsageHooks {
 export interface UsagePage { records: UsageRecord[]; next_cursor?: string; scanned?: number }
 
 /** Accept the existing form's string boolean and the generated wire boolean. */
-export type UsageFilter = Omit<UsageFilterWire, 'batch'> & { batch?: string | boolean }
+export type UsageFilter = Omit<UsageFilterWire, 'batch'> & {
+  batch?: string | boolean
+  billing_tier?: string
+  workflow_loop?: string
+  actor_origin?: string
+}
 
-export const GROUP_FIELDS = ['plane', 'provider', 'resource_id', 'operation', 'model_id', 'tool_name', 'skill', 'resource_digest', 'budget', 'actor_id', 'principal_id', 'client_id', 'access_point_id', 'caller_kind', 'status', 'source', 'error_class', 'policy_id', 'policy_rule', 'usage_bound', 'batch', 'hook_decision', 'harness'] as const
+export const GROUP_FIELDS = ['plane', 'provider', 'resource_id', 'operation', 'model_id', 'tool_name', 'skill', 'resource_digest', 'budget', 'actor_id', 'principal_id', 'client_id', 'access_point_id', 'caller_kind', 'status', 'source', 'error_class', 'policy_id', 'policy_rule', 'usage_bound', 'batch', 'hook_decision', 'harness', 'billing_tier', 'workflow_loop', 'actor_origin'] as const
 /** A record field, or a record tag written tag:<key>. */
 export type GroupField = (typeof GROUP_FIELDS)[number] | `tag:${string}`
 export type Bucket = '' | 'hour' | 'day'
@@ -175,6 +225,19 @@ export interface SummaryGroup {
   unknown_cost_records: Count
   /** Records served from the response cache (cost basis "cached"); not unknown cost. */
   cached_response_records?: Count
+  /** FinOps aggregated gross/net USD cost strings & productivity metrics. */
+  gross_cost_usd?: string
+  net_cost_usd?: string
+  unknown_gross_cost_records?: Count
+  unknown_net_cost_records?: Count
+  distinct_principals?: number
+  distinct_workforce_users?: number
+  distinct_actors?: number
+  distinct_groups?: number | null
+  success_rate?: number | null
+  p50_latency_ms?: Count | null
+  p95_latency_ms?: Count | null
+  productivity?: SummaryProductivity
   /** Sums of modality token splits (subsets of the token totals). A split missing here was reported by no record. */
   modality_tokens?: Partial<Record<ModalityCounter, Count>>
   /** Sums of non-token units, and how many records reported each. A unit missing here was reported by no record: unknown, not zero. */
@@ -276,6 +339,51 @@ export const usageSummary = (filter: UsageFilter, groupBy: readonly GroupField[]
   if (options.feedback) params.set('feedback', 'true')
   return usageRequest<UsageSummary>(`/summary?${params}`)
 }
+
+export interface UsageExportOptions {
+  format?: 'csv' | 'jsonl'
+  group?: string
+  group_by?: readonly GroupField[]
+  bucket?: Bucket
+  merge_sources?: boolean
+  include_zero_usage_seats?: boolean
+}
+
+export interface UsageExportResult {
+  format: 'csv' | 'jsonl'
+  data: string
+  status: string | null
+  zeroUsageSeats: string | null
+}
+
+export function buildUsageExportPath(filter: UsageFilter, options: UsageExportOptions = {}): string {
+  const params = filterParams(filter)
+  const format = options.format ?? 'csv'
+  params.set('format', format)
+  if (options.group?.trim()) params.set('group', options.group.trim())
+  if (options.group_by?.length) params.set('group_by', options.group_by.join(','))
+  if (options.bucket) params.set('bucket', options.bucket)
+  if (options.merge_sources) params.set('merge_sources', 'true')
+  if (options.include_zero_usage_seats) params.set('include_zero_usage_seats', 'true')
+  return `${base}/export?${params}`
+}
+
+export async function exportUsageCSV(filter: UsageFilter, options: UsageExportOptions = {}): Promise<UsageExportResult> {
+  const format = options.format ?? 'csv'
+  const path = buildUsageExportPath(filter, options)
+  return authenticatedRequest<UsageExportResult>(path, undefined, async (response) => ({
+    format,
+    data: await response.text(),
+    status: response.headers.get('X-Aiplex-Export-Status'),
+    zeroUsageSeats: response.headers.get('X-Aiplex-Zero-Usage-Seats'),
+  }))
+}
+
+export const listDiscounts = async (): Promise<ContractDiscountRecord[]> => {
+  const rows = await usageRequest<ContractDiscountRecord[] | null>('/discounts/')
+  return Array.isArray(rows) ? rows : []
+}
+
 export const listPrices = () => usageRequest<PriceResource[]>('/prices/')
 export const getPrice = (id: string) => usageRequest<PriceResource>(`/prices/${encodeResourceId(id)}`)
 /** Revision 0 creates; any other value must be the current revision. */

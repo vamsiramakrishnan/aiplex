@@ -328,6 +328,37 @@ import {
   type UpdateMemorySharesRequest,
   type WorkspaceAttestation,
 } from "./trust.js";
+import {
+  parseBulkAdjustmentResponse,
+  parseBulkLicensedSeatsResponse,
+  parseContractDiscountList,
+  parseContractDiscountRecord,
+  parseLicensedSeatList,
+  parseLicensedSeatRecord,
+  parseMeBudgetsResponse,
+  parseMeUsageResponse,
+  parseTopUpRequest,
+  parseTopUpRequestList,
+  type BulkAdjustmentRequest,
+  type BulkAdjustmentResponse,
+  type BulkLicensedSeatsRequest,
+  type BulkLicensedSeatsResponse,
+  type ContractDiscount,
+  type ContractDiscountRecord,
+  type CreateTopUpRequestBody,
+  type DecideTopUpRequestBody,
+  type LicensedSeat,
+  type LicensedSeatListOptions,
+  type LicensedSeatRecord,
+  type MeBudgetsResponse,
+  type MeUsageResponse,
+  type MyUsageOptions,
+  type ProductivityReportRequest,
+  type TopUpRequest,
+  type TopUpRequestList,
+  type TopUpRequestListOptions,
+  type UsageExportOptions,
+} from "./enterprise.js";
 
 const USER_AGENT = "aiplex-sdk-ts/0.1.0";
 
@@ -359,6 +390,9 @@ const VALID_GROUP_BY = new Set<string>([
   "batch",
   "hook_decision",
   "harness",
+  "billing_tier",
+  "workflow_loop",
+  "actor_origin",
 ]);
 
 const TAG_GROUP = /^tag:[a-z][a-z0-9_.-]{0,31}$/;
@@ -405,6 +439,12 @@ export interface UsageFilter {
   hookDecision?: string;
   /** settled, estimated, reported, cached or unknown. */
   costBasis?: string;
+  billingTier?: string;
+  billing_tier?: string;
+  workflowLoop?: string;
+  workflow_loop?: string;
+  actorOrigin?: string;
+  actor_origin?: string;
   /**
    * The record of one call, by exact match: AIPlex's request id (the
    * X-Aiplex-Request-Id response header), the caller's X-Client-Request-Id and
@@ -477,6 +517,44 @@ function validateSubjectKind(kind: string): void {
   }
 }
 
+const VALID_EXPORT_FORMATS = new Set<string>(["csv", "jsonl"]);
+
+function pickAlias<T>(a: T | undefined, b: T | undefined, name: string): T | undefined {
+  if (a !== undefined && b !== undefined && a !== b) {
+    throw new TypeError(`${name}: conflicting camelCase and snake_case values`);
+  }
+  return a !== undefined ? a : b;
+}
+
+function normalizeExportGroupList(
+  value: string | readonly string[] | undefined,
+  field: string,
+): string[] | undefined {
+  if (value === undefined) return undefined;
+  const rawList: readonly unknown[] = typeof value === "string" ? value.split(",") : value;
+  if (!Array.isArray(rawList)) {
+    throw new TypeError(`${field} must be a string or array of strings`);
+  }
+  const cleaned: string[] = [];
+  const seen = new Set<string>();
+  for (const rawEntry of rawList) {
+    if (typeof rawEntry !== "string") {
+      throw new TypeError(`${field} entries must be strings`);
+    }
+    const entry = rawEntry.trim();
+    if (entry === "") continue;
+    if (!VALID_GROUP_BY.has(entry) && !TAG_GROUP.test(entry)) {
+      throw new TypeError(`invalid ${field} field: ${entry}`);
+    }
+    if (seen.has(entry)) {
+      throw new TypeError(`duplicate ${field} field: ${entry}`);
+    }
+    seen.add(entry);
+    cleaned.push(entry);
+  }
+  return cleaned;
+}
+
 function applyUsageFilter(
   params: URLSearchParams,
   filter: UsageFilter | undefined,
@@ -509,6 +587,9 @@ function applyUsageFilter(
     ["harness", filter.harness],
     ["hook_decision", filter.hookDecision],
     ["cost_basis", filter.costBasis],
+    ["billing_tier", pickAlias(filter.billingTier, filter.billing_tier, "billingTier")],
+    ["workflow_loop", pickAlias(filter.workflowLoop, filter.workflow_loop, "workflowLoop")],
+    ["actor_origin", pickAlias(filter.actorOrigin, filter.actor_origin, "actorOrigin")],
     ["request_id", filter.requestId],
     ["client_request_id", filter.clientRequestId],
     ["trace_id", filter.traceId],
@@ -3683,5 +3764,329 @@ export class AiplexClient {
     return parseWorkspaceAttestation(
       await this.#request("GET", `/api/v1/attestations/${encodeResourceId(id)}`),
     );
+  }
+
+  // ---------------------------------------------------------------- Enterprise FinOps & Self-Service
+
+  public async bulkBudgetAdjustments(
+    budgetId: string,
+    req: BulkAdjustmentRequest,
+  ): Promise<BulkAdjustmentResponse> {
+    validateId(budgetId, "budgetId");
+    if (!req || typeof req !== "object" || Array.isArray(req)) {
+      throw new TypeError("req must be a BulkAdjustmentRequest object");
+    }
+    return parseBulkAdjustmentResponse(
+      await this.#request(
+        "POST",
+        `/api/v1/budgets/${encodeResourceId(budgetId)}/adjustments:bulk`,
+        { body: req },
+      ),
+    );
+  }
+
+  public async getMyBudgets(): Promise<MeBudgetsResponse> {
+    return parseMeBudgetsResponse(await this.#request("GET", "/api/v1/me/budgets"));
+  }
+
+  public async getMyUsage(options?: MyUsageOptions): Promise<MeUsageResponse> {
+    if (options?.bucket !== undefined && !VALID_BUCKETS.has(options.bucket)) {
+      throw new TypeError("bucket must be 'hour' or 'day'");
+    }
+    const mergeSources = pickAlias(options?.mergeSources, options?.merge_sources, "mergeSources");
+    if (mergeSources !== undefined && typeof mergeSources !== "boolean") {
+      throw new TypeError("mergeSources must be a boolean");
+    }
+    return parseMeUsageResponse(
+      await this.#request("GET", "/api/v1/me/usage", {
+        query: queryParams({
+          principal_id: pickAlias(options?.principalId, options?.principal_id, "principalId"),
+          since: options?.since,
+          until: options?.until,
+          bucket: options?.bucket,
+          model_id: pickAlias(options?.modelId, options?.model_id, "modelId"),
+          provider: options?.provider,
+          billing_tier: pickAlias(options?.billingTier, options?.billing_tier, "billingTier"),
+          workflow_loop: pickAlias(options?.workflowLoop, options?.workflow_loop, "workflowLoop"),
+          source: options?.source,
+          merge_sources: mergeSources,
+        }),
+      }),
+    );
+  }
+
+  public async listMyTopUpRequests(
+    options?: TopUpRequestListOptions,
+  ): Promise<TopUpRequestList> {
+    validateLimit(options?.limit);
+    return parseTopUpRequestList(
+      await this.#request("GET", "/api/v1/me/top-up-requests", {
+        query: queryParams({
+          principal_id: pickAlias(options?.principalId, options?.principal_id, "principalId"),
+          status: options?.status,
+          budget_id: pickAlias(options?.budgetId, options?.budget_id, "budgetId"),
+          limit: options?.limit,
+        }),
+      }),
+    );
+  }
+
+  public async createMyTopUpRequest(req: CreateTopUpRequestBody): Promise<TopUpRequest> {
+    if (!req || typeof req !== "object" || Array.isArray(req)) {
+      throw new TypeError("req must be a CreateTopUpRequestBody object");
+    }
+    return parseTopUpRequest(
+      await this.#request("POST", "/api/v1/me/top-up-requests", { body: req }),
+    );
+  }
+
+  public async listTopUpRequests(
+    options?: TopUpRequestListOptions,
+  ): Promise<TopUpRequestList> {
+    validateLimit(options?.limit);
+    return parseTopUpRequestList(
+      await this.#request("GET", "/api/v1/top-up-requests", {
+        query: queryParams({
+          status: options?.status,
+          principal_id: pickAlias(options?.principalId, options?.principal_id, "principalId"),
+          budget_id: pickAlias(options?.budgetId, options?.budget_id, "budgetId"),
+          limit: options?.limit,
+        }),
+      }),
+    );
+  }
+
+  public async getTopUpRequest(id: string): Promise<TopUpRequest> {
+    validateId(id, "id");
+    return parseTopUpRequest(
+      await this.#request("GET", `/api/v1/top-up-requests/${encodeResourceId(id)}`),
+    );
+  }
+
+  public async decideTopUpRequest(
+    id: string,
+    req: DecideTopUpRequestBody,
+  ): Promise<TopUpRequest> {
+    validateId(id, "id");
+    if (!req || typeof req !== "object" || Array.isArray(req)) {
+      throw new TypeError("req must be a DecideTopUpRequestBody object");
+    }
+    return parseTopUpRequest(
+      await this.#request("POST", `/api/v1/top-up-requests/${encodeResourceId(id)}/decide`, {
+        body: req,
+      }),
+    );
+  }
+
+  public async exportUsage(
+    filter?: UsageFilter,
+    options?: UsageExportOptions,
+  ): Promise<string> {
+    const query = new URLSearchParams();
+    applyUsageFilter(query, filter);
+    if (options?.tags !== undefined) {
+      for (const [key, value] of queryParams({ tags: options.tags })) {
+        query.set(key, value);
+      }
+    }
+    if (options?.format !== undefined) {
+      if (typeof options.format !== "string" || !VALID_EXPORT_FORMATS.has(options.format)) {
+        throw new TypeError("format must be 'csv' or 'jsonl'");
+      }
+      query.set("format", options.format);
+    }
+    if (options?.group !== undefined && options.group !== "") {
+      if (typeof options.group !== "string") {
+        throw new TypeError("group must be a string");
+      }
+      query.set("group", options.group);
+    }
+    const camelGroupBy = normalizeExportGroupList(options?.groupBy, "groupBy");
+    const snakeGroupBy = normalizeExportGroupList(options?.group_by, "group_by");
+    if (
+      camelGroupBy !== undefined &&
+      snakeGroupBy !== undefined &&
+      (camelGroupBy.length !== snakeGroupBy.length ||
+        camelGroupBy.some((entry, idx) => entry !== snakeGroupBy[idx]))
+    ) {
+      throw new TypeError("conflicting groupBy and group_by values");
+    }
+    const groupByList = camelGroupBy ?? snakeGroupBy;
+    const byList = normalizeExportGroupList(options?.by, "by");
+    if (
+      groupByList !== undefined &&
+      byList !== undefined &&
+      (groupByList.length !== byList.length ||
+        groupByList.some((entry, idx) => entry !== byList[idx]))
+    ) {
+      throw new TypeError("conflicting groupBy and by values");
+    }
+    if (groupByList !== undefined && groupByList.length > 0) {
+      query.set("group_by", groupByList.join(","));
+    }
+    if (byList !== undefined && byList.length > 0) {
+      query.set("by", byList.join(","));
+    }
+    if (options?.bucket !== undefined) {
+      if (!VALID_BUCKETS.has(options.bucket)) {
+        throw new TypeError("bucket must be 'hour' or 'day'");
+      }
+      query.set("bucket", options.bucket);
+    }
+    const mergeSources = pickAlias(options?.mergeSources, options?.merge_sources, "mergeSources");
+    if (mergeSources !== undefined) {
+      if (typeof mergeSources !== "boolean") {
+        throw new TypeError("mergeSources must be a boolean");
+      }
+      query.set("merge_sources", String(mergeSources));
+    }
+    const includeZeroUsageSeats = pickAlias(
+      options?.includeZeroUsageSeats,
+      options?.include_zero_usage_seats,
+      "includeZeroUsageSeats",
+    );
+    if (includeZeroUsageSeats !== undefined) {
+      if (typeof includeZeroUsageSeats !== "boolean") {
+        throw new TypeError("includeZeroUsageSeats must be a boolean");
+      }
+      query.set("include_zero_usage_seats", String(includeZeroUsageSeats));
+    }
+    const accept =
+      options?.format === "jsonl"
+        ? "application/x-ndjson, application/json;q=0.8"
+        : options?.format === "csv"
+          ? "text/csv, application/json;q=0.8"
+          : "text/csv, application/x-ndjson, application/json;q=0.8";
+    const text = await this.#request<string>("GET", "/api/v1/usage/export", {
+      query,
+      timeoutMs: options?.timeoutMs,
+      signal: options?.signal,
+      accept,
+      decode: async (response) => response.text(),
+    });
+    return text ?? "";
+  }
+
+  public async recordUsageProductivity(req: ProductivityReportRequest): Promise<UsageRecord> {
+    if (!req || typeof req !== "object" || Array.isArray(req)) {
+      throw new TypeError("req must be a ProductivityReportRequest object");
+    }
+    return parseUsageRecord(
+      await this.#request("POST", "/api/v1/usage/productivity", { body: req }),
+    );
+  }
+
+  public async listContractDiscounts(): Promise<ContractDiscountRecord[]> {
+    return parseContractDiscountList(await this.#request("GET", "/api/v1/usage/discounts"));
+  }
+
+  public async getContractDiscount(id: string): Promise<ContractDiscountRecord> {
+    validateId(id, "id");
+    return parseContractDiscountRecord(
+      await this.#request("GET", `/api/v1/usage/discounts/${encodeResourceId(id)}`),
+    );
+  }
+
+  public putContractDiscount(
+    discount: ContractDiscount,
+    revision?: Revision,
+  ): Promise<ContractDiscountRecord>;
+  public putContractDiscount(
+    id: string,
+    discount: ContractDiscount,
+    revision?: Revision,
+  ): Promise<ContractDiscountRecord>;
+  public async putContractDiscount(
+    idOrDiscount: string | ContractDiscount,
+    discountOrRevision?: ContractDiscount | Revision,
+    maybeRevision?: Revision,
+  ): Promise<ContractDiscountRecord> {
+    const id = typeof idOrDiscount === "string" ? idOrDiscount : idOrDiscount?.id;
+    const discount =
+      typeof idOrDiscount === "string" ? (discountOrRevision as ContractDiscount) : idOrDiscount;
+    const revision: Revision =
+      typeof idOrDiscount === "string"
+        ? (maybeRevision ?? 0)
+        : ((discountOrRevision as Revision | undefined) ?? 0);
+    validateId(id, "id");
+    if (!discount || typeof discount !== "object" || Array.isArray(discount)) {
+      throw new TypeError("discount must be a ContractDiscount object");
+    }
+    validatePutRevision(revision);
+    return parseContractDiscountRecord(
+      await this.#request("PUT", `/api/v1/usage/discounts/${encodeResourceId(id)}`, {
+        body: discount,
+        headers: { "If-Match": revisionHeader(revision) },
+      }),
+    );
+  }
+
+  public async deleteContractDiscount(id: string, revision: Revision): Promise<void> {
+    validateId(id, "id");
+    validateDeleteRevision(revision);
+    await this.#request("DELETE", `/api/v1/usage/discounts/${encodeResourceId(id)}`, {
+      headers: { "If-Match": revisionHeader(revision, true) },
+      expectNoContent: true,
+    });
+  }
+
+  public async listLicensedSeats(
+    options?: LicensedSeatListOptions,
+  ): Promise<LicensedSeatRecord[]> {
+    if (options?.active !== undefined && typeof options.active !== "boolean") {
+      throw new TypeError("active must be a boolean");
+    }
+    return parseLicensedSeatList(
+      await this.#request(
+        "GET",
+        "/api/v1/usage/licensed-seats",
+        options?.active !== undefined ? { query: queryParams({ active: options.active }) } : undefined,
+      ),
+    );
+  }
+
+  public async bulkPutLicensedSeats(
+    req: BulkLicensedSeatsRequest,
+  ): Promise<BulkLicensedSeatsResponse> {
+    if (!req || typeof req !== "object" || Array.isArray(req)) {
+      throw new TypeError("req must be a BulkLicensedSeatsRequest object");
+    }
+    return parseBulkLicensedSeatsResponse(
+      await this.#request("PUT", "/api/v1/usage/licensed-seats", { body: req }),
+    );
+  }
+
+  public async getLicensedSeat(id: string): Promise<LicensedSeatRecord> {
+    validateId(id, "id");
+    return parseLicensedSeatRecord(
+      await this.#request("GET", `/api/v1/usage/licensed-seats/${encodeResourceId(id)}`),
+    );
+  }
+
+  public async putLicensedSeat(
+    id: string,
+    seat: LicensedSeat,
+    revision: Revision = 0,
+  ): Promise<LicensedSeatRecord> {
+    validateId(id, "id");
+    if (!seat || typeof seat !== "object" || Array.isArray(seat)) {
+      throw new TypeError("seat must be a LicensedSeat object");
+    }
+    validatePutRevision(revision);
+    return parseLicensedSeatRecord(
+      await this.#request("PUT", `/api/v1/usage/licensed-seats/${encodeResourceId(id)}`, {
+        body: seat,
+        headers: { "If-Match": revisionHeader(revision) },
+      }),
+    );
+  }
+
+  public async deleteLicensedSeat(id: string, revision: Revision): Promise<void> {
+    validateId(id, "id");
+    validateDeleteRevision(revision);
+    await this.#request("DELETE", `/api/v1/usage/licensed-seats/${encodeResourceId(id)}`, {
+      headers: { "If-Match": revisionHeader(revision, true) },
+      expectNoContent: true,
+    });
   }
 }

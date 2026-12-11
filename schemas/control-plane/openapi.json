@@ -360,6 +360,28 @@
                     "ttl"
                   ],
                   "additionalProperties": false
+                },
+                "capabilities": {
+                  "type": [
+                    "null",
+                    "object"
+                  ],
+                  "properties": {
+                    "default_tier": {
+                      "type": "string"
+                    },
+                    "input_token_limit": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "output_token_limit": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "thinking_supported": {
+                      "type": "boolean"
+                    }
+                  }
                 }
               },
               "required": [
@@ -957,6 +979,28 @@
               "ttl"
             ],
             "additionalProperties": false
+          },
+          "capabilities": {
+            "type": [
+              "null",
+              "object"
+            ],
+            "properties": {
+              "default_tier": {
+                "type": "string"
+              },
+              "input_token_limit": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "output_token_limit": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "thinking_supported": {
+                "type": "boolean"
+              }
+            }
           }
         },
         "title": "AccessPointModel",
@@ -1338,6 +1382,28 @@
                         "ttl"
                       ],
                       "additionalProperties": false
+                    },
+                    "capabilities": {
+                      "type": [
+                        "null",
+                        "object"
+                      ],
+                      "properties": {
+                        "default_tier": {
+                          "type": "string"
+                        },
+                        "input_token_limit": {
+                          "type": "integer",
+                          "format": "int64"
+                        },
+                        "output_token_limit": {
+                          "type": "integer",
+                          "format": "int64"
+                        },
+                        "thinking_supported": {
+                          "type": "boolean"
+                        }
+                      }
                     }
                   },
                   "required": [
@@ -7839,6 +7905,9 @@
           "on_unknown_cost": {
             "type": "string"
           },
+          "metering_basis": {
+            "type": "string"
+          },
           "include_tool_calls": {
             "type": "boolean"
           },
@@ -8978,6 +9047,9 @@
               "on_unknown_cost": {
                 "type": "string"
               },
+              "metering_basis": {
+                "type": "string"
+              },
               "include_tool_calls": {
                 "type": "boolean"
               },
@@ -9296,6 +9368,9 @@
                 "type": "integer"
               },
               "on_unknown_cost": {
+                "type": "string"
+              },
+              "metering_basis": {
                 "type": "string"
               },
               "include_tool_calls": {
@@ -9697,6 +9772,296 @@
         ],
         "additionalProperties": false
       },
+      "BulkAdjustmentRequest": {
+        "type": "object",
+        "properties": {
+          "idempotency_key": {
+            "type": "string"
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string"
+          },
+          "currency": {
+            "type": "string"
+          },
+          "window_id": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "expires_at": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "expires_in_seconds": {
+            "type": [
+              "null",
+              "integer"
+            ],
+            "format": "int64"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "items": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "principal_id": {
+                  "type": "string"
+                },
+                "scope_key": {
+                  "type": "string"
+                },
+                "amount": {
+                  "type": "string"
+                },
+                "entry_id": {
+                  "type": "string"
+                },
+                "expected_revision": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "format": "uint64"
+                }
+              },
+              "required": [
+                "amount"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "title": "BulkAdjustmentRequest",
+        "required": [
+          "idempotency_key",
+          "mode",
+          "unit",
+          "items"
+        ],
+        "additionalProperties": false
+      },
+      "BulkAdjustmentResponse": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "budget_id": {
+            "type": "string"
+          },
+          "idempotency_key": {
+            "type": "string"
+          },
+          "request_sha256": {
+            "type": "string"
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "replayed": {
+            "type": "boolean"
+          },
+          "results_truncated": {
+            "type": "boolean"
+          },
+          "created_by": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "total": {
+            "type": "integer"
+          },
+          "applied": {
+            "type": "integer"
+          },
+          "failed": {
+            "type": "integer"
+          },
+          "valid": {
+            "type": "integer"
+          },
+          "invalid": {
+            "type": "integer"
+          },
+          "results": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "row": {
+                  "type": "integer"
+                },
+                "scope_key": {
+                  "type": "string"
+                },
+                "principal_id": {
+                  "type": "string"
+                },
+                "mode": {
+                  "type": "string"
+                },
+                "amount": {
+                  "type": "string"
+                },
+                "adjustment_id": {
+                  "type": "string"
+                },
+                "entry_id": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "error": {
+                  "type": "string"
+                },
+                "revision": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "format": "uint64"
+                }
+              },
+              "required": [
+                "row",
+                "scope_key",
+                "status"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "title": "BulkAdjustmentResponse",
+        "required": [
+          "id",
+          "budget_id",
+          "idempotency_key",
+          "request_sha256",
+          "created_at",
+          "total",
+          "applied",
+          "failed"
+        ],
+        "additionalProperties": false
+      },
+      "BulkLicensedSeatsRequest": {
+        "type": "object",
+        "properties": {
+          "seats": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "principal_id": {
+                  "type": "string"
+                },
+                "display_name": {
+                  "type": "string"
+                },
+                "groups": {
+                  "type": [
+                    "null",
+                    "array"
+                  ],
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "license_tier": {
+                  "type": "string"
+                },
+                "active": {
+                  "type": "boolean"
+                },
+                "updated_at": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "principal_id",
+                "active"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "title": "BulkLicensedSeatsRequest",
+        "required": [
+          "seats"
+        ],
+        "additionalProperties": false
+      },
+      "BulkLicensedSeatsResponse": {
+        "type": "object",
+        "properties": {
+          "total": {
+            "type": "integer"
+          },
+          "created": {
+            "type": "integer"
+          },
+          "updated": {
+            "type": "integer"
+          },
+          "failed": {
+            "type": "integer"
+          },
+          "errors": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "index": {
+                  "type": "integer"
+                },
+                "seat_id": {
+                  "type": "string"
+                },
+                "error": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "index",
+                "error"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "title": "BulkLicensedSeatsResponse",
+        "required": [
+          "total",
+          "created",
+          "updated",
+          "failed"
+        ],
+        "additionalProperties": false
+      },
       "CancelRunRequest": {
         "type": "object",
         "properties": {
@@ -9805,6 +10170,126 @@
         "title": "CapabilityList",
         "required": [
           "capabilities"
+        ],
+        "additionalProperties": false
+      },
+      "ContractDiscount": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "surface_id": {
+            "type": "string"
+          },
+          "model_prefix": {
+            "type": "string"
+          },
+          "effective_from": {
+            "type": "string"
+          },
+          "effective_to": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "discount_pct": {
+            "type": "string"
+          },
+          "priority": {
+            "type": "integer"
+          }
+        },
+        "title": "ContractDiscount",
+        "required": [
+          "id",
+          "effective_from",
+          "discount_pct"
+        ],
+        "additionalProperties": false
+      },
+      "ContractDiscountList": {
+        "items": {
+          "$ref": "#/components/schemas/ContractDiscountRecord"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      },
+      "ContractDiscountRecord": {
+        "type": "object",
+        "properties": {
+          "tenant_id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0,
+            "format": "uint64"
+          },
+          "spec": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "display_name": {
+                "type": "string"
+              },
+              "provider": {
+                "type": "string"
+              },
+              "surface_id": {
+                "type": "string"
+              },
+              "model_prefix": {
+                "type": "string"
+              },
+              "effective_from": {
+                "type": "string"
+              },
+              "effective_to": {
+                "type": [
+                  "null",
+                  "string"
+                ]
+              },
+              "discount_pct": {
+                "type": "string"
+              },
+              "priority": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "id",
+              "effective_from",
+              "discount_pct"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "title": "ContractDiscountRecord",
+        "required": [
+          "tenant_id",
+          "kind",
+          "id",
+          "revision",
+          "spec"
         ],
         "additionalProperties": false
       },
@@ -10037,6 +10522,36 @@
         ],
         "additionalProperties": false
       },
+      "CreateTopUpRequestBody": {
+        "type": "object",
+        "properties": {
+          "budget_id": {
+            "type": "string"
+          },
+          "window_id": {
+            "type": "string"
+          },
+          "requested_amount": {
+            "type": "string"
+          },
+          "justification": {
+            "type": "string"
+          },
+          "survey_responses": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        },
+        "title": "CreateTopUpRequestBody",
+        "required": [
+          "budget_id",
+          "requested_amount",
+          "justification"
+        ],
+        "additionalProperties": false
+      },
       "CurrentTenantResponse": {
         "type": "object",
         "properties": {
@@ -10088,6 +10603,9 @@
                     "type": "string"
                   },
                   "contact_email": {
+                    "type": "string"
+                  },
+                  "self_service_topup_url": {
                     "type": "string"
                   },
                   "tags": {
@@ -10390,6 +10908,25 @@
           "delegations_recorded_total",
           "a2a_delegations_24h",
           "policy_denials_24h"
+        ],
+        "additionalProperties": false
+      },
+      "DecideTopUpRequestBody": {
+        "type": "object",
+        "properties": {
+          "decision": {
+            "type": "string"
+          },
+          "approved_amount": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          }
+        },
+        "title": "DecideTopUpRequestBody",
+        "required": [
+          "decision"
         ],
         "additionalProperties": false
       },
@@ -10874,6 +11411,9 @@
             "type": "string"
           },
           "www_authenticate": {
+            "type": "string"
+          },
+          "self_service_top_up_url": {
             "type": "string"
           }
         },
@@ -13893,6 +14433,112 @@
         ],
         "additionalProperties": false
       },
+      "LicensedSeat": {
+        "type": "object",
+        "properties": {
+          "principal_id": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "groups": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "license_tier": {
+            "type": "string"
+          },
+          "active": {
+            "type": "boolean"
+          },
+          "updated_at": {
+            "type": "string"
+          }
+        },
+        "title": "LicensedSeat",
+        "required": [
+          "principal_id",
+          "active"
+        ],
+        "additionalProperties": false
+      },
+      "LicensedSeatList": {
+        "items": {
+          "$ref": "#/components/schemas/LicensedSeatRecord"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      },
+      "LicensedSeatRecord": {
+        "type": "object",
+        "properties": {
+          "tenant_id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0,
+            "format": "uint64"
+          },
+          "spec": {
+            "type": "object",
+            "properties": {
+              "principal_id": {
+                "type": "string"
+              },
+              "display_name": {
+                "type": "string"
+              },
+              "groups": {
+                "type": [
+                  "null",
+                  "array"
+                ],
+                "items": {
+                  "type": "string"
+                }
+              },
+              "license_tier": {
+                "type": "string"
+              },
+              "active": {
+                "type": "boolean"
+              },
+              "updated_at": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "principal_id",
+              "active"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "title": "LicensedSeatRecord",
+        "required": [
+          "tenant_id",
+          "kind",
+          "id",
+          "revision",
+          "spec"
+        ],
+        "additionalProperties": false
+      },
       "LoginDiscovery": {
         "type": "object",
         "properties": {
@@ -14240,6 +14886,18 @@
                 "items": {
                   "type": "string"
                 }
+              }
+            },
+            "additionalProperties": false
+          },
+          "model_tiers": {
+            "type": [
+              "null",
+              "object"
+            ],
+            "properties": {
+              "flash_lite": {
+                "type": "string"
               }
             },
             "additionalProperties": false
@@ -14869,6 +15527,1950 @@
           "total",
           "limit",
           "offset"
+        ],
+        "additionalProperties": false
+      },
+      "MeBudgetsResponse": {
+        "type": "object",
+        "properties": {
+          "principal_id": {
+            "type": "string"
+          },
+          "principal_display": {
+            "type": "string"
+          },
+          "as_of": {
+            "type": "string"
+          },
+          "budgets": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "display_name": {
+                  "type": "string"
+                },
+                "tier_category": {
+                  "type": "string"
+                },
+                "partition": {
+                  "type": "string"
+                },
+                "scope_key": {
+                  "type": "string"
+                },
+                "override_group": {
+                  "type": "string"
+                },
+                "unit": {
+                  "type": "string"
+                },
+                "currency": {
+                  "type": "string"
+                },
+                "counters": {
+                  "type": "string"
+                },
+                "limit": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "spent": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "held": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "remaining": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "over_limit": {
+                  "type": "boolean"
+                },
+                "window_id": {
+                  "type": "string"
+                },
+                "window_start": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "window_end": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "windows": {
+                  "type": [
+                    "null",
+                    "array"
+                  ],
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "limit": {
+                        "type": [
+                          "null",
+                          "string"
+                        ]
+                      },
+                      "spent": {
+                        "type": [
+                          "null",
+                          "string"
+                        ]
+                      },
+                      "held": {
+                        "type": [
+                          "null",
+                          "string"
+                        ]
+                      },
+                      "remaining": {
+                        "type": [
+                          "null",
+                          "string"
+                        ]
+                      },
+                      "over_limit": {
+                        "type": "boolean"
+                      },
+                      "window_start": {
+                        "type": [
+                          "null",
+                          "string"
+                        ]
+                      },
+                      "window_end": {
+                        "type": [
+                          "null",
+                          "string"
+                        ]
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                },
+                "active_top_ups": {
+                  "type": [
+                    "null",
+                    "array"
+                  ],
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "amount": {
+                        "type": "string"
+                      },
+                      "unit": {
+                        "type": "string"
+                      },
+                      "currency": {
+                        "type": "string"
+                      },
+                      "window_id": {
+                        "type": "string"
+                      },
+                      "model": {
+                        "type": "string"
+                      },
+                      "expires_at": {
+                        "type": [
+                          "null",
+                          "string"
+                        ]
+                      },
+                      "reason": {
+                        "type": "string"
+                      },
+                      "granted_by": {
+                        "type": "string"
+                      },
+                      "created_at": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "amount",
+                      "unit"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "can_request_top_up": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "id",
+                "tier_category",
+                "unit",
+                "counters",
+                "can_request_top_up"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "summary": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "tier_category": {
+                  "type": "string"
+                },
+                "unit": {
+                  "type": "string"
+                },
+                "currency": {
+                  "type": "string"
+                },
+                "budget_count": {
+                  "type": "integer"
+                },
+                "limit": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "spent": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "held": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "remaining": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "has_unknown": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "tier_category",
+                "unit",
+                "budget_count",
+                "has_unknown"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "survey_questions": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string"
+                },
+                "prompt": {
+                  "type": "string"
+                },
+                "required": {
+                  "type": "boolean"
+                },
+                "allowed_values": {
+                  "type": [
+                    "null",
+                    "array"
+                  ],
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "key",
+                "prompt"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "top_up_url": {
+            "type": "string"
+          }
+        },
+        "title": "MeBudgetsResponse",
+        "required": [
+          "principal_id",
+          "as_of",
+          "budgets",
+          "summary"
+        ],
+        "additionalProperties": false
+      },
+      "MeUsageResponse": {
+        "type": "object",
+        "properties": {
+          "principal_id": {
+            "type": "string"
+          },
+          "principal_display": {
+            "type": "string"
+          },
+          "bucket": {
+            "type": "string"
+          },
+          "since": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "until": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "by_model": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                },
+                "labels": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                },
+                "bucket_start": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "records": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "requests": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "errors": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "denied": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "unknown_status": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "distinct_principals": {
+                  "type": "integer"
+                },
+                "distinct_workforce_users": {
+                  "type": "integer"
+                },
+                "distinct_actors": {
+                  "type": "integer"
+                },
+                "distinct_groups": {
+                  "type": [
+                    "null",
+                    "integer"
+                  ]
+                },
+                "success_rate": {
+                  "type": [
+                    "null",
+                    "number"
+                  ]
+                },
+                "p50_latency_ms": {
+                  "type": [
+                    "null",
+                    "integer"
+                  ],
+                  "format": "int64"
+                },
+                "p95_latency_ms": {
+                  "type": [
+                    "null",
+                    "integer"
+                  ],
+                  "format": "int64"
+                },
+                "tokens": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                },
+                "tokens_unknown": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                },
+                "unknown_usage_records": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "bounded_usage_records": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "lower_bound_records": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "ambiguous_usage_records": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "partial_usage_records": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "cost": {
+                  "type": [
+                    "null",
+                    "array"
+                  ],
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "currency": {
+                        "type": "string"
+                      },
+                      "basis": {
+                        "type": "string"
+                      },
+                      "amount": {
+                        "type": "string"
+                      },
+                      "scale": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 255
+                      },
+                      "records": {
+                        "type": "integer",
+                        "format": "int64"
+                      },
+                      "exact": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "currency",
+                      "basis",
+                      "amount",
+                      "scale",
+                      "records"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "unknown_cost_records": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "modality_tokens": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                },
+                "units": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                },
+                "unit_records": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                },
+                "batch_records": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "cached_response_records": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "cache_hit_ratio": {
+                  "type": [
+                    "null",
+                    "number"
+                  ]
+                },
+                "uncached_input_tokens": {
+                  "type": [
+                    "null",
+                    "integer"
+                  ],
+                  "format": "int64"
+                },
+                "feedback": {
+                  "type": [
+                    "null",
+                    "object"
+                  ],
+                  "properties": {
+                    "records": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "without_feedback": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "positive": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "negative": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "neutral": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "average_score": {
+                      "type": [
+                        "null",
+                        "number"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "records",
+                    "without_feedback",
+                    "positive",
+                    "negative",
+                    "neutral",
+                    "average_score"
+                  ],
+                  "additionalProperties": false
+                },
+                "gross_cost_usd": {
+                  "type": "string"
+                },
+                "net_cost_usd": {
+                  "type": "string"
+                },
+                "unknown_gross_cost_records": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "unknown_net_cost_records": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "productivity": {
+                  "type": [
+                    "null",
+                    "object"
+                  ],
+                  "properties": {
+                    "tool_calls_accepted": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "tool_calls_modified": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "tool_calls_rejected": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "pr_correlated_events": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "tool_acceptance_rate": {
+                      "type": [
+                        "null",
+                        "number"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "tool_calls_accepted",
+                    "tool_calls_modified",
+                    "tool_calls_rejected",
+                    "pr_correlated_events"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "key",
+                "records",
+                "requests",
+                "errors",
+                "denied",
+                "unknown_status",
+                "distinct_principals",
+                "distinct_workforce_users",
+                "distinct_actors",
+                "tokens",
+                "tokens_unknown",
+                "unknown_usage_records",
+                "cost",
+                "unknown_cost_records"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "by_billing_tier": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                },
+                "labels": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                },
+                "bucket_start": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "records": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "requests": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "errors": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "denied": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "unknown_status": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "distinct_principals": {
+                  "type": "integer"
+                },
+                "distinct_workforce_users": {
+                  "type": "integer"
+                },
+                "distinct_actors": {
+                  "type": "integer"
+                },
+                "distinct_groups": {
+                  "type": [
+                    "null",
+                    "integer"
+                  ]
+                },
+                "success_rate": {
+                  "type": [
+                    "null",
+                    "number"
+                  ]
+                },
+                "p50_latency_ms": {
+                  "type": [
+                    "null",
+                    "integer"
+                  ],
+                  "format": "int64"
+                },
+                "p95_latency_ms": {
+                  "type": [
+                    "null",
+                    "integer"
+                  ],
+                  "format": "int64"
+                },
+                "tokens": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                },
+                "tokens_unknown": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                },
+                "unknown_usage_records": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "bounded_usage_records": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "lower_bound_records": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "ambiguous_usage_records": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "partial_usage_records": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "cost": {
+                  "type": [
+                    "null",
+                    "array"
+                  ],
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "currency": {
+                        "type": "string"
+                      },
+                      "basis": {
+                        "type": "string"
+                      },
+                      "amount": {
+                        "type": "string"
+                      },
+                      "scale": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 255
+                      },
+                      "records": {
+                        "type": "integer",
+                        "format": "int64"
+                      },
+                      "exact": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "currency",
+                      "basis",
+                      "amount",
+                      "scale",
+                      "records"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "unknown_cost_records": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "modality_tokens": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                },
+                "units": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                },
+                "unit_records": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                },
+                "batch_records": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "cached_response_records": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "cache_hit_ratio": {
+                  "type": [
+                    "null",
+                    "number"
+                  ]
+                },
+                "uncached_input_tokens": {
+                  "type": [
+                    "null",
+                    "integer"
+                  ],
+                  "format": "int64"
+                },
+                "feedback": {
+                  "type": [
+                    "null",
+                    "object"
+                  ],
+                  "properties": {
+                    "records": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "without_feedback": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "positive": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "negative": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "neutral": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "average_score": {
+                      "type": [
+                        "null",
+                        "number"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "records",
+                    "without_feedback",
+                    "positive",
+                    "negative",
+                    "neutral",
+                    "average_score"
+                  ],
+                  "additionalProperties": false
+                },
+                "gross_cost_usd": {
+                  "type": "string"
+                },
+                "net_cost_usd": {
+                  "type": "string"
+                },
+                "unknown_gross_cost_records": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "unknown_net_cost_records": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "productivity": {
+                  "type": [
+                    "null",
+                    "object"
+                  ],
+                  "properties": {
+                    "tool_calls_accepted": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "tool_calls_modified": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "tool_calls_rejected": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "pr_correlated_events": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "tool_acceptance_rate": {
+                      "type": [
+                        "null",
+                        "number"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "tool_calls_accepted",
+                    "tool_calls_modified",
+                    "tool_calls_rejected",
+                    "pr_correlated_events"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "key",
+                "records",
+                "requests",
+                "errors",
+                "denied",
+                "unknown_status",
+                "distinct_principals",
+                "distinct_workforce_users",
+                "distinct_actors",
+                "tokens",
+                "tokens_unknown",
+                "unknown_usage_records",
+                "cost",
+                "unknown_cost_records"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "by_workflow_loop": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                },
+                "labels": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                },
+                "bucket_start": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "records": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "requests": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "errors": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "denied": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "unknown_status": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "distinct_principals": {
+                  "type": "integer"
+                },
+                "distinct_workforce_users": {
+                  "type": "integer"
+                },
+                "distinct_actors": {
+                  "type": "integer"
+                },
+                "distinct_groups": {
+                  "type": [
+                    "null",
+                    "integer"
+                  ]
+                },
+                "success_rate": {
+                  "type": [
+                    "null",
+                    "number"
+                  ]
+                },
+                "p50_latency_ms": {
+                  "type": [
+                    "null",
+                    "integer"
+                  ],
+                  "format": "int64"
+                },
+                "p95_latency_ms": {
+                  "type": [
+                    "null",
+                    "integer"
+                  ],
+                  "format": "int64"
+                },
+                "tokens": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                },
+                "tokens_unknown": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                },
+                "unknown_usage_records": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "bounded_usage_records": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "lower_bound_records": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "ambiguous_usage_records": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "partial_usage_records": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "cost": {
+                  "type": [
+                    "null",
+                    "array"
+                  ],
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "currency": {
+                        "type": "string"
+                      },
+                      "basis": {
+                        "type": "string"
+                      },
+                      "amount": {
+                        "type": "string"
+                      },
+                      "scale": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 255
+                      },
+                      "records": {
+                        "type": "integer",
+                        "format": "int64"
+                      },
+                      "exact": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "currency",
+                      "basis",
+                      "amount",
+                      "scale",
+                      "records"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "unknown_cost_records": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "modality_tokens": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                },
+                "units": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                },
+                "unit_records": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                },
+                "batch_records": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "cached_response_records": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "cache_hit_ratio": {
+                  "type": [
+                    "null",
+                    "number"
+                  ]
+                },
+                "uncached_input_tokens": {
+                  "type": [
+                    "null",
+                    "integer"
+                  ],
+                  "format": "int64"
+                },
+                "feedback": {
+                  "type": [
+                    "null",
+                    "object"
+                  ],
+                  "properties": {
+                    "records": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "without_feedback": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "positive": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "negative": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "neutral": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "average_score": {
+                      "type": [
+                        "null",
+                        "number"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "records",
+                    "without_feedback",
+                    "positive",
+                    "negative",
+                    "neutral",
+                    "average_score"
+                  ],
+                  "additionalProperties": false
+                },
+                "gross_cost_usd": {
+                  "type": "string"
+                },
+                "net_cost_usd": {
+                  "type": "string"
+                },
+                "unknown_gross_cost_records": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "unknown_net_cost_records": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "productivity": {
+                  "type": [
+                    "null",
+                    "object"
+                  ],
+                  "properties": {
+                    "tool_calls_accepted": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "tool_calls_modified": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "tool_calls_rejected": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "pr_correlated_events": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "tool_acceptance_rate": {
+                      "type": [
+                        "null",
+                        "number"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "tool_calls_accepted",
+                    "tool_calls_modified",
+                    "tool_calls_rejected",
+                    "pr_correlated_events"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "key",
+                "records",
+                "requests",
+                "errors",
+                "denied",
+                "unknown_status",
+                "distinct_principals",
+                "distinct_workforce_users",
+                "distinct_actors",
+                "tokens",
+                "tokens_unknown",
+                "unknown_usage_records",
+                "cost",
+                "unknown_cost_records"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "by_window": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                },
+                "labels": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                },
+                "bucket_start": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "records": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "requests": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "errors": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "denied": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "unknown_status": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "distinct_principals": {
+                  "type": "integer"
+                },
+                "distinct_workforce_users": {
+                  "type": "integer"
+                },
+                "distinct_actors": {
+                  "type": "integer"
+                },
+                "distinct_groups": {
+                  "type": [
+                    "null",
+                    "integer"
+                  ]
+                },
+                "success_rate": {
+                  "type": [
+                    "null",
+                    "number"
+                  ]
+                },
+                "p50_latency_ms": {
+                  "type": [
+                    "null",
+                    "integer"
+                  ],
+                  "format": "int64"
+                },
+                "p95_latency_ms": {
+                  "type": [
+                    "null",
+                    "integer"
+                  ],
+                  "format": "int64"
+                },
+                "tokens": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                },
+                "tokens_unknown": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                },
+                "unknown_usage_records": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "bounded_usage_records": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "lower_bound_records": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "ambiguous_usage_records": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "partial_usage_records": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "cost": {
+                  "type": [
+                    "null",
+                    "array"
+                  ],
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "currency": {
+                        "type": "string"
+                      },
+                      "basis": {
+                        "type": "string"
+                      },
+                      "amount": {
+                        "type": "string"
+                      },
+                      "scale": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 255
+                      },
+                      "records": {
+                        "type": "integer",
+                        "format": "int64"
+                      },
+                      "exact": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "currency",
+                      "basis",
+                      "amount",
+                      "scale",
+                      "records"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "unknown_cost_records": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "modality_tokens": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                },
+                "units": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                },
+                "unit_records": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                },
+                "batch_records": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "cached_response_records": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "cache_hit_ratio": {
+                  "type": [
+                    "null",
+                    "number"
+                  ]
+                },
+                "uncached_input_tokens": {
+                  "type": [
+                    "null",
+                    "integer"
+                  ],
+                  "format": "int64"
+                },
+                "feedback": {
+                  "type": [
+                    "null",
+                    "object"
+                  ],
+                  "properties": {
+                    "records": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "without_feedback": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "positive": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "negative": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "neutral": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "average_score": {
+                      "type": [
+                        "null",
+                        "number"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "records",
+                    "without_feedback",
+                    "positive",
+                    "negative",
+                    "neutral",
+                    "average_score"
+                  ],
+                  "additionalProperties": false
+                },
+                "gross_cost_usd": {
+                  "type": "string"
+                },
+                "net_cost_usd": {
+                  "type": "string"
+                },
+                "unknown_gross_cost_records": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "unknown_net_cost_records": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "productivity": {
+                  "type": [
+                    "null",
+                    "object"
+                  ],
+                  "properties": {
+                    "tool_calls_accepted": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "tool_calls_modified": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "tool_calls_rejected": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "pr_correlated_events": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "tool_acceptance_rate": {
+                      "type": [
+                        "null",
+                        "number"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "tool_calls_accepted",
+                    "tool_calls_modified",
+                    "tool_calls_rejected",
+                    "pr_correlated_events"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "key",
+                "records",
+                "requests",
+                "errors",
+                "denied",
+                "unknown_status",
+                "distinct_principals",
+                "distinct_workforce_users",
+                "distinct_actors",
+                "tokens",
+                "tokens_unknown",
+                "unknown_usage_records",
+                "cost",
+                "unknown_cost_records"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "totals": {
+            "type": "object",
+            "properties": {
+              "key": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                }
+              },
+              "labels": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                }
+              },
+              "bucket_start": {
+                "type": [
+                  "null",
+                  "string"
+                ]
+              },
+              "records": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "requests": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "errors": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "denied": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "unknown_status": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "distinct_principals": {
+                "type": "integer"
+              },
+              "distinct_workforce_users": {
+                "type": "integer"
+              },
+              "distinct_actors": {
+                "type": "integer"
+              },
+              "distinct_groups": {
+                "type": [
+                  "null",
+                  "integer"
+                ]
+              },
+              "success_rate": {
+                "type": [
+                  "null",
+                  "number"
+                ]
+              },
+              "p50_latency_ms": {
+                "type": [
+                  "null",
+                  "integer"
+                ],
+                "format": "int64"
+              },
+              "p95_latency_ms": {
+                "type": [
+                  "null",
+                  "integer"
+                ],
+                "format": "int64"
+              },
+              "tokens": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              },
+              "tokens_unknown": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              },
+              "unknown_usage_records": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "bounded_usage_records": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "lower_bound_records": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "ambiguous_usage_records": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "partial_usage_records": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "cost": {
+                "type": [
+                  "null",
+                  "array"
+                ],
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "currency": {
+                      "type": "string"
+                    },
+                    "basis": {
+                      "type": "string"
+                    },
+                    "amount": {
+                      "type": "string"
+                    },
+                    "scale": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 255
+                    },
+                    "records": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "exact": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "currency",
+                    "basis",
+                    "amount",
+                    "scale",
+                    "records"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "unknown_cost_records": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "modality_tokens": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              },
+              "units": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              },
+              "unit_records": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              },
+              "batch_records": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "cached_response_records": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "cache_hit_ratio": {
+                "type": [
+                  "null",
+                  "number"
+                ]
+              },
+              "uncached_input_tokens": {
+                "type": [
+                  "null",
+                  "integer"
+                ],
+                "format": "int64"
+              },
+              "feedback": {
+                "type": [
+                  "null",
+                  "object"
+                ],
+                "properties": {
+                  "records": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "without_feedback": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "positive": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "negative": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "neutral": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "average_score": {
+                    "type": [
+                      "null",
+                      "number"
+                    ]
+                  }
+                },
+                "required": [
+                  "records",
+                  "without_feedback",
+                  "positive",
+                  "negative",
+                  "neutral",
+                  "average_score"
+                ],
+                "additionalProperties": false
+              },
+              "gross_cost_usd": {
+                "type": "string"
+              },
+              "net_cost_usd": {
+                "type": "string"
+              },
+              "unknown_gross_cost_records": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "unknown_net_cost_records": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "productivity": {
+                "type": [
+                  "null",
+                  "object"
+                ],
+                "properties": {
+                  "tool_calls_accepted": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "tool_calls_modified": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "tool_calls_rejected": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "pr_correlated_events": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "tool_acceptance_rate": {
+                    "type": [
+                      "null",
+                      "number"
+                    ]
+                  }
+                },
+                "required": [
+                  "tool_calls_accepted",
+                  "tool_calls_modified",
+                  "tool_calls_rejected",
+                  "pr_correlated_events"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "key",
+              "records",
+              "requests",
+              "errors",
+              "denied",
+              "unknown_status",
+              "distinct_principals",
+              "distinct_workforce_users",
+              "distinct_actors",
+              "tokens",
+              "tokens_unknown",
+              "unknown_usage_records",
+              "cost",
+              "unknown_cost_records"
+            ],
+            "additionalProperties": false
+          },
+          "completeness": {
+            "type": "object",
+            "properties": {
+              "complete": {
+                "type": "boolean"
+              },
+              "known_write_failures": {
+                "type": "integer",
+                "format": "int64"
+              }
+            },
+            "required": [
+              "complete",
+              "known_write_failures"
+            ],
+            "additionalProperties": false
+          },
+          "records_scanned": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "title": "MeUsageResponse",
+        "required": [
+          "principal_id",
+          "bucket",
+          "by_model",
+          "by_billing_tier",
+          "by_workflow_loop",
+          "by_window",
+          "totals",
+          "completeness",
+          "records_scanned",
+          "truncated"
         ],
         "additionalProperties": false
       },
@@ -16244,6 +18846,28 @@
                         "ttl"
                       ],
                       "additionalProperties": false
+                    },
+                    "capabilities": {
+                      "type": [
+                        "null",
+                        "object"
+                      ],
+                      "properties": {
+                        "default_tier": {
+                          "type": "string"
+                        },
+                        "input_token_limit": {
+                          "type": "integer",
+                          "format": "int64"
+                        },
+                        "output_token_limit": {
+                          "type": "integer",
+                          "format": "int64"
+                        },
+                        "thinking_supported": {
+                          "type": "boolean"
+                        }
+                      }
                     }
                   },
                   "required": [
@@ -21656,6 +24280,124 @@
         ],
         "additionalProperties": false
       },
+      "ProductivityReportRequest": {
+        "type": "object",
+        "properties": {
+          "plane": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "model_id": {
+            "type": "string"
+          },
+          "access_point_id": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "parent_request_id": {
+            "type": "string"
+          },
+          "client_request_id": {
+            "type": "string"
+          },
+          "trace_id": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "harness": {
+            "type": "string"
+          },
+          "harness_version": {
+            "type": "string"
+          },
+          "workflow_loop": {
+            "type": "string"
+          },
+          "started_at": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "finished_at": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "productivity": {
+            "type": [
+              "null",
+              "object"
+            ],
+            "properties": {
+              "tool_calls_accepted": {
+                "type": [
+                  "null",
+                  "integer"
+                ],
+                "format": "int64"
+              },
+              "tool_calls_modified": {
+                "type": [
+                  "null",
+                  "integer"
+                ],
+                "format": "int64"
+              },
+              "tool_calls_rejected": {
+                "type": [
+                  "null",
+                  "integer"
+                ],
+                "format": "int64"
+              },
+              "pr_correlation_id": {
+                "type": "string"
+              },
+              "pr_state": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          },
+          "tool_calls_accepted": {
+            "type": [
+              "null",
+              "integer"
+            ],
+            "format": "int64"
+          },
+          "tool_calls_modified": {
+            "type": [
+              "null",
+              "integer"
+            ],
+            "format": "int64"
+          },
+          "tool_calls_rejected": {
+            "type": [
+              "null",
+              "integer"
+            ],
+            "format": "int64"
+          },
+          "pr_correlation_id": {
+            "type": "string"
+          },
+          "pr_state": {
+            "type": "string"
+          }
+        },
+        "title": "ProductivityReportRequest",
+        "additionalProperties": false
+      },
       "PutMemoryEntryRequest": {
         "type": "object",
         "properties": {
@@ -23628,6 +26370,9 @@
                     "contact_email": {
                       "type": "string"
                     },
+                    "self_service_topup_url": {
+                      "type": "string"
+                    },
                     "tags": {
                       "type": "object",
                       "additionalProperties": {
@@ -23820,6 +26565,9 @@
           "contact_email": {
             "type": "string"
           },
+          "self_service_topup_url": {
+            "type": "string"
+          },
           "tags": {
             "type": "object",
             "additionalProperties": {
@@ -23893,6 +26641,9 @@
                     "type": "string"
                   },
                   "contact_email": {
+                    "type": "string"
+                  },
+                  "self_service_topup_url": {
                     "type": "string"
                   },
                   "tags": {
@@ -24198,6 +26949,9 @@
                 "type": "string"
               },
               "contact_email": {
+                "type": "string"
+              },
+              "self_service_topup_url": {
                 "type": "string"
               },
               "tags": {
@@ -25344,6 +28098,179 @@
         ],
         "additionalProperties": false
       },
+      "TopUpRequest": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "tenant_id": {
+            "type": "string"
+          },
+          "budget_id": {
+            "type": "string"
+          },
+          "override_group": {
+            "type": "string"
+          },
+          "scope_key": {
+            "type": "string"
+          },
+          "principal_id": {
+            "type": "string"
+          },
+          "principal_display": {
+            "type": "string"
+          },
+          "window_id": {
+            "type": "string"
+          },
+          "window_start": {
+            "type": "string"
+          },
+          "window_end": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string"
+          },
+          "currency": {
+            "type": "string"
+          },
+          "requested_amount": {
+            "type": "string"
+          },
+          "approved_amount": {
+            "type": "string"
+          },
+          "justification": {
+            "type": "string"
+          },
+          "survey_responses": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "approver_groups": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "approver_roles": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "status": {
+            "type": "string"
+          },
+          "pending_decision": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          },
+          "expires_at": {
+            "type": "string"
+          },
+          "decided_by": {
+            "type": "string"
+          },
+          "decided_at": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "approver_note": {
+            "type": "string"
+          },
+          "adjustment_id": {
+            "type": "string"
+          },
+          "adjustment_entry_id": {
+            "type": "string"
+          },
+          "receipt": {
+            "type": [
+              "null",
+              "object"
+            ],
+            "properties": {
+              "key_id": {
+                "type": "string"
+              },
+              "payload_sha256": {
+                "type": "string"
+              },
+              "signature": {
+                "type": "string"
+              },
+              "signed": {
+                "type": "boolean"
+              },
+              "recorded_at": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "signed",
+              "recorded_at"
+            ],
+            "additionalProperties": false
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0,
+            "format": "uint64"
+          }
+        },
+        "title": "TopUpRequest",
+        "required": [
+          "id",
+          "tenant_id",
+          "budget_id",
+          "scope_key",
+          "principal_id",
+          "unit",
+          "requested_amount",
+          "justification",
+          "status",
+          "created_at",
+          "updated_at",
+          "expires_at"
+        ],
+        "additionalProperties": false
+      },
+      "TopUpRequestList": {
+        "properties": {
+          "top_up_requests": {
+            "items": {
+              "$ref": "#/components/schemas/TopUpRequest"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "top_up_requests"
+        ],
+        "type": "object"
+      },
       "UpdateMemoryNamespaceRequest": {
         "type": "object",
         "properties": {
@@ -25719,6 +28646,10 @@
         ],
         "additionalProperties": false
       },
+      "UsageExportOutput": {
+        "description": "CSV (text/csv) or JSONL (application/x-ndjson) stream depending on the format query parameter.",
+        "type": "string"
+      },
       "UsageFilter": {
         "additionalProperties": false,
         "properties": {
@@ -25728,8 +28659,14 @@
           "actor_id": {
             "type": "string"
           },
+          "actor_origin": {
+            "type": "string"
+          },
           "batch": {
             "type": "boolean"
+          },
+          "billing_tier": {
+            "type": "string"
           },
           "budget_id": {
             "type": "string"
@@ -25821,6 +28758,9 @@
             "type": "string"
           },
           "usage_bound": {
+            "type": "string"
+          },
+          "workflow_loop": {
             "type": "string"
           }
         },
@@ -26781,6 +29721,63 @@
                     "reasoning_tokens",
                     "total_tokens"
                   ],
+                  "additionalProperties": false
+                },
+                "billing_tier": {
+                  "type": "string"
+                },
+                "workflow_loop": {
+                  "type": "string"
+                },
+                "actor_origin": {
+                  "type": "string"
+                },
+                "gross_cost_usd": {
+                  "type": "string"
+                },
+                "net_cost_usd": {
+                  "type": "string"
+                },
+                "discount_id": {
+                  "type": "string"
+                },
+                "discount_pct": {
+                  "type": "string"
+                },
+                "productivity": {
+                  "type": [
+                    "null",
+                    "object"
+                  ],
+                  "properties": {
+                    "tool_calls_accepted": {
+                      "type": [
+                        "null",
+                        "integer"
+                      ],
+                      "format": "int64"
+                    },
+                    "tool_calls_modified": {
+                      "type": [
+                        "null",
+                        "integer"
+                      ],
+                      "format": "int64"
+                    },
+                    "tool_calls_rejected": {
+                      "type": [
+                        "null",
+                        "integer"
+                      ],
+                      "format": "int64"
+                    },
+                    "pr_correlation_id": {
+                      "type": "string"
+                    },
+                    "pr_state": {
+                      "type": "string"
+                    }
+                  },
                   "additionalProperties": false
                 }
               },
@@ -27763,6 +30760,63 @@
               "total_tokens"
             ],
             "additionalProperties": false
+          },
+          "billing_tier": {
+            "type": "string"
+          },
+          "workflow_loop": {
+            "type": "string"
+          },
+          "actor_origin": {
+            "type": "string"
+          },
+          "gross_cost_usd": {
+            "type": "string"
+          },
+          "net_cost_usd": {
+            "type": "string"
+          },
+          "discount_id": {
+            "type": "string"
+          },
+          "discount_pct": {
+            "type": "string"
+          },
+          "productivity": {
+            "type": [
+              "null",
+              "object"
+            ],
+            "properties": {
+              "tool_calls_accepted": {
+                "type": [
+                  "null",
+                  "integer"
+                ],
+                "format": "int64"
+              },
+              "tool_calls_modified": {
+                "type": [
+                  "null",
+                  "integer"
+                ],
+                "format": "int64"
+              },
+              "tool_calls_rejected": {
+                "type": [
+                  "null",
+                  "integer"
+                ],
+                "format": "int64"
+              },
+              "pr_correlation_id": {
+                "type": "string"
+              },
+              "pr_state": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
           }
         },
         "title": "UsageRecord",
@@ -28732,6 +31786,63 @@
             ],
             "additionalProperties": false
           },
+          "billing_tier": {
+            "type": "string"
+          },
+          "workflow_loop": {
+            "type": "string"
+          },
+          "actor_origin": {
+            "type": "string"
+          },
+          "gross_cost_usd": {
+            "type": "string"
+          },
+          "net_cost_usd": {
+            "type": "string"
+          },
+          "discount_id": {
+            "type": "string"
+          },
+          "discount_pct": {
+            "type": "string"
+          },
+          "productivity": {
+            "type": [
+              "null",
+              "object"
+            ],
+            "properties": {
+              "tool_calls_accepted": {
+                "type": [
+                  "null",
+                  "integer"
+                ],
+                "format": "int64"
+              },
+              "tool_calls_modified": {
+                "type": [
+                  "null",
+                  "integer"
+                ],
+                "format": "int64"
+              },
+              "tool_calls_rejected": {
+                "type": [
+                  "null",
+                  "integer"
+                ],
+                "format": "int64"
+              },
+              "pr_correlation_id": {
+                "type": "string"
+              },
+              "pr_state": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          },
           "feedback": {
             "type": [
               "null",
@@ -29057,6 +32168,57 @@
                     "negative",
                     "neutral",
                     "average_score"
+                  ],
+                  "additionalProperties": false
+                },
+                "gross_cost_usd": {
+                  "type": "string"
+                },
+                "net_cost_usd": {
+                  "type": "string"
+                },
+                "unknown_gross_cost_records": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "unknown_net_cost_records": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "productivity": {
+                  "type": [
+                    "null",
+                    "object"
+                  ],
+                  "properties": {
+                    "tool_calls_accepted": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "tool_calls_modified": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "tool_calls_rejected": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "pr_correlated_events": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "tool_acceptance_rate": {
+                      "type": [
+                        "null",
+                        "number"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "tool_calls_accepted",
+                    "tool_calls_modified",
+                    "tool_calls_rejected",
+                    "pr_correlated_events"
                   ],
                   "additionalProperties": false
                 }
@@ -33230,6 +36392,63 @@
         "x-aiplex-tenant-scoped": true
       }
     },
+    "/api/v1/budgets/{id}/adjustments:bulk": {
+      "post": {
+        "description": "Validate or apply up to 20,000 idempotent per-principal budget adjustments for a budget.",
+        "operationId": "bulkBudgetAdjustments",
+        "parameters": [
+          {
+            "description": "One resource path segment; encode once, refuse traversal and nested path separators.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkAdjustmentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkAdjustmentResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "admin",
+        "x-aiplex-clients": {
+          "go": "BulkBudgetAdjustments",
+          "python": "bulk_budget_adjustments",
+          "typescript": "bulkBudgetAdjustments"
+        },
+        "x-aiplex-tenant-scoped": true
+      }
+    },
     "/api/v1/budgets/{id}/status": {
       "get": {
         "operationId": "getBudgetStatus",
@@ -36536,6 +39755,261 @@
         "x-aiplex-tenant-scoped": true
       }
     },
+    "/api/v1/me/budgets": {
+      "get": {
+        "description": "List effective direct budgets, current window headroom, and active top-ups for the verified caller principal.",
+        "operationId": "getMyBudgets",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MeBudgetsResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "authenticated",
+        "x-aiplex-clients": {
+          "go": "GetMyBudgets",
+          "python": "my_budgets",
+          "typescript": "getMyBudgets"
+        },
+        "x-aiplex-tenant-scoped": true
+      }
+    },
+    "/api/v1/me/top-up-requests": {
+      "get": {
+        "description": "List self-service top-up requests submitted by the verified caller principal.",
+        "operationId": "listMyTopUpRequests",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "principal_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "budget_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 100,
+              "maximum": 1000,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TopUpRequestList"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "authenticated",
+        "x-aiplex-clients": {
+          "go": "ListMyTopUpRequests",
+          "python": "list_my_top_up_requests",
+          "typescript": "listMyTopUpRequests"
+        },
+        "x-aiplex-tenant-scoped": true
+      },
+      "post": {
+        "description": "Submit a self-service budget top-up request for the current window of a per_principal budget.",
+        "operationId": "createMyTopUpRequest",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateTopUpRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TopUpRequest"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "authenticated",
+        "x-aiplex-clients": {
+          "go": "CreateMyTopUpRequest",
+          "python": "create_my_top_up_request",
+          "typescript": "createMyTopUpRequest"
+        },
+        "x-aiplex-tenant-scoped": true
+      }
+    },
+    "/api/v1/me/usage": {
+      "get": {
+        "description": "Summarize usage strictly scoped to the verified caller principal by model, billing tier, workflow loop, and time window.",
+        "operationId": "getMyUsage",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "principal_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "since",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "until",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "bucket",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "model_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "provider",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "billing_tier",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "workflow_loop",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "source",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "merge_sources",
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MeUsageResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "authenticated",
+        "x-aiplex-clients": {
+          "go": "GetMyUsage",
+          "python": "my_usage",
+          "typescript": "getMyUsage"
+        },
+        "x-aiplex-tenant-scoped": true
+      }
+    },
     "/api/v1/memory/namespaces": {
       "get": {
         "operationId": "listMemoryNamespaces",
@@ -39103,27 +42577,28 @@
         "x-aiplex-tenant-scoped": false
       }
     },
-    "/api/v1/usage/price-catalog": {
+    "/api/v1/top-up-requests": {
       "get": {
-        "operationId": "searchPriceCatalog",
+        "description": "List top-up requests visible to the caller as an operator, eligible approver, or requester.",
+        "operationId": "listTopUpRequests",
         "parameters": [
           {
             "in": "query",
-            "name": "q",
+            "name": "status",
             "schema": {
               "type": "string"
             }
           },
           {
             "in": "query",
-            "name": "provider",
+            "name": "principal_id",
             "schema": {
               "type": "string"
             }
           },
           {
             "in": "query",
-            "name": "source",
+            "name": "budget_id",
             "schema": {
               "type": "string"
             }
@@ -39144,7 +42619,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PriceCatalogSearchResponse"
+                  "$ref": "#/components/schemas/TopUpRequestList"
                 }
               }
             },
@@ -39161,24 +42636,83 @@
             "description": "Structured refusal; no success should be inferred from an unavailable dependency."
           }
         },
-        "x-aiplex-access": "operator",
+        "x-aiplex-access": "authenticated",
         "x-aiplex-clients": {
-          "go": "SearchPriceCatalog",
-          "python": "search_price_catalog",
-          "typescript": "searchPriceCatalog"
+          "go": "ListTopUpRequests",
+          "python": "list_top_up_requests",
+          "typescript": "listTopUpRequests"
         },
         "x-aiplex-tenant-scoped": true
       }
     },
-    "/api/v1/usage/price-catalog/import": {
+    "/api/v1/top-up-requests/{id}": {
+      "get": {
+        "description": "Retrieve a visible top-up request; invisible requests return 404 NOT_FOUND.",
+        "operationId": "getTopUpRequest",
+        "parameters": [
+          {
+            "description": "One resource path segment; encode once, refuse traversal and nested path separators.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TopUpRequest"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "authenticated",
+        "x-aiplex-clients": {
+          "go": "GetTopUpRequest",
+          "python": "get_top_up_request",
+          "typescript": "getTopUpRequest"
+        },
+        "x-aiplex-tenant-scoped": true
+      }
+    },
+    "/api/v1/top-up-requests/{id}/decide": {
       "post": {
-        "operationId": "importPriceCatalog",
-        "parameters": [],
+        "description": "Approve or reject a pending top-up request, atomically granting a window-expiring top-up adjustment on approval while blocking self-approval.",
+        "operationId": "decideTopUpRequest",
+        "parameters": [
+          {
+            "description": "One resource path segment; encode once, refuse traversal and nested path separators.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/PriceCatalogImportRequest"
+                "$ref": "#/components/schemas/DecideTopUpRequestBody"
               }
             }
           },
@@ -39189,10 +42723,96 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PriceCatalogImportResponse"
+                  "$ref": "#/components/schemas/TopUpRequest"
                 }
               }
             },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "authenticated",
+        "x-aiplex-clients": {
+          "go": "DecideTopUpRequest",
+          "python": "decide_top_up_request",
+          "typescript": "decideTopUpRequest"
+        },
+        "x-aiplex-tenant-scoped": true
+      }
+    },
+    "/api/v1/usage/discounts": {
+      "get": {
+        "description": "List effective-dated tenant contract discounts (requires admin, deployer, or finops_viewer role).",
+        "operationId": "listContractDiscounts",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContractDiscountList"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "authenticated",
+        "x-aiplex-clients": {
+          "go": "ListContractDiscounts",
+          "python": "list_contract_discounts",
+          "typescript": "listContractDiscounts"
+        },
+        "x-aiplex-tenant-scoped": true
+      }
+    },
+    "/api/v1/usage/discounts/{id}": {
+      "delete": {
+        "description": "Delete a contract discount with required positive If-Match CAS revision.",
+        "operationId": "deleteContractDiscount",
+        "parameters": [
+          {
+            "description": "One resource path segment; encode once, refuse traversal and nested path separators.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exact uint64 revision (optionally quoted). PUT 0 creates; replacement and DELETE require the current revision. DELETE must be positive; stale values return 409.",
+            "in": "header",
+            "name": "If-Match",
+            "required": true,
+            "schema": {
+              "pattern": "^(?:[0-9]+|\"[0-9]+\")$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
             "description": "Success"
           },
           "default": {
@@ -39208,16 +42828,143 @@
         },
         "x-aiplex-access": "admin",
         "x-aiplex-clients": {
-          "go": "ImportPriceCatalog",
-          "python": "import_price_catalog",
-          "typescript": "importPriceCatalog"
+          "go": "DeleteContractDiscount",
+          "python": "delete_contract_discount",
+          "typescript": "deleteContractDiscount"
+        },
+        "x-aiplex-tenant-scoped": true
+      },
+      "get": {
+        "description": "Retrieve one tenant contract discount with its revision ETag.",
+        "operationId": "getContractDiscount",
+        "parameters": [
+          {
+            "description": "One resource path segment; encode once, refuse traversal and nested path separators.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContractDiscountRecord"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "ETag": {
+                "description": "Quoted resource revision.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "authenticated",
+        "x-aiplex-clients": {
+          "go": "GetContractDiscount",
+          "python": "get_contract_discount",
+          "typescript": "getContractDiscount"
+        },
+        "x-aiplex-tenant-scoped": true
+      },
+      "put": {
+        "description": "Create or replace an effective-dated contract discount with If-Match CAS.",
+        "operationId": "putContractDiscount",
+        "parameters": [
+          {
+            "description": "One resource path segment; encode once, refuse traversal and nested path separators.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exact uint64 revision (optionally quoted). PUT 0 creates; replacement and DELETE require the current revision. DELETE must be positive; stale values return 409.",
+            "in": "header",
+            "name": "If-Match",
+            "required": false,
+            "schema": {
+              "pattern": "^(?:[0-9]+|\"[0-9]+\")$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ContractDiscount"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContractDiscountRecord"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "ETag": {
+                "description": "Quoted resource revision.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "admin",
+        "x-aiplex-clients": {
+          "go": "PutContractDiscount",
+          "python": "put_contract_discount",
+          "typescript": "putContractDiscount"
         },
         "x-aiplex-tenant-scoped": true
       }
     },
-    "/api/v1/usage/records": {
+    "/api/v1/usage/export": {
       "get": {
-        "operationId": "queryUsageRecords",
+        "description": "Export usage records or grouped summaries as CSV or JSONL for admin or finops_viewer callers.",
+        "operationId": "exportUsage",
         "parameters": [
           {
             "in": "query",
@@ -39235,9 +42982,23 @@
           },
           {
             "in": "query",
+            "name": "actor_origin",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
             "name": "batch",
             "schema": {
               "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "billing_tier",
+            "schema": {
+              "type": "string"
             }
           },
           {
@@ -39429,6 +43190,762 @@
           {
             "in": "query",
             "name": "usage_bound",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "workflow_loop",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "format",
+            "schema": {
+              "enum": [
+                "csv",
+                "jsonl"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "group",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "group_by",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "by",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "bucket",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "merge_sources",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "include_zero_usage_seats",
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/csv": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsageExportOutput"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "authenticated",
+        "x-aiplex-clients": {
+          "go": "ExportUsage",
+          "python": "export_usage",
+          "typescript": "exportUsage"
+        },
+        "x-aiplex-query-prefixes": [
+          "tag."
+        ],
+        "x-aiplex-tenant-scoped": true
+      }
+    },
+    "/api/v1/usage/licensed-seats": {
+      "get": {
+        "description": "List licensed-seat roster resources used for zero-usage seat export joins.",
+        "operationId": "listLicensedSeats",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "active",
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LicensedSeatList"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "admin",
+        "x-aiplex-clients": {
+          "go": "ListLicensedSeats",
+          "python": "list_licensed_seats",
+          "typescript": "listLicensedSeats"
+        },
+        "x-aiplex-tenant-scoped": true
+      },
+      "put": {
+        "description": "Upsert up to 20,000 licensed-seat records atomically against current stored revisions without a single-resource If-Match header.",
+        "operationId": "bulkPutLicensedSeats",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkLicensedSeatsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkLicensedSeatsResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "admin",
+        "x-aiplex-clients": {
+          "go": "BulkPutLicensedSeats",
+          "python": "bulk_put_licensed_seats",
+          "typescript": "bulkPutLicensedSeats"
+        },
+        "x-aiplex-tenant-scoped": true
+      }
+    },
+    "/api/v1/usage/licensed-seats/{id}": {
+      "delete": {
+        "description": "Delete a licensed-seat record with required positive If-Match CAS revision.",
+        "operationId": "deleteLicensedSeat",
+        "parameters": [
+          {
+            "description": "One resource path segment; encode once, refuse traversal and nested path separators.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exact uint64 revision (optionally quoted). PUT 0 creates; replacement and DELETE require the current revision. DELETE must be positive; stale values return 409.",
+            "in": "header",
+            "name": "If-Match",
+            "required": true,
+            "schema": {
+              "pattern": "^(?:[0-9]+|\"[0-9]+\")$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "admin",
+        "x-aiplex-clients": {
+          "go": "DeleteLicensedSeat",
+          "python": "delete_licensed_seat",
+          "typescript": "deleteLicensedSeat"
+        },
+        "x-aiplex-tenant-scoped": true
+      },
+      "get": {
+        "description": "Retrieve one licensed-seat resource with its revision ETag.",
+        "operationId": "getLicensedSeat",
+        "parameters": [
+          {
+            "description": "One resource path segment; encode once, refuse traversal and nested path separators.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LicensedSeatRecord"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "ETag": {
+                "description": "Quoted resource revision.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "admin",
+        "x-aiplex-clients": {
+          "go": "GetLicensedSeat",
+          "python": "get_licensed_seat",
+          "typescript": "getLicensedSeat"
+        },
+        "x-aiplex-tenant-scoped": true
+      },
+      "put": {
+        "description": "Create or replace a single licensed-seat record with If-Match CAS.",
+        "operationId": "putLicensedSeat",
+        "parameters": [
+          {
+            "description": "One resource path segment; encode once, refuse traversal and nested path separators.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exact uint64 revision (optionally quoted). PUT 0 creates; replacement and DELETE require the current revision. DELETE must be positive; stale values return 409.",
+            "in": "header",
+            "name": "If-Match",
+            "required": false,
+            "schema": {
+              "pattern": "^(?:[0-9]+|\"[0-9]+\")$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LicensedSeat"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LicensedSeatRecord"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "ETag": {
+                "description": "Quoted resource revision.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "admin",
+        "x-aiplex-clients": {
+          "go": "PutLicensedSeat",
+          "python": "put_licensed_seat",
+          "typescript": "putLicensedSeat"
+        },
+        "x-aiplex-tenant-scoped": true
+      }
+    },
+    "/api/v1/usage/price-catalog": {
+      "get": {
+        "operationId": "searchPriceCatalog",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "provider",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "source",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 100,
+              "maximum": 1000,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PriceCatalogSearchResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "operator",
+        "x-aiplex-clients": {
+          "go": "SearchPriceCatalog",
+          "python": "search_price_catalog",
+          "typescript": "searchPriceCatalog"
+        },
+        "x-aiplex-tenant-scoped": true
+      }
+    },
+    "/api/v1/usage/price-catalog/import": {
+      "post": {
+        "operationId": "importPriceCatalog",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PriceCatalogImportRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PriceCatalogImportResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "admin",
+        "x-aiplex-clients": {
+          "go": "ImportPriceCatalog",
+          "python": "import_price_catalog",
+          "typescript": "importPriceCatalog"
+        },
+        "x-aiplex-tenant-scoped": true
+      }
+    },
+    "/api/v1/usage/productivity": {
+      "post": {
+        "description": "Record metadata-only developer productivity metrics attributed strictly to the verified caller.",
+        "operationId": "recordUsageProductivity",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProductivityReportRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsageRecord"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "authenticated",
+        "x-aiplex-clients": {
+          "go": "RecordUsageProductivity",
+          "python": "record_usage_productivity",
+          "typescript": "recordUsageProductivity"
+        },
+        "x-aiplex-tenant-scoped": true
+      }
+    },
+    "/api/v1/usage/records": {
+      "get": {
+        "operationId": "queryUsageRecords",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "access_point_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "actor_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "actor_origin",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "batch",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "billing_tier",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "budget_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "caller_kind",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "client_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "client_request_id",
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cost_basis",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "error_class",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "harness",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "hook_decision",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "model_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "operation",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "parent_request_id",
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "plane",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "policy_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "policy_rule",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "principal_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "provider",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "request_id",
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "resource_digest",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "resource_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "since",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "skill",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "source",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "tool_name",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "trace_id",
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "until",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "usage_bound",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "workflow_loop",
             "schema": {
               "type": "string"
             }
@@ -39597,9 +44114,23 @@
           },
           {
             "in": "query",
+            "name": "actor_origin",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
             "name": "batch",
             "schema": {
               "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "billing_tier",
+            "schema": {
+              "type": "string"
             }
           },
           {
@@ -39791,6 +44322,13 @@
           {
             "in": "query",
             "name": "usage_bound",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "workflow_loop",
             "schema": {
               "type": "string"
             }
