@@ -201,13 +201,17 @@ Flags:
       --backend stringArray      Backend of a routed model: name=surface[:native-model] (repeatable, in priority order)
       --cache stringArray        Exact-match response cache for a model: name=ttl[:principal|access_point] (repeatable)
       --callers strings          Caller kinds admitted: user, agent, client (default [user,agent,client])
+      --default-tier string      Optional model default billing tier capability
       --expected-revision uint   With --update: revision the access point must be at (pinned, not read for you; 0 requires that it does not exist)
       --group-provider string    User identity provider ID the group and user members belong to (see: aiplex identity user-providers list); default: the identity provider you are signed in with
   -h, --help                     help for create
+      --input-token-limit int    Optional model input token limit capability
       --model stringArray        Model to expose: name=surface[:native-model] (repeatable)
       --name string              Display name
+      --output-token-limit int   Optional model output token limit capability
       --retry stringArray        Turn on same-backend retries (defaults) for a model name (repeatable)
       --strategy stringArray     Routing strategy of a model: name=priority|weighted|lowest_cost (repeatable)
+      --thinking-supported       Optional model extended thinking capability
       --tool stringArray         Tool connection to expose (repeatable)
       --update                   If the access point exists, replace its whole specification at the current revision (fields you omit are removed)
 

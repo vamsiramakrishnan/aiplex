@@ -31,12 +31,15 @@ Examples:
   aiplex usage prices set gpt-4o-mini --input-per-mtok 0.15 --output-per-mtok 0.60
 
 Available Commands:
-  records     List usage records, newest first
-  get         Show every field of one usage record
-  summary     Totals of requests, tokens and cost, optionally grouped
-  feedback    Rate a usage record (append-only), or show its feedback history
-  prices      Manage model prices used to estimate cost (writes need the admin role)
-  config      Show the deployment's usage settings
+  records        List usage records, newest first
+  get            Show every field of one usage record
+  summary        Totals of requests, tokens and cost, optionally grouped
+  export         Export usage records or grouped summaries as CSV or JSONL
+  feedback       Rate a usage record (append-only), or show its feedback history
+  prices         Manage model prices used to estimate cost (writes need the admin role)
+  discounts      Manage enterprise contract discounts on model spend (admins)
+  licensed-seats Manage licensed seat roster entries for export attribution (admins)
+  config         Show the deployment's usage settings
 
 Flags:
   -h, --help   help for usage
@@ -79,9 +82,11 @@ Examples:
 
 Flags:
       --access-point string        Access point ID (access_point_id)
+      --actor-origin string        Actor origin (actor_origin)
       --agent string               Delegated actor ID (actor_id): an agent acting for a principal. A workload calling as itself is a principal: use --user
       --all                        Follow every page
       --batch string[="true"]      Provider batch records only (true) or excluding them (false)
+      --billing-tier string        Billing tier (billing_tier)
       --bound string               Usage bound: lower_bound, ambiguous, partial or none (usage_bound)
       --budget string              Tenant budget ID: exchanges that drew from that budget
       --caller-kind string         Caller kind: agent, user or client (caller_kind)
@@ -113,6 +118,7 @@ Flags:
       --trace-id string            Records of one trace, by W3C trace id (32 hexadecimal characters)
       --until string               End of window (exclusive): duration ago like 1h, or an RFC3339 time
       --user string                Principal ID (principal_id): the person or workload the token verified
+      --workflow-loop string       Workflow loop (workflow_loop)
 
 Global Flags:
       --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
@@ -173,7 +179,7 @@ Exit codes:
 Aggregate usage. --by takes plane, provider, resource-id, operation, model, tool,
 skill, digest, agent, user, client, access-point, caller-kind, budget, status,
 source, error-class, policy-id, policy-rule, bound (usage_bound), hook-decision (hook_decision),
-harness, batch or tag:<key> (a record tag, for example tag:by_dag or
+harness, batch, billing-tier, workflow-loop, actor-origin or tag:<key> (a record tag, for example tag:by_dag or
 tag:experiment) (aliases: model=model_id, agent=actor_id, user=principal_id,
 client=client_id, tool=tool_name, resource-id=resource_id, digest=resource_digest,
 access-point=access_point_id, caller-kind=caller_kind, policy=policy_id, policy-rule=policy_rule, hook-decision=hook_decision).
@@ -207,12 +213,14 @@ Examples:
 
 Flags:
       --access-point string        Access point ID (access_point_id)
+      --actor-origin string        Actor origin (actor_origin)
       --agent string               Delegated actor ID (actor_id): an agent acting for a principal. A workload calling as itself is a principal: use --user
       --batch string[="true"]      Provider batch records only (true) or excluding them (false)
+      --billing-tier string        Billing tier (billing_tier)
       --bound string               Usage bound: lower_bound, ambiguous, partial or none (usage_bound)
       --bucket string              Time bucket: hour or day
       --budget string              Tenant budget ID: exchanges that drew from that budget
-      --by strings                 Group by (comma separated): plane,provider,resource-id,operation,model,tool,skill,digest,agent,user,client,access-point,caller-kind,budget,status,source,error-class,policy-id,policy-rule,bound,hook-decision,batch,harness,tag:<key>
+      --by strings                 Group by (comma separated): plane,provider,resource-id,operation,model,tool,skill,digest,agent,user,client,access-point,caller-kind,budget,status,source,error-class,policy-id,policy-rule,bound,hook-decision,batch,harness,billing-tier,workflow-loop,actor-origin,tag:<key>
       --caller-kind string         Caller kind: agent, user or client (caller_kind)
       --client string              OAuth client ID, the token's authorized party (client_id)
       --client-request-id string   The record of one call, by the caller's X-Client-Request-Id
@@ -241,6 +249,83 @@ Flags:
       --trace-id string            Records of one trace, by W3C trace id (32 hexadecimal characters)
       --until string               End of window (exclusive): duration ago like 1h, or an RFC3339 time
       --user string                Principal ID (principal_id): the person or workload the token verified
+      --workflow-loop string       Workflow loop (workflow_loop)
+
+Global Flags:
+      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug            Show debug output, including raw API errors
+      --no-color         Disable colour (also: NO_COLOR=1)
+  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string     Bearer token (env: AIPLEX_TOKEN)
+      --url string       AIPlex API URL (env: AIPLEX_URL)
+
+Exit codes:
+  0  success
+  1  error (including server errors)
+  2  invalid input: bad flags or arguments, or a specification the server rejected
+  3  not signed in, token rejected, or not permitted
+  4  not found
+  5  conflict: the resource changed since it was read, or already exists
+  6  the API could not be reached
+```
+
+### `aiplex usage export`
+
+```text
+Export matching usage records or grouped summaries from the usage ledger
+as CSV or JSONL. Supports all usage filters plus FinOps grouping and
+zero-usage licensed seat attribution.
+
+Usage:
+  aiplex usage export [flags]
+
+Examples:
+  aiplex usage export --format csv --since 30d
+  aiplex usage export --format jsonl --group --by billing-tier,workflow-loop --bucket day --since 7d
+  aiplex usage export --format csv --group --by user --include-zero-usage-seats --since 30d
+
+Flags:
+      --access-point string        Access point ID (access_point_id)
+      --actor-origin string        Actor origin (actor_origin)
+      --agent string               Delegated actor ID (actor_id): an agent acting for a principal. A workload calling as itself is a principal: use --user
+      --batch string[="true"]      Provider batch records only (true) or excluding them (false)
+      --billing-tier string        Billing tier (billing_tier)
+      --bound string               Usage bound: lower_bound, ambiguous, partial or none (usage_bound)
+      --bucket string              Time bucket when --group is set: hour or day
+      --budget string              Tenant budget ID: exchanges that drew from that budget
+      --by strings                 Group fields when --group is set (comma separated)
+      --caller-kind string         Caller kind: agent, user or client (caller_kind)
+      --client string              OAuth client ID, the token's authorized party (client_id)
+      --client-request-id string   The record of one call, by the caller's X-Client-Request-Id
+      --cost-basis string          Cost basis: settled, estimated, reported, cached or unknown (cost_basis)
+      --digest string              Resource content digest (resource_digest, sha256:...)
+      --error-class string         Error class (error_class)
+      --format string              Export format: csv or jsonl (default "csv")
+      --group                      Export grouped aggregates instead of individual records
+      --harness string             Reported records from one harness: claude-code, codex or gemini-cli
+  -h, --help                       help for export
+      --hook-decision string       Request-hook decision: allow, deny, transform, error, skipped or none (hook_decision)
+      --include-zero-usage-seats   Include active licensed seats with zero usage in the window
+      --merge-sources              Merge managed and reported sources
+      --model string               Model ID (model_id)
+      --operation string           Operation (for example skills/bundle, tools/call or invoke)
+      --parent-request-id string   Child records triggered by one parent exchange (parent_request_id)
+      --plane string               Plane: llmplex, mcplex, a2aplex or skillsplex
+      --policy-id string           Access policy ID that decided or audited the call (policy_id)
+      --policy-rule string         Access policy rule ID (policy_rule)
+      --provider string            Provider
+      --request-id string          The record of one call, by AIPlex's request id (the X-Aiplex-Request-Id response header)
+      --resource-id string         Resource ID (resource_id)
+      --since string               Start of window: duration like 24h, 7d, or an RFC3339 time
+      --skill string               Skill ID or name (skill_name)
+      --source string              Source: managed, reported or egress_callout
+      --status string              Status: ok, error, denied or unknown
+      --tag stringArray            Records carrying a tag, key=value (repeatable)
+      --tool string                Tool name (tool_name)
+      --trace-id string            Records of one trace, by W3C trace id (32 hexadecimal characters)
+      --until string               End of window (exclusive): duration ago like 1h, or an RFC3339 time
+      --user string                Principal ID (principal_id): the person or workload the token verified
+      --workflow-loop string       Workflow loop (workflow_loop)
 
 Global Flags:
       --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
@@ -744,6 +829,449 @@ Flags:
       --since string      Start of window: duration like 24h, 7d, or an RFC3339 time
       --until string      End of window (exclusive): duration ago like 1h, or an RFC3339 time
   -y, --yes               Do not ask for confirmation (required when there is no terminal)
+
+Global Flags:
+      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug            Show debug output, including raw API errors
+      --no-color         Disable colour (also: NO_COLOR=1)
+  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string     Bearer token (env: AIPLEX_TOKEN)
+      --url string       AIPlex API URL (env: AIPLEX_URL)
+
+Exit codes:
+  0  success
+  1  error (including server errors)
+  2  invalid input: bad flags or arguments, or a specification the server rejected
+  3  not signed in, token rejected, or not permitted
+  4  not found
+  5  conflict: the resource changed since it was read, or already exists
+  6  the API could not be reached
+```
+
+### `aiplex usage discounts`
+
+```text
+Manage enterprise contract discounts on model spend (admins)
+
+Usage:
+  aiplex usage discounts [flags]
+  aiplex usage discounts [command]
+
+Aliases:
+  discounts, discount
+
+Examples:
+  aiplex usage discounts list
+  aiplex usage discounts get ent-anthropic-2026
+  aiplex usage discounts apply ent-anthropic-2026 --provider anthropic --discount-pct 15 --effective-from 2026-01-01T00:00:00Z
+  aiplex usage discounts delete ent-anthropic-2026 --yes
+
+Available Commands:
+  list        List contract discounts
+  get         Show one contract discount
+  apply       Create or replace a contract discount from a file or flags
+  delete      Delete a contract discount
+
+Flags:
+  -h, --help   help for discounts
+
+Global Flags:
+      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug            Show debug output, including raw API errors
+      --no-color         Disable colour (also: NO_COLOR=1)
+  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string     Bearer token (env: AIPLEX_TOKEN)
+      --url string       AIPlex API URL (env: AIPLEX_URL)
+
+Use "aiplex usage discounts [command] --help" for more information about a command.
+
+Exit codes:
+  0  success
+  1  error (including server errors)
+  2  invalid input: bad flags or arguments, or a specification the server rejected
+  3  not signed in, token rejected, or not permitted
+  4  not found
+  5  conflict: the resource changed since it was read, or already exists
+  6  the API could not be reached
+```
+
+#### `aiplex usage discounts list`
+
+```text
+List contract discounts
+
+Usage:
+  aiplex usage discounts list [flags]
+
+Aliases:
+  list, ls
+
+Examples:
+  aiplex usage discounts list
+  aiplex usage discounts list -o json
+
+Flags:
+  -h, --help   help for list
+
+Global Flags:
+      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug            Show debug output, including raw API errors
+      --no-color         Disable colour (also: NO_COLOR=1)
+  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string     Bearer token (env: AIPLEX_TOKEN)
+      --url string       AIPlex API URL (env: AIPLEX_URL)
+
+Exit codes:
+  0  success
+  1  error (including server errors)
+  2  invalid input: bad flags or arguments, or a specification the server rejected
+  3  not signed in, token rejected, or not permitted
+  4  not found
+  5  conflict: the resource changed since it was read, or already exists
+  6  the API could not be reached
+```
+
+#### `aiplex usage discounts get`
+
+```text
+Show one contract discount
+
+Usage:
+  aiplex usage discounts get <id> [flags]
+
+Aliases:
+  get, show, describe
+
+Examples:
+  aiplex usage discounts get ent-anthropic-2026
+  aiplex usage discounts get ent-anthropic-2026 -o yaml
+
+Flags:
+  -h, --help   help for get
+
+Global Flags:
+      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug            Show debug output, including raw API errors
+      --no-color         Disable colour (also: NO_COLOR=1)
+  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string     Bearer token (env: AIPLEX_TOKEN)
+      --url string       AIPlex API URL (env: AIPLEX_URL)
+
+Exit codes:
+  0  success
+  1  error (including server errors)
+  2  invalid input: bad flags or arguments, or a specification the server rejected
+  3  not signed in, token rejected, or not permitted
+  4  not found
+  5  conflict: the resource changed since it was read, or already exists
+  6  the API could not be reached
+```
+
+#### `aiplex usage discounts apply`
+
+```text
+Create or replace a contract discount from a file or flags
+
+Usage:
+  aiplex usage discounts apply [id] [flags]
+
+Aliases:
+  apply, put
+
+Examples:
+  aiplex usage discounts apply -f discount.yaml
+  aiplex usage discounts put ent-anthropic-2026 --provider anthropic --discount-pct 15 --effective-from 2026-01-01T00:00:00Z
+
+Flags:
+      --discount-pct string      Discount percentage between 0 and 100
+      --display-name string      Display name
+      --effective-from string    Effective start time (RFC3339)
+      --effective-to string      Optional effective end time (RFC3339)
+      --expected-revision uint   Expected revision for If-Match (0 requires creating a new discount)
+  -f, --file string              Contract discount specification or record (JSON or YAML; '-' for stdin)
+  -h, --help                     help for apply
+      --model-prefix string      Model ID prefix filter
+      --priority int             Tie-break priority (higher wins)
+      --provider string          Provider filter (empty matches all providers)
+      --surface string           Model surface ID filter
+
+Global Flags:
+      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug            Show debug output, including raw API errors
+      --no-color         Disable colour (also: NO_COLOR=1)
+  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string     Bearer token (env: AIPLEX_TOKEN)
+      --url string       AIPlex API URL (env: AIPLEX_URL)
+
+Exit codes:
+  0  success
+  1  error (including server errors)
+  2  invalid input: bad flags or arguments, or a specification the server rejected
+  3  not signed in, token rejected, or not permitted
+  4  not found
+  5  conflict: the resource changed since it was read, or already exists
+  6  the API could not be reached
+```
+
+#### `aiplex usage discounts delete`
+
+```text
+Delete a contract discount
+
+Usage:
+  aiplex usage discounts delete <id> [flags]
+
+Aliases:
+  delete, rm, remove
+
+Examples:
+  aiplex usage discounts delete ent-anthropic-2026 --yes
+  aiplex usage discounts delete ent-anthropic-2026 --expected-revision 2 --yes
+
+Flags:
+      --expected-revision uint   Expected revision for If-Match
+  -h, --help                     help for delete
+  -y, --yes                      Do not ask for confirmation (required when there is no terminal)
+
+Global Flags:
+      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug            Show debug output, including raw API errors
+      --no-color         Disable colour (also: NO_COLOR=1)
+  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string     Bearer token (env: AIPLEX_TOKEN)
+      --url string       AIPlex API URL (env: AIPLEX_URL)
+
+Exit codes:
+  0  success
+  1  error (including server errors)
+  2  invalid input: bad flags or arguments, or a specification the server rejected
+  3  not signed in, token rejected, or not permitted
+  4  not found
+  5  conflict: the resource changed since it was read, or already exists
+  6  the API could not be reached
+```
+
+### `aiplex usage licensed-seats`
+
+```text
+Manage licensed seat roster entries for export attribution (admins)
+
+Usage:
+  aiplex usage licensed-seats [flags]
+  aiplex usage licensed-seats [command]
+
+Aliases:
+  licensed-seats, licensed-seat, seats
+
+Examples:
+  aiplex usage licensed-seats list --active=true
+  aiplex usage licensed-seats get seat-alice
+  aiplex usage licensed-seats put seat-alice --principal alice@example.com --license-tier enterprise --active
+  aiplex usage licensed-seats sync -f seats.yaml
+  aiplex usage licensed-seats delete seat-alice --yes
+
+Available Commands:
+  list        List licensed seats
+  get         Show one licensed seat
+  put         Create or update a licensed seat
+  sync        Bulk upsert licensed seats from a JSON or YAML file
+  delete      Delete a licensed seat
+
+Flags:
+  -h, --help   help for licensed-seats
+
+Global Flags:
+      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug            Show debug output, including raw API errors
+      --no-color         Disable colour (also: NO_COLOR=1)
+  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string     Bearer token (env: AIPLEX_TOKEN)
+      --url string       AIPlex API URL (env: AIPLEX_URL)
+
+Use "aiplex usage licensed-seats [command] --help" for more information about a command.
+
+Exit codes:
+  0  success
+  1  error (including server errors)
+  2  invalid input: bad flags or arguments, or a specification the server rejected
+  3  not signed in, token rejected, or not permitted
+  4  not found
+  5  conflict: the resource changed since it was read, or already exists
+  6  the API could not be reached
+```
+
+#### `aiplex usage licensed-seats list`
+
+```text
+List licensed seats
+
+Usage:
+  aiplex usage licensed-seats list [flags]
+
+Aliases:
+  list, ls
+
+Examples:
+  aiplex usage licensed-seats list
+  aiplex usage licensed-seats list --active=true
+
+Flags:
+      --active string[="true"]   Filter by active state: true or false
+  -h, --help                     help for list
+
+Global Flags:
+      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug            Show debug output, including raw API errors
+      --no-color         Disable colour (also: NO_COLOR=1)
+  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string     Bearer token (env: AIPLEX_TOKEN)
+      --url string       AIPlex API URL (env: AIPLEX_URL)
+
+Exit codes:
+  0  success
+  1  error (including server errors)
+  2  invalid input: bad flags or arguments, or a specification the server rejected
+  3  not signed in, token rejected, or not permitted
+  4  not found
+  5  conflict: the resource changed since it was read, or already exists
+  6  the API could not be reached
+```
+
+#### `aiplex usage licensed-seats get`
+
+```text
+Show one licensed seat
+
+Usage:
+  aiplex usage licensed-seats get <id> [flags]
+
+Aliases:
+  get, show, describe
+
+Examples:
+  aiplex usage licensed-seats get seat-alice
+  aiplex usage licensed-seats get seat-alice -o yaml
+
+Flags:
+  -h, --help   help for get
+
+Global Flags:
+      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug            Show debug output, including raw API errors
+      --no-color         Disable colour (also: NO_COLOR=1)
+  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string     Bearer token (env: AIPLEX_TOKEN)
+      --url string       AIPlex API URL (env: AIPLEX_URL)
+
+Exit codes:
+  0  success
+  1  error (including server errors)
+  2  invalid input: bad flags or arguments, or a specification the server rejected
+  3  not signed in, token rejected, or not permitted
+  4  not found
+  5  conflict: the resource changed since it was read, or already exists
+  6  the API could not be reached
+```
+
+#### `aiplex usage licensed-seats put`
+
+```text
+Create or update a licensed seat
+
+Usage:
+  aiplex usage licensed-seats put [id] [flags]
+
+Aliases:
+  put, apply
+
+Examples:
+  aiplex usage licensed-seats put seat-alice --principal alice@example.com --license-tier enterprise --active
+  aiplex usage licensed-seats put -f seat.yaml
+
+Flags:
+      --active                   Whether the seat is active (--active=false to deactivate) (default true)
+      --display-name string      Display name
+      --expected-revision uint   Expected revision for If-Match
+  -f, --file string              Licensed seat specification or record (JSON or YAML; '-' for stdin)
+      --group strings            Group memberships (comma separated or repeatable)
+  -h, --help                     help for put
+      --license-tier string      License tier label
+      --principal string         Principal ID for this licensed seat
+
+Global Flags:
+      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug            Show debug output, including raw API errors
+      --no-color         Disable colour (also: NO_COLOR=1)
+  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string     Bearer token (env: AIPLEX_TOKEN)
+      --url string       AIPlex API URL (env: AIPLEX_URL)
+
+Exit codes:
+  0  success
+  1  error (including server errors)
+  2  invalid input: bad flags or arguments, or a specification the server rejected
+  3  not signed in, token rejected, or not permitted
+  4  not found
+  5  conflict: the resource changed since it was read, or already exists
+  6  the API could not be reached
+```
+
+#### `aiplex usage licensed-seats sync`
+
+```text
+Bulk upsert licensed seats from a JSON or YAML file
+
+Usage:
+  aiplex usage licensed-seats sync [flags]
+
+Aliases:
+  sync, bulk-put
+
+Examples:
+  aiplex usage licensed-seats sync -f seats.yaml
+  aiplex usage licensed-seats bulk-put -f seats.json
+
+Flags:
+  -f, --file string   JSON or YAML bulk licensed seats file ({seats: [...]} or [...], or '-' for stdin)
+  -h, --help          help for sync
+
+Global Flags:
+      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug            Show debug output, including raw API errors
+      --no-color         Disable colour (also: NO_COLOR=1)
+  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string     Bearer token (env: AIPLEX_TOKEN)
+      --url string       AIPlex API URL (env: AIPLEX_URL)
+
+Exit codes:
+  0  success
+  1  error (including server errors)
+  2  invalid input: bad flags or arguments, or a specification the server rejected
+  3  not signed in, token rejected, or not permitted
+  4  not found
+  5  conflict: the resource changed since it was read, or already exists
+  6  the API could not be reached
+```
+
+#### `aiplex usage licensed-seats delete`
+
+```text
+Delete a licensed seat
+
+Usage:
+  aiplex usage licensed-seats delete <id> [flags]
+
+Aliases:
+  delete, rm, remove
+
+Examples:
+  aiplex usage licensed-seats delete seat-alice --yes
+  aiplex usage licensed-seats delete seat-alice --expected-revision 2 --yes
+
+Flags:
+      --expected-revision uint   Expected revision for If-Match
+  -h, --help                     help for delete
+  -y, --yes                      Do not ask for confirmation (required when there is no terminal)
 
 Global Flags:
       --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)

@@ -512,3 +512,27 @@ func TestAccessPoint429TopUpURLInNativeBodyAndMCPHeaders(t *testing.T) {
 		t.Fatalf("MCP response leaked un-whitelisted header: %+v", mcpRec.Header())
 	}
 }
+
+func TestWriteNativeErrorPreservesWWWAuthenticate(t *testing.T) {
+	// Pre-populated RFC 6750 / delegated_oauth_required challenge must survive protocol rendering.
+	challenge := `Bearer realm="aiplex", error="delegated_oauth_required", error_description="delegated OAuth authorization required", oauth_profile_ref="corp-ws", authorize_path="/api/v1/identity/oauth-profiles/corp-ws/authorize"`
+	rec := httptest.NewRecorder()
+	rec.Header().Set("WWW-Authenticate", challenge)
+	refuseNative(rec, WireGenAI, http.StatusUnauthorized, "DELEGATED_OAUTH_REQUIRED", `delegated OAuth authorization required for profile "corp-ws"`)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status=%d, want 401", rec.Code)
+	}
+	if got := rec.Header().Get("WWW-Authenticate"); got != challenge {
+		t.Fatalf("WWW-Authenticate clobbered: got %q, want %q", got, challenge)
+	}
+	if got := rec.Header().Get("X-Aiplex-Error-Code"); got != "DELEGATED_OAUTH_REQUIRED" {
+		t.Fatalf("X-Aiplex-Error-Code=%q, want DELEGATED_OAUTH_REQUIRED", got)
+	}
+
+	// Empty WWW-Authenticate still defaults to Bearer.
+	recDefault := httptest.NewRecorder()
+	refuseNative(recDefault, WireGenAI, http.StatusUnauthorized, "UNAUTHENTICATED", "missing token")
+	if got := recDefault.Header().Get("WWW-Authenticate"); got != "Bearer" {
+		t.Fatalf("default WWW-Authenticate=%q, want Bearer", got)
+	}
+}

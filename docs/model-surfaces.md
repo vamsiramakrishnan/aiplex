@@ -196,6 +196,41 @@ An access-point model can configure `bridge` (`pkg/modelapi/bridge/`) at the top
 
 **Mixed-protocol routing, failover, and streaming invariants.** Bridge compatibility is validated at access-point save time (`validateModelBridgeSurface` for single-backend models; `validateRoutedModel` for `backends[].bridge`), allowing a routed model to pair native and bridged backends (for example, failing over an Anthropic Messages route across native Anthropic, `anthropic-to-openai-chat`, and `anthropic-to-genai` backends). Inside `bridge.ResponseWriter`, upstream HTTP errors (`status >= 400`, `< 200`, or `3xx`) pass through without response synthesis or fabricated completions, and `serveRoutedModel` retries or fails over before committing headers to the client (`rw.committed`). See [reliability and routing](reliability-and-routing.md).
 
+## Model capabilities and dynamic discovery (`/v1/models` and `/v1beta/models`)
+
+Surfaces and access-point model aliases can declare capability bounds and default tier hints without synthesizing zero values when unknown (`pkg/modelapi/catalog.go`, `internal/api/access_point_models.go`):
+
+- **Surface & access-point schema (`Surface.model_capabilities`, `AccessPointModel.capabilities`).** A `Surface` accepts up to 256 `model_capabilities` entries keyed by native model ID, each containing optional `input_token_limit` (`1..100,000,000`), `output_token_limit` (`1..100,000,000`), `thinking_supported` (`bool`), and `default_tier` (`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`, for example `"primary"`, `"flash"`, or `"flashLite"`). An access-point entry (`models[].capabilities`) overrides individual fields via `modelapi.MergeModelCapabilities`; unset fields remain `nil`/omitted and are never reported as `0` or `false`.
+- **Wire projections (`Cache-Control: no-store`).**
+  - `GET /ap/{id}/v1/models` (OpenAI shape, or Anthropic shape when `anthropic-version` is set) attaches `"capabilities": {"input_token_limit", "output_token_limit", "thinking_supported", "default_tier"}` when at least one capability field is known.
+  - `GET /ap/{id}/v1beta/models` (Google GenAI shape) projects known fields onto top-level `"inputTokenLimit"`, `"outputTokenLimit"`, `"thinking"`, and `"defaultTier"`.
+- **Dynamic `AccessPolicy` filtering.** `listedModels` evaluates the tenant's compiled `AccessPolicy` rules on every discovery request against the verified caller (`caller.kind`, verified `groups` with fail-closed `groups_known`), `AccessPoint`, `ModelFacts`, and `SurfaceFacts` (matching direct invocation checks). Disallowed models disappear from `/v1/models` and `/v1beta/models` immediately without waiting for MDM re-push; if compiled policies fail to load, discovery fails closed by returning an empty list.
+
+```sh
+# Configure capabilities at the surface level and override per access-point model
+aiplex llm surfaces create anthropic-vertex --provider anthropic \
+  --model claude-sonnet-5-5 \
+  --input-token-limit 200000 --output-token-limit 16384 \
+  --thinking-supported --default-tier primary \
+  --model-label claude-sonnet-5-5:billing_tier=3p_payg \
+  --secret-ref ref://anthropic-api-key
+
+aiplex access-points create eng --allow-groups platform-eng \
+  --model claude-fast=anthropic-vertex:claude-sonnet-5-5 \
+  --input-token-limit 200000 --output-token-limit 8192 --thinking-supported
+```
+
+## Opt-in Anthropic prompt-cache breakpoint injection (`prompt_cache_injection`)
+
+Surfaces targeting Anthropic Messages (`anthropic-messages` or `vertex-anthropic`) can configure `prompt_cache_injection`: `"off"` (default) or `"auto"` (rejected at surface validation on all other protocols):
+
+- **CLI flag:** `aiplex llm surfaces create ... --prompt-cache-injection auto` (or `off`).
+- **Bridged request application:** When requests arrive over `genai-to-anthropic` or `openai-chat-to-anthropic` targeting an eligible surface with `prompt_cache_injection: "auto"`, `TranslateRequestWithOptions` invokes `InjectAnthropicPromptCache` (`pkg/modelapi/bridge/prompt_cache.go`).
+- **Deterministic 4-breakpoint budget:** Preserves any caller-supplied `cache_control` markers and counts them toward Anthropic's `4`-breakpoint limit. Remaining capacity is injected in deterministic order:
+  1. System prompt (`system` string wrapped as a `text` block, or the last eligible `text` block in `system[]`).
+  2. The last definition in `tools[]`.
+  3. The latest eligible message content block (`text`, `tool_result`, `tool_use`, or `image`; `thinking`, `redacted_thinking`, and empty `text` blocks are skipped).
+
 ## Authorization and credentials
 
 `NewGateway` requires a trusted request-context resolver, an authorizer, a
@@ -267,7 +302,7 @@ For client steering, mandatory access-point admission, IAP and inspection, see
 [enforced egress](enforced-egress.md). Native BAIC protocol support does not
 redirect an installed client's Google requests or preserve its original login.
 
-Google Cloud and `google-businessaicode` surface validation, `google-cloudcode-pa` (`v1internal`) code-assist & GenAI translation, FIM `/v1/completions`, all four symmetric cross-protocol bridges (`genai-to-anthropic`, `openai-chat-to-anthropic`, `anthropic-to-openai-chat`, `anthropic-to-genai`) plus per-backend `backends[].bridge` mixed-protocol routing, response-wrapped SSE unwrapping, seat-tier enforcement, and QuotaPlex lease settlement are validated against hermetic mock upstreams under `-race`. Live Google Cloud `businessaicode.googleapis.com`, `cloudcode-pa.googleapis.com`, Vertex AI, OpenAI `/v1/completions` / Chat Completions, and Anthropic endpoints were not called in CI.
+Google Cloud and `google-businessaicode` surface validation, `google-cloudcode-pa` (`v1internal`) code-assist & GenAI translation, FIM `/v1/completions`, all four symmetric cross-protocol bridges (`genai-to-anthropic`, `openai-chat-to-anthropic`, `anthropic-to-openai-chat`, `anthropic-to-genai`) plus per-backend `backends[].bridge` mixed-protocol routing, opt-in `prompt_cache_injection` (4-breakpoint cap preserving caller `cache_control` markers), `model_capabilities` / `AccessPointModel.capabilities` merge preserving unknown `nil` fields, live `AccessPolicy` discovery filtering on `/v1/models` and `/v1beta/models`, response-wrapped SSE unwrapping, seat-tier enforcement, and QuotaPlex lease settlement are validated against hermetic mock upstreams under `-race`. Live Google Cloud `businessaicode.googleapis.com`, `cloudcode-pa.googleapis.com`, Vertex AI, OpenAI `/v1/completions` / Chat Completions, and Anthropic endpoints were not called in CI.
 
 ## Primary references
 

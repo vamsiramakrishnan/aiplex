@@ -107,6 +107,11 @@ func (h *ConnectedHandler) putResource(w http.ResponseWriter, r *http.Request, t
 	maxBody := h.maxControlBodyBytes()
 	payload, e := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
 	if e != nil {
+		var mbe *http.MaxBytesError
+		if errors.As(e, &mbe) {
+			Error(w, r, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", formatBodyLimitMessage(maxBody))
+			return
+		}
 		Error(w, r, http.StatusBadRequest, "INVALID_SPEC", "could not read JSON body")
 		return
 	}

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -230,5 +231,98 @@ func TestServerBigQueryTeeSinkFlushesOnClose(t *testing.T) {
 	defer mu.Unlock()
 	if len(insertedBodies) == 0 || !strings.Contains(strings.Join(insertedBodies, "\n"), `"gemini-2.5-flash-lite"`) {
 		t.Fatalf("expected BigQuery sink flush on close to deliver productivity row, got %v", insertedBodies)
+	}
+}
+
+func TestServerAllows16MiBBulkUploadsWhileKeepingControlLimit(t *testing.T) {
+	s := newAuthzServer(t, func(cfg *config.Config) {
+		cfg.DevelopmentMode = false
+		cfg.PublicURL = "https://aiplex.example.com"
+	})
+
+	groupSrc := auth.MembershipSource(authzIssuer, "people")
+	budgetBody := `{
+		"id":"b1",
+		"display_name":"Bulk Body Limit Budget",
+		"partition":"per_principal",
+		"limit":{"unit":"requests","amount":"10"},
+		"window":{"kind":"calendar","unit":"day","time_zone":"UTC"},
+		"members":{"groups":[{"source":"` + groupSrc + `","id":"everyone"}]}
+	}`
+	putReq := authzRequest(http.MethodPut, "/api/v1/budgets/b1", string(callerAdmin), budgetBody)
+	putReq.Header.Set("If-Match", `"0"`)
+	putRec := httptest.NewRecorder()
+	s.handler.ServeHTTP(putRec, putReq)
+	if putRec.Code != http.StatusCreated && putRec.Code != http.StatusOK {
+		t.Fatalf("create budget b1 failed: %d %s", putRec.Code, putRec.Body.String())
+	}
+
+	const count = 18000
+	const pad = "0123456789abcdef0123456789abcdef0123456789abcdef"
+
+	var adjBuf strings.Builder
+	adjBuf.WriteString(`{"idempotency_key":"bulk-over-1m","mode":"top_up","unit":"requests","dry_run":true,"items":[`)
+	for i := range count {
+		if i > 0 {
+			adjBuf.WriteByte(',')
+		}
+		adjBuf.WriteString(`{"principal_id":"user-`)
+		adjBuf.WriteString(strconv.Itoa(i))
+		adjBuf.WriteString(`-`)
+		adjBuf.WriteString(pad)
+		adjBuf.WriteString(`@example.com","amount":"2"}`)
+	}
+	adjBuf.WriteString(`]}`)
+	if adjBuf.Len() <= 1500000 {
+		t.Fatalf("expected bulk adjustment body > 1.5MB, got %d", adjBuf.Len())
+	}
+
+	adjReq := authzRequest(http.MethodPost, "/api/v1/budgets/b1/adjustments:bulk", string(callerAdmin), adjBuf.String())
+	adjRec := httptest.NewRecorder()
+	s.handler.ServeHTTP(adjRec, adjReq)
+	if adjRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/budgets/b1/adjustments:bulk (>1.5MB) = %d %s", adjRec.Code, adjRec.Body.String())
+	}
+
+	var seatBuf strings.Builder
+	seatBuf.WriteString(`{"seats":[`)
+	for i := range count {
+		if i > 0 {
+			seatBuf.WriteByte(',')
+		}
+		seatBuf.WriteString(`{"principal_id":"seat-`)
+		seatBuf.WriteString(strconv.Itoa(i))
+		seatBuf.WriteString(`-`)
+		seatBuf.WriteString(pad)
+		seatBuf.WriteString(`@example.com","active":true}`)
+	}
+	seatBuf.WriteString(`]}`)
+	if seatBuf.Len() <= 1500000 {
+		t.Fatalf("expected licensed-seats body > 1.5MB, got %d", seatBuf.Len())
+	}
+
+	seatsReq := authzRequest(http.MethodPut, "/api/v1/usage/licensed-seats", string(callerAdmin), seatBuf.String())
+	seatsRec := httptest.NewRecorder()
+	s.handler.ServeHTTP(seatsRec, seatsReq)
+	if seatsRec.Code != http.StatusOK {
+		t.Fatalf("PUT /api/v1/usage/licensed-seats (>1.5MB) = %d %s", seatsRec.Code, seatsRec.Body.String())
+	}
+
+	oversizedControl := `{"id":"oversized-ap","display_name":"` + strings.Repeat("a", 1500000) + `"}`
+	apCtrlReq := authzRequest(http.MethodPut, "/api/v1/access-points/oversized-ap", string(callerAdmin), oversizedControl)
+	apCtrlReq.Header.Set("If-Match", `"0"`)
+	apCtrlRec := httptest.NewRecorder()
+	s.handler.ServeHTTP(apCtrlRec, apCtrlReq)
+	if apCtrlRec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413 on oversized /api/v1/access-points/oversized-ap PUT, got %d %s", apCtrlRec.Code, apCtrlRec.Body.String())
+	}
+
+	seatOversized := `{"principal_id":"seat-1","display_name":"` + strings.Repeat("a", 1500000) + `","active":true}`
+	seatCtrlReq := authzRequest(http.MethodPut, "/api/v1/usage/licensed-seats/seat-1", string(callerAdmin), seatOversized)
+	seatCtrlReq.Header.Set("If-Match", `"0"`)
+	seatCtrlRec := httptest.NewRecorder()
+	s.handler.ServeHTTP(seatCtrlRec, seatCtrlReq)
+	if seatCtrlRec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413 on oversized /api/v1/usage/licensed-seats/seat-1 PUT, got %d %s", seatCtrlRec.Code, seatCtrlRec.Body.String())
 	}
 }

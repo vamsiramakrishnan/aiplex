@@ -43,6 +43,8 @@ description: Every aiplex command, generated from the CLI's own help output.
 | [`aiplex quota`](./quota.md) | Inspect quota policy, balances, loans and admission decisions |
 | [`aiplex budgets`](./budgets.md) | Budgets: team and project limits above per-caller quota |
 | [`aiplex hooks`](./hooks.md) | Request hooks — inspect, mask or refuse prompts, responses and tool calls |
+| [`aiplex me`](./me.md) | Inspect your personal budgets, usage and top-up requests |
+| [`aiplex top-ups`](./top-ups.md) | Review and decide self-service budget top-up requests |
 | [`aiplex org`](./org.md) | Configure multi-tenant AIPlex organizations and Branchyard topologies |
 | [`aiplex status`](./status.md) | Show a dashboard summary of the platform |
 | [`aiplex resources`](./resources.md) | Low-level access to any resource kind (prefer the guided commands) |
@@ -149,6 +151,8 @@ Usage and quota:
   quota         Inspect quota policy, balances, loans and admission decisions
   budgets       Budgets: team and project limits above per-caller quota
   hooks         Request hooks — inspect, mask or refuse prompts, responses and tool calls
+  me            Inspect your personal budgets, usage and top-up requests
+  top-ups       Review and decide self-service budget top-up requests
 
 Operate:
   org           Configure multi-tenant AIPlex organizations and Branchyard topologies

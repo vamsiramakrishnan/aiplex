@@ -303,7 +303,7 @@ func writeNativeError(w http.ResponseWriter, protocol string, status int, code, 
 	w.Header().Del("Content-Length")
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
-	if status == http.StatusUnauthorized {
+	if status == http.StatusUnauthorized && w.Header().Get("WWW-Authenticate") == "" {
 		w.Header().Set("WWW-Authenticate", "Bearer")
 	}
 	if nonRetryableQuotaExhaustion(status, code) {

@@ -18,7 +18,8 @@ import (
 )
 
 const (
-	maxBulkAdjustmentBodyBytes  = 16 << 20
+	MaxBulkAdjustmentBodyBytes  = 16 << 20
+	maxBulkAdjustmentBodyBytes  = MaxBulkAdjustmentBodyBytes
 	maxBulkAdjustmentItems      = 20000
 	maxStoredBulkResultBytes    = 512 << 10
 	maxBulkIdempotencyKeyBytes  = 128

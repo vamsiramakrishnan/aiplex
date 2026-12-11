@@ -247,7 +247,7 @@ qualified in this repository.
   - **Safe default User-Agent passthrough (`user_agent_policy`).** `business_ai_code.user_agent_policy` supports `""` / `"default"`, `"override"`, `"passthrough"`, and `"require_substring"` (paired with `client_user_agent` and `required_user_agent_substring`). Under default settings (or `"passthrough"`), `applyCodeAssistHeaders` preserves the caller's validated single `User-Agent` header verbatim and suppresses Go's default `Go-http-client/1.1` string when absent (`out["User-Agent"] = []string{""}`). Single-value `X-Aicode-Trajectory-Id` and `X-Aicode-Request-Id` headers are pattern-validated before forwarding.
   - **`entitlement.userTier` pinning.** Every `google-businessaicode` generation surface requires `business_ai_code.user_tier` or `business_ai_code.allowed_user_tiers`. On generation and `selfAssignLicense` requests, AIPlex stamps the pinned tier or verifies caller-supplied `entitlement.userTier` against the allowlist before dispatch, refusing mismatched tiers with HTTP `403` and zero upstream calls.
   - **Model-to-experience aliasing.** Access-point `models[]` entries map caller-facing model aliases (`name`) to pinned upstream `native_model` experiences on `google-businessaicode` (`rewriteBusinessAICodeExperience`). AIPlex validates `aicode.experience` against the requested alias or pinned upstream experience and rewrites it to `backend.native_model` in place, so callers cannot steer requests onto unapproved upstream experiences or break failover aliases across surfaces.
-  - **Protocol-native non-retryable HTTP `429` + `Retry-After`.** When a quota or budget cap is exhausted (`QUOTA_BUDGET_EXHAUSTED`), AIPlex returns HTTP `429` with `Retry-After`, `X-Should-Retry: false`, and `X-Aiplex-Error-Code: QUOTA_BUDGET_EXHAUSTED` formatted in the protocol's native error schema so compliant client SDKs stop retrying immediately: Google / BAIC / Vertex (`RESOURCE_EXHAUSTED` with `google.rpc.ErrorInfo` `reason: "QUOTA_BUDGET_EXHAUSTED"`, `domain: "aiplex"`, `metadata: {"retryable": "false"}`), OpenAI (`insufficient_quota` / `insufficient_quota`), Anthropic (`rate_limit_error` / `quota_budget_exhausted`), and Bedrock (`X-Amzn-ErrorType: ServiceQuotaExceededException`, `code: "quota_budget_exhausted"`).
+  - **Protocol-native non-retryable HTTP `429` + `Retry-After` + `self_service_topup_url` deep-link.** When a quota or budget cap is exhausted (`QUOTA_BUDGET_EXHAUSTED`), AIPlex returns HTTP `429` with `Retry-After`, `X-Should-Retry: false`, and `X-Aiplex-Error-Code: QUOTA_BUDGET_EXHAUSTED` formatted in the protocol's native error schema so compliant client SDKs stop retrying immediately: Google / BAIC / Vertex (`RESOURCE_EXHAUSTED` with `google.rpc.ErrorInfo` `reason: "QUOTA_BUDGET_EXHAUSTED"`, `domain: "aiplex"`, `metadata: {"retryable": "false", "self_service_topup_url": "..."}`), OpenAI (`insufficient_quota` + `self_service_topup_url`), Anthropic (`rate_limit_error` + `self_service_topup_url`), and Bedrock (`X-Amzn-ErrorType: ServiceQuotaExceededException`, `code: "quota_budget_exhausted"`). When tenant `self_service_topup_url` or `AIPLEX_SELF_SERVICE_TOPUP_URL` is configured (falling back to `<AIPLEX_PUBLIC_URL>/me/budgets`), responses also include `X-Aiplex-Top-Up-URL` and `Link: <url>; rel="quota-topup"` headers (plus `X-Aiplex-Budget-ID` and `?request_topup=1&budget_id=<id>` only on direct member refusals; omitted on indirect ancestor refusals). See [budgets](budgets.md#what-a-refusal-reveals).
   - **Shared service-account + `per_principal` budget diagnostic (`BAIC_SHARED_SA_WITH_PER_PRINCIPAL_BUDGET`).** Using a shared service-account identity (`gcp-wif` without per-user STS, or static SA credentials) on a `google-businessaicode` surface routed behind a `per_principal` budget keeps AIPlex partitions per caller, but collapses Google's upstream seat accounting onto one shared service account. AIPlex surfaces `OperatorWarning` code **`BAIC_SHARED_SA_WITH_PER_PRINCIPAL_BUDGET`** across four endpoints: `GET /api/v1/overview/diagnostics` (and `aiplex doctor` for `admin`/`deployer`), `POST /api/v1/budgets/preview` (`notes[]`), `GET /api/v1/overview/access-points/{id}` (`notes[]`), and `POST /api/v1/access-points/{id}/quota-plan` (`warnings[]`). Use `gcp-wif-sts` per-user WIF/STS or route PayGo overflow onto `google-vertex` (`fallback.on_quota_denied: next_backend`).
 
 ### Antigravity Enterprise Gateway mode
@@ -259,8 +259,8 @@ those are not proof of a different vendor billing contract. An access point
 implements the following explicitly configured routes; installed Antigravity
 model turns and complete control-plane coverage still need live qualification:
 
-- **Short GenAI paths:** `POST /ap/<id>/v1beta/models/<model>:*` and
-  `GET /ap/<id>/v1beta/models`.
+- **Short GenAI and OpenAI/Anthropic discovery paths:** `POST /ap/<id>/v1beta/models/<model>:*`,
+  `GET /ap/<id>/v1beta/models`, and `GET /ap/<id>/v1/models`. Model discovery filters models live per request against compiled `AccessPolicy` rules (failing closed if policy state cannot load) and projects merged surface/access-point capability bounds (`inputTokenLimit`, `outputTokenLimit`, `thinking`, `defaultTier` on `/v1beta/models`; `capabilities` on `/v1/models`; preserving `nil` unknown vs `0`). See [model surfaces](model-surfaces.md#model-capabilities-and-dynamic-discovery-v1models-and-v1betamodels).
 - **Full Gemini Platform paths:**
   `POST /ap/<id>/v1beta1/projects/<project>/locations/<location>/publishers/<publisher>/models/<model>:*`
   and `POST /ap/<id>/v1/projects/<project>/locations/<location>/publishers/<publisher>/models/<model>:*`.
@@ -364,12 +364,15 @@ aiplex doctor
 
 ### 3. Choose Envoy `ext_proc` or Access Point Gateway enforcement
 
-* **Native IDE / CLI OAuth sign-in (`ext_proc`):** Steer `businessaicode.googleapis.com`, `cloudcode-pa.googleapis.com`, `generativelanguage.googleapis.com`, and `aiplatform.googleapis.com` through Envoy + `aiplex-egress-extproc` (`aiplex envoylite render --mode docker-compose --egress-proxy-ext-proc-upstream ...`), leaving Google OAuth token hosts (`sts.googleapis.com`, `oauth2.googleapis.com`) exempt so native login and seats stay untouched while `/api/v1/egress/evaluate` and `/settle` enforce the exact same 1P/3P budgets and `AccessPolicy` rules. See [enforced egress](enforced-egress.md#envoy-egress-bridge-for-native-client-sign-in).
-* **Access Point Gateway Mode (Reverse-Proxy Routing & BAIC-to-Vertex Failover):** Configure an access point model alias pointing first at `google-businessaicode` (`priority: 1`) and falling back to `google-vertex` PayGo (`priority: 2`) with `routing.fallback.on_quota_denied: next_backend`, so exhausted BAIC seat pools or quota denials cleanly retranslate the canonical hooked client request onto Vertex AI without client-side `body_mismatch`. See [reliability and routing](reliability-and-routing.md#grants-quota-and-capacity-per-attempt).
+Both deployment topologies enforce identical QuotaPlex budgets, `AccessPolicy` RBAC, `self_service_topup_url` HTTP `429` responses, and `billing_tier` / `actor_origin` attribution:
+
+* **Native IDE / CLI OAuth sign-in (`ext_proc`):** Steer `businessaicode.googleapis.com`, `cloudcode-pa.googleapis.com`, `generativelanguage.googleapis.com`, and `aiplatform.googleapis.com` through Envoy + `aiplex-egress-extproc` (`aiplex envoylite render --mode docker-compose --egress-proxy-ext-proc-upstream ...`), leaving Google OAuth token hosts (`sts.googleapis.com`, `oauth2.googleapis.com`) exempt so native login and seats stay untouched while `/api/v1/egress/evaluate` and `/settle` enforce the exact same 1P/3P budgets and `AccessPolicy` rules. On direct quota exhaustion, `ext_proc` emits `retry-after`, `x-should-retry: false`, `x-aiplex-top-up-url`, `link: <url>; rel="quota-topup"`, and `self_service_topup_url` in the native protocol JSON error (`google.rpc.ErrorInfo.metadata.self_service_topup_url` for Google/BAIC/CloudCodePA, or top-level error field for OpenAI/Anthropic). See [enforced egress](enforced-egress.md#envoy-egress-bridge-for-native-client-sign-in).
+* **Access Point Gateway Mode (Reverse-Proxy Routing & BAIC `included_pool` -> Vertex `1p_payg` Spillover):** Expose `/ap/{id}/v1{,beta}/models` with dynamic `AccessPolicy` discovery filtering and explicit `model_capabilities` (`inputTokenLimit`, `outputTokenLimit`, `thinking`, `defaultTier`). Route `coding-primary` first to `google-businessaicode` (`billing_tier=included_pool`, `priority: 1`) and fall back on quota exhaustion onto `google-vertex` PayGo (`billing_tier=1p_payg`, `priority: 2`) with `routing.fallback.on_quota_denied: next_backend`, while keeping 3P partner models (`claude-*`) on isolated `3p_payg` budgets with optional opt-in `prompt_cache_injection: auto`. See [reliability and routing](reliability-and-routing.md#grants-quota-and-capacity-per-attempt) and [model surfaces](model-surfaces.md#model-capabilities-and-dynamic-discovery-v1models-and-v1betamodels).
 
 ```json
 {
   "name": "coding-primary",
+  "capabilities": {"input_token_limit": 1000000, "output_token_limit": 65536, "thinking_supported": true, "default_tier": "primary"},
   "backends": [
     {"surface_ref": "baic-global", "native_model": "gemini-3.8-flash-low", "priority": 1},
     {"surface_ref": "vertex-shared", "native_model": "gemini-2.5-pro", "priority": 2}
@@ -381,6 +384,25 @@ aiplex doctor
 }
 ```
 
+### 4. Pin background tier (`models.tiers.flashLite`) in MDM & ClientPlex
+
+Background summarization and auxiliary tasks in Antigravity follow `models.tiers.flashLite` in `admin_settings.json`, preventing lightweight turns from drifting onto frontier 1P or 3P models:
+
+- **MDM Fleet Export (`pkg/mdm`):** Pass `--flash-lite-model <id>` to `aiplex mdm export` (or set `model_tiers.flash_lite` in the MDM request) alongside `--access-point`, `--default-model`, and `--group`. `buildAntigravityModelsConfig` projects `models.tiers.flashLite` into `admin_settings.json` and appends the pinned model to `models.list` without duplication when `allowed_models` or `model_tiers` is configured.
+- **ClientPlex registrations (`pkg/clientplex`):** Setting `flash_lite_model` on a `clientplex` registration similarly populates `models.tiers.flashLite`, verifies destination inclusion when `ModelIDs` are declared, and leaves enforcement of server-side model restrictions on AIPlex's dynamic `AccessPolicy` discovery and dispatch checks.
+
+```bash
+aiplex mdm export --target jamf --os macos --access-point eng \
+  --base-url https://ai.example.com --clients antigravity \
+  --default-model gemini-2.5-pro --flash-lite-model gemini-2.5-flash-lite \
+  --group eng-all --group-provider corp-oidc --out-dir ./mdm-jamf
+```
+
+### 5. Self-service HTTP `429` top-up loop & FinOps BigQuery attribution
+
+1. **429 deep-link -> self-service request -> manager approval:** Configure tenant `self_service_topup_url` (or `AIPLEX_SELF_SERVICE_TOPUP_URL`) and `AIPLEX_TOPUP_APPROVER_GROUPS`. When a developer hits a `per_principal` cap (`QUOTA_BUDGET_EXHAUSTED`), the HTTP `429` deep-link directs them to Console `/me` or the CLI (`aiplex me budgets`, `aiplex me top-up-request --budget track-3p-claude --amount 50.00 --justification "release verification"`). Managers decide pending requests via Console or `aiplex top-ups approve <tur_id>` (atomic two-phase CAS write, self-approval and agent callers blocked, Ed25519 `TopUpReceipt` attached, `budget.topup.decided` alert emitted). See [budgets](budgets.md#self-service-mebudgets-and-receipted-top-up-requests).
+2. **FinOps dashboards & non-blocking BigQuery export:** Every ledger record captures server-derived `billing_tier` (`included_pool|1p_payg|3p_payg|unknown`), `workflow_loop` (`inner_loop|outer_loop|unknown`), `actor_origin` (`human|agent|unknown`), optional active `contract-discount` (`gross_cost_usd` / `net_cost_usd`), and productivity metrics (`POST /api/v1/usage/productivity` or OTLP `aiplex.tool.*` / `aiplex.pr.correlated`). Finance teams query read-only masked exports (`finops_viewer` via `aiplex usage export --format csv --include-zero-usage-seats`) or stream metadata-only rows asynchronously into BigQuery (`AIPLEX_BIGQUERY_PROJECT`, `AIPLEX_BIGQUERY_DATASET`, `AIPLEX_BIGQUERY_TABLE`). See [usage ledger](usage-ledger.md#finops-attribution-discounts-export--bigquery-tee).
+
 ## Operational boundaries
 
 The library provides real API calls and scoped policy updates, not an autonomous
@@ -391,12 +413,10 @@ that all workload traffic actually traverses the gateway. `GovernanceLink`
 stores the relationships needed to connect those mechanisms without conflating
 their identifiers. Provision/apply and observed readiness require the separate
 network/deployment lifecycle and cloud integration tests with operator-provided
-credentials. Unit and integration tests use local native-protocol HTTP, real mTLS
-fixtures and hermetic mock upstreams under `-race` (including
-`internal/api/baic_guardrails_test.go`, `internal/api/businessaicode_enterprise_test.go`,
-and `internal/api/budgets_custom_windows_1p3p_test.go`); live Google Cloud
-`businessaicode.googleapis.com` subscription endpoints, live Vertex AI APIs, and
-live cloud control planes were not called in CI.
+credentials.
+
+* **Hermetic-verified:** Unit and `-race` integration suites using local native-protocol HTTP, real mTLS fixtures, loopback gRPC Envoy `ext_proc` streams, SQLite WAL, tmpfs PostgreSQL (`00004_finops_dimensions.sql`), and hermetic mock upstreams (`internal/api/baic_guardrails_test.go`, `internal/api/businessaicode_enterprise_test.go`, `internal/api/budgets_custom_windows_1p3p_test.go`, `internal/api/access_point_discovery_caps_test.go`, `pkg/clientplex/clientplex_test.go`, `pkg/mdm/mdm_test.go`, `pkg/egresscallout/extproc/topup_429_test.go`, and `pkg/usageledger/` BigQuery loopback tests).
+* **Not live-cloud-qualified:** Live Google Cloud `businessaicode.googleapis.com`, live `cloudcode-pa.googleapis.com`, live Vertex AI models/billing, live BigQuery streaming `insertAll`, live Cloud Identity directory APIs, and live production Envoy forward-proxy or Jamf/Intune/Antigravity workstation deployments have NOT been executed in CI.
 
 ## Primary API contracts
 

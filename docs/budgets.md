@@ -49,6 +49,7 @@ Every managed operation still needs its QuotaPlex binding; budgets do not add co
 | `counter_scope` | `budget` (default: each budget keeps its own counter, allowing heterogeneous window shapes within an `override_group`) or `override_group` (requires `per_principal` or `per_actor` and a non-empty `override_group`). Sets QuotaPlex `CounterID` to `override-group:<group>` so spent, reserved, and threshold counters carry over when a caller moves between tier budgets in the same `override_group`. All `counter_scope: "override_group"` budgets in the same group must agree on `partition`, `unit`, `currency`, and single/multi-window shapes (including matching `tumbling` `window.anchor`) and window IDs. |
 | `members` | See [members](#members). Empty members match nobody directly; such a budget draws only through its children. |
 | `on_unknown_cost` | `cost` only. `deny` (default) or `allow_and_flag`. See [unknown cost](#cost-and-unknown-prices). |
+| `metering_basis` | `cost` only, optional. `"net"` (default: meters post-discount spend when an active [contract discount](usage-ledger.md#contract-discounts--dual-grossnet-costs) applies) or `"gross"` (meters pre-discount list price; selects a distinct `DrawShape` counter). Refused on `tokens` and `requests` budgets (`400 INVALID_SPEC`). See [metering basis: net vs gross](#metering-basis-net-vs-gross). |
 | `include_tool_calls` | `cost` only, optional, default `false`. When `true` the budget also counts managed tool calls at their price. Deployment actions are not counted by it: they are never charged or refused through this field, whatever the price book says. See [tool calls in a cost budget](#tool-calls-in-a-cost-budget). Refused on `requests` and `tokens` budgets. |
 | `include_agent_calls` | `cost` or `tokens`, optional, default `false`. When `true` the budget also counts managed `a2aplex` agent invocations (including `google-gemini-enterprise`) per policy rules. Refused on `requests` (already counts agent calls). |
 | `include_skill_calls` | `cost` or `tokens`, optional, default `false`. When `true` the budget also counts managed `skillsplex` skill calls. Refused on `requests` (already counts every plane). |
@@ -114,6 +115,14 @@ A request whose cost cannot be computed is never counted as zero. A request is u
 
 If the quota policy has a price book that matches a target but does not price all of its billable meters, QuotaPlex itself refuses the request (`unpriced_meter`) even without a cost budget, unless every cost budget that applies is `allow_and_flag`. That is the existing QuotaPlex rule.
 
+### Metering basis: net vs gross
+
+A `cost` budget accepts `"metering_basis": "net"` (default) or `"gross"` (`--metering-basis` on `aiplex budgets create` or `update`). `"tokens"` and `"requests"` budgets reject `metering_basis` (`400 INVALID_SPEC`).
+
+* **`"net"` (default):** Draws post-discount USD spend when an active [contract discount](usage-ledger.md#contract-discounts--dual-grossnet-costs) applies to the serving provider/surface/model, matching `net_cost_usd` in the usage ledger. Empty and `"net"` canonicalize to the same `DrawShape`, so existing budgets keep their counters.
+* **`"gross"`:** Draws pre-discount list prices from QuotaPlex `price_books` (`grossMoney`), allowing finance teams to enforce list-price caps independently of negotiated supplier discounts. `"gross"` selects a distinct `DrawShape` counter from `"net"`.
+* **Fail-closed unpriced & ambiguous rules:** Regardless of `metering_basis`, a request with no complete price fails closed (`403 QUOTA_BUDGET_COST_UNKNOWN`) unless `on_unknown_cost` is `"allow_and_flag"`, and competing contract discounts that tie in specificity/priority with differing percentages fail closed (`409 QUOTA_DISCOUNT_AMBIGUOUS`) before upstream dispatch.
+
 ### Tool calls in a cost budget
 
 A cost budget counts model calls only, unless its specification sets `"include_tool_calls": true` (`--include-tool-calls` on `aiplex budgets create` or `update`). This is opt-in and off by default: a budget saved before the field existed, or saved without it, is not charged for tool calls and never refuses one, whether or not the tool is priced. Turning the field on or off keeps the budget's counter; it is not part of the counter's shape.
@@ -178,11 +187,12 @@ A member is a caller who matches the budget's own members; reaching a budget onl
 
 ### What a refusal reveals
 
-When a request is refused because a budget is exhausted, the error is the protocol's own quota error (HTTP 429 with `Retry-After` until the window ends) with the quota code `QUOTA_BUDGET_EXHAUSTED`.
+When a request is refused because a budget is exhausted, the error is the protocol's own quota error (HTTP 429 with `Retry-After` until the window ends and `X-Should-Retry: false`) with the quota code `QUOTA_BUDGET_EXHAUSTED`.
 
 * A caller who matches the budget directly learns its display name, id and remaining allowance: `budget "Platform team" (platform) is exhausted; remaining 0 requests; the window resets in 3h12m`.
 * A caller who reaches the exhausted budget only through a child learns only the child's name: `a budget above "Platform team" is exhausted`. The ancestor's name is not disclosed.
 * A budget never refuses a non-member, so no one else sees one.
+* **HTTP `429` self-service top-up deep-links (`self_service_topup_url`).** When configured via tenant spec `self_service_topup_url` (validated `http://` or `https://` URL up to 512 UTF-8 bytes without userinfo, control characters, whitespace, or backslashes) or `AIPLEX_SELF_SERVICE_TOPUP_URL` (falling back to `<AIPLEX_PUBLIC_URL>/me/budgets`), direct `QUOTA_BUDGET_EXHAUSTED` refusals attach a `?request_topup=1&budget_id=<id>` deep-link in `X-Aiplex-Top-Up-URL`, `Link: <url>; rel="quota-topup"`, `X-Aiplex-Budget-ID`, and protocol-native JSON error payloads (`self_service_topup_url` on OpenAI and Anthropic error objects; `google.rpc.ErrorInfo.metadata.self_service_topup_url` on Google GenAI, Business AI Code, Cloud Code PA, and Vertex responses), across both Access Point Gateway and Envoy `ext_proc` paths. Indirect ancestor refusals keep `X-Aiplex-Top-Up-URL` and `Link` without `budget_id` or `X-Aiplex-Budget-ID` so hidden ancestor budget IDs remain undisclosed.
 
 ## Preview
 
@@ -215,12 +225,20 @@ All routes are tenant-scoped; the tenant comes from the verified binding. Writes
 | `GET /api/v1/budgets/{id}/status` | any verified caller | Counters; scoped as described (`?scope_key=...` for operators inspecting partitions). |
 | `GET /api/v1/budgets/{id}/adjustments` | admin, deployer | List per-principal/actor `budget-adjustment` resources targeting `{id}` (optional `?scope_key=...`). |
 | `PUT /api/v1/budgets/{id}/adjustments` | admin | Create or replace (`If-Match`) a `budget-adjustment` for `{id}` (`?scope_key=...`). |
+| `POST /api/v1/budgets/{id}/adjustments:bulk` | admin | Idempotent batch apply (`dry_run` optional) for up to 20,000 per-principal or per-scope adjustments (`16 MiB` limit). |
 | `DELETE /api/v1/budgets/{id}/adjustments/{adj_id}` | admin | Delete an adjustment at `If-Match` (also mounted as `/{id}/adjustments/{adj_prefix}/{adj_digest}`). |
 | `POST /api/v1/budgets/{id}/top-ups` | admin | Atomically append an expiring `top_up` entry to a partitioned budget adjustment. |
 | `GET /api/v1/budgets/override-groups/{group}/adjustments` | admin, deployer | List adjustments targeting partitioned members of `override_group`. |
 | `PUT /api/v1/budgets/override-groups/{group}/adjustments` | admin | Create or replace an adjustment targeting `override_group`. |
 | `DELETE /api/v1/budgets/override-groups/{group}/adjustments/{adj_id}` | admin | Delete an `override_group` adjustment at `If-Match` (also supports `/{adj_prefix}/{adj_digest}`). |
 | `POST /api/v1/budgets/override-groups/{group}/top-ups` | admin | Atomically append an expiring `top_up` entry targeting `override_group`. |
+| `GET /api/v1/me/budgets` | any verified caller | Caller's direct effective budgets (`tier_category`, `counters`, `active_top_ups`, `can_request_top_up`, `survey_questions`, `top_up_url`). |
+| `GET /api/v1/me/usage` | any verified caller | Principal-scoped usage breakdown (`403 ME_SCOPE_FORBIDDEN` if `?principal_id=` differs). |
+| `GET /api/v1/me/top-up-requests` | any verified caller | List the caller's own self-service top-up requests. |
+| `POST /api/v1/me/top-up-requests` | any verified caller | Submit a self-service top-up request (`tur_<24-hex>`) on a `per_principal` budget. |
+| `GET /api/v1/top-up-requests` | admin, deployer, configured approver groups | List visible top-up requests (`status`, `principal_id`, `budget_id`, `limit`). |
+| `GET /api/v1/top-up-requests/{id}` | requester, admin, deployer, approver | Fetch one top-up request including decision/receipt fields. |
+| `POST /api/v1/top-up-requests/{id}/decide` | admin, deployer, configured approver groups | Atomically approve or reject a pending request (`approve` \| `reject`) with Ed25519 `TopUpReceipt`. |
 
 Each replica caches budget definitions for 5 seconds. A local write invalidates the cached tree and forces any in-flight refresh of that tree to read again before publishing or using its result. A replica that cannot refresh keeps using its previous tree for at most 30 more seconds, then refuses requests (`503 QUOTA_BUDGETS_UNAVAILABLE`). Saved budgets that do not validate (for example a tree broken by concurrent edits) also refuse requests until fixed; the system does not enforce a partial tree.
 
@@ -233,6 +251,56 @@ Tenants remain bounded to at most 128 budget resources, 4 tree levels, 8 windows
 - **`override_limit` vs expiring `top_up`.** `override_limit` replaces the matching window limit using specificity scoring (`target_kind == "budget"` adds `+8`, `model` adds `+4`, `window_start` adds `+2`, `window_id` adds `+1`; an equal highest specificity tie fails closed as ambiguous). Additive `top_up` entries increase effective allowance without changing counter or draw identity and automatically stop contributing at `expires_at`. `window_start` targeting is rejected on `rolling` windows.
 
 The [overview](access-points.md#the-single-pane) adds a `budgets` block to a subject's and an access point's detail: the applicable budgets, whether each matches directly or through a child, and their counters. Budgets that select by group apply per request from the token's groups, which the overview cannot know; it says so in its `note`. `counters` is `unavailable` when QuotaPlex is off, never zero.
+
+### Bulk adjustments (`adjustments:bulk`)
+
+`POST /api/v1/budgets/{id}/adjustments:bulk` applies up to `20,000` per-principal or per-scope adjustments (`16 MiB` request body limit, `1..20,000` items) for `mode: "top_up"` or `"override_limit"`:
+
+* **Dry-run & validation:** Set `"dry_run": true` (`--dry-run` in `aiplex budgets bulk-adjust`) to validate every row and budget compatibility without mutating adjustments or counters.
+* **Idempotency & conflict safety:** `idempotency_key` (required; auto-generated by the CLI if omitted) keys a persisted `budget-bulk-adjustment-run` record by `SHA-256(budget_id, idempotency_key)` and verifies `request_sha256`. Repeating a completed key returns the recorded summary (`"replayed": true`), while reusing the key with a different payload fails with `409 IDEMPOTENCY_CONFLICT`.
+* **Targeted cache invalidation & stored result bounds:** Only touched `(tenant, budget_id, scope_key)` entries in `AdjustmentCache` are invalidated via `InvalidateKey`, leaving unaffected principals cached. The initial HTTP response includes all up to `20,000` row results (`"results_truncated": false`), while the stored run record caps persisted `results` at `2,000` rows / `512 KiB` so replaying batches above `2,000` rows sets `"replayed": true` and `"results_truncated": true`.
+
+```json
+{
+  "idempotency_key": "batch-2026-12-sprint",
+  "dry_run": true,
+  "mode": "top_up",
+  "unit": "cost",
+  "currency": "USD",
+  "expires_in_seconds": 86400,
+  "reason": "release burst grant",
+  "items": [
+    {"scope_key": "principal:alice", "amount": "25.00"},
+    {"principal_id": "bob", "amount": "25.00"}
+  ]
+}
+```
+
+### Self-service `/me/budgets` and receipted top-up requests
+
+Developers can inspect their own quota posture and request top-ups on `per_principal` budgets without admin access:
+
+* **`GET /api/v1/me/budgets` & `GET /api/v1/me/usage`:** `/me/budgets` lists only budgets that directly apply to the signed-in caller, annotated with `tier_category` (`1p_pool`, `1p_payg`, `3p_payg`, `shared`, `unknown`), `counters` (`available` or `unavailable`; unavailable amounts stay omitted/`null`, never `0`), `active_top_ups`, `can_request_top_up` (`per_principal` only), configured `survey_questions`, and `top_up_url`. `/me/usage` returns personal usage summaries and rejects mismatched `?principal_id=` queries (`403 ME_SCOPE_FORBIDDEN`).
+* **`GET/POST /api/v1/me/top-up-requests`:** Submitting a request assigns a `tur_<24-hex>` ID (`kind: budget-topup-request`), bounds `justification` (`<= 2,000` bytes) and optional `survey_responses` validated against `AIPLEX_TOPUP_SURVEY_QUESTIONS_JSON` (up to `16` questions), ties expiration to the active window end, enforces at most `1` pending request per `(principal, budget, window)` (`409 TOP_UP_DUPLICATE_PENDING`) and `5` total pending requests per principal (`409 TOP_UP_TOO_MANY_PENDING`), and emits `budget.topup.requested` alerts.
+
+```json
+{
+  "budget_id": "seat-default",
+  "requested_amount": "50.00",
+  "justification": "release verification load test",
+  "survey_responses": {"team": "platform"}
+}
+```
+
+* **`GET /api/v1/top-up-requests` & atomic `POST /api/v1/top-up-requests/{id}/decide`:** Operators (`admin`, `deployer`, or groups configured via `AIPLEX_TOPUP_APPROVER_GROUPS`) inspect pending requests and decide with `{"decision": "approve", "approved_amount": "50.00", "note": "..."}` or `"reject"`. Decisions use two-phase CAS transitions (`pending -> approving -> approved|rejected` with rollback if adjustment write fails), block requester self-approval (`403 SELF_APPROVAL_FORBIDDEN`) and delegated/agent deciders (`403 TOP_UP_FORBIDDEN`), attach an Ed25519 `TopUpReceipt` (`key_id`, `payload_sha256`, `signature`, `signed`), record `topup.approved`/`topup.rejected` audit events, invalidate `AdjustmentCache`, and emit `budget.topup.decided` alerts.
+
+```json
+{
+  "decision": "approve",
+  "approved_amount": "25.00",
+  "note": "approved for release sprint"
+}
+```
 
 ## Usage ledger
 
@@ -270,6 +338,20 @@ aiplex budgets adjustments delete seat-default --scope-key alice --yes
 aiplex budgets adjustments delete --override-group dev-pool --adj-id <canonical-id> --expected-revision 2 --yes
 aiplex budgets top-up seat-default --scope-key alice --amount 25.00 --expires-in 24h --reason "incident response"
 aiplex budgets top-up --override-group dev-pool --scope-key principal:bob --amount 100.00 --expires-at 2026-12-31T23:59:59Z
+
+# Metering basis (gross pre-discount list price vs default net) & 20k bulk adjustments
+aiplex budgets create track-3p-gross --name "3P gross cap" --unit cost --currency USD --metering-basis gross --amount 500.00 --window month --group eng-3p
+aiplex budgets bulk-adjust seat-default -f bulk-topup.json --mode top_up --unit cost --currency USD --dry-run
+aiplex budgets bulk-adjust seat-default -f bulk-topup.json --mode top_up --unit cost --currency USD --expires-in-seconds 86400 --idempotency-key batch-2026-12
+
+# Developer self-service headroom & manager receipted approval queue
+aiplex me budgets
+aiplex me usage --bucket day --since 7d --billing-tier 3p_payg
+aiplex me top-up-request --budget seat-default --amount 25.00 --justification "release sprint" --survey team=platform
+aiplex me top-up-requests --status pending
+aiplex top-ups list --status pending
+aiplex top-ups approve tur_0123456789abcdef01234567 --amount 25.00 --note "approved for release"
+aiplex top-ups reject tur_0123456789abcdef01234567 --note "outside sprint allowance"
 ```
 
 Note that `counter_scope` (`"budget"` | `"override_group"`), multi-window `windows[]`, calendar `day_of_month` / `weekday` / `reset_hour`, and `include_skill_calls` are configured in JSON/YAML budget specs via `-f <file>` (`aiplex budgets create -f ...` / `update -f ...`) rather than standalone CLI create/update flags. On `update`, `--add` and `--remove` accept `KIND=VALUE` for `group`, `user`, `agent`, `client`, `access-point`, `project`, `provider`, `surface`, `model`, and `model-prefix`.
@@ -480,10 +562,10 @@ Both modes use in-memory counters. The tariffs are fixtures for exercising admis
 
 ## Not implemented, and not validated
 
-* **Notifications.** Threshold events are recorded and readable; nothing is sent.
+* **Notifications beyond alert webhooks.** Threshold events (`budget.threshold.*`), exhaustions (`budget.exhausted`), and top-up workflow events (`budget.topup.requested`, `budget.topup.decided`) emit deduplicated content-free webhook deliveries when alert webhooks are configured; built-in email/chat push notifications are not implemented.
 * **Cross-currency roll-up** and currency conversion. A tree's cost budgets share one currency.
 * **Forecasting** and burn-rate projection.
 * **Agent-internal work, and tool/agent tokens.** Token budgets never count tool calls (`include_tool_calls` is `cost` only), and count managed `a2aplex` agent or `skillsplex` skill calls only when `include_agent_calls` / `include_skill_calls` is enabled (priced/metered at the policy boundary; opaque internal model or tool work inside a remote agent is not observed).
 * **Tool-internal work.** Managed tool-usage bindings meter response bytes and elapsed milliseconds. Internal provider work such as rows scanned requires a separate trusted meter.
 * **Budgets without QuotaPlex.** Direct provider, Envoy and other paths that bypass managed dispatch are not metered unless explicitly routed through `/api/v1/egress/evaluate` and `/settle`, as for all of QuotaPlex.
-* **Live validation.** Budgets (including `window.anchor` custom-anchored tumbling windows, `members.surfaces` / `members.model_prefixes` splits, multi-window `windows[]`, `calendar` `day_of_month` / non-DST zones, aligned `rolling` windows of up to 32 sub-buckets, `partition` counters, `override_group` precedence, `counter_scope: "override_group"` and `"budget"`, `POST /api/v1/budgets/preview` conflict diagnostics, and `budget-adjustment` `override_limit` / expiring `top_up` rules) are exercised with the in-memory store, mock upstreams, and placeholder prices under `-race` (including `internal/api/budgets_custom_windows_1p3p_test.go`). Counters against managed Firestore (only the emulator was exercised for base budgets, see above), real provider usage, and live billing have not been compared with budgets or adjustments. Mixed model, tool, skill, and agent spend is exercised end to end against local mocks and fixed tariffs. The tool-usage integration tests also exercise priced response bytes.
+* **Live validation.** Budgets (including `metering_basis` `net` vs `gross`, `window.anchor` custom-anchored tumbling windows, `members.surfaces` / `members.model_prefixes` splits, multi-window `windows[]`, `calendar` `day_of_month` / non-DST zones, aligned `rolling` windows of up to 32 sub-buckets, `partition` counters, `override_group` precedence, `counter_scope: "override_group"` and `"budget"`, `POST /api/v1/budgets/preview` conflict diagnostics, `budget-adjustment` `override_limit` / expiring `top_up` rules, 20,000-row idempotent `adjustments:bulk`, `/me/*` & two-phase CAS Ed25519-receipted top-ups, and HTTP `429` `self_service_topup_url` deep-links) are exercised under `-race` with in-memory/SQLite/PostgreSQL stores, loopback Envoy `ext_proc` streams, mock upstreams, and placeholder prices (plus the non-race `TestQuotaPlexScale4kConcurrentPrincipalsSub5msP99` 4,000-principal `< 5ms` p99 benchmark). Counters against managed Firestore (only the emulator was exercised for base budgets, see above), real provider usage, live IdPs, live Envoy clusters, and live cloud billing have NOT been compared with budgets or adjustments in this environment. Mixed model, tool, skill, and agent spend is exercised end to end against local mocks and fixed tariffs. The tool-usage integration tests also exercise priced response bytes.
