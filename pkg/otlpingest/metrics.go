@@ -565,8 +565,8 @@ func productivityMetricRecordID(sender Sender, name string, startNano, endNano u
 		spanID,
 	}
 	for _, p := range parts {
-		h.Write([]byte(p))
-		h.Write([]byte{0})
+		_, _ = h.Write([]byte(p))
+		_, _ = h.Write([]byte{0})
 	}
 	return "ul_" + hex.EncodeToString(h.Sum(nil)[:16])
 }

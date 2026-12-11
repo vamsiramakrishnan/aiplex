@@ -502,7 +502,7 @@ func llmxRenderSurface(out io.Writer, id string, revision uint64, c aiplex.Model
 		fmt.Fprintf(out, "  Labels:      %s\n", strings.Join(labelParts, "; "))
 	}
 	if s.PromptCacheInjection != "" {
-		fmt.Fprintf(out, "  Prompt cache: %s\n", s.PromptCacheInjection)
+		_, _ = fmt.Fprintf(out, "  Prompt cache: %s\n", s.PromptCacheInjection)
 	}
 	if len(s.ModelCapabilities) > 0 {
 		mNames := make([]string, 0, len(s.ModelCapabilities))
@@ -510,7 +510,7 @@ func llmxRenderSurface(out io.Writer, id string, revision uint64, c aiplex.Model
 			mNames = append(mNames, m)
 		}
 		sort.Strings(mNames)
-		fmt.Fprintf(out, "  Capabilities: %s\n", strings.Join(mNames, ", "))
+		_, _ = fmt.Fprintf(out, "  Capabilities: %s\n", strings.Join(mNames, ", "))
 	}
 	ops := make([]string, 0, len(s.Operations))
 	for _, o := range s.Operations {

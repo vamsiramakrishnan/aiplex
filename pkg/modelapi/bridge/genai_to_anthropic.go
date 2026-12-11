@@ -21,34 +21,8 @@ func translateGenAIToAnthropicWithOptions(targetModel string, isStream bool, bod
 	if err := json.Unmarshal(body, &doc); err != nil || doc == nil {
 		return nil, false, fmt.Errorf("JSON object required")
 	}
-	if err := checkCaseSpelling(doc,
-		"model", "contents",
-		"systemInstruction", "system_instruction",
-		"generationConfig", "generation_config",
-		"tools", "toolConfig", "tool_config",
-		"labels", "cachedContent", "cached_content",
-		"safetySettings", "safety_settings",
-	); err != nil {
+	if err := validateGenAIToAnthropicDoc(doc); err != nil {
 		return nil, false, err
-	}
-	for key := range doc {
-		switch key {
-		case "model", "contents", "systemInstruction", "system_instruction",
-			"generationConfig", "generation_config", "tools", "toolConfig", "tool_config", "labels":
-		default:
-			return nil, false, fmt.Errorf("unsupported GenAI field %q", key)
-		}
-	}
-	if rawModel := doc["model"]; rawModel != nil && !isJSONNull(rawModel) {
-		if _, err := parseString(rawModel, "model"); err != nil {
-			return nil, false, err
-		}
-	}
-	if rawLabels := doc["labels"]; rawLabels != nil && !isJSONNull(rawLabels) {
-		var labels map[string]string
-		if err := json.Unmarshal(rawLabels, &labels); err != nil {
-			return nil, false, fmt.Errorf("labels must be a string map")
-		}
 	}
 
 	out := map[string]any{
@@ -83,39 +57,7 @@ func translateGenAIToAnthropicWithOptions(targetModel string, isStream bool, bod
 	}
 	out["messages"] = messages
 
-	var declaredTools []map[string]any
-	if rawTools := doc["tools"]; rawTools != nil && !isJSONNull(rawTools) {
-		declaredTools, err = parseGenAITools(rawTools)
-		if err != nil {
-			return nil, false, err
-		}
-		if len(declaredTools) > 0 {
-			out["tools"] = declaredTools
-		}
-	}
-
-	tcRaw, err := pickCamelSnake(doc, "toolConfig", "tool_config")
-	if err != nil {
-		return nil, false, err
-	}
-	if tcRaw != nil && !isJSONNull(tcRaw) {
-		toolChoice, filteredTools, err := parseGenAIToolConfig(tcRaw, declaredTools)
-		if err != nil {
-			return nil, false, err
-		}
-		if toolChoice != nil {
-			out["tool_choice"] = toolChoice
-		}
-		if filteredTools != nil {
-			out["tools"] = filteredTools
-		}
-	}
-
-	gcRaw, err := pickCamelSnake(doc, "generationConfig", "generation_config")
-	if err != nil {
-		return nil, false, err
-	}
-	if err := applyGenAIGenerationConfig(gcRaw, out); err != nil {
+	if err := applyGenAIToolsAndConfig(doc, out); err != nil {
 		return nil, false, err
 	}
 
@@ -130,6 +72,76 @@ func translateGenAIToAnthropicWithOptions(targetModel string, isStream bool, bod
 		return nil, false, err
 	}
 	return encoded, isStream, nil
+}
+
+func validateGenAIToAnthropicDoc(doc map[string]json.RawMessage) error {
+	if err := checkCaseSpelling(doc,
+		"model", "contents",
+		"systemInstruction", "system_instruction",
+		"generationConfig", "generation_config",
+		"tools", "toolConfig", "tool_config",
+		"labels", "cachedContent", "cached_content",
+		"safetySettings", "safety_settings",
+	); err != nil {
+		return err
+	}
+	for key := range doc {
+		switch key {
+		case "model", "contents", "systemInstruction", "system_instruction",
+			"generationConfig", "generation_config", "tools", "toolConfig", "tool_config", "labels":
+		default:
+			return fmt.Errorf("unsupported GenAI field %q", key)
+		}
+	}
+	if rawModel := doc["model"]; rawModel != nil && !isJSONNull(rawModel) {
+		if _, err := parseString(rawModel, "model"); err != nil {
+			return err
+		}
+	}
+	if rawLabels := doc["labels"]; rawLabels != nil && !isJSONNull(rawLabels) {
+		var labels map[string]string
+		if err := json.Unmarshal(rawLabels, &labels); err != nil {
+			return fmt.Errorf("labels must be a string map")
+		}
+	}
+	return nil
+}
+
+func applyGenAIToolsAndConfig(doc map[string]json.RawMessage, out map[string]any) error {
+	var declaredTools []map[string]any
+	if rawTools := doc["tools"]; rawTools != nil && !isJSONNull(rawTools) {
+		var err error
+		declaredTools, err = parseGenAITools(rawTools)
+		if err != nil {
+			return err
+		}
+		if len(declaredTools) > 0 {
+			out["tools"] = declaredTools
+		}
+	}
+
+	tcRaw, err := pickCamelSnake(doc, "toolConfig", "tool_config")
+	if err != nil {
+		return err
+	}
+	if tcRaw != nil && !isJSONNull(tcRaw) {
+		toolChoice, filteredTools, err := parseGenAIToolConfig(tcRaw, declaredTools)
+		if err != nil {
+			return err
+		}
+		if toolChoice != nil {
+			out["tool_choice"] = toolChoice
+		}
+		if filteredTools != nil {
+			out["tools"] = filteredTools
+		}
+	}
+
+	gcRaw, err := pickCamelSnake(doc, "generationConfig", "generation_config")
+	if err != nil {
+		return err
+	}
+	return applyGenAIGenerationConfig(gcRaw, out)
 }
 
 func pickCamelSnake(obj map[string]json.RawMessage, camel, snake string) (json.RawMessage, error) {

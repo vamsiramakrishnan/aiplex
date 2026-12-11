@@ -123,7 +123,7 @@ func (a *usageAdapter) List(ctx context.Context, tenant string, q usageledger.Qu
 	if err != nil {
 		return usageledger.Page{}, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	return scanUsagePage(rows, q.Filter, limit)
 }
 

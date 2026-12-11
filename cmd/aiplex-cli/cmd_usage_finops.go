@@ -55,10 +55,10 @@ zero-usage licensed seat attribution.`,
 				return spExplain("export usage", err)
 			}
 			if res.ExportStatus == "truncated" {
-				fmt.Fprintln(cmd.ErrOrStderr(), "WARNING: usage export was truncated at the server scan bound; narrow --since/--until.")
+				_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "WARNING: usage export was truncated at the server scan bound; narrow --since/--until.")
 			}
 			if res.ZeroUsageSeatsStatus == "roster_unconfigured" {
-				fmt.Fprintln(cmd.ErrOrStderr(), "NOTE: zero-usage seats requested, but no licensed seat roster is configured yet.")
+				_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "NOTE: zero-usage seats requested, but no licensed seat roster is configured yet.")
 			}
 			_, err = cmd.OutOrStdout().Write(res.Data)
 			return err
@@ -104,7 +104,7 @@ func usageDiscountsListCmd() *cobra.Command {
 				return nil
 			}
 			if len(list) == 0 {
-				fmt.Fprintln(cmd.OutOrStdout(), "No contract discounts configured.")
+				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "No contract discounts configured.")
 				return nil
 			}
 			rows := make([][]string, 0, len(list))
@@ -143,19 +143,19 @@ func usageDiscountsGetCmd() *cobra.Command {
 				return nil
 			}
 			out := cmd.OutOrStdout()
-			fmt.Fprintf(out, "Contract discount %s (revision %d)\n", rec.ID, rec.Revision)
+			_, _ = fmt.Fprintf(out, "Contract discount %s (revision %d)\n", rec.ID, rec.Revision)
 			if rec.Spec.DisplayName != "" {
-				fmt.Fprintf(out, "  Name:         %s\n", rec.Spec.DisplayName)
+				_, _ = fmt.Fprintf(out, "  Name:         %s\n", rec.Spec.DisplayName)
 			}
-			fmt.Fprintf(out, "  Discount:     %s%%\n", rec.Spec.DiscountPct)
-			fmt.Fprintf(out, "  Provider:     %s\n", spDash(rec.Spec.Provider))
-			fmt.Fprintf(out, "  Surface:      %s\n", spDash(rec.Spec.SurfaceID))
-			fmt.Fprintf(out, "  Model prefix: %s\n", spDash(rec.Spec.ModelPrefix))
-			fmt.Fprintf(out, "  Effective:    %s", rec.Spec.EffectiveFrom.UTC().Format(time.RFC3339))
+			_, _ = fmt.Fprintf(out, "  Discount:     %s%%\n", rec.Spec.DiscountPct)
+			_, _ = fmt.Fprintf(out, "  Provider:     %s\n", spDash(rec.Spec.Provider))
+			_, _ = fmt.Fprintf(out, "  Surface:      %s\n", spDash(rec.Spec.SurfaceID))
+			_, _ = fmt.Fprintf(out, "  Model prefix: %s\n", spDash(rec.Spec.ModelPrefix))
+			_, _ = fmt.Fprintf(out, "  Effective:    %s", rec.Spec.EffectiveFrom.UTC().Format(time.RFC3339))
 			if rec.Spec.EffectiveTo != nil {
-				fmt.Fprintf(out, " .. %s", rec.Spec.EffectiveTo.UTC().Format(time.RFC3339))
+				_, _ = fmt.Fprintf(out, " .. %s", rec.Spec.EffectiveTo.UTC().Format(time.RFC3339))
 			}
-			fmt.Fprintf(out, "\n  Priority:     %d\n", rec.Spec.Priority)
+			_, _ = fmt.Fprintf(out, "\n  Priority:     %d\n", rec.Spec.Priority)
 			return nil
 		},
 	}
@@ -261,7 +261,7 @@ func runDiscountsApply(cmd *cobra.Command, args []string, df discountFlags) erro
 	if rev.value > 0 {
 		verb = "Replaced"
 	}
-	fmt.Fprintf(cmd.OutOrStdout(), "%s contract discount %s (revision %d)\n", verb, saved.ID, saved.Revision)
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s contract discount %s (revision %d)\n", verb, saved.ID, saved.Revision)
 	rev.print(cmd.OutOrStdout())
 	return nil
 }
@@ -337,7 +337,7 @@ func usageDiscountsDeleteCmd() *cobra.Command {
 			if err := c.DeleteContractDiscount(cmd.Context(), args[0], rev); err != nil {
 				return spExplain("delete contract discount", err)
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Deleted contract discount %s\n", args[0])
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Deleted contract discount %s\n", args[0])
 			return nil
 		},
 	}
@@ -389,7 +389,7 @@ func usageSeatsListCmd() *cobra.Command {
 				return nil
 			}
 			if len(list) == 0 {
-				fmt.Fprintln(cmd.OutOrStdout(), "No licensed seats found.")
+				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "No licensed seats found.")
 				return nil
 			}
 			rows := make([][]string, 0, len(list))
@@ -424,15 +424,15 @@ func usageSeatsGetCmd() *cobra.Command {
 				return nil
 			}
 			out := cmd.OutOrStdout()
-			fmt.Fprintf(out, "Licensed seat %s (revision %d)\n", rec.ID, rec.Revision)
-			fmt.Fprintf(out, "  Principal: %s\n", rec.Spec.PrincipalID)
+			_, _ = fmt.Fprintf(out, "Licensed seat %s (revision %d)\n", rec.ID, rec.Revision)
+			_, _ = fmt.Fprintf(out, "  Principal: %s\n", rec.Spec.PrincipalID)
 			if rec.Spec.DisplayName != "" {
-				fmt.Fprintf(out, "  Name:      %s\n", rec.Spec.DisplayName)
+				_, _ = fmt.Fprintf(out, "  Name:      %s\n", rec.Spec.DisplayName)
 			}
-			fmt.Fprintf(out, "  Tier:      %s\n", spDash(rec.Spec.LicenseTier))
-			fmt.Fprintf(out, "  Active:    %t\n", rec.Spec.Active)
+			_, _ = fmt.Fprintf(out, "  Tier:      %s\n", spDash(rec.Spec.LicenseTier))
+			_, _ = fmt.Fprintf(out, "  Active:    %t\n", rec.Spec.Active)
 			if len(rec.Spec.Groups) > 0 {
-				fmt.Fprintf(out, "  Groups:    %s\n", strings.Join(rec.Spec.Groups, ", "))
+				_, _ = fmt.Fprintf(out, "  Groups:    %s\n", strings.Join(rec.Spec.Groups, ", "))
 			}
 			return nil
 		},
@@ -536,7 +536,7 @@ func runSeatsPut(cmd *cobra.Command, args []string, sf seatPutFlags) error {
 	if spStructured(cmd, saved) {
 		return nil
 	}
-	fmt.Fprintf(cmd.OutOrStdout(), "Saved licensed seat %s (revision %d)\n", saved.ID, saved.Revision)
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Saved licensed seat %s (revision %d)\n", saved.ID, saved.Revision)
 	return nil
 }
 
@@ -565,9 +565,9 @@ func usageSeatsSyncCmd() *cobra.Command {
 				return nil
 			}
 			out := cmd.OutOrStdout()
-			fmt.Fprintf(out, "Synced %d seats: %d created, %d updated, %d failed\n", resp.Total, resp.Created, resp.Updated, resp.Failed)
+			_, _ = fmt.Fprintf(out, "Synced %d seats: %d created, %d updated, %d failed\n", resp.Total, resp.Created, resp.Updated, resp.Failed)
 			for _, e := range resp.Errors {
-				fmt.Fprintf(out, "  row %d (%s): %s\n", e.Index, spDash(e.SeatID), e.Error)
+				_, _ = fmt.Fprintf(out, "  row %d (%s): %s\n", e.Index, spDash(e.SeatID), e.Error)
 			}
 			return nil
 		},
@@ -625,7 +625,7 @@ func usageSeatsDeleteCmd() *cobra.Command {
 			if err := c.DeleteLicensedSeat(cmd.Context(), args[0], rev); err != nil {
 				return spExplain("delete licensed seat", err)
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Deleted licensed seat %s\n", args[0])
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Deleted licensed seat %s\n", args[0])
 			return nil
 		},
 	}

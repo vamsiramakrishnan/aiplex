@@ -24,65 +24,13 @@ func translateOpenAIChatToAnthropicWithOptions(targetModel string, isStream bool
 		"model": targetModel,
 	}
 
-	// Stream handling.
-	effectiveStream := isStream
-	hasBodyStream := false
-	if rawStream := doc["stream"]; rawStream != nil && !isJSONNull(rawStream) {
-		bodyStream, err := parseBool(rawStream, "stream")
-		if err != nil {
-			return nil, false, err
-		}
-		hasBodyStream = true
-		if isStream && !bodyStream {
-			return nil, false, fmt.Errorf("conflicting stream flags")
-		}
-		effectiveStream = bodyStream
+	effectiveStream, err := applyOpenAIStreamAndOptions(doc, isStream, out)
+	if err != nil {
+		return nil, false, err
 	}
-	if effectiveStream {
-		out["stream"] = true
-	} else if hasBodyStream {
-		out["stream"] = false
+	if err := applyOpenAIMaxTokens(doc, out); err != nil {
+		return nil, false, err
 	}
-
-	if rawSO := doc["stream_options"]; rawSO != nil && !isJSONNull(rawSO) {
-		var so map[string]json.RawMessage
-		if err := json.Unmarshal(rawSO, &so); err != nil || so == nil {
-			return nil, false, fmt.Errorf("stream_options must be an object")
-		}
-		for k := range so {
-			if k != "include_usage" {
-				return nil, false, fmt.Errorf("unsupported stream_options field %q", k)
-			}
-		}
-		if so["include_usage"] != nil && !isJSONNull(so["include_usage"]) {
-			if _, err := parseBool(so["include_usage"], "stream_options.include_usage"); err != nil {
-				return nil, false, err
-			}
-		}
-	}
-
-	// max_tokens / max_completion_tokens.
-	hasMCT := doc["max_completion_tokens"] != nil && !isJSONNull(doc["max_completion_tokens"])
-	hasMT := doc["max_tokens"] != nil && !isJSONNull(doc["max_tokens"])
-	if hasMCT && hasMT {
-		return nil, false, fmt.Errorf("conflicting max_completion_tokens and max_tokens")
-	}
-	maxTokens := defaultMaxTokens
-	if hasMCT {
-		n, err := parsePositiveInt(doc["max_completion_tokens"], "max_completion_tokens")
-		if err != nil {
-			return nil, false, err
-		}
-		maxTokens = n
-	} else if hasMT {
-		n, err := parsePositiveInt(doc["max_tokens"], "max_tokens")
-		if err != nil {
-			return nil, false, err
-		}
-		maxTokens = n
-	}
-	out["max_tokens"] = maxTokens
-
 	if err := applyOpenAIGenParams(doc, out); err != nil {
 		return nil, false, err
 	}
@@ -116,6 +64,69 @@ func translateOpenAIChatToAnthropicWithOptions(targetModel string, isStream bool
 		return nil, false, err
 	}
 	return encoded, effectiveStream, nil
+}
+
+func applyOpenAIStreamAndOptions(doc map[string]json.RawMessage, isStream bool, out map[string]any) (bool, error) {
+	effectiveStream := isStream
+	hasBodyStream := false
+	if rawStream := doc["stream"]; rawStream != nil && !isJSONNull(rawStream) {
+		bodyStream, err := parseBool(rawStream, "stream")
+		if err != nil {
+			return false, err
+		}
+		hasBodyStream = true
+		if isStream && !bodyStream {
+			return false, fmt.Errorf("conflicting stream flags")
+		}
+		effectiveStream = bodyStream
+	}
+	if effectiveStream {
+		out["stream"] = true
+	} else if hasBodyStream {
+		out["stream"] = false
+	}
+
+	if rawSO := doc["stream_options"]; rawSO != nil && !isJSONNull(rawSO) {
+		var so map[string]json.RawMessage
+		if err := json.Unmarshal(rawSO, &so); err != nil || so == nil {
+			return false, fmt.Errorf("stream_options must be an object")
+		}
+		for k := range so {
+			if k != "include_usage" {
+				return false, fmt.Errorf("unsupported stream_options field %q", k)
+			}
+		}
+		if so["include_usage"] != nil && !isJSONNull(so["include_usage"]) {
+			if _, err := parseBool(so["include_usage"], "stream_options.include_usage"); err != nil {
+				return false, err
+			}
+		}
+	}
+	return effectiveStream, nil
+}
+
+func applyOpenAIMaxTokens(doc map[string]json.RawMessage, out map[string]any) error {
+	hasMCT := doc["max_completion_tokens"] != nil && !isJSONNull(doc["max_completion_tokens"])
+	hasMT := doc["max_tokens"] != nil && !isJSONNull(doc["max_tokens"])
+	if hasMCT && hasMT {
+		return fmt.Errorf("conflicting max_completion_tokens and max_tokens")
+	}
+	maxTokens := defaultMaxTokens
+	if hasMCT {
+		n, err := parsePositiveInt(doc["max_completion_tokens"], "max_completion_tokens")
+		if err != nil {
+			return err
+		}
+		maxTokens = n
+	} else if hasMT {
+		n, err := parsePositiveInt(doc["max_tokens"], "max_tokens")
+		if err != nil {
+			return err
+		}
+		maxTokens = n
+	}
+	out["max_tokens"] = maxTokens
+	return nil
 }
 
 func validateOpenAIChatHeader(doc map[string]json.RawMessage) error {

@@ -184,10 +184,10 @@ func renderBulkAdjustmentResponse(cmd *cobra.Command, resp *aiplex.BulkAdjustmen
 	if resp.Replayed {
 		replayNote = " [replayed]"
 	}
-	fmt.Fprintf(out, "%s bulk adjustments on %s (run %s%s): total=%d applied=%d failed=%d valid=%d invalid=%d\n",
+	_, _ = fmt.Fprintf(out, "%s bulk adjustments on %s (run %s%s): total=%d applied=%d failed=%d valid=%d invalid=%d\n",
 		modeLabel, resp.BudgetID, resp.ID, replayNote, resp.Total, resp.Applied, resp.Failed, resp.Valid, resp.Invalid)
 	if resp.ResultsTruncated {
-		fmt.Fprintln(out, "NOTE: per-row results truncated at server preview bound; use -o json or smaller batches if needed.")
+		_, _ = fmt.Fprintln(out, "NOTE: per-row results truncated at server preview bound; use -o json or smaller batches if needed.")
 	}
 	if len(resp.Results) > 0 && (wideOutput() || resp.Failed > 0 || resp.Invalid > 0) {
 		rows := make([][]string, 0, len(resp.Results))

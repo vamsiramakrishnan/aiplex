@@ -520,7 +520,7 @@ func (s *BigQuerySink) sendBatch(batch []BigQueryRow) {
 		s.failed.Add(int64(len(batch)))
 		return
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxBQResponseBytes))
 	s.batchesSent.Add(1)
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 || readErr != nil {

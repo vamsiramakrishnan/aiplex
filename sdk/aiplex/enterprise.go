@@ -328,7 +328,7 @@ func (c *Client) doWithResponseHeaders(ctx context.Context, method, path string,
 	if err != nil {
 		return nil, fmt.Errorf("aiplex: request failed: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if isRedirectStatus(resp.StatusCode) {
 		return nil, redirectRefused(req.URL, resp)
 	}
@@ -360,7 +360,7 @@ func (c *Client) doRawGet(ctx context.Context, path string) ([]byte, http.Header
 	if err != nil {
 		return nil, nil, fmt.Errorf("aiplex: request failed: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if isRedirectStatus(resp.StatusCode) {
 		return nil, nil, redirectRefused(req.URL, resp)
 	}

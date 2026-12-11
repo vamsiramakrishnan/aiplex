@@ -153,7 +153,7 @@ func meTopUpRequestCmd() *cobra.Command {
 			if spStructured(cmd, req) {
 				return nil
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Submitted top-up request %s (%s %s) on budget %s [%s].\n",
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Submitted top-up request %s (%s %s) on budget %s [%s].\n",
 				req.ID, req.RequestedAmount, req.Unit, req.BudgetID, req.Status)
 			return nil
 		},
@@ -265,7 +265,7 @@ func topUpsApproveCmd() *cobra.Command {
 			if spStructured(cmd, req) {
 				return nil
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Approved top-up request %s (%s %s) [%s].\n",
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Approved top-up request %s (%s %s) [%s].\n",
 				req.ID, spDash(req.ApprovedAmount), req.Unit, req.Status)
 			return nil
 		},
@@ -293,7 +293,7 @@ func topUpsRejectCmd() *cobra.Command {
 			if spStructured(cmd, req) {
 				return nil
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Rejected top-up request %s [%s].\n", req.ID, req.Status)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Rejected top-up request %s [%s].\n", req.ID, req.Status)
 			return nil
 		},
 	}
@@ -330,7 +330,7 @@ func renderMeBudgets(out io.Writer, resp *aiplex.MeBudgetsResponse) {
 	if resp.PrincipalDisplay != "" {
 		who = resp.PrincipalDisplay + " (" + resp.PrincipalID + ")"
 	}
-	fmt.Fprintf(out, "Principal: %s\n", spDash(who))
+	_, _ = fmt.Fprintf(out, "Principal: %s\n", spDash(who))
 	if len(resp.Summary) > 0 {
 		rows := make([][]string, 0, len(resp.Summary))
 		for _, r := range resp.Summary {
@@ -351,7 +351,7 @@ func renderMeBudgets(out io.Writer, resp *aiplex.MeBudgetsResponse) {
 		spTable(out, []string{"CATEGORY", "UNIT", "BUDGETS", "LIMIT", "SPENT", "HELD", "REMAINING", "COMPLETENESS"}, rows)
 	}
 	if len(resp.Budgets) == 0 {
-		fmt.Fprintln(out, "No direct budgets apply to your principal.")
+		_, _ = fmt.Fprintln(out, "No direct budgets apply to your principal.")
 	} else {
 		rows := make([][]string, 0, len(resp.Budgets))
 		for _, b := range resp.Budgets {
@@ -372,19 +372,19 @@ func renderMeBudgets(out io.Writer, resp *aiplex.MeBudgetsResponse) {
 		spTable(out, []string{"ID", "CATEGORY", "UNIT", "LIMIT", "SPENT", "HELD", "REMAINING", "TOP-UPS", "REQUESTABLE"}, rows)
 	}
 	if resp.TopUpURL != "" {
-		fmt.Fprintf(out, "Top-up URL: %s\n", resp.TopUpURL)
+		_, _ = fmt.Fprintf(out, "Top-up URL: %s\n", resp.TopUpURL)
 	}
 }
 
 func renderMeUsage(out io.Writer, resp *aiplex.MeUsageResponse) {
-	fmt.Fprintf(out, "Principal: %s (bucket: %s, records scanned: %d)\n", spDash(resp.PrincipalID), spDash(resp.Bucket), resp.RecordsScanned)
+	_, _ = fmt.Fprintf(out, "Principal: %s (bucket: %s, records scanned: %d)\n", spDash(resp.PrincipalID), spDash(resp.Bucket), resp.RecordsScanned)
 	if resp.Truncated {
-		fmt.Fprintln(out, "WARNING: truncated — narrow the window with --since/--until.")
+		_, _ = fmt.Fprintln(out, "WARNING: truncated — narrow the window with --since/--until.")
 	}
 	if !resp.Completeness.Complete {
-		fmt.Fprintf(out, "WARNING: usage ledger incomplete (%d known write failures).\n", resp.Completeness.KnownWriteFailures)
+		_, _ = fmt.Fprintf(out, "WARNING: usage ledger incomplete (%d known write failures).\n", resp.Completeness.KnownWriteFailures)
 	}
-	fmt.Fprintf(out, "Totals: %d requests (%d errors, %d denied), cost: %s\n",
+	_, _ = fmt.Fprintf(out, "Totals: %d requests (%d errors, %d denied), cost: %s\n",
 		resp.Totals.Requests, resp.Totals.Errors, resp.Totals.Denied, usageCostTotals(resp.Totals))
 	renderMeUsageBreakdown(out, "By model", "MODEL", "model_id", resp.ByModel)
 	renderMeUsageBreakdown(out, "By billing tier", "BILLING TIER", "billing_tier", resp.ByBillingTier)
@@ -395,7 +395,7 @@ func renderMeUsageBreakdown(out io.Writer, title, header, key string, groups []u
 	if len(groups) == 0 {
 		return
 	}
-	fmt.Fprintf(out, "\n%s:\n", title)
+	_, _ = fmt.Fprintf(out, "\n%s:\n", title)
 	rows := make([][]string, 0, len(groups))
 	for _, g := range groups {
 		rows = append(rows, []string{
@@ -410,7 +410,7 @@ func renderMeUsageBreakdown(out io.Writer, title, header, key string, groups []u
 
 func renderTopUpRequestsTable(out io.Writer, list []aiplex.TopUpRequest, showPrincipal bool) {
 	if len(list) == 0 {
-		fmt.Fprintln(out, "No top-up requests found.")
+		_, _ = fmt.Fprintln(out, "No top-up requests found.")
 		return
 	}
 	rows := make([][]string, 0, len(list))

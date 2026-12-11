@@ -193,11 +193,7 @@ func googleErrorStatus(status int) string {
 	return "FAILED_PRECONDITION"
 }
 
-// nativeErrorBody renders one error in a wire protocol's own shape.
-func nativeErrorBody(protocol string, status int, code, message string) []byte {
-	return nativeErrorBodyWithTopUp(protocol, status, code, message, "")
-}
-
+// nativeErrorBodyWithTopUp renders one error in a wire protocol's own shape, attaching an optional self-service top-up link.
 func nativeErrorBodyWithTopUp(protocol string, status int, code, message, topUpURL string) []byte {
 	var value map[string]any
 	switch protocol {
