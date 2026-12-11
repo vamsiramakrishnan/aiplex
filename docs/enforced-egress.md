@@ -14,9 +14,20 @@ perimeter, a live subscription entitlement, or a classifier's accuracy.
 
 | Requirement | Deployment | What still needs qualification |
 | --- | --- | --- |
-| Retain Antigravity's normal Google sign-in | Keep native authentication; force supported outbound traffic through an enterprise forward proxy or managed egress gateway | Every installed client's proxy behavior, TLS inspection compatibility, upstream identity, and actual subscription usage |
-| Route supported model calls directly through AIPlex | Configure Antigravity Enterprise Gateway mode with an AIPlex access point | Client model turn, credential setup, upstream permissions, and gateway billing |
+| Retain Antigravity's normal Google sign-in | Keep native authentication; force supported outbound traffic through an enterprise forward proxy or managed egress gateway (`ext_proc`) | Every installed client's proxy behavior, TLS inspection compatibility, upstream identity, and actual subscription usage |
+| Route supported model calls directly through AIPlex | Configure Antigravity Enterprise Gateway mode or Access Point Gateway mode with an AIPlex access point | Client model turn, credential setup, upstream permissions, and gateway billing |
 | Use the implemented GenAI-to-BAIC adapter with delegated workforce identity | Configure a BAIC surface and a supported, verified AIPlex caller JWT for outbound STS | Live Google acceptance and seat/billing treatment; the adapter is not proof of either |
+
+### Deployment Path Trade-offs
+
+| Capability | (a) Envoy `ext_proc` + `/api/v1/egress/evaluate` + `/settle` (Native Client Sign-In) | (b) Access Point Gateway Mode (Reverse-Proxy Routing) |
+| --- | --- | --- |
+| **Client auth & billing model** | Native IDE/CLI OAuth tokens and seat/subscription entitlements stay untouched on the wire (`authorization`, `x-goog-api-key`, `x-api-key`, cookies are never forwarded to `ext_proc` or AIPlex) | AIPlex holds upstream surface credentials/grants (or delegated WIF/STS) and acts as the reverse-proxy client to providers |
+| **Auth host handling** | Token/OAuth hosts (`sts.googleapis.com`, `oauth2.googleapis.com`, `accounts.google.com`, `iamcredentials.googleapis.com`) bypass payload inspection and `jwt_authn` | Auth and token exchange are owned server-side by the gateway/surface configuration |
+| **Governance & QuotaPlex** | Enforces identical AccessPoint models, compiled CEL `AccessPolicy` 1P/3P RBAC, request/response hooks, and QuotaPlex custom windows (`window.anchor`, `surfaces`, `model_prefixes`) across all 6 wires (`businessaicode`, `cloudcode-pa`, `genai`, `anthropic`, `openai`, `antigravity-web`) | Same AccessPoint, CEL `AccessPolicy`, hooks, and QuotaPlex enforcement across all managed planes (`llmplex`, `mcplex`, `a2aplex`, `skillsplex`) |
+| **Multi-backend failover & bridging** | Single-hop forward/egress proxy: native pre-dispatch `429` (`Retry-After`) or `403` blocks return directly to the client with zero upstream bytes; no multi-backend failover | Supports multi-backend `routing`, prefix-hash `affinity`, `fallback.on_quota_denied: next_backend` (including cross-wire retranslation, e.g., BAIC to Vertex PayGo), and protocol bridging ([reliability and routing](reliability-and-routing.md)) |
+| **Response & streaming hooks** | `ResponseBodyMode: STREAMED` inspects/parses usage in bounded `O(1)` memory without buffering full SSE answers; mid-stream disconnects settle `usage_unknown=true` | Full request/response hooks run inline (subject to response-buffering configuration for response scanners) |
+| **Ledger source** | Recorded with `source = "egress_callout"` | Recorded with `source = "managed"` |
 
 Google documents Enterprise Gateway as centralized service-account PAYG, without
 the included seat allowance. It replaces interactive Google sign-in. Native
@@ -24,17 +35,14 @@ sign-in and that gateway mode cannot be combined merely by setting a URL.
 See [Google's gateway contract](https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools/deploy-enterprise-gateway).
 
 **AIPlex is not an HTTP CONNECT forward proxy or a transparent TLS interceptor.**
-Pointing `HTTPS_PROXY` at `/ap/engineering` does not work. Its native BAIC routes
-also do not mean that it forwards arbitrary incoming Google OAuth credentials:
-the saved surface and connection determine upstream identity. See
+Pointing `HTTPS_PROXY` at `/ap/engineering` does not work. When enforcing native
+client sign-in behind a forward proxy / SWG, terminate TLS at Envoy (or an
+equivalent SWP/proxy layer) and wire Envoy's `ext_proc` filter to
+`aiplex-egress-extproc`, which calls `/api/v1/egress/evaluate` and `/settle`
+([below](#envoy-egress-bridge-for-native-client-sign-in)). On
+reverse-proxy Access Point routes, AIPlex's saved surface and connection determine
+upstream identity rather than arbitrary incoming OAuth credentials. See
 [model surfaces](model-surfaces.md) and [Google governance](google-agent-governance.md).
-
-For normal Google sign-in, an enterprise egress proxy can preserve the original
-client-to-service protocol while inspecting supported traffic. That places
-inspection at the egress proxy. It does not automatically place AIPlex or its
-quota ledger on the data path. Routing native authenticated traffic through
-AIPlex itself requires a supported endpoint override and a separately qualified
-identity/protocol bridge; this repository does not claim that deployment works.
 
 ## Environment variables steer cooperating clients
 
@@ -352,6 +360,56 @@ When an enterprise forward proxy, Google Cloud Secure Web Proxy (SWP), Envoy `ex
   - Accepts `reservation_id`, `http_status`, `aborted`, `latency_ms`, optional `response_body`, and optional `observed_usage` (`input_tokens`, `output_tokens`, `cached_tokens`, `cache_write_tokens`, `thought_tokens`, `total_tokens`, `usage_unknown`, preserving `nil` vs `0`).
   - Runs response hooks, settles or releases the QuotaPlex reservation, and writes a usage ledger record with **`source = "egress_callout"`** (`usageledger.SourceEgressCallout`). Missing, foreign-owned (`403`), expired (`409`), or duplicate settlements fail closed.
 
+### Envoy egress bridge for native client sign-in
+
+`cmd/aiplex-egress-extproc` (`aiplex-egress-extproc`) and the `envoylite.EgressProxy` preset (`pkg/envoylite/egress_proxy.go`) bridge Envoy HTTP external processing directly to `/api/v1/egress/evaluate` and `/settle` so enterprises can keep native IDE/CLI OAuth tokens untouched while enforcing identical QuotaPlex custom windows and 1P/3P `AccessPolicy` rules across all 6 wires (`businessaicode`, `cloudcode-pa`, `genai`, `anthropic`, `openai`, `antigravity-web`).
+
+Render a standalone Envoy config or Docker Compose sidecar bundle with `aiplex envoylite render`:
+
+```bash
+aiplex envoylite render \
+  --mode docker-compose \
+  --upstream https://aiplex-api.internal.example \
+  --iap \
+  --iap-audience /projects/123456789/global/backendServices/987654321 \
+  --egress-proxy-ext-proc-upstream https://aiplex-egress-extproc.internal:9443 \
+  --egress-proxy-timeout-ms 5000 \
+  --egress-proxy-max-request-body-bytes 8388608 \
+  --egress-proxy-stream-idle-timeout-seconds 1800 \
+  --out-dir ./egress-proxy
+```
+
+* **Preset constraints and defaults:** `EgressProxy` is supported in `--mode standalone` (`envoy.yaml`) and `--mode docker-compose` (`envoy.yaml` plus `docker-compose.envoylite.yaml` containing the `aiplex-egress-extproc` service). It is rejected in `--mode envoy-gateway`, mutually exclusive with `--ext-proc-upstream`, and defaults `--authz-mode` to `none` (refusing HTTP `ext_authz` because identity is read from verified dynamic metadata such as `jwt_authn` IAP or gRPC `ext_authz`). `ext_proc_upstream` requires `https://` unless pointing at loopback (`127.0.0.1`, `localhost`, or `[::1]`).
+* **Exact `aiplex envoylite render` flags and `EgressProxy` fields:** `--egress-proxy-ext-proc-upstream` (`ext_proc_upstream`), `--egress-proxy-timeout-ms` (`timeout_ms`, `1..30000`, default `5000`), `--egress-proxy-max-request-body-bytes` (`max_request_body_bytes`, `1024..67108864`, default `8388608` / 8 MiB), `--egress-proxy-stream-idle-timeout-seconds` (`stream_idle_timeout_seconds`, `60..86400`, default `1800`), `--egress-proxy-exempt-auth-hosts` (`exempt_auth_hosts`), `--egress-proxy-governed-hosts` (`governed_hosts`), and `--egress-proxy-identity-header` (`identity_header`). In JSON/YAML `envoylite.Request`, `egress_proxy` also supports `upstream_overrides` and `metadata_namespaces`.
+* **Auth host bypass & fail-closed host allowlist:** By default, token/OAuth hosts (`sts.googleapis.com`, `oauth2.googleapis.com`, `accounts.google.com`, `iamcredentials.googleapis.com`) bypass both `jwt_authn` and `ext_proc` so client token exchanges are never body-inspected. Default governed model hosts are `businessaicode.googleapis.com`, `cloudcode-pa.googleapis.com`, `generativelanguage.googleapis.com`, `aiplatform.googleapis.com`, `api.anthropic.com`, and `api.openai.com`. Overlap between `exempt_auth_hosts` and `governed_hosts` is rejected at render time, and any unlisted destination host hits a catch-all virtual host returning `403`.
+* **`aiplex-egress-extproc` flags, env vars, and health probes:**
+
+| Flag | Environment variable | Default / Purpose |
+| --- | --- | --- |
+| `--listen-addr` | `AIPLEX_EGRESS_LISTEN_ADDR` | `:9443` (gRPC Envoy v3 `ExternalProcessor`) |
+| `--health-addr` | `AIPLEX_EGRESS_HEALTH_ADDR` | `:9444` (`/healthz`, `/readyz`; Compose shifts to `:9445` if listener uses `:9444`) |
+| `--aiplex-url` | `AIPLEX_EGRESS_AIPLEX_URL` | Required AIPlex API base URL for `/api/v1/egress/evaluate` & `/settle` |
+| `--proxy-id` | `AIPLEX_EGRESS_PROXY_ID` | `envoy-ext-proc` |
+| `--access-point` | `AIPLEX_EGRESS_ACCESS_POINT` | Optional access point ID passed to `/evaluate` |
+| `--identity-header` | `AIPLEX_EGRESS_IDENTITY_HEADER` | Forwarded caller bearer header (read from Envoy request headers; stripped before upstream) |
+| `--metadata-namespaces` | `AIPLEX_EGRESS_METADATA_NAMESPACES` | Trusted Envoy dynamic metadata namespaces (`envoy.filters.http.ext_authz`, `envoy.filters.http.jwt_authn`) |
+| `--exempt-auth-hosts` | `AIPLEX_EGRESS_EXEMPT_AUTH_HOSTS` | Comma-separated auth hosts exempt from evaluation |
+| `--host-wire-overrides` | `AIPLEX_EGRESS_HOST_WIRE_OVERRIDES` | `host=wire_format` overrides for any of the 6 supported wires |
+| `--allow-non-human-workload` | `AIPLEX_EGRESS_ALLOW_NON_HUMAN_WORKLOAD` | `false`; permit service-account callers instead of failing closed |
+| `--allow-request-transform` | `AIPLEX_EGRESS_ALLOW_REQUEST_TRANSFORM` | `true`; allow redaction/hook transforms on request bodies |
+| `--proxy-service-account` | `AIPLEX_EGRESS_PROXY_SERVICE_ACCOUNT` | Optional explicit proxy SA identity to reject on human traffic |
+| `--max-request-body-bytes` | `AIPLEX_EGRESS_MAX_REQUEST_BODY_BYTES` | `8388608` (8 MiB) |
+| `--max-unary-usage-bytes` | `AIPLEX_EGRESS_MAX_UNARY_USAGE_BYTES` | `1048576` (1 MiB) |
+| `--evaluate-timeout` / `--settle-timeout` | `AIPLEX_EGRESS_EVALUATE_TIMEOUT` / `AIPLEX_EGRESS_SETTLE_TIMEOUT` | `5s` / `5s` |
+| `--tls-cert`, `--tls-key`, `--static-bearer-env`, `--log-level` | `AIPLEX_EGRESS_TLS_CERT`, `AIPLEX_EGRESS_TLS_KEY`, `AIPLEX_EGRESS_STATIC_BEARER_ENV`, `AIPLEX_EGRESS_LOG_LEVEL` | Bridge mTLS/TLS listener, fallback service token env name, and log level (`info`) |
+
+* **Identity isolation & shared-SA guard:** Envoy strips caller-spoofable headers (`x-jwt-sub`, `x-aiplex-caller-kind`, `x-aiplex-tenant`, `x-aiplex-auth-source`, `x-aiplex-principal`, `x-aiplex-groups`, `x-goog-iap-jwt-assertion`, and the configured `identity_header` before upstream dispatch). Envoy's `forward_rules.allowed_headers` forwards only safe headers (`:authority`, `:method`, `:path`, `:status`, `content-type`, `content-encoding`, `accept`, `x-request-id`, `traceparent`, `anthropic-version`, `x-goog-api-client`, `x-envoy-upstream-service-time`, plus optional `identity_header`) and **never** sends `authorization`, `x-api-key`, `x-goog-api-key`, `cookie`, `set-cookie`, or raw IAP JWT assertions to `ext_proc`. `ExtractVerifiedCaller` accepts verified identity from `envoy.filters.http.ext_authz` or `envoy.filters.http.jwt_authn` metadata and refuses shared service-account identities (`*.iam.gserviceaccount.com`, `serviceAccount:...`, `system:serviceaccount:...`, `is_service_account`, `workload_kind: service_account`, or matching `--proxy-service-account`) with `403 SHARED_PROXY_SA_FORBIDDEN` unless `--allow-non-human-workload` is set.
+* **Streaming SSE settlement, pre-dispatch blocks, and fail-closed disconnects:**
+  * Envoy runs synchronous fail-closed `ext_proc` (`failure_mode_allow: false`, `observability_mode: false`, `allow_mode_override: false`, `disable_clear_route_cache: true`, `disable_immediate_response: false`) with `RequestBodyMode: BUFFERED` and `ResponseBodyMode: STREAMED` (WebSocket upgrades disabled).
+  * Pre-dispatch denials (`429` with `Retry-After`, or `403`) return an immediate response formatted in the target wire's native error schema (`nativeErrorBody`) with zero bytes sent upstream.
+  * For SSE responses, `SSEUsageAccumulator` (`pkg/egresscallout/sse_usage.go`) parses chunks in bounded `O(1)` memory (`DefaultMaxSSELineBytes = 256 KiB`, `DefaultMaxSSEEventBytes = 512 KiB`) without buffering the full stream in RAM.
+  * When Envoy fails before reaching upstream (for example HTTP `503` without `x-envoy-upstream-service-time`, or a stream closed before `allow` was committed), `abortPreDispatch` releases the reservation (or settles `aborted: true, usage_unknown: true` when no abort hook applies). On any mid-stream client/upstream disconnect, truncated SSE stream, unsupported `content-encoding`, or decompressed unary overflow, `aiplex-egress-extproc` settles `aborted: true` with `usage_unknown: true`, retaining unknown quota exposure (`status: "unknown"`, `error_class: "egress_aborted"` or `"usage_unknown"`, `source: "egress_callout"`) instead of counting zero.
+
 ## Managed Chrome and Edge MDM with the MV3 companion
 
 For hosted `antigravity.google` (`antigravity-web`), AIPlex renders zero-secret Chrome Enterprise and Microsoft Edge Enterprise MDM policies alongside the companion Manifest V3 scaffold (`pkg/mdm/browser.go`, `integrations/chrome-enterprise/`):
@@ -383,13 +441,19 @@ For hosted `antigravity.google` (`antigravity-web`), AIPlex renders zero-secret 
 | Files, tool definitions, provider errors, A2A, and unmanaged subprocesses | Each has explicit tested coverage or an explicit block/exception; no implied coverage |
 
 Use synthetic test data. Do not upload customer PII merely to prove a detector
-works. Live provider, IAP, Model Armor, Secure Web Proxy / Envoy callout fleet,
-and enrolled Chrome/Edge Enterprise browser MDM tests require the operator's
-configured infrastructure and authorization; this repository's hermetic unit,
-`-race`, and mock-API integration tests (`pkg/egresscallout/`, `pkg/envoylite/`,
-`pkg/mdm/browser_test.go`, `internal/apiserver/enterprise_wiring_test.go`) do
-not replace live fleet qualification. The Chrome Enterprise MV3 companion scaffold
-in `integrations/chrome-enterprise/` has not been published to the Chrome Web
-Store or run inside an enrolled browser fleet here.
+works. In this repository, Go unit, `-race`, E2E, and container integration
+tests verify the `ext_proc` bridge and `EgressProxy` Envoy wiring against mock
+upstreams (`pkg/egresscallout/extproc/server_test.go`,
+`internal/api/workstream3_egress_extproc_e2e_test.go`,
+`pkg/envoylite/egress_proxy_test.go`, and live Envoy container execution via
+`TestEnvoyProxyIntegration` / `runEgressExtProcPresetTest` in
+`pkg/envoylite/proxy_integration_test.go`), as well as MDM/wiring suites
+(`pkg/mdm/browser_test.go`, `internal/apiserver/enterprise_wiring_test.go`).
+Live provider hosts, customer Secure Web Proxy / corporate SWG appliances, IdP
+JWT / IAP integration, Model Armor scanners, and enrolled Chrome/Edge
+Enterprise browser fleets are **not** run here and require operator
+qualification against your target environment. The Chrome Enterprise MV3 companion
+scaffold in `integrations/chrome-enterprise/` has not been published to the
+Chrome Web Store or run inside an enrolled browser fleet here.
 
 See [project status](project-status.md) for the current qualification inventory.

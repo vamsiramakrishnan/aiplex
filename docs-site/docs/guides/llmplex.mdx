@@ -136,6 +136,48 @@ models:
 - `genai-to-anthropic` / `anthropic-to-genai`
 - `openai-chat-to-anthropic` / `anthropic-to-openai-chat`
 
+### Quota-denied fallback & Business AI Code guardrails
+
+When primary capacity runs through Business AI Code (BAIC) or an upstream quota-capped pool and you want overflow to spill cleanly onto Vertex PayGo or a secondary backend:
+
+<Tabs>
+<TabItem value="quota-fallback" label="Quota-denied fallback">
+
+Set `routing.fallback.on_quota_denied: next_backend` on the access-point model route:
+
+```yaml
+models:
+  - name: gemini-2.5-pro
+    routing:
+      strategy: priority
+      fallback:
+        on_quota_denied: next_backend
+      affinity:
+        mode: prefix_hash
+    backends:
+      - surface_ref: baic-primary
+        native_model: gemini-2.5-pro
+        priority: 1
+      - surface_ref: vertex-paygo
+        native_model: gemini-2.5-pro
+        priority: 2
+```
+
+- **Canonical re-translation without `ROUTE_BODY_MISMATCH`:** AIPlex retains the post-request-hook canonical client body across attempts so failover re-translates for the backup backend's wire format and headers instead of reusing the first backend's rewritten payload.
+- **No failover after first byte:** once upstream headers or the first response chunk commit to the caller, streaming cannot switch backends mid-flight—failover only occurs before any byte reaches the client.
+
+</TabItem>
+<TabItem value="baic-guardrails" label="Business AI Code guardrails">
+
+Routing Business AI Code through AIPlex preserves upstream contract semantics and surfaces misconfigured per-seat attribution early:
+
+- **Header & tier fidelity:** passes through the caller `User-Agent` and preserves pinned `userTier` values without stripping or rewriting entitlement tier context.
+- **Protocol-native non-retryable 429s:** quota denials (`QUOTA_BUDGET_EXHAUSTED`) emit protocol-native 429 payloads with `Retry-After` and `X-Should-Retry: false` so upstream retry loops back off instead of amplifying load.
+- **Shared-SA attribution warning:** pairing a shared service account on a BAIC surface with a `--partition per_principal` budget emits `BAIC_SHARED_SA_WITH_PER_PRINCIPAL_BUDGET` across `aiplex doctor`, `GET /api/v1/overview/diagnostics`, `/api/v1/budgets/preview` notes, and access-point overview/quota-plan views so operators switch to caller WIF/OIDC attribution or group partitions.
+
+</TabItem>
+</Tabs>
+
 ## Step 3: Monitor costs, capacity & batches
 
 Inspect per-model spend, provider rate-limit cooldown state, or provider batch jobs:
@@ -156,6 +198,6 @@ Notice that AIPlex renders missing provider token counts or unknown model prices
 
 - **Live exercised:** Gemini Developer API and `openai-compatible` / Anthropic endpoints (including z.ai) plus deterministic mock models in `aiplex dev`.
 - **Unit & contract tested (pending live external qualification):** first-party OpenAI/Anthropic cloud endpoints, Vertex/Business AI Code with live WIF, and AWS Bedrock. See [Project status](../library/project-status.md).
-- **Deep specs:** [Model surfaces](../library/model-surfaces.md) · [Reliability and routing](../library/reliability-and-routing.md) · [Usage-format coverage](../library/reference/usage-formats/coverage.md) · [REST API: Models & routing](../api/llm-routes.md)
+- **Deep specs:** [Model surfaces](../library/model-surfaces.md) · [Reliability and routing](../library/reliability-and-routing.md) · [Google agent governance](../library/google-agent-governance.md) · [Usage-format coverage](../library/reference/usage-formats/coverage.md) · [REST API: Models & routing](../api/llm-routes.md)
 
 </details>

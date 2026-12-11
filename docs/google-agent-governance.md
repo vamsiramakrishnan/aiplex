@@ -243,6 +243,12 @@ qualified in this repository.
   `surface.operations` blocks developer seat self-assignment at the gateway
   (`404 UNSUPPORTED_OPERATION`) without authoring or maintaining custom GCP IAM
   roles.
+- **BAIC runtime guardrails:**
+  - **Safe default User-Agent passthrough (`user_agent_policy`).** `business_ai_code.user_agent_policy` supports `""` / `"default"`, `"override"`, `"passthrough"`, and `"require_substring"` (paired with `client_user_agent` and `required_user_agent_substring`). Under default settings (or `"passthrough"`), `applyCodeAssistHeaders` preserves the caller's validated single `User-Agent` header verbatim and suppresses Go's default `Go-http-client/1.1` string when absent (`out["User-Agent"] = []string{""}`). Single-value `X-Aicode-Trajectory-Id` and `X-Aicode-Request-Id` headers are pattern-validated before forwarding.
+  - **`entitlement.userTier` pinning.** Every `google-businessaicode` generation surface requires `business_ai_code.user_tier` or `business_ai_code.allowed_user_tiers`. On generation and `selfAssignLicense` requests, AIPlex stamps the pinned tier or verifies caller-supplied `entitlement.userTier` against the allowlist before dispatch, refusing mismatched tiers with HTTP `403` and zero upstream calls.
+  - **Model-to-experience aliasing.** Access-point `models[]` entries map caller-facing model aliases (`name`) to pinned upstream `native_model` experiences on `google-businessaicode` (`rewriteBusinessAICodeExperience`). AIPlex validates `aicode.experience` against the requested alias or pinned upstream experience and rewrites it to `backend.native_model` in place, so callers cannot steer requests onto unapproved upstream experiences or break failover aliases across surfaces.
+  - **Protocol-native non-retryable HTTP `429` + `Retry-After`.** When a quota or budget cap is exhausted (`QUOTA_BUDGET_EXHAUSTED`), AIPlex returns HTTP `429` with `Retry-After`, `X-Should-Retry: false`, and `X-Aiplex-Error-Code: QUOTA_BUDGET_EXHAUSTED` formatted in the protocol's native error schema so compliant client SDKs stop retrying immediately: Google / BAIC / Vertex (`RESOURCE_EXHAUSTED` with `google.rpc.ErrorInfo` `reason: "QUOTA_BUDGET_EXHAUSTED"`, `domain: "aiplex"`, `metadata: {"retryable": "false"}`), OpenAI (`insufficient_quota` / `insufficient_quota`), Anthropic (`rate_limit_error` / `quota_budget_exhausted`), and Bedrock (`X-Amzn-ErrorType: ServiceQuotaExceededException`, `code: "quota_budget_exhausted"`).
+  - **Shared service-account + `per_principal` budget diagnostic (`BAIC_SHARED_SA_WITH_PER_PRINCIPAL_BUDGET`).** Using a shared service-account identity (`gcp-wif` without per-user STS, or static SA credentials) on a `google-businessaicode` surface routed behind a `per_principal` budget keeps AIPlex partitions per caller, but collapses Google's upstream seat accounting onto one shared service account. AIPlex surfaces `OperatorWarning` code **`BAIC_SHARED_SA_WITH_PER_PRINCIPAL_BUDGET`** across four endpoints: `GET /api/v1/overview/diagnostics` (and `aiplex doctor` for `admin`/`deployer`), `POST /api/v1/budgets/preview` (`notes[]`), `GET /api/v1/overview/access-points/{id}` (`notes[]`), and `POST /api/v1/access-points/{id}/quota-plan` (`warnings[]`). Use `gcp-wif-sts` per-user WIF/STS or route PayGo overflow onto `google-vertex` (`fallback.on_quota_denied: next_backend`).
 
 ### Antigravity Enterprise Gateway mode
 
@@ -275,6 +281,106 @@ model turns and complete control-plane coverage still need live qualification:
   QuotaPlex enforces configured limits only on supported admitted execution.
   See [harness onboarding](harness-onboarding.md#gemini-enterprise-ai-developer-tools-and-antigravity).
 
+## 1P and 1P-hosted 3P governance end to end
+
+Enterprise rollouts of **Antigravity**, **Gemini CLI**, and **Claude Code on Vertex** commonly pair Google 1P models (`gemini-*` on `google-vertex` and `google-businessaicode`) with Google-hosted 3P models (`claude-*` publisher models on Vertex AI and BAIC) under one QuotaPlex cost policy, CEL `AccessPolicy` RBAC, and either `ext_proc` egress or Access Point Gateway enforcement.
+
+### 1. Operator QuotaPlex `price_books` for 1P, utility, and 3P models (`AIPLEX_QUOTA_FILE`)
+
+Under `on_unknown_cost: "deny"`, every 1P model, 1P-hosted 3P model, lightweight utility model (for example `gemini-3.8-flash-low`), and BAIC control operation that can match a cost budget requires an explicit `PriceBook` entry (declared zero is distinct from unpriced):
+
+```json
+{
+  "meters": {
+    "requests": {"id": "requests", "unit": "requests"},
+    "control_calls": {"id": "control_calls", "unit": "requests", "billable": true},
+    "uncached_input_tokens": {"id": "uncached_input_tokens", "unit": "tokens", "billable": true},
+    "cached_tokens": {"id": "cached_tokens", "unit": "tokens", "billable": true},
+    "output_tokens": {"id": "output_tokens", "unit": "tokens", "billable": true},
+    "thought_tokens": {"id": "thought_tokens", "unit": "tokens", "billable": true},
+    "usd": {"id": "usd", "unit": "money", "currency": "USD", "scale": 6}
+  },
+  "price_books": [
+    {
+      "id": "vertex-gemini-flash-utility",
+      "revision": 1,
+      "match": {"plane": "llmplex", "provider": "google-vertex", "model_version": "gemini-3.8-flash-low"},
+      "prices": [
+        {"meter_id": "uncached_input_tokens", "money_meter_id": "usd", "numerator": 300, "denominator": 1000},
+        {"meter_id": "cached_tokens", "money_meter_id": "usd", "numerator": 75, "denominator": 1000},
+        {"meter_id": "output_tokens", "money_meter_id": "usd", "numerator": 1200, "denominator": 1000},
+        {"meter_id": "thought_tokens", "money_meter_id": "usd", "numerator": 1200, "denominator": 1000}
+      ]
+    },
+    {
+      "id": "vertex-claude-3p",
+      "revision": 1,
+      "match": {"plane": "llmplex", "provider": "google-vertex", "model_version": "claude-opus-5-5"},
+      "prices": [
+        {"meter_id": "uncached_input_tokens", "money_meter_id": "usd", "numerator": 5000, "denominator": 1000},
+        {"meter_id": "cached_tokens", "money_meter_id": "usd", "numerator": 500, "denominator": 1000},
+        {"meter_id": "output_tokens", "money_meter_id": "usd", "numerator": 25000, "denominator": 1000},
+        {"meter_id": "thought_tokens", "money_meter_id": "usd", "numerator": 25000, "denominator": 1000}
+      ]
+    },
+    {
+      "id": "baic-fetch-licenses-zero",
+      "revision": 1,
+      "match": {"plane": "llmplex", "provider": "google-businessaicode", "operation": "baic.fetchLicenses"},
+      "prices": [{"meter_id": "control_calls", "money_meter_id": "usd", "numerator": 0, "denominator": 1}]
+    }
+  ]
+}
+```
+
+### 2. Split 1P and 3P QuotaPlex budgets and enforce CEL `AccessPolicy` RBAC
+
+Create split 1P (`model_prefixes: ["gemini-"]`) and 3P (`model_prefixes: ["claude-"]`) cost budgets scoped to `surfaces: ["vertex-shared", "baic-global"]` (see the full multi-window playbook in [budgets](budgets.md#non-uniform-custom-group-windows--1p3p-split-playbook)), then gate model access by group and check effective posture:
+
+```bash
+# Separate 1P vs 3P cost tracks on shared Vertex/BAIC surfaces
+aiplex budgets create track-1p-gemini \
+  --unit cost --currency USD --amount 120.00 \
+  --window 336h --anchor 2026-03-10T06:00:00Z \
+  --surface vertex-shared --surface baic-global \
+  --model-prefix gemini- --group eng-all --group-provider corp-oidc
+
+aiplex budgets create track-3p-claude \
+  --unit cost --currency USD --amount 80.00 \
+  --window month --timezone Asia/Singapore \
+  --surface vertex-shared --surface baic-global \
+  --model-prefix claude- --group eng-3p-eligible --group-provider corp-oidc
+
+# CEL AccessPolicy RBAC restricting 3P Claude models to approved groups
+aiplex policies deny-model contractors-no-3p \
+  --group contractors --group-provider corp-oidc \
+  --surface vertex-shared --surface baic-global \
+  --model "claude-*" \
+  --message "contractors may invoke approved 1P Gemini models only"
+
+# Inspect BAIC/per_principal posture via overview diagnostics and doctor
+aiplex doctor
+```
+
+### 3. Choose Envoy `ext_proc` or Access Point Gateway enforcement
+
+* **Native IDE / CLI OAuth sign-in (`ext_proc`):** Steer `businessaicode.googleapis.com`, `cloudcode-pa.googleapis.com`, `generativelanguage.googleapis.com`, and `aiplatform.googleapis.com` through Envoy + `aiplex-egress-extproc` (`aiplex envoylite render --mode docker-compose --egress-proxy-ext-proc-upstream ...`), leaving Google OAuth token hosts (`sts.googleapis.com`, `oauth2.googleapis.com`) exempt so native login and seats stay untouched while `/api/v1/egress/evaluate` and `/settle` enforce the exact same 1P/3P budgets and `AccessPolicy` rules. See [enforced egress](enforced-egress.md#envoy-egress-bridge-for-native-client-sign-in).
+* **Access Point Gateway Mode (Reverse-Proxy Routing & BAIC-to-Vertex Failover):** Configure an access point model alias pointing first at `google-businessaicode` (`priority: 1`) and falling back to `google-vertex` PayGo (`priority: 2`) with `routing.fallback.on_quota_denied: next_backend`, so exhausted BAIC seat pools or quota denials cleanly retranslate the canonical hooked client request onto Vertex AI without client-side `body_mismatch`. See [reliability and routing](reliability-and-routing.md#grants-quota-and-capacity-per-attempt).
+
+```json
+{
+  "name": "coding-primary",
+  "backends": [
+    {"surface_ref": "baic-global", "native_model": "gemini-3.8-flash-low", "priority": 1},
+    {"surface_ref": "vertex-shared", "native_model": "gemini-2.5-pro", "priority": 2}
+  ],
+  "routing": {
+    "strategy": "priority",
+    "fallback": {"on_quota_denied": "next_backend"}
+  }
+}
+```
+
 ## Operational boundaries
 
 The library provides real API calls and scoped policy updates, not an autonomous
@@ -286,9 +392,11 @@ stores the relationships needed to connect those mechanisms without conflating
 their identifiers. Provision/apply and observed readiness require the separate
 network/deployment lifecycle and cloud integration tests with operator-provided
 credentials. Unit and integration tests use local native-protocol HTTP, real mTLS
-fixtures and hermetic mock upstreams under `-race`; live Google Cloud
-`businessaicode.googleapis.com` subscription endpoints and live cloud control
-planes were not called in CI.
+fixtures and hermetic mock upstreams under `-race` (including
+`internal/api/baic_guardrails_test.go`, `internal/api/businessaicode_enterprise_test.go`,
+and `internal/api/budgets_custom_windows_1p3p_test.go`); live Google Cloud
+`businessaicode.googleapis.com` subscription endpoints, live Vertex AI APIs, and
+live cloud control planes were not called in CI.
 
 ## Primary API contracts
 

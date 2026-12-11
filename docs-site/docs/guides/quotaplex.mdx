@@ -64,11 +64,14 @@ aiplex budgets create seat-allowance \
   --hours 5 \
   --partition per_principal
 
-# Grant an expiring temporary top-up for one developer
-aiplex budgets top-up seat-allowance --user alice@example.com --amount 15.00
+# Grant an expiring temporary top-up for one developer without resetting counters
+aiplex budgets top-up seat-allowance \
+  --scope-key principal:alice@example.com \
+  --amount 15.00 \
+  --expires-in 24h
 ```
 
-`--partition per_principal` maintains an independent counter per caller under one budget definition.
+`--partition per_principal` maintains an independent counter per caller under one budget definition, and `top-up` lifts the active limit via an expiring adjustment (`--expires-in` or `--expires-at`) without wiping accrued spend.
 
 </TabItem>
 <TabItem value="hierarchy" label="Nested token / request cap">
@@ -91,6 +94,73 @@ A request draws from its own matching budgets and every ancestor; if any parent 
 </TabItem>
 </Tabs>
 
+## Enterprise tiering & cost isolation
+
+<Tabs>
+<TabItem value="custom-windows" label="Non-uniform group windows">
+
+Combine a shared organizational `parent` budget with non-uniform refresh schedules across cohorts by placing competing tiers in an `override_group` with distinct `precedence` values and `counter_scope: "budget"`:
+
+- **Why `counter_scope: "budget"` matters:** `counter_scope: "override_group"` requires every tier in the group to share an identical window shape, whereas `counter_scope: "budget"` lets one `override_group` mix a `5h` rolling window, a custom UTC-anchored `14d` (`336h`) tumbling window, and a monthly day-15 calendar window in a non-DST timezone (`Asia/Tokyo` or `Asia/Singapore`; QuotaPlex rejects DST-observing zones for day-of-month calendar schedules).
+- **CLI flags vs. file spec:** create rolling and UTC-anchored tumbling tiers directly with CLI flags, or pass `-f budget.yaml` when setting `day_of_month: 15`, `counter_scope: "budget"`, or multi-window arrays (`windows`).
+
+```bash
+# 1. Shared org parent ceiling (USD cost)
+aiplex budgets create org-cap --unit cost --currency USD --amount 5000.00 --window month
+
+# 2. Tier A (eng-burst): 5h rolling burst tier
+aiplex budgets create eng-burst \
+  --parent org-cap --unit cost --currency USD --amount 150.00 \
+  --window rolling --hours 5 --group eng-burst \
+  --partition per_principal \
+  --override-group dept-tier --precedence 10
+
+# 3. Tier B (partner-sprint): 14d tumbling window anchored to an explicit UTC Z timestamp
+aiplex budgets create partner-sprint \
+  --parent org-cap --unit cost --currency USD --amount 600.00 \
+  --window 336h --anchor 2026-01-01T00:00:00Z --group partner-sprint \
+  --partition per_principal \
+  --override-group dept-tier --precedence 20
+```
+
+<details>
+<summary>Configuring monthly day-15 non-DST calendars and tie handling</summary>
+
+- **Monthly day-15 billing cycle (`Asia/Tokyo`):** set `partition: "per_principal"`, `window.kind: "calendar"`, `unit: "month"`, `day_of_month: 15`, `time_zone` (non-DST zone such as `Asia/Tokyo` or `Asia/Singapore`), and `counter_scope: "budget"` in a budget file applied with `aiplex budgets create -f ops-billing.yaml` (with a higher `precedence` in `dept-tier` so `ops-billing` wins cleanly when matched; `override_group` requires `per_principal` or `per_actor` partitioning).
+- **Fail-closed equal-precedence ties:** if two matching budgets in the same `override_group` share identical `precedence`, QuotaPlex refuses runtime admission with `409 QUOTA_BUDGET_AMBIGUOUS` instead of picking arbitrarily. Always separate tiers with distinct integer `precedence` values and verify with `budgets preview` before rollout.
+
+</details>
+
+</TabItem>
+<TabItem value="onep-threep" label="1P vs. 3P isolation on Vertex">
+
+When a single Vertex AI or Business AI Code surface serves both first-party Gemini models (`gemini-*`) and third-party partner models (`claude-*`), isolate spend into separate budgets scoped by `--surface` and `--model-prefix` with fail-closed pricing:
+
+```bash
+# 1P Gemini track on shared Vertex surface
+aiplex budgets create vertex-1p-gemini \
+  --unit cost --currency USD --amount 400.00 --window month \
+  --access-point vertex-ap --surface vertex-shared --model-prefix gemini- \
+  --partition per_principal \
+  --override-group billing-lane --precedence 10 \
+  --on-unknown-cost deny
+
+# 3P partner track on the same Vertex surface (cannot starve 1P quota)
+aiplex budgets create vertex-3p-claude \
+  --unit cost --currency USD --amount 100.00 --window month \
+  --access-point vertex-ap --surface vertex-shared --model-prefix claude- \
+  --partition per_principal \
+  --override-group billing-lane --precedence 20 \
+  --on-unknown-cost deny
+```
+
+- **Targeting fields:** CLI `--surface` and `--model-prefix` map to `members.surfaces` and `members.model_prefixes` in budget specs (alongside an identity or entry-point selector such as `groups`, `principals`, or `access_points`).
+- **Exhaustion isolation:** calling `claude-*` charges only the 3P budget (`members.model_prefixes: ["claude-"]`). Exhausting the 3P track blocks further `claude-*` calls (`429 QUOTA_BUDGET_EXHAUSTED`) while `gemini-*` calls on the exact same `vertex-shared` surface continue cleanly.
+- **Operator tariff enforcement (`price_books`):** `on_unknown_cost: "deny"` prices requests against the operator QuotaPlex policy `price_books` before dispatch; if a matching `cost` budget sees an unpriced model, QuotaPlex fails closed (`403 QUOTA_BUDGET_COST_UNKNOWN`) with zero upstream requests sent. (`aiplex usage prices set` only fills estimates on the reporting ledger and does not replace QuotaPlex `price_books`.)
+
+</TabItem>
+</Tabs>
+
 ## Preview, inspect & handle unknown prices
 
 Before rolling a new budget out (or when debugging why a caller hit a limit):
@@ -102,27 +172,31 @@ aiplex budgets preview --group platform-eng --access-point ide
 # Inspect live spent, reserved exposure, and remaining headroom
 aiplex budgets status platform
 
+# Inspect active adjustments / top-ups on a budget
+aiplex budgets adjustments list platform
+
 # Inspect in-flight or orphaned unknown quota reservations
 aiplex quota unknown
 ```
 
-**Why `unknown` cost refuses by default (`--on-unknown-cost deny`):**
-When a `cost` budget matches a model or priced tool that has no tariff configured, AIPlex refuses admission rather than silently assuming `$0.00`. If you want visibility first before enforcing price tables, pass `--on-unknown-cost allow_and_flag`—the request runs and records its cost basis as `unknown`.
+- **Preview diagnostics (`POST /api/v1/budgets/preview`):** returns matching vs. superseded tiers per `override_group`, resolved `window_start` and `window_end` (next reset timestamp) for rolling, UTC-anchored tumbling, and monthly day-15 schedules, plus equal-precedence tie conflicts before enforcement.
+- **Expiring top-ups without counter reset:** `POST /api/v1/budgets/{id}/top-ups` (or `aiplex budgets top-up <id> --scope-key <key> --amount <val> --expires-in <dur>`) attaches a time-bounded ceiling boost (`expires_in_seconds` or `expires_at`) while keeping accrued `spent` and `reserved` counters intact.
+- **Why `unknown` cost refuses by default (`--on-unknown-cost deny`):** when a `cost` budget matches a model or priced tool that has no tariff in QuotaPlex `price_books`, AIPlex refuses admission rather than silently assuming `$0.00`. If you want visibility first before enforcing hard cost caps, pass `--on-unknown-cost allow_and_flag`—the request runs and records its cost basis as `unknown`.
 
 ![QuotaPlex Budgets screen showing limits, consumed and reserved spend, alert thresholds, and top spenders](/img/console/quotaplex-budgets.webp)
 
 <details>
 <summary>Model price tables, override precedence groups, loans, and enabling QuotaPlex in production</summary>
 
-- **Set model prices:**
+- **Set usage-ledger estimation prices:**
 
   ```bash
   aiplex usage prices set gpt-4o-mini --input-per-mtok 0.15 --output-per-mtok 0.60
   ```
 
-- **Override groups:** combine `--override-group` and `--precedence` when a VIP team or urgent workload should replace a default partition cap instead of stacking on top of it.
+- **Override groups:** combine `--override-group` and `--precedence` when a VIP team or urgent workload should replace a default partition cap instead of stacking on top of it, and use `counter_scope: "budget"` whenever tiers in the same override group use different window shapes.
 - **Per-principal exceptions & inter-tenant loans:** adjust individual limits with `aiplex budgets adjustments` or manage organizational allocations with `aiplex quota organization` and `aiplex quota loan-grant`.
 - **Production enablement:** enable `quotaplex` in `AIPLEX_MODULES` and configure `AIPLEX_QUOTA_FILE` ([Environment & storage](../operations/configuration.md)). Review [Production readiness checklist](../library/production-qualification.md) before turning on hard-blocking limits across live teams.
-- **Deep specs:** [Core policy & activation](../library/quotaplex-core.md) · [Managed execution](../library/quotaplex-integration.md) · [Allocation & metering](../library/quotaplex-allocation-and-metering.md) · [Console tour: QuotaPlex](./console.md#quotaplex)
+- **Deep specs:** [Budgets guide](../library/budgets.md) · [Core policy & activation](../library/quotaplex-core.md) · [Managed execution](../library/quotaplex-integration.md) · [Allocation & metering](../library/quotaplex-allocation-and-metering.md) · [Console tour: QuotaPlex](./console.md#quotaplex)
 
 </details>

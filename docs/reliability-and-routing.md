@@ -94,10 +94,11 @@ Unknown fields are refused at every level.
 An attempt's outcome is classified when the gateway writes its status, before
 any byte of that attempt reaches the caller. A failure that may be retried or
 fall over is **held back** (its status, headers and body are buffered, up to
-1 MiB) and never forwarded. A success, or a failure that ends the exchange, is
-delivered and streamed through. So **nothing is retried or failed over once a
-byte has been sent to the caller**: a stream that breaks after its first byte
-is not repeated.
+1 MiB) and never forwarded. A success, or a terminal failure that ends the
+exchange, commits through `routeWriter` and streams through. **Zero retry or
+failover can happen after the first response byte (or committed response head)
+is written to the caller**: a stream that breaks after its first byte is never
+repeated on the same backend or failed over to another backend.
 
 | Outcome class | What it is | Same-backend retry | Next backend | Breaker |
 | --- | --- | --- | --- | --- |
@@ -116,7 +117,7 @@ is not repeated.
 | `not_granted` | The caller lacks the model or surface grant of this backend. The provider was not called. | Never | Skipped (always) | No effect |
 | `breaker_open` | The backend's breaker is open. Not called. | — | Skipped (always) | — |
 | `refused` | Any other AIPlex refusal: a hook denial, a body the surface refuses, an ownership check, an observation or settlement failure after the provider answered. | Never | Never | No effect |
-| `body_mismatch` | The backend needs a request body that differs from the first attempt's in more than the model name, so the hooked body cannot be reused (see [hooks](#request-and-response-hooks)). Not called. | Never | Skipped | No effect |
+| `body_mismatch` | Only when a payload cannot retain a canonical post-hook client body and the fallback backend requires an incompatible non-model body rewrite relative to attempt 1 (see [hooks](#request-and-response-hooks)). Not called. | Never | Skipped | No effect |
 | `backend_unavailable` | The backend's surface could not be read, or `require_price` excluded it. Not called. | — | Skipped | — |
 | `deadline_exceeded` | The deadline passed before the next attempt could start. | — | — | — |
 
@@ -230,7 +231,7 @@ records why its backend was in the order (`reason`: `priority`,
 ## Grants, quota and capacity per attempt
 
 Each attempt is one full pass through the managed model path for its backend,
-so each attempt has its own:
+so each attempt independently enforces:
 
 - **Grants.** The caller needs the grants of the backend actually used
   (`llm:model:{model}` and `llm:surface:{surface}:{operation}`). A backend the
@@ -241,32 +242,53 @@ so each attempt has its own:
   a single-backend model); other backends are not named.
 - **Capacity admission.** A backend's capacity gate refusal falls over to the
   next backend by default (capacity is about the backend).
-- **Quota lease.** QuotaPlex admits each attempt separately (the lease's target
-  is the backend's surface, provider, billing account and region). A quota
-  denial is **final by default**: quota rules mostly limit the caller (per
-  principal, per access point, per tenant budgets), and trying another backend
-  would only find another way around the caller's limit. Rules that match
-  per-backend dimensions (`resource_id`, `provider`, `billing_account`,
-  `region`) can make a denial specific to one backend; set
-  `fallback.on_quota_denied: next_backend` only when your policy's limits are of
-  that kind. A failed attempt settles as before: a documented not-processed
-  rejection (429 everywhere, 529 for Anthropic, and the other statuses listed
-  under [provider rejections](model-providers.md#provider-rejections)) as one request with zero consumption, and a
-  `connect_error` as **zero** (no request reached the provider). A 503 or any
-  other failure after dispatch settles as uncertain, as it always has.
-  Request-count quotas therefore see each attempt that was dispatched.
+- **Quota lease (`surface`, `provider`, `model`).** QuotaPlex admits each
+  attempt separately (the lease's target binds the backend's surface,
+  provider, billing account, region, and model). A quota denial is **final by
+  default**: quota rules mostly limit the caller (per principal, per access
+  point, per tenant budgets), and trying another backend would only find another
+  way around the caller's limit. Rules or budgets scoped by backend dimensions
+  (`resource_id` / `members.surfaces`, `provider`, `billing_account`, `region`,
+  or `members.model_prefixes` / `members.models`) can make a denial specific to
+  one backend; set `fallback.on_quota_denied: next_backend` when failing over
+  to an alternate backend (for example failing over from a `google-businessaicode`
+  seat pool to a `google-vertex` PayGo surface). A failed attempt settles as
+  before: a documented not-processed rejection (429 everywhere, 529 for
+  Anthropic, and the other statuses listed under
+  [provider rejections](model-providers.md#provider-rejections)) as one request
+  with zero consumption, and a `connect_error` as **zero** (no request reached
+  the provider). A 503 or any other failure after dispatch settles as uncertain,
+  as it always has. Request-count quotas therefore see each attempt that was
+  dispatched.
 - **Credential.** Each backend's surface supplies its own credential.
+
+### Strict routing invariants
+
+1. **Request hooks once with union of backend policies:** Request hooks execute **once** before attempt 1 with the union of every backend surface's hook policies (`routedFirstAttempt`). Secondary attempts never skip another surface's hook rules and never invoke request hooks a second time.
+2. **Independent admission per attempt:** Every attempt checks caller grants, the backend's capacity gate, and its own QuotaPlex admission lease (surface, provider, billing account, region, and model) before dispatching upstream.
+3. **Zero failover after first byte:** Once `routeWriter` commits response headers or writes the first response byte to the caller, no retry or failover occurs.
 
 ## Request and response hooks
 
-[Request hooks](request-hooks.md) run **once** per exchange, on the first
-attempt that reaches them, with the policies of every backend's surface
-together (scopes add, never remove). Later attempts dispatch the same hooked
-body with only the model name rewritten, without running the hooks again. If a
-backend needs a request body that differs from the first attempt's in more than
-the model (for example one surface injects `stream_options.include_usage` and
-another does not), that backend is skipped (`body_mismatch`) rather than sent an
-unhooked body.
+[Request hooks](request-hooks.md) run **once** per exchange, before attempt 1,
+using the **union of every backend surface's hook policies** (scopes add, never
+remove). For canonical JSON payloads (`canonical: true`), `routedFirstAttempt`
+retains the **canonical post-request-hook client body (`canonicalOut`)**
+alongside attempt 1's upstream-translated body:
+
+- Secondary attempts (including cross-wire failover under
+  `fallback.on_quota_denied: next_backend`, such as falling back from a
+  `google-businessaicode` surface to a `google-vertex` PayGo backend, or from an
+  unbridged backend to a `backends[].bridge` backend) read `canonicalOut` via
+  `hookedClientBody()` and re-translate cleanly for their target wire, bridge,
+  `native_model`, and surface parameters (`accessPointBackendRequest` ->
+  `ClientGateway`). That preserves all request-hook redactions and mutations
+  without raising spurious `body_mismatch` errors across differing surface wires.
+- Only when a payload cannot preserve a canonical post-hook client representation
+  (`canonical: false`) and a later backend would rewrite the request body beyond
+  the model name relative to attempt 1 (for example adding
+  `stream_options.include_usage` on one surface only) is that backend skipped
+  with `body_mismatch` rather than sent an unhooked body.
 
 Response hooks run once, on the response that is delivered. A held-back
 failure is a provider error body, which hooks never inspect.
@@ -435,17 +457,25 @@ surface on Mock B listing `gpt`, as two backends of one model, show a fallback;
 - The behaviour has been tested against the local mock providers and in unit
   tests, not against real providers' failure modes. Whether a given provider
   billed a request it answered with 429, 503 or 529 is the provider's to say.
-- Quota denials are exercised end to end with `aiplex dev --quota` and a
-  request-count budget (`tests/e2e/routing_quota_test.go`): final by default,
-  and tried on the next backend with `on_quota_denied: next_backend`. A budget
-  belongs to the caller, so the next backend is refused too; falling through
-  only helps when a quota rule is specific to one backend.
+- Quota denials and cross-wire `fallback.on_quota_denied: next_backend`
+  retranslation (for example falling back from a `google-businessaicode` quota
+  denial to a `google-vertex` backend using the retained canonical post-hook
+  client body without `body_mismatch`) are exercised end to end against local
+  mock providers and in-memory stores under `-race`
+  (`tests/e2e/routing_quota_test.go`,
+  `internal/api/workstream2_routing_fallback_test.go`). Falling through helps
+  when the quota or budget rule narrows by backend dimensions (such as
+  `members.surfaces`, `provider`, `billing_account`, `region`, or
+  `members.models` / `members.model_prefixes`), whereas a caller-wide budget
+  exhausts every backend equally. Live vendor quota rejections and PayGo
+  failover were not called in CI.
 - A held-back error body larger than 1 MiB is replaced by a short AIPlex error
   if it turns out to be the answer.
 - The model name is rewritten in the body of OpenAI Chat, Responses,
   embeddings and Anthropic Messages, and in the path of GenAI and Bedrock;
-  wires that relay a body verbatim (multipart uploads) need the same native
-  name on every backend, as for single-backend aliases.
+  canonical JSON payloads retranslate cleanly across bridged and native wires via
+  retained `canonicalOut`, while wires that relay a body verbatim (multipart
+  uploads) cannot cross incompatible request rewrites (`body_mismatch`).
 - Routing configuration is not part of the rendered gateway (Envoy) routes in
   `internal/deploy`; it is enforced by the API process.
 - Mixed-protocol `backends[].bridge` routing and `routing.affinity.mode = "prefix_hash"`

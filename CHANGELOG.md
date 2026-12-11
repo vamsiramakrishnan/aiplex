@@ -4,6 +4,20 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-11
+
+### Added
+- **Custom tumbling budget anchors & non-uniform group refresh windows (#57, #60):** Optional RFC 3339 UTC `window.anchor` on `kind: "tumbling"` budgets (defaults to `2024-01-01T00:00:00Z`; rejected on `calendar`/`rolling` with `400 INVALID_SPEC`), `--anchor` / `--clear-anchor` CLI flags, TypeScript/Python SDK and Console Budgets UI support, and `POST /api/v1/budgets/preview` diagnostics reporting winning vs. superseded `override_group` budgets, resolved `window_start`/`window_end`, and equal-precedence tie conflicts alongside expiring `top_up` adjustments without counter resets.
+- **1P & 3P surface / model-prefix scoping (#57, #60):** Bounded `members.surfaces` and case-sensitive printable-ASCII `members.model_prefixes` selectors on QuotaPlex budgets (`--surface`, `--model-prefix`), CLI/SDK/Console parity, and enterprise E2E matrix verification of fail-closed `on_unknown_cost: "deny"` pricing and CEL model RBAC on shared Vertex surfaces.
+- **Safe multi-backend 1P/3P quota fallback & Business AI Code guardrails (#58):** Canonical post-request-hook client body retention across fallback attempts so `routing.fallback.on_quota_denied: next_backend` re-translates cleanly across differing upstream wires (such as BAIC -> Vertex PayGo) without `ROUTE_BODY_MISMATCH`, strict no-failover-after-first-byte protection, protocol-native non-retryable HTTP `429` (`Retry-After`, `X-Should-Retry: false`, `QUOTA_BUDGET_EXHAUSTED`), UA passthrough & `entitlement.userTier` pinning defaults, and `BAIC_SHARED_SA_WITH_PER_PRINCIPAL_BUDGET` diagnostics across `aiplex doctor`, overview diagnostics, budget preview, and quota-plan APIs.
+- **Envoy `ext_proc` egress callout bridge & forward-proxy preset (#59):** New `pkg/egresscallout/extproc` engine and `cmd/aiplex-egress-extproc` release binary/container (`ghcr.io/vamsiramakrishnan/aiplex-egress-extproc`) enforcing QuotaPlex custom windows and 1P/3P `AccessPolicy` rules across all 6 egress wires (`businessaicode`, `cloudcode-pa`, `genai`, `anthropic`, `openai`, `antigravity-web`) with `O(1)` streaming SSE usage accumulation, `usage_unknown=true` disconnect/truncation safety, and `aiplex envoylite render` `EgressProxy` presets exempting auth/token hosts (`sts.googleapis.com`, `oauth2.googleapis.com`).
+- **Durable Firestore audit store, H10 deployment readiness, & H16 tenant-scoped agents (#54):** Durable Firestore audit store backend, deployment readiness probes, and tenant-scoped agent isolation.
+- **Enterprise documentation & playbooks (#60):** Updated `docs/budgets.md`, `docs/enforced-egress.md`, `docs/google-agent-governance.md`, `docs/reliability-and-routing.md`, and progressive-disclosure `docs-site` playbooks (`quotaplex`, `llmplex`, `policies-and-safety`, `networking`) with Gateway vs. Envoy `ext_proc` trade-offs and verified examples.
+
+### Changed & Hardened
+- **P0 boundary, egress, & cross-surface cohesion (#53):** Hardened step-up approvals, egress boundaries, and cross-surface invariants.
+- **Zero `time.Sleep` tests & AST/structural hygiene (#55, #56):** Eliminated all fixed `time.Sleep` waits in tests (`test_sleeps: 0/0`), decomposed `server.go` and `connected.go` into cohesive modules under complexity/length ratchets, and added hermetic E2E matrix coverage across Workstreams 1–4.
+
 ## [0.4.0] - 2026-12-10
 
 ### Added
@@ -388,7 +402,8 @@ An existing deployment needs steps before the Helm upgrade: the secret, Firestor
 - The API reference states the role each route needs and the code it returns, corrected from a running API: 43 read routes were documented as open to any verified identity and are operator-only, and the 403 code is `ROLE_REQUIRED`. `tools/apidoc-authz-check.py` repeats the check.
 - `docs/naming.md` defines the vocabulary (plex, caller, surface, wire, connection) and `docs/project-status.md` holds the inventory of what is implemented and validated; the README carries the summary.
 
-[Unreleased]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.2.1...v0.3.0
