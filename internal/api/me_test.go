@@ -673,7 +673,7 @@ func TestMeTopUpRequestsValidationMembershipScopeDerivationAndAlerts(t *testing.
 }
 
 func TestMeBudgetsAmbiguousOverrideGroupFailsClosed409(t *testing.T) {
-	now := time.Date(2026, 12, 11, 14, 13, 27, 0, time.UTC)
+	now := time.Now().UTC().Truncate(time.Second)
 	bFix := budgetAPINew(t, false)
 	bFix.h.Development = false
 	bFix.h.clock = func() time.Time { return now }
@@ -721,7 +721,7 @@ func TestMeBudgetsAmbiguousOverrideGroupFailsClosed409(t *testing.T) {
 }
 
 func TestMeTopUpRequestRollingBudgetExpiryUsesDuration(t *testing.T) {
-	now := time.Date(2026, 12, 11, 14, 13, 27, 0, time.UTC)
+	now := time.Now().UTC().Truncate(time.Second)
 	bFix := budgetAPINew(t, false)
 	bFix.h.Development = false
 	bFix.h.clock = func() time.Time { return now }
