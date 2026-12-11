@@ -173,57 +173,57 @@ func budgetsGetCmd() *cobra.Command {
 
 func renderBudgetRecord(ctx context.Context, out io.Writer, c *aiplex.Client, r *aiplex.BudgetRecord) {
 	s := r.Spec
-	fmt.Fprintf(out, "Budget %s (revision %d)\n", r.ID, r.Revision)
+	_, _ = fmt.Fprintf(out, "Budget %s (revision %d)\n", r.ID, r.Revision)
 	if s.DisplayName != "" {
-		fmt.Fprintf(out, "  Name:     %s\n", s.DisplayName)
+		_, _ = fmt.Fprintf(out, "  Name:     %s\n", s.DisplayName)
 	}
 	if s.Parent != "" {
-		fmt.Fprintf(out, "  Parent:   %s\n", s.Parent)
+		_, _ = fmt.Fprintf(out, "  Parent:   %s\n", s.Parent)
 	}
 	if len(s.Windows) > 0 {
 		for _, ws := range s.Windows {
-			fmt.Fprintf(out, "  Window %s: %s per %s\n", ws.ID, budgetLimitText(ws.Limit.Unit, ws.Limit.Currency, ws.Limit.Amount), budgetWindowText(ws.Window))
+			_, _ = fmt.Fprintf(out, "  Window %s: %s per %s\n", ws.ID, budgetLimitText(ws.Limit.Unit, ws.Limit.Currency, ws.Limit.Amount), budgetWindowText(ws.Window))
 		}
 	} else {
-		fmt.Fprintf(out, "  Limit:    %s per %s\n", budgetLimitText(s.Limit.Unit, s.Limit.Currency, s.Limit.Amount), budgetWindowText(s.Window))
+		_, _ = fmt.Fprintf(out, "  Limit:    %s per %s\n", budgetLimitText(s.Limit.Unit, s.Limit.Currency, s.Limit.Amount), budgetWindowText(s.Window))
 	}
 	if s.EffectivePartition() != budgets.PartitionShared {
-		fmt.Fprintf(out, "  Partition: %s\n", s.EffectivePartition())
+		_, _ = fmt.Fprintf(out, "  Partition: %s\n", s.EffectivePartition())
 	}
 	if s.OverrideGroup != "" {
-		fmt.Fprintf(out, "  Override: group %s (precedence %d)\n", s.OverrideGroup, s.Precedence)
+		_, _ = fmt.Fprintf(out, "  Override: group %s (precedence %d)\n", s.OverrideGroup, s.Precedence)
 		if s.CounterScope != "" && s.CounterScope != budgets.CounterScopeBudget {
-			fmt.Fprintf(out, "  Counter scope: %s\n", s.CounterScope)
+			_, _ = fmt.Fprintf(out, "  Counter scope: %s\n", s.CounterScope)
 		}
 	} else if s.Precedence != 0 {
-		fmt.Fprintf(out, "  Precedence: %d\n", s.Precedence)
+		_, _ = fmt.Fprintf(out, "  Precedence: %d\n", s.Precedence)
 	}
 	if s.EffectiveUnit() == budgets.UnitCost {
-		fmt.Fprintf(out, "  Unknown cost: %s\n", s.EffectiveOnUnknownCost())
+		_, _ = fmt.Fprintf(out, "  Unknown cost: %s\n", s.EffectiveOnUnknownCost())
 	}
 	renderBudgetCountsLine(out, "  Counts:   ", s.IncludeToolCalls, s.IncludeAgentCalls)
 	renderBudgetRecordMembers(out, s.Members)
-	fmt.Fprintf(out, "  Alerts:   %s %%\n", intsText(s.EffectiveThresholds()))
+	_, _ = fmt.Fprintf(out, "  Alerts:   %s %%\n", intsText(s.EffectiveThresholds()))
 	renderBudgetRecordCounters(ctx, out, c, r.ID)
-	fmt.Fprintf(out, "Next: aiplex budgets status %s    aiplex budgets preview --access-point <id>\n", r.ID)
+	_, _ = fmt.Fprintf(out, "Next: aiplex budgets status %s    aiplex budgets preview --access-point <id>\n", r.ID)
 }
 
 func renderBudgetCountsLine(out io.Writer, prefix string, includeTools, includeAgents bool) {
 	if includeTools && includeAgents {
-		fmt.Fprintf(out, "%smodel, tool and agent calls\n", prefix)
+		_, _ = fmt.Fprintf(out, "%smodel, tool and agent calls\n", prefix)
 	} else if includeTools {
-		fmt.Fprintf(out, "%smodel and tool calls\n", prefix)
+		_, _ = fmt.Fprintf(out, "%smodel and tool calls\n", prefix)
 	} else if includeAgents {
-		fmt.Fprintf(out, "%smodel and agent calls\n", prefix)
+		_, _ = fmt.Fprintf(out, "%smodel and agent calls\n", prefix)
 	}
 }
 
 func renderBudgetRecordMembers(out io.Writer, m budgets.Members) {
 	if m.Empty() {
-		fmt.Fprintln(out, "  Members:  none directly (draws only through child budgets)")
+		_, _ = fmt.Fprintln(out, "  Members:  none directly (draws only through child budgets)")
 	}
 	for _, g := range m.Groups {
-		fmt.Fprintf(out, "  Member:   group %s (source %s)\n", g.ID, g.Source)
+		_, _ = fmt.Fprintf(out, "  Member:   group %s (source %s)\n", g.ID, g.Source)
 	}
 	for _, kv := range []struct {
 		kind   string
@@ -240,7 +240,7 @@ func renderBudgetRecordMembers(out io.Writer, m budgets.Members) {
 		{"model prefix", m.ModelPrefixes},
 	} {
 		for _, v := range kv.values {
-			fmt.Fprintf(out, "  Member:   %s %s\n", kv.kind, v)
+			_, _ = fmt.Fprintf(out, "  Member:   %s %s\n", kv.kind, v)
 		}
 	}
 }
@@ -252,8 +252,8 @@ func renderBudgetRecordCounters(ctx context.Context, out io.Writer, c *aiplex.Cl
 		if st.Currency != "" {
 			unit = st.Currency
 		}
-		fmt.Fprintf(out, "\nThis window (%s to %s)\n", st.Window.Start.UTC().Format("2006-01-02 15:04Z"), st.Window.End.UTC().Format("2006-01-02 15:04Z"))
-		fmt.Fprintf(out, "  Spent %s, reserved %s, remaining %s of %s %s\n", st.Spent, st.Reserved, st.Remaining, st.Limit, unit)
+		_, _ = fmt.Fprintf(out, "\nThis window (%s to %s)\n", st.Window.Start.UTC().Format("2006-01-02 15:04Z"), st.Window.End.UTC().Format("2006-01-02 15:04Z"))
+		_, _ = fmt.Fprintf(out, "  Spent %s, reserved %s, remaining %s of %s %s\n", st.Spent, st.Reserved, st.Remaining, st.Limit, unit)
 		return
 	}
 	reason := err.Error()
@@ -265,7 +265,7 @@ func renderBudgetRecordCounters(ctx context.Context, out io.Writer, c *aiplex.Cl
 			reason = apiErr.Code
 		}
 	}
-	fmt.Fprintf(out, "\nCounters are unavailable: %s\n", reason)
+	_, _ = fmt.Fprintf(out, "\nCounters are unavailable: %s\n", reason)
 }
 
 func intsText(v []int) string {
@@ -667,12 +667,12 @@ func runBudgetsCreate(cmd *cobra.Command, id, file string, expected uint64, f *b
 		verb = "Replaced"
 	}
 	limitText, winText := budgetSummaryLimitAndWindow(spec)
-	fmt.Fprintf(cmd.OutOrStdout(), "%s budget %s (revision %d): %s per %s\n", verb, saved.ID, saved.Revision, limitText, winText)
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s budget %s (revision %d): %s per %s\n", verb, saved.ID, saved.Revision, limitText, winText)
 	rev.print(cmd.OutOrStdout())
 	if note := f.sourceNote("Group and user members were"); note != "" {
-		fmt.Fprintln(cmd.OutOrStdout(), note)
+		_, _ = fmt.Fprintln(cmd.OutOrStdout(), note)
 	}
-	fmt.Fprintf(cmd.OutOrStdout(), "Next: aiplex budgets preview --access-point <id>    aiplex budgets status %s\n", saved.ID)
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Next: aiplex budgets preview --access-point <id>    aiplex budgets status %s\n", saved.ID)
 	return nil
 }
 
@@ -757,12 +757,12 @@ func runBudgetsUpdate(cmd *cobra.Command, id, file string, expected uint64, f *b
 		verb = "Replaced"
 	}
 	limitText, winText := budgetSummaryLimitAndWindow(spec)
-	fmt.Fprintf(cmd.OutOrStdout(), "%s budget %s (revision %d): %s per %s\n", verb, saved.ID, saved.Revision, limitText, winText)
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s budget %s (revision %d): %s per %s\n", verb, saved.ID, saved.Revision, limitText, winText)
 	if file != "" {
 		rev.print(cmd.OutOrStdout())
 	}
 	if note := f.sourceNote("Group and user members were"); note != "" {
-		fmt.Fprintln(cmd.OutOrStdout(), note)
+		_, _ = fmt.Fprintln(cmd.OutOrStdout(), note)
 	}
 	return nil
 }
@@ -1373,22 +1373,22 @@ func runBudgetsPreview(cmd *cobra.Command, opts budgetPreviewOpts) error {
 }
 
 func renderBudgetPreview(out io.Writer, p *aiplex.BudgetPreview, sf *budgetSpecFlags) {
-	fmt.Fprintf(out, "Preview for plane %s", p.Plane)
+	_, _ = fmt.Fprintf(out, "Preview for plane %s", p.Plane)
 	if p.AccessPoint != "" {
-		fmt.Fprintf(out, ", access point %s", p.AccessPoint)
+		_, _ = fmt.Fprintf(out, ", access point %s", p.AccessPoint)
 		if p.Project != "" {
-			fmt.Fprintf(out, " (project %s)", p.Project)
+			_, _ = fmt.Fprintf(out, " (project %s)", p.Project)
 		}
 	}
 	if p.Surface != "" {
-		fmt.Fprintf(out, ", surface %s", p.Surface)
+		_, _ = fmt.Fprintf(out, ", surface %s", p.Surface)
 	}
-	fmt.Fprintln(out)
+	_, _ = fmt.Fprintln(out)
 	if p.Draft != nil {
 		if p.Draft.Valid {
-			fmt.Fprintln(out, "Draft: valid")
+			_, _ = fmt.Fprintln(out, "Draft: valid")
 		} else {
-			fmt.Fprintf(out, "Draft: INVALID (%s): %s\n", spDash(p.Draft.Field), p.Draft.Error)
+			_, _ = fmt.Fprintf(out, "Draft: INVALID (%s): %s\n", spDash(p.Draft.Field), p.Draft.Error)
 		}
 	}
 	renderPreviewConflicts(out, collectPreviewConflicts(p))
@@ -1396,13 +1396,13 @@ func renderBudgetPreview(out io.Writer, p *aiplex.BudgetPreview, sf *budgetSpecF
 	renderPreviewResolvedWindows(out, p.Draws)
 	renderPreviewOverrideGroups(out, p)
 	for _, s := range p.Skipped {
-		fmt.Fprintf(out, "\nSkipped %s: %s\n", s.ID, s.Reason)
+		_, _ = fmt.Fprintf(out, "\nSkipped %s: %s\n", s.ID, s.Reason)
 	}
 	for _, n := range p.Notes {
-		fmt.Fprintf(out, "\nNote: %s\n", n)
+		_, _ = fmt.Fprintf(out, "\nNote: %s\n", n)
 	}
 	if note := sf.sourceNote("The caller's groups and user were"); note != "" {
-		fmt.Fprintf(out, "\nNote: %s\n", note)
+		_, _ = fmt.Fprintf(out, "\nNote: %s\n", note)
 	}
 }
 
@@ -1426,23 +1426,23 @@ func renderPreviewConflicts(out io.Writer, conflicts []budgets.OverrideGroupConf
 	if len(conflicts) == 0 {
 		return
 	}
-	fmt.Fprintln(out, "\nWARNING: Override group conflicts detected (real requests would fail closed with 409 QUOTA_BUDGET_AMBIGUOUS)")
+	_, _ = fmt.Fprintln(out, "\nWARNING: Override group conflicts detected (real requests would fail closed with 409 QUOTA_BUDGET_AMBIGUOUS)")
 	for _, c := range conflicts {
 		ids := strings.Join(c.BudgetIDs, ", ")
 		if c.Message != "" {
-			fmt.Fprintf(out, "  - override_group %s (precedence %d, budgets [%s]): %s\n", c.OverrideGroup, c.Precedence, ids, c.Message)
+			_, _ = fmt.Fprintf(out, "  - override_group %s (precedence %d, budgets [%s]): %s\n", c.OverrideGroup, c.Precedence, ids, c.Message)
 		} else {
-			fmt.Fprintf(out, "  - override_group %s (precedence %d, budgets [%s])\n", c.OverrideGroup, c.Precedence, ids)
+			_, _ = fmt.Fprintf(out, "  - override_group %s (precedence %d, budgets [%s])\n", c.OverrideGroup, c.Precedence, ids)
 		}
 	}
 }
 
 func renderPreviewDraws(out io.Writer, draws []aiplex.BudgetPreviewDraw) {
 	if len(draws) == 0 {
-		fmt.Fprintln(out, "\nThis request would draw from no budget.")
+		_, _ = fmt.Fprintln(out, "\nThis request would draw from no budget.")
 		return
 	}
-	fmt.Fprintln(out, "\nWould draw from")
+	_, _ = fmt.Fprintln(out, "\nWould draw from")
 	t := newTable(keyCol("BUDGET"), col("NAME"), col("LIMIT"), col("WINDOW"), col("MATCH"), col("WHY"))
 	for _, d := range draws {
 		match, why := "direct", strings.Join(d.Reasons, ",")
@@ -1495,7 +1495,7 @@ func renderPreviewResolvedWindows(out io.Writer, draws []aiplex.BudgetPreviewDra
 	if len(t.rows) == 0 {
 		return
 	}
-	fmt.Fprintln(out, "\nResolved windows (window_start -> window_end / next reset)")
+	_, _ = fmt.Fprintln(out, "\nResolved windows (window_start -> window_end / next reset)")
 	t.render(out)
 }
 
@@ -1540,7 +1540,7 @@ func renderPreviewOverrideGroups(out io.Writer, p *aiplex.BudgetPreview) {
 	if len(t.rows) == 0 {
 		return
 	}
-	fmt.Fprintln(out, "\nOverride groups")
+	_, _ = fmt.Fprintln(out, "\nOverride groups")
 	t.render(out)
 }
 
