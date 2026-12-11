@@ -1723,9 +1723,11 @@ class BudgetWindow(_WireModel):
     day_of_month: int | None = None
     weekday: str | None = None
     reset_hour: int | None = None
+    anchor: str | None = None
     _PRESERVE_WIRE_EMPTY = True
     _FIELDS = {
         "minutes": ("minutes", "int"),
+        "anchor": ("anchor", "str"),
         "day_of_month": ("day_of_month", "int"),
         "weekday": ("weekday", "str"),
         "reset_hour": ("reset_hour", "int"),
@@ -1749,10 +1751,14 @@ class BudgetMembers(_WireModel):
     raw: dict[str, Any] = _raw_field()
     providers: list[str] | None = field(default_factory=list)
     models: list[str] | None = field(default_factory=list)
+    surfaces: list[str] | None = field(default_factory=list)
+    model_prefixes: list[str] | None = field(default_factory=list)
     _PRESERVE_WIRE_EMPTY = True
     _FIELDS = {
         "providers": ("providers", "strs"),
+        "surfaces": ("surfaces", "strs"),
         "models": ("models", "strs"),
+        "model_prefixes": ("model_prefixes", "strs"),
         "groups": ("groups", [GroupRef]),
         "principals": ("principals", "strs"),
         "agents": ("agents", "strs"),
@@ -1877,13 +1883,36 @@ class BudgetPreviewRequest(_WireModel):
     #: A specification validated as if saved and included in the answer; never stored.
     draft: Budget | None = None
     raw: dict[str, Any] = _raw_field()
+    surface: str | None = None
     _FIELDS = {
         "subject": ("subject", BudgetPreviewSubject),
         "access_point": ("access_point", "str"),
         "plane": ("plane", "str"),
         "provider": ("provider", "str"),
+        "surface": ("surface", "str"),
         "model": ("model", "str"),
         "draft": ("draft", Budget),
+    }
+
+
+@dataclass(frozen=True)
+class BudgetPreviewResolvedWindow(_WireModel):
+    """One concrete resolved window interval for a matched budget at preview evaluation time."""
+
+    window_id: str | None = None
+    window_start: str | None = None
+    window_end: str | None = None
+    unit: str | None = None
+    currency: str | None = None
+    limit: str | None = None
+    raw: dict[str, Any] = _raw_field()
+    _FIELDS = {
+        "window_id": ("window_id", "str"),
+        "window_start": ("window_start", "optional_timestamp"),
+        "window_end": ("window_end", "optional_timestamp"),
+        "unit": ("unit", "str"),
+        "currency": ("currency", "str"),
+        "limit": ("limit", "str"),
     }
 
 
@@ -1910,6 +1939,10 @@ class BudgetPreviewDraw(_WireModel):
     include_skill_calls: bool | None = None
     draft: bool | None = None
     raw: dict[str, Any] = _raw_field()
+    counter_scope: str | None = None
+    window_start: str | None = None
+    window_end: str | None = None
+    resolved_windows: list[BudgetPreviewResolvedWindow] = _list_field()
     _FIELDS = {
         "id": ("id", "str"),
         "display_name": ("display_name", "str"),
@@ -1922,8 +1955,12 @@ class BudgetPreviewDraw(_WireModel):
         "limit": ("limit", "str"),
         "window": ("window", BudgetWindow),
         "windows": ("windows", [BudgetWindowSpec]),
+        "window_start": ("window_start", "optional_timestamp"),
+        "window_end": ("window_end", "optional_timestamp"),
+        "resolved_windows": ("resolved_windows", [BudgetPreviewResolvedWindow]),
         "partition": ("partition", "str"),
         "override_group": ("override_group", "str"),
+        "counter_scope": ("counter_scope", "str"),
         "precedence": ("precedence", "int"),
         "include_tool_calls": ("include_tool_calls", "bool"),
         "include_agent_calls": ("include_agent_calls", "bool"),
@@ -1955,6 +1992,65 @@ class BudgetPreviewDraft(_WireModel):
 
 
 @dataclass(frozen=True)
+class BudgetPreviewSuperseded(_WireModel):
+    """A matched budget overridden by a higher-precedence member of the same override_group."""
+
+    id: str | None = None
+    display_name: str | None = None
+    override_group: str | None = None
+    precedence: int | None = None
+    winner_id: str | None = None
+    winner_precedence: int | None = None
+    reasons: list[str] = _list_field()
+    raw: dict[str, Any] = _raw_field()
+    _FIELDS = {
+        "id": ("id", "str"),
+        "display_name": ("display_name", "str"),
+        "override_group": ("override_group", "str"),
+        "precedence": ("precedence", "int"),
+        "winner_id": ("winner_id", "str"),
+        "winner_precedence": ("winner_precedence", "int"),
+        "reasons": ("reasons", "strs"),
+    }
+
+
+@dataclass(frozen=True)
+class BudgetPreviewConflict(_WireModel):
+    """An equal-precedence tie inside an override_group."""
+
+    override_group: str | None = None
+    precedence: int | None = None
+    budget_ids: list[str] = _list_field()
+    message: str | None = None
+    raw: dict[str, Any] = _raw_field()
+    _FIELDS = {
+        "override_group": ("override_group", "str"),
+        "precedence": ("precedence", "int"),
+        "budget_ids": ("budget_ids", "strs"),
+        "message": ("message", "str"),
+    }
+
+
+@dataclass(frozen=True)
+class BudgetPreviewOverrideGroup(_WireModel):
+    """Precedence resolution summary for one matched override_group."""
+
+    override_group: str | None = None
+    winner_id: str | None = None
+    winner_precedence: int | None = None
+    superseded: list[BudgetPreviewSuperseded] = _list_field()
+    conflict: BudgetPreviewConflict | None = None
+    raw: dict[str, Any] = _raw_field()
+    _FIELDS = {
+        "override_group": ("override_group", "str"),
+        "winner_id": ("winner_id", "str"),
+        "winner_precedence": ("winner_precedence", "int"),
+        "superseded": ("superseded", [BudgetPreviewSuperseded]),
+        "conflict": ("conflict", BudgetPreviewConflict),
+    }
+
+
+@dataclass(frozen=True)
 class BudgetPreview(_WireModel):
     """The dry-run answer of ``preview_budget``."""
 
@@ -1967,13 +2063,21 @@ class BudgetPreview(_WireModel):
     draft: BudgetPreviewDraft | None = None
     notes: list[str] = _list_field()
     raw: dict[str, Any] = _raw_field()
+    surface: str | None = None
+    superseded: list[BudgetPreviewSuperseded] = _list_field()
+    override_groups: list[BudgetPreviewOverrideGroup] = _list_field()
+    conflicts: list[BudgetPreviewConflict] = _list_field()
     _FIELDS = {
         "hypothetical": ("hypothetical", "bool"),
         "plane": ("plane", "str"),
         "access_point": ("access_point", "str"),
         "project": ("project", "str"),
+        "surface": ("surface", "str"),
         "draws": ("draws", [BudgetPreviewDraw]),
         "skipped": ("skipped", [BudgetPreviewSkipped]),
+        "superseded": ("superseded", [BudgetPreviewSuperseded]),
+        "override_groups": ("override_groups", [BudgetPreviewOverrideGroup]),
+        "conflicts": ("conflicts", [BudgetPreviewConflict]),
         "draft": ("draft", BudgetPreviewDraft),
         "notes": ("notes", "strs"),
     }

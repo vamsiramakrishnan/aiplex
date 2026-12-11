@@ -157,11 +157,152 @@ describe("admin operations", () => {
         draft: BUDGET,
       });
       expect(out.hypothetical).toBe(true);
+      expect(out.surface).toBeUndefined();
+      expect(out.superseded).toBeUndefined();
+      expect(out.overrideGroups).toBeUndefined();
+      expect(out.conflicts).toBeUndefined();
       expect(out.draws[0]!.direct).toBe(true);
       expect(out.draws[0]!.draft).toBe(true);
       expect(out.draws[0]!.viaChild).toBeUndefined();
+      expect(out.draws[0]!.counterScope).toBeUndefined();
+      expect(out.draws[0]!.windowStart).toBeUndefined();
+      expect(out.draws[0]!.windowEnd).toBeUndefined();
+      expect(out.draws[0]!.resolvedWindows).toBeUndefined();
       expect(out.skipped[0]!.reason).toBe("plane not counted");
       expect(out.draft).toEqual({ valid: false, field: "limit.amount", error: "bad" });
+    });
+
+    it("round-trips anchor, surfaces, model_prefixes and enhanced preview diagnostics", async () => {
+      const anchor = "2026-03-10T06:00:00Z";
+      const customSpec: BudgetSpec = {
+        id: "custom-1p",
+        limit: { unit: "cost", currency: "USD", amount: "50.00" },
+        window: { kind: "tumbling", hours: 336, anchor },
+        members: {
+          principals: ["alice"],
+          surfaces: ["vertex-shared"],
+          model_prefixes: ["gemini-"],
+        },
+        override_group: "dev-tiers",
+        counter_scope: "override_group",
+        precedence: 50,
+      };
+      api.route("PUT", "/api/v1/budgets/custom-1p", {
+        json: { tenant_id: "t", kind: "budget", id: "custom-1p", revision: 1, spec: customSpec },
+      });
+      const rec = await client.putBudget(customSpec, 0);
+      expect(last().body).toEqual(customSpec);
+      expect(rec.spec.window?.anchor).toBe(anchor);
+      expect(rec.spec.members?.surfaces).toEqual(["vertex-shared"]);
+      expect(rec.spec.members?.model_prefixes).toEqual(["gemini-"]);
+
+      api.route("POST", "/api/v1/budgets/preview", {
+        json: {
+          hypothetical: true,
+          plane: "llmplex",
+          surface: "vertex-shared",
+          draws: [
+            {
+              id: "custom-1p",
+              direct: true,
+              reasons: ["principal alice", "surface:vertex-shared", "model_prefix:gemini-"],
+              unit: "cost",
+              currency: "USD",
+              limit: "50.00",
+              window: { kind: "tumbling", hours: 336, anchor },
+              window_start: "2026-03-10T06:00:00Z",
+              window_end: "2026-03-24T06:00:00Z",
+              resolved_windows: [
+                {
+                  window_id: "w14d",
+                  window_start: "2026-03-10T06:00:00Z",
+                  window_end: "2026-03-24T06:00:00Z",
+                  unit: "cost",
+                  currency: "USD",
+                  limit: "50.00",
+                },
+              ],
+              partition: "per_principal",
+              override_group: "dev-tiers",
+              counter_scope: "override_group",
+              precedence: 50,
+            },
+          ],
+          skipped: [],
+          superseded: [
+            {
+              id: "base-1p",
+              display_name: "Base 1P",
+              override_group: "dev-tiers",
+              precedence: 10,
+              winner_id: "custom-1p",
+              winner_precedence: 50,
+              reasons: ["surface:vertex-shared"],
+            },
+          ],
+          override_groups: [
+            {
+              override_group: "dev-tiers",
+              winner_id: "custom-1p",
+              winner_precedence: 50,
+              superseded: [
+                {
+                  id: "base-1p",
+                  override_group: "dev-tiers",
+                  precedence: 10,
+                  winner_id: "custom-1p",
+                  winner_precedence: 50,
+                },
+              ],
+            },
+          ],
+          conflicts: [
+            {
+              override_group: "tie-group",
+              precedence: 40,
+              budget_ids: ["tie-a", "tie-b"],
+              message: 'ambiguous override_group "tie-group": equal precedence 40',
+            },
+          ],
+          notes: ["hypothetical"],
+        },
+      });
+      const prev = await client.previewBudget({
+        subject: { principal: "alice" },
+        surface: "vertex-shared",
+        model: "gemini-2.5-pro",
+      });
+      expect(last().body).toEqual({
+        subject: { principal: "alice" },
+        surface: "vertex-shared",
+        model: "gemini-2.5-pro",
+      });
+      expect(prev.surface).toBe("vertex-shared");
+      expect(prev.draws[0]!.window.anchor).toBe(anchor);
+      expect(prev.draws[0]!.counterScope).toBe("override_group");
+      expect(prev.draws[0]!.windowStart).toBe("2026-03-10T06:00:00Z");
+      expect(prev.draws[0]!.windowEnd).toBe("2026-03-24T06:00:00Z");
+      expect(prev.draws[0]!.resolvedWindows).toEqual([
+        {
+          windowId: "w14d",
+          windowStart: "2026-03-10T06:00:00Z",
+          windowEnd: "2026-03-24T06:00:00Z",
+          unit: "cost",
+          currency: "USD",
+          limit: "50.00",
+        },
+      ]);
+      expect(prev.superseded?.[0]).toEqual({
+        id: "base-1p",
+        displayName: "Base 1P",
+        overrideGroup: "dev-tiers",
+        precedence: 10,
+        winnerId: "custom-1p",
+        winnerPrecedence: 50,
+        reasons: ["surface:vertex-shared"],
+      });
+      expect(prev.overrideGroups?.[0]?.winnerId).toBe("custom-1p");
+      expect(prev.conflicts?.[0]?.budgetIds).toEqual(["tie-a", "tie-b"]);
     });
   });
 

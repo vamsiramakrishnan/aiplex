@@ -3736,6 +3736,7 @@ export interface components {
                 time_zone?: string;
                 hours?: number;
                 minutes?: number;
+                anchor?: string;
                 day_of_month?: number;
                 weekday?: string;
                 reset_hour?: null | number;
@@ -3753,6 +3754,7 @@ export interface components {
                     time_zone?: string;
                     hours?: number;
                     minutes?: number;
+                    anchor?: string;
                     day_of_month?: number;
                     weekday?: string;
                     reset_hour?: null | number;
@@ -3769,7 +3771,9 @@ export interface components {
                 access_points?: null | string[];
                 projects?: null | string[];
                 providers?: null | string[];
+                surfaces?: null | string[];
                 models?: null | string[];
+                model_prefixes?: null | string[];
             };
             partition?: string;
             override_group?: string;
@@ -3847,6 +3851,7 @@ export interface components {
             plane: string;
             access_point?: string;
             project?: string;
+            surface?: string;
             draws: null | {
                 id: string;
                 display_name?: string;
@@ -3863,6 +3868,7 @@ export interface components {
                     time_zone?: string;
                     hours?: number;
                     minutes?: number;
+                    anchor?: string;
                     day_of_month?: number;
                     weekday?: string;
                     reset_hour?: null | number;
@@ -3880,13 +3886,25 @@ export interface components {
                         time_zone?: string;
                         hours?: number;
                         minutes?: number;
+                        anchor?: string;
                         day_of_month?: number;
                         weekday?: string;
                         reset_hour?: null | number;
                     };
                 }[];
+                window_start?: null | string;
+                window_end?: null | string;
+                resolved_windows?: null | {
+                    window_id?: string;
+                    window_start: string;
+                    window_end: string;
+                    unit: string;
+                    currency?: string;
+                    limit: string;
+                }[];
                 partition?: string;
                 override_group?: string;
+                counter_scope?: string;
                 precedence?: number;
                 draft?: boolean;
                 include_tool_calls?: boolean;
@@ -3896,6 +3914,41 @@ export interface components {
             skipped: null | {
                 id: string;
                 reason: string;
+            }[];
+            superseded?: null | {
+                id: string;
+                display_name?: string;
+                override_group: string;
+                precedence: number;
+                winner_id: string;
+                winner_precedence: number;
+                reasons?: null | string[];
+            }[];
+            override_groups?: null | {
+                override_group: string;
+                winner_id?: string;
+                winner_precedence?: number;
+                superseded?: null | {
+                    id: string;
+                    display_name?: string;
+                    override_group: string;
+                    precedence: number;
+                    winner_id: string;
+                    winner_precedence: number;
+                    reasons?: null | string[];
+                }[];
+                conflict?: null | {
+                    override_group: string;
+                    precedence: number;
+                    budget_ids: null | string[];
+                    message: string;
+                };
+            }[];
+            conflicts?: null | {
+                override_group: string;
+                precedence: number;
+                budget_ids: null | string[];
+                message: string;
             }[];
             draft?: null | {
                 valid: boolean;
@@ -3922,6 +3975,7 @@ export interface components {
             access_point?: string;
             plane?: string;
             provider?: string;
+            surface?: string;
             model?: string;
             draft?: null | {
                 id: string;
@@ -3938,6 +3992,7 @@ export interface components {
                     time_zone?: string;
                     hours?: number;
                     minutes?: number;
+                    anchor?: string;
                     day_of_month?: number;
                     weekday?: string;
                     reset_hour?: null | number;
@@ -3955,6 +4010,7 @@ export interface components {
                         time_zone?: string;
                         hours?: number;
                         minutes?: number;
+                        anchor?: string;
                         day_of_month?: number;
                         weekday?: string;
                         reset_hour?: null | number;
@@ -3971,7 +4027,9 @@ export interface components {
                     access_points?: null | string[];
                     projects?: null | string[];
                     providers?: null | string[];
+                    surfaces?: null | string[];
                     models?: null | string[];
+                    model_prefixes?: null | string[];
                 };
                 partition?: string;
                 override_group?: string;
@@ -4006,6 +4064,7 @@ export interface components {
                     time_zone?: string;
                     hours?: number;
                     minutes?: number;
+                    anchor?: string;
                     day_of_month?: number;
                     weekday?: string;
                     reset_hour?: null | number;
@@ -4023,6 +4082,7 @@ export interface components {
                         time_zone?: string;
                         hours?: number;
                         minutes?: number;
+                        anchor?: string;
                         day_of_month?: number;
                         weekday?: string;
                         reset_hour?: null | number;
@@ -4039,7 +4099,9 @@ export interface components {
                     access_points?: null | string[];
                     projects?: null | string[];
                     providers?: null | string[];
+                    surfaces?: null | string[];
                     models?: null | string[];
+                    model_prefixes?: null | string[];
                 };
                 partition?: string;
                 override_group?: string;

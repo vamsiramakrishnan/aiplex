@@ -5,7 +5,7 @@ import { useAccess } from '../hooks/useAccess'
 import { describeApiError } from '../api/errors'
 import {
   PLANES, deleteBudget, errorStatus, getBudgetStatus, invalidField, isQuotaplexRequired, isRevisionConflict, isRevisionRequired, listBudgets, previewBudgets, putBudget,
-  type BudgetPreview, type BudgetRecord, type BudgetSpec, type BudgetStatus, type GroupRef,
+  type BudgetPreview, type BudgetPreviewRequest, type BudgetRecord, type BudgetSpec, type BudgetStatus, type GroupRef,
 } from '../api/budgets'
 import BudgetAdjustmentsPanel from '../components/BudgetAdjustmentsPanel'
 import { RevisionConflictNotice } from '../components/RevisionConflictNotice'
@@ -81,13 +81,17 @@ function rowWindowSummary(spec: BudgetSpec): string {
 function windowText(w: BudgetSpec['window'] | undefined): string {
   if (!w || typeof w !== 'object') return 'unknown'
   if (w.kind === 'calendar') return `${w.unit ?? 'unknown unit'}, ${w.time_zone ?? 'unknown time zone'}`
-  if (w.kind === 'tumbling') return typeof w.hours === 'number' ? `every ${w.hours} hours` : 'tumbling, hours unknown'
+  if (w.kind === 'tumbling') {
+    const base = typeof w.hours === 'number' ? `every ${w.hours} hours` : 'tumbling, hours unknown'
+    return typeof w.anchor === 'string' && w.anchor !== '' ? `${base} (anchor ${w.anchor})` : base
+  }
   return typeof w.kind === 'string' ? w.kind : 'unknown'
 }
 
 const MEMBER_LABELS: [keyof NonNullable<BudgetSpec['members']>, string, string][] = [
   ['groups', 'group', 'groups'], ['principals', 'principal', 'principals'], ['agents', 'agent', 'agents'],
   ['client_registrations', 'client registration', 'client registrations'], ['access_points', 'access point', 'access points'], ['projects', 'project', 'projects'],
+  ['providers', 'provider', 'providers'], ['surfaces', 'surface', 'surfaces'], ['models', 'model', 'models'], ['model_prefixes', 'model prefix', 'model prefixes'],
 ]
 
 function membersSummary(m: BudgetSpec['members']): string {
@@ -348,7 +352,7 @@ function Detail({ record: r }: { record: BudgetRecord }) {
       { term: 'Members', detail: membersDetail(r.spec.members) },
       { term: 'Parent', detail: str(r.spec.parent) ?? 'none' },
       ...(partition ? [{ term: 'Partition', detail: partition }] : []),
-      ...(overrideGroup ? [{ term: 'Override group', detail: `${overrideGroup}${typeof r.spec.precedence === 'number' ? ` (precedence ${r.spec.precedence})` : ''}` }] : []),
+      ...(overrideGroup ? [{ term: 'Override group', detail: `${overrideGroup}${typeof r.spec.precedence === 'number' ? ` (precedence ${r.spec.precedence})` : ''}${str(r.spec.counter_scope) ? `, counter scope ${str(r.spec.counter_scope)}` : ''}` }] : []),
       { term: 'When a cost is unknown', detail: onUnknown },
       { term: 'Counts tool calls', detail: unit === 'cost' ? (r.spec.include_tool_calls === true ? 'yes' : 'no, model calls only') : 'not applicable' },
       { term: 'Thresholds', detail: isList(r.spec.thresholds) && r.spec.thresholds.length ? r.spec.thresholds.map((t) => `${t}%`).join(', ') : '50%, 80%, 100% (default)' },
@@ -447,8 +451,9 @@ function Detail({ record: r }: { record: BudgetRecord }) {
 interface FormValues {
   id: string; displayName: string; parent: string
   unit: string; currency: string; amount: string
-  windowKind: string; windowUnit: string; timeZone: string; hours: string
+  windowKind: string; windowUnit: string; timeZone: string; hours: string; anchor: string
   groups: GroupRef[]; principals: string; agents: string; clients: string; accessPoints: string; projects: string
+  providers: string; surfaces: string; models: string; modelPrefixes: string
   onUnknown: string; includeTools: boolean; thresholds: string
 }
 
@@ -456,7 +461,10 @@ export const UNITS = ['cost', 'tokens', 'requests']
 export const WINDOW_KINDS = ['calendar', 'tumbling'] // Shapes this editor can change; rolling windows remain preserved as stored.
 const WINDOW_UNITS = ['day', 'week', 'month']
 const UNKNOWN_CONSOLE = '(not known to this Console)'
-const MEMBER_KEYS = ['groups', 'principals', 'agents', 'client_registrations', 'access_points', 'projects'] as const
+const MEMBER_KEYS = [
+  'groups', 'principals', 'agents', 'client_registrations', 'access_points', 'projects',
+  'providers', 'surfaces', 'models', 'model_prefixes',
+] as const
 
 const isGroup = (g: unknown) => !!g && typeof g === 'object' && typeof (g as GroupRef).source === 'string' && typeof (g as GroupRef).id === 'string'
 /**
@@ -468,7 +476,7 @@ function keptKeys(base: BudgetSpec | null): Set<string> {
   if (!base) return keep
   for (const k of ['display_name', 'parent'] as const) if (base[k] !== undefined && typeof base[k] !== 'string') keep.add(k)
   if (base.thresholds != null && !(isList(base.thresholds) && base.thresholds.every((t) => typeof t === 'number'))) keep.add('thresholds')
-  if (base.window && (!WINDOW_KINDS.includes(base.window.kind) || base.window.minutes !== undefined || base.window.unit === 'hour' || ['reset_hour', 'day_of_month', 'weekday'].some(key => base.window?.[key] !== undefined))) keep.add('window')
+  if (base.window && (!WINDOW_KINDS.includes(base.window.kind) || base.window.minutes !== undefined || base.window.unit === 'hour' || ['reset_hour', 'day_of_month', 'weekday'].some(key => base.window?.[key] !== undefined) || (base.window.anchor !== undefined && typeof base.window.anchor !== 'string'))) keep.add('window')
   const m = base.members
   if (m && typeof m === 'object') for (const k of MEMBER_KEYS) {
     const v = (m as Record<string, unknown>)[k]
@@ -479,7 +487,19 @@ function keptKeys(base: BudgetSpec | null): Set<string> {
 }
 const rawJSON = (v: unknown) => stringifyJSON(v)
 
-const KEEP_OF: Record<string, string> = { displayName: 'display_name', thresholds: 'thresholds', principals: 'principals', agents: 'agents', clients: 'client_registrations', accessPoints: 'access_points', projects: 'projects' }
+const KEEP_OF: Record<string, string> = {
+  displayName: 'display_name',
+  thresholds: 'thresholds',
+  principals: 'principals',
+  agents: 'agents',
+  clients: 'client_registrations',
+  accessPoints: 'access_points',
+  projects: 'projects',
+  providers: 'providers',
+  surfaces: 'surfaces',
+  models: 'models',
+  modelPrefixes: 'model_prefixes',
+}
 const lines = (v: unknown) => strings(v).join('\n')
 const splitLines = (t: string) => t.split('\n').map((x) => x.trim()).filter(Boolean)
 
@@ -489,9 +509,10 @@ function initial(spec: BudgetSpec | null): FormValues {
   return {
     id: spec?.id ?? '', displayName: str(spec?.display_name) ?? '', parent: str(spec?.parent) ?? '',
     unit: str(spec?.limit?.unit) ?? 'cost', currency: str(spec?.limit?.currency) ?? '', amount: str(spec?.limit?.amount) ?? '',
-    windowKind: str(w?.kind) ?? 'calendar', windowUnit: str(w?.unit) ?? 'month', timeZone: str(w?.time_zone) ?? 'UTC', hours: typeof w?.hours === 'number' ? String(w.hours) : '',
+    windowKind: str(w?.kind) ?? 'calendar', windowUnit: str(w?.unit) ?? 'month', timeZone: str(w?.time_zone) ?? 'UTC', hours: typeof w?.hours === 'number' ? String(w.hours) : '', anchor: str(w?.anchor) ?? '',
     groups: groupsOf(m.groups).map((g) => ({ ...g })), principals: lines(m.principals), agents: lines(m.agents), clients: lines(m.client_registrations),
     accessPoints: lines(m.access_points), projects: lines(m.projects),
+    providers: lines(m.providers), surfaces: lines(m.surfaces), models: lines(m.models), modelPrefixes: lines(m.model_prefixes),
     onUnknown: str(spec?.on_unknown_cost) ?? '', includeTools: spec?.include_tool_calls === true,
     thresholds: isList(spec?.thresholds) ? spec.thresholds.join(', ') : '',
   }
@@ -518,7 +539,18 @@ function buildSpec(base: BudgetSpec | null, f: FormValues): BudgetSpec {
   spec.limit = limit
   if (!keep.has('window')) {
     const w: BudgetSpec['window'] = { ...(base?.window ?? {}), kind: f.windowKind }
-    if (f.windowKind === 'calendar') { w.unit = f.windowUnit; w.time_zone = f.timeZone.trim(); delete w.hours } else { w.hours = Number(f.hours); delete w.unit; delete w.time_zone }
+    if (f.windowKind === 'calendar') {
+      w.unit = f.windowUnit
+      w.time_zone = f.timeZone.trim()
+      delete w.hours
+      if (base?.window?.kind === 'tumbling') delete w.anchor
+    } else {
+      w.hours = Number(f.hours)
+      delete w.unit
+      delete w.time_zone
+      if (f.anchor.trim()) w.anchor = f.anchor.trim()
+      else delete w.anchor
+    }
     spec.window = w
   } else if (base) spec.window = base.window
   const members: NonNullable<BudgetSpec['members']> = { ...(base?.members && typeof base.members === 'object' ? base.members : {}) }
@@ -527,6 +559,8 @@ function buildSpec(base: BudgetSpec | null, f: FormValues): BudgetSpec {
   setList('groups', f.groups.map((g) => ({ ...g, source: g.source.trim(), id: g.id.trim() })).filter((g) => g.source || g.id))
   setList('principals', splitLines(f.principals)); setList('agents', splitLines(f.agents)); setList('client_registrations', splitLines(f.clients))
   setList('access_points', splitLines(f.accessPoints)); setList('projects', splitLines(f.projects))
+  setList('providers', splitLines(f.providers)); setList('surfaces', splitLines(f.surfaces))
+  setList('models', splitLines(f.models)); setList('model_prefixes', splitLines(f.modelPrefixes))
   if (Object.keys(members).length) spec.members = members; else delete spec.members
   if (cost) { if (f.onUnknown) spec.on_unknown_cost = f.onUnknown; else delete spec.on_unknown_cost } else if (modelled) delete spec.on_unknown_cost
   if (cost) { if (f.includeTools) spec.include_tool_calls = true; else delete spec.include_tool_calls } else if (modelled) delete spec.include_tool_calls
@@ -583,10 +617,10 @@ function BudgetForm({ form, others, onClose, onSaved, onReload }: {
   const parents = f.parent && !others.includes(f.parent) ? [...others, f.parent] : others
   const kept = (label: string, raw: unknown) => <p className="text-sm"><span className="font-medium">{label}:</span> <span className="break-all"><Code>{rawJSON(raw)}</Code></span> <span className="text-xs text-muted">This value is not one the form can edit. It is kept as stored.</span></p>
   const stored = editing?.spec as BudgetSpec | undefined
-  const input = (label: string, key: 'id' | 'displayName' | 'currency' | 'amount' | 'timeZone' | 'hours' | 'thresholds', extra?: { placeholder?: string; disabled?: boolean }) =>
+  const input = (label: string, key: 'id' | 'displayName' | 'currency' | 'amount' | 'timeZone' | 'hours' | 'anchor' | 'thresholds', extra?: { placeholder?: string; disabled?: boolean }) =>
     keep.has(KEEP_OF[key] ?? '') ? kept(label, stored?.[KEEP_OF[key] as string])
     : <Field label={label}>{(c) => <input {...c} className={inputClass} value={f[key]} disabled={locked || extra?.disabled} placeholder={extra?.placeholder} onChange={(e) => set(key, e.target.value)} />}</Field>
-  const area = (label: string, key: 'principals' | 'agents' | 'clients' | 'accessPoints' | 'projects') =>
+  const area = (label: string, key: 'principals' | 'agents' | 'clients' | 'accessPoints' | 'projects' | 'providers' | 'surfaces' | 'models' | 'modelPrefixes') =>
     keep.has(`members.${KEEP_OF[key]}`) ? kept(label, (stored?.members as Record<string, unknown> | undefined)?.[KEEP_OF[key] as string])
     : <Field label={label}>{(c) => <textarea {...c} rows={2} className={textareaClass} value={f[key]} disabled={locked} placeholder="One per line" onChange={(e) => set(key, e.target.value)} />}</Field>
   return <Section title={editing ? `Edit budget ${editing.id}` : 'Add budget'}><Panel className="space-y-4">
@@ -609,7 +643,10 @@ function BudgetForm({ form, others, onClose, onSaved, onReload }: {
       {f.windowKind === 'calendar' ? <>
         <Field label="Window unit">{(c) => <select {...c} className={selectClass} value={f.windowUnit} onChange={(e) => set('windowUnit', e.target.value)}>{WINDOW_UNITS.map((u) => <option key={u} value={u}>{u}</option>)}{!WINDOW_UNITS.includes(f.windowUnit) && <option value={f.windowUnit}>{f.windowUnit} {UNKNOWN_CONSOLE}</option>}</select>}</Field>
         {input('Time zone', 'timeZone', { placeholder: 'An IANA zone, for example Europe/Berlin' })}
-      </> : input('Window hours', 'hours', { placeholder: 'Length of each window in hours' })}
+      </> : <>
+        {input('Window hours', 'hours', { placeholder: 'Length of each window in hours' })}
+        {input('Window anchor (UTC RFC 3339)', 'anchor', { placeholder: '2026-01-05T00:00:00Z (default: 2024-01-01T00:00:00Z)' })}
+      </>}
     </fieldset>
     </>}
     <fieldset className="space-y-3" disabled={locked}>
@@ -617,7 +654,8 @@ function BudgetForm({ form, others, onClose, onSaved, onReload }: {
       {keep.has('members.groups') ? kept('Groups', (stored?.members as Record<string, unknown> | undefined)?.groups) : <div className="space-y-1.5"><p className="text-sm font-medium text-fg">Groups</p><GroupRows prefix="Member" groups={f.groups} disabled={locked} onChange={(g) => set('groups', g)} /></div>}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         {area('Principals', 'principals')}{area('Agents', 'agents')}{area('Client registrations', 'clients')}
-        {area('Access points', 'accessPoints')}{area('Projects', 'projects')}
+        {area('Access points', 'accessPoints')}{area('Projects', 'projects')}{area('Providers', 'providers')}
+        {area('Surfaces', 'surfaces')}{area('Models', 'models')}{area('Model prefixes', 'modelPrefixes')}
       </div>
     </fieldset>
     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -653,20 +691,24 @@ function Preview({ base, f, issues }: { base: BudgetSpec | null; f: FormValues; 
   const [client, setClient] = useState('')
   const [groups, setGroups] = useState<GroupRef[]>([])
   const [accessPoint, setAccessPoint] = useState('')
+  const [surface, setSurface] = useState('')
   const [plane, setPlane] = useState<string>('llmplex')
-  const request = () => ({
+  const request = (): BudgetPreviewRequest => ({
     subject: {
       ...(principal.trim() ? { principal: principal.trim() } : {}), ...(agent.trim() ? { agent: agent.trim() } : {}), ...(client.trim() ? { client: client.trim() } : {}),
       ...(groups.some((g) => g.source.trim() || g.id.trim()) ? { groups: groups.filter((g) => g.source.trim() || g.id.trim()).map((g) => ({ source: g.source.trim(), id: g.id.trim() })) } : {}),
     },
-    ...(accessPoint.trim() ? { access_point: accessPoint.trim() } : {}), plane, draft: buildSpec(base, f),
+    ...(accessPoint.trim() ? { access_point: accessPoint.trim() } : {}),
+    ...(surface.trim() ? { surface: surface.trim() } : {}),
+    plane,
+    draft: buildSpec(base, f),
   })
   const snapshot = stringifyJSON(request())
   // Each answer carries the snapshot it was asked for, and only the newest request may set the answer: an older one arriving last is dropped.
   const [answer, setAnswer] = useState<{ snapshot: string; result: BudgetPreview } | null>(null)
   const latest = useRef(0)
   const run = useMutation({
-    mutationFn: (v: { req: ReturnType<typeof request>; snapshot: string; seq: number }) => previewBudgets(v.req),
+    mutationFn: (v: { req: BudgetPreviewRequest; snapshot: string; seq: number }) => previewBudgets(v.req),
     onSuccess: (result, v) => { if (v.seq === latest.current) setAnswer({ snapshot: v.snapshot, result }) },
   })
   const current = answer !== null && answer.snapshot === snapshot
@@ -678,6 +720,7 @@ function Preview({ base, f, issues }: { base: BudgetSpec | null; f: FormValues; 
       <Field label="Preview agent">{(c) => <input {...c} className={inputClass} value={agent} onChange={(e) => setAgent(e.target.value)} />}</Field>
       <Field label="Preview client registration">{(c) => <input {...c} className={inputClass} value={client} onChange={(e) => setClient(e.target.value)} />}</Field>
       <Field label="Preview access point">{(c) => <input {...c} className={inputClass} value={accessPoint} onChange={(e) => setAccessPoint(e.target.value)} />}</Field>
+      <Field label="Preview surface">{(c) => <input {...c} className={inputClass} value={surface} placeholder="Optional model surface ID" onChange={(e) => setSurface(e.target.value)} />}</Field>
       <Field label="Preview plane">{(c) => <select {...c} className={selectClass} value={plane} onChange={(e) => setPlane(e.target.value)}>{PLANES.map((p) => <option key={p} value={p}>{p}</option>)}</select>}</Field>
     </div>
     <div className="space-y-1.5"><p className="text-sm font-medium text-fg">Preview groups</p><GroupRows prefix="Preview" groups={groups} disabled={false} onChange={setGroups} /></div>
@@ -692,22 +735,110 @@ function Preview({ base, f, issues }: { base: BudgetSpec | null; f: FormValues; 
 function PreviewResult({ p }: { p: BudgetPreview }) {
   const draws = isList(p.draws) ? p.draws : undefined
   const skipped = isList(p.skipped) ? p.skipped : undefined
+  const overrideGroups = isList(p.override_groups) ? p.override_groups : undefined
+  const superseded = isList(p.superseded)
+    ? p.superseded
+    : overrideGroups
+      ? overrideGroups.flatMap((g) => (isList(g.superseded) ? g.superseded : []))
+      : undefined
+  const conflicts = isList(p.conflicts)
+    ? p.conflicts
+    : overrideGroups
+      ? overrideGroups.flatMap((g) => (g.conflict ? [g.conflict] : []))
+      : undefined
   const notes = isList(p.notes) ? p.notes : undefined
   return <div className="space-y-2 text-sm" role="region" aria-label="Preview result">
     {p.draft ? (p.draft.valid
       ? <p>The draft is valid.</p>
       : <Notice tone="denied" role="alert">The draft is not valid{p.draft.field ? ` (field ${p.draft.field})` : ''}: {p.draft.error ?? 'no reason given'}. It is not part of the answer below and could not be saved.</Notice>)
       : <p>The server did not report whether the draft is valid.</p>}
-    <p>Plane {p.plane ?? 'unknown'}{p.access_point ? `, access point ${p.access_point}` : ''}{p.project ? `, project ${p.project}` : ''}.</p>
+    {conflicts && conflicts.length > 0 && (
+      <Notice tone="denied" role="alert" className="space-y-2">
+        <p className="font-semibold">Override group conflict: equal precedence prevents live admission (409 QUOTA_BUDGET_AMBIGUOUS).</p>
+        <ul className="space-y-1.5">
+          {conflicts.map((c, idx) => (
+            <li key={`${c.override_group}-${c.precedence}-${idx}`} className="space-y-0.5">
+              <div>
+                Override group <Code nowrap>{c.override_group}</Code>, precedence {c.precedence}
+                {isList(c.budget_ids) && c.budget_ids.length > 0 && (
+                  <>
+                    , tied budgets:{' '}
+                    {c.budget_ids.map((id, j) => (
+                      <span key={id}>
+                        {j > 0 ? ', ' : ''}
+                        <Code nowrap>{id}</Code>
+                      </span>
+                    ))}
+                  </>
+                )}
+              </div>
+              {c.message && <p className="text-xs">{c.message}</p>}
+            </li>
+          ))}
+        </ul>
+      </Notice>
+    )}
+    <p>Plane {p.plane ?? 'unknown'}{p.access_point ? `, access point ${p.access_point}` : ''}{p.project ? `, project ${p.project}` : ''}{p.surface ? `, surface ${p.surface}` : ''}.</p>
     <Section level={3} title="Would draw from">
-      {draws ? (draws.length ? <ul className="space-y-1">{draws.map((d) => <li key={d.id}>
-        <strong>{d.display_name || d.id}</strong>{d.draft && ' (this draft)'}: {amountText(d.limit, d.unit, d.currency)}, {windowText(d.window)}
-        {d.parent ? `, under ${d.parent}` : ''}
-        {d.direct === true ? ', matched directly' : d.via_child ? `, through its child ${d.via_child}` : ''}
-        {d.include_tool_calls === true && ', counts tool calls'}
-        {isList(d.reasons) && d.reasons.length > 0 && <span className="block text-xs text-muted">Matched by {d.reasons.join('; ')}</span>}
-      </li>)}</ul> : <p>No budget would count this request.</p>) : <p>unknown: the server did not list the budgets.</p>}
+      {draws ? (draws.length ? <ul className="space-y-2">{draws.map((d) => {
+        const resolvedWindows = isList(d.resolved_windows) ? d.resolved_windows : undefined
+        return (
+          <li key={d.id}>
+            <strong>{d.display_name || d.id}</strong>{d.draft && ' (this draft)'}: {amountText(d.limit, d.unit, d.currency)}, {windowText(d.window)}
+            {d.parent ? `, under ${d.parent}` : ''}
+            {d.direct === true ? ', matched directly' : d.via_child ? `, through its child ${d.via_child}` : ''}
+            {d.include_tool_calls === true && ', counts tool calls'}
+            {(d.override_group || d.counter_scope || typeof d.precedence === 'number') && (
+              <span className="block text-xs text-muted">
+                {[
+                  d.override_group ? `override group ${d.override_group}` : '',
+                  typeof d.precedence === 'number' ? `precedence ${d.precedence}` : '',
+                  d.counter_scope ? `counter scope ${d.counter_scope}` : '',
+                ].filter(Boolean).join(', ')}
+              </span>
+            )}
+            {resolvedWindows && resolvedWindows.length > 0 ? (
+              resolvedWindows.length === 1 && !resolvedWindows[0].window_id ? (
+                <span className="block text-xs text-muted">
+                  Resolved window: <Time value={resolvedWindows[0].window_start} /> to <Time value={resolvedWindows[0].window_end} /> (next reset)
+                </span>
+              ) : (
+                <ul className="mt-1 space-y-0.5 text-xs text-muted">
+                  {resolvedWindows.map((rw, idx) => (
+                    <li key={rw.window_id || `${idx}-${rw.window_start}`}>
+                      {rw.window_id ? <><Code nowrap>{rw.window_id}</Code>: </> : null}
+                      {amountText(rw.limit, rw.unit, rw.currency)}, <Time value={rw.window_start} /> to <Time value={rw.window_end} /> (next reset)
+                    </li>
+                  ))}
+                </ul>
+              )
+            ) : (d.window_start || d.window_end) ? (
+              <span className="block text-xs text-muted">
+                Resolved window: <Time value={d.window_start} /> to <Time value={d.window_end} /> (next reset)
+              </span>
+            ) : null}
+            {isList(d.reasons) && d.reasons.length > 0 && <span className="block text-xs text-muted">Matched by {d.reasons.join('; ')}</span>}
+          </li>
+        )
+      })}</ul> : <p>No budget would count this request.</p>) : <p>unknown: the server did not list the budgets.</p>}
     </Section>
+    {superseded && superseded.length > 0 && (
+      <Section level={3} title="Superseded override tiers">
+        <ul className="space-y-1.5">
+          {superseded.map((s) => (
+            <li key={`${s.override_group}:${s.id}`}>
+              <strong>{s.display_name || s.id}</strong>
+              {s.display_name && s.display_name !== s.id ? <> (<Code nowrap>{s.id}</Code>)</> : null}
+              {' '}in override group <Code nowrap>{s.override_group}</Code> (precedence {s.precedence})
+              {' '}was superseded by <Code nowrap>{s.winner_id}</Code> (precedence {s.winner_precedence})
+              {isList(s.reasons) && s.reasons.length > 0 && (
+                <span className="block text-xs text-muted">Matched by {s.reasons.join('; ')}</span>
+              )}
+            </li>
+          ))}
+        </ul>
+      </Section>
+    )}
     <Section level={3} title="Matched but not counted">
       {skipped ? (skipped.length ? <ul>{skipped.map((s) => <li key={s.id}><strong>{s.id}</strong>: {s.reason}</li>)}</ul> : <p>none</p>) : <p>unknown</p>}
     </Section>

@@ -71,6 +71,12 @@ export interface GroupRef {
 /** Server-derived budget DTOs. Amounts remain exact strings; empty/null stay distinct. */
 export type BudgetLimit = NonNullable<BudgetWire["limit"]>;
 export type BudgetWindowSpec = NonNullable<BudgetWire["window"]>;
+export type BudgetWindowedLimit = NonNullable<BudgetWire["windows"]>[number];
+export interface BudgetPreviewWindowEntry {
+  id?: string;
+  limit: BudgetLimit;
+  window: BudgetWindowSpec;
+}
 export type BudgetMembers = NonNullable<BudgetWire["members"]>;
 export type BudgetSpec = BudgetWire & { [extension: string]: unknown };
 
@@ -130,6 +136,11 @@ function parseBudgetWindow(value: unknown, context: string): BudgetWindowSpec {
   optString(obj, "unit", context);
   optString(obj, "time_zone", context);
   optInt(obj, "hours", context);
+  optInt(obj, "minutes", context);
+  optString(obj, "anchor", context);
+  optInt(obj, "day_of_month", context);
+  optString(obj, "weekday", context);
+  optInt(obj, "reset_hour", context);
   return withoutNulls(obj) as unknown as BudgetWindowSpec;
 }
 
@@ -161,6 +172,7 @@ export interface BudgetPreviewInput {
   /** llmplex (default), mcplex, a2aplex or skillsplex. */
   plane?: Plane;
   provider?: string;
+  surface?: string;
   model?: string;
   /** A specification validated as if saved and included in the answer; never stored. */
   draft?: BudgetSpec;
@@ -186,6 +198,9 @@ export function toWireBudgetPreview(input: BudgetPreviewInput): Record<string, u
   if (input.provider !== undefined && input.provider !== "") {
     body["provider"] = input.provider;
   }
+  if (input.surface !== undefined && input.surface !== "") {
+    body["surface"] = input.surface;
+  }
   if (input.model !== undefined && input.model !== "") {
     body["model"] = input.model;
   }
@@ -193,6 +208,44 @@ export function toWireBudgetPreview(input: BudgetPreviewInput): Record<string, u
     body["draft"] = input.draft;
   }
   return body;
+}
+
+/** One concrete resolved window interval for a matched budget at preview evaluation time. */
+export interface BudgetPreviewResolvedWindow {
+  windowId?: string;
+  windowStart: string;
+  windowEnd: string;
+  unit: string;
+  currency?: string;
+  limit: string;
+}
+
+/** A matched budget overridden by a higher-precedence member of the same override_group. */
+export interface BudgetPreviewSuperseded {
+  id: string;
+  displayName?: string;
+  overrideGroup: string;
+  precedence: number;
+  winnerId: string;
+  winnerPrecedence: number;
+  reasons?: string[];
+}
+
+/** An equal-precedence tie inside an override_group. */
+export interface BudgetPreviewConflict {
+  overrideGroup: string;
+  precedence: number;
+  budgetIds: string[];
+  message: string;
+}
+
+/** Precedence resolution summary for one matched override_group. */
+export interface BudgetPreviewOverrideGroup {
+  overrideGroup: string;
+  winnerId?: string;
+  winnerPrecedence?: number;
+  superseded?: BudgetPreviewSuperseded[];
+  conflict?: BudgetPreviewConflict;
 }
 
 /** One budget the hypothetical request would draw from. */
@@ -207,9 +260,13 @@ export interface BudgetPreviewDraw {
   currency?: string;
   limit: string;
   window: BudgetWindowSpec;
-  windows?: BudgetWindowSpec[];
+  windows?: BudgetPreviewWindowEntry[];
+  windowStart?: string;
+  windowEnd?: string;
+  resolvedWindows?: BudgetPreviewResolvedWindow[];
   partition?: string;
   overrideGroup?: string;
+  counterScope?: string;
   precedence?: number;
   includeToolCalls?: boolean;
   includeAgentCalls?: boolean;
@@ -237,39 +294,167 @@ export interface BudgetPreview {
   plane: string;
   accessPoint?: string;
   project?: string;
+  surface?: string;
   draws: BudgetPreviewDraw[];
   skipped: BudgetPreviewSkipped[];
+  superseded?: BudgetPreviewSuperseded[];
+  overrideGroups?: BudgetPreviewOverrideGroup[];
+  conflicts?: BudgetPreviewConflict[];
   draft?: BudgetPreviewDraft;
   notes: string[];
   raw: Record<string, unknown>;
+}
+
+function parseBudgetPreviewResolvedWindow(
+  w: Record<string, unknown>,
+  context: string,
+): BudgetPreviewResolvedWindow {
+  const windowId = u(optString(w, "window_id", context));
+  const currency = u(optString(w, "currency", context));
+  return {
+    ...(windowId !== undefined ? { windowId } : {}),
+    windowStart: reqString(w, "window_start", context),
+    windowEnd: reqString(w, "window_end", context),
+    unit: reqString(w, "unit", context),
+    ...(currency !== undefined ? { currency } : {}),
+    limit: reqString(w, "limit", context),
+  };
+}
+
+function parseBudgetPreviewSuperseded(
+  s: Record<string, unknown>,
+  context: string,
+): BudgetPreviewSuperseded {
+  const displayName = u(optString(s, "display_name", context));
+  const reasonsRaw = s["reasons"];
+  const reasons =
+    reasonsRaw !== undefined && reasonsRaw !== null
+      ? stringList(s, "reasons", context)
+      : undefined;
+  return {
+    id: reqString(s, "id", context),
+    ...(displayName !== undefined ? { displayName } : {}),
+    overrideGroup: reqString(s, "override_group", context),
+    precedence: reqInt(s, "precedence", context),
+    winnerId: reqString(s, "winner_id", context),
+    winnerPrecedence: reqInt(s, "winner_precedence", context),
+    ...(reasons !== undefined ? { reasons } : {}),
+  };
+}
+
+function parseBudgetPreviewConflict(
+  c: Record<string, unknown>,
+  context: string,
+): BudgetPreviewConflict {
+  return {
+    overrideGroup: reqString(c, "override_group", context),
+    precedence: reqInt(c, "precedence", context),
+    budgetIds: stringList(c, "budget_ids", context),
+    message: reqString(c, "message", context),
+  };
+}
+
+function parseBudgetPreviewOverrideGroup(
+  g: Record<string, unknown>,
+  context: string,
+): BudgetPreviewOverrideGroup {
+  const winnerId = u(optString(g, "winner_id", context));
+  const winnerPrecedence = u(optInt(g, "winner_precedence", context));
+  const supersededRaw = g["superseded"];
+  const superseded =
+    supersededRaw !== undefined && supersededRaw !== null
+      ? objectList(g, "superseded", context).map((s, idx) =>
+          parseBudgetPreviewSuperseded(s, `${context}.superseded[${idx}]`),
+        )
+      : undefined;
+  const conflictObj = optObject(g, "conflict", context);
+  const conflict =
+    conflictObj !== null
+      ? parseBudgetPreviewConflict(conflictObj, `${context}.conflict`)
+      : undefined;
+  return {
+    overrideGroup: reqString(g, "override_group", context),
+    ...(winnerId !== undefined ? { winnerId } : {}),
+    ...(winnerPrecedence !== undefined ? { winnerPrecedence } : {}),
+    ...(superseded !== undefined ? { superseded } : {}),
+    ...(conflict !== undefined ? { conflict } : {}),
+  };
 }
 
 export function parseBudgetPreview(value: unknown): BudgetPreview {
   const ctx = "BudgetPreview";
   const obj = asObject(value, ctx);
   const draftObj = optObject(obj, "draft", ctx);
+  const surface = u(optString(obj, "surface", ctx));
+  const supersededRaw = obj["superseded"];
+  const superseded =
+    supersededRaw !== undefined && supersededRaw !== null
+      ? objectList(obj, "superseded", ctx).map((s, i) =>
+          parseBudgetPreviewSuperseded(s, `${ctx}.superseded[${i}]`),
+        )
+      : undefined;
+  const overrideGroupsRaw = obj["override_groups"];
+  const overrideGroups =
+    overrideGroupsRaw !== undefined && overrideGroupsRaw !== null
+      ? objectList(obj, "override_groups", ctx).map((g, i) =>
+          parseBudgetPreviewOverrideGroup(g, `${ctx}.override_groups[${i}]`),
+        )
+      : undefined;
+  const conflictsRaw = obj["conflicts"];
+  const conflicts =
+    conflictsRaw !== undefined && conflictsRaw !== null
+      ? objectList(obj, "conflicts", ctx).map((c, i) =>
+          parseBudgetPreviewConflict(c, `${ctx}.conflicts[${i}]`),
+        )
+      : undefined;
   return {
     hypothetical: reqBoolean(obj, "hypothetical", ctx),
     plane: reqString(obj, "plane", ctx),
     accessPoint: u(optString(obj, "access_point", ctx)),
     project: u(optString(obj, "project", ctx)),
+    ...(surface !== undefined ? { surface } : {}),
     draws: objectList(obj, "draws", ctx).map((d, i) => {
       const c = `${ctx}.draws[${i}]`;
       const windowsRaw = d["windows"];
-      let windows: BudgetWindowSpec[] | undefined;
+      let windows: BudgetPreviewWindowEntry[] | undefined;
       if (windowsRaw !== undefined && windowsRaw !== null) {
         windows = objectList(d, "windows", c).map((w, j) => {
-          const wLimit = reqObject(w, "limit", `${c}.windows[${j}]`);
-          reqString(wLimit, "unit", `${c}.windows[${j}].limit`);
-          reqString(wLimit, "amount", `${c}.windows[${j}].limit`);
+          const wc = `${c}.windows[${j}]`;
+          const wId = u(optString(w, "id", wc));
+          const wLimit = reqObject(w, "limit", wc);
+          reqString(wLimit, "unit", `${wc}.limit`);
+          reqString(wLimit, "amount", `${wc}.limit`);
+          optString(wLimit, "currency", `${wc}.limit`);
           return {
-            limit: wLimit as unknown as BudgetLimit,
-            window: parseBudgetWindow(w["window"], `${c}.windows[${j}].window`),
-          } as unknown as BudgetWindowSpec;
+            ...(wId !== undefined ? { id: wId } : {}),
+            limit: withoutNulls(wLimit) as unknown as BudgetLimit,
+            window: parseBudgetWindow(w["window"], `${wc}.window`),
+          };
         });
       }
+      const rawWindow = d["window"];
+      const isEmptyWindow =
+        rawWindow === undefined ||
+        rawWindow === null ||
+        (typeof rawWindow === "object" &&
+          !Array.isArray(rawWindow) &&
+          Object.keys(rawWindow as Record<string, unknown>).length === 0);
+      const primaryWindow =
+        windows !== undefined && windows.length > 0 && isEmptyWindow
+          ? structuredClone(windows[0]!.window)
+          : parseBudgetWindow(rawWindow, `${c}.window`);
+      const windowStart = u(optString(d, "window_start", c));
+      const windowEnd = u(optString(d, "window_end", c));
+      const resolvedWindowsRaw = d["resolved_windows"];
+      const resolvedWindows =
+        resolvedWindowsRaw !== undefined && resolvedWindowsRaw !== null
+          ? objectList(d, "resolved_windows", c).map((rw, j) =>
+              parseBudgetPreviewResolvedWindow(rw, `${c}.resolved_windows[${j}]`),
+            )
+          : undefined;
       const partition = u(optString(d, "partition", c));
       const overrideGroup = u(optString(d, "override_group", c));
+      const counterScope = u(optString(d, "counter_scope", c));
       const precedence = u(optInt(d, "precedence", c));
       const includeToolCalls = u(optBoolean(d, "include_tool_calls", c));
       const includeAgentCalls = u(optBoolean(d, "include_agent_calls", c));
@@ -284,10 +469,14 @@ export function parseBudgetPreview(value: unknown): BudgetPreview {
         unit: reqString(d, "unit", c),
         currency: u(optString(d, "currency", c)),
         limit: reqString(d, "limit", c),
-        window: parseBudgetWindow(d["window"], `${c}.window`),
+        window: primaryWindow,
         ...(windows !== undefined ? { windows } : {}),
+        ...(windowStart !== undefined ? { windowStart } : {}),
+        ...(windowEnd !== undefined ? { windowEnd } : {}),
+        ...(resolvedWindows !== undefined ? { resolvedWindows } : {}),
         ...(partition !== undefined ? { partition } : {}),
         ...(overrideGroup !== undefined ? { overrideGroup } : {}),
+        ...(counterScope !== undefined ? { counterScope } : {}),
         ...(precedence !== undefined ? { precedence } : {}),
         ...(includeToolCalls !== undefined ? { includeToolCalls } : {}),
         ...(includeAgentCalls !== undefined ? { includeAgentCalls } : {}),
@@ -299,6 +488,9 @@ export function parseBudgetPreview(value: unknown): BudgetPreview {
       id: reqString(s, "id", `${ctx}.skipped[${i}]`),
       reason: reqString(s, "reason", `${ctx}.skipped[${i}]`),
     })),
+    ...(superseded !== undefined ? { superseded } : {}),
+    ...(overrideGroups !== undefined ? { overrideGroups } : {}),
+    ...(conflicts !== undefined ? { conflicts } : {}),
     draft:
       draftObj === null
         ? undefined

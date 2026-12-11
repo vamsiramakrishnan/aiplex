@@ -31,14 +31,17 @@ const Kind = "budget"
 
 // Bounds.
 const (
-	MaxDepth            = 4   // levels in a tree, root included
-	MaxPerTenant        = 128 // bounds a tenant tree and, with MaxDepth, the draws one request can accumulate
-	MaxWindowsPerBudget = 8
-	MaxMembers          = 256
-	MaxThresholds       = 8
-	MaxHours            = 24 * 31
-	MaxMinutes          = MaxHours * 60
-	MaxPrecedence       = 10000
+	MaxDepth             = 4   // levels in a tree, root included
+	MaxPerTenant         = 128 // bounds a tenant tree and, with MaxDepth, the draws one request can accumulate
+	MaxWindowsPerBudget  = 8
+	MaxMembers           = 256
+	MaxSurfaceSelectors  = 128
+	MaxModelPrefixes     = 128
+	MaxModelPrefixLength = 128
+	MaxThresholds        = 8
+	MaxHours             = 24 * 31
+	MaxMinutes           = MaxHours * 60
+	MaxPrecedence        = 10000
 )
 
 // Units of a limit.
@@ -148,14 +151,15 @@ type Window struct {
 	TimeZone   string `json:"time_zone,omitempty"`    // calendar: IANA zone
 	Hours      int    `json:"hours,omitempty"`        // tumbling/rolling: window length in hours
 	Minutes    int    `json:"minutes,omitempty"`      // tumbling/rolling: window length in minutes (mutually exclusive with Hours)
+	Anchor     string `json:"anchor,omitempty"`       // tumbling: RFC3339 UTC timestamp ("Z") anchoring consecutive windows
 	DayOfMonth int    `json:"day_of_month,omitempty"` // calendar+month: 1..28, defaults to 1
 	Weekday    string `json:"weekday,omitempty"`      // calendar+week: monday..sunday, defaults to monday
 	ResetHour  *int   `json:"reset_hour,omitempty"`   // calendar+day/week/month: 0..23, defaults to 0
 }
 
 // Members select who draws from the budget. A request draws when an identity
-// or entry-point selector matches AND optional provider/model filters match.
-// Every selector is a verified fact or trusted configuration.
+// or entry-point selector matches AND optional provider/surface/model filters
+// match. Every selector is a verified fact or trusted configuration.
 type Members struct {
 	// Groups are source-qualified groups from the verified token.
 	Groups []quotaplex.GroupRef `json:"groups,omitempty"`
@@ -175,8 +179,12 @@ type Members struct {
 	Projects []string `json:"projects,omitempty"`
 	// Providers restricts matches to requests targeting one of these providers.
 	Providers []string `json:"providers,omitempty"`
+	// Surfaces restricts matches to requests targeting one of these configured model-surface IDs.
+	Surfaces []string `json:"surfaces,omitempty"`
 	// Models restricts matches to requests targeting one of these models.
 	Models []string `json:"models,omitempty"`
+	// ModelPrefixes restricts matches to models starting with one of these case-sensitive prefixes.
+	ModelPrefixes []string `json:"model_prefixes,omitempty"`
 }
 
 // Empty reports whether no identity/entry-point selector is set.
@@ -333,40 +341,55 @@ func (b Budget) Validate() error {
 	if b.Parent != "" && (!idPattern.MatchString(b.Parent) || b.Parent == b.ID) {
 		return fieldErr("parent", "parent must be another budget id")
 	}
+	if err := validateBudgetWindows(b); err != nil {
+		return err
+	}
+	if err := validateBudgetPartitioning(b); err != nil {
+		return err
+	}
+	if err := validateMembers(b.Members); err != nil {
+		return err
+	}
+	return validateBudgetPlaneAndThresholds(b)
+}
+
+func validateBudgetWindows(b Budget) error {
 	hasTopLevel := b.Limit != (Limit{}) || !windowIsZero(b.Window)
-	if len(b.Windows) > 0 {
-		if hasTopLevel {
-			return fieldErr("windows", "windows cannot be combined with top-level limit or window")
-		}
-		if len(b.Windows) > MaxWindowsPerBudget {
-			return fieldErr("windows", "at most %d windows per budget", MaxWindowsPerBudget)
-		}
-		seenWinIDs := map[string]bool{}
-		baseUnit := b.Windows[0].Limit.Unit
-		baseCurrency := b.Windows[0].Limit.Currency
-		for i, ws := range b.Windows {
-			if !idPattern.MatchString(ws.ID) || seenWinIDs[ws.ID] {
-				return fieldErr(fmt.Sprintf("windows/%d/id", i), "window id must be unique and match [A-Za-z0-9][A-Za-z0-9._-]{0,63}")
-			}
-			seenWinIDs[ws.ID] = true
-			if err := validateLimit(fmt.Sprintf("windows/%d/limit", i), ws.Limit); err != nil {
-				return err
-			}
-			if ws.Limit.Unit != baseUnit || ws.Limit.Currency != baseCurrency {
-				return fieldErr(fmt.Sprintf("windows/%d/limit", i), "all windows on one budget must share the same unit and currency")
-			}
-			if _, err := windowToPeriod(ws.Window, fmt.Sprintf("windows/%d/window", i), true); err != nil {
-				return err
-			}
-		}
-	} else {
+	if len(b.Windows) == 0 {
 		if err := validateLimit("limit", b.Limit); err != nil {
 			return err
 		}
-		if _, err := windowToPeriod(b.Window, "window", true); err != nil {
+		_, err := windowToPeriod(b.Window, "window", true)
+		return err
+	}
+	if hasTopLevel {
+		return fieldErr("windows", "windows cannot be combined with top-level limit or window")
+	}
+	if len(b.Windows) > MaxWindowsPerBudget {
+		return fieldErr("windows", "at most %d windows per budget", MaxWindowsPerBudget)
+	}
+	seenWinIDs := map[string]bool{}
+	baseUnit := b.Windows[0].Limit.Unit
+	baseCurrency := b.Windows[0].Limit.Currency
+	for i, ws := range b.Windows {
+		if !idPattern.MatchString(ws.ID) || seenWinIDs[ws.ID] {
+			return fieldErr(fmt.Sprintf("windows/%d/id", i), "window id must be unique and match [A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+		}
+		seenWinIDs[ws.ID] = true
+		if err := validateLimit(fmt.Sprintf("windows/%d/limit", i), ws.Limit); err != nil {
+			return err
+		}
+		if ws.Limit.Unit != baseUnit || ws.Limit.Currency != baseCurrency {
+			return fieldErr(fmt.Sprintf("windows/%d/limit", i), "all windows on one budget must share the same unit and currency")
+		}
+		if _, err := windowToPeriod(ws.Window, fmt.Sprintf("windows/%d/window", i), true); err != nil {
 			return err
 		}
 	}
+	return nil
+}
+
+func validateBudgetPartitioning(b Budget) error {
 	switch b.Partition {
 	case "", PartitionShared, PartitionPerPrincipal, PartitionPerActor:
 	default:
@@ -389,14 +412,18 @@ func (b Budget) Validate() error {
 	}
 	switch b.CounterScope {
 	case "", CounterScopeBudget:
+		return nil
 	case CounterScopeOverrideGroup:
 		if !b.IsPartitioned() || b.OverrideGroup == "" {
 			return fieldErr("counter_scope", "counter_scope %q requires partition per_principal or per_actor and a non-empty override_group", CounterScopeOverrideGroup)
 		}
+		return nil
 	default:
 		return fieldErr("counter_scope", "counter_scope must be budget or override_group")
 	}
-	m := b.Members
+}
+
+func validateMembers(m Members) error {
 	if len(m.Groups) > MaxMembers {
 		return fieldErr("members/groups", "members.groups is bounded to %d entries", MaxMembers)
 	}
@@ -425,6 +452,58 @@ func (b Budget) Validate() error {
 			return err
 		}
 	}
+	if err := validateSurfaceSelectors(m.Surfaces); err != nil {
+		return err
+	}
+	return validateModelPrefixes(m.ModelPrefixes)
+}
+
+func validateSurfaceSelectors(surfaces []string) error {
+	if len(surfaces) > MaxSurfaceSelectors {
+		return fieldErr("members/surfaces", "members.surfaces is bounded to %d entries", MaxSurfaceSelectors)
+	}
+	seen := make(map[string]bool, len(surfaces))
+	for i, s := range surfaces {
+		if !idPattern.MatchString(s) || seen[s] {
+			return fieldErr(fmt.Sprintf("members/surfaces/%d", i), "members.surfaces entries must be unique bounded identifiers")
+		}
+		seen[s] = true
+	}
+	return nil
+}
+
+func validateModelPrefixes(prefixes []string) error {
+	if len(prefixes) > MaxModelPrefixes {
+		return fieldErr("members/model_prefixes", "members.model_prefixes is bounded to %d entries", MaxModelPrefixes)
+	}
+	seen := make(map[string]bool, len(prefixes))
+	for i, p := range prefixes {
+		if !validModelPrefix(p) || seen[p] {
+			return fieldErr(fmt.Sprintf("members/model_prefixes/%d", i), "members.model_prefixes entries must be unique bounded printable ASCII prefixes without wildcard or regex metacharacters")
+		}
+		seen[p] = true
+	}
+	return nil
+}
+
+func validModelPrefix(p string) bool {
+	if len(p) == 0 || len(p) > MaxModelPrefixLength {
+		return false
+	}
+	for i := 0; i < len(p); i++ {
+		c := p[i]
+		if c < 0x21 || c > 0x7e {
+			return false
+		}
+		switch c {
+		case '*', '?', '[', ']', '(', ')', '{', '}', '^', '$', '\\', '|', '+':
+			return false
+		}
+	}
+	return true
+}
+
+func validateBudgetPlaneAndThresholds(b Budget) error {
 	unit := b.EffectiveUnit()
 	switch b.OnUnknownCost {
 	case "":
@@ -463,7 +542,7 @@ func (b Budget) Validate() error {
 }
 
 func windowIsZero(w Window) bool {
-	return w.Kind == "" && w.Unit == "" && w.TimeZone == "" && w.Hours == 0 && w.Minutes == 0 && w.DayOfMonth == 0 && w.Weekday == "" && w.ResetHour == nil
+	return w.Kind == "" && w.Unit == "" && w.TimeZone == "" && w.Hours == 0 && w.Minutes == 0 && w.Anchor == "" && w.DayOfMonth == 0 && w.Weekday == "" && w.ResetHour == nil
 }
 
 // EffectiveThresholds returns the configured thresholds or the default set.
@@ -528,104 +607,167 @@ func loadBudgetLocation(zone string) (*time.Location, error) {
 	return loc, nil
 }
 
+// ResolveWindow resolves a Window specification into concrete half-open [Start, End)
+// UTC boundaries containing at.
+func ResolveWindow(w Window, at time.Time) (quotaplex.Window, error) {
+	p, err := windowToPeriod(w, "window", false)
+	if err != nil {
+		return quotaplex.Window{}, err
+	}
+	return p.Resolve(at)
+}
+
 func windowToPeriod(w Window, prefix string, checkDST bool) (quotaplex.Period, error) {
 	switch w.Kind {
 	case WindowCalendar:
-		if w.Hours != 0 {
-			return quotaplex.Period{}, fieldErr(prefix+"/hours", "hours applies only to tumbling or rolling windows")
-		}
-		if w.Minutes != 0 {
-			return quotaplex.Period{}, fieldErr(prefix+"/minutes", "minutes applies only to tumbling or rolling windows")
-		}
-		switch w.Unit {
-		case "hour", "day", "week", "month":
-		default:
-			return quotaplex.Period{}, fieldErr(prefix+"/unit", "a calendar window unit is hour, day, week or month")
-		}
-		if w.TimeZone == "" || w.TimeZone == "Local" {
-			return quotaplex.Period{}, fieldErr(prefix+"/time_zone", "a calendar window needs an explicit IANA time_zone")
-		}
-		loc, err := loadBudgetLocation(w.TimeZone)
-		if err != nil {
-			return quotaplex.Period{}, fieldErr(prefix+"/time_zone", "unknown time zone %q", w.TimeZone)
-		}
-		resetHour := 0
-		if w.ResetHour != nil {
+		return calendarWindowToPeriod(w, prefix, checkDST)
+	case WindowTumbling, WindowRolling:
+		return tumblingOrRollingToPeriod(w, prefix)
+	default:
+		return quotaplex.Period{}, fieldErr(prefix+"/kind", "window.kind must be calendar, tumbling or rolling")
+	}
+}
+
+func calendarWindowToPeriod(w Window, prefix string, checkDST bool) (quotaplex.Period, error) {
+	if w.Anchor != "" {
+		return quotaplex.Period{}, fieldErr(prefix+"/anchor", "anchor applies only to tumbling windows")
+	}
+	if w.Hours != 0 {
+		return quotaplex.Period{}, fieldErr(prefix+"/hours", "hours applies only to tumbling or rolling windows")
+	}
+	if w.Minutes != 0 {
+		return quotaplex.Period{}, fieldErr(prefix+"/minutes", "minutes applies only to tumbling or rolling windows")
+	}
+	switch w.Unit {
+	case "hour", "day", "week", "month":
+	default:
+		return quotaplex.Period{}, fieldErr(prefix+"/unit", "a calendar window unit is hour, day, week or month")
+	}
+	if w.TimeZone == "" || w.TimeZone == "Local" {
+		return quotaplex.Period{}, fieldErr(prefix+"/time_zone", "a calendar window needs an explicit IANA time_zone")
+	}
+	loc, err := loadBudgetLocation(w.TimeZone)
+	if err != nil {
+		return quotaplex.Period{}, fieldErr(prefix+"/time_zone", "unknown time zone %q", w.TimeZone)
+	}
+	resetHour, day, err := calendarScheduleFields(w, prefix)
+	if err != nil {
+		return quotaplex.Period{}, err
+	}
+	anchor := time.Date(anchorDay[0], time.Month(anchorDay[1]), day, resetHour, 0, 0, 0, loc)
+	p := quotaplex.Period{Kind: "calendar", Anchor: anchor.UTC(), CalendarUnit: w.Unit, TimeZone: w.TimeZone}
+	if err := p.Validate(); err != nil {
+		return quotaplex.Period{}, fieldErr(prefix, "calendar window is not usable in %s: %v", w.TimeZone, err)
+	}
+	if checkDST {
+		if err := validateCalendarDSTTransitions(p, w.Unit, day, resetHour, loc); err != nil {
 			if w.Unit == "hour" {
-				return quotaplex.Period{}, fieldErr(prefix+"/reset_hour", "reset_hour does not apply to hourly calendar windows")
+				return quotaplex.Period{}, fieldErr(prefix+"/time_zone", "hourly calendar window hits a DST transition in %s (use UTC, a non-DST time_zone, or a tumbling/rolling 1h window): %v", w.TimeZone, err)
 			}
-			if *w.ResetHour < 0 || *w.ResetHour > 23 {
-				return quotaplex.Period{}, fieldErr(prefix+"/reset_hour", "reset_hour must be 0 to 23")
-			}
-			resetHour = *w.ResetHour
+			return quotaplex.Period{}, fieldErr(prefix+"/reset_hour", "calendar window with reset_hour %d hits a DST transition in %s: %v", resetHour, w.TimeZone, err)
 		}
-		day := anchorDay[2]
-		if w.DayOfMonth != 0 {
-			if w.Unit != "month" {
-				return quotaplex.Period{}, fieldErr(prefix+"/day_of_month", "day_of_month applies only to monthly calendar windows")
-			}
-			if w.DayOfMonth < 1 || w.DayOfMonth > 28 {
-				return quotaplex.Period{}, fieldErr(prefix+"/day_of_month", "day_of_month must be 1 to 28")
-			}
-			day = w.DayOfMonth
+	}
+	return p, nil
+}
+
+func calendarScheduleFields(w Window, prefix string) (resetHour int, day int, err error) {
+	day = anchorDay[2]
+	if w.ResetHour != nil {
+		if w.Unit == "hour" {
+			return 0, 0, fieldErr(prefix+"/reset_hour", "reset_hour does not apply to hourly calendar windows")
 		}
-		if w.Weekday != "" {
-			if w.Unit != "week" {
-				return quotaplex.Period{}, fieldErr(prefix+"/weekday", "weekday applies only to weekly calendar windows")
-			}
-			wd, ok := weekdayByName[w.Weekday]
-			if !ok {
-				return quotaplex.Period{}, fieldErr(prefix+"/weekday", "weekday must be monday..sunday")
-			}
-			offset := (int(wd) - int(time.Monday) + 7) % 7
-			day += offset
+		if *w.ResetHour < 0 || *w.ResetHour > 23 {
+			return 0, 0, fieldErr(prefix+"/reset_hour", "reset_hour must be 0 to 23")
 		}
-		anchor := time.Date(anchorDay[0], time.Month(anchorDay[1]), day, resetHour, 0, 0, 0, loc)
-		p := quotaplex.Period{Kind: "calendar", Anchor: anchor.UTC(), CalendarUnit: w.Unit, TimeZone: w.TimeZone}
+		resetHour = *w.ResetHour
+	}
+	if w.DayOfMonth != 0 {
+		if w.Unit != "month" {
+			return 0, 0, fieldErr(prefix+"/day_of_month", "day_of_month applies only to monthly calendar windows")
+		}
+		if w.DayOfMonth < 1 || w.DayOfMonth > 28 {
+			return 0, 0, fieldErr(prefix+"/day_of_month", "day_of_month must be 1 to 28")
+		}
+		day = w.DayOfMonth
+	}
+	if w.Weekday != "" {
+		if w.Unit != "week" {
+			return 0, 0, fieldErr(prefix+"/weekday", "weekday applies only to weekly calendar windows")
+		}
+		wd, ok := weekdayByName[w.Weekday]
+		if !ok {
+			return 0, 0, fieldErr(prefix+"/weekday", "weekday must be monday..sunday")
+		}
+		day += (int(wd) - int(time.Monday) + 7) % 7
+	}
+	return resetHour, day, nil
+}
+
+func tumblingOrRollingToPeriod(w Window, prefix string) (quotaplex.Period, error) {
+	if w.Kind == WindowRolling && w.Anchor != "" {
+		return quotaplex.Period{}, fieldErr(prefix+"/anchor", "anchor applies only to tumbling windows")
+	}
+	if w.Unit != "" || w.TimeZone != "" || w.DayOfMonth != 0 || w.Weekday != "" || w.ResetHour != nil {
+		return quotaplex.Period{}, fieldErr(prefix, "a %s window has only hours or minutes", w.Kind)
+	}
+	if w.Hours != 0 && w.Minutes != 0 {
+		return quotaplex.Period{}, fieldErr(prefix, "hours and minutes are mutually exclusive")
+	}
+	var dur time.Duration
+	switch {
+	case w.Hours != 0:
+		if w.Hours < 1 || w.Hours > MaxHours {
+			return quotaplex.Period{}, fieldErr(prefix+"/hours", "hours must be 1 to %d", MaxHours)
+		}
+		dur = time.Duration(w.Hours) * time.Hour
+	case w.Minutes != 0:
+		if w.Minutes < 1 || w.Minutes > MaxMinutes {
+			return quotaplex.Period{}, fieldErr(prefix+"/minutes", "minutes must be 1 to %d", MaxMinutes)
+		}
+		dur = time.Duration(w.Minutes) * time.Minute
+	default:
+		return quotaplex.Period{}, fieldErr(prefix+"/hours", "hours or minutes must be positive")
+	}
+	if w.Kind == WindowRolling {
+		p := quotaplex.Period{Kind: "rolling", Duration: dur}
 		if err := p.Validate(); err != nil {
-			return quotaplex.Period{}, fieldErr(prefix, "calendar window is not usable in %s: %v", w.TimeZone, err)
-		}
-		if checkDST {
-			if err := validateCalendarDSTTransitions(p, w.Unit, day, resetHour, loc); err != nil {
-				if w.Unit == "hour" {
-					return quotaplex.Period{}, fieldErr(prefix+"/time_zone", "hourly calendar window hits a DST transition in %s (use UTC, a non-DST time_zone, or a tumbling/rolling 1h window): %v", w.TimeZone, err)
-				}
-				return quotaplex.Period{}, fieldErr(prefix+"/reset_hour", "calendar window with reset_hour %d hits a DST transition in %s: %v", resetHour, w.TimeZone, err)
-			}
+			return quotaplex.Period{}, fieldErr(prefix, "rolling window invalid: %v", err)
 		}
 		return p, nil
-	case WindowTumbling, WindowRolling:
-		if w.Unit != "" || w.TimeZone != "" || w.DayOfMonth != 0 || w.Weekday != "" || w.ResetHour != nil {
-			return quotaplex.Period{}, fieldErr(prefix, "a %s window has only hours or minutes", w.Kind)
-		}
-		if w.Hours != 0 && w.Minutes != 0 {
-			return quotaplex.Period{}, fieldErr(prefix, "hours and minutes are mutually exclusive")
-		}
-		var dur time.Duration
-		switch {
-		case w.Hours != 0:
-			if w.Hours < 1 || w.Hours > MaxHours {
-				return quotaplex.Period{}, fieldErr(prefix+"/hours", "hours must be 1 to %d", MaxHours)
-			}
-			dur = time.Duration(w.Hours) * time.Hour
-		case w.Minutes != 0:
-			if w.Minutes < 1 || w.Minutes > MaxMinutes {
-				return quotaplex.Period{}, fieldErr(prefix+"/minutes", "minutes must be 1 to %d", MaxMinutes)
-			}
-			dur = time.Duration(w.Minutes) * time.Minute
-		default:
-			return quotaplex.Period{}, fieldErr(prefix+"/hours", "hours or minutes must be positive")
-		}
-		if w.Kind == WindowRolling {
-			p := quotaplex.Period{Kind: "rolling", Duration: dur}
-			if err := p.Validate(); err != nil {
-				return quotaplex.Period{}, fieldErr(prefix, "rolling window invalid: %v", err)
-			}
-			return p, nil
-		}
-		return quotaplex.Period{Kind: "anchored", Anchor: time.Date(anchorDay[0], time.Month(anchorDay[1]), anchorDay[2], 0, 0, 0, 0, time.UTC), Duration: dur}, nil
 	}
-	return quotaplex.Period{}, fieldErr(prefix+"/kind", "window.kind must be calendar, tumbling or rolling")
+	anchor := time.Date(anchorDay[0], time.Month(anchorDay[1]), anchorDay[2], 0, 0, 0, 0, time.UTC)
+	if w.Anchor != "" {
+		parsed, err := parseTumblingAnchor(w.Anchor)
+		if err != nil {
+			return quotaplex.Period{}, fieldErr(prefix+"/anchor", "%v", err)
+		}
+		anchor = parsed
+	}
+	p := quotaplex.Period{Kind: "anchored", Anchor: anchor, Duration: dur}
+	if err := p.Validate(); err != nil {
+		return quotaplex.Period{}, fieldErr(prefix+"/anchor", "tumbling window anchor invalid: %v", err)
+	}
+	return p, nil
+}
+
+func parseTumblingAnchor(raw string) (time.Time, error) {
+	if raw == "" || len(raw) > 64 {
+		return time.Time{}, fmt.Errorf("tumbling window anchor must be a non-empty RFC3339 UTC timestamp up to 64 bytes")
+	}
+	if strings.TrimSpace(raw) != raw {
+		return time.Time{}, fmt.Errorf("tumbling window anchor must not contain leading or trailing whitespace")
+	}
+	if !strings.HasSuffix(raw, "Z") {
+		return time.Time{}, fmt.Errorf("tumbling window anchor must be a UTC RFC3339 timestamp ending in Z")
+	}
+	parsed, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("tumbling window anchor must be a valid RFC3339 UTC timestamp: %w", err)
+	}
+	if parsed.Year() < 1 || parsed.Year() > 9999 {
+		return time.Time{}, fmt.Errorf("tumbling window anchor year must be between 0001 and 9999")
+	}
+	return parsed.UTC(), nil
 }
 
 type dstCacheKey struct {
@@ -929,33 +1071,41 @@ func NewTree(all []Budget) (*Tree, error) {
 			return nil, fieldErr("counter_scope", "budget %q has invalid counter_scope %q", b.ID, b.CounterScope)
 		}
 	}
-	if len(overrideGroupMembers) > 0 {
-		groups := make([]string, 0, len(overrideGroupMembers))
-		for grp := range overrideGroupMembers {
-			groups = append(groups, grp)
-		}
-		sort.Strings(groups)
-		for _, grp := range groups {
-			members := overrideGroupMembers[grp]
-			sort.Slice(members, func(i, j int) bool { return members[i].ID < members[j].ID })
-			first := members[0]
-			for _, m := range members[1:] {
-				if m.EffectivePartition() != first.EffectivePartition() {
-					return nil, fieldErr("partition", "override_group %q budgets with counter_scope %q must share partition (%q is %s, %q is %s)", grp, CounterScopeOverrideGroup, first.ID, first.EffectivePartition(), m.ID, m.EffectivePartition())
-				}
-				if m.EffectiveUnit() != first.EffectiveUnit() {
-					return nil, fieldErr("limit/unit", "override_group %q budgets with counter_scope %q must share unit (%q is %s, %q is %s)", grp, CounterScopeOverrideGroup, first.ID, first.EffectiveUnit(), m.ID, m.EffectiveUnit())
-				}
-				if m.EffectiveCurrency() != first.EffectiveCurrency() {
-					return nil, fieldErr("limit/currency", "override_group %q budgets with counter_scope %q must share currency (%q is %s, %q is %s)", grp, CounterScopeOverrideGroup, first.ID, first.EffectiveCurrency(), m.ID, m.EffectiveCurrency())
-				}
-				if err := checkOverrideGroupWindowsMatch(grp, first, m); err != nil {
-					return nil, err
-				}
+	if err := validateOverrideGroupCounterScopes(overrideGroupMembers); err != nil {
+		return nil, err
+	}
+	return t, nil
+}
+
+func validateOverrideGroupCounterScopes(overrideGroupMembers map[string][]Budget) error {
+	if len(overrideGroupMembers) == 0 {
+		return nil
+	}
+	groups := make([]string, 0, len(overrideGroupMembers))
+	for grp := range overrideGroupMembers {
+		groups = append(groups, grp)
+	}
+	sort.Strings(groups)
+	for _, grp := range groups {
+		members := overrideGroupMembers[grp]
+		sort.Slice(members, func(i, j int) bool { return members[i].ID < members[j].ID })
+		first := members[0]
+		for _, m := range members[1:] {
+			if m.EffectivePartition() != first.EffectivePartition() {
+				return fieldErr("partition", "override_group %q budgets with counter_scope %q must share partition (%q is %s, %q is %s)", grp, CounterScopeOverrideGroup, first.ID, first.EffectivePartition(), m.ID, m.EffectivePartition())
+			}
+			if m.EffectiveUnit() != first.EffectiveUnit() {
+				return fieldErr("limit/unit", "override_group %q budgets with counter_scope %q must share unit (%q is %s, %q is %s)", grp, CounterScopeOverrideGroup, first.ID, first.EffectiveUnit(), m.ID, m.EffectiveUnit())
+			}
+			if m.EffectiveCurrency() != first.EffectiveCurrency() {
+				return fieldErr("limit/currency", "override_group %q budgets with counter_scope %q must share currency (%q is %s, %q is %s)", grp, CounterScopeOverrideGroup, first.ID, first.EffectiveCurrency(), m.ID, m.EffectiveCurrency())
+			}
+			if err := checkOverrideGroupWindowsMatch(grp, first, m); err != nil {
+				return err
 			}
 		}
 	}
-	return t, nil
+	return nil
 }
 
 func checkOverrideGroupWindowsMatch(grp string, a, b Budget) error {
@@ -1058,6 +1208,7 @@ type Facts struct {
 	AccessPointID string
 	Project       string // the access point's configured project label
 	Provider      string
+	SurfaceID     string // verified model-surface id
 	Model         string
 }
 
@@ -1074,68 +1225,145 @@ type Match struct {
 	ViaChild string   `json:"via_child,omitempty"`
 }
 
-// Reasons lists the selectors of b that match the facts.
-func (b Budget) Reasons(f Facts) []string {
-	var out []string
-	seenGroup := map[quotaplex.GroupRef]bool{}
-	for _, g := range b.Members.Groups {
-		for _, have := range f.Groups {
-			if g == have && !seenGroup[g] {
-				out = append(out, "group:"+g.ID)
-				seenGroup[g] = true
-			}
-		}
-		for _, have := range f.ActorGroups {
-			if g == have && !seenGroup[g] {
-				out = append(out, "group:"+g.ID)
-				seenGroup[g] = true
-			}
-		}
-	}
-	has := func(list []string, v string) bool {
-		if v == "" {
-			return false
-		}
-		for _, x := range list {
-			if x == v {
-				return true
-			}
-		}
+// SupersededBudget records a matched budget that was overridden by a higher-precedence
+// member of the same override_group during preview resolution.
+type SupersededBudget struct {
+	ID               string   `json:"id"`
+	DisplayName      string   `json:"display_name,omitempty"`
+	OverrideGroup    string   `json:"override_group"`
+	Precedence       int      `json:"precedence"`
+	WinnerID         string   `json:"winner_id"`
+	WinnerPrecedence int      `json:"winner_precedence"`
+	Reasons          []string `json:"reasons,omitempty"`
+}
+
+// OverrideGroupConflict describes an equal-precedence tie inside an override_group.
+type OverrideGroupConflict struct {
+	OverrideGroup string   `json:"override_group"`
+	Precedence    int      `json:"precedence"`
+	BudgetIDs     []string `json:"budget_ids"`
+	Message       string   `json:"message"`
+}
+
+// OverrideGroupOutcome summarizes precedence resolution for one matched override_group.
+type OverrideGroupOutcome struct {
+	OverrideGroup    string                 `json:"override_group"`
+	WinnerID         string                 `json:"winner_id,omitempty"`
+	WinnerPrecedence int                    `json:"winner_precedence,omitempty"`
+	Superseded       []SupersededBudget     `json:"superseded,omitempty"`
+	Conflict         *OverrideGroupConflict `json:"conflict,omitempty"`
+}
+
+// PreviewResolution is the full non-throwing resolution outcome used by preview endpoints.
+type PreviewResolution struct {
+	Matches        []Match
+	Skipped        []Match
+	Superseded     []SupersededBudget
+	OverrideGroups []OverrideGroupOutcome
+	Conflicts      []OverrideGroupConflict
+}
+
+func hasString(list []string, v string) bool {
+	if v == "" {
 		return false
 	}
-	if has(b.Members.Principals, f.PrincipalID) {
-		out = append(out, "principal:"+f.PrincipalID)
-	}
-	for _, a := range f.AgentIDs {
-		if has(b.Members.Agents, a) {
-			out = append(out, "agent:"+a)
+	for _, x := range list {
+		if x == v {
+			return true
 		}
 	}
-	if has(b.Members.ClientRegistrations, f.ClientID) {
-		out = append(out, "client:"+f.ClientID)
+	return false
+}
+
+func longestMatchingPrefix(prefixes []string, model string) string {
+	best := ""
+	for _, p := range prefixes {
+		if strings.HasPrefix(model, p) && len(p) > len(best) {
+			best = p
+		}
 	}
-	if has(b.Members.AccessPoints, f.AccessPointID) {
-		out = append(out, "access_point:"+f.AccessPointID)
-	}
-	if has(b.Members.Projects, f.Project) {
-		out = append(out, "project:"+f.Project)
-	}
+	return best
+}
+
+// Reasons lists the selectors of b that match the facts.
+func (b Budget) Reasons(f Facts) []string {
+	out := b.identityReasons(f)
 	if len(out) == 0 {
 		return nil
 	}
 	if len(b.Members.Providers) > 0 {
-		if !has(b.Members.Providers, f.Provider) {
+		if !hasString(b.Members.Providers, f.Provider) {
 			return nil
 		}
 		out = append(out, "provider:"+f.Provider)
 	}
-	if len(b.Members.Models) > 0 {
-		if !has(b.Members.Models, f.Model) {
+	if len(b.Members.Surfaces) > 0 {
+		if !hasString(b.Members.Surfaces, f.SurfaceID) {
 			return nil
 		}
-		out = append(out, "model:"+f.Model)
+		out = append(out, "surface:"+f.SurfaceID)
+	}
+	if len(b.Members.Models) > 0 || len(b.Members.ModelPrefixes) > 0 {
+		reason, ok := b.matchModelReason(f.Model)
+		if !ok {
+			return nil
+		}
+		out = append(out, reason)
 	}
 	return out
+}
+
+func (b Budget) identityReasons(f Facts) []string {
+	var out []string
+	seenGroup := map[quotaplex.GroupRef]bool{}
+	for _, g := range b.Members.Groups {
+		if containsGroupRef(f.Groups, g) || containsGroupRef(f.ActorGroups, g) {
+			if !seenGroup[g] {
+				out = append(out, "group:"+g.ID)
+				seenGroup[g] = true
+			}
+		}
+	}
+	if hasString(b.Members.Principals, f.PrincipalID) {
+		out = append(out, "principal:"+f.PrincipalID)
+	}
+	for _, a := range f.AgentIDs {
+		if hasString(b.Members.Agents, a) {
+			out = append(out, "agent:"+a)
+		}
+	}
+	if hasString(b.Members.ClientRegistrations, f.ClientID) {
+		out = append(out, "client:"+f.ClientID)
+	}
+	if hasString(b.Members.AccessPoints, f.AccessPointID) {
+		out = append(out, "access_point:"+f.AccessPointID)
+	}
+	if hasString(b.Members.Projects, f.Project) {
+		out = append(out, "project:"+f.Project)
+	}
+	return out
+}
+
+func containsGroupRef(list []quotaplex.GroupRef, target quotaplex.GroupRef) bool {
+	for _, item := range list {
+		if item == target {
+			return true
+		}
+	}
+	return false
+}
+
+func (b Budget) matchModelReason(model string) (string, bool) {
+	if model == "" {
+		return "", false
+	}
+	if hasString(b.Members.Models, model) {
+		return "model:" + model, true
+	}
+	if prefix := longestMatchingPrefix(b.Members.ModelPrefixes, model); prefix != "" {
+		return "model_prefix:" + prefix, true
+	}
+	return "", false
 }
 
 func (t *Tree) resolve(f Facts, strict bool) ([]Match, error) {
@@ -1143,7 +1371,7 @@ func (t *Tree) resolve(f Facts, strict bool) ([]Match, error) {
 	return matches, err
 }
 
-func (t *Tree) resolveForPlane(f Facts, strict bool, plane string, deployment, filterPlane bool) ([]Match, []Match, error) {
+func (t *Tree) collectDirectMatches(f Facts, plane string, deployment, filterPlane bool) (map[string]*Match, map[string]*Match) {
 	directMatches := map[string]*Match{}
 	skippedMatches := map[string]*Match{}
 	for _, b := range t.byID {
@@ -1157,14 +1385,20 @@ func (t *Tree) resolveForPlane(f Facts, strict bool, plane string, deployment, f
 			directMatches[b.ID] = m
 		}
 	}
-	directIDs := make([]string, 0, len(directMatches))
-	for id := range directMatches {
-		directIDs = append(directIDs, id)
-	}
-	sort.Strings(directIDs)
+	return directMatches, skippedMatches
+}
 
-	// Precedence resolution for partitioned budgets sharing an OverrideGroup.
-	winners := map[string]string{} // OverrideGroup -> winning budget ID
+func sortedMatchIDs(m map[string]*Match) []string {
+	ids := make([]string, 0, len(m))
+	for id := range m {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+func resolveOverrideGroupWinners(directMatches map[string]*Match, directIDs []string, strict bool) (map[string]string, error) {
+	winners := map[string]string{}
 	ties := map[string]int{}
 	for _, id := range directIDs {
 		m := directMatches[id]
@@ -1195,19 +1429,13 @@ func (t *Tree) resolveForPlane(f Facts, strict bool, plane string, deployment, f
 		}
 		if len(tiedGroups) > 0 {
 			sort.Strings(tiedGroups)
-			return nil, nil, fmt.Errorf("ambiguous override_group %q: equal precedence %d", tiedGroups[0], directMatches[winners[tiedGroups[0]]].Budget.Precedence)
+			return nil, fmt.Errorf("ambiguous override_group %q: equal precedence %d", tiedGroups[0], directMatches[winners[tiedGroups[0]]].Budget.Precedence)
 		}
 	}
-	matches := map[string]*Match{}
-	survivingDirect := make([]string, 0, len(directIDs))
-	for _, id := range directIDs {
-		m := directMatches[id]
-		if m.Budget.IsPartitioned() && m.Budget.OverrideGroup != "" && winners[m.Budget.OverrideGroup] != id {
-			continue
-		}
-		matches[id] = m
-		survivingDirect = append(survivingDirect, id)
-	}
+	return winners, nil
+}
+
+func (t *Tree) expandMatchAncestors(matches, skippedMatches map[string]*Match, survivingDirect []string, plane string, deployment, filterPlane bool) {
 	for _, id := range survivingDirect {
 		for _, anc := range t.Ancestors(id) {
 			if filterPlane && (!anc.Applies(plane) || (deployment && !anc.AppliesToDeploymentAction())) {
@@ -1229,21 +1457,156 @@ func (t *Tree) resolveForPlane(f Facts, strict bool, plane string, deployment, f
 			matches[anc.ID] = &Match{Budget: anc, ID: anc.ID, ViaChild: id}
 		}
 	}
-	depth := func(id string) int { return len(t.Ancestors(id)) }
-	sortMatches := func(m map[string]*Match) []Match {
-		out := make([]Match, 0, len(m))
-		for _, v := range m {
-			out = append(out, *v)
-		}
-		sort.Slice(out, func(i, j int) bool {
-			if di, dj := depth(out[i].ID), depth(out[j].ID); di != dj {
-				return di > dj
-			}
-			return out[i].ID < out[j].ID
-		})
-		return out
+}
+
+func (t *Tree) sortBudgetMatches(m map[string]*Match) []Match {
+	out := make([]Match, 0, len(m))
+	for _, v := range m {
+		out = append(out, *v)
 	}
-	return sortMatches(matches), sortMatches(skippedMatches), nil
+	sort.Slice(out, func(i, j int) bool {
+		if di, dj := len(t.Ancestors(out[i].ID)), len(t.Ancestors(out[j].ID)); di != dj {
+			return di > dj
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
+}
+
+func (t *Tree) resolveForPlane(f Facts, strict bool, plane string, deployment, filterPlane bool) ([]Match, []Match, error) {
+	directMatches, skippedMatches := t.collectDirectMatches(f, plane, deployment, filterPlane)
+	directIDs := sortedMatchIDs(directMatches)
+	winners, err := resolveOverrideGroupWinners(directMatches, directIDs, strict)
+	if err != nil {
+		return nil, nil, err
+	}
+	matches := map[string]*Match{}
+	survivingDirect := make([]string, 0, len(directIDs))
+	for _, id := range directIDs {
+		m := directMatches[id]
+		if m.Budget.IsPartitioned() && m.Budget.OverrideGroup != "" && winners[m.Budget.OverrideGroup] != id {
+			continue
+		}
+		matches[id] = m
+		survivingDirect = append(survivingDirect, id)
+	}
+	t.expandMatchAncestors(matches, skippedMatches, survivingDirect, plane, deployment, filterPlane)
+	return t.sortBudgetMatches(matches), t.sortBudgetMatches(skippedMatches), nil
+}
+
+// ResolvePreviewForPlane resolves matching budgets on plane without failing on
+// equal-precedence override_group ties. Instead it records superseded tiers,
+// per-override_group outcomes, and conflict diagnostics while still resolving
+// all non-conflicting budgets and their ancestors.
+func (t *Tree) ResolvePreviewForPlane(facts Facts, plane string, deployment bool) PreviewResolution {
+	directMatches, skippedMatches := t.collectDirectMatches(facts, plane, deployment, true)
+	directIDs := sortedMatchIDs(directMatches)
+	excluded, superseded, outcomes, conflicts := resolvePreviewOverrideGroups(directMatches, directIDs)
+	matches := map[string]*Match{}
+	survivingDirect := make([]string, 0, len(directIDs))
+	for _, id := range directIDs {
+		if excluded[id] {
+			continue
+		}
+		matches[id] = directMatches[id]
+		survivingDirect = append(survivingDirect, id)
+	}
+	t.expandMatchAncestors(matches, skippedMatches, survivingDirect, plane, deployment, true)
+	return PreviewResolution{
+		Matches:        t.sortBudgetMatches(matches),
+		Skipped:        t.sortBudgetMatches(skippedMatches),
+		Superseded:     superseded,
+		OverrideGroups: outcomes,
+		Conflicts:      conflicts,
+	}
+}
+
+func resolvePreviewOverrideGroups(directMatches map[string]*Match, directIDs []string) (map[string]bool, []SupersededBudget, []OverrideGroupOutcome, []OverrideGroupConflict) {
+	byGroup := map[string][]*Match{}
+	for _, id := range directIDs {
+		m := directMatches[id]
+		if m.Budget.IsPartitioned() && m.Budget.OverrideGroup != "" {
+			byGroup[m.Budget.OverrideGroup] = append(byGroup[m.Budget.OverrideGroup], m)
+		}
+	}
+	if len(byGroup) == 0 {
+		return nil, nil, nil, nil
+	}
+	groups := make([]string, 0, len(byGroup))
+	for grp := range byGroup {
+		groups = append(groups, grp)
+	}
+	sort.Strings(groups)
+	excluded := map[string]bool{}
+	var allSuperseded []SupersededBudget
+	outcomes := make([]OverrideGroupOutcome, 0, len(groups))
+	var conflicts []OverrideGroupConflict
+	for _, grp := range groups {
+		outcome := resolveOnePreviewOverrideGroup(grp, byGroup[grp], excluded)
+		outcomes = append(outcomes, outcome)
+		allSuperseded = append(allSuperseded, outcome.Superseded...)
+		if outcome.Conflict != nil {
+			conflicts = append(conflicts, *outcome.Conflict)
+		}
+	}
+	return excluded, allSuperseded, outcomes, conflicts
+}
+
+func resolveOnePreviewOverrideGroup(grp string, members []*Match, excluded map[string]bool) OverrideGroupOutcome {
+	maxPrec := members[0].Budget.Precedence
+	for _, m := range members[1:] {
+		if m.Budget.Precedence > maxPrec {
+			maxPrec = m.Budget.Precedence
+		}
+	}
+	var topIDs []string
+	for _, m := range members {
+		if m.Budget.Precedence == maxPrec {
+			topIDs = append(topIDs, m.ID)
+		}
+	}
+	sort.Strings(topIDs)
+	if len(topIDs) > 1 {
+		for _, m := range members {
+			excluded[m.ID] = true
+		}
+		conflict := OverrideGroupConflict{
+			OverrideGroup: grp,
+			Precedence:    maxPrec,
+			BudgetIDs:     topIDs,
+			Message:       fmt.Sprintf("ambiguous override_group %q: equal precedence %d between budgets %s", grp, maxPrec, strings.Join(topIDs, ", ")),
+		}
+		return OverrideGroupOutcome{OverrideGroup: grp, Conflict: &conflict}
+	}
+	winnerID := topIDs[0]
+	var superseded []SupersededBudget
+	for _, m := range members {
+		if m.ID == winnerID {
+			continue
+		}
+		excluded[m.ID] = true
+		superseded = append(superseded, SupersededBudget{
+			ID:               m.ID,
+			DisplayName:      m.Budget.DisplayName,
+			OverrideGroup:    grp,
+			Precedence:       m.Budget.Precedence,
+			WinnerID:         winnerID,
+			WinnerPrecedence: maxPrec,
+			Reasons:          append([]string(nil), m.Reasons...),
+		})
+	}
+	sort.Slice(superseded, func(i, j int) bool {
+		if superseded[i].Precedence != superseded[j].Precedence {
+			return superseded[i].Precedence > superseded[j].Precedence
+		}
+		return superseded[i].ID < superseded[j].ID
+	})
+	return OverrideGroupOutcome{
+		OverrideGroup:    grp,
+		WinnerID:         winnerID,
+		WinnerPrecedence: maxPrec,
+		Superseded:       superseded,
+	}
 }
 
 // Resolve returns every budget the request draws from: each budget whose own

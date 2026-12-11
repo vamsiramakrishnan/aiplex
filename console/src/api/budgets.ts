@@ -11,11 +11,21 @@ const base = '/api/v1/budgets'
 
 export interface GroupRef { source: string; id: string }
 
-export type BudgetMembers = NonNullable<BudgetWire['members']> & { [extra: string]: unknown }
+export type BudgetWindow = NonNullable<BudgetWire['window']> & {
+  anchor?: string
+  [extra: string]: unknown
+}
+export type BudgetMembers = NonNullable<BudgetWire['members']> & {
+  providers?: string[] | null
+  surfaces?: string[] | null
+  models?: string[] | null
+  model_prefixes?: string[] | null
+  [extra: string]: unknown
+}
 /** The form keeps its legacy single-window row API; all server wire fields are retained. */
 export type BudgetSpec = Omit<BudgetWire, 'limit' | 'window' | 'members'> & {
   limit: NonNullable<BudgetWire['limit']> & { [extra: string]: unknown }
-  window: NonNullable<BudgetWire['window']> & { [extra: string]: unknown }
+  window: BudgetWindow
   members?: BudgetMembers | null
   [extra: string]: unknown
 }
@@ -69,19 +79,89 @@ export interface BudgetStatus {
   notes?: string[] | null
 }
 
-export interface PreviewSubject { principal?: string; groups?: GroupRef[]; agent?: string; client?: string }
-export interface PreviewRequest { subject: PreviewSubject; access_point?: string; plane?: string; draft?: BudgetSpec }
-export interface PreviewDraw {
-  id: string; display_name?: string; parent?: string; direct?: boolean; reasons?: string[] | null; via_child?: string
-  unit?: string; currency?: string; limit?: string; window?: BudgetSpec['window']; draft?: boolean; include_tool_calls?: boolean
+export interface PreviewSubject { principal?: string; groups?: GroupRef[]; actor_groups?: GroupRef[]; agent?: string; client?: string }
+export interface BudgetPreviewRequest {
+  subject: PreviewSubject
+  access_point?: string
+  plane?: string
+  provider?: string
+  surface?: string
+  model?: string
+  draft?: BudgetSpec
 }
+export type PreviewRequest = BudgetPreviewRequest
+
+export interface BudgetPreviewResolvedWindow {
+  window_id?: string
+  window_start: string
+  window_end: string
+  unit: string
+  currency?: string
+  limit: string
+}
+
+export interface BudgetPreviewDraw {
+  id: string
+  display_name?: string
+  parent?: string
+  direct?: boolean
+  reasons?: string[] | null
+  via_child?: string
+  unit?: string
+  currency?: string
+  limit?: string
+  window?: BudgetSpec['window']
+  windows?: { id: string; limit: BudgetSpec['limit']; window: BudgetSpec['window'] }[] | null
+  window_start?: string | null
+  window_end?: string | null
+  resolved_windows?: BudgetPreviewResolvedWindow[] | null
+  partition?: string
+  override_group?: string
+  counter_scope?: string
+  precedence?: number
+  draft?: boolean
+  include_tool_calls?: boolean
+  include_agent_calls?: boolean
+  include_skill_calls?: boolean
+}
+export type PreviewDraw = BudgetPreviewDraw
+
+export interface BudgetPreviewSuperseded {
+  id: string
+  display_name?: string
+  override_group: string
+  precedence: number
+  winner_id: string
+  winner_precedence: number
+  reasons?: string[] | null
+}
+
+export interface BudgetPreviewConflict {
+  override_group: string
+  precedence: number
+  budget_ids: string[] | null
+  message: string
+}
+
+export interface BudgetPreviewOverrideGroup {
+  override_group: string
+  winner_id?: string
+  winner_precedence?: number
+  superseded?: BudgetPreviewSuperseded[] | null
+  conflict?: BudgetPreviewConflict | null
+}
+
 export interface BudgetPreview {
   hypothetical?: boolean
   plane?: string
   access_point?: string
   project?: string
-  draws?: PreviewDraw[] | null
+  surface?: string
+  draws?: BudgetPreviewDraw[] | null
   skipped?: { id: string; reason: string }[] | null
+  superseded?: BudgetPreviewSuperseded[] | null
+  override_groups?: BudgetPreviewOverrideGroup[] | null
+  conflicts?: BudgetPreviewConflict[] | null
   draft?: { valid: boolean; field?: string; error?: string }
   notes?: string[] | null
 }
@@ -114,9 +194,13 @@ export const putBudget = (spec: BudgetSpec, expectedRevision: number) => {
 export const deleteBudget = (id: string, revision: number) =>
   authenticatedRequest<void>(path(id), { method: 'DELETE', headers: ifMatch(revision, true) })
 
-export const previewBudgets = (req: PreviewRequest) => {
+export const previewBudgets = (req: BudgetPreviewRequest) => {
   if (req.draft) assertCanonicalSpecification('Budget', req.draft)
-  return authenticatedRequest<BudgetPreview>(`${base}/preview`, { method: 'POST', body: stringifyJSON(req) })
+  const surface = typeof req.surface === 'string' ? req.surface.trim() : ''
+  const payload: BudgetPreviewRequest = { ...req }
+  if (surface) payload.surface = surface
+  else delete payload.surface
+  return authenticatedRequest<BudgetPreview>(`${base}/preview`, { method: 'POST', body: stringifyJSON(payload) })
 }
 
 // ── adjustments & top-ups (per-principal / per-actor partitioned budgets) ──

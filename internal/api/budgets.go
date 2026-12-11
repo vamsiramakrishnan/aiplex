@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -788,6 +787,7 @@ func (h *ConnectedHandler) callerFacts(ctx context.Context, tenant string, ident
 				fm := f
 				fm.Provider = conn.Surface.ProviderID()
 				fm.Model = modelID
+				fm.SurfaceID = conn.Surface.ID
 				out = append(out, fm)
 			}
 		}
@@ -820,82 +820,20 @@ func (h *ConnectedHandler) budgetStatusHandler(w http.ResponseWriter, r *http.Re
 		Error(w, r, http.StatusForbidden, "FORBIDDEN", "inspecting another subject's partition requires the admin or deployer role")
 		return
 	}
-	model := strings.TrimSpace(r.URL.Query().Get("model"))
-	if model != "" {
-		if len(model) > 256 || !utf8.ValidString(model) {
-			Error(w, r, http.StatusBadRequest, "INVALID_SPEC", "model filter is invalid")
-			return
-		}
-		for _, ch := range model {
-			if ch < 0x20 || ch == 0x7f {
-				Error(w, r, http.StatusBadRequest, "INVALID_SPEC", "model filter is invalid")
-				return
-			}
-		}
+	model, ok := parseBudgetStatusModelQuery(w, r)
+	if !ok {
+		return
 	}
 	id := idParam(r)
-	all, err := LoadBudgets(r.Context(), h.Store, tenant)
-	var tree *budgets.Tree
-	if err == nil {
-		tree, err = budgets.NewTree(all)
-	}
-	if err != nil {
-		Error(w, r, http.StatusServiceUnavailable, "BUDGETS_UNAVAILABLE", "budgets are unavailable")
+	tree, b, ok := h.loadBudgetForStatus(w, r, tenant, id)
+	if !ok {
 		return
 	}
-	b, found := tree.Get(id)
-	if !found {
-		Error(w, r, http.StatusNotFound, "NOT_FOUND", "budget not found")
+	if !operator && !h.verifyBudgetStatusMember(w, r, tenant, tree, id, identity) {
 		return
 	}
-	var facts []budgets.Facts
-	if !operator {
-		facts, err = h.callerFacts(r.Context(), tenant, identity)
-		if err != nil {
-			Error(w, r, http.StatusServiceUnavailable, "BUDGETS_UNAVAILABLE", "budgets are unavailable")
-			return
-		}
-		member := false
-		for _, f := range facts {
-			if tree.DirectMember(id, f) {
-				member = true
-			}
-		}
-		if !member {
-			// The same answer as a missing budget: non-members learn nothing.
-			Error(w, r, http.StatusNotFound, "NOT_FOUND", "budget not found")
-			return
-		}
-	}
-	scopeKey := ""
-	if b.IsPartitioned() {
-		if requestedScope != "" {
-			var nerr error
-			scopeKey, nerr = normalizeBudgetScopeKey(b, requestedScope)
-			if nerr != nil {
-				Error(w, r, http.StatusBadRequest, "INVALID_SPEC", nerr.Error())
-				return
-			}
-		} else if identity != nil {
-			var callerF budgets.Facts
-			callerF.PrincipalID = identity.PrincipalID
-			if identity.ActorID != "" {
-				callerF.AgentIDs = []string{identity.ActorID}
-			} else if !identity.IsWorkforce {
-				callerF.AgentIDs = []string{identity.PrincipalID}
-			}
-			var serr error
-			scopeKey, serr = budgetPartitionScopeKey(b, callerF)
-			if serr != nil {
-				Error(w, r, http.StatusBadRequest, "PARTITION_SCOPE_REQUIRED", serr.Error())
-				return
-			}
-		} else {
-			Error(w, r, http.StatusBadRequest, "PARTITION_SCOPE_REQUIRED", fmt.Sprintf("budget %q is partitioned %s; pass ?scope_key=<subject> to inspect one partition's counters", b.ID, b.EffectivePartition()))
-			return
-		}
-	} else if requestedScope != "" {
-		Error(w, r, http.StatusBadRequest, "INVALID_SPEC", fmt.Sprintf("budget %q is not partitioned", b.ID))
+	scopeKey, ok := resolveBudgetStatusScopeKey(w, r, b, identity, requestedScope)
+	if !ok {
 		return
 	}
 	st, err := h.budgetStatusForModel(r.Context(), tenant, tree, b, scopeKey, model, operator, operator && h.isAdmin(r))
@@ -909,209 +847,90 @@ func (h *ConnectedHandler) budgetStatusHandler(w http.ResponseWriter, r *http.Re
 	JSON(w, http.StatusOK, st)
 }
 
-// ── preview ──────────────────────────────────────────────────────────────
-
-// BudgetPreviewSubject is a hypothetical caller. Nothing in it is verified;
-// the preview says what would happen if a request carried these facts.
-type BudgetPreviewSubject struct {
-	Principal   string               `json:"principal,omitempty"`
-	Groups      []quotaplex.GroupRef `json:"groups,omitempty"`
-	ActorGroups []quotaplex.GroupRef `json:"actor_groups,omitempty"`
-	Agent       string               `json:"agent,omitempty"`
-	Client      string               `json:"client,omitempty"`
-}
-
-// BudgetPreviewRequest asks which budgets a request would draw from.
-type BudgetPreviewRequest struct {
-	Subject     BudgetPreviewSubject `json:"subject"`
-	AccessPoint string               `json:"access_point,omitempty"`
-	Plane       string               `json:"plane,omitempty"` // llmplex (default), mcplex or a2aplex
-	Provider    string               `json:"provider,omitempty"`
-	Model       string               `json:"model,omitempty"`
-	// Draft is a budget specification to include as if it were saved. It is
-	// validated like a save; nothing is stored.
-	Draft *budgets.Budget `json:"draft,omitempty"`
-}
-
-// BudgetPreviewDraw is one budget the hypothetical request would draw from.
-type BudgetPreviewDraw struct {
-	ID            string               `json:"id"`
-	DisplayName   string               `json:"display_name,omitempty"`
-	Parent        string               `json:"parent,omitempty"`
-	Direct        bool                 `json:"direct"`
-	Reasons       []string             `json:"reasons,omitempty"`
-	ViaChild      string               `json:"via_child,omitempty"`
-	Unit          string               `json:"unit"`
-	Currency      string               `json:"currency,omitempty"`
-	Limit         string               `json:"limit"`
-	Window        budgets.Window       `json:"window"`
-	Windows       []budgets.WindowSpec `json:"windows,omitempty"`
-	Partition     string               `json:"partition,omitempty"`
-	OverrideGroup string               `json:"override_group,omitempty"`
-	Precedence    int                  `json:"precedence,omitempty"`
-	Draft         bool                 `json:"draft,omitempty"`
-	// IncludeToolCalls is set on a cost budget that also counts tool calls.
-	IncludeToolCalls  bool `json:"include_tool_calls,omitempty"`
-	IncludeAgentCalls bool `json:"include_agent_calls,omitempty"`
-	IncludeSkillCalls bool `json:"include_skill_calls,omitempty"`
-}
-
-// BudgetPreviewSkipped is a matched budget that does not count this plane.
-type BudgetPreviewSkipped struct {
-	ID     string `json:"id"`
-	Reason string `json:"reason"`
-}
-
-// BudgetPreviewDraft reports the draft's validation.
-type BudgetPreviewDraft struct {
-	Valid bool   `json:"valid"`
-	Field string `json:"field,omitempty"`
-	Error string `json:"error,omitempty"`
-}
-
-// BudgetPreview is the dry-run answer.
-type BudgetPreview struct {
-	Hypothetical bool                   `json:"hypothetical"`
-	Plane        string                 `json:"plane"`
-	AccessPoint  string                 `json:"access_point,omitempty"`
-	Project      string                 `json:"project,omitempty"`
-	Draws        []BudgetPreviewDraw    `json:"draws"`
-	Skipped      []BudgetPreviewSkipped `json:"skipped"`
-	Draft        *BudgetPreviewDraft    `json:"draft,omitempty"`
-	Notes        []string               `json:"notes"`
-}
-
-func previewDraw(m budgets.Match, draft bool) BudgetPreviewDraw {
-	b := m.Budget
-	ew := b.EffectiveWindows()[0]
-	return BudgetPreviewDraw{
-		ID:                b.ID,
-		DisplayName:       b.DisplayName,
-		Parent:            b.Parent,
-		Direct:            m.Direct,
-		Reasons:           m.Reasons,
-		ViaChild:          m.ViaChild,
-		Unit:              b.EffectiveUnit(),
-		Currency:          b.EffectiveCurrency(),
-		Limit:             ew.Limit.Amount,
-		Window:            ew.Window,
-		Windows:           b.Windows,
-		Partition:         b.Partition,
-		OverrideGroup:     b.OverrideGroup,
-		Precedence:        b.Precedence,
-		Draft:             draft,
-		IncludeToolCalls:  b.IncludeToolCalls,
-		IncludeAgentCalls: b.IncludeAgentCalls,
-		IncludeSkillCalls: b.IncludeSkillCalls,
+func parseBudgetStatusModelQuery(w http.ResponseWriter, r *http.Request) (string, bool) {
+	model := strings.TrimSpace(r.URL.Query().Get("model"))
+	if model == "" {
+		return "", true
 	}
+	if len(model) > 256 || !utf8.ValidString(model) {
+		Error(w, r, http.StatusBadRequest, "INVALID_SPEC", "model filter is invalid")
+		return "", false
+	}
+	for _, ch := range model {
+		if ch < 0x20 || ch == 0x7f {
+			Error(w, r, http.StatusBadRequest, "INVALID_SPEC", "model filter is invalid")
+			return "", false
+		}
+	}
+	return model, true
 }
 
-func (h *ConnectedHandler) budgetPreview(w http.ResponseWriter, r *http.Request) {
-	if !h.requireBudgetAdministrator(w, r) {
-		return
-	}
-	tenant, ok := h.tenant(w, r)
-	if !ok {
-		return
-	}
-	raw, err := io.ReadAll(io.LimitReader(r.Body, budgetMaxBody+1))
-	if err != nil || len(raw) > budgetMaxBody {
-		Error(w, r, http.StatusBadRequest, "INVALID_SPEC", "bounded JSON required")
-		return
-	}
-	var req BudgetPreviewRequest
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err = dec.Decode(&req); err != nil {
-		Error(w, r, http.StatusBadRequest, "INVALID_SPEC", "invalid preview request: "+err.Error())
-		return
-	}
-	plane := req.Plane
-	switch plane {
-	case "":
-		plane = "llmplex"
-	case "llmplex", "mcplex", "a2aplex", "skillsplex":
-	default:
-		Error(w, r, http.StatusBadRequest, "INVALID_SPEC", "plane must be llmplex, mcplex, a2aplex or skillsplex")
-		return
-	}
+func (h *ConnectedHandler) loadBudgetForStatus(w http.ResponseWriter, r *http.Request, tenant, id string) (*budgets.Tree, budgets.Budget, bool) {
 	all, err := LoadBudgets(r.Context(), h.Store, tenant)
-	if err != nil && !errors.Is(err, errBudgetInvalid) {
-		budgetStoreError(w, r, err)
-		return
+	var tree *budgets.Tree
+	if err == nil {
+		tree, err = budgets.NewTree(all)
 	}
 	if err != nil {
-		Error(w, r, http.StatusConflict, "BUDGETS_INVALID", err.Error())
-		return
+		Error(w, r, http.StatusServiceUnavailable, "BUDGETS_UNAVAILABLE", "budgets are unavailable")
+		return nil, budgets.Budget{}, false
 	}
-	out := BudgetPreview{Hypothetical: true, Plane: plane, Draws: []BudgetPreviewDraw{}, Skipped: []BudgetPreviewSkipped{}, Notes: []string{"The subject is hypothetical; nothing in it is verified. A real request uses the facts of its verified token."}}
-	if req.Draft != nil {
-		d := &BudgetPreviewDraft{}
-		out.Draft = d
-		spec, _ := json.Marshal(req.Draft)
-		if _, verr := h.validateBudget(r.Context(), tenant, req.Draft.ID, spec); verr != nil {
-			d.Error = verr.Error()
-			var fe *budgets.FieldError
-			if errors.As(verr, &fe) {
-				d.Field = fe.Field
-			} else if f, ok := specErrorField(verr); ok {
-				d.Field = f
-			}
-		} else {
-			d.Valid = true
-			next := []budgets.Budget{*req.Draft}
-			for _, o := range all {
-				if o.ID != req.Draft.ID {
-					next = append(next, o)
-				}
-			}
-			all = next
-		}
+	b, found := tree.Get(id)
+	if !found {
+		Error(w, r, http.StatusNotFound, "NOT_FOUND", "budget not found")
+		return nil, budgets.Budget{}, false
 	}
-	tree, err := budgets.NewTree(all)
+	return tree, b, true
+}
+
+func (h *ConnectedHandler) verifyBudgetStatusMember(w http.ResponseWriter, r *http.Request, tenant string, tree *budgets.Tree, id string, identity *models.WIFIdentity) bool {
+	facts, err := h.callerFacts(r.Context(), tenant, identity)
 	if err != nil {
-		Error(w, r, http.StatusConflict, "BUDGETS_INVALID", err.Error())
-		return
+		Error(w, r, http.StatusServiceUnavailable, "BUDGETS_UNAVAILABLE", "budgets are unavailable")
+		return false
 	}
-	facts := budgets.Facts{Groups: req.Subject.Groups, ActorGroups: req.Subject.ActorGroups, PrincipalID: req.Subject.Principal, ClientID: req.Subject.Client, Provider: req.Provider, Model: req.Model}
-	if req.Subject.Agent != "" {
-		facts.AgentIDs = []string{req.Subject.Agent}
-	}
-	if req.AccessPoint != "" {
-		_, ap, lerr := h.loadAccessPointRecord(r.Context(), tenant, req.AccessPoint)
-		if lerr != nil && !errors.Is(lerr, errAccessPointRecordInvalid) {
-			if errors.Is(lerr, resources.ErrNotFound) {
-				Error(w, r, http.StatusNotFound, "NOT_FOUND", "access point not found")
-			} else {
-				Error(w, r, http.StatusServiceUnavailable, "ACCESS_POINT_UNAVAILABLE", "access point configuration is unavailable")
-			}
-			return
+	for _, f := range facts {
+		if tree.DirectMember(id, f) {
+			return true
 		}
-		facts.AccessPointID, facts.Project = req.AccessPoint, ap.Project
-		out.AccessPoint, out.Project = req.AccessPoint, ap.Project
 	}
-	resolved, skipped, rerr := tree.ResolveStrictForPlane(facts, plane, false)
-	if rerr != nil {
-		Error(w, r, http.StatusConflict, "BUDGETS_AMBIGUOUS", rerr.Error())
-		return
-	}
-	for _, m := range skipped {
-		reason := m.Budget.NotApplied(plane)
-		if reason == "" {
-			reason = "not applicable to plane " + plane
+	// The same answer as a missing budget: non-members learn nothing.
+	Error(w, r, http.StatusNotFound, "NOT_FOUND", "budget not found")
+	return false
+}
+
+func resolveBudgetStatusScopeKey(w http.ResponseWriter, r *http.Request, b budgets.Budget, identity *models.WIFIdentity, requestedScope string) (string, bool) {
+	if !b.IsPartitioned() {
+		if requestedScope != "" {
+			Error(w, r, http.StatusBadRequest, "INVALID_SPEC", fmt.Sprintf("budget %q is not partitioned", b.ID))
+			return "", false
 		}
-		out.Skipped = append(out.Skipped, BudgetPreviewSkipped{ID: m.ID, Reason: reason})
+		return "", true
 	}
-	totalWindowDraws := 0
-	for _, m := range resolved {
-		isDraft := req.Draft != nil && out.Draft != nil && out.Draft.Valid && m.ID == req.Draft.ID
-		totalWindowDraws += len(m.Budget.EffectiveWindows())
-		out.Draws = append(out.Draws, previewDraw(m, isDraft))
+	if requestedScope != "" {
+		scopeKey, err := normalizeBudgetScopeKey(b, requestedScope)
+		if err != nil {
+			Error(w, r, http.StatusBadRequest, "INVALID_SPEC", err.Error())
+			return "", false
+		}
+		return scopeKey, true
 	}
-	if totalWindowDraws > quotaplex.MaxDrawsPerDemand {
-		out.Notes = append(out.Notes, fmt.Sprintf("a real request would be refused: it draws from more than %d budget windows", quotaplex.MaxDrawsPerDemand))
+	if identity == nil {
+		Error(w, r, http.StatusBadRequest, "PARTITION_SCOPE_REQUIRED", fmt.Sprintf("budget %q is partitioned %s; pass ?scope_key=<subject> to inspect one partition's counters", b.ID, b.EffectivePartition()))
+		return "", false
 	}
-	JSON(w, http.StatusOK, out)
+	callerF := budgets.Facts{PrincipalID: identity.PrincipalID}
+	if identity.ActorID != "" {
+		callerF.AgentIDs = []string{identity.ActorID}
+	} else if !identity.IsWorkforce {
+		callerF.AgentIDs = []string{identity.PrincipalID}
+	}
+	scopeKey, err := budgetPartitionScopeKey(b, callerF)
+	if err != nil {
+		Error(w, r, http.StatusBadRequest, "PARTITION_SCOPE_REQUIRED", err.Error())
+		return "", false
+	}
+	return scopeKey, true
 }
 
 // errBudgetsNeedQuota is returned when a budget would be saved without an

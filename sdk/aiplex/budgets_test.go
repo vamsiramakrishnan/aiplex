@@ -113,3 +113,122 @@ func TestBudgetStatusWithScopeAndEnterpriseFields(t *testing.T) {
 		t.Fatalf("unexpected PreviewBudgets: body=%s prev=%+v", previewBody, prev)
 	}
 }
+
+func TestPreviewBudgetsCustomWindowsAndOverrideDiagnosticsRoundTrip(t *testing.T) {
+	var seenPut, seenPreview map[string]any
+	start := "2026-03-10T06:00:00Z"
+	end := "2026-03-24T06:00:00Z"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPut && r.URL.Path == "/api/v1/budgets/custom-1p":
+			_ = json.NewDecoder(r.Body).Decode(&seenPut)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"tenant_id": "t",
+				"kind":      "budget",
+				"id":        "custom-1p",
+				"revision":  1,
+				"spec": map[string]any{
+					"id": "custom-1p",
+					"limit": map[string]any{
+						"unit": "cost", "currency": "USD", "amount": "50.00",
+					},
+					"window": map[string]any{
+						"kind": "tumbling", "hours": 336, "anchor": start,
+					},
+					"members": map[string]any{
+						"principals":     []string{"alice"},
+						"surfaces":       []string{"vertex-shared"},
+						"model_prefixes": []string{"gemini-"},
+					},
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/budgets/preview":
+			_ = json.NewDecoder(r.Body).Decode(&seenPreview)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"hypothetical": true,
+				"plane":        "llmplex",
+				"surface":      "vertex-shared",
+				"draws": []any{map[string]any{
+					"id":             "custom-1p",
+					"direct":         true,
+					"unit":           "cost",
+					"currency":       "USD",
+					"limit":          "50.00",
+					"window":         map[string]any{"kind": "tumbling", "hours": 336, "anchor": start},
+					"window_start":   start,
+					"window_end":     end,
+					"partition":      "per_principal",
+					"override_group": "dev-tiers",
+					"counter_scope":  "budget",
+					"precedence":     50,
+					"resolved_windows": []any{map[string]any{
+						"window_id":    "w14d",
+						"window_start": start,
+						"window_end":   end,
+						"unit":         "cost",
+						"currency":     "USD",
+						"limit":        "50.00",
+					}},
+				}},
+				"skipped": []any{},
+				"superseded": []any{map[string]any{
+					"id":                "base-1p",
+					"override_group":    "dev-tiers",
+					"precedence":        10,
+					"winner_id":         "custom-1p",
+					"winner_precedence": 50,
+					"reasons":           []string{"surface:vertex-shared", "model_prefix:gemini-"},
+				}},
+				"override_groups": []any{map[string]any{
+					"override_group":    "dev-tiers",
+					"winner_id":         "custom-1p",
+					"winner_precedence": 50,
+				}},
+				"conflicts": []any{map[string]any{
+					"override_group": "conflict-grp",
+					"precedence":     40,
+					"budget_ids":     []string{"tie-a", "tie-b"},
+					"message":        `ambiguous override_group "conflict-grp": equal precedence 40`,
+				}},
+				"notes": []string{`a real request would be refused with 409 QUOTA_BUDGET_AMBIGUOUS: ambiguous override_group "conflict-grp": equal precedence 40`},
+			})
+		}
+	}))
+	defer server.Close()
+
+	c := aiplex.NewClient(server.URL)
+	rec, err := c.PutBudget(context.Background(), budgets.Budget{
+		ID:     "custom-1p",
+		Limit:  budgets.Limit{Unit: budgets.UnitCost, Currency: "USD", Amount: "50.00"},
+		Window: budgets.Window{Kind: budgets.WindowTumbling, Hours: 336, Anchor: start},
+		Members: budgets.Members{
+			Principals:    []string{"alice"},
+			Surfaces:      []string{"vertex-shared"},
+			ModelPrefixes: []string{"gemini-"},
+		},
+	}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Spec.Window.Anchor != start || len(rec.Spec.Members.Surfaces) != 1 || rec.Spec.Members.ModelPrefixes[0] != "gemini-" || seenPut == nil {
+		t.Fatalf("unexpected PutBudget round-trip: rec=%+v seen=%+v", rec, seenPut)
+	}
+
+	prev, err := c.PreviewBudgets(context.Background(), aiplex.BudgetPreviewRequest{
+		Surface: "vertex-shared",
+		Model:   "gemini-2.5-pro",
+		Subject: aiplex.BudgetPreviewSubject{Principal: "alice"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if seenPreview["surface"] != "vertex-shared" || prev.Surface != "vertex-shared" {
+		t.Fatalf("surface round-trip failed: req=%+v resp=%+v", seenPreview, prev)
+	}
+	if len(prev.Draws) != 1 || prev.Draws[0].CounterScope != "budget" || prev.Draws[0].WindowStart == nil || prev.Draws[0].WindowEnd == nil || len(prev.Draws[0].ResolvedWindows) != 1 || prev.Draws[0].ResolvedWindows[0].WindowID != "w14d" {
+		t.Fatalf("unexpected preview draw round-trip: %+v", prev.Draws)
+	}
+	if len(prev.Superseded) != 1 || prev.Superseded[0].WinnerID != "custom-1p" || len(prev.OverrideGroups) != 1 || len(prev.Conflicts) != 1 || prev.Conflicts[0].OverrideGroup != "conflict-grp" {
+		t.Fatalf("unexpected override diagnostics round-trip: %+v", prev)
+	}
+}

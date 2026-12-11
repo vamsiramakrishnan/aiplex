@@ -264,6 +264,9 @@ func budgetFactsWithModel(principal quotaplex.Subject, actor *quotaplex.Subject,
 		Provider:      target.Provider,
 		Model:         model,
 	}
+	if target.Plane == budgets.PlaneModels && target.ResourceID != "" {
+		f.SurfaceID = target.ResourceID
+	}
 	if actor != nil {
 		f.AgentIDs = append(f.AgentIDs, actor.ID)
 		if len(actor.Membership.Groups) > 0 {
