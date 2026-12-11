@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
+	"reflect"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -265,5 +267,216 @@ func TestSQLiteLegacyTemplatePricingFlagged(t *testing.T) {
 	}
 	if listed[0].PricingStatus != models.PricingStatusLegacyUnsourced || listed[0].Pricing == nil || listed[0].Pricing.Status != models.PricingStatusLegacyUnsourced {
 		t.Fatalf("ListTemplates did not flag legacy_unsourced: status=%q pricing=%+v", listed[0].PricingStatus, listed[0].Pricing)
+	}
+}
+
+func TestSQLiteFinOpsFiltersAndTriggerProjectionSync(t *testing.T) {
+	ctx := context.Background()
+	store := contractStore(t)
+	ledger := store.UsageLedger(24 * time.Hour)
+	memory := usageledger.NewMemoryStore(usageledger.WithRetention(24 * time.Hour))
+	now := time.Now().UTC().Add(-time.Minute)
+
+	r1 := contractUsage("fin-1", now)
+	r1.BillingTier = usageledger.BillingTier1PPAYG
+	r1.WorkflowLoop = usageledger.WorkflowLoopInner
+	r1.ActorOrigin = usageledger.ActorOriginHuman
+	r1.GrossCostUSD = "0.500000"
+	r1.NetCostUSD = "0.400000"
+	r1.DiscountID = "ent-20"
+	r1.DiscountPct = "20"
+	r1.Productivity = &usageledger.ProductivityMetrics{
+		ToolCallsAccepted: usageledger.Int64(4),
+		ToolCallsRejected: usageledger.Int64(1),
+		PRCorrelationID:   "org/repo#12",
+		PRState:           usageledger.PRStateMerged,
+	}
+
+	r2 := contractUsage("fin-2", now.Add(time.Second))
+	r2.BillingTier = usageledger.BillingTierIncludedPool
+	r2.WorkflowLoop = usageledger.WorkflowLoopOuter
+	r2.ActorOrigin = usageledger.ActorOriginAgent
+
+	rLegacy := contractUsage("fin-legacy", now.Add(2*time.Second)) // empty FinOps dims
+
+	rExplicitUnk := contractUsage("fin-unk", now.Add(3*time.Second))
+	rExplicitUnk.BillingTier = usageledger.BillingTierUnknown
+	rExplicitUnk.WorkflowLoop = usageledger.WorkflowLoopUnknown
+	rExplicitUnk.ActorOrigin = usageledger.ActorOriginUnknown
+
+	for _, r := range []usageledger.Record{r1, r2, rLegacy, rExplicitUnk} {
+		if err := ledger.Append(ctx, r); err != nil {
+			t.Fatalf("sql append %s: %v", r.ID, err)
+		}
+		if err := memory.Append(ctx, r); err != nil {
+			t.Fatalf("mem append %s: %v", r.ID, err)
+		}
+	}
+
+	filters := []usageledger.Filter{
+		{},
+		{BillingTier: usageledger.BillingTier1PPAYG},
+		{BillingTier: usageledger.BillingTierUnknown},
+		{WorkflowLoop: usageledger.WorkflowLoopOuter},
+		{WorkflowLoop: usageledger.WorkflowLoopUnknown},
+		{ActorOrigin: usageledger.ActorOriginAgent},
+		{ActorOrigin: usageledger.ActorOriginUnknown},
+		{BillingTier: usageledger.BillingTier1PPAYG, WorkflowLoop: usageledger.WorkflowLoopInner, ActorOrigin: usageledger.ActorOriginHuman},
+	}
+	for _, f := range filters {
+		sqlPage, err := ledger.List(ctx, "acme", usageledger.Query{Filter: f, Limit: 100})
+		if err != nil {
+			t.Fatalf("sql list %+v: %v", f, err)
+		}
+		memPage, err := memory.List(ctx, "acme", usageledger.Query{Filter: f, Limit: 100})
+		if err != nil {
+			t.Fatalf("mem list %+v: %v", f, err)
+		}
+		var gotIDs, wantIDs []string
+		for _, r := range sqlPage.Records {
+			gotIDs = append(gotIDs, r.ID)
+		}
+		for _, r := range memPage.Records {
+			wantIDs = append(wantIDs, r.ID)
+		}
+		if !reflect.DeepEqual(gotIDs, wantIDs) {
+			t.Fatalf("filter %+v parity mismatch: sql=%v mem=%v", f, gotIDs, wantIDs)
+		}
+	}
+
+	// Verify UPDATE OF record_json trigger keeps billing_tier, workflow_loop, actor_origin columns synced.
+	updated := rLegacy
+	updated.BillingTier = usageledger.BillingTier3PPAYG
+	updated.WorkflowLoop = usageledger.WorkflowLoopOuter
+	updated.ActorOrigin = usageledger.ActorOriginAgent
+	raw, _ := json.Marshal(updated)
+	if _, err := store.db.ExecContext(ctx, `UPDATE usage_ledger_records SET record_json = ? WHERE tenant_id = ? AND id = ?`, string(raw), "acme", updated.ID); err != nil {
+		t.Fatalf("update record_json: %v", err)
+	}
+	afterPage, err := ledger.List(ctx, "acme", usageledger.Query{Filter: usageledger.Filter{BillingTier: usageledger.BillingTier3PPAYG, WorkflowLoop: usageledger.WorkflowLoopOuter, ActorOrigin: usageledger.ActorOriginAgent}})
+	if err != nil || len(afterPage.Records) != 1 || afterPage.Records[0].ID != updated.ID {
+		t.Fatalf("update trigger failed to project FinOps dimensions: %+v err=%v", afterPage, err)
+	}
+
+	// Verify Summarize over SQLite aggregates Gross/Net cost and Productivity.
+	sum, err := usageledger.Summarize(ctx, ledger, "acme", usageledger.SummaryQuery{
+		Filter: usageledger.Filter{BillingTier: usageledger.BillingTier1PPAYG},
+	})
+	if err != nil || len(sum.Groups) != 1 {
+		t.Fatalf("summarize over sqlite: %+v err=%v", sum, err)
+	}
+	g := sum.Groups[0]
+	if g.GrossCostUSD != "0.500000" || g.NetCostUSD != "0.400000" || g.Productivity == nil || g.Productivity.ToolCallsAccepted != 4 || g.Productivity.PRCorrelatedEvents != 1 {
+		t.Fatalf("sqlite summary group mismatch: %+v", g)
+	}
+}
+
+func TestSQLiteResourcesPutBatch1000AndMixedConflicts(t *testing.T) {
+	ctx := context.Background()
+	store := contractStore(t)
+	res := store.ModuleResources()
+	bp, ok := res.(resources.BatchPutter)
+	if !ok {
+		t.Fatal("sqlstore.ModuleResources() does not implement resources.BatchPutter")
+	}
+
+	// Empty batch and canceled context.
+	if empty, err := bp.PutBatch(ctx, nil); err != nil || len(empty) != 0 {
+		t.Fatalf("empty PutBatch = (%+v, %v)", empty, err)
+	}
+	cctx, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := bp.PutBatch(cctx, []resources.BatchPutItem{{
+		Record: resources.Record{TenantID: "acme", Kind: usageledger.KindLicensedSeat, ID: "s0", Spec: json.RawMessage(`{}`)},
+	}}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+
+	// Seed conflict and tombstone fixtures.
+	seeded, err := res.Put(ctx, resources.Record{TenantID: "acme", Kind: usageledger.KindLicensedSeat, ID: "existing", Spec: json.RawMessage(`{"v":1}`)}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deleted, err := res.Put(ctx, resources.Record{TenantID: "acme", Kind: usageledger.KindLicensedSeat, ID: "deleted", Spec: json.RawMessage(`{"v":1}`)}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := res.Delete(ctx, "acme", usageledger.KindLicensedSeat, "deleted", deleted.Revision); err != nil {
+		t.Fatal(err)
+	}
+
+	// Build 1,050 items spanning multiple chunks with mixed CAS conflicts, invalid JSON, and tombstone cases.
+	items := make([]resources.BatchPutItem, 0, 1055)
+	for i := 0; i < 1050; i++ {
+		items = append(items, resources.BatchPutItem{
+			Record: resources.Record{
+				TenantID: "acme",
+				Kind:     usageledger.KindLicensedSeat,
+				ID:       fmt.Sprintf("seat-%04d", i),
+				Spec:     json.RawMessage(fmt.Sprintf(`{"n":%d}`, i)),
+			},
+			Expected: 0,
+		})
+	}
+	// Inject a conflict in chunk 1 (index 300 duplicates seat-0001 with expected=0 -> ErrConflict),
+	// invalid spec at index 301, valid update of existing at 1050, stale update of existing at 1051,
+	// stale update of tombstone at 1052, valid recreate of tombstone at 1053.
+	items[300] = resources.BatchPutItem{
+		Record:   resources.Record{TenantID: "acme", Kind: usageledger.KindLicensedSeat, ID: "seat-0001", Spec: json.RawMessage(`{"n":999}`)},
+		Expected: 0,
+	}
+	items[301] = resources.BatchPutItem{
+		Record:   resources.Record{TenantID: "acme", Kind: usageledger.KindLicensedSeat, ID: "bad-json", Spec: json.RawMessage(`{broken`)},
+		Expected: 0,
+	}
+	items = append(items,
+		resources.BatchPutItem{
+			Record:   resources.Record{TenantID: "acme", Kind: usageledger.KindLicensedSeat, ID: "existing", Spec: json.RawMessage(`{"v":2}`)},
+			Expected: seeded.Revision,
+		},
+		resources.BatchPutItem{
+			Record:   resources.Record{TenantID: "acme", Kind: usageledger.KindLicensedSeat, ID: "existing", Spec: json.RawMessage(`{"v":3}`)},
+			Expected: seeded.Revision, // stale!
+		},
+		resources.BatchPutItem{
+			Record:   resources.Record{TenantID: "acme", Kind: usageledger.KindLicensedSeat, ID: "deleted", Spec: json.RawMessage(`{"v":2}`)},
+			Expected: deleted.Revision, // stale tombstone!
+		},
+		resources.BatchPutItem{
+			Record:   resources.Record{TenantID: "acme", Kind: usageledger.KindLicensedSeat, ID: "deleted", Spec: json.RawMessage(`{"v":2}`)},
+			Expected: 0, // recreate!
+		},
+	)
+
+	results, err := bp.PutBatch(ctx, items)
+	if err != nil {
+		t.Fatalf("PutBatch failed: %v", err)
+	}
+	if len(results) != len(items) {
+		t.Fatalf("results len = %d, want %d", len(results), len(items))
+	}
+	if !errors.Is(results[300].Err, resources.ErrConflict) {
+		t.Fatalf("index 300 expected ErrConflict, got %v", results[300].Err)
+	}
+	if results[301].Err == nil || errors.Is(results[301].Err, resources.ErrConflict) {
+		t.Fatalf("index 301 expected validation error, got %v", results[301].Err)
+	}
+	if results[1050].Err != nil || results[1050].Record.Revision != 2 {
+		t.Fatalf("index 1050 update failed: %+v", results[1050])
+	}
+	if !errors.Is(results[1051].Err, resources.ErrConflict) {
+		t.Fatalf("index 1051 expected ErrConflict, got %v", results[1051].Err)
+	}
+	if !errors.Is(results[1052].Err, resources.ErrConflict) {
+		t.Fatalf("index 1052 expected ErrConflict against tombstone, got %v", results[1052].Err)
+	}
+	if results[1053].Err != nil || results[1053].Record.Revision <= deleted.Revision {
+		t.Fatalf("index 1053 recreate failed: %+v", results[1053])
+	}
+
+	// Verify valid items in the same chunk as 300/301 committed cleanly (1048 seats + existing + deleted = 1050).
+	listed, err := res.List(ctx, "acme", usageledger.KindLicensedSeat)
+	if err != nil || len(listed) != 1050 {
+		t.Fatalf("listed count = %d, err = %v (want 1050)", len(listed), err)
 	}
 }

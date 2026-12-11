@@ -4,6 +4,33 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-11
+
+### Added
+
+- **Budget metering basis & bulk adjustments (`pkg/budgets`, `pkg/quotaplex`, `internal/api`)**: Added `metering_basis` (`"net"` default when active contract discounts apply vs `"gross"` pre-discount list price, failing closed on unknown prices unless `on_unknown_cost: "allow_and_flag"`) for `cost` budgets, and idempotent bulk adjustments (`POST /api/v1/budgets/{id}/adjustments:bulk`) supporting `dry_run`, up to 20,000 items (`16 MiB` request limit), SHA-256 request-conflict checks, targeted `AdjustmentCache` invalidation, and persisted run summaries capped at 2,000 rows (`512 KiB`) with `results_truncated` metadata on large replays.
+- **Self-service developer `/me` endpoints, HTTP 429 top-up deep-links & approver queue (`internal/api`, `pkg/budgets`, `pkg/tenants`, `pkg/egresscallout/extproc`)**: Added `/api/v1/me/budgets`, `/api/v1/me/usage`, and `/api/v1/me/top-up-requests` (`GET`/`POST`), plus `/api/v1/top-up-requests`, `/api/v1/top-up-requests/{id}`, and two-phase CAS Ed25519-receipted `/api/v1/top-up-requests/{id}/decide` blocking self-approval and delegated/agent deciders. Added tenant `self_service_topup_url` and `AIPLEX_SELF_SERVICE_TOPUP_URL` deep-links emitted on direct `QUOTA_BUDGET_EXHAUSTED` HTTP 429 responses (`X-Aiplex-Budget-ID`, `X-Aiplex-Top-Up-URL`, `Link: <url>; rel="quota-topup"`, protocol payloads, and Envoy `ext_proc`).
+- **FinOps attribution, contract discounts, productivity telemetry & exports (`pkg/usageledger`, `pkg/pricecatalog`, `pkg/otlpingest`, `internal/apiserver`)**: Added `billing_tier` (`included_pool|1p_payg|3p_payg|unknown`), `workflow_loop` (`inner_loop|outer_loop|unknown`), and verified-identity `actor_origin` (`human|agent|unknown`) columns and SQLite/PostgreSQL migrations (`00004_finops_dimensions.sql`); effective-dated `contract-discount` rules (`/api/v1/usage/discounts`) with dual `gross_cost_usd`/`net_cost_usd` tracking; read-only HMAC-pseudonymized `finops_viewer` role; `POST /api/v1/usage/productivity` and allowlisted OTLP productivity metrics (`aiplex.tool.accepted`, `aiplex.tool.modified`, `aiplex.tool.rejected`, `aiplex.pr.correlated`); `GET /api/v1/usage/export` (CSV/JSONL with formula-injection neutralization and `licensed-seat` zero-usage seats under `/api/v1/usage/licensed-seats`); and a non-blocking metadata-only BigQuery REST v2 `insertAll` tee sink (`AIPLEX_BIGQUERY_*`).
+- **Dynamic model discovery, capabilities, prompt-cache injection & MDM tier pinning (`internal/api`, `pkg/modelapi`, `pkg/mdm`)**: Added live `AccessPolicy` filtering and capability metadata (`input_token_limit`/`inputTokenLimit`, `output_token_limit`/`outputTokenLimit`, `thinking_supported`/`thinking`, `default_tier`/`defaultTier`) across `/ap/{id}/v1/models` and `/ap/{id}/v1beta/models` (preserving `nil` unknown vs `0`), opt-in `prompt_cache_injection: auto|off` (up to 4 Anthropic `cache_control: {"type":"ephemeral"}` breakpoints preserving caller markers) on `anthropic-messages` and `vertex-anthropic` surfaces, and MDM `model_tiers.flash_lite` projection to `models.tiers.flashLite`.
+- **CLI & MCP surfaces (`cmd/aiplex-cli`, `internal/mcpserve`)**: Added `aiplex me` (`budgets`, `usage`, `top-up-request`, `top-up-requests`), `aiplex top-ups` (`list`, `approve`, `reject`), `aiplex budgets bulk-adjust`, `aiplex usage export`, `aiplex usage discounts`, and `aiplex usage licensed-seats`, plus new capability, FinOps, `--metering-basis`, `--prompt-cache-injection`, and `--flash-lite-model` flags. Expanded `aiplex mcp serve` from 31 to 34 read-only tools with `my_budgets`, `my_usage`, and `list_top_up_requests`.
+
+### Changed
+
+- Updated `docs/budgets.md`, `docs/usage-ledger.md`, `docs/google-agent-governance.md`, `docs/model-surfaces.md`, `docs/project-status.md`, and `AGENTS.md` to document the v0.6.0 enterprise governance, FinOps, self-service quota, and dynamic discovery interfaces alongside hermetic vs live verification boundaries, and added the `tools/qualify_enterprise_agy.sh` + `tests/e2e/enterprise_qualification_test.go` qualification suite (`--hermetic` default plus opt-in `--live` probes).
+
+### Fixed
+
+- **16 MiB bulk router cap & `putResource` 413 mapping (`internal/apiserver`, `internal/api`)**: Allowed `POST /api/v1/budgets/{id}/adjustments:bulk` and bulk `PUT /api/v1/usage/licensed-seats` up to `16 MiB` in `mountServerMiddleware` while keeping the `1 MiB` control limit elsewhere (including single-seat `/usage/licensed-seats/{id}`), and mapped `*http.MaxBytesError` in `putResource` to `413 REQUEST_TOO_LARGE`.
+- **Native 401 `WWW-Authenticate` preservation (`internal/api`)**: Preserved pre-set `WWW-Authenticate` challenge headers (such as RFC 6750 `delegated_oauth_required`) in `writeNativeError` instead of overwriting them with plain `"Bearer"`.
+- **Top-up atomicity, rollback & rolling window handling (`internal/api`)**: Validated approved top-up amount precision before claiming decisions, moved receipt/audit persistence and failure rollback around decision/adjustment finalization, propagated `409 QUOTA_BUDGET_AMBIGUOUS` in `/api/v1/me/budgets`, and resolved rolling-duration windows for expiring `/me` top-ups.
+- **Bulk adjustment canonical hashing & cache invalidation (`internal/api`)**: Normalized UTC `expires_at`, cleared `expires_in_seconds` when `expires_at` is set, and trimmed item strings in `canonicalBulkRequestHash`; removed `AdjustmentCache` `localBumps` suppression so external writes remain visible.
+- **Egress metadata continuity, FinOps unknown-record honesty & CLI/SDK filter fixes (`pkg/egresscallout`, `pkg/usageledger`, `pkg/quotaplex`, `internal/api`, `sdk/aiplex`, `cmd/aiplex-cli`, `console`)**: Preserved verified `ActorID`/`ClientID`/`Tags`/`APLabels` and contract-discount pricing across egress `Evaluate -> Settle`, counted BigQuery `insertAll` JSON decode failures, fixed `UsageExportOptions.Group` / `aiplex usage export --group` string filtering, exposed budget completeness and unknown contracted USD record counts across CLI and Console (`/me`, `/overview`), and added pre-benchmark `runtime.GC()` with `AIPLEX_STRICT_SCALE_SLA=1` strict `<5ms` p99 gating.
+
+### Verified (Hermetic vs Live Boundaries)
+
+- **Hermetic-verified**: Go unit and `-race` tests across SQLite, tmpfs PostgreSQL, and in-memory stores plus loopback HTTP/gRPC mocks and `tools/qualify_enterprise_agy.sh` (`TestQuotaPlexScale4kConcurrentPrincipalsSub5msP99` + `TestEnterpriseQualification*` in `tests/e2e/enterprise_qualification_test.go`) covering budget `metering_basis`, 4,000-principal `<5ms` p99 QuotaPlex admission/settlement benchmarks, 20,000-row idempotent bulk adjustments, delegated OAuth session isolation/refresh, BAIC pool-to-Vertex spillover with contract discounts, two-phase CAS Ed25519-receipted top-ups, FinOps attribution/discounts/masking/CSV export/BigQuery tee sink, dynamic `AccessPolicy` model filtering, Anthropic prompt-cache breakpoint injection, and Envoy `ext_proc` 6-wire streaming + 429 deep-links.
+- **Not live-cloud-qualified**: `tools/qualify_enterprise_agy.sh --live` and direct live Google Cloud Vertex AI, Business AI Code, BigQuery streaming `insertAll`, live Cloud Identity directory APIs, and production Envoy forward proxy clusters have not been executed against live cloud accounts in this environment.
+
 ## [0.5.0] - 2026-12-11
 
 ### Added
@@ -402,7 +429,8 @@ An existing deployment needs steps before the Helm upgrade: the secret, Firestor
 - The API reference states the role each route needs and the code it returns, corrected from a running API: 43 read routes were documented as open to any verified identity and are operator-only, and the 403 code is `ROLE_REQUIRED`. `tools/apidoc-authz-check.py` repeats the check.
 - `docs/naming.md` defines the vocabulary (plex, caller, surface, wire, connection) and `docs/project-status.md` holds the inventory of what is implemented and validated; the README carries the summary.
 
-[Unreleased]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.3.0...v0.3.1

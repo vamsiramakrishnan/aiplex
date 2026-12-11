@@ -613,6 +613,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/budgets/{id}/adjustments:bulk": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Validate or apply up to 20,000 idempotent per-principal budget adjustments for a budget. */
+        post: operations["bulkBudgetAdjustments"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/budgets/{id}/status": {
         parameters: {
             query?: never;
@@ -1282,6 +1299,58 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/me/budgets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description List effective direct budgets, current window headroom, and active top-ups for the verified caller principal. */
+        get: operations["getMyBudgets"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/me/top-up-requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description List self-service top-up requests submitted by the verified caller principal. */
+        get: operations["listMyTopUpRequests"];
+        put?: never;
+        /** @description Submit a self-service budget top-up request for the current window of a per_principal budget. */
+        post: operations["createMyTopUpRequest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/me/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Summarize usage strictly scoped to the verified caller principal by model, billing tier, workflow loop, and time window. */
+        get: operations["getMyUsage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/memory/namespaces": {
         parameters: {
             query?: never;
@@ -1895,6 +1964,147 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/top-up-requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description List top-up requests visible to the caller as an operator, eligible approver, or requester. */
+        get: operations["listTopUpRequests"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/top-up-requests/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Retrieve a visible top-up request; invisible requests return 404 NOT_FOUND. */
+        get: operations["getTopUpRequest"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/top-up-requests/{id}/decide": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Approve or reject a pending top-up request, atomically granting a window-expiring top-up adjustment on approval while blocking self-approval. */
+        post: operations["decideTopUpRequest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/usage/discounts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description List effective-dated tenant contract discounts (requires admin, deployer, or finops_viewer role). */
+        get: operations["listContractDiscounts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/usage/discounts/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Retrieve one tenant contract discount with its revision ETag. */
+        get: operations["getContractDiscount"];
+        /** @description Create or replace an effective-dated contract discount with If-Match CAS. */
+        put: operations["putContractDiscount"];
+        post?: never;
+        /** @description Delete a contract discount with required positive If-Match CAS revision. */
+        delete: operations["deleteContractDiscount"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/usage/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Export usage records or grouped summaries as CSV or JSONL for admin or finops_viewer callers. */
+        get: operations["exportUsage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/usage/licensed-seats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description List licensed-seat roster resources used for zero-usage seat export joins. */
+        get: operations["listLicensedSeats"];
+        /** @description Upsert up to 20,000 licensed-seat records atomically against current stored revisions without a single-resource If-Match header. */
+        put: operations["bulkPutLicensedSeats"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/usage/licensed-seats/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Retrieve one licensed-seat resource with its revision ETag. */
+        get: operations["getLicensedSeat"];
+        /** @description Create or replace a single licensed-seat record with If-Match CAS. */
+        put: operations["putLicensedSeat"];
+        post?: never;
+        /** @description Delete a licensed-seat record with required positive If-Match CAS revision. */
+        delete: operations["deleteLicensedSeat"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/usage/price-catalog": {
         parameters: {
             query?: never;
@@ -1921,6 +2131,23 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["importPriceCatalog"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/usage/productivity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Record metadata-only developer productivity metrics attributed strictly to the verified caller. */
+        post: operations["recordUsageProductivity"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2108,6 +2335,14 @@ export interface components {
                     /** Format: int64 */
                     max_entry_bytes?: number;
                 };
+                capabilities?: null | {
+                    default_tier?: string;
+                    /** Format: int64 */
+                    input_token_limit?: number;
+                    /** Format: int64 */
+                    output_token_limit?: number;
+                    thinking_supported?: boolean;
+                };
             }[];
             tools?: null | {
                 connection_ref: string;
@@ -2250,6 +2485,14 @@ export interface components {
                 /** Format: int64 */
                 max_entry_bytes?: number;
             };
+            capabilities?: null | {
+                default_tier?: string;
+                /** Format: int64 */
+                input_token_limit?: number;
+                /** Format: int64 */
+                output_token_limit?: number;
+                thinking_supported?: boolean;
+            };
         };
         /** @description Continue while next_cursor is present, including an empty records page. scanned counts backend work, not total matches. */
         AccessPointPage: {
@@ -2344,6 +2587,14 @@ export interface components {
                         scope?: string;
                         /** Format: int64 */
                         max_entry_bytes?: number;
+                    };
+                    capabilities?: null | {
+                        default_tier?: string;
+                        /** Format: int64 */
+                        input_token_limit?: number;
+                        /** Format: int64 */
+                        output_token_limit?: number;
+                        thinking_supported?: boolean;
                     };
                 }[];
                 tools?: null | {
@@ -3796,6 +4047,7 @@ export interface components {
             counter_scope?: string;
             precedence?: number;
             on_unknown_cost?: string;
+            metering_basis?: string;
             include_tool_calls?: boolean;
             include_agent_calls?: boolean;
             include_skill_calls?: boolean;
@@ -4052,6 +4304,7 @@ export interface components {
                 counter_scope?: string;
                 precedence?: number;
                 on_unknown_cost?: string;
+                metering_basis?: string;
                 include_tool_calls?: boolean;
                 include_agent_calls?: boolean;
                 include_skill_calls?: boolean;
@@ -4124,6 +4377,7 @@ export interface components {
                 counter_scope?: string;
                 precedence?: number;
                 on_unknown_cost?: string;
+                metering_basis?: string;
                 include_tool_calls?: boolean;
                 include_agent_calls?: boolean;
                 include_skill_calls?: boolean;
@@ -4221,6 +4475,81 @@ export interface components {
             expires_in_seconds?: number;
             reason?: string;
         };
+        /** BulkAdjustmentRequest */
+        BulkAdjustmentRequest: {
+            idempotency_key: string;
+            dry_run?: boolean;
+            mode: string;
+            unit: string;
+            currency?: string;
+            window_id?: string;
+            model?: string;
+            expires_at?: null | string;
+            /** Format: int64 */
+            expires_in_seconds?: null | number;
+            reason?: string;
+            items: null | {
+                principal_id?: string;
+                scope_key?: string;
+                amount: string;
+                entry_id?: string;
+                /** Format: uint64 */
+                expected_revision?: number;
+            }[];
+        };
+        /** BulkAdjustmentResponse */
+        BulkAdjustmentResponse: {
+            id: string;
+            budget_id: string;
+            idempotency_key: string;
+            request_sha256: string;
+            dry_run?: boolean;
+            replayed?: boolean;
+            results_truncated?: boolean;
+            created_by?: string;
+            created_at: string;
+            total: number;
+            applied: number;
+            failed: number;
+            valid?: number;
+            invalid?: number;
+            results?: null | {
+                row: number;
+                scope_key: string;
+                principal_id?: string;
+                mode?: string;
+                amount?: string;
+                adjustment_id?: string;
+                entry_id?: string;
+                status: string;
+                error?: string;
+                /** Format: uint64 */
+                revision?: number;
+            }[];
+        };
+        /** BulkLicensedSeatsRequest */
+        BulkLicensedSeatsRequest: {
+            seats: null | {
+                principal_id: string;
+                display_name?: string;
+                groups?: null | string[];
+                license_tier?: string;
+                active: boolean;
+                updated_at?: string;
+            }[];
+        };
+        /** BulkLicensedSeatsResponse */
+        BulkLicensedSeatsResponse: {
+            total: number;
+            created: number;
+            updated: number;
+            failed: number;
+            errors?: null | {
+                index: number;
+                seat_id?: string;
+                error: string;
+            }[];
+        };
         /** CancelRunRequest */
         CancelRunRequest: {
             reason?: string;
@@ -4250,6 +4579,38 @@ export interface components {
                 reason_code?: string;
                 reason?: string;
             }[];
+        };
+        /** ContractDiscount */
+        ContractDiscount: {
+            id: string;
+            display_name?: string;
+            provider?: string;
+            surface_id?: string;
+            model_prefix?: string;
+            effective_from: string;
+            effective_to?: null | string;
+            discount_pct: string;
+            priority?: number;
+        };
+        ContractDiscountList: components["schemas"]["ContractDiscountRecord"][] | null;
+        /** ContractDiscountRecord */
+        ContractDiscountRecord: {
+            tenant_id: string;
+            kind: string;
+            id: string;
+            /** Format: uint64 */
+            revision: number;
+            spec: {
+                id: string;
+                display_name?: string;
+                provider?: string;
+                surface_id?: string;
+                model_prefix?: string;
+                effective_from: string;
+                effective_to?: null | string;
+                discount_pct: string;
+                priority?: number;
+            };
         };
         /** CreateAttestationRequest */
         CreateAttestationRequest: {
@@ -4312,6 +4673,16 @@ export interface components {
             };
             enable_hooks?: null | boolean;
         };
+        /** CreateTopUpRequestBody */
+        CreateTopUpRequestBody: {
+            budget_id: string;
+            window_id?: string;
+            requested_amount: string;
+            justification: string;
+            survey_responses?: {
+                [key: string]: string;
+            };
+        };
         /** CurrentTenantResponse */
         CurrentTenantResponse: {
             tenant: {
@@ -4329,6 +4700,7 @@ export interface components {
                     allowed_domains?: null | string[];
                     default_budget_usd?: string;
                     contact_email?: string;
+                    self_service_topup_url?: string;
                     tags?: {
                         [key: string]: string;
                     };
@@ -4406,6 +4778,12 @@ export interface components {
             a2a_delegations_24h: number;
             /** Format: int64 */
             policy_denials_24h: number;
+        };
+        /** DecideTopUpRequestBody */
+        DecideTopUpRequestBody: {
+            decision: string;
+            approved_amount?: string;
+            note?: string;
         };
         /** Delegation */
         Delegation: {
@@ -4540,6 +4918,7 @@ export interface components {
             transformed_body?: unknown;
             elevation_id?: string;
             www_authenticate?: string;
+            self_service_top_up_url?: string;
         };
         /** EgressSettleRequest */
         EgressSettleRequest: {
@@ -5262,6 +5641,32 @@ export interface components {
             not_before: string;
             scope: string;
         };
+        /** LicensedSeat */
+        LicensedSeat: {
+            principal_id: string;
+            display_name?: string;
+            groups?: null | string[];
+            license_tier?: string;
+            active: boolean;
+            updated_at?: string;
+        };
+        LicensedSeatList: components["schemas"]["LicensedSeatRecord"][] | null;
+        /** LicensedSeatRecord */
+        LicensedSeatRecord: {
+            tenant_id: string;
+            kind: string;
+            id: string;
+            /** Format: uint64 */
+            revision: number;
+            spec: {
+                principal_id: string;
+                display_name?: string;
+                groups?: null | string[];
+                license_tier?: string;
+                active: boolean;
+                updated_at?: string;
+            };
+        };
         /** LoginDiscovery */
         LoginDiscovery: {
             tenant: string;
@@ -5335,6 +5740,9 @@ export interface components {
                 extension_update_url?: string;
                 egress_callout_url?: string;
                 managed_origins?: null | string[];
+            };
+            model_tiers?: null | {
+                flash_lite?: string;
             };
             access_point_id: string;
             base_url: string;
@@ -5507,6 +5915,593 @@ export interface components {
             total: number;
             limit: number;
             offset: number;
+        };
+        /** MeBudgetsResponse */
+        MeBudgetsResponse: {
+            principal_id: string;
+            principal_display?: string;
+            as_of: string;
+            budgets: null | {
+                id: string;
+                display_name?: string;
+                tier_category: string;
+                partition?: string;
+                scope_key?: string;
+                override_group?: string;
+                unit: string;
+                currency?: string;
+                counters: string;
+                limit?: null | string;
+                spent?: null | string;
+                held?: null | string;
+                remaining?: null | string;
+                over_limit?: boolean;
+                window_id?: string;
+                window_start?: null | string;
+                window_end?: null | string;
+                windows?: null | {
+                    id?: string;
+                    limit?: null | string;
+                    spent?: null | string;
+                    held?: null | string;
+                    remaining?: null | string;
+                    over_limit?: boolean;
+                    window_start?: null | string;
+                    window_end?: null | string;
+                }[];
+                active_top_ups?: null | {
+                    id: string;
+                    amount: string;
+                    unit: string;
+                    currency?: string;
+                    window_id?: string;
+                    model?: string;
+                    expires_at?: null | string;
+                    reason?: string;
+                    granted_by?: string;
+                    created_at?: string;
+                }[];
+                can_request_top_up: boolean;
+            }[];
+            summary: null | {
+                tier_category: string;
+                unit: string;
+                currency?: string;
+                budget_count: number;
+                limit?: null | string;
+                spent?: null | string;
+                held?: null | string;
+                remaining?: null | string;
+                has_unknown: boolean;
+            }[];
+            survey_questions?: null | {
+                key: string;
+                prompt: string;
+                required?: boolean;
+                allowed_values?: null | string[];
+            }[];
+            top_up_url?: string;
+        };
+        /** MeUsageResponse */
+        MeUsageResponse: {
+            principal_id: string;
+            principal_display?: string;
+            bucket: string;
+            since?: null | string;
+            until?: null | string;
+            by_model: null | {
+                key: {
+                    [key: string]: string;
+                };
+                labels?: {
+                    [key: string]: string;
+                };
+                bucket_start?: null | string;
+                /** Format: int64 */
+                records: number;
+                /** Format: int64 */
+                requests: number;
+                /** Format: int64 */
+                errors: number;
+                /** Format: int64 */
+                denied: number;
+                /** Format: int64 */
+                unknown_status: number;
+                distinct_principals: number;
+                distinct_workforce_users: number;
+                distinct_actors: number;
+                distinct_groups?: null | number;
+                success_rate?: null | number;
+                /** Format: int64 */
+                p50_latency_ms?: null | number;
+                /** Format: int64 */
+                p95_latency_ms?: null | number;
+                tokens: {
+                    [key: string]: number;
+                };
+                tokens_unknown: {
+                    [key: string]: number;
+                };
+                /** Format: int64 */
+                unknown_usage_records: number;
+                /** Format: int64 */
+                bounded_usage_records?: number;
+                /** Format: int64 */
+                lower_bound_records?: number;
+                /** Format: int64 */
+                ambiguous_usage_records?: number;
+                /** Format: int64 */
+                partial_usage_records?: number;
+                cost: null | {
+                    currency: string;
+                    basis: string;
+                    amount: string;
+                    scale: number;
+                    /** Format: int64 */
+                    records: number;
+                    exact?: string;
+                }[];
+                /** Format: int64 */
+                unknown_cost_records: number;
+                modality_tokens?: {
+                    [key: string]: number;
+                };
+                units?: {
+                    [key: string]: number;
+                };
+                unit_records?: {
+                    [key: string]: number;
+                };
+                /** Format: int64 */
+                batch_records?: number;
+                /** Format: int64 */
+                cached_response_records?: number;
+                cache_hit_ratio?: null | number;
+                /** Format: int64 */
+                uncached_input_tokens?: null | number;
+                feedback?: null | {
+                    /** Format: int64 */
+                    records: number;
+                    /** Format: int64 */
+                    without_feedback: number;
+                    /** Format: int64 */
+                    positive: number;
+                    /** Format: int64 */
+                    negative: number;
+                    /** Format: int64 */
+                    neutral: number;
+                    average_score: null | number;
+                };
+                gross_cost_usd?: string;
+                net_cost_usd?: string;
+                /** Format: int64 */
+                unknown_gross_cost_records?: number;
+                /** Format: int64 */
+                unknown_net_cost_records?: number;
+                productivity?: null | {
+                    /** Format: int64 */
+                    tool_calls_accepted: number;
+                    /** Format: int64 */
+                    tool_calls_modified: number;
+                    /** Format: int64 */
+                    tool_calls_rejected: number;
+                    /** Format: int64 */
+                    pr_correlated_events: number;
+                    tool_acceptance_rate?: null | number;
+                };
+            }[];
+            by_billing_tier: null | {
+                key: {
+                    [key: string]: string;
+                };
+                labels?: {
+                    [key: string]: string;
+                };
+                bucket_start?: null | string;
+                /** Format: int64 */
+                records: number;
+                /** Format: int64 */
+                requests: number;
+                /** Format: int64 */
+                errors: number;
+                /** Format: int64 */
+                denied: number;
+                /** Format: int64 */
+                unknown_status: number;
+                distinct_principals: number;
+                distinct_workforce_users: number;
+                distinct_actors: number;
+                distinct_groups?: null | number;
+                success_rate?: null | number;
+                /** Format: int64 */
+                p50_latency_ms?: null | number;
+                /** Format: int64 */
+                p95_latency_ms?: null | number;
+                tokens: {
+                    [key: string]: number;
+                };
+                tokens_unknown: {
+                    [key: string]: number;
+                };
+                /** Format: int64 */
+                unknown_usage_records: number;
+                /** Format: int64 */
+                bounded_usage_records?: number;
+                /** Format: int64 */
+                lower_bound_records?: number;
+                /** Format: int64 */
+                ambiguous_usage_records?: number;
+                /** Format: int64 */
+                partial_usage_records?: number;
+                cost: null | {
+                    currency: string;
+                    basis: string;
+                    amount: string;
+                    scale: number;
+                    /** Format: int64 */
+                    records: number;
+                    exact?: string;
+                }[];
+                /** Format: int64 */
+                unknown_cost_records: number;
+                modality_tokens?: {
+                    [key: string]: number;
+                };
+                units?: {
+                    [key: string]: number;
+                };
+                unit_records?: {
+                    [key: string]: number;
+                };
+                /** Format: int64 */
+                batch_records?: number;
+                /** Format: int64 */
+                cached_response_records?: number;
+                cache_hit_ratio?: null | number;
+                /** Format: int64 */
+                uncached_input_tokens?: null | number;
+                feedback?: null | {
+                    /** Format: int64 */
+                    records: number;
+                    /** Format: int64 */
+                    without_feedback: number;
+                    /** Format: int64 */
+                    positive: number;
+                    /** Format: int64 */
+                    negative: number;
+                    /** Format: int64 */
+                    neutral: number;
+                    average_score: null | number;
+                };
+                gross_cost_usd?: string;
+                net_cost_usd?: string;
+                /** Format: int64 */
+                unknown_gross_cost_records?: number;
+                /** Format: int64 */
+                unknown_net_cost_records?: number;
+                productivity?: null | {
+                    /** Format: int64 */
+                    tool_calls_accepted: number;
+                    /** Format: int64 */
+                    tool_calls_modified: number;
+                    /** Format: int64 */
+                    tool_calls_rejected: number;
+                    /** Format: int64 */
+                    pr_correlated_events: number;
+                    tool_acceptance_rate?: null | number;
+                };
+            }[];
+            by_workflow_loop: null | {
+                key: {
+                    [key: string]: string;
+                };
+                labels?: {
+                    [key: string]: string;
+                };
+                bucket_start?: null | string;
+                /** Format: int64 */
+                records: number;
+                /** Format: int64 */
+                requests: number;
+                /** Format: int64 */
+                errors: number;
+                /** Format: int64 */
+                denied: number;
+                /** Format: int64 */
+                unknown_status: number;
+                distinct_principals: number;
+                distinct_workforce_users: number;
+                distinct_actors: number;
+                distinct_groups?: null | number;
+                success_rate?: null | number;
+                /** Format: int64 */
+                p50_latency_ms?: null | number;
+                /** Format: int64 */
+                p95_latency_ms?: null | number;
+                tokens: {
+                    [key: string]: number;
+                };
+                tokens_unknown: {
+                    [key: string]: number;
+                };
+                /** Format: int64 */
+                unknown_usage_records: number;
+                /** Format: int64 */
+                bounded_usage_records?: number;
+                /** Format: int64 */
+                lower_bound_records?: number;
+                /** Format: int64 */
+                ambiguous_usage_records?: number;
+                /** Format: int64 */
+                partial_usage_records?: number;
+                cost: null | {
+                    currency: string;
+                    basis: string;
+                    amount: string;
+                    scale: number;
+                    /** Format: int64 */
+                    records: number;
+                    exact?: string;
+                }[];
+                /** Format: int64 */
+                unknown_cost_records: number;
+                modality_tokens?: {
+                    [key: string]: number;
+                };
+                units?: {
+                    [key: string]: number;
+                };
+                unit_records?: {
+                    [key: string]: number;
+                };
+                /** Format: int64 */
+                batch_records?: number;
+                /** Format: int64 */
+                cached_response_records?: number;
+                cache_hit_ratio?: null | number;
+                /** Format: int64 */
+                uncached_input_tokens?: null | number;
+                feedback?: null | {
+                    /** Format: int64 */
+                    records: number;
+                    /** Format: int64 */
+                    without_feedback: number;
+                    /** Format: int64 */
+                    positive: number;
+                    /** Format: int64 */
+                    negative: number;
+                    /** Format: int64 */
+                    neutral: number;
+                    average_score: null | number;
+                };
+                gross_cost_usd?: string;
+                net_cost_usd?: string;
+                /** Format: int64 */
+                unknown_gross_cost_records?: number;
+                /** Format: int64 */
+                unknown_net_cost_records?: number;
+                productivity?: null | {
+                    /** Format: int64 */
+                    tool_calls_accepted: number;
+                    /** Format: int64 */
+                    tool_calls_modified: number;
+                    /** Format: int64 */
+                    tool_calls_rejected: number;
+                    /** Format: int64 */
+                    pr_correlated_events: number;
+                    tool_acceptance_rate?: null | number;
+                };
+            }[];
+            by_window: null | {
+                key: {
+                    [key: string]: string;
+                };
+                labels?: {
+                    [key: string]: string;
+                };
+                bucket_start?: null | string;
+                /** Format: int64 */
+                records: number;
+                /** Format: int64 */
+                requests: number;
+                /** Format: int64 */
+                errors: number;
+                /** Format: int64 */
+                denied: number;
+                /** Format: int64 */
+                unknown_status: number;
+                distinct_principals: number;
+                distinct_workforce_users: number;
+                distinct_actors: number;
+                distinct_groups?: null | number;
+                success_rate?: null | number;
+                /** Format: int64 */
+                p50_latency_ms?: null | number;
+                /** Format: int64 */
+                p95_latency_ms?: null | number;
+                tokens: {
+                    [key: string]: number;
+                };
+                tokens_unknown: {
+                    [key: string]: number;
+                };
+                /** Format: int64 */
+                unknown_usage_records: number;
+                /** Format: int64 */
+                bounded_usage_records?: number;
+                /** Format: int64 */
+                lower_bound_records?: number;
+                /** Format: int64 */
+                ambiguous_usage_records?: number;
+                /** Format: int64 */
+                partial_usage_records?: number;
+                cost: null | {
+                    currency: string;
+                    basis: string;
+                    amount: string;
+                    scale: number;
+                    /** Format: int64 */
+                    records: number;
+                    exact?: string;
+                }[];
+                /** Format: int64 */
+                unknown_cost_records: number;
+                modality_tokens?: {
+                    [key: string]: number;
+                };
+                units?: {
+                    [key: string]: number;
+                };
+                unit_records?: {
+                    [key: string]: number;
+                };
+                /** Format: int64 */
+                batch_records?: number;
+                /** Format: int64 */
+                cached_response_records?: number;
+                cache_hit_ratio?: null | number;
+                /** Format: int64 */
+                uncached_input_tokens?: null | number;
+                feedback?: null | {
+                    /** Format: int64 */
+                    records: number;
+                    /** Format: int64 */
+                    without_feedback: number;
+                    /** Format: int64 */
+                    positive: number;
+                    /** Format: int64 */
+                    negative: number;
+                    /** Format: int64 */
+                    neutral: number;
+                    average_score: null | number;
+                };
+                gross_cost_usd?: string;
+                net_cost_usd?: string;
+                /** Format: int64 */
+                unknown_gross_cost_records?: number;
+                /** Format: int64 */
+                unknown_net_cost_records?: number;
+                productivity?: null | {
+                    /** Format: int64 */
+                    tool_calls_accepted: number;
+                    /** Format: int64 */
+                    tool_calls_modified: number;
+                    /** Format: int64 */
+                    tool_calls_rejected: number;
+                    /** Format: int64 */
+                    pr_correlated_events: number;
+                    tool_acceptance_rate?: null | number;
+                };
+            }[];
+            totals: {
+                key: {
+                    [key: string]: string;
+                };
+                labels?: {
+                    [key: string]: string;
+                };
+                bucket_start?: null | string;
+                /** Format: int64 */
+                records: number;
+                /** Format: int64 */
+                requests: number;
+                /** Format: int64 */
+                errors: number;
+                /** Format: int64 */
+                denied: number;
+                /** Format: int64 */
+                unknown_status: number;
+                distinct_principals: number;
+                distinct_workforce_users: number;
+                distinct_actors: number;
+                distinct_groups?: null | number;
+                success_rate?: null | number;
+                /** Format: int64 */
+                p50_latency_ms?: null | number;
+                /** Format: int64 */
+                p95_latency_ms?: null | number;
+                tokens: {
+                    [key: string]: number;
+                };
+                tokens_unknown: {
+                    [key: string]: number;
+                };
+                /** Format: int64 */
+                unknown_usage_records: number;
+                /** Format: int64 */
+                bounded_usage_records?: number;
+                /** Format: int64 */
+                lower_bound_records?: number;
+                /** Format: int64 */
+                ambiguous_usage_records?: number;
+                /** Format: int64 */
+                partial_usage_records?: number;
+                cost: null | {
+                    currency: string;
+                    basis: string;
+                    amount: string;
+                    scale: number;
+                    /** Format: int64 */
+                    records: number;
+                    exact?: string;
+                }[];
+                /** Format: int64 */
+                unknown_cost_records: number;
+                modality_tokens?: {
+                    [key: string]: number;
+                };
+                units?: {
+                    [key: string]: number;
+                };
+                unit_records?: {
+                    [key: string]: number;
+                };
+                /** Format: int64 */
+                batch_records?: number;
+                /** Format: int64 */
+                cached_response_records?: number;
+                cache_hit_ratio?: null | number;
+                /** Format: int64 */
+                uncached_input_tokens?: null | number;
+                feedback?: null | {
+                    /** Format: int64 */
+                    records: number;
+                    /** Format: int64 */
+                    without_feedback: number;
+                    /** Format: int64 */
+                    positive: number;
+                    /** Format: int64 */
+                    negative: number;
+                    /** Format: int64 */
+                    neutral: number;
+                    average_score: null | number;
+                };
+                gross_cost_usd?: string;
+                net_cost_usd?: string;
+                /** Format: int64 */
+                unknown_gross_cost_records?: number;
+                /** Format: int64 */
+                unknown_net_cost_records?: number;
+                productivity?: null | {
+                    /** Format: int64 */
+                    tool_calls_accepted: number;
+                    /** Format: int64 */
+                    tool_calls_modified: number;
+                    /** Format: int64 */
+                    tool_calls_rejected: number;
+                    /** Format: int64 */
+                    pr_correlated_events: number;
+                    tool_acceptance_rate?: null | number;
+                };
+            };
+            completeness: {
+                complete: boolean;
+                /** Format: int64 */
+                known_write_failures: number;
+            };
+            /** Format: int64 */
+            records_scanned: number;
+            truncated: boolean;
         };
         /** MemoryEntriesPage */
         MemoryEntriesPage: {
@@ -5856,6 +6851,14 @@ export interface components {
                         scope?: string;
                         /** Format: int64 */
                         max_entry_bytes?: number;
+                    };
+                    capabilities?: null | {
+                        default_tier?: string;
+                        /** Format: int64 */
+                        input_token_limit?: number;
+                        /** Format: int64 */
+                        output_token_limit?: number;
+                        thinking_supported?: boolean;
                     };
                 }[];
                 tools?: null | {
@@ -7247,6 +8250,41 @@ export interface components {
                 left_out?: null | string[];
             }[];
         };
+        /** ProductivityReportRequest */
+        ProductivityReportRequest: {
+            plane?: string;
+            provider?: string;
+            model_id?: string;
+            access_point_id?: string;
+            request_id?: string;
+            parent_request_id?: string;
+            client_request_id?: string;
+            trace_id?: string;
+            session_id?: string;
+            harness?: string;
+            harness_version?: string;
+            workflow_loop?: string;
+            started_at?: null | string;
+            finished_at?: null | string;
+            productivity?: null | {
+                /** Format: int64 */
+                tool_calls_accepted?: null | number;
+                /** Format: int64 */
+                tool_calls_modified?: null | number;
+                /** Format: int64 */
+                tool_calls_rejected?: null | number;
+                pr_correlation_id?: string;
+                pr_state?: string;
+            };
+            /** Format: int64 */
+            tool_calls_accepted?: null | number;
+            /** Format: int64 */
+            tool_calls_modified?: null | number;
+            /** Format: int64 */
+            tool_calls_rejected?: null | number;
+            pr_correlation_id?: string;
+            pr_state?: string;
+        };
         /** PutMemoryEntryRequest */
         PutMemoryEntryRequest: {
             value?: unknown;
@@ -7785,6 +8823,7 @@ export interface components {
                     allowed_domains?: null | string[];
                     default_budget_usd?: string;
                     contact_email?: string;
+                    self_service_topup_url?: string;
                     tags?: {
                         [key: string]: string;
                     };
@@ -7834,6 +8873,7 @@ export interface components {
             allowed_domains?: null | string[];
             default_budget_usd?: string;
             contact_email?: string;
+            self_service_topup_url?: string;
             tags?: {
                 [key: string]: string;
             };
@@ -7857,6 +8897,7 @@ export interface components {
                     allowed_domains?: null | string[];
                     default_budget_usd?: string;
                     contact_email?: string;
+                    self_service_topup_url?: string;
                     tags?: {
                         [key: string]: string;
                     };
@@ -7935,6 +8976,7 @@ export interface components {
                 allowed_domains?: null | string[];
                 default_budget_usd?: string;
                 contact_email?: string;
+                self_service_topup_url?: string;
                 tags?: {
                     [key: string]: string;
                 };
@@ -8223,6 +9265,51 @@ export interface components {
             list_hidden: boolean;
             note: string;
         };
+        /** TopUpRequest */
+        TopUpRequest: {
+            id: string;
+            tenant_id: string;
+            budget_id: string;
+            override_group?: string;
+            scope_key: string;
+            principal_id: string;
+            principal_display?: string;
+            window_id?: string;
+            window_start?: string;
+            window_end?: string;
+            unit: string;
+            currency?: string;
+            requested_amount: string;
+            approved_amount?: string;
+            justification: string;
+            survey_responses?: {
+                [key: string]: string;
+            };
+            approver_groups?: null | string[];
+            approver_roles?: null | string[];
+            status: string;
+            pending_decision?: string;
+            created_at: string;
+            updated_at: string;
+            expires_at: string;
+            decided_by?: string;
+            decided_at?: null | string;
+            approver_note?: string;
+            adjustment_id?: string;
+            adjustment_entry_id?: string;
+            receipt?: null | {
+                key_id?: string;
+                payload_sha256?: string;
+                signature?: string;
+                signed: boolean;
+                recorded_at: string;
+            };
+            /** Format: uint64 */
+            revision?: number;
+        };
+        TopUpRequestList: {
+            top_up_requests: components["schemas"]["TopUpRequest"][] | null;
+        };
         /** UpdateMemoryNamespaceRequest */
         UpdateMemoryNamespaceRequest: {
             display_name?: null | string;
@@ -8323,10 +9410,14 @@ export interface components {
             /** Format: int64 */
             tool_use_prompt_tokens?: null | number;
         };
+        /** @description CSV (text/csv) or JSONL (application/x-ndjson) stream depending on the format query parameter. */
+        UsageExportOutput: string;
         UsageFilter: {
             access_point_id?: string;
             actor_id?: string;
+            actor_origin?: string;
             batch?: boolean;
+            billing_tier?: string;
             budget_id?: string;
             caller_kind?: string;
             client_id?: string;
@@ -8358,6 +9449,7 @@ export interface components {
             trace_id?: string;
             until?: string;
             usage_bound?: string;
+            workflow_loop?: string;
         };
         /** UsagePage */
         UsagePage: {
@@ -8617,6 +9709,23 @@ export interface components {
                     cache_write_12h_tokens?: null | number;
                     /** Format: int64 */
                     tool_use_prompt_tokens?: null | number;
+                };
+                billing_tier?: string;
+                workflow_loop?: string;
+                actor_origin?: string;
+                gross_cost_usd?: string;
+                net_cost_usd?: string;
+                discount_id?: string;
+                discount_pct?: string;
+                productivity?: null | {
+                    /** Format: int64 */
+                    tool_calls_accepted?: null | number;
+                    /** Format: int64 */
+                    tool_calls_modified?: null | number;
+                    /** Format: int64 */
+                    tool_calls_rejected?: null | number;
+                    pr_correlation_id?: string;
+                    pr_state?: string;
                 };
             }[];
             next_cursor?: string;
@@ -8880,6 +9989,23 @@ export interface components {
                 /** Format: int64 */
                 tool_use_prompt_tokens?: null | number;
             };
+            billing_tier?: string;
+            workflow_loop?: string;
+            actor_origin?: string;
+            gross_cost_usd?: string;
+            net_cost_usd?: string;
+            discount_id?: string;
+            discount_pct?: string;
+            productivity?: null | {
+                /** Format: int64 */
+                tool_calls_accepted?: null | number;
+                /** Format: int64 */
+                tool_calls_modified?: null | number;
+                /** Format: int64 */
+                tool_calls_rejected?: null | number;
+                pr_correlation_id?: string;
+                pr_state?: string;
+            };
         };
         /** UsageRecordDetail */
         UsageRecordDetail: {
@@ -9139,6 +10265,23 @@ export interface components {
                 /** Format: int64 */
                 tool_use_prompt_tokens?: null | number;
             };
+            billing_tier?: string;
+            workflow_loop?: string;
+            actor_origin?: string;
+            gross_cost_usd?: string;
+            net_cost_usd?: string;
+            discount_id?: string;
+            discount_pct?: string;
+            productivity?: null | {
+                /** Format: int64 */
+                tool_calls_accepted?: null | number;
+                /** Format: int64 */
+                tool_calls_modified?: null | number;
+                /** Format: int64 */
+                tool_calls_rejected?: null | number;
+                pr_correlation_id?: string;
+                pr_state?: string;
+            };
             feedback?: null | {
                 id: string;
                 tenant_id: string;
@@ -9239,6 +10382,23 @@ export interface components {
                     /** Format: int64 */
                     neutral: number;
                     average_score: null | number;
+                };
+                gross_cost_usd?: string;
+                net_cost_usd?: string;
+                /** Format: int64 */
+                unknown_gross_cost_records?: number;
+                /** Format: int64 */
+                unknown_net_cost_records?: number;
+                productivity?: null | {
+                    /** Format: int64 */
+                    tool_calls_accepted: number;
+                    /** Format: int64 */
+                    tool_calls_modified: number;
+                    /** Format: int64 */
+                    tool_calls_rejected: number;
+                    /** Format: int64 */
+                    pr_correlated_events: number;
+                    tool_acceptance_rate?: null | number;
                 };
             }[];
             /** Format: int64 */
@@ -11267,6 +12427,42 @@ export interface operations {
             };
         };
     };
+    bulkBudgetAdjustments: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description One resource path segment; encode once, refuse traversal and nested path separators. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BulkAdjustmentRequest"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BulkAdjustmentResponse"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
     getBudgetStatus: {
         parameters: {
             query?: {
@@ -13143,6 +14339,142 @@ export interface operations {
             };
         };
     };
+    getMyBudgets: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MeBudgetsResponse"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    listMyTopUpRequests: {
+        parameters: {
+            query?: {
+                principal_id?: string;
+                status?: string;
+                budget_id?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TopUpRequestList"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    createMyTopUpRequest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateTopUpRequestBody"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TopUpRequest"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    getMyUsage: {
+        parameters: {
+            query?: {
+                principal_id?: string;
+                since?: string;
+                until?: string;
+                bucket?: string;
+                model_id?: string;
+                provider?: string;
+                billing_tier?: string;
+                workflow_loop?: string;
+                source?: string;
+                merge_sources?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MeUsageResponse"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
     listMemoryNamespaces: {
         parameters: {
             query?: {
@@ -14767,6 +16099,487 @@ export interface operations {
             };
         };
     };
+    listTopUpRequests: {
+        parameters: {
+            query?: {
+                status?: string;
+                principal_id?: string;
+                budget_id?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TopUpRequestList"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    getTopUpRequest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description One resource path segment; encode once, refuse traversal and nested path separators. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TopUpRequest"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    decideTopUpRequest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description One resource path segment; encode once, refuse traversal and nested path separators. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DecideTopUpRequestBody"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TopUpRequest"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    listContractDiscounts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContractDiscountList"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    getContractDiscount: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description One resource path segment; encode once, refuse traversal and nested path separators. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    /** @description Quoted resource revision. */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContractDiscountRecord"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    putContractDiscount: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Exact uint64 revision (optionally quoted). PUT 0 creates; replacement and DELETE require the current revision. DELETE must be positive; stale values return 409. */
+                "If-Match"?: string;
+            };
+            path: {
+                /** @description One resource path segment; encode once, refuse traversal and nested path separators. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ContractDiscount"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    /** @description Quoted resource revision. */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContractDiscountRecord"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    deleteContractDiscount: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Exact uint64 revision (optionally quoted). PUT 0 creates; replacement and DELETE require the current revision. DELETE must be positive; stale values return 409. */
+                "If-Match": string;
+            };
+            path: {
+                /** @description One resource path segment; encode once, refuse traversal and nested path separators. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    exportUsage: {
+        parameters: {
+            query?: {
+                access_point_id?: string;
+                actor_id?: string;
+                actor_origin?: string;
+                batch?: boolean;
+                billing_tier?: string;
+                budget_id?: string;
+                caller_kind?: string;
+                client_id?: string;
+                client_request_id?: string;
+                cost_basis?: string;
+                error_class?: string;
+                harness?: string;
+                hook_decision?: string;
+                model_id?: string;
+                operation?: string;
+                parent_request_id?: string;
+                plane?: string;
+                policy_id?: string;
+                policy_rule?: string;
+                principal_id?: string;
+                provider?: string;
+                request_id?: string;
+                resource_digest?: string;
+                resource_id?: string;
+                since?: string;
+                skill?: string;
+                source?: string;
+                status?: string;
+                tool_name?: string;
+                trace_id?: string;
+                until?: string;
+                usage_bound?: string;
+                workflow_loop?: string;
+                format?: "csv" | "jsonl";
+                group?: string;
+                group_by?: string;
+                by?: string;
+                bucket?: string;
+                merge_sources?: boolean;
+                include_zero_usage_seats?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/csv": components["schemas"]["UsageExportOutput"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    listLicensedSeats: {
+        parameters: {
+            query?: {
+                active?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LicensedSeatList"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    bulkPutLicensedSeats: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BulkLicensedSeatsRequest"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BulkLicensedSeatsResponse"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    getLicensedSeat: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description One resource path segment; encode once, refuse traversal and nested path separators. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    /** @description Quoted resource revision. */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LicensedSeatRecord"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    putLicensedSeat: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Exact uint64 revision (optionally quoted). PUT 0 creates; replacement and DELETE require the current revision. DELETE must be positive; stale values return 409. */
+                "If-Match"?: string;
+            };
+            path: {
+                /** @description One resource path segment; encode once, refuse traversal and nested path separators. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LicensedSeat"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    /** @description Quoted resource revision. */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LicensedSeatRecord"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    deleteLicensedSeat: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Exact uint64 revision (optionally quoted). PUT 0 creates; replacement and DELETE require the current revision. DELETE must be positive; stale values return 409. */
+                "If-Match": string;
+            };
+            path: {
+                /** @description One resource path segment; encode once, refuse traversal and nested path separators. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
     searchPriceCatalog: {
         parameters: {
             query?: {
@@ -14834,12 +16647,47 @@ export interface operations {
             };
         };
     };
+    recordUsageProductivity: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProductivityReportRequest"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UsageRecord"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
     queryUsageRecords: {
         parameters: {
             query?: {
                 access_point_id?: string;
                 actor_id?: string;
+                actor_origin?: string;
                 batch?: boolean;
+                billing_tier?: string;
                 budget_id?: string;
                 caller_kind?: string;
                 client_id?: string;
@@ -14867,6 +16715,7 @@ export interface operations {
                 trace_id?: string;
                 until?: string;
                 usage_bound?: string;
+                workflow_loop?: string;
                 limit?: number;
                 cursor?: string;
             };
@@ -14965,7 +16814,9 @@ export interface operations {
             query?: {
                 access_point_id?: string;
                 actor_id?: string;
+                actor_origin?: string;
                 batch?: boolean;
+                billing_tier?: string;
                 budget_id?: string;
                 caller_kind?: string;
                 client_id?: string;
@@ -14993,6 +16844,7 @@ export interface operations {
                 trace_id?: string;
                 until?: string;
                 usage_bound?: string;
+                workflow_loop?: string;
                 group_by?: string;
                 by?: string;
                 bucket?: string;

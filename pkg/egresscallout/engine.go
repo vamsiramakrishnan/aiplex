@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"mime"
 	"net/http"
 	"net/netip"
@@ -2010,6 +2011,8 @@ type PolicyOutcome struct {
 	WWWAuthenticate  string
 	AuditPolicyRules []string
 	SurfaceID        string
+	Tags             map[string]string
+	APLabels         map[string]string
 }
 
 // HookOutcome is returned by request/response hook callbacks.
@@ -2024,17 +2027,18 @@ type HookOutcome struct {
 
 // QuotaReservation is returned by EngineOptions.QuotaReserver.
 type QuotaReservation struct {
-	Allowed            bool
-	Code               string
-	Message            string
-	QuotaAttemptID     string
-	QuotaReservationID string
-	QuotaClaimFence    uint64
-	QuotaClaimToken    string
-	BudgetIDs          []string
-	CostBasisHint      string
-	RetryAfterSeconds  int64
-	UsageUnknownHint   bool
+	Allowed             bool
+	Code                string
+	Message             string
+	QuotaAttemptID      string
+	QuotaReservationID  string
+	QuotaClaimFence     uint64
+	QuotaClaimToken     string
+	BudgetIDs           []string
+	CostBasisHint       string
+	RetryAfterSeconds   int64  `json:"retry_after_seconds,omitempty"`
+	UsageUnknownHint    bool   `json:"usage_unknown_hint,omitempty"`
+	SelfServiceTopUpURL string `json:"self_service_top_up_url,omitempty"`
 }
 
 // EngineOptions wires policy, hook, quota, and ledger callbacks into Engine.
@@ -2137,7 +2141,10 @@ func (e *Engine) Evaluate(ctx context.Context, id Identity, req EvaluateRequest)
 		TenantID:         id.TenantID,
 		PrincipalID:      id.PrincipalID,
 		PrincipalDisplay: id.PrincipalDisplay,
+		ActorID:          id.ActorID,
+		ActorDisplay:     id.ActorDisplay,
 		CallerKind:       id.CallerKind,
+		ClientID:         id.ClientID,
 		AccessPointID:    norm.AccessPointID,
 		ProxyID:          norm.ProxyID,
 		Target:           target,
@@ -2215,6 +2222,12 @@ func (e *Engine) evaluatePolicyStep(ctx context.Context, id Identity, target Ext
 	res.ApprovalID = po.ApprovalID
 	res.SurfaceID = po.SurfaceID
 	res.AuditPolicyRules = append([]string(nil), po.AuditPolicyRules...)
+	if po.Tags != nil {
+		res.Tags = maps.Clone(po.Tags)
+	}
+	if po.APLabels != nil {
+		res.APLabels = maps.Clone(po.APLabels)
+	}
 	if !po.Allowed {
 		code := po.Code
 		if code == "" {
@@ -2316,7 +2329,7 @@ func (e *Engine) evaluateQuotaStep(ctx context.Context, id Identity, target Extr
 			AuditPolicyRules: append([]string(nil), res.AuditPolicyRules...),
 			HookDecision:     res.RequestHookDecision, BudgetIDs: append([]string(nil), qr.BudgetIDs...),
 			RetryAfterSeconds: qr.RetryAfterSeconds, ObservedModel: target.Model, ObservedProvider: target.Provider,
-			UsageUnknownHint: qr.UsageUnknownHint,
+			UsageUnknownHint: qr.UsageUnknownHint, SelfServiceTopUpURL: qr.SelfServiceTopUpURL,
 		}}
 	}
 	return nil

@@ -1,8 +1,11 @@
 package config
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"net/url"
@@ -13,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sethvargo/go-envconfig"
+	"github.com/vamsiramakrishnan/aiplex/pkg/budgets"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 )
 
@@ -154,6 +158,20 @@ type Config struct {
 	// address; N takes the client address N entries from the right, never
 	// from the left (which the client writes).
 	TrustedProxyHops int `env:"TRUSTED_PROXY_HOPS,default=0"`
+
+	// Self-service top-up approvals, FinOps viewer masking, and async BigQuery export.
+	SelfServiceTopUpURL      string        `env:"AIPLEX_SELF_SERVICE_TOPUP_URL,default="`
+	TopUpApproverGroups      []string      `env:"AIPLEX_TOPUP_APPROVER_GROUPS,default="`
+	TopUpSurveyQuestionsJSON string        `env:"AIPLEX_TOPUP_SURVEY_QUESTIONS_JSON,default="`
+	UsageMaskSalt            string        `env:"AIPLEX_USAGE_MASK_SALT,default="`
+	BigQueryProject          string        `env:"AIPLEX_BIGQUERY_PROJECT,default="`
+	BigQueryDataset          string        `env:"AIPLEX_BIGQUERY_DATASET,default="`
+	BigQueryTable            string        `env:"AIPLEX_BIGQUERY_TABLE,default="`
+	BigQueryEndpoint         string        `env:"AIPLEX_BIGQUERY_ENDPOINT,default="`
+	BigQueryQueueSize        int           `env:"AIPLEX_BIGQUERY_QUEUE_SIZE,default=4096"`
+	BigQueryBatchSize        int           `env:"AIPLEX_BIGQUERY_BATCH_SIZE,default=100"`
+	BigQueryFlushInterval    time.Duration `env:"AIPLEX_BIGQUERY_FLUSH_INTERVAL,default=1s"`
+	BigQueryRequestTimeout   time.Duration `env:"AIPLEX_BIGQUERY_REQUEST_TIMEOUT,default=5s"`
 }
 
 // EffectiveMaxControlBodyBytes returns the control-plane body limit, falling back to DefaultMaxControlBodyBytes.
@@ -466,7 +484,46 @@ func Load(ctx context.Context) (*Config, error) {
 		}
 		cfg.callerRateLimitDisabled = true
 	}
+	if err := validateEnterpriseFinOpsConfig(&cfg); err != nil {
+		return nil, err
+	}
 	return &cfg, nil
+}
+
+func validateEnterpriseFinOpsConfig(cfg *Config) error {
+	if cfg.SelfServiceTopUpURL != "" {
+		if err := validateConfigEndpointURL("AIPLEX_SELF_SERVICE_TOPUP_URL", cfg.SelfServiceTopUpURL, cfg.DevelopmentMode, true); err != nil {
+			return err
+		}
+	}
+	if raw := strings.TrimSpace(cfg.TopUpSurveyQuestionsJSON); raw != "" {
+		var qs []budgets.TopUpSurveyQuestion
+		dec := json.NewDecoder(bytes.NewReader([]byte(raw)))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&qs); err != nil {
+			return fmt.Errorf("AIPLEX_TOPUP_SURVEY_QUESTIONS_JSON: %w", err)
+		}
+		if err := dec.Decode(new(any)); err != io.EOF {
+			return fmt.Errorf("AIPLEX_TOPUP_SURVEY_QUESTIONS_JSON contains trailing tokens")
+		}
+		if err := budgets.ValidateSurveyQuestions(qs); err != nil {
+			return fmt.Errorf("AIPLEX_TOPUP_SURVEY_QUESTIONS_JSON: %w", err)
+		}
+	}
+	if cfg.BigQueryProject != "" || cfg.BigQueryDataset != "" || cfg.BigQueryTable != "" || cfg.BigQueryEndpoint != "" {
+		if strings.TrimSpace(cfg.BigQueryProject) == "" || strings.TrimSpace(cfg.BigQueryDataset) == "" || strings.TrimSpace(cfg.BigQueryTable) == "" {
+			return fmt.Errorf("AIPLEX_BIGQUERY_PROJECT, AIPLEX_BIGQUERY_DATASET, and AIPLEX_BIGQUERY_TABLE must all be set together")
+		}
+		if cfg.BigQueryEndpoint != "" {
+			if err := validateConfigEndpointURL("AIPLEX_BIGQUERY_ENDPOINT", cfg.BigQueryEndpoint, cfg.DevelopmentMode, false); err != nil {
+				return err
+			}
+		}
+		if cfg.BigQueryQueueSize <= 0 || cfg.BigQueryBatchSize <= 0 || cfg.BigQueryFlushInterval <= 0 || cfg.BigQueryRequestTimeout <= 0 {
+			return fmt.Errorf("BigQuery queue, batch, flush, and request timeouts must be positive")
+		}
+	}
+	return nil
 }
 
 // ValidateIngressEnforcement is also called by the API's identity constructor,

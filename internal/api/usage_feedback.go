@@ -36,15 +36,20 @@ type feedbackRequest struct {
 const maxFeedbackBody = 4 << 10
 
 // feedbackRecord resolves the tenant and the record, applying the same
-// visibility as GetRecord, widened for deployers.
-func (h *UsageHandler) feedbackRecord(w http.ResponseWriter, r *http.Request) (tenant string, record usageledger.Record, ok bool) {
-	tenant, visibility, ok := h.scope(w, r)
+// visibility as GetRecord, widened for deployers. When write is true,
+// FinOps-viewer-only callers are refused fail-closed with 403 FINOPS_FORBIDDEN.
+func (h *UsageHandler) feedbackRecord(w http.ResponseWriter, r *http.Request, write bool) (tenant string, record usageledger.Record, masked bool, ok bool) {
+	tenant, visibility, masked, ok := h.finopsScope(w, r)
 	if !ok {
-		return "", usageledger.Record{}, false
+		return "", usageledger.Record{}, false, false
+	}
+	if write && masked {
+		Error(w, r, http.StatusForbidden, "FINOPS_FORBIDDEN", "finops_viewer cannot post usage feedback")
+		return "", usageledger.Record{}, false, false
 	}
 	if h.Feedback == nil {
 		Error(w, r, http.StatusServiceUnavailable, "FEEDBACK_UNAVAILABLE", "feedback is not configured")
-		return "", usageledger.Record{}, false
+		return "", usageledger.Record{}, false, false
 	}
 	if visibility != nil && HasRole(GetWIFAccess(r.Context()), models.RoleDeployer) {
 		if id := GetWIFIdentity(r.Context()); id == nil || id.ActorID == "" {
@@ -57,20 +62,20 @@ func (h *UsageHandler) feedbackRecord(w http.ResponseWriter, r *http.Request) (t
 	}
 	if id == "" || len(id) > usageledger.MaxTextLength {
 		Error(w, r, http.StatusNotFound, "NOT_FOUND", "usage record not found")
-		return "", usageledger.Record{}, false
+		return "", usageledger.Record{}, false, false
 	}
 	record, err := h.resolveRecord(r.Context(), tenant, id, visibility)
 	if err != nil {
 		h.storeError(w, r, err)
-		return "", usageledger.Record{}, false
+		return "", usageledger.Record{}, false, false
 	}
-	return tenant, record, true
+	return tenant, record, masked, true
 }
 
 // PostFeedback adds feedback to a visible record.
 // POST /api/v1/usage/records/{id}/feedback
 func (h *UsageHandler) PostFeedback(w http.ResponseWriter, r *http.Request) {
-	tenant, record, ok := h.feedbackRecord(w, r)
+	tenant, record, _, ok := h.feedbackRecord(w, r, true)
 	if !ok {
 		return
 	}
@@ -128,7 +133,7 @@ func (h *UsageHandler) PostFeedback(w http.ResponseWriter, r *http.Request) {
 // ListFeedback returns a record's feedback history, newest first.
 // GET /api/v1/usage/records/{id}/feedback
 func (h *UsageHandler) ListFeedback(w http.ResponseWriter, r *http.Request) {
-	tenant, record, ok := h.feedbackRecord(w, r)
+	tenant, record, masked, ok := h.feedbackRecord(w, r, false)
 	if !ok {
 		return
 	}
@@ -136,6 +141,11 @@ func (h *UsageHandler) ListFeedback(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		Error(w, r, http.StatusInternalServerError, "FEEDBACK_ERROR", "feedback unavailable")
 		return
+	}
+	if masked {
+		for i := range history {
+			h.maskFeedback(tenant, &history[i])
+		}
 	}
 	JSON(w, http.StatusOK, map[string]any{"record_id": record.ID, "feedback": history})
 }

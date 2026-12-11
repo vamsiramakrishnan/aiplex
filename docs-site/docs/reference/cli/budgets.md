@@ -47,6 +47,7 @@ Available Commands:
   preview     Which budgets would a request draw from, and why (admin; changes nothing)
   adjustments Manage per-principal / per-actor budget overrides and adjustments
   top-up      Grant an expiring top-up to a principal or actor budget partition
+  bulk-adjust Validate or apply up to 20,000 per-principal budget adjustments
 
 Flags:
   -h, --help   help for budgets
@@ -196,6 +197,7 @@ Flags:
       --hours int                Window duration in hours for rolling (or tumbling) windows
       --include-agent-calls      Cost and tokens budgets: also count agent-to-agent calls (a2aplex); --include-agent-calls=false turns it off
       --include-tool-calls       Cost budgets: also count managed tool calls at their price (off by default: model calls only; deployment actions are never counted by it); --include-tool-calls=false turns it off
+      --metering-basis string    Cost budgets: net (default, after contract discounts) or gross spend
       --minutes int              Window duration in minutes for rolling (or tumbling) windows
       --model strings            Restrict matches to model ID, repeatable
       --model-prefix strings     Restrict matches to models starting with a case-sensitive prefix, repeatable
@@ -281,6 +283,7 @@ Flags:
       --hours int                Window duration in hours for rolling (or tumbling) windows
       --include-agent-calls      Cost and tokens budgets: also count agent-to-agent calls (a2aplex); --include-agent-calls=false turns it off
       --include-tool-calls       Cost budgets: also count managed tool calls at their price (off by default: model calls only; deployment actions are never counted by it); --include-tool-calls=false turns it off
+      --metering-basis string    Cost budgets: net (default, after contract discounts) or gross spend
       --minutes int              Window duration in minutes for rolling (or tumbling) windows
       --model-prefix strings     Restrict matches to models starting with a case-sensitive prefix, repeatable
       --name string              Display name
@@ -638,6 +641,53 @@ Flags:
       --unit string             Optional unit check (cost, tokens, or requests)
       --window-id string        Optional window ID selector
       --window-start string     Optional RFC3339 window start pin
+
+Global Flags:
+      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug            Show debug output, including raw API errors
+      --no-color         Disable colour (also: NO_COLOR=1)
+  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string     Bearer token (env: AIPLEX_TOKEN)
+      --url string       AIPlex API URL (env: AIPLEX_URL)
+
+Exit codes:
+  0  success
+  1  error (including server errors)
+  2  invalid input: bad flags or arguments, or a specification the server rejected
+  3  not signed in, token rejected, or not permitted
+  4  not found
+  5  conflict: the resource changed since it was read, or already exists
+  6  the API could not be reached
+```
+
+### `aiplex budgets bulk-adjust`
+
+```text
+Submit a batch of up to 20,000 per-principal or per-scope budget adjustments
+from a JSON or YAML file. Accepts either a full bulk adjustment object or a raw
+list of items combined with flags. Use --dry-run to validate every row without
+changing counters.
+
+Usage:
+  aiplex budgets bulk-adjust <budget-id> [flags]
+
+Examples:
+  aiplex budgets bulk-adjust seat-default --file adjustments.yaml --mode top_up --unit cost --currency USD --dry-run
+  aiplex budgets bulk-adjust seat-default -f adjustments.json --mode override_limit --unit cost --currency USD --idempotency-key batch-2026-12
+
+Flags:
+      --currency string          ISO currency code for cost adjustments (e.g. USD)
+      --dry-run                  Validate all rows without applying changes
+      --expires-at string        RFC3339 expiration timestamp for top-ups
+      --expires-in-seconds int   Top-up lifetime in seconds
+  -f, --file string              JSON or YAML bulk adjustments file, or - for stdin
+  -h, --help                     help for bulk-adjust
+      --idempotency-key string   Idempotency key (auto-generated if omitted)
+      --mode string              Adjustment mode: top_up or override_limit
+      --model string             Optional model selector
+      --reason string            Optional audit reason
+      --unit string              Budget unit: cost, tokens, or requests
+      --window string            Target window ID for multi-window budgets
 
 Global Flags:
       --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)

@@ -481,3 +481,110 @@ func TestVerifyNDJSONAuditStreamValidAndTamperDetection(t *testing.T) {
 		}
 	})
 }
+
+func TestTopUpDecisionReceiptSignAndVerify(t *testing.T) {
+	signer, err := NewEphemeralEd25519Signer("topup-k1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := NewEphemeralEd25519Signer("topup-k2")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Date(2026, 12, 11, 9, 30, 0, 123456789, time.UTC)
+	windowEnd := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	rec, err := signer.SignTopUpDecision(TopUpDecisionReceipt{
+		RequestID:         "tur_0123456789abcdef01234567",
+		TenantID:          "acme",
+		BudgetID:          "team-eng",
+		PrincipalID:       "user:alice",
+		Decision:          "approved",
+		ApprovedAmount:    "50.00",
+		Currency:          "USD",
+		Unit:              "cost",
+		WindowEnd:         windowEnd,
+		AdjustmentID:      "budget:team-eng/deadbeef",
+		AdjustmentEntryID: "tu-entry-1",
+		DecidedBy:         "user:bob",
+		DecidedAt:         now,
+	})
+	if err != nil {
+		t.Fatalf("SignTopUpDecision: %v", err)
+	}
+	if rec.Type != TopUpDecisionReceiptDomain || rec.KeyID != "topup-k1" || len(rec.PayloadSHA256) != 64 || rec.Signature == "" {
+		t.Fatalf("unexpected receipt metadata: %+v", rec)
+	}
+	if err := VerifyTopUpDecision(rec, signer.PublicKey()); err != nil {
+		t.Fatalf("VerifyTopUpDecision valid failed: %v", err)
+	}
+
+	// JSON roundtrip preserves verification.
+	raw, err := json.Marshal(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var roundTripped TopUpDecisionReceipt
+	if err := json.Unmarshal(raw, &roundTripped); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyTopUpDecision(roundTripped, signer.PublicKey()); err != nil {
+		t.Fatalf("VerifyTopUpDecision after JSON roundtrip failed: %v", err)
+	}
+
+	// Nil/wrong-length public key fails closed.
+	if err := VerifyTopUpDecision(rec, nil); err == nil {
+		t.Fatal("VerifyTopUpDecision accepted nil key")
+	}
+	if err := VerifyTopUpDecision(rec, ed25519.PublicKey([]byte{1, 2, 3})); err == nil {
+		t.Fatal("VerifyTopUpDecision accepted short key")
+	}
+	if err := VerifyTopUpDecision(rec, other.PublicKey()); err == nil {
+		t.Fatal("VerifyTopUpDecision accepted wrong public key")
+	}
+
+	// Wrong-domain rejection (both on Verify and Sign).
+	wrongDomain := rec
+	wrongDomain.Type = "aiplex.audit.checkpoint.v1"
+	if err := VerifyTopUpDecision(wrongDomain, signer.PublicKey()); err == nil {
+		t.Fatal("VerifyTopUpDecision accepted wrong domain type")
+	}
+	if _, err := signer.SignTopUpDecision(TopUpDecisionReceipt{
+		Type:        "aiplex.other.domain.v1",
+		RequestID:   "tur_0123456789abcdef01234567",
+		TenantID:    "acme",
+		BudgetID:    "team-eng",
+		PrincipalID: "user:alice",
+		Decision:    "approved",
+		Unit:        "cost",
+		DecidedBy:   "user:bob",
+		DecidedAt:   now,
+	}); err == nil {
+		t.Fatal("SignTopUpDecision accepted wrong domain type")
+	}
+
+	// Tamper detection on payload fields, digest, key_id, and signature.
+	tamperedAmount := rec
+	tamperedAmount.ApprovedAmount = "5000.00"
+	if err := VerifyTopUpDecision(tamperedAmount, signer.PublicKey()); err == nil {
+		t.Fatal("VerifyTopUpDecision accepted tampered approved_amount")
+	}
+
+	tamperedDigest := rec
+	tamperedDigest.PayloadSHA256 = strings.Repeat("0", 64)
+	if err := VerifyTopUpDecision(tamperedDigest, signer.PublicKey()); err == nil {
+		t.Fatal("VerifyTopUpDecision accepted tampered payload_sha256")
+	}
+
+	tamperedKeyID := rec
+	tamperedKeyID.KeyID = "other-key"
+	if err := VerifyTopUpDecision(tamperedKeyID, signer.PublicKey()); err == nil {
+		t.Fatal("VerifyTopUpDecision accepted tampered key_id")
+	}
+
+	tamperedSig := rec
+	tamperedSig.Signature = strings.Repeat("A", 86) + "=="
+	if err := VerifyTopUpDecision(tamperedSig, signer.PublicKey()); err == nil {
+		t.Fatal("VerifyTopUpDecision accepted tampered signature")
+	}
+}

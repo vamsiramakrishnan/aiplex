@@ -580,6 +580,19 @@ var completionTable = map[string][]idSource{
 	"memory entries delete":    {srcMemoryNamespaces},
 	"memory search":            {srcMemoryNamespaces},
 
+	"budgets bulk-adjust": {srcBudgets},
+
+	"top-ups approve": {srcTopUpRequests},
+	"top-ups reject":  {srcTopUpRequests},
+
+	"usage discounts get":    {srcDiscounts},
+	"usage discounts apply":  {srcDiscounts},
+	"usage discounts delete": {srcDiscounts},
+
+	"usage licensed-seats get":    {srcLicensedSeats},
+	"usage licensed-seats put":    {srcLicensedSeats},
+	"usage licensed-seats delete": {srcLicensedSeats},
+
 	"attestations get": {srcAttestations},
 }
 
@@ -588,6 +601,24 @@ var srcAlertWebhooks = fromLister("alerts")
 func srcApprovals(ctx context.Context, c *aiplex.Client, _ []string) ([]string, error) {
 	list, err := c.ListApprovals(ctx, &aiplex.ApprovalListOptions{Limit: completionMaxIDs})
 	return idsOf(list, err, func(a aiplex.ApprovalRequest) string { return a.ID })
+}
+
+func srcTopUpRequests(ctx context.Context, c *aiplex.Client, _ []string) ([]string, error) {
+	resp, err := c.ListTopUpRequests(ctx, &aiplex.TopUpRequestFilter{Limit: completionMaxIDs})
+	if err != nil {
+		return nil, err
+	}
+	return idsOf(resp.TopUpRequests, nil, func(r aiplex.TopUpRequest) string { return r.ID })
+}
+
+func srcDiscounts(ctx context.Context, c *aiplex.Client, _ []string) ([]string, error) {
+	list, err := c.ListContractDiscounts(ctx)
+	return idsOf(list, err, func(d aiplex.ContractDiscountRecord) string { return d.ID })
+}
+
+func srcLicensedSeats(ctx context.Context, c *aiplex.Client, _ []string) ([]string, error) {
+	list, err := c.ListLicensedSeats(ctx, nil)
+	return idsOf(list, err, func(s aiplex.LicensedSeatRecord) string { return s.ID })
 }
 
 func srcMemoryNamespaces(ctx context.Context, c *aiplex.Client, _ []string) ([]string, error) {

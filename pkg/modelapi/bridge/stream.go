@@ -11,21 +11,53 @@ import (
 	"time"
 )
 
+type anthropicCacheCreation struct {
+	Ephemeral5mInputTokens *int64 `json:"ephemeral_5m_input_tokens,omitempty"`
+	Ephemeral1hInputTokens *int64 `json:"ephemeral_1h_input_tokens,omitempty"`
+}
+
 type anthropicUsage struct {
-	InputTokens              *int64 `json:"input_tokens,omitempty"`
-	OutputTokens             *int64 `json:"output_tokens,omitempty"`
-	CacheReadInputTokens     *int64 `json:"cache_read_input_tokens,omitempty"`
-	CacheCreationInputTokens *int64 `json:"cache_creation_input_tokens,omitempty"`
+	InputTokens              *int64                  `json:"input_tokens,omitempty"`
+	OutputTokens             *int64                  `json:"output_tokens,omitempty"`
+	CacheReadInputTokens     *int64                  `json:"cache_read_input_tokens,omitempty"`
+	CacheCreationInputTokens *int64                  `json:"cache_creation_input_tokens,omitempty"`
+	CacheCreation            *anthropicCacheCreation `json:"cache_creation,omitempty"`
 	OutputTokensDetails      *struct {
 		ThinkingTokens *int64 `json:"thinking_tokens,omitempty"`
 	} `json:"output_tokens_details,omitempty"`
+}
+
+func (u *anthropicUsage) effectiveCacheCreationTokens() *int64 {
+	if u == nil {
+		return nil
+	}
+	if u.CacheCreationInputTokens != nil {
+		return u.CacheCreationInputTokens
+	}
+	if u.CacheCreation == nil {
+		return nil
+	}
+	var total int64
+	has := false
+	if u.CacheCreation.Ephemeral5mInputTokens != nil {
+		total += *u.CacheCreation.Ephemeral5mInputTokens
+		has = true
+	}
+	if u.CacheCreation.Ephemeral1hInputTokens != nil {
+		total += *u.CacheCreation.Ephemeral1hInputTokens
+		has = true
+	}
+	if !has {
+		return nil
+	}
+	return &total
 }
 
 func (u *anthropicUsage) hasAnyCounter() bool {
 	if u == nil {
 		return false
 	}
-	if u.InputTokens != nil || u.OutputTokens != nil || u.CacheReadInputTokens != nil || u.CacheCreationInputTokens != nil {
+	if u.InputTokens != nil || u.OutputTokens != nil || u.CacheReadInputTokens != nil || u.effectiveCacheCreationTokens() != nil {
 		return true
 	}
 	return u.OutputTokensDetails != nil && u.OutputTokensDetails.ThinkingTokens != nil
@@ -730,6 +762,17 @@ func (s *anthropicToClientStream) mergeUsage(u *anthropicUsage, final bool) {
 	}
 	if u.CacheCreationInputTokens != nil {
 		s.usage.CacheCreationInputTokens = u.CacheCreationInputTokens
+	}
+	if u.CacheCreation != nil {
+		if s.usage.CacheCreation == nil {
+			s.usage.CacheCreation = &anthropicCacheCreation{}
+		}
+		if u.CacheCreation.Ephemeral5mInputTokens != nil {
+			s.usage.CacheCreation.Ephemeral5mInputTokens = u.CacheCreation.Ephemeral5mInputTokens
+		}
+		if u.CacheCreation.Ephemeral1hInputTokens != nil {
+			s.usage.CacheCreation.Ephemeral1hInputTokens = u.CacheCreation.Ephemeral1hInputTokens
+		}
 	}
 	if final && u.OutputTokens != nil {
 		s.usage.OutputTokens = u.OutputTokens
@@ -2124,14 +2167,15 @@ func buildGeminiUsage(u *anthropicUsage) map[string]any {
 		return nil
 	}
 	out := map[string]any{}
+	cacheCreate := u.effectiveCacheCreationTokens()
 	var promptTotal int64
 	if u.InputTokens != nil {
 		promptTotal = *u.InputTokens
 		if u.CacheReadInputTokens != nil {
 			promptTotal += *u.CacheReadInputTokens
 		}
-		if u.CacheCreationInputTokens != nil {
-			promptTotal += *u.CacheCreationInputTokens
+		if cacheCreate != nil {
+			promptTotal += *cacheCreate
 		}
 		out["promptTokenCount"] = promptTotal
 	}
@@ -2164,14 +2208,15 @@ func buildOpenAIUsage(u *anthropicUsage) map[string]any {
 		return nil
 	}
 	out := map[string]any{}
+	cacheCreate := u.effectiveCacheCreationTokens()
 	var promptTotal int64
 	if u.InputTokens != nil {
 		promptTotal = *u.InputTokens
 		if u.CacheReadInputTokens != nil {
 			promptTotal += *u.CacheReadInputTokens
 		}
-		if u.CacheCreationInputTokens != nil {
-			promptTotal += *u.CacheCreationInputTokens
+		if cacheCreate != nil {
+			promptTotal += *cacheCreate
 		}
 		out["prompt_tokens"] = promptTotal
 	}
@@ -2179,8 +2224,8 @@ func buildOpenAIUsage(u *anthropicUsage) map[string]any {
 	if u.CacheReadInputTokens != nil {
 		ptDetails["cached_tokens"] = *u.CacheReadInputTokens
 	}
-	if u.CacheCreationInputTokens != nil {
-		ptDetails["cache_write_tokens"] = *u.CacheCreationInputTokens
+	if cacheCreate != nil {
+		ptDetails["cache_write_tokens"] = *cacheCreate
 	}
 	if len(ptDetails) > 0 {
 		out["prompt_tokens_details"] = ptDetails

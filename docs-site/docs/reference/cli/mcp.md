@@ -856,6 +856,9 @@ Tools, all read-only and made with your own token and context:
   get_usage_config        deployment usage settings, including allowed tag keys (e.g. by_dag, by_branch)
   budget_status           spent, reserved, remaining and window for one budget
   list_budgets            list tenant budgets (operators; members call budget_status directly)
+  my_budgets              your effective direct budgets, current window headroom, and active top-ups
+  my_usage                your own usage broken down by model, billing tier, workflow loop, and window
+  list_top_up_requests    budget top-up requests visible to you (filterable by status, principal_id, budget_id)
   list_shared_skills      shared skills visible to you with trust summaries
   get_skill_trust         earned trust summary for a shared skill version or digest
   list_shared_agents      shared agents visible to you with trust summaries

@@ -16,21 +16,40 @@ authority. This page describes the ledger's fields and routes, not what each pro
 ## Routes
 
 All routes are under `/api/v1/usage`. They require a verified tenant. Callers with
-the admin role read every record in their tenant. Other callers read only records
-where they are the principal or the actor. Writes to `/api/v1/usage/` require the
-admin role. Deployers are not admins: they read only their own records, like any other
+the admin role read every record in their tenant. Callers with the read-only
+`finops_viewer` role (undelegated; see [FinOps viewer masking](#read-only-finops_viewer-masking))
+read tenant-wide `records`, `summary`, `export`, and `discounts` views with
+identities HMAC-pseudonymized (`finops_<16-hex>`), while identity filters
+(`principal_id`, `actor_id`), `POST /api/v1/usage/productivity`, and
+`/api/v1/usage/licensed-seats` remain denied (`403`). Other callers read only
+records where they are the principal or the actor. Writes to `/api/v1/usage/`
+(prices, discounts, licensed seats, backfill) require the admin role; any signed-in
+human or workload caller without `finops_viewer` may submit metadata-only productivity
+reports for its own verified principal via `POST /api/v1/usage/productivity`.
+Deployers are not admins: they read only their own records, like any other
 non-admin caller. The overview roll-ups under `/api/v1/overview` are admin-only too. A
 deployer gets the overview's configuration view with usage withheld (see
 [access points](access-points.md#the-single-pane)).
 
 | Route | Purpose |
 | --- | --- |
-| `GET /api/v1/usage/records` | List records, newest first. Filters: `request_id`, `client_request_id`, `trace_id` ([find the record of a call](#find-the-record-of-a-call)), `plane`, `provider`, `model_id`, `tool_name`, `actor_id`, `principal_id`, `client_id`, `access_point_id`, `caller_kind`, `budget_id`, `status`, `source`, `error_class`, `policy_id`, `policy_rule`, `usage_bound`, `batch`, `hook_decision`, `harness`, `tag.<key>`, `cost_basis`, `since`, `until`. Pagination: `limit` (1 to 1000), `cursor`. |
+| `GET /api/v1/usage/records` | List records, newest first. Filters: `request_id`, `client_request_id`, `trace_id` ([find the record of a call](#find-the-record-of-a-call)), `plane`, `provider`, `model_id`, `tool_name`, `actor_id`, `principal_id`, `client_id`, `access_point_id`, `caller_kind`, `billing_tier`, `workflow_loop`, `actor_origin`, `budget_id`, `status`, `source`, `error_class`, `policy_id`, `policy_rule`, `usage_bound`, `batch`, `hook_decision`, `harness`, `tag.<key>`, `cost_basis`, `since`, `until`. Pagination: `limit` (1 to 1000), `cursor`. |
 | `GET /api/v1/usage/records/{id}` | One record, with its latest `feedback` when it has any. |
 | `GET /api/v1/usage/records/{id}/feedback` | The record's feedback history, newest first. |
 | `POST /api/v1/usage/records/{id}/feedback` | Add feedback to a record: the record's own principal or actor, or an operator (admin or deployer). See [feedback](#feedback). |
-| `GET /api/v1/usage/summary` | Totals. Accepts the same filters, except `limit` and `cursor`, plus `group_by`, `bucket=hour\|day`, `merge_sources=true` and `feedback=true`. Returns requests, errors, token sums, `cache_hit_ratio` and `uncached_input_tokens` (omitted when either `input_tokens` or `cache_read_tokens` is unknown for any record in the group), records with unknown usage and cost per currency. Managed and reported records are separate groups: see [sources in summaries](#sources-in-summaries). |
+| `GET /api/v1/usage/summary` | Totals. Accepts the same filters, except `limit` and `cursor`, plus `group_by`, `bucket=hour\|day`, `merge_sources=true` and `feedback=true`. Returns requests, errors, token sums, `cache_hit_ratio` and `uncached_input_tokens` (omitted when either `input_tokens` or `cache_read_tokens` is unknown for any record in the group), records with unknown usage, cost per currency, and FinOps `gross_cost_usd`/`net_cost_usd` USD totals when known. Managed and reported records are separate groups: see [sources in summaries](#sources-in-summaries). |
+| `GET /api/v1/usage/export` | Export records or grouped summaries as CSV (`format=csv`, formula-injection-neutralized) or JSONL (`format=jsonl`), with optional `include_zero_usage_seats=true` against the licensed-seat roster (`admin` and `finops_viewer`). See [FinOps CSV/JSONL export](#finops-csvjsonl-export-and-licensed-seats). |
+| `POST /api/v1/usage/productivity` | Submit metadata-only tool acceptance and PR correlation events attributed strictly to the verified caller's `tenant` and `principal_id`/`actor_origin` (`403 FINOPS_FORBIDDEN` for `finops_viewer`). See [productivity telemetry](#productivity-telemetry). |
 | `GET /api/v1/usage/config` | The deployment's usage settings the Console reads: the trace viewer link template, whether feedback and feedback comments are on, and the tag keys a caller may set. No secrets. |
+| `GET /api/v1/usage/discounts` | List effective-dated `contract-discount` rules (`admin`, `deployer`, `finops_viewer`). |
+| `GET /api/v1/usage/discounts/{id}` | One `contract-discount` rule with its `ETag` (`admin`, `deployer`, `finops_viewer`). |
+| `PUT /api/v1/usage/discounts/{id}` | Create or replace a `contract-discount` (`If-Match`; admin). See [contract discounts](#contract-discounts--dual-grossnet-costs). |
+| `DELETE /api/v1/usage/discounts/{id}` | Delete a `contract-discount` (`If-Match`; admin). |
+| `GET /api/v1/usage/licensed-seats` | List `licensed-seat` roster entries (optional `?active=true\|false`; admin only to prevent deanonymizing `finops_viewer`). |
+| `PUT /api/v1/usage/licensed-seats` | Bulk upsert up to 20,000 `licensed-seat` entries (`16 MiB` limit; admin). |
+| `GET /api/v1/usage/licensed-seats/{id}` | Get one `licensed-seat` by deterministic `seat_<sha256(principal)>` ID (admin). |
+| `PUT /api/v1/usage/licensed-seats/{id}` | Create or update one `licensed-seat` (`If-Match`; admin). |
+| `DELETE /api/v1/usage/licensed-seats/{id}` | Delete one `licensed-seat` (`If-Match`; admin). |
 | `GET /api/v1/usage/prices` | List model-price resources. |
 | `GET /api/v1/usage/prices/{id}` | One price with its revision. |
 | `PUT /api/v1/usage/prices/{id}` | Create or replace a price. Send the current revision in `If-Match`; `0` creates. |
@@ -40,18 +59,22 @@ deployer gets the overview's configuration view with usage withheld (see
 Unknown query parameters, repeated parameters, and unknown `group_by` fields are rejected with
 `400 INVALID_QUERY`. The valid `group_by` fields are `plane`, `provider`,
 `model_id`, `tool_name`, `actor_id`, `principal_id`, `client_id`,
-`access_point_id`, `caller_kind`, `status`, `source`, `error_class`, `policy_id`, `policy_rule`, `usage_bound`,
+`access_point_id`, `caller_kind`, `billing_tier`, `workflow_loop`, `actor_origin`,
+`status`, `source`, `error_class`, `policy_id`, `policy_rule`, `usage_bound`,
 `batch`, `hook_decision` and `harness`, or `tag:<key>` to group by a record [tag](#tags). A `group_by`
-field may appear once.
+field may appear once (or comma-separated on export).
 
 Filter values are checked before the query runs:
 
 | Parameter | Accepted values |
 | --- | --- |
-| `plane` | `llmplex`, `mcplex`, `a2aplex` |
+| `plane` | `llmplex`, `mcplex`, `a2aplex`, `skillsplex`, `memplex` |
 | `caller_kind` | `agent`, `user`, `client` |
+| `billing_tier` | `included_pool`, `1p_payg`, `3p_payg`, `unknown` |
+| `workflow_loop` | `inner_loop`, `outer_loop`, `unknown` |
+| `actor_origin` | `human`, `agent`, `unknown` |
 | `status` | `ok`, `error`, `denied`, `unknown` |
-| `source` | `managed`, `reported` |
+| `source` | `managed`, `reported`, `egress_callout` |
 | `harness` | Any text up to 512 characters, for example `claude-code`. Matches reported records from that harness. |
 | `tag.<key>` | A tag value, for example `tag.experiment=arm-a`. Repeat with other keys to require several. Keys are `[a-z][a-z0-9_.-]{0,31}`. |
 | `usage_bound` | `lower_bound`, `ambiguous`, `partial`, `none` |
@@ -141,6 +164,11 @@ made.
 | `not_sent` | `true` when AIPlex blocked the request before opening an upstream connection (`dispatch: "not_sent"` in request explanations). |
 | `delegation_run_id`, `root_request_id` | Shared across managed descendants of a digest-pinned shared-agent delegation. The run ID is server-issued. The root request ID and immediate `parent_request_id` correlate the exchange with its caller. |
 | `quota_attempt_id` | QuotaPlex attempt, when quota admitted the exchange. |
+| `billing_tier` | FinOps billing track derived strictly from surface configuration/labels (`included_pool`, `1p_payg`, `3p_payg`, or `unknown`). Never caller-supplied. |
+| `workflow_loop` | FinOps workflow classification derived from access-point labels, trusted workflow tags (`by_dag` / `batch: true`), or harness/client type (`inner_loop`, `outer_loop`, or `unknown`). |
+| `actor_origin` | Verified identity origin (`human`, `agent`, or `unknown`) derived strictly from verified `caller_kind`, `actor_id`, and `delegation_run_id`, never from request headers. |
+| `gross_cost_usd`, `net_cost_usd`, `discount_id`, `discount_pct` | Dual exact USD cost strings before and after an effective-dated `contract-discount`, plus the winning discount rule ID and percentage when applied. Unknown remains omitted/empty, never `"0"`. |
+| `productivity` | Optional metadata-only productivity object (`tool_calls_accepted`, `tool_calls_modified`, `tool_calls_rejected`, `pr_correlation_id`, `pr_state`: `open\|merged\|closed\|unknown`). Nil counts mean unknown, never zero. |
 | `session` | `true` for a WebSocket session. One record covers the whole session, and its usage is final only with a terminal observation. Omitted otherwise. |
 | `request_id` | The request's correlation identifier (`X-Request-Id`). |
 | `trace_id`, `span_id` | W3C trace and span identifiers of the exchange's span: for a managed record, the CLIENT span that covers the exchange (for a routed access-point model, the INTERNAL `aiplex.route` span that is the parent of every attempt's CLIENT span; see [observability](observability.md)); for a `reported` record, the SERVER span of the request that reported it. `trace_id` continues the caller's `traceparent` when it sent a valid one; otherwise AIPlex starts a trace. Both are set on every record whether or not telemetry export is configured, so request logs (`trace_id`), traces and records correlate. Records written before this field existed have no `span_id`. |
@@ -565,6 +593,84 @@ What to know before relying on it:
   checksum. Regenerating from the recorded commits (`go generate ./pkg/pricecatalog`) must not change
   the files. litellm upstream rows that state two different prices for one id are left out.
 
+## FinOps attribution, discounts, export & BigQuery tee
+
+### Server-derived attribution (`billing_tier`, `workflow_loop`, `actor_origin`)
+
+Every record carries three normalized FinOps dimensions stored in the ledger and indexed for SQLite and PostgreSQL queries by `internal/registry/sqlstore/migrations/*/00004_finops_dimensions.sql` (`idx_usage_ledger_finops`):
+
+- **`billing_tier`** (`included_pool`, `1p_payg`, `3p_payg`, or `unknown`): Derived strictly from operator-configured `Surface.model_labels[model]["billing_tier"]`, built-in `google-businessaicode` / `google-cloudcode-pa` (`included_pool`), 3P providers/publishers/model prefixes (`3p_payg`), or Google 1P (`1p_payg`). Caller headers cannot set it.
+- **`workflow_loop`** (`inner_loop`, `outer_loop`, or `unknown`): Derived from verified `AccessPoint.labels["workflow_loop"]`, allowlisted `workflow_loop` tags, `by_dag` workflow tags or `batch: true` (`outer_loop`), or harness/client classification (`ci`, `github-actions`, `branchyard` -> `outer_loop`; `claude-code`, `codex`, `gemini-cli`, `antigravity`, and IDEs -> `inner_loop`).
+- **`actor_origin`** (`human`, `agent`, or `unknown`): Derived strictly from verified identity fields (`caller_kind == "agent"`, non-empty `actor_id`, or `delegation_run_id` -> `agent`; `user`/`client` without actor delegation -> `human`), never from caller-supplied headers.
+
+### Contract discounts & dual gross/net costs
+
+Tenants can attach effective-dated supplier discounts as `kind: contract-discount` resources under `/api/v1/usage/discounts`:
+
+```json
+{
+  "id": "ent-anthropic-2026",
+  "display_name": "Enterprise Anthropic 2026",
+  "provider": "anthropic",
+  "surface_id": "",
+  "model_prefix": "claude-",
+  "effective_from": "2026-01-01T00:00:00Z",
+  "effective_to": "2027-01-01T00:00:00Z",
+  "discount_pct": "15",
+  "priority": 10
+}
+```
+
+- **Effective windows & ranking:** Active windows use half-open `[effective_from, effective_to)` bounds and exact decimal `discount_pct` (`0` to `100`, up to 6 fractional digits). Rules rank by `priority`, then selector specificity (`surface_id` `+4`, `provider` `+2`, `model_prefix` `+1`), then longest `model_prefix`. Tied top rules with differing percentages fail closed with `ErrAmbiguousDiscount` (`409 QUOTA_DISCOUNT_AMBIGUOUS`).
+- **Dual gross & net fields:** Records populate `gross_cost_usd`, `net_cost_usd`, `discount_id`, and `discount_pct`; `SummaryGroup` aggregates `gross_cost_usd`, `net_cost_usd`, `unknown_gross_cost_records`, and `unknown_net_cost_records`, omitting unknown totals rather than reporting `0`.
+
+### Read-only `finops_viewer` masking
+
+Callers holding the undelegated `finops_viewer` role (`RoleFinOpsViewer`) can query tenant-wide `GET /api/v1/usage/records`, `summary`, `export`, and `discounts`:
+
+- `principal_id` and `actor_id` are deterministically HMAC-SHA256 pseudonymized to `finops_<16-hex>` using `AIPLEX_USAGE_MASK_SALT` (or an ephemeral process CSPRNG key when unset).
+- `principal_display`, `actor_display`, `reported_attributes`, routing backend names, feedback comments, and summary labels are redacted/stripped.
+- Filtering by `principal_id` or `actor_id` is refused (`403 FINOPS_FORBIDDEN`), `POST /api/v1/usage/productivity` is forbidden, and `/api/v1/usage/licensed-seats` remains `admin`-only so unsalted `seat_<sha256(principal)>` IDs cannot act as a deanonymization oracle.
+
+### Productivity telemetry
+
+Developers and harnesses can record metadata-only code acceptance and PR correlation outcomes strictly scoped to the verified token's `tenant` and `principal_id`/`actor_origin`:
+
+- **REST ingestion (`POST /api/v1/usage/productivity`, `16 KiB` limit, counter bounds `0..1,000,000`):** Accepts either nested `productivity` or flat `tool_calls_accepted`, `tool_calls_modified`, `tool_calls_rejected`, `pr_correlation_id`, and `pr_state` (`open|merged|closed|unknown`), plus `model_id`, `provider`, `workflow_loop`, `request_id`, `client_request_id`, `trace_id`, and `session_id`:
+
+```json
+{
+  "model_id": "gemini-2.5-pro",
+  "provider": "google-vertex",
+  "workflow_loop": "inner_loop",
+  "harness": "antigravity",
+  "tool_calls_accepted": 12,
+  "tool_calls_modified": 3,
+  "tool_calls_rejected": 1,
+  "pr_correlation_id": "org/repo#421",
+  "pr_state": "merged"
+}
+```
+
+- **OTLP metrics (`POST /otlp/v1/metrics`):** Allowlists Delta Sum datapoints named `aiplex.tool.accepted`, `aiplex.tool.modified`, `aiplex.tool.rejected`, and `aiplex.pr.correlated` (which requires `pr_correlation_id` / `aiplex.pr_correlation_id`), accepting `workflow_loop` / `aiplex.workflow_loop` and `pr_state` / `aiplex.pr_state`.
+
+### FinOps CSV/JSONL export and `licensed-seats`
+
+`GET /api/v1/usage/export` streams individual records (`exportRecordRow`) or grouped summaries (`group=true` or `group_by` / `bucket`) in `format=csv` (default, neutralizing `=`, `+`, `-`, `@`, tab, and CR prefixes against spreadsheet formula injection) or `format=jsonl`, setting `X-Aiplex-Export-Status: complete|truncated`. Passing `include_zero_usage_seats=true` appends active entries from `/api/v1/usage/licensed-seats` (`kind: licensed-seat`, deterministic ID `seat_<sha256(principal_id)>`, up to `20,000` seats per bulk `PUT`) that had zero usage records in the query window, or sets `X-Aiplex-Zero-Usage-Seats: roster_unconfigured` if no active seats are registered.
+
+### Non-blocking metadata-only BigQuery REST v2 tee
+
+When `AIPLEX_BIGQUERY_PROJECT`, `AIPLEX_BIGQUERY_DATASET`, and `AIPLEX_BIGQUERY_TABLE` are all set, `BigQueryTeeStore` writes to the primary usage ledger first and enqueues sanitized metadata-only `BigQueryRow` payloads onto a bounded asynchronous queue (`DroppedTotal` increments if full, never blocking or failing LLM dispatch). Batches flush to BigQuery REST v2 `POST .../bigquery/v2/projects/{project}/datasets/{dataset}/tables/{table}/insertAll` using `insertId` deduplication and ADC (`bigquery.insertdata` scope) or a configured endpoint override (HTTPS required outside loopback tests), keeping unknown counters omitted rather than zero.
+
+| Environment variable | Default | Purpose |
+| --- | --- | --- |
+| `AIPLEX_BIGQUERY_PROJECT`, `AIPLEX_BIGQUERY_DATASET`, `AIPLEX_BIGQUERY_TABLE` | unset | All three required together to enable BigQuery export. |
+| `AIPLEX_BIGQUERY_ENDPOINT` | Google BigQuery REST v2 API | Optional endpoint override (HTTPS required except loopback HTTP tests). |
+| `AIPLEX_BIGQUERY_QUEUE_SIZE` | `4096` | Bounded in-memory queue capacity before dropping new tee rows. |
+| `AIPLEX_BIGQUERY_BATCH_SIZE` | `100` | Maximum rows per `insertAll` batch. |
+| `AIPLEX_BIGQUERY_FLUSH_INTERVAL` | `1s` | Maximum wait before flushing a partial batch. |
+| `AIPLEX_BIGQUERY_REQUEST_TIMEOUT` | `5s` | HTTP timeout for each `insertAll` call. |
+
 ## Error classes
 
 `error_class` is set when `status` is not `ok`. Provider and gateway failures use the
@@ -769,8 +875,9 @@ Capture needs no switch. Each completed exchange on these paths writes one recor
 | `/ap/{id}/mcp` (`resources/read` on `skill://<slug>/<path>`) | `plane=skillsplex`, `source=managed`, `operation=skills/mcp_read`, `skill_name`, `resource_version`, `resource_digest` |
 | `/api/v1/mcp/connections/{id}/invoke` | `plane=mcplex`, `source=managed` |
 | `POST /api/v1/llm/usage` | `plane=llmplex`, `source=reported`. The route requires the admin role, and a verified tenant is needed to mirror the report. |
+| `POST /api/v1/usage/productivity` | `source=reported`, strictly bound to the verified caller's `tenant` and `principal_id`/`actor_origin`, capturing `tool_calls_accepted`/`modified`/`rejected` and `pr_correlation_id`/`pr_state`. |
 | `POST /otlp/v1/logs` | `plane=llmplex` (model events) or `plane=skillsplex` (native skill/plugin events), `source=reported`. Any verified caller reports its own telemetry. |
-| `POST /otlp/v1/metrics` | `plane=skillsplex`, `source=reported` for strictly allowlisted Delta `codex.skill.injected` datapoints (LLM and Cumulative metrics remain unrecorded and forwardable). |
+| `POST /otlp/v1/metrics` | `plane=skillsplex` (`codex.skill.injected`) and productivity metrics (`aiplex.tool.accepted`, `aiplex.tool.modified`, `aiplex.tool.rejected`, `aiplex.pr.correlated`), `source=reported`, for allowlisted Delta Sum datapoints (LLM and Cumulative metrics remain unrecorded and forwardable). |
 
 The access-point model, tool, skill and agent endpoints call the same handlers, so their
 exchanges are recorded with `access_point_id` and `caller_kind` set.
@@ -795,14 +902,24 @@ ID and does not change the response to the client.
 
 ## CLI
 
-`aiplex usage records` and `aiplex usage summary` take the same filters: `--plane` (`llmplex`, `mcplex`, `a2aplex` or `skillsplex`),
+`aiplex usage records` and `aiplex usage summary` take the same filters: `--plane` (`llmplex`, `mcplex`, `a2aplex`, `skillsplex`, or `memplex`),
 `--provider`, `--resource-id`, `--operation`, `--model`, `--tool`, `--skill`, `--digest`, `--agent`, `--user`, `--client`, `--access-point`,
-`--caller-kind`, `--budget`, `--status`, `--source`, `--error-class`, `--policy-id`, `--policy-rule`, `--bound`, `--batch`, `--hook-decision`, `--cost-basis`, `--request-id`, `--parent-request-id`, `--client-request-id`, `--trace-id`, `--since` and `--until`.
+`--caller-kind`, `--billing-tier` (`included_pool`, `1p_payg`, `3p_payg`, `unknown`), `--workflow-loop` (`inner_loop`, `outer_loop`, `unknown`), `--actor-origin` (`human`, `agent`, `unknown`), `--budget`, `--status`, `--source`, `--error-class`, `--policy-id`, `--policy-rule`, `--bound`, `--batch`, `--hook-decision`, `--cost-basis`, `--request-id`, `--parent-request-id`, `--client-request-id`, `--trace-id`, `--since` and `--until`.
 `--error-class` and `--bound` pass through to `error_class` and `usage_bound`. `--bound` accepts
 `lower_bound`, `ambiguous`, `partial` or `none`. `--batch` takes `true` or `false`. Given alone,
 `--batch` means `--batch=true`. `--since` and `--until` also accept a duration such as `24h` or
 `7d`, measured back from now. `--until` is exclusive. `records` also takes
-`--limit`, `--cursor` and `--all`. `summary` takes `--by` (including `skill`, `resource-id`, `operation`, `digest`, `policy_id`, `policy_rule`) and `--bucket` (`hour` or `day`), and `-o wide` adds `DISTINCT PRINCIPALS` and `SUCCESS RATE` (`unknown` when zero attempts were observed, never `0%`).
+`--limit`, `--cursor` and `--all`. `summary` takes `--by` (including `skill`, `resource-id`, `operation`, `digest`, `policy_id`, `policy_rule`, `billing_tier`, `workflow_loop`, `actor_origin`) and `--bucket` (`hour` or `day`), and `-o wide` adds `DISTINCT PRINCIPALS` and `SUCCESS RATE` (`unknown` when zero attempts were observed, never `0%`).
+
+```sh
+# Effective-dated contract discounts, FinOps attribution exports & licensed seats
+aiplex usage discounts put ent-anthropic-2026 --provider anthropic --model-prefix claude- --discount-pct 15 --effective-from 2026-01-01T00:00:00Z --priority 10
+aiplex usage discounts list
+aiplex usage licensed-seats put seat-alice --principal alice@example.com --license-tier enterprise --active
+aiplex usage licensed-seats sync -f seats.yaml
+aiplex usage export --format csv --since 30d --include-zero-usage-seats > usage.csv
+aiplex usage export --format jsonl --by billing_tier,workflow_loop,actor_origin --bucket day --since 7d
+```
 
 `aiplex usage records` prints one row per record. Tables fit the terminal width (from `$COLUMNS`, then the
 terminal size). When standard output is not a terminal, nothing is shortened. `-o wide` prints every column,
@@ -898,10 +1015,11 @@ tests against a stub API and was run against `aiplex dev`; it has not been run a
   provider calls and other traffic that bypasses these paths produce no record.
 - A reported record is only as accurate as its reporter. The ledger does not
   check it against the provider.
-- Reported OTLP records come from log events only. Metrics and traces are accepted and not
-  recorded, so a request is never counted both as an event and as a counter or a span.
-  A harness that exports only metrics produces no records. Tool results, prompts and other
-  events are not recorded.
+- Reported OTLP records come from `/otlp/v1/logs` events and strictly allowlisted Delta Sum
+  metrics on `/otlp/v1/metrics` (`codex.skill.injected`, `aiplex.tool.accepted`, `aiplex.tool.modified`,
+  `aiplex.tool.rejected`, `aiplex.pr.correlated`). LLM token metrics, Cumulative metrics, and
+  traces are accepted and not recorded so requests are never double-counted. Tool results, prompts,
+  and raw payloads are not recorded.
 - Correlation of reported records with managed ones needs a key the harness actually sends.
   Claude Code, for example, sends no `X-Client-Request-Id` and no `traceparent` to a gateway
   unless `CLAUDE_CODE_PROPAGATE_TRACEPARENT=1` (and the traces beta) is set; without a key its
@@ -915,12 +1033,15 @@ tests against a stub API and was run against `aiplex dev`; it has not been run a
 - A price is not applied retroactively. Correcting a price does not correct stored
   records. [Back-estimation](#back-estimation) fills in only costs that were `unknown`; it never
   rewrites an `estimated` or `settled` cost.
-- Summaries group only on the fields listed above, and `group_by` is not a free-text search. There is no free-text search
-  and no export route.
+- Summaries and `/api/v1/usage/export` group only on the fields listed above, and `group_by` is not
+  a free-text search. `GET /api/v1/usage/export` streams bounded CSV/JSONL snapshots (`MaxSummaryRecords` /
+  `MaxSummaryPages`) and signals `X-Aiplex-Export-Status: complete|truncated` when truncated.
 - Summaries count bounded records in full and report them in the `*_records` counts (see
   [bounded usage](#bounded-usage)). Records and summaries both filter on `usage_bound`.
 - Usage-ledger writes run off the request path so a storage failure never fails or re-issues an
-  upstream call. Every failed write logs identifiers once (never payloads), increments
+  upstream call. When the BigQuery REST v2 tee (`AIPLEX_BIGQUERY_*`) is configured, rows enqueue onto
+  a bounded channel (`DroppedTotal` increments when saturated) and live BigQuery `insertAll` endpoints
+  were not called in CI. Every failed primary write logs identifiers once (never payloads), increments
   `aiplex_usage_record_write_failed_total{plane,reason}` with bounded `plane` and `reason` labels,
   and increments the in-process per-tenant write-loss counter. `GET /api/v1/usage/summary` includes
   a `completeness` object (`{"complete": bool, "known_write_failures": int64}`) so callers can

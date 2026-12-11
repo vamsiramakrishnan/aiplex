@@ -98,6 +98,14 @@ SHAPES = {
                 "scope": {},
                 "max_entry_bytes": {}
               }
+            },
+            "capabilities": {
+              "properties": {
+                "default_tier": {},
+                "input_token_limit": {},
+                "output_token_limit": {},
+                "thinking_supported": {}
+              }
             }
           }
         }
@@ -295,6 +303,7 @@ SHAPES = {
       "counter_scope": {},
       "precedence": {},
       "on_unknown_cost": {},
+      "metering_basis": {},
       "include_tool_calls": {},
       "include_agent_calls": {},
       "include_skill_calls": {},

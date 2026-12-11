@@ -124,6 +124,12 @@ func (h *IntegrationsHandler) RenderMDM(w http.ResponseWriter, r *http.Request) 
 			Error(w, r, http.StatusBadRequest, "INVALID_MDM_REQUEST", fmt.Sprintf("default_model %q is denied by access policy for group %q", def, group))
 			return
 		}
+		if req.ModelTiers != nil && req.ModelTiers.FlashLite != "" {
+			if fl := strings.TrimSpace(req.ModelTiers.FlashLite); fl == "" || !slices.Contains(agy.AllowedModels, fl) {
+				Error(w, r, http.StatusBadRequest, "INVALID_MDM_REQUEST", fmt.Sprintf("model_tiers.flash_lite %q is denied by access policy for group %q", req.ModelTiers.FlashLite, group))
+				return
+			}
+		}
 		if len(req.AllowedModels) == 0 {
 			req.AllowedModels = agy.AllowedModels
 		}

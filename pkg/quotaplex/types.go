@@ -215,7 +215,10 @@ type Demand struct {
 	// Budgets are tenant budgets the host resolved from verified facts (see
 	// BudgetDraw). The demand draws from every one of them in the same
 	// admission transaction as the policy's own controls.
-	Budgets []BudgetDraw `json:"budgets,omitempty"`
+	Budgets     []BudgetDraw `json:"budgets,omitempty"`
+	DiscountID  string       `json:"discount_id,omitempty"`
+	DiscountNum int64        `json:"discount_num,omitempty"`
+	DiscountDen int64        `json:"discount_den,omitempty"`
 }
 
 type BudgetLimit struct {
@@ -228,13 +231,14 @@ type BudgetLimit struct {
 	Period     *Period `json:"period,omitempty"`
 	Limit      int64   `json:"limit"`
 	Demand     int64   `json:"demand"`
-	// BudgetID, MeterIDs, UnknownCost and Thresholds are set for a tenant
-	// budget draw (BudgetDraw). MeterIDs are summed; a flagged limit holds and
-	// consumes nothing and only counts the request as unknown cost.
-	BudgetID    string   `json:"budget_id,omitempty"`
-	MeterIDs    []string `json:"meter_ids,omitempty"`
-	UnknownCost bool     `json:"unknown_cost,omitempty"`
-	Thresholds  []int    `json:"thresholds,omitempty"`
+	// BudgetID, MeterIDs, MeteringBasis, UnknownCost and Thresholds are set for
+	// a tenant budget draw (BudgetDraw). MeterIDs are summed; a flagged limit
+	// holds and consumes nothing and only counts the request as unknown cost.
+	BudgetID      string   `json:"budget_id,omitempty"`
+	MeterIDs      []string `json:"meter_ids,omitempty"`
+	MeteringBasis string   `json:"metering_basis,omitempty"`
+	UnknownCost   bool     `json:"unknown_cost,omitempty"`
+	Thresholds    []int    `json:"thresholds,omitempty"`
 }
 
 func (b BudgetLimit) isRolling() bool {
@@ -277,6 +281,9 @@ type Plan struct {
 	Budgets           []BudgetLimit      `json:"budgets,omitempty"`
 	Rates             []RateLimit        `json:"rates,omitempty"`
 	Concurrency       []ConcurrencyLimit `json:"concurrency,omitempty"`
+	DiscountID        string             `json:"discount_id,omitempty"`
+	DiscountNum       int64              `json:"discount_num,omitempty"`
+	DiscountDen       int64              `json:"discount_den,omitempty"`
 }
 
 type Decision struct {

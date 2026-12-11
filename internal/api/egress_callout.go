@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"mime"
 	"net/http"
@@ -30,6 +31,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 	"github.com/vamsiramakrishnan/aiplex/pkg/hooks"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
+	"github.com/vamsiramakrishnan/aiplex/pkg/pricecatalog"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/sharing"
@@ -195,6 +197,8 @@ func (h *EgressCalloutHandler) verifiedIdentity(w http.ResponseWriter, r *http.R
 		TenantID:         tenant,
 		PrincipalID:      identity.PrincipalID,
 		PrincipalDisplay: principalDisplay(identity),
+		ActorID:          identity.ActorID,
+		ActorDisplay:     boundedDisplay(identity.ActorSubject),
 		CallerKind:       caller.Kind,
 		CallerGroups:     callerGroups,
 		ClientID:         caller.ClientID,
@@ -275,6 +279,10 @@ func (h *EgressCalloutHandler) Evaluate(w http.ResponseWriter, r *http.Request) 
 	}
 	if resp.WWWAuthenticate != "" {
 		w.Header().Set("WWW-Authenticate", resp.WWWAuthenticate)
+	}
+	if safeTopUp := sanitizeSelfServiceTopUpURL(resp.SelfServiceTopUpURL); safeTopUp != "" {
+		w.Header().Set("X-Aiplex-Top-Up-URL", safeTopUp)
+		w.Header().Set("Link", fmt.Sprintf(`<%s>; rel="quota-topup"`, safeTopUp))
 	}
 	JSON(w, http.StatusOK, resp)
 }
@@ -379,12 +387,18 @@ func (h *EgressCalloutHandler) evaluatePolicy(ctx context.Context, id egresscall
 		return egresscallout.PolicyOutcome{}, err
 	}
 
+	apTags, apLabels := egressOutcomeTags(state, apFacts)
 	compiled, err := h.Connected.compiledAccessPolicies(ctx, id.TenantID)
 	if err != nil {
 		return egresscallout.PolicyOutcome{}, err
 	}
 	if len(compiled) == 0 {
-		return egresscallout.PolicyOutcome{Allowed: true, SurfaceID: surfaceID}, nil
+		return egresscallout.PolicyOutcome{
+			Allowed:   true,
+			SurfaceID: surfaceID,
+			Tags:      apTags,
+			APLabels:  apLabels,
+		}, nil
 	}
 
 	apCaller := buildEgressAccessPolicyCaller(h.Connected, id, state)
@@ -465,7 +479,25 @@ func (h *EgressCalloutHandler) evaluatePolicy(ctx context.Context, id egresscall
 		PolicyRule:       dec.RuleID,
 		AuditPolicyRules: auditRules,
 		SurfaceID:        surfaceID,
+		Tags:             apTags,
+		APLabels:         apLabels,
 	}, nil
+}
+
+func egressOutcomeTags(state *egressExchangeState, apFacts accesspolicy.AccessPoint) (map[string]string, map[string]string) {
+	var tags, labels map[string]string
+	if len(apFacts.Labels) > 0 {
+		labels = maps.Clone(apFacts.Labels)
+	}
+	if state != nil {
+		if len(state.apTags) > 0 {
+			tags = maps.Clone(state.apTags)
+		}
+		if len(labels) == 0 && len(state.apLabels) > 0 {
+			labels = maps.Clone(state.apLabels)
+		}
+	}
+	return tags, labels
 }
 
 func (h *EgressCalloutHandler) evaluateEgressStepUp(
@@ -511,6 +543,7 @@ func (h *EgressCalloutHandler) evaluateEgressStepUp(
 		nil,
 	)
 	if stepErr == nil {
+		apTags, apLabels := egressOutcomeTags(state, accesspolicy.AccessPoint{})
 		return egresscallout.PolicyOutcome{
 			Allowed:          true,
 			ApprovalID:       approvedID,
@@ -518,6 +551,8 @@ func (h *EgressCalloutHandler) evaluateEgressStepUp(
 			PolicyRule:       dec.RuleID,
 			AuditPolicyRules: auditRules,
 			SurfaceID:        surfaceID,
+			Tags:             apTags,
+			APLabels:         apLabels,
 		}, nil
 	}
 	if ch != nil {
@@ -1351,50 +1386,18 @@ func (h *EgressCalloutHandler) admitEgressQuotaDemand(
 		return egresscallout.QuotaReservation{Allowed: true, BudgetIDs: budgetIDs}, nil
 	}
 
-	payloadSum := sha256.Sum256(req.Body)
-	payloadDigest := hex.EncodeToString(payloadSum[:])
 	attemptID := "ec_" + egresscallout.NewReservationID()
-	reqID := id.RequestID
-	if reqID == "" {
-		reqID = attemptID
-	}
-	var actorID, authParty string
-	if identity != nil {
-		actorID = identity.ActorID
-		authParty = identity.AuthorizedParty
-	}
-
-	bounds := quotaplex.Vector{reqMeter: 1}
-	for _, draw := range budgetSet.Draws {
-		if draw.Unit == quotaplex.DrawTokens {
-			if tokMeter, hasTok, ambiguousTok := meterOfUnit(policy.Meters, "tokens", "tokens"); hasTok && !ambiguousTok {
-				bounds[tokMeter] = 0
-			}
-			break
+	demand := buildEgressQuotaDemand(policy, id, target, req, principal, actor, identity, qTarget, budgetSet, reqMeter, attemptID)
+	if derr := h.Connected.Quota.applyContractDiscount(ctx, id.TenantID, qTarget.Provider, budgetSet.Facts.SurfaceID, target.Model, h.Connected.Quota.now(), &demand); derr != nil {
+		var statusErr *execution.StatusError
+		if errors.As(derr, &statusErr) && statusErr != nil && statusErr.Status < 500 {
+			return egresscallout.QuotaReservation{
+				Allowed: false,
+				Code:    statusErr.Code,
+				Message: statusErr.Message,
+			}, nil
 		}
-	}
-
-	demand := quotaplex.Demand{
-		Version: quotaplex.Version,
-		Context: contracts.RequestContext{
-			Version:               contracts.Version,
-			TenantID:              id.TenantID,
-			RequestID:             reqID,
-			PrincipalID:           id.PrincipalID,
-			ActorID:               actorID,
-			ResourceID:            qTarget.ResourceID,
-			MembershipSnapshotRef: &principal.Membership.Ref,
-			ApplicationID:         authParty,
-			Purpose:               "egress-callout",
-		},
-		Principal:          principal,
-		Actor:              actor,
-		LogicalOperationID: "egress:" + target.WireFormat + ":" + target.Operation,
-		AttemptID:          attemptID,
-		PayloadDigest:      payloadDigest,
-		Target:             qTarget,
-		Bounds:             bounds,
-		Budgets:            budgetSet.Draws,
+		return egresscallout.QuotaReservation{}, derr
 	}
 
 	dec, err := tenantQuota.engine.Admit(ctx, demand)
@@ -1424,6 +1427,65 @@ func (h *EgressCalloutHandler) admitEgressQuotaDemand(
 	}, nil
 }
 
+func buildEgressQuotaDemand(
+	policy quotaplex.Policy,
+	id egresscallout.Identity,
+	target egresscallout.ExtractedTarget,
+	req egresscallout.EvaluateRequest,
+	principal quotaplex.Subject,
+	actor *quotaplex.Subject,
+	identity *models.WIFIdentity,
+	qTarget quotaplex.Target,
+	budgetSet budgetDraws,
+	reqMeter string,
+	attemptID string,
+) quotaplex.Demand {
+	payloadSum := sha256.Sum256(req.Body)
+	payloadDigest := hex.EncodeToString(payloadSum[:])
+	reqID := id.RequestID
+	if reqID == "" {
+		reqID = attemptID
+	}
+	var actorID, authParty string
+	if identity != nil {
+		actorID = identity.ActorID
+		authParty = identity.AuthorizedParty
+	}
+
+	bounds := quotaplex.Vector{reqMeter: 1}
+	for _, draw := range budgetSet.Draws {
+		if draw.Unit == quotaplex.DrawTokens {
+			if tokMeter, hasTok, ambiguousTok := meterOfUnit(policy.Meters, "tokens", "tokens"); hasTok && !ambiguousTok {
+				bounds[tokMeter] = 0
+			}
+			break
+		}
+	}
+
+	return quotaplex.Demand{
+		Version: quotaplex.Version,
+		Context: contracts.RequestContext{
+			Version:               contracts.Version,
+			TenantID:              id.TenantID,
+			RequestID:             reqID,
+			PrincipalID:           id.PrincipalID,
+			ActorID:               actorID,
+			ResourceID:            qTarget.ResourceID,
+			MembershipSnapshotRef: &principal.Membership.Ref,
+			ApplicationID:         authParty,
+			Purpose:               "egress-callout",
+		},
+		Principal:          principal,
+		Actor:              actor,
+		LogicalOperationID: "egress:" + target.WireFormat + ":" + target.Operation,
+		AttemptID:          attemptID,
+		PayloadDigest:      payloadDigest,
+		Target:             qTarget,
+		Bounds:             bounds,
+		Budgets:            budgetSet.Draws,
+	}
+}
+
 func (h *EgressCalloutHandler) egressQuotaDeniedResult(
 	ctx context.Context,
 	tenantQuota quotaTenant,
@@ -1437,12 +1499,16 @@ func (h *EgressCalloutHandler) egressQuotaDeniedResult(
 	var se *execution.StatusError
 	code := "QUOTA_EXCEEDED"
 	msg := "egress request denied by quota control"
+	var topUpURL string
 	if errors.As(statusErr, &se) && se != nil {
 		if se.Code != "" {
 			code = se.Code
 		}
 		if se.Message != "" {
 			msg = se.Message
+		}
+		if se.Headers != nil {
+			topUpURL = sanitizeSelfServiceTopUpURL(se.Headers["X-Aiplex-Top-Up-URL"])
 		}
 	}
 	var retryAfterSec int64
@@ -1453,12 +1519,13 @@ func (h *EgressCalloutHandler) egressQuotaDeniedResult(
 		}
 	}
 	return egresscallout.QuotaReservation{
-		Allowed:           false,
-		Code:              code,
-		Message:           msg,
-		QuotaAttemptID:    attemptID,
-		BudgetIDs:         budgetIDs,
-		RetryAfterSeconds: retryAfterSec,
+		Allowed:             false,
+		Code:                code,
+		Message:             msg,
+		QuotaAttemptID:      attemptID,
+		BudgetIDs:           budgetIDs,
+		RetryAfterSeconds:   retryAfterSec,
+		SelfServiceTopUpURL: topUpURL,
 	}
 }
 
@@ -1609,6 +1676,21 @@ func (h *EgressCalloutHandler) recordLedger(ctx context.Context, res egresscallo
 	}
 
 	clientID, callerGroups, tags := egressCallerMetadata(ctx, finishedAt)
+	if clientID == "" {
+		clientID = res.ClientID
+	}
+	if len(tags) == 0 && len(res.Tags) > 0 {
+		tags = maps.Clone(res.Tags)
+	}
+	actorID, actorDisplay := res.ActorID, res.ActorDisplay
+	if state := egressStateFrom(ctx); state != nil && state.identity != nil {
+		if actorID == "" {
+			actorID = state.identity.ActorID
+		}
+		if actorDisplay == "" {
+			actorDisplay = boundedDisplay(state.identity.ActorSubject)
+		}
+	}
 
 	status, errClass := egressLedgerStatus(req, unknownExposure)
 
@@ -1619,6 +1701,8 @@ func (h *EgressCalloutHandler) recordLedger(ctx context.Context, res egresscallo
 	}
 
 	hookSummary := egressHookSummary(ctx)
+	billingTier := h.deriveEgressBillingTier(ctx, res)
+	actorOrigin := deriveEgressActorOrigin(ctx, res)
 
 	rec := usageledger.Record{
 		ID:               usageledger.NewID(),
@@ -1634,6 +1718,8 @@ func (h *EgressCalloutHandler) recordLedger(ctx context.Context, res egresscallo
 		ModelID:          res.Target.Model,
 		PrincipalID:      res.PrincipalID,
 		PrincipalDisplay: res.PrincipalDisplay,
+		ActorID:          actorID,
+		ActorDisplay:     actorDisplay,
 		ClientID:         clientID,
 		CallerGroups:     callerGroups,
 		AccessPointID:    res.AccessPointID,
@@ -1659,12 +1745,13 @@ func (h *EgressCalloutHandler) recordLedger(ctx context.Context, res egresscallo
 		PolicyRule:       res.PolicyRule,
 		ApprovalID:       res.ApprovalID,
 		AuditPolicyRules: append([]string(nil), res.AuditPolicyRules...),
+		BillingTier:      billingTier,
+		ActorOrigin:      actorOrigin,
 	}
+	rec.WorkflowLoop = deriveEgressWorkflowLoop(res, rec)
 
 	if !unknownExposure && !res.Target.ControlOp && req.HTTPStatus >= 200 && req.HTTPStatus < 300 && rec.Usage != nil && h.Connected.Store != nil {
-		if prices, err := h.Connected.ModelPrices(ctx, res.TenantID); err == nil && len(prices) > 0 {
-			rec.Cost = usageledger.Estimate(prices, rec)
-		}
+		h.applyEgressLedgerPricing(ctx, res, &rec)
 	}
 
 	if err := rec.ValidateWith(usageledger.ValidationOptions{MaxTokens: usageledger.MaxRecordTokens}); err != nil {
@@ -1674,6 +1761,121 @@ func (h *EgressCalloutHandler) recordLedger(ctx context.Context, res egresscallo
 		return "", err
 	}
 	return rec.ID, nil
+}
+
+func (h *EgressCalloutHandler) applyEgressLedgerPricing(ctx context.Context, res egresscallout.Reservation, rec *usageledger.Record) {
+	prices, err := h.Connected.ModelPrices(ctx, res.TenantID)
+	if err != nil || len(prices) == 0 {
+		return
+	}
+	var discountAdj *usageledger.DiscountAdjustment
+	lookupRec := *rec
+	lookupRec.ResourceID = res.SurfaceID
+	discount, derr := h.Connected.resolveRecordDiscount(ctx, h.Connected.Quota, lookupRec)
+	if derr != nil {
+		// Fail closed on cost when discount resolution errors or ties.
+		rec.Cost = usageledger.UnknownCost()
+		return
+	}
+	if discount != nil {
+		num, den, merr := pricecatalog.DiscountMultiplier(*discount)
+		if merr != nil {
+			rec.Cost = usageledger.UnknownCost()
+			return
+		}
+		discountAdj = &usageledger.DiscountAdjustment{
+			ID:          discount.ID,
+			DiscountPct: discount.DiscountPct,
+			Num:         num,
+			Den:         den,
+		}
+	}
+	cost, grossUSD, netUSD := usageledger.EstimateWithDiscount(prices, *rec, discountAdj)
+	rec.Cost = cost
+	if cost.Basis == usageledger.BasisUnknown {
+		return
+	}
+	rec.GrossCostUSD = grossUSD
+	rec.NetCostUSD = netUSD
+	if discountAdj != nil {
+		rec.DiscountID = discountAdj.ID
+		rec.DiscountPct = discountAdj.DiscountPct
+	}
+}
+
+func (h *EgressCalloutHandler) deriveEgressBillingTier(ctx context.Context, res egresscallout.Reservation) string {
+	if res.SurfaceID != "" {
+		if surf, exists, err := h.loadEgressSurfaceSpec(ctx, res.TenantID, res.SurfaceID); err == nil && exists {
+			switch classifySurfaceTierCategory(surf) {
+			case TierCategory1PPool:
+				return usageledger.BillingTierIncludedPool
+			case TierCategory1PPAYG:
+				return usageledger.BillingTier1PPAYG
+			case TierCategory3PPAYG:
+				return usageledger.BillingTier3PPAYG
+			}
+		}
+	}
+	switch res.Target.WireFormat {
+	case egresscallout.WireBusinessAICode, egresscallout.WireCloudCodePA, egresscallout.WireAntigravityWeb:
+		return usageledger.BillingTierIncludedPool
+	case egresscallout.WireAnthropic, egresscallout.WireOpenAI:
+		return usageledger.BillingTier3PPAYG
+	case egresscallout.WireGenAI:
+		switch classifyProviderTierCategory(res.Target.Provider) {
+		case TierCategory1PPool:
+			return usageledger.BillingTierIncludedPool
+		case TierCategory1PPAYG:
+			return usageledger.BillingTier1PPAYG
+		case TierCategory3PPAYG:
+			return usageledger.BillingTier3PPAYG
+		}
+	}
+	switch classifyProviderTierCategory(res.Target.Provider) {
+	case TierCategory1PPool:
+		return usageledger.BillingTierIncludedPool
+	case TierCategory1PPAYG:
+		return usageledger.BillingTier1PPAYG
+	case TierCategory3PPAYG:
+		return usageledger.BillingTier3PPAYG
+	default:
+		return usageledger.BillingTierUnknown
+	}
+}
+
+func deriveEgressWorkflowLoop(res egresscallout.Reservation, rec usageledger.Record) string {
+	if v := deriveWorkflowLoop(res.APLabels, rec); v != usageledger.WorkflowLoopUnknown {
+		return v
+	}
+	switch res.CallerKind {
+	case CallerAgent:
+		return usageledger.WorkflowLoopOuter
+	case CallerUser, CallerClient:
+		return usageledger.WorkflowLoopInner
+	}
+	switch res.Target.WireFormat {
+	case egresscallout.WireBusinessAICode, egresscallout.WireCloudCodePA, egresscallout.WireAntigravityWeb:
+		return usageledger.WorkflowLoopInner
+	default:
+		return usageledger.WorkflowLoopUnknown
+	}
+}
+
+func deriveEgressActorOrigin(ctx context.Context, res egresscallout.Reservation) string {
+	if res.ActorID != "" {
+		return usageledger.ActorOriginAgent
+	}
+	if state := egressStateFrom(ctx); state != nil && state.identity != nil && state.identity.ActorID != "" {
+		return usageledger.ActorOriginAgent
+	}
+	switch res.CallerKind {
+	case CallerAgent:
+		return usageledger.ActorOriginAgent
+	case CallerUser, CallerClient:
+		return usageledger.ActorOriginHuman
+	default:
+		return usageledger.ActorOriginUnknown
+	}
 }
 
 func egressCallerMetadata(ctx context.Context, finishedAt time.Time) (string, []string, map[string]string) {

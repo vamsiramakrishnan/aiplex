@@ -77,8 +77,13 @@ export interface BudgetPreviewWindowEntry {
   limit: BudgetLimit;
   window: BudgetWindowSpec;
 }
+export type BudgetMeteringBasis = "net" | "gross";
 export type BudgetMembers = NonNullable<BudgetWire["members"]>;
-export type BudgetSpec = BudgetWire & { [extension: string]: unknown };
+export type BudgetSpec = Omit<BudgetWire, "metering_basis"> & {
+  metering_basis?: BudgetMeteringBasis | (string & {});
+  [extension: string]: unknown;
+};
+export type Budget = BudgetSpec;
 
 /** A stored budget with the revision to pass to {@link AiplexClient.putBudget} and `deleteBudget`. */
 export interface BudgetRecord {
@@ -94,6 +99,7 @@ export function parseBudgetSpec(value: unknown, context = "BudgetSpec"): BudgetS
   const obj = asObject(value, context);
   assertCanonicalSpecification('Budget', obj);
   reqString(obj, "id", context);
+  optString(obj, "metering_basis", context);
   const validateWindow = (entry: Record<string, unknown>, label: string) => {
     const limit = reqObject(entry, "limit", label);
     reqString(limit, "unit", `${label}.limit`); reqString(limit, "amount", `${label}.limit`);

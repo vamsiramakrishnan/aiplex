@@ -50,12 +50,18 @@ type streamHandler interface {
 	sawTerminalError() bool
 }
 
+// TranslateOptions configures optional protocol-translation behaviors.
+type TranslateOptions struct {
+	PromptCacheInjection string
+}
+
 type bridgeAdapter struct {
-	spec              BridgeSpec
-	translateRequest  func(targetModel string, isStream bool, body []byte) ([]byte, bool, error)
-	translateResponse func(clientModel string, created int64, body []byte) ([]byte, error)
-	newStream         func(w io.Writer, clientModel string, created int64) streamHandler
-	bridgeErrorBody   func(message string) []byte
+	spec                     BridgeSpec
+	translateRequest         func(targetModel string, isStream bool, body []byte) ([]byte, bool, error)
+	translateRequestWithOpts func(targetModel string, isStream bool, body []byte, opts TranslateOptions) ([]byte, bool, error)
+	translateResponse        func(clientModel string, created int64, body []byte) ([]byte, error)
+	newStream                func(w io.Writer, clientModel string, created int64) streamHandler
+	bridgeErrorBody          func(message string) []byte
 }
 
 var adapters = map[string]bridgeAdapter{
@@ -65,7 +71,8 @@ var adapters = map[string]bridgeAdapter{
 			SourceWire: WireGenAI,
 			TargetWire: WireAnthropic,
 		},
-		translateRequest: translateGenAIToAnthropic,
+		translateRequest:         translateGenAIToAnthropic,
+		translateRequestWithOpts: translateGenAIToAnthropicWithOptions,
 		translateResponse: func(clientModel string, _ int64, body []byte) ([]byte, error) {
 			return translateAnthropicUnaryToGenAI(clientModel, body)
 		},
@@ -80,8 +87,9 @@ var adapters = map[string]bridgeAdapter{
 			SourceWire: WireOpenAIChat,
 			TargetWire: WireAnthropic,
 		},
-		translateRequest:  translateOpenAIChatToAnthropic,
-		translateResponse: translateAnthropicUnaryToOpenAI,
+		translateRequest:         translateOpenAIChatToAnthropic,
+		translateRequestWithOpts: translateOpenAIChatToAnthropicWithOptions,
+		translateResponse:        translateAnthropicUnaryToOpenAI,
 		newStream: func(w io.Writer, clientModel string, created int64) streamHandler {
 			return newAnthropicToClientStream(w, OpenAIChatToAnthropic, clientModel, created)
 		},
@@ -198,6 +206,12 @@ func marshalAnthropicBridgeError(message string) []byte {
 // JSON payload for targetModel, returning the translated JSON and the
 // effective streaming flag.
 func TranslateRequest(bridgeName, targetModel string, isStream bool, body []byte) ([]byte, bool, error) {
+	return TranslateRequestWithOptions(bridgeName, targetModel, isStream, body, TranslateOptions{})
+}
+
+// TranslateRequestWithOptions translates a source-wire request body into the
+// target-wire JSON payload using optional bridge controls.
+func TranslateRequestWithOptions(bridgeName, targetModel string, isStream bool, body []byte, opts TranslateOptions) ([]byte, bool, error) {
 	if strings.TrimSpace(targetModel) == "" {
 		return nil, false, fmt.Errorf("target model is required")
 	}
@@ -207,6 +221,18 @@ func TranslateRequest(bridgeName, targetModel string, isStream bool, body []byte
 	a, ok := lookupAdapter(bridgeName)
 	if !ok {
 		return nil, false, fmt.Errorf("unsupported bridge %q", bridgeName)
+	}
+	switch opts.PromptCacheInjection {
+	case "", modelapi.PromptCacheInjectionOff:
+	case modelapi.PromptCacheInjectionAuto:
+		if a.spec.TargetWire != WireAnthropic {
+			return nil, false, fmt.Errorf("prompt_cache_injection %q is only supported when target wire is %s, not %s", opts.PromptCacheInjection, WireAnthropic, a.spec.TargetWire)
+		}
+	default:
+		return nil, false, fmt.Errorf("invalid prompt_cache_injection %q: must be empty, %q, or %q", opts.PromptCacheInjection, modelapi.PromptCacheInjectionOff, modelapi.PromptCacheInjectionAuto)
+	}
+	if a.translateRequestWithOpts != nil {
+		return a.translateRequestWithOpts(targetModel, isStream, body, opts)
 	}
 	return a.translateRequest(targetModel, isStream, body)
 }

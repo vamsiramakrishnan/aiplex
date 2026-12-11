@@ -25,6 +25,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/budgets"
 	"github.com/vamsiramakrishnan/aiplex/pkg/fleet"
 	"github.com/vamsiramakrishnan/aiplex/pkg/hooks"
+	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modules"
 	"github.com/vamsiramakrishnan/aiplex/pkg/pricecatalog"
 	"github.com/vamsiramakrishnan/aiplex/pkg/routing"
@@ -256,12 +257,15 @@ func build(root string) (object, error) {
 func buildSchemas(root string, filters []string) (object, error) {
 	types := buildCoreTypes()
 	addWave4Types(types)
+	addEnterpriseTypes(types)
 	typeOpts := &jsonschema.ForOptions{TypeSchemas: map[reflect.Type]*jsonschema.Schema{
-		reflect.TypeFor[json.RawMessage]():   {},
-		reflect.TypeFor[any]():               {},
-		reflect.TypeFor[int64]():             {Type: "integer", Format: "int64"},
-		reflect.TypeFor[uint64]():            {Type: "integer", Format: "uint64", Minimum: jsonschema.Ptr(float64(0))},
-		reflect.TypeFor[pricecatalog.Tier](): priceCatalogTierSchema(),
+		reflect.TypeFor[json.RawMessage]():             {},
+		reflect.TypeFor[any]():                         {},
+		reflect.TypeFor[int64]():                       {Type: "integer", Format: "int64"},
+		reflect.TypeFor[uint64]():                      {Type: "integer", Format: "uint64", Minimum: jsonschema.Ptr(float64(0))},
+		reflect.TypeFor[pricecatalog.Tier]():           priceCatalogTierSchema(),
+		reflect.TypeFor[*modelapi.ModelCapabilities](): modelCapabilitiesSchema(),
+		reflect.TypeFor[modelapi.ModelCapabilities]():  modelCapabilitiesSchema(),
 	}}
 	schemas := object{}
 	for name, typ := range types {
@@ -283,6 +287,7 @@ func buildSchemas(root string, filters []string) (object, error) {
 	addListPageSchemas(schemas)
 	addUsageFilterSchema(schemas, filters)
 	addCompositeSchemas(schemas)
+	addEnterpriseCompositeSchemas(schemas)
 	return schemas, nil
 }
 
@@ -409,7 +414,7 @@ func buildOperationEntry(op operation, filters []string) object {
 	if op.Request != "" {
 		entry["requestBody"] = object{"required": true, "content": object{"application/json": object{"schema": ref(op.Request)}}}
 	}
-	if op.ID == "queryUsageRecords" || op.ID == "summarizeUsage" {
+	if op.ID == "queryUsageRecords" || op.ID == "summarizeUsage" || op.ID == "exportUsage" {
 		entry["x-aiplex-query-prefixes"] = []string{"tag."}
 	}
 	return entry
@@ -435,6 +440,9 @@ func buildOperationParams(op operation, filters []string) []any {
 	}
 	if op.ID == "summarizeUsage" {
 		query = append(append([]string{}, filters...), "group_by", "by", "bucket", "merge_sources", "feedback")
+	}
+	if op.ID == "exportUsage" {
+		query = append(append([]string{}, filters...), "format", "group", "group_by", "by", "bucket", "merge_sources", "include_zero_usage_seats")
 	}
 	for _, name := range query {
 		params = append(params, object{"name": name, "in": "query", "schema": querySchema(name)})
@@ -510,8 +518,10 @@ func querySchema(name string) object {
 		return object{"type": "integer", "format": "int64", "minimum": 1}
 	case "status_code":
 		return object{"type": "integer", "minimum": 100, "maximum": 599}
-	case "batch", "merge_sources", "feedback", "has_unknown_effects", "has_obligations", "include_unadmitted", "include_reported", "verbose":
+	case "batch", "merge_sources", "feedback", "has_unknown_effects", "has_obligations", "include_unadmitted", "include_reported", "include_zero_usage_seats", "active", "verbose":
 		return object{"type": "boolean"}
+	case "format":
+		return object{"type": "string", "enum": []string{"csv", "jsonl"}}
 	case "kind":
 		return object{"type": "string", "enum": []string{"agent", "user", "client"}}
 	case "request_id", "client_request_id", "parent_request_id", "trace_id":

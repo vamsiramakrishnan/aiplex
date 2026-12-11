@@ -4,7 +4,10 @@ import (
 	"bufio"
 	"bytes"
 	"crypto/ed25519"
+	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -72,6 +75,47 @@ func VerifyCheckpoint(cp Checkpoint, pinnedPub ed25519.PublicKey) error {
 	}
 	if !ed25519.Verify(verifyPub, payload, sig) {
 		return errors.New("invalid checkpoint signature")
+	}
+	return nil
+}
+
+// VerifyTopUpDecision verifies rec's domain, required fields, SHA-256 digest of
+// the canonical payload, and Ed25519 signature against pub. Nil or invalid public
+// keys fail closed.
+func VerifyTopUpDecision(rec TopUpDecisionReceipt, pub ed25519.PublicKey) error {
+	if len(pub) != ed25519.PublicKeySize {
+		return fmt.Errorf("invalid Ed25519 public key length %d, want %d", len(pub), ed25519.PublicKeySize)
+	}
+	if rec.Type != TopUpDecisionReceiptDomain {
+		return fmt.Errorf("unsupported top-up receipt type %q", rec.Type)
+	}
+	if err := validateTopUpDecisionFields(rec); err != nil {
+		return err
+	}
+	if strings.TrimSpace(rec.KeyID) == "" {
+		return errors.New("top-up receipt is missing key_id")
+	}
+	if strings.TrimSpace(rec.PayloadSHA256) == "" {
+		return errors.New("top-up receipt is missing payload_sha256")
+	}
+	if strings.TrimSpace(rec.Signature) == "" {
+		return errors.New("top-up receipt is missing signature")
+	}
+	sig, err := base64.StdEncoding.DecodeString(rec.Signature)
+	if err != nil || len(sig) != ed25519.SignatureSize {
+		return errors.New("malformed top-up receipt signature")
+	}
+	payload, err := canonicalTopUpDecisionPayload(rec)
+	if err != nil {
+		return err
+	}
+	sum := sha256.Sum256(payload)
+	wantDigest := hex.EncodeToString(sum[:])
+	if subtle.ConstantTimeCompare([]byte(rec.PayloadSHA256), []byte(wantDigest)) != 1 {
+		return errors.New("top-up receipt payload_sha256 mismatch")
+	}
+	if !ed25519.Verify(pub, payload, sig) {
+		return errors.New("invalid top-up receipt signature")
 	}
 	return nil
 }

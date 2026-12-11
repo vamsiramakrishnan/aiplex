@@ -302,3 +302,232 @@ func TestMaxDrawsPerDemandSupportsMultiWindowBudgets(t *testing.T) {
 		t.Fatalf("expected %d draws to be rejected", MaxDrawsPerDemand+1)
 	}
 }
+
+func TestDrawMeteringBasisValidationAndShape(t *testing.T) {
+	base := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	p := drawPeriod(base)
+	for _, basis := range []string{"", MeteringBasisNet, MeteringBasisGross} {
+		d := BudgetDraw{ID: "cost", Unit: DrawCost, Currency: "USD", Scale: 6, Limit: 1000, Period: p, MeteringBasis: basis}
+		if err := ValidateDraw(d); err != nil {
+			t.Fatalf("valid cost basis %q rejected: %v", basis, err)
+		}
+	}
+	for _, bad := range []BudgetDraw{
+		{ID: "cost-bad", Unit: DrawCost, Currency: "USD", Scale: 6, Limit: 1000, Period: p, MeteringBasis: "foo"},
+		{ID: "cost-case", Unit: DrawCost, Currency: "USD", Scale: 6, Limit: 1000, Period: p, MeteringBasis: "NET"},
+		{ID: "req-basis", Unit: DrawRequests, Limit: 10, Period: p, MeteringBasis: MeteringBasisNet},
+		{ID: "tok-basis", Unit: DrawTokens, Limit: 10, Period: p, MeteringBasis: MeteringBasisGross},
+	} {
+		if err := ValidateDraw(bad); err == nil {
+			t.Errorf("expected ValidateDraw failure for %+v", bad)
+		}
+	}
+
+	dDefault := BudgetDraw{ID: "cost", Unit: DrawCost, Currency: "USD", Scale: 6, Limit: 1000, Period: p}
+	dNet := dDefault
+	dNet.MeteringBasis = MeteringBasisNet
+	dGross := dDefault
+	dGross.MeteringBasis = MeteringBasisGross
+	if DrawShape(dDefault) != DrawShape(dNet) {
+		t.Fatalf("empty and net MeteringBasis must share DrawShape")
+	}
+	if DrawShape(dNet) == DrawShape(dGross) {
+		t.Fatalf("gross MeteringBasis must isolate DrawShape from net")
+	}
+}
+
+func TestDemandDiscountValidation(t *testing.T) {
+	base := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name string
+		id   string
+		num  int64
+		den  int64
+		ok   bool
+	}{
+		{name: "unset", ok: true},
+		{name: "hundred_pct", id: "comp", num: 0, den: 1, ok: true},
+		{name: "twenty_pct", id: "ent-20", num: 4, den: 5, ok: true},
+		{name: "zero_pct", id: "zero", num: 1, den: 1, ok: true},
+		{name: "neg_num", id: "bad", num: -1, den: 5, ok: false},
+		{name: "neg_num_zero_den", id: "bad", num: -1, den: 0, ok: false},
+		{name: "neg_den", id: "bad", num: 1, den: -5, ok: false},
+		{name: "zero_den_pos_num", id: "bad", num: 1, den: 0, ok: false},
+		{name: "num_gt_den", id: "bad", num: 6, den: 5, ok: false},
+		{name: "bad_id_ctrl", id: "bad\nid", num: 1, den: 2, ok: false},
+	} {
+		d := engineFixtureDemand(base, "disc-"+tc.name, 10)
+		d.DiscountID, d.DiscountNum, d.DiscountDen = tc.id, tc.num, tc.den
+		err := ValidateDemand(d)
+		if tc.ok && err != nil {
+			t.Errorf("%s: unexpected error %v", tc.name, err)
+		}
+		if !tc.ok && err == nil {
+			t.Errorf("%s: expected validation error", tc.name)
+		}
+	}
+}
+
+func TestDualNetAndGrossBudgetDrawsWithExactSingleCeilingDiscount(t *testing.T) {
+	base := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	var now atomic.Int64
+	now.Store(base.UnixNano())
+	store := NewMemoryStore()
+	e := engineFixture(t, drawPolicy(base), func() time.Time { return time.Unix(0, now.Load()).UTC() }, store)
+	engineActivate(t, e, "")
+
+	netDraw := BudgetDraw{ID: "team-net", Unit: DrawCost, Currency: "USD", Scale: 6, Limit: 100, Period: drawPeriod(base), MeteringBasis: MeteringBasisNet}
+	grossDraw := BudgetDraw{ID: "org-gross", Unit: DrawCost, Currency: "USD", Scale: 6, Limit: 100, Period: drawPeriod(base), MeteringBasis: MeteringBasisGross}
+
+	// Unit price is 3/2, discount is 20% (num=4, den=5).
+	// For 10 tokens: gross = ceil(15) = 15, net = ceil(15 * 4/5) = 12.
+	// Settlement with 5 tokens tests exact single ceiling:
+	// grossRat = 5 * 3/2 = 15/2 (7.5 -> ceil = 8)
+	// netRat   = 15/2 * 4/5 = 6 (ceil = 6; double-rounding ceil(8 * 4/5) would have been 7!).
+	d := engineFixtureDemand(base, "dual-1", 10)
+	d.Budgets = []BudgetDraw{netDraw, grossDraw}
+	d.DiscountID, d.DiscountNum, d.DiscountDen = "enterprise-20", 4, 5
+	if dec := engineAdmit(t, e, d); !dec.Allowed {
+		t.Fatalf("expected admit: %+v", dec)
+	}
+	netBal, err := e.DrawBalance(context.Background(), "tenant", netDraw, base)
+	if err != nil || netBal.Held != 12 {
+		t.Fatalf("net held=%d err=%v (want 12)", netBal.Held, err)
+	}
+	grossBal, err := e.DrawBalance(context.Background(), "tenant", grossDraw, base)
+	if err != nil || grossBal.Held != 15 {
+		t.Fatalf("gross held=%d err=%v (want 15)", grossBal.Held, err)
+	}
+
+	drawSettle(t, e, d, Vector{"requests": 1, "tokens": 5}, "ev-dual-1")
+	netBal, _ = e.DrawBalance(context.Background(), "tenant", netDraw, base)
+	grossBal, _ = e.DrawBalance(context.Background(), "tenant", grossDraw, base)
+	if netBal.Held != 0 || netBal.Consumed != 6 {
+		t.Fatalf("net settle=%+v (want held=0, consumed=6 exact single ceiling)", netBal)
+	}
+	if grossBal.Held != 0 || grossBal.Consumed != 8 {
+		t.Fatalf("gross settle=%+v (want held=0, consumed=8)", grossBal)
+	}
+	var rec attemptRecord
+	if err := store.View(context.Background(), "tenant", func(tx Tx) error {
+		return tx.Get(attemptKind, d.AttemptID, &rec)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Actual["usd"] != 6 {
+		t.Fatalf("attempt Actual[usd]=%d want 6", rec.Actual["usd"])
+	}
+	if rec.Plan.DiscountID != "enterprise-20" || rec.Plan.DiscountNum != 4 || rec.Plan.DiscountDen != 5 {
+		t.Fatalf("plan discount not persisted immutably: %+v", rec.Plan)
+	}
+}
+
+func TestHundredPercentDiscountFailsClosedOnUnpricedAndRespectsUnpricedSettlement(t *testing.T) {
+	base := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	var now atomic.Int64
+	now.Store(base.UnixNano())
+	p := drawPolicy(base)
+	p.Meters["extra"] = Meter{ID: "extra", Unit: "tokens", Billable: true}
+	e := drawEngine(t, &now, p)
+
+	denyCost := BudgetDraw{ID: "cost-deny", Unit: DrawCost, Currency: "USD", Scale: 6, Limit: 100, Period: drawPeriod(base)}
+	unpriced := engineFixtureDemand(base, "free-unpriced", 10)
+	unpriced.Bounds["extra"] = 5
+	unpriced.DiscountID, unpriced.DiscountNum, unpriced.DiscountDen = "comp-100", 0, 1
+	unpriced.Budgets = []BudgetDraw{denyCost}
+	if dec := engineAdmit(t, e, unpriced); dec.Allowed || (dec.Reason != ReasonBudgetCostUnknown && dec.Reason != ReasonUnpricedMeter) {
+		t.Fatalf("100%% discount must still fail closed on unpriced meter: %+v", dec)
+	}
+
+	flagCost := BudgetDraw{ID: "cost-flag", Unit: DrawCost, Currency: "USD", Scale: 6, Limit: 100, Period: drawPeriod(base), OnUnknownCost: UnknownCostAllowAndFlag}
+	flagged := engineFixtureDemand(base, "free-flagged", 10)
+	flagged.Bounds["extra"] = 5
+	flagged.DiscountID, flagged.DiscountNum, flagged.DiscountDen = "comp-100", 0, 1
+	flagged.Budgets = []BudgetDraw{flagCost}
+	if dec := engineAdmit(t, e, flagged); !dec.Allowed {
+		t.Fatalf("allow_and_flag with 100%% discount must admit: %+v", dec)
+	}
+	flagBal, _ := e.DrawBalance(context.Background(), "tenant", flagCost, base)
+	if flagBal.UnknownCost != 1 || flagBal.Held != 0 {
+		t.Fatalf("expected UnknownCost=1 Held=0, got %+v", flagBal)
+	}
+
+	// Priced meters with 100% discount hold and settle at 0; Settlement.Unpriced also settles both net & gross at 0.
+	netDraw := BudgetDraw{ID: "net-free", Unit: DrawCost, Currency: "USD", Scale: 6, Limit: 100, Period: drawPeriod(base), MeteringBasis: MeteringBasisNet}
+	grossDraw := BudgetDraw{ID: "gross-free", Unit: DrawCost, Currency: "USD", Scale: 6, Limit: 100, Period: drawPeriod(base), MeteringBasis: MeteringBasisGross}
+	priced := engineFixtureDemand(base, "free-priced", 10)
+	priced.DiscountID, priced.DiscountNum, priced.DiscountDen = "comp-100", 0, 1
+	priced.Budgets = []BudgetDraw{netDraw, grossDraw}
+	if dec := engineAdmit(t, e, priced); !dec.Allowed {
+		t.Fatalf("priced 100%% discount failed: %+v", dec)
+	}
+	netBal, _ := e.DrawBalance(context.Background(), "tenant", netDraw, base)
+	grossBal, _ := e.DrawBalance(context.Background(), "tenant", grossDraw, base)
+	if netBal.Held != 0 || grossBal.Held != 15 {
+		t.Fatalf("held mismatch: net=%+v gross=%+v", netBal, grossBal)
+	}
+	claim, err := e.ClaimDispatch(context.Background(), priced.Context.TenantID, priced.AttemptID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Settle(context.Background(), Settlement{
+		TenantID: priced.Context.TenantID, AttemptID: priced.AttemptID, EventID: "ev-cache", Claim: claim,
+		Usage: Vector{"requests": 1, "tokens": 10}, Unpriced: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	netBal, _ = e.DrawBalance(context.Background(), "tenant", netDraw, base)
+	grossBal, _ = e.DrawBalance(context.Background(), "tenant", grossDraw, base)
+	if netBal.Held != 0 || netBal.Consumed != 0 || grossBal.Held != 0 || grossBal.Consumed != 0 {
+		t.Fatalf("unpriced settlement should consume 0 on both draws: net=%+v gross=%+v", netBal, grossBal)
+	}
+}
+
+func TestGrossDrawOverrunFlagsDecisionOverrun(t *testing.T) {
+	base := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	var now atomic.Int64
+	now.Store(base.UnixNano())
+	e := drawEngine(t, &now, drawPolicy(base))
+
+	netDraw := BudgetDraw{ID: "net-cap", Unit: DrawCost, Currency: "USD", Scale: 6, Limit: 100, Period: drawPeriod(base), MeteringBasis: MeteringBasisNet}
+	grossDraw := BudgetDraw{ID: "gross-cap", Unit: DrawCost, Currency: "USD", Scale: 6, Limit: 100, Period: drawPeriod(base), MeteringBasis: MeteringBasisGross}
+	d := engineFixtureDemand(base, "overrun-1", 4)
+	d.DiscountID, d.DiscountNum, d.DiscountDen = "half", 1, 2
+	d.Budgets = []BudgetDraw{netDraw, grossDraw}
+	if dec := engineAdmit(t, e, d); !dec.Allowed {
+		t.Fatal(dec)
+	}
+	claim, err := e.ClaimDispatch(context.Background(), d.Context.TenantID, d.AttemptID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dec, err := e.Settle(context.Background(), Settlement{
+		TenantID: d.Context.TenantID, AttemptID: d.AttemptID, EventID: "ev-over", Claim: claim,
+		Usage: Vector{"requests": 1, "tokens": 6},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !dec.Overrun {
+		t.Fatalf("expected Overrun=true, got %+v", dec)
+	}
+	plan := Plan{
+		Bounds: Vector{"tokens": 10, "usd": 10},
+		Budgets: []BudgetLimit{
+			{Key: "net", MeteringBasis: MeteringBasisNet, Demand: 5},
+			{Key: "gross", MeteringBasis: MeteringBasisGross, Demand: 8},
+		},
+	}
+	actual := Vector{"tokens": 10, "usd": 5}
+	changes := []budgetMutation{
+		{Key: "net", Consumed: 5},
+		{Key: "gross", Consumed: 9},
+	}
+	if !settlementHasOverrun(plan, actual, changes) {
+		t.Fatal("settlementHasOverrun must detect gross draw overrun even when actual equals bounds")
+	}
+	changes[1].Consumed = 8
+	if settlementHasOverrun(plan, actual, changes) {
+		t.Fatal("settlementHasOverrun falsely reported overrun when gross equals demand")
+	}
+}

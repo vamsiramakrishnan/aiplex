@@ -57,6 +57,7 @@ type mdmExportOpts struct {
 	extensionUpdateURL        string
 	egressCalloutURL          string
 	managedOrigins            []string
+	flashLiteModel            string
 }
 
 func mdmExportCmd() *cobra.Command {
@@ -83,6 +84,7 @@ func registerMDMExportFlags(cmd *cobra.Command, opts *mdmExportOpts) {
 	cmd.Flags().StringVar(&opts.contextName, "context-name", "enterprise", "Managed CLI context name")
 	cmd.Flags().StringVar(&opts.org, "organization", "AIPlex Enterprise", "Organization name placed in MDM profiles")
 	cmd.Flags().StringVar(&opts.defaultModel, "default-model", "", "Optional default model ID")
+	cmd.Flags().StringVar(&opts.flashLiteModel, "flash-lite-model", "", "Optional Flash Lite tier model ID")
 	cmd.Flags().StringVar(&opts.group, "group", "", "Project policy-allowed models for a verified caller group")
 	cmd.Flags().StringVar(&opts.groupProvider, "group-provider", "", groupProviderHelp)
 	cmd.Flags().StringVar(&opts.tokenAddr, "token-proxy-addr", mdm.DefaultTokenProxyAddr, "Loopback listen address for aiplex auth token-proxy")
@@ -123,6 +125,10 @@ func runMDMExport(cmd *cobra.Command, opts mdmExportOpts) error {
 	if err != nil {
 		return err
 	}
+	var modelTiers *mdm.ModelTiers
+	if v := strings.TrimSpace(opts.flashLiteModel); v != "" {
+		modelTiers = &mdm.ModelTiers{FlashLite: v}
+	}
 	bundle, err := mdm.Render(mdm.Request{
 		PreviousEnrollment: previous,
 		AccessPointID:      opts.accessPoint,
@@ -133,6 +139,7 @@ func runMDMExport(cmd *cobra.Command, opts mdmExportOpts) error {
 		OS:                 opts.osTarget,
 		Clients:            opts.clients,
 		DefaultModel:       opts.defaultModel,
+		ModelTiers:         modelTiers,
 		Group:              strings.TrimSpace(opts.group),
 		GroupSource:        groupSource,
 		AllowedModels:      allowedModels,

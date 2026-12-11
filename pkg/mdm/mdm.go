@@ -112,10 +112,16 @@ type Guardrails struct {
 	IncludeTokenProxyDaemon  bool `json:"include_token_proxy_daemon"`
 }
 
+// ModelTiers configures optional model tier pinning rendered into Antigravity settings.
+type ModelTiers struct {
+	FlashLite string `json:"flash_lite,omitempty"`
+}
+
 // Request specifies an MDM fleet distribution bundle to render.
 type Request struct {
 	PreviousEnrollment *Enrollment       `json:"previous_enrollment,omitempty"`
 	BrowserPolicy      *BrowserMDMPolicy `json:"browser_policy,omitempty"`
+	ModelTiers         *ModelTiers       `json:"model_tiers,omitempty"`
 	AccessPointID      string            `json:"access_point_id"`
 	BaseURL            string            `json:"base_url"`
 	ContextName        string            `json:"context_name,omitempty"`
@@ -203,6 +209,9 @@ func Render(req Request) (Bundle, error) {
 		if err := req.BrowserPolicy.Validate(); err != nil {
 			return Bundle{}, err
 		}
+	}
+	if err := validateModelTiers(req.ModelTiers); err != nil {
+		return Bundle{}, err
 	}
 	wantChrome, wantEdge := browserSelection(req, seen)
 
@@ -305,29 +314,7 @@ func Render(req Request) (Bundle, error) {
 					"wireProtocol": "genai",
 				},
 			}
-			if req.DefaultModel != "" || len(req.AllowedModels) > 0 {
-				modelsCfg := map[string]any{}
-				if req.DefaultModel != "" {
-					modelsCfg["defaultModelId"] = req.DefaultModel
-				}
-				if len(req.AllowedModels) > 0 {
-					list := make([]map[string]string, 0, len(req.AllowedModels)+1)
-					seenModels := make(map[string]bool, len(req.AllowedModels)+1)
-					for _, m := range req.AllowedModels {
-						m = strings.TrimSpace(m)
-						if m == "" || seenModels[m] {
-							continue
-						}
-						seenModels[m] = true
-						list = append(list, map[string]string{"modelId": m})
-					}
-					if req.DefaultModel != "" && !seenModels[req.DefaultModel] {
-						list = append(list, map[string]string{"modelId": req.DefaultModel})
-					}
-					if len(list) > 0 {
-						modelsCfg["list"] = list
-					}
-				}
+			if modelsCfg := buildAntigravityModelsConfig(req); modelsCfg != nil {
 				adminCfg["models"] = modelsCfg
 			}
 			bundle.Artifacts = append(bundle.Artifacts, Artifact{
@@ -991,4 +978,77 @@ func deterministicUUID(seed string) string {
 	sum := sha256.Sum256([]byte(seed))
 	h := hex.EncodeToString(sum[:16])
 	return strings.ToUpper(fmt.Sprintf("%s-%s-4%s-a%s-%s", h[0:8], h[8:12], h[13:16], h[17:20], h[20:32]))
+}
+
+func validateModelTiers(tiers *ModelTiers) error {
+	if tiers == nil || tiers.FlashLite == "" {
+		return nil
+	}
+	if !isSafeModelID(tiers.FlashLite) {
+		return fmt.Errorf("invalid model_tiers.flash_lite identifier")
+	}
+	return nil
+}
+
+func isSafeModelID(id string) bool {
+	if id == "" || len(id) > 256 || strings.Contains(id, "..") {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		isAlphaNum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		if i == 0 && !isAlphaNum {
+			return false
+		}
+		if isAlphaNum {
+			continue
+		}
+		switch c {
+		case '.', '_', '-', ':', '/', '@', '+':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func buildAntigravityModelsConfig(req Request) map[string]any {
+	flashLite := ""
+	if req.ModelTiers != nil {
+		flashLite = req.ModelTiers.FlashLite
+	}
+	if req.DefaultModel == "" && len(req.AllowedModels) == 0 && flashLite == "" {
+		return nil
+	}
+	modelsCfg := map[string]any{}
+	if req.DefaultModel != "" {
+		modelsCfg["defaultModelId"] = req.DefaultModel
+	}
+	if flashLite != "" {
+		modelsCfg["tiers"] = map[string]any{"flashLite": flashLite}
+	}
+	if len(req.AllowedModels) > 0 || flashLite != "" {
+		list := make([]map[string]string, 0, len(req.AllowedModels)+2)
+		seenModels := make(map[string]bool, len(req.AllowedModels)+2)
+		for _, m := range req.AllowedModels {
+			m = strings.TrimSpace(m)
+			if m == "" || seenModels[m] {
+				continue
+			}
+			seenModels[m] = true
+			list = append(list, map[string]string{"modelId": m})
+		}
+		if req.DefaultModel != "" && !seenModels[req.DefaultModel] {
+			seenModels[req.DefaultModel] = true
+			list = append(list, map[string]string{"modelId": req.DefaultModel})
+		}
+		if flashLite != "" && !seenModels[flashLite] {
+			seenModels[flashLite] = true
+			list = append(list, map[string]string{"modelId": flashLite})
+		}
+		if len(list) > 0 {
+			modelsCfg["list"] = list
+		}
+	}
+	return modelsCfg
 }

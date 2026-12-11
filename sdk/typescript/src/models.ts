@@ -413,7 +413,15 @@ export function parseWhoami(value: unknown): Whoami {
 // These canonical sets are checked against the server-derived wire schema.
 const BACKEND_KEYS = new Set(["surface_ref", "native_model", "bridge", "weight", "priority"]);
 const CACHE_KEYS = new Set(["ttl", "scope", "max_entry_bytes"]);
-const MODEL_KEYS = new Set(["name", "surface_ref", "native_model", "bridge", "backends", "routing", "cache"]);
+const MODEL_CAPABILITIES_KEYS = new Set([
+  "input_token_limit",
+  "output_token_limit",
+  "thinking_supported",
+  "default_tier",
+]);
+const MODEL_KEYS = new Set([
+  "name", "surface_ref", "native_model", "bridge", "backends", "routing", "cache", "capabilities",
+]);
 const BROWSER_POLICY_KEYS = new Set(["allowed_origins", "allow_credentials", "max_age_seconds"]);
 const TOOL_KEYS = new Set(["connection_ref", "expose", "rules"]);
 const SKILL_KEYS = new Set(["instance_ref"]);
@@ -500,6 +508,15 @@ export function parseAccessPointBrowserPolicy(value: unknown): AccessPointBrowse
   };
 }
 
+/** Optional model capability metadata surfaced on an access point model. */
+export interface AccessPointModelCapabilities {
+  input_token_limit?: number;
+  output_token_limit?: number;
+  thinking_supported?: boolean;
+  default_tier?: string;
+  [ext: string]: unknown;
+}
+
 /** A named single-backend or routed model, including opaque extensions. */
 export interface AccessPointModel {
   name: string | null;
@@ -509,6 +526,7 @@ export interface AccessPointModel {
   backends?: RoutingBackend[];
   routing?: Record<string, unknown> | null;
   cache?: ResponseCacheConfig | null;
+  capabilities?: AccessPointModelCapabilities | null;
   raw?: Record<string, unknown>;
 }
 
@@ -517,6 +535,14 @@ export function parseAccessPointModel(value: unknown): AccessPointModel {
   checkWireKeys(obj, MODEL_KEYS);
   const cache = optObject(obj, "cache", "AccessPointModel");
   if (cache) checkWireKeys(cache, CACHE_KEYS);
+  const capabilities = optObject(obj, "capabilities", "AccessPointModel");
+  if (capabilities) {
+    checkWireKeys(capabilities, MODEL_CAPABILITIES_KEYS);
+    optInt(capabilities, "input_token_limit", "AccessPointModel.capabilities");
+    optInt(capabilities, "output_token_limit", "AccessPointModel.capabilities");
+    optBoolean(capabilities, "thinking_supported", "AccessPointModel.capabilities");
+    optString(capabilities, "default_tier", "AccessPointModel.capabilities");
+  }
   return {
     name: optString(obj, "name", "AccessPointModel"), surfaceRef: optString(obj, "surface_ref", "AccessPointModel"),
     nativeModel: optString(obj, "native_model", "AccessPointModel"),
@@ -525,6 +551,7 @@ export function parseAccessPointModel(value: unknown): AccessPointModel {
     routing: structuredClone(optObject(obj, "routing", "AccessPointModel")),
     cache: cache ? { ttl: optString(cache, "ttl", "cache"), scope: optString(cache, "scope", "cache"),
       maxEntryBytes: optInt(cache, "max_entry_bytes", "cache"), raw: structuredClone(cache) } : null,
+    capabilities: capabilities ? (structuredClone(capabilities) as AccessPointModelCapabilities) : null,
     raw: structuredClone(obj),
   };
 }
@@ -625,6 +652,7 @@ export function toWireAccessPointSpec(spec: AccessPointSpec): Record<string, unk
     name: m.name, surface_ref: m.surfaceRef, native_model: m.nativeModel, bridge: m.bridge,
     backends: wireList(m.raw, "backends", m.backends?.map(toWireRoutingBackend)), routing: m.routing,
     cache: m.cache ? wireObject(m.cache.raw, CACHE_KEYS, { ttl: m.cache.ttl, scope: m.cache.scope, max_entry_bytes: m.cache.maxEntryBytes }) : null,
+    capabilities: m.capabilities ?? null,
   }));
   const tools = spec.tools?.map((t) => wireObject(t.raw, TOOL_KEYS, {
     connection_ref: t.connectionRef, expose: wireList(t.raw, "expose", t.expose), rules: wireList(t.raw, "rules", t.rules),
@@ -1025,6 +1053,60 @@ export function parseFeedbackTotals(value: unknown): FeedbackTotals {
 }
 
 /**
+ * Productivity telemetry attached to a single usage ledger record.
+ */
+export interface ProductivityMetrics {
+  toolCallsAccepted: number | null;
+  toolCallsModified: number | null;
+  toolCallsRejected: number | null;
+  prCorrelationId: string | null;
+  prState: string | null;
+  raw: Record<string, unknown>;
+}
+
+/**
+ * Parses a {@link ProductivityMetrics}.
+ */
+export function parseProductivityMetrics(value: unknown): ProductivityMetrics {
+  const obj = asObject(value, "ProductivityMetrics");
+  return {
+    toolCallsAccepted: optInt(obj, "tool_calls_accepted", "ProductivityMetrics"),
+    toolCallsModified: optInt(obj, "tool_calls_modified", "ProductivityMetrics"),
+    toolCallsRejected: optInt(obj, "tool_calls_rejected", "ProductivityMetrics"),
+    prCorrelationId: optString(obj, "pr_correlation_id", "ProductivityMetrics"),
+    prState: optString(obj, "pr_state", "ProductivityMetrics"),
+    raw: obj,
+  };
+}
+
+/**
+ * Aggregated productivity totals for a summary group.
+ */
+export interface ProductivityTotals {
+  toolCallsAccepted: number | null;
+  toolCallsModified: number | null;
+  toolCallsRejected: number | null;
+  prCorrelatedEvents: number | null;
+  toolAcceptanceRate: number | null;
+  raw: Record<string, unknown>;
+}
+
+/**
+ * Parses a {@link ProductivityTotals}.
+ */
+export function parseProductivityTotals(value: unknown): ProductivityTotals {
+  const obj = asObject(value, "ProductivityTotals");
+  return {
+    toolCallsAccepted: optInt(obj, "tool_calls_accepted", "ProductivityTotals"),
+    toolCallsModified: optInt(obj, "tool_calls_modified", "ProductivityTotals"),
+    toolCallsRejected: optInt(obj, "tool_calls_rejected", "ProductivityTotals"),
+    prCorrelatedEvents: optInt(obj, "pr_correlated_events", "ProductivityTotals"),
+    toolAcceptanceRate: optNumber(obj, "tool_acceptance_rate", "ProductivityTotals"),
+    raw: obj,
+  };
+}
+
+/**
  * Single usage ledger record.
  */
 export interface UsageRecord {
@@ -1108,6 +1190,14 @@ export interface UsageRecord {
   policyId?: string | null;
   policyRule?: string | null;
   auditPolicyRules?: string[];
+  billingTier?: string | null;
+  workflowLoop?: string | null;
+  actorOrigin?: string | null;
+  grossCostUsd?: string | null;
+  netCostUsd?: string | null;
+  discountId?: string | null;
+  discountPct?: string | null;
+  productivity?: ProductivityMetrics | null;
   raw: Record<string, unknown>;
 }
 
@@ -1237,6 +1327,17 @@ export function parseUsageRecord(value: unknown): UsageRecord {
       optObject(obj, "cached_response_usage", "UsageRecord") !== null
         ? parseUsageCounters(obj["cached_response_usage"])
         : null,
+    billingTier: optString(obj, "billing_tier", "UsageRecord"),
+    workflowLoop: optString(obj, "workflow_loop", "UsageRecord"),
+    actorOrigin: optString(obj, "actor_origin", "UsageRecord"),
+    grossCostUsd: optString(obj, "gross_cost_usd", "UsageRecord"),
+    netCostUsd: optString(obj, "net_cost_usd", "UsageRecord"),
+    discountId: optString(obj, "discount_id", "UsageRecord"),
+    discountPct: optString(obj, "discount_pct", "UsageRecord"),
+    productivity:
+      optObject(obj, "productivity", "UsageRecord") !== null
+        ? parseProductivityMetrics(obj["productivity"])
+        : null,
     raw: obj,
   };
 }
@@ -1310,6 +1411,11 @@ export interface UsageSummaryGroup {
   cachedResponseRecords: number | null;
   cacheHitRatio?: number | null;
   uncachedInputTokens?: number | null;
+  grossCostUsd?: string | null;
+  netCostUsd?: string | null;
+  unknownGrossCostRecords?: number | null;
+  unknownNetCostRecords?: number | null;
+  productivity?: ProductivityTotals | null;
   raw: Record<string, unknown>;
 }
 
@@ -1362,6 +1468,14 @@ export function parseUsageSummaryGroup(value: unknown): UsageSummaryGroup {
     cachedResponseRecords: optInt(obj, "cached_response_records", "UsageSummaryGroup"),
     cacheHitRatio: optNumber(obj, "cache_hit_ratio", "UsageSummaryGroup"),
     uncachedInputTokens: optInt(obj, "uncached_input_tokens", "UsageSummaryGroup"),
+    grossCostUsd: optString(obj, "gross_cost_usd", "UsageSummaryGroup"),
+    netCostUsd: optString(obj, "net_cost_usd", "UsageSummaryGroup"),
+    unknownGrossCostRecords: optInt(obj, "unknown_gross_cost_records", "UsageSummaryGroup"),
+    unknownNetCostRecords: optInt(obj, "unknown_net_cost_records", "UsageSummaryGroup"),
+    productivity:
+      optObject(obj, "productivity", "UsageSummaryGroup") !== null
+        ? parseProductivityTotals(obj["productivity"])
+        : null,
     raw: obj,
   };
 }

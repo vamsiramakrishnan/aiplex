@@ -10,6 +10,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -486,6 +487,7 @@ func (st *streamState) buildEvaluateDenyResponse(resp egresscallout.EvaluateResp
 			fallbackString(upperCode, "QUOTA_EXCEEDED"),
 			fallbackString(resp.Message, "egress request denied by quota control"),
 			resp.RetryAfterSeconds,
+			resp.SelfServiceTopUpURL,
 		)
 	}
 	if upperCode == "APPROVAL_REQUIRED" || resp.WWWAuthenticate != "" {
@@ -525,36 +527,76 @@ func (st *streamState) buildEvaluateErrorResponse(err error) *extprocv3.Immediat
 	case http.StatusRequestEntityTooLarge:
 		return st.buildImmediateError(http.StatusRequestEntityTooLarge, fallbackString(apiErr.Code, "REQUEST_TOO_LARGE"), fallbackString(apiErr.Message, "egress request too large"))
 	case http.StatusTooManyRequests:
-		return st.buildQuotaImmediateError(fallbackString(apiErr.Code, "QUOTA_EXCEEDED"), fallbackString(apiErr.Message, "egress quota exceeded"), apiErr.RetryAfterSeconds)
+		return st.buildQuotaImmediateError(fallbackString(apiErr.Code, "QUOTA_EXCEEDED"), fallbackString(apiErr.Message, "egress quota exceeded"), apiErr.RetryAfterSeconds, "")
 	default:
 		return st.buildImmediateError(http.StatusServiceUnavailable, "EGRESS_CALLOUT_UNAVAILABLE", "egress callout service unavailable")
 	}
 }
 
-func (st *streamState) buildQuotaImmediateError(code, message string, retryAfterSeconds int64) *extprocv3.ImmediateResponse {
+func (st *streamState) buildQuotaImmediateError(code, message string, retryAfterSeconds int64, topUpURL string) *extprocv3.ImmediateResponse {
 	if retryAfterSeconds <= 0 {
 		retryAfterSeconds = 60
+	}
+	safeTopUp := sanitizeExtProcTopUpURL(topUpURL)
+	extra := []headerPair{
+		{key: "retry-after", value: strconv.FormatInt(retryAfterSeconds, 10)},
+		{key: "x-should-retry", value: "false"},
+	}
+	if safeTopUp != "" {
+		extra = append(extra,
+			headerPair{key: "x-aiplex-top-up-url", value: safeTopUp},
+			headerPair{key: "link", value: fmt.Sprintf(`<%s>; rel="quota-topup"`, safeTopUp)},
+		)
 	}
 	return st.buildImmediateErrorWithQuotaFlag(
 		http.StatusTooManyRequests,
 		code,
 		message,
 		true,
-		headerPair{key: "retry-after", value: strconv.FormatInt(retryAfterSeconds, 10)},
-		headerPair{key: "x-should-retry", value: "false"},
+		safeTopUp,
+		extra...,
 	)
+}
+
+func sanitizeExtProcTopUpURL(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || len(s) > 2048 {
+		return ""
+	}
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f || r == ' ' || r == '\t' || r == '<' || r == '>' || r == '"' || r == '\\' || r == '`' {
+			return ""
+		}
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.User != nil {
+		return ""
+	}
+	if u.Scheme != "" {
+		if !strings.EqualFold(u.Scheme, "https") && !strings.EqualFold(u.Scheme, "http") {
+			return ""
+		}
+		if u.Host == "" {
+			return ""
+		}
+		return s
+	}
+	if !strings.HasPrefix(s, "/") || strings.HasPrefix(s, "//") || u.Host != "" {
+		return ""
+	}
+	return s
 }
 
 func (st *streamState) buildImmediateError(statusCode int, code, message string, extra ...headerPair) *extprocv3.ImmediateResponse {
 	if statusCode == http.StatusUnauthorized && len(extra) == 0 {
 		extra = append(extra, headerPair{key: "www-authenticate", value: "Bearer"})
 	}
-	return st.buildImmediateErrorWithQuotaFlag(statusCode, code, message, false, extra...)
+	return st.buildImmediateErrorWithQuotaFlag(statusCode, code, message, false, "", extra...)
 }
 
-func (st *streamState) buildImmediateErrorWithQuotaFlag(statusCode int, code, message string, quota bool, extra ...headerPair) *extprocv3.ImmediateResponse {
+func (st *streamState) buildImmediateErrorWithQuotaFlag(statusCode int, code, message string, quota bool, topUpURL string, extra ...headerPair) *extprocv3.ImmediateResponse {
 	normCode := normalizeAiplexErrorCode(code)
-	body := nativeErrorBody(st.wireFormat, statusCode, normCode, message, quota)
+	body := nativeErrorBody(st.wireFormat, statusCode, normCode, message, quota, topUpURL)
 	hdrs := []*corev3.HeaderValueOption{
 		headerOption("content-type", "application/json"),
 		headerOption("cache-control", "no-store"),
@@ -609,17 +651,25 @@ func toEnvoyStatusCode(statusCode int) typev3.StatusCode {
 	}
 }
 
-func nativeErrorBody(wireFormat string, statusCode int, code, message string, quotaExhausted bool) []byte {
+func nativeErrorBody(wireFormat string, statusCode int, code, message string, quotaExhausted bool, topUpURL string) []byte {
+	safeTopUp := ""
+	if statusCode == http.StatusTooManyRequests {
+		safeTopUp = sanitizeExtProcTopUpURL(topUpURL)
+	}
 	var payload any
 	switch wireFormat {
 	case egresscallout.WireAnthropic:
+		errObj := map[string]any{
+			"type":    anthropicErrType(statusCode),
+			"code":    strings.ToLower(code),
+			"message": message,
+		}
+		if safeTopUp != "" {
+			errObj["self_service_topup_url"] = safeTopUp
+		}
 		payload = map[string]any{
-			"type": "error",
-			"error": map[string]any{
-				"type":    anthropicErrType(statusCode),
-				"code":    strings.ToLower(code),
-				"message": message,
-			},
+			"type":  "error",
+			"error": errObj,
 		}
 	case egresscallout.WireGenAI, egresscallout.WireBusinessAICode, egresscallout.WireCloudCodePA, egresscallout.WireAntigravityWeb:
 		info := map[string]any{
@@ -627,8 +677,15 @@ func nativeErrorBody(wireFormat string, statusCode int, code, message string, qu
 			"reason": code,
 			"domain": "aiplex",
 		}
+		meta := map[string]any{}
 		if quotaExhausted {
-			info["metadata"] = map[string]any{"retryable": "false"}
+			meta["retryable"] = "false"
+		}
+		if safeTopUp != "" {
+			meta["self_service_topup_url"] = safeTopUp
+		}
+		if len(meta) > 0 {
+			info["metadata"] = meta
 		}
 		payload = map[string]any{
 			"error": map[string]any{
@@ -645,13 +702,17 @@ func nativeErrorBody(wireFormat string, statusCode int, code, message string, qu
 			errType = "insufficient_quota"
 			errCode = "insufficient_quota"
 		}
+		errObj := map[string]any{
+			"message": message,
+			"type":    errType,
+			"param":   nil,
+			"code":    errCode,
+		}
+		if safeTopUp != "" {
+			errObj["self_service_topup_url"] = safeTopUp
+		}
 		payload = map[string]any{
-			"error": map[string]any{
-				"message": message,
-				"type":    errType,
-				"param":   nil,
-				"code":    errCode,
-			},
+			"error": errObj,
 		}
 	}
 	raw, err := json.Marshal(payload)

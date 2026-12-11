@@ -2,23 +2,31 @@ package api
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"net/url"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/pkg/attestation"
+	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 )
 
 // UsageHandler serves the tenant-scoped usage ledger under /api/v1/usage.
-// Administrators read every record of their tenant; other callers read only
-// records in which they are the principal or the actor.
+// Administrators read every record of their tenant; FinOps viewers read
+// tenant-wide records with deterministic identity masking and routing redaction;
+// other callers read only records in which they are the principal or the actor.
 type UsageHandler struct {
 	// VisibleQuotaState reads an attempt with the same authorization as quota attempt detail.
 	VisibleQuotaState func(*http.Request, string, string) string
@@ -26,6 +34,15 @@ type UsageHandler struct {
 	Attestations      *attestation.Store
 	Tenant            TenantResolver
 	Development       bool
+	// Store backs tenant FinOps resources (contract discounts, licensed seats).
+	Store resources.Store
+	// Quota, when set, has its contract discount cache invalidated on writes.
+	Quota *QuotaHost
+	// Recorder, when set, submits reported productivity records off the request path.
+	Recorder *usageledger.Recorder
+	// MaskSalt keys HMAC-SHA256 pseudonymization for RoleFinOpsViewer responses.
+	// When empty, a process-scoped cryptographic random fallback key is used.
+	MaskSalt string
 	// Prices reads the tenant's model prices for back-estimation.
 	Prices func(ctx context.Context, tenant string) ([]usageledger.Price, error)
 	// Feedback keeps record feedback; nil answers 503 on the feedback routes.
@@ -47,45 +64,220 @@ func NewUsageHandler(ledger usageledger.Store, tenant TenantResolver, developmen
 	return &UsageHandler{Ledger: ledger, Tenant: tenant, Development: development}
 }
 
+func (h *UsageHandler) now() time.Time {
+	if h != nil && h.Now != nil {
+		return h.Now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+var (
+	defaultFinOpsMaskOnce sync.Once
+	defaultFinOpsMaskKey  []byte
+)
+
+func (h *UsageHandler) maskKey() []byte {
+	if h != nil && h.MaskSalt != "" {
+		return []byte(h.MaskSalt)
+	}
+	defaultFinOpsMaskOnce.Do(func() {
+		buf := make([]byte, 32)
+		if _, err := rand.Read(buf); err != nil {
+			// Fall back to time-seeded SHA-256 only if CSPRNG fails unexpectedly.
+			sum := sha256.Sum256([]byte(strconv.FormatInt(time.Now().UnixNano(), 10)))
+			buf = sum[:]
+		}
+		defaultFinOpsMaskKey = buf
+	})
+	return defaultFinOpsMaskKey
+}
+
+// pseudonymizeID deterministically masks a non-empty principal or actor ID as
+// "finops_<16-hex-hmac-sha256>" scoped to tenant. Empty IDs stay empty.
+func (h *UsageHandler) pseudonymizeID(tenant, raw string) string {
+	if raw == "" {
+		return ""
+	}
+	mac := hmac.New(sha256.New, h.maskKey())
+	if _, err := mac.Write([]byte(tenant)); err != nil {
+		return "finops_0000000000000000"
+	}
+	if _, err := mac.Write([]byte{0}); err != nil {
+		return "finops_0000000000000000"
+	}
+	if _, err := mac.Write([]byte(raw)); err != nil {
+		return "finops_0000000000000000"
+	}
+	sum := mac.Sum(nil)
+	return "finops_" + hex.EncodeToString(sum[:8])
+}
+
+func (h *UsageHandler) maskRecord(tenant string, rec *usageledger.Record) {
+	if rec == nil {
+		return
+	}
+	rec.PrincipalID = h.pseudonymizeID(tenant, rec.PrincipalID)
+	rec.ActorID = h.pseudonymizeID(tenant, rec.ActorID)
+	rec.PrincipalDisplay = ""
+	rec.ActorDisplay = ""
+	rec.ReportedAttributes = nil
+	rec.RedactRouting()
+}
+
+func (h *UsageHandler) maskFeedback(tenant string, fb *usageledger.Feedback) {
+	if fb == nil {
+		return
+	}
+	fb.By = h.pseudonymizeID(tenant, fb.By)
+	fb.Comment = ""
+}
+
+func (h *UsageHandler) maskSummary(tenant string, summary *usageledger.Summary) {
+	if summary == nil {
+		return
+	}
+	for i := range summary.Groups {
+		g := &summary.Groups[i]
+		if v, ok := g.Key["principal_id"]; ok && v != "" {
+			g.Key["principal_id"] = h.pseudonymizeID(tenant, v)
+		}
+		if v, ok := g.Key["actor_id"]; ok && v != "" {
+			g.Key["actor_id"] = h.pseudonymizeID(tenant, v)
+		}
+		g.Labels = nil
+	}
+	sort.Slice(summary.Groups, func(i, j int) bool {
+		x, y := summary.Groups[i], summary.Groups[j]
+		if x.BucketStart != nil && y.BucketStart != nil && !x.BucketStart.Equal(*y.BucketStart) {
+			return x.BucketStart.Before(*y.BucketStart)
+		}
+		for _, field := range summary.GroupBy {
+			if x.Key[field] != y.Key[field] {
+				return x.Key[field] < y.Key[field]
+			}
+		}
+		return false
+	})
+}
+
+func (h *UsageHandler) rejectFinOpsIdentityFilter(w http.ResponseWriter, r *http.Request, masked bool, filter usageledger.Filter) bool {
+	if !masked {
+		return false
+	}
+	q := r.URL.Query()
+	if filter.PrincipalID != "" || filter.ActorID != "" || q.Has("principal_id") || q.Has("actor_id") {
+		Error(w, r, http.StatusForbidden, "FINOPS_FORBIDDEN", "finops_viewer cannot filter by principal_id or actor_id")
+		return true
+	}
+	return false
+}
+
 // traceIDPattern is a W3C trace id: 32 lower-case hexadecimal characters that
 // are not all zero.
 var traceIDPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
 var (
-	usageFilterParams  = []string{"plane", "provider", "resource_id", "operation", "model_id", "tool_name", "skill", "resource_digest", "actor_id", "principal_id", "client_id", "access_point_id", "caller_kind", "budget_id", "status", "source", "error_class", "policy_id", "policy_rule", "usage_bound", "batch", "harness", "hook_decision", "cost_basis", "request_id", "client_request_id", "parent_request_id", "trace_id", "since", "until"}
+	usageFilterParams  = []string{"plane", "provider", "resource_id", "operation", "model_id", "tool_name", "skill", "resource_digest", "actor_id", "principal_id", "client_id", "access_point_id", "caller_kind", "budget_id", "status", "source", "error_class", "policy_id", "policy_rule", "usage_bound", "batch", "harness", "hook_decision", "cost_basis", "billing_tier", "workflow_loop", "actor_origin", "request_id", "client_request_id", "parent_request_id", "trace_id", "since", "until"}
 	usageListParams    = append(append([]string{}, usageFilterParams...), "limit", "cursor")
 	usageSummaryParams = append(append([]string{}, usageFilterParams...), "group_by", "by", "bucket", "merge_sources", "feedback")
 )
 
-// scope resolves the tenant and the caller's visibility. A nil visibility
-// means tenant-wide (administrator) access.
-func (h *UsageHandler) scope(w http.ResponseWriter, r *http.Request) (string, []string, bool) {
+// finopsScope resolves the verified tenant, record visibility, and whether
+// fail-closed FinOps identity masking applies.
+//   - Undelegated RoleAdmin (or dev mode) -> (tenant, nil, false, true)
+//   - Undelegated RoleFinOpsViewer without RoleAdmin -> (tenant, nil, true, true)
+//   - All other callers -> (tenant, []string{identity.PrincipalID}, false, true)
+func (h *UsageHandler) finopsScope(w http.ResponseWriter, r *http.Request) (tenant string, visibility []string, masked bool, ok bool) {
 	if h.Ledger == nil || h.Tenant == nil {
 		Error(w, r, http.StatusServiceUnavailable, "USAGE_LEDGER_UNAVAILABLE", "usage ledger is not configured")
-		return "", nil, false
+		return "", nil, false, false
 	}
 	tenant, err := h.Tenant(r)
 	if err != nil || tenant == "" {
 		Error(w, r, http.StatusForbidden, "TENANT_REQUIRED", "verified tenant binding required")
-		return "", nil, false
+		return "", nil, false, false
 	}
 	access := GetWIFAccess(r.Context())
 	if access == nil {
 		if h.Development {
-			return tenant, nil, true
+			return tenant, nil, false, true
 		}
 		Error(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "verified identity required")
-		return "", nil, false
+		return "", nil, false, false
 	}
 	identity := GetWIFIdentity(r.Context())
 	if identity == nil || identity.PrincipalID == "" {
 		Error(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "verified identity required")
-		return "", nil, false
+		return "", nil, false, false
 	}
-	if identity.ActorID == "" && privilegedOrDevelopment(r, h.Development, models.RoleAdmin) {
-		return tenant, nil, true
+	undelegated := identity.ActorID == "" && access.Identity.ActorID == ""
+	if undelegated && privilegedOrDevelopment(r, h.Development, models.RoleAdmin) {
+		return tenant, nil, false, true
 	}
-	return tenant, []string{identity.PrincipalID}, true
+	if undelegated && HasRole(access, models.RoleFinOpsViewer) {
+		return tenant, nil, true, true
+	}
+	return tenant, []string{identity.PrincipalID}, false, true
+}
+
+func (h *UsageHandler) requireFinOpsAdmin(w http.ResponseWriter, r *http.Request) (string, bool) {
+	if h.Store == nil || h.Tenant == nil {
+		Error(w, r, http.StatusServiceUnavailable, "RESOURCE_STORE_UNAVAILABLE", "FinOps resource store is not configured")
+		return "", false
+	}
+	tenant, err := h.Tenant(r)
+	if err != nil || tenant == "" {
+		Error(w, r, http.StatusForbidden, "TENANT_REQUIRED", "verified tenant binding required")
+		return "", false
+	}
+	access := GetWIFAccess(r.Context())
+	if access == nil {
+		if h.Development {
+			return tenant, true
+		}
+		Error(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "verified identity required")
+		return "", false
+	}
+	identity := GetWIFIdentity(r.Context())
+	if identity == nil || identity.PrincipalID == "" {
+		Error(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "verified identity required")
+		return "", false
+	}
+	if identity.ActorID == "" && access.Identity.ActorID == "" && HasRole(access, models.RoleAdmin) {
+		return tenant, true
+	}
+	Error(w, r, http.StatusForbidden, "FINOPS_FORBIDDEN", "administrator role required")
+	return "", false
+}
+
+func (h *UsageHandler) requireFinOpsReader(w http.ResponseWriter, r *http.Request, roles ...models.IAMRole) (string, bool) {
+	if h.Store == nil || h.Tenant == nil {
+		Error(w, r, http.StatusServiceUnavailable, "RESOURCE_STORE_UNAVAILABLE", "FinOps resource store is not configured")
+		return "", false
+	}
+	tenant, err := h.Tenant(r)
+	if err != nil || tenant == "" {
+		Error(w, r, http.StatusForbidden, "TENANT_REQUIRED", "verified tenant binding required")
+		return "", false
+	}
+	access := GetWIFAccess(r.Context())
+	if access == nil {
+		if h.Development {
+			return tenant, true
+		}
+		Error(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "verified identity required")
+		return "", false
+	}
+	identity := GetWIFIdentity(r.Context())
+	if identity == nil || identity.PrincipalID == "" {
+		Error(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "verified identity required")
+		return "", false
+	}
+	if identity.ActorID == "" && access.Identity.ActorID == "" && HasRole(access, roles...) {
+		return tenant, true
+	}
+	Error(w, r, http.StatusForbidden, "FINOPS_FORBIDDEN", "FinOps reader role required")
+	return "", false
 }
 
 func usageQueryError(w http.ResponseWriter, r *http.Request, message string) {
@@ -101,14 +293,32 @@ func parseUsageFilter(r *http.Request, allowed []string) (usageledger.Filter, er
 		// match filter that is dropped matches every record.
 		return usageledger.Filter{}, errors.New("the query string is malformed")
 	}
+	tags, err := validateUsageQueryPairs(values, allowed)
+	if err != nil {
+		return usageledger.Filter{}, err
+	}
+	f := buildUsageFilterFromValues(values, tags)
+	if err := validateUsageFilterEnums(f); err != nil {
+		return f, err
+	}
+	if err := validateUsageFilterIDs(f); err != nil {
+		return f, err
+	}
+	if err := parseUsageFilterBatchAndWindow(values, &f); err != nil {
+		return f, err
+	}
+	return f, nil
+}
+
+func validateUsageQueryPairs(values url.Values, allowed []string) (map[string]string, error) {
 	for _, name := range []string{"request_id", "client_request_id", "parent_request_id", "trace_id"} {
 		// Present but empty must not read as "no filter": it would return an
 		// unrelated record as the record of one call.
 		if v, present := values[name]; present && len(v) == 1 && v[0] == "" {
-			return usageledger.Filter{}, errors.New("query parameter " + strconv.Quote(name) + " must not be empty")
+			return nil, errors.New("query parameter " + strconv.Quote(name) + " must not be empty")
 		}
 	}
-	known := map[string]bool{}
+	known := make(map[string]bool, len(allowed))
 	for _, name := range allowed {
 		known[name] = true
 	}
@@ -116,21 +326,25 @@ func parseUsageFilter(r *http.Request, allowed []string) (usageledger.Filter, er
 	for name, v := range values {
 		if key, isTag := strings.CutPrefix(name, "tag."); isTag && usageledger.ValidTagKey(key) {
 			if len(v) != 1 || len(tags) >= usageledger.MaxTags || !usageledger.ValidTagValue(v[0]) {
-				return usageledger.Filter{}, errors.New("tag filters need one valid value each, at most " + strconv.Itoa(usageledger.MaxTags))
+				return nil, errors.New("tag filters need one valid value each, at most " + strconv.Itoa(usageledger.MaxTags))
 			}
 			tags[key] = v[0]
 			continue
 		}
 		if !known[name] {
-			return usageledger.Filter{}, errors.New("unknown query parameter " + strconv.Quote(name))
+			return nil, errors.New("unknown query parameter " + strconv.Quote(name))
 		}
 		if len(v) != 1 {
-			return usageledger.Filter{}, errors.New("query parameter " + strconv.Quote(name) + " must appear once")
+			return nil, errors.New("query parameter " + strconv.Quote(name) + " must appear once")
 		}
 		if len(v[0]) > usageledger.MaxTextLength {
-			return usageledger.Filter{}, errors.New("query parameter " + strconv.Quote(name) + " is too long")
+			return nil, errors.New("query parameter " + strconv.Quote(name) + " is too long")
 		}
 	}
+	return tags, nil
+}
+
+func buildUsageFilterFromValues(values url.Values, tags map[string]string) usageledger.Filter {
 	f := usageledger.Filter{
 		Plane: values.Get("plane"), Provider: values.Get("provider"),
 		ResourceID: values.Get("resource_id"), Operation: values.Get("operation"),
@@ -141,64 +355,21 @@ func parseUsageFilter(r *http.Request, allowed []string) (usageledger.Filter, er
 		BudgetID: values.Get("budget_id"), Status: values.Get("status"), Source: values.Get("source"),
 		ErrorClass: values.Get("error_class"), PolicyID: values.Get("policy_id"), PolicyRule: values.Get("policy_rule"),
 		UsageBound: values.Get("usage_bound"), Harness: values.Get("harness"), HookDecision: values.Get("hook_decision"), CostBasis: values.Get("cost_basis"),
+		BillingTier: values.Get("billing_tier"), WorkflowLoop: values.Get("workflow_loop"), ActorOrigin: values.Get("actor_origin"),
 		RequestID: values.Get("request_id"), ClientRequestID: values.Get("client_request_id"),
 		ParentRequestID: values.Get("parent_request_id"), TraceID: values.Get("trace_id"),
 	}
 	if len(tags) > 0 {
 		f.Tags = tags
 	}
-	switch f.Plane {
-	case "", usageledger.PlaneLLM, usageledger.PlaneMCP, usageledger.PlaneA2A, usageledger.PlaneSkills, usageledger.PlaneMemory:
-	default:
-		return f, errors.New("plane must be llmplex, mcplex, a2aplex, skillsplex or memplex")
-	}
-	switch f.CallerKind {
-	case "", "agent", "user", "client":
-	default:
-		return f, errors.New("caller_kind must be agent, user or client")
-	}
-	switch f.Status {
-	case "", usageledger.StatusOK, usageledger.StatusError, usageledger.StatusDenied, usageledger.StatusUnknown:
-	default:
-		return f, errors.New("status must be ok, error, denied or unknown")
-	}
-	switch f.Source {
-	case "", usageledger.SourceManaged, usageledger.SourceReported, usageledger.SourceEgressCallout:
-	default:
-		return f, errors.New("source must be managed, reported or egress_callout")
-	}
-	switch f.CostBasis {
-	case "", usageledger.BasisSettled, usageledger.BasisEstimated, usageledger.BasisReported, usageledger.BasisCached, usageledger.BasisUnknown:
-	default:
-		return f, errors.New("cost_basis must be settled, estimated, reported, cached or unknown")
-	}
-	// The correlation ids are validated like the values the ledger stores: the
-	// request id middleware's pattern, the client request id pattern of
-	// X-Client-Request-Id, and a W3C trace id.
-	if f.RequestID != "" && !requestIDPattern.MatchString(f.RequestID) {
-		return f, errors.New("request_id must be 1 to 128 characters of A-Z a-z 0-9 . _ : -")
-	}
-	if f.ParentRequestID != "" && !requestIDPattern.MatchString(f.ParentRequestID) {
-		return f, errors.New("parent_request_id must be 1 to 128 characters of A-Z a-z 0-9 . _ : -")
-	}
-	if f.ClientRequestID != "" && clientRequestID(f.ClientRequestID) == "" {
-		return f, errors.New("client_request_id must be 1 to 128 characters of A-Z a-z 0-9 . _ : -")
-	}
-	if f.TraceID != "" && (!traceIDPattern.MatchString(f.TraceID) || f.TraceID == strings.Repeat("0", 32)) {
-		return f, errors.New("trace_id must be 32 lower-case hexadecimal characters, not all zero")
-	}
-	if f.HookDecision != "" && !usageledger.ValidHookDecision(f.HookDecision) {
-		return f, errors.New("hook_decision must be allow, deny, transform, error, skipped or none")
-	}
-	switch f.UsageBound {
-	case "", usageledger.UsageLowerBound, usageledger.UsageAmbiguous, usageledger.UsagePartial, usageledger.UsageBoundNone:
-	default:
-		return f, errors.New("usage_bound must be lower_bound, ambiguous, partial or none")
-	}
+	return f
+}
+
+func parseUsageFilterBatchAndWindow(values url.Values, f *usageledger.Filter) error {
 	if raw := values.Get("batch"); raw != "" {
 		b, err := strconv.ParseBool(raw)
 		if err != nil || (raw != "true" && raw != "false") {
-			return f, errors.New("batch must be true or false")
+			return errors.New("batch must be true or false")
 		}
 		f.Batch = &b
 	}
@@ -206,27 +377,102 @@ func parseUsageFilter(r *http.Request, allowed []string) (usageledger.Filter, er
 		if raw := values.Get(name); raw != "" {
 			t, err := time.Parse(time.RFC3339Nano, raw)
 			if err != nil {
-				return f, errors.New(name + " must be an RFC3339 timestamp")
+				return errors.New(name + " must be an RFC3339 timestamp")
 			}
 			*target = t.UTC()
 		}
 	}
 	if !f.Since.IsZero() && !f.Until.IsZero() && !f.Until.After(f.Since) {
-		return f, errors.New("until must be after since")
+		return errors.New("until must be after since")
 	}
-	return f, nil
+	return nil
+}
+
+func validateUsageFilterEnums(f usageledger.Filter) error {
+	switch f.Plane {
+	case "", usageledger.PlaneLLM, usageledger.PlaneMCP, usageledger.PlaneA2A, usageledger.PlaneSkills, usageledger.PlaneMemory:
+	default:
+		return errors.New("plane must be llmplex, mcplex, a2aplex, skillsplex or memplex")
+	}
+	switch f.CallerKind {
+	case "", "agent", "user", "client":
+	default:
+		return errors.New("caller_kind must be agent, user or client")
+	}
+	switch f.Status {
+	case "", usageledger.StatusOK, usageledger.StatusError, usageledger.StatusDenied, usageledger.StatusUnknown:
+	default:
+		return errors.New("status must be ok, error, denied or unknown")
+	}
+	switch f.Source {
+	case "", usageledger.SourceManaged, usageledger.SourceReported, usageledger.SourceEgressCallout:
+	default:
+		return errors.New("source must be managed, reported or egress_callout")
+	}
+	switch f.CostBasis {
+	case "", usageledger.BasisSettled, usageledger.BasisEstimated, usageledger.BasisReported, usageledger.BasisCached, usageledger.BasisUnknown:
+	default:
+		return errors.New("cost_basis must be settled, estimated, reported, cached or unknown")
+	}
+	switch f.UsageBound {
+	case "", usageledger.UsageLowerBound, usageledger.UsageAmbiguous, usageledger.UsagePartial, usageledger.UsageBoundNone:
+	default:
+		return errors.New("usage_bound must be lower_bound, ambiguous, partial or none")
+	}
+	return validateFinOpsFilterEnums(f)
+}
+
+func validateFinOpsFilterEnums(f usageledger.Filter) error {
+	switch f.BillingTier {
+	case "", usageledger.BillingTierIncludedPool, usageledger.BillingTier1PPAYG, usageledger.BillingTier3PPAYG, usageledger.BillingTierUnknown:
+	default:
+		return errors.New("billing_tier must be included_pool, 1p_payg, 3p_payg or unknown")
+	}
+	switch f.WorkflowLoop {
+	case "", usageledger.WorkflowLoopInner, usageledger.WorkflowLoopOuter, usageledger.WorkflowLoopUnknown:
+	default:
+		return errors.New("workflow_loop must be inner_loop, outer_loop or unknown")
+	}
+	switch f.ActorOrigin {
+	case "", usageledger.ActorOriginHuman, usageledger.ActorOriginAgent, usageledger.ActorOriginUnknown:
+	default:
+		return errors.New("actor_origin must be human, agent or unknown")
+	}
+	return nil
+}
+
+func validateUsageFilterIDs(f usageledger.Filter) error {
+	if f.RequestID != "" && !requestIDPattern.MatchString(f.RequestID) {
+		return errors.New("request_id must be 1 to 128 characters of A-Z a-z 0-9 . _ : -")
+	}
+	if f.ParentRequestID != "" && !requestIDPattern.MatchString(f.ParentRequestID) {
+		return errors.New("parent_request_id must be 1 to 128 characters of A-Z a-z 0-9 . _ : -")
+	}
+	if f.ClientRequestID != "" && clientRequestID(f.ClientRequestID) == "" {
+		return errors.New("client_request_id must be 1 to 128 characters of A-Z a-z 0-9 . _ : -")
+	}
+	if f.TraceID != "" && (!traceIDPattern.MatchString(f.TraceID) || f.TraceID == strings.Repeat("0", 32)) {
+		return errors.New("trace_id must be 32 lower-case hexadecimal characters, not all zero")
+	}
+	if f.HookDecision != "" && !usageledger.ValidHookDecision(f.HookDecision) {
+		return errors.New("hook_decision must be allow, deny, transform, error, skipped or none")
+	}
+	return nil
 }
 
 // ListRecords returns one page of records, newest first.
 // GET /api/v1/usage/records
 func (h *UsageHandler) ListRecords(w http.ResponseWriter, r *http.Request) {
-	tenant, visibility, ok := h.scope(w, r)
+	tenant, visibility, masked, ok := h.finopsScope(w, r)
 	if !ok {
 		return
 	}
 	filter, err := parseUsageFilter(r, usageListParams)
 	if err != nil {
 		usageQueryError(w, r, err.Error())
+		return
+	}
+	if h.rejectFinOpsIdentityFilter(w, r, masked, filter) {
 		return
 	}
 	filter.Visibility = visibility
@@ -250,7 +496,11 @@ func (h *UsageHandler) ListRecords(w http.ResponseWriter, r *http.Request) {
 		h.storeError(w, r, err)
 		return
 	}
-	if visibility != nil {
+	if masked {
+		for i := range page.Records {
+			h.maskRecord(tenant, &page.Records[i])
+		}
+	} else if visibility != nil {
 		// A caller reading its own records sees attempts, not which
 		// backends a routed model is built from.
 		for i := range page.Records {
@@ -325,7 +575,7 @@ func (h *UsageHandler) resolveRecord(ctx context.Context, tenant, id string, vis
 // GetRecord returns one visible record.
 // GET /api/v1/usage/records/{id}
 func (h *UsageHandler) GetRecord(w http.ResponseWriter, r *http.Request) {
-	tenant, visibility, ok := h.scope(w, r)
+	tenant, visibility, masked, ok := h.finopsScope(w, r)
 	if !ok {
 		return
 	}
@@ -342,13 +592,18 @@ func (h *UsageHandler) GetRecord(w http.ResponseWriter, r *http.Request) {
 		h.storeError(w, r, err)
 		return
 	}
-	if visibility != nil {
+	if masked {
+		h.maskRecord(tenant, &record)
+	} else if visibility != nil {
 		record.RedactRouting()
 	}
 	detail := usageRecordDetail{Record: record}
 	if h.Feedback != nil {
 		if latest, err := h.Feedback.Latest(r.Context(), tenant, []string{record.ID}); err == nil {
 			if fb, ok := latest[record.ID]; ok {
+				if masked {
+					h.maskFeedback(tenant, &fb)
+				}
 				detail.Feedback = &fb
 			}
 		}
@@ -368,13 +623,16 @@ type UsageRecordDetail = usageRecordDetail
 // Summary aggregates visible records.
 // GET /api/v1/usage/summary
 func (h *UsageHandler) Summary(w http.ResponseWriter, r *http.Request) {
-	tenant, visibility, ok := h.scope(w, r)
+	tenant, visibility, masked, ok := h.finopsScope(w, r)
 	if !ok {
 		return
 	}
 	filter, err := parseUsageFilter(r, usageSummaryParams)
 	if err != nil {
 		usageQueryError(w, r, err.Error())
+		return
+	}
+	if h.rejectFinOpsIdentityFilter(w, r, masked, filter) {
 		return
 	}
 	filter.Visibility = visibility
@@ -426,6 +684,9 @@ func (h *UsageHandler) Summary(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		h.storeError(w, r, err)
 		return
+	}
+	if masked {
+		h.maskSummary(tenant, &summary)
 	}
 	JSON(w, http.StatusOK, summary)
 }

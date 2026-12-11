@@ -51,7 +51,7 @@ func (e effects) warnings(r Registration) []string {
 }
 
 func (r Registration) fieldEffects() effects {
-	set := map[string]bool{"project_id": r.ProjectID != "", "location": r.Location != "", "model_id": r.ModelID != "", "allowed_models": len(r.AllowedModels) > 0, "credential_env": r.CredentialEnv != "", "credential_ref": r.CredentialRef != "", "managed": r.Managed}
+	set := map[string]bool{"project_id": r.ProjectID != "", "location": r.Location != "", "model_id": r.ModelID != "", "allowed_models": len(r.AllowedModels) > 0, "flash_lite_model": r.FlashLiteModel != "", "credential_env": r.CredentialEnv != "", "credential_ref": r.CredentialRef != "", "managed": r.Managed}
 	var e effects
 	none := func(names ...string) {
 		for _, n := range names {
@@ -67,6 +67,9 @@ func (r Registration) fieldEffects() effects {
 	}
 	noManaged := fmt.Sprintf("%s has no managed configuration that this plan renders in %s mode, so managed would promise a policy it does not deliver; remove managed", r.ProfileID, r.Mode)
 	noAllowed := "in direct mode the client calls Google Cloud itself and no gateway restricts its models, so allowed_models would promise a restriction that does not exist; remove allowed_models, or use a gateway mode and enforce the list at the destination"
+	if r.Mode != "gateway" || (r.ProfileID != "antigravity" && r.ProfileID != "antigravity-acp") {
+		refuse("flash_lite_model", "flash_lite_model is supported only for antigravity and antigravity-acp in gateway mode; remove flash_lite_model")
+	}
 	// Antigravity App/CLI and ACP render allowed_models into their model list; Antigravity Web does not.
 	e.allowedNote = set["allowed_models"] && r.Mode != "direct" && (r.ProfileID == "antigravity-web" || !strings.HasPrefix(r.ProfileID, "antigravity"))
 	switch {

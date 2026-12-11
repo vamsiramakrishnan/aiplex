@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"mime"
 	"net/http"
 	"strings"
@@ -89,22 +90,23 @@ type ExtractedTarget struct {
 
 // EvaluateResponse communicates an admission decision back to the proxy/bridge.
 type EvaluateResponse struct {
-	Decision          string          `json:"decision"`
-	ReservationID     string          `json:"reservation_id,omitempty"`
-	Code              string          `json:"code,omitempty"`
-	Message           string          `json:"message,omitempty"`
-	PolicyID          string          `json:"policy_id,omitempty"`
-	PolicyRule        string          `json:"policy_rule,omitempty"`
-	AuditPolicyRules  []string        `json:"audit_policy_rules,omitempty"`
-	HookDecision      string          `json:"hook_decision,omitempty"`
-	BudgetIDs         []string        `json:"budget_ids,omitempty"`
-	RetryAfterSeconds int64           `json:"retry_after_seconds,omitempty"`
-	ObservedModel     string          `json:"observed_model,omitempty"`
-	ObservedProvider  string          `json:"observed_provider,omitempty"`
-	UsageUnknownHint  bool            `json:"usage_unknown_hint,omitempty"`
-	TransformedBody   json.RawMessage `json:"transformed_body,omitempty"`
-	ElevationID       string          `json:"elevation_id,omitempty"`
-	WWWAuthenticate   string          `json:"www_authenticate,omitempty"`
+	Decision            string          `json:"decision"`
+	ReservationID       string          `json:"reservation_id,omitempty"`
+	Code                string          `json:"code,omitempty"`
+	Message             string          `json:"message,omitempty"`
+	PolicyID            string          `json:"policy_id,omitempty"`
+	PolicyRule          string          `json:"policy_rule,omitempty"`
+	AuditPolicyRules    []string        `json:"audit_policy_rules,omitempty"`
+	HookDecision        string          `json:"hook_decision,omitempty"`
+	BudgetIDs           []string        `json:"budget_ids,omitempty"`
+	RetryAfterSeconds   int64           `json:"retry_after_seconds,omitempty"`
+	ObservedModel       string          `json:"observed_model,omitempty"`
+	ObservedProvider    string          `json:"observed_provider,omitempty"`
+	UsageUnknownHint    bool            `json:"usage_unknown_hint,omitempty"`
+	TransformedBody     json.RawMessage `json:"transformed_body,omitempty"`
+	ElevationID         string          `json:"elevation_id,omitempty"`
+	WWWAuthenticate     string          `json:"www_authenticate,omitempty"`
+	SelfServiceTopUpURL string          `json:"self_service_top_up_url,omitempty"`
 }
 
 // ObservedUsage carries provider-normalized token counts with nil preserving
@@ -252,43 +254,48 @@ type SettleResponse struct {
 // Reservation binds an admitted outbound request to verified caller identity
 // and quota/policy state until single-use settlement or TTL expiration.
 type Reservation struct {
-	ReservationID        string          `json:"reservation_id"`
-	TenantID             string          `json:"tenant_id"`
-	PrincipalID          string          `json:"principal_id"`
-	PrincipalDisplay     string          `json:"principal_display,omitempty"`
-	CallerKind           string          `json:"caller_kind,omitempty"`
-	AccessPointID        string          `json:"access_point_id,omitempty"`
-	SurfaceID            string          `json:"surface_id,omitempty"`
-	ProxyID              string          `json:"proxy_id"`
-	Target               ExtractedTarget `json:"target"`
-	DestinationHost      string          `json:"destination_host"`
-	DestinationPath      string          `json:"destination_path"`
-	Method               string          `json:"method"`
-	CostBasisHint        string          `json:"cost_basis_hint,omitempty"`
-	QuotaAttemptID       string          `json:"quota_attempt_id,omitempty"`
-	QuotaReservationID   string          `json:"quota_reservation_id,omitempty"`
-	QuotaClaimFence      uint64          `json:"quota_claim_fence,omitempty"`
-	QuotaClaimToken      string          `json:"quota_claim_token,omitempty"`
-	BudgetIDs            []string        `json:"budget_ids,omitempty"`
-	PolicyID             string          `json:"policy_id,omitempty"`
-	PolicyRule           string          `json:"policy_rule,omitempty"`
-	ApprovalID           string          `json:"approval_id,omitempty"`
-	AuditPolicyRules     []string        `json:"audit_policy_rules,omitempty"`
-	RequestHookDecision  string          `json:"request_hook_decision,omitempty"`
-	UsageUnknownHint     bool            `json:"usage_unknown_hint,omitempty"`
-	RequestID            string          `json:"request_id,omitempty"`
-	TraceID              string          `json:"trace_id,omitempty"`
-	SpanID               string          `json:"span_id,omitempty"`
-	CreatedAt            time.Time       `json:"created_at"`
-	ExpiresAt            time.Time       `json:"expires_at"`
-	Settling             bool            `json:"settling,omitempty"`
-	SettlingToken        string          `json:"settling_token,omitempty"`
-	SettlingUntil        time.Time       `json:"settling_until,omitempty"`
-	QuotaSettled         bool            `json:"quota_settled,omitempty"`
-	LedgerRecordID       string          `json:"ledger_record_id,omitempty"`
-	ResponseHookDecision string          `json:"response_hook_decision,omitempty"`
-	Settled              bool            `json:"settled"`
-	SettledAt            time.Time       `json:"settled_at,omitempty"`
+	ReservationID        string            `json:"reservation_id"`
+	TenantID             string            `json:"tenant_id"`
+	PrincipalID          string            `json:"principal_id"`
+	PrincipalDisplay     string            `json:"principal_display,omitempty"`
+	ActorID              string            `json:"actor_id,omitempty"`
+	ActorDisplay         string            `json:"actor_display,omitempty"`
+	CallerKind           string            `json:"caller_kind,omitempty"`
+	ClientID             string            `json:"client_id,omitempty"`
+	AccessPointID        string            `json:"access_point_id,omitempty"`
+	SurfaceID            string            `json:"surface_id,omitempty"`
+	ProxyID              string            `json:"proxy_id"`
+	Target               ExtractedTarget   `json:"target"`
+	DestinationHost      string            `json:"destination_host"`
+	DestinationPath      string            `json:"destination_path"`
+	Method               string            `json:"method"`
+	CostBasisHint        string            `json:"cost_basis_hint,omitempty"`
+	QuotaAttemptID       string            `json:"quota_attempt_id,omitempty"`
+	QuotaReservationID   string            `json:"quota_reservation_id,omitempty"`
+	QuotaClaimFence      uint64            `json:"quota_claim_fence,omitempty"`
+	QuotaClaimToken      string            `json:"quota_claim_token,omitempty"`
+	BudgetIDs            []string          `json:"budget_ids,omitempty"`
+	PolicyID             string            `json:"policy_id,omitempty"`
+	PolicyRule           string            `json:"policy_rule,omitempty"`
+	ApprovalID           string            `json:"approval_id,omitempty"`
+	AuditPolicyRules     []string          `json:"audit_policy_rules,omitempty"`
+	Tags                 map[string]string `json:"tags,omitempty"`
+	APLabels             map[string]string `json:"ap_labels,omitempty"`
+	RequestHookDecision  string            `json:"request_hook_decision,omitempty"`
+	UsageUnknownHint     bool              `json:"usage_unknown_hint,omitempty"`
+	RequestID            string            `json:"request_id,omitempty"`
+	TraceID              string            `json:"trace_id,omitempty"`
+	SpanID               string            `json:"span_id,omitempty"`
+	CreatedAt            time.Time         `json:"created_at"`
+	ExpiresAt            time.Time         `json:"expires_at"`
+	Settling             bool              `json:"settling,omitempty"`
+	SettlingToken        string            `json:"settling_token,omitempty"`
+	SettlingUntil        time.Time         `json:"settling_until,omitempty"`
+	QuotaSettled         bool              `json:"quota_settled,omitempty"`
+	LedgerRecordID       string            `json:"ledger_record_id,omitempty"`
+	ResponseHookDecision string            `json:"response_hook_decision,omitempty"`
+	Settled              bool              `json:"settled"`
+	SettledAt            time.Time         `json:"settled_at,omitempty"`
 }
 
 // Clone returns a deep copy of r so callers cannot alias internal slices.
@@ -300,6 +307,12 @@ func (r Reservation) Clone() Reservation {
 	if r.AuditPolicyRules != nil {
 		cp.AuditPolicyRules = append([]string(nil), r.AuditPolicyRules...)
 	}
+	if r.Tags != nil {
+		cp.Tags = maps.Clone(r.Tags)
+	}
+	if r.APLabels != nil {
+		cp.APLabels = maps.Clone(r.APLabels)
+	}
 	return cp
 }
 
@@ -309,6 +322,8 @@ type Identity struct {
 	TenantID         string
 	PrincipalID      string
 	PrincipalDisplay string
+	ActorID          string
+	ActorDisplay     string
 	CallerKind       string
 	CallerGroups     []string
 	ClientID         string

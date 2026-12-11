@@ -14,7 +14,7 @@ import (
 )
 
 // GroupByFields are the record fields a summary may group by.
-var GroupByFields = []string{"plane", "provider", "resource_id", "operation", "model_id", "tool_name", "skill", "resource_digest", "actor_id", "principal_id", "client_id", "access_point_id", "caller_kind", "budget", "status", "source", "error_class", "policy_id", "policy_rule", "usage_bound", "batch", "hook_decision", "harness"}
+var GroupByFields = []string{"plane", "provider", "resource_id", "operation", "model_id", "tool_name", "skill", "resource_digest", "actor_id", "principal_id", "client_id", "access_point_id", "caller_kind", "budget", "status", "source", "error_class", "policy_id", "policy_rule", "usage_bound", "batch", "hook_decision", "harness", "billing_tier", "workflow_loop", "actor_origin"}
 
 const (
 	BucketHour = "hour"
@@ -132,6 +132,25 @@ type SummaryGroup struct {
 	// Feedback totals the latest feedback of the group's records, when the
 	// summary asked for it.
 	Feedback *FeedbackTotals `json:"feedback,omitempty"`
+	// GrossCostUSD and NetCostUSD sum exact USD decimal costs over records
+	// carrying them; empty when no record in the group reported them (unknown
+	// is never zero).
+	GrossCostUSD            string               `json:"gross_cost_usd,omitempty"`
+	NetCostUSD              string               `json:"net_cost_usd,omitempty"`
+	UnknownGrossCostRecords int64                `json:"unknown_gross_cost_records,omitempty"`
+	UnknownNetCostRecords   int64                `json:"unknown_net_cost_records,omitempty"`
+	Productivity            *SummaryProductivity `json:"productivity,omitempty"`
+}
+
+// SummaryProductivity aggregates metadata-only developer productivity metrics
+// across a summary group. ToolAcceptanceRate is nil (unknown) whenever
+// ToolCallsAccepted + ToolCallsModified + ToolCallsRejected == 0.
+type SummaryProductivity struct {
+	ToolCallsAccepted  int64    `json:"tool_calls_accepted"`
+	ToolCallsModified  int64    `json:"tool_calls_modified"`
+	ToolCallsRejected  int64    `json:"tool_calls_rejected"`
+	PRCorrelatedEvents int64    `json:"pr_correlated_events"`
+	ToolAcceptanceRate *float64 `json:"tool_acceptance_rate,omitempty"`
 }
 
 // CostTotal is an exact sum of fixed-point amounts in one currency and basis.
@@ -194,63 +213,85 @@ func ValidateBucket(bucket string) error {
 }
 
 func groupValue(r Record, field string) string {
-	switch field {
-	case "budget":
-		// A record that drew from several budgets is counted once in each;
-		// Aggregator.Add fans out. A record with none groups under "".
-		if len(r.BudgetIDs) == 1 {
-			return r.BudgetIDs[0]
-		}
-		return ""
-	case "plane":
-		return r.Plane
-	case "provider":
-		return r.Provider
-	case "resource_id":
-		return r.ResourceID
-	case "operation":
-		return r.Operation
-	case "model_id":
-		return r.ModelID
-	case "tool_name":
-		return r.ToolName
-	case "skill":
-		return r.SkillName
-	case "resource_digest":
-		return r.ResourceDigest
-	case "actor_id":
-		return r.ActorID
-	case "principal_id":
-		return r.PrincipalID
-	case "client_id":
-		return r.ClientID
-	case "access_point_id":
-		return r.AccessPointID
-	case "caller_kind":
-		return r.CallerKind
-	case "status":
-		return r.Status
-	case "source":
-		return r.Source
-	case "error_class":
-		return r.ErrorClass
-	case "policy_id":
-		return r.PolicyID
-	case "policy_rule":
-		return r.PolicyRule
-	case "usage_bound":
-		return r.UsageBound
-	case "batch":
-		return strconv.FormatBool(r.Batch)
-	case "hook_decision":
-		return hookDecision(r)
-	case "harness":
-		return r.Harness
+	if v, ok := groupDimensionValue(r, field); ok {
+		return v
+	}
+	if v, ok := groupActorPolicyValue(r, field); ok {
+		return v
 	}
 	if strings.HasPrefix(field, TagGroupPrefix) {
 		return r.Tags[strings.TrimPrefix(field, TagGroupPrefix)]
 	}
 	return ""
+}
+
+func groupDimensionValue(r Record, field string) (string, bool) {
+	switch field {
+	case "budget":
+		// A record that drew from several budgets is counted once in each;
+		// Aggregator.Add fans out. A record with none groups under "".
+		if len(r.BudgetIDs) == 1 {
+			return r.BudgetIDs[0], true
+		}
+		return "", true
+	case "plane":
+		return r.Plane, true
+	case "provider":
+		return r.Provider, true
+	case "resource_id":
+		return r.ResourceID, true
+	case "operation":
+		return r.Operation, true
+	case "model_id":
+		return r.ModelID, true
+	case "tool_name":
+		return r.ToolName, true
+	case "skill":
+		return r.SkillName, true
+	case "resource_digest":
+		return r.ResourceDigest, true
+	case "harness":
+		return r.Harness, true
+	case "billing_tier":
+		return r.EffectiveBillingTier(), true
+	case "workflow_loop":
+		return r.EffectiveWorkflowLoop(), true
+	case "actor_origin":
+		return r.EffectiveActorOrigin(), true
+	}
+	return "", false
+}
+
+func groupActorPolicyValue(r Record, field string) (string, bool) {
+	switch field {
+	case "actor_id":
+		return r.ActorID, true
+	case "principal_id":
+		return r.PrincipalID, true
+	case "client_id":
+		return r.ClientID, true
+	case "access_point_id":
+		return r.AccessPointID, true
+	case "caller_kind":
+		return r.CallerKind, true
+	case "status":
+		return r.Status, true
+	case "source":
+		return r.Source, true
+	case "error_class":
+		return r.ErrorClass, true
+	case "policy_id":
+		return r.PolicyID, true
+	case "policy_rule":
+		return r.PolicyRule, true
+	case "usage_bound":
+		return r.UsageBound, true
+	case "batch":
+		return strconv.FormatBool(r.Batch), true
+	case "hook_decision":
+		return hookDecision(r), true
+	}
+	return "", false
 }
 
 type costAccumulator struct {
@@ -261,11 +302,52 @@ type costAccumulator struct {
 	records int64
 }
 
+type decimalCostAccumulator struct {
+	sum     *big.Rat
+	records int64
+	scale   int
+}
+
+func (d *decimalCostAccumulator) add(raw string) bool {
+	if !validNonNegDecimal(raw) || raw == "" {
+		return false
+	}
+	rat, ok := new(big.Rat).SetString(raw)
+	if !ok || rat.Sign() < 0 {
+		return false
+	}
+	if d.sum == nil {
+		d.sum = new(big.Rat)
+	}
+	d.sum.Add(d.sum, rat)
+	d.records++
+	if _, frac, hasDot := strings.Cut(raw, "."); hasDot {
+		if n := len(frac); n > d.scale {
+			d.scale = n
+		}
+	}
+	return true
+}
+
+func (d *decimalCostAccumulator) format() string {
+	if d.records == 0 || d.sum == nil {
+		return ""
+	}
+	return d.sum.FloatString(d.scale)
+}
+
 type groupAccumulator struct {
 	group          SummaryGroup
 	costs          map[[2]string]*costAccumulator
+	grossCost      decimalCostAccumulator
+	netCost        decimalCostAccumulator
 	feedback       feedbackAccumulator
 	okCount        int64
+	accepted       int64
+	modified       int64
+	rejected       int64
+	prCorrelated   int64
+	prodEvents     int64
 	principals     map[string]struct{}
 	workforceUsers map[string]struct{}
 	actors         map[string]struct{}
@@ -297,6 +379,22 @@ func (g *groupAccumulator) add(r Record) error {
 		return fmt.Errorf("request total overflows")
 	}
 	s.Requests += r.Requests
+	g.addStatusAndActors(r)
+	if err := g.addUsageAndTokens(r); err != nil {
+		return err
+	}
+	if err := g.addUnits(r); err != nil {
+		return err
+	}
+	if err := g.addFinOpsAndProductivity(r); err != nil {
+		return err
+	}
+	g.addCost(r)
+	return nil
+}
+
+func (g *groupAccumulator) addStatusAndActors(r Record) {
+	s := &g.group
 	switch r.Status {
 	case StatusOK:
 		g.okCount++
@@ -327,6 +425,10 @@ func (g *groupAccumulator) add(r Record) error {
 	if r.LatencyKnown || r.LatencyMS > 0 || (IsAuthoritativeManagedSource(r.Source) && r.FinishedAt.After(r.StartedAt)) {
 		g.latencies = append(g.latencies, r.LatencyMS)
 	}
+}
+
+func (g *groupAccumulator) addUsageAndTokens(r Record) error {
+	s := &g.group
 	if !r.Usage.Known() {
 		s.UnknownUsageRecords++
 	}
@@ -352,21 +454,23 @@ func (g *groupAccumulator) add(r Record) error {
 		}
 		s.Tokens[name] += *v
 	}
-	if err := g.addUnits(r); err != nil {
-		return err
-	}
+	return nil
+}
+
+func (g *groupAccumulator) addCost(r Record) {
+	s := &g.group
 	if r.Cost.Basis == BasisCached {
 		s.CachedResponseRecords++
-		return nil
+		return
 	}
 	if r.Cost.Basis != BasisSettled && r.Cost.Basis != BasisEstimated && r.Cost.Basis != BasisReported {
 		s.UnknownCostRecords++
-		return nil
+		return
 	}
 	amount, ok := r.Cost.AmountInt()
 	if !ok {
 		s.UnknownCostRecords++
-		return nil
+		return
 	}
 	key := [2]string{r.Cost.Currency, r.Cost.Basis}
 	c := g.costs[key]
@@ -389,7 +493,6 @@ func (g *groupAccumulator) add(r Record) error {
 	}
 	c.sum.Add(c.sum, value)
 	c.records++
-	return nil
 }
 
 func bucketStart(t time.Time, bucket string) time.Time {
@@ -536,6 +639,7 @@ func (a *Aggregator) Result() Summary {
 			}
 			return group.Cost[i].Currency < group.Cost[j].Currency
 		})
+		g.finalizeFinOps(&group)
 		out.Groups = append(out.Groups, group)
 	}
 	sort.Slice(out.Groups, func(i, j int) bool {
@@ -551,6 +655,74 @@ func (a *Aggregator) Result() Summary {
 		return false
 	})
 	return out
+}
+
+func (g *groupAccumulator) addFinOpsAndProductivity(r Record) error {
+	if !g.grossCost.add(r.GrossCostUSD) && r.Cost.Basis != BasisCached {
+		g.group.UnknownGrossCostRecords++
+	}
+	if !g.netCost.add(r.NetCostUSD) && r.Cost.Basis != BasisCached {
+		g.group.UnknownNetCostRecords++
+	}
+	p := r.Productivity
+	if p == nil {
+		return nil
+	}
+	if p.ToolCallsAccepted != nil {
+		if g.accepted > math.MaxInt64-*p.ToolCallsAccepted {
+			return fmt.Errorf("accepted tool call total overflows")
+		}
+		g.accepted += *p.ToolCallsAccepted
+		if *p.ToolCallsAccepted > 0 {
+			g.prodEvents++
+		}
+	}
+	if p.ToolCallsModified != nil {
+		if g.modified > math.MaxInt64-*p.ToolCallsModified {
+			return fmt.Errorf("modified tool call total overflows")
+		}
+		g.modified += *p.ToolCallsModified
+		if *p.ToolCallsModified > 0 {
+			g.prodEvents++
+		}
+	}
+	if p.ToolCallsRejected != nil {
+		if g.rejected > math.MaxInt64-*p.ToolCallsRejected {
+			return fmt.Errorf("rejected tool call total overflows")
+		}
+		g.rejected += *p.ToolCallsRejected
+		if *p.ToolCallsRejected > 0 {
+			g.prodEvents++
+		}
+	}
+	if p.PRCorrelationID != "" {
+		if g.prCorrelated > math.MaxInt64-1 {
+			return fmt.Errorf("pr correlated total overflows")
+		}
+		g.prCorrelated++
+		g.prodEvents++
+	}
+	return nil
+}
+
+func (g *groupAccumulator) finalizeFinOps(group *SummaryGroup) {
+	group.GrossCostUSD = g.grossCost.format()
+	group.NetCostUSD = g.netCost.format()
+	if g.prodEvents == 0 {
+		return
+	}
+	sp := &SummaryProductivity{
+		ToolCallsAccepted:  g.accepted,
+		ToolCallsModified:  g.modified,
+		ToolCallsRejected:  g.rejected,
+		PRCorrelatedEvents: g.prCorrelated,
+	}
+	if g.accepted > 0 || g.modified > 0 || g.rejected > 0 {
+		denom := float64(g.accepted) + float64(g.modified) + float64(g.rejected)
+		rate := float64(g.accepted) / denom
+		sp.ToolAcceptanceRate = &rate
+	}
+	group.Productivity = sp
 }
 
 // Summarize pages through the store newest first and aggregates up to
@@ -570,49 +742,58 @@ func (a *Aggregator) Result() Summary {
 //     correlated reported records. Reported records with no key in common with
 //     a managed record may still describe requests that are also counted as
 //     managed; the notes say so.
-func Summarize(ctx context.Context, store Store, tenant string, q SummaryQuery) (Summary, error) {
+type summaryPlan struct {
+	budgetManaged        bool
+	includesReported     bool
+	explicitReportedOnly bool
+	split                bool
+	runCorrelation       bool
+}
+
+func prepareSummaryPlan(q SummaryQuery) (SummaryQuery, summaryPlan, error) {
 	if err := ValidateBucket(q.Bucket); err != nil {
-		return Summary{}, err
+		return q, summaryPlan{}, err
 	}
 	if q.GroupBy == nil {
 		q.GroupBy = []string{}
 	}
 	if _, err := ParseGroupBy(strings.Join(q.GroupBy, ",")); err != nil {
-		return Summary{}, err
+		return q, summaryPlan{}, err
 	}
-	budgetManaged := false
+	var plan summaryPlan
 	for _, f := range q.GroupBy {
 		if f == "budget" && q.Filter.Source == "" && len(q.Filter.Sources) == 0 {
 			// Budgets are drawn only by authoritative managed exchanges
 			// (managed and egress_callout): reported records (for example
 			// OTLP-ingested) never drew from one, so a summary by budget
 			// counts authoritative managed records only.
-			budgetManaged = true
+			plan.budgetManaged = true
 		}
 	}
-	if budgetManaged {
+	if plan.budgetManaged {
 		q.Filter.Sources = []string{SourceManaged, SourceEgressCallout}
 	}
 	source := q.Filter.Source
-	includesReported := source == SourceReported || (source == "" && (len(q.Filter.Sources) == 0 || hasSource(q.Filter.Sources, SourceReported)))
-	explicitReportedOnly := source == SourceReported || (source == "" && len(q.Filter.Sources) == 1 && q.Filter.Sources[0] == SourceReported)
-	multipleSources := source == "" && (len(q.Filter.Sources) == 0 || (len(q.Filter.Sources) > 1 && includesReported))
-	split := multipleSources && !q.MergeSources && !budgetManaged
-	if split {
-		hasSourceField := false
-		for _, f := range q.GroupBy {
-			hasSourceField = hasSourceField || f == "source"
-		}
-		if !hasSourceField {
-			q.GroupBy = append(append([]string{}, q.GroupBy...), "source")
-		}
+	plan.includesReported = source == SourceReported || (source == "" && (len(q.Filter.Sources) == 0 || hasSource(q.Filter.Sources, SourceReported)))
+	plan.explicitReportedOnly = source == SourceReported || (source == "" && len(q.Filter.Sources) == 1 && q.Filter.Sources[0] == SourceReported)
+	multipleSources := source == "" && (len(q.Filter.Sources) == 0 || (len(q.Filter.Sources) > 1 && plan.includesReported))
+	plan.split = multipleSources && !q.MergeSources && !plan.budgetManaged
+	if plan.split && !hasSource(q.GroupBy, "source") {
+		q.GroupBy = append(append([]string{}, q.GroupBy...), "source")
+	}
+	plan.runCorrelation = plan.includesReported && !plan.explicitReportedOnly
+	return q, plan, nil
+}
+
+func Summarize(ctx context.Context, store Store, tenant string, q SummaryQuery) (Summary, error) {
+	q, plan, err := prepareSummaryPlan(q)
+	if err != nil {
+		return Summary{}, err
 	}
 	var managed *ManagedKeys
 	keysTruncated := false
 	var correlationWork pagination.Result
-	runCorrelation := includesReported && !explicitReportedOnly
-	if runCorrelation {
-		var err error
+	if plan.runCorrelation {
 		if managed, correlationWork, err = managedKeys(ctx, store, tenant, q.Filter); err != nil {
 			return Summary{}, err
 		}
@@ -622,59 +803,64 @@ func Summarize(ctx context.Context, store Store, tenant string, q SummaryQuery) 
 	agg.trackFeedback = q.Feedback != nil
 	var excluded int64
 	sawReported := false
-	finish := func() Summary {
-		out := agg.Result()
-		knownFailures := q.WriteLoss.Count(tenant)
-		out.Completeness = &SummaryCompleteness{
-			Complete:           knownFailures == 0 && !out.Truncated,
-			KnownWriteFailures: knownFailures,
-		}
-		out.SourceSplit = split
-		out.ExcludedCorrelatedReported = excluded
-		out.Notes = summaryNotes(explicitReportedOnly, split, q.MergeSources, sawReported || excluded > 0, keysTruncated, runCorrelation)
-		if budgetManaged {
-			out.Notes = append(out.Notes, "Grouped by budget: only authoritative managed records (managed and egress_callout) are counted, because reported records never draw from a budget.")
-		}
-		return out
-	}
 	result, err := Walk(ctx, store, tenant, Query{Filter: q.Filter}, summaryWalkLimits(), func(ctx context.Context, records []Record) error {
-		kept, pageExcluded, pageReported := correlateSummaryPage(records, budgetManaged, runCorrelation, managed)
+		pageExcluded, pageReported, pageErr := summarizePage(ctx, agg, tenant, q, plan, managed, records)
 		excluded += pageExcluded
 		if pageReported {
 			sawReported = true
 		}
-		var latest map[string]Feedback
-		if q.Feedback != nil && len(kept) > 0 {
-			ids := make([]string, len(kept))
-			for i, r := range kept {
-				ids[i] = r.ID
-			}
-			var err error
-			if latest, err = q.Feedback.Latest(ctx, tenant, ids); err != nil {
-				return err
-			}
-		}
-		for _, r := range kept {
-			var fb *Feedback
-			if f, ok := latest[r.ID]; ok {
-				fb = &f
-			}
-			if err := agg.AddWithFeedback(r, fb); err != nil {
-				return err
-			}
-		}
-		return nil
+		return pageErr
 	})
 	if err != nil {
 		return Summary{}, err
 	}
 	agg.truncated = agg.truncated || !result.Complete || keysTruncated
-	out := finish()
+	return buildSummaryResult(agg, tenant, q, plan, excluded, sawReported, keysTruncated, result, correlationWork), nil
+}
+
+func summarizePage(ctx context.Context, agg *Aggregator, tenant string, q SummaryQuery, plan summaryPlan, managed *ManagedKeys, records []Record) (int64, bool, error) {
+	kept, pageExcluded, pageReported := correlateSummaryPage(records, plan.budgetManaged, plan.runCorrelation, managed)
+	var latest map[string]Feedback
+	if q.Feedback != nil && len(kept) > 0 {
+		ids := make([]string, len(kept))
+		for i, r := range kept {
+			ids[i] = r.ID
+		}
+		var err error
+		if latest, err = q.Feedback.Latest(ctx, tenant, ids); err != nil {
+			return 0, false, err
+		}
+	}
+	for _, r := range kept {
+		var fb *Feedback
+		if f, ok := latest[r.ID]; ok {
+			fb = &f
+		}
+		if err := agg.AddWithFeedback(r, fb); err != nil {
+			return 0, false, err
+		}
+	}
+	return pageExcluded, pageReported, nil
+}
+
+func buildSummaryResult(agg *Aggregator, tenant string, q SummaryQuery, plan summaryPlan, excluded int64, sawReported, keysTruncated bool, result, correlationWork pagination.Result) Summary {
+	out := agg.Result()
+	knownFailures := q.WriteLoss.Count(tenant)
+	out.Completeness = &SummaryCompleteness{
+		Complete:           knownFailures == 0 && !out.Truncated,
+		KnownWriteFailures: knownFailures,
+	}
+	out.SourceSplit = plan.split
+	out.ExcludedCorrelatedReported = excluded
+	out.Notes = summaryNotes(plan.explicitReportedOnly, plan.split, q.MergeSources, sawReported || excluded > 0, keysTruncated, plan.runCorrelation)
+	if plan.budgetManaged {
+		out.Notes = append(out.Notes, "Grouped by budget: only authoritative managed records (managed and egress_callout) are counted, because reported records never draw from a budget.")
+	}
 	out.RecordsExamined, out.PagesRead, out.ScanLimitReason = result.Scanned+correlationWork.Scanned, result.Pages+correlationWork.Pages, result.Reason
 	if keysTruncated && out.ScanLimitReason == "" {
 		out.ScanLimitReason = "correlation_" + correlationWork.Reason
 	}
-	return out, nil
+	return out
 }
 
 func correlateSummaryPage(records []Record, budgetManaged, runCorrelation bool, managed *ManagedKeys) (kept []Record, excluded int64, sawReported bool) {

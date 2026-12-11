@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strconv"
 
+	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/routing"
 )
@@ -147,13 +148,14 @@ type AccessPointSubjects struct {
 // Routing block. Cache turns on the exact-match response cache (off unless
 // set). See docs/reliability-and-routing.md.
 type AccessPointModel struct {
-	Name        string            `json:"name"`
-	SurfaceRef  string            `json:"surface_ref,omitempty"`
-	NativeModel string            `json:"native_model,omitempty"`
-	Bridge      string            `json:"bridge,omitempty"`
-	Backends    []RoutingBackend  `json:"backends,omitempty"`
-	Routing     *RoutingPolicy    `json:"routing,omitempty"`
-	Cache       *ResponseCacheSet `json:"cache,omitempty"`
+	Name         string                      `json:"name"`
+	SurfaceRef   string                      `json:"surface_ref,omitempty"`
+	NativeModel  string                      `json:"native_model,omitempty"`
+	Bridge       string                      `json:"bridge,omitempty"`
+	Backends     []RoutingBackend            `json:"backends,omitempty"`
+	Routing      *RoutingPolicy              `json:"routing,omitempty"`
+	Cache        *ResponseCacheSet           `json:"cache,omitempty"`
+	Capabilities *modelapi.ModelCapabilities `json:"capabilities,omitempty"`
 }
 
 // AllBackends lists the model's backends: Backends, or the single

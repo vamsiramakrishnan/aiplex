@@ -280,19 +280,24 @@ Examples:
   aiplex llm surfaces add openai --provider openai --models gpt-4o-mini --operations openai.v1.chat-completions --secret-ref openai-key --update
 
 Flags:
-      --anthropic-version string   Anthropic API version header override (for --provider anthropic, default 2023-06-01)
-  -h, --help                       help for create
-      --identity-ref string        Cloud identity binding ID (required for google-businessaicode)
-      --location string            Google Cloud location (for --provider google-businessaicode, default global)
-      --model-label strings        Per-model metadata label in model:key=value form (repeatable)
-      --models strings             Model names callers may use (comma separated)
-      --operations strings         Operation IDs to allow instead of the defaults (see: aiplex llm providers <provider>)
-      --origin string              Provider base URL (default: the provider's public API; required for openai-compatible)
-      --project string             Google Cloud project ID (required for --provider google-businessaicode)
-      --provider string            Provider: openai, anthropic, gemini, google-businessaicode or openai-compatible
-      --secret-ref string          Secret REFERENCE name holding the provider API key (never the key)
-      --update                     If the surface exists, replace its whole specification at the current revision (settings you omit are removed)
-      --user-tier string           Pinned Business AI Code entitlement user tier (for --provider google-businessaicode, default gcp-ge-standard-tier)
+      --anthropic-version string        Anthropic API version header override (for --provider anthropic, default 2023-06-01)
+      --default-tier string             Default billing tier capability label for surface models
+  -h, --help                            help for create
+      --identity-ref string             Cloud identity binding ID (required for google-businessaicode)
+      --input-token-limit int           Per-model input token limit capability
+      --location string                 Google Cloud location (for --provider google-businessaicode, default global)
+      --model-label strings             Per-model metadata label in model:key=value form (repeatable)
+      --models strings                  Model names callers may use (comma separated)
+      --operations strings              Operation IDs to allow instead of the defaults (see: aiplex llm providers <provider>)
+      --origin string                   Provider base URL (default: the provider's public API; required for openai-compatible)
+      --output-token-limit int          Per-model output token limit capability
+      --project string                  Google Cloud project ID (required for --provider google-businessaicode)
+      --prompt-cache-injection string   Prompt cache breakpoint injection mode: auto or off
+      --provider string                 Provider: openai, anthropic, gemini, google-businessaicode or openai-compatible
+      --secret-ref string               Secret REFERENCE name holding the provider API key (never the key)
+      --thinking-supported              Whether surface models support extended thinking
+      --update                          If the surface exists, replace its whole specification at the current revision (settings you omit are removed)
+      --user-tier string                Pinned Business AI Code entitlement user tier (for --provider google-businessaicode, default gcp-ge-standard-tier)
 
 Global Flags:
       --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)

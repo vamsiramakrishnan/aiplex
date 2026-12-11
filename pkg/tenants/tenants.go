@@ -8,9 +8,12 @@ package tenants
 import (
 	"fmt"
 	"math/big"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 const (
@@ -36,17 +39,18 @@ var (
 
 // Spec is the persisted tenant directory specification.
 type Spec struct {
-	ID               string            `json:"id"`
-	DisplayName      string            `json:"display_name"`
-	Description      string            `json:"description,omitempty"`
-	Status           string            `json:"status"`
-	IsolationTier    string            `json:"isolation_tier"`
-	AllowedDomains   []string          `json:"allowed_domains,omitempty"`
-	DefaultBudgetUSD string            `json:"default_budget_usd,omitempty"`
-	ContactEmail     string            `json:"contact_email,omitempty"`
-	Tags             map[string]string `json:"tags,omitempty"`
-	CreatedAt        time.Time         `json:"created_at,omitempty"`
-	UpdatedAt        time.Time         `json:"updated_at,omitempty"`
+	ID                  string            `json:"id"`
+	DisplayName         string            `json:"display_name"`
+	Description         string            `json:"description,omitempty"`
+	Status              string            `json:"status"`
+	IsolationTier       string            `json:"isolation_tier"`
+	AllowedDomains      []string          `json:"allowed_domains,omitempty"`
+	DefaultBudgetUSD    string            `json:"default_budget_usd,omitempty"`
+	ContactEmail        string            `json:"contact_email,omitempty"`
+	SelfServiceTopUpURL string            `json:"self_service_topup_url,omitempty"`
+	Tags                map[string]string `json:"tags,omitempty"`
+	CreatedAt           time.Time         `json:"created_at,omitempty"`
+	UpdatedAt           time.Time         `json:"updated_at,omitempty"`
 }
 
 // ValidID reports whether id is a canonical tenant identity. Unlike Spec.Validate,
@@ -89,22 +93,11 @@ func (s *Spec) Validate() error {
 	default:
 		return fmt.Errorf("isolation_tier must be one of %s, %s, %s", IsolationShared, IsolationDedicatedSchema, IsolationDedicatedDB)
 	}
-	if len(s.AllowedDomains) > 32 {
-		return fmt.Errorf("allowed_domains may contain at most 32 domains")
+	domains, err := normalizeAllowedDomains(s.AllowedDomains)
+	if err != nil {
+		return err
 	}
-	seenDomains := make(map[string]bool, len(s.AllowedDomains))
-	cleanDomains := make([]string, 0, len(s.AllowedDomains))
-	for _, d := range s.AllowedDomains {
-		norm := strings.ToLower(strings.TrimSpace(d))
-		if !domainPattern.MatchString(norm) {
-			return fmt.Errorf("invalid domain %q", d)
-		}
-		if !seenDomains[norm] {
-			seenDomains[norm] = true
-			cleanDomains = append(cleanDomains, norm)
-		}
-	}
-	s.AllowedDomains = cleanDomains
+	s.AllowedDomains = domains
 
 	if s.DefaultBudgetUSD != "" {
 		s.DefaultBudgetUSD = strings.TrimSpace(s.DefaultBudgetUSD)
@@ -119,13 +112,64 @@ func (s *Spec) Validate() error {
 			return fmt.Errorf("invalid contact_email")
 		}
 	}
-	if len(s.Tags) > 32 {
+	if err := validateSelfServiceTopUpURL(s.SelfServiceTopUpURL); err != nil {
+		return err
+	}
+	return validateTags(s.Tags)
+}
+
+func normalizeAllowedDomains(domains []string) ([]string, error) {
+	if len(domains) > 32 {
+		return nil, fmt.Errorf("allowed_domains may contain at most 32 domains")
+	}
+	seen := make(map[string]bool, len(domains))
+	clean := make([]string, 0, len(domains))
+	for _, d := range domains {
+		norm := strings.ToLower(strings.TrimSpace(d))
+		if !domainPattern.MatchString(norm) {
+			return nil, fmt.Errorf("invalid domain %q", d)
+		}
+		if !seen[norm] {
+			seen[norm] = true
+			clean = append(clean, norm)
+		}
+	}
+	return clean, nil
+}
+
+func validateTags(tags map[string]string) error {
+	if len(tags) > 32 {
 		return fmt.Errorf("tags may contain at most 32 entries")
 	}
-	for k, v := range s.Tags {
+	for k, v := range tags {
 		if !tagKeyPattern.MatchString(k) || len(v) > 256 || hasControlChars(v) {
 			return fmt.Errorf("invalid tag %q", k)
 		}
+	}
+	return nil
+}
+
+func validateSelfServiceTopUpURL(raw string) error {
+	if raw == "" {
+		return nil
+	}
+	if len(raw) > 512 || !utf8.ValidString(raw) {
+		return fmt.Errorf("self_service_topup_url must be <= 512 valid UTF-8 bytes")
+	}
+	for _, r := range raw {
+		if r < 0x20 || r == 0x7f || unicode.IsSpace(r) {
+			return fmt.Errorf("self_service_topup_url must not contain control characters or whitespace")
+		}
+	}
+	if strings.Contains(raw, "\\") {
+		return fmt.Errorf("self_service_topup_url must be a valid http or https URL")
+	}
+	u, err := url.Parse(raw)
+	if err != nil || !u.IsAbs() || u.Host == "" || u.Hostname() == "" || u.User != nil || u.Opaque != "" {
+		return fmt.Errorf("self_service_topup_url must be a valid http or https URL without userinfo")
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return fmt.Errorf("self_service_topup_url scheme must be http or https")
 	}
 	return nil
 }

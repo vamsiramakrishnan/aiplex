@@ -4,8 +4,17 @@ import { authenticatedRequest, pathId } from './client'
 // server (GET included). Shapes and revision handling mirror internal/api/iam.go.
 const base = '/api/v1/iam/role-bindings'
 
-export type IAMRole = 'admin' | 'deployer' | 'viewer' | 'agent'
-export const ROLES: readonly IAMRole[] = ['admin', 'deployer', 'viewer', 'agent']
+export type IAMRole = 'admin' | 'deployer' | 'viewer' | 'finops_viewer' | 'agent'
+export const RoleFinOpsViewer: IAMRole = 'finops_viewer'
+export const ROLES: readonly IAMRole[] = ['admin', 'deployer', 'viewer', RoleFinOpsViewer, 'agent']
+
+export const ROLE_DESCRIPTIONS: Record<IAMRole, string> = {
+  admin: 'Full tenant administration, policy, quotas, IAM and usage exports',
+  deployer: 'Manage access points, model/tool plexes, alerts and inspect usage',
+  viewer: 'Read access points and shared catalog within granted scopes',
+  finops_viewer: 'Read-only masked tenant usage & FinOps exports',
+  agent: 'Non-human service or agent workload principal',
+}
 
 export interface RoleBinding {
   id: string

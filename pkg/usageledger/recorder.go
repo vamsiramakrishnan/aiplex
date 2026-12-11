@@ -17,6 +17,7 @@ type Recorder struct {
 	timeout   time.Duration
 	maxTokens int64
 	sem       chan struct{}
+	mu        sync.RWMutex
 	wg        sync.WaitGroup
 }
 
@@ -109,14 +110,17 @@ func (r *Recorder) Submit(ctx context.Context, build func(context.Context) (Reco
 		ctx = context.Background()
 	}
 	detached := context.WithoutCancel(ctx)
+	r.mu.RLock()
 	r.wg.Add(1)
 	select {
 	case r.sem <- struct{}{}:
+		r.mu.RUnlock()
 		go func() {
 			defer func() { <-r.sem }()
 			r.write(detached, build)
 		}()
 	default:
+		r.mu.RUnlock()
 		r.write(detached, build)
 	}
 }
@@ -152,7 +156,10 @@ func (r *Recorder) write(ctx context.Context, build func(context.Context) (Recor
 
 // Flush waits for submitted records to be written (tests and shutdown).
 func (r *Recorder) Flush() {
-	if r != nil {
-		r.wg.Wait()
+	if r == nil {
+		return
 	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.wg.Wait()
 }

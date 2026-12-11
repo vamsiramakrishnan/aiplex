@@ -710,3 +710,59 @@ func TestWebhookDeliverFailsClosedWhenSigningSecretResolverMissing(t *testing.T)
 		t.Fatalf("expected 0 HTTP requests when signing secret cannot be resolved, got %d", hits.Load())
 	}
 }
+
+func TestBudgetTopUpEventTypesAndValidEventType(t *testing.T) {
+	all := AllEventTypes()
+	if !slices.Contains(all, EventBudgetTopUpRequested) || !slices.Contains(all, EventBudgetTopUpDecided) {
+		t.Fatalf("AllEventTypes missing budget top-up events: %v", all)
+	}
+	for _, evType := range all {
+		if !ValidEventType(evType) {
+			t.Errorf("ValidEventType(%q) = false, want true", evType)
+		}
+	}
+	if ValidEventType(EventTest) || ValidEventType("") || ValidEventType("budget.topup.unknown") {
+		t.Fatal("ValidEventType accepted non-subscribable or unknown event type")
+	}
+
+	wh := WebhookSpec{
+		ID:      "finops-topups",
+		Enabled: true,
+		Format:  FormatGeneric,
+		URL:     "https://hooks.example.com/topups",
+		Events:  []string{EventBudgetTopUpRequested, EventBudgetTopUpDecided},
+	}
+	if err := wh.Validate(false); err != nil {
+		t.Fatalf("expected budget top-up webhook spec valid: %v", err)
+	}
+	if !wh.Subscribes(EventBudgetTopUpRequested, "team-eng") || !wh.Subscribes(EventBudgetTopUpDecided, "team-eng") {
+		t.Fatal("expected webhook to subscribe to budget top-up events")
+	}
+
+	ev := Event{
+		ID:           "alrt_topup_1",
+		Type:         EventBudgetTopUpRequested,
+		Timestamp:    time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC),
+		TenantID:     "acme",
+		Severity:     "info",
+		Title:        "Budget top-up requested",
+		Summary:      "Principal requested $50.00 top-up for team-eng",
+		BudgetID:     "team-eng",
+		Currency:     "USD",
+		Limit:        "50.00",
+		ResourceKind: "budget-topup-request",
+		ResourceID:   "tur_0123456789abcdef01234567",
+		Reason:       "requested",
+	}
+	if _, err := FormatPayload(FormatGeneric, ev); err != nil {
+		t.Fatalf("FormatPayload generic failed: %v", err)
+	}
+	ev.Type = EventBudgetTopUpDecided
+	ev.Reason = "approved"
+	if _, err := FormatPayload(FormatSlack, ev); err != nil {
+		t.Fatalf("FormatPayload slack failed: %v", err)
+	}
+	if _, err := FormatPayload(FormatPagerDuty, ev); err != nil {
+		t.Fatalf("FormatPayload pagerduty failed: %v", err)
+	}
+}

@@ -105,6 +105,7 @@ Flags:
       --egress-callout-url string           AIPlex egress callout base URL for companion extension managed storage
       --extension-id string                 32-character Chrome/Edge companion extension ID to force-install
       --extension-update-url string         HTTPS update URL for force-installed companion extension (requires --extension-id)
+      --flash-lite-model string             Optional Flash Lite tier model ID
       --group string                        Project policy-allowed models for a verified caller group
       --group-provider string               User identity provider ID the group and user members belong to (see: aiplex identity user-providers list); default: the identity provider you are signed in with
   -h, --help                                help for export

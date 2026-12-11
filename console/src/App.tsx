@@ -28,6 +28,7 @@ import Platform from './pages/Platform'
 import Marketplace from './pages/Marketplace'
 import Approvals from './pages/Approvals'
 import Memory from './pages/Memory'
+import Me from './pages/Me'
 import { RequireRole } from './components/Forbidden'
 import CommandPalette from './components/CommandPalette'
 import { Loading, LinkButton, Page, PageHeader, Code } from './components/ui'
@@ -83,6 +84,8 @@ function AppRoutes() {
           <Route path="/quotaplex/organization" element={<RequireRole need="operator" what="QuotaPlex"><RequireModule name="quotaplex"><QuotaOrganization /></RequireModule></RequireRole>} />
           <Route path="/quotaplex/usage" element={<Navigate to="/usage" replace />} />
           <Route path="/usage" element={<Usage />} />
+          <Route path="/me" element={<Me />} />
+          <Route path="/me/budgets" element={<Me />} />
           <Route path="/marketplace" element={<Marketplace />} />
           <Route path="/memory" element={<Memory />} />
           <Route path="/approvals" element={<Approvals />} />

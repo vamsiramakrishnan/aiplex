@@ -450,3 +450,14 @@ func skillBundleUpload(r *http.Request) bool {
 	}
 	return false
 }
+
+func bulkControlUpload(r *http.Request) bool {
+	if r.Method == http.MethodPut && r.URL.Path == "/api/v1/usage/licensed-seats" {
+		return true
+	}
+	if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v1/budgets/") && strings.HasSuffix(r.URL.Path, "/adjustments:bulk") {
+		id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/budgets/"), "/adjustments:bulk")
+		return id != "" && !strings.ContainsAny(id, "/%\\")
+	}
+	return false
+}

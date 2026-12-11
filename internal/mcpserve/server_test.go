@@ -979,6 +979,21 @@ func TestExpandedReadOnlyPlaneToolsAndResources(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"attestations":[{"id":"att_1","tenant_id":"acme","run_id":"run-42","workspace":{},"sandbox":{"runtime":"bwrap","isolation_level":"kernel","network_policy":"deny_all"},"signature_status":"unverified"}]}`))
 	})
+	var myUsageQuery, topUpQuery string
+	mux.HandleFunc("/api/v1/me/budgets", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"principal_id":"alice@example.com","as_of":"2026-12-11T00:00:00Z","budgets":[{"id":"eng-seat","tier_category":"standard","unit":"cost","currency":"USD","counters":"0/1","limit":"100.00","spent":"25.00","held":"0.00","remaining":"75.00","can_request_top_up":true}],"summary":[]}`))
+	})
+	mux.HandleFunc("/api/v1/me/usage", func(w http.ResponseWriter, r *http.Request) {
+		myUsageQuery = r.URL.RawQuery
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"principal_id":"alice@example.com","bucket":"day","by_model":[],"by_billing_tier":[],"by_workflow_loop":[],"by_window":[],"totals":{"key":{},"records":1,"requests":1,"errors":0,"denied":0,"unknown_status":0,"distinct_principals":1,"distinct_workforce_users":1,"distinct_actors":0,"tokens":{},"tokens_unknown":{},"unknown_usage_records":0,"cost":[],"unknown_cost_records":0},"completeness":{"complete":true,"known_write_failures":0},"records_scanned":1,"truncated":false}`))
+	})
+	mux.HandleFunc("/api/v1/top-up-requests", func(w http.ResponseWriter, r *http.Request) {
+		topUpQuery = r.URL.RawQuery
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"top_up_requests":[{"id":"tur_1","tenant_id":"acme","budget_id":"eng-seat","scope_key":"principal:alice","principal_id":"alice@example.com","unit":"cost","requested_amount":"20.00","justification":"release","status":"pending","created_at":"2026-12-11T00:00:00Z","updated_at":"2026-12-11T00:00:00Z","expires_at":"2026-12-12T00:00:00Z"}]}`))
+	})
 	ts := httptest.NewServer(mux)
 	defer ts.Close()
 
@@ -1003,6 +1018,9 @@ func TestExpandedReadOnlyPlaneToolsAndResources(t *testing.T) {
 		`{"jsonrpc":"2.0","id":16,"method":"tools/call","params":{"name":"list_memory_namespaces","arguments":{"visibility":"tenant"}}}`,
 		`{"jsonrpc":"2.0","id":17,"method":"tools/call","params":{"name":"list_workspace_attestations","arguments":{"run_id":"run-42","limit":10}}}`,
 		`{"jsonrpc":"2.0","id":18,"method":"resources/read","params":{"uri":"aiplex://access-points"}}`,
+		`{"jsonrpc":"2.0","id":19,"method":"tools/call","params":{"name":"my_budgets","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"my_usage","arguments":{"bucket":"day","billing_tier":"standard","workflow_loop":"coding","merge_sources":false}}}`,
+		`{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"list_top_up_requests","arguments":{"status":"pending","budget_id":"eng-seat","limit":5}}}`,
 	)
 
 	// 1. Capabilities advertise both tools and resources.
@@ -1014,7 +1032,7 @@ func TestExpandedReadOnlyPlaneToolsAndResources(t *testing.T) {
 		t.Fatal("initialize missing resources capability")
 	}
 
-	// 2. All 31 tools listed with read-only annotations and additionalProperties=false.
+	// 2. All 34 tools listed with read-only annotations and additionalProperties=false.
 	listedTools := res[1]["result"].(map[string]any)["tools"].([]any)
 	byName := map[string]map[string]any{}
 	for _, raw := range listedTools {
@@ -1028,14 +1046,15 @@ func TestExpandedReadOnlyPlaneToolsAndResources(t *testing.T) {
 			t.Fatalf("tool %v must set additionalProperties=false", tl["name"])
 		}
 	}
-	if len(byName) != 31 {
-		t.Fatalf("expected 31 read-only tools, got %d", len(byName))
+	if len(byName) != 34 {
+		t.Fatalf("expected 34 read-only tools, got %d", len(byName))
 	}
 	newToolNames := []string{
 		"list_audit_events", "list_alert_webhooks", "list_runs", "get_run",
 		"list_tenants", "list_tool_connections", "list_delegations",
 		"list_model_surfaces", "list_policy_denials",
 		"get_audit_checkpoint", "list_approvals", "list_memory_namespaces", "list_workspace_attestations",
+		"my_budgets", "my_usage", "list_top_up_requests",
 	}
 	for _, want := range newToolNames {
 		if _, ok := byName[want]; !ok {
@@ -1060,6 +1079,18 @@ func TestExpandedReadOnlyPlaneToolsAndResources(t *testing.T) {
 		if callRes["isError"] == true {
 			t.Fatalf("tool call index %d failed: %+v", i, callRes)
 		}
+	}
+	for _, i := range []int{18, 19, 20} {
+		callRes := res[i]["result"].(map[string]any)
+		if callRes["isError"] == true {
+			t.Fatalf("enterprise tool call index %d failed: %+v", i, callRes)
+		}
+	}
+	if !strings.Contains(myUsageQuery, "bucket=day") || !strings.Contains(myUsageQuery, "billing_tier=standard") || !strings.Contains(myUsageQuery, "workflow_loop=coding") || !strings.Contains(myUsageQuery, "merge_sources=false") {
+		t.Errorf("unexpected myUsageQuery: %q", myUsageQuery)
+	}
+	if !strings.Contains(topUpQuery, "status=pending") || !strings.Contains(topUpQuery, "budget_id=eng-seat") || !strings.Contains(topUpQuery, "limit=5") {
+		t.Errorf("unexpected topUpQuery: %q", topUpQuery)
 	}
 	auditBytes, _ := json.Marshal(res[3]["result"])
 	if strings.Contains(string(auditBytes), secret) || !strings.Contains(string(auditBytes), "[redacted]") {

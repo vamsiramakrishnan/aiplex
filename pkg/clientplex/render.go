@@ -67,7 +67,11 @@ func renderAntigravity(p *Plan, r Registration, d Destination) {
 	if r.Managed || r.ProfileID == "antigravity-acp" {
 		target = "Antigravity admin_settings.json (MDM)"
 	}
-	addJSON(p, target, map[string]any{"gateway": gateway, "models": map[string]any{"defaultModelId": r.ModelID, "list": modelList(r)}})
+	modelsCfg := map[string]any{"defaultModelId": r.ModelID, "list": modelList(r)}
+	if r.FlashLiteModel != "" {
+		modelsCfg["tiers"] = map[string]any{"flashLite": r.FlashLiteModel}
+	}
+	addJSON(p, target, map[string]any{"gateway": gateway, "models": modelsCfg})
 	if r.ProfileID == "antigravity-acp" {
 		addJSON(p, "~/.gemini/antigravity-acp/settings.json", map[string]any{"auth": map[string]any{"type": "gateway"}})
 		p.Artifacts = append(p.Artifacts, Artifact{"workstation environment", "environment", "reviewed-fragment", "AGY_LLM_GATEWAY_URL=" + d.Endpoint + "\n"})

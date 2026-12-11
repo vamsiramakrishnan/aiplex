@@ -11,7 +11,7 @@ const maxExplainReads = 64
 const maxExplainExchanges = 128
 
 func (h *UsageHandler) ExplainRequest(w http.ResponseWriter, r *http.Request) {
-	tenant, visibility, ok := h.scope(w, r)
+	tenant, visibility, masked, ok := h.finopsScope(w, r)
 	if !ok {
 		return
 	}
@@ -47,7 +47,10 @@ func (h *UsageHandler) ExplainRequest(w http.ResponseWriter, r *http.Request) {
 					continue
 				}
 				seen[rec.ID] = true
-				if visibility != nil {
+				if masked {
+					rec = rec.Clone()
+					h.maskRecord(tenant, &rec)
+				} else if visibility != nil {
 					rec = rec.Clone()
 					rec.RedactRouting()
 				}
@@ -75,6 +78,14 @@ func (h *UsageHandler) ExplainRequest(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	h.populateExplanationAttestations(r, tenant, visibility, &out)
+	if masked {
+		for i := range out.Attestations {
+			att := out.Attestations[i].Clone()
+			att.PrincipalID = h.pseudonymizeID(tenant, att.PrincipalID)
+			att.ActorID = h.pseudonymizeID(tenant, att.ActorID)
+			out.Attestations[i] = att
+		}
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	JSON(w, http.StatusOK, out)
 }

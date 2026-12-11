@@ -458,6 +458,7 @@ class TenantSpec(_WireModel):
     allowed_domains: list[str] = _list_field()
     default_budget_usd: str | None = None
     contact_email: str | None = None
+    self_service_topup_url: str | None = None
     tags: dict[str, str] = _map_field()
     created_at: str | None = None
     updated_at: str | None = None
@@ -471,6 +472,7 @@ class TenantSpec(_WireModel):
         "allowed_domains": ("allowed_domains", "strs"),
         "default_budget_usd": ("default_budget_usd", "str"),
         "contact_email": ("contact_email", "str"),
+        "self_service_topup_url": ("self_service_topup_url", "str"),
         "tags": ("tags", "str_map"),
         "created_at": ("created_at", "optional_timestamp"),
         "updated_at": ("updated_at", "optional_timestamp"),
@@ -2574,6 +2576,7 @@ class EgressEvaluateResponse:
     transformed_body: Any = None
     elevation_id: str | None = None
     www_authenticate: str | None = None
+    self_service_top_up_url: str | None = None
     raw: dict[str, Any] = _raw_field()
 
     @classmethod
@@ -2596,6 +2599,7 @@ class EgressEvaluateResponse:
             transformed_body=d.get("transformed_body"),
             elevation_id=_opt_str(d, "elevation_id"),
             www_authenticate=_opt_str(d, "www_authenticate"),
+            self_service_top_up_url=_opt_str(d, "self_service_top_up_url"),
             raw=dict(d),
         )
 
@@ -2852,6 +2856,7 @@ class MDMRenderRequest(_WireModel):
     previous_enrollment: dict[str, Any] | None = None
     browser_policy: dict[str, Any] | None = None
     guardrails: dict[str, Any] = _map_field()
+    model_tiers: dict[str, Any] | None = None
     raw: dict[str, Any] = _raw_field()
     _FIELDS = {
         "previous_enrollment": ("previous_enrollment", "dict"),
@@ -2869,6 +2874,7 @@ class MDMRenderRequest(_WireModel):
         "allowed_models": ("allowed_models", "strs"),
         "token_proxy_addr": ("token_proxy_addr", "str"),
         "guardrails": ("guardrails", "dict"),
+        "model_tiers": ("model_tiers", "dict"),
     }
 
 

@@ -676,37 +676,48 @@ type ModelRateLimit struct {
 //
 // Deprecated: Use UsageLedgerRecord with Client.QueryUsageRecords instead.
 type UsageRecord struct {
-	ID           string            `json:"id"`
-	ModelID      string            `json:"model_id"`
-	Provider     string            `json:"provider"`
-	AgentID      string            `json:"agent_id"`
-	UserID       string            `json:"user_id"`
-	InputTokens  int               `json:"input_tokens"`
-	OutputTokens int               `json:"output_tokens"`
-	TotalTokens  int               `json:"total_tokens"`
-	CostUSD      float64           `json:"cost_usd"`
-	Cost         *usageledger.Cost `json:"cost,omitempty"`
-	LatencyMs    int               `json:"latency_ms"`
-	Cached       bool              `json:"cached"`
-	Timestamp    time.Time         `json:"timestamp"`
+	ID           string                           `json:"id"`
+	ModelID      string                           `json:"model_id"`
+	Provider     string                           `json:"provider"`
+	AgentID      string                           `json:"agent_id"`
+	UserID       string                           `json:"user_id"`
+	InputTokens  int                              `json:"input_tokens"`
+	OutputTokens int                              `json:"output_tokens"`
+	TotalTokens  int                              `json:"total_tokens"`
+	CostUSD      float64                          `json:"cost_usd"`
+	GrossCostUSD string                           `json:"gross_cost_usd,omitempty"`
+	NetCostUSD   string                           `json:"net_cost_usd,omitempty"`
+	DiscountID   string                           `json:"discount_id,omitempty"`
+	DiscountPct  string                           `json:"discount_pct,omitempty"`
+	Cost         *usageledger.Cost                `json:"cost,omitempty"`
+	BillingTier  string                           `json:"billing_tier,omitempty"`
+	WorkflowLoop string                           `json:"workflow_loop,omitempty"`
+	ActorOrigin  string                           `json:"actor_origin,omitempty"`
+	Productivity *usageledger.ProductivityMetrics `json:"productivity,omitempty"`
+	LatencyMs    int                              `json:"latency_ms"`
+	Cached       bool                             `json:"cached"`
+	Timestamp    time.Time                        `json:"timestamp"`
 }
 
 // UsageSummary is a legacy LLM-only usage roll-up returned by GetUsageSummary.
 //
 // Deprecated: Use UsageLedgerSummary with Client.SummarizeUsage instead.
 type UsageSummary struct {
-	Provider     string            `json:"provider,omitempty"`
-	AgentID      string            `json:"agent_id,omitempty"`
-	ModelID      string            `json:"model_id,omitempty"`
-	Period       string            `json:"period"`
-	InputTokens  int64             `json:"input_tokens"`
-	OutputTokens int64             `json:"output_tokens"`
-	TotalTokens  int64             `json:"total_tokens"`
-	TotalCostUSD float64           `json:"total_cost_usd"`
-	TotalCost    *usageledger.Cost `json:"total_cost,omitempty"`
-	RequestCount int64             `json:"request_count"`
-	CacheHits    int64             `json:"cache_hits"`
-	AvgLatencyMs float64           `json:"avg_latency_ms"`
+	Provider     string                           `json:"provider,omitempty"`
+	AgentID      string                           `json:"agent_id,omitempty"`
+	ModelID      string                           `json:"model_id,omitempty"`
+	Period       string                           `json:"period"`
+	InputTokens  int64                            `json:"input_tokens"`
+	OutputTokens int64                            `json:"output_tokens"`
+	TotalTokens  int64                            `json:"total_tokens"`
+	TotalCostUSD float64                          `json:"total_cost_usd"`
+	GrossCostUSD string                           `json:"gross_cost_usd,omitempty"`
+	NetCostUSD   string                           `json:"net_cost_usd,omitempty"`
+	TotalCost    *usageledger.Cost                `json:"total_cost,omitempty"`
+	Productivity *usageledger.SummaryProductivity `json:"productivity,omitempty"`
+	RequestCount int64                            `json:"request_count"`
+	CacheHits    int64                            `json:"cache_hits"`
+	AvgLatencyMs float64                          `json:"avg_latency_ms"`
 }
 
 type ProviderConfig struct {

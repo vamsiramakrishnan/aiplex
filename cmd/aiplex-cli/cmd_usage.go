@@ -28,7 +28,7 @@ type usageFilterFlags struct {
 	accessPoint, callerKind, budget                                   string
 	since, until                                                      string
 	errorClass, policyID, policyRule, bound, batch                    string
-	harness                                                           string
+	harness, billingTier, workflowLoop, actorOrigin                   string
 	tags                                                              []string
 	hookDecision, costBasis                                           string
 	requestID, clientRequestID, traceID                               string
@@ -67,6 +67,9 @@ func (f *usageFilterFlags) bind(cmd *cobra.Command) {
 	fl.StringVar(&f.policyID, "policy-id", "", "Access policy ID that decided or audited the call (policy_id)")
 	fl.StringVar(&f.policyRule, "policy-rule", "", "Access policy rule ID (policy_rule)")
 	fl.StringVar(&f.harness, "harness", "", "Reported records from one harness: claude-code, codex or gemini-cli")
+	fl.StringVar(&f.billingTier, "billing-tier", "", "Billing tier (billing_tier)")
+	fl.StringVar(&f.workflowLoop, "workflow-loop", "", "Workflow loop (workflow_loop)")
+	fl.StringVar(&f.actorOrigin, "actor-origin", "", "Actor origin (actor_origin)")
 	fl.StringArrayVar(&f.tags, "tag", nil, "Records carrying a tag, key=value (repeatable)")
 	fl.StringVar(&f.bound, "bound", "", "Usage bound: lower_bound, ambiguous, partial or none (usage_bound)")
 	fl.StringVar(&f.hookDecision, "hook-decision", "", "Request-hook decision: allow, deny, transform, error, skipped or none (hook_decision)")
@@ -101,6 +104,7 @@ func (f *usageFilterFlags) filter(now time.Time) (aiplex.UsageFilter, error) {
 		return out, fmt.Errorf("--cost-basis must be settled, estimated, reported, cached or unknown")
 	}
 	out.Harness = f.harness
+	out.BillingTier, out.WorkflowLoop, out.ActorOrigin = f.billingTier, f.workflowLoop, f.actorOrigin
 	out.RequestID, out.ParentRequestID, out.ClientRequestID, out.TraceID = f.requestID, f.parentRequestID, f.clientRequestID, f.traceID
 	if f.cmd != nil {
 		for flag, value := range map[string]string{"request-id": f.requestID, "parent-request-id": f.parentRequestID, "client-request-id": f.clientRequestID, "trace-id": f.traceID} {
@@ -174,7 +178,7 @@ basis "reported". Reported records can describe the same request as a managed or
 egress_callout record, so a summary keeps sources apart and never adds reported
 totals silently.`,
 	}
-	cmd.AddCommand(usageRecordsCmd(), usageGetCmd(), usageSummaryCmd(), usageFeedbackCmd(), usagePricesCmd(), usageConfigCmd())
+	cmd.AddCommand(usageRecordsCmd(), usageGetCmd(), usageSummaryCmd(), usageExportCmd(), usageFeedbackCmd(), usagePricesCmd(), usageDiscountsCmd(), usageLicensedSeatsCmd(), usageConfigCmd())
 	return cmd
 }
 
@@ -395,7 +399,7 @@ func usageSummaryCmd() *cobra.Command {
 		Long: `Aggregate usage. --by takes plane, provider, resource-id, operation, model, tool,
 skill, digest, agent, user, client, access-point, caller-kind, budget, status,
 source, error-class, policy-id, policy-rule, bound (usage_bound), hook-decision (hook_decision),
-harness, batch or tag:<key> (a record tag, for example tag:by_dag or
+harness, batch, billing-tier, workflow-loop, actor-origin or tag:<key> (a record tag, for example tag:by_dag or
 tag:experiment) (aliases: model=model_id, agent=actor_id, user=principal_id,
 client=client_id, tool=tool_name, resource-id=resource_id, digest=resource_digest,
 access-point=access_point_id, caller-kind=caller_kind, policy=policy_id, policy-rule=policy_rule, hook-decision=hook_decision).
@@ -467,7 +471,7 @@ shows the average score of records that have feedback and how many do not.`,
 		},
 	}
 	flags.bind(cmd)
-	cmd.Flags().StringSliceVar(&by, "by", nil, "Group by (comma separated): plane,provider,resource-id,operation,model,tool,skill,digest,agent,user,client,access-point,caller-kind,budget,status,source,error-class,policy-id,policy-rule,bound,hook-decision,batch,harness,tag:<key>")
+	cmd.Flags().StringSliceVar(&by, "by", nil, "Group by (comma separated): plane,provider,resource-id,operation,model,tool,skill,digest,agent,user,client,access-point,caller-kind,budget,status,source,error-class,policy-id,policy-rule,bound,hook-decision,batch,harness,billing-tier,workflow-loop,actor-origin,tag:<key>")
 	cmd.Flags().StringVar(&bucket, "bucket", "", "Time bucket: hour or day")
 	cmd.Flags().BoolVar(&merge, "merge-sources", false, "Add managed and reported records together (may count a request twice)")
 	return cmd
@@ -1105,6 +1109,7 @@ var usageGroupHeader = map[string]string{
 	"model_id": "MODEL", "tool_name": "TOOL", "skill": "SKILL", "resource_digest": "DIGEST", "actor_id": "AGENT",
 	"principal_id": "USER", "client_id": "CLIENT", "access_point_id": "ACCESS POINT", "caller_kind": "CALLER KIND", "status": "STATUS",
 	"source": "SOURCE", "error_class": "ERROR CLASS", "policy_id": "POLICY", "policy_rule": "POLICY RULE", "usage_bound": "BOUND", "batch": "BATCH", "harness": "HARNESS", "hook_decision": "HOOKS",
+	"billing_tier": "BILLING TIER", "workflow_loop": "WORKFLOW LOOP", "actor_origin": "ACTOR ORIGIN",
 }
 
 // usageTokens renders one summed token counter. A counter no record reported

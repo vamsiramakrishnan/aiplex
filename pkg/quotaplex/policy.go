@@ -5,6 +5,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -25,12 +27,24 @@ type ResolveError struct {
 func (e *ResolveError) Error() string         { return e.Code + ": " + e.Message }
 func policyDenied(code, message string) error { return &ResolveError{Code: code, Message: message} }
 
+type currencyScaleKey struct {
+	currency string
+	scale    uint8
+}
+
 // CompiledPolicy owns an immutable, validated policy snapshot. Policy returns a
 // copy; changing the original input or a returned plan cannot alter this object.
 type CompiledPolicy struct {
-	policy   Policy
-	ref      PolicyRef
-	lineages map[string]string
+	policy              Policy
+	ref                 PolicyRef
+	lineages            map[string]string
+	policyRecordKey     string
+	budgetLineages      []string
+	rateLineages        []string
+	concLineages        []string
+	hasMoneyRule        bool
+	hasPopulationBudget bool
+	moneyIdentity       map[currencyScaleKey]string
 }
 
 func policyCopy[T any](value T) T {
@@ -46,7 +60,55 @@ func policyDigest(value any) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func policyKey(parts ...string) string { return policyDigest(parts) }
+func fastStringArrayDigest(parts []string) (string, bool) {
+	if len(parts) == 0 {
+		return "", false
+	}
+	var buf [512]byte
+	pos := 0
+	buf[pos] = '['
+	pos++
+	for i, s := range parts {
+		if i > 0 {
+			if pos >= len(buf) {
+				return "", false
+			}
+			buf[pos] = ','
+			pos++
+		}
+		if pos+2+len(s) >= len(buf) {
+			return "", false
+		}
+		buf[pos] = '"'
+		pos++
+		for j := 0; j < len(s); j++ {
+			b := s[j]
+			if b < 0x20 || b >= 0x7f || b == '"' || b == '\\' || b == '<' || b == '>' || b == '&' {
+				return "", false
+			}
+			buf[pos] = b
+			pos++
+		}
+		buf[pos] = '"'
+		pos++
+	}
+	if pos >= len(buf) {
+		return "", false
+	}
+	buf[pos] = ']'
+	pos++
+	sum := sha256.Sum256(buf[:pos])
+	var hexBuf [64]byte
+	hex.Encode(hexBuf[:], sum[:])
+	return string(hexBuf[:]), true
+}
+
+func policyKey(parts ...string) string {
+	if h, ok := fastStringArrayDigest(parts); ok {
+		return h
+	}
+	return policyDigest(parts)
+}
 
 func policyText(value string, optional bool) error {
 	if value == "" && optional {
@@ -199,41 +261,67 @@ func concurrencyShape(rule ConcurrencyRule) string {
 // Structural lineage fingerprints prevent a later revision from changing the
 // interpretation of saved capacity under the same policy/rule identity.
 func Compile(input Policy) (*CompiledPolicy, error) {
+	policy, accounts, err := decodeAndValidateAccounts(input)
+	if err != nil {
+		return nil, err
+	}
+	if err := validatePolicyPriceBooks(policy); err != nil {
+		return nil, err
+	}
+	return compilePolicyBody(policy, accounts)
+}
+
+func decodeAndValidateAccounts(input Policy) (Policy, map[string]Account, error) {
 	if input.Version != Version || policyText(input.TenantID, false) != nil || policyText(input.ID, false) != nil || input.Revision == 0 || input.EffectiveAt.IsZero() || (!input.ExpiresAt.IsZero() && !input.ExpiresAt.After(input.EffectiveAt)) {
-		return nil, fmt.Errorf("versioned tenant policy and valid effective interval required")
+		return Policy{}, nil, fmt.Errorf("versioned tenant policy and valid effective interval required")
 	}
 	if input.TenantID == organizationNamespace {
-		return nil, fmt.Errorf("reserved organization allocation namespace")
+		return Policy{}, nil, fmt.Errorf("reserved organization allocation namespace")
 	}
 	if p := input.Organization; p != nil {
 		if err := p.validate(); err != nil {
-			return nil, err
+			return Policy{}, nil, err
 		}
 	}
 	if len(input.Meters) == 0 || len(input.Meters) > 64 || len(input.Accounts) == 0 || len(input.Accounts) > 64 || len(input.PriceBooks) > 64 || len(input.Budgets)+len(input.Rates)+len(input.Concurrency) == 0 || len(input.Budgets)+len(input.Rates)+len(input.Concurrency)+len(input.Sharing) > maxPolicyRules {
-		return nil, fmt.Errorf("bounded meters, accounts and 1..%d control rules required", maxPolicyRules)
+		return Policy{}, nil, fmt.Errorf("bounded meters, accounts and 1..%d control rules required", maxPolicyRules)
 	}
 	raw, err := json.Marshal(input)
 	if err != nil {
-		return nil, fmt.Errorf("policy cannot be serialized: %w", err)
+		return Policy{}, nil, fmt.Errorf("policy cannot be serialized: %w", err)
 	}
 	if len(raw) > MaxRecordBytes {
-		return nil, fmt.Errorf("policy snapshot exceeds storage bound: %w", ErrTransactionLimit)
+		return Policy{}, nil, fmt.Errorf("policy snapshot exceeds storage bound: %w", ErrTransactionLimit)
 	}
 	var policy Policy
 	if err := json.Unmarshal(raw, &policy); err != nil {
-		return nil, fmt.Errorf("policy cannot be decoded: %w", err)
+		return Policy{}, nil, fmt.Errorf("policy cannot be decoded: %w", err)
 	}
-	for id, meter := range policy.Meters {
+	if err := validatePolicyMeters(policy.Meters); err != nil {
+		return Policy{}, nil, err
+	}
+	accounts, err := validatePolicyAccounts(policy.Accounts)
+	if err != nil {
+		return Policy{}, nil, err
+	}
+	return policy, accounts, nil
+}
+
+func validatePolicyMeters(meters map[string]Meter) error {
+	for id, meter := range meters {
 		if id != meter.ID || policyText(id, false) != nil {
-			return nil, fmt.Errorf("meter key and identity disagree")
+			return fmt.Errorf("meter key and identity disagree")
 		}
 		if err := ValidateMeter(meter); err != nil {
-			return nil, err
+			return err
 		}
 	}
-	accounts := map[string]Account{}
-	for _, account := range policy.Accounts {
+	return nil
+}
+
+func validatePolicyAccounts(in []Account) (map[string]Account, error) {
+	accounts := make(map[string]Account, len(in))
+	for _, account := range in {
 		if policyText(account.ID, false) != nil {
 			return nil, fmt.Errorf("invalid account")
 		}
@@ -259,25 +347,48 @@ func Compile(input Policy) (*CompiledPolicy, error) {
 		}
 		accounts[account.ID] = account
 	}
+	return accounts, nil
+}
+
+func validatePolicyPriceBooks(policy Policy) error {
 	books := map[string]bool{}
 	for _, book := range policy.PriceBooks {
 		if policyText(book.ID, false) != nil || books[book.ID] || book.Revision == 0 || len(book.Prices) == 0 || len(book.Prices) > 128 {
-			return nil, fmt.Errorf("bounded uniquely versioned price book required")
+			return fmt.Errorf("bounded uniquely versioned price book required")
 		}
 		if err := policyMatchValid(book.Match); err != nil {
-			return nil, err
+			return err
 		}
 		if err := ValidatePrices(policy.Meters, book.Prices); err != nil {
-			return nil, err
+			return err
 		}
 		books[book.ID] = true
 	}
+	return nil
+}
+
+func compilePolicyBody(policy Policy, accounts map[string]Account) (*CompiledPolicy, error) {
 	compiled := &CompiledPolicy{policy: policy, lineages: map[string]string{}}
 	// Meter identity is immutable even when the raw meter appears only in a
 	// price book rather than directly in a budget or rate rule.
 	for id, meter := range policy.Meters {
 		compiled.lineages[policyLineage(policy.ID, "meter", id)] = policyDigest(meter)
 	}
+	seen, err := compileControlRules(compiled, accounts)
+	if err != nil {
+		return nil, err
+	}
+	if err := compileSharingLoans(compiled, seen); err != nil {
+		return nil, err
+	}
+	if len(compiled.lineages)+len(policy.PriceBooks)+2 > MaxPolicyActivationRecords {
+		return nil, fmt.Errorf("policy activation exceeds transaction record bound: %w", ErrTransactionLimit)
+	}
+	return finalizeCompiledPolicy(compiled)
+}
+
+func compileControlRules(compiled *CompiledPolicy, accounts map[string]Account) (map[string]bool, error) {
+	policy := compiled.policy
 	seen := map[string]bool{}
 	validateRule := func(kind, id string, scope Scope, match Match) error {
 		if policyText(id, false) != nil || seen[kind+"\x00"+id] {
@@ -324,31 +435,38 @@ func Compile(input Policy) (*CompiledPolicy, error) {
 		}
 		compiled.lineages[policyLineage(policy.ID, "concurrency", rule.ID)] = concurrencyShape(rule)
 	}
+	return seen, nil
+}
+
+func compileSharingLoans(compiled *CompiledPolicy, seen map[string]bool) error {
+	policy := compiled.policy
 	budgetRules := map[string]BudgetRule{}
 	for _, rule := range policy.Budgets {
 		budgetRules[rule.ID] = rule
 	}
 	for _, loan := range policy.Sharing {
 		if policyText(loan.ID, false) != nil || seen["loan\x00"+loan.ID] || loan.MaxAmount <= 0 || loan.ProtectedFloor < 0 || loan.MaxDuration <= 0 {
-			return nil, fmt.Errorf("sharing requires a unique identity, positive bounded quantity/duration and nonnegative protected floor")
+			return fmt.Errorf("sharing requires a unique identity, positive bounded quantity/duration and nonnegative protected floor")
 		}
 		seen["loan\x00"+loan.ID] = true
 		lender, lenderOK := budgetRules[loan.LenderRuleID]
 		borrower, borrowerOK := budgetRules[loan.BorrowerRuleID]
 		if !lenderOK || !borrowerOK || lender.ID == borrower.ID || lender.Scope.Kind != "account" || borrower.Scope.Kind != "account" || lender.Scope.ID == "" || borrower.Scope.ID == "" || lender.Scope.ID == borrower.Scope.ID || lender.MeterID != borrower.MeterID || lender.Match != borrower.Match {
-			return nil, fmt.Errorf("sharing requires distinct explicit accounts, known budget rules and identical meter/target selectors")
+			return fmt.Errorf("sharing requires distinct explicit accounts, known budget rules and identical meter/target selectors")
 		}
 		if lender.Period.Kind == "rolling" || borrower.Period.Kind == "rolling" {
-			return nil, fmt.Errorf("sharing requires fixed, interval, or calendar budget windows; rolling budgets cannot lend or borrow")
+			return fmt.Errorf("sharing requires fixed, interval, or calendar budget windows; rolling budgets cannot lend or borrow")
 		}
 		compiled.lineages[policyLineage(policy.ID, "loan", loan.ID)] = policyDigest(struct {
 			Rule             LoanRule
 			Lender, Borrower string
 		}{loan, budgetShape(lender, policy.Meters[lender.MeterID]), budgetShape(borrower, policy.Meters[borrower.MeterID])})
 	}
-	if len(compiled.lineages)+len(policy.PriceBooks)+2 > MaxPolicyActivationRecords {
-		return nil, fmt.Errorf("policy activation exceeds transaction record bound: %w", ErrTransactionLimit)
-	}
+	return nil
+}
+
+func finalizeCompiledPolicy(compiled *CompiledPolicy) (*CompiledPolicy, error) {
+	policy := compiled.policy
 	// The input's declaration order must not affect its digest or admission plan.
 	sort.Slice(compiled.policy.Accounts, func(i, j int) bool { return compiled.policy.Accounts[i].ID < compiled.policy.Accounts[j].ID })
 	for i := range compiled.policy.Accounts {
@@ -371,6 +489,7 @@ func Compile(input Policy) (*CompiledPolicy, error) {
 	sort.Slice(compiled.policy.Concurrency, func(i, j int) bool { return compiled.policy.Concurrency[i].ID < compiled.policy.Concurrency[j].ID })
 	sort.Slice(compiled.policy.Sharing, func(i, j int) bool { return compiled.policy.Sharing[i].ID < compiled.policy.Sharing[j].ID })
 	compiled.ref = PolicyRef{ID: policy.ID, Revision: policy.Revision, Digest: policyDigest(compiled.policy)}
+	compiled.buildIndexes()
 	// Activation persists this envelope, not the bare policy. Validate the
 	// actual serialized shape so near-limit documents fail before a transaction.
 	if _, err := EncodeStoreValue(struct {
@@ -380,6 +499,41 @@ func Compile(input Policy) (*CompiledPolicy, error) {
 		return nil, fmt.Errorf("policy activation envelope exceeds storage bound: %w", err)
 	}
 	return compiled, nil
+}
+
+func (c *CompiledPolicy) buildIndexes() {
+	c.policyRecordKey = quotaHash(c.policy.ID, c.policy.Revision)
+	c.budgetLineages = make([]string, len(c.policy.Budgets))
+	for i, rule := range c.policy.Budgets {
+		c.budgetLineages[i] = policyLineage(c.policy.ID, "budget", rule.ID)
+		if c.policy.Meters[rule.MeterID].Unit == "money" {
+			c.hasMoneyRule = true
+		}
+		if rule.Population != nil {
+			c.hasPopulationBudget = true
+		}
+	}
+	c.rateLineages = make([]string, len(c.policy.Rates))
+	for i, rule := range c.policy.Rates {
+		c.rateLineages[i] = policyLineage(c.policy.ID, "rate", rule.ID)
+		if c.policy.Meters[rule.MeterID].Unit == "money" {
+			c.hasMoneyRule = true
+		}
+	}
+	c.concLineages = make([]string, len(c.policy.Concurrency))
+	for i, rule := range c.policy.Concurrency {
+		c.concLineages[i] = policyLineage(c.policy.ID, "concurrency", rule.ID)
+	}
+	c.moneyIdentity = make(map[currencyScaleKey]string)
+	for id, m := range c.policy.Meters {
+		if m.Unit != "money" {
+			continue
+		}
+		k := currencyScaleKey{currency: m.Currency, scale: m.Scale}
+		if prev, exists := c.moneyIdentity[k]; !exists || id < prev {
+			c.moneyIdentity[k] = id
+		}
+	}
 }
 
 func (c *CompiledPolicy) Reference() PolicyRef { return c.ref }
@@ -400,59 +554,56 @@ func policyMembershipStatic(subject Subject, tenant string) error {
 	if membership.TenantID != tenant || membership.SubjectID != subject.ID || policyText(membership.Ref.ID, false) != nil || policyText(membership.Ref.Version, false) != nil || membership.IssuedAt.IsZero() || !membership.ExpiresAt.After(membership.IssuedAt) || len(membership.Groups) > 1024 {
 		return fmt.Errorf("membership identity or snapshot is invalid")
 	}
-	seen := map[string]bool{}
+	if len(membership.Groups) == 0 {
+		return nil
+	}
+	if len(membership.Groups) == 1 {
+		return policyGroup(membership.Groups[0])
+	}
+	seen := make(map[GroupRef]bool, len(membership.Groups))
 	for _, group := range membership.Groups {
 		if err := policyGroup(group); err != nil {
 			return err
 		}
-		key := policyDigest(group)
-		if seen[key] {
+		if seen[group] {
 			return fmt.Errorf("duplicate membership group")
 		}
-		seen[key] = true
+		seen[group] = true
 	}
 	return nil
 }
 
-// ValidateDemand checks immutable envelope shape without using the clock or
-// active policy, so a replay can be located before freshness is re-evaluated.
-func ValidateDemand(demand Demand) error {
-	if demand.Version != Version {
-		return fmt.Errorf("unsupported quota demand version")
+func isCanonicalSHA256Hex(digest string) bool {
+	if len(digest) != sha256.Size*2 {
+		return false
 	}
-	if err := demand.Context.Validate(); err != nil {
-		return err
+	for i := 0; i < len(digest); i++ {
+		c := digest[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
 	}
-	for _, value := range []string{demand.Context.TenantID, demand.Context.RequestID, demand.Context.PrincipalID, demand.Context.ResourceID, demand.LogicalOperationID, demand.AttemptID, demand.Target.Plane, demand.Target.Provider, demand.Target.ResourceID, demand.Target.Operation} {
+	return true
+}
+
+func validateDemandTextAndDigests(demand Demand) error {
+	for _, value := range [10]string{demand.Context.TenantID, demand.Context.RequestID, demand.Context.PrincipalID, demand.Context.ResourceID, demand.LogicalOperationID, demand.AttemptID, demand.Target.Plane, demand.Target.Provider, demand.Target.ResourceID, demand.Target.Operation} {
 		if err := policyText(value, false); err != nil {
 			return err
 		}
 	}
-	for _, value := range []string{demand.Context.ActorID, demand.Context.ApplicationID, demand.Context.Purpose, demand.Target.PoolID, demand.Target.BillingAccount, demand.Target.Region, demand.Target.ModelVersion, demand.Target.AccessPointID, demand.Target.ClientID, demand.FundingAccountID} {
+	for _, value := range [11]string{demand.Context.ActorID, demand.Context.ApplicationID, demand.Context.Purpose, demand.Target.PoolID, demand.Target.BillingAccount, demand.Target.Region, demand.Target.ModelVersion, demand.Target.AccessPointID, demand.Target.ClientID, demand.FundingAccountID, demand.DiscountID} {
 		if err := policyText(value, true); err != nil {
 			return err
 		}
 	}
-	for _, digest := range []string{demand.PayloadDigest, demand.Target.ConfigurationDigest} {
-		decoded, err := hex.DecodeString(digest)
-		if err != nil || len(decoded) != sha256.Size || strings.ToLower(digest) != digest {
-			return fmt.Errorf("payload and configuration digests must be canonical SHA-256 hex digests")
-		}
+	if !isCanonicalSHA256Hex(demand.PayloadDigest) || !isCanonicalSHA256Hex(demand.Target.ConfigurationDigest) {
+		return fmt.Errorf("payload and configuration digests must be canonical SHA-256 hex digests")
 	}
-	if demand.Principal.ID != demand.Context.PrincipalID || demand.Target.ResourceID != demand.Context.ResourceID {
-		return fmt.Errorf("quota demand does not bind the trusted principal/resource")
-	}
-	if demand.RequireModelVersion && demand.Target.ModelVersion == "" {
-		return fmt.Errorf("required model-version evidence needs a pinned target version")
-	}
-	switch demand.Target.CallerKind {
-	case "", "agent", "user", "client":
-	default:
-		return fmt.Errorf("caller kind must be agent, user or client")
-	}
-	if (demand.Target.AccessPointID == "") != (demand.Target.CallerKind == "") {
-		return fmt.Errorf("access point and caller kind are bound together")
-	}
+	return nil
+}
+
+func validateDemandSubjectsAndParents(demand Demand) error {
 	if err := policyMembershipStatic(demand.Principal, demand.Context.TenantID); err != nil {
 		return err
 	}
@@ -480,6 +631,43 @@ func ValidateDemand(demand Demand) error {
 			}
 			seenParents[pid] = true
 		}
+	}
+	return nil
+}
+
+// ValidateDemand checks immutable envelope shape without using the clock or
+// active policy, so a replay can be located before freshness is re-evaluated.
+func ValidateDemand(demand Demand) error {
+	if demand.Version != Version {
+		return fmt.Errorf("unsupported quota demand version")
+	}
+	if err := demand.Context.Validate(); err != nil {
+		return err
+	}
+	if err := validateDemandTextAndDigests(demand); err != nil {
+		return err
+	}
+	if demand.Principal.ID != demand.Context.PrincipalID || demand.Target.ResourceID != demand.Context.ResourceID {
+		return fmt.Errorf("quota demand does not bind the trusted principal/resource")
+	}
+	if demand.RequireModelVersion && demand.Target.ModelVersion == "" {
+		return fmt.Errorf("required model-version evidence needs a pinned target version")
+	}
+	switch demand.Target.CallerKind {
+	case "", "agent", "user", "client":
+	default:
+		return fmt.Errorf("caller kind must be agent, user or client")
+	}
+	if (demand.Target.AccessPointID == "") != (demand.Target.CallerKind == "") {
+		return fmt.Errorf("access point and caller kind are bound together")
+	}
+	if demand.DiscountNum != 0 || demand.DiscountDen != 0 {
+		if demand.DiscountDen <= 0 || demand.DiscountNum < 0 || demand.DiscountNum > demand.DiscountDen {
+			return fmt.Errorf("quota demand discount multiplier must satisfy 0 <= num <= den and den > 0")
+		}
+	}
+	if err := validateDemandSubjectsAndParents(demand); err != nil {
+		return err
 	}
 	if len(demand.Bounds) == 0 || len(demand.Bounds) > 64 {
 		return fmt.Errorf("bounded meter exposure required")
@@ -576,29 +764,76 @@ func (c *CompiledPolicy) Resolve(demand Demand, now time.Time) (Plan, error) {
 	if err := ValidateDemand(demand); err != nil {
 		return Plan{}, err
 	}
-	policy := c.policy
+	return c.resolveValidated(demand, now)
+}
+
+func (c *CompiledPolicy) resolveValidated(demand Demand, now time.Time) (Plan, error) {
+	if err := c.checkResolveFreshness(demand, now); err != nil {
+		return Plan{}, err
+	}
+	payer, err := c.selectFundingAccount(demand)
+	if err != nil {
+		return Plan{}, err
+	}
+	if err := c.checkBoundsMeters(demand.Bounds); err != nil {
+		return Plan{}, err
+	}
+	plan := Plan{
+		Policy:      c.ref,
+		PayerID:     payer.ID,
+		Bounds:      CloneVector(demand.Bounds),
+		Meters:      maps.Clone(c.policy.Meters),
+		DiscountID:  demand.DiscountID,
+		DiscountNum: demand.DiscountNum,
+		DiscountDen: demand.DiscountDen,
+	}
+	selected, grossMoney, err := c.resolvePriceBook(demand, payer.ID, &plan)
+	if err != nil {
+		return Plan{}, err
+	}
+	if err := c.resolvePolicyBudgets(demand, payer.ID, &plan, now); err != nil {
+		return Plan{}, err
+	}
+	if err := c.resolveDraws(demand, &plan, selected, grossMoney, now); err != nil {
+		return Plan{}, err
+	}
+	if err := c.resolveRatesAndConcurrency(demand, payer.ID, &plan); err != nil {
+		return Plan{}, err
+	}
+	if len(plan.Budgets)+len(plan.Rates)+len(plan.Concurrency) == 0 {
+		return Plan{}, policyDenied(ReasonNoMatchingControls, "protected demand matches no quota control")
+	}
+	return plan, nil
+}
+
+func (c *CompiledPolicy) checkResolveFreshness(demand Demand, now time.Time) error {
+	policy := &c.policy
 	if demand.Context.TenantID != policy.TenantID {
-		return Plan{}, policyDenied(ReasonTenantMismatch, "demand crosses policy tenant")
+		return policyDenied(ReasonTenantMismatch, "demand crosses policy tenant")
 	}
 	if now.Before(policy.EffectiveAt) || (!policy.ExpiresAt.IsZero() && !now.Before(policy.ExpiresAt)) {
-		return Plan{}, policyDenied(ReasonPolicyNotEffective, "policy is not effective at admission")
+		return policyDenied(ReasonPolicyNotEffective, "policy is not effective at admission")
 	}
-	for _, subject := range []*Subject{&demand.Principal, demand.Actor} {
-		if subject != nil && (subject.Membership.IssuedAt.After(now) || !subject.Membership.ExpiresAt.After(now)) {
-			return Plan{}, policyDenied(ReasonMembershipInvalid, "subject membership is stale or not yet valid")
-		}
+	if !membershipValidAt(demand.Principal.Membership, now) {
+		return policyDenied(ReasonMembershipInvalid, "subject membership is stale or not yet valid")
 	}
+	if demand.Actor != nil && !membershipValidAt(demand.Actor.Membership, now) {
+		return policyDenied(ReasonMembershipInvalid, "subject membership is stale or not yet valid")
+	}
+	return nil
+}
+
+func (c *CompiledPolicy) selectFundingAccount(demand Demand) (*Account, error) {
 	var payer *Account
 	ambiguous := false
-	for i := range policy.Accounts {
-		account := &policy.Accounts[i]
+	for i := range c.policy.Accounts {
+		account := &c.policy.Accounts[i]
 		if !policyEligible(*account, demand) {
 			continue
 		}
 		if demand.FundingAccountID != "" {
 			if account.ID == demand.FundingAccountID {
-				payer = account
-				break
+				return account, nil
 			}
 			continue
 		}
@@ -610,131 +845,170 @@ func (c *CompiledPolicy) Resolve(demand Demand, now time.Time) (Plan, error) {
 		}
 	}
 	if payer == nil {
-		return Plan{}, policyDenied(ReasonFundingUnavailable, "no eligible funding account")
+		return nil, policyDenied(ReasonFundingUnavailable, "no eligible funding account")
 	}
 	if ambiguous {
-		return Plan{}, policyDenied(ReasonFundingAmbiguous, "equal funding priorities require an explicit eligible selection")
+		return nil, policyDenied(ReasonFundingAmbiguous, "equal funding priorities require an explicit eligible selection")
 	}
-	plan := Plan{Policy: c.ref, PayerID: payer.ID, Bounds: CloneVector(demand.Bounds), Meters: policyCopy(policy.Meters)}
-	for id, quantity := range demand.Bounds {
-		meter, ok := policy.Meters[id]
+	return payer, nil
+}
+
+func (c *CompiledPolicy) checkBoundsMeters(bounds Vector) error {
+	for id, quantity := range bounds {
+		meter, ok := c.policy.Meters[id]
 		if !ok || meter.Unit == "money" {
-			return Plan{}, policyDenied(ReasonUnsupportedMeter, "bounds require known raw meters: "+id)
+			return policyDenied(ReasonUnsupportedMeter, "bounds require known raw meters: "+id)
 		}
 		if (meter.Unit == "requests" || meter.Unit == "calls") && quantity == 0 {
-			return Plan{}, policyDenied(ReasonUnsupportedMeter, "requests/calls require a positive attempt bound")
+			return policyDenied(ReasonUnsupportedMeter, "requests/calls require a positive attempt bound")
 		}
 	}
+	return nil
+}
+
+func (c *CompiledPolicy) resolvePriceBook(demand Demand, payerID string, plan *Plan) (*PriceBook, Vector, error) {
 	var selected *PriceBook
-	for i := range policy.PriceBooks {
-		book := &policy.PriceBooks[i]
+	for i := range c.policy.PriceBooks {
+		book := &c.policy.PriceBooks[i]
 		if !policyMatches(book.Match, demand.Target) {
 			continue
 		}
 		if selected != nil {
-			return Plan{}, policyDenied(ReasonPriceBookAmbiguous, "more than one price book matches the native target")
+			return nil, nil, policyDenied(ReasonPriceBookAmbiguous, "more than one price book matches the native target")
 		}
 		selected = book
 	}
-	moneyMeters := map[string]bool{}
-	for _, rule := range policy.Budgets {
-		if !policyMatches(rule.Match, demand.Target) {
-			continue
-		}
-		_, applies, err := policyScopeValue(rule.Scope, demand, payer.ID)
-		if err != nil {
-			return Plan{}, err
-		}
-		if applies && policy.Meters[rule.MeterID].Unit == "money" {
-			moneyMeters[rule.MeterID] = true
-		}
-	}
-	for _, rule := range policy.Rates {
-		if !policyMatches(rule.Match, demand.Target) {
-			continue
-		}
-		_, applies, err := policyScopeValue(rule.Scope, demand, payer.ID)
-		if err != nil {
-			return Plan{}, err
-		}
-		if applies && policy.Meters[rule.MeterID].Unit == "money" {
-			moneyMeters[rule.MeterID] = true
-		}
+	moneyMeters, err := c.matchedMoneyMeters(demand, payerID)
+	if err != nil {
+		return nil, nil, err
 	}
 	if len(moneyMeters) > 0 && selected == nil {
-		return Plan{}, policyDenied(ReasonUnpricedMeter, "money controls require a matching versioned price book")
+		return nil, nil, policyDenied(ReasonUnpricedMeter, "money controls require a matching versioned price book")
 	}
-	if selected != nil {
-		coverage := map[string]map[string]bool{}
-		for _, price := range selected.Prices {
-			if _, known := demand.Bounds[price.MeterID]; !known {
-				return Plan{}, policyDenied(ReasonUnsupportedMeter, "price input has no bounded exposure: "+price.MeterID)
-			}
-			if coverage[price.MoneyMeterID] == nil {
-				coverage[price.MoneyMeterID] = map[string]bool{}
-			}
-			coverage[price.MoneyMeterID][price.MeterID] = true
+	if selected == nil {
+		return nil, nil, nil
+	}
+	if err := c.checkPriceBookCoverage(selected, moneyMeters, demand.Bounds); err != nil {
+		return nil, nil, err
+	}
+	netMoney, grossMoney, err := priceUsageGrossAndNet(demand.Bounds, selected.Prices, c.policy.Meters, demand.DiscountNum, demand.DiscountDen)
+	if err != nil {
+		tolerant, firstDeny := drawsPriceTolerance(demand.Budgets)
+		if len(moneyMeters) > 0 || !(tolerant || firstDeny != "") {
+			return nil, nil, policyDenied(ReasonUnpricedMeter, err.Error())
 		}
-		for money := range moneyMeters {
-			if coverage[money] == nil {
-				return Plan{}, policyDenied(ReasonUnpricedMeter, "price book does not price the required currency/money meter")
-			}
-			for raw := range demand.Bounds {
-				if policy.Meters[raw].Billable && !coverage[money][raw] {
-					return Plan{}, policyDenied(ReasonUnpricedMeter, "billable meter is missing an explicit price: "+raw)
-				}
-			}
+		if !tolerant {
+			return nil, nil, drawDenied(ReasonUnpricedMeter, err.Error(), firstDeny)
 		}
-		priced, err := PriceUsage(demand.Bounds, selected.Prices, policy.Meters)
+		return nil, nil, nil
+	}
+	for meter, quantity := range netMoney {
+		plan.Bounds[meter] = quantity
+	}
+	plan.Prices = slices.Clone(selected.Prices)
+	plan.PriceBookID = selected.ID
+	plan.PriceBookRevision = selected.Revision
+	return selected, grossMoney, nil
+}
+
+func (c *CompiledPolicy) matchedMoneyMeters(demand Demand, payerID string) (map[string]bool, error) {
+	if !c.hasMoneyRule {
+		return nil, nil
+	}
+	var moneyMeters map[string]bool
+	for _, rule := range c.policy.Budgets {
+		if c.policy.Meters[rule.MeterID].Unit != "money" || !policyMatches(rule.Match, demand.Target) {
+			continue
+		}
+		_, applies, err := policyScopeValue(rule.Scope, demand, payerID)
 		if err != nil {
-			// Unknown is never zero: an unpriceable request is denied, except
-			// when only allow_and_flag cost budgets need its price, which
-			// then count it as unknown cost instead.
-			tolerant, firstDeny := drawsPriceTolerance(demand.Budgets)
-			if len(moneyMeters) > 0 || !(tolerant || firstDeny != "") {
-				return Plan{}, policyDenied(ReasonUnpricedMeter, err.Error())
+			return nil, err
+		}
+		if applies {
+			if moneyMeters == nil {
+				moneyMeters = map[string]bool{}
 			}
-			if !tolerant {
-				return Plan{}, drawDenied(ReasonUnpricedMeter, err.Error(), firstDeny)
-			}
-			selected = nil
-		} else {
-			for meter, quantity := range priced {
-				plan.Bounds[meter] = quantity
-			}
-			plan.Prices = policyCopy(selected.Prices)
-			plan.PriceBookID = selected.ID
-			plan.PriceBookRevision = selected.Revision
+			moneyMeters[rule.MeterID] = true
 		}
 	}
-	for _, rule := range policy.Budgets {
+	for _, rule := range c.policy.Rates {
+		if c.policy.Meters[rule.MeterID].Unit != "money" || !policyMatches(rule.Match, demand.Target) {
+			continue
+		}
+		_, applies, err := policyScopeValue(rule.Scope, demand, payerID)
+		if err != nil {
+			return nil, err
+		}
+		if applies {
+			if moneyMeters == nil {
+				moneyMeters = map[string]bool{}
+			}
+			moneyMeters[rule.MeterID] = true
+		}
+	}
+	return moneyMeters, nil
+}
+
+func (c *CompiledPolicy) checkPriceBookCoverage(selected *PriceBook, moneyMeters map[string]bool, bounds Vector) error {
+	if len(moneyMeters) == 0 {
+		for _, price := range selected.Prices {
+			if _, known := bounds[price.MeterID]; !known {
+				return policyDenied(ReasonUnsupportedMeter, "price input has no bounded exposure: "+price.MeterID)
+			}
+		}
+		return nil
+	}
+	coverage := make(map[string]map[string]bool, len(moneyMeters))
+	for _, price := range selected.Prices {
+		if _, known := bounds[price.MeterID]; !known {
+			return policyDenied(ReasonUnsupportedMeter, "price input has no bounded exposure: "+price.MeterID)
+		}
+		if coverage[price.MoneyMeterID] == nil {
+			coverage[price.MoneyMeterID] = map[string]bool{}
+		}
+		coverage[price.MoneyMeterID][price.MeterID] = true
+	}
+	for money := range moneyMeters {
+		if coverage[money] == nil {
+			return policyDenied(ReasonUnpricedMeter, "price book does not price the required currency/money meter")
+		}
+		for raw := range bounds {
+			if c.policy.Meters[raw].Billable && !coverage[money][raw] {
+				return policyDenied(ReasonUnpricedMeter, "billable meter is missing an explicit price: "+raw)
+			}
+		}
+	}
+	return nil
+}
+
+func (c *CompiledPolicy) resolvePolicyBudgets(demand Demand, payerID string, plan *Plan, now time.Time) error {
+	for i, rule := range c.policy.Budgets {
 		if !policyMatches(rule.Match, demand.Target) {
 			continue
 		}
-		scope, applies, err := policyScopeValue(rule.Scope, demand, payer.ID)
+		scope, applies, err := policyScopeValue(rule.Scope, demand, payerID)
 		if err != nil {
-			return Plan{}, err
+			return err
 		}
 		if !applies {
 			continue
 		}
-		quantity, err := policyMeterDemand(rule.MeterID, plan.Bounds, policy.Meters)
+		quantity, err := policyMeterDemand(rule.MeterID, plan.Bounds, c.policy.Meters)
 		if err != nil {
-			return Plan{}, err
+			return err
 		}
 		window, err := rule.Period.Resolve(now)
 		if err != nil {
-			return Plan{}, policyDenied(ReasonPeriodInactive, err.Error())
+			return policyDenied(ReasonPeriodInactive, err.Error())
 		}
 		limit := rule.Limit
 		if rule.Population != nil {
-			// Compilation already validated account/group binding and overflow.
 			limit = rule.Population.Count * rule.Population.PerMember
 			if rule.Population.ObservedAt.After(now) {
-				return Plan{}, policyDenied(ReasonPopulationInvalid, "allocation population snapshot is not yet valid")
+				return policyDenied(ReasonPopulationInvalid, "allocation population snapshot is not yet valid")
 			}
 		}
-		lineage := policyLineage(policy.ID, "budget", rule.ID)
+		lineage := c.ruleLineage(i, "budget", rule.ID)
 		var key string
 		var rollingPeriod *Period
 		if rule.Period.Kind == "rolling" {
@@ -746,43 +1020,85 @@ func (c *CompiledPolicy) Resolve(demand Demand, now time.Time) (Plan, error) {
 		}
 		plan.Budgets = append(plan.Budgets, BudgetLimit{Key: key, LineageKey: lineage, Shape: c.lineages[lineage], RuleID: rule.ID, MeterID: rule.MeterID, Window: window, Period: rollingPeriod, Limit: limit, Demand: quantity})
 	}
-	if err := c.resolveDraws(demand, &plan, selected, now); err != nil {
-		return Plan{}, err
-	}
-	for _, rule := range policy.Rates {
+	return nil
+}
+
+func (c *CompiledPolicy) resolveRatesAndConcurrency(demand Demand, payerID string, plan *Plan) error {
+	for i, rule := range c.policy.Rates {
 		if !policyMatches(rule.Match, demand.Target) {
 			continue
 		}
-		scope, applies, err := policyScopeValue(rule.Scope, demand, payer.ID)
+		scope, applies, err := policyScopeValue(rule.Scope, demand, payerID)
 		if err != nil {
-			return Plan{}, err
+			return err
 		}
 		if !applies {
 			continue
 		}
-		quantity, err := policyMeterDemand(rule.MeterID, plan.Bounds, policy.Meters)
+		quantity, err := policyMeterDemand(rule.MeterID, plan.Bounds, c.policy.Meters)
 		if err != nil {
-			return Plan{}, err
+			return err
 		}
-		lineage := policyLineage(policy.ID, "rate", rule.ID)
+		lineage := c.ruleLineage(i, "rate", rule.ID)
 		plan.Rates = append(plan.Rates, RateLimit{Key: policyKey(lineage, scope), LineageKey: lineage, Shape: c.lineages[lineage], RuleID: rule.ID, MeterID: rule.MeterID, Rate: rule.Rate, Interval: rule.Interval, Burst: rule.Burst, Demand: quantity})
 	}
-	for _, rule := range policy.Concurrency {
+	for i, rule := range c.policy.Concurrency {
 		if !policyMatches(rule.Match, demand.Target) {
 			continue
 		}
-		scope, applies, err := policyScopeValue(rule.Scope, demand, payer.ID)
+		scope, applies, err := policyScopeValue(rule.Scope, demand, payerID)
 		if err != nil {
-			return Plan{}, err
+			return err
 		}
 		if !applies {
 			continue
 		}
-		lineage := policyLineage(policy.ID, "concurrency", rule.ID)
+		lineage := c.ruleLineage(i, "concurrency", rule.ID)
 		plan.Concurrency = append(plan.Concurrency, ConcurrencyLimit{Key: policyKey(lineage, scope), LineageKey: lineage, Shape: c.lineages[lineage], RuleID: rule.ID, Limit: rule.Limit, Demand: 1})
 	}
-	if len(plan.Budgets)+len(plan.Rates)+len(plan.Concurrency) == 0 {
-		return Plan{}, policyDenied(ReasonNoMatchingControls, "protected demand matches no quota control")
+	return nil
+}
+
+func (c *CompiledPolicy) ruleLineage(index int, kind, ruleID string) string {
+	switch kind {
+	case "budget":
+		if index < len(c.budgetLineages) {
+			return c.budgetLineages[index]
+		}
+	case "rate":
+		if index < len(c.rateLineages) {
+			return c.rateLineages[index]
+		}
+	case "concurrency":
+		if index < len(c.concLineages) {
+			return c.concLineages[index]
+		}
 	}
-	return plan, nil
+	return policyLineage(c.policy.ID, kind, ruleID)
+}
+
+func (c *CompiledPolicy) preResolveValidAt(demand Demand, plan Plan, resolveErr error, resolveNow, txNow time.Time) bool {
+	if txNow.Equal(resolveNow) {
+		return true
+	}
+	if resolveErr != nil || c.hasPopulationBudget {
+		return false
+	}
+	if err := c.checkResolveFreshness(demand, txNow); err != nil {
+		return false
+	}
+	for i := range plan.Budgets {
+		b := &plan.Budgets[i]
+		if b.isRolling() {
+			gran, _, err := rollingGranularity(*b.Period)
+			if err != nil || txNow.Before(b.Window.End.Add(-gran)) || !txNow.Before(b.Window.End) {
+				return false
+			}
+			continue
+		}
+		if txNow.Before(b.Window.Start) || !txNow.Before(b.Window.End) {
+			return false
+		}
+	}
+	return true
 }

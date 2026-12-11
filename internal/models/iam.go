@@ -7,10 +7,11 @@ import "time"
 type IAMRole string
 
 const (
-	RoleAdmin    IAMRole = "admin"
-	RoleDeployer IAMRole = "deployer"
-	RoleViewer   IAMRole = "viewer"
-	RoleAgent    IAMRole = "agent" // for machine identities (WIF workload)
+	RoleAdmin        IAMRole = "admin"
+	RoleDeployer     IAMRole = "deployer"
+	RoleViewer       IAMRole = "viewer"
+	RoleFinOpsViewer IAMRole = "finops_viewer"
+	RoleAgent        IAMRole = "agent" // for machine identities (WIF workload)
 )
 
 // RoleBinding maps an external identity group (from WIF) to an AIPlex role
@@ -175,6 +176,10 @@ var DefaultRoleScopes = map[IAMRole][]string{
 	},
 	RoleViewer: {
 		// Viewers can list/read but not execute — enforced at API level.
+		// No tool/task/model execution scopes granted.
+	},
+	RoleFinOpsViewer: {
+		// FinOps viewers read redacted/aggregated spend and usage analytics — enforced at API level.
 		// No tool/task/model execution scopes granted.
 	},
 	RoleAgent: {

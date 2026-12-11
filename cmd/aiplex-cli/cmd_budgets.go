@@ -50,7 +50,7 @@ not tool calls for this purpose: they are never charged or refused by it.`,
 		Example:     "  aiplex budgets list\n  aiplex budgets status platform",
 		Annotations: map[string]string{"kind": "budget"},
 	}
-	cmd.AddCommand(budgetsListCmd(), budgetsGetCmd(), budgetsCreateCmd(), budgetsUpdateCmd(), budgetsDeleteCmd(), budgetsStatusCmd(), budgetsPreviewCmd(), budgetsAdjustmentsCmd(), budgetsTopUpCmd())
+	cmd.AddCommand(budgetsListCmd(), budgetsGetCmd(), budgetsCreateCmd(), budgetsUpdateCmd(), budgetsDeleteCmd(), budgetsStatusCmd(), budgetsPreviewCmd(), budgetsAdjustmentsCmd(), budgetsTopUpCmd(), budgetsBulkAdjustCmd())
 	registerLister("budgets", func(ctx context.Context, c *aiplex.Client) ([]string, error) {
 		list, err := c.ListBudgets(ctx)
 		ids := make([]string, 0, len(list))
@@ -200,6 +200,9 @@ func renderBudgetRecord(ctx context.Context, out io.Writer, c *aiplex.Client, r 
 	}
 	if s.EffectiveUnit() == budgets.UnitCost {
 		_, _ = fmt.Fprintf(out, "  Unknown cost: %s\n", s.EffectiveOnUnknownCost())
+		if s.MeteringBasis != "" {
+			_, _ = fmt.Fprintf(out, "  Metering:     %s\n", s.MeteringBasis)
+		}
 	}
 	renderBudgetCountsLine(out, "  Counts:   ", s.IncludeToolCalls, s.IncludeAgentCalls)
 	renderBudgetRecordMembers(out, s.Members)
@@ -279,7 +282,7 @@ func intsText(v []int) string {
 // budgetSpecFlags are the flags that define a budget.
 type budgetSpecFlags struct {
 	name, parent, unit, currency, amount, window, timezone, anchor, onUnknown string
-	partition, overrideGroup                                                  string
+	meteringBasis, partition, overrideGroup                                   string
 	hours, minutes, precedence                                                int
 	groups, users, agents, clients, accessPoints, projects                    []string
 	providers, surfaces, models, modelPrefixes                                []string
@@ -314,6 +317,7 @@ func (f *budgetSpecFlags) bind(cmd *cobra.Command, forCreate bool) {
 	fl.StringVar(&f.overrideGroup, "override-group", "", "Override group ID for partitioned precedence competition")
 	fl.IntVar(&f.precedence, "precedence", 0, "Precedence within override-group (higher wins)")
 	fl.StringVar(&f.onUnknown, "on-unknown-cost", "", "Cost budgets: deny (default) refuses a model with no price; allow_and_flag admits it and counts it as unknown cost")
+	fl.StringVar(&f.meteringBasis, "metering-basis", "", "Cost budgets: net (default, after contract discounts) or gross spend")
 	fl.IntSliceVar(&f.thresholds, "threshold", nil, "Alert threshold in percent, repeatable (default 50, 80, 100)")
 	fl.BoolVar(&f.includeToolCalls, "include-tool-calls", false, "Cost budgets: also count managed tool calls at their price (off by default: model calls only; deployment actions are never counted by it); --include-tool-calls=false turns it off")
 	fl.BoolVar(&f.includeAgentCalls, "include-agent-calls", false, "Cost and tokens budgets: also count agent-to-agent calls (a2aplex); --include-agent-calls=false turns it off")
@@ -574,6 +578,9 @@ func buildBudgetSpecFromFlags(cmd *cobra.Command, id string, f *budgetSpecFlags)
 	if err != nil {
 		return budgets.Budget{}, err
 	}
+	if f.meteringBasis != "" && f.meteringBasis != budgets.MeteringBasisNet && f.meteringBasis != budgets.MeteringBasisGross {
+		return budgets.Budget{}, usageError("--metering-basis must be net or gross")
+	}
 	return budgets.Budget{
 		ID:                id,
 		DisplayName:       f.name,
@@ -584,6 +591,7 @@ func buildBudgetSpecFromFlags(cmd *cobra.Command, id string, f *budgetSpecFlags)
 		OverrideGroup:     f.overrideGroup,
 		Precedence:        f.precedence,
 		OnUnknownCost:     f.onUnknown,
+		MeteringBasis:     f.meteringBasis,
 		Thresholds:        f.thresholds,
 		IncludeToolCalls:  f.includeToolCalls,
 		IncludeAgentCalls: f.includeAgentCalls,
@@ -813,6 +821,12 @@ func applyBudgetUpdateFlags(ctx context.Context, c *aiplex.Client, fl *pflag.Fla
 	}
 	if fl.Changed("on-unknown-cost") {
 		spec.OnUnknownCost = f.onUnknown
+	}
+	if fl.Changed("metering-basis") {
+		if f.meteringBasis != "" && f.meteringBasis != budgets.MeteringBasisNet && f.meteringBasis != budgets.MeteringBasisGross {
+			return usageError("--metering-basis must be net or gross")
+		}
+		spec.MeteringBasis = f.meteringBasis
 	}
 	if fl.Changed("threshold") {
 		spec.Thresholds = f.thresholds

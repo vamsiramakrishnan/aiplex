@@ -81,20 +81,120 @@ type Operation struct {
 	Stateful     bool      `json:"stateful,omitempty"`
 	SourceURL    string    `json:"source_url"`
 }
+
+// Prompt-cache marker injection modes for Anthropic-compatible surfaces.
+const (
+	PromptCacheInjectionOff  = "off"
+	PromptCacheInjectionAuto = "auto"
+
+	// ProtocolAnthropic aliases ProtocolAnthropicMessages alongside
+	// ProtocolVertexAnthropic for Anthropic wire-capable surfaces.
+	ProtocolAnthropic       = ProtocolAnthropicMessages
+	ProtocolVertexAnthropic = "vertex-anthropic"
+)
+
+const maxModelCapabilityLimit int64 = 100_000_000
+
+// ModelCapabilities declares optional per-model capability bounds and tier
+// hints without substituting zero values for unknown fields.
+type ModelCapabilities struct {
+	InputTokenLimit   *int64 `json:"input_token_limit,omitempty"`
+	OutputTokenLimit  *int64 `json:"output_token_limit,omitempty"`
+	ThinkingSupported *bool  `json:"thinking_supported,omitempty"`
+	DefaultTier       string `json:"default_tier,omitempty"` // optional bounded label e.g. "primary"|"flash"|"flashLite" (<=64B safe identifier)
+}
+
+var defaultTierPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+
+// Validate checks that any set capability bounds and default_tier are valid.
+func (c ModelCapabilities) Validate() error {
+	if c.InputTokenLimit != nil && (*c.InputTokenLimit <= 0 || *c.InputTokenLimit > maxModelCapabilityLimit) {
+		return fmt.Errorf("input_token_limit must be between 1 and %d", maxModelCapabilityLimit)
+	}
+	if c.OutputTokenLimit != nil && (*c.OutputTokenLimit <= 0 || *c.OutputTokenLimit > maxModelCapabilityLimit) {
+		return fmt.Errorf("output_token_limit must be between 1 and %d", maxModelCapabilityLimit)
+	}
+	if c.DefaultTier != "" && (len(c.DefaultTier) > 64 || !defaultTierPattern.MatchString(c.DefaultTier)) {
+		return fmt.Errorf("invalid default_tier %q", c.DefaultTier)
+	}
+	return nil
+}
+
+// CloneModelCapabilities returns a deep copy of c, or nil when c is nil.
+func CloneModelCapabilities(c *ModelCapabilities) *ModelCapabilities {
+	if c == nil {
+		return nil
+	}
+	out := cloneModelCapabilitiesValue(*c)
+	return &out
+}
+
+func cloneModelCapabilitiesValue(c ModelCapabilities) ModelCapabilities {
+	out := ModelCapabilities{DefaultTier: c.DefaultTier}
+	if c.InputTokenLimit != nil {
+		v := *c.InputTokenLimit
+		out.InputTokenLimit = &v
+	}
+	if c.OutputTokenLimit != nil {
+		v := *c.OutputTokenLimit
+		out.OutputTokenLimit = &v
+	}
+	if c.ThinkingSupported != nil {
+		v := *c.ThinkingSupported
+		out.ThinkingSupported = &v
+	}
+	return out
+}
+
+// MergeModelCapabilities returns a deep copy combining base and override where
+// non-nil/non-empty override fields take precedence without synthesizing zeros.
+func MergeModelCapabilities(base, override *ModelCapabilities) *ModelCapabilities {
+	if base == nil && override == nil {
+		return nil
+	}
+	if base == nil {
+		return CloneModelCapabilities(override)
+	}
+	out := CloneModelCapabilities(base)
+	if override == nil {
+		return out
+	}
+	if override.InputTokenLimit != nil {
+		v := *override.InputTokenLimit
+		out.InputTokenLimit = &v
+	}
+	if override.OutputTokenLimit != nil {
+		v := *override.OutputTokenLimit
+		out.OutputTokenLimit = &v
+	}
+	if override.ThinkingSupported != nil {
+		v := *override.ThinkingSupported
+		out.ThinkingSupported = &v
+	}
+	if override.DefaultTier != "" {
+		out.DefaultTier = override.DefaultTier
+	}
+	return out
+}
+
 type Surface struct {
-	ID           string                       `json:"id"`
-	Protocol     string                       `json:"protocol"`
-	Origin       string                       `json:"origin"`
-	APIVersion   string                       `json:"api_version"`
-	Project      string                       `json:"project"`
-	Location     string                       `json:"location"`
-	Publisher    string                       `json:"publisher,omitempty"`
-	DataPrefixes []string                     `json:"data_prefixes,omitempty"`
-	Models       []string                     `json:"models"`
-	ModelLabels  map[string]map[string]string `json:"model_labels,omitempty"`
-	Agents       []string                     `json:"agents,omitempty"`
-	Endpoint     string                       `json:"endpoint,omitempty"`
-	Operations   []Operation                  `json:"operations"`
+	ID                string                       `json:"id"`
+	Protocol          string                       `json:"protocol"`
+	Origin            string                       `json:"origin"`
+	APIVersion        string                       `json:"api_version"`
+	Project           string                       `json:"project"`
+	Location          string                       `json:"location"`
+	Publisher         string                       `json:"publisher,omitempty"`
+	DataPrefixes      []string                     `json:"data_prefixes,omitempty"`
+	Models            []string                     `json:"models"`
+	ModelLabels       map[string]map[string]string `json:"model_labels,omitempty"`
+	ModelCapabilities map[string]ModelCapabilities `json:"model_capabilities,omitempty"`
+	Agents            []string                     `json:"agents,omitempty"`
+	Endpoint          string                       `json:"endpoint,omitempty"`
+	Operations        []Operation                  `json:"operations"`
+	// PromptCacheInjection selects opt-in Anthropic prompt-cache marker
+	// injection ("off" | "auto") when this surface is targeted via a bridge.
+	PromptCacheInjection string `json:"prompt_cache_injection,omitempty"`
 	// Provider selects a non-Google native provider. Nil keeps the Google
 	// Cloud surface contract (project/location/version/publisher) unchanged.
 	Provider *Provider `json:"provider,omitempty"`
@@ -259,6 +359,12 @@ func (s Surface) Validate() error {
 		}
 	}
 	if e := validateModelLabels(s.ModelLabels); e != nil {
+		return e
+	}
+	if e := validateModelCapabilities(s.ModelCapabilities); e != nil {
+		return e
+	}
+	if e := s.validatePromptCacheInjection(); e != nil {
 		return e
 	}
 	if s.IsCloudCodePA() && (s.IsBusinessAICode() || s.Provider != nil) {
@@ -468,6 +574,7 @@ func cloneSurface(s Surface) Surface {
 	s.DataPrefixes = append([]string(nil), s.DataPrefixes...)
 	s.Models = append([]string(nil), s.Models...)
 	s.ModelLabels = cloneModelLabels(s.ModelLabels)
+	s.ModelCapabilities = cloneModelCapabilitiesMap(s.ModelCapabilities)
 	s.Agents = append([]string(nil), s.Agents...)
 	s.Operations = append([]Operation(nil), s.Operations...)
 	s.Provider = cloneProvider(s.Provider)
@@ -482,6 +589,17 @@ func cloneSurface(s Surface) Surface {
 		s.Limits = &copy
 	}
 	return s
+}
+
+func cloneModelCapabilitiesMap(in map[string]ModelCapabilities) map[string]ModelCapabilities {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]ModelCapabilities, len(in))
+	for model, cap := range in {
+		out[model] = cloneModelCapabilitiesValue(cap)
+	}
+	return out
 }
 
 func cloneModelLabels(in map[string]map[string]string) map[string]map[string]string {
@@ -505,12 +623,45 @@ func cloneModelLabels(in map[string]map[string]string) map[string]map[string]str
 	return out
 }
 
+func validModelKey(model string) bool {
+	return model != "" && len(model) <= 256 && !strings.ContainsAny(model, "?#%\\\r\n") && !strings.Contains(model, "..") && !strings.HasPrefix(model, "/") && isPrintableUTF8(model)
+}
+
+func validateModelCapabilities(all map[string]ModelCapabilities) error {
+	if len(all) > 256 {
+		return fmt.Errorf("surface model_capabilities exceeds max 256 entries")
+	}
+	for model, cap := range all {
+		if !validModelKey(model) {
+			return fmt.Errorf("invalid model_capabilities key %q", model)
+		}
+		if err := cap.Validate(); err != nil {
+			return fmt.Errorf("invalid model_capabilities[%q]: %w", model, err)
+		}
+	}
+	return nil
+}
+
+func (s Surface) validatePromptCacheInjection() error {
+	switch s.PromptCacheInjection {
+	case "", PromptCacheInjectionOff:
+		return nil
+	case PromptCacheInjectionAuto:
+		if s.Protocol != ProtocolAnthropic && s.Protocol != ProtocolVertexAnthropic {
+			return fmt.Errorf("surface prompt_cache_injection %q is only supported for %s or %s protocols, not %q", s.PromptCacheInjection, ProtocolAnthropic, ProtocolVertexAnthropic, s.Protocol)
+		}
+		return nil
+	default:
+		return fmt.Errorf("invalid surface prompt_cache_injection %q: must be %q or %q", s.PromptCacheInjection, PromptCacheInjectionOff, PromptCacheInjectionAuto)
+	}
+}
+
 func validateModelLabels(all map[string]map[string]string) error {
 	if len(all) > 128 {
 		return fmt.Errorf("surface model_labels exceeds max 128 entries")
 	}
 	for model, labels := range all {
-		if model == "" || len(model) > 256 || strings.ContainsAny(model, "?#%\\\r\n") || strings.Contains(model, "..") || strings.HasPrefix(model, "/") || !isPrintableUTF8(model) {
+		if !validModelKey(model) {
 			return fmt.Errorf("invalid model_labels key %q", model)
 		}
 		if len(labels) == 0 || len(labels) > 32 {
@@ -557,6 +708,23 @@ func (s Surface) LabelsForModel(nativeModel string) map[string]string {
 		out[k] = v
 	}
 	return out
+}
+
+// CapabilitiesForModel returns a deep-cloned ModelCapabilities matching
+// nativeModel or its normalized ModelID, or nil when none apply.
+func (s Surface) CapabilitiesForModel(nativeModel string) *ModelCapabilities {
+	if len(s.ModelCapabilities) == 0 || nativeModel == "" {
+		return nil
+	}
+	if cap, ok := s.ModelCapabilities[nativeModel]; ok {
+		return CloneModelCapabilities(&cap)
+	}
+	if id, err := s.ModelID(nativeModel); err == nil && id != nativeModel {
+		if cap, ok := s.ModelCapabilities[id]; ok {
+			return CloneModelCapabilities(&cap)
+		}
+	}
+	return nil
 }
 
 // EffectiveProvider returns the surface's canonical provider identifier.

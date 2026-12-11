@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"container/list"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -23,7 +24,12 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
+	"golang.org/x/sync/singleflight"
 )
+
+const maxAdjustmentCacheItemsPerTenant = 65536
+
+var errAdjustmentCacheRetry = errors.New("adjustment cache invalidated during fetch")
 
 // AdjustmentSource supplies per-principal or per-actor budget adjustments.
 type AdjustmentSource interface {
@@ -35,18 +41,27 @@ type adjustmentCacheItem struct {
 	at    time.Time
 	found bool
 	adj   *budgets.Adjustment
+	elem  *list.Element
 }
 
 type adjustmentTenantCache struct {
 	gen        uint64
 	hasVersion bool
 	version    uint64
+	lru        *list.List
+	keyGen     map[string]uint64
 	items      map[string]*adjustmentCacheItem
 }
 
+type adjustmentFetchResult struct {
+	found bool
+	adj   *budgets.Adjustment
+}
+
 // AdjustmentCache is the registry-backed AdjustmentSource with O(1) SHA-256
-// resource lookup and per-tenant cache invalidation on writes and store
-// version changes. It fails closed on store errors or invalid saved specs.
+// resource lookup, targeted per-key invalidation, bounded per-tenant LRU
+// eviction, per-key cold-fetch singleflight deduplication, and fail-closed
+// detection of external store version changes.
 type AdjustmentCache struct {
 	Store resources.Store
 	TTL   time.Duration
@@ -54,6 +69,7 @@ type AdjustmentCache struct {
 
 	mu      sync.Mutex
 	entries map[string]*adjustmentTenantCache
+	sf      singleflight.Group
 }
 
 // NewAdjustmentCache constructs an AdjustmentCache backed by store.
@@ -72,13 +88,76 @@ func (c *AdjustmentCache) now() time.Time {
 	return time.Now()
 }
 
+func newAdjustmentTenantCache(gen uint64, hasVersion bool, version uint64) *adjustmentTenantCache {
+	return &adjustmentTenantCache{
+		gen:        gen,
+		hasVersion: hasVersion,
+		version:    version,
+		lru:        list.New(),
+		keyGen:     map[string]uint64{},
+		items:      map[string]*adjustmentCacheItem{},
+	}
+}
+
+func (tc *adjustmentTenantCache) ensureInit() {
+	if tc.lru == nil {
+		tc.lru = list.New()
+	}
+	if tc.keyGen == nil {
+		tc.keyGen = map[string]uint64{}
+	}
+	if tc.items == nil {
+		tc.items = map[string]*adjustmentCacheItem{}
+	}
+}
+
+func (tc *adjustmentTenantCache) deleteItem(adjID string) {
+	tc.ensureInit()
+	tc.keyGen[adjID]++
+	if old := tc.items[adjID]; old != nil {
+		if old.elem != nil {
+			tc.lru.Remove(old.elem)
+		}
+		delete(tc.items, adjID)
+	}
+}
+
+func (tc *adjustmentTenantCache) upsert(adjID string, item *adjustmentCacheItem) {
+	tc.ensureInit()
+	if old := tc.items[adjID]; old != nil {
+		old.at = item.at
+		old.found = item.found
+		old.adj = item.adj
+		if old.elem != nil {
+			tc.lru.MoveToFront(old.elem)
+		} else {
+			old.elem = tc.lru.PushFront(adjID)
+		}
+		return
+	}
+	item.elem = tc.lru.PushFront(adjID)
+	tc.items[adjID] = item
+	for len(tc.items) > maxAdjustmentCacheItemsPerTenant {
+		oldest := tc.lru.Back()
+		if oldest == nil {
+			break
+		}
+		id, _ := oldest.Value.(string)
+		tc.lru.Remove(oldest)
+		delete(tc.items, id)
+	}
+}
+
+func adjustmentSFKey(tenantID, adjID string) string {
+	return tenantID + "\x00" + adjID
+}
+
 // Invalidate drops all cached adjustments for tenantID, including any in-flight read.
 func (c *AdjustmentCache) Invalidate(tenantID string) {
 	if c == nil {
 		return
 	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if c.entries == nil {
 		c.entries = map[string]*adjustmentTenantCache{}
 	}
@@ -87,10 +166,133 @@ func (c *AdjustmentCache) Invalidate(tenantID string) {
 	if prev != nil {
 		gen = prev.gen + 1
 	}
-	c.entries[tenantID] = &adjustmentTenantCache{
-		gen:   gen,
-		items: map[string]*adjustmentCacheItem{},
+	c.entries[tenantID] = newAdjustmentTenantCache(gen, false, 0)
+	c.mu.Unlock()
+}
+
+// InvalidateKey evicts only the single cached adjustment targeting
+// (targetKind, targetID, scopeKey) for tenantID while preserving all other keys.
+func (c *AdjustmentCache) InvalidateKey(tenantID, targetKind, targetID, scopeKey string) {
+	if c == nil || tenantID == "" || targetID == "" || scopeKey == "" {
+		return
 	}
+	adjID := budgets.AdjustmentResourceID(targetKind, targetID, scopeKey)
+	version, hasVersion := c.kindVersion(tenantID)
+	c.mu.Lock()
+	if tc := c.entries[tenantID]; tc != nil {
+		tc.deleteItem(adjID)
+		if hasVersion {
+			if tc.hasVersion {
+				switch version {
+				case tc.version + 1:
+					tc.version = version
+				case tc.version:
+				default:
+					c.entries[tenantID] = newAdjustmentTenantCache(tc.gen+1, true, version)
+				}
+			} else {
+				c.entries[tenantID] = newAdjustmentTenantCache(tc.gen+1, true, version)
+			}
+		}
+	}
+	c.mu.Unlock()
+	c.sf.Forget(adjustmentSFKey(tenantID, adjID))
+}
+
+// NoteLocalWrite evicts resourceID from tenantID's cache and accounts for one
+// committed local VersionedStore write so unaffected cached keys stay warm.
+func (c *AdjustmentCache) NoteLocalWrite(tenantID, resourceID string) {
+	if resourceID == "" {
+		return
+	}
+	c.NoteLocalWrites(tenantID, resourceID)
+}
+
+// NoteLocalWrites evicts resourceIDs from tenantID's cache and accounts for
+// len(resourceIDs) committed local writes against KindVersion.
+func (c *AdjustmentCache) NoteLocalWrites(tenantID string, resourceIDs ...string) {
+	if c == nil || tenantID == "" || len(resourceIDs) == 0 {
+		return
+	}
+	var written uint64
+	for _, id := range resourceIDs {
+		if id != "" {
+			written++
+		}
+	}
+	if written == 0 {
+		return
+	}
+	version, hasVersion := c.kindVersion(tenantID)
+	c.mu.Lock()
+	tc := c.entries[tenantID]
+	if tc != nil {
+		for _, id := range resourceIDs {
+			if id != "" {
+				tc.deleteItem(id)
+			}
+		}
+		if hasVersion {
+			if tc.hasVersion {
+				switch version {
+				case tc.version + written:
+					tc.version = version
+				case tc.version:
+				default:
+					c.entries[tenantID] = newAdjustmentTenantCache(tc.gen+1, true, version)
+				}
+			} else {
+				c.entries[tenantID] = newAdjustmentTenantCache(tc.gen+1, true, version)
+			}
+		}
+	}
+	c.mu.Unlock()
+	for _, id := range resourceIDs {
+		if id != "" {
+			c.sf.Forget(adjustmentSFKey(tenantID, id))
+		}
+	}
+}
+
+func (c *AdjustmentCache) syncTenantLocked(tenantID string, hasVersion bool, version uint64) *adjustmentTenantCache {
+	if c.entries == nil {
+		c.entries = map[string]*adjustmentTenantCache{}
+	}
+	tc := c.entries[tenantID]
+	if tc == nil {
+		tc = newAdjustmentTenantCache(1, hasVersion, version)
+		c.entries[tenantID] = tc
+		return tc
+	}
+	tc.ensureInit()
+	if hasVersion && (!tc.hasVersion || tc.version != version) {
+		tc = newAdjustmentTenantCache(tc.gen+1, true, version)
+		c.entries[tenantID] = tc
+	}
+	return tc
+}
+
+func (c *AdjustmentCache) kindVersion(tenantID string) (uint64, bool) {
+	if vs, ok := c.Store.(resources.VersionedStore); ok {
+		return vs.KindVersion(tenantID, budgets.KindAdjustment), true
+	}
+	return 0, false
+}
+
+func (c *AdjustmentCache) lookupCached(tenantID, adjID string, ttl time.Duration) (*budgets.Adjustment, bool, bool) {
+	now := c.now()
+	version, hasVersion := c.kindVersion(tenantID)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	tc := c.syncTenantLocked(tenantID, hasVersion, version)
+	item := tc.items[adjID]
+	if item != nil && now.Sub(item.at) < ttl {
+		if item.elem != nil {
+			tc.lru.MoveToFront(item.elem)
+		}
+		return cloneAdjustment(item.adj), item.found, true
+	}
+	return nil, false, false
 }
 
 // Get returns the Adjustment targeting (targetKind, targetID, scopeKey) for tenantID.
@@ -113,124 +315,97 @@ func (c *AdjustmentCache) Get(ctx context.Context, tenantID, targetKind, targetI
 		ttl = budgetCacheTTL
 	}
 	adjID := budgets.AdjustmentResourceID(targetKind, targetID, scopeKey)
+	sfKey := adjustmentSFKey(tenantID, adjID)
 
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, false, err
 		}
-		now := c.now()
-		var version uint64
-		var hasVersion bool
-		if vs, ok := c.Store.(resources.VersionedStore); ok {
-			version = vs.KindVersion(tenantID, budgets.KindAdjustment)
-			hasVersion = true
-		}
-
-		c.mu.Lock()
-		if c.entries == nil {
-			c.entries = map[string]*adjustmentTenantCache{}
-		}
-		tc := c.entries[tenantID]
-		if tc == nil {
-			tc = &adjustmentTenantCache{
-				gen:        1,
-				hasVersion: hasVersion,
-				version:    version,
-				items:      map[string]*adjustmentCacheItem{},
-			}
-			c.entries[tenantID] = tc
-		} else if hasVersion && (!tc.hasVersion || tc.version != version) {
-			tc = &adjustmentTenantCache{
-				gen:        tc.gen + 1,
-				hasVersion: true,
-				version:    version,
-				items:      map[string]*adjustmentCacheItem{},
-			}
-			c.entries[tenantID] = tc
-		}
-		gen := tc.gen
-		item := tc.items[adjID]
-		if item != nil && now.Sub(item.at) < ttl {
-			found := item.found
-			adj := cloneAdjustment(item.adj)
-			c.mu.Unlock()
+		if adj, found, ok := c.lookupCached(tenantID, adjID, ttl); ok {
 			return adj, found, nil
 		}
-		c.mu.Unlock()
-
-		rec, err := c.Store.Get(ctx, tenantID, budgets.KindAdjustment, adjID)
-		checkedAt := c.now()
-
-		if errors.Is(err, resources.ErrNotFound) {
-			c.mu.Lock()
-			cur := c.entries[tenantID]
-			if cur != nil && cur.gen != gen {
-				c.mu.Unlock()
-				continue
-			}
-			if hasVersion {
-				if vs, ok := c.Store.(resources.VersionedStore); ok && vs.KindVersion(tenantID, budgets.KindAdjustment) != version {
-					c.mu.Unlock()
-					continue
-				}
-			}
-			if cur == nil {
-				cur = &adjustmentTenantCache{gen: gen, hasVersion: hasVersion, version: version, items: map[string]*adjustmentCacheItem{}}
-				c.entries[tenantID] = cur
-			}
-			cur.items[adjID] = &adjustmentCacheItem{at: checkedAt, found: false}
-			c.mu.Unlock()
-			return nil, false, nil
-		}
-
-		if err != nil {
-			c.retireAdjustmentCacheItem(tenantID, adjID, gen)
-			return nil, false, err
-		}
-
-		if rec.TenantID != tenantID || rec.Kind != budgets.KindAdjustment {
-			c.retireAdjustmentCacheItem(tenantID, adjID, gen)
-			return nil, false, fmt.Errorf("saved budget adjustment %q: %w: namespace mismatch", rec.ID, errBudgetInvalid)
-		}
-		adj, decErr := budgets.DecodeAdjustment(rec.ID, rec.Spec)
-		if decErr == nil {
-			decErr = adj.Validate()
-		}
-		if decErr == nil && (adj.TargetKind != targetKind || adj.TargetID != targetID || adj.ScopeKey != scopeKey) {
-			decErr = fmt.Errorf("target/scope mismatch (%s/%s/%s)", adj.TargetKind, adj.TargetID, adj.ScopeKey)
-		}
-		if decErr != nil {
-			c.retireAdjustmentCacheItem(tenantID, adjID, gen)
-			return nil, false, fmt.Errorf("saved budget adjustment %q: %w: %v", rec.ID, errBudgetInvalid, decErr)
-		}
-
-		c.mu.Lock()
-		cur := c.entries[tenantID]
-		if cur != nil && cur.gen != gen {
-			c.mu.Unlock()
+		val, err, _ := c.sf.Do(sfKey, func() (any, error) {
+			return c.fetchAndStore(ctx, tenantID, targetKind, targetID, scopeKey, adjID)
+		})
+		if errors.Is(err, errAdjustmentCacheRetry) {
 			continue
 		}
-		if hasVersion {
-			if vs, ok := c.Store.(resources.VersionedStore); ok && vs.KindVersion(tenantID, budgets.KindAdjustment) != version {
-				c.mu.Unlock()
-				continue
-			}
+		if err != nil {
+			return nil, false, err
 		}
-		if cur == nil {
-			cur = &adjustmentTenantCache{gen: gen, hasVersion: hasVersion, version: version, items: map[string]*adjustmentCacheItem{}}
-			c.entries[tenantID] = cur
-		}
-		cur.items[adjID] = &adjustmentCacheItem{at: checkedAt, found: true, adj: cloneAdjustment(&adj)}
-		c.mu.Unlock()
-		return cloneAdjustment(&adj), true, nil
+		res, _ := val.(adjustmentFetchResult)
+		return cloneAdjustment(res.adj), res.found, nil
 	}
+}
+
+func (c *AdjustmentCache) fetchAndStore(ctx context.Context, tenantID, targetKind, targetID, scopeKey, adjID string) (adjustmentFetchResult, error) {
+	version, hasVersion := c.kindVersion(tenantID)
+	c.mu.Lock()
+	tc := c.syncTenantLocked(tenantID, hasVersion, version)
+	gen := tc.gen
+	keyGen := tc.keyGen[adjID]
+	c.mu.Unlock()
+
+	rec, err := c.Store.Get(ctx, tenantID, budgets.KindAdjustment, adjID)
+	checkedAt := c.now()
+
+	var found bool
+	var storedAdj *budgets.Adjustment
+	switch {
+	case errors.Is(err, resources.ErrNotFound):
+		found = false
+	case err != nil:
+		c.retireAdjustmentCacheItem(tenantID, adjID, gen)
+		return adjustmentFetchResult{}, err
+	default:
+		adj, decErr := decodeValidatedAdjustment(rec, tenantID, targetKind, targetID, scopeKey)
+		if decErr != nil {
+			c.retireAdjustmentCacheItem(tenantID, adjID, gen)
+			return adjustmentFetchResult{}, decErr
+		}
+		found = true
+		storedAdj = adj
+	}
+
+	c.mu.Lock()
+	cur := c.entries[tenantID]
+	if cur == nil || cur.gen != gen || cur.keyGen[adjID] != keyGen {
+		c.mu.Unlock()
+		return adjustmentFetchResult{}, errAdjustmentCacheRetry
+	}
+	if hasVersion {
+		if curVer, _ := c.kindVersion(tenantID); curVer != version {
+			c.mu.Unlock()
+			return adjustmentFetchResult{}, errAdjustmentCacheRetry
+		}
+	}
+	cur.upsert(adjID, &adjustmentCacheItem{at: checkedAt, found: found, adj: cloneAdjustment(storedAdj)})
+	c.mu.Unlock()
+	return adjustmentFetchResult{found: found, adj: cloneAdjustment(storedAdj)}, nil
+}
+
+func decodeValidatedAdjustment(rec resources.Record, tenantID, targetKind, targetID, scopeKey string) (*budgets.Adjustment, error) {
+	if rec.TenantID != tenantID || rec.Kind != budgets.KindAdjustment {
+		return nil, fmt.Errorf("saved budget adjustment %q: %w: namespace mismatch", rec.ID, errBudgetInvalid)
+	}
+	adj, decErr := budgets.DecodeAdjustment(rec.ID, rec.Spec)
+	if decErr == nil {
+		decErr = adj.Validate()
+	}
+	if decErr == nil && (adj.TargetKind != targetKind || adj.TargetID != targetID || adj.ScopeKey != scopeKey) {
+		decErr = fmt.Errorf("target/scope mismatch (%s/%s/%s)", adj.TargetKind, adj.TargetID, adj.ScopeKey)
+	}
+	if decErr != nil {
+		return nil, fmt.Errorf("saved budget adjustment %q: %w: %v", rec.ID, errBudgetInvalid, decErr)
+	}
+	return &adj, nil
 }
 
 func (c *AdjustmentCache) retireAdjustmentCacheItem(tenantID, adjID string, gen uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if cur := c.entries[tenantID]; cur != nil && cur.gen == gen && cur.items != nil {
-		delete(cur.items, adjID)
+		cur.deleteItem(adjID)
 	}
 }
 
@@ -269,6 +444,7 @@ func (h *ConnectedHandler) MountBudgetAdjustments(r chi.Router, caches ...*Adjus
 
 	r.Get("/{id}/adjustments", ctl.listBudget)
 	r.Put("/{id}/adjustments", ctl.putBudget)
+	r.Post("/{id}/adjustments:bulk", ctl.bulkAdjustBudget)
 	r.Delete("/{id}/adjustments/{adj_id}", ctl.deleteBudget)
 	r.Delete("/{id}/adjustments/{adj_prefix}/{adj_digest}", ctl.deleteBudgetSplit)
 	r.Post("/{id}/top-ups", ctl.topUpBudget)
@@ -604,7 +780,7 @@ func (c *budgetAdjustmentsController) put(w http.ResponseWriter, r *http.Request
 		budgetStoreError(w, r, err)
 		return
 	}
-	c.cache.Invalidate(tenant)
+	c.cache.NoteLocalWrite(tenant, rec.ID)
 	w.Header().Set("ETag", fmt.Sprintf("\"%d\"", rec.Revision))
 	JSON(w, http.StatusOK, rec)
 }
@@ -681,7 +857,7 @@ func (c *budgetAdjustmentsController) del(w http.ResponseWriter, r *http.Request
 		budgetStoreError(w, r, err)
 		return
 	}
-	c.cache.Invalidate(tenant)
+	c.cache.NoteLocalWrite(tenant, adjID)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -940,7 +1116,7 @@ func (c *budgetAdjustmentsController) topUp(w http.ResponseWriter, r *http.Reque
 			Spec:     spec,
 		}, expectedRev)
 		if perr == nil {
-			c.cache.Invalidate(tenant)
+			c.cache.NoteLocalWrite(tenant, saved.ID)
 			w.Header().Set("ETag", fmt.Sprintf("\"%d\"", saved.Revision))
 			JSON(w, http.StatusOK, saved)
 			return

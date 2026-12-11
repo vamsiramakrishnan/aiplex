@@ -61,6 +61,8 @@ var shortDescriptions = map[string]string{
 	"status":       "Show a dashboard summary of the platform",
 	"tui":          "Open an interactive terminal dashboard",
 	"console":      "Serve the Console locally against the current context",
+	"me":           "Inspect your personal budgets, usage and top-up requests",
+	"top-ups":      "Review and decide self-service budget top-up requests",
 }
 
 func applyShortDescriptions(root *cobra.Command) {

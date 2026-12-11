@@ -58,6 +58,8 @@ func mountServerMiddleware(r chi.Router, cfg *config.Config, connectedH *api.Con
 				}
 			case skillBundleUpload(r):
 				limit = max(cfg.EffectiveMaxControlBodyBytes(), int64(skillsplex.MaxBundleJSONBytes))
+			case bulkControlUpload(r):
+				limit = max(cfg.EffectiveMaxControlBodyBytes(), int64(api.MaxBulkAdjustmentBodyBytes))
 			case agentInvocation(r):
 				limit = cfg.EffectiveMaxAgentBodyBytes()
 			case strings.HasPrefix(r.URL.Path, "/api/v1/egress/"):
@@ -140,6 +142,12 @@ func mountAPIv1Routes(r chi.Router, cfg *config.Config, h serverHandlers, mods s
 		h.tenantsH.Mount(r)
 		h.auditH.Mount(r)
 		h.elevationH.Mount(r)
+		if h.meH != nil {
+			h.meH.Mount(r)
+		}
+		if h.topUpH != nil {
+			h.topUpH.Mount(r)
+		}
 		h.memplexH.MountControlPlane(r)
 		h.attestationH.Mount(r)
 		h.alertsH.Mount(r)
