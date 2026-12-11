@@ -930,6 +930,12 @@ func writeManagedToolResponse(w http.ResponseWriter, id json.RawMessage, out *bu
 	if elevID := out.header.Get(elevationHeaderID); elevID != "" {
 		w.Header().Set(elevationHeaderID, elevID)
 	}
+	if topUp := out.header.Get("X-Aiplex-Top-Up-URL"); topUp != "" {
+		w.Header().Set("X-Aiplex-Top-Up-URL", topUp)
+	}
+	if link := out.header.Get("Link"); link != "" {
+		w.Header().Set("Link", link)
+	}
 	if writeMCPAuthorityFailure(w, id, out.authorityFailure()) {
 		return
 	}
@@ -970,6 +976,11 @@ func writeManagedToolResponse(w http.ResponseWriter, id json.RawMessage, out *bu
 		reason = refusal
 	}
 	data := map[string]any{"http_status": out.status, "reason": strings.ToLower(reason)}
+	if out.status == http.StatusTooManyRequests {
+		if topUp := sanitizeSelfServiceTopUpURL(out.header.Get("X-Aiplex-Top-Up-URL")); topUp != "" {
+			data["self_service_topup_url"] = topUp
+		}
+	}
 	if dispatch, mayStillBeRunning, automaticRetry := aiplexToolDispatchMeta(out.header.Get("Content-Type"), out.body.Bytes()); dispatch != "" || mayStillBeRunning != nil || automaticRetry != nil {
 		if dispatch != "" {
 			data["dispatch"] = dispatch

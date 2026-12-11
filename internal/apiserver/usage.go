@@ -1,6 +1,7 @@
 package apiserver
 
 import (
+	"context"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -13,7 +14,7 @@ import (
 // configureUsageLedger selects the ledger store matching the registry store
 // (SQLite, PostgreSQL, or Firestore when configured, memory otherwise) and
 // attaches the recorder to the managed handlers and legacy LLM usage reports.
-func configureUsageLedger(store registry.Store, cfg *config.Config, connected *api.ConnectedHandler, llm *api.LLMHandler) *api.UsageHandler {
+func configureUsageLedger(ctx context.Context, store registry.Store, cfg *config.Config, connected *api.ConnectedHandler, llm *api.LLMHandler, closers *[]func()) (*api.UsageHandler, error) {
 	var ledger usageledger.Store
 	if durable, ok := store.(interface {
 		UsageLedger(time.Duration) usageledger.Store
@@ -22,19 +23,27 @@ func configureUsageLedger(store registry.Store, cfg *config.Config, connected *a
 	} else {
 		ledger = newMemoryUsageLedger(cfg)
 	}
+	var err error
+	if ledger, err = wrapUsageLedgerBigQuery(ctx, ledger, cfg, closers); err != nil {
+		return nil, err
+	}
 	writeLoss := usageledger.NewWriteLossTracker()
 	recorder := usageledger.NewRecorder(
 		ledger,
 		usageledger.WithWriteLossTracker(writeLoss),
 		usageledger.WithErrorHandler(api.LogAndCountUsageWriteFailure),
 	)
+	registerRecorderFlushCloser(recorder, closers)
 	connected.Ledger = recorder
 	connected.ConfigureSharingAndTrust(ledger, nil)
 	llm.WithUsageLedger(recorder, connected.Tenant, connected.ModelPrices)
 	handler := api.NewUsageHandler(ledger, connected.Tenant, cfg.DevelopmentMode)
+	handler.Store = connected.Store
+	handler.Recorder = recorder
+	handler.MaskSalt = cfg.UsageMaskSalt
 	handler.Prices = connected.ModelPrices
 	handler.WriteLoss = writeLoss
-	return handler
+	return handler, nil
 }
 
 // newMemoryUsageLedger honors the configured retention window like the durable
@@ -76,6 +85,7 @@ func mountUsageLedger(r chi.Router, usage *api.UsageHandler, connected *api.Conn
 		r.Get("/summary", usage.Summary)
 		r.Post("/backfill", usage.Backfill)
 		r.Get("/config", usage.Config)
+		usage.MountFinOps(r)
 		r.Route("/prices", func(r chi.Router) { resourceRoutes(r, connected, usageledger.PriceKind) })
 		if priceCatalog != nil {
 			priceCatalog.Mount(r)

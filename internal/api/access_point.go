@@ -109,13 +109,14 @@ type AccessPointSubjects struct {
 // routing block (reliability-and-routing). cache turns on the exact-match
 // response cache for the model; it is off unless present.
 type AccessPointModel struct {
-	Name        string            `json:"name"`
-	SurfaceRef  string            `json:"surface_ref,omitempty"`
-	NativeModel string            `json:"native_model,omitempty"`
-	Bridge      string            `json:"bridge,omitempty"`
-	Backends    []routing.Backend `json:"backends,omitempty"`
-	Routing     *routing.Routing  `json:"routing,omitempty"`
-	Cache       *routing.Cache    `json:"cache,omitempty"`
+	Name         string                      `json:"name"`
+	SurfaceRef   string                      `json:"surface_ref,omitempty"`
+	NativeModel  string                      `json:"native_model,omitempty"`
+	Bridge       string                      `json:"bridge,omitempty"`
+	Backends     []routing.Backend           `json:"backends,omitempty"`
+	Routing      *routing.Routing            `json:"routing,omitempty"`
+	Cache        *routing.Cache              `json:"cache,omitempty"`
+	Capabilities *modelapi.ModelCapabilities `json:"capabilities,omitempty"`
 	// derived marks SurfaceRef/NativeModel filled from Backends[0] when the
 	// specification was decoded (see decodeAccessPoint); never serialized.
 	derived bool
@@ -654,6 +655,11 @@ func (h *ConnectedHandler) validateAccessPointModels(ctx context.Context, tenant
 	names := map[string]bool{}
 	for i, m := range entries {
 		at := func(field string) string { return fmt.Sprintf("models/%d/%s", i, field) }
+		if m.Capabilities != nil {
+			if err := m.Capabilities.Validate(); err != nil {
+				return withField(at("capabilities"), err)
+			}
+		}
 		if len(m.Backends) > 0 || m.Routing != nil || m.Cache != nil {
 			if err := h.validateRoutedModel(ctx, tenant, i, m); err != nil {
 				return err

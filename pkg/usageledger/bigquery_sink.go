@@ -21,7 +21,7 @@ import (
 
 const (
 	bigqueryDefaultEndpoint = "https://bigquery.googleapis.com"
-	bigqueryInsertAllScope  = "https://www.googleapis.com/auth/bigquery.insertAll"
+	bigqueryInsertAllScope  = "https://www.googleapis.com/auth/bigquery.insertdata"
 
 	defaultBQQueueCapacity  = 4096
 	defaultBQBatchSize      = 100

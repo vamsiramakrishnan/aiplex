@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -552,5 +553,53 @@ func TestHookResultPolicyRevision(t *testing.T) {
 	page, _ = s.List(context.Background(), "t", Query{})
 	if page.Records[0].Hooks.Results[0].PolicyRevision != 12 {
 		t.Fatal("stored hook results alias the input")
+	}
+}
+
+func TestRecorderSubmitConcurrentWithFlush(t *testing.T) {
+	store := NewMemoryStore(WithClock(func() time.Time { return base }))
+	rec := NewRecorder(store, WithConcurrency(4))
+
+	const workers = 16
+	const perWorker = 8
+	start := make(chan struct{})
+	var submitters sync.WaitGroup
+	var flushers sync.WaitGroup
+
+	for w := 0; w < workers; w++ {
+		submitters.Add(1)
+		go func(worker int) {
+			defer submitters.Done()
+			<-start
+			for i := 0; i < perWorker; i++ {
+				id := fmt.Sprintf("r-%d-%d", worker, i)
+				rec.Submit(context.Background(), func(context.Context) (Record, error) {
+					return record("t", id, base), nil
+				})
+			}
+		}(w)
+	}
+	for f := 0; f < 4; f++ {
+		flushers.Add(1)
+		go func() {
+			defer flushers.Done()
+			<-start
+			for i := 0; i < 8; i++ {
+				rec.Flush()
+			}
+		}()
+	}
+
+	close(start)
+	submitters.Wait()
+	flushers.Wait()
+	rec.Flush()
+
+	page, err := store.List(context.Background(), "t", Query{Limit: workers*perWorker + 10})
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(page.Records) != workers*perWorker {
+		t.Fatalf("records = %d, want %d", len(page.Records), workers*perWorker)
 	}
 }

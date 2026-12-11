@@ -107,6 +107,7 @@ var routeRules = func() []api.RouteRule {
 		tenantRule([]string{http.MethodPut, http.MethodDelete}, "/api/v1/budgets/{id}", api.RouteAdmin),
 		tenantRule(get, "/api/v1/budgets/{id}/adjustments", api.RouteOperator),
 		tenantRule([]string{http.MethodPut}, "/api/v1/budgets/{id}/adjustments", api.RouteAdmin),
+		tenantRule(post, "/api/v1/budgets/{id}/adjustments:bulk", api.RouteAdmin),
 		tenantRule([]string{http.MethodDelete}, "/api/v1/budgets/{id}/adjustments/{adj_id}", api.RouteAdmin),
 		tenantRule([]string{http.MethodDelete}, "/api/v1/budgets/{id}/adjustments/{adj_prefix}/{adj_digest}", api.RouteAdmin),
 		tenantRule(post, "/api/v1/budgets/{id}/top-ups", api.RouteAdmin),
@@ -115,6 +116,16 @@ var routeRules = func() []api.RouteRule {
 		tenantRule([]string{http.MethodDelete}, "/api/v1/budgets/override-groups/{group}/adjustments/{adj_id}", api.RouteAdmin),
 		tenantRule([]string{http.MethodDelete}, "/api/v1/budgets/override-groups/{group}/adjustments/{adj_prefix}/{adj_digest}", api.RouteAdmin),
 		tenantRule(post, "/api/v1/budgets/override-groups/{group}/top-ups", api.RouteAdmin),
+
+		// Self-service caller budget/usage views and top-up approval workflow.
+		// Handlers strictly bind PrincipalID/TenantID from verified tokens and reject self-approval.
+		tenantRule(get, "/api/v1/me/budgets", api.RouteAuthenticated),
+		tenantRule(get, "/api/v1/me/usage", api.RouteAuthenticated),
+		tenantRule(get, "/api/v1/me/top-up-requests", api.RouteAuthenticated),
+		tenantRule(post, "/api/v1/me/top-up-requests", api.RouteAuthenticated),
+		tenantRule(get, "/api/v1/top-up-requests", api.RouteAuthenticated),
+		tenantRule(get, "/api/v1/top-up-requests/{id}", api.RouteAuthenticated),
+		tenantRule(post, "/api/v1/top-up-requests/{id}/decide", api.RouteAuthenticated),
 
 		// Enforced egress callout API (tenant and principal come strictly from verified identity).
 		tenantRule(post, "/api/v1/egress/evaluate", api.RouteAuthenticated),
@@ -131,11 +142,21 @@ var routeRules = func() []api.RouteRule {
 		// any other verified caller only for an access point that admits it,
 		// without operator-only detail (handler: OverviewHandler.ConnectForCaller).
 		tenantRule(get, "/api/v1/overview/access-points/{id}/connect", api.RouteAuthenticated),
-		// Usage: admins read the tenant; everyone else only their own records.
+		// Usage: admins read the tenant; finops_viewer reads masked views/exports;
+		// everyone else only their own records.
 		tenantRule(get, "/api/v1/usage/requests/{id}/explanation", api.RouteAuthenticated),
 		tenantRule(get, "/api/v1/usage/records", api.RouteAuthenticated),
 		tenantRule(get, "/api/v1/usage/records/{id}", api.RouteAuthenticated),
 		tenantRule(get, "/api/v1/usage/summary", api.RouteAuthenticated),
+		tenantRule(get, "/api/v1/usage/export", api.RouteAuthenticated),
+		tenantRule(post, "/api/v1/usage/productivity", api.RouteAuthenticated),
+		tenantRule(get, "/api/v1/usage/discounts", api.RouteAuthenticated),
+		tenantRule(get, "/api/v1/usage/discounts/{id}", api.RouteAuthenticated),
+		tenantRule([]string{http.MethodPut, http.MethodDelete}, "/api/v1/usage/discounts/{id}", api.RouteAdmin),
+		tenantRule(get, "/api/v1/usage/licensed-seats", api.RouteAdmin),
+		tenantRule([]string{http.MethodPut}, "/api/v1/usage/licensed-seats", api.RouteAdmin),
+		tenantRule(get, "/api/v1/usage/licensed-seats/{id}", api.RouteAdmin),
+		tenantRule([]string{http.MethodPut, http.MethodDelete}, "/api/v1/usage/licensed-seats/{id}", api.RouteAdmin),
 		// Marketplace: catalog enforces caller sharing/policy and rejects include_unadmitted for non-operators;
 		// tenant-wide analytics roll-up is operator-scoped.
 		tenantRule(get, "/api/v1/marketplace", api.RouteAuthenticated),

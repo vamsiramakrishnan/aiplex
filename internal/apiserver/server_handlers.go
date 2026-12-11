@@ -76,6 +76,8 @@ type serverHandlers struct {
 	elevationH      *api.ElevationHandler
 	memplexH        *api.MemPlexHandler
 	attestationH    *api.AttestationHandler
+	meH             *api.MeHandler
+	topUpH          *api.TopUpRequestsHandler
 }
 
 type handlerBundleInput struct {
@@ -307,7 +309,10 @@ func initServerHandlersAndModules(
 		log.Info().Msg("development mode without HYDRA_ADMIN_URL: agent registrations are local only")
 	}
 	llmH := api.NewLLMHandler(st.store, infra.k8sClient, cfg.GatewayName, infra.sm).WithGatewayNamespace(cfg.GatewayNamespace)
-	usageH := configureUsageLedger(st.store, cfg, connectedH, llmH)
+	usageH, err := configureUsageLedger(ctx, st.store, cfg, connectedH, llmH, &s.closers)
+	if err != nil {
+		return serverHandlers{}, serverModules{}, fmt.Errorf("usage ledger configuration failed: %w", err)
+	}
 	otlpH, err := configureUsageTelemetry(st.store, cfg, usageH, connectedH, &s.closers)
 	if err != nil {
 		return serverHandlers{}, serverModules{}, fmt.Errorf("usage telemetry configuration failed: %w", err)
@@ -319,6 +324,7 @@ func initServerHandlersAndModules(
 	if err != nil {
 		return serverHandlers{}, serverModules{}, fmt.Errorf("quota module configuration failed: %w", err)
 	}
+	attachQuotaFinOpsConfig(cfg, st, connectedH, usageH)
 	wireQuotaUnknownExposureAlerts(quotaRuntime, alertsSink, &s.closers)
 	connectedH.AttachBudgetAdjustments()
 	attStore, err := buildAttestationStore(cfg, st.resources)
@@ -331,7 +337,7 @@ func initServerHandlersAndModules(
 		return serverHandlers{}, serverModules{}, fmt.Errorf("audit signer configuration failed: %w", err)
 	}
 
-	h := buildHandlerBundle(handlerBundleInput{
+	h, err := buildServerHandlersChecked(handlerBundleInput{
 		cfg:             cfg,
 		opts:            opts,
 		st:              st,
@@ -352,6 +358,9 @@ func initServerHandlersAndModules(
 		agentHydra:      agentHydra,
 		s:               s,
 	})
+	if err != nil {
+		return serverHandlers{}, serverModules{}, err
+	}
 	mods, err := initServerModules(ctx, cfg, infra.engine, infra.deployOpts, h, quotaRuntime, s)
 	if err != nil {
 		return serverHandlers{}, serverModules{}, err

@@ -406,6 +406,8 @@ func (w *routeWriter) replay() {
 		retryAfter := w.header.Get("Retry-After")
 		shouldRetry := w.header.Get("X-Should-Retry")
 		attemptID := w.header.Get("X-Aiplex-Attempt-ID")
+		topUpURL := w.header.Get("X-Aiplex-Top-Up-URL")
+		linkHdr := w.header.Get("Link")
 		// The held error body did not fit: answer with a protocol-native
 		// error instead of a truncated provider body.
 		for k := range w.header {
@@ -422,6 +424,12 @@ func (w *routeWriter) replay() {
 		}
 		if attemptID != "" {
 			w.header.Set("X-Aiplex-Attempt-ID", attemptID)
+		}
+		if topUpURL != "" {
+			w.header.Set("X-Aiplex-Top-Up-URL", topUpURL)
+		}
+		if linkHdr != "" {
+			w.header.Set("Link", linkHdr)
 		}
 		body = []byte("upstream error response exceeds the retained bound")
 	}

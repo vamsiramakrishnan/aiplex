@@ -23,10 +23,12 @@ import (
 
 	"github.com/vamsiramakrishnan/aiplex/internal/auth"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
+	"github.com/vamsiramakrishnan/aiplex/pkg/clientplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/cloudagents"
 	"github.com/vamsiramakrishnan/aiplex/pkg/contracts"
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
+	"github.com/vamsiramakrishnan/aiplex/pkg/pricecatalog"
 	"github.com/vamsiramakrishnan/aiplex/pkg/providerlimits"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
@@ -77,6 +79,10 @@ type usageCapture struct {
 	route *routeAttempt
 	// cacheHit is the cached answer this exchange was served from.
 	cacheHit *routing.CacheEntry
+	// surface and apLabels carry verified operator configuration used to
+	// derive FinOps dimensions without reading untrusted request headers.
+	surface  *modelapi.Surface
+	apLabels map[string]string
 }
 
 type parentRequestIDKey struct{}
@@ -136,6 +142,9 @@ func (h *ConnectedHandler) beginUsage(w http.ResponseWriter, r *http.Request, te
 	if call := accessPointCallFrom(r.Context()); call != nil {
 		c.record.AccessPointID = call.ID
 		c.record.CallerKind = call.CallerKind
+		if len(call.labels) > 0 {
+			c.apLabels = call.labels
+		}
 		if len(call.Tags) > 0 {
 			c.record.Tags = call.Tags
 		}
@@ -252,11 +261,17 @@ func (c *usageCapture) instrumentModel(opts *modelapi.Options, connection ModelC
 	// input. This holds with and without a quota lease (a request-count lease
 	// forwards the native counters unnormalized).
 	c.mu.Lock()
+	surfCopy := connection.Surface
+	c.surface = &surfCopy
 	c.anthropicRaw = connection.Surface.Publisher == "anthropic"
 	c.genAIProvider = telemetry.ModelProviderName("", true)
 	if connection.Surface.IsBusinessAICode() {
 		c.record.Provider = modelapi.ProviderBusinessAICode
 		c.genAIProvider = telemetry.ModelProviderName(modelapi.ProviderBusinessAICode, false)
+	}
+	if connection.Surface.IsCloudCodePA() {
+		c.record.Provider = modelapi.ProviderCloudCodePA
+		c.genAIProvider = telemetry.ModelProviderName(modelapi.ProviderCloudCodePA, false)
 	}
 	if connection.Surface.Provider != nil {
 		c.record.Provider = connection.Surface.Provider.ID
@@ -610,6 +625,7 @@ func (c *usageCapture) finish() {
 	noCost := c.noCost
 	streaming := c.streaming || hijacked
 	bound, terminalSeen := c.bound, c.terminalSeen
+	surface, apLabels := c.surface, c.apLabels
 	if c.hooks != nil {
 		summary := *c.hooks
 		summary.Results = append([]usageledger.HookResult(nil), c.hooks.Results...)
@@ -719,6 +735,15 @@ func (c *usageCapture) finish() {
 			record.ModelVersion = hit.ModelVersion
 		}
 	}
+	if record.BillingTier == "" {
+		record.BillingTier = deriveBillingTier(surface, record.Provider, record.ModelID)
+	}
+	if record.WorkflowLoop == "" {
+		record.WorkflowLoop = deriveWorkflowLoop(apLabels, record)
+	}
+	if record.ActorOrigin == "" {
+		record.ActorOrigin = deriveActorOrigin(record.CallerKind, record.ActorID, record.DelegationRunID)
+	}
 	h := c.h
 	span, genAIProvider := c.span, c.genAIProvider
 	firstWrite := c.writer.firstWriteAt()
@@ -764,7 +789,7 @@ func (h *ConnectedHandler) submitExchange(parent context.Context, span trace.Spa
 				return record, nil
 			}
 			if ok {
-				record.Cost = cost
+				h.applySettledFinOpsCost(ctx, quota, &record, attemptIDs, cost)
 				return record, nil
 			}
 		}
@@ -772,13 +797,395 @@ func (h *ConnectedHandler) submitExchange(parent context.Context, span trace.Spa
 			return record, nil
 		}
 		if record.Plane == usageledger.PlaneLLM && record.ModelID != "" {
-			prices, err := h.ModelPrices(ctx, record.TenantID)
-			if err == nil {
-				record.Cost = usageledger.Estimate(prices, record)
-			}
+			h.applyEstimatedFinOpsCost(ctx, quota, &record)
 		}
 		return record, nil
 	})
+}
+
+func (h *ConnectedHandler) applySettledFinOpsCost(ctx context.Context, quota *QuotaHost, record *usageledger.Record, attemptIDs []string, cost usageledger.Cost) {
+	record.Cost = cost
+	if cost.Currency != "USD" {
+		return
+	}
+	netUSD, ok := usageledger.DecimalString(cost.Amount, cost.Scale)
+	if !ok {
+		return
+	}
+	record.NetCostUSD = netUSD
+	grossUSD, discountID, discountPct, hasGross := quota.settledFinOpsDetails(ctx, record.TenantID, attemptIDs, cost.Currency, cost.Scale)
+	if hasGross {
+		record.GrossCostUSD = grossUSD
+	}
+	if discountID != "" {
+		record.DiscountID = discountID
+		record.DiscountPct = discountPct
+	}
+}
+
+func (h *ConnectedHandler) applyEstimatedFinOpsCost(ctx context.Context, quota *QuotaHost, record *usageledger.Record) {
+	prices, err := h.ModelPrices(ctx, record.TenantID)
+	if err != nil {
+		return
+	}
+	disc, err := h.resolveRecordDiscount(ctx, quota, *record)
+	if err != nil {
+		return
+	}
+	var adj *usageledger.DiscountAdjustment
+	if disc != nil {
+		num, den, merr := pricecatalog.DiscountMultiplier(*disc)
+		if merr != nil {
+			return
+		}
+		adj = &usageledger.DiscountAdjustment{
+			ID:          disc.ID,
+			DiscountPct: disc.DiscountPct,
+			Num:         num,
+			Den:         den,
+		}
+	}
+	cost, grossUSD, netUSD := usageledger.EstimateWithDiscount(prices, *record, adj)
+	record.Cost = cost
+	if cost.Basis != usageledger.BasisEstimated {
+		return
+	}
+	record.GrossCostUSD = grossUSD
+	record.NetCostUSD = netUSD
+	if adj != nil {
+		record.DiscountID = adj.ID
+		record.DiscountPct = adj.DiscountPct
+	}
+}
+
+func (h *ConnectedHandler) resolveRecordDiscount(ctx context.Context, quota *QuotaHost, record usageledger.Record) (*pricecatalog.ContractDiscount, error) {
+	at := record.StartedAt
+	if at.IsZero() {
+		at = time.Now().UTC()
+	}
+	if quota != nil && quota.hasContractDiscountStore() {
+		return quota.ResolveContractDiscount(ctx, record.TenantID, record.Provider, record.ResourceID, record.ModelID, at)
+	}
+	if h == nil || h.Store == nil {
+		return nil, nil
+	}
+	discounts, err := loadTenantContractDiscounts(ctx, h.Store, record.TenantID)
+	if err != nil || len(discounts) == 0 {
+		return nil, err
+	}
+	return pricecatalog.ResolveContractDiscount(discounts, record.Provider, record.ResourceID, record.ModelID, at)
+}
+
+func (h *QuotaHost) hasContractDiscountStore() bool {
+	ex := h.existingExtras()
+	if ex == nil {
+		return false
+	}
+	ex.mu.RLock()
+	has := ex.discountCache != nil
+	ex.mu.RUnlock()
+	return has
+}
+
+func loadTenantContractDiscounts(ctx context.Context, store resources.Store, tenant string) ([]pricecatalog.ContractDiscount, error) {
+	if store == nil || strings.TrimSpace(tenant) == "" {
+		return nil, nil
+	}
+	recs, err := store.List(ctx, tenant, pricecatalog.KindContractDiscount)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]pricecatalog.ContractDiscount, 0, len(recs))
+	for _, rec := range recs {
+		if rec.TenantID != tenant || rec.Kind != pricecatalog.KindContractDiscount {
+			continue
+		}
+		d, err := pricecatalog.DecodeContractDiscount(rec.ID, rec.Spec)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, nil
+}
+
+func (h *QuotaHost) settledFinOpsDetails(ctx context.Context, tenant string, attempts []string, currency string, scale uint8) (grossUSD, discountID, discountPct string, hasGross bool) {
+	value, exists := h.tenants[tenant]
+	if !exists || value.engine == nil {
+		return "", "", "", false
+	}
+	grossTotal := new(big.Int)
+	haveGross := false
+	discConsistent := true
+	seenSettled := 0
+	for _, attempt := range attempts {
+		info, err := value.engine.GetAttempt(ctx, tenant, attempt)
+		if err != nil || info.Decision.State != "settled" {
+			continue
+		}
+		seenSettled++
+		amt, ok := settledAttemptGrossAmount(info, currency, scale)
+		if !ok {
+			return "", "", "", false
+		}
+		grossTotal.Add(grossTotal, amt)
+		haveGross = true
+		discConsistent, discountID, discountPct = mergeAttemptDiscount(seenSettled == 1, discConsistent, discountID, discountPct, info.Plan)
+	}
+	if !haveGross {
+		return "", "", "", false
+	}
+	grossStr, ok := usageledger.DecimalString(grossTotal.String(), scale)
+	if !ok {
+		return "", "", "", false
+	}
+	if !discConsistent {
+		discountID, discountPct = "", ""
+	}
+	return grossStr, discountID, discountPct, true
+}
+
+func mergeAttemptDiscount(first, consistent bool, curID, curPct string, plan quotaplex.Plan) (bool, string, string) {
+	if !consistent {
+		return false, "", ""
+	}
+	pct := ""
+	if plan.DiscountID != "" && plan.DiscountDen > 0 {
+		pct = formatDiscountPct(plan.DiscountNum, plan.DiscountDen)
+	}
+	if first {
+		return true, plan.DiscountID, pct
+	}
+	if curID != plan.DiscountID || curPct != pct {
+		return false, "", ""
+	}
+	return true, curID, curPct
+}
+
+func settledAttemptGrossAmount(info quotaplex.AttemptInfo, currency string, scale uint8) (*big.Int, bool) {
+	if info.Plan.DiscountDen == 0 {
+		return singleMoneyMeterAmount(info.Actual, info.Plan.Meters, currency, scale)
+	}
+	if len(info.Plan.Prices) == 0 {
+		return nil, false
+	}
+	rawUsage := make(quotaplex.Vector, len(info.Actual))
+	for meterID, qty := range info.Actual {
+		if m, ok := info.Plan.Meters[meterID]; ok && m.Unit != "money" {
+			rawUsage[meterID] = qty
+		}
+	}
+	grossVec, err := quotaplex.PriceUsage(rawUsage, info.Plan.Prices, info.Plan.Meters)
+	if err != nil {
+		return nil, false
+	}
+	return singleMoneyMeterAmount(grossVec, info.Plan.Meters, currency, scale)
+}
+
+func singleMoneyMeterAmount(vec quotaplex.Vector, meters map[string]quotaplex.Meter, currency string, scale uint8) (*big.Int, bool) {
+	var found *big.Int
+	for meterID, qty := range vec {
+		m, ok := meters[meterID]
+		if !ok || m.Unit != "money" || qty < 0 {
+			continue
+		}
+		if m.Currency != currency || m.Scale != scale {
+			return nil, false
+		}
+		if found != nil {
+			return nil, false
+		}
+		found = big.NewInt(qty)
+	}
+	return found, found != nil
+}
+
+func formatDiscountPct(num, den int64) string {
+	if den <= 0 || num < 0 || num > den {
+		return ""
+	}
+	pct := new(big.Rat).SetFrac(big.NewInt(100*(den-num)), big.NewInt(den))
+	s := pct.FloatString(6)
+	if strings.Contains(s, ".") {
+		s = strings.TrimRight(s, "0")
+		s = strings.TrimRight(s, ".")
+	}
+	return s
+}
+
+// deriveBillingTier classifies a managed exchange's billing tier strictly from
+// operator-configured surface metadata, provider, and model identity.
+func deriveBillingTier(surface *modelapi.Surface, provider, modelID string) string {
+	if tier := surfaceBillingTierLabel(surface, modelID); tier != "" {
+		return tier
+	}
+	p := strings.ToLower(strings.TrimSpace(provider))
+	if surface != nil {
+		if surface.IsBusinessAICode() || surface.IsCloudCodePA() {
+			return usageledger.BillingTierIncludedPool
+		}
+		if surface.Provider != nil && surface.Provider.ID != "" {
+			p = strings.ToLower(strings.TrimSpace(surface.Provider.ID))
+		}
+	}
+	if p == modelapi.ProviderBusinessAICode || p == modelapi.ProviderCloudCodePA {
+		return usageledger.BillingTierIncludedPool
+	}
+	if is3PProvider(p) || isNonGoogleSurfacePublisher(surface) || is3PModelID(modelID) {
+		return usageledger.BillingTier3PPAYG
+	}
+	if isGoogle1PSource(surface, p) && isGoogle1PModelID(modelID) {
+		return usageledger.BillingTier1PPAYG
+	}
+	return usageledger.BillingTierUnknown
+}
+
+func surfaceBillingTierLabel(surface *modelapi.Surface, modelID string) string {
+	if surface == nil || len(surface.ModelLabels) == 0 {
+		return ""
+	}
+	var raw string
+	if labels := surface.LabelsForModel(modelID); len(labels) > 0 {
+		raw = labels["billing_tier"]
+	}
+	if raw == "" && surface.ModelLabels["*"] != nil {
+		raw = surface.ModelLabels["*"]["billing_tier"]
+	}
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case usageledger.BillingTierIncludedPool:
+		return usageledger.BillingTierIncludedPool
+	case usageledger.BillingTier1PPAYG:
+		return usageledger.BillingTier1PPAYG
+	case usageledger.BillingTier3PPAYG:
+		return usageledger.BillingTier3PPAYG
+	default:
+		return ""
+	}
+}
+
+func is3PProvider(provider string) bool {
+	switch provider {
+	case modelapi.ProviderAnthropic,
+		modelapi.ProviderOpenAI,
+		modelapi.ProviderBedrock,
+		modelapi.ProviderAzureOpenAI,
+		modelapi.ProviderOpenAICompatible,
+		"azure":
+		return true
+	}
+	return strings.HasPrefix(provider, "azure-") || strings.HasPrefix(provider, "azure_")
+}
+
+func isNonGoogleSurfacePublisher(surface *modelapi.Surface) bool {
+	if surface == nil {
+		return false
+	}
+	if surface.Protocol == modelapi.ProtocolVertexAnthropic || surface.Protocol == clientplex.Messages {
+		return true
+	}
+	pub := strings.ToLower(strings.TrimSpace(surface.Publisher))
+	return pub != "" && pub != "google"
+}
+
+func normalizedModelName(modelID string) string {
+	m := strings.ToLower(strings.TrimSpace(modelID))
+	if idx := strings.LastIndex(m, "/models/"); idx >= 0 {
+		return m[idx+len("/models/"):]
+	}
+	return strings.TrimPrefix(m, "models/")
+}
+
+func is3PModelID(modelID string) bool {
+	m := normalizedModelName(modelID)
+	for _, prefix := range []string{"claude-", "gpt-", "anthropic.", "openai/", "anthropic/"} {
+		if strings.HasPrefix(m, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func isGoogle1PSource(surface *modelapi.Surface, provider string) bool {
+	if provider == "google" || provider == "vertex" || provider == "vertex-ai" || provider == "google-genai" {
+		return true
+	}
+	if surface == nil || surface.Provider != nil || surface.IsBusinessAICode() || surface.IsCloudCodePA() {
+		return false
+	}
+	pub := strings.ToLower(strings.TrimSpace(surface.Publisher))
+	return pub == "" || pub == "google"
+}
+
+func isGoogle1PModelID(modelID string) bool {
+	m := normalizedModelName(modelID)
+	for _, prefix := range []string{"gemini", "imagen", "veo", "text-embedding", "embedding-", "multimodalembedding"} {
+		if strings.HasPrefix(m, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// deriveWorkflowLoop classifies inner_loop vs outer_loop strictly from verified
+// access-point labels, allowlisted/trusted tags, batch flag, or harness metadata.
+func deriveWorkflowLoop(apLabels map[string]string, rec usageledger.Record) string {
+	if v := normalizeWorkflowLoop(apLabels["workflow_loop"]); v != "" {
+		return v
+	}
+	if v := normalizeWorkflowLoop(rec.Tags["workflow_loop"]); v != "" {
+		return v
+	}
+	if strings.TrimSpace(rec.Tags["by_dag"]) != "" || rec.Batch {
+		return usageledger.WorkflowLoopOuter
+	}
+	if v := classifyHarnessWorkflowLoop(rec.Harness); v != "" {
+		return v
+	}
+	if v := classifyHarnessWorkflowLoop(rec.ClientID); v != "" {
+		return v
+	}
+	return usageledger.WorkflowLoopUnknown
+}
+
+func normalizeWorkflowLoop(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case usageledger.WorkflowLoopInner:
+		return usageledger.WorkflowLoopInner
+	case usageledger.WorkflowLoopOuter:
+		return usageledger.WorkflowLoopOuter
+	default:
+		return ""
+	}
+}
+
+func classifyHarnessWorkflowLoop(name string) string {
+	h := strings.ToLower(strings.TrimSpace(name))
+	if h == "" {
+		return ""
+	}
+	for _, outer := range []string{"ci", "github-actions", "github_actions", "gitlab-ci", "gitlab_ci", "jenkins", "buildkite", "circleci", "cloudbuild", "cloud-build", "batch", "cron", "branchyard", "pipeline", "runner"} {
+		if h == outer || strings.HasPrefix(h, outer+"-") || strings.HasPrefix(h, outer+"_") {
+			return usageledger.WorkflowLoopOuter
+		}
+	}
+	for _, inner := range []string{"claude-code", "claude_code", "codex", "gemini-cli", "gemini_cli", "antigravity", "cursor", "vscode", "vs-code", "intellij", "jetbrains", "zed", "windsurf", "neovim", "vim", "ide", "cli", "code-assist", "cloud-code"} {
+		if h == inner || strings.HasPrefix(h, inner+"-") || strings.HasPrefix(h, inner+"_") {
+			return usageledger.WorkflowLoopInner
+		}
+	}
+	return ""
+}
+
+// deriveActorOrigin classifies human vs agent origin strictly from verified
+// CallerKind, ActorID, and DelegationRunID — never from untrusted caller headers.
+func deriveActorOrigin(callerKind, actorID, delegationRunID string) string {
+	if callerKind == CallerAgent || actorID != "" || delegationRunID != "" {
+		return usageledger.ActorOriginAgent
+	}
+	if callerKind == CallerUser || callerKind == CallerClient {
+		return usageledger.ActorOriginHuman
+	}
+	return usageledger.ActorOriginUnknown
 }
 
 // endExchangeSpan names and ends the exchange's CLIENT span and records its

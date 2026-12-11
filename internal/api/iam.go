@@ -320,6 +320,7 @@ func (h *IAMHandler) ListRoles(w http.ResponseWriter, r *http.Request) {
 		{Role: models.RoleAdmin, DefaultScopes: models.DefaultRoleScopes[models.RoleAdmin]},
 		{Role: models.RoleDeployer, DefaultScopes: models.DefaultRoleScopes[models.RoleDeployer]},
 		{Role: models.RoleViewer, DefaultScopes: models.DefaultRoleScopes[models.RoleViewer]},
+		{Role: models.RoleFinOpsViewer, DefaultScopes: models.DefaultRoleScopes[models.RoleFinOpsViewer]},
 		{Role: models.RoleAgent, DefaultScopes: models.DefaultRoleScopes[models.RoleAgent]},
 	}
 	JSON(w, http.StatusOK, roles)
@@ -355,9 +356,9 @@ func validateIAMRoleBinding(binding *models.RoleBinding) error {
 		return fmt.Errorf("bounded group identity is required")
 	}
 	switch binding.Role {
-	case models.RoleAdmin, models.RoleDeployer, models.RoleViewer, models.RoleAgent:
+	case models.RoleAdmin, models.RoleDeployer, models.RoleViewer, models.RoleFinOpsViewer, models.RoleAgent:
 	default:
-		return fmt.Errorf("invalid role; expected admin, deployer, viewer or agent")
+		return fmt.Errorf("invalid role; expected admin, deployer, viewer, finops_viewer or agent")
 	}
 	if len(binding.Provider) > 2048 || len(binding.PoolID) > 512 || strings.ContainsAny(binding.Provider+binding.PoolID, "\x00\r\n") {
 		return fmt.Errorf("invalid identity source restriction")

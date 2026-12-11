@@ -89,22 +89,23 @@ type ExtractedTarget struct {
 
 // EvaluateResponse communicates an admission decision back to the proxy/bridge.
 type EvaluateResponse struct {
-	Decision          string          `json:"decision"`
-	ReservationID     string          `json:"reservation_id,omitempty"`
-	Code              string          `json:"code,omitempty"`
-	Message           string          `json:"message,omitempty"`
-	PolicyID          string          `json:"policy_id,omitempty"`
-	PolicyRule        string          `json:"policy_rule,omitempty"`
-	AuditPolicyRules  []string        `json:"audit_policy_rules,omitempty"`
-	HookDecision      string          `json:"hook_decision,omitempty"`
-	BudgetIDs         []string        `json:"budget_ids,omitempty"`
-	RetryAfterSeconds int64           `json:"retry_after_seconds,omitempty"`
-	ObservedModel     string          `json:"observed_model,omitempty"`
-	ObservedProvider  string          `json:"observed_provider,omitempty"`
-	UsageUnknownHint  bool            `json:"usage_unknown_hint,omitempty"`
-	TransformedBody   json.RawMessage `json:"transformed_body,omitempty"`
-	ElevationID       string          `json:"elevation_id,omitempty"`
-	WWWAuthenticate   string          `json:"www_authenticate,omitempty"`
+	Decision            string          `json:"decision"`
+	ReservationID       string          `json:"reservation_id,omitempty"`
+	Code                string          `json:"code,omitempty"`
+	Message             string          `json:"message,omitempty"`
+	PolicyID            string          `json:"policy_id,omitempty"`
+	PolicyRule          string          `json:"policy_rule,omitempty"`
+	AuditPolicyRules    []string        `json:"audit_policy_rules,omitempty"`
+	HookDecision        string          `json:"hook_decision,omitempty"`
+	BudgetIDs           []string        `json:"budget_ids,omitempty"`
+	RetryAfterSeconds   int64           `json:"retry_after_seconds,omitempty"`
+	ObservedModel       string          `json:"observed_model,omitempty"`
+	ObservedProvider    string          `json:"observed_provider,omitempty"`
+	UsageUnknownHint    bool            `json:"usage_unknown_hint,omitempty"`
+	TransformedBody     json.RawMessage `json:"transformed_body,omitempty"`
+	ElevationID         string          `json:"elevation_id,omitempty"`
+	WWWAuthenticate     string          `json:"www_authenticate,omitempty"`
+	SelfServiceTopUpURL string          `json:"self_service_top_up_url,omitempty"`
 }
 
 // ObservedUsage carries provider-normalized token counts with nil preserving

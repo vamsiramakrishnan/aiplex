@@ -35,8 +35,12 @@ type backfillRequest struct {
 // estimated cost and is idempotent. Operators only (route policy: admin).
 // POST /api/v1/usage/backfill
 func (h *UsageHandler) Backfill(w http.ResponseWriter, r *http.Request) {
-	tenant, visibility, ok := h.scope(w, r)
+	tenant, visibility, masked, ok := h.finopsScope(w, r)
 	if !ok {
+		return
+	}
+	if masked {
+		Error(w, r, http.StatusForbidden, "FINOPS_FORBIDDEN", "finops_viewer cannot run usage backfill")
 		return
 	}
 	if visibility != nil {

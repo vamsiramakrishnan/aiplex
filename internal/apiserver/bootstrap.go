@@ -54,7 +54,7 @@ func bootstrapRoleBindings(ctx context.Context, store roleBindingWriter, path st
 		}
 		seen[b.ID] = true
 		switch b.Role {
-		case models.RoleAdmin, models.RoleDeployer, models.RoleViewer, models.RoleAgent:
+		case models.RoleAdmin, models.RoleDeployer, models.RoleViewer, models.RoleAgent, models.RoleFinOpsViewer:
 		default:
 			return fmt.Errorf("invalid bootstrap role %q", b.Role)
 		}

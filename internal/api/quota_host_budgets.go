@@ -2,20 +2,27 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+	"weak"
 
 	"github.com/rs/zerolog/log"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/pkg/budgets"
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
+	"github.com/vamsiramakrishnan/aiplex/pkg/pricecatalog"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
+	"github.com/vamsiramakrishnan/aiplex/pkg/tenants"
+	"golang.org/x/sync/singleflight"
 )
 
 var budgetLabelPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
@@ -449,6 +456,9 @@ func (h *QuotaHost) budgetAdmissionError(ctx context.Context, tenant quotaTenant
 		}
 	}
 	if match == nil {
+		if denied.Decision.Reason == quotaplex.ReasonBudgetExhausted {
+			h.attachBudgetExhaustedTopUp(ctx, tenantID, false, "", base)
+		}
 		return base
 	}
 	switch denied.Decision.Reason {
@@ -467,6 +477,7 @@ func (h *QuotaHost) budgetAdmissionError(ctx context.Context, tenant quotaTenant
 		switch denied.Decision.Reason {
 		case quotaplex.ReasonBudgetExhausted:
 			base.Message = fmt.Sprintf("a budget above %q is exhausted", child)
+			h.attachBudgetExhaustedTopUp(ctx, tenantID, false, "", base)
 		default:
 			base.Message = fmt.Sprintf("a budget above %q cannot account for this request", child)
 		}
@@ -486,6 +497,7 @@ func (h *QuotaHost) budgetAdmissionError(ctx context.Context, tenant quotaTenant
 			}
 			base.Message += fmt.Sprintf("; the window resets in %s", rounded)
 		}
+		h.attachBudgetExhaustedTopUp(ctx, tenantID, true, match.ID, base)
 	case quotaplex.ReasonUnpricedMeter, quotaplex.ReasonBudgetCostUnknown:
 		what := "this model has"
 		switch bd.Plane {
@@ -547,3 +559,354 @@ func budgetAmountText(b budgets.Budget, v int64, scale uint8) string {
 // errBudgetInvalid marks saved budgets that do not validate; the cache never
 // serves a previous tree past one.
 var errBudgetInvalid = errors.New("invalid")
+
+const contractDiscountCacheTTL = 5 * time.Second
+
+type quotaHostExtras struct {
+	mu               sync.RWMutex
+	discountCache    *contractDiscountCache
+	topUpTenantStore resources.Store
+	defaultTopUpURL  string
+}
+
+var (
+	quotaHostExtrasMu  sync.Mutex
+	quotaHostExtrasMap = map[weak.Pointer[QuotaHost]]*quotaHostExtras{}
+)
+
+func (h *QuotaHost) extras() *quotaHostExtras {
+	if h == nil {
+		return nil
+	}
+	wp := weak.Make(h)
+	quotaHostExtrasMu.Lock()
+	defer quotaHostExtrasMu.Unlock()
+	if ex, ok := quotaHostExtrasMap[wp]; ok {
+		return ex
+	}
+	ex := &quotaHostExtras{}
+	quotaHostExtrasMap[wp] = ex
+	runtime.AddCleanup(h, func(key weak.Pointer[QuotaHost]) {
+		quotaHostExtrasMu.Lock()
+		delete(quotaHostExtrasMap, key)
+		quotaHostExtrasMu.Unlock()
+	}, wp)
+	return ex
+}
+
+func (h *QuotaHost) existingExtras() *quotaHostExtras {
+	if h == nil {
+		return nil
+	}
+	wp := weak.Make(h)
+	quotaHostExtrasMu.Lock()
+	defer quotaHostExtrasMu.Unlock()
+	return quotaHostExtrasMap[wp]
+}
+
+type contractDiscountEntry struct {
+	loadedAt    time.Time
+	hasVersion  bool
+	kindVersion uint64
+	discounts   []pricecatalog.ContractDiscount
+}
+
+type contractDiscountCache struct {
+	store   resources.Store
+	mu      sync.RWMutex
+	entries map[string]contractDiscountEntry
+	gen     map[string]uint64
+	sf      singleflight.Group
+}
+
+func newContractDiscountCache(store resources.Store) *contractDiscountCache {
+	if store == nil {
+		return nil
+	}
+	return &contractDiscountCache{
+		store:   store,
+		entries: map[string]contractDiscountEntry{},
+		gen:     map[string]uint64{},
+	}
+}
+
+func (c *contractDiscountCache) currentGen(tenant string) uint64 {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.gen[tenant]
+}
+
+func (c *contractDiscountCache) invalidate(tenant string) {
+	c.mu.Lock()
+	c.gen[tenant]++
+	delete(c.entries, tenant)
+	c.mu.Unlock()
+	c.sf.Forget(tenant)
+}
+
+func (c *contractDiscountCache) get(ctx context.Context, tenant string) ([]pricecatalog.ContractDiscount, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(tenant) == "" {
+		return nil, errors.New("contract discount tenant is required")
+	}
+	if cached, ok, err := c.cached(ctx, tenant); err != nil {
+		return nil, err
+	} else if ok {
+		return cached, nil
+	}
+	val, err, _ := c.sf.Do(tenant, func() (any, error) {
+		return c.loadTenant(ctx, tenant)
+	})
+	if err != nil {
+		return nil, err
+	}
+	discounts, _ := val.([]pricecatalog.ContractDiscount)
+	return discounts, nil
+}
+
+func (c *contractDiscountCache) cached(ctx context.Context, tenant string) ([]pricecatalog.ContractDiscount, bool, error) {
+	c.mu.RLock()
+	entry, ok := c.entries[tenant]
+	c.mu.RUnlock()
+	if !ok || time.Since(entry.loadedAt) >= contractDiscountCacheTTL {
+		return nil, false, nil
+	}
+	if entry.hasVersion {
+		if vs, isVS := c.store.(resources.VersionedStore); isVS {
+			if ver := vs.KindVersion(tenant, pricecatalog.KindContractDiscount); ver != entry.kindVersion {
+				return nil, false, nil
+			}
+		}
+	}
+	return entry.discounts, true, nil
+}
+
+func (c *contractDiscountCache) loadTenant(ctx context.Context, tenant string) ([]pricecatalog.ContractDiscount, error) {
+	startGen := c.currentGen(tenant)
+	var ver uint64
+	vs, isVS := c.store.(resources.VersionedStore)
+	if isVS {
+		ver = vs.KindVersion(tenant, pricecatalog.KindContractDiscount)
+	}
+	recs, err := c.store.List(ctx, tenant, pricecatalog.KindContractDiscount)
+	if err != nil {
+		return nil, fmt.Errorf("list contract discounts: %w", err)
+	}
+	discounts := make([]pricecatalog.ContractDiscount, 0, len(recs))
+	for _, rec := range recs {
+		if rec.TenantID != tenant || rec.Kind != pricecatalog.KindContractDiscount {
+			continue
+		}
+		d, err := pricecatalog.DecodeContractDiscount(rec.ID, rec.Spec)
+		if err != nil {
+			return nil, fmt.Errorf("decode contract discount %q: %w", rec.ID, err)
+		}
+		discounts = append(discounts, d)
+	}
+	c.mu.Lock()
+	if c.gen[tenant] == startGen {
+		c.entries[tenant] = contractDiscountEntry{
+			loadedAt:    time.Now(),
+			hasVersion:  isVS,
+			kindVersion: ver,
+			discounts:   discounts,
+		}
+	}
+	c.mu.Unlock()
+	return discounts, nil
+}
+
+// SetContractDiscountsStore configures the contract discount resource store and
+// resets any cached tenant discount tables on this QuotaHost.
+func (h *QuotaHost) SetContractDiscountsStore(store resources.Store) {
+	ex := h.extras()
+	if ex == nil {
+		return
+	}
+	ex.mu.Lock()
+	ex.discountCache = newContractDiscountCache(store)
+	ex.mu.Unlock()
+}
+
+// InvalidateContractDiscounts clears the cached contract discounts for tenant.
+func (h *QuotaHost) InvalidateContractDiscounts(tenant string) {
+	ex := h.existingExtras()
+	if ex == nil {
+		return
+	}
+	ex.mu.RLock()
+	dc := ex.discountCache
+	ex.mu.RUnlock()
+	if dc != nil {
+		dc.invalidate(tenant)
+	}
+}
+
+// ResolveContractDiscount returns the single winning active contract discount
+// for (tenant, provider, surfaceID, modelID) at the given instant, failing
+// closed on store errors, corrupt discount records, or tied precedence.
+func (h *QuotaHost) ResolveContractDiscount(ctx context.Context, tenant, provider, surfaceID, modelID string, at time.Time) (*pricecatalog.ContractDiscount, error) {
+	ex := h.existingExtras()
+	if ex == nil {
+		return nil, nil
+	}
+	ex.mu.RLock()
+	dc := ex.discountCache
+	ex.mu.RUnlock()
+	if dc == nil {
+		return nil, nil
+	}
+	discounts, err := dc.get(ctx, tenant)
+	if err != nil {
+		return nil, err
+	}
+	if at.IsZero() {
+		at = h.now()
+	}
+	matched, err := pricecatalog.ResolveContractDiscount(discounts, provider, surfaceID, modelID, at)
+	if err != nil || matched == nil {
+		return nil, err
+	}
+	cp := *matched
+	return &cp, nil
+}
+
+func (h *QuotaHost) applyContractDiscount(ctx context.Context, tenant, provider, surfaceID, modelID string, at time.Time, demand *quotaplex.Demand) error {
+	discount, err := h.ResolveContractDiscount(ctx, tenant, provider, surfaceID, modelID, at)
+	if err != nil {
+		if errors.Is(err, pricecatalog.ErrAmbiguousDiscount) {
+			return quotaStatus(409, "QUOTA_DISCOUNT_AMBIGUOUS", "contract discounts tie on precedence for this request")
+		}
+		return quotaStatus(503, "QUOTA_DISCOUNTS_UNAVAILABLE", "contract discounts are temporarily unavailable")
+	}
+	if discount == nil {
+		return nil
+	}
+	num, den, err := pricecatalog.DiscountMultiplier(*discount)
+	if err != nil {
+		return quotaStatus(503, "QUOTA_DISCOUNTS_UNAVAILABLE", "contract discounts are temporarily unavailable")
+	}
+	demand.DiscountID = discount.ID
+	demand.DiscountNum = num
+	demand.DiscountDen = den
+	return nil
+}
+
+// SetSelfServiceTopUpURL configures per-tenant lookup (tenants.Kind) and a safe
+// fallback URL used to annotate 429 budget-exhausted responses.
+func (h *QuotaHost) SetSelfServiceTopUpURL(tenantStore resources.Store, defaultURL string) {
+	ex := h.extras()
+	if ex == nil {
+		return
+	}
+	safeDefault := sanitizeSelfServiceTopUpURL(defaultURL)
+	ex.mu.Lock()
+	ex.topUpTenantStore = tenantStore
+	ex.defaultTopUpURL = safeDefault
+	ex.mu.Unlock()
+}
+
+// ResolveSelfServiceTopUpURL resolves the validated self-service top-up URL for
+// tenant and, when budgetID is non-empty, appends request_topup=1 and budget_id.
+func (h *QuotaHost) ResolveSelfServiceTopUpURL(ctx context.Context, tenant, budgetID string) string {
+	ex := h.existingExtras()
+	if ex == nil {
+		return ""
+	}
+	ex.mu.RLock()
+	tenantStore := ex.topUpTenantStore
+	defaultURL := ex.defaultTopUpURL
+	ex.mu.RUnlock()
+
+	candidate := ""
+	if tenantStore != nil && strings.TrimSpace(tenant) != "" {
+		rec, err := tenantStore.Get(ctx, tenants.PlatformNamespace, tenants.Kind, tenant)
+		if err == nil {
+			var spec struct {
+				ID                  string `json:"id"`
+				SelfServiceTopUpURL string `json:"self_service_topup_url"`
+			}
+			if decErr := json.Unmarshal(rec.Spec, &spec); decErr == nil && (spec.ID == "" || spec.ID == tenant) {
+				if raw := strings.TrimSpace(spec.SelfServiceTopUpURL); raw != "" {
+					safe := sanitizeSelfServiceTopUpURL(raw)
+					if safe == "" {
+						return ""
+					}
+					candidate = safe
+				}
+			}
+		}
+	}
+	if candidate == "" {
+		candidate = defaultURL
+	}
+	if candidate == "" {
+		return ""
+	}
+	u, err := url.Parse(candidate)
+	if err != nil {
+		return ""
+	}
+	if budgetID != "" {
+		q := u.Query()
+		q.Set("request_topup", "1")
+		q.Set("budget_id", budgetID)
+		u.RawQuery = q.Encode()
+	}
+	return u.String()
+}
+
+func sanitizeSelfServiceTopUpURL(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f || r == ' ' || r == '\t' || r == '<' || r == '>' || r == '"' || r == '\\' || r == '`' {
+			return ""
+		}
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.User != nil {
+		return ""
+	}
+	if u.Scheme != "" {
+		if !strings.EqualFold(u.Scheme, "https") && !strings.EqualFold(u.Scheme, "http") {
+			return ""
+		}
+		if u.Host == "" {
+			return ""
+		}
+		return s
+	}
+	if !strings.HasPrefix(s, "/") || strings.HasPrefix(s, "//") || u.Host != "" {
+		return ""
+	}
+	return s
+}
+
+func (h *QuotaHost) attachBudgetExhaustedTopUp(ctx context.Context, tenantID string, direct bool, matchID string, base *execution.StatusError) {
+	if base == nil {
+		return
+	}
+	budgetID := ""
+	if direct && matchID != "" {
+		budgetID = matchID
+		if base.Headers == nil {
+			base.Headers = map[string]string{}
+		}
+		base.Headers["X-Aiplex-Budget-ID"] = matchID
+	}
+	topUpURL := h.ResolveSelfServiceTopUpURL(ctx, tenantID, budgetID)
+	if topUpURL == "" {
+		return
+	}
+	if base.Headers == nil {
+		base.Headers = map[string]string{}
+	}
+	base.Headers["X-Aiplex-Top-Up-URL"] = topUpURL
+	base.Headers["Link"] = fmt.Sprintf(`<%s>; rel="quota-topup"`, topUpURL)
+	base.Message += "; request a top-up at " + topUpURL
+}

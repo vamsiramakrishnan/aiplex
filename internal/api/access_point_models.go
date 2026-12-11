@@ -195,7 +195,11 @@ func googleErrorStatus(status int) string {
 
 // nativeErrorBody renders one error in a wire protocol's own shape.
 func nativeErrorBody(protocol string, status int, code, message string) []byte {
-	var value any
+	return nativeErrorBodyWithTopUp(protocol, status, code, message, "")
+}
+
+func nativeErrorBodyWithTopUp(protocol string, status int, code, message, topUpURL string) []byte {
+	var value map[string]any
 	switch protocol {
 	case WireAnthropic:
 		value = map[string]any{"type": "error", "error": map[string]any{"type": anthropicErrorType(status), "message": message}}
@@ -218,21 +222,66 @@ func nativeErrorBody(protocol string, status int, code, message string) []byte {
 		// machine-readable reason.
 		switch protocol {
 		case WireAnthropic:
-			value.(map[string]any)["error"].(map[string]any)["code"] = strings.ToLower(code)
+			value["error"].(map[string]any)["code"] = strings.ToLower(code)
 		case WireGenAI, WireGeminiLive, WireBusinessAICode, WireCloudCodePA:
 			errorInfo := map[string]any{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": code, "domain": "aiplex"}
 			if nonRetryableQuotaExhaustion(status, code) {
 				errorInfo["metadata"] = map[string]any{"retryable": "false"}
 			}
-			value.(map[string]any)["error"].(map[string]any)["details"] = []any{errorInfo}
+			value["error"].(map[string]any)["details"] = []any{errorInfo}
 		case WireBedrockConverse, WireBedrockInvoke:
 			if hookCode(code) || policyCode(code) || quotaCode(code) {
-				value.(map[string]any)["code"] = strings.ToLower(code)
+				value["code"] = strings.ToLower(code)
 			}
 		}
 	}
+	if status == http.StatusTooManyRequests {
+		attachTopUpURL(value, protocol, code, topUpURL)
+	}
 	body, _ := json.Marshal(value)
 	return body
+}
+
+func attachTopUpURL(value map[string]any, protocol, code, topUpURL string) {
+	topUpURL = sanitizeSelfServiceTopUpURL(topUpURL)
+	if topUpURL == "" {
+		return
+	}
+	switch protocol {
+	case WireAnthropic:
+		if errMap, _ := value["error"].(map[string]any); errMap != nil {
+			errMap["self_service_topup_url"] = topUpURL
+		}
+	case WireGenAI, WireGeminiLive, WireBusinessAICode, WireCloudCodePA:
+		errMap, _ := value["error"].(map[string]any)
+		if errMap == nil {
+			return
+		}
+		details, _ := errMap["details"].([]any)
+		if len(details) == 0 {
+			errMap["details"] = []any{map[string]any{
+				"@type":    "type.googleapis.com/google.rpc.ErrorInfo",
+				"reason":   code,
+				"domain":   "aiplex",
+				"metadata": map[string]any{"self_service_topup_url": topUpURL},
+			}}
+			return
+		}
+		if info, _ := details[0].(map[string]any); info != nil {
+			meta, _ := info["metadata"].(map[string]any)
+			if meta == nil {
+				meta = map[string]any{}
+				info["metadata"] = meta
+			}
+			meta["self_service_topup_url"] = topUpURL
+		}
+	case WireBedrockConverse, WireBedrockInvoke:
+		value["self_service_topup_url"] = topUpURL
+	default:
+		if errMap, _ := value["error"].(map[string]any); errMap != nil {
+			errMap["self_service_topup_url"] = topUpURL
+		}
+	}
 }
 
 // hookCode reports a request-hook refusal code (HOOK_DENIED and friends).
@@ -267,8 +316,9 @@ func writeNativeError(w http.ResponseWriter, protocol string, status int, code, 
 		}
 		w.Header().Set("X-Amzn-ErrorType", errType)
 	}
+	topUpURL := w.Header().Get("X-Aiplex-Top-Up-URL")
 	w.WriteHeader(status)
-	_, _ = w.Write(nativeErrorBody(protocol, status, code, message))
+	_, _ = w.Write(nativeErrorBodyWithTopUp(protocol, status, code, message, topUpURL))
 }
 
 // refuseNative is writeNativeError for a refusal AIPlex produces itself: it
@@ -952,7 +1002,13 @@ func (h *ConnectedHandler) accessPointBackendRequest(r *http.Request, tenant str
 		if protocol == WireGenAI {
 			clientStream = in.method == "streamGenerateContent"
 		}
-		translated, bridgeStream, tErr := bridge.TranslateRequest(in.bridge, backend.NativeModel, clientStream, data)
+		translated, bridgeStream, tErr := bridge.TranslateRequestWithOptions(
+			in.bridge,
+			backend.NativeModel,
+			clientStream,
+			data,
+			bridge.TranslateOptions{PromptCacheInjection: connection.Surface.PromptCacheInjection},
+		)
 		if tErr != nil {
 			return nil, &backendFailure{http.StatusBadRequest, "INVALID_REQUEST", tErr.Error()}
 		}
@@ -1112,6 +1168,7 @@ type accessPointListedModel struct {
 	Publisher    string
 	Protocols    []string
 	GenAIMethods []string
+	Capabilities *modelapi.ModelCapabilities
 }
 
 func genAISupportedMethods(s modelapi.Surface) []string {
@@ -1227,11 +1284,58 @@ func (h *ConnectedHandler) listedModels(r *http.Request, tenant string, ap Acces
 			if slices.Contains(wires, WireGenAI) && len(genMethods) == 0 {
 				genMethods = []string{"generateContent", "streamGenerateContent"}
 			}
-			out = append(out, accessPointListedModel{Entry: entry, ModelID: modelID, Publisher: connection.Surface.Publisher, Protocols: filterAliasServedWires(entry.Name, wires), GenAIMethods: genMethods})
+			caps := modelapi.MergeModelCapabilities(connection.Surface.CapabilitiesForModel(backend.NativeModel), entry.Capabilities)
+			out = append(out, accessPointListedModel{Entry: entry, ModelID: modelID, Publisher: connection.Surface.Publisher, Protocols: filterAliasServedWires(entry.Name, wires), GenAIMethods: genMethods, Capabilities: caps})
 			break
 		}
 	}
 	return out
+}
+
+func modelCapabilitiesPayload(c *modelapi.ModelCapabilities) map[string]any {
+	if c == nil {
+		return nil
+	}
+	out := map[string]any{}
+	if c.InputTokenLimit != nil {
+		out["input_token_limit"] = *c.InputTokenLimit
+	}
+	if c.OutputTokenLimit != nil {
+		out["output_token_limit"] = *c.OutputTokenLimit
+	}
+	if c.ThinkingSupported != nil {
+		out["thinking_supported"] = *c.ThinkingSupported
+	}
+	if c.DefaultTier != "" {
+		out["default_tier"] = c.DefaultTier
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func genAIModelItem(m accessPointListedModel) map[string]any {
+	item := map[string]any{
+		"name":                       "models/" + m.Entry.Name,
+		"displayName":                m.Entry.Name,
+		"supportedGenerationMethods": m.GenAIMethods,
+	}
+	if c := m.Capabilities; c != nil {
+		if c.InputTokenLimit != nil {
+			item["inputTokenLimit"] = *c.InputTokenLimit
+		}
+		if c.OutputTokenLimit != nil {
+			item["outputTokenLimit"] = *c.OutputTokenLimit
+		}
+		if c.ThinkingSupported != nil {
+			item["thinking"] = *c.ThinkingSupported
+		}
+		if c.DefaultTier != "" {
+			item["defaultTier"] = c.DefaultTier
+		}
+	}
+	return item
 }
 
 // AccessPointListModels serves GET /ap/{id}/v1/models in the OpenAI shape,
@@ -1241,10 +1345,11 @@ func (h *ConnectedHandler) AccessPointListModels(w http.ResponseWriter, r *http.
 	if r.Header.Get("anthropic-version") != "" {
 		protocol = WireAnthropic
 	}
-	tenant, ap, _, ok := h.accessPointGate(w, r, modelErrorWriter(protocol))
+	tenant, ap, call, ok := h.accessPointGate(w, r, modelErrorWriter(protocol))
 	if !ok {
 		return
 	}
+	r = r.WithContext(withAccessPointCall(r.Context(), call))
 	if !h.moduleEnabled("llmplex") {
 		refuseNative(w, protocol, http.StatusNotFound, "MODULE_DISABLED", "model endpoints are disabled")
 		return
@@ -1253,14 +1358,22 @@ func (h *ConnectedHandler) AccessPointListModels(w http.ResponseWriter, r *http.
 	data := make([]map[string]any, 0, len(listed))
 	for _, m := range listed {
 		if protocol == WireAnthropic {
-			data = append(data, map[string]any{"type": "model", "id": m.Entry.Name, "display_name": m.Entry.Name, "created_at": "1970-01-01T00:00:00Z", "protocols": m.Protocols})
+			item := map[string]any{"type": "model", "id": m.Entry.Name, "display_name": m.Entry.Name, "created_at": "1970-01-01T00:00:00Z", "protocols": m.Protocols}
+			if caps := modelCapabilitiesPayload(m.Capabilities); caps != nil {
+				item["capabilities"] = caps
+			}
+			data = append(data, item)
 			continue
 		}
 		owner := m.Publisher
 		if owner == "" {
 			owner = "aiplex"
 		}
-		data = append(data, map[string]any{"id": m.Entry.Name, "object": "model", "created": 0, "owned_by": owner, "protocols": m.Protocols})
+		item := map[string]any{"id": m.Entry.Name, "object": "model", "created": 0, "owned_by": owner, "protocols": m.Protocols}
+		if caps := modelCapabilitiesPayload(m.Capabilities); caps != nil {
+			item["capabilities"] = caps
+		}
+		data = append(data, item)
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	if protocol == WireAnthropic {
@@ -1277,10 +1390,11 @@ func (h *ConnectedHandler) AccessPointListModels(w http.ResponseWriter, r *http.
 // AccessPointListGenAIModels serves GET /ap/{id}/v1beta/models in the Google
 // GenAI shape, listing only models reachable through that protocol.
 func (h *ConnectedHandler) AccessPointListGenAIModels(w http.ResponseWriter, r *http.Request) {
-	tenant, ap, _, ok := h.accessPointGate(w, r, modelErrorWriter(WireGenAI))
+	tenant, ap, call, ok := h.accessPointGate(w, r, modelErrorWriter(WireGenAI))
 	if !ok {
 		return
 	}
+	r = r.WithContext(withAccessPointCall(r.Context(), call))
 	if !h.moduleEnabled("llmplex") {
 		refuseNative(w, WireGenAI, http.StatusNotFound, "MODULE_DISABLED", "model endpoints are disabled")
 		return
@@ -1289,7 +1403,7 @@ func (h *ConnectedHandler) AccessPointListGenAIModels(w http.ResponseWriter, r *
 	for _, m := range h.listedModels(r, tenant, ap) {
 		for _, p := range m.Protocols {
 			if p == WireGenAI {
-				models = append(models, map[string]any{"name": "models/" + m.Entry.Name, "displayName": m.Entry.Name, "supportedGenerationMethods": m.GenAIMethods})
+				models = append(models, genAIModelItem(m))
 			}
 		}
 	}

@@ -3,19 +3,16 @@ package quotaplex
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hash"
 	"math"
 	"math/big"
 	"reflect"
 	"slices"
 	"sort"
 	"strconv"
-	"sync"
 	"time"
 )
 
@@ -852,234 +849,26 @@ func loadBudget(tx Tx, limit BudgetLimit) (budgetRecord, error) {
 	return state, nil
 }
 
-type fpWriter struct {
-	h   hash.Hash
-	n   int
-	buf [1024]byte
-}
-
-var fpWriterPool = sync.Pool{
-	New: func() any { return &fpWriter{h: sha256.New()} },
-}
-
-func (w *fpWriter) flush() {
-	if w.n > 0 {
-		_, _ = w.h.Write(w.buf[:w.n])
-		w.n = 0
-	}
-}
-
-func (w *fpWriter) writeRaw(p []byte) {
-	if w.n+len(p) <= len(w.buf) {
-		copy(w.buf[w.n:], p)
-		w.n += len(p)
-		return
-	}
-	w.flush()
-	if len(p) <= len(w.buf) {
-		copy(w.buf[:], p)
-		w.n = len(p)
-		return
-	}
-	_, _ = w.h.Write(p)
-}
-
-func (w *fpWriter) writeByte(b byte) {
-	if w.n == len(w.buf) {
-		w.flush()
-	}
-	w.buf[w.n] = b
-	w.n++
-}
-
-func (w *fpWriter) writeUint64(v uint64) {
-	var b [8]byte
-	binary.LittleEndian.PutUint64(b[:], v)
-	w.writeRaw(b[:])
-}
-
-func (w *fpWriter) writeStr(s string) {
-	w.writeUint64(uint64(len(s)))
-	if len(s) == 0 {
-		return
-	}
-	if w.n+len(s) <= len(w.buf) {
-		copy(w.buf[w.n:], s)
-		w.n += len(s)
-		return
-	}
-	w.flush()
-	for len(s) > 0 {
-		chunk := min(len(s), len(w.buf))
-		copy(w.buf[:chunk], s[:chunk])
-		_, _ = w.h.Write(w.buf[:chunk])
-		s = s[chunk:]
-	}
-}
-
-func (w *fpWriter) writeBool(v bool) {
-	if v {
-		w.writeByte(1)
-		return
-	}
-	w.writeByte(0)
-}
-
-func (w *fpWriter) writeTime(t time.Time) {
-	if t.IsZero() {
-		w.writeByte(0)
-		return
-	}
-	w.writeByte(1)
-	var b [64]byte
-	out := t.AppendFormat(b[:0], time.RFC3339Nano)
-	w.writeUint64(uint64(len(out)))
-	w.writeRaw(out)
-}
-
-func (w *fpWriter) writeSubject(s Subject) {
-	w.writeStr(s.ID)
-	w.writeStr(s.Kind)
-	w.writeStr(s.Membership.Ref.ID)
-	w.writeStr(s.Membership.Ref.Version)
-	w.writeStr(s.Membership.TenantID)
-	w.writeStr(s.Membership.SubjectID)
-	w.writeTime(s.Membership.IssuedAt)
-	w.writeTime(s.Membership.ExpiresAt)
-	groups := canonicalGroupRefs(s.Membership.Groups)
-	w.writeUint64(uint64(len(groups)))
-	for _, g := range groups {
-		w.writeStr(g.Source)
-		w.writeStr(g.ID)
-	}
-}
-
-func (w *fpWriter) writePeriod(p Period) {
-	w.writeStr(p.Kind)
-	w.writeTime(p.Start)
-	w.writeTime(p.End)
-	w.writeTime(p.Anchor)
-	w.writeUint64(uint64(p.Duration))
-	w.writeUint64(uint64(p.Granularity))
-	w.writeStr(p.CalendarUnit)
-	w.writeStr(p.TimeZone)
-}
-
-func (w *fpWriter) writeTarget(t Target) {
-	w.writeStr(t.Plane)
-	w.writeStr(t.Provider)
-	w.writeStr(t.ResourceID)
-	w.writeStr(t.Operation)
-	w.writeStr(t.PoolID)
-	w.writeStr(t.BillingAccount)
-	w.writeStr(t.Region)
-	w.writeStr(t.ModelVersion)
-	w.writeStr(t.AccessPointID)
-	w.writeStr(t.CallerKind)
-	w.writeStr(t.ClientID)
-	w.writeStr(t.ConfigurationDigest)
-}
-
-func (w *fpWriter) writeBounds(bounds Vector) {
-	w.writeUint64(uint64(len(bounds)))
-	if len(bounds) == 0 {
-		return
-	}
-	var stackKeys [8]string
-	var keys []string
-	if len(bounds) <= len(stackKeys) {
-		keys = stackKeys[:0]
-	} else {
-		keys = make([]string, 0, len(bounds))
-	}
-	for k := range bounds {
-		keys = append(keys, k)
-	}
-	if len(keys) > 1 {
-		sort.Strings(keys)
-	}
-	for _, k := range keys {
-		w.writeStr(k)
-		w.writeUint64(uint64(bounds[k]))
-	}
-}
-
-func (w *fpWriter) writeBudgets(draws []BudgetDraw) {
-	w.writeUint64(uint64(len(draws)))
-	for _, d := range draws {
-		w.writeStr(d.ID)
-		w.writeStr(d.CounterID)
-		w.writeStr(d.ScopeKey)
-		w.writeStr(d.Partition)
-		w.writeStr(d.WindowID)
-		w.writeStr(d.Unit)
-		w.writeStr(d.Currency)
-		w.writeByte(d.Scale)
-		w.writeUint64(uint64(d.Limit))
-		w.writePeriod(d.Period)
-		w.writeStr(d.OnUnknownCost)
-		w.writeStr(d.MeteringBasis)
-		w.writeUint64(uint64(len(d.Thresholds)))
-		for _, th := range d.Thresholds {
-			w.writeUint64(uint64(th))
-		}
-	}
-}
-
 func demandFingerprint(demand Demand) (string, error) {
-	fw := fpWriterPool.Get().(*fpWriter)
-	fw.h.Reset()
-	fw.n = 0
-	fw.writeBool(demand.RequireModelVersion)
-	fw.writeStr(demand.Version)
-	fw.writeStr(demand.Context.Version)
-	fw.writeStr(demand.Context.TenantID)
-	// RequestID is correlation and may change across transport retries.
-	fw.writeStr(demand.Context.PrincipalID)
-	fw.writeStr(demand.Context.ActorID)
-	if demand.Context.MembershipSnapshotRef != nil {
-		fw.writeByte(1)
-		fw.writeStr(demand.Context.MembershipSnapshotRef.ID)
-		fw.writeStr(demand.Context.MembershipSnapshotRef.Version)
-	} else {
-		fw.writeByte(0)
+	// RequestID is correlation and may change across transport retries. Group
+	// membership is a set; ordering cannot create another accounting identity.
+	demand.Context.RequestID = ""
+	if len(demand.ParentAttemptIDs) > 1 && !slices.IsSorted(demand.ParentAttemptIDs) {
+		demand.ParentAttemptIDs = slices.Clone(demand.ParentAttemptIDs)
+		sort.Strings(demand.ParentAttemptIDs)
 	}
-	fw.writeStr(demand.Context.ApplicationID)
-	fw.writeStr(demand.Context.ResourceID)
-	fw.writeStr(demand.Context.Purpose)
-	fw.writeSubject(demand.Principal)
+	demand.Principal.Membership.Groups = canonicalGroupRefs(demand.Principal.Membership.Groups)
 	if demand.Actor != nil {
-		fw.writeByte(1)
-		fw.writeSubject(*demand.Actor)
-	} else {
-		fw.writeByte(0)
+		actor := *demand.Actor
+		actor.Membership.Groups = canonicalGroupRefs(actor.Membership.Groups)
+		demand.Actor = &actor
 	}
-	fw.writeStr(demand.LogicalOperationID)
-	fw.writeStr(demand.AttemptID)
-	parents := demand.ParentAttemptIDs
-	if len(parents) > 1 && !slices.IsSorted(parents) {
-		parents = slices.Clone(parents)
-		sort.Strings(parents)
+	raw, err := json.Marshal(demand)
+	if err != nil {
+		return "", err
 	}
-	fw.writeUint64(uint64(len(parents)))
-	for _, p := range parents {
-		fw.writeStr(p)
-	}
-	fw.writeStr(demand.PayloadDigest)
-	fw.writeTarget(demand.Target)
-	fw.writeStr(demand.FundingAccountID)
-	fw.writeBounds(demand.Bounds)
-	fw.writeBudgets(demand.Budgets)
-	fw.writeStr(demand.DiscountID)
-	fw.writeUint64(uint64(demand.DiscountNum))
-	fw.writeUint64(uint64(demand.DiscountDen))
-	fw.flush()
-	var sum [sha256.Size]byte
-	fw.h.Sum(sum[:0])
-	fpWriterPool.Put(fw)
-	var hexBuf [sha256.Size * 2]byte
-	hex.Encode(hexBuf[:], sum[:])
-	return string(hexBuf[:]), nil
+	digest := sha256.Sum256(raw)
+	return hex.EncodeToString(digest[:]), nil
 }
 
 func canonicalGroupRefs(groups []GroupRef) []GroupRef {

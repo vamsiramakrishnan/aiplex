@@ -2024,17 +2024,18 @@ type HookOutcome struct {
 
 // QuotaReservation is returned by EngineOptions.QuotaReserver.
 type QuotaReservation struct {
-	Allowed            bool
-	Code               string
-	Message            string
-	QuotaAttemptID     string
-	QuotaReservationID string
-	QuotaClaimFence    uint64
-	QuotaClaimToken    string
-	BudgetIDs          []string
-	CostBasisHint      string
-	RetryAfterSeconds  int64
-	UsageUnknownHint   bool
+	Allowed             bool
+	Code                string
+	Message             string
+	QuotaAttemptID      string
+	QuotaReservationID  string
+	QuotaClaimFence     uint64
+	QuotaClaimToken     string
+	BudgetIDs           []string
+	CostBasisHint       string
+	RetryAfterSeconds   int64  `json:"retry_after_seconds,omitempty"`
+	UsageUnknownHint    bool   `json:"usage_unknown_hint,omitempty"`
+	SelfServiceTopUpURL string `json:"self_service_top_up_url,omitempty"`
 }
 
 // EngineOptions wires policy, hook, quota, and ledger callbacks into Engine.
@@ -2316,7 +2317,7 @@ func (e *Engine) evaluateQuotaStep(ctx context.Context, id Identity, target Extr
 			AuditPolicyRules: append([]string(nil), res.AuditPolicyRules...),
 			HookDecision:     res.RequestHookDecision, BudgetIDs: append([]string(nil), qr.BudgetIDs...),
 			RetryAfterSeconds: qr.RetryAfterSeconds, ObservedModel: target.Model, ObservedProvider: target.Provider,
-			UsageUnknownHint: qr.UsageUnknownHint,
+			UsageUnknownHint: qr.UsageUnknownHint, SelfServiceTopUpURL: qr.SelfServiceTopUpURL,
 		}}
 	}
 	return nil

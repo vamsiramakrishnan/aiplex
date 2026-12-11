@@ -140,6 +140,12 @@ func mountAPIv1Routes(r chi.Router, cfg *config.Config, h serverHandlers, mods s
 		h.tenantsH.Mount(r)
 		h.auditH.Mount(r)
 		h.elevationH.Mount(r)
+		if h.meH != nil {
+			h.meH.Mount(r)
+		}
+		if h.topUpH != nil {
+			h.topUpH.Mount(r)
+		}
 		h.memplexH.MountControlPlane(r)
 		h.attestationH.Mount(r)
 		h.alertsH.Mount(r)
