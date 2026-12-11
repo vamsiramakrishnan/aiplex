@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-11
+
 ### Added
 
 - **Budget metering basis & bulk adjustments (`pkg/budgets`, `pkg/quotaplex`, `internal/api`)**: Added `metering_basis` (`"net"` default when active contract discounts apply vs `"gross"` pre-discount list price, failing closed on unknown prices unless `on_unknown_cost: "allow_and_flag"`) for `cost` budgets, and idempotent bulk adjustments (`POST /api/v1/budgets/{id}/adjustments:bulk`) supporting `dry_run`, up to 20,000 items (`16 MiB` request limit), SHA-256 request-conflict checks, targeted `AdjustmentCache` invalidation, and persisted run summaries capped at 2,000 rows (`512 KiB`) with `results_truncated` metadata on large replays.
@@ -427,7 +429,8 @@ An existing deployment needs steps before the Helm upgrade: the secret, Firestor
 - The API reference states the role each route needs and the code it returns, corrected from a running API: 43 read routes were documented as open to any verified identity and are operator-only, and the 403 code is `ROLE_REQUIRED`. `tools/apidoc-authz-check.py` repeats the check.
 - `docs/naming.md` defines the vocabulary (plex, caller, surface, wire, connection) and `docs/project-status.md` holds the inventory of what is implemented and validated; the README carries the summary.
 
-[Unreleased]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.3.0...v0.3.1
