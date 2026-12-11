@@ -109,3 +109,20 @@ Release versions are kept in lockstep across component manifests and verified by
 | `CHANGELOG.md` | `## [X.Y.Z] - YYYY-MM-DD` | Dated heading required before tagging |
 
 The Go binaries (`cmd/aiplex-cli` and `cmd/aiplex-api`) receive their version from the Git tag via GoReleaser `-ldflags` during the release workflow, so they do not store a separate hardcoded version file.
+
+Maintainers can also run **Cut release** from the Actions tab on `main`.
+Enter the new tag and the full commit SHA after CI passes on that commit.
+The workflow checks the manifest versions and changelog, creates an annotated
+tag without overwriting existing tags, and starts **Release** at that tag.
+If dispatch fails after the push, run **Release** on the existing tag.
+Wait for the installer smoke test and attestations to pass before publishing
+the draft. Publishing triggers the usual Homebrew update.
+
+To run an individual nightly fuzz target locally, for example:
+
+```sh
+go test -run='^$' -fuzz='^FuzzSettlementReplay$' -fuzztime=60s ./pkg/quotaplex
+```
+
+Keep any minimized reproducer as a regression test. The ordinary Go suite
+runs the complete seed corpus. The nightly jobs spend their time on mutations.

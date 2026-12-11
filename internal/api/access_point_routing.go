@@ -264,6 +264,12 @@ func (a *routeAttempt) classify(status int) {
 	}
 }
 
+func (a *routeAttempt) canRetry(outcome string) bool {
+	x := a.route
+	return a.number < x.policy.MaxAttempts && x.policy.Retries(outcome) &&
+		(!x.stateful || outcome == routing.OutcomeConnectError)
+}
+
 // continuable reports whether the classified attempt may be followed by
 // another one (a retry here or a fallback), in which case its response is
 // held back rather than delivered.
@@ -277,7 +283,7 @@ func (a *routeAttempt) continuable() bool {
 		x.stateful = true
 	}
 	a.mu.Unlock()
-	if x.policy.Retries(outcome) && a.number < x.policy.MaxAttempts && (!x.stateful || outcome == routing.OutcomeConnectError) {
+	if a.canRetry(outcome) {
 		return true
 	}
 	if !x.policy.FallsOver(outcome) {
@@ -613,12 +619,17 @@ func (h *ConnectedHandler) serveRoutedModel(w http.ResponseWriter, r *http.Reque
 	}
 	var final, held *routeAttempt
 	var heldWriter *routeWriter
-	asked := false
+	var lastDispatch, fallbackReason string
 backends:
 	for _, choice := range order {
 		backend := x.backends[choice.Index]
-		if x.stateful && asked {
+		// A breaker opening or another skip during a same-backend retry
+		// cannot grant fallback that the last dispatch did not allow.
+		if lastDispatch != "" && (x.stateful || !x.policy.FallsOver(lastDispatch)) {
 			break
+		}
+		if fallbackReason != "" {
+			telemetry.Metrics().RecordRoutingFallback(ctx, fallbackReason)
 		}
 		key := routing.BreakerKey(tenant, ap.ID, entry.Name, backend)
 		for number := 1; number <= x.policy.MaxAttempts; number++ {
@@ -629,7 +640,7 @@ backends:
 			admission := breakers.Allow(key, x.policy)
 			if !admission.Allowed {
 				x.addAttempt(usageledger.Attempt{SurfaceRef: backend.SurfaceRef, NativeModel: backend.NativeModel, Outcome: routing.OutcomeBreakerOpen, BreakerState: admission.State, Reason: choice.Reason})
-				telemetry.Metrics().RecordRoutingFallback(ctx, routing.OutcomeBreakerOpen)
+				fallbackReason = routing.OutcomeBreakerOpen
 				continue backends
 			}
 			attempt, rw, failure := h.runRouteAttempt(w, r, x, call, backend, choice.Reason, number, admission)
@@ -641,9 +652,10 @@ backends:
 					h.routeLedgerWithoutAttempt(w, r, x, failure.status)
 					return
 				}
+				fallbackReason = routing.OutcomeBackendMissing
 				continue backends
 			}
-			outcome, hint := x.recordAttemptOutcome(r, call, breakers, key, attempt, &asked)
+			outcome, hint := x.recordAttemptOutcome(r, call, breakers, key, attempt, &lastDispatch)
 			if rw.committed {
 				final = attempt
 				break backends
@@ -651,7 +663,7 @@ backends:
 			if held == nil || (outcome != routing.OutcomeNotGranted && outcome != routing.OutcomeBodyMismatch) {
 				held, heldWriter = attempt, rw
 			}
-			if x.policy.Retries(outcome) && number < x.policy.MaxAttempts && (!x.stateful || outcome == routing.OutcomeConnectError) {
+			if attempt.canRetry(outcome) {
 				if waitRouteRetry(ctx, x, outcome, number, hint) {
 					continue
 				}
@@ -660,7 +672,7 @@ backends:
 				}
 			}
 			if x.policy.FallsOver(outcome) {
-				telemetry.Metrics().RecordRoutingFallback(ctx, outcome)
+				fallbackReason = outcome
 				continue backends
 			}
 			break backends
@@ -705,8 +717,13 @@ func (x *routeExchange) prepareBackendOrder(ctx context.Context) []routing.Choic
 	}
 	if x.stateful {
 		if owner, ok := x.owningBackend(ctx); ok {
-			// A follow-up goes only to the backend that holds its state.
-			order = []routing.Choice{{Index: owner, Reason: "state_owner"}}
+			// Ownership narrows eligible choices. It cannot reinstate a
+			// backend that require_price excluded or substitute another.
+			if slices.ContainsFunc(order, func(c routing.Choice) bool { return c.Index == owner }) {
+				order = []routing.Choice{{Index: owner, Reason: "state_owner"}}
+			} else {
+				order = nil
+			}
 		}
 	}
 	for _, c := range excluded {
@@ -797,12 +814,12 @@ func (h *ConnectedHandler) runRouteAttempt(
 	return attempt, rw, nil
 }
 
-func (x *routeExchange) recordAttemptOutcome(r *http.Request, call *accessPointCall, breakers *routing.Breakers, key string, attempt *routeAttempt, asked *bool) (string, *time.Duration) {
+func (x *routeExchange) recordAttemptOutcome(r *http.Request, call *accessPointCall, breakers *routing.Breakers, key string, attempt *routeAttempt, lastDispatch *string) (string, *time.Duration) {
 	attempt.mu.Lock()
 	outcome, upstream, hint, dispatched := attempt.outcome, attempt.upstream, attempt.retryAfter, attempt.dispatched
 	attempt.mu.Unlock()
 	if dispatched {
-		*asked = true
+		*lastDispatch = outcome
 	}
 	switch outcome {
 	case routing.OutcomeNotGranted:
@@ -993,6 +1010,9 @@ func (x *routeExchange) finalize(final *routeAttempt) {
 	// span is the exchange's "aiplex.route" span, the parent of every
 	// attempt's CLIENT span.
 	record.StartedAt = x.started.UTC()
+	// A held response can be replayed after a wait and skipped retries.
+	// Its original attempt ended before the caller saw the response.
+	record.FinishedAt = time.Now().UTC()
 	if record.FinishedAt.Before(record.StartedAt) {
 		record.FinishedAt = record.StartedAt
 	}

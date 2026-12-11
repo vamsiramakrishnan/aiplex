@@ -112,6 +112,12 @@ func applyGeminiBatchObject(object map[string]json.RawMessage, record *BatchReco
 		return
 	}
 	record.Ended = true
+	// Never pair a new count with a stale set of inline responses.
+	if record.Settled {
+		return
+	}
+	delete(record.Parts, extendedResultsPartResults)
+	record.Expected = -1
 	var stats map[string]json.RawMessage
 	if json.Unmarshal(object["batchStats"], &stats) == nil {
 		// int64 fields are JSON strings in proto3 JSON; accept both forms.
@@ -148,6 +154,12 @@ func applyGeminiBatchObject(object map[string]json.RawMessage, record *BatchReco
 			}
 			lines = append(lines, batchLine{id: id, succeeded: true, counters: counters, model: model})
 		case item.Error != nil && item.Response == nil:
+			var failure struct {
+				Code int32 `json:"code"`
+			}
+			if json.Unmarshal(item.Error, &failure) != nil || failure.Code <= 0 {
+				return
+			}
 			lines = append(lines, batchLine{id: id})
 		default:
 			return

@@ -28,7 +28,7 @@ Default traffic does not acquire quotas by registering the library. See the
 | Weighted selection | Bounded DRR primitive plus opt-in atomic queue/admission/capacity scheduler with protected partitions, deadline/cancellation and retained replay history |
 | Storage | Snapshot-isolated memory reference backend, native Firestore transactions, and SQL adapters for PostgreSQL and SQLite |
 
-Rolling windows discretize consumption into at most 32 aligned sub-buckets (`duration >= 1m`). They do not implement an exact trailing window over individual event timestamps: settled consumption expires at bucket boundaries, up to one bucket earlier than its exact trailing duration. Active holds and retained unknown exposure do not expire merely because a bucket ends. When several budgets are exhausted, `Admit` reports the longest `RetryAfter` needed for all of them to recover. Calendar configurations with unsupported anchors (`day_of_month > 28`) or ambiguous/nonexistent DST boundaries are rejected rather than approximated.
+Rolling windows discretize consumption into at most 32 aligned sub-buckets (`duration >= 1m`). They do not implement an exact trailing window over individual event timestamps: settled consumption expires at bucket boundaries, up to one bucket earlier than its exact trailing duration. Active holds and retained unknown exposure do not expire merely because a bucket ends. When several budgets are exhausted, `Admit` reports the longest `RetryAfter` needed for all of them to recover. For simultaneous rate limits, the retry delay covers the slowest refill. A request larger than any matching burst gets no retry estimate because waiting cannot make it fit. Calendar configurations with unsupported anchors (`day_of_month > 28`) or ambiguous/nonexistent DST boundaries are rejected rather than approximated.
 An admitted token rate controls accepted demand; it is not a provider decoding
 rate, minimum throughput commitment or latency guarantee. Concurrency holds are
 not automatically reclaimed because a process, request deadline or lease expires.
@@ -141,12 +141,20 @@ controls require explicit prices for billable inputs, including zero prices.
 `SettleTerminal` requires every bounded raw meter, including explicit known zeros.
 `Outcome.Successful=false` grants no refund; `Complete` requires terminal evidence.
 
+The admission transaction selects the price book discount in effect when it
+reads the decision state. If contention crosses the start or expiry of a
+discount, QuotaPlex recomputes the hold. Settlement keeps the admitted rate.
+The in-memory store returns independent copies of discount terms and amounts.
+
 Before known dispatch, `Abort` can release unused spending and concurrency holds.
 After a dispatch claim, uncertain work uses `MarkUnknown`. Durable recovery uses
 `GetAttempt`, stored dispatch/provider IDs and a trusted terminal producer. Actual
 overruns are retained as consumed debt and flagged `settled_overrun`; they are not
-discarded to preserve a limit. Unpriced/overflowing terminal usage fails its
-acknowledgement and leaves outstanding exposure for retry or reconciliation.
+discarded to preserve a limit. A missing required price or a charge that exceeds the integer
+range leaves the hold in place for retry or reconciliation. A trusted producer
+can instead mark a known no-charge outcome, such as a cache hit, with
+`Settlement.Unpriced`. The attempt retains that flag alongside its raw counts
+so the usage ledger can distinguish it from a provider charge of zero.
 
 Nested managed calls can share an active parent's concurrency permit without
 reserving another slot. The child plan pins `owner_attempt_id` to the original
@@ -165,7 +173,16 @@ remain compatible.
 
 `EnqueueTerminal` separately acknowledges durable terminal evidence and returns a
 `UsageAcknowledgement`. `ProcessTerminal` settles it idempotently; pending evidence
-retains its exposure. `NewRecovery` supplies bounded outbox, attempt and loan
+retains its exposure. Acceptance reserves the tenant's event ID and pins
+the attempt to those facts. A direct settlement cannot take a queued event
+from another attempt or replace pending facts. A reviewed reconciliation can
+resolve them. Retries must preserve the pricing flag even when the numeric
+charge is zero. If an older worker committed a no-charge result before
+acknowledging it, recovery can restore the flag from matching outbox evidence.
+Legacy direct settlements without that evidence cannot prove the flag and
+reject a retry that sets it.
+
+`NewRecovery` supplies bounded outbox, attempt and loan
 passes. A configured `TrustedRecoveryResolver` can read an already submitted
 native resource; it must never replay provider writes. The managed host uses the
 outbox before releasing terminal data and starts these passes with no native

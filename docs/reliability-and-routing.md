@@ -81,6 +81,12 @@ model "gpt" backend 2 (emb/m) serves openai-embeddings, but backend 1 (a/m) serv
 | `affinity.max_prefix_bytes` | 4096 | Byte cap over canonical prompt-bearing JSON keys (`system`, `systemInstruction`, `instructions`, `tools`, `messages`, `contents`, `input`, `prompt`, etc.) up to `65536`. Zero prompt bytes are retained in memory or logs. |
 | `deadline_ms` | 30000 | From the start of the exchange, the time within which a retry or fallback may still start (at most 10 minutes). Further bounded by the caller's own context. It never cuts an attempt that is already running; that attempt is bounded by the gateway's stream duration as before. |
 
+An omitted `on` list selects the defaults. Set `retry.on: []` to disable
+same-backend retries or `fallback.on: []` to clear the fallback classes.
+The explicit `on_rate_limited` and `on_quota_denied` settings still apply.
+AIPlex preserves empty lists when saving the access point. If an older client
+dropped an empty list, reapply it after upgrading.
+
 ### Prefix-hash affinity (`routing.affinity`)
 
 Setting `routing.affinity.mode: "prefix_hash"` steers repeated requests that share the same prompt prefix (for example, large system prompts, tool catalogs, or conversation history prefixes) toward the same healthy backend to maximize upstream prompt-cache reuse:
@@ -158,7 +164,9 @@ honoured, never shortened: the retry waits at least the hint (or the backoff,
 if longer). A hint above `retry.max_retry_after_ms`, or a wait that would not
 leave the retry inside the deadline, means "do not retry here": AIPlex moves to
 the next backend at once, or ends the exchange. The hint is recorded on the
-attempt (`retry_after_ms`).
+attempt (`retry_after_ms`). AIPlex caps the recorded hint at 24 hours,
+including numeric overflow. A value above that ceiling always rules out a
+same-backend retry.
 
 ### Idempotency and double billing
 
@@ -206,6 +214,11 @@ through as a probe (`half_open`); success closes the breaker, failure reopens
 it. An outcome that is not the backend's fault (a refusal by AIPlex, a client
 error, a skip) does not count either way.
 
+A breaker that opens between attempts can stop a retry. The last dispatched
+outcome still determines whether the request may move to another backend.
+For example, with `retry: {}`, `fallback.disabled: true` and a failure threshold
+of one, a 503 opens the breaker and AIPlex returns that 503 to the caller.
+
 **Breakers are in memory, per API process.** Replicas do not share them, and a
 restart closes every breaker. When every backend is skipped, the caller gets 503
 `NO_BACKEND_AVAILABLE` (in the caller's protocol, with `Retry-After: 1`).
@@ -223,8 +236,11 @@ plus `output_weight` million output tokens under the tenant's
 priority order. A backend whose price is unknown is **never assumed cheap**: it
 is tried after every priced backend, or excluded with `require_price: true`
 (recorded as `backend_unavailable` with reason `excluded_price_unknown`).
-Prices in another currency than the cheapest priced backend's are not compared
-and are ordered with the unknown ones. Breakers still apply. Each attempt
+The first priced backend in priority order sets the comparison currency.
+Prices in other currencies follow the same rules as unknown prices.
+When a follow-up names provider-held state, `require_price: true` still applies.
+If the owner is excluded, AIPlex returns 503 `NO_BACKEND_AVAILABLE` without
+contacting any backend. Breakers still apply. Each attempt
 records why its backend was in the order (`reason`: `priority`,
 `weighted_pick`, `weighted_fallback`, `lowest_cost`, `price_unknown`,
 `price_other_currency`, `state_owner`).
@@ -394,7 +410,8 @@ that backend's. It adds:
 | `cache` | `{status, reason, scope}` when the model has a cache. |
 | `cached_response_usage` | On a hit, the original usage (not provider usage of this exchange). |
 
-`started_at` and `latency_ms` cover the whole exchange, waits included. **Usage
+`started_at`, `finished_at` and `latency_ms` cover the whole exchange, including
+the wait before AIPlex delivers a held error if a retry cannot run. **Usage
 of failed attempts that the provider billed is unknowable**: a provider that ran
 a request and then answered 503, or was cut off, reports no usage to AIPlex, so
 it is in no record. The record shows such attempts as failures; it cannot say

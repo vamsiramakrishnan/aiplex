@@ -72,20 +72,34 @@ downloads directly from the provider are not read.
   `GET /v1/files/{id}/content`. Error lines are provider evidence that an item failed or
   expired. Those items are released and never charged. The batch object's `usage` object is
   a cross-check only. It is compared with the per-line sum and is never added to it. A
-  disagreement leaves the batch unsettled and flags the record with `cross_check_mismatch`.
+  disagreement or unreadable usage leaves the batch open and sets `cross_check_mismatch`.
+  A failure needs a 4xx or 5xx response, or an error code without a response. A missing
+  outcome or a row with both an error and a response leaves the entire file uncounted.
 - **Anthropic.** The gateway reads `GET /v1/messages/batches/{id}/results`. The batch object
-  is not a usage source.
+  is not a usage source. If the ended batch reports counts that disagree with the inline
+  request count at creation, AIPlex keeps the hold until a refresh agrees. Repeated status
+  reads cannot replace the creation count.
 - **Gemini Developer API.** The gateway reads the inline responses in the terminal batch
   object. A batch whose output is a `responsesFile` is never settled from it, because the
-  per-line wrapper is not confirmed. Such a batch keeps its exposure.
+  per-line wrapper is not confirmed. Such a batch keeps its exposure. An inline failure
+  requires a positive status code. A null or empty error cannot release an item.
 
-A results body counts only when it ends cleanly and every line parses. A cut or malformed
-body changes nothing.
+A results body counts only when it ends cleanly and every line parses. Conflicting token
+counts, invalid cache-write details and cache-write buckets that disagree with the reported
+total prevent settlement. A missing optional counter stays unknown.
 
 A batch is complete when the parsed items account for every item the provider reported, with
 no duplicate `custom_id`. The item count comes from the provider: the inline create count for
 Anthropic, `request_counts.total` of a terminal batch for OpenAI, and `batchStats.requestCount`
 for Gemini.
+
+For OpenAI jobs with two files, AIPlex checks IDs across both downloads in either order.
+It keeps a 12-byte SHA-256 prefix per ID, scoped to the batch, and removes those
+fingerprints on settlement. A duplicate or a hash collision keeps the batch open.
+If the provider replaces a file, download the replacement to supply fresh evidence.
+**After upgrading from v0.6.1 or earlier**, re-fetch both files for any open two-file
+batch. Older records lack the fingerprints needed to check for duplicates. Settled
+batches need no action.
 
 Usage is the per-counter sum over succeeded items only. Errored, cancelled and expired items
 contribute nothing, because the results say so. An item with no line is never assumed to be

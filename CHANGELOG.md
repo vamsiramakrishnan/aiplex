@@ -4,6 +4,20 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.6.2] - 2026-12-12
+
+### Fixed
+
+- Routing preserves explicit empty retry and fallback lists. A breaker opening during a retry cannot authorize a disallowed fallback, and a stateful request cannot select an owner excluded by the price policy.
+- QuotaPlex checks queued settlement evidence on replay, isolates discount snapshots, rejects overflowing charges and reports the longest wait across applicable rate limits.
+- Batch settlement requires distinct results across output and error files, with explicit failure evidence. Provider accounting checks conflicting cache counters, duration precision and arithmetic overflow.
+  For an unsettled OpenAI batch with both an output file and an error file recorded before this upgrade, retrieve both files again so AIPlex can verify that no item occurs twice.
+
+### Testing and releases
+
+- Added nightly fuzz checks for settlement replay, pricing arithmetic, batch metering, transcription duration and routing policy round trips.
+- Added a manual GitHub Actions path to create a version tag on a tested main commit and run the existing draft release process.
+
 ## [0.6.1] - 2026-12-11
 
 ### Added
@@ -444,7 +458,8 @@ An existing deployment needs steps before the Helm upgrade: the secret, Firestor
 - The API reference states the role each route needs and the code it returns, corrected from a running API: 43 read routes were documented as open to any verified identity and are operator-only, and the 403 code is `ROLE_REQUIRED`. `tools/apidoc-authz-check.py` repeats the check.
 - `docs/naming.md` defines the vocabulary (plex, caller, surface, wire, connection) and `docs/project-status.md` holds the inventory of what is implemented and validated; the README carries the summary.
 
-[Unreleased]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.6.2...HEAD
+[0.6.2]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.4.0...v0.5.0

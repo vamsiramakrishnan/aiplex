@@ -1,0 +1,60 @@
+name: Cut release
+
+# Manual alternative to pushing a tag from a maintainer's workstation.
+# GITHUB_TOKEN tag pushes do not trigger other push workflows. Dispatch the
+# normal release workflow at the new tag so provenance is bound to that ref.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'New release tag (vX.Y.Z)'
+        type: string
+        required: true
+      commit:
+        description: 'Full tested commit SHA on main'
+        type: string
+        required: true
+
+permissions: {}
+
+jobs:
+  tag:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      actions: write
+    env:
+      TAG: ${{ inputs.tag }}
+      COMMIT: ${{ inputs.commit }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Verify commit, version, and main CI
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$COMMIT" = "$GITHUB_SHA"
+          test "$COMMIT" = "$(git rev-parse HEAD)"
+          GITHUB_REF="refs/tags/$TAG" GITHUB_REF_TYPE=tag GITHUB_REF_NAME="$TAG" \
+            go test -count=1 ./tools/versionlockstep
+          result=$(gh run list --workflow ci.yml --branch main --event push --commit "$COMMIT" \
+            --limit 1 --json conclusion --jq '.[0].conclusion')
+          test "$result" = success || { echo "CI for $COMMIT must pass first"; exit 1; }
+      - name: Create the annotated tag and build the draft
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            tag -a "$TAG" "$COMMIT" -m "$TAG"
+          git push origin "refs/tags/$TAG"
+          gh workflow run release.yml --ref "$TAG" -f rehearsal=false

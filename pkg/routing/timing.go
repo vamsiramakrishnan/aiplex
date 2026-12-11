@@ -46,30 +46,17 @@ func RetryAfter(h http.Header, now time.Time) (d time.Duration, ok bool, capped 
 	if h == nil {
 		return 0, false, false
 	}
-	const (
-		maxHintSeconds = float64(MaxRetryAfterHint / time.Second)
-		maxHintMillis  = float64(MaxRetryAfterHint / time.Millisecond)
-	)
 	if v := strings.TrimSpace(h.Get("Retry-After-Ms")); v != "" {
-		if ms, err := strconv.ParseFloat(v, 64); err == nil && !math.IsNaN(ms) && ms >= 0 {
-			if math.IsInf(ms, 1) || ms > maxHintMillis {
-				return MaxRetryAfterHint, true, true
-			}
-			return time.Duration(math.Ceil(ms * float64(time.Millisecond))), true, false
+		if d, ok, capped := numericRetryAfter(v, time.Millisecond); ok {
+			return d, true, capped
 		}
 	}
 	v := strings.TrimSpace(h.Get("Retry-After"))
 	if v == "" {
 		return 0, false, false
 	}
-	if s, err := strconv.ParseFloat(v, 64); err == nil {
-		if math.IsNaN(s) || s < 0 {
-			return 0, false, false
-		}
-		if math.IsInf(s, 1) || s > maxHintSeconds {
-			return MaxRetryAfterHint, true, true
-		}
-		return time.Duration(math.Ceil(s * float64(time.Second))), true, false
+	if d, ok, capped := numericRetryAfter(v, time.Second); ok {
+		return d, true, capped
 	}
 	if t, err := http.ParseTime(v); err == nil {
 		d := t.Sub(now)
@@ -82,6 +69,22 @@ func RetryAfter(h http.Header, now time.Time) (d time.Duration, ok bool, capped 
 		return d, true, false
 	}
 	return 0, false, false
+}
+
+func numericRetryAfter(v string, unit time.Duration) (time.Duration, bool, bool) {
+	n, err := strconv.ParseFloat(v, 64)
+	// ParseFloat returns +Inf AND ErrRange for a positive overflow.
+	// Treat it as a long hint, never as permission to retry immediately.
+	if math.IsInf(n, 1) {
+		return MaxRetryAfterHint, true, true
+	}
+	if err != nil || math.IsNaN(n) || n < 0 {
+		return 0, false, false
+	}
+	if n > float64(MaxRetryAfterHint/unit) {
+		return MaxRetryAfterHint, true, true
+	}
+	return time.Duration(math.Ceil(n * float64(unit))), true, false
 }
 
 // Wait decides the wait before retrying on the same backend. It honours the

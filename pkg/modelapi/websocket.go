@@ -731,7 +731,7 @@ func transcriptionUsage(raw json.RawMessage) (map[string]int64, bool) {
 		InputTokens  json.RawMessage `json:"input_tokens"`
 		OutputTokens json.RawMessage `json:"output_tokens"`
 		TotalTokens  json.RawMessage `json:"total_tokens"`
-		Seconds      *float64        `json:"seconds"`
+		Seconds      json.RawMessage `json:"seconds"`
 	}
 	if raw == nil || json.Unmarshal(raw, &usage) != nil {
 		return nil, false
@@ -749,11 +749,11 @@ func transcriptionUsage(raw json.RawMessage) (map[string]int64, bool) {
 		}
 		return counters, false
 	case "duration":
-		if usage.Seconds == nil || math.IsNaN(*usage.Seconds) || math.IsInf(*usage.Seconds, 0) || *usage.Seconds < 0 || *usage.Seconds > 1<<40 {
+		ms, err := secondsToMilliseconds(usage.Seconds)
+		if err != nil {
 			return nil, false
 		}
-		// Milliseconds, rounded up: never under-reports the billed duration.
-		return map[string]int64{"transcription_audio_milliseconds": int64(math.Ceil(*usage.Seconds * 1000))}, true
+		return map[string]int64{"transcription_audio_milliseconds": ms}, true
 	}
 	return nil, false
 }

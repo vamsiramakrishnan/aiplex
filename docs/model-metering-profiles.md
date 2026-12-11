@@ -106,6 +106,8 @@ Realtime settles on disjoint modality meters (`openai-realtime`):
 `input_token_details` text/audio/image minus `cached_tokens_details`, and
 `output_token_details` text/audio; every breakdown must add up to the reported
 totals. Input-transcription usage (billed to the ASR model) stays advisory.
+Realtime and HTTP transcription convert decimal seconds to milliseconds exactly,
+rounding up once. A duration of `2.007` seconds reports 2,007 ms.
 
 **Token metering, Gemini Live** (renewable allowance). Live `usageMetadata`
 messages are session-cumulative snapshots whose composition Google does not
@@ -279,6 +281,9 @@ The current supported payloads are intentionally explicit:
 - Embeddings (`embedding-input`) require inline text input (OpenAI `input`
   string or up to 2048 strings; Gemini text `content` parts; Vertex predict
   `instances[].content` strings); the attested input ceiling is the only bound.
+  Vertex predict must return an exact, nonnegative whole JSON number in each
+  `embeddings.statistics.token_count`. A fractional or quoted count, or a sum
+  above 2^53, leaves input usage unknown.
   The existing Messages client facade can translate to the corresponding native
   Vertex Anthropic operation; it uses the same quota admission and accounting.
 - Interactions requires a direct model, one inline string input, a bounded
@@ -354,6 +359,8 @@ input = input + `cache_read_input_tokens` + `cache_creation_input_tokens`;
 the scalar); Bedrock Converse `inputTokens` is "only the non-cached input
 tokens" and `cacheDetails[{inputTokens, ttl: 5m|1h}]` breaks down the writes
 (AWS prompt-caching guide). A breakdown that contradicts its scalar is refused.
+AIPlex rejects cache-write sums above 2^53 and drops oversized Gemini modality
+splits, retaining the independently reported token counts.
 A reported zero writes all TTL buckets as zero; positive writes without a
 breakdown leave the buckets unknown, so a per-TTL binding fails closed. A
 binding with no cache-write meter refuses positive writes at settlement

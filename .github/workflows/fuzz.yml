@@ -40,6 +40,16 @@ jobs:
             target: FuzzRetryAfter
           - package: ./pkg/usageledger
             target: FuzzParseSince
+          - package: ./pkg/quotaplex
+            target: FuzzSettlementReplay
+          - package: ./pkg/quotaplex
+            target: FuzzQuotaPriceParity
+          - package: ./pkg/modelapi
+            target: FuzzBatchUsageParity
+          - package: ./pkg/modelapi
+            target: FuzzTranscriptionMilliseconds
+          - package: ./pkg/routing
+            target: FuzzRoutingPolicyRoundTrip
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
@@ -47,7 +57,11 @@ jobs:
           go-version-file: go.mod
           cache: true
       - name: Run fuzz target
-        run: go test -fuzz=^${{ matrix.target }}$ -fuzztime=${{ inputs.fuzztime || '60s' }} ${{ matrix.package }}
+        env:
+          FUZZ_TIME: ${{ inputs.fuzztime || '60s' }}
+          TARGET: ${{ matrix.target }}
+          PACKAGE: ${{ matrix.package }}
+        run: go test -run='^$' -fuzz="^${TARGET}$" -fuzztime="$FUZZ_TIME" "$PACKAGE"
       - name: Upload failing fuzz corpus
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

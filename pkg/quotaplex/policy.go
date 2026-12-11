@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -44,6 +45,7 @@ type CompiledPolicy struct {
 	concLineages        []string
 	hasMoneyRule        bool
 	hasPopulationBudget bool
+	discountBoundaries  []time.Time
 	moneyIdentity       map[currencyScaleKey]string
 }
 
@@ -514,6 +516,15 @@ func finalizeCompiledPolicy(compiled *CompiledPolicy) (*CompiledPolicy, error) {
 
 func (c *CompiledPolicy) buildIndexes() {
 	c.policyRecordKey = quotaHash(c.policy.ID, c.policy.Revision)
+	for _, book := range c.policy.PriceBooks {
+		for _, d := range book.Discounts {
+			c.discountBoundaries = append(c.discountBoundaries, d.EffectiveFrom)
+			if d.EffectiveUntil != nil {
+				c.discountBoundaries = append(c.discountBoundaries, *d.EffectiveUntil)
+			}
+		}
+	}
+	slices.SortFunc(c.discountBoundaries, time.Time.Compare)
 	c.budgetLineages = make([]string, len(c.policy.Budgets))
 	for i, rule := range c.policy.Budgets {
 		c.budgetLineages[i] = policyLineage(c.policy.ID, "budget", rule.ID)
@@ -926,6 +937,11 @@ func (c *CompiledPolicy) resolvePriceBook(demand Demand, payerID string, plan *P
 	}
 	netMoney, grossMoney, err := priceUsageGrossAndNet(demand.Bounds, selected.Prices, c.policy.Meters, plan.DiscountNum, plan.DiscountDen)
 	if err != nil {
+		// A known price larger than the ledger can represent must never use
+		// the opt-in exception for missing prices.
+		if errors.Is(err, ErrQuantityOverflow) {
+			return nil, nil, policyDenied(ReasonQuantityOverflow, err.Error())
+		}
 		tolerant, firstDeny := drawsPriceTolerance(demand.Budgets)
 		if len(moneyMeters) > 0 || !(tolerant || firstDeny != "") {
 			return nil, nil, policyDenied(ReasonUnpricedMeter, err.Error())
@@ -1116,6 +1132,19 @@ func (c *CompiledPolicy) preResolveValidAt(demand Demand, plan Plan, resolveErr 
 	}
 	if resolveErr != nil || c.hasPopulationBudget {
 		return false
+	}
+	// A transaction retry can cross a discount start or expiry even if the
+	// budget window and policy head remain unchanged. Reprice only when a
+	// boundary separates the two samples, including a backwards clock step.
+	if bounds := c.discountBoundaries; len(bounds) > 0 && demand.DiscountDen == 0 {
+		lo, hi := resolveNow, txNow
+		if hi.Before(lo) {
+			lo, hi = hi, lo
+		}
+		i := sort.Search(len(bounds), func(i int) bool { return bounds[i].After(lo) })
+		if i < len(bounds) && !hi.Before(bounds[i]) {
+			return false
+		}
 	}
 	if err := c.checkResolveFreshness(demand, txNow); err != nil {
 		return false

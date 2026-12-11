@@ -532,7 +532,10 @@ func admitBudgets(tx Tx, plan Plan, now time.Time) (map[string]budgetRecord, []b
 			}
 		}
 		if limit.UnknownCost {
-			state.UnknownCost++
+			state.UnknownCost, err = checkedAdd(state.UnknownCost, 1)
+			if err != nil {
+				return nil, nil, "", "", 0, err
+			}
 			state.Limit = limit.Limit
 			state.LimitPolicy = plan.Policy
 			budgets[limit.Key] = state
@@ -574,15 +577,24 @@ func admitRates(tx Tx, plan Plan, now time.Time) (map[string]rateRecord, time.Du
 		return nil, 0, true, nil
 	}
 	rates := make(map[string]rateRecord, len(plan.Rates))
+	var longest time.Duration
 	for _, limit := range plan.Rates {
 		state, retry, allowed, err := nextRate(tx, limit, now)
 		if err != nil {
 			return nil, 0, false, err
 		}
 		if !allowed {
-			return nil, retry, false, nil
+			if retry == 0 {
+				// A demand larger than any matching burst can never fit by waiting.
+				return nil, 0, false, nil
+			}
+			longest = max(longest, retry)
+			continue
 		}
 		rates[limit.Key] = state
+	}
+	if longest > 0 {
+		return nil, longest, false, nil
 	}
 	return rates, 0, true, nil
 }
