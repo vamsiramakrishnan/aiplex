@@ -77,6 +77,12 @@ const (
 	OnUnknownCostAllowAndFlag = "allow_and_flag"
 )
 
+// Metering basis modes for cost budgets.
+const (
+	MeteringBasisNet   = "net"
+	MeteringBasisGross = "gross"
+)
+
 var (
 	idPattern       = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 	currencyPattern = regexp.MustCompile(`^[A-Z]{3}$`)
@@ -115,6 +121,8 @@ type Budget struct {
 	// whose cost cannot be computed; allow_and_flag admits it and counts it as
 	// unknown cost.
 	OnUnknownCost string `json:"on_unknown_cost,omitempty"`
+	// MeteringBasis controls whether a cost budget meters net or gross spend.
+	MeteringBasis string `json:"metering_basis,omitempty"`
 	// IncludeToolCalls makes a cost budget also count managed tool calls
 	// (the mcplex plane) at the price the quota policy's price book gives
 	// them. Off by default: without it a cost budget counts model calls only,
@@ -503,6 +511,18 @@ func validModelPrefix(p string) bool {
 	return true
 }
 
+func (b Budget) hasCostUnit() bool {
+	if b.Limit.Unit == UnitCost {
+		return true
+	}
+	for _, ws := range b.Windows {
+		if ws.Limit.Unit == UnitCost {
+			return true
+		}
+	}
+	return false
+}
+
 func validateBudgetPlaneAndThresholds(b Budget) error {
 	unit := b.EffectiveUnit()
 	switch b.OnUnknownCost {
@@ -513,6 +533,15 @@ func validateBudgetPlaneAndThresholds(b Budget) error {
 		}
 	default:
 		return fieldErr("on_unknown_cost", "on_unknown_cost must be deny or allow_and_flag")
+	}
+	switch b.MeteringBasis {
+	case "":
+	case MeteringBasisNet, MeteringBasisGross:
+		if !b.hasCostUnit() {
+			return fieldErr("metering_basis", "metering_basis applies only to cost limits")
+		}
+	default:
+		return fieldErr("metering_basis", "metering_basis must be net or gross")
 	}
 	if b.IncludeToolCalls {
 		switch unit {
@@ -934,12 +963,13 @@ func (b Budget) windowDraw(ws WindowSpec, idx int, scale uint8, scopeKey string,
 		partition = p
 	}
 	d := quotaplex.BudgetDraw{
-		ID:         b.ID,
-		ScopeKey:   scopeKey,
-		Partition:  partition,
-		Unit:       ws.Limit.Unit,
-		Period:     period,
-		Thresholds: b.EffectiveThresholds(),
+		ID:            b.ID,
+		ScopeKey:      scopeKey,
+		Partition:     partition,
+		Unit:          ws.Limit.Unit,
+		Period:        period,
+		MeteringBasis: b.MeteringBasis,
+		Thresholds:    b.EffectiveThresholds(),
 	}
 	if b.CounterScope == CounterScopeOverrideGroup {
 		d.CounterID = "override-group:" + b.OverrideGroup

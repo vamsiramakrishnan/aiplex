@@ -37,17 +37,19 @@ const (
 	FormatSlack     = "slack"
 	FormatPagerDuty = "pagerduty"
 
-	EventBudgetThreshold50  = "budget.threshold.50"
-	EventBudgetThreshold80  = "budget.threshold.80"
-	EventBudgetThreshold100 = "budget.threshold.100"
-	EventBudgetExhausted    = "budget.exhausted"
-	EventUnknownExposure    = "quota.unknown_exposure"
-	EventPolicyDenial       = "policy.denial"
-	EventTrustQuarantined   = "trust.quarantined"
-	EventToolSchemaDrift    = "tool.schema_drift"
-	EventApprovalRequired   = "approval.required"
-	EventApprovalDecided    = "approval.decided"
-	EventTest               = "alert.test"
+	EventBudgetThreshold50    = "budget.threshold.50"
+	EventBudgetThreshold80    = "budget.threshold.80"
+	EventBudgetThreshold100   = "budget.threshold.100"
+	EventBudgetExhausted      = "budget.exhausted"
+	EventBudgetTopUpRequested = "budget.topup.requested"
+	EventBudgetTopUpDecided   = "budget.topup.decided"
+	EventUnknownExposure      = "quota.unknown_exposure"
+	EventPolicyDenial         = "policy.denial"
+	EventTrustQuarantined     = "trust.quarantined"
+	EventToolSchemaDrift      = "tool.schema_drift"
+	EventApprovalRequired     = "approval.required"
+	EventApprovalDecided      = "approval.decided"
+	EventTest                 = "alert.test"
 
 	DefaultTimeoutMS = 5000
 	MaxTimeoutMS     = 30000
@@ -58,18 +60,25 @@ const (
 var (
 	idPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)
 	allEvents = map[string]bool{
-		EventBudgetThreshold50:  true,
-		EventBudgetThreshold80:  true,
-		EventBudgetThreshold100: true,
-		EventBudgetExhausted:    true,
-		EventUnknownExposure:    true,
-		EventPolicyDenial:       true,
-		EventTrustQuarantined:   true,
-		EventToolSchemaDrift:    true,
-		EventApprovalRequired:   true,
-		EventApprovalDecided:    true,
+		EventBudgetThreshold50:    true,
+		EventBudgetThreshold80:    true,
+		EventBudgetThreshold100:   true,
+		EventBudgetExhausted:      true,
+		EventBudgetTopUpRequested: true,
+		EventBudgetTopUpDecided:   true,
+		EventUnknownExposure:      true,
+		EventPolicyDenial:         true,
+		EventTrustQuarantined:     true,
+		EventToolSchemaDrift:      true,
+		EventApprovalRequired:     true,
+		EventApprovalDecided:      true,
 	}
 )
+
+// ValidEventType reports whether eventType is a recognized subscribable alert event type.
+func ValidEventType(eventType string) bool {
+	return allEvents[eventType]
+}
 
 // AllEventTypes returns the list of subscribable alert event types.
 func AllEventTypes() []string {
@@ -78,6 +87,8 @@ func AllEventTypes() []string {
 		EventBudgetThreshold80,
 		EventBudgetThreshold100,
 		EventBudgetExhausted,
+		EventBudgetTopUpRequested,
+		EventBudgetTopUpDecided,
 		EventUnknownExposure,
 		EventPolicyDenial,
 		EventTrustQuarantined,

@@ -68,6 +68,7 @@ type Registration struct {
 	Location          string             `json:"location,omitempty"`
 	ModelID           string             `json:"model_id,omitempty"`
 	AllowedModels     []string           `json:"allowed_models,omitempty"`
+	FlashLiteModel    string             `json:"flash_lite_model,omitempty"`
 	AuthMode          string             `json:"auth_mode"`
 	CredentialEnv     string             `json:"credential_env,omitempty"`
 	CredentialRef     string             `json:"credential_ref,omitempty"`
@@ -236,8 +237,33 @@ func (r Registration) validateProfile(p Profile) error {
 	if len(r.ModelID) > 256 || strings.ContainsAny(r.ModelID, "\r\n\x00") {
 		return fmt.Errorf("invalid model identifier")
 	}
+	if r.FlashLiteModel != "" && !isSafeModelIdentifier(r.FlashLiteModel) {
+		return fmt.Errorf("invalid flash_lite_model identifier")
+	}
 
 	return nil
+}
+
+func isSafeModelIdentifier(id string) bool {
+	if id == "" || len(id) > 256 || strings.Contains(id, "..") {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		isAlphaNum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		if i == 0 && !isAlphaNum {
+			return false
+		}
+		if isAlphaNum {
+			continue
+		}
+		switch c {
+		case '.', '_', '-', ':', '/', '@', '+':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // validateTokenHelperClient checks that the profile can run a credential helper
@@ -369,7 +395,8 @@ func buildPlan(ctx context.Context, tenant string, r Registration, resolver Dest
 		}
 		p.Services = append(p.Services, ServiceEndpoint{endpoint.Hostname(), "gateway", true})
 		if len(d.ModelIDs) > 0 {
-			for _, model := range append(slices.Clone(r.AllowedModels), r.ModelID) {
+			modelsToCheck := append(slices.Clone(r.AllowedModels), r.ModelID, r.FlashLiteModel)
+			for _, model := range modelsToCheck {
 				if model != "" && !slices.Contains(d.ModelIDs, model) {
 					return Plan{}, fmt.Errorf("model %s not in destination declaration", model)
 				}
@@ -444,6 +471,9 @@ func modelList(r Registration) []map[string]string {
 	models := slices.Clone(r.AllowedModels)
 	if r.ModelID != "" && !slices.Contains(models, r.ModelID) {
 		models = append(models, r.ModelID)
+	}
+	if r.FlashLiteModel != "" && !slices.Contains(models, r.FlashLiteModel) {
+		models = append(models, r.FlashLiteModel)
 	}
 	out := make([]map[string]string, 0, len(models))
 	for _, m := range models {

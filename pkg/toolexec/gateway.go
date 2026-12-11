@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -816,6 +817,7 @@ func writeToolJSONError(w http.ResponseWriter, status int, body toolErrorBody) {
 func executionDispatchError(w http.ResponseWriter, err error, fallback string, wasConnected bool) {
 	var status *execution.StatusError
 	if errors.As(err, &status) && status.Status >= 400 && status.Status <= 599 {
+		copySafeStatusHeaders(w.Header(), status.Headers)
 		if !wasConnected && status.RetryAfter > 0 && (status.Status == 429 || status.Status == 503) {
 			seconds := int64(status.RetryAfter / time.Second)
 			if status.RetryAfter%time.Second != 0 {
@@ -832,6 +834,7 @@ func executionDispatchError(w http.ResponseWriter, err error, fallback string, w
 func executionError(w http.ResponseWriter, err error, fallback string) {
 	var status *execution.StatusError
 	if errors.As(err, &status) && status.Status >= 400 && status.Status <= 599 {
+		copySafeStatusHeaders(w.Header(), status.Headers)
 		if status.RetryAfter > 0 && (status.Status == 429 || status.Status == 503) {
 			seconds := int64(status.RetryAfter / time.Second)
 			if status.RetryAfter%time.Second != 0 {
@@ -844,4 +847,62 @@ func executionError(w http.ResponseWriter, err error, fallback string) {
 		return
 	}
 	errorcode.Refuse(w, http.StatusServiceUnavailable, "EXECUTION_UNAVAILABLE", fallback)
+}
+
+func copySafeStatusHeaders(dst http.Header, src map[string]string) {
+	if len(src) == 0 {
+		return
+	}
+	keys := make([]string, 0, len(src))
+	for k := range src {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		v := src[k]
+		if v == "" || len(v) > 8192 || strings.ContainsAny(v, "\r\n\x00") || !validHTTPHeaderToken(k) {
+			continue
+		}
+		canon := http.CanonicalHeaderKey(k)
+		if blockedStatusHeader(canon) {
+			continue
+		}
+		dst.Set(canon, v)
+	}
+}
+
+func validHTTPHeaderToken(name string) bool {
+	if name == "" || len(name) > 128 {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' {
+			continue
+		}
+		switch c {
+		case '!', '#', '$', '%', '&', '\'', '*', '+', '-', '.', '^', '_', '`', '|', '~':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func blockedStatusHeader(canon string) bool {
+	switch canon {
+	case "Connection", "Proxy-Connection", "Keep-Alive", "Proxy-Authenticate",
+		"Proxy-Authorization", "Te", "Trailer", "Transfer-Encoding", "Upgrade",
+		"Content-Type", "Content-Length", "Content-Encoding", "Content-Location",
+		"Location", "Host", "Authorization", "Cookie", "Set-Cookie",
+		"X-Content-Type-Options", "X-Frame-Options", "Strict-Transport-Security",
+		"Content-Security-Policy", "Referrer-Policy", "Permissions-Policy",
+		"Cross-Origin-Opener-Policy", "Cross-Origin-Embedder-Policy",
+		"Cross-Origin-Resource-Policy", "Access-Control-Allow-Origin",
+		"Access-Control-Allow-Credentials", "Access-Control-Allow-Headers",
+		"Access-Control-Allow-Methods", "Access-Control-Expose-Headers",
+		"X-Aiplex-Error-Code", "X-Aiplex-Attempt-Id":
+		return true
+	}
+	return false
 }

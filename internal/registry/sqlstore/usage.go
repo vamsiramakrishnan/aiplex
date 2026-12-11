@@ -41,12 +41,14 @@ func (a *usageAdapter) Append(ctx context.Context, r usageledger.Record) error {
 				tenant_id, id, started_at_ns, expires_at_ns,
 				plane, provider, model_id, tool_name, access_point_id, caller_kind,
 				principal_id, actor_id, client_id, request_id, client_request_id, trace_id,
-				status, source, error_class, cost_basis, harness, record_json
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+				status, source, error_class, cost_basis, harness,
+				billing_tier, workflow_loop, actor_origin, record_json
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
 			r.TenantID, r.ID, r.StartedAt.UTC().UnixNano(), expiresAt,
 			r.Plane, r.Provider, r.ModelID, r.ToolName, r.AccessPointID, r.CallerKind,
 			r.PrincipalID, r.ActorID, r.ClientID, r.RequestID, r.ClientRequestID, r.TraceID,
-			r.Status, r.Source, r.ErrorClass, r.Cost.Basis, r.Harness, string(raw),
+			r.Status, r.Source, r.ErrorClass, r.Cost.Basis, r.Harness,
+			r.BillingTier, r.WorkflowLoop, r.ActorOrigin, string(raw),
 		)
 		if isUniqueViolation(err) {
 			return usageledger.ErrConflict
@@ -78,6 +80,24 @@ func (a *usageAdapter) Get(ctx context.Context, tenant, id string) (usageledger.
 	return rec, nil
 }
 
+func appendFinOpsFilter(where *[]string, args *[]any, f usageledger.Filter) {
+	addDim := func(col, val, unknownVal string) {
+		if val == "" {
+			return
+		}
+		if val == unknownVal {
+			*where = append(*where, "("+col+" = ? OR "+col+" = '')")
+			*args = append(*args, val)
+			return
+		}
+		*where = append(*where, col+" = ?")
+		*args = append(*args, val)
+	}
+	addDim("billing_tier", f.BillingTier, usageledger.BillingTierUnknown)
+	addDim("workflow_loop", f.WorkflowLoop, usageledger.WorkflowLoopUnknown)
+	addDim("actor_origin", f.ActorOrigin, usageledger.ActorOriginUnknown)
+}
+
 func (a *usageAdapter) List(ctx context.Context, tenant string, q usageledger.Query) (usageledger.Page, error) {
 	if err := ctx.Err(); err != nil {
 		return usageledger.Page{}, err
@@ -94,19 +114,34 @@ func (a *usageAdapter) List(ctx context.Context, tenant string, q usageledger.Qu
 		}
 		cursor = &pos
 	}
+	whereClause, args := a.buildUsageWhere(tenant, q.Filter, cursor)
+	querySQL := `SELECT record_json FROM usage_ledger_records WHERE ` + whereClause +
+		` ORDER BY started_at_ns DESC, id DESC LIMIT ?`
+	args = append(args, limit+1)
 
-	var where []string
-	var args []any
-	where = append(where, "tenant_id = ?")
-	args = append(args, tenant)
+	rows, err := a.s.db.QueryContext(ctx, a.s.rebind(querySQL), args...)
+	if err != nil {
+		return usageledger.Page{}, err
+	}
+	defer rows.Close()
+	return scanUsagePage(rows, q.Filter, limit)
+}
 
+func (a *usageAdapter) buildUsageWhere(tenant string, f usageledger.Filter, cursor *usageledger.Position) (string, []any) {
+	where := []string{"tenant_id = ?"}
+	args := []any{tenant}
+	appendScalarUsageFilters(&where, &args, f)
+	appendExtraUsageFilters(&where, &args, a.s.dialect, tenant, f, a.retention, cursor)
+	return strings.Join(where, " AND "), args
+}
+
+func appendScalarUsageFilters(where *[]string, args *[]any, f usageledger.Filter) {
 	addEq := func(col, val string) {
 		if val != "" {
-			where = append(where, col+" = ?")
-			args = append(args, val)
+			*where = append(*where, col+" = ?")
+			*args = append(*args, val)
 		}
 	}
-	f := q.Filter
 	addEq("plane", f.Plane)
 	addEq("provider", f.Provider)
 	addEq("model_id", f.ModelID)
@@ -123,9 +158,9 @@ func (a *usageAdapter) List(ctx context.Context, tenant string, q usageledger.Qu
 	addEq("source", f.Source)
 	if len(f.Sources) > 0 {
 		markers := strings.TrimSuffix(strings.Repeat("?,", len(f.Sources)), ",")
-		where = append(where, "source IN ("+markers+")")
+		*where = append(*where, "source IN ("+markers+")")
 		for _, src := range f.Sources {
-			args = append(args, src)
+			*args = append(*args, src)
 		}
 	}
 	addEq("error_class", f.ErrorClass)
@@ -137,21 +172,25 @@ func (a *usageAdapter) List(ctx context.Context, tenant string, q usageledger.Qu
 	addEq("skill_name", f.SkillName)
 	addEq("parent_request_id", f.ParentRequestID)
 	if f.UsageBound == usageledger.UsageBoundNone {
-		where = append(where, "usage_bound = ''")
+		*where = append(*where, "usage_bound = ''")
 	} else {
 		addEq("usage_bound", f.UsageBound)
 	}
 	addEq("hook_decision", f.HookDecision)
+	appendFinOpsFilter(where, args, f)
+}
+
+func appendExtraUsageFilters(where *[]string, args *[]any, dialect Dialect, tenant string, f usageledger.Filter, retention time.Duration, cursor *usageledger.Position) {
 	addJSONEq := func(jsonField, val string) {
 		if val == "" {
 			return
 		}
-		if a.s.dialect == DialectPostgres {
-			where = append(where, "COALESCE(record_json::jsonb ->> '"+jsonField+"', '') = ?")
+		if dialect == DialectPostgres {
+			*where = append(*where, "COALESCE(record_json::jsonb ->> '"+jsonField+"', '') = ?")
 		} else {
-			where = append(where, "COALESCE(json_extract(record_json, '$."+jsonField+"'), '') = ?")
+			*where = append(*where, "COALESCE(json_extract(record_json, '$."+jsonField+"'), '') = ?")
 		}
-		args = append(args, val)
+		*args = append(*args, val)
 	}
 	addJSONEq("policy_id", f.PolicyID)
 	addJSONEq("policy_rule", f.PolicyRule)
@@ -160,21 +199,21 @@ func (a *usageAdapter) List(ctx context.Context, tenant string, q usageledger.Qu
 		if *f.Batch {
 			batch = 1
 		}
-		where = append(where, "batch = ?")
-		args = append(args, batch)
+		*where = append(*where, "batch = ?")
+		*args = append(*args, batch)
 	}
 	if len(f.Visibility) > 0 {
 		markers := strings.TrimSuffix(strings.Repeat("?,", len(f.Visibility)), ",")
-		where = append(where, "(principal_id IN ("+markers+") OR actor_id IN ("+markers+"))")
+		*where = append(*where, "(principal_id IN ("+markers+") OR actor_id IN ("+markers+"))")
 		for i := 0; i < 2; i++ {
 			for _, subject := range f.Visibility {
-				args = append(args, subject)
+				*args = append(*args, subject)
 			}
 		}
 	}
 	if f.BudgetID != "" {
-		where = append(where, `id IN (SELECT record_id FROM usage_ledger_budgets WHERE tenant_id = ? AND budget_id = ?)`)
-		args = append(args, tenant, f.BudgetID)
+		*where = append(*where, `id IN (SELECT record_id FROM usage_ledger_budgets WHERE tenant_id = ? AND budget_id = ?)`)
+		*args = append(*args, tenant, f.BudgetID)
 	}
 	tagKeys := make([]string, 0, len(f.Tags))
 	for key := range f.Tags {
@@ -182,40 +221,27 @@ func (a *usageAdapter) List(ctx context.Context, tenant string, q usageledger.Qu
 	}
 	sort.Strings(tagKeys)
 	for _, key := range tagKeys {
-		where = append(where, `id IN (SELECT record_id FROM usage_ledger_tags WHERE tenant_id = ? AND tag_key = ? AND tag_value = ?)`)
-		args = append(args, tenant, key, f.Tags[key])
+		*where = append(*where, `id IN (SELECT record_id FROM usage_ledger_tags WHERE tenant_id = ? AND tag_key = ? AND tag_value = ?)`)
+		*args = append(*args, tenant, key, f.Tags[key])
 	}
-
 	since := f.Since
-	if cutoff := time.Now().UTC().Add(-a.retention); since.Before(cutoff) {
+	if cutoff := time.Now().UTC().Add(-retention); since.Before(cutoff) {
 		since = cutoff
 	}
-	where = append(where, "started_at_ns >= ?")
-	args = append(args, since.UTC().UnixNano())
+	*where = append(*where, "started_at_ns >= ?")
+	*args = append(*args, since.UTC().UnixNano())
 	if !f.Until.IsZero() {
-		where = append(where, "started_at_ns < ?")
-		args = append(args, f.Until.UTC().UnixNano())
+		*where = append(*where, "started_at_ns < ?")
+		*args = append(*args, f.Until.UTC().UnixNano())
 	}
 	if cursor != nil {
-		where = append(where, "(started_at_ns < ? OR (started_at_ns = ? AND id < ?))")
+		*where = append(*where, "(started_at_ns < ? OR (started_at_ns = ? AND id < ?))")
 		ns := cursor.StartedAt.UTC().UnixNano()
-		args = append(args, ns, ns, cursor.ID)
+		*args = append(*args, ns, ns, cursor.ID)
 	}
+}
 
-	// Every filter, including visibility, is evaluated by SQL before decoding.
-	// The extra row establishes whether another page exists.
-	sqlLimit := limit + 1
-
-	querySQL := `SELECT record_json FROM usage_ledger_records WHERE ` + strings.Join(where, " AND ") +
-		` ORDER BY started_at_ns DESC, id DESC LIMIT ?`
-	args = append(args, sqlLimit)
-
-	rows, err := a.s.db.QueryContext(ctx, a.s.rebind(querySQL), args...)
-	if err != nil {
-		return usageledger.Page{}, err
-	}
-	defer rows.Close()
-
+func scanUsagePage(rows *sql.Rows, f usageledger.Filter, limit int) (usageledger.Page, error) {
 	out := make([]usageledger.Record, 0, limit)
 	hasMore := false
 	scanned := 0

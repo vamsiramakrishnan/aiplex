@@ -113,14 +113,8 @@ type Price struct {
 
 // Validate checks a price spec.
 func (p Price) Validate() error {
-	if !validText(p.ID, true) || !validText(p.ModelID, true) || !validText(p.Provider, false) || !validText(p.ImageSize, false) || !validText(p.ImageQuality, false) || !validText(p.ServiceTier, false) {
-		return invalid("price id and model_id required")
-	}
-	if !ValidCurrency(p.Currency) || p.Scale > MaxScale {
-		return invalid("price needs a three-letter uppercase currency and scale up to %d", MaxScale)
-	}
-	if p.Source != nil && (!validText(p.Source.Catalog, true) || !validText(p.Source.Commit, false) || !validText(p.Source.RetrievedAt, false) || !validText(p.Source.SourceURL, false)) {
-		return invalid("price source needs a catalogue name and plain-text fields")
+	if err := p.validateMetadata(); err != nil {
+		return err
 	}
 	if len(p.Meters) == 0 {
 		return invalid("price needs at least one meter")
@@ -135,6 +129,29 @@ func (p Price) Validate() error {
 			}
 		}
 	}
+	if err := p.validateTiers(); err != nil {
+		return err
+	}
+	if p.EffectiveFrom != nil && p.EffectiveUntil != nil && !p.EffectiveUntil.After(*p.EffectiveFrom) {
+		return invalid("effective_until must be after effective_from")
+	}
+	return nil
+}
+
+func (p Price) validateMetadata() error {
+	if !validText(p.ID, true) || !validText(p.ModelID, true) || !validText(p.Provider, false) || !validText(p.ImageSize, false) || !validText(p.ImageQuality, false) || !validText(p.ServiceTier, false) {
+		return invalid("price id and model_id required")
+	}
+	if !ValidCurrency(p.Currency) || p.Scale > MaxScale {
+		return invalid("price needs a three-letter uppercase currency and scale up to %d", MaxScale)
+	}
+	if p.Source != nil && (!validText(p.Source.Catalog, true) || !validText(p.Source.Commit, false) || !validText(p.Source.RetrievedAt, false) || !validText(p.Source.SourceURL, false)) {
+		return invalid("price source needs a catalogue name and plain-text fields")
+	}
+	return nil
+}
+
+func (p Price) validateTiers() error {
 	if len(p.Tiers) > MaxPriceTiers {
 		return invalid("a price takes at most %d tiers", MaxPriceTiers)
 	}
@@ -153,9 +170,6 @@ func (p Price) Validate() error {
 				return invalid("a price tier must price exactly the meters of the base price")
 			}
 		}
-	}
-	if p.EffectiveFrom != nil && p.EffectiveUntil != nil && !p.EffectiveUntil.After(*p.EffectiveFrom) {
-		return invalid("effective_until must be after effective_from")
 	}
 	return nil
 }
@@ -263,6 +277,31 @@ func MatchPrice(prices []Price, r Record) (Price, bool) {
 	return best[0], true
 }
 
+// DiscountAdjustment describes an optional exact fractional discount applied
+// before rounding at the price's scale. When Den > 0, net = gross * Num / Den.
+type DiscountAdjustment struct {
+	ID          string
+	DiscountPct string
+	Num         int64 // 0..Den (when Den > 0, net = gross * Num / Den)
+	Den         int64
+}
+
+func (d *DiscountAdjustment) valid() bool {
+	if d == nil {
+		return true
+	}
+	if !validFinOpsID(d.ID, MaxFinOpsIDLength) || !validNonNegDecimal(d.DiscountPct) {
+		return false
+	}
+	if d.Den < 0 {
+		return false
+	}
+	if d.Den > 0 && (d.Num < 0 || d.Num > d.Den) {
+		return false
+	}
+	return true
+}
+
 // Estimate prices a record's known usage exactly: it sums rational terms and
 // rounds up once, at the price's scale (the amount is the smallest integer of
 // minor units not below the exact value; when it rounded, Cost.Exact keeps the
@@ -278,155 +317,76 @@ func Estimate(prices []Price, r Record) Cost {
 	return EstimateWith(p, r)
 }
 
+// EstimateWithDiscount estimates a record's cost and applies an optional
+// discount using exact rational arithmetic and a single ceiling at the price's
+// scale. When no single price matches or usage cannot be priced, it returns
+// UnknownCost() and empty gross/net USD strings.
+func EstimateWithDiscount(prices []Price, rec Record, discount *DiscountAdjustment) (Cost, string, string) {
+	if !discount.valid() {
+		return UnknownCost(), "", ""
+	}
+	p, ok := MatchPrice(prices, rec)
+	if !ok {
+		return UnknownCost(), "", ""
+	}
+	grossExact, ok := estimateExactRat(p, rec)
+	if !ok {
+		return UnknownCost(), "", ""
+	}
+	netExact := new(big.Rat).Set(grossExact)
+	if discount != nil && discount.Den > 0 {
+		netExact.Mul(netExact, big.NewRat(discount.Num, discount.Den))
+	}
+	netCost := roundedCostFromRat(p, netExact)
+	var grossUSD, netUSD string
+	if p.Currency == "USD" {
+		grossWhole := ceilRat(grossExact)
+		grossUSD, _ = DecimalString(grossWhole.String(), p.Scale)
+		netUSD, _ = DecimalString(netCost.Amount, p.Scale)
+	}
+	return netCost, grossUSD, netUSD
+}
+
+func roundedCostFromRat(p Price, total *big.Rat) Cost {
+	whole, remainder := new(big.Int), new(big.Int)
+	whole.QuoRem(total.Num(), total.Denom(), remainder)
+	cost := Cost{Basis: BasisEstimated, Currency: p.Currency, Scale: p.Scale, PriceID: p.ID}
+	if remainder.Sign() > 0 {
+		whole.Add(whole, big.NewInt(1))
+		cost.Exact = total.String()
+	}
+	cost.Amount = whole.String()
+	return cost
+}
+
 // EstimateWith prices a record with one chosen price.
 func EstimateWith(p Price, r Record) Cost {
+	total, ok := estimateExactRat(p, r)
+	if !ok {
+		return UnknownCost()
+	}
+	return roundedCostFromRat(p, total)
+}
+
+func estimateExactRat(p Price, r Record) (*big.Rat, bool) {
 	meters := p.Meters
 	for _, tier := range p.Tiers {
 		// Tiers are validated ascending: the last one passed wins. The
 		// threshold counts the ledger's total input (cache reads and writes
 		// included), and an unknown input cannot select a tier.
 		if r.Usage == nil || r.Usage.InputTokens == nil {
-			return UnknownCost()
+			return nil, false
 		}
 		if *r.Usage.InputTokens > tier.AboveInputTokens {
 			meters = tier.Meters
 		}
 	}
-	quantities := map[string]*int64{MeterRequests: Int64(r.Requests)}
-	if r.Usage != nil {
-		quantities[MeterOutput] = r.Usage.OutputTokens
-		quantities[MeterCacheRead] = r.Usage.CacheReadTokens
-		quantities[MeterCacheWrite] = r.Usage.CacheWriteTokens
-		quantities[MeterReasoning] = r.Usage.ReasoningTokens
-		quantities[MeterInput] = r.Usage.InputTokens
-		for _, name := range append(append([]string{}, ModalityCounters...), UnitCounters...) {
-			quantities[name] = r.Usage.UnitCounter(name)
-		}
-		// The per-TTL subsets never exceed cache_write_tokens, alone or
-		// together; a record that says otherwise cannot be priced. A zero
-		// cache-write total means every TTL bucket is zero.
-		var subsetSum int64
-		for _, name := range CacheSubsetCounters {
-			quantities[name] = r.Usage.UnitCounter(name)
-			if w := r.Usage.CacheWriteTokens; w != nil && *w == 0 && quantities[name] == nil {
-				quantities[name] = Int64(0)
-			}
-			if q := quantities[name]; q != nil {
-				if *q > math.MaxInt64-subsetSum {
-					return UnknownCost()
-				}
-				subsetSum += *q
-			}
-		}
-		// With the total unknown, positive subsets say only that it is at
-		// least their sum: it cannot be priced, and leaving it out would
-		// under-charge.
-		if w := r.Usage.CacheWriteTokens; (w != nil && subsetSum > *w) || (w == nil && subsetSum > 0) {
-			return UnknownCost()
-		}
-		// A price that states a non-text rate for one modality of a direction
-		// bills the modalities separately, so every other non-text modality
-		// the record reports must be priced too. A flat price (no modality
-		// meter) covers all modalities at its parent rate.
-		for _, group := range [][]string{InputModalityCounters, OutputModalityCounters} {
-			aware := false
-			for _, name := range group {
-				if _, priced := meters[name]; priced && !textModality(name) {
-					aware = true
-				}
-			}
-			if !aware {
-				continue
-			}
-			for _, name := range group {
-				if _, priced := meters[name]; priced || textModality(name) {
-					continue
-				}
-				if q := quantities[name]; q != nil && *q > 0 {
-					return UnknownCost()
-				}
-			}
-		}
-		// Cache subsets and input modality splits may overlap (cached audio is
-		// both). Pricing both kinds is only exact when the priced cache subsets
-		// are known to be zero.
-		inputModalityPriced := false
-		for _, name := range InputModalityCounters {
-			if _, priced := meters[name]; priced {
-				inputModalityPriced = true
-			}
-		}
-		if inputModalityPriced {
-			// Cached tokens can only be audio, image or video when the request
-			// carried some; with every non-text input modality known to be zero
-			// they are text and priced exactly at the cache rate.
-			nonText := false
-			for _, name := range InputModalityCounters {
-				if q := quantities[name]; !textModality(name) && q != nil && *q > 0 {
-					nonText = true
-				}
-			}
-			for _, cache := range []string{MeterCacheRead, MeterCacheWrite} {
-				if _, priced := meters[cache]; priced {
-					if q := quantities[cache]; q == nil || (*q != 0 && nonText) {
-						return UnknownCost()
-					}
-				}
-			}
-		}
-		// input_tokens is total input: cache reads and cache writes are inside
-		// it, as are input modality splits; output modality splits are inside
-		// output_tokens, and per-TTL cache writes inside cache_write_tokens.
-		// A separately priced subset is removed from its parent so it is
-		// charged once, at its own rate.
-		subtract := func(parent string, subsets []string) {
-			for _, subset := range subsets {
-				if _, priced := meters[subset]; !priced || quantities[parent] == nil {
-					continue
-				}
-				whole := quantities[parent]
-				quantities[parent] = nil
-				if value := quantities[subset]; value != nil && *value <= *whole {
-					quantities[parent] = Int64(*whole - *value)
-				}
-			}
-		}
-		subtract(MeterInput, append([]string{MeterCacheRead, MeterCacheWrite}, InputModalityCounters...))
-		subtract(MeterCacheWrite, CacheSubsetCounters)
-		subtract(MeterOutput, OutputModalityCounters)
+	quantities, ok := preparePriceQuantities(meters, r)
+	if !ok {
+		return nil, false
 	}
-	// Every known, non-zero quantity must be declared. Cached input and
-	// modality splits are part of their parent unless separately priced, so
-	// they are covered either way; units have no parent. The cache_write_tokens
-	// rate is the rate of the provider's default TTL (five minutes for
-	// Anthropic and Bedrock, 30 minutes for OpenAI), so those writes are
-	// covered by it unless separately priced. One-hour and 12-hour writes and
-	// tool-use prompt tokens cost differently from their parents, so they must
-	// be priced when present.
-	declared := append(append([]string{MeterInput, MeterOutput, MeterCacheWrite, MeterReasoning}, CacheWriteLongTTLCounters...), UnitCounters...)
-	for _, meter := range declared {
-		if q := quantities[meter]; q != nil && *q > 0 {
-			if _, priced := meters[meter]; !priced {
-				return UnknownCost()
-			}
-		}
-	}
-	if q := quantities[MeterCacheRead]; q != nil && *q > 0 {
-		_, cachePriced := meters[MeterCacheRead]
-		_, inputPriced := meters[MeterInput]
-		if !cachePriced && !inputPriced {
-			return UnknownCost()
-		}
-	}
-	// Server-tool requests are per-call quantities. A reported positive count
-	// needs its meter; a priced meter with no reported count contributes
-	// nothing, because providers report a tool only when it ran.
-	for kind, n := range r.ServerTools {
-		if n > 0 {
-			if _, priced := meters[ServerToolMeter(kind)]; !priced {
-				return UnknownCost()
-			}
-		}
+	if !validateDeclaredPriceMeters(meters, quantities, r.ServerTools) {
+		return nil, false
 	}
 	total := new(big.Rat)
 	for meter, rate := range meters {
@@ -439,20 +399,150 @@ func EstimateWith(p Price, r Record) Cost {
 			if rate.Numerator == 0 {
 				continue
 			}
-			return UnknownCost()
+			return nil, false
 		}
 		term := new(big.Rat).SetFrac(new(big.Int).Mul(big.NewInt(*q), big.NewInt(rate.Numerator)), big.NewInt(rate.Denominator))
 		total.Add(total, term)
 	}
-	whole, remainder := new(big.Int), new(big.Int)
-	whole.QuoRem(total.Num(), total.Denom(), remainder)
-	cost := Cost{Basis: BasisEstimated, Currency: p.Currency, Scale: p.Scale, PriceID: p.ID}
-	if remainder.Sign() > 0 {
-		whole.Add(whole, big.NewInt(1))
-		cost.Exact = total.String()
+	return total, true
+}
+
+func preparePriceQuantities(meters map[string]Rational, r Record) (map[string]*int64, bool) {
+	quantities := map[string]*int64{MeterRequests: Int64(r.Requests)}
+	if r.Usage == nil {
+		return quantities, true
 	}
-	cost.Amount = whole.String()
-	return cost
+	quantities[MeterOutput] = r.Usage.OutputTokens
+	quantities[MeterCacheRead] = r.Usage.CacheReadTokens
+	quantities[MeterCacheWrite] = r.Usage.CacheWriteTokens
+	quantities[MeterReasoning] = r.Usage.ReasoningTokens
+	quantities[MeterInput] = r.Usage.InputTokens
+	for _, name := range append(append([]string{}, ModalityCounters...), UnitCounters...) {
+		quantities[name] = r.Usage.UnitCounter(name)
+	}
+	if !validateCacheSubsets(r.Usage, quantities) || !validateModalityPricing(meters, quantities) {
+		return nil, false
+	}
+	subtract := func(parent string, subsets []string) {
+		for _, subset := range subsets {
+			if _, priced := meters[subset]; !priced || quantities[parent] == nil {
+				continue
+			}
+			whole := quantities[parent]
+			quantities[parent] = nil
+			if value := quantities[subset]; value != nil && *value <= *whole {
+				quantities[parent] = Int64(*whole - *value)
+			}
+		}
+	}
+	subtract(MeterInput, append([]string{MeterCacheRead, MeterCacheWrite}, InputModalityCounters...))
+	subtract(MeterCacheWrite, CacheSubsetCounters)
+	subtract(MeterOutput, OutputModalityCounters)
+	return quantities, true
+}
+
+func validateCacheSubsets(u *Usage, quantities map[string]*int64) bool {
+	// The per-TTL subsets never exceed cache_write_tokens, alone or
+	// together; a record that says otherwise cannot be priced. A zero
+	// cache-write total means every TTL bucket is zero.
+	var subsetSum int64
+	for _, name := range CacheSubsetCounters {
+		quantities[name] = u.UnitCounter(name)
+		if w := u.CacheWriteTokens; w != nil && *w == 0 && quantities[name] == nil {
+			quantities[name] = Int64(0)
+		}
+		if q := quantities[name]; q != nil {
+			if *q > math.MaxInt64-subsetSum {
+				return false
+			}
+			subsetSum += *q
+		}
+	}
+	// With the total unknown, positive subsets say only that it is at
+	// least their sum: it cannot be priced, and leaving it out would
+	// under-charge.
+	if w := u.CacheWriteTokens; (w != nil && subsetSum > *w) || (w == nil && subsetSum > 0) {
+		return false
+	}
+	return true
+}
+
+func validateModalityPricing(meters map[string]Rational, quantities map[string]*int64) bool {
+	// A price that states a non-text rate for one modality of a direction
+	// bills the modalities separately, so every other non-text modality
+	// the record reports must be priced too. A flat price (no modality
+	// meter) covers all modalities at its parent rate.
+	for _, group := range [][]string{InputModalityCounters, OutputModalityCounters} {
+		aware := false
+		for _, name := range group {
+			if _, priced := meters[name]; priced && !textModality(name) {
+				aware = true
+			}
+		}
+		if !aware {
+			continue
+		}
+		for _, name := range group {
+			if _, priced := meters[name]; priced || textModality(name) {
+				continue
+			}
+			if q := quantities[name]; q != nil && *q > 0 {
+				return false
+			}
+		}
+	}
+	// Cache subsets and input modality splits may overlap (cached audio is
+	// both). Pricing both kinds is only exact when the priced cache subsets
+	// are known to be zero.
+	inputModalityPriced := false
+	for _, name := range InputModalityCounters {
+		if _, priced := meters[name]; priced {
+			inputModalityPriced = true
+		}
+	}
+	if !inputModalityPriced {
+		return true
+	}
+	nonText := false
+	for _, name := range InputModalityCounters {
+		if q := quantities[name]; !textModality(name) && q != nil && *q > 0 {
+			nonText = true
+		}
+	}
+	for _, cache := range []string{MeterCacheRead, MeterCacheWrite} {
+		if _, priced := meters[cache]; priced {
+			if q := quantities[cache]; q == nil || (*q != 0 && nonText) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func validateDeclaredPriceMeters(meters map[string]Rational, quantities map[string]*int64, serverTools map[string]int64) bool {
+	declared := append(append([]string{MeterInput, MeterOutput, MeterCacheWrite, MeterReasoning}, CacheWriteLongTTLCounters...), UnitCounters...)
+	for _, meter := range declared {
+		if q := quantities[meter]; q != nil && *q > 0 {
+			if _, priced := meters[meter]; !priced {
+				return false
+			}
+		}
+	}
+	if q := quantities[MeterCacheRead]; q != nil && *q > 0 {
+		_, cachePriced := meters[MeterCacheRead]
+		_, inputPriced := meters[MeterInput]
+		if !cachePriced && !inputPriced {
+			return false
+		}
+	}
+	for kind, n := range serverTools {
+		if n > 0 {
+			if _, priced := meters[ServerToolMeter(kind)]; !priced {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func textModality(name string) bool {

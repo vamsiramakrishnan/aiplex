@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -26,6 +27,7 @@ func TestMemoryTransactionsConserveCapacityAcrossConcurrentEngines(t *testing.T)
 			defer wg.Done()
 			granted := false
 			err := store.Update(ctx, "tenant", func(tx Tx) error {
+				granted = false
 				var available int
 				if err := tx.Get("balances", "shared", &available); err != nil {
 					return err
@@ -179,17 +181,53 @@ func TestMemoryTransactionCancellationRollsBackAndCancelsLockWait(t *testing.T) 
 	if !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
-	entered, release := make(chan struct{}), make(chan struct{})
+	if err := store.View(context.Background(), "t", func(tx Tx) error { var value int; return tx.Get("balances", "one", &value) }); !errors.Is(err, ErrNotFound) {
+		t.Fatal("canceled transaction committed", err)
+	}
+	preCanceled, preCancel := context.WithCancel(context.Background())
+	preCancel()
+	if err := store.View(preCanceled, "t", func(Tx) error { t.Error("pre-canceled View entered callback"); return nil }); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	if err := store.Update(context.Background(), "t", func(tx Tx) error { return tx.Create("balances", "seed", 1) }); err != nil {
+		t.Fatal(err)
+	}
+	firstEntered, proceed := make(chan struct{}), make(chan struct{})
+	gateEntered, release := make(chan struct{}), make(chan struct{})
+	var attempts atomic.Int32
 	done := make(chan error, 1)
 	go func() {
-		done <- store.Update(context.Background(), "t", func(Tx) error { close(entered); <-release; return nil })
+		done <- store.Update(context.Background(), "t", func(tx Tx) error {
+			var v int
+			if err := tx.Get("balances", "seed", &v); err != nil {
+				return err
+			}
+			if attempts.Add(1) == 1 {
+				close(firstEntered)
+				<-proceed
+				return tx.Put("balances", "seed", v+10)
+			}
+			close(gateEntered)
+			<-release
+			return tx.Put("balances", "seed", v+20)
+		})
 	}()
-	<-entered
+	<-firstEntered
+	if err := store.Update(context.Background(), "t", func(tx Tx) error { return tx.Put("balances", "seed", 2) }); err != nil {
+		t.Fatal(err)
+	}
+	close(proceed)
+	<-gateEntered
 	waitCtx, waitCancel := context.WithCancel(context.Background())
 	waiting := make(chan error, 1)
 	go func() {
-		waiting <- store.View(waitCtx, "t", func(Tx) error { t.Error("canceled lock waiter entered callback"); return nil })
+		waiting <- store.Update(waitCtx, "t", func(Tx) error { t.Error("canceled lock waiter entered callback"); return nil })
 	}()
+	tenantState := store.tenantFor("t")
+	deadline := time.Now().Add(time.Second)
+	for tenantState.pessimisticWaiters.Load() < 2 && time.Now().Before(deadline) {
+		runtime.Gosched()
+	}
 	waitCancel()
 	select {
 	case err := <-waiting:
@@ -203,8 +241,17 @@ func TestMemoryTransactionCancellationRollsBackAndCancelsLockWait(t *testing.T) 
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	if err := store.View(context.Background(), "t", func(tx Tx) error { var value int; return tx.Get("balances", "one", &value) }); !errors.Is(err, ErrNotFound) {
-		t.Fatal("canceled transaction committed", err)
+	if err := store.View(context.Background(), "t", func(tx Tx) error {
+		var value int
+		if err := tx.Get("balances", "seed", &value); err != nil {
+			return err
+		}
+		if value != 22 {
+			t.Fatalf("seed value=%d want 22", value)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -298,5 +345,100 @@ func TestMemoryTransactionByteBoundIncludesOriginalReadsAndFinalWrites(t *testin
 		return nil
 	}); !errors.Is(err, ErrTransactionLimit) {
 		t.Fatal("old reads plus new writes not bounded", err)
+	}
+}
+
+func TestMemoryStoreOptimisticViewSnapshotAndConflicts(t *testing.T) {
+	store := NewMemoryStore()
+	ctx := context.Background()
+	if err := store.Update(ctx, "t", func(tx Tx) error {
+		if err := tx.Create("balances", "a", 10); err != nil {
+			return err
+		}
+		return tx.Create("balances", "b", 10)
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	readA, proceedB := make(chan struct{}), make(chan struct{})
+	var viewAttempts atomic.Int32
+	viewErr := make(chan error, 1)
+	go func() {
+		viewErr <- store.View(ctx, "t", func(tx Tx) error {
+			n := viewAttempts.Add(1)
+			var a, b int
+			if err := tx.Get("balances", "a", &a); err != nil {
+				return err
+			}
+			if n == 1 {
+				close(readA)
+				<-proceedB
+			}
+			if err := tx.Get("balances", "b", &b); err != nil {
+				return err
+			}
+			if a+b != 20 {
+				return fmt.Errorf("torn snapshot sum a=%d b=%d", a, b)
+			}
+			return nil
+		})
+	}()
+	<-readA
+	if err := store.Update(ctx, "t", func(tx Tx) error {
+		if err := tx.Put("balances", "a", 5); err != nil {
+			return err
+		}
+		return tx.Put("balances", "b", 15)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	close(proceedB)
+	if err := <-viewErr; err != nil {
+		t.Fatalf("View did not retry torn read: %v", err)
+	}
+	if viewAttempts.Load() < 2 {
+		t.Fatalf("expected View retry on torn snapshot, got attempts=%d", viewAttempts.Load())
+	}
+
+	// ABA delete+recreate conflict detection on Update.
+	startedABA, finishABA := make(chan struct{}), make(chan struct{})
+	var abaAttempts atomic.Int32
+	abaErr := make(chan error, 1)
+	go func() {
+		abaErr <- store.Update(ctx, "t", func(tx Tx) error {
+			var v int
+			if err := tx.Get("balances", "a", &v); err != nil {
+				return err
+			}
+			if abaAttempts.Add(1) == 1 {
+				close(startedABA)
+				<-finishABA
+			}
+			return tx.Put("balances", "a", v+100)
+		})
+	}()
+	<-startedABA
+	if err := store.Update(ctx, "t", func(tx Tx) error {
+		if err := tx.Delete("balances", "a"); err != nil {
+			return err
+		}
+		return tx.Create("balances", "a", 5)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	close(finishABA)
+	if err := <-abaErr; err != nil {
+		t.Fatal(err)
+	}
+	if abaAttempts.Load() != 2 {
+		t.Fatalf("ABA conflict should force retry, got attempts=%d", abaAttempts.Load())
+	}
+
+	// Typed nil destination pointer must fail cleanly.
+	if err := store.View(ctx, "t", func(tx Tx) error {
+		var nilInt *int
+		return tx.Get("balances", "a", nilInt)
+	}); err == nil {
+		t.Fatal("expected error for typed nil pointer destination")
 	}
 }

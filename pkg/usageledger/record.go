@@ -67,6 +67,30 @@ const (
 	// MaxRecordTokens bounds any single-record token counter so malformed or
 	// hostile reported telemetry cannot overflow 64-bit group sums in Summarize.
 	MaxRecordTokens int64 = 1_000_000_000
+	// MaxFinOpsIDLength bounds FinOps identifiers (discount_id, pr_correlation_id).
+	MaxFinOpsIDLength = 128
+
+	// FinOps billing tier dimensions.
+	BillingTierIncludedPool = "included_pool"
+	BillingTier1PPAYG       = "1p_payg"
+	BillingTier3PPAYG       = "3p_payg"
+	BillingTierUnknown      = "unknown"
+
+	// FinOps workflow loop dimensions.
+	WorkflowLoopInner   = "inner_loop"
+	WorkflowLoopOuter   = "outer_loop"
+	WorkflowLoopUnknown = "unknown"
+
+	// FinOps actor origin dimensions.
+	ActorOriginHuman   = "human"
+	ActorOriginAgent   = "agent"
+	ActorOriginUnknown = "unknown"
+
+	// PR state values for ProductivityMetrics.
+	PRStateOpen    = "open"
+	PRStateMerged  = "merged"
+	PRStateClosed  = "closed"
+	PRStateUnknown = "unknown"
 )
 
 // ValidPlanes lists the supported AIPlex planes in wire order.
@@ -427,6 +451,50 @@ type Record struct {
 	// exchange (Usage is zero and the cost basis is "cached") and summaries
 	// do not add it to token totals.
 	CachedResponseUsage *Usage `json:"cached_response_usage,omitempty"`
+
+	// FinOps dimensions, gross/net cost attribution, and productivity signals.
+	BillingTier  string               `json:"billing_tier,omitempty"`
+	WorkflowLoop string               `json:"workflow_loop,omitempty"`
+	ActorOrigin  string               `json:"actor_origin,omitempty"`
+	GrossCostUSD string               `json:"gross_cost_usd,omitempty"`
+	NetCostUSD   string               `json:"net_cost_usd,omitempty"`
+	DiscountID   string               `json:"discount_id,omitempty"`
+	DiscountPct  string               `json:"discount_pct,omitempty"`
+	Productivity *ProductivityMetrics `json:"productivity,omitempty"`
+}
+
+// ProductivityMetrics holds metadata-only developer productivity counters and
+// optional PR correlation metadata. Nil counters mean unknown, never zero.
+type ProductivityMetrics struct {
+	ToolCallsAccepted *int64 `json:"tool_calls_accepted,omitempty"`
+	ToolCallsModified *int64 `json:"tool_calls_modified,omitempty"`
+	ToolCallsRejected *int64 `json:"tool_calls_rejected,omitempty"`
+	PRCorrelationID   string `json:"pr_correlation_id,omitempty"`
+	PRState           string `json:"pr_state,omitempty"`
+}
+
+// EffectiveBillingTier returns BillingTier, normalizing "" on older records to BillingTierUnknown.
+func (r Record) EffectiveBillingTier() string {
+	if r.BillingTier == "" {
+		return BillingTierUnknown
+	}
+	return r.BillingTier
+}
+
+// EffectiveWorkflowLoop returns WorkflowLoop, normalizing "" on older records to WorkflowLoopUnknown.
+func (r Record) EffectiveWorkflowLoop() string {
+	if r.WorkflowLoop == "" {
+		return WorkflowLoopUnknown
+	}
+	return r.WorkflowLoop
+}
+
+// EffectiveActorOrigin returns ActorOrigin, normalizing "" on older records to ActorOriginUnknown.
+func (r Record) EffectiveActorOrigin() string {
+	if r.ActorOrigin == "" {
+		return ActorOriginUnknown
+	}
+	return r.ActorOrigin
 }
 
 // NewID returns a random record identifier.
@@ -477,6 +545,37 @@ func (r Record) Validate() error {
 
 // ValidateWith checks the record using optional configurable bounds.
 func (r Record) ValidateWith(opts ValidationOptions) error {
+	if err := r.validateCoreTextFields(); err != nil {
+		return err
+	}
+	if err := r.validateCallerAndBounds(); err != nil {
+		return err
+	}
+	if err := r.validateEnvelope(); err != nil {
+		return err
+	}
+	if err := r.Usage.ValidateWith(opts); err != nil {
+		return err
+	}
+	if err := r.validateTelemetryFields(); err != nil {
+		return err
+	}
+	if err := r.Hooks.validate(); err != nil {
+		return err
+	}
+	if err := validateServerTools(r.ServerTools); err != nil {
+		return err
+	}
+	if err := r.validateRoutingWith(opts); err != nil {
+		return err
+	}
+	if err := r.validateFinOpsAndProductivity(); err != nil {
+		return err
+	}
+	return r.Cost.Validate()
+}
+
+func (r Record) validateCoreTextFields() error {
 	for name, value := range map[string]string{"id": r.ID, "tenant_id": r.TenantID} {
 		if !validText(value, true) {
 			return invalid("%s required", name)
@@ -512,6 +611,10 @@ func (r Record) ValidateWith(opts ValidationOptions) error {
 			return invalid("audit_policy_rules entries are bounded printable text")
 		}
 	}
+	return nil
+}
+
+func (r Record) validateCallerAndBounds() error {
 	switch r.CallerKind {
 	case "", "agent", "user", "client":
 	default:
@@ -538,6 +641,10 @@ func (r Record) ValidateWith(opts ValidationOptions) error {
 	default:
 		return invalid("usage_bound must be lower_bound, ambiguous or partial")
 	}
+	return nil
+}
+
+func (r Record) validateEnvelope() error {
 	if !ValidPlane(r.Plane) {
 		return invalid("plane must be llmplex, mcplex, a2aplex, skillsplex or memplex")
 	}
@@ -560,22 +667,112 @@ func (r Record) ValidateWith(opts ValidationOptions) error {
 	if r.LatencyMS < 0 || r.Requests < 0 || r.HTTPStatus < 0 || r.HTTPStatus > 999 {
 		return invalid("latency, requests and http_status must be nonnegative")
 	}
-	if err := r.Usage.ValidateWith(opts); err != nil {
-		return err
+	return nil
+}
+
+func validFinOpsID(v string, maxBytes int) bool {
+	if v == "" {
+		return true
 	}
-	if err := r.validateTelemetryFields(); err != nil {
-		return err
+	if len(v) > maxBytes || strings.TrimSpace(v) != v || !utf8.ValidString(v) {
+		return false
 	}
-	if err := r.Hooks.validate(); err != nil {
-		return err
+	for _, c := range v {
+		if c < 0x20 || c == 0x7f {
+			return false
+		}
 	}
-	if err := validateServerTools(r.ServerTools); err != nil {
-		return err
+	return true
+}
+
+func validNonNegDecimal(v string) bool {
+	if v == "" {
+		return true
 	}
-	if err := r.validateRoutingWith(opts); err != nil {
-		return err
+	if len(v) > 64 {
+		return false
 	}
-	return r.Cost.Validate()
+	whole, frac, hasDot := strings.Cut(v, ".")
+	if whole == "" || (len(whole) > 1 && whole[0] == '0') {
+		return false
+	}
+	for i := 0; i < len(whole); i++ {
+		if whole[i] < '0' || whole[i] > '9' {
+			return false
+		}
+	}
+	if hasDot {
+		if frac == "" {
+			return false
+		}
+		for i := 0; i < len(frac); i++ {
+			if frac[i] < '0' || frac[i] > '9' {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (r Record) validateFinOpsAndProductivity() error {
+	switch r.BillingTier {
+	case "", BillingTierIncludedPool, BillingTier1PPAYG, BillingTier3PPAYG, BillingTierUnknown:
+	default:
+		return invalid("billing_tier must be included_pool, 1p_payg, 3p_payg or unknown")
+	}
+	switch r.WorkflowLoop {
+	case "", WorkflowLoopInner, WorkflowLoopOuter, WorkflowLoopUnknown:
+	default:
+		return invalid("workflow_loop must be inner_loop, outer_loop or unknown")
+	}
+	switch r.ActorOrigin {
+	case "", ActorOriginHuman, ActorOriginAgent, ActorOriginUnknown:
+	default:
+		return invalid("actor_origin must be human, agent or unknown")
+	}
+	if !validFinOpsID(r.DiscountID, MaxFinOpsIDLength) {
+		return invalid("discount_id must be bounded printable text up to %d bytes", MaxFinOpsIDLength)
+	}
+	if !validNonNegDecimal(r.GrossCostUSD) {
+		return invalid("gross_cost_usd must be a canonical nonnegative decimal string")
+	}
+	if !validNonNegDecimal(r.NetCostUSD) {
+		return invalid("net_cost_usd must be a canonical nonnegative decimal string")
+	}
+	if !validNonNegDecimal(r.DiscountPct) {
+		return invalid("discount_pct must be a canonical nonnegative decimal string")
+	}
+	if r.DiscountPct != "" {
+		pct, ok := new(big.Rat).SetString(r.DiscountPct)
+		if !ok || pct.Sign() < 0 || pct.Cmp(big.NewRat(100, 1)) > 0 {
+			return invalid("discount_pct must be between 0 and 100")
+		}
+	}
+	return r.Productivity.validate()
+}
+
+func (p *ProductivityMetrics) validate() error {
+	if p == nil {
+		return nil
+	}
+	for name, v := range map[string]*int64{
+		"tool_calls_accepted": p.ToolCallsAccepted,
+		"tool_calls_modified": p.ToolCallsModified,
+		"tool_calls_rejected": p.ToolCallsRejected,
+	} {
+		if v != nil && *v < 0 {
+			return invalid("productivity.%s must be nonnegative", name)
+		}
+	}
+	if !validFinOpsID(p.PRCorrelationID, MaxFinOpsIDLength) {
+		return invalid("productivity.pr_correlation_id must be bounded printable text up to %d bytes", MaxFinOpsIDLength)
+	}
+	switch p.PRState {
+	case "", PRStateOpen, PRStateMerged, PRStateClosed, PRStateUnknown:
+	default:
+		return invalid("productivity.pr_state must be open, merged, closed or unknown")
+	}
+	return nil
 }
 
 // DeduplicateCallerGroups returns nil when groups is nil (unknown membership),
@@ -658,23 +855,35 @@ func (c Cost) Validate() error {
 	return invalid("cost basis must be settled, estimated, reported, cached or unknown")
 }
 
+func copyInt64Ptr(v *int64) *int64 {
+	if v == nil {
+		return nil
+	}
+	n := *v
+	return &n
+}
+
+func cloneProductivity(p *ProductivityMetrics) *ProductivityMetrics {
+	if p == nil {
+		return nil
+	}
+	out := *p
+	out.ToolCallsAccepted = copyInt64Ptr(p.ToolCallsAccepted)
+	out.ToolCallsModified = copyInt64Ptr(p.ToolCallsModified)
+	out.ToolCallsRejected = copyInt64Ptr(p.ToolCallsRejected)
+	return &out
+}
+
 // Clone returns a deep copy so stores never share counter pointers.
 func (r Record) Clone() Record {
 	if r.Usage != nil {
 		u := Usage{}
-		copyCounter := func(v *int64) *int64 {
-			if v == nil {
-				return nil
-			}
-			n := *v
-			return &n
-		}
-		u.InputTokens = copyCounter(r.Usage.InputTokens)
-		u.OutputTokens = copyCounter(r.Usage.OutputTokens)
-		u.CacheReadTokens = copyCounter(r.Usage.CacheReadTokens)
-		u.CacheWriteTokens = copyCounter(r.Usage.CacheWriteTokens)
-		u.ReasoningTokens = copyCounter(r.Usage.ReasoningTokens)
-		u.TotalTokens = copyCounter(r.Usage.TotalTokens)
+		u.InputTokens = copyInt64Ptr(r.Usage.InputTokens)
+		u.OutputTokens = copyInt64Ptr(r.Usage.OutputTokens)
+		u.CacheReadTokens = copyInt64Ptr(r.Usage.CacheReadTokens)
+		u.CacheWriteTokens = copyInt64Ptr(r.Usage.CacheWriteTokens)
+		u.ReasoningTokens = copyInt64Ptr(r.Usage.ReasoningTokens)
+		u.TotalTokens = copyInt64Ptr(r.Usage.TotalTokens)
 		u.UnitUsage = r.Usage.UnitUsage.clone()
 		r.Usage = &u
 	}
@@ -692,6 +901,7 @@ func (r Record) Clone() Record {
 		r.Cost.BackfilledAt = &at
 	}
 	cloneRouting(&r)
+	r.Productivity = cloneProductivity(r.Productivity)
 	r.CallerGroups = DeduplicateCallerGroups(r.CallerGroups)
 	r.BudgetIDs = append([]string(nil), r.BudgetIDs...)
 	if len(r.BudgetIDs) == 0 {

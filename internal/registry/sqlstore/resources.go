@@ -17,7 +17,10 @@ type resourceAdapter struct {
 	s *Store
 }
 
-var _ resources.Store = (*resourceAdapter)(nil)
+var (
+	_ resources.Store       = (*resourceAdapter)(nil)
+	_ resources.BatchPutter = (*resourceAdapter)(nil)
+)
 
 // The generated accessors keep SQL parameter and row types checked for each
 // dialect; domain revision validation and error semantics remain in this adapter.
@@ -107,6 +110,8 @@ func (a *resourceAdapter) ListPage(ctx context.Context, tenant, kind string, q r
 	return page, nil
 }
 
+const maxResourceBatchChunk = 250
+
 func (a *resourceAdapter) Put(ctx context.Context, rec resources.Record, expected uint64) (resources.Record, error) {
 	if err := ctx.Err(); err != nil {
 		return resources.Record{}, err
@@ -116,57 +121,125 @@ func (a *resourceAdapter) Put(ctx context.Context, rec resources.Record, expecte
 	}
 	var saved resources.Record
 	err := a.s.withWriteTx(ctx, true, func(tx *sql.Tx) error {
-		var curRev int64
-		var deleted int
-		err := tx.QueryRowContext(
-			ctx,
-			a.s.rebind(`SELECT revision, deleted FROM module_resources WHERE tenant_id = ? AND kind = ? AND id = ?`),
-			rec.TenantID, rec.Kind, rec.ID,
-		).Scan(&curRev, &deleted)
-		exists := true
-		if scanErrNotFound(err) {
-			exists = false
-			curRev = 0
-			deleted = 0
-		} else if err != nil {
-			return err
-		}
-
-		// Tombstone semantics: recreating a deleted identity requires expected=0
-		// and advances revision monotonically so earlier ETags are never reused.
-		if (exists && deleted != 0 && expected != 0) || ((!exists || deleted == 0) && uint64(curRev) != expected) {
-			return resources.ErrConflict
-		}
-		if curRev == math.MaxInt64 {
-			return resources.ErrConflict
-		}
-		nextRev := curRev + 1
-		now := time.Now().UTC().UnixNano()
-		specStr := string(rec.Spec)
-		if exists {
-			_, err = tx.ExecContext(
-				ctx,
-				a.s.rebind(`UPDATE module_resources SET revision = ?, deleted = 0, spec_json = ?, updated_at_ns = ? WHERE tenant_id = ? AND kind = ? AND id = ?`),
-				nextRev, specStr, now, rec.TenantID, rec.Kind, rec.ID,
-			)
-		} else {
-			_, err = tx.ExecContext(
-				ctx,
-				a.s.rebind(`INSERT INTO module_resources (tenant_id, kind, id, revision, deleted, spec_json, updated_at_ns) VALUES (?, ?, ?, ?, 0, ?, ?)`),
-				rec.TenantID, rec.Kind, rec.ID, nextRev, specStr, now,
-			)
-		}
-		if err != nil {
-			return err
-		}
-		saved = rec
-		saved.Revision = uint64(nextRev)
-		saved.Spec = append(json.RawMessage(nil), rec.Spec...)
-		return nil
+		var err error
+		saved, err = a.putResourceInTx(ctx, tx, rec, expected, time.Now().UTC().UnixNano())
+		return err
 	})
 	if err != nil {
 		return resources.Record{}, err
 	}
+	return saved, nil
+}
+
+func (a *resourceAdapter) PutBatch(ctx context.Context, items []resources.BatchPutItem) ([]resources.BatchPutResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	results := make([]resources.BatchPutResult, len(items))
+	if len(items) == 0 {
+		return results, nil
+	}
+	for start := 0; start < len(items); start += maxResourceBatchChunk {
+		end := start + maxResourceBatchChunk
+		if end > len(items) {
+			end = len(items)
+		}
+		chunkRes, err := a.putBatchChunk(ctx, items[start:end])
+		if err != nil {
+			return nil, err
+		}
+		copy(results[start:end], chunkRes)
+	}
+	return results, nil
+}
+
+func (a *resourceAdapter) putBatchChunk(ctx context.Context, chunk []resources.BatchPutItem) ([]resources.BatchPutResult, error) {
+	var chunkResults []resources.BatchPutResult
+	err := a.s.withWriteTx(ctx, true, func(tx *sql.Tx) error {
+		chunkResults = make([]resources.BatchPutResult, len(chunk))
+		now := time.Now().UTC().UnixNano()
+		for i, item := range chunk {
+			if err := item.Record.Validate(); err != nil {
+				chunkResults[i] = resources.BatchPutResult{Err: err}
+				continue
+			}
+			sp := fmt.Sprintf("sp_%d", i)
+			if _, err := tx.ExecContext(ctx, "SAVEPOINT "+sp); err != nil {
+				return err
+			}
+			saved, err := a.putResourceInTx(ctx, tx, item.Record, item.Expected, now)
+			if err != nil {
+				if isRetryablePGError(err) {
+					return err
+				}
+				if _, rbErr := tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT "+sp); rbErr != nil {
+					return rbErr
+				}
+				if _, relErr := tx.ExecContext(ctx, "RELEASE SAVEPOINT "+sp); relErr != nil {
+					return relErr
+				}
+				chunkResults[i] = resources.BatchPutResult{Err: err}
+				continue
+			}
+			if _, relErr := tx.ExecContext(ctx, "RELEASE SAVEPOINT "+sp); relErr != nil {
+				return relErr
+			}
+			chunkResults[i] = resources.BatchPutResult{Record: saved}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return chunkResults, nil
+}
+
+func (a *resourceAdapter) putResourceInTx(ctx context.Context, tx *sql.Tx, rec resources.Record, expected uint64, now int64) (resources.Record, error) {
+	var curRev int64
+	var deleted int
+	err := tx.QueryRowContext(
+		ctx,
+		a.s.rebind(`SELECT revision, deleted FROM module_resources WHERE tenant_id = ? AND kind = ? AND id = ?`),
+		rec.TenantID, rec.Kind, rec.ID,
+	).Scan(&curRev, &deleted)
+	exists := true
+	if scanErrNotFound(err) {
+		exists = false
+		curRev = 0
+		deleted = 0
+	} else if err != nil {
+		return resources.Record{}, err
+	}
+
+	// Tombstone semantics: recreating a deleted identity requires expected=0
+	// and advances revision monotonically so earlier ETags are never reused.
+	if (exists && deleted != 0 && expected != 0) || ((!exists || deleted == 0) && uint64(curRev) != expected) {
+		return resources.Record{}, resources.ErrConflict
+	}
+	if curRev == math.MaxInt64 {
+		return resources.Record{}, resources.ErrConflict
+	}
+	nextRev := curRev + 1
+	specStr := string(rec.Spec)
+	if exists {
+		_, err = tx.ExecContext(
+			ctx,
+			a.s.rebind(`UPDATE module_resources SET revision = ?, deleted = 0, spec_json = ?, updated_at_ns = ? WHERE tenant_id = ? AND kind = ? AND id = ?`),
+			nextRev, specStr, now, rec.TenantID, rec.Kind, rec.ID,
+		)
+	} else {
+		_, err = tx.ExecContext(
+			ctx,
+			a.s.rebind(`INSERT INTO module_resources (tenant_id, kind, id, revision, deleted, spec_json, updated_at_ns) VALUES (?, ?, ?, ?, 0, ?, ?)`),
+			rec.TenantID, rec.Kind, rec.ID, nextRev, specStr, now,
+		)
+	}
+	if err != nil {
+		return resources.Record{}, err
+	}
+	saved := rec
+	saved.Revision = uint64(nextRev)
+	saved.Spec = append(json.RawMessage(nil), rec.Spec...)
 	return saved, nil
 }
 

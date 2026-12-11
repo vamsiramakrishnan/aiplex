@@ -460,3 +460,67 @@ func TestFinalOnlySSEVersionRejectionKeepsCompleteOrUnknownEvidence(t *testing.T
 		})
 	}
 }
+
+func TestWriteExecutionErrorForwards429TopUpAndBlocksUnsafeHeaders(t *testing.T) {
+	opts := options(t, "https://models.example", nil)
+	opts.Execution = ExecutionPreparerFunc(func(context.Context, ExecutionRequest) (execution.Lease, error) {
+		return nil, &execution.StatusError{
+			Status:     http.StatusTooManyRequests,
+			Code:       "QUOTA_BUDGET_EXHAUSTED",
+			Message:    "team budget exhausted",
+			RetryAfter: 5 * time.Second,
+			Headers: map[string]string{
+				"X-Aiplex-Top-Up-URL":       "https://billing.example/topup?budget=b-1",
+				"Link":                      `<https://billing.example/topup?budget=b-1>; rel="payment"`,
+				"X-Aiplex-Budget-ID":        "b-1",
+				"X-Should-Retry":            "false",
+				"Content-Type":              "text/html",
+				"Connection":                "close",
+				"Transfer-Encoding":         "chunked",
+				"X-Content-Type-Options":    "evil",
+				"Strict-Transport-Security": "max-age=0",
+				"X-Aiplex-Error-Code":       "SPOOFED",
+				"Set-Cookie":                "session=evil",
+				"Bad Header Name":           "ignored",
+				"X-Injected-Value":          "a\r\nEvil: 1",
+			},
+		}
+	})
+	g, err := NewGateway(surface(t, "https://models.example", "models.generateContent"), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := serve(t, g, "POST", controlledPath, controlledBody, "")
+	if w.Code != http.StatusTooManyRequests {
+		t.Fatalf("status = %d, want 429", w.Code)
+	}
+	if got := w.Header().Get("X-Aiplex-Top-Up-URL"); got != "https://billing.example/topup?budget=b-1" {
+		t.Fatalf("X-Aiplex-Top-Up-URL = %q", got)
+	}
+	if got := w.Header().Get("Link"); got != `<https://billing.example/topup?budget=b-1>; rel="payment"` {
+		t.Fatalf("Link = %q", got)
+	}
+	if got := w.Header().Get("X-Aiplex-Budget-ID"); got != "b-1" {
+		t.Fatalf("X-Aiplex-Budget-ID = %q", got)
+	}
+	if got := w.Header().Get("X-Should-Retry"); got != "false" {
+		t.Fatalf("X-Should-Retry = %q", got)
+	}
+	if got := w.Header().Get("Retry-After"); got != "5" {
+		t.Fatalf("Retry-After = %q, want 5", got)
+	}
+	if got := w.Header().Get("X-Aiplex-Error-Code"); got != "QUOTA_BUDGET_EXHAUSTED" {
+		t.Fatalf("X-Aiplex-Error-Code = %q, want QUOTA_BUDGET_EXHAUSTED", got)
+	}
+	if ct := w.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/plain") {
+		t.Fatalf("Content-Type overwritten: %q", ct)
+	}
+	if nosniff := w.Header().Get("X-Content-Type-Options"); nosniff != "nosniff" {
+		t.Fatalf("X-Content-Type-Options overwritten: %q", nosniff)
+	}
+	for _, forbidden := range []string{"Connection", "Transfer-Encoding", "Strict-Transport-Security", "Set-Cookie", "X-Injected-Value"} {
+		if v := w.Header().Get(forbidden); v != "" {
+			t.Fatalf("blocked header %s leaked: %q", forbidden, v)
+		}
+	}
+}

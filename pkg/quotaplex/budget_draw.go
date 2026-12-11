@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"math"
 	"math/big"
+	"math/bits"
 	"sort"
 	"time"
 )
@@ -14,6 +17,12 @@ const (
 	DrawRequests = "requests"
 	DrawTokens   = "tokens"
 	DrawCost     = "cost"
+)
+
+// Metering bases for cost budget draws.
+const (
+	MeteringBasisNet   = "net"
+	MeteringBasisGross = "gross"
 )
 
 // On-unknown-cost behaviours of a cost draw.
@@ -57,7 +66,20 @@ type BudgetDraw struct {
 	Limit         int64  `json:"limit"`
 	Period        Period `json:"period"`
 	OnUnknownCost string `json:"on_unknown_cost,omitempty"`
+	MeteringBasis string `json:"metering_basis,omitempty"`
 	Thresholds    []int  `json:"thresholds,omitempty"`
+}
+
+// EffectiveMeteringBasis returns the normalized metering basis for cost draws
+// ("net" by default or "gross") and "" for non-cost draws.
+func (d BudgetDraw) EffectiveMeteringBasis() string {
+	if d.Unit != DrawCost {
+		return ""
+	}
+	if d.MeteringBasis == MeteringBasisGross {
+		return MeteringBasisGross
+	}
+	return MeteringBasisNet
 }
 
 // ThresholdCross records that consumption reached Percent of the limit.
@@ -72,6 +94,19 @@ func DrawShape(d BudgetDraw) string {
 	partition := d.Partition
 	if partition == "shared" {
 		partition = ""
+	}
+	basis := d.MeteringBasis
+	if basis == MeteringBasisNet {
+		basis = ""
+	}
+	if basis != "" {
+		return policyDigest(struct {
+			Unit, Currency string
+			Scale          uint8
+			Period         Period
+			Partition      string
+			MeteringBasis  string
+		}{d.Unit, d.Currency, d.Scale, d.Period, partition, basis})
 	}
 	if partition != "" {
 		return policyDigest(struct {
@@ -88,27 +123,46 @@ func DrawShape(d BudgetDraw) string {
 	}{d.Unit, d.Currency, d.Scale, d.Period})
 }
 
-func (d BudgetDraw) lineage(policyID string) string {
+func drawLineage(policyID string, d BudgetDraw, shape string) string {
 	id := d.CounterID
 	if id == "" {
 		id = d.ID
 	}
-	return policyLineage(policyID, "tenant-budget", id+"\x00"+DrawShape(d))
+	return policyLineage(policyID, "tenant-budget", id+"\x00"+shape)
+}
+
+func (d BudgetDraw) lineage(policyID string) string {
+	return drawLineage(policyID, d, DrawShape(d))
+}
+
+func drawKeyWithLineage(lineage string, d BudgetDraw, w Window) string {
+	var parts [6]string
+	n := 0
+	parts[n] = lineage
+	n++
+	parts[n] = "budget"
+	n++
+	if d.Period.Kind == "rolling" {
+		parts[n] = "rolling"
+		n++
+	} else {
+		parts[n] = w.Start.UTC().Format(time.RFC3339Nano)
+		n++
+		parts[n] = w.End.UTC().Format(time.RFC3339Nano)
+		n++
+	}
+	if d.ScopeKey != "" || d.WindowID != "" {
+		parts[n] = d.ScopeKey
+		n++
+		parts[n] = d.WindowID
+		n++
+	}
+	return policyKey(parts[:n]...)
 }
 
 // DrawKey is the counter key of a draw in a resolved window under a policy.
 func DrawKey(policyID string, d BudgetDraw, w Window) string {
-	lineage := d.lineage(policyID)
-	var parts []string
-	if d.Period.Kind == "rolling" {
-		parts = []string{lineage, "budget", "rolling"}
-	} else {
-		parts = []string{lineage, "budget", w.Start.UTC().Format(time.RFC3339Nano), w.End.UTC().Format(time.RFC3339Nano)}
-	}
-	if d.ScopeKey != "" || d.WindowID != "" {
-		parts = append(parts, d.ScopeKey, d.WindowID)
-	}
-	return policyKey(parts...)
+	return drawKeyWithLineage(d.lineage(policyID), d, w)
 }
 
 // ValidateDraw checks one draw's shape without a policy.
@@ -128,22 +182,8 @@ func ValidateDraw(d BudgetDraw) error {
 	default:
 		return fmt.Errorf("budget draw partition must be shared, per_principal or per_actor")
 	}
-	switch d.Unit {
-	case DrawRequests, DrawTokens:
-		if d.Currency != "" || d.Scale != 0 || d.OnUnknownCost != "" {
-			return fmt.Errorf("currency and on_unknown_cost apply only to cost draws")
-		}
-	case DrawCost:
-		if !validDrawCurrency(d.Currency) || d.Scale > 18 {
-			return fmt.Errorf("cost draw needs a three-letter currency and a scale up to 18")
-		}
-		switch d.OnUnknownCost {
-		case "", UnknownCostDeny, UnknownCostAllowAndFlag:
-		default:
-			return fmt.Errorf("on_unknown_cost must be deny or allow_and_flag")
-		}
-	default:
-		return fmt.Errorf("budget draw unit must be requests, tokens or cost")
+	if err := validateDrawUnit(d); err != nil {
+		return err
 	}
 	if len(d.Thresholds) > maxDrawThresholds {
 		return fmt.Errorf("at most %d thresholds", maxDrawThresholds)
@@ -159,6 +199,32 @@ func ValidateDraw(d BudgetDraw) error {
 		seenThresholds[t] = true
 	}
 	return d.Period.Validate()
+}
+
+func validateDrawUnit(d BudgetDraw) error {
+	switch d.Unit {
+	case DrawRequests, DrawTokens:
+		if d.Currency != "" || d.Scale != 0 || d.OnUnknownCost != "" || d.MeteringBasis != "" {
+			return fmt.Errorf("currency, on_unknown_cost and metering_basis apply only to cost draws")
+		}
+	case DrawCost:
+		if !validDrawCurrency(d.Currency) || d.Scale > 18 {
+			return fmt.Errorf("cost draw needs a three-letter currency and a scale up to 18")
+		}
+		switch d.OnUnknownCost {
+		case "", UnknownCostDeny, UnknownCostAllowAndFlag:
+		default:
+			return fmt.Errorf("on_unknown_cost must be deny or allow_and_flag")
+		}
+		switch d.MeteringBasis {
+		case "", MeteringBasisNet, MeteringBasisGross:
+		default:
+			return fmt.Errorf("metering_basis must be net or gross")
+		}
+	default:
+		return fmt.Errorf("budget draw unit must be requests, tokens or cost")
+	}
+	return nil
 }
 
 func validDrawCurrency(c string) bool {
@@ -315,73 +381,265 @@ func drawDenied(code, message, budget string) error {
 	return &ResolveError{Code: code, Message: message, BudgetID: budget}
 }
 
-// resolveDraws turns the demand's budget draws into budget limits.
-func (c *CompiledPolicy) resolveDraws(demand Demand, plan *Plan, selected *PriceBook, now time.Time) error {
-	policy := c.policy
-	for _, d := range demand.Budgets {
-		window, err := d.Period.Resolve(now)
+func priceUsageGrossAndNet(usage Vector, prices []UnitPrice, meters map[string]Meter, discountNum, discountDen int64) (net, gross Vector, err error) {
+	if discountDen == 0 {
+		if discountNum != 0 {
+			return nil, nil, fmt.Errorf("discount multiplier denominator must be positive")
+		}
+		if len(prices) == 1 {
+			if n, g, ok, err := tryPriceSingleFast(usage, prices[0], meters, 0, 0); ok {
+				return n, g, err
+			}
+		}
+		priced, err := PriceUsage(usage, prices, meters)
 		if err != nil {
-			return drawDenied(ReasonPeriodInactive, err.Error(), d.ID)
+			return nil, nil, err
 		}
-		lineage := d.lineage(policy.ID)
-		var rollingPeriod *Period
-		if d.Period.Kind == "rolling" {
-			p := d.Period
-			rollingPeriod = &p
+		return priced, priced, nil
+	}
+	if discountDen < 0 || discountNum < 0 || discountNum > discountDen {
+		return nil, nil, fmt.Errorf("discount multiplier must satisfy 0 <= num <= den and den > 0")
+	}
+	if len(prices) == 1 {
+		if n, g, ok, err := tryPriceSingleFast(usage, prices[0], meters, discountNum, discountDen); ok {
+			return n, g, err
 		}
-		limit := BudgetLimit{Key: DrawKey(policy.ID, d, window), LineageKey: lineage, Shape: DrawShape(d), RuleID: "budget:" + d.ID, Window: window, Period: rollingPeriod, Limit: d.Limit, BudgetID: d.ID, Thresholds: append([]int(nil), d.Thresholds...)}
-		ids := drawMeters(d, policy.Meters, plan.Bounds)
-		if d.Unit == DrawCost {
-			// The counter's meter identity is the policy's money meter for
-			// the currency and scale (the lowest id when there are several),
-			// the same for a priced and an unpriced request, so both share
-			// one counter record.
-			identity := ""
-			for id, m := range policy.Meters {
-				if m.Unit == "money" && m.Currency == d.Currency && m.Scale == d.Scale && (identity == "" || id < identity) {
-					identity = id
-				}
+	}
+	totals, err := sumUsageRationals(usage, prices, meters)
+	if err != nil {
+		return nil, nil, err
+	}
+	mult := new(big.Rat).SetFrac64(discountNum, discountDen)
+	grossOut := make(Vector, len(totals))
+	netOut := make(Vector, len(totals))
+	for moneyID, total := range totals {
+		gVal, err := ceilRatToInt64(moneyID, total)
+		if err != nil {
+			return nil, nil, err
+		}
+		grossOut[moneyID] = gVal
+		netRat := new(big.Rat).Mul(total, mult)
+		nVal, err := ceilRatToInt64(moneyID, netRat)
+		if err != nil {
+			return nil, nil, err
+		}
+		netOut[moneyID] = nVal
+	}
+	return netOut, grossOut, nil
+}
+
+func tryPriceSingleFast(usage Vector, p UnitPrice, meters map[string]Meter, discountNum, discountDen int64) (net, gross Vector, handled bool, err error) {
+	if err := ValidateVector(usage); err != nil {
+		return nil, nil, true, err
+	}
+	raw, rawOK := meters[p.MeterID]
+	money, moneyOK := meters[p.MoneyMeterID]
+	if !rawOK || raw.Unit == "money" || !moneyOK || money.Unit != "money" || p.Numerator < 0 || p.Denominator <= 0 {
+		return nil, nil, false, nil
+	}
+	for id, q := range usage {
+		m, ok := meters[id]
+		if !ok || m.Unit == "money" {
+			return nil, nil, true, fmt.Errorf("raw usage contains unknown or monetary meter %q", id)
+		}
+		if q > 0 && m.Billable && id != p.MeterID {
+			return nil, nil, true, fmt.Errorf("meter %s into %s: %w", id, p.MoneyMeterID, ErrUnknownPrice)
+		}
+	}
+	q := uint64(usage[p.MeterID])
+	hi, lo := bits.Mul64(q, uint64(p.Numerator))
+	den := uint64(p.Denominator)
+	gVal, ok := divCeil128ToInt64(hi, lo, den)
+	if !ok {
+		return nil, nil, false, nil
+	}
+	if discountDen == 0 {
+		v := Vector{p.MoneyMeterID: gVal}
+		return v, v, true, nil
+	}
+	if discountNum == 0 {
+		return Vector{p.MoneyMeterID: 0}, Vector{p.MoneyMeterID: gVal}, true, nil
+	}
+	if hi != 0 {
+		return nil, nil, false, nil
+	}
+	dHi, dLo := bits.Mul64(den, uint64(discountDen))
+	nHi, nLo := bits.Mul64(lo, uint64(discountNum))
+	if dHi != 0 {
+		return nil, nil, false, nil
+	}
+	nVal, ok := divCeil128ToInt64(nHi, nLo, dLo)
+	if !ok {
+		return nil, nil, false, nil
+	}
+	return Vector{p.MoneyMeterID: nVal}, Vector{p.MoneyMeterID: gVal}, true, nil
+}
+
+func divCeil128ToInt64(hi, lo, den uint64) (int64, bool) {
+	if den == 0 || hi >= den {
+		return 0, false
+	}
+	quot, rem := bits.Div64(hi, lo, den)
+	if rem > 0 {
+		if quot == math.MaxInt64 {
+			return 0, false
+		}
+		quot++
+	}
+	if quot > math.MaxInt64 {
+		return 0, false
+	}
+	return int64(quot), true
+}
+
+func sumUsageRationals(usage Vector, prices []UnitPrice, meters map[string]Meter) (map[string]*big.Rat, error) {
+	if err := ValidateVector(usage); err != nil {
+		return nil, err
+	}
+	if err := ValidatePrices(meters, prices); err != nil {
+		return nil, err
+	}
+	for id := range usage {
+		meter, ok := meters[id]
+		if !ok || meter.Unit == "money" {
+			return nil, fmt.Errorf("raw usage contains unknown or monetary meter %q", id)
+		}
+	}
+	totals := make(map[string]*big.Rat, 1)
+	covered := make(map[[2]string]bool, len(prices))
+	for _, price := range prices {
+		if totals[price.MoneyMeterID] == nil {
+			totals[price.MoneyMeterID] = new(big.Rat)
+		}
+		covered[[2]string{price.MeterID, price.MoneyMeterID}] = true
+		quantity := usage[price.MeterID]
+		numerator := new(big.Int).Mul(big.NewInt(quantity), big.NewInt(price.Numerator))
+		term := new(big.Rat).SetFrac(numerator, big.NewInt(price.Denominator))
+		totals[price.MoneyMeterID].Add(totals[price.MoneyMeterID], term)
+	}
+	for id, quantity := range usage {
+		if quantity == 0 || !meters[id].Billable {
+			continue
+		}
+		for moneyID := range totals {
+			if !covered[[2]string{id, moneyID}] {
+				return nil, fmt.Errorf("meter %s into %s: %w", id, moneyID, ErrUnknownPrice)
 			}
-			if identity == "" {
-				return drawDenied(ReasonUnsupportedMeter, "the quota policy has no money meter for this currency and scale", d.ID)
-			}
-			limit.MeterID = identity
-			// Cost is computable only through a matching price book that
-			// prices every billable bounded meter. Unknown is never zero.
-			priced := len(ids) > 0
-			for _, money := range ids {
-				if !drawCostPriced(selected, money, demand.Bounds, policy.Meters) {
-					priced = false
-				}
-			}
-			if !priced {
-				if d.OnUnknownCost == UnknownCostAllowAndFlag {
-					limit.UnknownCost = true
-					plan.Budgets = append(plan.Budgets, limit)
-					continue
-				}
-				return drawDenied(ReasonBudgetCostUnknown, "the request cannot be priced under a cost budget", d.ID)
-			}
 		}
-		if len(ids) == 0 {
-			return drawDenied(ReasonUnsupportedMeter, "the budget's unit has no bounded meter on this operation", d.ID)
+	}
+	return totals, nil
+}
+
+func ceilRatToInt64(moneyID string, total *big.Rat) (int64, error) {
+	whole, remainder := new(big.Int), new(big.Int)
+	whole.QuoRem(total.Num(), total.Denom(), remainder)
+	if remainder.Sign() > 0 {
+		whole.Add(whole, big.NewInt(1))
+	}
+	if !whole.IsInt64() || whole.Sign() < 0 {
+		return 0, fmt.Errorf("money meter %s: %w", moneyID, ErrQuantityOverflow)
+	}
+	return whole.Int64(), nil
+}
+
+// resolveDraws turns the demand's budget draws into budget limits.
+func (c *CompiledPolicy) resolveDraws(demand Demand, plan *Plan, selected *PriceBook, grossMoney Vector, now time.Time) error {
+	for _, d := range demand.Budgets {
+		if err := c.resolveSingleDraw(d, demand.Bounds, plan, selected, grossMoney, now); err != nil {
+			return err
 		}
-		var demandSum int64
-		for _, id := range ids {
-			if demandSum, err = checkedAdd(demandSum, plan.Bounds[id]); err != nil {
-				return drawDenied(ReasonQuantityOverflow, "budget exposure overflows", d.ID)
-			}
-		}
-		if d.Unit == DrawRequests && demandSum == 0 {
-			return drawDenied(ReasonUnsupportedMeter, "requests require a positive attempt bound", d.ID)
-		}
-		if limit.MeterID == "" {
-			limit.MeterID = ids[0]
-		}
-		limit.MeterIDs, limit.Demand = ids, demandSum
-		plan.Budgets = append(plan.Budgets, limit)
 	}
 	return nil
+}
+
+func (c *CompiledPolicy) resolveSingleDraw(d BudgetDraw, rawBounds Vector, plan *Plan, selected *PriceBook, grossMoney Vector, now time.Time) error {
+	policy := c.policy
+	window, err := d.Period.Resolve(now)
+	if err != nil {
+		return drawDenied(ReasonPeriodInactive, err.Error(), d.ID)
+	}
+	shape := DrawShape(d)
+	lineage := drawLineage(policy.ID, d, shape)
+	var rollingPeriod *Period
+	if d.Period.Kind == "rolling" {
+		p := d.Period
+		rollingPeriod = &p
+	}
+	limit := BudgetLimit{
+		Key:           drawKeyWithLineage(lineage, d, window),
+		LineageKey:    lineage,
+		Shape:         shape,
+		RuleID:        "budget:" + d.ID,
+		Window:        window,
+		Period:        rollingPeriod,
+		Limit:         d.Limit,
+		BudgetID:      d.ID,
+		MeteringBasis: d.MeteringBasis,
+		Thresholds:    append([]int(nil), d.Thresholds...),
+	}
+	ids := drawMeters(d, policy.Meters, plan.Bounds)
+	if d.Unit == DrawCost {
+		identity := c.moneyMeterIdentity(d.Currency, d.Scale)
+		if identity == "" {
+			return drawDenied(ReasonUnsupportedMeter, "the quota policy has no money meter for this currency and scale", d.ID)
+		}
+		limit.MeterID = identity
+		if !allCostMetersPriced(selected, ids, rawBounds, policy.Meters) {
+			if d.OnUnknownCost == UnknownCostAllowAndFlag {
+				limit.UnknownCost = true
+				plan.Budgets = append(plan.Budgets, limit)
+				return nil
+			}
+			return drawDenied(ReasonBudgetCostUnknown, "the request cannot be priced under a cost budget", d.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return drawDenied(ReasonUnsupportedMeter, "the budget's unit has no bounded meter on this operation", d.ID)
+	}
+	sourceBounds := plan.Bounds
+	if d.Unit == DrawCost && d.EffectiveMeteringBasis() == MeteringBasisGross && grossMoney != nil {
+		sourceBounds = grossMoney
+	}
+	var demandSum int64
+	for _, id := range ids {
+		if demandSum, err = checkedAdd(demandSum, sourceBounds[id]); err != nil {
+			return drawDenied(ReasonQuantityOverflow, "budget exposure overflows", d.ID)
+		}
+	}
+	if d.Unit == DrawRequests && demandSum == 0 {
+		return drawDenied(ReasonUnsupportedMeter, "requests require a positive attempt bound", d.ID)
+	}
+	if limit.MeterID == "" {
+		limit.MeterID = ids[0]
+	}
+	limit.MeterIDs, limit.Demand = ids, demandSum
+	plan.Budgets = append(plan.Budgets, limit)
+	return nil
+}
+
+func (c *CompiledPolicy) moneyMeterIdentity(currency string, scale uint8) string {
+	if c.moneyIdentity != nil {
+		return c.moneyIdentity[currencyScaleKey{currency: currency, scale: scale}]
+	}
+	identity := ""
+	for id, m := range c.policy.Meters {
+		if m.Unit == "money" && m.Currency == currency && m.Scale == scale && (identity == "" || id < identity) {
+			identity = id
+		}
+	}
+	return identity
+}
+
+func allCostMetersPriced(selected *PriceBook, ids []string, rawBounds Vector, meters map[string]Meter) bool {
+	if len(ids) == 0 {
+		return false
+	}
+	for _, money := range ids {
+		if !drawCostPriced(selected, money, rawBounds, meters) {
+			return false
+		}
+	}
+	return true
 }
 
 // DrawBalance is the committed state of a draw's counter in the window that
@@ -441,6 +699,6 @@ func (e *Engine) DrawBalance(ctx context.Context, tenant string, d BudgetDraw, a
 func (e *Engine) PolicyID() string { return e.policy.policy.ID }
 
 // PolicyMeters returns a copy of the compiled policy's meters.
-func (e *Engine) PolicyMeters() map[string]Meter { return policyCopy(e.policy.policy.Meters) }
+func (e *Engine) PolicyMeters() map[string]Meter { return maps.Clone(e.policy.policy.Meters) }
 
 func isNotFound(err error) bool { return errors.Is(err, ErrNotFound) }

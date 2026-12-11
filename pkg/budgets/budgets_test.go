@@ -294,3 +294,61 @@ func TestIncludeToolCallsIsACostBudgetOptIn(t *testing.T) {
 		t.Fatalf("%+v %v", d, err)
 	}
 }
+
+func TestMeteringBasisValidation(t *testing.T) {
+	for _, basis := range []string{"", MeteringBasisNet, MeteringBasisGross} {
+		b := cost("spend", "", "USD", "10.00")
+		b.MeteringBasis = basis
+		if err := b.Validate(); err != nil {
+			t.Fatalf("cost budget with metering_basis=%q failed validation: %v", basis, err)
+		}
+	}
+
+	mwCost := Budget{
+		ID:            "mw-cost",
+		MeteringBasis: MeteringBasisGross,
+		Windows: []WindowSpec{
+			{ID: "daily", Limit: Limit{Unit: UnitCost, Currency: "USD", Amount: "5.00"}, Window: Window{Kind: WindowCalendar, Unit: "day", TimeZone: "UTC"}},
+		},
+	}
+	if err := mwCost.Validate(); err != nil {
+		t.Fatalf("multi-window cost budget with metering_basis=gross failed validation: %v", err)
+	}
+
+	// Reject unknown metering_basis values.
+	for _, badBasis := range []string{"NET", "gross ", "discounted", "unknown"} {
+		b := cost("spend", "", "USD", "10.00")
+		b.MeteringBasis = badBasis
+		err := b.Validate()
+		var fe *FieldError
+		if err == nil || !errors.As(err, &fe) || fe.Field != "metering_basis" {
+			t.Errorf("bad metering_basis %q: expected FieldError(metering_basis), got %v", badBasis, err)
+		}
+	}
+
+	// Reject metering_basis on non-cost budgets (tokens, requests, and multi-window tokens).
+	nonCostCases := []Budget{
+		{ID: "tok", MeteringBasis: MeteringBasisNet, Limit: Limit{Unit: UnitTokens, Amount: "100"}, Window: Window{Kind: WindowTumbling, Hours: 1}},
+		{ID: "req", MeteringBasis: MeteringBasisGross, Limit: Limit{Unit: UnitRequests, Amount: "10"}, Window: Window{Kind: WindowTumbling, Hours: 1}},
+		{ID: "mw-tok", MeteringBasis: MeteringBasisNet, Windows: []WindowSpec{{ID: "d", Limit: Limit{Unit: UnitTokens, Amount: "100"}, Window: Window{Kind: WindowTumbling, Hours: 1}}}},
+	}
+	for _, b := range nonCostCases {
+		err := b.Validate()
+		var fe *FieldError
+		if err == nil || !errors.As(err, &fe) || fe.Field != "metering_basis" {
+			t.Errorf("%s: expected FieldError(metering_basis), got %v", b.ID, err)
+		}
+	}
+
+	raw := []byte(`{"id":"spend","limit":{"unit":"cost","currency":"USD","amount":"10.00"},"window":{"kind":"calendar","unit":"day","time_zone":"UTC"},"metering_basis":"gross"}`)
+	dec, err := Decode("spend", raw)
+	if err != nil || dec.MeteringBasis != MeteringBasisGross {
+		t.Fatalf("Decode metering_basis failed: %+v err=%v", dec, err)
+	}
+	if d, err := dec.Draw(6); err != nil || d.MeteringBasis != MeteringBasisGross {
+		t.Fatalf("Draw did not copy MeteringBasis: %+v err=%v", d, err)
+	}
+	if draws, err := mwCost.Draws(6, ""); err != nil || len(draws) != 1 || draws[0].MeteringBasis != MeteringBasisGross {
+		t.Fatalf("Draws did not copy MeteringBasis: %+v err=%v", draws, err)
+	}
+}

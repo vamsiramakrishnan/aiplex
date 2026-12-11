@@ -5,8 +5,10 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -18,6 +20,10 @@ import (
 
 // AlgorithmEd25519 is the canonical signature algorithm identifier for Ed25519 receipts.
 const AlgorithmEd25519 = "Ed25519"
+
+// TopUpDecisionReceiptDomain is the canonical domain-separation type for
+// signed budget top-up decision receipts.
+const TopUpDecisionReceiptDomain = "aiplex.budget.topup.decision.v1"
 
 // Ed25519Signer signs audit export trailers and chain checkpoints with an Ed25519 keypair.
 type Ed25519Signer struct {
@@ -42,6 +48,28 @@ type Checkpoint struct {
 	Signature    string    `json:"signature"`
 }
 
+// TopUpDecisionReceipt is an Ed25519-signed receipt attesting an operator's
+// decision on a self-service budget top-up request.
+type TopUpDecisionReceipt struct {
+	Type              string    `json:"type"`
+	RequestID         string    `json:"request_id"`
+	TenantID          string    `json:"tenant_id"`
+	BudgetID          string    `json:"budget_id"`
+	PrincipalID       string    `json:"principal_id"`
+	Decision          string    `json:"decision"`
+	ApprovedAmount    string    `json:"approved_amount,omitempty"`
+	Currency          string    `json:"currency,omitempty"`
+	Unit              string    `json:"unit"`
+	WindowEnd         time.Time `json:"window_end,omitempty"`
+	AdjustmentID      string    `json:"adjustment_id,omitempty"`
+	AdjustmentEntryID string    `json:"adjustment_entry_id,omitempty"`
+	DecidedBy         string    `json:"decided_by"`
+	DecidedAt         time.Time `json:"decided_at"`
+	KeyID             string    `json:"key_id"`
+	PayloadSHA256     string    `json:"payload_sha256"`
+	Signature         string    `json:"signature"`
+}
+
 type checkpointSigningPayload struct {
 	Type         string `json:"type"`
 	TenantID     string `json:"tenant_id"`
@@ -52,6 +80,24 @@ type checkpointSigningPayload struct {
 	PublicKeyPEM string `json:"public_key_pem"`
 	EventCount   uint64 `json:"event_count"`
 	GeneratedAt  string `json:"generated_at"`
+}
+
+type topUpDecisionSigningPayload struct {
+	Type              string `json:"type"`
+	RequestID         string `json:"request_id"`
+	TenantID          string `json:"tenant_id"`
+	BudgetID          string `json:"budget_id"`
+	PrincipalID       string `json:"principal_id"`
+	Decision          string `json:"decision"`
+	ApprovedAmount    string `json:"approved_amount,omitempty"`
+	Currency          string `json:"currency,omitempty"`
+	Unit              string `json:"unit"`
+	WindowEnd         string `json:"window_end,omitempty"`
+	AdjustmentID      string `json:"adjustment_id,omitempty"`
+	AdjustmentEntryID string `json:"adjustment_entry_id,omitempty"`
+	DecidedBy         string `json:"decided_by"`
+	DecidedAt         string `json:"decided_at"`
+	KeyID             string `json:"key_id"`
 }
 
 type exportTrailerSigningPayload struct {
@@ -257,6 +303,91 @@ func (s *Ed25519Signer) SignExport(ctx context.Context, trailer audit.ExportTrai
 	sig := ed25519.Sign(s.priv, payload)
 	trailer.Signature = base64.StdEncoding.EncodeToString(sig)
 	return trailer, nil
+}
+
+// SignTopUpDecision computes the canonical JSON payload and SHA-256 digest for rec
+// and signs it with the signer's Ed25519 private key.
+func (s *Ed25519Signer) SignTopUpDecision(rec TopUpDecisionReceipt) (TopUpDecisionReceipt, error) {
+	if s == nil {
+		return TopUpDecisionReceipt{}, errors.New("signer is nil")
+	}
+	if rec.Type == "" {
+		rec.Type = TopUpDecisionReceiptDomain
+	} else if rec.Type != TopUpDecisionReceiptDomain {
+		return TopUpDecisionReceipt{}, fmt.Errorf("unexpected receipt type %q, want %q", rec.Type, TopUpDecisionReceiptDomain)
+	}
+	if rec.DecidedAt.IsZero() {
+		rec.DecidedAt = time.Now().UTC()
+	} else {
+		rec.DecidedAt = rec.DecidedAt.UTC()
+	}
+	if !rec.WindowEnd.IsZero() {
+		rec.WindowEnd = rec.WindowEnd.UTC()
+	}
+	if err := validateTopUpDecisionFields(rec); err != nil {
+		return TopUpDecisionReceipt{}, err
+	}
+	rec.KeyID = s.keyID
+	rec.PayloadSHA256 = ""
+	rec.Signature = ""
+
+	payload, err := canonicalTopUpDecisionPayload(rec)
+	if err != nil {
+		return TopUpDecisionReceipt{}, err
+	}
+	sum := sha256.Sum256(payload)
+	rec.PayloadSHA256 = hex.EncodeToString(sum[:])
+	sig := ed25519.Sign(s.priv, payload)
+	rec.Signature = base64.StdEncoding.EncodeToString(sig)
+	return rec, nil
+}
+
+func validateTopUpDecisionFields(rec TopUpDecisionReceipt) error {
+	required := []struct {
+		name string
+		val  string
+	}{
+		{"request_id", rec.RequestID},
+		{"tenant_id", rec.TenantID},
+		{"budget_id", rec.BudgetID},
+		{"principal_id", rec.PrincipalID},
+		{"decision", rec.Decision},
+		{"unit", rec.Unit},
+		{"decided_by", rec.DecidedBy},
+	}
+	for _, f := range required {
+		if strings.TrimSpace(f.val) == "" {
+			return fmt.Errorf("top-up receipt %s is required", f.name)
+		}
+	}
+	if rec.DecidedAt.IsZero() {
+		return errors.New("top-up receipt decided_at is required")
+	}
+	return nil
+}
+
+func canonicalTopUpDecisionPayload(rec TopUpDecisionReceipt) ([]byte, error) {
+	windowEnd := ""
+	if !rec.WindowEnd.IsZero() {
+		windowEnd = rec.WindowEnd.UTC().Format(time.RFC3339Nano)
+	}
+	return CanonicalJSON(topUpDecisionSigningPayload{
+		Type:              rec.Type,
+		RequestID:         rec.RequestID,
+		TenantID:          rec.TenantID,
+		BudgetID:          rec.BudgetID,
+		PrincipalID:       rec.PrincipalID,
+		Decision:          rec.Decision,
+		ApprovedAmount:    rec.ApprovedAmount,
+		Currency:          rec.Currency,
+		Unit:              rec.Unit,
+		WindowEnd:         windowEnd,
+		AdjustmentID:      rec.AdjustmentID,
+		AdjustmentEntryID: rec.AdjustmentEntryID,
+		DecidedBy:         rec.DecidedBy,
+		DecidedAt:         rec.DecidedAt.UTC().Format(time.RFC3339Nano),
+		KeyID:             rec.KeyID,
+	})
 }
 
 func canonicalCheckpointPayload(cp Checkpoint) ([]byte, error) {

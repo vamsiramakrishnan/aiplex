@@ -13,6 +13,10 @@ type anthropicMessage struct {
 }
 
 func translateGenAIToAnthropic(targetModel string, isStream bool, body []byte) ([]byte, bool, error) {
+	return translateGenAIToAnthropicWithOptions(targetModel, isStream, body, TranslateOptions{})
+}
+
+func translateGenAIToAnthropicWithOptions(targetModel string, isStream bool, body []byte, opts TranslateOptions) ([]byte, bool, error) {
 	var doc map[string]json.RawMessage
 	if err := json.Unmarshal(body, &doc); err != nil || doc == nil {
 		return nil, false, fmt.Errorf("JSON object required")
@@ -118,6 +122,8 @@ func translateGenAIToAnthropic(targetModel string, isStream bool, body []byte) (
 	if isStream {
 		out["stream"] = true
 	}
+
+	applyPromptCacheOptions(out, opts)
 
 	encoded, err := json.Marshal(out)
 	if err != nil {

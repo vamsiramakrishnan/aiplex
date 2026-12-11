@@ -8,6 +8,10 @@ import (
 )
 
 func translateOpenAIChatToAnthropic(targetModel string, isStream bool, body []byte) ([]byte, bool, error) {
+	return translateOpenAIChatToAnthropicWithOptions(targetModel, isStream, body, TranslateOptions{})
+}
+
+func translateOpenAIChatToAnthropicWithOptions(targetModel string, isStream bool, body []byte, opts TranslateOptions) ([]byte, bool, error) {
 	var doc map[string]json.RawMessage
 	if err := json.Unmarshal(body, &doc); err != nil || doc == nil {
 		return nil, false, fmt.Errorf("JSON object required")
@@ -104,6 +108,8 @@ func translateOpenAIChatToAnthropic(targetModel string, isStream bool, body []by
 	if err := applyOpenAIToolsAndChoice(doc, out); err != nil {
 		return nil, false, err
 	}
+
+	applyPromptCacheOptions(out, opts)
 
 	encoded, err := json.Marshal(out)
 	if err != nil {

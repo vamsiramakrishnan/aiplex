@@ -89,6 +89,7 @@ var toggles = []struct {
 	{"location", func(r *clientplex.Registration) { r.Location = "europe-west1" }},
 	{"model_id", func(r *clientplex.Registration) { r.ModelID = "model-example" }},
 	{"allowed_models", func(r *clientplex.Registration) { r.AllowedModels = []string{"model-example"} }},
+	{"flash_lite_model", func(r *clientplex.Registration) { r.FlashLiteModel = "model-example" }},
 	{"credential_env", func(r *clientplex.Registration) { r.CredentialEnv = "OTHER_TOKEN" }},
 	{"credential_ref", func(r *clientplex.Registration) { r.CredentialRef = "credentials/other" }},
 	{"managed", func(r *clientplex.Registration) { r.Managed = true }},

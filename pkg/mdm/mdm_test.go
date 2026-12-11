@@ -1,6 +1,7 @@
 package mdm
 
 import (
+	"encoding/json"
 	"encoding/xml"
 	"strings"
 	"testing"
@@ -244,5 +245,100 @@ func TestMDMCanonicalCLIPathAndDefaultTokenProxyAddr(t *testing.T) {
 				t.Fatalf("launcher %s missing %q:\n%s", tc.launcher, tc.wantCLI, launcher.Content)
 			}
 		})
+	}
+}
+
+func TestRenderAntigravityModelTiers(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		clients       []string
+		defaultModel  string
+		allowedModels []string
+		flashLite     string
+		wantList      []string
+	}{
+		{
+			name:          "antigravity_appends_flash_lite_to_list",
+			clients:       []string{ClientAntigravity, ClientAntigravityACP},
+			defaultModel:  "gemini-2.5-pro",
+			allowedModels: []string{"gemini-2.5-pro", "claude-sonnet-4-5"},
+			flashLite:     "gemini-2.5-flash-lite",
+			wantList:      []string{"gemini-2.5-pro", "claude-sonnet-4-5", "gemini-2.5-flash-lite"},
+		},
+		{
+			name:          "antigravity_deduplicates_flash_lite_in_list",
+			clients:       []string{ClientAntigravity},
+			defaultModel:  "gemini-2.5-pro",
+			allowedModels: []string{"gemini-2.5-pro", "gemini-2.5-flash-lite"},
+			flashLite:     "gemini-2.5-flash-lite",
+			wantList:      []string{"gemini-2.5-pro", "gemini-2.5-flash-lite"},
+		},
+		{
+			name:         "antigravity_only_flash_lite_and_default",
+			clients:      []string{ClientAntigravityACP},
+			defaultModel: "gemini-2.5-pro",
+			flashLite:    "gemini-2.5-flash-lite",
+			wantList:     []string{"gemini-2.5-pro", "gemini-2.5-flash-lite"},
+		},
+		{
+			name:      "antigravity_only_flash_lite",
+			clients:   []string{ClientAntigravity},
+			flashLite: "gemini-2.5-flash-lite",
+			wantList:  []string{"gemini-2.5-flash-lite"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bundle, err := Render(Request{
+				AccessPointID: "eng-prod",
+				BaseURL:       "https://aiplex.example.com",
+				MDMTarget:     TargetFiles,
+				OS:            OSMacOS,
+				Clients:       tc.clients,
+				DefaultModel:  tc.defaultModel,
+				AllowedModels: tc.allowedModels,
+				ModelTiers:    &ModelTiers{FlashLite: tc.flashLite},
+			})
+			if err != nil {
+				t.Fatalf("Render error = %v", err)
+			}
+			for _, client := range tc.clients {
+				art := findArtifact(t, bundle, "managed/"+client+"-admin-settings.json")
+				var doc map[string]any
+				if err := json.Unmarshal([]byte(art.Content), &doc); err != nil {
+					t.Fatalf("unmarshal %s: %v", art.Path, err)
+				}
+				models, ok := doc["models"].(map[string]any)
+				if !ok {
+					t.Fatalf("%s missing models object: %s", art.Path, art.Content)
+				}
+				tiers, ok := models["tiers"].(map[string]any)
+				if !ok || tiers["flashLite"] != tc.flashLite {
+					t.Fatalf("%s models.tiers = %#v, want flashLite=%q", art.Path, models["tiers"], tc.flashLite)
+				}
+				rawList, ok := models["list"].([]any)
+				if !ok || len(rawList) != len(tc.wantList) {
+					t.Fatalf("%s models.list = %#v, want %v", art.Path, models["list"], tc.wantList)
+				}
+				for i, wantID := range tc.wantList {
+					gotID := rawList[i].(map[string]any)["modelId"]
+					if gotID != wantID {
+						t.Fatalf("%s models.list[%d] = %v, want %q", art.Path, i, gotID, wantID)
+					}
+				}
+			}
+		})
+	}
+
+	for _, bad := range []string{" ", "gemini 2.5", "gemini\n2.5", "../bad", strings.Repeat("a", 257)} {
+		if _, err := Render(Request{
+			AccessPointID: "eng-prod",
+			BaseURL:       "https://aiplex.example.com",
+			MDMTarget:     TargetFiles,
+			OS:            OSMacOS,
+			Clients:       []string{ClientAntigravity},
+			ModelTiers:    &ModelTiers{FlashLite: bad},
+		}); err == nil {
+			t.Fatalf("expected Render error for invalid model_tiers.flash_lite %q", bad)
+		}
 	}
 }

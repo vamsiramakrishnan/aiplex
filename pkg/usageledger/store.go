@@ -73,9 +73,14 @@ type Filter struct {
 	// PolicyID and PolicyRule select records decided by that access policy or rule.
 	PolicyID   string
 	PolicyRule string
-	Since      time.Time
-	Until      time.Time
-	Visibility []string
+	// BillingTier, WorkflowLoop, and ActorOrigin select records by FinOps
+	// dimensions; filtering by "unknown" also matches empty legacy records.
+	BillingTier  string
+	WorkflowLoop string
+	ActorOrigin  string
+	Since        time.Time
+	Until        time.Time
+	Visibility   []string
 }
 
 // Matches applies every filter field, including visibility and the window.
@@ -103,6 +108,9 @@ func (f Filter) Matches(r Record) bool {
 		{f.ErrorClass, r.ErrorClass},
 		{f.PolicyID, r.PolicyID},
 		{f.PolicyRule, r.PolicyRule},
+		{f.BillingTier, r.EffectiveBillingTier()},
+		{f.WorkflowLoop, r.EffectiveWorkflowLoop()},
+		{f.ActorOrigin, r.EffectiveActorOrigin()},
 		{f.Harness, r.Harness},
 		{f.CostBasis, r.Cost.Basis},
 	} {
@@ -110,28 +118,15 @@ func (f Filter) Matches(r Record) bool {
 			return false
 		}
 	}
-	if len(f.Sources) > 0 {
-		matched := false
-		for _, src := range f.Sources {
-			if r.Source == src {
-				matched = true
-				break
-			}
-		}
-		if !matched {
-			return false
-		}
+	return f.matchesCollectionsAndTime(r)
+}
+
+func (f Filter) matchesCollectionsAndTime(r Record) bool {
+	if len(f.Sources) > 0 && !containsString(f.Sources, r.Source) {
+		return false
 	}
-	if f.BudgetID != "" {
-		drew := false
-		for _, id := range r.BudgetIDs {
-			if id == f.BudgetID {
-				drew = true
-			}
-		}
-		if !drew {
-			return false
-		}
+	if f.BudgetID != "" && !containsString(r.BudgetIDs, f.BudgetID) {
+		return false
 	}
 	switch f.UsageBound {
 	case "":
@@ -149,6 +144,10 @@ func (f Filter) Matches(r Record) bool {
 			return false
 		}
 	}
+	return f.matchesTimeAndVisibility(r)
+}
+
+func (f Filter) matchesTimeAndVisibility(r Record) bool {
 	if f.HookDecision != "" && hookDecision(r) != f.HookDecision {
 		return false
 	}
@@ -162,18 +161,23 @@ func (f Filter) Matches(r Record) bool {
 		return false
 	}
 	if len(f.Visibility) > 0 {
-		visible := false
 		for _, subject := range f.Visibility {
 			if subject != "" && (r.PrincipalID == subject || r.ActorID == subject) {
-				visible = true
-				break
+				return true
 			}
 		}
-		if !visible {
-			return false
-		}
+		return false
 	}
 	return true
+}
+
+func containsString(items []string, target string) bool {
+	for _, item := range items {
+		if item == target {
+			return true
+		}
+	}
+	return false
 }
 
 // Query is a filtered page request. Records are ordered newest first by

@@ -515,3 +515,67 @@ func TestUsageLedgerBackfillFirestoreEmulator(t *testing.T) {
 func TestUsageLedgerMemoryStoreMatchesContract(t *testing.T) {
 	exerciseUsageLedgerStore(t, usageledger.NewMemoryStore(usageledger.WithRetention(time.Hour)), time.Now().UTC().Truncate(time.Millisecond))
 }
+
+func TestUsageLedgerFirestoreFinOpsDimensions(t *testing.T) {
+	store, _ := ledgerWireFixture(t)
+	ledger := store.UsageLedger(time.Hour)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Millisecond)
+
+	known := ledgerRecord("tenant-fin", "fin-known", now.Add(-2*time.Minute))
+	known.BillingTier = usageledger.BillingTier3PPAYG
+	known.WorkflowLoop = usageledger.WorkflowLoopOuter
+	known.ActorOrigin = usageledger.ActorOriginAgent
+	known.GrossCostUSD = "0.250000"
+	known.NetCostUSD = "0.200000"
+	known.DiscountID = "ent-20"
+	known.DiscountPct = "20"
+	known.Productivity = &usageledger.ProductivityMetrics{
+		ToolCallsAccepted: usageledger.Int64(2),
+		ToolCallsModified: usageledger.Int64(1),
+		PRCorrelationID:   "org/repo#77",
+		PRState:           usageledger.PRStateOpen,
+	}
+
+	legacy := ledgerRecord("tenant-fin", "fin-legacy", now.Add(-time.Minute))
+
+	for _, rec := range []usageledger.Record{known, legacy} {
+		if err := ledger.Append(ctx, rec); err != nil {
+			t.Fatalf("append %s: %v", rec.ID, err)
+		}
+	}
+
+	got, err := ledger.Get(ctx, "tenant-fin", "fin-known")
+	if err != nil {
+		t.Fatalf("get fin-known: %v", err)
+	}
+	if got.BillingTier != usageledger.BillingTier3PPAYG || got.WorkflowLoop != usageledger.WorkflowLoopOuter ||
+		got.ActorOrigin != usageledger.ActorOriginAgent || got.GrossCostUSD != "0.250000" || got.NetCostUSD != "0.200000" ||
+		got.DiscountID != "ent-20" || got.DiscountPct != "20" ||
+		got.Productivity == nil || got.Productivity.ToolCallsAccepted == nil || *got.Productivity.ToolCallsAccepted != 2 ||
+		got.Productivity.PRCorrelationID != "org/repo#77" || got.Productivity.PRState != usageledger.PRStateOpen {
+		t.Fatalf("firestore FinOps roundtrip mismatch: %+v", got)
+	}
+
+	pageKnown, err := ledger.List(ctx, "tenant-fin", usageledger.Query{
+		Filter: usageledger.Filter{
+			BillingTier:  usageledger.BillingTier3PPAYG,
+			WorkflowLoop: usageledger.WorkflowLoopOuter,
+			ActorOrigin:  usageledger.ActorOriginAgent,
+		},
+	})
+	if err != nil || len(pageKnown.Records) != 1 || pageKnown.Records[0].ID != "fin-known" {
+		t.Fatalf("firestore FinOps filter mismatch: %+v err=%v", pageKnown, err)
+	}
+
+	pageUnknown, err := ledger.List(ctx, "tenant-fin", usageledger.Query{
+		Filter: usageledger.Filter{
+			BillingTier:  usageledger.BillingTierUnknown,
+			WorkflowLoop: usageledger.WorkflowLoopUnknown,
+			ActorOrigin:  usageledger.ActorOriginUnknown,
+		},
+	})
+	if err != nil || len(pageUnknown.Records) != 1 || pageUnknown.Records[0].ID != "fin-legacy" {
+		t.Fatalf("firestore FinOps unknown filter mismatch: %+v err=%v", pageUnknown, err)
+	}
+}

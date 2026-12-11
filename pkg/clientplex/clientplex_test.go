@@ -488,3 +488,165 @@ func TestAntigravityWebManagedEgressAndGatewayBridge(t *testing.T) {
 		t.Fatalf("NewBuiltinRegistry().BuildPlan(antigravity-web) failed: %v", err)
 	}
 }
+
+func TestAntigravityFlashLiteModelPinningAndRefusals(t *testing.T) {
+	resolver := ResolverFunc(func(_ context.Context, tenant, id string) (Destination, error) {
+		return Destination{
+			ID:           id,
+			Provider:     "gateway",
+			Endpoint:     "https://aiplex.example.com/ap/eng-prod",
+			Protocols:    []string{GenAI},
+			ModelIDs:     []string{"gemini-2.5-pro", "gemini-2.5-flash-lite"},
+			Availability: "configured",
+		}, nil
+	})
+
+	for _, profile := range []string{"antigravity", "antigravity-acp"} {
+		reg := Registration{
+			ID:               profile + "-tier",
+			ProfileID:        profile,
+			Mode:             "gateway",
+			Protocol:         GenAI,
+			DestinationRef:   "models",
+			PrincipalBinding: "principal:dev",
+			ModelID:          "gemini-2.5-pro",
+			AllowedModels:    []string{"gemini-2.5-pro"},
+			FlashLiteModel:   "gemini-2.5-flash-lite",
+			AuthMode:         "gateway-key",
+			CredentialEnv:    "AIPLEX_TOKEN",
+			CredentialRef:    "credentials/dev",
+			Managed:          true,
+		}
+		plan, err := BuildPlan(context.Background(), "tenant-a", reg, resolver)
+		if err != nil {
+			t.Fatalf("BuildPlan(%s) error = %v", profile, err)
+		}
+		var adminJSON map[string]any
+		var found bool
+		for _, a := range plan.Artifacts {
+			if a.Target == "Antigravity admin_settings.json (MDM)" {
+				if err := json.Unmarshal([]byte(a.Content), &adminJSON); err != nil {
+					t.Fatalf("unmarshal artifact: %v", err)
+				}
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("%s missing Antigravity admin_settings.json artifact", profile)
+		}
+		models := adminJSON["models"].(map[string]any)
+		tiers := models["tiers"].(map[string]any)
+		if tiers["flashLite"] != "gemini-2.5-flash-lite" {
+			t.Fatalf("%s tiers.flashLite = %v, want gemini-2.5-flash-lite", profile, tiers["flashLite"])
+		}
+		list := models["list"].([]any)
+		if len(list) != 2 {
+			t.Fatalf("%s models.list len = %d, want 2: %#v", profile, len(list), list)
+		}
+
+		// Deduplication when FlashLiteModel is already in AllowedModels.
+		reg.AllowedModels = []string{"gemini-2.5-pro", "gemini-2.5-flash-lite"}
+		dedupPlan, err := BuildPlan(context.Background(), "tenant-a", reg, resolver)
+		if err != nil {
+			t.Fatalf("BuildPlan(%s dedup) error = %v", profile, err)
+		}
+		for _, a := range dedupPlan.Artifacts {
+			if a.Target == "Antigravity admin_settings.json (MDM)" {
+				var doc map[string]any
+				if err := json.Unmarshal([]byte(a.Content), &doc); err != nil {
+					t.Fatal(err)
+				}
+				if gotLen := len(doc["models"].(map[string]any)["list"].([]any)); gotLen != 2 {
+					t.Fatalf("%s deduplicated models.list len = %d, want 2", profile, gotLen)
+				}
+			}
+		}
+	}
+
+	// Destination declaration must include FlashLiteModel when declared.
+	undeclared := Registration{
+		ID:               "ag-undeclared",
+		ProfileID:        "antigravity",
+		Mode:             "gateway",
+		Protocol:         GenAI,
+		DestinationRef:   "models",
+		PrincipalBinding: "principal:dev",
+		ModelID:          "gemini-2.5-pro",
+		FlashLiteModel:   "gemini-2.5-flash",
+		AuthMode:         "gateway-key",
+		CredentialEnv:    "AIPLEX_TOKEN",
+		CredentialRef:    "credentials/dev",
+	}
+	if _, err := BuildPlan(context.Background(), "tenant-a", undeclared, resolver); err == nil {
+		t.Fatal("expected error when flash_lite_model is missing from destination ModelIDs")
+	}
+
+	// Refused in direct mode and on non-Antigravity / web profiles.
+	refusedCases := []Registration{
+		{
+			ID:               "ag-direct",
+			ProfileID:        "antigravity",
+			Mode:             "direct",
+			Protocol:         GenAI,
+			PrincipalBinding: "principal:dev",
+			ProjectID:        "proj-1",
+			Location:         "us-central1",
+			ModelID:          "gemini-2.5-pro",
+			FlashLiteModel:   "gemini-2.5-flash-lite",
+			AuthMode:         "adc",
+		},
+		{
+			ID:               "ag-web",
+			ProfileID:        "antigravity-web",
+			Mode:             "gateway-bridge",
+			Protocol:         GenAI,
+			DestinationRef:   "models",
+			PrincipalBinding: "principal:dev",
+			FlashLiteModel:   "gemini-2.5-flash-lite",
+			AuthMode:         "gateway-key",
+			CredentialEnv:    "AIPLEX_TOKEN",
+			CredentialRef:    "credentials/dev",
+		},
+		{
+			ID:               "gemini-cli-tier",
+			ProfileID:        "gemini-cli",
+			Mode:             "gateway",
+			Protocol:         GenAI,
+			DestinationRef:   "models",
+			PrincipalBinding: "principal:dev",
+			ModelID:          "gemini-2.5-pro",
+			FlashLiteModel:   "gemini-2.5-flash-lite",
+			AuthMode:         "gateway-key",
+			CredentialEnv:    "AIPLEX_TOKEN",
+			CredentialRef:    "credentials/dev",
+		},
+		{
+			ID:               "codex-tier",
+			ProfileID:        "codex",
+			Mode:             "gateway",
+			Protocol:         Responses,
+			DestinationRef:   "models",
+			PrincipalBinding: "principal:dev",
+			ModelID:          "gpt-5",
+			FlashLiteModel:   "gemini-2.5-flash-lite",
+			AuthMode:         "gateway-key",
+			CredentialEnv:    "AIPLEX_TOKEN",
+			CredentialRef:    "credentials/dev",
+		},
+	}
+	for _, tc := range refusedCases {
+		if _, err := BuildPlan(context.Background(), "tenant-a", tc, destination(tc.Protocol)); err == nil || !strings.Contains(err.Error(), "flash_lite_model") {
+			t.Fatalf("case %s expected refusal mentioning flash_lite_model, got %v", tc.ID, err)
+		}
+	}
+
+	// Unsafe identifier rejection.
+	for _, badID := range []string{"bad model", "bad\nmodel", "../escape", strings.Repeat("a", 257)} {
+		bad := undeclared
+		bad.FlashLiteModel = badID
+		if err := bad.Validate(); err == nil {
+			t.Fatalf("expected Validate error for unsafe flash_lite_model %q", badID)
+		}
+	}
+}

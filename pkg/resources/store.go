@@ -44,6 +44,26 @@ type VersionedStore interface {
 	KindVersion(tenant, kind string) uint64
 }
 
+// BatchPutItem pairs a Record with its expected CAS revision (0 for creation).
+type BatchPutItem struct {
+	Record   Record
+	Expected uint64
+}
+
+// BatchPutResult reports the outcome of one item in a BatchPutter.PutBatch call.
+type BatchPutResult struct {
+	Record Record
+	Err    error
+}
+
+// BatchPutter is an optional Store capability for applying multiple CAS Put
+// operations in one batch call and returning per-item results.
+type BatchPutter interface {
+	PutBatch(ctx context.Context, items []BatchPutItem) ([]BatchPutResult, error)
+}
+
+var _ BatchPutter = (*MemoryStore)(nil)
+
 type key struct{ tenant, kind, id string }
 type kindKey struct{ tenant, kind string }
 type MemoryStore struct {
@@ -93,15 +113,10 @@ func (s *MemoryStore) List(ctx context.Context, t, k string) ([]Record, error) {
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out, nil
 }
-func (s *MemoryStore) Put(ctx context.Context, r Record, expected uint64) (Record, error) {
-	if e := ctx.Err(); e != nil {
-		return Record{}, e
-	}
+func (s *MemoryStore) putLocked(r Record, expected uint64) (Record, error) {
 	if e := r.Validate(); e != nil {
 		return Record{}, e
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	k := key{r.TenantID, r.Kind, r.ID}
 	current := s.records[k]
 	// A deleted identity can be created again with expected=0, but its next
@@ -114,6 +129,9 @@ func (s *MemoryStore) Put(ctx context.Context, r Record, expected uint64) (Recor
 		return Record{}, ErrConflict
 	}
 	r.Revision = current.Revision + 1
+	if s.records == nil {
+		s.records = make(map[key]Record)
+	}
 	s.records[k] = clone(r)
 	delete(s.deleted, k)
 	if s.versions == nil {
@@ -121,6 +139,33 @@ func (s *MemoryStore) Put(ctx context.Context, r Record, expected uint64) (Recor
 	}
 	s.versions[kindKey{r.TenantID, r.Kind}]++
 	return clone(r), nil
+}
+func (s *MemoryStore) Put(ctx context.Context, r Record, expected uint64) (Record, error) {
+	if e := ctx.Err(); e != nil {
+		return Record{}, e
+	}
+	if e := r.Validate(); e != nil {
+		return Record{}, e
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.putLocked(r, expected)
+}
+func (s *MemoryStore) PutBatch(ctx context.Context, items []BatchPutItem) ([]BatchPutResult, error) {
+	if e := ctx.Err(); e != nil {
+		return nil, e
+	}
+	results := make([]BatchPutResult, len(items))
+	if len(items) == 0 {
+		return results, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i, item := range items {
+		saved, err := s.putLocked(item.Record, item.Expected)
+		results[i] = BatchPutResult{Record: saved, Err: err}
+	}
+	return results, nil
 }
 func (s *MemoryStore) Delete(ctx context.Context, t, k, id string, expected uint64) error {
 	if e := ctx.Err(); e != nil {
