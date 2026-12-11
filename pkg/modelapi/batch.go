@@ -66,6 +66,9 @@ type BatchRecord struct {
 	Status       string `json:"status,omitempty"`
 	OutputFileID string `json:"output_file_id,omitempty"`
 	ErrorFileID  string `json:"error_file_id,omitempty"`
+	// InvalidFileIDs marks parts whose latest explicit file identifier was
+	// malformed. A sparse status refresh cannot resolve that uncertainty.
+	InvalidFileIDs map[string]bool `json:"invalid_file_ids,omitempty"`
 	// Parts holds the aggregate of each fully received results part.
 	Parts map[string]BatchPart `json:"parts,omitempty"`
 	// CrossCheck is the batch-object usage total, when the provider reports
@@ -493,7 +496,7 @@ func batchSettlement(record BatchRecord) (BatchSettlement, bool, error) {
 		}
 		required = []string{"results"}
 	case ProviderOpenAI:
-		if !record.Ended {
+		if !record.Ended || len(record.InvalidFileIDs) != 0 {
 			return BatchSettlement{}, false, nil
 		}
 		if record.OutputFileID != "" {

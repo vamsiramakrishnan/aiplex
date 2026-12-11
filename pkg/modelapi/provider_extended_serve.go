@@ -426,8 +426,23 @@ func updateOpenAIBatchEvidence(object map[string]json.RawMessage, record *BatchR
 		record.Expected = *counts.Total
 	}
 	for part, target := range map[string]*string{"output": &record.OutputFileID, "error": &record.ErrorFileID} {
+		raw, present := object[part+"_file_id"]
+		if !present {
+			continue
+		}
+		// An explicit null withdraws a file. An unreadable ID also invalidates
+		// the old aggregate, but cannot prove that no file is required.
 		var value string
-		if raw := object[part+"_file_id"]; raw != nil && json.Unmarshal(raw, &value) == nil && validSegment(value) && *target != value {
+		if !bytes.Equal(bytes.TrimSpace(raw), []byte("null")) && (json.Unmarshal(raw, &value) != nil || !validSegment(value)) {
+			if record.InvalidFileIDs == nil {
+				record.InvalidFileIDs = make(map[string]bool)
+			}
+			record.InvalidFileIDs[part] = true
+			value = ""
+		} else {
+			delete(record.InvalidFileIDs, part)
+		}
+		if value == "" || *target != value {
 			delete(record.Parts, part)
 			*target = value
 		}

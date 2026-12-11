@@ -215,3 +215,48 @@ func TestBatchCompositionCannotWrapToZero(t *testing.T) {
 		t.Fatal("oversized cache components reconciled to zero")
 	}
 }
+
+func TestOpenAIBatchFileRemovalDropsPriorEvidence(t *testing.T) {
+	for _, part := range []string{"output", "error"} {
+		t.Run(part, func(t *testing.T) {
+			rec := BatchRecord{Provider: ProviderOpenAI, BatchID: "batch", OutputFileID: "out", ErrorFileID: "err", Expected: 2,
+				Parts: map[string]BatchPart{part: aggregateBatchLines([]batchLine{{id: "old", succeeded: part == "output"}})}}
+			// The corrected count would match the *removed* file by itself.
+			status := map[string]json.RawMessage{
+				"status": []byte(`"completed"`), "request_counts": []byte(`{"total":1}`),
+				"output_file_id": []byte(`null`), "error_file_id": []byte(`null`),
+			}
+			applyBatchObject(ProviderOpenAI, status, &rec)
+			if rec.OutputFileID != "" || rec.ErrorFileID != "" || len(rec.Parts) != 0 {
+				t.Fatalf("removed file retained: %+v", rec)
+			}
+			if _, ok, err := batchSettlement(rec); err != nil || ok {
+				t.Fatalf("removed file settled: %v %v", ok, err)
+			}
+		})
+	}
+}
+
+func TestOpenAIBatchMalformedFileBlocksSettlementUntilCorrected(t *testing.T) {
+	for _, raw := range []string{`""`, `"bad/file"`, `42`, `{}`} {
+		rec := BatchRecord{Provider: ProviderOpenAI, BatchID: "batch", Expected: 2, OutputFileID: "out", ErrorFileID: "err",
+			Parts: map[string]BatchPart{"output": aggregateBatchLines([]batchLine{{id: "ok", succeeded: true}}), "error": aggregateBatchLines([]batchLine{{id: "bad"}})}}
+		status := map[string]json.RawMessage{"status": []byte(`"completed"`), "request_counts": []byte(`{"total":1}`), "error_file_id": []byte(raw)}
+		applyBatchObject(ProviderOpenAI, status, &rec)
+		if rec.ErrorFileID != "" || len(rec.Parts) != 1 {
+			t.Fatalf("retained malformed %s: %+v", raw, rec)
+		}
+		// A sparse refresh supplies no correction. The remaining file alone
+		// covers the new total but must not release a hold yet.
+		delete(status, "error_file_id")
+		applyBatchObject(ProviderOpenAI, status, &rec)
+		if _, ok, err := batchSettlement(rec); err != nil || ok {
+			t.Fatalf("missing correction after %s: %v %v", raw, ok, err)
+		}
+		status["error_file_id"] = []byte(`null`)
+		applyBatchObject(ProviderOpenAI, status, &rec)
+		if result, ok, err := batchSettlement(rec); err != nil || !ok || result.Succeeded != 1 {
+			t.Fatalf("corrected %s: %v %v", raw, ok, err)
+		}
+	}
+}
