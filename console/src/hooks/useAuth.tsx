@@ -90,12 +90,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   // Shared storage is independent of this tab's UI and query cache. A reload
   // must leave the credential in place while the server verifies it.
-  const reset = useCallback((token: string | null, verifying: boolean) => {
+  const reset = useCallback((token: string | null, verifying: boolean, clearCache = true) => {
     pending.current?.abort()
     pending.current = new AbortController()
     observed.current = token
     verified.current = null
-    cache.clear()
+    if (clearCache) cache.clear()
     setSession({ ...signedOut, verifying })
     return pending.current.signal
   }, [cache])
@@ -108,7 +108,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const restore = useCallback(async function restore(allowAmbient = false, rejection: string | null = null): Promise<void> {
     const token = storedToken()
-    const signal = reset(token, !!token || allowAmbient)
+    // During the initial ambient probe there is no outgoing session. Child
+    // queries may already be mounted, and clearing them detaches their observers.
+    const initialAmbient = allowAmbient && !token && rejection === null
+    const signal = reset(token, !!token || allowAmbient, !initialAmbient)
     // Remount local form and selection state on a cross-tab identity change,
     // including when React batches verification and rendering together.
     if (!allowAmbient) setRemoteChange(n => n + 1)

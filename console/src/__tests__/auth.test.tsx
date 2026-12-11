@@ -1,5 +1,5 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useState, type ReactNode } from 'react'
 import { AuthProvider, useAuth } from '../hooks/useAuth'
@@ -39,6 +39,19 @@ function storageEvent(newValue: string | null, eventKey: string | null = key, st
 }
 
 describe('shared browser credential', () => {
+  it('keeps child queries mounted during the initial ambient identity check', async () => {
+    const cache = new QueryClient()
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={cache}><AuthProvider>{children}</AuthProvider></QueryClientProvider>
+    )
+    const finish = pendingResponse()
+    const load = vi.fn(async () => 'ready')
+    const hook = renderHook(() => useQuery({ queryKey: ['startup'], queryFn: load }), { wrapper })
+    await finish(verified('a'))
+    await waitFor(() => expect(hook.result.current.data).toBe('ready'))
+    expect(load).toHaveBeenCalledTimes(1)
+  })
+
   it('verifies a saved token in place, without logging other tabs out and in on reload', async () => {
     localStorage.setItem(key, 'saved')
     const finish = pendingResponse()

@@ -49,7 +49,7 @@ async function scan(page) {
       if (!label) continue
       const href = kind === 'link' ? el.href : ''
       const key = href || kind + ':' + label
-      controls.push({ kind, label, href, key, active: el.matches('[aria-selected=true], [aria-expanded=true]') })
+      controls.push({ kind, label, href, key, rawHref: el.getAttribute('href'), active: el.matches('[aria-selected=true], [aria-expanded=true]') })
     }
     const fields = Object.fromEntries([...root.querySelectorAll('dt')].map(dt => [dt.innerText, dt.nextElementSibling?.innerText]))
     return {
@@ -108,14 +108,19 @@ async function inspect(s, role, name) {
 async function click(page, parent, item) {
   const root = parent.dialog ? page.getByRole('dialog') : page.locator('main')
   let target
+  // Replay can arrive before a lazy table has rendered. Let Playwright
+  // wait for the saved row or URL instead of matching a transient index.
   if (item.kind === 'summary') target = root.locator('summary').filter({ hasText: item.label })
   else if (item.kind === 'link') {
-    // A link can include a visually hidden description that changes its accessible name.
-    const links = root.locator('a[href]:visible')
-    const index = await links.evaluateAll((els, href) => els.findIndex(el => el.href === href), item.href)
-    if (index < 0) throw Error('Link disappeared before click')
-    target = links.nth(index)
-  } else target = root.getByRole(item.kind, { name: item.label, exact: true }).and(root.locator('button[type=button]:enabled'))
+    const href = await page.evaluate(raw => CSS.escape(raw), item.rawHref)
+    target = root.locator(`a[href="${href}"]:visible`)
+  } else {
+    target = root.getByRole(item.kind, { name: item.label, exact: true }).and(root.locator('button[type=button]:enabled'))
+    await target.first().waitFor()
+    if (await target.first().evaluate(el => el.matches('[aria-selected=true], [aria-expanded=true]'))) {
+      throw Error('Restored control was already active')
+    }
+  }
   await target.first().click({ timeout: 3000 })
   if (item.kind === 'tab') await target.and(root.locator('[aria-selected=true]')).first().waitFor()
   if (item.kind === 'summary' && !await target.first().evaluate(el => el.parentElement.open)) throw Error('Disclosure did not open')
@@ -174,7 +179,6 @@ async function crawl(role, s) {
         const from = routeOf(page)
         const before = state
         previous = before.controls
-        if (!before.controls.some(c => c.key === item.key && !c.active)) throw Error('Control missing from restored parent')
         await click(page, before, item)
         if (item.href) await page.waitForURL(item.href, { timeout: 4000 })
         state = await inspect(s, role, name)

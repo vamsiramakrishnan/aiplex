@@ -107,15 +107,21 @@ for (const s of sections) {
     await page.mouse.move(0, 0)
     await page.evaluate(() => document.activeElement instanceof HTMLElement && document.activeElement.blur())
     await page.waitForTimeout(100)
-    const bad = await page.evaluate(() => {
+    const bad = await page.evaluate((screen) => {
       const t = document.body.innerText
       const m = t.match(/Page not found|Something went wrong|Failed to load|Could not load|Unexpected error/i)
       const spin = document.querySelectorAll('[role="progressbar"], .animate-spin, [aria-busy="true"]').length
-      const toast = document.querySelectorAll('[role="status"]:not(:empty):not([aria-label="Dry run result"]), [role="alert"]:not(:empty)').length
+      // The QuotaPlex seed verifies a deliberate 429 on Bob's fifth call.
+      // Keep that denial visible in the overview, and reject all other alerts.
+      const toast = [...document.querySelectorAll('[role="status"]:not(:empty):not([aria-label="Dry run result"]), [role="alert"]:not(:empty)')].filter(el => !(
+        (screen === 'access-points' && el.getAttribute('role') === 'status' && /^\d+ of \d+$/.test(el.textContent)) ||
+        (screen === 'overview' || screen === 'client-setup') && el.querySelector('strong')?.textContent === '1 request denied in this window.' &&
+        el.querySelector('a[href^="/usage?status=denied&"]')
+      )).length
       // At this width no table should scroll sideways: a clipped column is a layout bug, not a screenshot.
       const wide = [...document.querySelectorAll('table')].filter((t) => t.scrollWidth > t.parentElement.clientWidth + 1).map((t) => t.querySelector('caption')?.textContent || t.querySelector('th')?.textContent || 'table')
       return { m: m?.[0], spin, toast, wide }
-    })
+    }, id)
     if (bad.m || bad.spin || bad.toast) throw new Error(`${id}: frame shows ${bad.m ?? ''} spinners=${bad.spin} alerts/status=${bad.toast}`)
     if (bad.wide.length) throw new Error(`${id}: wider than its container at ${WIDTH}px: ${bad.wide.join(', ')}`)
     const png = await page.screenshot()

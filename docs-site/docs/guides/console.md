@@ -28,6 +28,18 @@ The workspace screens are shared by every Plex: who is calling, which access poi
 
 Overview summarises the deployment for a time range: tracked callers, access points, requests, unpriced records and denials. The callers table lists agents, users and clients that appeared in the ledger or are named by an access point.
 
+### Connect a client and verify traffic
+
+Choose **Set up a client** in Overview and select an access point. The Console shows the resources and quota coverage for that endpoint. Choose a client, copy the preview command and run it from a terminal signed in to the same AIPlex deployment. Use `aiplex config check` to check the target and `aiplex doctor --client` to verify your identity.
+
+After applying the reviewed settings, send a request. Choose **Check latest request** and match the response header `X-Aiplex-Request-Id` to the request ID shown. Other clients can use the same endpoint. Open **View managed requests** if the latest ID belongs to someone else.
+
+![Client setup showing the local access point, a client chooser and the last request with its status and request ID.](/img/console/client-setup.webp)
+
+Here the gateway received the request and refused it because the caller used all four requests in the example budget. **Show denied requests** opens the matching Usage records for the time range.
+
+### Access points and usage
+
 ![The Access points screen listing the access points of the tenant with their members and what they expose.](/img/console/access-points.webp)
 
 Access points are the team endpoints (`/ap/{id}/...`) that harnesses and workloads connect to. Create one here and see what each exposes.
