@@ -35,6 +35,7 @@ func loginCmd() *cobra.Command {
 		contextName string
 		providerID  string
 		useDevice   bool
+		tokenStdin  bool
 	)
 
 	cmd := &cobra.Command{
@@ -45,14 +46,14 @@ discovered from /.well-known/aiplex-auth, or fall back to OAuth 2.0 Device
 Authorization Grant (RFC 8628).
 
 This opens a browser for you to approve the CLI, then stores credentials
-in ~/.aiplex/credentials.json. No browser? Use --device or --token.
+in ~/.aiplex/credentials.json. No browser? Use --device or pipe a raw bearer token to --token-stdin.
 
 Examples:
   aiplex login                      # login to current context
   aiplex login --context prod       # login to specific context
   aiplex login --provider okta      # select a specific discovered provider
   aiplex login --device             # force device authorization grant
-  aiplex login --token <token>      # store a token directly`,
+  aiplex login --token-stdin < /run/secrets/aiplex-token`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cfg, err := cliconfig.Load()
 			if err != nil {
@@ -69,6 +70,12 @@ Examples:
 				return fmt.Errorf("context %q not found", ctxName)
 			}
 
+			if tokenStdin {
+				if cmd.Flags().Changed("token") || useDevice || providerID != "" {
+					return usageError("--token-stdin cannot be combined with --token, --device or --provider")
+				}
+				return loginFromPipe(cmd.InOrStdin(), ctxName)
+			}
 			// If --token was passed globally, just store it
 			if token != "" {
 				return storeToken(ctxName, token, "", 0)
@@ -102,12 +109,10 @@ Examples:
 			// Fallback: Request device code from Hydra
 			deviceResp, err := requestDeviceCode(cliCtx.URL)
 			if err != nil {
-				fmt.Fprintln(out, "Device flow not available. Falling back to manual token entry.")
-				fmt.Fprintln(out)
-				fmt.Fprintln(out, "To get a token:")
-				fmt.Fprintf(out, "  1. Open %s/auth/login in your browser\n", cliCtx.URL)
-				fmt.Fprintln(out, "  2. Copy the access token from the response")
-				fmt.Fprintf(out, "  3. Run: aiplex login --context %s --token <your-token>\n", shellQuoteArg(ctxName))
+				if _, writeErr := fmt.Fprintf(out, "Device sign-in is unavailable. To sign in manually, open %s/auth/login in your browser.\n"+
+					"Pipe the access token to aiplex login --context %s --token-stdin.\n", cliCtx.URL, shellQuoteArg(ctxName)); writeErr != nil {
+					return fmt.Errorf("write sign-in instructions: %w", writeErr)
+				}
 				return newCLIError(exitAuth, "device sign-in unavailable; credentials were not updated")
 			}
 
@@ -147,8 +152,30 @@ Examples:
 
 	cmd.Flags().StringVar(&contextName, "context", "", "Context to login to (default: current)")
 	cmd.Flags().StringVar(&providerID, "provider", "", "Identity provider ID from /.well-known/aiplex-auth")
+	cmd.Flags().BoolVar(&tokenStdin, "token-stdin", false, "Store a single raw token from a pipe or redirected file (up to 64 KiB)")
 	cmd.Flags().BoolVar(&useDevice, "device", false, "Use OAuth 2.0 Device Authorization Grant instead of PKCE discovery")
 	return cmd
+}
+
+// Keep credentials out of argv, shell history, and error strings. Reject
+// extra lines so the output of a failed credential helper cannot be saved.
+func loginFromPipe(in io.Reader, ctxName string) error {
+	if f, ok := in.(*os.File); ok && f == os.Stdin && stdinIsTerminal() {
+		return usageError("--token-stdin requires a pipe or redirected file")
+	}
+	const limit = 64 << 10
+	data, err := io.ReadAll(io.LimitReader(in, limit+3))
+	if err != nil {
+		return usageError("could not read token from standard input")
+	}
+	raw := strings.TrimSuffix(string(data), "\n")
+	if len(raw) < len(data) {
+		raw = strings.TrimSuffix(raw, "\r")
+	}
+	if len(raw) == 0 || len(raw) > limit || strings.IndexFunc(raw, func(r rune) bool { return r < '!' || r > '~' }) >= 0 {
+		return usageError("expected one non-empty token of at most 64 KiB without whitespace")
+	}
+	return storeToken(ctxName, raw, "", 0)
 }
 
 func discoverLoginMethods(ctx context.Context, baseURL string) (identityplex.LoginDiscovery, error) {

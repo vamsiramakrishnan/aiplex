@@ -31,6 +31,21 @@ func runConfigCheck(t *testing.T, wantOK bool, flags ...string) configCheck {
 	return report
 }
 
+func TestConfigCheckPropagatesOutputErrors(t *testing.T) {
+	old := output
+	t.Cleanup(func() { output = old })
+	for _, format := range []string{"text", "json", "yaml"} {
+		output = format
+		reader, writer := io.Pipe()
+		_ = reader.Close()
+		err := (configCheck{Next: "aiplex doctor --client"}).write(writer)
+		_ = writer.Close()
+		if err == nil {
+			t.Errorf("%s output silently succeeded on a closed pipe", format)
+		}
+	}
+}
+
 func TestConfigCheckFreshAndManagedHomesAreReadOnly(t *testing.T) {
 	doctorStoredHome(t, "https://remote.example", storedCreds(""))
 	home := t.TempDir()
@@ -287,5 +302,34 @@ func TestDoctorClientUsesOnlyHealthAndIdentity(t *testing.T) {
 				t.Fatalf("expected authentication error, got %v\n%s", err, out)
 			}
 		})
+	}
+}
+
+func TestLoginTokenStdinPreservesCredentialsOnInvalidInput(t *testing.T) {
+	doctorStoredHome(t, "https://test.invalid", storedCreds(""))
+	run := func(input string, wantOK bool, extra ...string) {
+		t.Helper()
+		root := newRootCmd()
+		var out strings.Builder
+		root.SetIn(strings.NewReader(input))
+		root.SetOut(&out)
+		root.SetErr(&out)
+		root.SetArgs(append([]string{"login", "--context", "c", "--token-stdin"}, extra...))
+		err := root.Execute()
+		assertNoDoctorSecrets(t, out.String()+fmt.Sprint(err))
+		if (err == nil) != wantOK {
+			t.Fatalf("unexpected login result with input length %d, success %t", len(input), err == nil)
+		}
+	}
+	run(doctorRefreshedToken+"\r\n", true)
+	for _, input := range []string{"", "\n", "Bearer " + doctorStoredToken, "a\nb", "a\x00b", strings.Repeat("a", (64<<10)+1)} {
+		run(input, false)
+	}
+	run(doctorStoredToken, false, "--token", "conflict")
+	run(doctorStoredToken, false, "--provider", "example")
+	run(doctorStoredToken, false, "--device")
+	creds, err := cliconfig.LoadCredentials()
+	if err != nil || creds.GetToken("c") == nil || creds.GetToken("c").AccessToken != doctorRefreshedToken {
+		t.Fatal("failed login overwrote the saved token")
 	}
 }

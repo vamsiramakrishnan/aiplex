@@ -72,6 +72,12 @@ Every command resolves three things, in this order. The first source that is set
 | Token | `--token`, then `AIPLEX_TOKEN`, then the token stored for the context if its URL matches | A stored token that is within five minutes of its recorded expiry is refreshed first, when it has a refresh token. The refresh prints nothing and keeps the stored refresh token when the token endpoint does not send a new one. |
 | Context | `--context`, then `AIPLEX_CONTEXT`, then the current context | A name that does not exist stops the command with exit 2. |
 
+For non-interactive sign-in, pipe the raw token from a secret manager or redirect a protected file.
+For example, `aiplex login --context prod --token-stdin < /run/secrets/aiplex-token` keeps the token out of the
+command line and shell history. Supply a single token up to 64 KiB with an optional final newline. Omit the
+`Bearer` prefix. This stores the token without validating it online. Run `aiplex --context prod doctor --client`
+to check the resulting identity.
+
 A context is a named URL and credential pair. The CLI keeps contexts in `~/.aiplex/config.json` and tokens in
 `~/.aiplex/credentials.json`. `aiplex login` signs in to the current context (`aiplex login --context prod` for
 another) with the device grant and stores the token there. Switch contexts with `aiplex ctx <name>` or

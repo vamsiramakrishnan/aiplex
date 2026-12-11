@@ -141,25 +141,25 @@ func (r configCheck) write(w io.Writer) error {
 	case "yaml":
 		return writeYAMLViaJSON(w, r)
 	}
-	if r.Context == "" {
-		fmt.Fprintln(w, "Context:  none")
-	} else {
+	lines := []string{"Context:  none"}
+	if r.Context != "" {
 		managed := ""
 		if r.Managed {
 			managed = ", managed settings"
 		}
-		fmt.Fprintf(w, "Context:  %s (%s%s)\n", r.Context, r.ContextSource, managed)
+		lines[0] = fmt.Sprintf("Context:  %s (%s%s)", r.Context, r.ContextSource, managed)
 	}
 	if r.URL != "" {
-		fmt.Fprintf(w, "API:      %s (from %s)\n", r.URL, r.URLSource)
+		lines = append(lines, fmt.Sprintf("API:      %s (from %s)", r.URL, r.URLSource))
 	}
-	fmt.Fprintf(w, "Token:    %s\n", firstNonEmpty(r.TokenSource, "none"))
+	lines = append(lines, "Token:    "+firstNonEmpty(r.TokenSource, "none"))
 	if r.RecordedExpiry != "" {
-		fmt.Fprintln(w, "Recorded expiry:", r.RecordedExpiry)
+		lines = append(lines, "Recorded expiry: "+r.RecordedExpiry)
 	}
 	for _, problem := range r.Problems {
-		fmt.Fprintln(w, "[FAIL]", problem)
+		lines = append(lines, "[FAIL] "+problem)
 	}
-	_, err := fmt.Fprintln(w, "Next:    ", r.Next)
+	lines = append(lines, "Next:     "+r.Next)
+	_, err := io.WriteString(w, strings.Join(lines, "\n")+"\n")
 	return err
 }

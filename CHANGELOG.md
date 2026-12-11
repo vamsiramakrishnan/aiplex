@@ -8,6 +8,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
+- Pipe a token into `aiplex login --token-stdin` to keep it out of process arguments and shell history.
 - Run `aiplex config check` for an offline explanation of context, URL and credential selection. Run `aiplex doctor --client` to verify API health and identity without a cloud or Kubernetes toolchain.
 - Choose a client from Overview or Home, preview its settings, and check the latest managed request in Usage. Search access points by name or resource. Copy preview, apply and restore commands for Claude Code, Codex, Gemini CLI, Antigravity and Branchyard.
 
