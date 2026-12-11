@@ -20,14 +20,15 @@
 # tools/release-smoke.sh use the same value). Bump deliberately, with all four in step.
 GORELEASER_VERSION := v2.20.0
 
-.PHONY: help build test lint run-local dev deps clean demo e2e e2e-race examples-test release-smoke update-price-catalog \
+.PHONY: help build build-api build-cli build-egress-extproc test lint run-local dev deps clean demo e2e e2e-race examples-test release-smoke update-price-catalog \
         infra infra-plan infra-destroy deploy deploy-dry verify \
         docker-up docker-down console console-screenshots
 
 # ─── Configuration ──────────────────────────────────────
 
-BINARY_API  := bin/aiplex-api
-BINARY_CLI  := bin/aiplex
+BINARY_API     := bin/aiplex-api
+BINARY_CLI     := bin/aiplex
+BINARY_EXTPROC := bin/aiplex-egress-extproc
 GO          := go
 GOFLAGS     := -trimpath
 VERSION     := $(shell git describe --tags --always --dirty 2>/dev/null || echo "dev")
@@ -42,13 +43,16 @@ help: ## Show this help
 
 # ─── Build ──────────────────────────────────────────────
 
-build: build-api build-cli ## Build all binaries
+build: build-api build-cli build-egress-extproc ## Build all binaries
 
 build-api: ## Build AIPlex API server
 	$(GO) build $(GOFLAGS) -ldflags "$(LDFLAGS)" -o $(BINARY_API) ./cmd/aiplex-api
 
 build-cli: ## Build AIPlex CLI
 	$(GO) build $(GOFLAGS) -ldflags "$(LDFLAGS)" -o $(BINARY_CLI) ./cmd/aiplex-cli
+
+build-egress-extproc: ## Build standalone Envoy ext_proc egress bridge
+	$(GO) build $(GOFLAGS) -ldflags "$(LDFLAGS)" -o $(BINARY_EXTPROC) ./cmd/aiplex-egress-extproc
 
 install-cli: build-cli ## Install CLI to $GOPATH/bin
 	cp $(BINARY_CLI) $(shell $(GO) env GOPATH)/bin/aiplex

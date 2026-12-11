@@ -2396,42 +2396,16 @@ func isSSEResponse(contentType, text string) bool {
 }
 
 func extractUsageFromSSE(wireFormat string, raw []byte) (*ObservedUsage, bool) {
-	normalized := bytes.ReplaceAll(raw, []byte("\r\n"), []byte("\n"))
-	blocks := bytes.Split(normalized, []byte("\n\n"))
-	var merged *ObservedUsage
-	for _, block := range blocks {
-		dataPayload := extractSSEBlockData(block)
-		if len(dataPayload) == 0 || bytes.Equal(dataPayload, []byte("[DONE]")) {
-			continue
-		}
-		u, ok := ExtractUsageFromResponse(wireFormat, dataPayload)
-		if !ok || u == nil {
-			continue
-		}
-		merged = mergeLatestSSEUsage(merged, u)
-	}
-	if merged == nil || !merged.Known() {
+	acc := NewSSEUsageAccumulator(wireFormat)
+	acc.Feed(raw)
+	usage, complete := acc.Finish(true)
+	if usage == nil || !usage.Known() {
 		return nil, false
 	}
-	return merged, true
-}
-
-func extractSSEBlockData(block []byte) []byte {
-	var dataLines [][]byte
-	for _, line := range bytes.Split(block, []byte("\n")) {
-		if !bytes.HasPrefix(line, []byte("data:")) {
-			continue
-		}
-		val := bytes.TrimPrefix(line, []byte("data:"))
-		if bytes.HasPrefix(val, []byte(" ")) {
-			val = val[1:]
-		}
-		dataLines = append(dataLines, val)
+	if !complete {
+		usage.UsageUnknown = true
 	}
-	if len(dataLines) == 0 {
-		return nil
-	}
-	return bytes.TrimSpace(bytes.Join(dataLines, []byte("\n")))
+	return usage, true
 }
 
 func mergeLatestSSEUsage(dst, latest *ObservedUsage) *ObservedUsage {

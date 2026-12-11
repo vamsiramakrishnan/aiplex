@@ -22,6 +22,7 @@ from aiplex import (
     BudgetWindowSpec,
     CapabilityList,
     Client,
+    EnvoyLiteRequest,
     UsageFilter,
     UsageRecord,
 )
@@ -36,6 +37,14 @@ def test_all_current_access_point_budget_and_filter_fields_are_exposed():
     assert {v[0] for v in Budget._FIELDS.values()} == set(schemas["Budget"]["properties"])
     assert {v[0] for v in BudgetWindow._FIELDS.values()} == set(schemas["Budget"]["properties"]["window"]["properties"])
     assert {v[0] for v in BudgetMembers._FIELDS.values()} == set(schemas["Budget"]["properties"]["members"]["properties"])
+    assert {v[0] for v in EnvoyLiteRequest._FIELDS.values()} == set(schemas["EnvoyLiteRequest"]["properties"])
+    req = EnvoyLiteRequest(
+        name="egress",
+        mode="standalone",
+        aiplex_upstream="http://127.0.0.1:8080",
+        egress_proxy={"ext_proc_upstream": "https://egress.example:9443"},
+    )
+    assert req.to_wire()["egress_proxy"]["ext_proc_upstream"] == "https://egress.example:9443"
     values = {key: (False if key == "batch" else {"experiment": "baseline"} if key == "tags" else "value") for key in schemas["UsageFilter"]["properties"]}
     values["skill_name"] = values.pop("skill")
     query = UsageFilter(**values).to_query()

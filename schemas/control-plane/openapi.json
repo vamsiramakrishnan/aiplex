@@ -11144,6 +11144,66 @@
               "upstream"
             ],
             "additionalProperties": false
+          },
+          "egress_proxy": {
+            "type": [
+              "null",
+              "object"
+            ],
+            "properties": {
+              "ext_proc_upstream": {
+                "type": "string"
+              },
+              "timeout_ms": {
+                "type": "integer"
+              },
+              "max_request_body_bytes": {
+                "type": "integer"
+              },
+              "stream_idle_timeout_seconds": {
+                "type": "integer"
+              },
+              "exempt_auth_hosts": {
+                "type": [
+                  "null",
+                  "array"
+                ],
+                "items": {
+                  "type": "string"
+                }
+              },
+              "governed_hosts": {
+                "type": [
+                  "null",
+                  "array"
+                ],
+                "items": {
+                  "type": "string"
+                }
+              },
+              "upstream_overrides": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                }
+              },
+              "identity_header": {
+                "type": "string"
+              },
+              "metadata_namespaces": {
+                "type": [
+                  "null",
+                  "array"
+                ],
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "ext_proc_upstream"
+            ],
+            "additionalProperties": false
           }
         },
         "title": "EnvoyLiteRequest",

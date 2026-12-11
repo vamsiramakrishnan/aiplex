@@ -80,6 +80,25 @@ builds:
       - -X main.version={{.Version}}
       - -X main.commit={{.ShortCommit}}
 
+  # Standalone Envoy ext_proc egress callout bridge container binary
+  # (ghcr.io/vamsiramakrishnan/aiplex-egress-extproc). Not packed into desktop archives.
+  - id: aiplex-egress-extproc
+    main: ./cmd/aiplex-egress-extproc
+    binary: aiplex-egress-extproc
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    goos:
+      - linux
+    goarch:
+      - amd64
+      - arm64
+    ldflags:
+      - -s -w
+      - -X main.version={{.Version}}
+      - -X main.commit={{.ShortCommit}}
+
 archives:
   - id: default
     ids:
@@ -170,6 +189,22 @@ dockers_v2:
       - "{{ .Version }}"
       - "{{ if not (contains \"-\" .Version) }}latest{{ end }}"
     dockerfile: Dockerfile.release-cli
+    platforms:
+      - linux/amd64
+      - linux/arm64
+    labels:
+      org.opencontainers.image.source: "https://github.com/vamsiramakrishnan/aiplex"
+      org.opencontainers.image.version: "{{ .Version }}"
+      org.opencontainers.image.revision: "{{ .FullCommit }}"
+  - id: aiplex-egress-extproc
+    ids:
+      - aiplex-egress-extproc
+    images:
+      - ghcr.io/vamsiramakrishnan/aiplex-egress-extproc
+    tags:
+      - "{{ .Version }}"
+      - "{{ if not (contains \"-\" .Version) }}latest{{ end }}"
+    dockerfile: Dockerfile.release-egress-extproc
     platforms:
       - linux/amd64
       - linux/arm64
