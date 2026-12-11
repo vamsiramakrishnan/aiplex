@@ -44,7 +44,7 @@ func identityValidator(store auth.IdentityStore, cfg *config.Config) (*auth.WIFV
 	// loopback issuer — it is verified exactly as in production, so routes
 	// that require a verified caller (access points, usage attribution) work.
 	if cfg.DevelopmentMode && cfg.JWTIssuer == "" && cfg.IdentityProvidersFile == "" && !cfg.IAPEnabled {
-		return auth.NewWIFValidator(store, auth.WIFConfig{}), nil
+		return auth.NewWIFValidator(store, auth.WIFConfig{HomeTenant: homeTenantFromConfig(cfg.TenantID, cfg.DevelopmentMode)}), nil
 	}
 	sources := []identitySourceSpec{}
 	if cfg.IdentityProvidersFile != "" {
@@ -175,7 +175,18 @@ func identityValidator(store auth.IdentityStore, cfg *config.Config) (*auth.WIFV
 			RequiredIAPAccessLevels: cfg.IAPAccessLevels,
 		})
 	}
+	v.SetHomeTenant(homeTenantFromConfig(cfg.TenantID, cfg.DevelopmentMode))
 	return v, nil
+}
+
+func homeTenantFromConfig(tenantID string, developmentMode bool) string {
+	if tenantID != "" {
+		return tenantID
+	}
+	if developmentMode {
+		return "development"
+	}
+	return ""
 }
 
 func introspectHTTPClient(rawURL string, allowLoopback bool) (*http.Client, error) {

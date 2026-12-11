@@ -21,10 +21,11 @@ import (
 // AgentFederationHandler serves cross-cloud agent identity presets, bindings,
 // setup plans and token dry-runs (AgentPlex).
 type AgentFederationHandler struct {
-	Bindings *agentfederation.Store
-	Agents   registry.AgentStore
-	Engine   *agentfederation.Engine
-	Tenant   TenantResolver
+	Bindings   *agentfederation.Store
+	Agents     registry.AgentStore
+	Engine     *agentfederation.Engine
+	Tenant     TenantResolver
+	HomeTenant string
 	// DefaultAudience is the AIPlex audience suggested to presets ("" = none).
 	DefaultAudience string
 	// PublicURL is used in rendered plans.
@@ -61,15 +62,54 @@ func (h *AgentFederationHandler) liveForRequest(r *http.Request) bool {
 	return h.LiveForTenant(r.Context(), tenant)
 }
 
+type agentLookupTenantKey struct{}
+
+type agentLookupTenant struct {
+	tenant     string
+	homeTenant string
+}
+
+func withAgentLookupTenant(ctx context.Context, tenant, homeTenant string) context.Context {
+	return context.WithValue(ctx, agentLookupTenantKey{}, agentLookupTenant{tenant: tenant, homeTenant: homeTenant})
+}
+
 // AgentLookup adapts the agent registry for the verification engine.
 func AgentLookup(store registry.AgentStore) agentfederation.AgentLookup {
+	return AgentLookupForTenant(store, "")
+}
+
+// AgentLookupForTenant adapts the agent registry for the verification engine,
+// enforcing agent tenant visibility when a request tenant is attached to ctx.
+func AgentLookupForTenant(store registry.AgentStore, homeTenant string) agentfederation.AgentLookup {
 	return func(ctx context.Context, clientID string) (agentfederation.Agent, error) {
+		if store == nil {
+			return agentfederation.Agent{}, agentfederation.ErrNotFound
+		}
 		agent, err := store.GetAgent(ctx, clientID)
 		if errors.Is(err, registry.ErrNotFound) {
 			return agentfederation.Agent{}, agentfederation.ErrNotFound
 		}
 		if err != nil {
 			return agentfederation.Agent{}, err
+		}
+		var (
+			targetTenant string
+			hasTenant    bool
+		)
+		effectiveHome := homeTenant
+		if t, ok := agentfederation.TenantFromContext(ctx); ok {
+			targetTenant, hasTenant = t, true
+		}
+		if scope, ok := ctx.Value(agentLookupTenantKey{}).(agentLookupTenant); ok {
+			if !hasTenant {
+				targetTenant, hasTenant = scope.tenant, true
+			}
+			if effectiveHome == "" {
+				effectiveHome = scope.homeTenant
+			}
+		}
+		if hasTenant && !agent.VisibleToTenant(targetTenant, effectiveHome) {
+			return agentfederation.Agent{}, agentfederation.ErrNotFound
 		}
 		return agentfederation.Agent{ClientID: agent.ClientID, Active: agent.Status == "active", ActorSubject: auth.AgentActorSubject(agent)}, nil
 	}
@@ -113,7 +153,7 @@ type BindingView struct {
 func (h *AgentFederationHandler) view(ctx context.Context, tenant string, b agentfederation.Binding) BindingView {
 	v := BindingView{Binding: b, PrincipalID: auth.CanonicalPrincipalID(b.Issuer, auth.FederationPoolID(tenant), b.Subject)}
 	if h.Agents != nil {
-		if agent, err := h.Agents.GetAgent(ctx, b.ClientID); err == nil {
+		if agent, err := h.Agents.GetAgent(ctx, b.ClientID); err == nil && agent.VisibleToTenant(tenant, h.HomeTenant) {
 			v.ActorID = auth.CanonicalPrincipalID(b.Issuer, auth.FederationPoolID(tenant), auth.AgentActorSubject(agent))
 		}
 	}
@@ -241,7 +281,7 @@ func (h *AgentFederationHandler) Put(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	agent, err := h.Agents.GetAgent(r.Context(), clientID)
-	if errors.Is(err, registry.ErrNotFound) {
+	if errors.Is(err, registry.ErrNotFound) || (err == nil && !agent.VisibleToTenant(tenant, h.HomeTenant)) {
 		Error(w, r, 404, "AGENT_NOT_FOUND", "register the agent before binding an external identity to it")
 		return
 	} else if err != nil {
@@ -347,7 +387,7 @@ func (h *AgentFederationHandler) Verify(w http.ResponseWriter, r *http.Request) 
 		Error(w, r, 400, "INVALID_REQUEST", "client_id and binding_id must be supplied together")
 		return
 	}
-	input := agentfederation.Input{Token: req.Token, Finder: h.Bindings.Tenant(tenant)}
+	input := agentfederation.Input{Token: req.Token, Finder: h.Bindings.Tenant(tenant), Tenant: tenant}
 	if req.ClientID != "" {
 		b, err := h.Bindings.Get(r.Context(), tenant, req.ClientID, req.BindingID)
 		if err != nil {
@@ -356,7 +396,7 @@ func (h *AgentFederationHandler) Verify(w http.ResponseWriter, r *http.Request) 
 		}
 		input.Pinned = &b
 	}
-	result := h.Engine.Evaluate(r.Context(), input)
+	result := h.Engine.Evaluate(withAgentLookupTenant(r.Context(), tenant, h.HomeTenant), input)
 	if agent, user, err := auth.TokenClaimants(r.Context(), tenant, req.Token, h.Bindings, h.Providers); err == nil && agent != nil && user != nil {
 		result.Checks = append(result.Checks, overlapCheck(agent, user, "user"))
 		result.Valid = false

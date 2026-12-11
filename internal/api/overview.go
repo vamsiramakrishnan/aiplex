@@ -35,6 +35,8 @@ type OverviewHandler struct {
 	UserScopes   overviewUserScopeReader
 	// AgentBindings are the tenant's agent identity bindings (optional).
 	AgentBindings *agentfederation.Store
+	// HomeTenant scopes legacy agent registrations with an empty TenantID.
+	HomeTenant string
 	// Now is the clock; nil uses time.Now.
 	Now func() time.Time
 	// Retention bounds the maximum overview lookback window; <= 0 uses usageledger.DefaultRetention.

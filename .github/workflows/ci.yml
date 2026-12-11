@@ -588,7 +588,7 @@ jobs:
           else:
               raise SystemExit('Firestore emulator did not become ready within 60 seconds')
           PY
-          go test -race ./internal/registry -count=1 -timeout=4m -json -run '^(TestFirestore(Instance|Agent|Template|DeployHistory|UserScopes|LLMRouteConfig|RoleBinding)|TestFirestoreResourcePagesEmulator|TestUsageLedger(Backfill)?FirestoreEmulator|TestQuotaEmulator.*)$' | tee "$RUNNER_TEMP/firestore-tests.jsonl"
+          go test -race ./internal/registry -count=1 -timeout=4m -json -run '^(TestFirestore(Instance|Agent|Template|DeployHistory|UserScopes|LLMRouteConfig|RoleBinding|AuditStoreEmulator)|TestFirestoreResourcePagesEmulator|TestUsageLedger(Backfill)?FirestoreEmulator|TestQuotaEmulator.*)$' | tee "$RUNNER_TEMP/firestore-tests.jsonl"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:

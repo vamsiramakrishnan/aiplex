@@ -200,43 +200,95 @@ func (e *Engine) DeployWithLabels(ctx context.Context, plane models.Plane, templ
 	if err != nil {
 		return nil, err
 	}
-
-	// 1. Resolve template
-	template, err := e.store.GetTemplate(ctx, templateID)
+	template, err := e.resolveDeployTemplate(ctx, plane, templateID, displayName, cleanedConfig)
 	if err != nil {
-		return nil, fmt.Errorf("template %q not found: %w", templateID, err)
-	}
-
-	if !e.routes.Has(plane) {
-		return nil, fmt.Errorf("%w: %s", ErrRouteGeneratorMissing, plane)
-	}
-	if template.Plane != "" && template.Plane != plane {
-		return nil, fmt.Errorf("template plane %q does not match requested plane %q", template.Plane, plane)
-	}
-
-	// refuse to change the runtime config of an existing
-	// logical instance in place. We look up by (plane, template_id,
-	// display_name) — the natural key from the deploy request — and
-	// compare the persisted Runtime to the incoming spec. A `force`
-	// flag bypasses the check for ops use.
-	if err := e.checkRuntimeMutation(ctx, plane, templateID, displayName, cleanedConfig); err != nil {
 		return nil, err
 	}
 
-	// 2. Generate instance ID
 	instanceID := generateID(templateID)
 	namespace := string(plane)
-
 	logger.Info().Str("instance_id", instanceID).Msg("starting deploy")
 
-	// 3. Build SPIFFE identity (not for LLMPlex — Envoy handles models directly)
 	var spiffeID string
 	if plane != models.PlaneLLMPlex {
 		spiffeID = fmt.Sprintf("spiffe://%s/ns/%s/sa/%s", e.trustDomain, namespace, instanceID)
 		logger.Info().Str("spiffe_id", spiffeID).Msg("identity provisioned")
 	}
 
-	// 4. Determine scopes based on plane
+	inst := newProvisioningInstance(instanceID, plane, templateID, owner, namespace, spiffeID, templateScopes(plane, template), cleanedConfig, labels, displayName)
+	manifests, routes, err := e.prepareManifests(inst, template)
+	if err != nil {
+		return nil, err
+	}
+	if err := e.store.PutInstance(ctx, inst); err != nil {
+		return nil, fmt.Errorf("failed to persist instance: %w", err)
+	}
+
+	if err := e.applyManifests(ctx, "failed to apply", manifests); err != nil {
+		return nil, e.failedDeployment(ctx, inst, owner, config, start, err)
+	}
+	e.discoverCapabilities(logger.WithContext(ctx), inst)
+	if err := e.applyManifests(ctx, "failed to apply route", routes); err != nil {
+		return nil, e.failedDeployment(ctx, inst, owner, config, start, err)
+	}
+	if err := e.grantOwnerScopes(ctx, owner, inst.Scopes); err != nil {
+		return nil, e.failedDeployment(ctx, inst, owner, config, start, err)
+	}
+
+	// Mark as running (in production, this transitions after health check passes)
+	inst.Status = models.StatusRunning
+	inst.Readiness = e.probeInstanceReadiness(ctx, inst)
+	if err := e.store.PutInstance(ctx, inst); err != nil {
+		return nil, e.failedDeployment(ctx, inst, owner, config, start, fmt.Errorf("failed to persist deployed instance: %w", err))
+	}
+
+	// Record success only after the deployed state is durably saved.
+	e.recordHistory(ctx, inst, "deploy", owner, config, start, true, "")
+
+	logger.Info().Dur("duration", time.Since(start)).Msg("deploy complete")
+	return inst, nil
+}
+
+func (e *Engine) resolveDeployTemplate(ctx context.Context, plane models.Plane, templateID, displayName string, cleanedConfig map[string]any) (*models.Template, error) {
+	template, err := e.store.GetTemplate(ctx, templateID)
+	if err != nil {
+		return nil, fmt.Errorf("template %q not found: %w", templateID, err)
+	}
+	if !e.routes.Has(plane) {
+		return nil, fmt.Errorf("%w: %s", ErrRouteGeneratorMissing, plane)
+	}
+	if template.Plane != "" && template.Plane != plane {
+		return nil, fmt.Errorf("template plane %q does not match requested plane %q", template.Plane, plane)
+	}
+	// Refuse to change the runtime config of an existing logical instance in place.
+	if err := e.checkRuntimeMutation(ctx, plane, templateID, displayName, cleanedConfig); err != nil {
+		return nil, err
+	}
+	return template, nil
+}
+
+func newProvisioningInstance(id string, plane models.Plane, templateID, owner, namespace, spiffeID string, scopes []string, config map[string]any, labels map[string]string, displayName string) *models.Instance {
+	return &models.Instance{
+		ID:          id,
+		Plane:       plane,
+		TemplateID:  templateID,
+		Owner:       owner,
+		Namespace:   namespace,
+		SpiffeID:    spiffeID,
+		Scopes:      scopes,
+		Config:      config,
+		Labels:      labels,
+		Status:      models.StatusProvisioning,
+		Replicas:    1,
+		DisplayName: displayName,
+		DeployedAt:  time.Now(),
+		UpdatedAt:   time.Now(),
+		DeployedBy:  owner,
+		Runtime:     runtimeFromConfig(config),
+	}
+}
+
+func templateScopes(plane models.Plane, template *models.Template) []string {
 	var scopes []string
 	switch plane {
 	case models.PlaneMCPlex:
@@ -260,39 +312,18 @@ func (e *Engine) DeployWithLabels(ctx context.Context, plane models.Plane, templ
 			scopes = append(scopes, "skill:bundle:"+template.SkillBundle)
 		}
 	}
+	return scopes
+}
 
-	// 5. Build and persist instance (provisioning state)
-	inst := &models.Instance{
-		ID:          instanceID,
-		Plane:       plane,
-		TemplateID:  templateID,
-		Owner:       owner,
-		Namespace:   namespace,
-		SpiffeID:    spiffeID,
-		Scopes:      scopes,
-		Config:      cleanedConfig,
-		Labels:      labels,
-		Status:      models.StatusProvisioning,
-		Replicas:    1,
-		DisplayName: displayName,
-		DeployedAt:  time.Now(),
-		UpdatedAt:   time.Now(),
-		DeployedBy:  owner,
-		// Every Instance carries a runtime config. Manifest generation emits
-		// the tape-server resources when Runtime.Engine == "tape"; otherwise
-		// the config defaults to the explicit "no durable runtime" value so
-		// the field round-trips cleanly through storage and the API.
-		Runtime: runtimeFromConfig(cleanedConfig),
-	}
+func (e *Engine) prepareManifests(inst *models.Instance, template *models.Template) ([]Manifest, []Manifest, error) {
 	routes, err := e.routes.Generate(inst, template, e.gatewayName)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-
 	manifests := GenerateManifestsWithOptions(inst, template, e.trustDomain, e.options)
 	for _, manifest := range append(append([]Manifest(nil), manifests...), routes...) {
 		if _, err := marshalManifest(manifest); err != nil {
-			return nil, fmt.Errorf("invalid deployment manifest %s/%s: %w", manifest.Kind, manifest.Name, err)
+			return nil, nil, fmt.Errorf("invalid deployment manifest %s/%s: %w", manifest.Kind, manifest.Name, err)
 		}
 		if manifest.Shared {
 			continue
@@ -302,130 +333,140 @@ func (e *Engine) DeployWithLabels(ctx context.Context, plane models.Plane, templ
 			Name: manifest.Name, Namespace: manifest.Namespace,
 		})
 	}
-	if err := e.store.PutInstance(ctx, inst); err != nil {
-		return nil, fmt.Errorf("failed to persist instance: %w", err)
-	}
+	return manifests, routes, nil
+}
 
-	// 6. Apply K8s workload manifests (SA, Deployment, Service, NetworkPolicy)
+func (e *Engine) applyManifests(ctx context.Context, errPrefix string, manifests []Manifest) error {
 	for _, m := range manifests {
 		if err := ctx.Err(); err != nil {
-			return nil, e.failedDeployment(ctx, inst, owner, config, start, err)
+			return err
 		}
 		if err := e.k8s.Apply(ctx, m); err != nil {
-			return nil, e.failedDeployment(ctx, inst, owner, config, start, fmt.Errorf("failed to apply %s/%s: %w", m.Kind, m.Name, err))
+			return fmt.Errorf("%s %s/%s: %w", errPrefix, m.Kind, m.Name, err)
 		}
 	}
+	return nil
+}
 
-	// Discover actual capabilities from running server (MCPlex/A2APlex only).
-	// MCP servers expose tools/list via JSON-RPC; A2A agents expose an Agent Card
-	// at /.well-known/agent.json. Failures are non-fatal — fall back to template
-	// scopes so a slow-starting workload doesn't block the deploy.
-	if discovery, ok := e.k8s.(CapabilityDiscovery); ok && discovery.CapabilityDiscoveryEnabled() {
-		clusterDomain := e.options.clusterDomain()
-		workloadPort := e.options.workloadPort()
-		switch plane {
-		case models.PlaneMCPlex:
-			mcpURL := fmt.Sprintf("http://%s.%s.svc.%s:%d/mcp", instanceID, namespace, clusterDomain, workloadPort)
-			tools, err := DiscoverTools(ctx, mcpURL)
-			if err != nil {
-				logger.Warn().Err(err).Str("instance", instanceID).Msg("MCP tool discovery failed — using template scopes")
-			} else if len(tools) > 0 {
-				discovered := make([]string, len(tools))
-				for i, t := range tools {
-					discovered[i] = "mcp:tools:" + t.Name
-				}
-				inst.Scopes = discovered
-				logger.Info().Int("count", len(tools)).Msg("discovered MCP tools")
-			}
-		case models.PlaneSkillsPlex:
-			skillsURL := fmt.Sprintf("http://%s.%s.svc.%s:%d/skills", instanceID, namespace, clusterDomain, workloadPort)
-			skills, err := DiscoverSkills(ctx, skillsURL)
-			if err != nil {
-				logger.Warn().Err(err).Str("instance", instanceID).Msg("skills/list discovery failed — using template scopes")
-			} else if len(skills) > 0 {
-				discovered := make([]string, len(skills))
-				for i, s := range skills {
-					discovered[i] = "skill:invoke:" + s
-				}
-				inst.Scopes = discovered
-				logger.Info().Int("count", len(skills)).Msg("discovered skills via skills/list")
-			}
-		case models.PlaneA2APlex:
-			agentURL := fmt.Sprintf("http://%s.%s.svc.%s:%d", instanceID, namespace, clusterDomain, workloadPort)
-			card, err := DiscoverAgentCard(ctx, agentURL)
-			switch {
-			case err == nil && len(card.TaskTypes) > 0:
-				discovered := make([]string, len(card.TaskTypes))
-				for i, tt := range card.TaskTypes {
-					discovered[i] = "a2a:task:" + tt.Type
-				}
-				inst.Scopes = discovered
-				logger.Info().Int("count", len(card.TaskTypes)).Msg("discovered A2A task types via Agent Card")
-			case errors.Is(err, ErrAgentCardNotFound):
-				// Agent Card unavailable — try JSON-RPC tasks/list fallback
-				tasks, ferr := DiscoverTasks(ctx, agentURL)
-				if ferr != nil {
-					logger.Warn().Err(ferr).Str("instance", instanceID).
-						Msg("A2A Agent Card 404 and tasks/list also failed — using template scopes")
-				} else if len(tasks) > 0 {
-					discovered := make([]string, len(tasks))
-					for i, t := range tasks {
-						discovered[i] = "a2a:task:" + t
-					}
-					inst.Scopes = discovered
-					logger.Info().Int("count", len(tasks)).Msg("discovered A2A task types via tasks/list")
-				}
-			default:
-				logger.Warn().Err(err).Str("instance", instanceID).Msg("A2A discovery failed — using template scopes")
-			}
-		}
+func (e *Engine) discoverCapabilities(ctx context.Context, inst *models.Instance) {
+	discovery, ok := e.k8s.(CapabilityDiscovery)
+	if !ok || !discovery.CapabilityDiscoveryEnabled() {
+		return
 	}
-
-	// 7. Apply route CRD (MCPRoute / HTTPRoute / LLMRoute)
-	for _, m := range routes {
-		if err := ctx.Err(); err != nil {
-			return nil, e.failedDeployment(ctx, inst, owner, config, start, err)
+	logger := log.Ctx(ctx)
+	clusterDomain := e.options.clusterDomain()
+	workloadPort := e.options.workloadPort()
+	switch inst.Plane {
+	case models.PlaneMCPlex:
+		mcpURL := fmt.Sprintf("http://%s.%s.svc.%s:%d/mcp", inst.ID, inst.Namespace, clusterDomain, workloadPort)
+		tools, err := DiscoverTools(ctx, mcpURL)
+		if err != nil {
+			logger.Warn().Err(err).Str("instance", inst.ID).Msg("MCP tool discovery failed — using template scopes")
+		} else if len(tools) > 0 {
+			discovered := make([]string, len(tools))
+			for i, t := range tools {
+				discovered[i] = "mcp:tools:" + t.Name
+			}
+			inst.Scopes = discovered
+			logger.Info().Int("count", len(tools)).Msg("discovered MCP tools")
 		}
-		if err := e.k8s.Apply(ctx, m); err != nil {
-			return nil, e.failedDeployment(ctx, inst, owner, config, start, fmt.Errorf("failed to apply route %s/%s: %w", m.Kind, m.Name, err))
+	case models.PlaneSkillsPlex:
+		skillsURL := fmt.Sprintf("http://%s.%s.svc.%s:%d/skills", inst.ID, inst.Namespace, clusterDomain, workloadPort)
+		skills, err := DiscoverSkills(ctx, skillsURL)
+		if err != nil {
+			logger.Warn().Err(err).Str("instance", inst.ID).Msg("skills/list discovery failed — using template scopes")
+		} else if len(skills) > 0 {
+			discovered := make([]string, len(skills))
+			for i, s := range skills {
+				discovered[i] = "skill:invoke:" + s
+			}
+			inst.Scopes = discovered
+			logger.Info().Int("count", len(skills)).Msg("discovered skills via skills/list")
 		}
+	case models.PlaneA2APlex:
+		agentURL := fmt.Sprintf("http://%s.%s.svc.%s:%d", inst.ID, inst.Namespace, clusterDomain, workloadPort)
+		e.discoverA2ACapabilities(ctx, inst, agentURL)
 	}
+}
 
-	// 8. Grant owner access (Dimension B — user ceiling)
+func (e *Engine) discoverA2ACapabilities(ctx context.Context, inst *models.Instance, agentURL string) {
+	logger := log.Ctx(ctx)
+	card, err := DiscoverAgentCard(ctx, agentURL)
+	switch {
+	case err == nil && len(card.TaskTypes) > 0:
+		discovered := make([]string, len(card.TaskTypes))
+		for i, tt := range card.TaskTypes {
+			discovered[i] = "a2a:task:" + tt.Type
+		}
+		inst.Scopes = discovered
+		logger.Info().Int("count", len(card.TaskTypes)).Msg("discovered A2A task types via Agent Card")
+	case errors.Is(err, ErrAgentCardNotFound):
+		tasks, ferr := DiscoverTasks(ctx, agentURL)
+		if ferr != nil {
+			logger.Warn().Err(ferr).Str("instance", inst.ID).
+				Msg("A2A Agent Card 404 and tasks/list also failed — using template scopes")
+		} else if len(tasks) > 0 {
+			discovered := make([]string, len(tasks))
+			for i, t := range tasks {
+				discovered[i] = "a2a:task:" + t
+			}
+			inst.Scopes = discovered
+			logger.Info().Int("count", len(tasks)).Msg("discovered A2A task types via tasks/list")
+		}
+	default:
+		logger.Warn().Err(err).Str("instance", inst.ID).Msg("A2A discovery failed — using template scopes")
+	}
+}
+
+func (e *Engine) grantOwnerScopes(ctx context.Context, owner string, instScopes []string) error {
 	if err := ctx.Err(); err != nil {
-		return nil, e.failedDeployment(ctx, inst, owner, config, start, err)
+		return err
 	}
-	if atomic, ok := e.store.(interface {
+	atomic, ok := e.store.(interface {
 		ModifyUserScopes(context.Context, string, func([]string) ([]string, error)) error
-	}); ok {
-		if err := atomic.ModifyUserScopes(ctx, owner, func(scopes []string) ([]string, error) {
-			seen := map[string]bool{}
-			out := []string{}
-			for _, scope := range append(scopes, inst.Scopes...) {
-				if !seen[scope] {
-					seen[scope] = true
-					out = append(out, scope)
-				}
+	})
+	if !ok {
+		return fmt.Errorf("atomic owner-grant storage is unavailable")
+	}
+	err := atomic.ModifyUserScopes(ctx, owner, func(scopes []string) ([]string, error) {
+		seen := map[string]bool{}
+		out := []string{}
+		for _, scope := range append(scopes, instScopes...) {
+			if !seen[scope] {
+				seen[scope] = true
+				out = append(out, scope)
 			}
-			return out, nil
-		}); err != nil {
-			return nil, e.failedDeployment(ctx, inst, owner, config, start, fmt.Errorf("failed to grant owner scopes: %w", err))
 		}
-	} else {
-		return nil, e.failedDeployment(ctx, inst, owner, config, start, fmt.Errorf("atomic owner-grant storage is unavailable"))
+		return out, nil
+	})
+	if err != nil {
+		return fmt.Errorf("failed to grant owner scopes: %w", err)
 	}
+	return nil
+}
 
-	// Mark as running (in production, this transitions after health check passes)
-	inst.Status = models.StatusRunning
-	if err := e.store.PutInstance(ctx, inst); err != nil {
-		return nil, e.failedDeployment(ctx, inst, owner, config, start, fmt.Errorf("failed to persist deployed instance: %w", err))
+func (e *Engine) probeInstanceReadiness(ctx context.Context, inst *models.Instance) *models.InstanceReadiness {
+	if inst != nil && inst.Plane == models.PlaneLLMPlex {
+		return &models.InstanceReadiness{
+			State:  models.ReadinessNotChecked,
+			Detail: "llmplex routes through gateway; no cluster deployment to probe",
+		}
 	}
-
-	// Record success only after the deployed state is durably saved.
-	e.recordHistory(ctx, inst, "deploy", owner, config, start, true, "")
-
-	logger.Info().Dur("duration", time.Since(start)).Msg("deploy complete")
-	return inst, nil
+	if prober, ok := e.k8s.(ReadinessProber); ok {
+		if r := prober.ProbeReadiness(ctx, inst); r != nil {
+			return r
+		}
+		now := time.Now().UTC()
+		return &models.InstanceReadiness{
+			State:     models.ReadinessNotReady,
+			CheckedAt: &now,
+			Detail:    "readiness probe returned no result",
+		}
+	}
+	return &models.InstanceReadiness{
+		State:  models.ReadinessNotChecked,
+		Detail: "cluster adapter does not support readiness probes",
+	}
 }
 
 func (e *Engine) failedDeployment(ctx context.Context, inst *models.Instance, owner string, config map[string]any, start time.Time, cause error) error {
@@ -433,7 +474,13 @@ func (e *Engine) failedDeployment(ctx context.Context, inst *models.Instance, ow
 	// inventory remains available for explicit cleanup; this is no rollback claim.
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
+	now := time.Now().UTC()
 	inst.Status = models.StatusFailed
+	inst.Readiness = &models.InstanceReadiness{
+		State:     models.ReadinessNotReady,
+		CheckedAt: &now,
+		Detail:    "deployment failed",
+	}
 	persisted := true
 	if err := e.store.PutInstance(cleanup, inst); err != nil {
 		persisted = false
@@ -508,8 +555,14 @@ func (e *Engine) Undeploy(ctx context.Context, instanceID, performer string) err
 		return err
 	}
 
+	now := time.Now().UTC()
 	inst.Status = models.StatusTerminated
-	inst.UpdatedAt = time.Now()
+	inst.UpdatedAt = now
+	inst.Readiness = &models.InstanceReadiness{
+		State:     models.ReadinessNotReady,
+		CheckedAt: &now,
+		Detail:    "instance terminated",
+	}
 	if err := e.store.PutInstance(ctx, inst); err != nil {
 		return fmt.Errorf("failed to update instance: %w", err)
 	}

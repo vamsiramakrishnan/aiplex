@@ -56,4 +56,7 @@ func TestAuditProbeDetailNamesWhereTheAuditLogIsKept(t *testing.T) {
 	if got := auditProbeDetail(persisted, "postgres"); got != "postgres" {
 		t.Fatalf("persisted audit store reported %q, want postgres", got)
 	}
+	if got := auditProbeDetail((&registry.FirestoreStore{}).AuditStore(), "firestore"); got != "firestore" {
+		t.Fatalf("firestore audit store reported %q, want firestore", got)
+	}
 }

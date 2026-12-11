@@ -166,7 +166,12 @@ func (h *OverviewHandler) loadDirectory(ctx context.Context, tenant string) (*ov
 		if err != nil {
 			return nil, err
 		}
-		d.registry = list
+		d.registry = make([]models.Agent, 0, len(list))
+		for i := range list {
+			if list[i].VisibleToTenant(tenant, h.HomeTenant) {
+				d.registry = append(d.registry, list[i])
+			}
+		}
 	}
 	if h.AgentBindings != nil {
 		bindings, err := h.AgentBindings.List(ctx, tenant, "")

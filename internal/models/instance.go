@@ -64,6 +64,12 @@ type Instance struct {
 	Resources []ResourceReference `json:"resources,omitempty"`
 }
 
+const (
+	ReadinessNotChecked = "not_checked"
+	ReadinessReady      = "ready"
+	ReadinessNotReady   = "not_ready"
+)
+
 // InstanceReadiness captures probe-verified readiness state distinct from
 // deployment lifecycle status.
 type InstanceReadiness struct {

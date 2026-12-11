@@ -30740,7 +30740,7 @@
           "python": "verify_agent_identity_token",
           "typescript": "verifyAgentIdentityToken"
         },
-        "x-aiplex-tenant-scoped": false
+        "x-aiplex-tenant-scoped": true
       }
     },
     "/api/v1/agents/identity-presets": {
@@ -30821,7 +30821,7 @@
           "python": "list_agent_identities",
           "typescript": "listAgentIdentities"
         },
-        "x-aiplex-tenant-scoped": false
+        "x-aiplex-tenant-scoped": true
       }
     },
     "/api/v1/agents/{clientId}/identities/{id}": {
@@ -30880,7 +30880,7 @@
           "python": "delete_agent_identity",
           "typescript": "deleteAgentIdentity"
         },
-        "x-aiplex-tenant-scoped": false
+        "x-aiplex-tenant-scoped": true
       },
       "get": {
         "operationId": "getAgentIdentity",
@@ -30942,7 +30942,7 @@
           "python": "get_agent_identity",
           "typescript": "getAgentIdentity"
         },
-        "x-aiplex-tenant-scoped": false
+        "x-aiplex-tenant-scoped": true
       },
       "put": {
         "operationId": "putAgentIdentity",
@@ -31024,7 +31024,7 @@
           "python": "put_agent_identity",
           "typescript": "putAgentIdentity"
         },
-        "x-aiplex-tenant-scoped": false
+        "x-aiplex-tenant-scoped": true
       }
     },
     "/api/v1/agents/{clientId}/identities/{id}/plan": {
@@ -31080,7 +31080,7 @@
           "python": "plan_agent_identity",
           "typescript": "planAgentIdentity"
         },
-        "x-aiplex-tenant-scoped": false
+        "x-aiplex-tenant-scoped": true
       }
     },
     "/api/v1/alerts/event-types": {

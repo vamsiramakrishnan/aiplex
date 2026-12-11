@@ -116,6 +116,25 @@ type Agent struct {
 	ActorSubject string
 }
 
+type tenantContextKey struct{}
+
+// WithTenant binds the target tenant ID to ctx for tenant-scoped AgentLookup checks.
+func WithTenant(ctx context.Context, tenant string) context.Context {
+	if tenant == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, tenantContextKey{}, tenant)
+}
+
+// TenantFromContext extracts a tenant ID bound via WithTenant.
+func TenantFromContext(ctx context.Context) (string, bool) {
+	if ctx == nil {
+		return "", false
+	}
+	t, ok := ctx.Value(tenantContextKey{}).(string)
+	return t, ok && t != ""
+}
+
 // AgentLookup returns the registered agent or ErrNotFound.
 type AgentLookup func(context.Context, string) (Agent, error)
 
@@ -134,6 +153,9 @@ type Input struct {
 	Token  string
 	Pinned *Binding
 	Finder BindingFinder
+	// Tenant identifies the tenant being authenticated or verified so AgentLookup
+	// can enforce tenant ownership consistently across dry-run and live paths.
+	Tenant string
 	// Live is set on the authentication path: a certificate-bound token must
 	// then be checked by the caller against the request's mTLS certificate.
 	Live bool
@@ -525,7 +547,11 @@ func (e *Engine) Evaluate(ctx context.Context, in Input) *Result {
 	case e.Agents == nil:
 		add(CheckBinding, StatusFail, "agent registry is not configured")
 	default:
-		agent, err := e.Agents(ctx, candidate.ClientID)
+		agentCtx := ctx
+		if in.Tenant != "" {
+			agentCtx = WithTenant(ctx, in.Tenant)
+		}
+		agent, err := e.Agents(agentCtx, candidate.ClientID)
 		switch {
 		case errors.Is(err, ErrNotFound):
 			add(CheckBinding, StatusFail, fmt.Sprintf("binding %s/%s references agent %q, which is not registered", candidate.ClientID, candidate.ID, candidate.ClientID))

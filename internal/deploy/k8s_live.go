@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/rs/zerolog/log"
+	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"gopkg.in/yaml.v3"
 )
 
@@ -95,6 +96,125 @@ func NewLiveK8sClientConfigured(opts ...LiveK8sOption) *LiveK8sClient {
 // CapabilityDiscoveryEnabled permits probes only after a real apply. A dry-run
 // does not create workloads, so discovery would target nonexistent services.
 func (c *LiveK8sClient) CapabilityDiscoveryEnabled() bool { return !c.dryRun }
+
+// ProbeReadiness checks the backing Deployment's observed generation and ready
+// replicas through the Kubernetes API. Dry-runs and gateway-only LLMPlex
+// instances report not_checked without making network requests. All probe
+// errors fail closed to not_ready.
+func (c *LiveK8sClient) ProbeReadiness(ctx context.Context, inst *models.Instance) *models.InstanceReadiness {
+	if c.dryRun {
+		return &models.InstanceReadiness{State: models.ReadinessNotChecked, Detail: "dry-run client; workload readiness not checked"}
+	}
+	if inst == nil {
+		return &models.InstanceReadiness{State: models.ReadinessNotChecked, Detail: "instance is nil; workload readiness not checked"}
+	}
+	if inst.Plane == models.PlaneLLMPlex {
+		return &models.InstanceReadiness{State: models.ReadinessNotChecked, Detail: "llmplex routes through gateway; no cluster deployment to probe"}
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	now := time.Now().UTC()
+	apiVersion, kind, name, ns := deploymentProbeTarget(inst)
+	if !validDeploymentTarget(apiVersion, kind, name, ns) {
+		return notReadyReadiness(&now, "invalid deployment resource identity")
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	conn, err := c.connection()
+	if err != nil {
+		return notReadyReadiness(&now, fmt.Sprintf("kubernetes connection failed: %v", err))
+	}
+	if ns == "" {
+		ns = conn.namespace
+	}
+	target, err := c.objectURL(probeCtx, conn, apiVersion, kind, ns, name)
+	if err != nil {
+		return notReadyReadiness(&now, fmt.Sprintf("deployment %s/%s lookup failed: %v", ns, name, err))
+	}
+	status, body, err := conn.do(probeCtx, http.MethodGet, target, "", nil)
+	if err != nil {
+		return notReadyReadiness(&now, fmt.Sprintf("deployment %s/%s readiness probe failed: %v", ns, name, err))
+	}
+	return evaluateDeploymentReadiness(ns, name, status, body, &now)
+}
+
+func deploymentProbeTarget(inst *models.Instance) (apiVersion, kind, name, namespace string) {
+	apiVersion, kind, name, namespace = "apps/v1", "Deployment", inst.ID, inst.Namespace
+	for _, res := range inst.Resources {
+		if res.Kind != "Deployment" {
+			continue
+		}
+		if res.APIVersion != "" {
+			apiVersion = res.APIVersion
+		}
+		if res.Name != "" {
+			name = res.Name
+		}
+		if res.Namespace != "" {
+			namespace = res.Namespace
+		}
+		break
+	}
+	return apiVersion, kind, name, namespace
+}
+
+func validDeploymentTarget(apiVersion, kind, name, ns string) bool {
+	if _, err := qualifiedResourceType(apiVersion, kind); err != nil {
+		return false
+	}
+	if name == "" || !resourceName.MatchString(name) || len(name) > 253 {
+		return false
+	}
+	return ns == "" || (namespaceName.MatchString(ns) && len(ns) <= 63)
+}
+
+func evaluateDeploymentReadiness(ns, name string, status int, body string, checkedAt *time.Time) *models.InstanceReadiness {
+	if status < 200 || status > 299 {
+		return notReadyReadiness(checkedAt, fmt.Sprintf("deployment %s/%s readiness probe returned HTTP %d: %s", ns, name, status, body))
+	}
+	var dep struct {
+		Metadata struct {
+			Generation int64 `json:"generation"`
+		} `json:"metadata"`
+		Spec struct {
+			Replicas *int32 `json:"replicas"`
+		} `json:"spec"`
+		Status struct {
+			ReadyReplicas      int32 `json:"readyReplicas"`
+			ObservedGeneration int64 `json:"observedGeneration"`
+		} `json:"status"`
+	}
+	if err := json.Unmarshal([]byte(body), &dep); err != nil {
+		return notReadyReadiness(checkedAt, "deployment readiness probe returned invalid JSON")
+	}
+	desired := int32(1)
+	if dep.Spec.Replicas != nil {
+		desired = *dep.Spec.Replicas
+	}
+	if desired < 0 {
+		return notReadyReadiness(checkedAt, fmt.Sprintf("deployment %s/%s has invalid desired replicas %d", ns, name, desired))
+	}
+	if dep.Metadata.Generation != 0 && dep.Status.ObservedGeneration < dep.Metadata.Generation {
+		return notReadyReadiness(checkedAt, fmt.Sprintf("deployment %s/%s generation %d not yet observed (observed %d)", ns, name, dep.Metadata.Generation, dep.Status.ObservedGeneration))
+	}
+	if desired > 0 && dep.Status.ReadyReplicas < desired {
+		return notReadyReadiness(checkedAt, fmt.Sprintf("deployment %s/%s has %d/%d ready replicas", ns, name, dep.Status.ReadyReplicas, desired))
+	}
+	return &models.InstanceReadiness{
+		State:     models.ReadinessReady,
+		CheckedAt: checkedAt,
+		Detail:    fmt.Sprintf("deployment %s/%s has %d/%d ready replicas (generation %d)", ns, name, dep.Status.ReadyReplicas, desired, dep.Metadata.Generation),
+	}
+}
+
+func notReadyReadiness(checkedAt *time.Time, detail string) *models.InstanceReadiness {
+	return &models.InstanceReadiness{
+		State:     models.ReadinessNotReady,
+		CheckedAt: checkedAt,
+		Detail:    detail,
+	}
+}
 
 func (c *LiveK8sClient) connection() (*clusterConn, error) {
 	c.mu.Lock()
