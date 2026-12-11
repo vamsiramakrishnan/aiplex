@@ -43,10 +43,10 @@ Every managed operation still needs its QuotaPlex binding; budgets do not add co
 | `limit.unit` | `cost`, `tokens` or `requests` (set on `limit` for a single-window budget, or per entry in `windows[]`; all windows of a budget share one unit and, for `cost`, one currency). |
 | `limit.currency` | Required for `cost` (three upper-case letters), refused otherwise. |
 | `limit.amount` | An exact non-negative decimal **string**. Whole numbers for `tokens` and `requests`. For `cost`, no more decimal places than the scale of the policy's money meter; an amount that is finer is refused, never rounded. |
-| `window` / `windows[]` | Either one `limit` + `window`, or `windows[]` of 1 to 8 `{id, limit, window}` entries enforced atomically together (for example a `5h` rolling window plus a `month` calendar window). See [windows](#windows). |
+| `window` / `windows[]` | Either one `limit` + `window`, or `windows[]` of 1 to 8 `{id, limit, window}` entries enforced atomically together (for example a `5h` rolling window, a custom-anchored `tumbling` window, and a `month` calendar window). `tumbling` windows accept optional `window.anchor` (RFC 3339 UTC ending in `Z`). See [windows](#windows). |
 | `partition` | `shared` (default: one counter shared by all matching members), `per_principal` (an isolated counter per verified caller principal without creating one budget resource per user), or `per_actor` (an isolated counter per delegated or workload agent actor). |
 | `override_group`, `precedence` | Optional override group (`[A-Za-z0-9._-]`, up to 64 characters) and integer `precedence`, for `per_principal` or `per_actor` budgets only. When multiple matching budgets share an `override_group`, only the highest `precedence` budget (and its ancestors) draws; an equal-precedence tie fails closed with `409 QUOTA_BUDGET_AMBIGUOUS`. Shared caps remain additive. |
-| `counter_scope` | `budget` (default: each budget keeps its own counter) or `override_group` (requires `per_principal` or `per_actor` and a non-empty `override_group`). Sets QuotaPlex `CounterID` to `override-group:<group>` so spent, reserved, and threshold counters carry over when a caller moves between tier budgets in the same `override_group`. All `counter_scope: "override_group"` budgets in the same group must agree on `partition`, `unit`, `currency`, and single/multi-window shapes and window IDs. |
+| `counter_scope` | `budget` (default: each budget keeps its own counter, allowing heterogeneous window shapes within an `override_group`) or `override_group` (requires `per_principal` or `per_actor` and a non-empty `override_group`). Sets QuotaPlex `CounterID` to `override-group:<group>` so spent, reserved, and threshold counters carry over when a caller moves between tier budgets in the same `override_group`. All `counter_scope: "override_group"` budgets in the same group must agree on `partition`, `unit`, `currency`, and single/multi-window shapes (including matching `tumbling` `window.anchor`) and window IDs. |
 | `members` | See [members](#members). Empty members match nobody directly; such a budget draws only through its children. |
 | `on_unknown_cost` | `cost` only. `deny` (default) or `allow_and_flag`. See [unknown cost](#cost-and-unknown-prices). |
 | `include_tool_calls` | `cost` only, optional, default `false`. When `true` the budget also counts managed tool calls at their price. Deployment actions are not counted by it: they are never charged or refused through this field, whatever the price book says. See [tool calls in a cost budget](#tool-calls-in-a-cost-budget). Refused on `requests` and `tokens` budgets. |
@@ -58,7 +58,7 @@ Unknown fields are refused. A cost budget's currency must equal the currency of 
 
 ## Members
 
-A request draws from a budget when any identity/entry-point selector matches (and, when `providers` or `models` are set, those filters also match). Every selector is a verified fact or administrator-set configuration. None is read from a header, query or body.
+A request draws from a budget when at least one identity or entry-point selector matches (`groups`, `principals`, `agents`, `client_registrations`, `access_points`, or `projects`) **and**, when target filters are configured (`providers`, `surfaces`, `models`, or `model_prefixes`), those filters also match. Every selector is a verified fact or administrator-set configuration. None is read from a header, query or body.
 
 | Selector | Matches | Applies to |
 | --- | --- | --- |
@@ -69,7 +69,11 @@ A request draws from a budget when any identity/entry-point selector matches (an
 | `access_points` | The access point the request entered through | requests through an access point |
 | `projects` | The `project` label an administrator set on the access point | requests through an access point |
 | `providers` | Optional filter narrowing matched draws to specific provider IDs (for example `google`, `anthropic`, `openai`, `bedrock`, `azure-openai`, `google-gemini-enterprise`) | every managed route |
-| `models` | Optional filter narrowing matched draws to specific model IDs | model requests |
+| `surfaces` | Optional filter (up to `128` unique surface IDs matching `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`) matching the verified `SurfaceID` of the target surface. Requests without a verified surface (no resolved access point or egress surface) never match a surface-scoped budget. | model, tool, and egress routes with a verified surface |
+| `models` | Optional filter (up to `128` exact model IDs) narrowing matched draws to specific models | model requests |
+| `model_prefixes` | Optional filter (up to `128` unique, case-sensitive prefixes, 1 to 128 printable non-whitespace ASCII bytes `0x21..0x7e`, **no** wildcards or regex metacharacters `* ? [ ] ( ) { } ^ $ \ | +`) | model requests |
+
+When `providers` is set, it ANDs with `surfaces` (if set) and with model matching (if `models` or `model_prefixes` is set). When **both** `models` and `model_prefixes` are non-empty on the same budget, the request's verified model name must be non-empty and matches if it equals an entry in `models` **or** starts with a case-sensitive prefix in `model_prefixes` (for diagnostics, QuotaPlex logs the exact match or longest matching prefix as `model_prefix:<prefix>`). That lets a single track cover a model family (`gemini-`) plus specific exact IDs without wildcards.
 
 Access points also carry `labels` (trusted tag keys stamped on usage records, see the usage ledger). A budget's `projects` selector deliberately matches the access point's `project` field only, not `labels`: `project` is a single, validated, dedicated field, so a tag key someone adds for reporting cannot silently move spend between budgets. Tags that callers may send in an allowlisted header never select a budget.
 
@@ -133,14 +137,14 @@ A priced call and an unpriced call admitted under `allow_and_flag` share the bud
 | `window.kind` | Fields | Meaning |
 | --- | --- | --- |
 | `calendar` | `unit`: `hour`, `day`, `week` or `month`; `time_zone`: an IANA zone (required); optional `reset_hour` (`0` to `23` for `day`, `week`, `month`), `weekday` (`monday`..`sunday` for `week`), `day_of_month` (`1` to `28` for `month`) | Resets at the configured local boundary in `time_zone` (top of every hour for `hour`; `reset_hour` — default `0` — every day, on `weekday` — default `monday` — or on `day_of_month` — default `1`). |
-| `tumbling` | `hours`: `1` to `744`, or `minutes`: `1` to `44640` | Consecutive fixed windows of that duration, aligned to 2024-01-01T00:00Z. |
+| `tumbling` | `hours`: `1` to `744`, or `minutes`: `1` to `44640`; optional `anchor` (RFC 3339 UTC timestamp string) | Consecutive fixed windows of that duration aligned to `anchor`, or to `2024-01-01T00:00:00Z` when omitted. `anchor` accepts at most 64 bytes with no whitespace, must end in uppercase `Z`, and requires year `0001..9999`. Supplying `anchor` on `calendar` or `rolling` fails closed with `400 INVALID_SPEC` (`window/anchor` or `windows/<i>/window/anchor`). |
 | `rolling` | `hours`: `1` to `744`, or `minutes`: `1` to `44640` | Aligned rolling window enforced across up to 32 whole-second sub-buckets (for example 30 ten-minute sub-buckets for a `5h` window). Admission accounts for consumption in the active buckets, retained reservations and `rolling_debt`, and returns `Retry-After` until the earliest bucket expiry that restores enough capacity (when multiple budgets or windows are exhausted, `Retry-After` reflects the longest wait). |
 
 Rolling windows are discretized, not exact trailing windows over individual event timestamps. Settled consumption expires at bucket boundaries, up to one bucket earlier than its exact trailing duration. Active holds and unknown exposure are retained independently of bucket expiry.
 
-A calendar window is refused for a zone where the configured local reset instant does not exist or is ambiguous on a boundary date — including `unit: "hour"` in DST-observing zones (use `UTC`, a fixed-offset IANA zone, or a 1-hour `tumbling` / `rolling` window instead); QuotaPlex does not guess an offset. Windows are half-open: a request is counted in the window (or rolling sub-bucket) in which it was admitted and settles there even if it finishes after the boundary.
+A calendar window is refused when the configured local reset instant does not exist or is ambiguous on any boundary date checked across `2024..2027` — including `unit: "hour"` in DST-observing zones (use `UTC`, a non-DST IANA zone such as `Asia/Tokyo`, `Asia/Singapore`, or `Asia/Kolkata`, or a 1-hour `tumbling` / `rolling` window instead); QuotaPlex does not guess an offset. Windows are half-open: a request is counted in the window (or rolling sub-bucket) in which it was admitted and settles there even if it finishes after the boundary.
 
-Editing a budget's amount, name, parent, members or thresholds keeps its counter. Editing its unit, currency, partition or window, or changing a `windows[].id`, selects a new counter without transferring existing consumption or holds. Existing attempts still settle against their original counters; reparenting does not retroactively charge a new ancestor. Treat structural edits as allocation migrations, not as usage-preserving changes within an active period. This differs from an operator-policy rule, whose structural lineage guard rejects such changes under the same rule identity.
+Editing a budget's amount, name, parent, members or thresholds keeps its counter. Editing its unit, currency, partition or window (including `window.anchor`), or changing a `windows[].id`, selects a new counter without transferring existing consumption or holds. Existing attempts still settle against their original counters; reparenting does not retroactively charge a new ancestor. Treat structural edits as allocation migrations, not as usage-preserving changes within an active period. This differs from an operator-policy rule, whose structural lineage guard rejects such changes under the same rule identity.
 
 ## Reservation, settlement and the overshoot bound
 
@@ -182,10 +186,17 @@ When a request is refused because a budget is exhausted, the error is the protoc
 
 ## Preview
 
-`POST /api/v1/budgets/preview` (admin) answers which budgets a hypothetical request would draw from and why, without changing anything. The body names a subject (`principal`, `groups`, `agent`, `client`), an optional `access_point` (its `project` label applies) and a `plane`. It may carry a `draft` budget, which is validated exactly like a save and included in the answer, so a change is reviewed before it is applied with `PUT`. The subject is hypothetical: nothing in it is verified. With `plane: mcplex` a cost budget that sets `include_tool_calls` is listed as a draw (with `include_tool_calls: true`), and one that does not is listed under `skipped` with the reason.
+`POST /api/v1/budgets/preview` (admin) answers which budgets a hypothetical request would draw from and why, without changing anything. The body accepts `subject` (`principal`, `groups`, `actor_groups`, `agent`, `client`), optional `access_point` (its `project` label applies), `plane` (`llmplex` default, `mcplex`, `a2aplex`, or `skillsplex`), `provider`, `surface`, and `model`, plus an optional `draft` budget (validated exactly like a save and evaluated alongside existing budgets before applying with `PUT`). The subject is hypothetical: nothing in it is verified. With `plane: mcplex`, a cost budget that sets `include_tool_calls: true` is listed in `draws` (while one without it appears under `skipped`).
+
+The response returns HTTP `200` with:
+
+* `draws[]`: each winning or shared budget the call would draw from, including `reasons[]` (`group:...`, `surface:...`, `model:...`, `model_prefix:...`), `window_start`, `window_end`, and (for multi-window budgets) `resolved_windows[]` (`window_id`, `window_start`, `window_end`, `unit`, `currency`, `limit`).
+* `superseded[]` and `override_groups[]`: per-`override_group` resolution (`winner_id`, `winner_precedence`, `superseded[]`, `conflict`).
+* `conflicts[]` and `notes[]`: if two or more matching budgets in the same `override_group` tie at the highest `precedence`, preview returns HTTP `200` with `conflicts[]` (`override_group`, `precedence`, `budget_ids`, `message`), drops the ambiguous group from `draws[]`, and emits a note warning that a real request would fail closed with `409 QUOTA_BUDGET_AMBIGUOUS`.
 
 ```sh
 aiplex budgets preview --group platform-eng --access-point ide
+aiplex budgets preview --group platform-eng --surface vertex-shared --model gemini-2.5-pro
 aiplex budgets preview --group platform-eng --plane mcplex
 aiplex budgets preview --group platform-eng -f new-budget.yaml
 ```
@@ -219,7 +230,7 @@ Tenants remain bounded to at most 128 budget resources, 4 tree levels, 8 windows
 
 - **O(1) SHA-256 lookup.** Each resource ID has canonical deterministic form `<target_kind>:<target_id>/<sha256(scope_key)>`, where `target_kind` is `budget` or `override_group` and `scope_key` is `principal:<id>` or `actor:<id>`. At admission, `AdjustmentCache` issues targeted `Store.Get` reads by SHA-256 key rather than scanning tenant collections, and invalidates per tenant on writes or store `KindVersion` advances (failing closed on store errors or invalid stored specs). Each adjustment holds at most 64 entries (`MaxAdjustmentEntries`).
 - **Precedence without counter loss (`counter_scope: "override_group"`).** Setting `counter_scope: "override_group"` on partitioned budgets in an `override_group` sets QuotaPlex `CounterID` to `override-group:<group>`. Moving a principal from one tier budget to another in that group updates the effective limit without resetting or splitting spent/reserved/threshold counters.
-- **`override_limit` vs expiring `top_up`.** `override_limit` replaces the matching window limit using specificity scoring (`model` adds `+2`, `window_id` adds `+1`; an equal highest specificity tie fails closed as ambiguous). Additive `top_up` entries increase effective allowance without changing counter or draw identity and automatically stop contributing at `expires_at`.
+- **`override_limit` vs expiring `top_up`.** `override_limit` replaces the matching window limit using specificity scoring (`target_kind == "budget"` adds `+8`, `model` adds `+4`, `window_start` adds `+2`, `window_id` adds `+1`; an equal highest specificity tie fails closed as ambiguous). Additive `top_up` entries increase effective allowance without changing counter or draw identity and automatically stop contributing at `expires_at`. `window_start` targeting is rejected on `rolling` windows.
 
 The [overview](access-points.md#the-single-pane) adds a `budgets` block to a subject's and an access point's detail: the applicable budgets, whether each matches directly or through a child, and their counters. Budgets that select by group apply per request from the token's groups, which the overview cannot know; it says so in its `note`. `counters` is `unavailable` when QuotaPlex is off, never zero.
 
@@ -235,13 +246,18 @@ The ledger and the counters agree on requests and on cost when both come from th
 aiplex budgets create platform --name "Platform team" --unit cost --currency USD --amount 250.00 --window month --group platform-eng
 aiplex budgets create platform-chat --parent platform --unit tokens --amount 20000000 --window week --access-point ide
 aiplex budgets create entra-eng --unit tokens --amount 5000000 --window month --group eng --group-provider entra
+aiplex budgets create vertex-1p --unit cost --currency USD --amount 50.00 --window 336h --anchor 2026-03-10T06:00:00Z --surface vertex-shared --model-prefix gemini- --group platform-eng
 aiplex budgets list
 aiplex budgets get platform
 aiplex budgets update platform --amount 400.00 --add group=data-eng
+aiplex budgets update vertex-1p --anchor 2026-04-01T00:00:00Z --add model-prefix=gemini- --add model=count-tokens
+aiplex budgets update vertex-1p --clear-anchor        # reverts tumbling anchor to 2024-01-01T00:00:00Z
+aiplex budgets update vertex-1p --surface vertex-shared --model-prefix gemini- --model gemini-3.8-flash-low
 aiplex budgets update platform --include-tool-calls          # count tool calls too; =false turns it off
 aiplex budgets status platform
 aiplex budgets status seat-default --scope-key alice
 aiplex budgets preview --group platform-eng --access-point ide
+aiplex budgets preview --group platform-eng --surface vertex-shared --model gemini-2.5-pro
 aiplex budgets delete platform --yes
 aiplex who user <principal-id>          # includes the budgets that apply
 
@@ -256,7 +272,178 @@ aiplex budgets top-up seat-default --scope-key alice --amount 25.00 --expires-in
 aiplex budgets top-up --override-group dev-pool --scope-key principal:bob --amount 100.00 --expires-at 2026-12-31T23:59:59Z
 ```
 
-Note that `counter_scope` (`"budget"` | `"override_group"`) and `include_skill_calls` are configured in JSON/YAML budget specs via `-f <file>` (`aiplex budgets create -f ...` / `update -f ...`) rather than standalone CLI create/update flags.
+Note that `counter_scope` (`"budget"` | `"override_group"`), multi-window `windows[]`, calendar `day_of_month` / `weekday` / `reset_hour`, and `include_skill_calls` are configured in JSON/YAML budget specs via `-f <file>` (`aiplex budgets create -f ...` / `update -f ...`) rather than standalone CLI create/update flags. On `update`, `--add` and `--remove` accept `KIND=VALUE` for `group`, `user`, `agent`, `client`, `access-point`, `project`, `provider`, `surface`, `model`, and `model-prefix`.
+
+## Non-Uniform Custom Group Windows & 1P/3P Split Playbook
+
+Enterprise teams rolling out Google 1P models (`gemini-*`) alongside 1P-hosted 3P models (`claude-*`) on shared Vertex AI and Business AI Code surfaces often need distinct billing cycles, burst vs monthly limits, and separate 1P/3P allowance pools:
+
+1. **Shared organizational parent (`parent`).** Put an org-wide USD cap at the root (`org-ai-cap`) with empty `members` so every matching leaf budget draws from it automatically.
+2. **Non-uniform refresh windows (`counter_scope: "budget"`).** When budgets in the same `override_group` change window geometry across tiers (for example a default `5h` rolling + `14d` custom-anchored tumbling + `day_of_month: 15` monthly schedule vs a higher-precedence sprint tier), set `counter_scope: "budget"` so QuotaPlex does not require matching window IDs and anchors across the group. Use a non-DST IANA timezone (`Asia/Singapore`, `Asia/Tokyo`, `Asia/Kolkata`, or `UTC`) for `calendar` resets so local reset boundaries never fail validation across `2024..2027`.
+3. **Separate 1P vs 3P tracks (`members.surfaces` + `members.model_prefixes`).** Scope the 1P and 3P `override_group` tracks to the same shared surfaces (`"surfaces": ["vertex-shared", "baic-global"]`) while splitting by `"model_prefixes": ["gemini-"]` vs `"model_prefixes": ["claude-"]`.
+4. **Fail closed on unpriced models and utility calls (`on_unknown_cost: "deny"` + QuotaPlex `price_books`).** Under `on_unknown_cost: "deny"`, every model and utility/control operation that can match a cost budget must appear in the operator's `AIPLEX_QUOTA_FILE` `price_books` (including lightweight utility models like `gemini-3.8-flash-low` and zero-priced control endpoints with `"numerator": 0, "denominator": 1`), because missing prices fail closed with `403 QUOTA_BUDGET_COST_UNKNOWN`. Pair budgets with [access policies](access-policies.md) (`aiplex policies deny-model` / `allow-model`) to enforce which groups can invoke 3P vs 1P models.
+
+### 1. Create the org parent and custom-window 1P/3P track specs
+
+```json
+// org-ai-cap.json
+{
+  "id": "org-ai-cap",
+  "display_name": "Organization AI USD cap",
+  "limit": {"unit": "cost", "currency": "USD", "amount": "50000.00"},
+  "window": {"kind": "calendar", "unit": "month", "time_zone": "Asia/Singapore", "day_of_month": 15, "reset_hour": 0},
+  "on_unknown_cost": "deny",
+  "thresholds": [50, 80, 95, 100]
+}
+```
+
+```json
+// track-1p-default.json (5h rolling + custom-anchored 14d tumbling + 15th-of-month calendar)
+{
+  "id": "track-1p-default",
+  "display_name": "1P Gemini engineering allowance",
+  "parent": "org-ai-cap",
+  "partition": "per_principal",
+  "override_group": "eng-1p-gemini",
+  "counter_scope": "budget",
+  "precedence": 10,
+  "windows": [
+    {
+      "id": "burst-5h",
+      "limit": {"unit": "cost", "currency": "USD", "amount": "15.00"},
+      "window": {"kind": "rolling", "hours": 5}
+    },
+    {
+      "id": "sprint-14d",
+      "limit": {"unit": "cost", "currency": "USD", "amount": "120.00"},
+      "window": {"kind": "tumbling", "hours": 336, "anchor": "2026-03-10T06:00:00Z"}
+    },
+    {
+      "id": "cycle-m15",
+      "limit": {"unit": "cost", "currency": "USD", "amount": "240.00"},
+      "window": {"kind": "calendar", "unit": "month", "time_zone": "Asia/Singapore", "day_of_month": 15, "reset_hour": 0}
+    }
+  ],
+  "members": {
+    "groups": [{"source": "corp-oidc", "id": "eng-all"}],
+    "surfaces": ["vertex-shared", "baic-global"],
+    "model_prefixes": ["gemini-"]
+  },
+  "on_unknown_cost": "deny",
+  "thresholds": [50, 80, 100]
+}
+```
+
+```json
+// track-1p-sprint.json (higher-precedence tier for the sprint cohort; different window shape via counter_scope: "budget")
+{
+  "id": "track-1p-sprint",
+  "display_name": "1P Gemini sprint cohort",
+  "parent": "org-ai-cap",
+  "partition": "per_principal",
+  "override_group": "eng-1p-gemini",
+  "counter_scope": "budget",
+  "precedence": 20,
+  "windows": [
+    {
+      "id": "sprint-7d",
+      "limit": {"unit": "cost", "currency": "USD", "amount": "180.00"},
+      "window": {"kind": "tumbling", "hours": 168, "anchor": "2026-03-10T06:00:00Z"}
+    },
+    {
+      "id": "cycle-m15",
+      "limit": {"unit": "cost", "currency": "USD", "amount": "450.00"},
+      "window": {"kind": "calendar", "unit": "month", "time_zone": "Asia/Singapore", "day_of_month": 15, "reset_hour": 0}
+    }
+  ],
+  "members": {
+    "groups": [{"source": "corp-oidc", "id": "eng-launch-cohort"}],
+    "surfaces": ["vertex-shared", "baic-global"],
+    "model_prefixes": ["gemini-"]
+  },
+  "on_unknown_cost": "deny",
+  "thresholds": [50, 80, 100]
+}
+```
+
+```json
+// track-3p-claude.json (separate 3P allowance on the same shared surfaces)
+{
+  "id": "track-3p-claude",
+  "display_name": "3P Claude on Vertex / BAIC",
+  "parent": "org-ai-cap",
+  "partition": "per_principal",
+  "override_group": "eng-3p-claude",
+  "counter_scope": "budget",
+  "precedence": 10,
+  "limit": {"unit": "cost", "currency": "USD", "amount": "80.00"},
+  "window": {"kind": "calendar", "unit": "month", "time_zone": "Asia/Singapore", "day_of_month": 15, "reset_hour": 0},
+  "members": {
+    "groups": [{"source": "corp-oidc", "id": "eng-3p-eligible"}],
+    "surfaces": ["vertex-shared", "baic-global"],
+    "model_prefixes": ["claude-"]
+  },
+  "on_unknown_cost": "deny"
+}
+```
+
+```sh
+aiplex budgets create org-ai-cap -f org-ai-cap.json
+aiplex budgets create track-1p-default -f track-1p-default.json
+aiplex budgets create track-1p-sprint -f track-1p-sprint.json
+aiplex budgets create track-3p-claude -f track-3p-claude.json
+```
+
+### 2. Price every 1P, 3P, and utility model in QuotaPlex `price_books` and gate RBAC
+
+Ensure your `AIPLEX_QUOTA_FILE` policy includes `price_books` entries for frontier models, lightweight utility models, and zero-priced control calls (see [Google native agent governance](google-agent-governance.md#1p-and-1p-hosted-3p-governance-end-to-end) for a full policy skeleton):
+
+```sh
+# Deny 3P Claude models for contractors via CEL AccessPolicy while keeping 1P Gemini open
+aiplex policies deny-model contractors-no-3p \
+  --group contractors --group-provider corp-oidc \
+  --surface vertex-shared --surface baic-global \
+  --model "claude-*" \
+  --message "contractors are restricted to approved 1P Gemini models"
+```
+
+### 3. Preview windows, detect ties, and issue expiring `top_up` grants
+
+Use `POST /api/v1/budgets/preview` before saving changes so you see the exact resolved window boundaries (`window_start`, `window_end`, `resolved_windows[]`), which override tier won, which lower-precedence tier was superseded, and whether two budgets tie at equal highest `precedence`:
+
+```sh
+curl -sS -X POST "$AIPLEX_URL/api/v1/budgets/preview" \
+  -H "Authorization: Bearer $AIPLEX_ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "subject": {
+      "principal": "principal-alice",
+      "groups": [
+        {"source": "corp-oidc", "id": "eng-all"},
+        {"source": "corp-oidc", "id": "eng-launch-cohort"},
+        {"source": "corp-oidc", "id": "eng-3p-eligible"}
+      ]
+    },
+    "plane": "llmplex",
+    "surface": "vertex-shared",
+    "model": "gemini-3.8-flash-low"
+  }' | jq '{surface, draws: [.draws[] | {id, reasons, window_start, window_end, resolved_windows}], superseded, override_groups, conflicts, notes}'
+```
+
+For Alice on `gemini-3.8-flash-low` (`model_prefix:gemini-`):
+
+* `draws[]` lists `track-1p-sprint` (`precedence: 20`, with `resolved_windows[]` showing the custom `2026-03-10T06:00:00Z`-aligned 7d `window_start`/`window_end` and the 15th-of-month `Asia/Singapore` boundary) plus its ancestor `org-ai-cap`, while `track-3p-claude` is skipped (model mismatch).
+* `superseded[]` and `override_groups[]` show `track-1p-default` (`precedence: 10`) superseded by `winner_id: "track-1p-sprint"` (`winner_precedence: 20`).
+* If a `draft` budget also shares `override_group: "eng-1p-gemini"` and `precedence: 20` with `track-1p-sprint`, preview returns HTTP `200` with `conflicts[]` (`{"override_group": "eng-1p-gemini", "precedence": 20, "budget_ids": ["track-1p-sprint", "track-1p-tie"], "message": "..."}`), drops `eng-1p-gemini` from `draws[]`, and emits a `notes[]` warning that `"a real request would be refused with 409 QUOTA_BUDGET_AMBIGUOUS: ..."`.
+
+When an on-call engineer exhausts their `sprint-7d` (or `burst-5h`) window without migrating tiers, append an expiring `top_up` targeted by `--override-group` (or budget ID) and `--scope-key`; existing `spent` and `reserved` counters stay intact and the extra allowance vanishes automatically at `expires_at`:
+
+```sh
+aiplex budgets top-up --override-group eng-1p-gemini \
+  --scope-key principal:principal-alice \
+  --amount 25.00 --window-id sprint-7d --expires-in 12h \
+  --reason "on-call incident burst"
+```
 
 `create` refuses an ID that already exists. `create --update` replaces the whole specification of the existing budget at its current revision (the CLI reads it for you): members, the parent and any other field you do not give again are removed, a field with a default (such as the alert thresholds) returns to it, and the output says `Replaced budget …`. `update` changes only the fields you name and keeps the rest; the output says `Updated budget …`. `update -f <file>` replaces the whole specification from the file (then applies any other flags), and the output says `Replaced budget …`. Every write is conditional: a new budget is written at revision 0 (it must not exist), and the others at an expected revision (`If-Match`), so a concurrent change is rejected (exit 5) rather than overwritten. With `-o json` each prints the saved record.
 
@@ -299,4 +486,4 @@ Both modes use in-memory counters. The tariffs are fixtures for exercising admis
 * **Agent-internal work, and tool/agent tokens.** Token budgets never count tool calls (`include_tool_calls` is `cost` only), and count managed `a2aplex` agent or `skillsplex` skill calls only when `include_agent_calls` / `include_skill_calls` is enabled (priced/metered at the policy boundary; opaque internal model or tool work inside a remote agent is not observed).
 * **Tool-internal work.** Managed tool-usage bindings meter response bytes and elapsed milliseconds. Internal provider work such as rows scanned requires a separate trusted meter.
 * **Budgets without QuotaPlex.** Direct provider, Envoy and other paths that bypass managed dispatch are not metered unless explicitly routed through `/api/v1/egress/evaluate` and `/settle`, as for all of QuotaPlex.
-* **Live validation.** Budgets (including multi-window `windows[]`, aligned `rolling` windows of up to 32 sub-buckets, `partition` counters, `override_group` precedence, `counter_scope: "override_group"`, and `budget-adjustment` `override_limit` / expiring `top_up` rules) are exercised with the in-memory store, mock upstreams, and placeholder prices under `-race`. Counters against managed Firestore (only the emulator was exercised for base budgets, see above), real provider usage, and live billing have not been compared with budgets or adjustments. Mixed model, tool, skill, and agent spend is exercised end to end against local mocks and fixed tariffs. The tool-usage integration tests also exercise priced response bytes.
+* **Live validation.** Budgets (including `window.anchor` custom-anchored tumbling windows, `members.surfaces` / `members.model_prefixes` splits, multi-window `windows[]`, `calendar` `day_of_month` / non-DST zones, aligned `rolling` windows of up to 32 sub-buckets, `partition` counters, `override_group` precedence, `counter_scope: "override_group"` and `"budget"`, `POST /api/v1/budgets/preview` conflict diagnostics, and `budget-adjustment` `override_limit` / expiring `top_up` rules) are exercised with the in-memory store, mock upstreams, and placeholder prices under `-race` (including `internal/api/budgets_custom_windows_1p3p_test.go`). Counters against managed Firestore (only the emulator was exercised for base budgets, see above), real provider usage, and live billing have not been compared with budgets or adjustments. Mixed model, tool, skill, and agent spend is exercised end to end against local mocks and fixed tariffs. The tool-usage integration tests also exercise priced response bytes.

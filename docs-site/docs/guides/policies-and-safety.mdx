@@ -102,10 +102,46 @@ aiplex approvals approve <elev-id> --reason "Incident ticket INC-42"
 
 Once approved, retrying the exact normalized request (within `ttl_seconds` and `max_uses`) consumes the single-use/bounded grant via CAS and records `approval_id` in the usage ledger and `aiplex requests explain`.
 
+## Step 6: Scope 1P vs. 3P model access & pick an enforcement boundary
+
+When one Vertex AI or Business AI Code surface exposes both first-party Gemini models (`gemini-*`) and third-party partner models (`claude-*`), combine CEL model RBAC with fail-closed pricing so callers cannot bypass cohort rules or spend unpriced tokens:
+
+```yaml
+# Deny 3P models on a shared Vertex surface unless the caller belongs to an approved group
+rules:
+  - id: restrict-3p-claude-to-partner-eng
+    planes: [model]
+    effect: deny
+    when: >-
+      model.surface_id == "vertex-shared" &&
+      model.id.startsWith("claude-") &&
+      !in_group(caller.group_refs, "<membership-source>", "partner-eng")
+```
+
+- **Fail-closed CEL model attributes:** model policies evaluate `model.id`, `model.native_model`, `model.provider`, `model.surface_id`, `model.alias`, and `surface.*` alongside `caller.principal` and `caller.group_refs`. If no `allow` rule matches under `default_effect: deny` (or an explicit `effect: deny` triggers), AIPlex returns HTTP `403` before QuotaPlex or upstream dispatch (`0` upstream calls).
+- **Pair RBAC with `on_unknown_cost: "deny"`:** CEL RBAC decides *who may call which model*; attaching a `cost` budget with `on_unknown_cost: "deny"` and operator `price_books` ensures any permitted model without an explicit tariff still fails closed (`403 QUOTA_BUDGET_COST_UNKNOWN`) rather than metering `$0.00`.
+
 <details>
-<summary>Deep specifications for policies, hooks, and content inspection</summary>
+<summary>Trade-offs: Access Point Gateway vs. Envoy ext_proc egress enforcement</summary>
+
+| Dimension | Access Point Gateway (`/ap/<id>/...`) | Envoy `ext_proc` proxy (`aiplex-egress-extproc`) |
+| --- | --- | --- |
+| **Client setup** | Point SDK base URL + access point at AIPlex | Unmodified SDKs routed through corporate forward proxy |
+| **Policy & hooks** | Full CEL (`model`, `tool`, `memory`), request hooks, JIT `require_approval` | Egress host/identity attribution + QuotaPlex pre-flight `evaluate` & post-stream `settle` |
+| **Routing & failover** | Cross-protocol bridges & `fallback.on_quota_denied` | Pass-through to governed upstream host (with auth hosts such as `sts.googleapis.com` / `oauth2.googleapis.com` exempted) |
+| **Streaming safety** | Gateway SSE buffering/metering & reservation release | O(1) SSE accumulation; mid-stream disconnect marks `usage_unknown=true` |
+
+Choose the Access Point Gateway wherever you control SDK configuration (`aiplex connect`); add Envoy `ext_proc` forward-proxy enforcement when native CLI/IDE clients call Google or 3P APIs directly and only traverse an egress proxy.
+
+</details>
+
+<details>
+<summary>Deep specifications for policies, hooks, egress, and content inspection</summary>
 
 - [Access policies specification](../library/access-policies.md)
+- [Google agent governance](../library/google-agent-governance.md)
+- [Enforced egress via Envoy ext_proc](../library/enforced-egress.md)
+- [Budgets & QuotaPlex pricing](../library/budgets.md)
 - [Request lifecycle (order of checks)](../library/request-lifecycle.md)
 - [Request hooks](../library/request-hooks.md)
 - [InspectionPlex & request evidence](../library/inspection-and-request-evidence.md)
