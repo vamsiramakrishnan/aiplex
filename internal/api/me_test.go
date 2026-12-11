@@ -671,3 +671,98 @@ func TestMeTopUpRequestsValidationMembershipScopeDerivationAndAlerts(t *testing.
 		t.Fatalf("foreign GET /me/top-up-requests = %d %s, want 403 ME_SCOPE_FORBIDDEN", wForeign.Code, wForeign.Body.String())
 	}
 }
+
+func TestMeBudgetsAmbiguousOverrideGroupFailsClosed409(t *testing.T) {
+	now := time.Date(2026, 12, 11, 14, 13, 27, 0, time.UTC)
+	bFix := budgetAPINew(t, false)
+	bFix.h.Development = false
+	bFix.h.clock = func() time.Time { return now }
+
+	aliceID := makeVerifiedWIFIdentity(t, "alice", "alice@example.com", []string{"engineering", "platform"}, true, now)
+	monthWin := budgets.Window{Kind: budgets.WindowCalendar, Unit: "month", TimeZone: "UTC"}
+
+	putBudgetRecord(t, bFix.h.Store, "tenant", budgets.Budget{
+		ID:            "tie-a",
+		DisplayName:   "Tie A",
+		Limit:         budgets.Limit{Unit: budgets.UnitCost, Currency: "USD", Amount: "50.00"},
+		Window:        monthWin,
+		Partition:     budgets.PartitionPerPrincipal,
+		OverrideGroup: "tier-group",
+		Precedence:    10,
+		Members:       budgets.Members{Groups: []quotaplex.GroupRef{budgetTestGroup("engineering")}},
+	})
+	putBudgetRecord(t, bFix.h.Store, "tenant", budgets.Budget{
+		ID:            "tie-b",
+		DisplayName:   "Tie B",
+		Limit:         budgets.Limit{Unit: budgets.UnitCost, Currency: "USD", Amount: "75.00"},
+		Window:        monthWin,
+		Partition:     budgets.PartitionPerPrincipal,
+		OverrideGroup: "tier-group",
+		Precedence:    10,
+		Members:       budgets.Members{Groups: []quotaplex.GroupRef{budgetTestGroup("platform")}},
+	})
+
+	meHandler := NewMeHandler(MeHandlerConfig{
+		Connected: bFix.h,
+		Now:       func() time.Time { return now },
+	})
+	router := chi.NewRouter()
+	router.Route("/api/v1", func(r chi.Router) {
+		meHandler.Mount(r)
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/me/budgets", nil)
+	req = req.WithContext(context.WithValue(req.Context(), keyWIFIdentity, aliceID))
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "QUOTA_BUDGET_AMBIGUOUS") {
+		t.Fatalf("ambiguous /me/budgets = %d %s, want 409 QUOTA_BUDGET_AMBIGUOUS", w.Code, w.Body.String())
+	}
+}
+
+func TestMeTopUpRequestRollingBudgetExpiryUsesDuration(t *testing.T) {
+	now := time.Date(2026, 12, 11, 14, 13, 27, 0, time.UTC)
+	bFix := budgetAPINew(t, false)
+	bFix.h.Development = false
+	bFix.h.clock = func() time.Time { return now }
+
+	aliceID := makeVerifiedWIFIdentity(t, "alice", "alice@example.com", []string{"engineering"}, true, now)
+	putBudgetRecord(t, bFix.h.Store, "tenant", budgets.Budget{
+		ID:          "rolling-5h",
+		DisplayName: "5h Rolling",
+		Limit:       budgets.Limit{Unit: budgets.UnitCost, Currency: "USD", Amount: "20.00"},
+		Window:      budgets.Window{Kind: budgets.WindowRolling, Hours: 5},
+		Partition:   budgets.PartitionPerPrincipal,
+		Members:     budgets.Members{Groups: []quotaplex.GroupRef{budgetTestGroup("engineering")}},
+	})
+
+	meHandler := NewMeHandler(MeHandlerConfig{
+		Connected:  bFix.h,
+		TopUpStore: budgets.NewTopUpRequestStore(bFix.h.Store),
+		Now:        func() time.Time { return now },
+	})
+	router := chi.NewRouter()
+	router.Route("/api/v1", func(r chi.Router) {
+		meHandler.Mount(r)
+	})
+
+	body := `{"budget_id":"rolling-5h","requested_amount":"10.00","justification":"5h burst"}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/me/top-up-requests", bytes.NewBufferString(body))
+	req = req.WithContext(context.WithValue(req.Context(), keyWIFIdentity, aliceID))
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("POST /me/top-up-requests = %d %s, want 201", w.Code, w.Body.String())
+	}
+	var created budgets.TopUpRequest
+	if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	wantStart := now.UTC().Add(-5 * time.Hour)
+	wantEnd := now.UTC().Add(5 * time.Hour)
+	if !created.WindowStart.Equal(wantStart) || !created.WindowEnd.Equal(wantEnd) {
+		t.Fatalf("rolling top-up window = [%s, %s], want [%s, %s]",
+			created.WindowStart.Format(time.RFC3339), created.WindowEnd.Format(time.RFC3339),
+			wantStart.Format(time.RFC3339), wantEnd.Format(time.RFC3339))
+	}
+}

@@ -19,6 +19,7 @@ import {
   formatCount,
   formatTotal,
   presetSince,
+  toBig,
   type Bucket,
   type SummaryGroup,
   type TimePreset,
@@ -126,15 +127,19 @@ function formatGroupCost(g: SummaryGroup): string {
 function formatGroupGrossNet(g: SummaryGroup): string {
   const gross = g.gross_cost_usd
   const net = g.net_cost_usd
+  const unkGross = toBig(g.unknown_gross_cost_records ?? 0)
+  const unkNet = toBig(g.unknown_net_cost_records ?? 0)
+  const maxUnk = unkGross > unkNet ? unkGross : unkNet
   if (!gross && !net) {
-    if (BigInt(g.unknown_gross_cost_records ?? 0) > 0n || BigInt(g.unknown_net_cost_records ?? 0) > 0n) {
-      return UNKNOWN
+    if (maxUnk > 0n) {
+      return `${UNKNOWN} (${formatCount(maxUnk.toString())} unknown)`
     }
     return '—'
   }
   const grossText = gross ? `USD ${gross}` : UNKNOWN
   const netText = net ? `USD ${net}` : UNKNOWN
-  return `${grossText} / ${netText}`
+  const suffix = maxUnk > 0n ? ` (+ ${formatCount(maxUnk.toString())} unknown)` : ''
+  return `${grossText} / ${netText}${suffix}`
 }
 
 type MeTab = 'budgets' | 'usage'
@@ -994,6 +999,9 @@ function PersonalUsageStats({ totals, recordsScanned }: { totals: SummaryGroup; 
   const costText = formatGroupCost(totals)
   const grossText = formatUsdOrUnknown(totals.gross_cost_usd)
   const netText = formatUsdOrUnknown(totals.net_cost_usd)
+  const unkGross = toBig(totals.unknown_gross_cost_records ?? 0)
+  const unkNet = toBig(totals.unknown_net_cost_records ?? 0)
+  const maxUnk = unkGross > unkNet ? unkGross : unkNet
   const prod = totals.productivity
   return (
     <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -1013,7 +1021,7 @@ function PersonalUsageStats({ totals, recordsScanned }: { totals: SummaryGroup; 
       <Stat
         label="Cost"
         value={costText}
-        detail={`Gross: ${grossText} · Net: ${netText}`}
+        detail={`Gross: ${grossText} · Net: ${netText}${maxUnk > 0n ? ` · + ${formatCount(maxUnk.toString())} unknown` : ''}`}
       />
       <Stat
         label="Productivity"

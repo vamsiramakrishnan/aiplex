@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"mime"
 	"net/http"
@@ -196,6 +197,8 @@ func (h *EgressCalloutHandler) verifiedIdentity(w http.ResponseWriter, r *http.R
 		TenantID:         tenant,
 		PrincipalID:      identity.PrincipalID,
 		PrincipalDisplay: principalDisplay(identity),
+		ActorID:          identity.ActorID,
+		ActorDisplay:     boundedDisplay(identity.ActorSubject),
 		CallerKind:       caller.Kind,
 		CallerGroups:     callerGroups,
 		ClientID:         caller.ClientID,
@@ -384,12 +387,18 @@ func (h *EgressCalloutHandler) evaluatePolicy(ctx context.Context, id egresscall
 		return egresscallout.PolicyOutcome{}, err
 	}
 
+	apTags, apLabels := egressOutcomeTags(state, apFacts)
 	compiled, err := h.Connected.compiledAccessPolicies(ctx, id.TenantID)
 	if err != nil {
 		return egresscallout.PolicyOutcome{}, err
 	}
 	if len(compiled) == 0 {
-		return egresscallout.PolicyOutcome{Allowed: true, SurfaceID: surfaceID}, nil
+		return egresscallout.PolicyOutcome{
+			Allowed:   true,
+			SurfaceID: surfaceID,
+			Tags:      apTags,
+			APLabels:  apLabels,
+		}, nil
 	}
 
 	apCaller := buildEgressAccessPolicyCaller(h.Connected, id, state)
@@ -470,7 +479,25 @@ func (h *EgressCalloutHandler) evaluatePolicy(ctx context.Context, id egresscall
 		PolicyRule:       dec.RuleID,
 		AuditPolicyRules: auditRules,
 		SurfaceID:        surfaceID,
+		Tags:             apTags,
+		APLabels:         apLabels,
 	}, nil
+}
+
+func egressOutcomeTags(state *egressExchangeState, apFacts accesspolicy.AccessPoint) (map[string]string, map[string]string) {
+	var tags, labels map[string]string
+	if len(apFacts.Labels) > 0 {
+		labels = maps.Clone(apFacts.Labels)
+	}
+	if state != nil {
+		if len(state.apTags) > 0 {
+			tags = maps.Clone(state.apTags)
+		}
+		if len(labels) == 0 && len(state.apLabels) > 0 {
+			labels = maps.Clone(state.apLabels)
+		}
+	}
+	return tags, labels
 }
 
 func (h *EgressCalloutHandler) evaluateEgressStepUp(
@@ -516,6 +543,7 @@ func (h *EgressCalloutHandler) evaluateEgressStepUp(
 		nil,
 	)
 	if stepErr == nil {
+		apTags, apLabels := egressOutcomeTags(state, accesspolicy.AccessPoint{})
 		return egresscallout.PolicyOutcome{
 			Allowed:          true,
 			ApprovalID:       approvedID,
@@ -523,6 +551,8 @@ func (h *EgressCalloutHandler) evaluateEgressStepUp(
 			PolicyRule:       dec.RuleID,
 			AuditPolicyRules: auditRules,
 			SurfaceID:        surfaceID,
+			Tags:             apTags,
+			APLabels:         apLabels,
 		}, nil
 	}
 	if ch != nil {
@@ -1646,6 +1676,21 @@ func (h *EgressCalloutHandler) recordLedger(ctx context.Context, res egresscallo
 	}
 
 	clientID, callerGroups, tags := egressCallerMetadata(ctx, finishedAt)
+	if clientID == "" {
+		clientID = res.ClientID
+	}
+	if len(tags) == 0 && len(res.Tags) > 0 {
+		tags = maps.Clone(res.Tags)
+	}
+	actorID, actorDisplay := res.ActorID, res.ActorDisplay
+	if state := egressStateFrom(ctx); state != nil && state.identity != nil {
+		if actorID == "" {
+			actorID = state.identity.ActorID
+		}
+		if actorDisplay == "" {
+			actorDisplay = boundedDisplay(state.identity.ActorSubject)
+		}
+	}
 
 	status, errClass := egressLedgerStatus(req, unknownExposure)
 
@@ -1657,7 +1702,6 @@ func (h *EgressCalloutHandler) recordLedger(ctx context.Context, res egresscallo
 
 	hookSummary := egressHookSummary(ctx)
 	billingTier := h.deriveEgressBillingTier(ctx, res)
-	workflowLoop := deriveEgressWorkflowLoop(res)
 	actorOrigin := deriveEgressActorOrigin(ctx, res)
 
 	rec := usageledger.Record{
@@ -1674,6 +1718,8 @@ func (h *EgressCalloutHandler) recordLedger(ctx context.Context, res egresscallo
 		ModelID:          res.Target.Model,
 		PrincipalID:      res.PrincipalID,
 		PrincipalDisplay: res.PrincipalDisplay,
+		ActorID:          actorID,
+		ActorDisplay:     actorDisplay,
 		ClientID:         clientID,
 		CallerGroups:     callerGroups,
 		AccessPointID:    res.AccessPointID,
@@ -1700,9 +1746,9 @@ func (h *EgressCalloutHandler) recordLedger(ctx context.Context, res egresscallo
 		ApprovalID:       res.ApprovalID,
 		AuditPolicyRules: append([]string(nil), res.AuditPolicyRules...),
 		BillingTier:      billingTier,
-		WorkflowLoop:     workflowLoop,
 		ActorOrigin:      actorOrigin,
 	}
+	rec.WorkflowLoop = deriveEgressWorkflowLoop(res, rec)
 
 	if !unknownExposure && !res.Target.ControlOp && req.HTTPStatus >= 200 && req.HTTPStatus < 300 && rec.Usage != nil && h.Connected.Store != nil {
 		h.applyEgressLedgerPricing(ctx, res, &rec)
@@ -1723,25 +1769,25 @@ func (h *EgressCalloutHandler) applyEgressLedgerPricing(ctx context.Context, res
 		return
 	}
 	var discountAdj *usageledger.DiscountAdjustment
-	if h.Connected.Quota != nil {
-		discount, derr := h.Connected.Quota.ResolveContractDiscount(ctx, res.TenantID, res.Target.Provider, res.SurfaceID, res.Target.Model, rec.StartedAt)
-		if derr != nil {
-			// Fail closed on cost when discount resolution errors or ties.
+	lookupRec := *rec
+	lookupRec.ResourceID = res.SurfaceID
+	discount, derr := h.Connected.resolveRecordDiscount(ctx, h.Connected.Quota, lookupRec)
+	if derr != nil {
+		// Fail closed on cost when discount resolution errors or ties.
+		rec.Cost = usageledger.UnknownCost()
+		return
+	}
+	if discount != nil {
+		num, den, merr := pricecatalog.DiscountMultiplier(*discount)
+		if merr != nil {
 			rec.Cost = usageledger.UnknownCost()
 			return
 		}
-		if discount != nil {
-			num, den, merr := pricecatalog.DiscountMultiplier(*discount)
-			if merr != nil {
-				rec.Cost = usageledger.UnknownCost()
-				return
-			}
-			discountAdj = &usageledger.DiscountAdjustment{
-				ID:          discount.ID,
-				DiscountPct: discount.DiscountPct,
-				Num:         num,
-				Den:         den,
-			}
+		discountAdj = &usageledger.DiscountAdjustment{
+			ID:          discount.ID,
+			DiscountPct: discount.DiscountPct,
+			Num:         num,
+			Den:         den,
 		}
 	}
 	cost, grossUSD, netUSD := usageledger.EstimateWithDiscount(prices, *rec, discountAdj)
@@ -1797,7 +1843,10 @@ func (h *EgressCalloutHandler) deriveEgressBillingTier(ctx context.Context, res 
 	}
 }
 
-func deriveEgressWorkflowLoop(res egresscallout.Reservation) string {
+func deriveEgressWorkflowLoop(res egresscallout.Reservation, rec usageledger.Record) string {
+	if v := deriveWorkflowLoop(res.APLabels, rec); v != usageledger.WorkflowLoopUnknown {
+		return v
+	}
 	switch res.CallerKind {
 	case CallerAgent:
 		return usageledger.WorkflowLoopOuter
@@ -1813,6 +1862,9 @@ func deriveEgressWorkflowLoop(res egresscallout.Reservation) string {
 }
 
 func deriveEgressActorOrigin(ctx context.Context, res egresscallout.Reservation) string {
+	if res.ActorID != "" {
+		return usageledger.ActorOriginAgent
+	}
 	if state := egressStateFrom(ctx); state != nil && state.identity != nil && state.identity.ActorID != "" {
 		return usageledger.ActorOriginAgent
 	}

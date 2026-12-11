@@ -918,7 +918,7 @@ aiplex usage discounts list
 aiplex usage licensed-seats put seat-alice --principal alice@example.com --license-tier enterprise --active
 aiplex usage licensed-seats sync -f seats.yaml
 aiplex usage export --format csv --since 30d --include-zero-usage-seats > usage.csv
-aiplex usage export --format jsonl --group --by billing_tier,workflow_loop,actor_origin --bucket day --since 7d
+aiplex usage export --format jsonl --by billing_tier,workflow_loop,actor_origin --bucket day --since 7d
 ```
 
 `aiplex usage records` prints one row per record. Tables fit the terminal width (from `$COLUMNS`, then the

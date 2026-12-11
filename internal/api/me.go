@@ -280,7 +280,11 @@ func (h *MeHandler) GetBudgets(w http.ResponseWriter, r *http.Request) {
 		Error(w, r, http.StatusServiceUnavailable, "BUDGETS_UNAVAILABLE", "caller membership could not be resolved")
 		return
 	}
-	effective := resolveDirectEffectiveBudgets(tree, facts)
+	effective, err := resolveDirectEffectiveBudgets(tree, facts)
+	if err != nil {
+		Error(w, r, http.StatusConflict, "QUOTA_BUDGET_AMBIGUOUS", err.Error())
+		return
+	}
 	now := h.currentTime()
 	items := make([]MeBudget, 0, len(effective))
 	for _, b := range effective {
@@ -382,12 +386,12 @@ func collectBudgetSelectorProbes(all []budgets.Budget) []budgetSelectorProbe {
 	return out
 }
 
-func resolveDirectEffectiveBudgets(tree *budgets.Tree, facts []budgets.Facts) []budgets.Budget {
+func resolveDirectEffectiveBudgets(tree *budgets.Tree, facts []budgets.Facts) ([]budgets.Budget, error) {
 	byID := map[string]budgets.Budget{}
 	for _, f := range facts {
 		matches, err := tree.ResolveStrict(f)
 		if err != nil {
-			continue
+			return nil, err
 		}
 		for _, m := range matches {
 			if !m.Direct {
@@ -401,7 +405,7 @@ func resolveDirectEffectiveBudgets(tree *budgets.Tree, facts []budgets.Facts) []
 		out = append(out, b)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
-	return out
+	return out, nil
 }
 
 func (h *MeHandler) buildMeBudgetItem(ctx context.Context, tenant string, b budgets.Budget, baseFact budgets.Facts, now time.Time) MeBudget {
@@ -1266,6 +1270,10 @@ func (h *MeHandler) resolveTopUpWindow(tenant string, b budgets.Budget, scopeKey
 	win, err := chosen.Period.Resolve(now)
 	if err != nil || !win.End.After(now) {
 		return "", time.Time{}, time.Time{}, 0, withField("window_id", errors.New("budget window could not be resolved"))
+	}
+	if chosen.Period.Kind == "rolling" && chosen.Period.Duration > 0 {
+		utcNow := now.UTC()
+		return chosen.WindowID, utcNow.Add(-chosen.Period.Duration), utcNow.Add(chosen.Period.Duration), scale, nil
 	}
 	return chosen.WindowID, win.Start.UTC(), win.End.UTC(), scale, nil
 }

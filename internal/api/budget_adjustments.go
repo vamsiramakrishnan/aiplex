@@ -48,7 +48,6 @@ type adjustmentTenantCache struct {
 	gen        uint64
 	hasVersion bool
 	version    uint64
-	localBumps uint64
 	lru        *list.List
 	keyGen     map[string]uint64
 	items      map[string]*adjustmentCacheItem
@@ -182,9 +181,18 @@ func (c *AdjustmentCache) InvalidateKey(tenantID, targetKind, targetID, scopeKey
 	c.mu.Lock()
 	if tc := c.entries[tenantID]; tc != nil {
 		tc.deleteItem(adjID)
-		if hasVersion && tc.hasVersion && version == tc.version+tc.localBumps+1 {
-			tc.version = version
-			tc.localBumps = 0
+		if hasVersion {
+			if tc.hasVersion {
+				switch version {
+				case tc.version + 1:
+					tc.version = version
+				case tc.version:
+				default:
+					c.entries[tenantID] = newAdjustmentTenantCache(tc.gen+1, true, version)
+				}
+			} else {
+				c.entries[tenantID] = newAdjustmentTenantCache(tc.gen+1, true, version)
+			}
 		}
 	}
 	c.mu.Unlock()
@@ -206,16 +214,35 @@ func (c *AdjustmentCache) NoteLocalWrites(tenantID string, resourceIDs ...string
 	if c == nil || tenantID == "" || len(resourceIDs) == 0 {
 		return
 	}
+	var written uint64
+	for _, id := range resourceIDs {
+		if id != "" {
+			written++
+		}
+	}
+	if written == 0 {
+		return
+	}
+	version, hasVersion := c.kindVersion(tenantID)
 	c.mu.Lock()
 	tc := c.entries[tenantID]
-	for _, id := range resourceIDs {
-		if id == "" {
-			continue
+	if tc != nil {
+		for _, id := range resourceIDs {
+			if id != "" {
+				tc.deleteItem(id)
+			}
 		}
-		if tc != nil {
-			tc.deleteItem(id)
+		if hasVersion {
 			if tc.hasVersion {
-				tc.localBumps++
+				switch version {
+				case tc.version + written:
+					tc.version = version
+				case tc.version:
+				default:
+					c.entries[tenantID] = newAdjustmentTenantCache(tc.gen+1, true, version)
+				}
+			} else {
+				c.entries[tenantID] = newAdjustmentTenantCache(tc.gen+1, true, version)
 			}
 		}
 	}
@@ -238,20 +265,9 @@ func (c *AdjustmentCache) syncTenantLocked(tenantID string, hasVersion bool, ver
 		return tc
 	}
 	tc.ensureInit()
-	if hasVersion {
-		switch {
-		case !tc.hasVersion:
-			tc = newAdjustmentTenantCache(tc.gen+1, true, version)
-			c.entries[tenantID] = tc
-		case tc.version != version:
-			if version == tc.version+tc.localBumps {
-				tc.version = version
-				tc.localBumps = 0
-			} else {
-				tc = newAdjustmentTenantCache(tc.gen+1, true, version)
-				c.entries[tenantID] = tc
-			}
-		}
+	if hasVersion && (!tc.hasVersion || tc.version != version) {
+		tc = newAdjustmentTenantCache(tc.gen+1, true, version)
+		c.entries[tenantID] = tc
 	}
 	return tc
 }
@@ -328,7 +344,6 @@ func (c *AdjustmentCache) fetchAndStore(ctx context.Context, tenantID, targetKin
 	tc := c.syncTenantLocked(tenantID, hasVersion, version)
 	gen := tc.gen
 	keyGen := tc.keyGen[adjID]
-	startLocalBumps := tc.localBumps
 	c.mu.Unlock()
 
 	rec, err := c.Store.Get(ctx, tenantID, budgets.KindAdjustment, adjID)
@@ -360,14 +375,8 @@ func (c *AdjustmentCache) fetchAndStore(ctx context.Context, tenantID, targetKin
 	}
 	if hasVersion {
 		if curVer, _ := c.kindVersion(tenantID); curVer != version {
-			deltaBumps := cur.localBumps - startLocalBumps
-			if curVer == version+deltaBumps {
-				cur.version = curVer
-				cur.localBumps = 0
-			} else {
-				c.mu.Unlock()
-				return adjustmentFetchResult{}, errAdjustmentCacheRetry
-			}
+			c.mu.Unlock()
+			return adjustmentFetchResult{}, errAdjustmentCacheRetry
 		}
 	}
 	cur.upsert(adjID, &adjustmentCacheItem{at: checkedAt, found: found, adj: cloneAdjustment(storedAdj)})

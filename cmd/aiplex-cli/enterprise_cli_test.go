@@ -13,16 +13,16 @@ import (
 func TestEnterpriseMeAndTopUpsCLI(t *testing.T) {
 	var calls []spCall
 	spServer(t, &calls, map[string]string{
-		"GET /api/v1/me/budgets":                                           `{"principal_id":"alice@example.com","as_of":"2026-12-11T00:00:00Z","budgets":[{"id":"eng-seat","tier_category":"standard","unit":"cost","currency":"USD","counters":"0/1","limit":"100.00","spent":"20.00","held":"0.00","remaining":"80.00","can_request_top_up":true}],"summary":[{"tier_category":"standard","unit":"cost","currency":"USD","budget_count":1,"limit":"100.00","spent":"20.00","held":"0.00","remaining":"80.00","has_unknown":false}]}`,
+		"GET /api/v1/me/budgets":                                           `{"principal_id":"alice@example.com","as_of":"2026-12-11T00:00:00Z","budgets":[{"id":"eng-seat","tier_category":"standard","unit":"cost","currency":"USD","counters":"0/1","limit":"100.00","spent":"20.00","held":"0.00","remaining":"80.00","can_request_top_up":true}],"summary":[{"tier_category":"standard","unit":"cost","currency":"USD","budget_count":1,"limit":"100.00","spent":"20.00","held":"0.00","remaining":"80.00","has_unknown":false},{"tier_category":"payg","unit":"cost","currency":"USD","budget_count":2,"limit":null,"spent":"5.00","held":"0.00","remaining":null,"has_unknown":true}]}`,
 		"GET /api/v1/me/usage":                                             `{"principal_id":"alice@example.com","bucket":"day","by_model":[{"key":{"model_id":"claude-sonnet"},"requests":3,"tokens":{"total":1500},"cost":[{"currency":"USD","basis":"settled","amount":"50000","scale":6,"records":3}]}],"by_billing_tier":[],"by_workflow_loop":[],"by_window":[],"totals":{"key":{},"records":3,"requests":3,"errors":0,"denied":0,"unknown_status":0,"distinct_principals":1,"distinct_workforce_users":1,"distinct_actors":0,"tokens":{"total":1500},"tokens_unknown":{},"unknown_usage_records":0,"cost":[],"unknown_cost_records":0},"completeness":{"complete":true,"known_write_failures":0},"records_scanned":3,"truncated":false}`,
 		"POST /api/v1/me/top-up-requests":                                  `201:{"id":"tur_0123456789abcdef01234567","tenant_id":"t","budget_id":"eng-seat","scope_key":"principal:alice","principal_id":"alice@example.com","unit":"cost","requested_amount":"25.00","justification":"sprint","status":"pending","created_at":"2026-12-11T00:00:00Z","updated_at":"2026-12-11T00:00:00Z","expires_at":"2026-12-12T00:00:00Z"}`,
 		"GET /api/v1/me/top-up-requests":                                   `{"top_up_requests":[{"id":"tur_0123456789abcdef01234567","tenant_id":"t","budget_id":"eng-seat","scope_key":"principal:alice","principal_id":"alice@example.com","unit":"cost","requested_amount":"25.00","justification":"sprint","status":"pending","created_at":"2026-12-11T00:00:00Z","updated_at":"2026-12-11T00:00:00Z","expires_at":"2026-12-12T00:00:00Z"}]}`,
-		"GET /api/v1/top-up-requests":                                      `{"top_up_requests":[{"id":"tur_0123456789abcdef01234567","tenant_id":"t","budget_id":"eng-seat","scope_key":"principal:alice","principal_id":"alice@example.com","unit":"cost","requested_amount":"25.00","justification":"sprint","status":"pending","created_at":"2026-12-11T00:00:00Z","updated_at":"2026-12-12T00:00:00Z","expires_at":"2026-12-12T00:00:00Z"}]}`,
+		"GET /api/v1/top-up-requests":                                      `{"top_up_requests":[{"id":"tur_0123456789abcdef01234567","tenant_id":"t","budget_id":"eng-seat","scope_key":"principal:alice","principal_id":"alice@example.com","unit":"cost","requested_amount":"25.00","justification":"sprint","status":"pending","created_at":"2026-12-11T00:00:00Z","updated_at":"2026-12-11T00:00:00Z","expires_at":"2026-12-12T00:00:00Z"}]}`,
 		"POST /api/v1/top-up-requests/tur_0123456789abcdef01234567/decide": `{"id":"tur_0123456789abcdef01234567","tenant_id":"t","budget_id":"eng-seat","scope_key":"principal:alice","principal_id":"alice@example.com","unit":"cost","requested_amount":"25.00","approved_amount":"20.00","justification":"sprint","status":"approved","created_at":"2026-12-11T00:00:00Z","updated_at":"2026-12-11T00:00:00Z","expires_at":"2026-12-12T00:00:00Z"}`,
 	})
 
 	out, err := runSP(t, "", meCmd(), "budgets")
-	if err != nil || !strings.Contains(out, "eng-seat") || !strings.Contains(out, "80.00") {
+	if err != nil || !strings.Contains(out, "eng-seat") || !strings.Contains(out, "80.00") || !strings.Contains(out, "complete") || !strings.Contains(out, "partial (unknown)") {
 		t.Fatalf("me budgets failed: %v\n%s", err, out)
 	}
 
@@ -173,14 +173,24 @@ func TestEnterpriseUsageExportDiscountsSeatsCLI(t *testing.T) {
 		t.Fatalf("usage summary query unexpected: %q", seenExportQuery)
 	}
 
-	out, err := runSP(t, "", usageCmd(), "export", "--format", "csv", "--group", "--by", "billing-tier,workflow-loop", "--bucket", "day", "--merge-sources", "--include-zero-usage-seats", "--billing-tier", "standard", "--workflow-loop", "coding", "--actor-origin", "ide")
+	out, err := runSP(t, "", usageCmd(), "export", "--format", "csv", "--by", "billing-tier,workflow-loop", "--bucket", "day", "--merge-sources", "--include-zero-usage-seats", "--billing-tier", "standard", "--workflow-loop", "coding", "--actor-origin", "ide")
 	if err != nil || !strings.Contains(out, "alice,1.00") {
 		t.Fatalf("usage export failed: %v\n%s", err, out)
 	}
-	for _, want := range []string{"format=csv", "group=true", "by=billing_tier%2Cworkflow_loop", "bucket=day", "merge_sources=true", "include_zero_usage_seats=true", "billing_tier=standard", "workflow_loop=coding", "actor_origin=ide"} {
+	if strings.Contains(seenExportQuery, "group=") {
+		t.Fatalf("grouped export without --group should not set group= query filter: %q", seenExportQuery)
+	}
+	for _, want := range []string{"format=csv", "by=billing_tier%2Cworkflow_loop", "bucket=day", "merge_sources=true", "include_zero_usage_seats=true", "billing_tier=standard", "workflow_loop=coding", "actor_origin=ide"} {
 		if !strings.Contains(seenExportQuery, want) {
 			t.Fatalf("export query %q missing %q", seenExportQuery, want)
 		}
+	}
+	out, err = runSP(t, "", usageCmd(), "export", "--format", "csv", "--group", "eng", "--by", "billing-tier,workflow-loop", "--bucket", "day")
+	if err != nil || !strings.Contains(out, "alice,1.00") {
+		t.Fatalf("usage export --group eng failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(seenExportQuery, "group=eng") || !strings.Contains(seenExportQuery, "by=billing_tier%2Cworkflow_loop") {
+		t.Fatalf("export --group eng query unexpected: %q", seenExportQuery)
 	}
 
 	if out, err = runSP(t, "", usageCmd(), "discounts", "list"); err != nil || !strings.Contains(out, "ent-25") {

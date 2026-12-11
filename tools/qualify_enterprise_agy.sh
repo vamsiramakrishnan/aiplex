@@ -40,7 +40,7 @@ cd "$ROOT_DIR"
 
 if [[ "$MODE" == "hermetic" ]]; then
   echo "==> [1/2] QuotaPlex 4,000-principal <5ms p99 scale proof"
-  go test -v -count=1 ./pkg/quotaplex -run TestQuotaPlexScale4kConcurrentPrincipalsSub5msP99
+  AIPLEX_STRICT_SCALE_SLA=1 go test -v -count=1 ./pkg/quotaplex -run TestQuotaPlexScale4kConcurrentPrincipalsSub5msP99
 
   echo "==> [2/2] Enterprise end-to-end qualification suite (hermetic)"
   go test -tags=e2e -v -count=1 ./tests/e2e -run TestEnterpriseQualification

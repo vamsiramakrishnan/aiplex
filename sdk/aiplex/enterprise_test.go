@@ -244,7 +244,7 @@ func TestEnterpriseClientOperations(t *testing.T) {
 	exp, err := c.ExportUsage(ctx, UsageExportOptions{
 		UsageFilter:           UsageFilter{BillingTier: "standard", WorkflowLoop: "coding", ActorOrigin: "ide"},
 		Format:                "csv",
-		Group:                 true,
+		Group:                 "eng",
 		GroupBy:               []string{"billing-tier", "model"},
 		Bucket:                "day",
 		MergeSources:          true,
@@ -297,10 +297,37 @@ func TestEnterpriseClientOperations(t *testing.T) {
 		t.Fatalf("unexpected If-Match headers: %+v", calls)
 	}
 	exportQuery := calls[8].query
-	for _, want := range []string{"format=csv", "group=true", "billing_tier=standard", "workflow_loop=coding", "actor_origin=ide", "by=billing_tier%2Cmodel_id", "include_zero_usage_seats=true", "merge_sources=true"} {
+	for _, want := range []string{"format=csv", "group=eng", "billing_tier=standard", "workflow_loop=coding", "actor_origin=ide", "by=billing_tier%2Cmodel_id", "include_zero_usage_seats=true", "merge_sources=true"} {
 		if !strings.Contains(exportQuery, want) {
 			t.Fatalf("export query %q missing %q", exportQuery, want)
 		}
+	}
+}
+
+func TestExportUsageGroupedWithoutGroupFilter(t *testing.T) {
+	var seenQuery string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenQuery = r.URL.RawQuery
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		w.Header().Set("X-Aiplex-Export-Status", "complete")
+		_, _ = w.Write([]byte(`{"requests":1}` + "\n"))
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.URL, WithToken("tok"))
+	res, err := c.ExportUsage(context.Background(), UsageExportOptions{
+		Format:  "jsonl",
+		GroupBy: []string{"billing-tier"},
+		Bucket:  "day",
+	})
+	if err != nil {
+		t.Fatalf("ExportUsage grouped without group filter: %v", err)
+	}
+	if res.ExportStatus != "complete" || !strings.Contains(string(res.Data), `"requests":1`) {
+		t.Fatalf("unexpected export result: %+v", res)
+	}
+	if strings.Contains(seenQuery, "group=") || !strings.Contains(seenQuery, "by=billing_tier") || !strings.Contains(seenQuery, "bucket=day") {
+		t.Fatalf("unexpected grouped export query: %q", seenQuery)
 	}
 }
 

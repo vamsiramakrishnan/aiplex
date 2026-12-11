@@ -214,7 +214,7 @@ type DecideTopUpRequestBody struct {
 type UsageExportOptions struct {
 	UsageFilter
 	Format                string
-	Group                 bool
+	Group                 string
 	GroupBy               []string
 	Bucket                string
 	MergeSources          bool
@@ -541,8 +541,8 @@ func (c *Client) ExportUsage(ctx context.Context, opts UsageExportOptions) (*Usa
 	if v := strings.TrimSpace(opts.Format); v != "" {
 		q.Set("format", v)
 	}
-	if opts.Group {
-		q.Set("group", "true")
+	if v := strings.TrimSpace(opts.Group); v != "" {
+		q.Set("group", v)
 	}
 	if len(opts.GroupBy) > 0 {
 		fields, err := NormalizeUsageGroupBy(opts.GroupBy)

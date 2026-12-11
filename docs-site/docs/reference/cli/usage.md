@@ -281,8 +281,8 @@ Usage:
 
 Examples:
   aiplex usage export --format csv --since 30d
-  aiplex usage export --format jsonl --group --by billing-tier,workflow-loop --bucket day --since 7d
-  aiplex usage export --format csv --group --by user --include-zero-usage-seats --since 30d
+  aiplex usage export --format jsonl --by billing-tier,workflow-loop --bucket day --since 7d
+  aiplex usage export --format csv --group eng --by user --include-zero-usage-seats --since 30d
 
 Flags:
       --access-point string        Access point ID (access_point_id)
@@ -291,9 +291,9 @@ Flags:
       --batch string[="true"]      Provider batch records only (true) or excluding them (false)
       --billing-tier string        Billing tier (billing_tier)
       --bound string               Usage bound: lower_bound, ambiguous, partial or none (usage_bound)
-      --bucket string              Time bucket when --group is set: hour or day
+      --bucket string              Time bucket for grouped export: hour or day
       --budget string              Tenant budget ID: exchanges that drew from that budget
-      --by strings                 Group fields when --group is set (comma separated)
+      --by strings                 Group fields for grouped export (comma separated)
       --caller-kind string         Caller kind: agent, user or client (caller_kind)
       --client string              OAuth client ID, the token's authorized party (client_id)
       --client-request-id string   The record of one call, by the caller's X-Client-Request-Id
@@ -301,7 +301,7 @@ Flags:
       --digest string              Resource content digest (resource_digest, sha256:...)
       --error-class string         Error class (error_class)
       --format string              Export format: csv or jsonl (default "csv")
-      --group                      Export grouped aggregates instead of individual records
+      --group string               Filter exported usage to callers in this verified group
       --harness string             Reported records from one harness: claude-code, codex or gemini-cli
   -h, --help                       help for export
       --hook-decision string       Request-hook decision: allow, deny, transform, error, skipped or none (hook_decision)

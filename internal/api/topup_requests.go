@@ -22,6 +22,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/audit"
 	"github.com/vamsiramakrishnan/aiplex/pkg/budgets"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
+	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/receipts"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 )
@@ -250,32 +251,50 @@ func (h *TopUpRequestsHandler) decideApprove(
 	if approvedAmount == "" {
 		approvedAmount = existing.RequestedAmount
 	}
+	if status, code, msg, vErr := h.validateApprovedTopUpAmount(r.Context(), tenant, existing, approvedAmount); status != 0 {
+		Error(w, r, status, code, msg)
+		return
+	} else if vErr != nil {
+		budgetFieldError(w, r, vErr)
+		return
+	}
 	claimed, err := h.topUpStore.ClaimDecision(r.Context(), tenant, existing.ID, approver, budgets.TopUpDecisionApprove, approvedAmount, body.Note, now)
 	if err != nil {
 		writeTopUpDecisionError(w, r, err)
 		return
 	}
-	adjID, entryID, err := h.applyApprovedTopUpAdjustment(r.Context(), tenant, claimed, approver.PrincipalID, now)
+	adjID := budgets.AdjustmentResourceID(budgets.AdjustmentTargetBudget, claimed.BudgetID, claimed.ScopeKey)
+	entryID := "tur-" + claimed.ID
+	rc, err := h.buildTopUpReceipt(tenant, claimed, budgets.TopUpStatusApproved, adjID, entryID, approver.PrincipalID, now)
 	if err != nil {
-		if _, rbErr := h.topUpStore.RollbackDecision(r.Context(), tenant, existing.ID, "rollback: adjustment apply failed", h.currentTime()); rbErr != nil {
-			log.Error().Err(rbErr).Str("tenant", tenant).Str("topup_request_id", existing.ID).Msg("top-up rollback after adjustment failure failed")
-		}
+		h.rollbackTopUpDecision(r.Context(), tenant, existing.ID, "rollback: receipt signing failed")
+		Error(w, r, http.StatusServiceUnavailable, "TOP_UP_RECEIPT_ERROR", "failed to sign top-up decision receipt")
+		return
+	}
+	adjID, entryID, err = h.applyApprovedTopUpAdjustment(r.Context(), tenant, claimed, approver.PrincipalID, now)
+	if err != nil {
+		h.rollbackTopUpDecision(r.Context(), tenant, existing.ID, "rollback: adjustment apply failed")
 		Error(w, r, http.StatusServiceUnavailable, "TOP_UP_APPLY_FAILED", "failed to apply approved budget top-up adjustment")
 		return
 	}
 	h.invalidateTopUpAdjustmentKey(tenant, claimed.BudgetID, claimed.ScopeKey)
 
-	rc, err := h.buildTopUpReceipt(tenant, claimed, budgets.TopUpStatusApproved, adjID, entryID, approver.PrincipalID, now)
-	if err != nil {
-		Error(w, r, http.StatusServiceUnavailable, "TOP_UP_RECEIPT_ERROR", "failed to sign top-up decision receipt")
-		return
-	}
 	if err := h.appendTopUpAudit(r, tenant, claimed, budgets.TopUpStatusApproved, approver.PrincipalID, adjID, entryID, now); err != nil {
+		if rbAdjErr := h.rollbackApprovedTopUpAdjustment(r.Context(), tenant, adjID, entryID, claimed); rbAdjErr != nil {
+			log.Error().Err(rbAdjErr).Str("tenant", tenant).Str("topup_request_id", existing.ID).Msg("top-up adjustment rollback after audit failure failed")
+		} else {
+			h.rollbackTopUpDecision(r.Context(), tenant, existing.ID, "rollback: audit append failed")
+		}
 		Error(w, r, http.StatusServiceUnavailable, "AUDIT_UNAVAILABLE", "failed to record top-up decision audit event")
 		return
 	}
 	finalized, err := h.topUpStore.FinalizeDecision(r.Context(), tenant, existing.ID, adjID, entryID, rc, now)
 	if err != nil {
+		if rbAdjErr := h.rollbackApprovedTopUpAdjustment(r.Context(), tenant, adjID, entryID, claimed); rbAdjErr != nil {
+			log.Error().Err(rbAdjErr).Str("tenant", tenant).Str("topup_request_id", existing.ID).Msg("top-up adjustment rollback after finalize failure failed")
+		} else {
+			h.rollbackTopUpDecision(r.Context(), tenant, existing.ID, "rollback: finalize decision failed")
+		}
 		writeTopUpDecisionError(w, r, err)
 		return
 	}
@@ -300,24 +319,133 @@ func (h *TopUpRequestsHandler) decideReject(
 	}
 	rc, err := h.buildTopUpReceipt(tenant, claimed, budgets.TopUpStatusRejected, "", "", approver.PrincipalID, now)
 	if err != nil {
-		if _, rbErr := h.topUpStore.RollbackDecision(r.Context(), tenant, existing.ID, "rollback: receipt signing failed", h.currentTime()); rbErr != nil {
-			log.Error().Err(rbErr).Str("tenant", tenant).Str("topup_request_id", existing.ID).Msg("top-up rollback after receipt failure failed")
-		}
+		h.rollbackTopUpDecision(r.Context(), tenant, existing.ID, "rollback: receipt signing failed")
 		Error(w, r, http.StatusServiceUnavailable, "TOP_UP_RECEIPT_ERROR", "failed to sign top-up decision receipt")
+		return
+	}
+	if err := h.appendTopUpAudit(r, tenant, claimed, budgets.TopUpStatusRejected, approver.PrincipalID, "", "", now); err != nil {
+		h.rollbackTopUpDecision(r.Context(), tenant, existing.ID, "rollback: audit append failed")
+		Error(w, r, http.StatusServiceUnavailable, "AUDIT_UNAVAILABLE", "failed to record top-up decision audit event")
 		return
 	}
 	finalized, err := h.topUpStore.FinalizeDecision(r.Context(), tenant, existing.ID, "", "", rc, now)
 	if err != nil {
+		h.rollbackTopUpDecision(r.Context(), tenant, existing.ID, "rollback: finalize decision failed")
 		writeTopUpDecisionError(w, r, err)
-		return
-	}
-	if err := h.appendTopUpAudit(r, tenant, finalized, budgets.TopUpStatusRejected, approver.PrincipalID, "", "", now); err != nil {
-		Error(w, r, http.StatusServiceUnavailable, "AUDIT_UNAVAILABLE", "failed to record top-up decision audit event")
 		return
 	}
 	emitBudgetTopUpDecidedAlert(h.alerts, tenant, finalized)
 	w.Header().Set("Cache-Control", "no-store")
 	JSON(w, http.StatusOK, finalized)
+}
+
+func (h *TopUpRequestsHandler) validateApprovedTopUpAmount(ctx context.Context, tenant string, existing budgets.TopUpRequest, approvedAmount string) (int, string, string, error) {
+	var meters map[string]quotaplex.Meter
+	var hasEngine bool
+	if h.connected != nil {
+		if eng := h.connected.budgetEngine(tenant); eng != nil {
+			meters = eng.PolicyMeters()
+			hasEngine = true
+		}
+	}
+	rec, err := h.store.Get(ctx, tenant, budgets.Kind, existing.BudgetID)
+	var b budgets.Budget
+	switch {
+	case err == nil:
+		b, err = budgets.Decode(rec.ID, rec.Spec)
+		if err == nil {
+			err = b.Validate()
+		}
+		if err != nil {
+			return http.StatusServiceUnavailable, "BUDGETS_INVALID", "target budget definition is invalid", nil
+		}
+		if existing.Unit != "" && b.EffectiveUnit() != existing.Unit {
+			return 0, "", "", withField("approved_amount", fmt.Errorf("request unit %q does not match budget unit %q", existing.Unit, b.EffectiveUnit()))
+		}
+	case errors.Is(err, resources.ErrNotFound):
+		b = budgets.Budget{Limit: budgets.Limit{Unit: existing.Unit, Currency: existing.Currency}}
+	default:
+		return http.StatusServiceUnavailable, "TOP_UP_UNAVAILABLE", "unable to load target budget definition", nil
+	}
+	scale, err := adjustmentTargetScale(b, meters)
+	if err != nil {
+		return http.StatusServiceUnavailable, "BUDGETS_INVALID", err.Error(), nil
+	}
+	if err := validatePositiveBudgetAmountForTarget(b, scale, hasEngine, approvedAmount, "approved_amount"); err != nil {
+		return 0, "", "", err
+	}
+	return 0, "", "", nil
+}
+
+func (h *TopUpRequestsHandler) rollbackTopUpDecision(ctx context.Context, tenant, id, reason string) {
+	rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if _, rbErr := h.topUpStore.RollbackDecision(rbCtx, tenant, id, reason, h.currentTime()); rbErr != nil {
+		log.Error().Err(rbErr).Str("tenant", tenant).Str("topup_request_id", id).Msg("top-up rollback decision failed")
+	}
+}
+
+func (h *TopUpRequestsHandler) rollbackApprovedTopUpAdjustment(ctx context.Context, tenant, adjID, entryID string, req budgets.TopUpRequest) error {
+	rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	for attempt := 0; attempt < topUpApplyMaxCASRetries; attempt++ {
+		rec, err := h.store.Get(rbCtx, tenant, budgets.KindAdjustment, adjID)
+		if errors.Is(err, resources.ErrNotFound) {
+			h.invalidateTopUpAdjustmentKey(tenant, req.BudgetID, req.ScopeKey)
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		adj, err := budgets.DecodeAdjustment(rec.ID, rec.Spec)
+		if err != nil {
+			return err
+		}
+		kept := make([]budgets.AdjustmentEntry, 0, len(adj.Entries))
+		removed := false
+		for _, e := range adj.Entries {
+			if e.ID == entryID {
+				removed = true
+				continue
+			}
+			kept = append(kept, e)
+		}
+		if !removed {
+			h.invalidateTopUpAdjustmentKey(tenant, req.BudgetID, req.ScopeKey)
+			return nil
+		}
+		if len(kept) == 0 {
+			derr := h.store.Delete(rbCtx, tenant, budgets.KindAdjustment, adjID, rec.Revision)
+			if derr == nil || errors.Is(derr, resources.ErrNotFound) {
+				h.invalidateTopUpAdjustmentKey(tenant, req.BudgetID, req.ScopeKey)
+				return nil
+			}
+			if errors.Is(derr, resources.ErrConflict) && attempt+1 < topUpApplyMaxCASRetries {
+				continue
+			}
+			return derr
+		}
+		adj.Entries = kept
+		spec, err := json.Marshal(adj)
+		if err != nil {
+			return err
+		}
+		_, perr := h.store.Put(rbCtx, resources.Record{
+			TenantID: tenant,
+			Kind:     budgets.KindAdjustment,
+			ID:       adjID,
+			Spec:     spec,
+		}, rec.Revision)
+		if perr == nil {
+			h.invalidateTopUpAdjustmentKey(tenant, req.BudgetID, req.ScopeKey)
+			return nil
+		}
+		if errors.Is(perr, resources.ErrConflict) && attempt+1 < topUpApplyMaxCASRetries {
+			continue
+		}
+		return perr
+	}
+	return resources.ErrConflict
 }
 
 func (h *TopUpRequestsHandler) applyApprovedTopUpAdjustment(ctx context.Context, tenant string, req budgets.TopUpRequest, approverID string, now time.Time) (string, string, error) {

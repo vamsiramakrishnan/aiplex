@@ -293,4 +293,63 @@ describe('Usage FinOps dimensions, finops_viewer access, and CSV export', () => 
     expect(calls.some((c) => c.url.pathname.startsWith('/api/v1/overview/'))).toBe(false)
     expect(screen.getByRole('link', { name: 'Open FinOps usage & export' })).toHaveAttribute('href', '/usage')
   })
+
+  it('surfaces unknown contracted gross/net USD record counts on FinOpsOverview and OperatorOverview', async () => {
+    const baseSummary = routes['GET /api/v1/usage/summary']
+    routes['GET /api/v1/usage/summary'] = (url) => {
+      const groupBy = url.searchParams.get('group_by') ?? ''
+      if (groupBy === '') {
+        return {
+          body: {
+            group_by: [],
+            records_scanned: 10,
+            truncated: false,
+            groups: [
+              {
+                key: {},
+                records: 10,
+                requests: 10,
+                errors: 0,
+                denied: 0,
+                unknown_status: 0,
+                tokens: { input_tokens: 1000, output_tokens: 250 },
+                tokens_unknown: {},
+                unknown_usage_records: 0,
+                cost: [{ currency: 'USD', basis: 'estimated', amount: '250000', scale: 6, records: 7 }],
+                unknown_cost_records: 3,
+                gross_cost_usd: '0.30',
+                net_cost_usd: '0.25',
+                unknown_gross_cost_records: 2,
+                unknown_net_cost_records: 3,
+              },
+            ],
+          },
+        }
+      }
+      return baseSummary(url, undefined)
+    }
+    routes['GET /api/v1/overview/subjects'] = (url) => ({
+      body: { kind: url.searchParams.get('kind') ?? 'user', since: '24h', subjects: [], usage_available: true, usage_truncated: false, derived_from: [] },
+    })
+    routes['GET /api/v1/overview/access-points'] = () => ({ body: { access_points: [] } })
+
+    mockAccess = accessFrom(['finops_viewer'])
+    mount(<Overview />, '/overview')
+
+    const finopsSummary = await screen.findByRole('region', { name: 'FinOps summary' })
+    expect(await within(finopsSummary).findByText('2 records unknown')).toBeInTheDocument()
+    expect(finopsSummary).toHaveTextContent('3 records unknown')
+    const tierTable = await screen.findByRole('table', { name: 'Spend by billing tier' })
+    expect(within(tierTable).getByText('USD 1.00 / USD 0.80 (+ 1 unknown)')).toBeInTheDocument()
+
+    cleanup()
+    mockAccess = accessFrom(['admin'])
+    mount(<Overview />, '/overview')
+
+    const opFinopsSummary = await screen.findByRole('region', { name: 'FinOps summary' })
+    expect(opFinopsSummary).toHaveTextContent('3 records with unknown contracted USD cost')
+    fireEvent.click(screen.getByRole('button', { name: 'Show FinOps breakdown' }))
+    const opTierTable = await screen.findByRole('table', { name: 'Billing tiers' })
+    expect(within(opTierTable).getByText('USD 1.00 / USD 0.80 (+ 1 unknown)')).toBeInTheDocument()
+  })
 })

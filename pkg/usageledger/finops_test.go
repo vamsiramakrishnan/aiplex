@@ -436,3 +436,38 @@ func TestBigQuerySinkNonBlockingDropWhenQueueFull(t *testing.T) {
 		t.Fatalf("metrics mismatch: %+v", m)
 	}
 }
+
+func TestBigQuerySinkMalformedOrTruncated2xxFailsClosed(t *testing.T) {
+	ctx := context.Background()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"insertErrors":[{"index":0,"errors":[{"reason":"invalid"`))
+	}))
+	defer srv.Close()
+
+	sink, err := NewBigQuerySink(ctx, BigQuerySinkConfig{
+		Enabled:          true,
+		ProjectID:        "proj-1",
+		DatasetID:        "ds_1",
+		TableID:          "usage_tbl",
+		EndpointOverride: srv.URL,
+		QueueCapacity:    8,
+		BatchSize:        10,
+		FlushInterval:    5 * time.Millisecond,
+		RequestTimeout:   2 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("NewBigQuerySink: %v", err)
+	}
+	if !sink.Enqueue(record("t", "bad-json-1", base)) || !sink.Enqueue(record("t", "bad-json-2", base)) {
+		t.Fatal("expected Enqueue to succeed")
+	}
+	if err := sink.Close(ctx); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	m := sink.Metrics()
+	if m.Queued != 2 || m.Failed != 2 || m.Exported != 0 {
+		t.Fatalf("expected truncated/malformed 2xx insertAll to fail closed (failed=2, exported=0), got %+v", m)
+	}
+}

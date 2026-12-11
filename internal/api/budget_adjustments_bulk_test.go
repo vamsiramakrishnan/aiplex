@@ -355,3 +355,127 @@ func TestBulkAdjustTargetedCacheInvalidationPreservesUnaffectedPrincipals(t *tes
 		t.Fatalf("expected exactly 2 targeted Store.Get calls for alice+bob, got %d (before=%d)", finalGets, beforeCharlie)
 	}
 }
+
+func TestAdjustmentCacheExternalWriteAfterLocalWriteNotHidden(t *testing.T) {
+	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	mem := resources.NewMemoryStore()
+	cache := NewAdjustmentCache(mem)
+	cache.Now = func() time.Time { return now }
+
+	aliceAdjID := budgets.AdjustmentResourceID(budgets.AdjustmentTargetBudget, "seat-cache", "principal:alice")
+	charlieAdjID := budgets.AdjustmentResourceID(budgets.AdjustmentTargetBudget, "seat-cache", "principal:charlie")
+
+	// Warm cache for alice and charlie.
+	for _, scope := range []string{"principal:alice", "principal:charlie"} {
+		if _, found, err := cache.Get(context.Background(), "tenant", budgets.AdjustmentTargetBudget, "seat-cache", scope); err != nil || found {
+			t.Fatalf("initial cache.Get(%s) found=%v err=%v", scope, found, err)
+		}
+	}
+
+	// Simulate NoteLocalWrites called with 2 IDs when only 1 store write occurred,
+	// then an external writer mutates charlie directly in the store.
+	specAlice, err := json.Marshal(budgets.Adjustment{
+		ID:          aliceAdjID,
+		TargetKind:  budgets.AdjustmentTargetBudget,
+		TargetID:    "seat-cache",
+		ScopeKey:    "principal:alice",
+		PrincipalID: "alice",
+		Entries: []budgets.AdjustmentEntry{{
+			ID:        "e-alice",
+			Mode:      budgets.AdjustmentModeOverrideLimit,
+			Unit:      budgets.UnitCost,
+			Currency:  "USD",
+			Amount:    "50.00",
+			CreatedAt: now,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mem.Put(context.Background(), resources.Record{
+		TenantID: "tenant",
+		Kind:     budgets.KindAdjustment,
+		ID:       aliceAdjID,
+		Spec:     specAlice,
+	}, 0); err != nil {
+		t.Fatal(err)
+	}
+	cache.NoteLocalWrites("tenant", aliceAdjID, aliceAdjID)
+
+	specCharlie, err := json.Marshal(budgets.Adjustment{
+		ID:          charlieAdjID,
+		TargetKind:  budgets.AdjustmentTargetBudget,
+		TargetID:    "seat-cache",
+		ScopeKey:    "principal:charlie",
+		PrincipalID: "charlie",
+		Entries: []budgets.AdjustmentEntry{{
+			ID:        "e-charlie",
+			Mode:      budgets.AdjustmentModeOverrideLimit,
+			Unit:      budgets.UnitCost,
+			Currency:  "USD",
+			Amount:    "199.00",
+			CreatedAt: now,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mem.Put(context.Background(), resources.Record{
+		TenantID: "tenant",
+		Kind:     budgets.KindAdjustment,
+		ID:       charlieAdjID,
+		Spec:     specCharlie,
+	}, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	gotCharlie, found, err := cache.Get(context.Background(), "tenant", budgets.AdjustmentTargetBudget, "seat-cache", "principal:charlie")
+	if err != nil || !found || gotCharlie == nil || len(gotCharlie.Entries) != 1 || gotCharlie.Entries[0].Amount != "199.00" {
+		t.Fatalf("stale cached charlie hid external store write: got=%+v found=%v err=%v", gotCharlie, found, err)
+	}
+}
+
+func TestBulkAdjustCanonicalIdempotencyHashTimezoneAndWhitespace(t *testing.T) {
+	b, _ := budgetAdjustmentFixture(t)
+	createSeatCostBudget(t, b, "seat-tz")
+
+	bodyFirst := `{
+		"idempotency_key": "bulk-tz-1",
+		"mode": "top_up",
+		"unit": "cost",
+		"currency": "USD",
+		"expires_at": "2026-12-20T02:00:00+02:00",
+		"reason": "  sprint burst  ",
+		"items": [
+			{"principal_id": " alice ", "amount": " 25.00 ", "entry_id": " ent-1 "}
+		]
+	}`
+	w1 := b.call(http.MethodPost, "/api/v1/budgets/seat-tz/adjustments:bulk", bodyFirst)
+	if w1.Code != http.StatusOK {
+		t.Fatalf("first bulk request = %d %s", w1.Code, w1.Body.String())
+	}
+
+	bodyReplay := `{
+		"idempotency_key": "bulk-tz-1",
+		"mode": "top_up",
+		"unit": "cost",
+		"currency": "USD",
+		"expires_at": "2026-12-20T00:00:00Z",
+		"expires_in_seconds": 0,
+		"reason": "sprint burst",
+		"items": [
+			{"principal_id": "alice", "amount": "25.00", "entry_id": "ent-1"}
+		]
+	}`
+	w2 := b.call(http.MethodPost, "/api/v1/budgets/seat-tz/adjustments:bulk", bodyReplay)
+	if w2.Code != http.StatusOK {
+		t.Fatalf("equivalent replay bulk request = %d %s, want 200 Replayed", w2.Code, w2.Body.String())
+	}
+	var resp2 BulkAdjustmentResponse
+	if err := json.Unmarshal(w2.Body.Bytes(), &resp2); err != nil {
+		t.Fatal(err)
+	}
+	if !resp2.Replayed || resp2.Applied != 1 {
+		t.Fatalf("expected Replayed=true Applied=1, got %+v", resp2)
+	}
+}

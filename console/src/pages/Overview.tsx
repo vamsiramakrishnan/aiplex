@@ -17,7 +17,7 @@ import SubjectsPanel from '../components/SubjectsPanel'
 import { UsageTruncationNotice } from '../components/UsageTruncationNotice'
 import { Button, EmptyState, LinkButton, Loading, Notice, Page, PageHeader, Panel, Section, Stat, StatusBadge, Table, Tabs, Td, TextLink, Th, TimeRangeField } from '../components/ui'
 import { useAccess } from '../hooks/useAccess'
-import { UNKNOWN, countNoun, formatCount, formatTotal, presetSince, sumCounts, sumKnownCounts, usageSummary, type SummaryGroup } from '../api/usage'
+import { UNKNOWN, countNoun, formatCount, formatTotal, presetSince, sumCounts, sumKnownCounts, toBig, usageSummary, type SummaryGroup } from '../api/usage'
 import Home from './Home'
 
 /** The ranges the subjects endpoint accepts: a subset of TIME_PRESETS. The control stays in the header, so a filter panel does not push the summary down. */
@@ -92,18 +92,25 @@ function FinOpsGroupPanel({
             </tr>
           </thead>
           <tbody>
-            {groups.map((g, i) => (
-              <tr key={i}>
-                <Td>{keyReader(g)}</Td>
-                <Td numeric mono>{formatCount(g.requests)}</Td>
-                <Td numeric mono>{g.cost.length > 0 ? g.cost.map(formatTotal).join(', ') : UNKNOWN}</Td>
-                <Td numeric mono>
-                  {g.gross_cost_usd || g.net_cost_usd
-                    ? `${g.gross_cost_usd ? `USD ${g.gross_cost_usd}` : UNKNOWN} / ${g.net_cost_usd ? `USD ${g.net_cost_usd}` : UNKNOWN}`
-                    : UNKNOWN}
-                </Td>
-              </tr>
-            ))}
+            {groups.map((g, i) => {
+              const unkGross = toBig(g.unknown_gross_cost_records ?? 0)
+              const unkNet = toBig(g.unknown_net_cost_records ?? 0)
+              const maxUnk = unkGross > unkNet ? unkGross : unkNet
+              const grossNetText =
+                g.gross_cost_usd || g.net_cost_usd
+                  ? `${g.gross_cost_usd ? `USD ${g.gross_cost_usd}` : UNKNOWN} / ${g.net_cost_usd ? `USD ${g.net_cost_usd}` : UNKNOWN}${maxUnk > 0n ? ` (+ ${formatCount(maxUnk.toString())} unknown)` : ''}`
+                  : maxUnk > 0n
+                    ? `${UNKNOWN} (${formatCount(maxUnk.toString())} unknown)`
+                    : UNKNOWN
+              return (
+                <tr key={i}>
+                  <Td>{keyReader(g)}</Td>
+                  <Td numeric mono>{formatCount(g.requests)}</Td>
+                  <Td numeric mono>{g.cost.length > 0 ? g.cost.map(formatTotal).join(', ') : UNKNOWN}</Td>
+                  <Td numeric mono>{grossNetText}</Td>
+                </tr>
+              )
+            })}
           </tbody>
         </Table>
       )}
@@ -147,6 +154,8 @@ function FinOpsOverview() {
   const requests = sumKnownCounts(groups.map((g) => g.requests))
   const grossUsd = sumUsdStrings(groups.map((g) => g.gross_cost_usd))
   const netUsd = sumUsdStrings(groups.map((g) => g.net_cost_usd))
+  const unknownGross = sumCounts(groups.map((g) => g.unknown_gross_cost_records))
+  const unknownNet = sumCounts(groups.map((g) => g.unknown_net_cost_records))
   const hasProd = groups.some((g) => g.productivity !== undefined)
   const accepted = sumCounts(groups.map((g) => g.productivity?.tool_calls_accepted))
   const prEvents = sumCounts(groups.map((g) => g.productivity?.pr_correlated_events))
@@ -173,10 +182,12 @@ function FinOpsOverview() {
         <Stat
           label="Gross cost (USD)"
           value={totalsQuery.isPending ? '—' : grossUsd !== null ? `USD ${grossUsd}` : UNKNOWN}
+          detail={unknownGross > 0n ? `${countNoun(unknownGross.toString(), 'record')} unknown` : undefined}
         />
         <Stat
           label="Net contracted cost (USD)"
           value={totalsQuery.isPending ? '—' : netUsd !== null ? `USD ${netUsd}` : UNKNOWN}
+          detail={unknownNet > 0n ? `${countNoun(unknownNet.toString(), 'record')} unknown` : undefined}
         />
         <Stat
           label="Productivity"
@@ -320,7 +331,13 @@ function OperatorOverview() {
   const unpricedRecords = sumKnownCounts(groups.map((g) => g.unknown_cost_records))
   const usageError = summary.isError ? describeApiError(summary.error).summary : null
 
-  const hasContractedCost = groups.some((g) => g.gross_cost_usd !== undefined || g.net_cost_usd !== undefined)
+  const unknownGross = sumCounts(groups.map((g) => g.unknown_gross_cost_records))
+  const unknownNet = sumCounts(groups.map((g) => g.unknown_net_cost_records))
+  const maxUnknownContracted = unknownGross > unknownNet ? unknownGross : unknownNet
+  const hasContractedCost =
+    groups.some((g) => g.gross_cost_usd !== undefined || g.net_cost_usd !== undefined) ||
+    unknownGross > 0n ||
+    unknownNet > 0n
   const grossTotal = sumUsdStrings(groups.map((g) => g.gross_cost_usd))
   const netTotal = sumUsdStrings(groups.map((g) => g.net_cost_usd))
   const hasProd = groups.some((g) => g.productivity !== undefined)
@@ -405,6 +422,11 @@ function OperatorOverview() {
                 `Gross: ${grossTotal !== null ? `USD ${grossTotal}` : UNKNOWN}`,
                 `Net: ${netTotal !== null ? `USD ${netTotal}` : UNKNOWN}`,
               ]}
+              detail={
+                maxUnknownContracted > 0n
+                  ? `${countNoun(maxUnknownContracted.toString(), 'record')} with unknown contracted USD cost`
+                  : undefined
+              }
             />
           )}
           {hasProd && (

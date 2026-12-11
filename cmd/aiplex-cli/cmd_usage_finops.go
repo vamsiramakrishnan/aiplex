@@ -14,8 +14,8 @@ import (
 
 func usageExportCmd() *cobra.Command {
 	var flags usageFilterFlags
-	var format, bucket string
-	var group, mergeSources, includeZeroUsageSeats bool
+	var format, group, bucket string
+	var mergeSources, includeZeroUsageSeats bool
 	var by []string
 	cmd := &cobra.Command{
 		Use:   "export",
@@ -24,8 +24,8 @@ func usageExportCmd() *cobra.Command {
 as CSV or JSONL. Supports all usage filters plus FinOps grouping and
 zero-usage licensed seat attribution.`,
 		Example: `  aiplex usage export --format csv --since 30d
-  aiplex usage export --format jsonl --group --by billing-tier,workflow-loop --bucket day --since 7d
-  aiplex usage export --format csv --group --by user --include-zero-usage-seats --since 30d`,
+  aiplex usage export --format jsonl --by billing-tier,workflow-loop --bucket day --since 7d
+  aiplex usage export --format csv --group eng --by user --include-zero-usage-seats --since 30d`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			switch strings.ToLower(strings.TrimSpace(format)) {
@@ -45,7 +45,7 @@ zero-usage licensed seat attribution.`,
 			res, err := newClient().ExportUsage(cmd.Context(), aiplex.UsageExportOptions{
 				UsageFilter:           filter,
 				Format:                strings.ToLower(strings.TrimSpace(format)),
-				Group:                 group,
+				Group:                 strings.TrimSpace(group),
 				GroupBy:               by,
 				Bucket:                strings.TrimSpace(bucket),
 				MergeSources:          mergeSources,
@@ -67,9 +67,9 @@ zero-usage licensed seat attribution.`,
 	flags.bind(cmd)
 	fl := cmd.Flags()
 	fl.StringVar(&format, "format", "csv", "Export format: csv or jsonl")
-	fl.BoolVar(&group, "group", false, "Export grouped aggregates instead of individual records")
-	fl.StringSliceVar(&by, "by", nil, "Group fields when --group is set (comma separated)")
-	fl.StringVar(&bucket, "bucket", "", "Time bucket when --group is set: hour or day")
+	fl.StringVar(&group, "group", "", "Filter exported usage to callers in this verified group")
+	fl.StringSliceVar(&by, "by", nil, "Group fields for grouped export (comma separated)")
+	fl.StringVar(&bucket, "bucket", "", "Time bucket for grouped export: hour or day")
 	fl.BoolVar(&mergeSources, "merge-sources", false, "Merge managed and reported sources")
 	fl.BoolVar(&includeZeroUsageSeats, "include-zero-usage-seats", false, "Include active licensed seats with zero usage in the window")
 	return cmd

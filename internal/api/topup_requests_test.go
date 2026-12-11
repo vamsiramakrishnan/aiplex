@@ -519,3 +519,220 @@ func TestTopUpRequestsRollbackAuditFailureUnsignedAndReject(t *testing.T) {
 		t.Fatalf("unexpected reject audit events: %+v err=%v", rejAudit.Events, err)
 	}
 }
+
+func TestTopUpApproveRejectsInvalidAmountPrecisionBeforeClaim(t *testing.T) {
+	now := apQuotaNow
+	b := budgetAPINew(t, true)
+	b.h.clock = func() time.Time { return now }
+	b.role(models.RoleAdmin)
+
+	budgetRouter := chi.NewRouter()
+	budgetRouter.Route("/api/v1", func(r chi.Router) {
+		b.h.MountBudgets(r)
+	})
+	b.api = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := context.WithValue(r.Context(), keyRequestID, "req-topup-prec")
+		if b.identity != nil {
+			ctx = context.WithValue(ctx, keyWIFIdentity, b.identity)
+			ctx = context.WithValue(ctx, keyWIFAccess, b.access)
+		}
+		budgetRouter.ServeHTTP(w, r.WithContext(ctx))
+	})
+
+	for _, spec := range []struct {
+		id   string
+		body string
+	}{
+		{
+			id:   "seat-cost",
+			body: `{"id":"seat-cost","display_name":"Seat cost","limit":{"unit":"cost","currency":"USD","amount":"100.00"},"window":{"kind":"calendar","unit":"month","time_zone":"UTC"},"partition":"per_principal"}`,
+		},
+		{
+			id:   "seat-req",
+			body: `{"id":"seat-req","display_name":"Seat requests","limit":{"unit":"requests","amount":"100"},"window":{"kind":"calendar","unit":"month","time_zone":"UTC"},"partition":"per_principal"}`,
+		},
+	} {
+		if w := b.call(http.MethodPut, "/api/v1/budgets/"+spec.id, spec.body); w.Code != http.StatusOK {
+			t.Fatalf("put budget %s = %d %s", spec.id, w.Code, w.Body.String())
+		}
+	}
+
+	topUpStore := budgets.NewTopUpRequestStore(b.h.Store)
+	reqCost, err := topUpStore.Create(context.Background(), budgets.TopUpRequest{
+		TenantID:        "tenant",
+		BudgetID:        "seat-cost",
+		ScopeKey:        "principal:alice",
+		PrincipalID:     "alice",
+		WindowStart:     now.Add(-time.Hour),
+		WindowEnd:       now.Add(23 * time.Hour),
+		Unit:            budgets.UnitCost,
+		Currency:        "USD",
+		RequestedAmount: "10.00",
+		Justification:   "precision test",
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reqReq, err := topUpStore.Create(context.Background(), budgets.TopUpRequest{
+		TenantID:        "tenant",
+		BudgetID:        "seat-req",
+		ScopeKey:        "principal:bob",
+		PrincipalID:     "bob",
+		WindowStart:     now.Add(-time.Hour),
+		WindowEnd:       now.Add(23 * time.Hour),
+		Unit:            budgets.UnitRequests,
+		RequestedAmount: "10",
+		Justification:   "fractional request test",
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	handler := NewTopUpRequestsHandler(TopUpRequestsConfig{
+		Connected:  b.h,
+		Store:      b.h.Store,
+		TopUpStore: topUpStore,
+		Tenant:     func(*http.Request) (string, error) { return "tenant", nil },
+		Now:        func() time.Time { return now },
+	})
+	router := chi.NewRouter()
+	router.Route("/api/v1", func(r chi.Router) {
+		handler.Mount(r)
+	})
+	adminID := makeVerifiedWIFIdentity(t, "admin-1", "admin@example.com", nil, true, now)
+
+	for _, tc := range []struct {
+		reqID string
+		body  string
+	}{
+		{reqID: reqCost.ID, body: `{"decision":"approve","approved_amount":"10.1234567"}`},
+		{reqID: reqCost.ID, body: `{"decision":"approve","approved_amount":"0"}`},
+		{reqID: reqReq.ID, body: `{"decision":"approve","approved_amount":"1.5"}`},
+	} {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, withIdentityAndRoles(
+			httptest.NewRequest(http.MethodPost, "/api/v1/top-up-requests/"+tc.reqID+"/decide", bytes.NewBufferString(tc.body)),
+			adminID, models.RoleAdmin,
+		))
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "INVALID_SPEC") || !strings.Contains(w.Body.String(), "approved_amount") {
+			t.Fatalf("decide %s (%s) = %d %s, want 400 INVALID_SPEC for approved_amount", tc.reqID, tc.body, w.Code, w.Body.String())
+		}
+	}
+
+	for _, id := range []string{reqCost.ID, reqReq.ID} {
+		got, gerr := topUpStore.Get(context.Background(), "tenant", id, now)
+		if gerr != nil || got.Status != budgets.TopUpStatusPending || got.DecidedBy != "" {
+			t.Fatalf("request %s should remain untouched pending, got %+v err=%v", id, got, gerr)
+		}
+	}
+	if adjs, aerr := b.h.Store.List(context.Background(), "tenant", budgets.KindAdjustment); aerr != nil || len(adjs) != 0 {
+		t.Fatalf("expected zero adjustments after rejected precisions, got len=%d err=%v", len(adjs), aerr)
+	}
+}
+
+func TestTopUpApproveAndRejectAuditFailureRollbackAndRetry(t *testing.T) {
+	now := apQuotaNow
+	mem := resources.NewMemoryStore()
+	topUpStore := budgets.NewTopUpRequestStore(mem)
+
+	reqApp, err := topUpStore.Create(context.Background(), budgets.TopUpRequest{
+		TenantID:        "tenant",
+		BudgetID:        "seat-a",
+		ScopeKey:        "principal:alice",
+		PrincipalID:     "alice",
+		WindowStart:     now.Add(-time.Hour),
+		WindowEnd:       now.Add(23 * time.Hour),
+		Unit:            budgets.UnitCost,
+		Currency:        "USD",
+		RequestedAmount: "20.00",
+		Justification:   "approve rollback test",
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reqRej, err := topUpStore.Create(context.Background(), budgets.TopUpRequest{
+		TenantID:        "tenant",
+		BudgetID:        "seat-b",
+		ScopeKey:        "principal:bob",
+		PrincipalID:     "bob",
+		WindowStart:     now.Add(-time.Hour),
+		WindowEnd:       now.Add(23 * time.Hour),
+		Unit:            budgets.UnitCost,
+		Currency:        "USD",
+		RequestedAmount: "30.00",
+		Justification:   "reject rollback test",
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	auditBacking := audit.NewMemoryStore(100)
+	flakyAudit := &topUpFailingAuditStore{Store: auditBacking, appendErr: errors.New("audit unavailable")}
+	handler := NewTopUpRequestsHandler(TopUpRequestsConfig{
+		Store:      mem,
+		TopUpStore: topUpStore,
+		Tenant:     func(*http.Request) (string, error) { return "tenant", nil },
+		Audit:      flakyAudit,
+		Now:        func() time.Time { return now },
+	})
+	router := chi.NewRouter()
+	router.Route("/api/v1", func(r chi.Router) {
+		handler.Mount(r)
+	})
+	adminID := makeVerifiedWIFIdentity(t, "admin-1", "admin@example.com", nil, true, now)
+
+	// 1. Approve audit failure -> 503 AUDIT_UNAVAILABLE, no leaked adjustment, request rolled back to pending.
+	wAppFail := httptest.NewRecorder()
+	router.ServeHTTP(wAppFail, withIdentityAndRoles(
+		httptest.NewRequest(http.MethodPost, "/api/v1/top-up-requests/"+reqApp.ID+"/decide", bytes.NewBufferString(`{"decision":"approve"}`)),
+		adminID, models.RoleAdmin,
+	))
+	if wAppFail.Code != http.StatusServiceUnavailable || !strings.Contains(wAppFail.Body.String(), "AUDIT_UNAVAILABLE") {
+		t.Fatalf("approve audit failure = %d %s, want 503 AUDIT_UNAVAILABLE", wAppFail.Code, wAppFail.Body.String())
+	}
+	aliceAdjID := budgets.AdjustmentResourceID(budgets.AdjustmentTargetBudget, "seat-a", "principal:alice")
+	if rec, gerr := mem.Get(context.Background(), "tenant", budgets.KindAdjustment, aliceAdjID); !errors.Is(gerr, resources.ErrNotFound) {
+		t.Fatalf("audit-failed approve leaked adjustment in store: rec=%+v err=%v", rec, gerr)
+	}
+	afterAppFail, err := topUpStore.Get(context.Background(), "tenant", reqApp.ID, now)
+	if err != nil || afterAppFail.Status != budgets.TopUpStatusPending || afterAppFail.DecidedBy != "" {
+		t.Fatalf("expected approve request rolled back to pending, got %+v err=%v", afterAppFail, err)
+	}
+
+	// 2. Reject audit failure -> 503 AUDIT_UNAVAILABLE, request rolled back to pending (not stuck rejected).
+	wRejFail := httptest.NewRecorder()
+	router.ServeHTTP(wRejFail, withIdentityAndRoles(
+		httptest.NewRequest(http.MethodPost, "/api/v1/top-up-requests/"+reqRej.ID+"/decide", bytes.NewBufferString(`{"decision":"reject","note":"hold"}`)),
+		adminID, models.RoleAdmin,
+	))
+	if wRejFail.Code != http.StatusServiceUnavailable || !strings.Contains(wRejFail.Body.String(), "AUDIT_UNAVAILABLE") {
+		t.Fatalf("reject audit failure = %d %s, want 503 AUDIT_UNAVAILABLE", wRejFail.Code, wRejFail.Body.String())
+	}
+	afterRejFail, err := topUpStore.Get(context.Background(), "tenant", reqRej.ID, now)
+	if err != nil || afterRejFail.Status != budgets.TopUpStatusPending || afterRejFail.DecidedBy != "" {
+		t.Fatalf("expected reject request rolled back to pending, got %+v err=%v", afterRejFail, err)
+	}
+
+	// 3. Recovery: clear audit error and retry both decisions cleanly -> 200 OK.
+	flakyAudit.appendErr = nil
+	wAppOK := httptest.NewRecorder()
+	router.ServeHTTP(wAppOK, withIdentityAndRoles(
+		httptest.NewRequest(http.MethodPost, "/api/v1/top-up-requests/"+reqApp.ID+"/decide", bytes.NewBufferString(`{"decision":"approve"}`)),
+		adminID, models.RoleAdmin,
+	))
+	if wAppOK.Code != http.StatusOK || !strings.Contains(wAppOK.Body.String(), `"status":"approved"`) {
+		t.Fatalf("retry approve = %d %s, want 200 approved", wAppOK.Code, wAppOK.Body.String())
+	}
+	if _, gerr := mem.Get(context.Background(), "tenant", budgets.KindAdjustment, aliceAdjID); gerr != nil {
+		t.Fatalf("retried approve adjustment missing: %v", gerr)
+	}
+
+	wRejOK := httptest.NewRecorder()
+	router.ServeHTTP(wRejOK, withIdentityAndRoles(
+		httptest.NewRequest(http.MethodPost, "/api/v1/top-up-requests/"+reqRej.ID+"/decide", bytes.NewBufferString(`{"decision":"reject","note":"hold"}`)),
+		adminID, models.RoleAdmin,
+	))
+	if wRejOK.Code != http.StatusOK || !strings.Contains(wRejOK.Body.String(), `"status":"rejected"`) {
+		t.Fatalf("retry reject = %d %s, want 200 rejected", wRejOK.Code, wRejOK.Body.String())
+	}
+}

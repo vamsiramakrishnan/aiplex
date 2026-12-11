@@ -338,12 +338,17 @@ func renderMeBudgets(out io.Writer, resp *aiplex.MeBudgetsResponse) {
 			if r.Currency != "" {
 				unit = r.Unit + " (" + r.Currency + ")"
 			}
+			completeness := "complete"
+			if r.HasUnknown {
+				completeness = "partial (unknown)"
+			}
 			rows = append(rows, []string{
 				r.TierCategory, unit, fmt.Sprintf("%d", r.BudgetCount),
 				meOptAmount(r.Limit), meOptAmount(r.Spent), meOptAmount(r.Held), meOptAmount(r.Remaining),
+				completeness,
 			})
 		}
-		spTable(out, []string{"CATEGORY", "UNIT", "BUDGETS", "LIMIT", "SPENT", "HELD", "REMAINING"}, rows)
+		spTable(out, []string{"CATEGORY", "UNIT", "BUDGETS", "LIMIT", "SPENT", "HELD", "REMAINING", "COMPLETENESS"}, rows)
 	}
 	if len(resp.Budgets) == 0 {
 		fmt.Fprintln(out, "No direct budgets apply to your principal.")

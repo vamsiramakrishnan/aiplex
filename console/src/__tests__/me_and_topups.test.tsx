@@ -433,4 +433,62 @@ describe('Self-service /me budgets, usage & top-up workflow', () => {
     expect(screen.getByRole('button', { name: 'Approve top-up' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Reject top-up' })).toBeDisabled()
   })
+
+  it('surfaces unknown contracted gross/net USD record counts in /me usage stats and tables', async () => {
+    routes['GET /api/v1/me/usage'] = () => ({
+      body: {
+        principal_id: CALLER_PRINCIPAL,
+        principal_display: 'Alice Dev',
+        bucket: '',
+        by_model: [
+          {
+            key: { model_id: 'claude-sonnet-4' },
+            records: 6,
+            requests: 6,
+            errors: 0,
+            denied: 0,
+            unknown_status: 0,
+            tokens: { input_tokens: 1200, output_tokens: 300 },
+            tokens_unknown: {},
+            unknown_usage_records: 0,
+            cost: [{ currency: 'USD', basis: 'settled', amount: '150000', scale: 6, records: 4 }],
+            unknown_cost_records: 2,
+            gross_cost_usd: '0.20',
+            net_cost_usd: '0.15',
+            unknown_gross_cost_records: 2,
+            unknown_net_cost_records: 2,
+          },
+        ],
+        by_billing_tier: [],
+        by_workflow_loop: [],
+        by_window: [],
+        totals: {
+          key: {},
+          records: 6,
+          requests: 6,
+          errors: 0,
+          denied: 0,
+          unknown_status: 0,
+          tokens: { input_tokens: 1200, output_tokens: 300 },
+          tokens_unknown: {},
+          unknown_usage_records: 0,
+          cost: [{ currency: 'USD', basis: 'settled', amount: '150000', scale: 6, records: 4 }],
+          unknown_cost_records: 2,
+          gross_cost_usd: '0.20',
+          net_cost_usd: '0.15',
+          unknown_gross_cost_records: 2,
+          unknown_net_cost_records: 2,
+        },
+        records_scanned: 6,
+        truncated: false,
+      },
+    })
+
+    mount(<Me />)
+    fireEvent.click(screen.getByRole('tab', { name: 'Personal usage' }))
+
+    const modelTable = await screen.findByRole('table', { name: 'Personal spend by model' })
+    expect(within(modelTable).getByText('USD 0.20 / USD 0.15 (+ 2 unknown)')).toBeInTheDocument()
+    expect(screen.getByText('Gross: USD 0.20 · Net: USD 0.15 · + 2 unknown')).toBeInTheDocument()
+  })
 })

@@ -537,7 +537,10 @@ func countBQInsertErrors(body []byte, batchLen int) int64 {
 		return 0
 	}
 	var parsed bqInsertAllResponse
-	if err := json.Unmarshal(body, &parsed); err != nil || len(parsed.InsertErrors) == 0 {
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return int64(batchLen)
+	}
+	if len(parsed.InsertErrors) == 0 {
 		return 0
 	}
 	seen := make(map[int]struct{}, len(parsed.InsertErrors))

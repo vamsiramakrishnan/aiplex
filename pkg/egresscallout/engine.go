@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"mime"
 	"net/http"
 	"net/netip"
@@ -2010,6 +2011,8 @@ type PolicyOutcome struct {
 	WWWAuthenticate  string
 	AuditPolicyRules []string
 	SurfaceID        string
+	Tags             map[string]string
+	APLabels         map[string]string
 }
 
 // HookOutcome is returned by request/response hook callbacks.
@@ -2138,7 +2141,10 @@ func (e *Engine) Evaluate(ctx context.Context, id Identity, req EvaluateRequest)
 		TenantID:         id.TenantID,
 		PrincipalID:      id.PrincipalID,
 		PrincipalDisplay: id.PrincipalDisplay,
+		ActorID:          id.ActorID,
+		ActorDisplay:     id.ActorDisplay,
 		CallerKind:       id.CallerKind,
+		ClientID:         id.ClientID,
 		AccessPointID:    norm.AccessPointID,
 		ProxyID:          norm.ProxyID,
 		Target:           target,
@@ -2216,6 +2222,12 @@ func (e *Engine) evaluatePolicyStep(ctx context.Context, id Identity, target Ext
 	res.ApprovalID = po.ApprovalID
 	res.SurfaceID = po.SurfaceID
 	res.AuditPolicyRules = append([]string(nil), po.AuditPolicyRules...)
+	if po.Tags != nil {
+		res.Tags = maps.Clone(po.Tags)
+	}
+	if po.APLabels != nil {
+		res.APLabels = maps.Clone(po.APLabels)
+	}
 	if !po.Allowed {
 		code := po.Code
 		if code == "" {

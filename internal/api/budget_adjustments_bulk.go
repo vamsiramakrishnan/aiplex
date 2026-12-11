@@ -305,6 +305,25 @@ func validateBulkExpiry(req BulkAdjustmentRequest, now time.Time) (*time.Time, e
 }
 
 func canonicalBulkRequestHash(budgetID string, req BulkAdjustmentRequest, currency string) (string, error) {
+	var normExp *time.Time
+	if req.ExpiresAt != nil {
+		t := req.ExpiresAt.UTC()
+		normExp = &t
+	}
+	normExpIn := req.ExpiresInSeconds
+	if normExp != nil && normExpIn != nil && *normExpIn == 0 {
+		normExpIn = nil
+	}
+	normItems := make([]BulkAdjustmentItem, len(req.Items))
+	for i, it := range req.Items {
+		normItems[i] = BulkAdjustmentItem{
+			PrincipalID: strings.TrimSpace(it.PrincipalID),
+			ScopeKey:    strings.TrimSpace(it.ScopeKey),
+			Amount:      strings.TrimSpace(it.Amount),
+			EntryID:     strings.TrimSpace(it.EntryID),
+			ExpectedRev: it.ExpectedRev,
+		}
+	}
 	canonical := struct {
 		BudgetID         string               `json:"budget_id"`
 		IdempotencyKey   string               `json:"idempotency_key"`
@@ -320,15 +339,15 @@ func canonicalBulkRequestHash(budgetID string, req BulkAdjustmentRequest, curren
 	}{
 		BudgetID:         budgetID,
 		IdempotencyKey:   strings.TrimSpace(req.IdempotencyKey),
-		Mode:             req.Mode,
-		Unit:             req.Unit,
+		Mode:             strings.TrimSpace(req.Mode),
+		Unit:             strings.TrimSpace(req.Unit),
 		Currency:         currency,
 		WindowID:         strings.TrimSpace(req.WindowID),
 		Model:            strings.TrimSpace(req.Model),
-		ExpiresAt:        req.ExpiresAt,
-		ExpiresInSeconds: req.ExpiresInSeconds,
-		Reason:           req.Reason,
-		Items:            req.Items,
+		ExpiresAt:        normExp,
+		ExpiresInSeconds: normExpIn,
+		Reason:           strings.TrimSpace(req.Reason),
+		Items:            normItems,
 	}
 	raw, err := json.Marshal(canonical)
 	if err != nil {
