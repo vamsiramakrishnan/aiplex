@@ -54,6 +54,10 @@ type Request struct {
 	// ExternalProcessing calls an operator-managed Envoy gRPC processor. This
 	// is not a Model Armor REST endpoint or a deployment of the processor.
 	ExternalProcessing *ExternalProcessing `json:"external_processing,omitempty"`
+	// EgressProxy configures an additive forward-proxy topology preset that
+	// inspects governed outbound AI provider calls via ext_proc while
+	// bypassing auth/token endpoints without payload inspection.
+	EgressProxy *EgressProxy `json:"egress_proxy,omitempty"`
 }
 
 // Artifact is one generated configuration file.
@@ -74,134 +78,24 @@ type Bundle struct {
 
 // Render validates req and emits complete EnvoyLite artifacts.
 func Render(req Request) (Bundle, error) {
-	if req.Name == "" {
-		req.Name = "aiplex-edge"
+	if err := normalizeBaseRequest(&req); err != nil {
+		return Bundle{}, err
 	}
-	if !idRe.MatchString(req.Name) {
-		return Bundle{}, fmt.Errorf("invalid envoylite name %q", req.Name)
-	}
-	if req.Mode == "" {
-		req.Mode = ModeStandalone
-	}
-	switch req.Mode {
-	case ModeStandalone, ModeDockerSidecar, ModeEnvoyGateway:
-	default:
-		return Bundle{}, fmt.Errorf("mode must be one of %s, %s, %s", ModeStandalone, ModeDockerSidecar, ModeEnvoyGateway)
-	}
-	if req.ListenPort == 0 {
-		req.ListenPort = 10000
-	}
-	if req.ListenPort < 1 || req.ListenPort > 65535 {
-		return Bundle{}, fmt.Errorf("listen_port must be 1..65535")
-	}
-	if req.AdminPort == 0 {
-		req.AdminPort = 9901
-	}
-	if req.AdminPort < 1 || req.AdminPort > 65535 {
-		return Bundle{}, fmt.Errorf("admin_port must be 1..65535")
-	}
-	req.AIPlexUpstream = strings.TrimSpace(req.AIPlexUpstream)
-	if req.AIPlexUpstream == "" {
-		req.AIPlexUpstream = "http://127.0.0.1:8080"
-		if req.Mode == ModeDockerSidecar {
-			req.AIPlexUpstream = "http://aiplex-api:8080"
-		}
-	}
-	upHost, upPort, upTLS, err := parseHostPort(req.AIPlexUpstream)
+	upHost, upPort, upTLS, authzHost, authzPort, authzTLS, err := normalizeUpstreamsAndAuth(&req)
 	if err != nil {
-		return Bundle{}, fmt.Errorf("invalid aiplex_upstream: %w", err)
+		return Bundle{}, err
 	}
-	if req.AuthzMode == "" {
-		req.AuthzMode = "aiplex-authz"
+	if err := normalizeRequestPolicies(&req); err != nil {
+		return Bundle{}, err
 	}
-	switch req.AuthzMode {
-	case "aiplex-authz", "aiplex-api", "none":
-	default:
-		return Bundle{}, fmt.Errorf("authz_mode must be aiplex-authz, aiplex-api, or none")
+	if req.EgressProxy != nil {
+		return renderEgressProxyBundle(req), nil
 	}
-	if req.AuthzUpstream == "" {
-		if req.AuthzMode == "aiplex-api" {
-			req.AuthzUpstream = req.AIPlexUpstream
-		} else {
-			req.AuthzUpstream = "http://127.0.0.1:9191"
-			if req.Mode == ModeDockerSidecar {
-				req.AuthzUpstream = "http://aiplex-authz:9191"
-			}
-		}
-	}
-	authzHost, authzPort, authzTLS, err := parseHostPort(req.AuthzUpstream)
-	if err != nil {
-		return Bundle{}, fmt.Errorf("invalid authz_upstream: %w", err)
-	}
-	if req.EnableIAP && strings.TrimSpace(req.IAPAudience) == "" {
-		return Bundle{}, fmt.Errorf("iap_audience is required when enable_iap is true")
-	}
-	if req.OTLPEndpoint == "" {
-		req.OTLPEndpoint = "http://127.0.0.1:4318"
-	}
-	if req.Namespace == "" {
-		req.Namespace = "aiplex-system"
-	}
-	if req.GatewayClassName == "" {
-		req.GatewayClassName = "eg"
-	}
-	if req.AccessPointID != "" && !idRe.MatchString(req.AccessPointID) {
-		return Bundle{}, fmt.Errorf("invalid access_point_id")
-	}
-	if req.RequireAccessPoint && req.Mode == ModeEnvoyGateway {
-		return Bundle{}, fmt.Errorf("require_access_point needs standalone or docker-compose mode; configure restricted HTTPRoutes and AIPLEX_REQUIRE_ACCESS_POINT for Envoy Gateway")
-	}
-	if req.AllowEgressCallout && req.Mode == ModeEnvoyGateway {
-		return Bundle{}, fmt.Errorf("allow_egress_callout needs standalone or docker-compose mode; configure restricted HTTPRoutes for Envoy Gateway")
-	}
-	if len(req.BrowserOrigins) > 0 {
-		if req.Mode == ModeEnvoyGateway {
-			return Bundle{}, fmt.Errorf("browser_origins needs standalone or docker-compose mode; configure CORS filters on HTTPRoutes for Envoy Gateway")
-		}
-		origins, err := normalizeBrowserOrigins(req.BrowserOrigins)
-		if err != nil {
-			return Bundle{}, err
-		}
-		req.BrowserOrigins = origins
-	}
-	if req.ExternalProcessing != nil {
-		cfg, err := req.ExternalProcessing.normalized(req)
-		if err != nil {
-			return Bundle{}, err
-		}
-		req.ExternalProcessing = &cfg
-	}
-
 	bundle := Bundle{
-		Name: req.Name,
-		Mode: req.Mode,
-		Notes: []string{
-			"Model routes have no total route timeout. Content hooks or an external processor can still buffer or refuse streamed responses; X-Accel-Buffering does not override their policy.",
-			"ext_authz is configured fail-closed (failure_mode_allow: false); an authz outage refuses traffic rather than admitting unverified callers.",
-			"No secrets or tokens are embedded in generated Envoy manifests; mount TLS certificates and shared authz tokens from your secret store.",
-		},
+		Name:  req.Name,
+		Mode:  req.Mode,
+		Notes: buildIngressNotes(req),
 	}
-	if req.RequireAccessPoint {
-		if req.AllowEgressCallout {
-			bundle.Notes = append(bundle.Notes, "This ingress exposes only access-point paths, /api/v1/egress/, and GET/HEAD health probes. Enable AIPLEX_REQUIRE_ACCESS_POINT on the API, restrict direct backend ingress, and serve operator APIs on a separate protected ingress.")
-		} else {
-			bundle.Notes = append(bundle.Notes, "This ingress exposes only access-point paths and GET/HEAD health probes. Enable AIPLEX_REQUIRE_ACCESS_POINT on the API, restrict direct backend ingress, and serve operator APIs on a separate protected ingress.")
-		}
-	} else if req.AllowEgressCallout {
-		bundle.Notes = append(bundle.Notes, "Explicit /api/v1/egress/ routing is enabled for proxy and managed browser callouts.")
-	}
-	if len(req.BrowserOrigins) > 0 {
-		bundle.Notes = append(bundle.Notes, "Browser CORS policy restricts cross-origin access to the exact configured browser_origins with allow_credentials: false; only :method == OPTIONS preflight requests on exposed paths bypass jwt_authn, ext_authz, and ext_proc.")
-	}
-	if req.ExternalProcessing != nil {
-		bundle.Notes = append(bundle.Notes, "External processing is synchronous and fail-closed. Deploy and qualify the gRPC processor separately; a Model Armor REST URL cannot be used as its upstream. WebSocket upgrades are disabled.")
-		if req.ExternalProcessing.ResponseMode == ResponseBuffer {
-			bundle.Notes = append(bundle.Notes, "External processing buffers complete requests and responses within the configured limit. Streaming responses are released only after inspection; this does not preserve Antigravity's immediate SSE delivery contract.")
-		} else {
-			bundle.Notes = append(bundle.Notes, "Response bodies explicitly pass through without external inspection. This profile does not establish response DLP coverage.")
-		}
-	}
-
 	envoyYAML := renderEnvoyBootstrap(req, upHost, upPort, upTLS, authzHost, authzPort, authzTLS)
 	bundle.Artifacts = append(bundle.Artifacts, Artifact{
 		Path:        "envoy.yaml",
@@ -209,7 +103,6 @@ func Render(req Request) (Bundle, error) {
 		Description: "Hardened standalone/sidecar Envoy v3 static bootstrap fronting AIPlex access points and APIs.",
 		Content:     envoyYAML,
 	})
-
 	if req.Mode == ModeDockerSidecar {
 		bundle.Artifacts = append(bundle.Artifacts, Artifact{
 			Path:        "docker-compose.envoylite.yaml",
@@ -227,6 +120,180 @@ func Render(req Request) (Bundle, error) {
 		})
 	}
 	return bundle, nil
+}
+
+func normalizeBaseRequest(req *Request) error {
+	if req.Name == "" {
+		req.Name = "aiplex-edge"
+	}
+	if !idRe.MatchString(req.Name) {
+		return fmt.Errorf("invalid envoylite name %q", req.Name)
+	}
+	if req.Mode == "" {
+		req.Mode = ModeStandalone
+	}
+	switch req.Mode {
+	case ModeStandalone, ModeDockerSidecar, ModeEnvoyGateway:
+	default:
+		return fmt.Errorf("mode must be one of %s, %s, %s", ModeStandalone, ModeDockerSidecar, ModeEnvoyGateway)
+	}
+	if req.ListenPort == 0 {
+		req.ListenPort = 10000
+	}
+	if req.ListenPort < 1 || req.ListenPort > 65535 {
+		return fmt.Errorf("listen_port must be 1..65535")
+	}
+	if req.AdminPort == 0 {
+		req.AdminPort = 9901
+	}
+	if req.AdminPort < 1 || req.AdminPort > 65535 {
+		return fmt.Errorf("admin_port must be 1..65535")
+	}
+	if req.OTLPEndpoint == "" {
+		req.OTLPEndpoint = "http://127.0.0.1:4318"
+	}
+	if req.Namespace == "" {
+		req.Namespace = "aiplex-system"
+	}
+	if req.GatewayClassName == "" {
+		req.GatewayClassName = "eg"
+	}
+	if req.AccessPointID != "" && !idRe.MatchString(req.AccessPointID) {
+		return fmt.Errorf("invalid access_point_id")
+	}
+	return nil
+}
+
+func normalizeUpstreamsAndAuth(req *Request) (upHost string, upPort int, upTLS bool, authzHost string, authzPort int, authzTLS bool, err error) {
+	req.AIPlexUpstream = strings.TrimSpace(req.AIPlexUpstream)
+	if req.AIPlexUpstream == "" {
+		req.AIPlexUpstream = "http://127.0.0.1:8080"
+		if req.Mode == ModeDockerSidecar {
+			req.AIPlexUpstream = "http://aiplex-api:8080"
+		}
+	}
+	upHost, upPort, upTLS, err = parseHostPort(req.AIPlexUpstream)
+	if err != nil {
+		return "", 0, false, "", 0, false, fmt.Errorf("invalid aiplex_upstream: %w", err)
+	}
+	if req.AuthzMode == "" {
+		if req.EgressProxy != nil {
+			req.AuthzMode = "none"
+		} else {
+			req.AuthzMode = "aiplex-authz"
+		}
+	}
+	switch req.AuthzMode {
+	case "aiplex-authz", "aiplex-api", "none":
+	default:
+		return "", 0, false, "", 0, false, fmt.Errorf("authz_mode must be aiplex-authz, aiplex-api, or none")
+	}
+	if req.AuthzUpstream == "" {
+		if req.AuthzMode == "aiplex-api" {
+			req.AuthzUpstream = req.AIPlexUpstream
+		} else {
+			req.AuthzUpstream = "http://127.0.0.1:9191"
+			if req.Mode == ModeDockerSidecar {
+				req.AuthzUpstream = "http://aiplex-authz:9191"
+			}
+		}
+	}
+	authzHost, authzPort, authzTLS, err = parseHostPort(req.AuthzUpstream)
+	if err != nil {
+		return "", 0, false, "", 0, false, fmt.Errorf("invalid authz_upstream: %w", err)
+	}
+	if req.EnableIAP && strings.TrimSpace(req.IAPAudience) == "" {
+		return "", 0, false, "", 0, false, fmt.Errorf("iap_audience is required when enable_iap is true")
+	}
+	return upHost, upPort, upTLS, authzHost, authzPort, authzTLS, nil
+}
+
+func normalizeRequestPolicies(req *Request) error {
+	if req.RequireAccessPoint && req.Mode == ModeEnvoyGateway {
+		return fmt.Errorf("require_access_point needs standalone or docker-compose mode; configure restricted HTTPRoutes and AIPLEX_REQUIRE_ACCESS_POINT for Envoy Gateway")
+	}
+	if req.AllowEgressCallout && req.Mode == ModeEnvoyGateway {
+		return fmt.Errorf("allow_egress_callout needs standalone or docker-compose mode; configure restricted HTTPRoutes for Envoy Gateway")
+	}
+	if len(req.BrowserOrigins) > 0 {
+		if req.Mode == ModeEnvoyGateway {
+			return fmt.Errorf("browser_origins needs standalone or docker-compose mode; configure CORS filters on HTTPRoutes for Envoy Gateway")
+		}
+		origins, err := normalizeBrowserOrigins(req.BrowserOrigins)
+		if err != nil {
+			return err
+		}
+		req.BrowserOrigins = origins
+	}
+	if req.ExternalProcessing != nil {
+		cfg, err := req.ExternalProcessing.normalized(*req)
+		if err != nil {
+			return err
+		}
+		req.ExternalProcessing = &cfg
+	}
+	if req.EgressProxy != nil {
+		cfg, err := req.EgressProxy.normalized(*req)
+		if err != nil {
+			return err
+		}
+		req.EgressProxy = &cfg
+	}
+	return nil
+}
+
+func buildIngressNotes(req Request) []string {
+	notes := []string{
+		"Model routes have no total route timeout. Content hooks or an external processor can still buffer or refuse streamed responses; X-Accel-Buffering does not override their policy.",
+		"ext_authz is configured fail-closed (failure_mode_allow: false); an authz outage refuses traffic rather than admitting unverified callers.",
+		"No secrets or tokens are embedded in generated Envoy manifests; mount TLS certificates and shared authz tokens from your secret store.",
+	}
+	if req.RequireAccessPoint {
+		if req.AllowEgressCallout {
+			notes = append(notes, "This ingress exposes only access-point paths, /api/v1/egress/, and GET/HEAD health probes. Enable AIPLEX_REQUIRE_ACCESS_POINT on the API, restrict direct backend ingress, and serve operator APIs on a separate protected ingress.")
+		} else {
+			notes = append(notes, "This ingress exposes only access-point paths and GET/HEAD health probes. Enable AIPLEX_REQUIRE_ACCESS_POINT on the API, restrict direct backend ingress, and serve operator APIs on a separate protected ingress.")
+		}
+	} else if req.AllowEgressCallout {
+		notes = append(notes, "Explicit /api/v1/egress/ routing is enabled for proxy and managed browser callouts.")
+	}
+	if len(req.BrowserOrigins) > 0 {
+		notes = append(notes, "Browser CORS policy restricts cross-origin access to the exact configured browser_origins with allow_credentials: false; only :method == OPTIONS preflight requests on exposed paths bypass jwt_authn, ext_authz, and ext_proc.")
+	}
+	if req.ExternalProcessing != nil {
+		notes = append(notes, "External processing is synchronous and fail-closed. Deploy and qualify the gRPC processor separately; a Model Armor REST URL cannot be used as its upstream. WebSocket upgrades are disabled.")
+		if req.ExternalProcessing.ResponseMode == ResponseBuffer {
+			notes = append(notes, "External processing buffers complete requests and responses within the configured limit. Streaming responses are released only after inspection; this does not preserve Antigravity's immediate SSE delivery contract.")
+		} else {
+			notes = append(notes, "Response bodies explicitly pass through without external inspection. This profile does not establish response DLP coverage.")
+		}
+	}
+	return notes
+}
+
+func renderEgressProxyBundle(req Request) Bundle {
+	bundle := Bundle{
+		Name:  req.Name,
+		Mode:  req.Mode,
+		Notes: buildEgressProxyNotes(req),
+		Artifacts: []Artifact{
+			{
+				Path:        "envoy.yaml",
+				Format:      "yaml",
+				Description: "Hardened standalone/sidecar Envoy v3 egress forward-proxy bootstrap wired to aiplex-egress-extproc.",
+				Content:     renderEgressProxyBootstrap(req),
+			},
+		},
+	}
+	if req.Mode == ModeDockerSidecar {
+		bundle.Artifacts = append(bundle.Artifacts, Artifact{
+			Path:        "docker-compose.envoylite.yaml",
+			Format:      "yaml",
+			Description: "Single-VM / local EnvoyLite egress stack running Envoy + aiplex-egress-extproc + aiplex-api with zero Kubernetes overhead.",
+			Content:     renderEgressDockerCompose(req),
+		})
+	}
+	return bundle
 }
 
 func parseHostPort(raw string) (host string, port int, tls bool, err error) {
@@ -296,35 +363,56 @@ func normalizeBrowserOrigins(raw []string) ([]string, error) {
 }
 
 func validateBrowserOrigin(raw string) (string, error) {
+	u, err := parseBrowserOriginURL(raw)
+	if err != nil {
+		return "", err
+	}
+	scheme := strings.ToLower(u.Scheme)
+	formattedHost, err := formatBrowserOriginHost(u, scheme)
+	if err != nil {
+		return "", err
+	}
+	port, err := parseBrowserOriginPort(u, scheme)
+	if err != nil {
+		return "", err
+	}
+	if port > 0 {
+		return fmt.Sprintf("%s://%s:%d", scheme, formattedHost, port), nil
+	}
+	return fmt.Sprintf("%s://%s", scheme, formattedHost), nil
+}
+
+func parseBrowserOriginURL(raw string) (*url.URL, error) {
 	if raw == "" {
-		return "", fmt.Errorf("must not be empty")
+		return nil, fmt.Errorf("must not be empty")
 	}
 	for i := 0; i < len(raw); i++ {
 		b := raw[i]
 		if b <= 0x20 || b >= 0x7f || b == '\\' {
-			return "", fmt.Errorf("contains invalid whitespace, control, or non-ASCII characters")
+			return nil, fmt.Errorf("contains invalid whitespace, control, or non-ASCII characters")
 		}
 	}
 	if !strings.HasPrefix(raw, "https://") && !strings.HasPrefix(raw, "http://") {
-		return "", fmt.Errorf("must start with https:// (or loopback http://)")
+		return nil, fmt.Errorf("must start with https:// (or loopback http://)")
 	}
 	if strings.ContainsAny(raw, "?#@") {
-		return "", fmt.Errorf("must not contain credentials, query, or fragment")
+		return nil, fmt.Errorf("must not contain credentials, query, or fragment")
 	}
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" || u.User != nil || u.Opaque != "" || u.Path != "" || u.RawPath != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
-		return "", fmt.Errorf("must be a canonical origin without path, query, fragment, or credentials")
+		return nil, fmt.Errorf("must be a canonical origin without path, query, fragment, or credentials")
 	}
 	if strings.HasSuffix(u.Host, ":") {
-		return "", fmt.Errorf("empty port")
+		return nil, fmt.Errorf("empty port")
 	}
-	scheme := strings.ToLower(u.Scheme)
+	return u, nil
+}
+
+func formatBrowserOriginHost(u *url.URL, scheme string) (string, error) {
 	host := strings.ToLower(u.Hostname())
 	if host == "" {
 		return "", fmt.Errorf("empty host")
 	}
-
-	var formattedHost string
 	if addr, err := netip.ParseAddr(host); err == nil {
 		if addr.Zone() != "" {
 			return "", fmt.Errorf("IPv6 zone IDs are not allowed")
@@ -336,35 +424,32 @@ func validateBrowserOrigin(raw string) (string, error) {
 			if !strings.HasPrefix(u.Host, "[") {
 				return "", fmt.Errorf("IPv6 origin host must be bracketed")
 			}
-			formattedHost = "[" + addr.String() + "]"
-		} else {
-			formattedHost = addr.String()
+			return "[" + addr.String() + "]", nil
 		}
-	} else {
-		if strings.HasSuffix(host, ".") || !validDNSName(host) || !hasAlphabeticFinalLabel(host) {
-			return "", fmt.Errorf("invalid DNS host")
-		}
-		if scheme == "http" && host != "localhost" {
-			return "", fmt.Errorf("http:// origin is allowed only for loopback (localhost, 127.0.0.1, [::1])")
-		}
-		formattedHost = host
+		return addr.String(), nil
 	}
+	if strings.HasSuffix(host, ".") || !validDNSName(host) || !hasAlphabeticFinalLabel(host) {
+		return "", fmt.Errorf("invalid DNS host")
+	}
+	if scheme == "http" && host != "localhost" {
+		return "", fmt.Errorf("http:// origin is allowed only for loopback (localhost, 127.0.0.1, [::1])")
+	}
+	return host, nil
+}
 
-	port := 0
-	if portStr := u.Port(); portStr != "" {
-		parsedPort, err := strconv.Atoi(portStr)
-		if err != nil || parsedPort < 1 || parsedPort > 65535 || strconv.Itoa(parsedPort) != portStr {
-			return "", fmt.Errorf("invalid port %q", portStr)
-		}
-		if !((scheme == "https" && parsedPort == 443) || (scheme == "http" && parsedPort == 80)) {
-			port = parsedPort
-		}
+func parseBrowserOriginPort(u *url.URL, scheme string) (int, error) {
+	portStr := u.Port()
+	if portStr == "" {
+		return 0, nil
 	}
-
-	if port > 0 {
-		return fmt.Sprintf("%s://%s:%d", scheme, formattedHost, port), nil
+	parsedPort, err := strconv.Atoi(portStr)
+	if err != nil || parsedPort < 1 || parsedPort > 65535 || strconv.Itoa(parsedPort) != portStr {
+		return 0, fmt.Errorf("invalid port %q", portStr)
 	}
-	return fmt.Sprintf("%s://%s", scheme, formattedHost), nil
+	if (scheme == "https" && parsedPort == 443) || (scheme == "http" && parsedPort == 80) {
+		return 0, nil
+	}
+	return parsedPort, nil
 }
 
 func hasAlphabeticFinalLabel(host string) bool {

@@ -1,0 +1,16 @@
+# Release image for aiplex-egress-extproc, built by GoReleaser's dockers_v2 (see .goreleaser.yaml).
+# GoReleaser lays out the build context as $TARGETPLATFORM/<binary> (for example
+# linux/amd64/aiplex-egress-extproc), so the prebuilt binary for each platform is copied from there.
+FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
+
+ARG TARGETPLATFORM
+
+LABEL org.opencontainers.image.licenses="Apache-2.0"
+LABEL org.opencontainers.image.title="aiplex-egress-extproc"
+LABEL org.opencontainers.image.description="Envoy ext_proc egress callout bridge for aiplex"
+
+COPY $TARGETPLATFORM/aiplex-egress-extproc /aiplex-egress-extproc
+
+USER 65532:65532
+
+ENTRYPOINT ["/aiplex-egress-extproc"]

@@ -55,30 +55,38 @@ Usage:
 Examples:
   aiplex envoylite render --mode standalone --upstream http://aiplex-api:8081 --out-dir ./envoy
   aiplex envoylite render --mode docker-compose --upstream http://aiplex-api:8081 --iap --iap-audience /projects/123/global/backendServices/456
+  aiplex envoylite render --mode standalone --egress-proxy-ext-proc-upstream https://egress-extproc.internal:9443 --out-dir ./envoy-egress
 
 Flags:
-      --access-point string             Optional access point ID for route annotations
-      --admin-port int                  Envoy loopback admin port (default 9901)
-      --allow-egress-callout            Expose /api/v1/egress/ alongside access points when --require-access-point is set (standalone and docker-compose modes)
-      --authz-mode string               ext_authz target: aiplex-authz, aiplex-api, or none (default "aiplex-authz")
-      --authz-upstream string           Upstream ext_authz origin (defaults to API upstream for aiplex-api, localhost:9191 for Rust)
-      --browser-origins strings         Exact canonical browser origins permitted for CORS and OPTIONS preflight (HTTPS, or loopback HTTP)
-      --ext-proc-max-body-bytes int     External processing connection buffer limit in bytes (1024..67108864) (default 8388608)
-      --ext-proc-response-mode string   Response inspection: buffer or explicit passthrough_uninspected (default "buffer")
-      --ext-proc-timeout-ms int         Deadline for each external processing decision (1..30000 ms) (default 2000)
-      --ext-proc-upstream string        Operator-managed gRPC ext_proc HTTPS origin (HTTP allowed on loopback); requires --require-access-point
-  -h, --help                            help for render
-      --iap                             Enable Google Cloud IAP JWT verification filter
-      --iap-audience string             Required Google Cloud IAP audience when --iap is set
-      --listen-port int                 Envoy listener port (default 8080)
-      --mode string                     Output mode: standalone, docker-compose, or envoy-gateway (default "standalone")
-      --name string                     Deployment or Gateway name (default "aiplex-edge")
-      --namespace string                Kubernetes namespace (envoy-gateway mode) (default "aiplex-system")
-      --otlp                            Enable Envoy OpenTelemetry tracing export
-      --otlp-endpoint string            OTLP gRPC collector address (default "http://otel-collector:4317")
-      --out-dir string                  Write rendered artifacts under this directory
-      --require-access-point            Expose only access-point paths and exact health probes; also requires API-side enforcement
-      --upstream string                 Upstream aiplex-api origin (defaults to localhost:8080, or aiplex-api:8080 in Compose)
+      --access-point string                            Optional access point ID for route annotations
+      --admin-port int                                 Envoy loopback admin port (default 9901)
+      --allow-egress-callout                           Expose /api/v1/egress/ alongside access points when --require-access-point is set (standalone and docker-compose modes)
+      --authz-mode string                              ext_authz target: aiplex-authz, aiplex-api, or none (default "aiplex-authz")
+      --authz-upstream string                          Upstream ext_authz origin (defaults to API upstream for aiplex-api, localhost:9191 for Rust)
+      --browser-origins strings                        Exact canonical browser origins permitted for CORS and OPTIONS preflight (HTTPS, or loopback HTTP)
+      --egress-proxy-exempt-auth-hosts strings         Auth/token DNS hostnames bypassing ext_proc payload inspection in forward-proxy egress mode
+      --egress-proxy-ext-proc-upstream string          Operator-managed gRPC aiplex-egress-extproc HTTPS origin (HTTP allowed on loopback) for forward-proxy egress
+      --egress-proxy-governed-hosts strings            Outbound AI provider DNS hostnames governed by ext_proc in forward-proxy egress mode
+      --egress-proxy-identity-header string            Optional non-credential caller identity header forwarded to and stripped by egress ext_proc
+      --egress-proxy-max-request-body-bytes int        Egress forward-proxy connection buffer limit in bytes (1024..67108864) (default 8388608)
+      --egress-proxy-stream-idle-timeout-seconds int   Egress forward-proxy SSE stream idle timeout in seconds (60..86400) (default 1800)
+      --egress-proxy-timeout-ms int                    Deadline for each egress ext_proc decision in forward-proxy mode (1..30000 ms) (default 5000)
+      --ext-proc-max-body-bytes int                    External processing connection buffer limit in bytes (1024..67108864) (default 8388608)
+      --ext-proc-response-mode string                  Response inspection: buffer or explicit passthrough_uninspected (default "buffer")
+      --ext-proc-timeout-ms int                        Deadline for each external processing decision (1..30000 ms) (default 2000)
+      --ext-proc-upstream string                       Operator-managed gRPC ext_proc HTTPS origin (HTTP allowed on loopback); requires --require-access-point
+  -h, --help                                           help for render
+      --iap                                            Enable Google Cloud IAP JWT verification filter
+      --iap-audience string                            Required Google Cloud IAP audience when --iap is set
+      --listen-port int                                Envoy listener port (default 8080)
+      --mode string                                    Output mode: standalone, docker-compose, or envoy-gateway (default "standalone")
+      --name string                                    Deployment or Gateway name (default "aiplex-edge")
+      --namespace string                               Kubernetes namespace (envoy-gateway mode) (default "aiplex-system")
+      --otlp                                           Enable Envoy OpenTelemetry tracing export
+      --otlp-endpoint string                           OTLP gRPC collector address (default "http://otel-collector:4317")
+      --out-dir string                                 Write rendered artifacts under this directory
+      --require-access-point                           Expose only access-point paths and exact health probes; also requires API-side enforcement
+      --upstream string                                Upstream aiplex-api origin (defaults to localhost:8080, or aiplex-api:8080 in Compose)
 
 Global Flags:
       --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)

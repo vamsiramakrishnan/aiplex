@@ -4616,6 +4616,19 @@ export interface components {
                 max_body_bytes?: number;
                 response_mode?: string;
             };
+            egress_proxy?: null | {
+                ext_proc_upstream: string;
+                timeout_ms?: number;
+                max_request_body_bytes?: number;
+                stream_idle_timeout_seconds?: number;
+                exempt_auth_hosts?: null | string[];
+                governed_hosts?: null | string[];
+                upstream_overrides?: {
+                    [key: string]: string;
+                };
+                identity_header?: string;
+                metadata_namespaces?: null | string[];
+            };
         };
         /** ExecutionEvent */
         ExecutionEvent: {
