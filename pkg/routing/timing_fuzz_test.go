@@ -2,6 +2,7 @@ package routing
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 )
@@ -13,6 +14,8 @@ func FuzzRetryAfter(f *testing.F) {
 		{"45", ""},
 		{"-5", ""},
 		{"9999999999", ""},
+		{strings.Repeat("9", 320), ""},
+		{"1", strings.Repeat("9", 320)},
 		{"NaN", ""},
 		{"+Inf", ""},
 		{"", "2500"},
@@ -37,6 +40,16 @@ func FuzzRetryAfter(f *testing.F) {
 			h.Set("Retry-After-Ms", retryAfterMs)
 		}
 		d, ok, capped := RetryAfter(h, now)
+		// Every all-digit value with at least nine significant digits
+		// exceeds the day cap even in milliseconds, including values that
+		// are too large to represent as a float.
+		value := strings.TrimSpace(retryAfterMs)
+		if value == "" {
+			value = strings.TrimSpace(retryAfter)
+		}
+		if len(strings.TrimLeft(value, "0")) >= 9 && strings.Trim(value, "0123456789") == "" && (!ok || !capped) {
+			t.Fatalf("oversized retry delay %q was ignored or shortened", value)
+		}
 		if !ok {
 			if d != 0 || capped {
 				t.Fatalf("RetryAfter(%q, %q) returned (%v, false, %v)", retryAfter, retryAfterMs, d, capped)

@@ -176,3 +176,53 @@ func TestContractDiscountEffectiveWindowHoldAndSettlement(t *testing.T) {
 		t.Fatal("expected 65 contract discounts to fail closed")
 	}
 }
+
+func TestAdmissionUsesDiscountInEffectInsideTransaction(t *testing.T) {
+	base := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	until := base.Add(time.Minute)
+	for _, tc := range []struct {
+		name       string
+		before, at time.Time
+		allowed    bool
+	}{
+		{"start", base.Add(-time.Nanosecond), base, true},
+		{"end", until.Add(-time.Nanosecond), until, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			policy := engineFixturePolicy(base)
+			policy.Budgets[1].Limit = 10 // 10 tokens cost 15 undiscounted or 8 with discount.
+			policy.PriceBooks[0].Discounts = []ContractDiscount{{ID: "offer", PercentBasisPoints: 5000, EffectiveFrom: base, EffectiveUntil: &until}}
+			instant := tc.before
+			clock := func() time.Time { now := instant; instant = tc.at; return now }
+			engine := engineFixture(t, policy, clock, NewMemoryStore())
+			engineActivate(t, engine, "")
+			instant = tc.before
+			decision := engineAdmit(t, engine, engineFixtureDemand(base, "delayed", 10))
+			if decision.Allowed != tc.allowed || (!tc.allowed && decision.Reason != ReasonBudgetExhausted) {
+				t.Fatal(decision)
+			}
+		})
+	}
+}
+
+func TestDiscountSnapshotsAreIndependent(t *testing.T) {
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	until := now.Add(time.Hour)
+	policy := engineFixturePolicy(now)
+	policy.PriceBooks[0].Discounts = []ContractDiscount{{ID: "offer", PercentBasisPoints: 5000, EffectiveFrom: now, EffectiveUntil: &until}}
+	engine := engineFixture(t, policy, func() time.Time { return now }, NewMemoryStore())
+	engineActivate(t, engine, "")
+	if decision := engineAdmit(t, engine, engineFixtureDemand(now, "a", 10)); !decision.Allowed {
+		t.Fatal(decision)
+	}
+	info, err := engine.GetAttempt(t.Context(), "tenant", "a")
+	if err != nil || info.Plan.Discount == nil {
+		t.Fatal(info, err)
+	}
+	info.Plan.Discount.ID = "edited"
+	*info.Plan.Discount.EffectiveUntil = now
+	fresh, err := engine.GetAttempt(t.Context(), "tenant", "a")
+	if err != nil || fresh.Plan.Discount.ID != "offer" || !fresh.Plan.Discount.EffectiveUntil.Equal(until) {
+		t.Fatal(fresh.Plan.Discount, err)
+	}
+}

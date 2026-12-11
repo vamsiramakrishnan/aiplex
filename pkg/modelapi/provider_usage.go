@@ -119,7 +119,7 @@ func bedrockUsageCounters(raw json.RawMessage) (map[string]int64, error) {
 		buckets := map[string]int64{"cache_write_5m_tokens": 0, "cache_write_1h_tokens": 0}
 		var sum int64
 		for _, d := range details {
-			if d.InputTokens == nil || *d.InputTokens < 0 || *d.InputTokens > 1<<53 {
+			if d.InputTokens == nil || *d.InputTokens < 0 || *d.InputTokens > (1<<53)-sum {
 				return nil, fmt.Errorf("invalid Bedrock cache detail")
 			}
 			sum += *d.InputTokens

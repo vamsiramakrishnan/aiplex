@@ -46,6 +46,8 @@ jobs:
             target: FuzzQuotaPriceParity
           - package: ./pkg/modelapi
             target: FuzzBatchUsageParity
+          - package: ./pkg/modelapi
+            target: FuzzTranscriptionMilliseconds
           - package: ./pkg/routing
             target: FuzzRoutingPolicyRoundTrip
     steps:

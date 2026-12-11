@@ -126,8 +126,9 @@ type Retry struct {
 	// included (default 2; 1 disables retries).
 	MaxAttempts int `json:"max_attempts,omitempty"`
 	// On lists the outcome classes that are retried (default
-	// connect_error, rate_limited, overloaded, unavailable).
-	On              []string `json:"on,omitempty"`
+	// connect_error, rate_limited, overloaded, unavailable). An explicit
+	// empty list opts out and must survive JSON serialization.
+	On              []string `json:"on,omitzero"`
 	BaseBackoffMS   int64    `json:"base_backoff_ms,omitempty"`
 	MaxBackoffMS    int64    `json:"max_backoff_ms,omitempty"`
 	MaxRetryAfterMS int64    `json:"max_retry_after_ms,omitempty"`
@@ -139,7 +140,8 @@ type Fallback struct {
 	Disabled bool `json:"disabled,omitempty"`
 	// On lists the outcome classes that move to the next backend (default
 	// connect_error, rate_limited, overloaded, unavailable, capacity_refused).
-	On []string `json:"on,omitempty"`
+	// An explicit empty list opts out and must survive JSON serialization.
+	On []string `json:"on,omitzero"`
 	// OnQuotaDenied is fail (default: a quota denial is final) or
 	// next_backend.
 	OnQuotaDenied string `json:"on_quota_denied,omitempty"`

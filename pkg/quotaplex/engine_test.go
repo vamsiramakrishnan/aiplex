@@ -508,3 +508,36 @@ func TestEngineActivationAndReadinessRequireAnEffectivePolicyAndTrustedClock(t *
 		t.Fatal("invalid clock advertised readiness")
 	}
 }
+
+func TestRateRetryWaitsForEveryMatchingBucket(t *testing.T) {
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	policy := engineFixturePolicy(now)
+	policy.Budgets, policy.Concurrency = nil, nil
+	quick := policy.Rates[0]
+	quick.ID, quick.Rate, quick.Burst = "a-requests", 3, 1
+	slow := quick
+	slow.ID, slow.MeterID, slow.Rate = "b-tokens", "tokens", 1
+	policy.Rates = []RateRule{quick, slow}
+	engine := engineFixture(t, policy, func() time.Time { return now }, NewMemoryStore())
+	engineActivate(t, engine, "")
+	if decision := engineAdmit(t, engine, engineFixtureDemand(now, "fill", 1)); !decision.Allowed {
+		t.Fatal(decision)
+	}
+	for _, tc := range []struct {
+		id     string
+		tokens int64
+		wait   time.Duration
+	}{
+		{"both", 1, time.Second},
+		{"over-burst", 2, 0},
+	} {
+		decision := engineAdmit(t, engine, engineFixtureDemand(now, tc.id, tc.tokens))
+		if decision.Allowed || decision.Reason != ReasonRateExhausted || decision.RetryAfter != tc.wait {
+			t.Errorf("got %+v, want retry after %v", decision, tc.wait)
+		}
+	}
+	now = now.Add(time.Second)
+	if decision := engineAdmit(t, engine, engineFixtureDemand(now, "ready", 1)); !decision.Allowed {
+		t.Fatal(decision)
+	}
+}

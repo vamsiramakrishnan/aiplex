@@ -165,6 +165,79 @@ func validateTerminalRecords(eventID string, evidence terminalEvidenceRecord, wo
 	return nil
 }
 
+// checkQueuedSettlement keeps the direct and outbox paths in one namespace.
+// A queued event owns its ID immediately and pins the attempt until settlement.
+// Only a reviewed reconciliation can replace pending evidence.
+func checkQueuedSettlement(tx Tx, attempt *attemptRecord, s Settlement, eventDigest, reviewedEvidenceDigest string) error {
+	var canonical terminalAttemptRecord
+	err := tx.Get(terminalAttemptKind, s.AttemptID, &canonical)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return err
+	}
+	queued := err == nil
+	if queued && canonical.EventID != s.EventID && attempt.Decision.State != "settled" {
+		if reviewedEvidenceDigest == "" || reviewedEvidenceDigest != canonical.Digest {
+			return ErrConflict
+		}
+	}
+	var prior terminalEvidenceRecord
+	err = tx.Get(terminalEvidenceKind, s.EventID, &prior)
+	if errors.Is(err, ErrNotFound) {
+		if queued && canonical.EventID == s.EventID {
+			return ErrConflict
+		}
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !queued || canonical.EventID != s.EventID || canonical.Digest != prior.Digest || prior.Digest != quotaHash(prior.Evidence) {
+		return ErrConflict
+	}
+	original := prior.Evidence.Settlement
+	originalDigest, _ := settlementDigests(original)
+	if originalDigest != eventDigest || original.Unpriced != s.Unpriced || terminalModelError(prior.Evidence, *attempt) != nil {
+		return ErrConflict
+	}
+	if attempt.Decision.State == "settled" && !attempt.Unpriced && original.Unpriced {
+		return restoreUnpricedSettlement(tx, attempt, prior, eventDigest)
+	}
+	return nil
+}
+
+// A worker can restart across an upgrade after committing the charge but
+// before acknowledging it. Older versions pinned Unpriced in the evidence
+// alone. Restore it only from that immutable, matching event.
+func restoreUnpricedSettlement(tx Tx, attempt *attemptRecord, prior terminalEvidenceRecord, eventDigest string) error {
+	s := prior.Evidence.Settlement
+	var work terminalWorkRecord
+	if err := tx.Get(terminalWorkKind, s.EventID, &work); err != nil {
+		return err
+	}
+	if err := validateTerminalRecords(s.EventID, prior, work); err != nil {
+		return err
+	}
+	if work.Ack.ResolutionID != "" || len(attempt.GrossActual) > 0 {
+		return ErrConflict
+	}
+	for id, meter := range attempt.Plan.Meters {
+		if meter.Unit == "money" {
+			if value, ok := attempt.Actual[id]; !ok || value != 0 {
+				return ErrConflict
+			}
+		}
+	}
+	var event usageRecord
+	if err := tx.Get(usageKind, s.EventID, &event); err != nil {
+		return err
+	}
+	if event.AttemptID != s.AttemptID || event.Digest != eventDigest {
+		return ErrConflict
+	}
+	attempt.Unpriced = true
+	return tx.Put(attemptKind, s.AttemptID, *attempt)
+}
+
 // EnqueueTerminal durably acknowledges known terminal usage without requiring
 // settlement availability. The host must call with a bounded durability context
 // that can outlive the client context. Unknown pricing or later settlement errors
@@ -241,10 +314,15 @@ func (e *Engine) EnqueueTerminal(ctx context.Context, evidence TerminalEvidence)
 			return ErrConflict
 		}
 		ack := UsageAcknowledgement{TenantID: s.TenantID, AttemptID: s.AttemptID, EventID: s.EventID, EvidenceDigest: digest, Status: UsagePending, AcceptedAt: now, NextAttemptAt: now}
+		// Reject conflicts even if the producer used a fresh event ID. Otherwise
+		// immutable work would be queued that can never settle.
+		eventDigest, settlementDigest := settlementDigests(normalized.Settlement)
+		if attempt.Decision.State == "settled" && (attempt.Unpriced != s.Unpriced || attempt.SettlementDigest != settlementDigest) {
+			return ErrConflict
+		}
 		// A direct prior settlement may already own this tenant-global event ID.
 		var priorUsage usageRecord
 		if err := tx.Get(usageKind, s.EventID, &priorUsage); err == nil {
-			eventDigest, _ := settlementDigests(normalized.Settlement)
 			if priorUsage.AttemptID != s.AttemptID || priorUsage.Digest != eventDigest || attempt.Decision.State != "settled" {
 				return ErrConflict
 			}

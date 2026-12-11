@@ -61,7 +61,7 @@ func ValidatePrices(meters map[string]Meter, prices []UnitPrice) error {
 	return nil
 }
 
-// PriceUsage derives exact monetary quantities from cumulative raw work. It
+// priceUsageRats accumulates each currency at full precision before rounding.
 func priceUsageRats(usage Vector, prices []UnitPrice, meters map[string]Meter) (map[string]*big.Rat, error) {
 	if err := ValidateVector(usage); err != nil {
 		return nil, err
@@ -75,8 +75,8 @@ func priceUsageRats(usage Vector, prices []UnitPrice, meters map[string]Meter) (
 			return nil, fmt.Errorf("raw usage contains unknown or monetary meter %q", id)
 		}
 	}
-	totals := map[string]*big.Rat{}
-	covered := map[[2]string]bool{}
+	totals := make(map[string]*big.Rat, 1)
+	covered := make(map[[2]string]bool, len(prices))
 	for _, price := range prices {
 		if totals[price.MoneyMeterID] == nil {
 			totals[price.MoneyMeterID] = new(big.Rat)
@@ -129,17 +129,24 @@ func PriceUsageWithDiscount(usage Vector, prices []UnitPrice, meters map[string]
 		if discountFactor != nil {
 			total = new(big.Rat).Mul(total, discountFactor)
 		}
-		whole, remainder := new(big.Int), new(big.Int)
-		whole.QuoRem(total.Num(), total.Denom(), remainder)
-		if remainder.Sign() > 0 {
-			whole.Add(whole, big.NewInt(1))
+		out[moneyID], err = ceilRatToInt64(moneyID, total)
+		if err != nil {
+			return nil, err
 		}
-		if !whole.IsInt64() || whole.Sign() < 0 {
-			return nil, fmt.Errorf("money meter %s: %w", moneyID, ErrQuantityOverflow)
-		}
-		out[moneyID] = whole.Int64()
 	}
 	return out, nil
+}
+
+func ceilRatToInt64(moneyID string, total *big.Rat) (int64, error) {
+	whole, remainder := new(big.Int), new(big.Int)
+	whole.QuoRem(total.Num(), total.Denom(), remainder)
+	if remainder.Sign() > 0 {
+		whole.Add(whole, big.NewInt(1))
+	}
+	if !whole.IsInt64() || whole.Sign() < 0 {
+		return 0, fmt.Errorf("money meter %s: %w", moneyID, ErrQuantityOverflow)
+	}
+	return whole.Int64(), nil
 }
 
 // ValidateVector rejects quantities that cannot describe actual resource work.

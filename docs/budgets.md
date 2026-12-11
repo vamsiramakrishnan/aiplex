@@ -111,7 +111,7 @@ A request whose cost cannot be computed is never counted as zero. A request is u
 | `deny` (default) | The request is refused: `403 QUOTA_BUDGET_COST_UNKNOWN`, naming the budget to its members. |
 | `allow_and_flag` | The request is admitted, draws nothing from that budget, and increments the budget's `unknown_cost_requests` counter, shown by `status`. It still draws from every other budget. |
 
-`allow_and_flag` means the budget does not see that spend. Treat `unknown_cost_requests` as spend the budget cannot bound.
+`allow_and_flag` means the budget does not see that spend. Treat `unknown_cost_requests` as spend the budget cannot bound. This exception covers missing prices only. If a known price produces an amount outside the signed 64-bit range, QuotaPlex refuses admission with `quantity_overflow`. If actual usage overflows at settlement, the reservation remains held for reconciliation.
 
 If the quota policy has a price book that matches a target but does not price all of its billable meters, QuotaPlex itself refuses the request (`unpriced_meter`) even without a cost budget, unless every cost budget that applies is `allow_and_flag`. That is the existing QuotaPlex rule.
 

@@ -151,26 +151,11 @@ func (g *Gateway) inspectJSON(ctx context.Context, owner Owner, op Operation, da
 	if !includeUsage {
 		return result, nil
 	}
-	usage := map[string]json.RawMessage{}
-	for _, parent := range []map[string]json.RawMessage{object, root} {
-		for _, key := range []string{"usage", "usageMetadata"} {
-			if raw := parent[key]; raw != nil {
-				var current map[string]json.RawMessage
-				if json.Unmarshal(raw, &current) != nil {
-					return result, fmt.Errorf("invalid provider usage object")
-				}
-				for field, value := range current {
-					if prior, exists := usage[field]; exists && !bytes.Equal(prior, value) {
-						return result, fmt.Errorf("conflicting native usage objects")
-					}
-					usage[field] = value
-				}
-				if key == "usageMetadata" {
-					result.gemini = true
-				}
-			}
-		}
+	usage, gemini, err := readNativeUsage(object, root)
+	if err != nil {
+		return result, err
 	}
+	result.gemini = gemini
 	result.nativeTerminal = nativeTerminal(root, object)
 	rawCandidates := root["candidates"]
 	if rawCandidates == nil {
@@ -213,49 +198,13 @@ func (g *Gateway) inspectJSON(ctx context.Context, owner Owner, op Operation, da
 		"total_cached_tokens": "cached_tokens", "totalCachedTokens": "cached_tokens", "cachedContentTokenCount": "cached_tokens",
 		"total_tokens": "total_tokens", "totalTokens": "total_tokens", "totalTokenCount": "total_tokens", "total_tool_use_tokens": "tool_use_tokens", "totalToolUseTokens": "tool_use_tokens", "toolUsePromptTokenCount": "tool_use_tokens",
 	}
-	setCounter := func(meter string, raw json.RawMessage) error {
-		var n int64
-		if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) || json.Unmarshal(raw, &n) != nil || n < 0 {
-			return fmt.Errorf("invalid provider usage counter")
-		}
-		if prior, exists := counters[meter]; exists && prior != n {
-			return fmt.Errorf("conflicting provider usage counters")
-		}
-		counters[meter] = n
-		return nil
-	}
 	for native, target := range mappings {
-		// A documented-nullable counter (Anthropic message_delta cache and
-		// input fields) that is null is unknown, never zero and never invalid.
-		if raw := usage[native]; raw != nil && !bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
-			if err := setCounter(target, raw); err != nil {
-				return result, err
-			}
+		if err := readTokenCounter(counters, target, usage[native]); err != nil {
+			return result, err
 		}
 	}
-	for _, key := range []string{"input_tokens_details", "prompt_tokens_details"} {
-		if raw := usage[key]; raw != nil && !bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
-			var detail map[string]json.RawMessage
-			if json.Unmarshal(raw, &detail) != nil {
-				return result, fmt.Errorf("invalid input usage details")
-			}
-			if n := detail["cache_write_tokens"]; n != nil && !bytes.Equal(bytes.TrimSpace(n), []byte("null")) {
-				if err := setCounter("cache_write_tokens", n); err != nil {
-					return result, err
-				}
-			}
-			// Responses: cache_write_tokens_details.ttl_30m_tokens and
-			// ttl_12h_tokens "do not overlap and sum to cache_write_tokens".
-			if n := detail["cache_write_tokens_details"]; n != nil && !bytes.Equal(bytes.TrimSpace(n), []byte("null")) {
-				buckets, err := cacheWriteBuckets(n, map[string]string{"ttl_30m_tokens": "cache_write_30m_tokens", "ttl_12h_tokens": "cache_write_12h_tokens"})
-				if err != nil {
-					return result, err
-				}
-				for meter, value := range buckets {
-					counters[meter] = value
-				}
-			}
-		}
+	if err := readTokenDetails(usage, counters, g.anthropicWire(op)); err != nil {
+		return result, err
 	}
 	if raw := usage["server_tool_use"]; raw != nil {
 		var calls map[string]json.RawMessage
@@ -281,43 +230,6 @@ func (g *Gateway) inspectJSON(ctx context.Context, owner Owner, op Operation, da
 				counters["server_tool_calls"] = 1
 			}
 		}
-	}
-	for parent, meter := range map[string]string{"input_tokens_details": "cached_tokens", "prompt_tokens_details": "cached_tokens", "output_tokens_details": "thought_tokens", "completion_tokens_details": "thought_tokens"} {
-		if raw := usage[parent]; raw != nil && !bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
-			var detail map[string]json.RawMessage
-			if json.Unmarshal(raw, &detail) != nil {
-				return result, fmt.Errorf("invalid provider usage detail")
-			}
-			fields := []string{"cached_tokens"}
-			if meter == "thought_tokens" {
-				// OpenAI reports reasoning_tokens, Anthropic thinking_tokens.
-				// Both are subsets of output, never additive.
-				fields = []string{"reasoning_tokens", "thinking_tokens"}
-			}
-			for _, field := range fields {
-				if value := detail[field]; value != nil && !bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
-					if err := setCounter(meter, value); err != nil {
-						return result, err
-					}
-				}
-			}
-		}
-	}
-	if g.anthropicWire(op) {
-		// Per-TTL cache-write breakdown: ephemeral_5m/1h buckets do not overlap
-		// and sum to cache_creation_input_tokens (each documented default 0).
-		if raw := usage["cache_creation"]; raw != nil && !bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
-			buckets, err := cacheWriteBuckets(raw, map[string]string{"ephemeral_5m_input_tokens": "cache_write_5m_tokens", "ephemeral_1h_input_tokens": "cache_write_1h_tokens"})
-			if err != nil {
-				return result, err
-			}
-			for meter, value := range buckets {
-				counters[meter] = value
-			}
-		}
-	}
-	if err := reconcileCacheWriteBuckets(counters); err != nil {
-		return result, err
 	}
 	// Per-modality token splits (units.go): subsets, observed when reported;
 	// an unreadable split is dropped (unknown), never guessed.
@@ -500,6 +412,9 @@ func reconcileCacheWriteBuckets(counters map[string]int64) error {
 		if !present {
 			continue
 		}
+		if sum > 1<<53 {
+			return fmt.Errorf("cache writes exceed provider counter limit")
+		}
 		if scalar, ok := counters["cache_write_tokens"]; ok && scalar != sum {
 			return fmt.Errorf("cache-write breakdown conflicts with its total")
 		}
@@ -601,7 +516,7 @@ func embeddingPredictUsage(result *jsonObservation, surfaceID string, op Operati
 	var predictions []struct {
 		Embeddings *struct {
 			Statistics *struct {
-				TokenCount *json.Number `json:"token_count"`
+				TokenCount json.RawMessage `json:"token_count"`
 			} `json:"statistics"`
 		} `json:"embeddings"`
 	}
@@ -613,16 +528,13 @@ func embeddingPredictUsage(result *jsonObservation, surfaceID string, op Operati
 		if p.Embeddings == nil || p.Embeddings.Statistics == nil || p.Embeddings.Statistics.TokenCount == nil {
 			return nil
 		}
-		n, err := p.Embeddings.Statistics.TokenCount.Int64()
-		if err != nil {
-			// The statistic is documented as a number; accept whole values only.
-			f, ferr := p.Embeddings.Statistics.TokenCount.Float64()
-			if ferr != nil || f < 0 || f > 1<<53 || f != float64(int64(f)) {
-				return nil
-			}
-			n = int64(f)
+		// Accept 3.0 or 3e0, but never round a fractional statistic.
+		count, ok := providerDecimal(p.Embeddings.Statistics.TokenCount)
+		if !ok || !count.IsInt() || !count.Num().IsInt64() {
+			return nil
 		}
-		if n < 0 || n > 1<<53 || sum > 1<<53 {
+		n := count.Num().Int64()
+		if n > (1<<53)-sum {
 			return nil
 		}
 		sum += n

@@ -43,20 +43,9 @@ const (
 // length is at least 1 ms. The number is bounded (0 to 1e9 seconds, at most
 // 64 characters, exponent within ±64).
 func secondsToMilliseconds(raw json.RawMessage) (int64, error) {
-	invalid := fmt.Errorf("invalid provider duration")
-	text := strings.TrimSpace(string(raw))
-	var number json.Number
-	if raw == nil || text == "" || text == "null" || len(text) > 64 || (text[0] != '-' && (text[0] < '0' || text[0] > '9')) || json.Unmarshal(raw, &number) != nil {
-		return 0, invalid
-	}
-	if _, exponent, found := strings.Cut(strings.ToLower(number.String()), "e"); found {
-		if e, err := strconv.Atoi(exponent); err != nil || e < -64 || e > 64 {
-			return 0, invalid
-		}
-	}
-	seconds, ok := new(big.Rat).SetString(number.String())
-	if !ok || seconds.Sign() < 0 || seconds.Cmp(big.NewRat(1e9, 1)) > 0 {
-		return 0, invalid
+	seconds, ok := providerDecimal(raw)
+	if !ok || seconds.Cmp(big.NewRat(1e9, 1)) > 0 {
+		return 0, fmt.Errorf("invalid provider duration")
 	}
 	ms := new(big.Rat).Mul(seconds, big.NewRat(1000, 1))
 	whole := new(big.Int).Quo(ms.Num(), ms.Denom())
@@ -64,6 +53,22 @@ func secondsToMilliseconds(raw json.RawMessage) (int64, error) {
 		whole.Add(whole, big.NewInt(1))
 	}
 	return whole.Int64(), nil
+}
+
+// providerDecimal parses a nonnegative decimal directly from a JSON number.
+// Bound both the mantissa and exponent before invoking arbitrary precision.
+func providerDecimal(raw json.RawMessage) (*big.Rat, bool) {
+	text := bytes.TrimSpace(raw)
+	if len(text) == 0 || len(text) > 64 || (text[0] != '-' && (text[0] < '0' || text[0] > '9')) || !json.Valid(text) {
+		return nil, false
+	}
+	if i := bytes.IndexAny(text, "eE"); i >= 0 {
+		if e, err := strconv.Atoi(string(text[i+1:])); err != nil || e < -64 || e > 64 {
+			return nil, false
+		}
+	}
+	n, ok := new(big.Rat).SetString(string(text))
+	return n, ok && n.Sign() >= 0
 }
 
 func nonNegativeCounter(raw json.RawMessage) (int64, bool, error) {
@@ -150,6 +155,9 @@ func modalityCounters(usage map[string]json.RawMessage, counters map[string]int6
 			if !known {
 				// proto3 omits a zero tokenCount; the entry still names the modality.
 				n = 0
+			}
+			if listed > (1<<53)-n {
+				return fmt.Errorf("modality token total exceeds provider counter limit")
 			}
 			listed += n
 			modality := strings.ToLower(entry.Modality)

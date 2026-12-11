@@ -3,11 +3,13 @@ package modelapi
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -56,6 +58,9 @@ type BatchRecord struct {
 	// Expected is the provider's item count once known (inline create count or
 	// a terminal batch object's request counts); -1 when unknown.
 	Expected int64 `json:"expected"`
+	// CountMismatch holds an Anthropic batch until a terminal refresh
+	// agrees with the immutable inline request count recorded at create.
+	CountMismatch bool `json:"count_mismatch,omitempty"`
 	// Ended is true once the provider reported a terminal batch status.
 	Ended        bool   `json:"ended,omitempty"`
 	Status       string `json:"status,omitempty"`
@@ -100,6 +105,9 @@ type BatchPart struct {
 	Unknown []string `json:"unknown,omitempty"`
 	Models  []string `json:"models,omitempty"`
 	IDs     []string `json:"-"`
+	// IDHashes is packed, batch-scoped evidence for comparing two OpenAI
+	// files fetched on different replicas. Never persist raw custom IDs.
+	IDHashes []byte `json:"id_hashes,omitempty"`
 }
 
 // BatchSettlement is what a complete batch settles.
@@ -217,32 +225,13 @@ func nativeBodyCounters(provider string, body json.RawMessage) (map[string]int64
 			}
 		}
 	}
-	var usage map[string]json.RawMessage
-	for _, key := range []string{"usage", "usageMetadata"} {
-		if raw := root[key]; raw != nil && !bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
-			if json.Unmarshal(raw, &usage) != nil {
-				return nil, "", fmt.Errorf("invalid batch item usage")
-			}
-		}
+	usage, _, err := readNativeUsage(root)
+	if err != nil {
+		return nil, "", err
 	}
 	counters := map[string]int64{}
-	if usage == nil {
+	if len(usage) == 0 {
 		return counters, model, nil
-	}
-	read := func(target string, names ...string) error {
-		for _, name := range names {
-			n, known, err := nonNegativeCounter(usage[name])
-			if err != nil {
-				return err
-			}
-			if known {
-				if prior, ok := counters[target]; ok && prior != n {
-					return fmt.Errorf("conflicting batch item usage")
-				}
-				counters[target] = n
-			}
-		}
-		return nil
 	}
 	for target, names := range map[string][]string{
 		"input_tokens":       {"input_tokens", "prompt_tokens", "promptTokenCount"},
@@ -253,44 +242,14 @@ func nativeBodyCounters(provider string, body json.RawMessage) (map[string]int64
 		"thought_tokens":     {"thoughtsTokenCount"},
 		"tool_use_tokens":    {"toolUsePromptTokenCount"},
 	} {
-		if err := read(target, names...); err != nil {
-			return nil, "", err
-		}
-	}
-	for parent, fields := range map[string][2]string{"input_tokens_details": {"cached_tokens", "cached_tokens"}, "prompt_tokens_details": {"cached_tokens", "cached_tokens"}, "output_tokens_details": {"reasoning_tokens", "thought_tokens"}, "completion_tokens_details": {"reasoning_tokens", "thought_tokens"}} {
-		var detail map[string]json.RawMessage
-		if raw := usage[parent]; raw != nil && json.Unmarshal(raw, &detail) == nil {
-			names := []string{fields[0]}
-			if fields[1] == "thought_tokens" {
-				names = append(names, "thinking_tokens")
-			}
-			for _, name := range names {
-				n, known, err := nonNegativeCounter(detail[name])
-				if err != nil {
-					return nil, "", err
-				}
-				if known {
-					counters[fields[1]] = n
-				}
-			}
-			if n, known, err := nonNegativeCounter(detail["cache_write_tokens"]); err == nil && known {
-				counters["cache_write_tokens"] = n
+		for _, name := range names {
+			if err := readTokenCounter(counters, target, usage[name]); err != nil {
+				return nil, "", err
 			}
 		}
 	}
-	if _, scalar := counters["cache_write_tokens"]; !scalar && provider == ProviderAnthropic {
-		var buckets map[string]json.RawMessage
-		if raw := usage["cache_creation"]; raw != nil && json.Unmarshal(raw, &buckets) == nil && len(buckets) > 0 {
-			var sum int64
-			for _, value := range buckets {
-				n, _, err := nonNegativeCounter(value)
-				if err != nil {
-					return nil, "", err
-				}
-				sum += n
-			}
-			counters["cache_write_tokens"] = sum
-		}
+	if err := readTokenDetails(usage, counters, provider == ProviderAnthropic); err != nil {
+		return nil, "", err
 	}
 	if modality := map[string]int64{}; modalityCounters(usage, modality) == nil {
 		for key, n := range modality {
@@ -298,22 +257,7 @@ func nativeBodyCounters(provider string, body json.RawMessage) (map[string]int64
 		}
 	}
 	if provider == ProviderGeminiDeveloper {
-		// Same rule as strict Gemini settlement (normalizeGeminiFinal):
-		// proto3 omits zero counters, so an absent cachedContentTokenCount is
-		// 0, and thoughts are total - prompt - candidates - tool-use prompt
-		// when the documented total is consistent; otherwise left unknown.
-		input, inputOK := counters["input_tokens"]
-		output, outputOK := counters["output_tokens"]
-		total, totalOK := counters["total_tokens"]
-		if inputOK && outputOK && totalOK {
-			if _, ok := counters["cached_tokens"]; !ok {
-				counters["cached_tokens"] = 0
-			}
-			thought := total - input - output - counters["tool_use_tokens"]
-			if explicit, ok := counters["thought_tokens"]; thought >= 0 && (!ok || explicit == thought) {
-				counters["thought_tokens"] = thought
-			}
-		}
+		geminiProto3Defaults(counters)
 	}
 	if provider == ProviderAnthropic {
 		if input, ok := counters["input_tokens"]; ok {
@@ -377,32 +321,88 @@ func parseBatchLine(provider, part string, raw []byte) (batchLine, error) {
 		}
 		return batchLine{}, fmt.Errorf("unknown Message Batches result type")
 	case ProviderOpenAI:
-		// https://developers.openai.com/api/docs/guides/batch (output and
-		// error file line format)
-		var line struct {
-			CustomID string `json:"custom_id"`
-			Response *struct {
-				StatusCode int             `json:"status_code"`
-				Body       json.RawMessage `json:"body"`
-			} `json:"response"`
-			Error json.RawMessage `json:"error"`
-		}
-		if json.Unmarshal(raw, &line) != nil || line.CustomID == "" {
-			return batchLine{}, fmt.Errorf("invalid batch output line")
-		}
-		if line.Response == nil || line.Response.StatusCode != 200 {
-			return batchLine{id: line.CustomID}, nil
-		}
-		if part != "output" {
-			return batchLine{}, fmt.Errorf("successful line in an error file")
-		}
-		counters, model, err := nativeBodyCounters(provider, line.Response.Body)
-		if err != nil {
-			return batchLine{}, err
-		}
-		return batchLine{id: line.CustomID, succeeded: true, counters: counters, model: model}, nil
+		return parseOpenAIBatchLine(part, raw)
 	}
 	return batchLine{}, fmt.Errorf("unsupported batch provider")
+}
+
+// A missing response only proves failure when the provider supplied an
+// error. Counting an indeterminate row as failed would release its hold.
+func parseOpenAIBatchLine(part string, raw []byte) (batchLine, error) {
+	var line struct {
+		CustomID string `json:"custom_id"`
+		Response *struct {
+			StatusCode int             `json:"status_code"`
+			Body       json.RawMessage `json:"body"`
+		} `json:"response"`
+		Error *struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(raw, &line) != nil || line.CustomID == "" {
+		return batchLine{}, fmt.Errorf("invalid batch output line")
+	}
+	if line.Response == nil {
+		if line.Error == nil || strings.TrimSpace(line.Error.Code) == "" {
+			return batchLine{}, fmt.Errorf("batch item lacks a response or error code")
+		}
+		return batchLine{id: line.CustomID}, nil
+	}
+	if line.Error != nil {
+		return batchLine{}, fmt.Errorf("batch item carries both a response and an error")
+	}
+	status := line.Response.StatusCode
+	if status >= 400 && status < 600 {
+		return batchLine{id: line.CustomID}, nil
+	}
+	if status != 200 || part != "output" {
+		return batchLine{}, fmt.Errorf("unexpected batch response status or part")
+	}
+	counters, model, err := nativeBodyCounters(ProviderOpenAI, line.Response.Body)
+	if err != nil {
+		return batchLine{}, err
+	}
+	return batchLine{id: line.CustomID, succeeded: true, counters: counters, model: model}, nil
+}
+
+// Twelve bytes per ID keeps the encoded evidence for 50,000 items under
+// the 1 MiB resource limit. A digest collision holds the batch open.
+const batchIDHashBytes = 12
+
+func (p BatchPart) fingerprints(batchID string) []byte {
+	if p.IDHashes != nil || len(p.IDs) == 0 {
+		return p.IDHashes
+	}
+	packed := make([]byte, 0, len(p.IDs)*batchIDHashBytes)
+	for _, id := range p.IDs {
+		sum := sha256.Sum256([]byte(batchID + "\x00" + id))
+		packed = append(packed, sum[:batchIDHashBytes]...)
+	}
+	return packed
+}
+
+func distinctBatchItems(record BatchRecord, required []string) bool {
+	seen := map[[batchIDHashBytes]byte]struct{}{}
+	for _, name := range required {
+		part, ok := record.Parts[name]
+		if !ok {
+			return false
+		}
+		hashes := part.fingerprints(record.BatchID)
+		if len(hashes)%batchIDHashBytes != 0 || int64(len(hashes)/batchIDHashBytes) != part.Lines {
+			// A pre-upgrade part has no evidence: wait for a fresh download.
+			return false
+		}
+		for len(hashes) > 0 {
+			key := [batchIDHashBytes]byte(hashes)
+			if _, dup := seen[key]; dup {
+				return false
+			}
+			seen[key] = struct{}{}
+			hashes = hashes[batchIDHashBytes:]
+		}
+	}
+	return true
 }
 
 // aggregateBatchLines sums per-counter usage over succeeded lines. A counter
@@ -474,7 +474,7 @@ func batchSettlement(record BatchRecord) (BatchSettlement, bool, error) {
 	default:
 		return BatchSettlement{}, false, fmt.Errorf("unsupported batch provider")
 	}
-	if record.Expected < 0 {
+	if record.CountMismatch || record.Expected < 0 || (len(required) > 1 && !distinctBatchItems(record, required)) {
 		return BatchSettlement{}, false, nil
 	}
 	settlement := BatchSettlement{Provider: record.Provider, BatchID: record.BatchID, AttemptID: record.AttemptID, Counters: map[string]int64{}}

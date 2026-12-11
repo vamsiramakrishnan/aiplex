@@ -421,23 +421,30 @@ func applyBatchObject(provider string, object map[string]json.RawMessage, record
 		if status != "ended" {
 			return
 		}
-		var counts map[string]int64
-		if json.Unmarshal(object["request_counts"], &counts) == nil {
-			var total int64
-			for _, key := range []string{"processing", "succeeded", "errored", "canceled", "expired"} {
-				total += counts[key]
-			}
-			switch {
-			case record.Expected < 0:
-				record.Expected = total
-			case record.Expected != total:
-				// The provider's counts disagree with the created request
-				// list: no completeness evidence, nothing may settle.
-				record.Expected = -1
-			}
+		if raw := object["request_counts"]; raw != nil {
+			record.CountMismatch = !anthropicCountsAgree(raw, record.Expected)
 		}
 		record.Ended = true
 	}
+}
+
+func anthropicCountsAgree(raw json.RawMessage, expected int64) bool {
+	var counts map[string]*int64
+	if json.Unmarshal(raw, &counts) != nil || counts == nil || expected < 0 {
+		return false
+	}
+	remaining := expected
+	for _, key := range []string{"processing", "succeeded", "errored", "canceled", "expired"} {
+		n, exists := counts[key]
+		if !exists {
+			continue
+		}
+		if n == nil || *n < 0 || *n > remaining || (key == "processing" && *n != 0) {
+			return false
+		}
+		remaining -= *n
+	}
+	return remaining == 0
 }
 
 // servePrediction binds a long-running prediction operation to its owner
@@ -609,6 +616,12 @@ func (x *extendedExchange) serveResults(_ string, batchID, part string) {
 	if parseErr == nil {
 		aggregate := aggregateBatchLines(lines)
 		settleErr = x.g.advanceBatch(x.r.Context(), x.owner, x.spec.provider, batchID, func(record *BatchRecord) {
+			if record.Settled {
+				return
+			}
+			if record.OutputFileID != "" && record.ErrorFileID != "" {
+				aggregate.IDHashes = aggregate.fingerprints(batchID)
+			}
 			if record.Parts == nil {
 				record.Parts = map[string]BatchPart{}
 			}
@@ -667,6 +680,10 @@ func (g *Gateway) advanceBatch(parent context.Context, owner Owner, provider, ba
 		}
 		if complete {
 			record.Settled, record.Usage = true, settlement.Counters
+			for name, part := range record.Parts {
+				part.IDHashes = nil
+				record.Parts[name] = part
+			}
 			if record.SettledAt.IsZero() {
 				record.SettledAt = g.batchNow()
 			}

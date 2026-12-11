@@ -282,7 +282,7 @@ func (e *Engine) ApplyReconciliation(ctx context.Context, tenant, id, digest str
 		}
 		return tx.Delete(terminalPendingKind, canonical.EventID)
 	}}
-	_, err = copy.Settle(ctx, plan.Settlement)
+	_, err = copy.settle(ctx, plan.Settlement, plan.OriginalEvidenceDigest)
 	if errors.Is(err, errAdministrationReplay) {
 		return receipt, nil
 	}

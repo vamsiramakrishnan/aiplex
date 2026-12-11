@@ -220,6 +220,10 @@ type usageRecord struct {
 // balance and permit updates. It prices against the original immutable plan.
 // Actual overruns are retained as consumption/debt and block future admissions.
 func (e *Engine) Settle(ctx context.Context, settlement Settlement) (Decision, error) {
+	return e.settle(ctx, settlement, "")
+}
+
+func (e *Engine) settle(ctx context.Context, settlement Settlement, reviewedEvidenceDigest string) (Decision, error) {
 	if err := e.validateSettlementInput(settlement); err != nil {
 		return Decision{}, err
 	}
@@ -230,7 +234,7 @@ func (e *Engine) Settle(ctx context.Context, settlement Settlement) (Decision, e
 	eventDigest, settlementDigest := settlementDigests(settlement)
 	var result Decision
 	err := e.store.Update(ctx, settlement.TenantID, func(tx Tx) error {
-		return settleTx(tx, settlement, eventDigest, settlementDigest, now, &result)
+		return settleTx(tx, settlement, eventDigest, settlementDigest, reviewedEvidenceDigest, now, &result)
 	})
 	if err != nil {
 		return Decision{}, err
@@ -254,7 +258,13 @@ func (e *Engine) validateSettlementInput(settlement Settlement) error {
 	return ValidateVector(settlement.Usage)
 }
 
-func settleTx(tx Tx, settlement Settlement, eventDigest, settlementDigest string, now time.Time, result *Decision) error {
+func settleTx(tx Tx, settlement Settlement, eventDigest, settlementDigest, reviewedEvidenceDigest string, now time.Time, result *Decision) error {
+	if err := tx.Prefetch([]Key{
+		{Kind: attemptKind, ID: settlement.AttemptID}, {Kind: usageKind, ID: settlement.EventID},
+		{Kind: terminalAttemptKind, ID: settlement.AttemptID}, {Kind: terminalEvidenceKind, ID: settlement.EventID},
+	}); err != nil {
+		return err
+	}
 	*result = Decision{}
 	var record attemptRecord
 	if err := tx.Get(attemptKind, settlement.AttemptID, &record); err != nil {
@@ -268,6 +278,9 @@ func settleTx(tx Tx, settlement Settlement, eventDigest, settlementDigest string
 	}
 	if record.ProviderResource != "" && record.ProviderResource != settlement.ProviderResourceID {
 		return fmt.Errorf("terminal usage does not identify the pinned provider resource: %w", ErrConflict)
+	}
+	if err := checkQueuedSettlement(tx, &record, settlement, eventDigest, reviewedEvidenceDigest); err != nil {
+		return err
 	}
 	done, err := checkSettlementIdempotency(tx, &record, settlement, eventDigest, settlementDigest, result)
 	if err != nil || done {
@@ -293,6 +306,7 @@ func settleTx(tx Tx, settlement Settlement, eventDigest, settlementDigest string
 	if overrun {
 		record.Decision.Reason = ReasonSettledOverrun
 	}
+	record.Unpriced = settlement.Unpriced
 	record.Actual, record.GrossActual, record.SettlementDigest, record.ProviderResource = actual, grossActual, settlementDigest, settlement.ProviderResourceID
 	if err := tx.Put(attemptKind, settlement.AttemptID, record); err != nil {
 		return err
@@ -308,6 +322,11 @@ func settleTx(tx Tx, settlement Settlement, eventDigest, settlementDigest string
 }
 
 func checkSettlementIdempotency(tx Tx, record *attemptRecord, settlement Settlement, eventDigest, settlementDigest string, result *Decision) (bool, error) {
+	// Older event digests omit pricing mode. Keep their identity stable and
+	// compare mode separately, even if both results would cost exactly zero.
+	if record.Decision.State == "settled" && record.Unpriced != settlement.Unpriced {
+		return false, ErrConflict
+	}
 	var event usageRecord
 	eventErr := tx.Get(usageKind, settlement.EventID, &event)
 	if eventErr == nil {

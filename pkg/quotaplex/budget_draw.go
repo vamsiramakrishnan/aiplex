@@ -405,7 +405,7 @@ func priceUsageGrossAndNet(usage Vector, prices []UnitPrice, meters map[string]M
 			return n, g, err
 		}
 	}
-	totals, err := sumUsageRationals(usage, prices, meters)
+	totals, err := priceUsageRats(usage, prices, meters)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -481,7 +481,7 @@ func divCeil128ToInt64(hi, lo, den uint64) (int64, bool) {
 	}
 	quot, rem := bits.Div64(hi, lo, den)
 	if rem > 0 {
-		if quot == math.MaxInt64 {
+		if quot >= math.MaxInt64 {
 			return 0, false
 		}
 		quot++
@@ -490,56 +490,6 @@ func divCeil128ToInt64(hi, lo, den uint64) (int64, bool) {
 		return 0, false
 	}
 	return int64(quot), true
-}
-
-func sumUsageRationals(usage Vector, prices []UnitPrice, meters map[string]Meter) (map[string]*big.Rat, error) {
-	if err := ValidateVector(usage); err != nil {
-		return nil, err
-	}
-	if err := ValidatePrices(meters, prices); err != nil {
-		return nil, err
-	}
-	for id := range usage {
-		meter, ok := meters[id]
-		if !ok || meter.Unit == "money" {
-			return nil, fmt.Errorf("raw usage contains unknown or monetary meter %q", id)
-		}
-	}
-	totals := make(map[string]*big.Rat, 1)
-	covered := make(map[[2]string]bool, len(prices))
-	for _, price := range prices {
-		if totals[price.MoneyMeterID] == nil {
-			totals[price.MoneyMeterID] = new(big.Rat)
-		}
-		covered[[2]string{price.MeterID, price.MoneyMeterID}] = true
-		quantity := usage[price.MeterID]
-		numerator := new(big.Int).Mul(big.NewInt(quantity), big.NewInt(price.Numerator))
-		term := new(big.Rat).SetFrac(numerator, big.NewInt(price.Denominator))
-		totals[price.MoneyMeterID].Add(totals[price.MoneyMeterID], term)
-	}
-	for id, quantity := range usage {
-		if quantity == 0 || !meters[id].Billable {
-			continue
-		}
-		for moneyID := range totals {
-			if !covered[[2]string{id, moneyID}] {
-				return nil, fmt.Errorf("meter %s into %s: %w", id, moneyID, ErrUnknownPrice)
-			}
-		}
-	}
-	return totals, nil
-}
-
-func ceilRatToInt64(moneyID string, total *big.Rat) (int64, error) {
-	whole, remainder := new(big.Int), new(big.Int)
-	whole.QuoRem(total.Num(), total.Denom(), remainder)
-	if remainder.Sign() > 0 {
-		whole.Add(whole, big.NewInt(1))
-	}
-	if !whole.IsInt64() || whole.Sign() < 0 {
-		return 0, fmt.Errorf("money meter %s: %w", moneyID, ErrQuantityOverflow)
-	}
-	return whole.Int64(), nil
 }
 
 // resolveDraws turns the demand's budget draws into budget limits.
