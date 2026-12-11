@@ -11,6 +11,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - Routing preserves explicit empty retry and fallback lists. A breaker opening during a retry cannot authorize a disallowed fallback, and a stateful request cannot select an owner excluded by the price policy.
 - QuotaPlex checks queued settlement evidence on replay, isolates discount snapshots, rejects overflowing charges and reports the longest wait across applicable rate limits.
 - Batch settlement requires distinct results across output and error files, with explicit failure evidence. Provider accounting checks conflicting cache counters, duration precision and arithmetic overflow.
+  For an unsettled OpenAI batch with both an output file and an error file recorded before this upgrade, retrieve both files again so AIPlex can verify that no item occurs twice.
 
 ### Testing and releases
 

@@ -265,7 +265,38 @@ func nativeBodyCounters(provider string, body json.RawMessage) (map[string]int64
 			counters["input_tokens"] = input + counters["cached_tokens"] + counters["cache_write_tokens"]
 		}
 	}
+	if !batchTokenCompositionAgrees(provider, counters) {
+		return nil, "", fmt.Errorf("conflicting batch item usage")
+	}
 	return counters, model, nil
+}
+
+// Reject contradictions before aggregation. Surplus usage on one line must
+// never compensate for a deficit on another. Missing counters stay unknown.
+func batchTokenCompositionAgrees(provider string, c map[string]int64) bool {
+	input, hasInput := c["input_tokens"]
+	output, hasOutput := c["output_tokens"]
+	total, hasTotal := c["total_tokens"]
+	if hasInput && (c["cached_tokens"] > input || c["cache_write_tokens"] > input-c["cached_tokens"]) {
+		return false
+	}
+	if provider != ProviderGeminiDeveloper && hasOutput && c["thought_tokens"] > output {
+		return false
+	}
+	if !hasTotal || !hasInput || !hasOutput {
+		return true
+	}
+	// Every component has already passed nonNegativeCounter. Subtract
+	// from the remaining total so no sum can wrap to a plausible count.
+	if input > total || output > total-input {
+		return false
+	}
+	remaining := total - input - output
+	if provider == ProviderGeminiDeveloper {
+		// geminiProto3Defaults inferred omitted thoughts when possible.
+		return c["thought_tokens"] <= remaining && c["tool_use_tokens"] == remaining-c["thought_tokens"]
+	}
+	return remaining == 0
 }
 
 // parseBatchLines parses a complete JSONL results body. Any malformed line,
@@ -449,7 +480,7 @@ func aggregateBatchLines(lines []batchLine) BatchPart {
 // batchSettlement decides whether a record is complete and, if so, returns
 // what it settles. It never treats a missing part or count as zero.
 func batchSettlement(record BatchRecord) (BatchSettlement, bool, error) {
-	if record.Settled {
+	if record.Settled || record.CountMismatch || (record.CrossCheckMismatch && record.CrossCheck == nil) {
 		return BatchSettlement{}, false, nil
 	}
 	var required []string
@@ -474,7 +505,7 @@ func batchSettlement(record BatchRecord) (BatchSettlement, bool, error) {
 	default:
 		return BatchSettlement{}, false, fmt.Errorf("unsupported batch provider")
 	}
-	if record.CountMismatch || record.Expected < 0 || (len(required) > 1 && !distinctBatchItems(record, required)) {
+	if record.Expected < 0 || (len(required) > 1 && !distinctBatchItems(record, required)) {
 		return BatchSettlement{}, false, nil
 	}
 	settlement := BatchSettlement{Provider: record.Provider, BatchID: record.BatchID, AttemptID: record.AttemptID, Counters: map[string]int64{}}

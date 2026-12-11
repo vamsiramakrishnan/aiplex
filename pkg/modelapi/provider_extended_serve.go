@@ -395,21 +395,10 @@ func applyBatchObject(provider string, object map[string]json.RawMessage, record
 		record.Status = status
 		switch status {
 		case "completed", "expired", "cancelled", "failed":
-			var counts struct {
-				Total *int64 `json:"total"`
+			if record.Settled {
+				return
 			}
-			if json.Unmarshal(object["request_counts"], &counts) == nil && counts.Total != nil && *counts.Total >= 0 {
-				record.Expected = *counts.Total
-			}
-			for key, target := range map[string]*string{"output_file_id": &record.OutputFileID, "error_file_id": &record.ErrorFileID} {
-				var value string
-				if raw := object[key]; raw != nil && json.Unmarshal(raw, &value) == nil && validSegment(value) {
-					*target = value
-				}
-			}
-			if raw := object["usage"]; raw != nil && !bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
-				record.CrossCheck = openAIBatchObjectUsage(raw)
-			}
+			updateOpenAIBatchEvidence(object, record)
 			record.Ended = true
 		}
 	case ProviderGeminiDeveloper:
@@ -425,6 +414,28 @@ func applyBatchObject(provider string, object map[string]json.RawMessage, record
 			record.CountMismatch = !anthropicCountsAgree(raw, record.Expected)
 		}
 		record.Ended = true
+	}
+}
+
+func updateOpenAIBatchEvidence(object map[string]json.RawMessage, record *BatchRecord) {
+	var counts struct {
+		Total *int64 `json:"total"`
+	}
+	record.Expected = -1
+	if json.Unmarshal(object["request_counts"], &counts) == nil && counts.Total != nil && *counts.Total >= 0 {
+		record.Expected = *counts.Total
+	}
+	for part, target := range map[string]*string{"output": &record.OutputFileID, "error": &record.ErrorFileID} {
+		var value string
+		if raw := object[part+"_file_id"]; raw != nil && json.Unmarshal(raw, &value) == nil && validSegment(value) && *target != value {
+			delete(record.Parts, part)
+			*target = value
+		}
+	}
+	if raw := object["usage"]; raw != nil && !bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		record.CrossCheck = openAIBatchObjectUsage(raw)
+		// Invalid usage cannot be treated as an absent cross-check.
+		record.CrossCheckMismatch = record.CrossCheck == nil
 	}
 }
 
@@ -619,8 +630,14 @@ func (x *extendedExchange) serveResults(_ string, batchID, part string) {
 			if record.Settled {
 				return
 			}
-			if record.OutputFileID != "" && record.ErrorFileID != "" {
-				aggregate.IDHashes = aggregate.fingerprints(batchID)
+			if record.Provider == ProviderOpenAI {
+				// Old file aliases can outlive a corrected batch status.
+				if (part == "output" && x.metadata.Resource.ID != record.OutputFileID) || (part == "error" && x.metadata.Resource.ID != record.ErrorFileID) {
+					return
+				}
+				if record.OutputFileID != "" && record.ErrorFileID != "" {
+					aggregate.IDHashes = aggregate.fingerprints(batchID)
+				}
 			}
 			if record.Parts == nil {
 				record.Parts = map[string]BatchPart{}
@@ -667,8 +684,9 @@ func (g *Gateway) advanceBatch(parent context.Context, owner Owner, provider, ba
 		if err != nil {
 			return err
 		}
-		if complete && record.CrossCheck != nil && !crossCheckAgrees(record.CrossCheck, settlement.Counters) {
-			record.CrossCheckMismatch, complete = true, false
+		if complete && record.CrossCheck != nil {
+			record.CrossCheckMismatch = !crossCheckAgrees(record.CrossCheck, settlement.Counters)
+			complete = !record.CrossCheckMismatch
 		}
 		if complete && g.options.BatchSettler != nil {
 			if err := g.options.BatchSettler.SettleBatch(ctx, owner, settlement); err != nil {

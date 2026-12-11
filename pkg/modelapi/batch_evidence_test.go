@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"testing"
 )
 
@@ -62,6 +63,13 @@ func TestOpenAIBatchDistinctEvidenceAcrossDownloads(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				if saved.Settled {
+					for _, p := range saved.Parts {
+						if len(p.IDHashes) != 0 {
+							t.Fatal("settled record retained item fingerprints")
+						}
+					}
+				}
 				raw, err := json.Marshal(saved)
 				if err != nil || bytes.Contains(raw, []byte("request-")) {
 					t.Fatalf("raw custom_id persisted: %v", err)
@@ -98,6 +106,9 @@ func TestBatchRejectsConflictingUsage(t *testing.T) {
 		{ProviderOpenAI, `{"usage":{"output_tokens_details":{"reasoning_tokens":1,"thinking_tokens":2}}}`},
 		{ProviderOpenAI, `{"usage":{"input_tokens_details":{"cache_write_tokens":5,"cache_write_tokens_details":{"ttl_30m_tokens":4}}}}`},
 		{ProviderOpenAI, `{"usage":{"input_tokens":7},"usageMetadata":{"input_tokens":2}}`},
+		{ProviderOpenAI, `{"usage":{"input_tokens":7,"output_tokens":2,"total_tokens":8}}`},
+		{ProviderOpenAI, `{"usage":{"input_tokens":7,"input_tokens_details":{"cached_tokens":6,"cache_write_tokens":2}}}`},
+		{ProviderGeminiDeveloper, `{"usageMetadata":{"promptTokenCount":4,"candidatesTokenCount":2,"thoughtsTokenCount":3,"totalTokenCount":6}}`},
 	} {
 		if c, _, err := nativeBodyCounters(tc.provider, []byte(tc.body)); err == nil {
 			t.Errorf("accepted conflicting usage %s: %v", tc.body, c)
@@ -117,12 +128,12 @@ func FuzzBatchUsageParity(f *testing.F) {
 		if (err == nil) != valid {
 			t.Fatalf("batch %s: valid=%v counters=%v err=%v", body, valid, c, err)
 		}
+		sync, err := (&Gateway{}).inspectJSON(context.Background(), Owner{}, Operation{ID: "anthropic.messages"}, body, true, true)
+		if (err == nil && sync.usage != nil) != valid {
+			t.Fatalf("synchronous usage: valid=%v, error=%v", valid, err)
+		}
 		if !valid {
 			return
-		}
-		sync, err := (&Gateway{}).inspectJSON(context.Background(), Owner{}, Operation{ID: "anthropic.messages"}, body, true, true)
-		if err != nil || sync.usage == nil {
-			t.Fatalf("synchronous usage: %v", err)
 		}
 		if n, ok := c["cache_write_tokens"]; !ok || n != scalar || n != sync.usage.Counters["cache_write_tokens"] || c["input_tokens"] != scalar+5 || c["uncached_input_tokens"] != 3 {
 			t.Fatalf("wrong normalized counters: %v", c)
@@ -153,5 +164,54 @@ func TestGeminiBatchRequiresFailureEvidence(t *testing.T) {
 		if _, ok, err := batchSettlement(rec); err != nil || ok {
 			t.Errorf("accepted invalid failure %s: %+v (%v)", raw, rec, err)
 		}
+	}
+}
+
+func TestOpenAIBatchEvidenceMigrationAndReplacement(t *testing.T) {
+	output := aggregateBatchLines([]batchLine{{id: "a", succeeded: true}})
+	failure := aggregateBatchLines([]batchLine{{id: "b"}})
+	rec := BatchRecord{Provider: ProviderOpenAI, BatchID: "b", Ended: true, OutputFileID: "out", ErrorFileID: "err", Expected: 2, Parts: map[string]BatchPart{"output": output, "error": failure}}
+	// Simulate an already stored v0.6.1 part with no ID fingerprints.
+	output.IDs = nil
+	rec.Parts["output"] = output
+	check := func(complete bool) {
+		t.Helper()
+		if _, ok, err := batchSettlement(rec); err != nil || ok != complete {
+			t.Fatalf("complete=%v, want %v, err=%v", ok, complete, err)
+		}
+	}
+	check(false)
+	output.IDHashes = []byte("bad")
+	rec.Parts["output"] = output
+	check(false)
+	rec.Parts["output"] = aggregateBatchLines([]batchLine{{id: "a", succeeded: true}})
+	check(true)
+	status := map[string]json.RawMessage{"status": []byte(`"completed"`), "output_file_id": []byte(`"new-output"`), "request_counts": []byte(`{"total":2}`)}
+	applyBatchObject(ProviderOpenAI, status, &rec)
+	check(false)
+	rec.Parts["output"] = aggregateBatchLines([]batchLine{{id: "a", succeeded: true}})
+	status["usage"] = []byte(`{"input_tokens":-1}`)
+	applyBatchObject(ProviderOpenAI, status, &rec)
+	check(false)
+	status["usage"] = []byte(`{"input_tokens":0}`)
+	applyBatchObject(ProviderOpenAI, status, &rec)
+	check(true)
+}
+
+func TestNestedUsageDoesNotOverwriteEnvelope(t *testing.T) {
+	body := []byte(`{"usage":{"input_tokens":34},"response":{"usage":{"input_tokens":1}}}`)
+	if _, err := (&Gateway{}).inspectJSON(context.Background(), Owner{}, Operation{ID: "openai.v1.responses"}, body, true, true); err == nil {
+		t.Fatal("contradictory envelope and nested usage accepted")
+	}
+}
+
+func TestBatchCompositionCannotWrapToZero(t *testing.T) {
+	counters := map[string]int64{"input_tokens": math.MaxInt64, "output_tokens": math.MaxInt64, "thought_tokens": 1, "tool_use_tokens": 1, "total_tokens": 0}
+	if batchTokenCompositionAgrees(ProviderGeminiDeveloper, counters) {
+		t.Fatal("oversized token components reconciled to zero")
+	}
+	counters = map[string]int64{"input_tokens": 0, "cached_tokens": math.MaxInt64, "cache_write_tokens": math.MaxInt64}
+	if batchTokenCompositionAgrees(ProviderOpenAI, counters) {
+		t.Fatal("oversized cache components reconciled to zero")
 	}
 }

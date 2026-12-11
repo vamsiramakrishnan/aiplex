@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"strings"
 
@@ -94,6 +95,8 @@ func (g *Gateway) inspectJSON(ctx context.Context, owner Owner, op Operation, da
 	object := root
 	for _, key := range []string{"interaction", "response", "message"} {
 		if raw := root[key]; raw != nil {
+			// Keep envelope usage intact for the conflict check below.
+			object = maps.Clone(object)
 			if err := json.Unmarshal(raw, &object); err != nil || object == nil {
 				return result, fmt.Errorf("invalid native response object")
 			}
