@@ -363,7 +363,7 @@ await section('isolated-session', async () => {
   const { page } = s
   const id = 'e2e-isolated-session'
   const path = '/api/v1/mcp/connections/' + id
-  // Check configuration only. The local upstream is stateless and must never be contacted.
+  // Saving must never contact the upstream. Discovery is a separate, explicit action.
   let invoked = false
   page.on('request', r => { if (r.url() === base + path + '/invoke') invoked = true })
   await page.goto(base + '/mcplex')
@@ -387,9 +387,17 @@ await section('isolated-session', async () => {
   if (saved.ok()) {
     const record = (await api('admin', 'GET', path)).json
     report.ok('the server retained the exact tool and mode', record.spec?.execution?.mode === 'isolated-session' && record.spec.execution.allowed_tools?.join() === 'payments_get_payment')
-    await page.getByText(/Connect an Anvil/).click({ timeout: 5000 })
+    await page.getByText(/Connect an Anvil/).press('Enter', { timeout: 5000 })
     report.ok('SDK instructions show the gateway URL variable', await page.getByText('ANVIL_GATEWAY_URL').isVisible())
     report.ok('listing is opt-in', !invoked && await page.getByRole('button', { name: 'List tools', exact: true }).isEnabled())
+    await page.getByLabel('Access point ID', { exact: true }).fill('local')
+    await page.getByRole('button', { name: 'Copy Anvil discovery command' }).press('Enter')
+    const command = await page.evaluate(() => navigator.clipboard.readText())
+    report.ok('copies the exact check for the caller', command === `aiplex mcp anvil ${id} --check local --tools=payments_get_payment`)
+    // The seeded access point does not expose this new connection.
+    await page.getByRole('button', { name: 'Check as me' }).press('Enter')
+    await page.getByText(/Could not verify discovery/).waitFor({ timeout: 5000 })
+    report.ok('a saved connection is not a verified route', await page.getByText(/payments_get_payment is missing/).isVisible())
     const issues = await a11yScan(page)
     report.ok('SDK handoff fits a narrow dark screen', issues.length === 0, JSON.stringify(issues).slice(0, 300))
     const gone = await api('admin', 'DELETE', path, undefined, { 'If-Match': `"${record.revision}"` })

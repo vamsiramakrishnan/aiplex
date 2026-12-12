@@ -102,7 +102,7 @@ aiplex dev stop
 
 ## Project status
 
-AIPlex is pre-1.0. The default checks use local providers, test databases and emulators. Before deploying to a cloud account or pushing an MDM change, check the [qualification record](docs/project-status.md) for that integration.
+AIPlex 1.x preserves the [published control-plane contract](docs/compatibility.md). See the [upgrade and rollback guide](docs/compatibility.md#upgrade-from-090) before changing a deployment. The default checks use local providers, test databases and emulators. Before deploying to a cloud account or pushing an MDM change, check the [qualification record](docs/project-status.md) for that integration.
 
 ## Related projects
 

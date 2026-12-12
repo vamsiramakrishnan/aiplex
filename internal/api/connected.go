@@ -111,6 +111,7 @@ type ConnectedHandler struct {
 	observedBreakers    *routing.Breakers
 	toolCredentialsMu   sync.Mutex
 	toolAnnotationClock func() time.Time
+	toolDiscoveries     sync.Map // toolDiscoveryKey -> *toolDiscovery; in-flight only
 	policyCacheMu       sync.RWMutex
 	policyCache         map[string]compiledPolicySnapshot
 	// Tags resolves record tags (access point labels and the allowlisted

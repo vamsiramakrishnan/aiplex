@@ -190,6 +190,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
@@ -206,6 +208,10 @@ jobs:
         run: |
           go run ./tools/controlplanecontract --check
           go test ./tools/controlplanecontract
+      - name: Check v1 compatibility and run both CLI and API upgrade orders
+        run: |
+          go test -tags=v1compat -count=1 ./tools/v1compat
+          bash tools/qualification/version-skew.sh
       - name: Verify TypeScript contract and SDK
         run: |
           npm --prefix sdk/typescript ci
@@ -601,9 +607,11 @@ jobs:
   helm:
     name: Helm and Kubernetes
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
 
       - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4
         with:
@@ -627,8 +635,30 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      - name: Start the packaged server in a disposable kind cluster
+      - name: Verify admin handover and revocation across API restarts
+        run: go test -tags=qualification -count=1 -v ./tools/qualification/bootstrap
+      - name: Upgrade and roll back the two-replica API on PostgreSQL in kind
         run: bash tools/qualification/kind-api.sh
+
+  istio:
+    name: Istio and shared Gateway
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4
+        with:
+          version: v3.17.0
+      - name: Check HTTPS routing, path denial and workload identity in kind
+        run: |
+          python3 -m venv "$RUNNER_TEMP/chart"
+          "$RUNNER_TEMP/chart/bin/pip" install PyYAML==6.0.3
+          export PATH="$RUNNER_TEMP/chart/bin:$PATH"
+          bash tools/qualification/istio/check.sh
 
   authz:
     name: Rust authorization

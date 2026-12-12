@@ -1,12 +1,12 @@
-# Project status: what is implemented, and what is not
+# Project status and qualification
 
-AIPlex is **pre-1.0**. Interfaces, flags and output formats can change between releases. This page is the inventory behind the short status summary in the [README](../README.md): what exists, where each part stops, and what has and has not been run against live services.
+The [v1 compatibility policy](compatibility.md) defines the supported control-plane surface and upgrade checks. This inventory distinguishes local checks, disposable clusters and tests against external services.
 
 For the meaning of the module names used below (LLMPlex, MCPlex and so on), see [naming and glossary](naming.md).
 
 ## Kubernetes and Anvil
 
-- The [portable Kubernetes chart](kubernetes.md) runs the API in one namespace with external identity and shared storage. An existing Gateway, Istio policy, HPA and projected Anvil identity are optional. Live mesh, workload issuer and managed database failover qualification remain deployment-specific.
+- The [portable Kubernetes chart](kubernetes.md) runs the API in one namespace with external identity and shared storage. CI checks a Helm upgrade and rollback on PostgreSQL, operator handover, and HTTPS ingress using Gateway API and Istio. Production load, issuer reachability and managed database failover require deployment-specific tests.
 - The [Anvil importer](anvil-mcp.md) selects read tools from the generated SDK manifest. Two local payments dry runs exercised the generated Python and TypeScript SDKs, AIPlex authorisation and quota, and the real Anvil server with one bundle. Production OIDC and payment execution were outside this test.
 
 ## Verify a change before deployment

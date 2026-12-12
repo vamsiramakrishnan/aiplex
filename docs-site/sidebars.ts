@@ -246,6 +246,7 @@ const sidebars: SidebarsConfig = {
         'reference/brand',
       ],
     },
+    L('compatibility', 'Compatibility and upgrades'),
     L('project-status', 'Project status'),
     'contributing',
   ],

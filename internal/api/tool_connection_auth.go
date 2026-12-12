@@ -24,12 +24,9 @@ import (
 // itself received from the connection's configured origin, never from a
 // caller. The record is tenant-scoped, keyed by connection ID and bound to the
 // connection revision, so any replica can read it and any configuration
-// change invalidates it. tools/call never fetches tools/list itself: a
-// read_only call whose readOnlyHint is unknown, stale (older than
-// toolAnnotationTTL) or from another revision is denied before quota and
-// credentials, and the caller is told to list tools through the gateway. Each
-// tools/call therefore stays an independent stateless request; the record is
-// authorization data, not an MCP session.
+// change invalidates it. A read_only call requires a fresh explicit true.
+// Isolated sessions can renew an expired positive via governed discovery.
+// First use of each revision still requires an explicit tools/list.
 const toolAnnotationsKind = "tool-annotations"
 
 // toolAnnotationTTL bounds how long an observed readOnlyHint authorizes calls
@@ -238,9 +235,13 @@ func (h *ConnectedHandler) governToolExecution(r *http.Request, tenant string, r
 			return denial("scope", "caller lacks the mcp:tools:"+request.Name+" grant")
 		}
 		if policy.ReadOnly {
-			readOnly, known := h.readOnlyHint(ctx, tenant, record, request.Name)
+			readOnly, known, expired := h.readOnlyHintState(ctx, tenant, record, request.Name)
 			if !known {
-				return denial("read_only_unknown", "connection is read_only and the readOnlyHint annotation of tool "+request.Name+" is unknown; list tools through this gateway, then retry")
+				err := denial("read_only_unknown", "connection is read_only and the readOnlyHint annotation of tool "+request.Name+" is unknown; list tools through this gateway, then retry")
+				if expired && c.Mode == toolexec.IsolatedSession {
+					return expiredReadOnlyHint{err}
+				}
+				return err
 			}
 			if !readOnly {
 				return denial("not_read_only", "connection is read_only and tool "+request.Name+" is not annotated readOnlyHint=true")
@@ -277,7 +278,11 @@ func (h *ConnectedHandler) governToolExecution(r *http.Request, tenant string, r
 			return visible(listScopes, tool)
 		},
 		Observe: func(ctx context.Context, _ contracts.RequestContext, tools []toolexec.ListedTool) {
-			h.observeAnnotations(ctx, tenant, record, allowed, tools)
+			if policy.ReadOnly && connection.Execution.Mode == toolexec.IsolatedSession {
+				h.mergeAnnotations(ctx, tenant, record, allowed, tools, true, "")
+			} else {
+				h.observeAnnotations(ctx, tenant, record, allowed, tools)
+			}
 		},
 	}
 	if connection.Execution.CredentialMode != toolexec.ConnectionAuth {
@@ -361,33 +366,53 @@ func (a toolAnnotations) fresh(name string, now time.Time) bool {
 	return ok && now.Sub(at) <= toolAnnotationTTL && !at.After(now.Add(time.Minute))
 }
 
+func (a toolAnnotations) expiredPositive(name string, now time.Time) bool {
+	at, seen := a.observedAt(name)
+	return seen && !at.IsZero() && now.Sub(at) > toolAnnotationTTL && a.ReadOnly[name]
+}
+
 func (h *ConnectedHandler) readOnlyHint(ctx context.Context, tenant string, record resources.Record, name string) (bool, bool) {
+	value, known, _ := h.readOnlyHintState(ctx, tenant, record, name)
+	return value, known
+}
+
+func (h *ConnectedHandler) readOnlyHintState(ctx context.Context, tenant string, record resources.Record, name string) (value, known, expiredPositive bool) {
 	saved, err := h.Store.Get(ctx, tenant, toolAnnotationsKind, record.ID)
-	if err != nil {
-		return false, false
-	}
 	var annotations toolAnnotations
-	if json.Unmarshal(saved.Spec, &annotations) != nil || annotations.ConnectionID != record.ID || annotations.Revision != record.Revision || !annotations.fresh(name, h.annotationNow()) {
-		return false, false
+	if err != nil || json.Unmarshal(saved.Spec, &annotations) != nil || annotations.ConnectionID != record.ID || annotations.Revision != record.Revision {
+		return false, false, false
 	}
-	value, ok := annotations.ReadOnly[name]
-	return value, ok
+	now := h.annotationNow()
+	if !annotations.fresh(name, now) {
+		return false, false, annotations.expiredPositive(name, now)
+	}
+	value, known = annotations.ReadOnly[name]
+	return value, known, false
 }
 
 // observeAnnotations merges explicit readOnlyHint values for configured tools.
 // Writes are best effort: a lost write leaves the hint unknown (fail closed).
 func (h *ConnectedHandler) observeAnnotations(ctx context.Context, tenant string, record resources.Record, allowed map[string]bool, tools []toolexec.ListedTool) {
+	h.mergeAnnotations(ctx, tenant, record, allowed, tools, false, "")
+}
+
+func (h *ConnectedHandler) mergeAnnotations(ctx context.Context, tenant string, record resources.Record, allowed map[string]bool, tools []toolexec.ListedTool, retainExpired bool, renew string) bool {
 	now := h.annotationNow().UTC()
 	next := toolAnnotations{ConnectionID: record.ID, Revision: record.Revision, ObservedAt: now, ObservedBy: map[string]time.Time{}, ReadOnly: map[string]bool{}, Destructive: map[string]bool{}, Idempotent: map[string]bool{}, OpenWorld: map[string]bool{}}
+	eligible := renew == ""
 	expected := uint64(0)
 	if saved, err := h.Store.Get(ctx, tenant, toolAnnotationsKind, record.ID); err == nil {
 		expected = saved.Revision
 		var previous toolAnnotations
 		if json.Unmarshal(saved.Spec, &previous) == nil && previous.ConnectionID == record.ID && previous.Revision == record.Revision {
-			// Other tools keep the time they were actually observed; expired
-			// ones are dropped rather than refreshed by this listing.
+			// Bind renewal to the exact version we will compare-and-swap.
+			// A late reply must never undo an intervening revocation.
+			eligible = eligible || previous.expiredPositive(renew, now)
+			// Preserve the original observation time. For isolated read-only
+			// connections retain expired positives solely as eligibility for
+			// renewal when a different tool is refreshed first.
 			for name := range previous.names() {
-				if at, ok := previous.observedAt(name); ok && previous.fresh(name, now) {
+				if at, ok := previous.observedAt(name); ok && (previous.fresh(name, now) || (retainExpired && previous.expiredPositive(name, now))) {
 					next.ObservedBy[name] = at
 					for i, m := range previous.hintMaps() {
 						if value, had := (*m)[name]; had {
@@ -398,7 +423,10 @@ func (h *ConnectedHandler) observeAnnotations(ctx context.Context, tenant string
 			}
 		}
 	} else if !errors.Is(err, resources.ErrNotFound) {
-		return
+		return false
+	}
+	if !eligible {
+		return false
 	}
 	changed := false
 	for _, tool := range tools {
@@ -431,11 +459,12 @@ func (h *ConnectedHandler) observeAnnotations(ctx context.Context, tenant string
 		changed = true
 	}
 	if !changed && expected != 0 {
-		return
+		return false
 	}
 	payload, _ := json.Marshal(next)
 	_, err := h.Store.Put(ctx, resources.Record{TenantID: tenant, Kind: toolAnnotationsKind, ID: record.ID, Spec: payload}, expected)
 	bestEffortStoreWrite(ctx, "put_tool_annotations", err)
+	return err == nil
 }
 
 // ToolAuthTypes describes every auth type and the tools policy for forms.

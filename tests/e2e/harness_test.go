@@ -52,7 +52,7 @@ func TestMain(m *testing.M) {
 	repoDir = filepath.Clean(filepath.Join(filepath.Dir(file), "..", ".."))
 	apiBin = filepath.Join(dir, "aiplex-api")
 	cliBin = filepath.Join(dir, "aiplex")
-	build := func(out, pkg string, race bool) error {
+	build := func(out, pkg string, race bool, source string) error {
 		args := []string{"build", "-o", out}
 		if race {
 			args = append(args, "-race")
@@ -60,6 +60,14 @@ func TestMain(m *testing.M) {
 		args = append(args, pkg)
 		cmd := exec.Command("go", args...)
 		cmd.Dir = repoDir
+		// Only the explicit version-skew check selects a second checkout.
+		// Keep the harness, assertions and provider fixtures at HEAD.
+		if source != "" {
+			if !filepath.IsAbs(source) {
+				return fmt.Errorf("expected an absolute E2E source directory")
+			}
+			cmd.Dir = source
+		}
 		cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
 		return cmd.Run()
 	}
@@ -72,11 +80,11 @@ func TestMain(m *testing.M) {
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		apiErr = build(apiBin, "./cmd/aiplex-api", race)
+		apiErr = build(apiBin, "./cmd/aiplex-api", race, os.Getenv("E2E_API_SOURCE"))
 	}()
 	go func() {
 		defer wg.Done()
-		cliErr = build(cliBin, "./cmd/aiplex-cli", false)
+		cliErr = build(cliBin, "./cmd/aiplex-cli", false, os.Getenv("E2E_CLI_SOURCE"))
 	}()
 	wg.Wait()
 	if apiErr != nil {

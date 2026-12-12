@@ -1,0 +1,62 @@
+# Compatibility and upgrades
+
+AIPlex 1.0 establishes a compatibility policy for teams that upgrade servers and clients separately. Start with the [control-plane contract](control-plane-contract.md). The v1.0 baseline covers 183 operations on 142 paths and 218 named schemas. The [OpenAPI document](https://github.com/vamsiramakrishnan/aiplex/blob/v1.0.0/schemas/control-plane/openapi.json) identifies each covered method and operation.
+
+## What stays compatible in 1.x
+
+| Surface | Commitment | How to integrate |
+| --- | --- | --- |
+| Published control-plane operations | Preserve paths, methods, operation IDs, required inputs, response fields, revision preconditions and documented wire types. Optional fields, new endpoints and new response metadata can appear. | Decode by field name. Ignore unknown response fields. Send the expected revision on conditional writes and re-read on conflict. |
+| Authentication and policy | Require a verified caller on protected routes and preserve tenant isolation. Permissions, quota and provider availability are evaluated at request time. | Treat a denial as a decision. A successful simulation, list or prior call cannot authorise a later call. |
+| Access points | Preserve the documented team URLs and protocol names. Preserve per-call enforcement on managed routes. | Use `aiplex connect` or the [Anvil setup check](anvil-mcp.md). Keep provider credentials on the server. |
+| CLI automation | Preserve the documented command paths and flags for identity, connection setup, access-point simulation, budgets and usage. | Use `-o json` for data. Avoid parsing terminal text, logs or Console markup. |
+
+A patch may correct behaviour that allowed an unauthorised request, accepted invalid input or reported the wrong amount. Review security and upgrade notes even when the wire shape stays the same. Incompatible changes to covered interfaces require a new major version or a parallel interface that leaves v1 available. Deprecations belong in the changelog with a replacement and a migration example.
+
+The compatibility boundary excludes internal Go packages, database tables, generated source layout, experimental flags, management routes absent from the published contract and provider-specific behaviour. Follow each SDK's package version for source compatibility. Anvil remains independently versioned. In 1.0 the importer targets one bundle per endpoint and selected read operations.
+
+## Upgrade from 0.9.0
+
+1. Record the running version, namespace, chart profile and current Helm revision. Save the exact previous chart and your deployment values securely. Back up the database and verify restore in a separate environment. A Helm rollback does not undo SQL changes, external writes or role bindings.
+2. Keep the same profile. Use the [portable package](kubernetes.md) for an existing portable release. Keep a full-chart deployment on the full chart. Check ownership and namespace changes before applying either one.
+3. Deploy the API first. For the portable example, verify the 1.0.0 archive as shown in the install guide. Supply the complete reviewed values including the existing identity, PostgreSQL Secret reference, gateway and workload settings.
+
+```bash
+helm history aiplex -n aiplex-system
+helm upgrade aiplex ./aiplex-1.0.0.tgz -n aiplex-system \
+  --reset-values --values team.yaml --atomic --wait --timeout 5m
+kubectl -n aiplex-system rollout status deployment/aiplex-api
+```
+
+4. Before updating clients, run `aiplex whoami --server -o json` in the private operator context. Check the expected tenant and role. Confirm an ordinary caller cannot administer the deployment. Verify the shared listener serves an access point and excludes the management API.
+5. Check a known model route using `aiplex access-points simulate TEAM --model MODEL --expect eligible`. Use `aiplex mcp anvil payments --check finance --tools payments_get_payment` for the example Anvil connection. Neither command invokes a model or a business operation. For metering, make one approved test request and verify its exact request ID in `aiplex usage records --request-id ID`.
+6. Roll out the CLI and SDKs in stages. Stop if tenant, caller, grant, request count or billing attribution changes unexpectedly.
+
+For rollback, inspect `helm history` again. Set `PREVIOUS_REVISION` to the recorded working revision. Confirm its data compatibility and operator group first. An old bootstrap setting can restore a retired grant.
+
+```bash
+helm rollback aiplex "${PREVIOUS_REVISION:?choose the recorded revision}" \
+  -n aiplex-system --wait --timeout 5m
+```
+
+Repeat the identity, route and ledger checks. If data restoration is necessary, stop writes and follow the database recovery procedure. Reconcile quota and in-flight operations before resuming traffic. Never replay a tool call to repair missing evidence.
+
+## Reproduce the release checks
+
+Use a full checkout containing the [v0.9.0 commit](https://github.com/vamsiramakrishnan/aiplex/commit/8bda9049e5dbf530cbaa654378b303397f46d8fb). The compatibility test verifies the SHA-256 of that OpenAPI artifact before comparing contracts. The mixed-version suite builds both generations from source. It tests sign-in and client setup, Anvil discovery, denial without fallback, and a shared budget across a model, tool and agent.
+
+```bash
+go test -tags=v1compat -count=1 ./tools/v1compat
+bash tools/qualification/version-skew.sh
+make resilience
+```
+
+For the following checks use Go, Helm 3, Python with PyYAML and a disposable Linux runner. The two cluster scripts also need Docker, kind, kubectl and access to their public dependencies. The mesh check uses OpenSSL and curl. Each script creates and removes its own cluster with an isolated kubeconfig.
+
+```bash
+go test -tags=qualification -count=1 ./tools/qualification/bootstrap
+bash tools/qualification/kind-api.sh
+bash tools/qualification/istio/check.sh
+```
+
+The database check covers a specific 0.9.0 → 1.0.0 → 0.9.0 rollout. The mesh check uses a separate, single-replica installation. [Repeat the real Anvil SDK check](https://github.com/vamsiramakrishnan/aiplex/tree/main/tools/qualification/anvil) separately. These tests do not establish a production availability target or certify a particular cloud, issuer or organisation's policies.

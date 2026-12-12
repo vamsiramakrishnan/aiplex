@@ -233,12 +233,20 @@ func (h *ConnectedHandler) NativeTool(w http.ResponseWriter, r *http.Request) {
 		readOnly, known := h.readOnlyHint(ctx, tenant, record, request.Name)
 		return known && readOnly
 	}}
+	// Discovery is internal to one authorization. Keep its list authorizer
+	// separate so it cannot relabel this call in the usage ledger.
+	discovery := opts
 	usage.instrumentTool(&opts)
 	h.installToolRules(r, tenant, record, connection, &opts, usage)
 	h.installToolHooks(r, tenant, id, &opts, usage)
 	if origAuthorize := opts.Authorize; origAuthorize != nil {
 		opts.Authorize = func(ctx context.Context, trusted contracts.RequestContext, conn toolexec.Connection, req toolexec.Request) error {
 			err := origAuthorize(ctx, trusted, conn, req)
+			if needsToolDiscovery(conn, err) && h.renewToolHint(ctx, trusted, record, conn, configuration.OAuthGrantID, req.Name, discovery) {
+				// Recheck caller scope, persisted readOnlyHint and all policies
+				// with fresh annotations. No tool invocation has been made.
+				err = origAuthorize(ctx, trusted, conn, req)
+			}
 			if err != nil {
 				var d *toolexec.Denial
 				if errors.As(err, &d) && d.Reason == "access_policy_denied" {

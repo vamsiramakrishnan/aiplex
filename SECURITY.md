@@ -14,7 +14,7 @@ The project is maintained by one person in their own time. Expect an acknowledge
 
 ## Supported versions
 
-AIPlex is pre-1.0. Security fixes go to the latest release and to `main`. There are no long-term-support branches.
+Security fixes go to the latest release and to `main`. There are no long-term-support branches.
 
 ## What is in scope
 

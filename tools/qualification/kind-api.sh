@@ -1,74 +1,80 @@
 #!/usr/bin/env bash
-# Exercise the packaged API and its Anvil projection in a disposable kind cluster.
+# Install the v0.9.0 release, upgrade to the checkout and roll back on the same database.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+baseline=8bda9049e5dbf530cbaa654378b303397f46d8fb
+node=kindest/node:v1.34.0@sha256:7416a61b42b1662ca6ca89f02028ac133a309a2a30ba309614e8ec94d976dc5a
 name="aiplex-$(python3 -c 'import uuid; print(uuid.uuid4().hex[:16])')"
 dir=$(mktemp -d)
 export KUBECONFIG="$dir/kubeconfig"
 unset HELM_KUBEAPISERVER HELM_KUBECONTEXT HELM_KUBETOKEN KUBERNETES_MASTER
-image="aiplex-api:$name"
 created=false
+phase=build
 cleanup() {
-  if [[ -n ${forward_pid:-} ]]; then
-    kill "$forward_pid" 2>/dev/null || true
-    wait "$forward_pid" 2>/dev/null || true
-  fi
+  local status=$?
   if [[ $created == true ]]; then
+    if (( status != 0 )); then
+      echo "AIPlex qualification failed during $phase" >&2
+      kubectl -n aiplex-system get deployment,pods,services -o wide || true
+      kubectl -n aiplex-system get events --field-selector type=Warning \
+        -o custom-columns=OBJECT:.involvedObject.name,REASON:.reason,COUNT:.count || true
+    fi
     kind delete cluster --name "$name" || true
   fi
-  docker image rm "$image" >/dev/null 2>&1 || true
+  docker image rm "aiplex-api:$name" "aiplex-api:$name-old" >/dev/null 2>&1 || true
   rm -rf "$dir"
 }
 trap cleanup EXIT
 trap 'exit 130' HUP INT TERM
 
-bash tools/render-chart.sh --package "$dir"
+# A shallow checkout may not contain the exact release commit. Never follow a moving tag.
+git cat-file -e "$baseline^{commit}" 2>/dev/null || git fetch --no-write-fetch-head --no-tags --depth=1 origin "$baseline"
+mkdir "$dir/previous"
+git archive "$baseline" | tar -x -C "$dir/previous"
 arch=$(go env GOHOSTARCH)
 mkdir -p "$dir/build/linux/$arch"
-CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath \
-  -o "$dir/build/linux/$arch/aiplex-api" ./cmd/aiplex-api
-docker build --platform "linux/$arch" -f Dockerfile.release-api -t "$image" "$dir/build"
-kind create cluster --name "$name" --kubeconfig "$KUBECONFIG" --wait 120s
+build_api() (
+  cd "$1"
+  bash tools/render-chart.sh --package "$2"
+  CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -buildvcs=false \
+    -o "$dir/build/linux/$arch/aiplex-api" ./cmd/aiplex-api
+  docker build --platform "linux/$arch" -f Dockerfile.release-api --label "io.aiplex.test=$3" -t "aiplex-api:$3" "$dir/build"
+)
+build_api "$dir/previous" "$dir/previous" "$name-old"
+build_api "$PWD" "$dir" "$name"
+previous="$dir/previous/aiplex-0.9.0.tgz"
+current=("$dir"/aiplex-*.tgz)
+[[ -f $previous && ${#current[@]} == 1 && -f ${current[0]} ]]
+
+phase=cluster
+kind create cluster --name "$name" --image "$node" --kubeconfig "$KUBECONFIG" --wait 120s
 created=true
 [[ $(kubectl config current-context) == "kind-$name" ]]
-kind load docker-image --name "$name" "$image"
+export AIPLEX_KIND_CONTEXT="kind-$name"
+kind load docker-image --name "$name" "aiplex-api:$name-old" "aiplex-api:$name"
+kubectl create namespace aiplex-system
+phase=postgres
+python3 tools/qualification/kind-check.py postgres
 
-# A single replica and memory isolate startup from cloud, database and upstream services.
-helm install aiplex "$dir"/aiplex-*.tgz --kube-context "kind-$name" \
-  --namespace aiplex-system --create-namespace --wait --timeout 2m \
-  --set "api.image.repository=aiplex-api,api.image.tag=$name" \
-  --set api.storage.backend=memory,api.storage.databaseUrlSecret.name= \
-  --set api.availability.enabled=false,api.replicas=1,api.requireAccessPoint=true \
-  --set api.bootstrapAdminGroup=operators \
-  --set api.env.JWT_ISSUER=https://issuer.example.com,api.env.JWT_AUDIENCE=aiplex-api \
-  --set api.env.JWT_JWKS_URL=https://issuer.example.com/keys,api.env.AIPLEX_TENANT_ID=payments \
+# Keep the portable chart's two replicas, PostgreSQL, disruption budget and access-point enforcement.
+options=(--namespace aiplex-system --kube-context "kind-$name" --wait --timeout 3m)
+values=(
+  --set api.image.repository=aiplex-api
+  --set api.env.JWT_ISSUER=https://issuer.example.com,api.env.JWT_AUDIENCE=aiplex-api
+  --set api.env.JWT_JWKS_URL=https://issuer.example.com/keys,api.env.AIPLEX_TENANT_ID=payments
   --set anvil.enabled=true,anvil.origin=https://anvil.example.com,anvil.audience=anvil-payments
-
-: >"$dir/forward"
-kubectl -n aiplex-system port-forward --address 127.0.0.1 service/aiplex-api :8080 >"$dir/forward" 2>&1 &
-forward_pid=$!
-python3 - "$dir/forward" <<'PY'
-import http.client
-from pathlib import Path
-import re
-import sys
-import time
-
-log = Path(sys.argv[1])
-for _ in range(100):
-    match = re.search(r"Forwarding from 127[.]0[.]0[.]1:([0-9]+)", log.read_text())
-    if match:
-        break
-    time.sleep(0.1)
-else:
-    sys.exit("kubectl port-forward failed: " + log.read_text())
-
-for path, expected in [("/healthz", 200), ("/readyz", 200), ("/ap/payments/mcp", 401)]:
-    conn = http.client.HTTPConnection("127.0.0.1", int(match[1]), timeout=5)
-    conn.request("GET", path)
-    status = conn.getresponse().status
-    conn.close()
-    if status != expected:
-        sys.exit(f"{path} returned {status}, expected {expected}")
-    print(f"{path} returned {status}")
-PY
+)
+check_api() {
+  kubectl -n aiplex-system rollout status deployment/aiplex-api --timeout=2m
+  python3 tools/qualification/kind-check.py verify "$1" "$(basename "$2" .tgz)" "aiplex-api:$3" "$4" "$dir/revision"
+}
+phase=install
+helm install aiplex "$previous" "${options[@]}" "${values[@]}" --set "api.image.tag=$name-old,api.bootstrapAdminGroup=operators"
+check_api 1 "$previous" "$name-old" operators
+phase=upgrade
+helm upgrade aiplex "${current[0]}" "${options[@]}" "${values[@]}" --reset-values \
+  --set "api.image.tag=$name,api.bootstrapAdminGroup=platform"
+check_api 2 "${current[0]}" "$name" platform
+phase=rollback
+helm rollback aiplex 1 "${options[@]}"
+check_api 3 "$previous" "$name-old" operators
