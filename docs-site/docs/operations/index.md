@@ -18,7 +18,7 @@ Use these guides when moving AIPlex from a local sandbox into shared staging or 
 | Verify gateway scope enforcement & `ext_authz` checks | [Gateway authorization policy](./authorization-policy.md) |
 | Configure private networking, Anvil, PSC & IAP edge controls | [Networking & Anvil](./networking.md) |
 | Verify security, persistence & failover gates before hard limits | [Production readiness checklist](../library/production-qualification.md) |
-| Compare AIPlex capabilities against third-party AI gateways | [Comparison with 3P AI gateways](../library/comparisons/enterprise-ai-gateways.md) |
+| Evaluate AIPlex alongside an existing gateway | [Choosing an AI gateway](../library/comparisons/enterprise-ai-gateways.md) |
 
 ## Day-two platform health commands
 

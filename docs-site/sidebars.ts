@@ -56,7 +56,7 @@ const sidebars: SidebarsConfig = {
         {type: 'doc', id: 'operations/authorization-policy', label: 'Gateway authorization policy'},
         {type: 'doc', id: 'operations/networking', label: 'Networking & Anvil'},
         L('production-qualification', 'Production readiness checklist'),
-        L('comparisons/enterprise-ai-gateways', 'Comparison with 3P AI gateways'),
+        L('comparisons/enterprise-ai-gateways', 'Choosing an AI gateway'),
       ],
     },
     {
