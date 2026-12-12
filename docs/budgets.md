@@ -280,6 +280,10 @@ The [overview](access-points.md#the-single-pane) adds a `budgets` block to a sub
 
 ### Self-service `/me/budgets` and receipted top-up requests
 
+A Console top-up link selects the budget ID. The form waits for the caller's
+budget response, survey questions and window selection. If the read fails,
+retry it before submitting a request.
+
 Developers can inspect their own quota posture and request top-ups on `per_principal` budgets without admin access:
 
 * **`GET /api/v1/me/budgets` & `GET /api/v1/me/usage`:** `/me/budgets` lists only budgets that directly apply to the signed-in caller, annotated with `tier_category` (`1p_pool`, `1p_payg`, `3p_payg`, `shared`, `unknown`), `counters` (`available` or `unavailable`; unavailable amounts stay omitted/`null`, never `0`), `active_top_ups`, `can_request_top_up` (`per_principal` only), configured `survey_questions`, and `top_up_url`. `/me/usage` returns personal usage summaries and rejects mismatched `?principal_id=` queries (`403 ME_SCOPE_FORBIDDEN`).

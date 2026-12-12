@@ -1,0 +1,156 @@
+"""Prove an existing Go assertion catches each deliberately broken invariant.
+
+Run after priming the Go module cache. Overlays change one compiler input per
+run. The source checkout, module files and test files stay untouched.
+"""
+
+import argparse
+from dataclasses import dataclass
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+@dataclass(frozen=True)
+class Mutation:
+    name: str
+    source: str
+    before: str
+    after: str
+    test: str
+    assertion: str
+
+    @property
+    def package(self):
+        return Path(self.source).parent.as_posix()
+
+
+CASES = (
+    Mutation(
+        "cross-tenant-admission", "pkg/quotaplex/enforcement.go",
+        "decision.TenantID != b.demand.Context.TenantID || decision.AttemptID != b.demand.AttemptID",
+        "decision.AttemptID != b.demand.AttemptID",
+        "TestBoundAdmissionControllerRejectsCrossTenantDecision",
+        "cross-tenant admission callback accepted",
+    ),
+    Mutation(
+        "ignore-group-source", "pkg/accesspolicy/eval.go",
+        'want.Source == "" || have.Source == want.Source', "have.ID == want.ID",
+        "TestSourceQualifiedGroupsAndFailClosedUnknownGroups",
+        "expected source mismatch not to deny caller from different provider",
+    ),
+    Mutation(
+        "merge-principal-counters", "pkg/quotaplex/budget_draw.go",
+        "parts[n] = d.ScopeKey", 'parts[n] = ""',
+        "TestBudgetDrawSharedCounterAcrossTierUpgradeAndPrincipalIsolation",
+        "bob isolation broken",
+    ),
+    Mutation(
+        "ignore-held-budget", "pkg/quotaplex/engine.go",
+        "if available < limit.Demand {", "if available+state.Held < limit.Demand {",
+        "TestDrawTokensSumMetersAndDenyNamesBudget",
+        "reservation must count held tokens and name the budget",
+    ),
+    Mutation(
+        "fallback-on-denial", "pkg/routing/policy.go",
+        "return e.Fallback && e.QuotaFallback", "return e.Fallback",
+        "TestDefaultsRetryOnlyNotExecutedSignals",
+        "a quota denial must be final by default",
+    ),
+    Mutation(
+        "repeat-settlement", "pkg/quotaplex/lifecycle.go",
+        "if err != nil || done {", "if err != nil && done {",
+        "TestLifecycleActualOverrunIsDebtRatherThanDiscardedUsage",
+        "settlement replay was not idempotent",
+    ),
+    Mutation(
+        "count-unknown-as-zero", "pkg/usageledger/summary.go",
+        "s.TokensUnknown[name]++", "s.Tokens[name] += 0",
+        "TestSummaryKeepsUnknownDistinctAndSumsExactly",
+        "token sums must skip, and count, unknown counters",
+    ),
+)
+
+
+def overlay(case, directory):
+    source = ROOT / case.source
+    text = source.read_text(encoding="utf-8")
+    if text.count(case.before) != 1 or case.before == case.after:
+        raise ValueError(f"stale mutation in {case.source}, expected one unique edit")
+    changed = directory / source.name
+    changed.write_text(text.replace(case.before, case.after), encoding="utf-8")
+    manifest = directory / "overlay.json"
+    manifest.write_text(json.dumps({"Replace": {str(source): str(changed)}}), encoding="utf-8")
+    return manifest
+
+
+def verify(case, result, *, mutated):
+    # A failed build, skipped test or unrelated failure must never earn credit.
+    events = [json.loads(line) for line in result.stdout.splitlines()]
+    if not all(isinstance(e, dict) and "Action" in e for e in events):
+        raise ValueError("invalid go test events")
+    actions = [e["Action"] for e in events if e.get("Test") == case.test]
+    failures = [e.get("Test") for e in events if e["Action"] == "fail"]
+    package = "github.com/vamsiramakrishnan/aiplex/" + case.package
+    normal_run = (
+        events and events[0]["Action"] == "start"
+        and all(e.get("Package") == package and not e.get("FailedBuild") for e in events)
+        and all(e.get("Test") in (case.test, None) for e in events)
+        and actions.count("run") == 1 and "skip" not in actions
+        and not events[-1].get("Test")
+    )
+    if (normal_run and result.returncode == 0 and not failures
+            and actions[-1] == events[-1]["Action"] == "pass"):
+        if mutated:
+            raise ValueError("survived, the test passed on changed code")
+        return
+    output = "".join(e.get("Output", "") for e in events if e.get("Test") == case.test)
+    if (normal_run and mutated and result.returncode == 1
+            and failures == [case.test, None] and events[-1]["Action"] == "fail"
+            and case.assertion in output and "panic:" not in output):
+        return
+    detail = result.stderr or "".join(e.get("Output", "") for e in events)
+    problem = "missing expected assertion failure" if mutated else "baseline did not pass"
+    raise ValueError(f"{problem} in {case.test}\n{detail[-1200:]}")
+
+
+def run(case, manifest=None):
+    cmd = ["go", "test", "-json", "-count=1", "-mod=readonly", "-timeout=30s", "-run", f"^{case.test}$"]
+    if manifest:
+        cmd.append(f"-overlay={manifest}")
+    cmd.append(f"./{case.package}")
+    env = dict(os.environ, GOFLAGS="", GOENV="off", GOWORK="off", GOTOOLCHAIN="local",
+               GOPROXY="off", GONOPROXY="none", GOSUMDB="off", GOTELEMETRY="off")
+    result = subprocess.run(cmd, cwd=ROOT, env=env, capture_output=True, text=True, timeout=180)
+    verify(case, result, mutated=manifest is not None)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--only", choices=[case.name for case in CASES])
+    args = parser.parse_args()
+    cases = [case for case in CASES if not args.only or case.name == args.only]
+    caught = 0
+    for case in cases:
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                manifest = overlay(case, Path(tmp))
+                run(case)
+                run(case, manifest)
+        except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+            print(f"FAIL {case.name} {exc}", file=sys.stderr, flush=True)
+        else:
+            caught += 1
+            print(f"CAUGHT {case.name} by {case.test}", flush=True)
+    print(f"{caught}/{len(cases)} mutations caught by their expected assertions")
+    return 0 if cases and caught == len(cases) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -459,6 +459,27 @@ func (s *staleCASStore) Put(ctx context.Context, r resources.Record, expected ui
 	return s.Store.Put(ctx, r, expected)
 }
 
+func TestUnacknowledgedExpiryWriteStillRefusesApproval(t *testing.T) {
+	ctx := context.Background()
+	res := &staleCASStore{Store: resources.NewMemoryStore()}
+	store := NewStore(res)
+	now := time.Now().UTC()
+	req, _, err := store.CreateOrReusePending(ctx, Request{
+		TenantID: "acme", PrincipalID: "alice", Plane: "tool", CanonicalURI: "aiplex://tool/local/expired",
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.failNextPut.Store(true)
+	_, err = store.Approve(ctx, "acme", req.ID, Approver{PrincipalID: "bob"}, "", req.ExpiresAt.Add(time.Second))
+	if !errors.Is(err, ErrExpired) || !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "expiry write could not be confirmed") {
+		t.Fatalf("expected explicit failure to persist expiry: %v", err)
+	}
+	if persisted, err := store.Get(ctx, "acme", req.ID); err != nil || persisted.Status != StatusPending {
+		t.Fatalf("failed CAS changed the approval: %+v %v", persisted, err)
+	}
+}
+
 func TestConsumeGrantConcurrencyAndStaleCASRejection(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 12, 10, 1, 0, 0, 0, time.UTC)

@@ -37,19 +37,33 @@ import (
 var (
 	binDir  string
 	apiBin  string
+	apiArgs []string
 	cliBin  string
 	repoDir string
 )
 
 func TestMain(m *testing.M) {
+	_, file, _, _ := runtime.Caller(0)
+	repoDir = filepath.Clean(filepath.Join(filepath.Dir(file), "..", ".."))
+	// Run the enterprise stack against the single-binary release archive.
+	// Never silently rebuild a missing artifact or claim a race/skew run.
+	if binary := os.Getenv("E2E_UNIFIED_BINARY"); binary != "" {
+		info, err := os.Stat(binary)
+		if !filepath.IsAbs(binary) || err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 ||
+			os.Getenv("E2E_RACE") == "1" || os.Getenv("E2E_API_SOURCE") != "" || os.Getenv("E2E_CLI_SOURCE") != "" {
+			fmt.Fprintln(os.Stderr, "E2E_UNIFIED_BINARY requires an absolute executable path and no race or source overrides")
+			os.Exit(2)
+		}
+		apiBin, cliBin, binDir = binary, binary, filepath.Dir(binary)
+		apiArgs = []string{"serve"}
+		os.Exit(m.Run())
+	}
 	dir, err := os.MkdirTemp("", "aiplex-e2e-bin-")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 	binDir = dir
-	_, file, _, _ := runtime.Caller(0)
-	repoDir = filepath.Clean(filepath.Join(filepath.Dir(file), "..", ".."))
 	apiBin = filepath.Join(dir, "aiplex-api")
 	cliBin = filepath.Join(dir, "aiplex")
 	build := func(out, pkg string, race bool, source string) error {
@@ -131,7 +145,7 @@ type stackOption func(*devstack.Options)
 func start(t *testing.T, opts ...stackOption) *env {
 	t.Helper()
 	log := &syncBuffer{}
-	o := devstack.Options{APIBinary: apiBin, Log: log, UpstreamTimeout: 3 * time.Second}
+	o := devstack.Options{APIBinary: apiBin, APIArgs: apiArgs, Log: log, UpstreamTimeout: 3 * time.Second}
 	for _, f := range opts {
 		f(&o)
 	}

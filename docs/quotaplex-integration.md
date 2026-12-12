@@ -285,6 +285,12 @@ An uncertain post-claim error never becomes an undispatched abort. Known native
 resource IDs are pinned before they can be reused. Terminal evidence is immutable
 and bound to the attempt, producer, configuration and actual model proof.
 
+If the dispatch acknowledgement is lost and the attempt cannot be marked
+unknown, the caller receives `503 QUOTA_UNKNOWN_UNACKNOWLEDGED`. Inspect
+the attempt before any retry. A cancelled scheduled request releases a
+reservation only when the engine confirms that dispatch has not occurred.
+Cancellation and abort errors propagate to the caller of the scheduler.
+
 The terminal outbox acknowledges evidence only after commit. `pending` or
 `processing` means settlement acknowledgement is incomplete. Exposure is released
 only by the ledger settlement, which may already have committed before the worker

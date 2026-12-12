@@ -6,6 +6,99 @@ provisions a cloud project, certifies native billing equivalence or grants a
 provider throughput reservation. Qualify the exact deployment/profile combination
 before enabling hard limits.
 
+## Enterprise acceptance
+
+Start with `bash tools/qualify_enterprise_agy.sh --plan` to list the cases without
+starting any services. Run `go mod download` once to populate the module cache.
+Then run `make qualify` on an idle machine with Go 1.25+ and Python 3.10+.
+This command always selects local mode, ignores inherited provider, target and
+proxy settings, and disables Go downloads. It does not need cloud credentials.
+
+| Local evidence | What must hold |
+| --- | --- |
+| Signed identities | The API verifies locally issued identities. Alice and Bob share engineering. Carol uses sales. Claim overrides in request headers have no effect. A peer or the same subject in a second tenant cannot retrieve Alice's record. Missing membership refuses dispatch. |
+| Group budget and restart | Two requests spend the two engineering slots. Sales still has one of two available. An exhausted caller gets 429 before and after API replacement. The provider journal stays at three calls. SQLite retains record IDs, attempt IDs, the budget window and balances. |
+| Routing | A final quota denial stops by default. A separate explicit policy permits spillover from the included pool to a metered surface. The provider failure drill checks recovery and actual upstream attempts. |
+| Attribution and reconciliation | Three successful mock calls produce 42 tokens, USD 0.003000 gross and USD 0.002600 net under a fixture tariff. A fourth request is refused. Its usage stays unknown. An independent fixture statement matches all three settled attempts. A one-millionth USD difference must fail. |
+| Other invariants | Delegated OAuth isolation, token refresh and revocation, six inspection formats, disconnect handling, 20,000 bulk adjustments and concurrent SQLite writers remain covered. |
+| Performance | The original in-memory test requires admission, settlement and the full operation each to stay below 5 ms at p99 for 4,000 principals. It also holds 4,000 permits concurrently. Use `make perf` to isolate it. |
+
+The runner rejects skipped, missing and duplicate required tests. A failed
+latency check still allows functional checks to run and fails the overall run.
+The local report identifies mock evidence. A passing run establishes behavior
+with the fixture issuer, price book and provider responses only.
+
+### Check the binary that will ship
+
+```sh
+make certify BINARY=/absolute/path/to/extracted/aiplex
+bash tools/qualify_enterprise_agy.sh --artifact /absolute/path/to/extracted/aiplex --repeat 3
+```
+
+The same executable runs the CLI and `aiplex serve`. Go builds the test driver.
+The driver does not rebuild the application or accept a second source checkout.
+The report records the executable SHA-256 and checks it again after the run.
+Each repetition starts fresh stacks. Any failure fails the command, even if a
+later attempt passes. The artifact check covers the HTTP scenarios. Storage
+unit tests and the in-memory timing measurement run separately.
+
+The PR snapshot uses the extracted Linux amd64 archive. The release workflow
+tests the installed archive after GoReleaser creates its draft, before the
+remaining release steps. This check cannot prevent uploads that already occurred.
+The scheduled job retains timing and repeated-run summaries for 14 days.
+
+### Compare clients
+
+With the Python SDK dependencies installed, a built TypeScript SDK and Node 22,
+run `make cross-client BINARY=/absolute/path/to/aiplex`. A private development
+stack issues two signed identities. Python creates a shared one-request budget.
+HTTP returns 200 then 429 with zero upstream attempts on the second call. CLI,
+Python and TypeScript must agree on both usage records and the final balance.
+A stale revision cannot overwrite the budget.
+
+The separate Playwright `enterprise` flow runs with `QUOTA_TARIFF=1`. It compares
+each displayed balance, request ID, token count and settled charge to the CLI
+and mock response. The caller can open their own record. Searching by the
+administrator's exact request ID yields no rows and direct lookup returns 404.
+
+### Live execution proposal
+
+Obtain separate approval for each phase. Run only against an identified,
+isolated staging deployment. Never log tokens, raw prompts or response bodies.
+
+1. **Read the deployment.** With `AIPLEX_URL` set to an HTTPS origin,
+   `AIPLEX_ACCESS_POINT` set to one access point and a short-lived caller
+   credential in `AIPLEX_TOKEN_FILE` or `AIPLEX_TOKEN`, run
+   `bash tools/qualify_enterprise_agy.sh --live`. The legacy
+   `AIPLEX_QUALIFY_LIVE=1` also selects this mode with no flags. It makes at
+   most three GETs. It checks readiness, the caller's budget response and model
+   discovery with at least one named model. It refuses redirects, limits each response to 1 MiB and sets a
+   ten-second socket timeout. A pass establishes only these reads.
+2. **Exercise a priced route.** First verify two independently signed users,
+   one source-qualified group, isolated usage, the route bindings, a known
+   tariff and empty one-request budgets for each surface. Require an independent
+   provider-side spend limit of USD 0.01 or a verified worst-case bound within
+   that amount. Stop if cost cannot be bounded. Propose at most three requests
+   across two minutes, one candidate, eight output tokens, fixed text
+   `Reply OK`, no tools, streaming or retries. Expect Alice on the included
+   pool, Bob on explicitly permitted fallback, then a 429 for Alice with zero
+   dispatches. Cap actual upstream calls at two. Stop on the first unexpected
+   status, charge, route, missing counter or unknown outcome. Never resubmit
+   on timeout. Read at most 40 control-plane responses during this phase.
+3. **Recheck after restart.** With specific approval for one staging API
+   restart, preserve the store and issuer. Use at most 40 reads in two
+   minutes and no generation. Compare both callers' balances, window IDs,
+   request IDs, settlements, holds and masked records to the pre-restart
+   snapshot. Confirm the provider journal did not grow.
+4. **Reconcile offline.** Use independently exported per-attempt provider
+   evidence and the comparator below with zero tolerance. Verify the original
+   provider references and match every tenant, attempt, model version, meter,
+   currency, scale and amount. An aggregated invoice, missing receipt or
+   unresolved hold leaves the result unverified.
+
+Only the three reads in phase 1 are automated against a deployment. The local
+suite cannot provision staging, generate paid traffic or restart a remote API.
+
 ## Automated evidence
 
 | Check | What runs | Boundary |

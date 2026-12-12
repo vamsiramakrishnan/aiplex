@@ -548,7 +548,10 @@ re-acknowledges the same evidence, and different totals are refused as a conflic
 Only the exchange that wins the swap writes the batch usage to its ledger record
 (marked `batch`, attributed to the batch's attempt and model), so a second or
 concurrent fetch never settles or records twice. The final results line is held
-until the settlement is acknowledged; if quota cannot acknowledge, it is withheld.
+until the quota engine confirms settlement. A durable receipt for pending
+evidence alone cannot close a batch. When processing fails or is still pending,
+the gateway withholds that line. A recovery worker or repeat fetch can finish
+the same event without creating a second charge.
 If the binding's meters are not all reported (for example cache writes absent on
 a line), the results are delivered and the batch keeps its exposure. A batch whose
 results are never fetched keeps its admitted exposure and appears in the existing

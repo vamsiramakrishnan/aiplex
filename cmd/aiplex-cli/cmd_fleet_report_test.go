@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -99,13 +100,26 @@ func TestFleetReportFilesSendsThePlanAndWritesTheFleetFile(t *testing.T) {
 	enrollment, path := localEnrollment("{}")
 	if _, err := os.Stat(path); err == nil {
 		t.Skip("the managed path exists on this machine")
+	} else if !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	// Compare the receipt to the read-only MDM plan, as the fleet E2E does.
+	// A rootless container can expose /etc with a remapped owner. The device
+	// must report that refusal without proposing an installation.
+	outcome, reason := fleet.OutcomePending, ""
+	if _, err := mdm.Reconcile(t.Context(), enrollment, nil, false); err != nil {
+		if !errors.Is(err, mdm.ErrUntrustedPath) {
+			t.Fatal(err)
+		}
+		outcome, reason = fleet.OutcomeFailed, fleet.ReasonUntrustedPath
+		t.Log("managed directory is untrusted, expecting refusal and no file decisions")
 	}
 	bundle := writeBundle(t, dir, "bundle.json", enrollment)
 	tokenFile := filepath.Join(dir, "device-token")
 	if err := os.WriteFile(tokenFile, []byte("device.token.value\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	srv := receiptServer(t, "pending")
+	srv := receiptServer(t, outcome)
 	before := time.Now().Add(-time.Second)
 	out, code := runFleet(t, "", "--url", srv.URL, "fleet", "report", "files", "--presence-user", testPresenceUser(t), "--bundle", bundle, "--token-file", tokenFile)
 	if code != 0 {
@@ -114,7 +128,7 @@ func TestFleetReportFilesSendsThePlanAndWritesTheFleetFile(t *testing.T) {
 	if strings.Contains(out, testPresenceCode) {
 		t.Fatalf("the presence code was printed:\n%s", out)
 	}
-	for _, want := range []string{"Receipt for files evidence on device dev-aaa: recorded", "Outcome: pending", "Fleet file written: " + filepath.Join(dir, "fleet-device.json")} {
+	for _, want := range []string{"Receipt for files evidence on device dev-aaa: recorded", "Outcome: " + outcome, "Fleet file written: " + filepath.Join(dir, "fleet-device.json")} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing %q:\n%s", want, out)
 		}
@@ -126,10 +140,14 @@ func TestFleetReportFilesSendsThePlanAndWritesTheFleetFile(t *testing.T) {
 	if !receiptIDPattern.MatchString(r.ReceiptID) || r.Kind != fleet.EvidenceFiles || r.ObservedAt.Before(before) || r.ObservedAt.After(time.Now().Add(time.Second)) || r.ObservedAt.Location() != time.UTC {
 		t.Fatalf("receipt envelope: %+v", r)
 	}
-	if r.Files == nil || r.Files.Stage != fleet.StageVerify || r.Files.Digest != mdm.Digest(enrollment) || r.Files.Reason != "" || r.Files.PreviousDigest != "" {
+	if r.Files == nil || r.Files.Stage != fleet.StageVerify || r.Files.Digest != mdm.Digest(enrollment) || r.Files.Reason != reason || r.Files.PreviousDigest != "" {
 		t.Fatalf("files report: %+v", r.Files)
 	}
-	if len(r.Files.Decisions) != 1 || r.Files.Decisions[0].Path != path || r.Files.Decisions[0].Action != fleet.FileInstall {
+	if reason == fleet.ReasonUntrustedPath {
+		if len(r.Files.Decisions) != 0 {
+			t.Fatalf("untrusted path produced decisions: %+v", r.Files.Decisions)
+		}
+	} else if len(r.Files.Decisions) != 1 || r.Files.Decisions[0].Path != path || r.Files.Decisions[0].Action != fleet.FileInstall {
 		t.Fatalf("decisions: %+v", r.Files.Decisions)
 	}
 	if r.PresenceCode != "" || r.DeviceID != "" {
@@ -162,7 +180,7 @@ func TestFleetReportFilesSendsThePlanAndWritesTheFleetFile(t *testing.T) {
 	}
 	// -o json is the result without the presence code.
 	out, code = runFleet(t, "", "-o", "json", "--url", srv.URL, "fleet", "report", "files", "--presence-user", testPresenceUser(t), "--bundle", bundle, "--token-file", tokenFile)
-	if code != 0 || strings.Contains(out, testPresenceCode) || strings.Contains(out, "presence_code") || !strings.Contains(out, `"outcome": "pending"`) {
+	if code != 0 || strings.Contains(out, testPresenceCode) || strings.Contains(out, "presence_code") || !strings.Contains(out, `"outcome": "`+outcome+`"`) {
 		t.Fatalf("json %d:\n%s", code, out)
 	}
 }

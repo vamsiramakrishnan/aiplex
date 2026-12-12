@@ -68,6 +68,8 @@ jobs:
         run: |
           go test ./... -count=1
           python3 -B -m unittest discover -s tools -p 'test_*.py' -v
+          python3 -B -m unittest discover -s tools/qualification -p 'test_*.py' -v
+          make mutate
 
       - name: Release notes from CHANGELOG.md (tags only)
         if: startsWith(github.ref, 'refs/tags/v')
@@ -121,7 +123,7 @@ jobs:
       - name: Smoke-test built linux/amd64 single-binary archive via install.sh
         run: |
           set -euo pipefail
-          archive=$(ls dist/aiplex_*_linux_amd64.tar.gz | head -n 1)
+          archive=$(ls dist/aiplex_*_linux_amd64.tar.gz)
           test -s "$archive"
           test -s dist/checksums.txt
           ver=$(basename "$archive" | sed 's/^aiplex_//; s/_linux_amd64\.tar\.gz$//')
@@ -131,15 +133,16 @@ jobs:
           cp "$archive" dist/checksums.txt "$work/download/v$ver/"
           AIPLEX_DOWNLOAD_BASE="file://$work/download" AIPLEX_INSTALL_DIR="$work/install" HOME="$work/home" \
             bash install.sh --version "v$ver"
-          env -i HOME="$work/home" PATH="$work/install:/usr/bin:/bin" TERM=dumb aiplex version | grep -q "built-in (aiplex serve)"
-          env -i HOME="$work/home" PATH="$work/install:/usr/bin:/bin" TERM=dumb aiplex serve --help | grep -q "Run the AIPlex API server"
+          env -i HOME="$work/home" PATH="$work/install:/usr/bin:/bin" TERM=dumb aiplex version | grep -F "built-in (aiplex serve)"
+          env -i HOME="$work/home" PATH="$work/install:/usr/bin:/bin" TERM=dumb aiplex serve --help | grep -F "Run the AIPlex API server"
+          make certify BINARY="$work/install/aiplex"
           PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
           CPORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
           (cd "$work" && env -i HOME="$work/home" PATH="$work/install:/usr/bin:/bin" TERM=dumb aiplex dev --detach --port "$PORT" --console-port "$CPORT")
           eval "$(env -i HOME="$work/home" PATH="$work/install:/usr/bin:/bin" TERM=dumb aiplex dev env)"
           curl --noproxy '*' -fsS "$AIPLEX_URL/ap/local/v1/chat/completions" \
             -H "Authorization: Bearer $AIPLEX_TOKEN" -H "Content-Type: application/json" \
-            -d '{"model":"mock-gpt","messages":[{"role":"user","content":"hi"}]}' | grep -q "mock model"
+            -d '{"model":"mock-gpt","messages":[{"role":"user","content":"hi"}]}' | grep -F "mock model"
           env -i HOME="$work/home" PATH="$work/install:/usr/bin:/bin" TERM=dumb aiplex dev stop
 
       - name: Render cross-platform Homebrew formula (macOS + Linux)

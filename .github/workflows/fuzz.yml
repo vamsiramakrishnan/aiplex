@@ -28,6 +28,8 @@ jobs:
             target: FuzzJSONRPCIDParity
           - package: ./internal/api
             target: FuzzVertexMessagesTranslation
+          - package: ./pkg/hooks
+            target: FuzzRedactLimits
           - package: ./pkg/toolexec
             target: FuzzToolResponseIdentity
           - package: ./pkg/toolexec

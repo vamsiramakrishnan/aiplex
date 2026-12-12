@@ -14,8 +14,9 @@ import (
 
 type faultStore struct {
 	quotaplex.Store
-	failCreate string
-	loseCommit bool
+	failCreate      string
+	loseCommit      bool
+	failAfterCommit string
 }
 type faultTx struct {
 	quotaplex.Tx
@@ -32,6 +33,7 @@ func (s *faultStore) Update(ctx context.Context, tenant string, f func(quotaplex
 	err := s.Store.Update(ctx, tenant, func(tx quotaplex.Tx) error { return f(faultTx{Tx: tx, failCreate: s.failCreate}) })
 	if err == nil && s.loseCommit {
 		s.loseCommit = false
+		s.failCreate = s.failAfterCommit
 		return errors.New("injected lost commit acknowledgement")
 	}
 	return err
@@ -108,6 +110,29 @@ func TestAccountingLostDispatchAcknowledgementRetainsExposure(t *testing.T) {
 	}
 	if got := balance(t, cfg); got.Held != 4 || got.Consumed != 0 {
 		t.Fatalf("exposure lost: %+v", got)
+	}
+}
+
+func TestLostDispatchAcknowledgementThenUnknownWriteFailure(t *testing.T) {
+	cfg, store := accountingFixture(t)
+	lease := admitFixture(t, cfg)
+	store.loseCommit, store.failAfterCommit = true, "ledger"
+	ctx := context.Background()
+	var status *execution.StatusError
+	err := lease.BeforeDispatch(ctx)
+	if !errors.As(err, &status) || status.Status != 503 || status.Code != "QUOTA_UNKNOWN_UNACKNOWLEDGED" {
+		t.Fatalf("unknown write failure was hidden: %v", err)
+	}
+	if err := lease.Abort(ctx); !errors.Is(err, quotaplex.ErrInvalidTransition) {
+		t.Fatalf("possibly dispatched work was refundable: %v", err)
+	}
+	store.failCreate = ""
+	if err := lease.Finish(ctx, execution.Result{}); !errors.Is(err, quotaplex.ErrTerminalEvidenceRequired) {
+		t.Fatalf("recovery without terminal usage: %v", err)
+	}
+	info, err := cfg.Engine.GetAttempt(ctx, "tenant", cfg.Demand.AttemptID)
+	if err != nil || info.Decision.State != "unknown" || balance(t, cfg).Held != 4 {
+		t.Fatalf("recovery did not retain an unknown hold: %+v %v", info, err)
 	}
 }
 

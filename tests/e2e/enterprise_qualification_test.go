@@ -127,7 +127,7 @@ func TestEnterpriseQualificationDelegatedOAuthIsolationAndRefresh(t *testing.T) 
 	modelSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rawBody, _ := io.ReadAll(r.Body)
 		caller := "unknown"
-		if strings.Contains(string(rawBody), "from-alice") {
+		if strings.Contains(string(rawBody), "from-alice") || strings.Contains(string(rawBody), "recovered") {
 			caller = "alice"
 		} else if strings.Contains(string(rawBody), "from-bob") {
 			caller = "bob"
@@ -323,14 +323,20 @@ func TestEnterpriseQualificationDelegatedOAuthIsolationAndRefresh(t *testing.T) 
 	if len(aliceHdrs) != 6 || len(bobHdrs) != 6 || len(unknownHdrs) != 0 {
 		t.Fatalf("unexpected call counts: alice=%d bob=%d unknown=%d", len(aliceHdrs), len(bobHdrs), len(unknownHdrs))
 	}
+	oauthState.mu.Lock()
+	aliceRefreshes, bobRefreshes := oauthState.refreshToken["alice"], oauthState.refreshToken["bob"]
+	oauthState.mu.Unlock()
+	if aliceRefreshes != 1 || bobRefreshes != 0 {
+		t.Fatalf("expected only one refresh for Alice, got alice=%d bob=%d", aliceRefreshes, bobRefreshes)
+	}
 	for _, h := range aliceHdrs {
-		if !strings.HasPrefix(h, "Bearer alice-access-refreshed-") {
-			t.Fatalf("alice expected refreshed alice token, got %q", h)
+		if h != aliceHdrs[0] || !strings.HasPrefix(h, "Bearer alice-access-refreshed-") {
+			t.Fatal("Alice's concurrent calls must share her refreshed credential")
 		}
 	}
 	for _, h := range bobHdrs {
-		if !strings.HasPrefix(h, "Bearer bob-access-") {
-			t.Fatalf("bob expected bob token without leakage, got %q", h)
+		if h != bobHdrs[0] || !strings.HasPrefix(h, "Bearer bob-access-") {
+			t.Fatal("Bob's concurrent calls must retain his own credential")
 		}
 	}
 
@@ -363,27 +369,49 @@ func TestEnterpriseQualificationDelegatedOAuthIsolationAndRefresh(t *testing.T) 
 	if recovered.Status != http.StatusOK {
 		t.Fatalf("alice recovery request = %d %s", recovered.Status, recovered.Body)
 	}
+	seenMu.Lock()
+	defer seenMu.Unlock()
+	if len(seenByCaller["unknown"]) != 0 || len(seenByCaller["bob"]) != 6 || len(seenByCaller["alice"]) != 7 {
+		t.Fatal("only the reauthorized request should reach the provider")
+	}
+	if h := seenByCaller["alice"][6]; !strings.HasPrefix(h, "Bearer alice-access-") || strings.Contains(h, "refreshed") {
+		t.Fatal("reauthorization did not install a fresh credential")
+	}
 }
 
 type baicVertexCapture struct {
 	backend string
 	ua      string
 	apiCli  string
-	path    string
-	authHdr string
+	marker  string
 }
 
 func TestEnterpriseQualificationBAICPoolSpilloverSelfServiceTopUpAndFinOps(t *testing.T) {
 	var capMu sync.Mutex
 	var captures []baicVertexCapture
 	record := func(backend string, r *http.Request) {
+		path, auth := "/v1beta/projects/qual-proj/locations/global:generateContent", "Bearer baic-secret-1"
+		if backend == "vertex-payg" {
+			path, auth = "/v1beta1/projects/qual-proj/locations/us-central1/publishers/google/models/gemini-2.5-pro:generateContent", "Bearer vertex-secret-1"
+		}
+		if r.Method != http.MethodPost || r.URL.Path != path || r.Header.Get("Authorization") != auth {
+			t.Errorf("%s received the wrong method, path (%s) or credential", backend, r.URL.Path)
+		}
+		var body struct {
+			Contents []struct {
+				Parts []struct{ Text string }
+			}
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body.Contents) != 1 || len(body.Contents[0].Parts) != 1 {
+			t.Errorf("%s: missing synthetic request marker", backend)
+			return
+		}
 		capMu.Lock()
 		captures = append(captures, baicVertexCapture{
 			backend: backend,
 			ua:      r.Header.Get("User-Agent"),
 			apiCli:  r.Header.Get("X-Goog-Api-Client"),
-			path:    r.URL.Path,
-			authHdr: r.Header.Get("Authorization"),
+			marker:  body.Contents[0].Parts[0].Text,
 		})
 		capMu.Unlock()
 	}
@@ -391,14 +419,14 @@ func TestEnterpriseQualificationBAICPoolSpilloverSelfServiceTopUpAndFinOps(t *te
 	baicSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		record("baic-primary", r)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"response":{"candidates":[{"finishReason":"STOP","content":{"role":"model","parts":[{"text":"from-baic"}]}}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":4,"totalTokenCount":14}}}`)
+		_, _ = io.WriteString(w, `{"response":{"candidates":[{"finishReason":"STOP","content":{"role":"model","parts":[{"text":"from-baic"}]}}],"modelVersion":"gemini-2.5-pro-001","usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":4,"totalTokenCount":14}}}`)
 	}))
 	defer baicSrv.Close()
 
 	vertexSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		record("vertex-payg", r)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"candidates":[{"finishReason":"STOP","content":{"role":"model","parts":[{"text":"from-vertex"}]}}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":4,"totalTokenCount":14}}`)
+		_, _ = io.WriteString(w, `{"candidates":[{"finishReason":"STOP","content":{"role":"model","parts":[{"text":"from-vertex"}]}}],"modelVersion":"gemini-2.5-pro-001","usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":4,"totalTokenCount":14}}`)
 	}))
 	defer vertexSrv.Close()
 
@@ -426,6 +454,7 @@ func TestEnterpriseQualificationBAICPoolSpilloverSelfServiceTopUpAndFinOps(t *te
 		o.Quota = true
 		o.ExtraOrigins = []string{baicSrv.URL, vertexSrv.URL}
 		o.Env = []string{
+			"AIPLEX_STORAGE_BACKEND=sqlite", "AIPLEX_SQLITE_PATH=" + filepath.Join(dir, "spillover.db"),
 			"AIPLEX_CONNECTIONS_FILE=" + connPath,
 			"AIPLEX_QUOTA_FILE=" + quotaPath,
 			"QUAL_BAIC_TOKEN=baic-secret-1",
@@ -518,13 +547,13 @@ func TestEnterpriseQualificationBAICPoolSpilloverSelfServiceTopUpAndFinOps(t *te
 	putBudget("pool-1p", map[string]any{
 		"id": "pool-1p", "partition": "per_principal",
 		"limit":   map[string]any{"unit": "requests", "amount": "1"},
-		"window":  map[string]any{"kind": "tumbling", "hours": 24},
+		"window":  map[string]any{"kind": "tumbling", "hours": 24, "anchor": now.Add(-time.Hour).Format(time.RFC3339)},
 		"members": map[string]any{"groups": []map[string]string{{"source": auth.MembershipSource(e.stack.IssuerURL, devstack.DevPoolID), "id": "eng"}}, "surfaces": []string{"baic-primary"}},
 	})
 	putBudget("payg-1p", map[string]any{
 		"id": "payg-1p", "partition": "per_principal", "on_unknown_cost": "deny", "metering_basis": "net",
 		"limit":   map[string]any{"unit": "cost", "currency": "USD", "amount": "0.0008"},
-		"window":  map[string]any{"kind": "tumbling", "hours": 24},
+		"window":  map[string]any{"kind": "tumbling", "hours": 24, "anchor": now.Add(-time.Hour).Format(time.RFC3339)},
 		"members": map[string]any{"groups": []map[string]string{{"source": auth.MembershipSource(e.stack.IssuerURL, devstack.DevPoolID), "id": "eng"}}, "surfaces": []string{"vertex-payg"}},
 	})
 
@@ -548,24 +577,32 @@ func TestEnterpriseQualificationBAICPoolSpilloverSelfServiceTopUpAndFinOps(t *te
 		t.Fatal(err)
 	}
 
-	invoke := func() httpResp {
-		return e.do("POST", "/ap/ap-enterprise/v1beta/models/gemini-2.5-pro:generateContent",
-			`{"contents":[{"parts":[{"text":"qual"}]}]}`,
-			"Authorization", "Bearer "+aliceTok, "Content-Type", "application/json",
+	requests := make(map[string]string)
+	invoke := func(marker string) httpResp {
+		r := e.do("POST", "/ap/ap-enterprise/v1beta/models/gemini-2.5-pro:generateContent",
+			fmt.Sprintf(`{"contents":[{"parts":[{"text":%q}]}]}`, marker),
+			"Authorization", "Bearer "+aliceTok, "X-Client-Request-Id", marker,
 			"User-Agent", "Antigravity-IDE/1.9.0", "X-Goog-Api-Client", "antigravity-sdk/1.9.0")
+		id := r.Header.Get("X-Aiplex-Request-Id")
+		if id == "" || requests[id] != "" {
+			t.Fatalf("%s: missing or repeated server request ID", marker)
+		}
+		requests[id] = marker
+		return r
 	}
 
 	// 1) First request hits BAIC pool and forwards headers.
-	if r := invoke(); r.Status != http.StatusOK {
+	if r := invoke("pool"); r.Status != http.StatusOK {
 		t.Fatalf("call 1 (BAIC pool) = %d %s", r.Status, r.Body)
 	}
 	// 2) Second request exhausts pool-1p -> spills over to vertex-payg ($0.0008 net fits payg-1p!).
-	if r := invoke(); r.Status != http.StatusOK {
+	if r := invoke("spillover"); r.Status != http.StatusOK {
 		t.Fatalf("call 2 (Vertex spillover net $0.0008) = %d %s", r.Status, r.Body)
 	}
 	// 3) Third request exhausts payg-1p -> 429 with Retry-After and self_service_topup_url deep-link.
-	r429 := invoke()
-	if r429.Status != http.StatusTooManyRequests || r429.Header.Get("Retry-After") == "" {
+	r429 := invoke("exhausted")
+	if r429.Status != http.StatusTooManyRequests || r429.Header.Get("Retry-After") == "" ||
+		r429.Header.Get("X-Aiplex-Error-Code") != "QUOTA_BUDGET_EXHAUSTED" || r429.Header.Get("X-Aiplex-Attempts") != "0" {
 		t.Fatalf("call 3 expected 429 w/ Retry-After, got %d hdr=%+v body=%s", r429.Status, r429.Header, r429.Body)
 	}
 	topUpURL := r429.Header.Get("X-Aiplex-Top-Up-URL")
@@ -599,30 +636,14 @@ func TestEnterpriseQualificationBAICPoolSpilloverSelfServiceTopUpAndFinOps(t *te
 		t.Fatalf("self-approval expected 403, got %d %s", selfApprove.Status, selfApprove.Body)
 	}
 	e.mustCLI("top-ups", "approve", createdTopUp.ID, "--amount", "0.002", "--note", "Approved for qual")
-	if r := invoke(); r.Status != http.StatusOK {
+	if r := invoke("topup"); r.Status != http.StatusOK {
 		t.Fatalf("call 4 after approved top-up = %d %s", r.Status, r.Body)
 	}
 
-	tiers := map[string]usageledger.Record{}
-	eventually(t, 10*time.Second, func() error {
-		recs := routedRecords(t, e, "ap-enterprise")
-		tiers = map[string]usageledger.Record{}
-		for _, rec := range recs {
-			if rec.Status == usageledger.StatusOK {
-				tiers[rec.EffectiveBillingTier()] = rec
-			}
-		}
-		if _, ok := tiers[usageledger.BillingTierIncludedPool]; !ok {
-			return fmt.Errorf("missing included_pool OK record in %d records", len(recs))
-		}
-		if _, ok := tiers[usageledger.BillingTier1PPAYG]; !ok {
-			return fmt.Errorf("missing 1p_payg OK record in %d records", len(recs))
-		}
-		return nil
-	})
-	if paygRec := tiers[usageledger.BillingTier1PPAYG]; paygRec.GrossCostUSD != "0.001000" || paygRec.NetCostUSD != "0.000800" {
-		t.Fatalf("unexpected 1p_payg discount ledger record: rec=%+v", paygRec)
-	}
+	capMu.Lock()
+	gotCaps = append([]baicVertexCapture(nil), captures...)
+	capMu.Unlock()
+	checkEnterpriseStatement(t, e, alicePID, requests, gotCaps)
 
 	// 5) Seed licensed seats (Alice + zero-usage Bob) and export masked FinOps CSV as finops_viewer.
 	bobPID := auth.CanonicalPrincipalID(e.stack.IssuerURL, devstack.DevPoolID, "bob-unused")
@@ -640,7 +661,7 @@ func TestEnterpriseQualificationBAICPoolSpilloverSelfServiceTopUpAndFinOps(t *te
 	notContains(t, csvResp.Body, alicePID, "masked finops export must not expose raw alice principal_id")
 	notContains(t, csvResp.Body, bobPID, "masked finops export must not expose raw unused bob principal_id")
 	contains(t, csvResp.Body, "finops_", "masked finops export should contain finops_ pseudonyms")
-	contains(t, csvResp.Body, ",0,0,", "zero-usage seat row should appear in export")
+	checkEnterpriseExport(t, csvResp)
 }
 
 func TestEnterpriseQualificationExtProcAll6WiresAndDisconnectSafety(t *testing.T) {

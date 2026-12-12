@@ -232,7 +232,7 @@ describe('Usage FinOps dimensions, finops_viewer access, and CSV export', () => 
     expect(visiblePaths).not.toContain('/audit')
   })
 
-  it('renders FinOps cost attribution, productivity counters, egress badge, and CSV export with zero-usage seats notice', async () => {
+  it('renders masked FinOps cost attribution, productivity counters and billing tiers', async () => {
     mockAccess = accessFrom(['finops_viewer'])
     mount(<Usage />)
 
@@ -249,8 +249,18 @@ describe('Usage FinOps dimensions, finops_viewer access, and CSV export', () => 
     const dist = await screen.findByRole('region', { name: 'FinOps distribution' })
     expect(within(dist).getByText('1P included pool')).toBeInTheDocument()
     expect(within(dist).getByText('3P PAYG')).toBeInTheDocument()
+  })
 
-    // Egress callout badge on records table + drawer FinOps metadata
+  it('shows the egress callout source and FinOps details while masking identity filters', async () => {
+    mockAccess = accessFrom(['finops_viewer'])
+    mount(<Usage />)
+
+    const filters = within(screen.getByRole('form', { name: 'Usage filters' }))
+    fireEvent.click(filters.getByRole('button', { name: 'More filters' }))
+    expect(filters.getByRole('textbox', { name: 'Agent' })).toBeDisabled()
+    expect(filters.getByRole('textbox', { name: 'Principal' })).toBeDisabled()
+
+    // Opening the modal traps focus, so check the filter controls first.
     const recordsTable = await screen.findByRole('table', { name: 'Usage records, newest first' })
     expect(within(recordsTable).getByText('egress callout')).toBeInTheDocument()
     fireEvent.click(within(recordsTable).getByRole('button', { name: 'Open details for record ul_egress_1' }))
@@ -258,26 +268,33 @@ describe('Usage FinOps dimensions, finops_viewer access, and CSV export', () => 
     expect(drawer).toHaveTextContent('3p_payg')
     expect(drawer).toHaveTextContent('outer_loop')
     expect(drawer).toHaveTextContent('PR-91')
+  })
 
-    // Masked principal/actor inputs disabled for finops_viewer
-    fireEvent.click(screen.getByRole('button', { name: 'More filters' }))
-    expect(screen.getByRole('textbox', { name: 'Agent' })).toBeDisabled()
-    expect(screen.getByRole('textbox', { name: 'Principal' })).toBeDisabled()
+  it('exports CSV with a zero-usage seats notice and loads the contract discounts', async () => {
+    mockAccess = accessFrom(['finops_viewer'])
+    mount(<Usage />)
+    const panel = within(screen.getByRole('region', { name: 'FinOps export & attribution' }))
+    // jsdom cannot navigate to the download URL. Capture the requested file.
+    let filename = ''
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      filename = this.download
+    })
 
     // Trigger CSV export with include_zero_usage_seats enabled
-    fireEvent.click(screen.getByLabelText('Include zero-usage seats'))
-    fireEvent.click(screen.getByRole('button', { name: 'Export CSV' }))
+    fireEvent.click(panel.getByLabelText('Include zero-usage seats'))
+    fireEvent.click(panel.getByRole('button', { name: 'Export CSV' }))
 
     await waitFor(() => expect(calls.some((c) => c.url.pathname === '/api/v1/usage/export')).toBe(true))
     const exportCall = calls.find((c) => c.url.pathname === '/api/v1/usage/export')!
     expect(exportCall.url.searchParams.get('format')).toBe('csv')
     expect(exportCall.url.searchParams.get('include_zero_usage_seats')).toBe('true')
-    expect(await screen.findByText(/roster_unconfigured/)).toBeInTheDocument()
-    expect(screen.getByText(/Exported CSV \(truncated\)/)).toBeInTheDocument()
+    expect(await panel.findByText(/roster_unconfigured/)).toBeInTheDocument()
+    expect(panel.getByText(/Exported CSV \(truncated\)/)).toBeInTheDocument()
+    expect(filename).toBe('aiplex-usage-export.csv')
 
     // Load FinOps breakdown & contract discounts on demand
-    fireEvent.click(screen.getByRole('button', { name: 'Load FinOps breakdown & discounts' }))
-    const discountsTable = await screen.findByRole('table', { name: 'Contract discounts' })
+    fireEvent.click(panel.getByRole('button', { name: 'Load FinOps breakdown & discounts' }))
+    const discountsTable = await panel.findByRole('table', { name: 'Contract discounts' })
     expect(within(discountsTable).getByText('anthropic-20')).toBeInTheDocument()
     expect(within(discountsTable).getByText('20%')).toBeInTheDocument()
   })

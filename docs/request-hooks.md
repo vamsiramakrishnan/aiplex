@@ -118,8 +118,11 @@ or in fields AIPlex does not inspect, and it can match text that is not
 sensitive. Use it to reduce accidental exposure, not as a control that personal
 data cannot leave.
 
-A redact hook refuses (`inspect_limit`) when the text of one exchange exceeds
-4 MiB.
+A redact hook refuses the exchange with `inspect_limit` if the input or
+transformed text exceeds 4 MiB, or if the rules together produce more than
+65,536 candidate matches. The limits apply across all parts in one hook run.
+Candidates count before checksum checks and overlap removal. No partial
+transformation is forwarded on refusal.
 
 ### `size_limit`
 

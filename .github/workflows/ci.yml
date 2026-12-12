@@ -224,6 +224,11 @@ jobs:
           "$RUNNER_TEMP/sdk-python/bin/python" -m pip install -e './sdk/python[test]'
           "$RUNNER_TEMP/sdk-python/bin/python" -m pytest sdk/python/tests
 
+      - name: Verify two callers share one budget across CLI, Python and TypeScript
+        run: |
+          go build -o "$RUNNER_TEMP/aiplex" ./cmd/aiplex-cli
+          "$RUNNER_TEMP/sdk-python/bin/python" -B tools/qualification/cross_client.py --binary "$RUNNER_TEMP/aiplex" --typescript
+
   test:
     name: Test & Build
     runs-on: ubuntu-latest
@@ -253,6 +258,12 @@ jobs:
 
       - name: Go vet
         run: go vet ./...
+
+      - name: Verify the qualification tools and exercise critical regressions
+        run: |
+          go vet -tags=e2e ./tests/e2e
+          python3 -B -m unittest discover -s tools/qualification -p 'test_*.py' -v
+          make mutate
 
       - name: Hygiene baseline and os/exec allowlist
         run: go test ./tools/hygiene -count=1 -v
@@ -334,7 +345,7 @@ jobs:
           echo "GOCACHEPROG=$RUNNER_TEMP/gocacheprog -dir $RUNNER_TEMP/gocacheprog-store" >> "$GITHUB_ENV"
 
       - name: End-to-end (real binaries, local mocks; API under -race)
-        run: make e2e-race
+        run: AIPLEX_REQUIRE_BILLING_COMPARE=1 make e2e-race
 
   demo-and-examples:
     name: Demo & Examples
@@ -396,6 +407,7 @@ jobs:
           cache-dependency-path: console/package-lock.json
 
       - run: npm ci
+      - run: npm run lint
       - run: npx tsc --noEmit
       - run: npm test
       - run: npm run build
@@ -503,16 +515,23 @@ jobs:
           set -euo pipefail
           test -s dist/checksums.txt
           archive=$(ls dist/aiplex_*_linux_amd64.tar.gz)
-          tar -tzf "$archive" | tee /dev/stderr | grep -qx 'aiplex'
-          if tar -tzf "$archive" | grep -qx 'aiplex-api'; then
+          tar -tzf "$archive" > "$RUNNER_TEMP/archive.list"
+          grep -Fx 'aiplex' "$RUNNER_TEMP/archive.list"
+          if grep -Fx 'aiplex-api' "$RUNNER_TEMP/archive.list"; then
             echo "unexpected separate aiplex-api binary in single-binary archive" >&2
             exit 1
           fi
           ls dist/aiplex_*_linux_amd64.deb dist/aiplex_*_linux_amd64.rpm dist/aiplex_*_linux_amd64.apk >/dev/null
           mkdir "$RUNNER_TEMP/x" && tar -xzf "$archive" -C "$RUNNER_TEMP/x"
-          "$RUNNER_TEMP/x/aiplex" version | grep -q "built-in (aiplex serve)"
-          "$RUNNER_TEMP/x/aiplex" serve --help | grep -q "Run the AIPlex API server"
+          # Consume all CLI output. An early grep exit can cause SIGPIPE under pipefail.
+          "$RUNNER_TEMP/x/aiplex" version | grep -F "built-in (aiplex serve)"
+          "$RUNNER_TEMP/x/aiplex" serve --help | grep -F "Run the AIPlex API server"
           python3 -B -m unittest discover -s tools -p 'test_*.py' -v
+
+      - name: Exercise the exact extracted binary with local enterprise scenarios
+        run: |
+          go mod download
+          make certify BINARY="$RUNNER_TEMP/x/aiplex"
 
   firestore:
     name: Firestore emulator
@@ -729,6 +748,14 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
 
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Verify new concurrent memory and SQLite histories without changing fixtures
+        working-directory: .
+        run: make verify-histories
+
   contracts:
     name: Public contract schemas
     runs-on: ubuntu-latest
@@ -753,6 +780,11 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      - name: Check verified tenant and durable write handling with Go type information
+        run: |
+          echo "::add-matcher::.github/plexlint.json"
+          bash tools/plexlint/check.sh
+          echo "::remove-matcher owner=plexlint::"
       - name: Run golangci-lint (unused, ineffassign, staticcheck)
         uses: golangci/golangci-lint-action@9fae48acfc02a90574d7c304a1758ef9895495fa # v7
         with:

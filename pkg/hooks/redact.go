@@ -164,13 +164,33 @@ type match struct {
 	rule       *compiledRule
 }
 
-// redactText applies the rules to one text. It returns the masked text, the
-// match count per rule id and the id of the first deny rule that matched.
-func redactText(rules []compiledRule, text string, counts map[string]int) (string, string) {
+// RE2 bounds the cost of a search, but not the sum of all match lists or
+// replacement bytes across rules and parts. Count candidates before validation
+// and overlap resolution, since both also consume resources.
+const maxRedactCandidates = 1 << 16
+
+type redactBudget struct {
+	candidates int
+	output     int
+}
+
+func newRedactBudget() *redactBudget {
+	return &redactBudget{candidates: maxRedactCandidates, output: MaxInspectBytes}
+}
+
+func (budget *redactBudget) apply(rules []compiledRule, text string, counts map[string]int) (string, string) {
+	if len(text) > MaxInspectBytes {
+		return "", "inspect_limit"
+	}
 	var matches []match
 	for i := range rules {
 		rule := &rules[i]
-		for _, loc := range rule.re.FindAllStringIndex(text, -1) {
+		locations := rule.re.FindAllStringIndex(text, budget.candidates+1)
+		if len(locations) > budget.candidates {
+			return "", "inspect_limit"
+		}
+		budget.candidates -= len(locations)
+		for _, loc := range locations {
 			if loc[0] == loc[1] {
 				continue
 			}
@@ -181,12 +201,16 @@ func redactText(rules []compiledRule, text string, counts map[string]int) (strin
 		}
 	}
 	if len(matches) == 0 {
+		if len(text) > budget.output {
+			return "", "inspect_limit"
+		}
+		budget.output -= len(text)
 		return text, ""
 	}
 	// Deny rules are decided on every match, before overlaps are resolved,
 	// so a mask rule can never hide a deny match.
 	denied := ""
-	masks := matches[:0:0]
+	masks := matches[:0]
 	for _, m := range matches {
 		if m.rule.action == ActionDeny {
 			counts[m.rule.id]++
@@ -210,12 +234,19 @@ func redactText(rules []compiledRule, text string, counts map[string]int) (strin
 		if m.start < at {
 			continue
 		}
+		if b.Len()+m.start-at+len(m.rule.placeholder) > budget.output {
+			return "", "inspect_limit"
+		}
 		counts[m.rule.id]++
 		b.WriteString(text[at:m.start])
 		b.WriteString(m.rule.placeholder)
 		at = m.end
 	}
+	if b.Len()+len(text)-at > budget.output {
+		return "", "inspect_limit"
+	}
 	b.WriteString(text[at:])
+	budget.output -= b.Len()
 	return b.String(), denied
 }
 
@@ -313,6 +344,6 @@ func RedactText(cfg RedactConfig, text string) (redacted string, deniedRule stri
 		return "", "", err
 	}
 	counts := make(map[string]int)
-	redacted, deniedRule = redactText(rules, text, counts)
+	redacted, deniedRule = newRedactBudget().apply(rules, text, counts)
 	return redacted, deniedRule, nil
 }
