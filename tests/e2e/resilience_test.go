@@ -56,7 +56,10 @@ func TestResilienceProviderRecovery(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "resilience.db")
 	e, _ := budgetEnv(t, func(o *devstack.Options) {
 		o.ExtraOrigins = append(o.ExtraOrigins, origin)
-		o.Env = append(o.Env, "AIPLEX_STORAGE_BACKEND=sqlite", "AIPLEX_SQLITE_PATH="+path)
+		// Leave room for 3,200 calls plus setup and probes within one
+		// minute. The independent request budget still counts each attempt.
+		o.Env = append(o.Env, "AIPLEX_STORAGE_BACKEND=sqlite", "AIPLEX_SQLITE_PATH="+path,
+			"AIPLEX_CALLER_RATE_LIMIT_RPM=4000")
 	})
 	surface, _, err := devstack.SurfaceSpec(devstack.SeedSurface, "mock", origin, devstack.MockModel)
 	if err != nil {
@@ -161,7 +164,8 @@ models:
 	if status["spent"] != strconv.Itoa(budget) || status["remaining"] != "0" {
 		t.Fatalf("budget after restart: %v", status)
 	}
-	if r := e.post(endpoint, body); r.Status != 429 || r.Header.Get("X-Aiplex-Attempts") != "0" {
+	if r := e.post(endpoint, body); r.Status != 429 || r.Header.Get("X-Aiplex-Attempts") != "0" ||
+		r.Header.Get("X-Aiplex-Error-Code") != "QUOTA_BUDGET_EXHAUSTED" {
 		t.Fatalf("budget denial after restart: %d %.300s", r.Status, r.Body)
 	}
 	if failures.Load() != int64(2*phaseSize*scale) || len(primary.Requests()) != phaseSize*scale || len(e.stack.ModelsB.Requests()) != phaseSize*scale {

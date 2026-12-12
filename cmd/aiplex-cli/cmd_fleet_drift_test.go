@@ -162,3 +162,25 @@ func TestFleetDriftRejectsStaleOrUnpinnedAdvice(t *testing.T) {
 		})
 	}
 }
+
+func TestFleetDriftPreviewPreservesStaleExchangeStatus(t *testing.T) {
+	rep := driftFixture()
+	d := &rep.Devices[1]
+	d.State = fleet.StateStale
+	markStale := func(kind fleet.EvidenceKind) {
+		for i := range d.Evidence {
+			if d.Evidence[i].Kind == kind {
+				d.Evidence[i].Required, d.Evidence[i].State = true, fleet.StateStale
+			}
+		}
+	}
+	markStale(fleet.EvidenceContentPolicy)
+	p, err := planFleetDrift(&rep, "", "", fleet.DeployBundle)
+	if err != nil || p.OK || len(p.Devices) != 1 || p.Devices[0].State != fleet.StateStale || p.Devices[0].BaselineDigest != d.BaselineDigest {
+		t.Fatalf("expected unverified upgrade plan, got %+v %v", p, err)
+	}
+	markStale(fleet.EvidenceNetwork)
+	if _, err := planFleetDrift(&rep, "", "", fleet.DeployBundle); err == nil {
+		t.Fatal("preview accepted stale network evidence")
+	}
+}

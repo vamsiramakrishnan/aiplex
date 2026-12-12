@@ -75,7 +75,7 @@ func BenchmarkFleetDrift5000(b *testing.B) {
 // Bits model missing, stale, offline, untargeted and incomplete snapshots.
 func FuzzFleetRemediation(f *testing.F) {
 	for _, seed := range []struct{ state, outcome, digest, flags uint8 }{
-		{0, 0, 1, 0}, {0, 1, 0, 0}, {1, 0, 0, 0}, {0, 2, 1, 0}, {0, 0, 1, 1}, {0, 0, 1, 4}, {0, 0, 1, 16}, {0, 0, 1, 128}, {2, 0, 1, 0},
+		{0, 0, 1, 0}, {0, 0, 129, 0}, {0, 0, 129, 64}, {0, 1, 0, 0}, {1, 0, 0, 0}, {0, 2, 1, 0}, {0, 0, 1, 1}, {0, 0, 1, 4}, {0, 0, 1, 16}, {0, 0, 1, 128}, {2, 0, 1, 0},
 	} {
 		f.Add(seed.state, seed.outcome, seed.digest, seed.flags)
 	}
@@ -88,6 +88,9 @@ func FuzzFleetRemediation(f *testing.F) {
 		e := ev[devices[0].ID]
 		e.Files.Outcome = outcomes[int(outcome)%len(outcomes)]
 		e.Files.Digest = digests[int(digest)%len(digests)]
+		if digest&128 != 0 {
+			e.Inference.ObservedAt = t0.Add(-2 * time.Hour)
+		}
 		if flags&1 != 0 {
 			e.Files.ObservedAt = t0.Add(-3 * time.Hour)
 		}
@@ -124,7 +127,11 @@ func FuzzFleetRemediation(f *testing.F) {
 			}
 			return
 		}
-		if flags != 0 || d.State != StatePending || (r.Status.State != StateActive && r.Status.State != StateRollingBack) || (e.Files.Outcome != OutcomePending && e.Files.Outcome != OutcomeConverged) {
+		wantState := StatePending
+		if digest&128 != 0 {
+			wantState = StateStale
+		}
+		if flags != 0 || d.State != wantState || (r.Status.State != StateActive && r.Status.State != StateRollingBack) || (e.Files.Outcome != OutcomePending && e.Files.Outcome != OutcomeConverged) {
 			t.Fatalf("unsafe deployment %+v", d)
 		}
 		want, prior := dg("a"), dg("b")
@@ -135,4 +142,48 @@ func FuzzFleetRemediation(f *testing.F) {
 			t.Fatalf("deployment used unauthorized pins %+v", d)
 		}
 	})
+}
+
+// Exchanges can only be refreshed after the intended files have converged.
+// Keep stale counts and gates authoritative while advising the prerequisite.
+func TestRemediationOrdersFileDeliveryBeforeExchange(t *testing.T) {
+	for _, kind := range []EvidenceKind{EvidenceInference, EvidenceContentPolicy} {
+		t.Run(string(kind), func(t *testing.T) {
+			r, rings, devices, ev := evalFixture(1)
+			id := devices[0].ID
+			e := ev[id]
+			x := e.Inference
+			next := VerifyInference
+			if kind == EvidenceContentPolicy {
+				r.RequiredEvidence = append(r.RequiredEvidence, kind)
+				policy := *e.Inference
+				policy.Outcome = OutcomeEnforced
+				e.ContentPolicy, x, next = &policy, &policy, RehearsePolicy
+			}
+			x.ObservedAt = t0.Add(-2 * time.Hour)
+			e.Files.Digest = dg("b")
+			check := func(want string) {
+				t.Helper()
+				ev[id] = e
+				rep := Evaluate(r, 7, rings, devices, ev, t0)
+				d := rep.Devices[0]
+				if d.NextAction != want || d.State != StateStale || rep.Rings[0].Counts.Stale != 1 ||
+					(d.BaselineDigest != "") != (want == DeployBundle) || *rep.Rings[0].GateMet {
+					t.Fatalf("want %s, got %+v", want, d)
+				}
+			}
+			check(DeployBundle)
+			e.SignIn.ObservedAt = x.ObservedAt
+			check(CheckSignIn)
+			e.SignIn.ObservedAt = t0
+			r.RequiredEvidence = append(r.RequiredEvidence, EvidenceNetwork)
+			e.Network = []NetworkEvidence{{Observation: Observation{ObservedAt: x.ObservedAt, Outcome: NetworkBlocked}}}
+			check(CheckNetwork)
+			e.Network[0].ObservedAt = t0
+			e.Files.ObservedAt = x.ObservedAt
+			check(RefreshFiles)
+			e.Files.ObservedAt, e.Files.Digest = t0, dg("a")
+			check(next)
+		})
+	}
 }

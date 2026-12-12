@@ -44,7 +44,16 @@ AIPLEX_RESILIENCE_SCALE=25 make resilience
 The scale ranges from 1 to 100. At 25, four workers send 400 requests during
 the outage and 400 after recovery. The test checks all 1,600 provider attempts,
 including records on later usage pages. It prints client latency for each
-phase. To run only this drill with the API race detector enabled, use
+phase.
+
+At scale 100, the workers send 3,200 requests and expect 6,400 provider
+attempts. The disposable API uses `AIPLEX_CALLER_RATE_LIMIT_RPM=4000` so the
+workload and setup calls fit in one minute even on a fast machine. The default
+development limit is 1,200. The drill keeps the usual timeouts and verifies
+that the final HTTP 429 reports `QUOTA_BUDGET_EXHAUSTED`. A caller rate
+limit rejection fails the test.
+
+To run only this drill with the API race detector enabled, use
 
 ```bash
 E2E_RACE=1 go test -tags e2e ./tests/e2e -run '^TestResilienceProviderRecovery$' -count=1 -v

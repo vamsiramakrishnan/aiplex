@@ -381,6 +381,17 @@ describe('Fleet device drift', () => {
     expect(screen.queryByText(/mdm apply/)).toBeNull()
   })
 
+  it.each(['inference', 'content_policy'] as const)('previews an upgrade before refreshing stale %s evidence', async kind => {
+    const d = upgrade({ state: 'stale', reason: 'STALE' })
+    d.evidence.push(ev({ kind, state: 'stale' }), ev({ kind: 'network', state: 'stale', required: false }))
+    vi.mocked(api.rolloutStatus).mockResolvedValue(report({ devices: [d] }))
+    await openRollout()
+    fireEvent.click(screen.getByRole('button', { name: 'Show evidence of dev-aaaa' }))
+    expect(screen.getByText('aiplex mdm plan --bundle transition.json --expect-digest ' + 'a'.repeat(64) + ' --expect-previous-digest ' + 'b'.repeat(64))).toBeInTheDocument()
+  })
+
+  const staleExchange = ev({ kind: 'inference', state: 'stale' })
+  const staleWith = (e: api.EvidenceStatus) => ({ state: 'stale', evidence: [...upgrade().evidence, staleExchange, e] })
   it.each([
     ['truncated', { truncated: true }, {}],
     ['paused', { state: 'paused' }, {}],
@@ -388,6 +399,17 @@ describe('Fleet device drift', () => {
     ['mismatched target', {}, { expected_digest: 'c'.repeat(64) }],
     ['missing baseline', {}, { baseline_digest: undefined }],
     ['stale target', {}, { state: 'stale' }],
+    ['unrecognized required status', {}, staleWith(ev({ kind: 'network', state: 'new-state' }))],
+    ['pending despite stale exchange', {}, { evidence: [...upgrade().evidence, staleExchange] }],
+    ['pending despite stale sign-in', {}, { evidence: [...upgrade().evidence, ev({ kind: 'sign_in', state: 'stale' })] }],
+    ['pending despite failed network', {}, { evidence: [...upgrade().evidence, ev({ kind: 'network', state: 'failed' })] }],
+    ['only optional stale exchanges', {}, { state: 'stale', evidence: [...upgrade().evidence, { ...staleExchange, required: false }] }],
+    ['stale file receipt', {}, { state: 'stale', evidence: [{ ...upgrade().evidence[0], state: 'stale' }, staleExchange] }],
+    ['stale sign-in', {}, staleWith(ev({ kind: 'sign_in', state: 'stale' }))],
+    ['stale network', {}, staleWith(ev({ kind: 'network', state: 'stale' }))],
+    ['failed policy check', {}, staleWith(ev({ kind: 'content_policy', state: 'failed' }))],
+    ['conflicting evidence', {}, staleWith(ev({ kind: 'network', state: 'conflict' }))],
+    ['offline evidence', {}, staleWith(ev({ kind: 'network', state: 'offline' }))],
     ['unknown OS', {}, { os: 'unsupported' }],
     ['mismatched stage', { stage: 0 }, {}],
     ['missing files', {}, { evidence: [] }],

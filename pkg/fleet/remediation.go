@@ -37,12 +37,38 @@ func (r Rollout) DeliveryPins(ring, os string) (target, baseline string, ok bool
 	return target, baseline, true
 }
 
+// deliveryState keeps stale exchange evidence visible to rollout gates.
+// Only inference and content-policy checks depend on file convergence.
+func (d DeviceReport) deliveryState() bool {
+	staleExchange := false
+	for _, e := range d.Evidence {
+		if !e.Required {
+			continue
+		}
+		switch e.State {
+		case StateStale:
+			if e.Kind != EvidenceInference && e.Kind != EvidenceContentPolicy {
+				return false
+			}
+			staleExchange = true
+		case StateVerified, StateReported, StatePending, StateUnknown:
+		default:
+			return false
+		}
+	}
+	if staleExchange {
+		return d.State == StateStale
+	}
+	return d.State == StatePending
+}
+
 // PendingDelivery checks the file evidence behind a deployment suggestion.
 // A conflicting, stale, duplicated or unrelated receipt cannot justify it.
 func (d DeviceReport) PendingDelivery(target, prior string) bool {
-	if !d.Targeted || d.State != StatePending || !ValidDigest(target) {
-		return false
-	}
+	return d.Targeted && ValidDigest(target) && d.deliveryState() && d.pendingFiles(target, prior)
+}
+
+func (d DeviceReport) pendingFiles(target, prior string) bool {
 	found := false
 	for _, e := range d.Evidence {
 		if e.Kind != EvidenceFiles {
@@ -72,7 +98,7 @@ func remediation(d DeviceReport, r Rollout, incomplete bool) (action, baseline s
 	if d.State == StateUnknown {
 		return RefreshFiles, ""
 	}
-	signedIn := false
+	signedIn, filesPending := false, false
 	for _, e := range d.Evidence {
 		if e.Kind == EvidenceSignIn {
 			signedIn = e.State == StateVerified
@@ -88,11 +114,11 @@ func remediation(d DeviceReport, r Rollout, incomplete bool) (action, baseline s
 			case StateConflict:
 				return ResolveConflict, ""
 			case StatePending:
-				if d.State != StatePending {
-					// Address stale or failed required checks before delivery.
+				if !d.deliveryState() {
+					filesPending = true
 					continue
 				}
-				if d.PendingDelivery(target, prior) {
+				if d.pendingFiles(target, prior) {
 					return DeployBundle, prior
 				}
 			}
@@ -100,6 +126,9 @@ func remediation(d DeviceReport, r Rollout, incomplete bool) (action, baseline s
 		case EvidenceSignIn:
 			return CheckSignIn, ""
 		case EvidenceInference, EvidenceContentPolicy:
+			if filesPending {
+				continue
+			}
 			if !signedIn {
 				return CheckSignIn, ""
 			}

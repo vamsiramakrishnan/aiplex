@@ -26,6 +26,8 @@ Each invocation reads one status report. Before returning deployment pins, the C
 | `check_network` | The network owner checks egress policy. IT repeats the probe. |
 | `hold`, `investigate` | Confirm the rollout is active or rolling back and the ring and report are complete. Older servers supply no next action. Inspect the evidence before proceeding. |
 
+A device can still show `stale` while its next step is `deploy_bundle`. This happens when a fresh file report shows the previous approved bundle and only the required model or policy exchanges are stale. Deliver the files first. Report convergence, then repeat the exchange. The device counts against the ring gate until verification succeeds.
+
 **Automated checks.** The JSON includes `rollout_id`, `revision`, `generated_at`, `state`, `targeted`, `verified`, `truncated`, action counts, device rows and `ok`. Device rows omit developer identities and request IDs. The ring and OS select the scope. The action filter only narrows the displayed rows. With `--check`, exit 5 means a partial report, zero targets in scope or at least one unverified target. Exit 0 requires a complete report with every selected target verified. Check the rollout gate separately before promoting. Neither check covers laptops missing from enrollment.
 
 ### Pin an approved change

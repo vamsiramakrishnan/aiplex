@@ -37,11 +37,24 @@ function stepFor(report: RolloutReport, spec: Rollout, d: DeviceReport): Step {
   return step as Step
 }
 
+// A new inference or policy exchange can only verify after the approved files converge.
+function pendingDeliveryState(d: DeviceReport): boolean {
+  if (d.state !== 'pending' && d.state !== 'stale') return false
+  let staleExchange = false
+  for (const e of d.evidence) {
+    if (!e.required) continue
+    if (['verified', 'reported', 'pending', 'unknown'].includes(e.state)) continue
+    if (e.state !== 'stale' || (e.kind !== 'inference' && e.kind !== 'content_policy')) return false
+    staleExchange = true
+  }
+  return staleExchange === (d.state === 'stale')
+}
+
 // Only the two approved SHA-256 pins are interpolated. During rollback their roles are reversed.
 function previewCommand(report: RolloutReport, spec: Rollout, d: DeviceReport): string | undefined {
   const bundle = spec.bundles.find(b => b.os === d.os)
   const stage = spec.rings.indexOf(d.ring)
-  if (!bundle || !FLEET_OSES.some(os => os === d.os) || d.state !== 'pending' ||
+  if (!bundle || !FLEET_OSES.some(os => os === d.os) || !pendingDeliveryState(d) ||
     !Number.isInteger(report.stage) || report.stage >= spec.rings.length || stage < 0 || stage > report.stage || spec.status?.state !== report.state ||
     spec.status.stage !== report.stage || spec.id !== report.rollout_id || spec.access_point !== report.access_point) return
   const [target, prior] = report.state === 'rolling_back'
