@@ -1,13 +1,15 @@
+import { lazy } from 'react'
 import type { ComponentType } from 'react'
-import InspectionPlex from './pages/InspectionPlex'
-import MCPlex from './pages/MCPlex'
-import A2APlex from './pages/A2APlex'
-import LLMPlex from './pages/LLMPlex'
-import SkillsPlex from './pages/SkillsPlex'
-import ClientPlex from './pages/ClientPlex'
-import { QuotaOverview } from './pages/QuotaTabs'
 import type { ModuleDescriptor } from './api/client'
 import { moduleMeta, type ModuleMeta } from './moduleMeta'
+
+const InspectionPlex = lazy(() => import('./pages/InspectionPlex'))
+const MCPlex = lazy(() => import('./pages/MCPlex'))
+const A2APlex = lazy(() => import('./pages/A2APlex'))
+const LLMPlex = lazy(() => import('./pages/LLMPlex'))
+const SkillsPlex = lazy(() => import('./pages/SkillsPlex'))
+const ClientPlex = lazy(() => import('./pages/ClientPlex'))
+const QuotaOverview = lazy(() => import('./pages/QuotaTabs').then((m) => ({ default: m.QuotaOverview })))
 
 export interface ConsoleModule extends ModuleMeta {
   component: ComponentType

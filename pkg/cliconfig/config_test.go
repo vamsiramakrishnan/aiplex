@@ -159,3 +159,93 @@ func TestEnterpriseConfigFallback(t *testing.T) {
 		t.Fatalf("expected user current=local while keeping enterprise corp context, got %+v", cfg2)
 	}
 }
+
+func TestContextChangesUnderOneCommandOverride(t *testing.T) {
+	for _, tt := range []struct{ name, remove, want string }{
+		{"remove temporary", "temp", "saved"},
+		{"remove saved", "saved", ""},
+		{"remove other", "other", "saved"},
+		{"activate temporary", "", "temp"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("USERPROFILE", home)
+			t.Setenv(EnvEnterpriseConfig, filepath.Join(home, "missing"))
+			original := ContextOverride()
+			t.Cleanup(func() { SetContextOverride(original) })
+			c := &Config{Contexts: map[string]*Context{}}
+			for _, name := range []string{"other", "temp", "saved"} {
+				c.SetContext(name, "https://"+name+".example", "", "", "")
+			}
+			if err := c.Save(); err != nil {
+				t.Fatal(err)
+			}
+			SetContextOverride("temp")
+			c, err := Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.remove == "" {
+				c.SetContext("temp", "https://temp.example", "new-project", "", "")
+			} else {
+				c.DeleteContext(tt.remove)
+			}
+			if err := c.Save(); err != nil {
+				t.Fatal(err)
+			}
+			SetContextOverride("")
+			c, err = Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.CurrentContext != tt.want || c.Contexts[tt.remove] != nil {
+				t.Fatalf("saved settings: %+v", c)
+			}
+		})
+	}
+}
+
+func TestConfigNullContextRejected(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	dir, err := Dir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(`{"current_context":"dev","contexts":{"dev":null}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(); err == nil {
+		t.Fatal("accepted null context")
+	}
+}
+
+func TestReplacePrivateFileRepairsPermissionsAndCleansFailedWrites(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "credentials.json")
+	if err := os.WriteFile(path, []byte("old"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePrivateFile(dir, "credentials.json", []byte("new")); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0600 {
+		t.Fatalf("mode = %o", info.Mode().Perm())
+	}
+	if err := os.Mkdir(filepath.Join(dir, "blocked"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePrivateFile(dir, "blocked", []byte("temporary")); err == nil {
+		t.Fatal("replaced a directory")
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("failed save left temporary files: %v %v", entries, err)
+	}
+}

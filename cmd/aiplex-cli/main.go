@@ -115,6 +115,12 @@ Try these commands locally with the built-in mocks:
 				name = os.Getenv("AIPLEX_CONTEXT")
 			}
 			if name != "" && cmd.Flags().Lookup("context") == cmd.Root().PersistentFlags().Lookup("context") {
+				// The offline checker reports stale selections in its own
+				// structured output. Other commands must reject them here.
+				if cmd.Annotations[checksContextAnnotation] == "true" {
+					cliconfig.SetContextOverride(name)
+					return nil
+				}
 				// Selecting a context can precede a read-only command on a fresh laptop.
 				restore := cliconfig.SetReadOnly()
 				cfg, err := cliconfig.Load()
@@ -123,11 +129,11 @@ Try these commands locally with the built-in mocks:
 					return err
 				}
 				if _, ok := cfg.Contexts[name]; !ok {
-					names := make([]string, 0, len(cfg.Contexts))
-					for n := range cfg.Contexts {
-						names = append(names, n)
-					}
+					names := contextNames(cfg)
 					hints := []string{"List contexts with: aiplex config show"}
+					if contextFlag == "" {
+						hints = []string{"Unset AIPLEX_CONTEXT, then list contexts with: aiplex config show"}
+					}
 					if near := nearest(name, names); len(near) > 0 {
 						hints = append([]string{"Did you mean: " + strings.Join(near, ", ")}, hints...)
 					}

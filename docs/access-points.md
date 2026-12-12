@@ -641,16 +641,46 @@ aiplex connect ide-platform-team --client claude-code
 aiplex connect ide-platform-team -o json
 ```
 
-`aiplex connect <id> --client claude-code|codex|gemini-cli --write` merges that configuration
-into the client's own config file instead of printing it, with a diff, a backup and
-`aiplex connect --undo`; it never writes a token value. See [Harness onboarding](harness-onboarding.md).
-It does not install the client.
+In the Console, operators can start from **Overview → Set up a client**.
+The setup panel opens automatically when the selected window has no recorded
+requests. Select an access point and check its quota coverage, then choose
+**Choose client**. If there are no access points, an administrator can create
+the first one from Overview.
 
-Profiles are `generic` (the default), `antigravity`, `antigravity-acp`, `codex`,
-`claude-code` and `claude-desktop`. A profile is offered only when the access point
-serves a protocol that the client speaks. If it does not, the response is
-`422 CLIENT_NOT_APPLICABLE` and names the protocols the access point offers. An unknown
-profile returns `404 UNKNOWN_CLIENT`.
+To find a particular model or tool, open **Access points**. Operators can search by name, ID, model alias,
+native model, surface, tool connection, skill instance or agent. The search includes
+fallback backends. Choose **Connect** in a row or **Connect a client** on its detail
+page. Select a client and choose **Show connection details**.
+
+The Console asks the server for URLs and snippets. It never writes a workstation file.
+To merge settings for Claude Code, Codex, Gemini CLI, Antigravity or Branchyard:
+
+1. Sign in to the same deployment in your terminal. Choose project settings or a
+   token helper where supported. Codex requires user settings. Branchyard defaults
+   to an existing `./branchyard.toml`.
+2. Copy **Preview changes** and run it to see the diff without writing files.
+3. Review **Apply changes**, run it and confirm the diff. The CLI backs up the files
+   before writing and never writes a token value. Follow any remaining steps it prints. Gemini CLI needs its
+   environment variables to route model requests. Antigravity's write only adds
+   the read-only AIPlex MCP server. Set up its model gateway separately.
+4. Send a request from your client. For the default local mock stack, run
+   `aiplex dev try` to send a test request through `local`.
+5. On **Overview**, select the same access point and choose **Check latest request**.
+   This reads the newest managed record visible to you in the selected time range.
+   Compare its ID with the response header `X-Aiplex-Request-Id`. A different
+   caller may have sent a more recent request. **View managed requests** opens
+   **Usage** filtered to that access point, source and time range.
+
+To inspect the latest backup for that client across scopes, run
+`aiplex connect --undo --client <client> --dry-run`. Confirm the files and timestamp
+before dropping `--dry-run` to restore them. See [Harness onboarding](harness-onboarding.md).
+
+For a manual setup, choose `generic` or a specific profile. Search longer lists of
+snippets by title, language or content. Replace URL placeholders such as
+`?model={model}` with the name the access point exposes. Built-in options include
+`generic` (the default), `branchyard`, `antigravity`, `antigravity-acp`, `antigravity-web`,
+`codex`, `gemini-cli` and `claude-code`. If the protocol is incompatible, the server
+returns `422 CLIENT_NOT_APPLICABLE`. An unknown profile returns `404 UNKNOWN_CLIENT`.
 
 `claude-desktop` speaks the Claude apps gateway protocol, which signs in through a gateway
 server rather than an access point. `--client claude-desktop` is therefore always refused with

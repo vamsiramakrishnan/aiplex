@@ -41,10 +41,16 @@ interface AuthContextValue {
 const AuthContext = createContext<AuthContextValue | null>(null)
 function storedToken(): string | null { try { return localStorage.getItem(TOKEN_KEY) } catch { return null } }
 
+class RejectedCredential extends Error {}
+type Session = Pick<AuthContextValue, 'token' | 'user' | 'verifying' | 'error' | 'ambient'>
+const signedOut: Session = { token: null, user: null, verifying: false, error: null, ambient: false }
+const failureMessage = (error: unknown) => error instanceof Error ? error.message : 'Identity verification failed.'
+
 // Use the server-verified canonical identity, rather than trusting JWT decoding.
 async function verifyToken(token: string | null, signal?: AbortSignal): Promise<AuthUser> {
   const response = await fetch('/api/v1/iam/whoami', token ? { headers: { Authorization: `Bearer ${token}` }, signal } : { signal })
-  if (!response.ok) throw new Error(response.status === 401 ? 'The server rejected this credential. Sign in with a valid identity.' : 'Identity verification unavailable. Check your server access and configuration.')
+  if (response.status === 401) throw new RejectedCredential('The server rejected this credential. Sign in with a valid identity.')
+  if (!response.ok) throw new Error('Identity verification unavailable. Check your server access and configuration.')
   const access = await response.json() as ResolvedAccess
   if (!/^principal-[0-9a-f]{64}$/.test(access.identity?.principal_id ?? '') || !Array.isArray(access.scopes)) throw new Error('The server returned an invalid verified identity.')
   return {
@@ -74,70 +80,134 @@ async function verifyToken(token: string | null, signal?: AbortSignal): Promise<
 }
 export function AuthProvider({ children }: { children: ReactNode }) {
   const cache = useQueryClient()
-  const initialToken = useRef(storedToken())
-  const generation = useRef(0)
-  const activeToken = useRef<string | null>(null)
-  const [session, setSession] = useState<{ token: string | null; user: AuthUser | null; verifying: boolean; error: string | null; ambient: boolean }>({ token: null, user: null, verifying: true, error: null, ambient: false })
-  const clear = useCallback(() => { activeToken.current = null; try { localStorage.removeItem(TOKEN_KEY) } catch { /* storage may be disabled */ }; cache.clear() }, [cache])
-  const logout = useCallback(() => { generation.current++; clear(); setSession({ token: null, user: null, verifying: false, error: null, ambient: false }) }, [clear])
+  const pending = useRef<AbortController | null>(null)
+  const observed = useRef<string | null>(null)
+  // A burst of unauthorized responses can arrive before React commits a
+  // session change. Only a currently verified token can be invalidated.
+  const verified = useRef<string | null>(null)
+  const [session, setSession] = useState<Session>({ ...signedOut, verifying: true })
+  const [remoteChange, setRemoteChange] = useState(0)
+
+  // Shared storage is independent of this tab's UI and query cache. A reload
+  // must leave the credential in place while the server verifies it.
+  const reset = useCallback((token: string | null, verifying: boolean, clearCache = true) => {
+    pending.current?.abort()
+    pending.current = new AbortController()
+    observed.current = token
+    verified.current = null
+    if (clearCache) cache.clear()
+    setSession({ ...signedOut, verifying })
+    return pending.current.signal
+  }, [cache])
+
+  const accept = useCallback((token: string | null, user: AuthUser) => {
+    observed.current = token
+    verified.current = token
+    setSession({ ...signedOut, user, token, ambient: !token })
+  }, [])
+
+  const restore = useCallback(async function restore(allowAmbient = false, rejection: string | null = null): Promise<void> {
+    const token = storedToken()
+    // During the initial ambient probe there is no outgoing session. Child
+    // queries may already be mounted, and clearing them detaches their observers.
+    const initialAmbient = allowAmbient && !token && rejection === null
+    const signal = reset(token, !!token || allowAmbient, !initialAmbient)
+    // Remount local form and selection state on a cross-tab identity change,
+    // including when React batches verification and rendering together.
+    if (!allowAmbient) setRemoteChange(n => n + 1)
+    if (!token && !allowAmbient) return
+
+    // The storage event can still be queued when whoami completes.
+    const superseded = () => {
+      if (signal.aborted) return true
+      if (storedToken() === token) return false
+      void restore()
+      return true
+    }
+
+    try {
+      const user = await verifyToken(token, signal)
+      if (!superseded()) accept(token, user)
+    } catch (error) {
+      if (superseded()) return
+      if (token && error instanceof RejectedCredential) {
+        // Only a rejected, still-current token may be removed. An outage
+        // must not erase a working credential in every other tab.
+        try { localStorage.removeItem(TOKEN_KEY) } catch {
+          setSession({ ...signedOut, error: 'Browser credential storage is unavailable.' })
+          return
+        }
+        // A stale credential can hide a server-side identity (dev proxy or IAP).
+        return restore(true, error.message)
+      }
+      setSession({ ...signedOut, error: token ? failureMessage(error) : rejection })
+    }
+  }, [accept, reset])
+
+  const logout = useCallback(() => {
+    // A late 401 or click in an old tab cannot sign out the newer session.
+    if (storedToken() !== observed.current) {
+      void restore()
+      return
+    }
+    if (observed.current) {
+      try { localStorage.removeItem(TOKEN_KEY) } catch { /* storage may be disabled */ }
+    }
+    reset(null, false)
+  }, [reset, restore])
+
   const login = useCallback(async (newToken: string) => {
     const raw = newToken.trim().replace(/^Bearer\s+/i, '')
-    const current = ++generation.current
-    clear()
-    setSession({ token: null, user: null, verifying: true, error: null, ambient: false })
+    const previous = observed.current
+    if (storedToken() !== previous) {
+      void restore()
+      throw new Error('Sign in was canceled.')
+    }
+    const signal = reset(previous, true)
     try {
       if (!raw || /\s/.test(raw)) throw new Error('Enter a bearer credential without whitespace.')
-      const user = await verifyToken(raw)
-      if (generation.current !== current) throw new Error('Sign in was canceled.')
-      localStorage.setItem(TOKEN_KEY, raw)
-      activeToken.current = raw
-      setSession({ token: raw, user, verifying: false, error: null, ambient: false })
+      const user = await verifyToken(raw, signal)
+      if (signal.aborted) throw new Error('Sign in was canceled.')
+      if (storedToken() !== previous) {
+        void restore()
+        throw new Error('Sign in was canceled.')
+      }
+      try { localStorage.setItem(TOKEN_KEY, raw) } catch {
+        throw new Error('Browser credential storage is unavailable.')
+      }
+      accept(raw, user)
     } catch (error) {
-      if (generation.current === current) setSession({ token: null, user: null, verifying: false, error: error instanceof Error ? error.message : 'Identity verification failed.', ambient: false })
+      if (signal.aborted) throw new Error('Sign in was canceled.')
+      setSession({ ...signedOut, error: failureMessage(error) })
       throw error
     }
-  }, [clear])
+  }, [accept, reset, restore])
+
   useEffect(() => {
-    const controller = new AbortController()
-    if (!initialToken.current) {
-      // No stored credential. A server in front of the Console may still
-      // authenticate this browser (the local development proxy adds the
-      // developer token), so ask who we are before showing a sign-in form.
-      const current = ++generation.current
-      verifyToken(null, controller.signal).then((user) => {
-        if (generation.current !== current || controller.signal.aborted) return
-        setSession({ token: null, user, verifying: false, error: null, ambient: true })
-      }, () => {
-        if (generation.current !== current || controller.signal.aborted) return
-        setSession({ token: null, user: null, verifying: false, error: null, ambient: false })
-      })
-      return () => { controller.abort() }
+    const sync = (event: StorageEvent) => {
+      if (event.key !== null && event.key !== TOKEN_KEY) return
+      if (event.storageArea && event.storageArea !== localStorage) return
+      // Read storage itself: queued events may describe an older change.
+      if (storedToken() !== observed.current) void restore()
     }
-    const current = ++generation.current
-    clear()
-    setSession({ token: null, user: null, verifying: true, error: null, ambient: false })
-    verifyToken(initialToken.current, controller.signal).then((user) => {
-      if (generation.current !== current || controller.signal.aborted) return
-      try { localStorage.setItem(TOKEN_KEY, initialToken.current!) } catch { setSession({ token: null, user: null, verifying: false, error: 'Browser credential storage is unavailable.', ambient: false }); return }
-      activeToken.current = initialToken.current
-      setSession({ token: initialToken.current, user, verifying: false, error: null, ambient: false })
-    }, (error: unknown) => {
-      if (generation.current !== current || controller.signal.aborted) return
-      const message = error instanceof Error ? error.message : 'Identity verification failed.'
-      // A stale stored credential must not hide a server-side identity.
-      verifyToken(null, controller.signal).then((user) => {
-        if (generation.current !== current || controller.signal.aborted) return
-        setSession({ token: null, user, verifying: false, error: null, ambient: true })
-      }, () => {
-        if (generation.current !== current || controller.signal.aborted) return
-        setSession({ token: null, user: null, verifying: false, error: message, ambient: false })
-      })
-    })
-    return () => { controller.abort() }
-  }, [clear])
-  useEffect(() => { const invalid = (event: Event) => { const rejected = (event as CustomEvent<{ token: string | null }>).detail?.token; if (activeToken.current && rejected === activeToken.current) logout() }; window.addEventListener('aiplex:session-invalid', invalid); return () => window.removeEventListener('aiplex:session-invalid', invalid) }, [logout])
+    window.addEventListener('storage', sync)
+    void restore(true)
+    return () => {
+      window.removeEventListener('storage', sync)
+      pending.current?.abort()
+    }
+  }, [restore])
+
+  useEffect(() => {
+    const invalid = (event: Event) => {
+      const rejected = (event as CustomEvent<{ token: string | null }>).detail?.token
+      if (rejected && rejected === verified.current) logout()
+    }
+    window.addEventListener('aiplex:session-invalid', invalid)
+    return () => window.removeEventListener('aiplex:session-invalid', invalid)
+  }, [logout])
   const value = useMemo<AuthContextValue>(() => ({ ...session, isAuthenticated: !!session.user, login, logout }), [session, login, logout])
-  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
+  return <AuthContext.Provider key={remoteChange} value={value}>{children}</AuthContext.Provider>
 }
 /** The session when an AuthProvider is mounted, else null (component tests that render a screen alone). */
 export function useOptionalAuth(): AuthContextValue | null { return useContext(AuthContext) }

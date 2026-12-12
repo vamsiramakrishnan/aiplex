@@ -2,7 +2,9 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/spf13/cobra"
 
@@ -22,11 +24,13 @@ Examples:
   aiplex config set-context dev --url http://localhost:8080
   aiplex config set-context prod --url https://aiplex.example.com --project my-gcp-project
   aiplex config use-context prod
-  aiplex config show`,
+  aiplex config show
+  aiplex config check`,
 	}
 
 	cmd.AddCommand(
 		configShowCmd(),
+		configCheckCmd(),
 		configSetContextCmd(),
 		configUseContextCmd(),
 		configDeleteContextCmd(),
@@ -45,8 +49,18 @@ func configShowCmd() *cobra.Command {
 				return fmt.Errorf("load config: %w", err)
 			}
 
-			if output == "json" {
-				printJSON(cfg)
+			names := contextNames(cfg)
+			for _, name := range names {
+				ctx := cfg.Contexts[name]
+				if ctx.URL != "" && !validAPIBase(ctx.URL) {
+					// A hand-edited URL might contain credentials.
+					ctx.URL = "[invalid URL]"
+				}
+			}
+			if output == "yaml" {
+				return writeYAMLViaJSON(cmd.OutOrStdout(), cfg)
+			}
+			if printStructured(cmd, cfg) {
 				return nil
 			}
 
@@ -66,7 +80,8 @@ func configShowCmd() *cobra.Command {
 
 			headers := []string{"CONTEXT", "URL", "PROJECT", "REGION", "ACTIVE"}
 			var rows [][]string
-			for name, ctx := range cfg.Contexts {
+			for _, name := range names {
+				ctx := cfg.Contexts[name]
 				active := ""
 				if name == cfg.CurrentContext {
 					active = "*"
@@ -77,12 +92,14 @@ func configShowCmd() *cobra.Command {
 			}
 			printTable(headers, rows)
 
-			creds, _ := cliconfig.LoadCredentials()
-			if creds != nil {
+			creds, err := cliconfig.LoadCredentials()
+			if err != nil {
+				fmt.Println("Cannot read stored credentials. Run aiplex config check for details.")
+			} else {
 				fmt.Println()
-				for name := range cfg.Contexts {
-					if t := creds.GetToken(name); t != nil {
-						fmt.Printf("  %s: authenticated\n", name)
+				for _, name := range names {
+					if t := creds.GetToken(name); t != nil && t.AccessToken != "" {
+						fmt.Printf("  %s: token stored (unverified)\n", name)
 					} else {
 						fmt.Printf("  %s: no credentials\n", name)
 					}
@@ -112,22 +129,33 @@ func configSetContextCmd() *cobra.Command {
 				return fmt.Errorf("load config: %w", err)
 			}
 
+			if name == "" || strings.TrimSpace(name) != name || strings.IndexFunc(name, unicode.IsControl) >= 0 {
+				return usageError("context name cannot be empty or contain control characters or surrounding whitespace")
+			}
+
 			// Merge with existing if updating
 			if existing, ok := cfg.Contexts[name]; ok {
-				if url == "" {
+				if !cmd.Flags().Changed("url") {
 					url = existing.URL
 				}
-				if project == "" {
+				if !cmd.Flags().Changed("project") {
 					project = existing.Project
 				}
-				if region == "" {
+				if !cmd.Flags().Changed("region") {
 					region = existing.Region
 				}
-				if domain == "" {
+				if !cmd.Flags().Changed("domain") {
 					domain = existing.Domain
 				}
 			}
 
+			if !validAPIBase(url) {
+				return usageError("missing or invalid --url", apiBaseHint, "Example: aiplex config set-context prod --url https://aiplex.example.com")
+			}
+			url = strings.TrimRight(url, "/")
+			if err := checkContextChange(cfg, name, url); err != nil {
+				return err
+			}
 			cfg.SetContext(name, url, project, region, domain)
 			if err := cfg.Save(); err != nil {
 				return fmt.Errorf("save config: %w", err)
@@ -148,7 +176,7 @@ func configSetContextCmd() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().StringVar(&url, "url", "", "API URL")
+	cmd.Flags().StringVar(&url, "url", "", "API base URL (required for a new context, HTTPS or loopback HTTP)")
 	cmd.Flags().StringVar(&project, "project", "", "GCP project ID")
 	cmd.Flags().StringVar(&region, "region", "", "GCP region")
 	cmd.Flags().StringVar(&domain, "domain", "", "Custom domain")
@@ -193,19 +221,23 @@ func configDeleteContextCmd() *cobra.Command {
 			if _, ok := cfg.Contexts[name]; !ok {
 				return fmt.Errorf("context %q not found", name)
 			}
-			delete(cfg.Contexts, name)
-			if cfg.CurrentContext == name {
-				cfg.CurrentContext = ""
+			if cfg.IsInherited(name) {
+				return usageError("this context is managed by your organization", "Remove its local credentials with: aiplex --context "+shellQuoteArg(name)+" logout")
 			}
+			// Never leave credentials behind for a future context with this name.
+			creds, err := cliconfig.LoadCredentials()
+			if err != nil {
+				return fmt.Errorf("load credentials: %w", err)
+			}
+			if _, ok := creds.Tokens[name]; ok {
+				delete(creds.Tokens, name)
+				if err := creds.Save(); err != nil {
+					return fmt.Errorf("save credentials: %w", err)
+				}
+			}
+			cfg.DeleteContext(name)
 			if err := cfg.Save(); err != nil {
 				return fmt.Errorf("save config: %w", err)
-			}
-
-			// Also remove credentials
-			creds, _ := cliconfig.LoadCredentials()
-			if creds != nil {
-				delete(creds.Tokens, name)
-				creds.Save()
 			}
 
 			fmt.Printf("Deleted context %q.\n", name)
@@ -238,7 +270,25 @@ func contextNames(cfg *cliconfig.Config) []string {
 	for n := range cfg.Contexts {
 		names = append(names, n)
 	}
+	slices.Sort(names)
 	return names
+}
+
+// Keep stored credentials associated with their deployment. A URL change
+// needs a new context or an explicit logout before reusing the same name.
+func checkContextChange(cfg *cliconfig.Config, name, url string) error {
+	if matchesContextURL(cfg.Contexts[name], url) {
+		return nil
+	}
+	creds, err := cliconfig.LoadCredentials()
+	if err != nil {
+		return fmt.Errorf("cannot check stored credentials before changing the API URL: %w", err)
+	}
+	if entry := creds.GetToken(name); entry != nil && (entry.AccessToken != "" || entry.RefreshToken != "") {
+		return newCLIError(exitConflict, "cannot change the API URL while this context has stored credentials",
+			"Choose a different context name or sign out first: aiplex --context "+shellQuoteArg(name)+" logout")
+	}
+	return nil
 }
 
 func ctxCmd() *cobra.Command {

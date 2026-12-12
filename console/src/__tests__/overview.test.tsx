@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import Overview from '../pages/Overview'
+import * as access from '../hooks/useAccess'
 import ConnectWizard from '../components/ConnectWizard'
 import { accessLabel } from '../components/SubjectDetailPanel'
 import * as api from '../api/overview'
@@ -14,7 +15,7 @@ vi.mock('../api/overview', async (original) => ({
   ...(await original<typeof import('../api/overview')>()),
   listSubjects: vi.fn(), getSubject: vi.fn(), getAccessPointOverview: vi.fn(), listAllOverviewAccessPoints: vi.fn(), getConnect: vi.fn(), listClientProfiles: vi.fn(),
 }))
-vi.mock('../api/usage', async (original) => ({ ...(await original<typeof import('../api/usage')>()), usageSummary: vi.fn() }))
+vi.mock('../api/usage', async (original) => ({ ...(await original<typeof import('../api/usage')>()), usageSummary: vi.fn(), listUsageRecords: vi.fn() }))
 vi.mock('../api/accessPoints', async (original) => ({ ...(await original<typeof import('../api/accessPoints')>()), listAccessPoints: vi.fn() }))
 
 const usage = (over: Partial<api.OverviewUsage> = {}): api.OverviewUsage => ({
@@ -63,6 +64,103 @@ beforeEach(() => {
   vi.mocked(api.listAllOverviewAccessPoints).mockResolvedValue([listRow('ide-team', 'uncovered', 'no active quota binding matches'), listRow('batch', 'covered', 'bound')])
   vi.mocked(api.listClientProfiles).mockResolvedValue([{ id: 'codex', name: 'Codex', surface: 'cli', modes: ['gateway'], protocols: ['openai-responses'] }])
   Object.defineProperty(navigator, 'clipboard', { value: { writeText: vi.fn().mockResolvedValue(undefined) }, configurable: true })
+})
+
+describe('client setup', () => {
+  const empty = { group_by: [], groups: [], records_scanned: 0, truncated: false }
+  const record: usageApi.UsageRecord = {
+    id: 'ul-1', request_id: 'req-9', tenant_id: 't', access_point_id: 'batch', source: 'managed', plane: 'llmplex',
+    model_id: 'mock-gpt', status: 'denied', started_at: '2026-11-08T00:00:00Z', finished_at: '2026-11-08T00:00:01Z',
+    latency_ms: 1000, streaming: false, usage: null, requests: 1, cost: { basis: 'unknown' },
+  }
+
+  it('starts with a covered access point on an empty ledger and opens the selected client dialog', async () => {
+    vi.mocked(usageApi.usageSummary).mockResolvedValue(empty)
+    show()
+    const setup = within(await screen.findByRole('region', { name: 'Client setup' }))
+    const select = setup.getByRole('combobox', { name: 'Access point' })
+    expect(select).toHaveValue('batch')
+    expect(setup.getByText('Quota covered')).toBeInTheDocument()
+    expect(usageApi.listUsageRecords).not.toHaveBeenCalled()
+    expect(api.getConnect).not.toHaveBeenCalled()
+    expect(api.listAllOverviewAccessPoints).toHaveBeenCalledTimes(1)
+    fireEvent.change(select, { target: { value: 'ide-team' } })
+    expect(setup.getByText(/Add a matching quota binding/)).toBeInTheDocument()
+    expect(setup.getByRole('link', { name: 'Review settings' })).toHaveAttribute('href', '/access-points/ide-team')
+    fireEvent.click(setup.getByRole('button', { name: 'Choose client' }))
+    expect(await screen.findByRole('dialog', { name: 'Connect a client to ide-team' })).toBeInTheDocument()
+  })
+
+  it('checks only managed traffic on demand, keeps denied status and clears the result when the selection changes', async () => {
+    vi.mocked(usageApi.usageSummary).mockResolvedValue(empty)
+    vi.mocked(usageApi.listUsageRecords).mockResolvedValue({ records: [record] })
+    show()
+    const setup = within(await screen.findByRole('region', { name: 'Client setup' }))
+    fireEvent.click(setup.getByRole('button', { name: 'Check latest request' }))
+    expect(await setup.findByText('req-9')).toBeInTheDocument()
+    expect(setup.getByText('denied')).toHaveAttribute('data-status-outcome', 'denied')
+    expect(usageApi.listUsageRecords).toHaveBeenCalledWith({ access_point_id: 'batch', source: 'managed', since: expect.any(String) }, 1)
+    fireEvent.change(setup.getByLabelText('Access point'), { target: { value: 'ide-team' } })
+    expect(setup.queryByText('req-9')).toBeNull()
+    fireEvent.change(screen.getByLabelText('Time range'), { target: { value: '7d' } })
+    expect(setup.getByRole('link', { name: 'View managed requests' })).toHaveAttribute('href', '/usage?access_point_id=ide-team&source=managed&since=7d')
+    fireEvent.click(setup.getByRole('button', { name: 'Check latest request' }))
+    expect(await setup.findByText(/returned record does not match/)).toBeInTheDocument()
+    expect(setup.queryByText('req-9')).toBeNull()
+  })
+
+  it('distinguishes a failed ledger scan, a partial page and an empty result', async () => {
+    vi.mocked(usageApi.usageSummary).mockRejectedValue(apiError('ledger unavailable', 503))
+    vi.mocked(usageApi.listUsageRecords)
+      .mockRejectedValueOnce(apiError('ledger unavailable', 503))
+      .mockResolvedValueOnce({ records: [], next_cursor: 'older' })
+      .mockResolvedValueOnce({ records: [] })
+    show()
+    fireEvent.click(await screen.findByRole('button', { name: 'Set up a client' }))
+    const setup = within(screen.getByRole('region', { name: 'Client setup' }))
+    fireEvent.click(setup.getByRole('button', { name: 'Check latest request' }))
+    expect(await setup.findByRole('alert')).toHaveTextContent('ledger unavailable')
+    fireEvent.click(setup.getByRole('button', { name: 'Retry' }))
+    expect(await setup.findByText(/No match on this page/)).toBeInTheDocument()
+    fireEvent.click(setup.getByRole('button', { name: 'Check latest request' }))
+    expect(await setup.findByText(/No matching record yet/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Hide setup' }))
+    expect(screen.queryByRole('region', { name: 'Client setup' })).toBeNull()
+  })
+
+  it('offers the test command only on the local access point in verified development mode', async () => {
+    const posture = { storage_backend: 'memory', iap_enabled: false, otel_traces_exported: false, otel_metrics_exported: false, otel_logs_exported: false, development_mode: true }
+    const session = vi.spyOn(access, 'useAccess').mockReturnValue(access.accessFrom(['admin'], [], { platform: posture }))
+    try {
+      vi.mocked(api.listAllOverviewAccessPoints).mockResolvedValue([listRow('batch', 'covered', ''), listRow('local', 'not_required', '')])
+      vi.mocked(usageApi.usageSummary).mockResolvedValue(empty)
+      show()
+      const setup = within(await screen.findByRole('region', { name: 'Client setup' }))
+      expect(setup.getByLabelText('Access point')).toHaveValue('local')
+      fireEvent.click(setup.getByRole('button', { name: 'Copy local test command' }))
+      expect(navigator.clipboard.writeText).toHaveBeenCalledWith('aiplex dev try')
+      fireEvent.change(setup.getByLabelText('Access point'), { target: { value: 'batch' } })
+      expect(setup.queryByText('aiplex dev try')).toBeNull()
+      session.mockReturnValue(access.accessFrom(['admin']))
+      fireEvent.change(screen.getByLabelText('Time range'), { target: { value: '7d' } })
+      fireEvent.change(setup.getByLabelText('Access point'), { target: { value: 'local' } })
+      expect(setup.queryByText('aiplex dev try')).toBeNull()
+    } finally { session.mockRestore() }
+  })
+
+  it.each(['admin', 'deployer'])('shows the first access point action for a %s with the correct permissions', async role => {
+    const session = vi.spyOn(access, 'useAccess').mockReturnValue(access.accessFrom([role]))
+    try {
+      vi.mocked(api.listAllOverviewAccessPoints).mockResolvedValue([])
+      vi.mocked(aps.listAccessPoints).mockResolvedValue([])
+      vi.mocked(usageApi.usageSummary).mockResolvedValue(empty)
+      show()
+      const action = await screen.findByRole(role === 'admin' ? 'link' : 'button', { name: 'Create access point' })
+      if (role === 'admin') expect(action).toHaveAttribute('href', '/access-points/new')
+      else expect(action).toBeDisabled()
+      expect(screen.queryByRole('region', { name: 'Client setup' })).toBeNull()
+    } finally { session.mockRestore() }
+  })
 })
 
 describe('subject tabs', () => {
@@ -223,6 +321,36 @@ describe('summary figures', () => {
   const group = (over: Partial<usageApi.SummaryGroup> = {}): usageApi.SummaryGroup => ({
     key: {}, records: 12, requests: 10, errors: 1, denied: 2, unknown_status: 0, tokens: {}, tokens_unknown: {}, unknown_usage_records: 0, cost: [], unknown_cost_records: 3, ...over,
   })
+  it('preserves unknown caller totals and marks incomplete request and pricing counts', async () => {
+    vi.mocked(api.listSubjects).mockImplementation(async kind => {
+      if (kind === 'client') throw apiError('service unavailable', 503)
+      return page({ kind })
+    })
+    vi.mocked(usageApi.usageSummary).mockResolvedValue({
+      group_by: [], records_scanned: 20, truncated: false,
+      groups: [group({ unknown_cost_records: 0 }), group({ requests: undefined, unknown_cost_records: undefined })],
+    })
+    show()
+    const totals = within(screen.getByRole('region', { name: 'Summary' }))
+    expect(await totals.findByText('10+')).toBeInTheDocument()
+    expect(totals.getByText('Tracked callers').closest('div')).toHaveTextContent('Tracked callersunknown')
+    expect(totals.getByText('Unpriced records').closest('div')).toHaveTextContent('Some pricing counts are unknown')
+    expect(screen.queryByRole('region', { name: 'Client setup' })).toBeNull()
+  })
+
+  it('shows a retryable breakdown error instead of reporting an empty ledger', async () => {
+    vi.mocked(usageApi.usageSummary).mockImplementation(async (_, fields) => {
+      if (fields.includes('billing_tier')) throw apiError('billing data unavailable', 503)
+      return { group_by: [], groups: [group()], records_scanned: 12, truncated: false }
+    })
+    show()
+    fireEvent.click(screen.getByRole('button', { name: 'Show FinOps breakdown' }))
+    const breakdown = within(screen.getByRole('region', { name: 'FinOps breakdown' }))
+    expect(await breakdown.findByRole('alert')).toHaveTextContent('billing data unavailable')
+    expect(breakdown.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
+    expect(breakdown.queryByText(/No usage recorded/)).toBeNull()
+  })
+
   it('takes traffic, denials and unpriced records from one ledger summary, not from the caller lists', async () => {
     vi.mocked(usageApi.usageSummary).mockResolvedValue({ group_by: [], groups: [group()], records_scanned: 12, truncated: false })
     // Every list reports the same request: summing the lists would triple it.
@@ -230,10 +358,10 @@ describe('summary figures', () => {
     show()
     const traffic = (await screen.findByText(/Requests \(24h\)/)).closest('div')!
     await waitFor(() => expect(traffic).toHaveTextContent(/^Requests \(24h\)10/))
-    expect(traffic).toHaveTextContent('2 denied · 1 errors')
+    expect(traffic).toHaveTextContent('2 denied · 1 error')
     const unpriced = screen.getByText('Unpriced records').closest('div')!
     expect(unpriced).toHaveTextContent('3')
-    expect(unpriced).toHaveTextContent('of 12 records in this window')
+    expect(unpriced).toHaveTextContent('of 12 records. Import prices')
     expect(screen.getByRole('link', { name: 'Import prices' })).toHaveAttribute('href', '/usage#model-prices')
     expect(usageApi.usageSummary).toHaveBeenCalledWith(expect.objectContaining({ since: expect.any(String) }), [])
   })
@@ -264,7 +392,8 @@ describe('denied requests', () => {
     }))
     show()
     fireEvent.click(await screen.findByRole('tab', { name: 'Users' }))
-    expect(await screen.findByText(/Users are derived from/)).toHaveTextContent('Users are derived from: access point principals, usage records of user callers in this range, some future source.')
+    fireEvent.click(await screen.findByText('Which users appear here?'))
+    expect(screen.getByText(/This list uses/)).toHaveTextContent('This list uses access point principals, usage records of user callers in this range, some future source.')
   })
 })
 
@@ -316,7 +445,7 @@ describe('connect wizard', () => {
     vi.mocked(api.getConnect).mockResolvedValue(connect)
     wizard()
     const select = await screen.findByRole('combobox', { name: 'Harness or client' })
-    await waitFor(() => expect(within(select).getAllByRole('option').map(o => o.textContent)).toEqual(['Generic (any OpenAI, Anthropic, Google or MCP client)', 'Codex (openai-responses)']))
+    await waitFor(() => expect(within(select).getAllByRole('option').map(o => o.textContent)).toEqual(['Generic API or MCP client', 'Branchyard (model gateway)', 'Codex']))
     fireEvent.change(select, { target: { value: 'codex' } })
     fireEvent.click(screen.getByRole('button', { name: 'Show connection details' }))
     const details = await screen.findByLabelText('Connection details')
@@ -331,7 +460,7 @@ describe('connect wizard', () => {
     expect(within(details).getByText(/Snippets read the token/)).toBeInTheDocument()
     fireEvent.click(within(details).getByRole('button', { name: 'Copy code for Codex config' }))
     await waitFor(() => expect(navigator.clipboard.writeText).toHaveBeenCalledWith('model_provider = "aiplex"'))
-    fireEvent.click(within(details).getByRole('button', { name: 'Copy MCP URL URL' }))
+    fireEvent.click(within(details).getByRole('button', { name: 'Copy MCP URL' }))
     await waitFor(() => expect(navigator.clipboard.writeText).toHaveBeenCalledWith(connect.mcp_url))
   })
 
@@ -350,7 +479,7 @@ describe('connect wizard', () => {
 
   it('lists the Bedrock and WebSocket endpoints the connect response provides', async () => {
     vi.mocked(api.getConnect).mockResolvedValue({
-      ...connect,
+      ...connect, client: 'generic',
       endpoints: [
         { protocol: 'bedrock-converse', transport: 'http', url: 'https://aiplex.example.com/ap/ide-team/model/{model}/converse', label: 'Converse', models: ['claude'] },
         { protocol: 'openai-realtime', transport: 'websocket', url: 'wss://aiplex.example.com/ap/ide-team/v1/realtime', label: 'OpenAI Realtime', query: ['model'], models: ['voice'] },
@@ -360,8 +489,10 @@ describe('connect wizard', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Show connection details' }))
     const details = await screen.findByLabelText('Connection details')
     expect(within(details).getByText('https://aiplex.example.com/ap/ide-team/model/{model}/converse')).toBeInTheDocument()
-    expect(within(details).getByText('wss://aiplex.example.com/ap/ide-team/v1/realtime')).toBeInTheDocument()
-    expect(details).toHaveTextContent('requires ?model=')
+    const ws = 'wss://aiplex.example.com/ap/ide-team/v1/realtime?model={model}'
+    expect(within(details).getByText(ws)).toBeInTheDocument()
+    fireEvent.click(within(details).getByRole('button', { name: 'Copy OpenAI Realtime (websocket) URL' }))
+    await waitFor(() => expect(navigator.clipboard.writeText).toHaveBeenCalledWith(ws))
   })
 
   it('still offers generic when profiles cannot be loaded', async () => {

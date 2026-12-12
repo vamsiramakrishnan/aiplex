@@ -67,6 +67,19 @@ describe('wire table', () => {
     expect(urls('bedrock-converse')).toEqual(['https://x/ap/ide/model/{model}/converse-stream'])
   })
 
+  it('uses a single server-provided media endpoint instead of adding guessed variants', () => {
+    const explicit = 'https://x/ap/ide/v1/images/edits'
+    const groups = endpointGroupsFromConnect(spec, {
+      access_point_id: 'ide', client: 'generic', base_urls: { openai: 'https://x/ap/ide/v1' },
+      endpoints: [{ protocol: 'openai-images', transport: 'http', url: explicit, models: ['image'] }],
+      models: [{ name: 'image', protocols: ['openai-images'] }],
+      auth: { scheme: 'bearer', header: 'Authorization', token_env: 'AIPLEX_TOKEN', caller_kinds: [], steps: [] },
+      snippets: [], notes: [],
+    })
+    expect(groups.map(g => g.id)).toEqual(['openai-images'])
+    expect(groups.flatMap(g => g.urls.map(u => u.url))).toEqual([explicit])
+  })
+
   it('renders the new groups in the endpoint list', () => {
     const connect = { access_point_id: 'ide', client: 'generic', base_urls: { openai: 'https://x/ap/ide/v1' }, endpoints: [], models: [{ name: 'e', protocols: ['openai-embeddings'] }], auth: { scheme: 'bearer', header: 'Authorization', token_env: 'AIPLEX_TOKEN', caller_kinds: [], steps: [] }, snippets: [], notes: [] } as overview.ConnectInfo
     render(<EndpointList spec={spec} connect={connect} />)

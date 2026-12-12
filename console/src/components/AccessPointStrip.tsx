@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { useAccess } from '../hooks/useAccess'
 import { legacyAgentSelectors, listAccessPoints } from '../api/accessPoints'
 import { listAllOverviewAccessPoints, type QuotaCoverage } from '../api/overview'
 import ConnectWizard from './ConnectWizard'
@@ -13,8 +14,9 @@ export function CoverageCell({ coverage }: { coverage: QuotaCoverage }) {
   return <><CoverageBadge coverage={coverage} /><p className="mt-1 text-xs text-muted">{coverage.detail}</p></>
 }
 
-/** Access points with their quota coverage. Uncovered ones reject requests and are flagged first. */
+/** Access points with their quota coverage. The Overview flags uncovered access points above the table. */
 export default function AccessPointStrip() {
+  const access = useAccess()
   const list = useQuery({ queryKey: ['access-points'], queryFn: listAccessPoints })
   const aps = list.data ?? []
   // One list call carries every access point's coverage; no per-access-point detail calls.
@@ -25,23 +27,21 @@ export default function AccessPointStrip() {
   if (list.isLoading) return <Loading label="Loading access points…" />
   if (list.isError) return <LoadError what="access points" error={list.error} onRetry={() => void list.refetch()} />
 
-  const uncovered = aps.filter(r => coverageById.get(r.id)?.state === 'uncovered')
   const legacyAgentAps = aps.filter(r => legacyAgentSelectors(r.spec).length > 0)
   return (
     <Section title="Access points" actions={<LinkButton to="/access-points" variant="link">Manage access points</LinkButton>}>
-      {uncovered.length > 0 && (
-        <Notice tone="denied" role="alert">
-          <strong>{uncovered.length === 1 ? '1 access point rejects' : `${uncovered.length} access points reject`} requests</strong> because no active quota binding covers {uncovered.length === 1 ? 'it' : 'them'}: {uncovered.map(r => r.id).join(', ')}.
-        </Notice>
-      )}
       {legacyAgentAps.length > 0 && (
         <Notice tone="warning" role="note">
           <strong>Legacy agent selectors on {legacyAgentAps.map(r => r.id).join(', ')}</strong> never matches at runtime; replace them with canonical <Code>principal-...</Code> IDs in Access points.
         </Notice>
       )}
       {aps.length === 0 && (
-        <EmptyState action={<LinkButton to="/access-points/new">Create access point</LinkButton>}>
-          No access points yet. Create one to give a team its models and tools.
+        <EmptyState action={access.isAdmin
+          ? <LinkButton variant="primary" to="/access-points/new">Create access point</LinkButton>
+          : <Button variant="primary" disabledReason={access.reason('admin')}>Create access point</Button>}>
+          {access.isAdmin
+            ? 'Create an access point to give a team one URL for its models and tools.'
+            : 'Ask an administrator to create an access point for your team.'}
         </EmptyState>
       )}
       {aps.length > 0 && (

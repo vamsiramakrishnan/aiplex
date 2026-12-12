@@ -42,7 +42,7 @@ const mainNav = () => within(screen.getByRole('navigation', { name: 'Main' }))
 const navLinks = () => mainNav().queryAllByRole('link')
 // Entries the navigation lets this role open: a link that is not marked disabled.
 const openableInNav = () => navLinks().filter((l) => l.getAttribute('aria-disabled') !== 'true').map((l) => l.getAttribute('aria-label'))
-const blockedInNav = () => navLinks().filter((l) => l.getAttribute('aria-disabled') === 'true').map((l) => l.textContent!.replace('Admin only', ''))
+const blockedInNav = () => navLinks().filter((l) => l.getAttribute('aria-disabled') === 'true').map((l) => l.firstChild!.textContent)
 
 beforeEach(() => { modules = [llm] })
 
@@ -77,10 +77,17 @@ describe('Command palette', () => {
   it('does not offer an admin-only screen to a deployer, where the navigation shows it as admin only', () => {
     access = accessFrom(['deployer'])
     show()
-    expect(blockedInNav().sort()).toEqual(['Admin new', 'Dashboard', 'Permissions', 'Tenants'])
+    expect(blockedInNav().sort()).toEqual(['Admin new', 'Dashboard', 'Permissions', 'Runs', 'Tenants'])
     const labels = paletteLabels()
     for (const blocked of blockedInNav()) expect(labels).not.toContain(`Go to ${blocked}`)
     expect(labels).toEqual(expect.arrayContaining(['Go to Hooks', 'Go to Ops new', 'Go to LLMPlex', 'Go to Agents', 'Go to Integrations', 'Go to Audit log', 'Deploy new instance']))
+  })
+
+  it('includes Runs only when the operator has a read scope', () => {
+    access = accessFrom(['deployer'], ['aiplex:runs:read'])
+    show()
+    expect(paletteLabels()).toContain('Go to Runs')
+    expect(openableInNav()).toContain('Runs')
   })
 
   it('blocks deployment-wide screens for an admin bound to a foreign tenant', () => {
@@ -190,5 +197,53 @@ describe('Command palette', () => {
       expect(screen.queryByRole('navigation', { name: 'Breadcrumb' })).toBeNull()
       view.unmount()
     }
+  })
+})
+
+describe('Task search', () => {
+  it('matches words across fields in any order and opens the result with Enter', () => {
+    access = accessFrom(['admin'])
+    show()
+    const input = screen.getByLabelText('Command')
+    fireEvent.change(input, { target: { value: 'client  access-points' } })
+    expect(paletteLabels()).toEqual(['Go to Access points'])
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(mainNav().getByRole('link', { name: 'Access points' })).toHaveAttribute('aria-current', 'page')
+  })
+
+  it('keeps actions within role and module scope', () => {
+    access = accessFrom(['deployer'])
+    modules = [...consoleModules]
+    show()
+    expect(paletteLabels()).toContain('Manage budgets')
+    expect(paletteLabels()).not.toContain('Review organization quotas')
+    expect(paletteLabels()).not.toContain('Create access point')
+    expect(paletteLabels()).toContain('Inspect enrolled devices')
+  })
+
+  it('handles empty results and cyclic movement without an invalid selection', () => {
+    access = accessFrom(['admin'])
+    show()
+    expect(paletteLabels()).not.toContain('Manage budgets')
+    const input = screen.getByLabelText('Command')
+    fireEvent.change(input, { target: { value: 'absent-result-123' } })
+    fireEvent.keyDown(input, { key: 'ArrowDown' })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(input).not.toHaveAttribute('aria-activedescendant')
+    expect(screen.getByRole('status')).toHaveTextContent('0 results')
+    fireEvent.change(input, { target: { value: 'fleet' } })
+    fireEvent.keyDown(input, { key: 'ArrowUp' })
+    const options = screen.getAllByRole('option')
+    expect(input).toHaveAttribute('aria-activedescendant', options[options.length - 1].id)
+    fireEvent.keyDown(input, { key: 'ArrowDown' })
+    expect(input).toHaveAttribute('aria-activedescendant', options[0].id)
+  })
+
+  it('does not put a second focus trap over an existing dialog', () => {
+    access = accessFrom(['admin'])
+    render(<MemoryRouter><CommandPalette /><div role="dialog" aria-modal="true">Editing</div></MemoryRouter>)
+    fireEvent.keyDown(document, { key: 'k', metaKey: true })
+    expect(screen.getAllByRole('dialog')).toHaveLength(1)
   })
 })

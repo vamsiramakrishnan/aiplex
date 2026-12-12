@@ -34,7 +34,7 @@ const authState = vi.hoisted(() => ({
 
 vi.mock('../hooks/useAccess', async (original) => ({
   ...(await original<typeof import('../hooks/useAccess')>()),
-  useAccess: () => accessFrom(authState.roles, [], { tenantId: authState.tenantId, tenancyMode: 'single', deploymentScoped: true }),
+  useAccess: () => accessFrom(authState.roles, ['aiplex:quota:organization:*'], { tenantId: authState.tenantId, tenancyMode: 'single', deploymentScoped: true }),
 }))
 
 vi.mock('../hooks/useAuth', async (original) => ({

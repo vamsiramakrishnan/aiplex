@@ -19,15 +19,25 @@ brew install vamsiramakrishnan/tap/aiplex
 # curl -fsSL https://raw.githubusercontent.com/vamsiramakrishnan/aiplex/main/install.sh | bash
 
 aiplex dev --detach
+# Use a fresh shell for the local SDK settings.
+eval "$(aiplex dev env)"
+aiplex config check
+aiplex doctor --client
 aiplex dev try
 aiplex dev status
 ```
 
-Point your coding tool at the local stack cleanly with a diff-reviewed write (`--dry-run` first):
+`config check` explains the effective context, URL and token source offline. `doctor --client` checks the API and signed-in identity without requiring Google Cloud or Kubernetes tools.
+
+In the Console, choose **Set up a client**, pick an access point and a client, then review the preview command. For Claude Code, run
 
 ```bash
 aiplex connect local --client claude-code --write --dry-run
 ```
+
+Remove `--dry-run` to apply the reviewed changes. Follow the CLI instructions, send a request and verify it in **Usage**. Antigravity setup adds the MCP server only. Model routing needs separate configuration.
+
+When finished, run `aiplex dev stop` and close this shell to drop the local SDK settings.
 
 <details>
 <summary>Other install methods (build from source, Docker container, .deb / .rpm / .apk packages)</summary>

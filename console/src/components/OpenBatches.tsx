@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import * as api from '../api/modelSurfaces'
 import { formatCount } from '../api/usage'
+import { ADMIN_REASON, useAccess } from '../hooks/useAccess'
 import { ErrorNotice } from './Forbidden'
 import { EmptyState, Field, Loading, Notice, Pager, Section, StatusBadge, Table, Td, Th, Time, selectClass } from './ui'
 
@@ -30,6 +31,12 @@ export const isStaleOpen = (b: Pick<api.ModelBatch, 'state' | 'created_at'>, now
 
 /** Provider batch jobs created through the gateway, newest first. */
 export default function OpenBatches() {
+  const access = useAccess()
+  if (!access.isAdmin) return <Notice tone="denied" role="alert">{ADMIN_REASON}</Notice>
+  return <BatchList />
+}
+
+function BatchList() {
   const [state, setState] = useState<StateFilter>('open')
   const [order, setOrder] = useState<'newest' | 'id'>('newest')
   const [age, setAge] = useState<AgeFilter>('')

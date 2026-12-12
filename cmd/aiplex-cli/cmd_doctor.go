@@ -22,7 +22,8 @@ import (
 )
 
 func doctorCmd() *cobra.Command {
-	return &cobra.Command{
+	var clientOnly bool
+	cmd := &cobra.Command{
 		Use:   "doctor",
 		Short: "Diagnose common issues and suggest fixes",
 		Long: `Runs a comprehensive diagnostic of your AIPlex setup:
@@ -33,11 +34,17 @@ func doctorCmd() *cobra.Command {
   - API server health
   - Auth services (Hydra/Kratos)
   - Certificate and DNS status
-  - Common permission and networking issues`,
+  - Common permission and networking issues
+
+Use --client on a workstation to check the CLI, API health and identity
+without cloud tooling or operator access. Use config check to work offline.`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return executeDoctor(cmd)
+			return executeDoctor(cmd, clientOnly)
 		},
 	}
+	cmd.Flags().BoolVar(&clientOnly, "client", false, "Check only CLI settings, API health and identity")
+	return cmd
 }
 
 type doctorCounts struct {
@@ -45,7 +52,7 @@ type doctorCounts struct {
 	warnings int
 }
 
-func executeDoctor(cmd *cobra.Command) error {
+func executeDoctor(cmd *cobra.Command, clientOnly bool) error {
 	fmt.Println("AIPlex Doctor")
 	fmt.Println("════════════════════════════════════════")
 	fmt.Println()
@@ -57,23 +64,34 @@ func executeDoctor(cmd *cobra.Command) error {
 
 	var counts doctorCounts
 	target := resolveTargetOpts(false).URL
+	if !validAPIBase(target) {
+		return usageError("invalid API URL", apiBaseHint, "Inspect the selected source with: aiplex config check")
+	}
 	local := isLoopbackURL(target)
 
-	cfg := doctorCheckConfig(cmd, target, local, &counts)
-	if local {
+	cfg := doctorCheckConfig(cmd, target, local, clientOnly, &counts)
+	if clientOnly {
+		fmt.Println("[2-4/7] Tools, GCP project, Kubernetes: skipped (--client)")
+	} else if local {
 		fmt.Println("[2-4/7] Tools, GCP project, Kubernetes")
 		fmt.Println("  [SKIP] Local API: cloud tooling, project and cluster checks do not apply")
 		fmt.Println()
 	} else {
 		doctorCheckCloud(ctx, cfg, &counts)
 	}
-	doctorCheckAPI(ctx, target, local, &counts)
-	doctorCheckCertDNS(cfg, local, &counts)
-	doctorCheckAuthPods(local, &counts)
-	return doctorPrintSummary(local, counts)
+	if err := doctorCheckAPI(ctx, target, local, clientOnly, &counts); err != nil {
+		return err
+	}
+	if clientOnly {
+		fmt.Println("[6-7/7] Domain and cluster services: skipped (--client)")
+	} else {
+		doctorCheckCertDNS(cfg, local, &counts)
+		doctorCheckAuthPods(local, &counts)
+	}
+	return doctorPrintSummary(local, clientOnly, counts)
 }
 
-func doctorCheckConfig(cmd *cobra.Command, target string, local bool, counts *doctorCounts) *cliconfig.Config {
+func doctorCheckConfig(cmd *cobra.Command, target string, local, clientOnly bool, counts *doctorCounts) *cliconfig.Config {
 	tokenSource := ""
 	switch {
 	case token != "":
@@ -101,8 +119,15 @@ func doctorCheckConfig(cmd *cobra.Command, target string, local bool, counts *do
 		counts.issues++
 	default:
 		ctx := cfg.Contexts[cfg.CurrentContext]
+		if !matchesContextURL(ctx, target) {
+			fmt.Printf("  [WARN] The selected API %s overrides context %q. Check with: aiplex config check\n", target, cfg.CurrentContext)
+			counts.warnings++
+			// The project's tools and DNS refer to a different deployment.
+			cfg = nil
+			break
+		}
 		fmt.Printf("  [pass] Context: %s → %s\n", cfg.CurrentContext, ctx.URL)
-		if ctx.Project == "" && !local {
+		if ctx.Project == "" && !local && !clientOnly {
 			fmt.Println("  [WARN] No GCP project set — run: aiplex config set-context <name> --project <id>")
 			counts.warnings++
 		}
@@ -117,8 +142,11 @@ func doctorCheckConfig(cmd *cobra.Command, target string, local bool, counts *do
 	switch {
 	case tokenSource != "":
 		_, _ = fmt.Fprintf(out, "  [pass] Token from %s, %s\n", tokenSource, tokenNotYetVerified)
-	case credErr != nil || cfg == nil:
-		_, _ = fmt.Fprintln(out, "  [WARN] No credentials file")
+	case cfg == nil:
+		_, _ = fmt.Fprintln(out, "  [WARN] Stored credentials unavailable for this API")
+		counts.warnings++
+	case credErr != nil:
+		_, _ = fmt.Fprintln(out, "  [WARN] Cannot read credentials file")
 		counts.warnings++
 	case (stored == nil || stored.AccessToken == "") && local:
 		_, _ = fmt.Fprintln(out, "  [WARN] No token for this context; `aiplex dev` stores one while it runs")
@@ -218,21 +246,25 @@ func doctorCheckCloud(ctx context.Context, cfg *cliconfig.Config, counts *doctor
 	fmt.Println()
 }
 
-func doctorCheckAPI(ctx context.Context, target string, local bool, counts *doctorCounts) {
+func doctorCheckAPI(ctx context.Context, target string, local, clientOnly bool, counts *doctorCounts) error {
 	fmt.Println("[5/7] API Server")
-	client := &http.Client{Timeout: 5 * time.Second}
-	resp, err := client.Get(target + "/healthz")
-	if err != nil {
+	result := runHealthCheck(newHealthHTTPClient(), strings.TrimRight(target, "/")+"/healthz", "", false, false)
+	switch {
+	case result.healthy:
+		fmt.Printf("  [pass] API healthy (%s)\n", target)
+	case result.status != 0:
+		fmt.Printf("  [FAIL] API health check failed (%s)\n", result.error)
+		counts.issues++
+	default:
 		fmt.Printf("  [FAIL] Cannot reach %s\n", target)
 		if local {
 			fmt.Println("    Fix: start the local API with: aiplex dev")
+		} else if clientOnly {
+			fmt.Println("    Inspect the selected URL with: aiplex config check")
 		} else {
 			fmt.Println("    Fix: Is the API deployed? Check: aiplex platform status")
 		}
 		counts.issues++
-	} else {
-		_ = resp.Body.Close()
-		fmt.Printf("  [pass] API healthy (%s)\n", target)
 	}
 
 	c := withoutRedirects(newClient())
@@ -241,7 +273,11 @@ func doctorCheckAPI(ctx context.Context, target string, local bool, counts *doct
 	switch {
 	case err == nil:
 		doctorReportIdentity(identity, time.Now(), counts)
-		doctorCheckOperatorDiagnostics(ctx, c, identity, counts)
+		if !clientOnly {
+			doctorCheckOperatorDiagnostics(ctx, c, identity, counts)
+		}
+	case clientOnly && errors.As(err, &apiErr) && (apiErr.StatusCode == http.StatusUnauthorized || apiErr.StatusCode == http.StatusForbidden):
+		return newCLIError(exitAuth, "identity check failed: "+httpStatusMessage(apiErr.StatusCode), "Check the URL and token source with: aiplex config check")
 	case errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusUnauthorized:
 		_, _ = fmt.Fprintln(os.Stdout, "  [WARN] Token rejected or not signed in — run: aiplex login")
 		counts.warnings++
@@ -252,6 +288,7 @@ func doctorCheckAPI(ctx context.Context, target string, local bool, counts *doct
 		counts.issues++
 	}
 	_, _ = fmt.Fprintln(os.Stdout)
+	return nil
 }
 
 func doctorCheckOperatorDiagnostics(ctx context.Context, c *aiplex.Client, identity aiplex.IdentityAccess, counts *doctorCounts) {
@@ -406,7 +443,7 @@ func doctorCheckAuthPods(local bool, counts *doctorCounts) {
 	fmt.Println()
 }
 
-func doctorPrintSummary(local bool, counts doctorCounts) error {
+func doctorPrintSummary(local, clientOnly bool, counts doctorCounts) error {
 	fmt.Println("════════════════════════════════════════")
 	if counts.issues == 0 && counts.warnings == 0 {
 		fmt.Println("All checks passed. Your AIPlex setup looks healthy.")
@@ -420,6 +457,8 @@ func doctorPrintSummary(local bool, counts doctorCounts) error {
 	fmt.Println()
 	if local {
 		fmt.Println("For a local API, run: aiplex dev")
+	} else if clientOnly {
+		fmt.Println("Check the URL and token source with: aiplex config check")
 	} else {
 		fmt.Println("Common fix sequence:")
 		fmt.Println("  1. aiplex init                 # configure project")

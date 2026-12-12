@@ -97,6 +97,9 @@ For OpenAI jobs with two files, AIPlex checks IDs across both downloads in eithe
 It keeps a 12-byte SHA-256 prefix per ID, scoped to the batch, and removes those
 fingerprints on settlement. A duplicate or a hash collision keeps the batch open.
 If the provider replaces a file, download the replacement to supply fresh evidence.
+An explicit `null` file ID withdraws its previous results. A malformed ID also
+discards the previous results and blocks settlement until a terminal status
+supplies a valid ID or an explicit `null`. Omitting the field leaves its state unchanged.
 **After upgrading from v0.6.1 or earlier**, re-fetch both files for any open two-file
 batch. Older records lack the fingerprints needed to check for duplicates. Settled
 batches need no action.

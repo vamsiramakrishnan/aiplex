@@ -12,14 +12,14 @@ discovered from /.well-known/aiplex-auth, or fall back to OAuth 2.0 Device
 Authorization Grant (RFC 8628).
 
 This opens a browser for you to approve the CLI, then stores credentials
-in ~/.aiplex/credentials.json. No browser? Use --device or --token.
+in ~/.aiplex/credentials.json. No browser? Use --device or pipe a raw bearer token to --token-stdin.
 
 Examples:
   aiplex login                      # login to current context
   aiplex login --context prod       # login to specific context
   aiplex login --provider okta      # select a specific discovered provider
   aiplex login --device             # force device authorization grant
-  aiplex login --token <token>      # store a token directly
+  aiplex login --token-stdin < /run/secrets/aiplex-token
 
 Usage:
   aiplex login [flags]
@@ -33,6 +33,7 @@ Flags:
       --device            Use OAuth 2.0 Device Authorization Grant instead of PKCE discovery
   -h, --help              help for login
       --provider string   Identity provider ID from /.well-known/aiplex-auth
+      --token-stdin       Store a single raw token from a pipe or redirected file (up to 64 KiB)
 
 Global Flags:
       --debug           Show debug output, including raw API errors

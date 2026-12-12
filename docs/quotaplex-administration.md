@@ -24,6 +24,16 @@ that check. Normal authenticated control-plane role checks still apply at the AP
 mount. A read grant covers the verified tenant inventory, not merely one user's
 attempts, and therefore exposes subject/group/account metadata to that operator.
 
+In the Console, admins and deployers can look up their own attempts on
+**QuotaPlex → Overview** and view saved budgets on **Budgets** without a
+quota grant. The Console loads the active policy and tenant records only with
+`aiplex:quota:read`. Validation, lending and reconciliation controls also
+require their respective action grants. **Organization** requires a
+deployment-scoped admin signed in directly with
+`aiplex:quota:organization:read`. Changing an allocation also requires
+`aiplex:quota:organization:allocate`. Sign in again after grants change to
+refresh the available controls.
+
 ## Inspection and dry runs
 
 | API | Meaning |

@@ -4,7 +4,7 @@ import { describeApiError, isRevisionConflict, isRevisionRequired } from '../api
 import { getOrganizationAllocation, setOrganizationAllocation, type OrganizationAllocation, type OrganizationPolicy } from '../api/quota'
 import { listTenants } from '../api/tenants'
 import { formatCount, formatMoney, UNKNOWN } from '../api/usage'
-import { useAccess, ADMIN_REASON } from '../hooks/useAccess'
+import { scopeAllowed, useAccess, ADMIN_REASON } from '../hooks/useAccess'
 import { RevisionConflictNotice } from './RevisionConflictNotice'
 import { useToast } from './Toast'
 import {
@@ -230,7 +230,7 @@ export default function OrganizationQuotaPanel({ defaultTenant }: { defaultTenan
               ]}
             />
 
-            <form
+            {scopeAllowed(access.scopes, 'aiplex:quota:organization:allocate') ? <form
               aria-label={`Set organization allocation for ${data.tenant_id}`}
               className="grid gap-3 border-t border-line pt-4 sm:grid-cols-3"
               onSubmit={(e) => {
@@ -263,7 +263,7 @@ export default function OrganizationQuotaPanel({ defaultTenant }: { defaultTenan
                   {update.isPending ? 'Updating…' : `Set allocation (rev ${data.grant.revision})`}
                 </Button>
               </div>
-            </form>
+            </form> : <Notice tone="unknown" role="note">Changing allocations requires <Code>aiplex:quota:organization:allocate</Code>.</Notice>}
             {update.isError && !isRevisionConflict(update.error) && !isRevisionRequired(update.error) && (
               <Notice tone="denied" role="alert">
                 Could not update allocation: {describeApiError(update.error).summary}

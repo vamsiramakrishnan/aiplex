@@ -50,8 +50,20 @@ func resolveTarget() target { return resolveTargetOpts(true) }
 // be refreshed, which contacts the API and rewrites the stored credentials.
 // Shell completion passes false: it must never write a file.
 func resolveTargetOpts(refresh bool) target {
-	var t target
 	cfg, _ := cliconfig.Load()
+	t, _ := resolveConfigTarget(cfg, refresh)
+	return t
+}
+
+// An API base path may identify a different deployment on the same host.
+func matchesContextURL(ctx *cliconfig.Context, base string) bool {
+	return ctx != nil && ctx.URL != "" && strings.TrimRight(ctx.URL, "/") == strings.TrimRight(base, "/")
+}
+
+// Resolve against one configuration snapshot. Offline diagnostics also need
+// the credential read error, which ordinary anonymous requests can ignore.
+func resolveConfigTarget(cfg *cliconfig.Config, refresh bool) (target, error) {
+	var t target
 	var ctx *cliconfig.Context
 	if cfg != nil {
 		t.Context = cfg.CurrentContext
@@ -63,10 +75,10 @@ func resolveTargetOpts(refresh bool) target {
 		t.Token, t.TokenSource = token, "--token"
 	case os.Getenv("AIPLEX_TOKEN") != "":
 		t.Token, t.TokenSource = os.Getenv("AIPLEX_TOKEN"), "AIPLEX_TOKEN"
-	case cfg != nil && t.Context != "":
+	case t.Context != "" && matchesContextURL(ctx, t.URL):
 		creds, err := cliconfig.LoadCredentials()
 		if err != nil {
-			break
+			return t, err
 		}
 		entry := creds.GetToken(t.Context)
 		if entry == nil || entry.AccessToken == "" {
@@ -77,7 +89,7 @@ func resolveTargetOpts(refresh bool) target {
 			t.ExpiresAt = exp
 		}
 		// Refresh a token that has expired or expires within five minutes.
-		if refresh && entry.RefreshToken != "" && !t.ExpiresAt.IsZero() && time.Now().After(t.ExpiresAt.Add(-5*time.Minute)) && ctx != nil && ctx.URL != "" {
+		if refresh && entry.RefreshToken != "" && !t.ExpiresAt.IsZero() && time.Now().After(t.ExpiresAt.Add(-5*time.Minute)) {
 			if tr, err := refreshToken(ctx.URL, entry.RefreshToken); err == nil && tr.AccessToken != "" {
 				// A token endpoint need not rotate the refresh token: keep
 				// the stored one when the answer carries none.
@@ -90,7 +102,7 @@ func resolveTargetOpts(refresh bool) target {
 			}
 		}
 	}
-	return t
+	return t, nil
 }
 
 // resolveAPIURL returns the API URL from flags, env, or config.

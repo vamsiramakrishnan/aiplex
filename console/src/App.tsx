@@ -1,37 +1,43 @@
+import { lazy } from 'react'
 import { Routes, Route, Navigate, useLocation } from 'react-router-dom'
+import { canReadRuns, useAccess } from './hooks/useAccess'
 import { AuthProvider, useAuth } from './hooks/useAuth'
 import { ToastProvider } from './components/Toast'
 import Layout from './components/Layout'
-import Dashboard from './pages/Dashboard'
 import { consoleModules } from './modules'
 import { ModuleProvider, RequireModule } from './hooks/useModules'
-import Agents from './pages/Agents'
-import { FleetDevices, FleetRings, FleetRollouts } from './pages/Fleet'
 import Overview from './pages/Overview'
-import AccessPoints from './pages/AccessPoints'
-import Hooks from './pages/Hooks'
-import Policies from './pages/Policies'
-import UserIdentity from './pages/UserIdentity'
-import Deploy from './pages/Deploy'
-import Permissions from './pages/Permissions'
 import Login from './pages/Login'
-import InstanceDetail from './pages/InstanceDetail'
-import Runs from './pages/Runs'
-import { QuotaBudgets, QuotaOrganization } from './pages/QuotaTabs'
-import Usage from './pages/Usage'
-import Tenants from './pages/Tenants'
-import IntegrationsHub from './pages/IntegrationsHub'
-import AuditLog from './pages/AuditLog'
-import Alerts from './pages/Alerts'
-import Networking from './pages/Networking'
-import Platform from './pages/Platform'
-import Marketplace from './pages/Marketplace'
-import Approvals from './pages/Approvals'
-import Memory from './pages/Memory'
-import Me from './pages/Me'
 import { RequireRole } from './components/Forbidden'
 import CommandPalette from './components/CommandPalette'
 import { Loading, LinkButton, Page, PageHeader, Code } from './components/ui'
+
+const Dashboard = lazy(() => import('./pages/Dashboard'))
+const Agents = lazy(() => import('./pages/Agents'))
+const FleetDevices = lazy(() => import('./pages/Fleet').then((m) => ({ default: m.FleetDevices })))
+const FleetRings = lazy(() => import('./pages/Fleet').then((m) => ({ default: m.FleetRings })))
+const FleetRollouts = lazy(() => import('./pages/Fleet').then((m) => ({ default: m.FleetRollouts })))
+const AccessPoints = lazy(() => import('./pages/AccessPoints'))
+const Hooks = lazy(() => import('./pages/Hooks'))
+const Policies = lazy(() => import('./pages/Policies'))
+const UserIdentity = lazy(() => import('./pages/UserIdentity'))
+const Deploy = lazy(() => import('./pages/Deploy'))
+const Permissions = lazy(() => import('./pages/Permissions'))
+const InstanceDetail = lazy(() => import('./pages/InstanceDetail'))
+const Runs = lazy(() => import('./pages/Runs'))
+const QuotaBudgets = lazy(() => import('./pages/QuotaTabs').then((m) => ({ default: m.QuotaBudgets })))
+const QuotaOrganization = lazy(() => import('./pages/QuotaTabs').then((m) => ({ default: m.QuotaOrganization })))
+const Usage = lazy(() => import('./pages/Usage'))
+const Tenants = lazy(() => import('./pages/Tenants'))
+const IntegrationsHub = lazy(() => import('./pages/IntegrationsHub'))
+const AuditLog = lazy(() => import('./pages/AuditLog'))
+const Alerts = lazy(() => import('./pages/Alerts'))
+const Networking = lazy(() => import('./pages/Networking'))
+const Platform = lazy(() => import('./pages/Platform'))
+const Marketplace = lazy(() => import('./pages/Marketplace'))
+const Approvals = lazy(() => import('./pages/Approvals'))
+const Memory = lazy(() => import('./pages/Memory'))
+const Me = lazy(() => import('./pages/Me'))
 
 function RequireAuth({ children }: { children: React.ReactNode }) {
   const { isAuthenticated, verifying } = useAuth()
@@ -43,6 +49,18 @@ function RequireAuth({ children }: { children: React.ReactNode }) {
   }
 
   return <>{children}</>
+}
+
+function RunsRoute() {
+  const { scopes } = useAccess()
+  if (canReadRuns(scopes)) return <Runs />
+  return <Page>
+    <PageHeader
+      title="You need permission to read runs"
+      description={<>Ask an administrator for the <Code>aiplex:runs:read</Code> scope, then sign in again.</>}
+      back={{ to: '/overview', label: 'Back to overview' }}
+    />
+  </Page>
 }
 
 function NotFound() {
@@ -100,7 +118,7 @@ function AppRoutes() {
           <Route path="/identity/users" element={<RequireRole need="operator" what="User identity"><UserIdentity initialTab="providers" /></RequireRole>} />
           <Route path="/identity/oauth-profiles" element={<RequireRole need="operator" what="OAuth profiles"><UserIdentity initialTab="oauth-profiles" /></RequireRole>} />
           <Route path="/identity/agents" element={<RequireRole need="operator" what="Agent federation"><UserIdentity initialTab="agent-federation" /></RequireRole>} />
-          <Route path="/runs" element={<RequireRole need="operator" what="Runs"><Runs /></RequireRole>} />
+          <Route path="/runs" element={<RequireRole need="operator" what="Runs"><RunsRoute /></RequireRole>} />
           <Route path="/deploy" element={<RequireRole need="operator" what="Deploy"><Deploy /></RequireRole>} />
           <Route path="/permissions" element={<RequireRole need="admin" what="Permissions"><Permissions /></RequireRole>} />
           <Route path="/instances/:id" element={<RequireRole need="operator" what="Instances"><InstanceDetail /></RequireRole>} />

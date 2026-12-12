@@ -1,13 +1,12 @@
 import { useId, useState, type FormEvent, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import {
-  CALLER_KINDS, isCanonicalPrincipalId, listAgentCanonicalIdentities, listAgents, listClientRegistrations, listModelSurfaces, listToolConnections, parseFieldPath, parseList, surfaceOptionLabel, surfaceUnroutableReason, wiresForProtocol, WIRES,
+  ACCESS_POINT_ID, CALLER_KINDS, isCanonicalPrincipalId, listAgentCanonicalIdentities, listAgents, listClientRegistrations, listModelSurfaces, listToolConnections, parseFieldPath, parseList, surfaceOptionLabel, surfaceUnroutableReason, wiresForProtocol, WIRES,
   type AccessPointSpec, type AccessPointModel, type AccessPointTool, type CallerKind, type FieldIssue, type GroupRef, type QoSScope,
 } from '../api/accessPoints'
 import { listInstances } from '../api/client'
 import { describeApiError } from '../api/errors'
 import { Button, Code, Field, FieldError as ErrorLine, Loading, Notice, Panel, checkboxClass, inputClass, selectClass, textareaClass } from './ui'
-const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
 const CLASS_PATTERN = /^[a-z][a-z0-9-]{0,62}$/
 
 type ModelRow = Omit<AccessPointModel, 'surface_ref' | 'native_model'> & { surface_ref: string; native_model: string }
@@ -202,7 +201,7 @@ export default function AccessPointForm({ initial, saving, serverError, locked, 
   const wholeSectionMsg = (section: string) => (where?.section === section && where.index === undefined ? serverError?.message : undefined)
   const formLevel = serverError && !where ? serverError.message : undefined
 
-  const idValid = ID_PATTERN.test(d.id)
+  const idValid = ACCESS_POINT_ID.test(d.id)
   const kindsOk = d.caller_kinds.length > 0
   const qosOk = !d.qosOn || CLASS_PATTERN.test(d.qosClass)
   const modelsOk = d.models.every(m => m.name.trim() && (hasBackends(m) || (m.surface_ref && m.native_model.trim() && !(surfaces.data?.some(x => x.id === m.surface_ref && surfaceUnroutableReason(x.spec.surface))))))

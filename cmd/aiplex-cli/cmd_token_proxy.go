@@ -451,6 +451,9 @@ func (f *storedTokenFetcher) fetch(ctx context.Context, forceRefresh bool) (stri
 	}
 	ctxName := cfg.CurrentContext
 	cliCtx, _ := cfg.Current()
+	if !matchesContextURL(cliCtx, f.targetBaseURL) {
+		return "", time.Time{}, errors.New("token proxy URL differs from the current context; check with aiplex config check")
+	}
 	creds, err := cliconfig.LoadCredentials()
 	if err != nil {
 		return "", time.Time{}, errors.New("cannot load stored credentials")
@@ -474,11 +477,7 @@ func (f *storedTokenFetcher) fetch(ctx context.Context, forceRefresh bool) (stri
 		return entry.AccessToken, exp, nil
 	}
 	if entry.RefreshToken != "" {
-		ctxURL := f.targetBaseURL
-		if cliCtx != nil && cliCtx.URL != "" {
-			ctxURL = cliCtx.URL
-		}
-		tok, newExp, rerr := f.refreshOAuth(ctx, ctxName, ctxURL, entry.RefreshToken)
+		tok, newExp, rerr := f.refreshOAuth(ctx, ctxName, cliCtx.URL, entry.RefreshToken)
 		if rerr == nil {
 			return tok, newExp, nil
 		}

@@ -96,6 +96,7 @@ export const emptyDraft: FilterDraft = {
   actor_origin: '',
 }
 
+const SOURCES = ['managed', 'reported', 'egress_callout']
 const STATUSES = ['ok', 'error', 'denied', 'unknown']
 const BILLING_TIERS = ['included_pool', '1p_payg', '3p_payg', 'unknown']
 const WORKFLOW_LOOPS = ['inner_loop', 'outer_loop', 'unknown']
@@ -104,6 +105,7 @@ const ACTOR_ORIGINS = ['human', 'agent', 'unknown']
 /** The filter a link asks for: /usage?status=denied&since=24h. Only known values are taken; anything else is ignored. */
 export function draftFromQuery(search: string): FilterDraft {
   const q = new URLSearchParams(search)
+  const source = q.get('source') ?? ''
   const status = q.get('status') ?? ''
   const since = q.get('since') ?? ''
   const tier = q.get('billing_tier') ?? ''
@@ -112,6 +114,8 @@ export function draftFromQuery(search: string): FilterDraft {
   return {
     ...emptyDraft,
     status: STATUSES.includes(status) ? status : '',
+    access_point_id: q.get('access_point_id')?.trim() ?? '',
+    source: SOURCES.includes(source) ? source : '',
     preset: api.TIME_PRESETS.find((p) => p.id === since)?.id ?? emptyDraft.preset,
     policy_id: q.get('policy_id')?.trim() ?? '',
     policy_rule: q.get('policy_rule')?.trim() ?? '',
@@ -165,7 +169,7 @@ function UsageFilters({
   onApply: () => void
 }) {
   const set = (name: keyof FilterDraft) => (e: { target: { value: string } }) => onChange({ ...draft, [name]: e.target.value })
-  const [expanded, setExpanded] = useState(false)
+  const [expanded, setExpanded] = useState(() => !!draft.source)
   const active = activeMoreFilters(draft)
   // Collapsed filters that hold a value are still applied; the count stays on the toggle.
   const grid = 'grid gap-4 sm:grid-cols-2 lg:grid-cols-3'
@@ -240,8 +244,8 @@ function grossNetCell(g: api.SummaryGroup): ReactNode {
   }
   return (
     <div className="space-y-0.5">
-      <div>{gross ? `Gross USD ${gross}` : `Gross ${api.UNKNOWN}`}</div>
-      <div>{net ? `Net USD ${net}` : `Net ${api.UNKNOWN}`}</div>
+      <div>Gross {gross || api.UNKNOWN}</div>
+      <div>Net {net || api.UNKNOWN}</div>
       {(unkGross > 0n || unkNet > 0n) && (
         <div className={muted}>{api.formatCount((unkGross > unkNet ? unkGross : unkNet).toString())} unknown</div>
       )}
@@ -455,28 +459,28 @@ function Breakdown({ summary }: { summary: api.UsageSummary }) {
   </Th>
   return <div className="space-y-3">
     {currencies.length > 1 && <Field label="Sort cost by currency" className="max-w-xs">{(c) => <select {...c} className={selectClass} value={sortCurrency} onChange={(e) => setCurrency(e.target.value)}>{currencies.map((cur) => <option key={cur}>{cur}</option>)}</select>}</Field>}
-    <Table caption="Usage breakdown">
+    <Table caption="Usage breakdown" compact>
       <thead><tr>
         <Th>{summary.group_by.length ? summary.group_by.map(groupName).join(' · ') : 'Group'}</Th>
         {bucketed && <Th>Bucket</Th>}
         {header('requests', 'Requests', 'right')}{header('input', 'Input tokens', 'right')}{header('output', 'Output tokens', 'right')}<Th align="right">Cache write tokens</Th>{showModality && <Th title="Splits that are part of the input or output tokens">Modality tokens</Th>}{showUnits && <Th title="Durations and image counts; not tokens">Units</Th>}{showBatch && <Th align="right">Batch</Th>}{header('cost', 'Cost', 'right')}
         {showGrossNet && <Th align="right">Gross / net USD</Th>}
         {showProductivity && <Th align="right">Productivity</Th>}
-        <Th align="right" className="whitespace-nowrap">Errors / denied</Th>{hasFeedback && <Th>Feedback</Th>}{showUnknown && <Th>Unknown</Th>}
+        <Th align="right">Errors / denied</Th>{hasFeedback && <Th>Feedback</Th>}{showUnknown && <Th>Unknown</Th>}
       </tr></thead>
       <tbody>{rows.map(({ g }, i) => {
         const width = maxRequests > 0 ? Math.max(2, Math.round((Number(g.requests) / maxRequests) * 100)) : 0
         const cachedCount = g.cached_response_records !== undefined && g.cached_response_records !== null ? api.toBig(g.cached_response_records) : 0n
         const unknownCostCount = g.unknown_cost_records !== undefined && g.unknown_cost_records !== null ? api.toBig(g.unknown_cost_records) : null
         const rowCostCell = g.cost.length > 0
-          ? g.cost.map((c) => <div key={`${c.currency}-${c.basis}`}>{api.formatTotal(c)} <span className={muted}>{c.basis}</span></div>)
+          ? g.cost.map((c) => <div key={`${c.currency}-${c.basis}`}>{api.formatTotal(c)} <span className={muted + ' block'}>{c.basis}</span></div>)
           : unknownCostCount === 0n && cachedCount > 0n
             ? <>none charged <span className={muted}>({api.countNoun(cachedCount.toString(), 'cached response')})</span></>
             : api.UNKNOWN
         return <tr key={`${groupLabel(g, summary.group_by)}-${g.bucket_start ?? ''}-${i}`}>
-          <Th rowHeader className="min-w-40">{groupLabel(g, summary.group_by)}</Th>
+          <Th rowHeader wrap className="min-w-32">{groupLabel(g, summary.group_by)}</Th>
           {bucketed && <Td mono>{g.bucket_start ?? '—'}</Td>}
-          <Td numeric><div>{api.formatCount(g.requests)}</div><div aria-hidden="true" className="ml-auto mt-1 h-1.5 w-24 rounded-md bg-surface"><div className="h-1.5 rounded-md bg-muted" style={{ width: `${width}%` }} /></div></Td>
+          <Td numeric><div>{api.formatCount(g.requests)}</div><div aria-hidden="true" className="ml-auto mt-1 h-1.5 w-20 rounded-md bg-surface"><div className="h-1.5 rounded-md bg-muted" style={{ width: `${width}%` }} /></div></Td>
           <Td numeric>{tokenCell(g, 'input_tokens')}</Td>
           <Td numeric>{tokenCell(g, 'output_tokens')}</Td>
           <Td numeric>{tokenCell(g, 'cache_write_tokens')}</Td>

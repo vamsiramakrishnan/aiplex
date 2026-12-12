@@ -50,7 +50,8 @@ a defect that was fixed.
 ```
 make build                                   # bin/aiplex, bin/aiplex-api (repository root)
 cd console && npm ci && npm run build        # console/built
-e2e/run.sh start /tmp/console-e2e            # local API + seeded data + Console on :19090; prints the harness file
+QUOTA_TARIFF=1 e2e/run.sh start /tmp/console-e2e            # local API + seeded data + Console on :19090; prints the harness file
+node e2e/setup.mjs --harness /tmp/console-e2e/harness.json                # copied commands against the CLI
 node e2e/flows.mjs --harness /tmp/console-e2e/harness.json                # all flows
 node e2e/flows.mjs --harness /tmp/console-e2e/harness.json --only usage,no-role
 node e2e/crawl.mjs --harness /tmp/console-e2e/harness.json --depth 3      # role-aware depth-3 crawler
@@ -61,7 +62,10 @@ e2e/run.sh stop /tmp/console-e2e
 * `run.sh` starts `tools/consolee2e` (the same stack as `aiplex dev`, plus a no-role caller `bob` and a deployer
   `dana`, three model surfaces, five access points, an agent identity binding and a user identity provider),
   `serve.mjs` (static Console plus API proxy, no token injection) and generates traffic with `traffic.mjs`.
-* `flows.mjs` sections: `access-points`, `usage`, `llmplex`, `connect`, `identity`, `mcplex`, `no-role`, `deployer`,
+* `setup.mjs` checks all five writable client profiles at desktop and phone widths. It compares each copied
+  preview command to known arguments and runs the CLI in a disposable home directory. It fails if the
+  preview prints the bearer or changes a file.
+* `flows.mjs` sections: `sessions`, `navigation`, `overview`, `permissions`, `marketplace`, `cross-plex`, `access-points`, `usage`, `llmplex`, `connect`, `identity`, `mcplex`, `no-role`, `deployer`,
   `dashboard`, `keyboard-and-login`. Values on screen are compared with `aiplex usage records|summary -o json`.
 * `crawl.mjs` walks enabled, non-destructive controls up to depth 3 across `admin`, `deployer`, and `norole` callers
   and fails on console/page/network/HTTP >=400 errors or rendered `NaN`/`undefined`/`$0.00` text.
@@ -69,7 +73,11 @@ e2e/run.sh stop /tmp/console-e2e
   `a11yScan` (labels, names, landmarks, one `main`, contrast of every text node, horizontal overflow).
 * `dump.mjs` and `api.mjs` are debugging aids (print a screen's controls; call the API as a caller).
 
-Exit code is non-zero when a check fails. Set `AIPLEX_BIN` to use a different `aiplex` binary (default `bin/aiplex`).
+Pull requests touching the Console, setup CLI or harness run setup and selected flows. Scheduled and manual
+runs also check all routes, both themes, all roles, signed-out login, the crawler and all flows. CI uses
+Playwright 1.62.1 and Chromium. Set `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` to select a local browser.
+
+A check failure exits non-zero. Set `AIPLEX_BIN` to use a different `aiplex` binary (default `bin/aiplex`).
 
 ## Screenshots
 

@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, expect, it, vi } from 'vitest'
 import QuotaPlex from '../pages/QuotaPlex'
 import * as api from '../api/quota'
-vi.mock('../hooks/useAuth', () => ({ useAuth: () => ({ user: { sub: 'principal-a', actor_id: 'agent-a' } }) }))
+vi.mock('../hooks/useAuth', () => ({ useAuth: () => ({ user: { sub: 'principal-a', actor_id: 'agent-a', scopes: ['aiplex:quota:*'] } }) }))
 vi.mock('../api/quota', () => ({ quotaPolicy: vi.fn(), quotaInventory: vi.fn(), quotaAttempt: vi.fn(), quotaReconciliation: vi.fn(), quotaMutation: vi.fn(), validateQuotaPolicy: vi.fn(), quotaOperationKey: vi.fn(), safeQuotaJSON: (s: string) => JSON.parse(s) }))
 const policy = { policy: { tenant_id: 'tenant', id: 'team', revision: 2, sharing: [{ id: 'lending-rule' }] }, reference: { digest: 'current' }, active: { digest: 'current' }, as_of: new Date().toISOString() }
 const plan = { id: 'review', digest: 'exact-reviewed-digest', attempt_id: 'attempt', reason: 'native lookup', evidence_ref: 'native-receipt', independent_approval: true, expires_at: new Date(Date.now() + 600000).toISOString(), settlement: {} }

@@ -1,12 +1,12 @@
 // Debug aid: node e2e/dump.mjs harness.json /route [admin|deployer|norole] [click-text ...]
 // Prints headings, buttons, links and form controls of a screen (after optional clicks).
-import { chromium, loadHarness, newSession, settle } from './lib.mjs'
+import { launchBrowser, loadHarness, newSession, settle } from './lib.mjs'
 
 const [file, route, who = 'admin', ...clicks] = process.argv.slice(2)
 const h = loadHarness(file)
 const token = { admin: h.admin_token, deployer: h.deployer_token, norole: h.norole_token }[who]
 const base = process.env.CONSOLE ?? 'http://127.0.0.1:19090'
-const browser = await chromium.launch()
+const browser = await launchBrowser()
 const s = await newSession(browser, base, token)
 await s.page.goto(base + route)
 await settle(s.page)

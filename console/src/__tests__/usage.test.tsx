@@ -7,7 +7,7 @@ import { blankDraft, draftFromPrice, priceFromDraft } from '../pages/UsagePrices
 import { tokenUnreportedNote } from '../components/UsageSummaryTable'
 import { QuotaOverview } from '../pages/QuotaTabs'
 
-vi.mock('../hooks/useAuth', () => { const session = { user: { sub: 'principal-a', roles: ['admin'], scopes: [] } }; return { useAuth: () => session, useOptionalAuth: () => session } })
+vi.mock('../hooks/useAuth', () => { const session = { user: { sub: 'principal-a', roles: ['admin'], scopes: ['aiplex:quota:read'] } }; return { useAuth: () => session, useOptionalAuth: () => session } })
 vi.mock('../api/quota', () => ({ quotaPolicy: vi.fn().mockResolvedValue({ policy: { tenant_id: 't', id: 'team', revision: 1 }, reference: { digest: 'd' }, active: { digest: 'd' }, as_of: new Date().toISOString() }), quotaInventory: vi.fn().mockResolvedValue({ kind: 'budgets', records: [], done: true, as_of: new Date().toISOString() }), quotaAttempt: vi.fn(), quotaReconciliation: vi.fn(), quotaMutation: vi.fn(), validateQuotaPolicy: vi.fn(), quotaOperationKey: vi.fn(), safeQuotaJSON: (s: string) => JSON.parse(s) }))
 
 const base = { tenant_id: 't', finished_at: '2026-11-09T10:00:01Z', latency_ms: 1200, streaming: false, source: 'managed', requests: 1 }
@@ -99,6 +99,20 @@ describe('Usage summary', () => {
     expect(m2).toHaveTextContent('usage: 10cost: 10')
   })
 
+  it('keeps exact contracted amounts, missing values and each cost basis in the compact breakdown', async () => {
+    const group = { ...summary.groups[0], gross_cost_usd: '2.500000', unknown_net_cost_records: 1 }
+    routes['GET /api/v1/usage/summary'] = () => ({ body: { ...summary, groups: [group] } })
+    show()
+    const table = await screen.findByRole('table', { name: 'Usage breakdown' })
+    expect(within(table).getByRole('columnheader', { name: 'Gross / net USD' })).toBeInTheDocument()
+    const row = rowOf(table, 'm1')
+    expect(row).toHaveTextContent('USD 0.001135 estimated')
+    expect(row).toHaveTextContent('USD 2.50 settled')
+    expect(within(row).getByText('Gross 2.500000')).toBeInTheDocument()
+    expect(within(row).getByText('Net unknown')).toBeInTheDocument()
+    expect(within(row).getByText('1 unknown')).toBeInTheDocument()
+  })
+
   it('sorts by each measure and keeps unknown last in both directions', async () => {
     show()
     const table = await screen.findByRole('table', { name: 'Usage breakdown' })
@@ -157,6 +171,21 @@ describe('Usage summary', () => {
     expect(within(screen.getByRole('form', { name: 'Usage filters' })).getByLabelText('Status')).toHaveValue('denied')
     expect(within(screen.getByRole('form', { name: 'Usage filters' })).getByLabelText('Time range')).toHaveValue('7d')
     expect(draftFromQuery('?status=drop-table&since=forever')).toEqual(emptyDraft)
+  })
+
+  it('applies both client setup filters to the summary and records, and shows their values', async () => {
+    show(<Usage />, '/usage?access_point_id=team-research&source=managed&since=7d')
+    await screen.findByRole('table', { name: 'Usage records, newest first' })
+    for (const path of ['/api/v1/usage/summary', '/api/v1/usage/records']) {
+      const params = lastCall(path).url.searchParams
+      expect(params.get('access_point_id')).toBe('team-research')
+      expect(params.get('source')).toBe('managed')
+    }
+    const filters = within(screen.getByRole('form', { name: 'Usage filters' }))
+    expect(filters.getByLabelText('Access point')).toHaveValue('team-research')
+    expect(filters.getByLabelText('Source')).toHaveValue('managed')
+    expect(filters.getByLabelText('Time range')).toHaveValue('7d')
+    expect(draftFromQuery('?source=future')).toEqual(emptyDraft)
   })
 
   it('reports an unconfigured ledger and offers retry', async () => {

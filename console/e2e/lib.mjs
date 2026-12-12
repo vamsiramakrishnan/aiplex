@@ -5,7 +5,11 @@ import path from 'node:path'
 import { createRequire } from 'node:module'
 
 const require = createRequire(import.meta.url)
-export const { chromium } = require('playwright')
+const { chromium } = require('playwright')
+
+export function launchBrowser() {
+  return chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined })
+}
 
 export function parseArgs(argv = process.argv.slice(2)) {
   const out = {}
@@ -51,15 +55,36 @@ export async function newSession(browser, base, token, { width = 1440, height = 
   }, [token, dark])
   const page = await context.newPage()
   const problems = []
-  page.on('console', (m) => { if (m.type() === 'error') problems.push({ kind: 'console', text: m.text() }) })
+  page.on('console', (m) => { if (m.type() === 'error') problems.push({ kind: 'console', text: m.text(), path: m.location().url?.startsWith(base) ? new URL(m.location().url).pathname : undefined }) })
   page.on('pageerror', (e) => problems.push({ kind: 'pageerror', text: String(e) }))
   page.on('requestfailed', (r) => { if (!r.failure()?.errorText?.includes('ABORT')) problems.push({ kind: 'requestfailed', text: `${r.method()} ${r.url()} ${r.failure()?.errorText}` }) })
   page.on('response', (r) => { if (r.status() >= 400 && r.url().startsWith(base)) problems.push({ kind: 'http', status: r.status(), text: `${r.request().method()} ${new URL(r.url()).pathname}${new URL(r.url()).search} -> ${r.status()}` }) })
   return { context, page, problems, base }
 }
 
+// The seeded organization has no escrow grants. A coded 404 is expected
+// only when this page actually renders the specific unconfigured state.
+// Count any other failure, including a generic 404 from the same endpoint.
+export async function unexpectedProblems({ page, problems }) {
+  const path = '/api/v1/quota/organization/allocations/development'
+  // An anonymous session probes for an ambient identity before sign-in.
+  if (new URL(page.url()).pathname === '/login' && problems.some(p => p.text === 'GET /api/v1/iam/whoami -> 401')
+      && await page.getByLabel('Bearer token').isVisible()) {
+    return problems.filter(p => p.text !== 'GET /api/v1/iam/whoami -> 401'
+      && !(p.kind === 'console' && p.path === '/api/v1/iam/whoami' && /Failed to load resource: .*401/.test(p.text)))
+  }
+  const hasUnconfigured = problems.some(p => p.text === 'GET ' + path + ' -> 404')
+    && await page.getByRole('status').filter({ hasText: 'Organization allocation is not configured on this server for tenant development.' }).isVisible()
+  if (!hasUnconfigured) return [...problems]
+  return problems.filter(p => p.text !== 'GET ' + path + ' -> 404'
+    && !(p.kind === 'console' && p.path === path && /Failed to load resource: .*404/.test(p.text)))
+}
+
 export async function settle(page, ms = 400) {
-  await page.waitForLoadState('networkidle').catch(() => {})
+  // A live dashboard holds /events/stream open indefinitely. Wait for
+  // the route's content instead of a 30-second networkidle timeout.
+  await page.locator('h1, main [role="alert"], form').first().waitFor({ state: 'attached', timeout: 5000 })
+  await page.evaluate(() => document.fonts.ready.then(() => true))
   await page.waitForTimeout(ms)
 }
 
@@ -100,7 +125,7 @@ export async function a11yScan(page) {
     }
     for (const el of document.querySelectorAll('img')) if (visible(el) && !el.hasAttribute('alt')) issues.push({ rule: 'img-alt', el: desc(el) })
     if (document.querySelectorAll('main').length !== 1) issues.push({ rule: 'landmark-main', el: `${document.querySelectorAll('main').length} main landmarks` })
-    if (document.querySelectorAll('h1').length < 1) issues.push({ rule: 'h1-missing', el: '' })
+    if (document.querySelectorAll('h1').length !== 1) issues.push({ rule: 'h1-count', el: document.querySelectorAll('h1').length })
     if (document.documentElement.scrollWidth > window.innerWidth + 1) issues.push({ rule: 'page-overflow-x', el: `scrollWidth ${document.documentElement.scrollWidth} > ${window.innerWidth}` })
     // Contrast
     const parse = (c) => { const m = c.match(/rgba?\(([^)]+)\)/); if (!m) { const c2 = c.match(/color\(srgb ([^)]+)\)/); if (c2) { const p = c2[1].split(/[\s/]+/).map(Number); return [p[0] * 255, p[1] * 255, p[2] * 255, p[3] ?? 1] } return null } const p = m[1].split(/[,/\s]+/).filter(Boolean).map(Number); return [p[0], p[1], p[2], p[3] ?? 1] }

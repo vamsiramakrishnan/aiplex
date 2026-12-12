@@ -17,9 +17,9 @@ export interface NavItem {
 export type NavSpec = NavItem | { modules: true }
 
 export const NAV_SPEC: readonly NavSpec[] = [
-  { to: '/overview', label: 'Overview', group: 'Workspace' },
-  { to: '/access-points', label: 'Access points', group: 'Workspace' },
-  { to: '/usage', label: 'Usage', group: 'Workspace' },
+  { to: '/overview', label: 'Overview', purpose: 'Client setup and activity', group: 'Workspace' },
+  { to: '/access-points', label: 'Access points', purpose: 'Connect a client or configure routes', group: 'Workspace' },
+  { to: '/usage', label: 'Usage', purpose: 'Requests, costs and exports', group: 'Workspace' },
   { to: '/me', label: 'My quotas', purpose: 'Personal budgets, usage & top-ups', group: 'Workspace' },
   { to: '/marketplace', label: 'Marketplace', purpose: 'Shared catalog & analytics', group: 'Workspace' },
   { to: '/memory', label: 'Memory', purpose: 'Governed MemPlex namespaces', group: 'Workspace' },

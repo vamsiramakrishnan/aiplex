@@ -29,6 +29,7 @@ export type AccessPointSpec = Omit<AccessPointWire, 'caller_kinds' | 'subjects' 
 }
 export interface AccessPointRecord { id: string; revision: number; tenant_id?: string; kind?: string; spec: AccessPointSpec }
 
+export const ACCESS_POINT_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
 const CANONICAL_PRINCIPAL_ID_RE = /^principal-[0-9a-f]{64}$/
 
 export function isCanonicalPrincipalId(id: string): boolean {
@@ -217,6 +218,11 @@ export const surfaceOptionLabel = (s: SurfaceInfo) => {
   return `${s.id} · ${surfaceProviderName(s)} · ${s.protocol}${reason ? ` (unavailable: ${reason})` : ''}`
 }
 
+export function connectEndpointURL(e: ConnectEndpoint) {
+  if (!e.query?.length) return e.url
+  return e.url + (e.url.includes('?') ? '&' : '?') + e.query.map(q => `${q}={${q}}`).join('&')
+}
+
 export interface EndpointGroup { id: string; title: string; note?: string; urls: { label: string; url: string }[] }
 
 /** A save error: the server's message and, when it names one, the field path from `details.field`. */
@@ -254,7 +260,10 @@ export function parseList(text: string): string[] {
 export function endpointGroupsFromConnect(spec: AccessPointSpec, c: ConnectInfo): EndpointGroup[] {
   const groups: EndpointGroup[] = []
   const reach = new Set((c.models ?? []).flatMap(m => m.protocols ?? []))
-  for (const w of WIRES.filter(w => reach.has(w.id))) {
+  // Media and utility protocols can be advertised both as model wires
+  // and explicit endpoints. Prefer the precise URLs the server returned.
+  const explicit = new Set(c.endpoints?.map(e => e.protocol))
+  for (const w of WIRES.filter(w => reach.has(w.id) && !explicit.has(w.id))) {
     const family = w.id.startsWith('openai-') && !w.websocket ? 'openai' : w.id === 'anthropic-messages' ? 'anthropic' : w.id === 'google-genai' ? 'genai' : ''
     const baseUrl = family ? c.base_urls?.[family] : undefined
     if (!baseUrl) continue
@@ -268,8 +277,7 @@ export function endpointGroupsFromConnect(spec: AccessPointSpec, c: ConnectInfo)
       id: protocol, title: WIRES.find(w => w.id === protocol)?.label ?? list[0].label ?? protocol.replace(/[-_]/g, ' '),
       urls: list.map(e => ({
         label: e.label ?? (e.transport === 'websocket' ? 'Endpoint' : e.transport),
-        // A WebSocket connection needs its query parameters (the model selector).
-        url: e.url + (e.query?.length ? '?' + e.query.map(q => `${q}={${q}}`).join('&') : ''),
+        url: connectEndpointURL(e),
       })),
     })
   }

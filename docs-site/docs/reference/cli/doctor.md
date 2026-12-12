@@ -17,15 +17,19 @@ Runs a comprehensive diagnostic of your AIPlex setup:
   - Certificate and DNS status
   - Common permission and networking issues
 
+Use --client on a workstation to check the CLI, API health and identity
+without cloud tooling or operator access. Use config check to work offline.
+
 Usage:
   aiplex doctor [flags]
 
 Examples:
   aiplex doctor
-  aiplex --context prod doctor
+  aiplex --context prod doctor --client
 
 Flags:
-  -h, --help   help for doctor
+      --client   Check only CLI settings, API health and identity
+  -h, --help     help for doctor
 
 Global Flags:
       --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
