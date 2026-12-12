@@ -91,6 +91,14 @@ ANVIL_INBOUND_RESOURCE: https://payments.example.com/mcp
 ANVIL_PRINCIPALS: '{"https://issuer.example.com:system:serviceaccount:aiplex-system:aiplex-api":{"id":"aiplex-api","scopes":["payments.read"]}}'
 ```
 
-Confirm Anvil rejects an unrelated principal and a token with a different audience. Keep downstream credentials in Anvil. The convenience option owns the whole connections file. If you already mount one, keep that file and define the projected identity and dedicated volume yourself. The chart rejects conflicting mounts. No tool is published until an administrator [selects and connects operations](anvil-mcp.md).
+Restrict traffic to the Anvil listener to the AIPlex workload using the upstream mesh or network policy. This chart governs ingress to AIPlex. It does not install policy on an existing Anvil deployment. In the [tested Anvil version](https://github.com/vamsiramakrishnan/anvil/tree/91770d95efe7c8d011ec452044a697f0be075b34), an unlisted subject with a valid token for the same audience could still initialise a session and list tools directly on Anvil. The principal directory blocked execution.
+
+Check all three boundaries before granting access.
+
+1. Confirm other workloads cannot reach the Anvil listener, including its discovery endpoint.
+2. Confirm Anvil rejects tokens for a different audience. For a valid token from an unlisted principal, verify that a dry run fails. Check the MCP result for `isError` even when the HTTP status is 200.
+3. Confirm the AIPlex workload can run a permitted dry run and that the employee sees only the selected tools at the access point.
+
+Keep downstream credentials in Anvil. The convenience option owns the whole connections file. If you already mount one, keep that file and define the projected identity and dedicated volume yourself. The chart rejects conflicting mounts. No tool is published until an administrator [selects and connects operations](anvil-mcp.md).
 
 The packaged chart has a [disposable cluster check](https://github.com/vamsiramakrishnan/aiplex/blob/main/tools/qualification/kind-api.sh). It exercises startup with memory storage, a single replica and an Anvil projection. A production rollout still needs your database failover, real workload authentication, Gateway routing and mesh policy checks.
