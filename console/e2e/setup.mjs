@@ -54,6 +54,13 @@ async function verifyClients(page, width) {
   for (const client of clients) {
     await dialog.getByRole('combobox', { name: 'Harness or client' }).selectOption(client)
     await dialog.getByRole('button', { name: 'Show connection details' }).click()
+    // Simultaneous foreground and background transitions invert the colors
+    // of this toggle and pass through unreadable intermediate frames.
+    const swapsColors = await dialog.getByRole('button', { name: 'Hide connection details' }).evaluate(el => {
+      const transitions = new Set(el.getAnimations().map(a => a.transitionProperty))
+      return transitions.has('color') && transitions.has('background-color')
+    })
+    report.ok(`${width} ${client} keeps the toggle readable while switching states`, !swapsColors)
     await dialog.getByRole('button', { name: 'Copy preview command' }).click()
     const copied = await clipboard(page)
     if (width === 390) preview(client, copied)
@@ -61,7 +68,7 @@ async function verifyClients(page, width) {
     report.ok(`${width} ${client} has no horizontal modal overflow`, await dialog.evaluate(el =>
       [el, el.lastElementChild].every(node => node.scrollWidth <= node.clientWidth + 1)))
     const issues = await a11yScan(page)
-    report.ok(`${width} ${client} passes accessibility checks`, issues.length === 0, issues.map(i => i.rule).join(', '))
+    report.ok(`${width} ${client} passes accessibility checks`, issues.length === 0, issues.map(i => i.rule + ' ' + i.el).join(', '))
   }
   await page.keyboard.press('Escape')
   await dialog.waitFor({ state: 'hidden' })

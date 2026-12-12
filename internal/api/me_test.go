@@ -83,11 +83,13 @@ func makeVerifiedWIFIdentity(t *testing.T, subject, email string, groups []strin
 		groupVals[i] = g
 	}
 	claims := map[string]any{
-		"iss":    "https://quota-identity.test",
-		"sub":    subject,
-		"email":  email,
-		"iat":    json.Number(strconv.FormatInt(now.Add(-time.Minute).Unix(), 10)),
-		"exp":    json.Number(strconv.FormatInt(now.Add(time.Hour).Unix(), 10)),
+		"iss":   "https://quota-identity.test",
+		"sub":   subject,
+		"email": email,
+		"iat":   json.Number(strconv.FormatInt(now.Add(-time.Minute).Unix(), 10)),
+		// The quota clock controls issuance, but access-point membership
+		// checks credential expiry against the actual wall clock.
+		"exp":    json.Number(strconv.FormatInt(apCredentialExpiry().Unix(), 10)),
 		"groups": groupVals,
 	}
 	cfg := auth.WIFConfig{
@@ -108,6 +110,20 @@ func makeVerifiedWIFIdentity(t *testing.T, subject, email string, groups []strin
 		t.Fatalf("ExtractIdentity(%s): %v", subject, err)
 	}
 	return id
+}
+
+// A test process can start in one quota hour and reach the access-point
+// check in the next. Reproduce the boundary without sleeping or changing
+// the package clock for other tests.
+func TestVerifiedFixtureCrossesQuotaHour(t *testing.T) {
+	previousHour := time.Now().UTC().Truncate(time.Hour).Add(-time.Hour)
+	id := makeVerifiedWIFIdentity(t, "alice", "alice@example.com", []string{"engineering"}, true, previousHour)
+	if groups := identityGroups(id); len(groups) != 1 || groups[0] != "engineering" {
+		t.Fatal("verified membership expired when the quota hour rolled over")
+	}
+	if _, known := auth.VerifiedIdentityGroups(id, id.VerifiedEvidence.ExpiresAt); known {
+		t.Fatal("membership remained valid at credential expiry")
+	}
 }
 
 func TestMeBudgetsSelfServiceTiersRollupUnknownAndNonDisclosure(t *testing.T) {

@@ -6,7 +6,9 @@ import type { LinkProps } from 'react-router-dom'
 export type ButtonVariant = 'primary' | 'secondary' | 'danger' | 'ghost' | 'link' | 'ink' | 'bare'
 export type ButtonSize = 'md' | 'sm'
 
-const BASE = 'inline-flex items-center justify-center gap-1.5 rounded-md font-medium whitespace-nowrap transition-colors disabled:cursor-not-allowed disabled:opacity-50'
+// A primary-to-secondary toggle swaps light and dark foregrounds. Cross-fading
+// both colors makes the label disappear partway through the transition.
+const BASE = 'inline-flex items-center justify-center gap-1.5 rounded-md font-medium whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-50'
 const SIZE: Record<ButtonSize, string> = { md: 'h-9 px-3.5 text-sm', sm: 'h-7 px-2.5 text-xs' }
 const VARIANT: Record<ButtonVariant, string> = {
   primary: 'bg-brand-600 text-brand-contrast hover:bg-brand-700',
