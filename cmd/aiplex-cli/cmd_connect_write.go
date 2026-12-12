@@ -94,7 +94,7 @@ func connectAction(c harness.Change) string {
 	}
 }
 
-func printChanges(out io.Writer, changes []harness.Change) (changed int) {
+func printChanges(out *strings.Builder, changes []harness.Change) (changed int) {
 	for _, c := range changes {
 		d := c.Diff()
 		if d == "" {
@@ -130,32 +130,63 @@ func (f *connectWriteFlags) validateClient(cmd *cobra.Command, client string) er
 		}
 	}
 	if client == "branchyard" {
-		if cmd.Flags().Changed("scope") && f.scope == "user" && f.file != "" {
-			return usageError("--scope user and --file cannot be combined for branchyard", "Drop --file to write ~/.config/branchyard/config.toml, or drop --scope user to edit the named file")
-		}
-		if cmd.Flags().Changed("model") {
-			return usageError("--model does not apply to --client branchyard", "Its routes name every model the access point offers; drop the flag")
-		}
-		if cmd.Flags().Changed("with-telemetry") && !strings.EqualFold(strings.TrimSpace(f.telemetry), harness.TelemetryAIPlex) {
-			return usageError(fmt.Sprintf("--with-telemetry %q does not apply to --client branchyard", f.telemetry), "Branchyard routes model-gateway telemetry through its AIPlex backend: pass --with-telemetry aiplex, or drop the flag")
-		}
-		authMode := strings.ToLower(strings.TrimSpace(f.auth))
-		switch authMode {
-		case "", "key", "token-proxy", "turn-token":
-		default:
-			return usageError(fmt.Sprintf("--auth must be key, token-proxy, or turn-token, not %q", f.auth))
-		}
-		if authMode == "turn-token" && strings.TrimSpace(f.aud) == "" {
-			return usageError("--auth turn-token requires --audience", "Pass --audience matching your `aiplex agents identity bind ... --preset branchyard` binding")
-		}
-		if authMode != "turn-token" && strings.TrimSpace(f.aud) != "" {
-			return usageError("--audience requires --auth turn-token")
-		}
-		if (authMode == "turn-token" || authMode == "key") && f.tokenHelper {
-			return usageError(fmt.Sprintf("--auth %s cannot be combined with --token-helper", authMode))
-		}
+		return f.validateBranchyard(cmd)
 	}
 	return nil
+}
+
+func (f *connectWriteFlags) validateBranchyard(cmd *cobra.Command) error {
+	if cmd.Flags().Changed("scope") && f.scope == "user" && f.file != "" {
+		return usageError("--scope user and --file cannot be combined for branchyard", "Drop --file to write ~/.config/branchyard/config.toml, or drop --scope user to edit the named file")
+	}
+	if cmd.Flags().Changed("model") {
+		return usageError("--model does not apply to --client branchyard", "Its routes name every model the access point offers; drop the flag")
+	}
+	if cmd.Flags().Changed("with-telemetry") && !strings.EqualFold(strings.TrimSpace(f.telemetry), harness.TelemetryAIPlex) {
+		return usageError(fmt.Sprintf("--with-telemetry %q does not apply to --client branchyard", f.telemetry), "Branchyard routes model-gateway telemetry through its AIPlex backend: pass --with-telemetry aiplex, or drop the flag")
+	}
+	authMode := strings.ToLower(strings.TrimSpace(f.auth))
+	switch authMode {
+	case "", "key", "token-proxy", "turn-token":
+	default:
+		return usageError(fmt.Sprintf("--auth must be key, token-proxy, or turn-token, not %q", f.auth))
+	}
+	if authMode == "turn-token" && strings.TrimSpace(f.aud) == "" {
+		return usageError("--auth turn-token requires --audience", "Pass --audience matching your `aiplex agents identity bind ... --preset branchyard` binding")
+	}
+	if authMode != "turn-token" && strings.TrimSpace(f.aud) != "" {
+		return usageError("--audience requires --auth turn-token")
+	}
+	if (authMode == "turn-token" || authMode == "key") && f.tokenHelper {
+		return usageError(fmt.Sprintf("--auth %s cannot be combined with --token-helper", authMode))
+	}
+	return nil
+}
+
+func (f *connectWriteFlags) resolveTarget(cmd *cobra.Command, ap, client string) (harness.Target, error) {
+	if !cmd.Flags().Changed("client") {
+		clients, err := localClients(f.discoveryScope(cmd))
+		if err != nil {
+			return harness.Target{}, err
+		}
+		ids := detectedClientIDs(clients)
+		if len(ids) == 0 {
+			return harness.Target{}, usageError("no supported client detected", "Specify --client with one of: "+strings.Join(harness.WritableTargets(), ", "))
+		}
+		if len(ids) > 1 {
+			return harness.Target{}, usageError("multiple clients detected: "+strings.Join(ids, ", "), "Select one with --client.")
+		}
+		client = ids[0]
+	}
+	target, supported := harness.FindTarget(client)
+	if !supported {
+		why := "choose one of: " + strings.Join(harness.WritableTargets(), ", ")
+		if client == "antigravity-acp" {
+			why = "antigravity-acp is print-only: run `aiplex connect " + ap + " --client " + client + "` and apply the fragment by hand"
+		}
+		return harness.Target{}, usageError(fmt.Sprintf("file configuration does not support --client %q", client), why)
+	}
+	return target, f.validateClient(cmd, client)
 }
 
 func runConnectWrite(cmd *cobra.Command, ap, client string, f *connectWriteFlags) error {
@@ -171,36 +202,16 @@ func runConnectWrite(cmd *cobra.Command, ap, client string, f *connectWriteFlags
 	if !readOnly && f.yes && (ap == "" || !cmd.Flags().Changed("client")) {
 		return usageError("--write --yes requires an explicit access point and --client", "Run aiplex connect to discover your choices.")
 	}
-	if !cmd.Flags().Changed("client") {
-		clients, err := localClients(f.discoveryScope(cmd))
-		if err != nil {
-			return err
-		}
-		ids := detectedClientIDs(clients)
-		if len(ids) == 0 {
-			return usageError("no supported client detected", "Specify --client with one of: "+strings.Join(harness.WritableTargets(), ", "))
-		}
-		if len(ids) > 1 {
-			return usageError("multiple clients detected: "+strings.Join(ids, ", "), "Select one with --client.")
-		}
-		client = ids[0]
+	target, err := f.resolveTarget(cmd, ap, client)
+	if err != nil {
+		return err
 	}
-	target, supported := harness.FindTarget(client)
-	if !supported {
-		why := "choose one of: " + strings.Join(harness.WritableTargets(), ", ")
-		if client == "antigravity-acp" {
-			why = "antigravity-acp is print-only: run `aiplex connect " + ap + " --client " + client + "` and apply the fragment by hand"
-		}
-		return usageError(fmt.Sprintf("file configuration does not support --client %q", client), why)
-	}
+	client = target.ID
 	home, root, err := connectBackupRoot()
 	if err != nil {
 		return err
 	}
 	cwd, _ := os.Getwd()
-	if err := f.validateClient(cmd, client); err != nil {
-		return err
-	}
 	api, err := connectAPI(readOnly, ap != "")
 	if err != nil {
 		return err
@@ -225,6 +236,21 @@ func runConnectWrite(cmd *cobra.Command, ap, client string, f *connectWriteFlags
 	if c.AccessPointID != ap {
 		return newCLIError(exitError, "access point configuration did not match the requested ID", "Check the selected API with aiplex config check.")
 	}
+	opts, err := f.planOptions(cmd, c, api.BaseURL, client, home, cwd)
+	if err != nil {
+		return err
+	}
+	plan, err := target.Plan(c, opts)
+	if err != nil {
+		return newCLIError(exitError, "plan "+client+" configuration: "+err.Error())
+	}
+	if f.check || machineOutput() {
+		return reportConnectPlan(cmd, api, ap, client, plan, f)
+	}
+	return applyConnectPlan(cmd, ap, client, root, plan, f)
+}
+
+func (f *connectWriteFlags) planOptions(cmd *cobra.Command, c *aiplex.AccessPointConnect, baseURL, client, home, cwd string) (harness.Options, error) {
 	opts := harness.Options{
 		Home:              home,
 		Cwd:               cwd,
@@ -242,24 +268,17 @@ func runConnectWrite(cmd *cobra.Command, ap, client string, f *connectWriteFlags
 		opts.Scope = "project"
 	}
 	if strings.EqualFold(strings.TrimSpace(f.telemetry), harness.TelemetryAIPlex) {
-		opts.Telemetry, opts.TelemetryAIPlex = aiplexOTLPURL(c, api.BaseURL), true
+		opts.Telemetry, opts.TelemetryAIPlex = aiplexOTLPURL(c, baseURL), true
 	}
 	useTokenHelper := f.tokenHelper || strings.EqualFold(strings.TrimSpace(f.auth), "token-proxy")
 	if useTokenHelper && (client != "branchyard" || cmd.Flags().Changed("context") || os.Getenv("AIPLEX_CONTEXT") != "") {
 		name, err := tokenHelperContext()
 		if err != nil {
-			return err
+			return harness.Options{}, err
 		}
 		opts.HelperContext = name
 	}
-	plan, err := target.Plan(c, opts)
-	if err != nil {
-		return newCLIError(exitError, "plan "+client+" configuration: "+err.Error())
-	}
-	if f.check || machineOutput() {
-		return reportConnectPlan(cmd, api, ap, client, plan, f)
-	}
-	return applyConnectPlan(cmd, ap, client, root, plan, f)
+	return opts, nil
 }
 
 func applyConnectPlan(cmd *cobra.Command, ap, client, root string, plan *harness.Plan, f *connectWriteFlags) error {
@@ -379,12 +398,14 @@ func runConnectUndo(cmd *cobra.Command, client string, f *connectWriteFlags) err
 	if _, err := io.WriteString(out, preview.String()); err != nil {
 		return fmt.Errorf("show restore preview: %w", err)
 	}
-	if changed == 0 {
-		fmt.Fprintln(out, "The files already match the backup; marking it undone.")
-	}
 	if f.dryRun {
-		fmt.Fprintln(out, "Dry run: nothing was changed.")
-		return nil
+		_, err := fmt.Fprintln(out, "Dry run: nothing was changed.")
+		return err
+	}
+	if changed == 0 {
+		if _, err := fmt.Fprintln(out, "The files already match the backup. Marking it undone."); err != nil {
+			return err
+		}
 	}
 	if changed > 0 {
 		q := fmt.Sprintf("Restore %d file(s)? Changes made to them since the backup are lost.", changed)
@@ -395,8 +416,8 @@ func runConnectUndo(cmd *cobra.Command, client string, f *connectWriteFlags) err
 	if err := harness.ApplyUndo(dir, m, changes); err != nil {
 		return fmt.Errorf("connect --undo: %w", err)
 	}
-	fmt.Fprintf(out, "Restored %d file(s).\n", changed)
-	return nil
+	_, err = fmt.Fprintf(out, "Restored %d file(s).\n", changed)
+	return err
 }
 
 // aiplexOTLPURL is this deployment's OTLP receiver. The base URL comes from
