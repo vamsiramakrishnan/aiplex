@@ -118,7 +118,9 @@ export default function ToolConnectionsPanel() {
           onReload={() => reload(record.id)}
           onCancel={() => setView(null)} />
       )}
-      {record && view?.kind === 'tools' && <ToolConnectionTools key={record.id} id={record.id} isolated={record.spec.execution?.mode === 'isolated-session'} onClose={() => setView(null)} />}
+      {record && view?.kind === 'tools' && (
+        <ToolConnectionTools key={`${record.id}@${record.revision}`} record={record} stale={stale} onClose={() => setView(null)} />
+      )}
       {record && view?.kind === 'rules' && (
         <ToolRulesPanel key={record.id} record={record} stale={stale}
           onSaved={replace} onReload={() => reload(record.id)} onClose={() => setView(null)} />

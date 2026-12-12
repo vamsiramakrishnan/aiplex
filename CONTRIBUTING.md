@@ -1,6 +1,6 @@
 # Contributing to AIPlex
 
-Thanks for looking. AIPlex is pre-1.0 and maintained by one person, so small, focused changes with tests are the easiest to review.
+Keep changes focused and include tests. For public interface changes, check the [v1 compatibility policy](docs/compatibility.md) before regenerating contracts.
 
 By contributing you agree that your contribution is licensed under the [Apache License 2.0](LICENSE) and that you will follow the [code of conduct](CODE_OF_CONDUCT.md). Report security issues privately, as described in [SECURITY.md](SECURITY.md).
 

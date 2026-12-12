@@ -382,6 +382,71 @@ describe('delete a connection (part A)', () => {
   })
 })
 
+describe('Anvil handoff', () => {
+  const open = async (id = 'payments', names = ['read_one', 'read_two']) => {
+    store = [{ id, revision: 2, spec: { id, execution: { ...execution, id, mode: 'isolated-session', allowed_tools: names } } }]
+    show()
+    fireEvent.click(await screen.findByRole('button', { name: 'List tools of ' + id }))
+  }
+  const fill = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } })
+  const list = (readOnlyHint: boolean) => ({
+    id: 1, jsonrpc: '2.0', result: { tools: [{ name: 'payments__read_one', annotations: { readOnlyHint } }] },
+  })
+  it('verifies only explicit discovery as the current caller and clears evidence after changes', async () => {
+    await open()
+    expect(screen.getByText(/Saved connection, revision 2/)).toBeInTheDocument()
+    fireEvent.click(screen.getByText(/Connect an Anvil/))
+    fill('Access point ID', 'finance')
+    fill('Read tools to check', 'read_one')
+    expect(screen.getByText('aiplex mcp anvil payments --check finance --tools=read_one')).toBeInTheDocument()
+    expect(writes()).toHaveLength(0)
+    const check = screen.getByRole('button', { name: 'Check as me' })
+    const path = '/ap/finance/mcp'
+    overrides['POST ' + path] = () => list(false)
+    fireEvent.click(check)
+    expect(await screen.findByRole('alert')).toHaveTextContent('read_one is missing or lacks a read-only hint')
+    overrides['POST ' + path] = () => list(true)
+    fireEvent.click(check)
+    expect(await screen.findByText(/Verified read tool discovery/)).toHaveTextContent('for your current session')
+    expect(writes().map(c => c[0])).toEqual([path, path])
+    expect(writes().map(c => body(c).method)).toEqual(['tools/list', 'tools/list'])
+    fill('Read tools to check', 'read_two')
+    expect(screen.queryByText(/Verified read tool discovery/)).toBeNull()
+    fill('Read tools to check', 'read_one')
+    fireEvent.click(check)
+    await screen.findByText(/Verified read tool discovery/)
+    store[0].revision++
+    fireEvent.click(screen.getByRole('button', { name: 'Reload' }))
+    await screen.findByText(/Saved connection, revision 3/)
+    expect(screen.queryByText(/Verified read tool discovery/)).toBeNull()
+  })
+
+  it('only offers commands for safe identifiers and saved tools', async () => {
+    await open()
+    fireEvent.click(screen.getByText(/Connect an Anvil/))
+    fireEvent.click(screen.getByText(/Create a new access point for one user/))
+    fill('Access point ID', 'finance; date')
+    expect(screen.queryByText(/aiplex access-points create|aiplex mcp anvil/)).toBeNull()
+    fill('Access point ID', 'finance')
+    fill('Verified user subject or email', 'alice@example.org')
+    expect(screen.getByText('aiplex access-points create finance --tool payments --callers user --allow-users=alice@example.org')).toBeInTheDocument()
+    fill('Verified user subject or email', 'alice,bob')
+    expect(screen.queryByText(/aiplex access-points create/)).toBeNull()
+    for (const value of ['read_one; date', 'missing', '*', 'read_one --apply']) {
+      fill('Read tools to check', value)
+      expect(screen.getByRole('button', { name: 'Check as me' })).toBeDisabled()
+      expect(screen.queryByText(/aiplex mcp anvil/)).toBeNull()
+    }
+    expect(writes()).toHaveLength(0)
+  })
+
+  it('rejects an unsafe ID in a saved connection before preparing commands', async () => {
+    await open('payments;date')
+    expect(screen.getByText(/cannot be used with the Anvil CLI/)).toBeInTheDocument()
+    expect(screen.queryByText(/Connect an Anvil/)).toBeNull()
+  })
+})
+
 describe('list tools (part B)', () => {
   const open = async (id = 'search') => {
     show()
@@ -414,6 +479,21 @@ describe('list tools (part B)', () => {
     expect(await screen.findByText('b')).toBeInTheDocument()
     expect(screen.getByText('a')).toBeInTheDocument()
     expect(calls('POST')).toHaveLength(2)
+  })
+
+  it('stops a repeating cursor immediately and discards partial results', async () => {
+    overrides['POST /api/v1/mcp/connections/search/invoke'] = () => ({ result: { tools: [{ name: 'first' }], nextCursor: 'loop' } })
+    await open()
+    expect(await screen.findByRole('alert')).toHaveTextContent('repeated a cursor')
+    expect(calls('POST')).toHaveLength(2)
+    expect(screen.queryByText('first')).toBeNull()
+  })
+
+  it('surfaces malformed MCP descriptions instead of crashing the render', async () => {
+    overrides['POST /api/v1/mcp/connections/search/invoke'] = () => ({ result: { tools: [{ name: 'bad', description: { raw: 'unsafe' } }] } })
+    await open()
+    expect(await screen.findByRole('alert')).toHaveTextContent('invalid title or description')
+    expect(screen.queryByText('unsafe')).toBeNull()
   })
 
   it('says when the policy hides every tool', async () => {

@@ -1,4 +1,5 @@
 import { authenticatedRequest, pathId } from './client'
+import { ACCESS_POINT_ID } from './accessPoints'
 import {
   CONNECTION_AUTH,
   buildAuthBlock,
@@ -223,9 +224,40 @@ export class ToolListFailure extends Error {
 
 const MAX_PAGES = 20
 
+/** The aggregate MCP route returns one page. Check visibility as this caller, without executing a tool. */
+export async function checkAnvilDiscovery(accessPoint: string, connection: string, names: string[]): Promise<void> {
+  if (!ACCESS_POINT_ID.test(accessPoint) || !validAnvilConnection(connection) || validateAllowedTools(names)) {
+    throw new Error('Check the access point, connection and exact tool names.')
+  }
+  const result = await authenticatedRequest<{
+    jsonrpc?: string; id?: unknown; result?: { tools?: unknown; nextCursor?: unknown }; error?: unknown
+  }>(`/ap/${pathId(accessPoint)}/mcp`, {
+    method: 'POST', headers: { Accept: 'application/json, text/event-stream', 'MCP-Protocol-Version': SESSION_PROTOCOL },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }), signal: AbortSignal.timeout(30_000),
+  })
+  if (result?.jsonrpc !== '2.0' || result.id !== 1 || result.error !== undefined ||
+      !Array.isArray(result.result?.tools) || result.result.nextCursor !== undefined) {
+    throw new Error('The access point did not return a valid tool list. Check the connection and its policy.')
+  }
+  const readTools = new Map<string, boolean>()
+  for (const tool of result.result.tools) {
+    if (typeof tool?.name !== 'string' || !tool.name || readTools.has(tool.name)) {
+      throw new Error('The access point returned a missing or duplicate tool name.')
+    }
+    readTools.set(tool.name, tool.annotations?.readOnlyHint === true)
+  }
+  const missing = names.filter(name => !readTools.get(connection + '__' + name))
+  if (missing.length) throw new Error(`${missing[0]} is missing or lacks a read-only hint. Check the bundle, tool policy and caller grants.`)
+}
+
+// Mirror the Anvil CLI's identifier rules before displaying any executable command.
+export const validAnvilConnection = (id: string) =>
+  /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/.test(id) && !id.includes('__') && !id.endsWith('_') && id !== 'aiplex_memory'
+
 /** tools/list through the gateway (POST .../invoke), the call `aiplex mcp connections test` makes, following cursors. */
 export async function listConnectionTools(id: string): Promise<ToolListing> {
   const tools: ConnectionTool[] = []
+  const cursors = new Set<string>()
   let cursor = ''
   for (let page = 0; page < MAX_PAGES; page++) {
     const request: Record<string, unknown> = { jsonrpc: '2.0', id: page + 1, method: 'tools/list' }
@@ -237,11 +269,15 @@ export async function listConnectionTools(id: string): Promise<ToolListing> {
     const list = out.result.tools
     if (!Array.isArray(list)) throw new Error("The server's answer had no tool list")
     for (const t of list as ConnectionTool[]) {
-      if (!t || typeof t.name !== 'string') throw new Error('tools/list returned a tool without a name')
+      if (!t || typeof t.name !== 'string' || !t.name) throw new Error('tools/list returned a tool without a name')
+      if ([t.title, t.description].some(value => value != null && typeof value !== 'string')) throw new Error('tools/list returned an invalid title or description')
       tools.push(t)
     }
+    if (out.result.nextCursor != null && typeof out.result.nextCursor !== 'string') throw new Error('tools/list returned an invalid cursor')
     cursor = typeof out.result.nextCursor === 'string' ? out.result.nextCursor : ''
     if (!cursor) return { tools, truncated: false }
+    if (cursors.has(cursor)) throw new Error('tools/list repeated a cursor. Check pagination on the MCP server.')
+    cursors.add(cursor)
   }
   return { tools, truncated: true }
 }

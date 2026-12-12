@@ -22,11 +22,11 @@ api:
 3. Download the chart and verify its checksum. Helm waits for the API readiness probe. Use your intended Kubernetes context.
 
 ```bash
-base=https://github.com/vamsiramakrishnan/aiplex/releases/download/v0.9.0
-curl -fsSLO "$base/aiplex-0.9.0.tgz"
+base=https://github.com/vamsiramakrishnan/aiplex/releases/download/v1.0.0
+curl -fsSLO "$base/aiplex-1.0.0.tgz"
 curl -fsSLO "$base/helm-checksums.txt"
 sha256sum -c helm-checksums.txt
-helm upgrade --install aiplex ./aiplex-0.9.0.tgz \
+helm upgrade --install aiplex ./aiplex-1.0.0.tgz \
   --namespace aiplex-system --values team.yaml --wait --atomic
 kubectl -n aiplex-system rollout status deployment/aiplex-api
 kubectl -n aiplex-system port-forward svc/aiplex-api 8080:8080
@@ -101,4 +101,4 @@ Check all three boundaries before granting access.
 
 Keep downstream credentials in Anvil. The convenience option owns the whole connections file. If you already mount one, keep that file and define the projected identity and dedicated volume yourself. The chart rejects conflicting mounts. No tool is published until an administrator [selects and connects operations](anvil-mcp.md).
 
-The packaged chart has a [disposable cluster check](https://github.com/vamsiramakrishnan/aiplex/blob/main/tools/qualification/kind-api.sh). It exercises startup with memory storage, a single replica and an Anvil projection. A production rollout still needs your database failover, real workload authentication, Gateway routing and mesh policy checks.
+[Reproduce the release checks](compatibility.md#reproduce-the-release-checks) for operator handover, a PostgreSQL upgrade and rollback, and a separate Istio cluster. Verify your own workload issuer, database recovery, network restrictions and production load before rollout.

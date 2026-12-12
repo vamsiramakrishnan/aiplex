@@ -1,8 +1,25 @@
 # Changelog
 
-All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project intends to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reaches 1.0. Until then, minor versions may change interfaces.
+AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for the [supported interfaces](docs/compatibility.md). This log follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
+
+## [1.0.0] - 2026-12-12
+
+### Compatibility
+
+- The control-plane contract covers 183 operations. CI compares wire formats and authorisation metadata with the v0.9.0 baseline. It also runs the previous CLI against the current API and the current CLI against the previous API.
+- New disposable cluster tests exercise a two-replica PostgreSQL upgrade and rollback, TLS routing through an existing Gateway and refusal by Istio when the workload identity or path changes. A separate test verifies administrator handover and revocation across API restarts.
+
+### Changed
+
+- The Console distinguishes saving an Anvil connection from listing its tools and verifying an access point as the caller. **Check as me** checks discovery without executing a tool. Changing the selection or revision clears the result.
+- An isolated read-only connection can renew a previously verified positive annotation after it expires. First use and connection edits still require discovery. Failed renewal blocks dispatch. Tool calls are never replayed.
+
+### Upgrade notes
+
+- Keep the same chart profile and namespace. Back up the database, install the API first and verify identity, access points and metering before rolling out clients. The portable chart targets existing infrastructure. Full-chart deployments should stay on the full chart.
+- Read the [upgrade and rollback guide](https://github.com/vamsiramakrishnan/aiplex/blob/v1.0.0/docs/compatibility.md) for supported interfaces and limits.
 
 ## [0.9.0] - 2026-12-12
 
@@ -511,7 +528,8 @@ An existing deployment needs steps before the Helm upgrade: the secret, Firestor
 - The API reference states the role each route needs and the code it returns, corrected from a running API: 43 read routes were documented as open to any verified identity and are operator-only, and the 403 code is `ROLE_REQUIRED`. `tools/apidoc-authz-check.py` repeats the check.
 - `docs/naming.md` defines the vocabulary (plex, caller, surface, wire, connection) and `docs/project-status.md` holds the inventory of what is implemented and validated; the README carries the summary.
 
-[Unreleased]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/vamsiramakrishnan/aiplex/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.9.0...v1.0.0
 [0.9.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.6.2...v0.7.0

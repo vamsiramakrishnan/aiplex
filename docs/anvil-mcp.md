@@ -37,7 +37,7 @@ Switch to the employee's context and the public AIPlex address. This check lists
 aiplex mcp anvil payments --check finance --tools payments_get_payment
 ```
 
-Run this before first use, after every connection revision and before the 24-hour read-only annotation expires. Unattended clients need a periodic check, for example every 12 hours. Missing or stale hints stop access before dispatch. A list can contact other connections exposed by the same access point. Use a dedicated access point to isolate discovery.
+Run this before first use and after every connection revision. After 24 hours, an isolated read-only connection can refresh a previously verified positive hint on demand. AIPlex checks permission, lists one page in a separate session and checks the result before dispatch. Concurrent requests with the same identity and route can share that lookup within a replica. Missing, changed or unverifiable hints block the call. Run the check explicitly for later pages or if a policy needs fresh annotations before permitting discovery. AIPlex never retries a business operation to refresh a hint. A list can contact other connections exposed by the same access point. Use a dedicated access point to isolate discovery.
 
 Use the returned URL and connector. Point the token file at a protected, rotating **AIPlex caller** credential. Keep the Kubernetes service token in the AIPlex pod.
 
@@ -65,6 +65,6 @@ The optional `isolated-session` transport for MCP 2025-06-18 initialises a priva
 - A failed handshake returns `UPSTREAM_SESSION_FAILED` before the tool call. Check protocol, auth, TLS and session affinity. Anvil stores sessions in memory. Use one replica or verify that the entire exchange reaches the same replica.
 - A successful check establishes visibility. Actual invocation still needs runtime authorisation and quota. Do not configure retries for MCP POSTs in intermediaries.
 - Multi-bundle fleets add a second prefix. This importer targets one bundle per endpoint. The importer does not translate write approvals or claim Go or Java client compatibility.
-- The Console offers **Isolated session (Anvil)** for manual connections. Select exact tool names and credentials. Use the manifest importer for the read-only selection checks above.
+- The Console offers **Isolated session (Anvil)** for manual connections. Select exact tool names and credentials. Use **Check as me** to verify the selected read tools through an access point as the signed-in caller. Saving a connection or listing it directly cannot confirm caller access. Use the manifest importer for the read-only selection checks above.
 
 [Repeat the real Anvil SDK test](https://github.com/vamsiramakrishnan/aiplex/tree/main/tools/qualification/anvil). The test uses a temporary scoped bearer and both generated SDKs against Anvil commit [91770d95](https://github.com/vamsiramakrishnan/anvil/tree/91770d95efe7c8d011ec452044a697f0be075b34) on loopback. It checks two attributed dry runs without sending a payment request.

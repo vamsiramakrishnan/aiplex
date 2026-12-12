@@ -136,8 +136,11 @@ func (h *ConnectedHandler) installToolRules(r *http.Request, tenant string, reco
 		return
 	}
 	opts.Authorize = func(ctx context.Context, trusted contracts.RequestContext, c toolexec.Connection, request toolexec.Request) error {
-		if err := inner(ctx, trusted, c, request); err != nil {
-			return err
+		// An expired isolated call must pass policy before even a discovery
+		// request. Keep the denial pending until fresh facts are available.
+		pending := inner(ctx, trusted, c, request)
+		if pending != nil && !needsToolDiscovery(c, pending) {
+			return pending
 		}
 		var caller toolpolicy.Caller
 		if connRules.Len()+apRules.Len() > 0 {
@@ -159,7 +162,9 @@ func (h *ConnectedHandler) installToolRules(r *http.Request, tenant string, reco
 			facts.Annotations = h.policyAnnotationsFor(ctx, tenant, record, request.Name)
 			for _, set := range []*toolpolicy.Set{connRules, apRules} {
 				d := set.Evaluate(ctx, facts)
-				telemetry.Metrics().RecordToolPolicy(ctx, decisionLabel(d))
+				if pending == nil || !d.Allowed {
+					telemetry.Metrics().RecordToolPolicy(ctx, decisionLabel(d))
+				}
 				if !d.Allowed {
 					usage.policyDecision(d.Class, d.RuleID)
 					return policyDenial(d)
@@ -186,7 +191,7 @@ func (h *ConnectedHandler) installToolRules(r *http.Request, tenant string, reco
 				},
 				Args: request.Arguments,
 			})
-			if len(dec.AuditHits) > 0 {
+			if pending == nil && len(dec.AuditHits) > 0 {
 				usage.accessPolicyAudit(dec.AuditHits)
 				for _, hit := range dec.AuditHits {
 					outcome := "deny"
@@ -199,6 +204,10 @@ func (h *ConnectedHandler) installToolRules(r *http.Request, tenant string, reco
 			enforceEvaluated := dec.Evaluated - len(auditMatchedCount(dec.Matched))
 			if !dec.Allowed {
 				if dec.Decision == accesspolicy.DecisionRequireApproval {
+					if pending != nil {
+						// Never spend a one-use approval on discovery.
+						return errors.Unwrap(pending)
+					}
 					telemetry.Metrics().RecordAccessPolicy(ctx, accesspolicy.PlaneTool, accesspolicy.ModeEnforce, "require_approval")
 					canonURI := capability.ForTool(tenant, connection.ID).WithSubresource(request.Name).String()
 					if canonURI == "" {
@@ -250,11 +259,11 @@ func (h *ConnectedHandler) installToolRules(r *http.Request, tenant string, reco
 				}
 				return &toolexec.Denial{Code: toolexec.RPCForbidden, Reason: class, Message: msg, Rule: dec.RuleID}
 			}
-			if enforceEvaluated > 0 {
+			if pending == nil && enforceEvaluated > 0 {
 				telemetry.Metrics().RecordAccessPolicy(ctx, accesspolicy.PlaneTool, accesspolicy.ModeEnforce, "allow")
 			}
 		}
-		return nil
+		return pending
 	}
 	if opts.List == nil {
 		return
