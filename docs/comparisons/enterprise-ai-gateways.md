@@ -1,77 +1,46 @@
-# Enterprise AI Gateways & Control Planes: 3P Paid Systems vs AIPlex (Apache 2.0 Forever)
+# Choosing an AI gateway
 
-This document compares AIPlex (100% Apache 2.0 licensed, zero enterprise paywall) against widely adopted third-party paid and open-core AI gateways and agent control planes as of late 2026.
+Start with the decision your team needs to make. If an existing gateway already enforces the right policy on every route, another proxy adds latency and another place to debug. If you need to decide whether to expand a coding-tool rollout, look for evidence that connects managed settings, developer identity, policy decisions and spend.
 
-Every AIPlex capability listed below reflects code in this repository, with clear separation between what is implemented and verified hermetically vs. what remains pre-1.0 or untested against live vendor infrastructure (see [project status](../project-status.md)).
+This guide covers **AIPlex v0.8.0**. We reviewed the linked product documentation on 12 December 2026. We have not run a comparative benchmark. Confirm the edition, deployment model and support terms before buying.
 
-## Executive summary: the enterprise paywall pattern
+## Which alternatives should you test?
 
-Across the 2026 AI gateway market, almost every commercial or open-core tool uses the same split: **basic single-node LLM routing is free, while everything a security team or multi-tenant platform org needs is gated behind a commercial license or SaaS margin**:
+### Open-source gateways and their commercial editions
 
-| Capability typically paywalled by 3P vendors | LiteLLM | Bifrost (Maxim) | Portkey (Prisma AIRS) | TrueFoundry | Kong AI Gateway | Cloudflare AI Gateway | **AIPlex (Apache 2.0 Forever)** |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| **License / pricing model** | MIT core + annual Enterprise license (quote-based) | Apache 2.0 core + custom Enterprise license | Small OSS gateway; SaaS Production (\$49/mo + per-100k req) & Enterprise | Proprietary SaaS/VPC (\$25/user/mo + req overage; Enterprise custom) | Apache 2.0 core + paid Konnect / Enterprise | Free core SaaS (edge proxy); Cloudflare cloud-only | **Apache 2.0 forever — every feature in one open repo** |
-| **SSO / OIDC / Workforce Federation (>5 users)** | Enterprise (>5 users) | Enterprise | Paid / Enterprise | Included (paid) | Enterprise / Konnect | Cloudflare Access (SaaS) | **Included (Google WIF, Workspace, IAP, Entra ID, Okta, OIDC, RFC 7662 STS)** |
-| **RBAC & Delegated / Multi-Tenant Orgs** | Enterprise (Organizations & delegated admins) | Enterprise | Paid / Enterprise | Included (paid) | Enterprise | Cloudflare Access | **Included (verified-identity tenancy, platform & tenant views, role bindings)** |
-| **Persistent Control-Plane Audit Log** | Enterprise | Enterprise | Paid / Enterprise | Included (paid) | Enterprise | Logpush (paid tier) | **Included (content-free persistent audit trail + NDJSON SIEM export)** |
-| **Multi-Node HA / Shared Persistence** | Self-managed Postgres + Redis | Enterprise (multi-node sync) | Managed SaaS / Enterprise | Managed / VPC | Enterprise | Global edge SaaS | **Included (PostgreSQL / Cloud SQL / AlloyDB / Aurora, Firestore, SQLite)** |
-| **Hierarchical / Multi-Interval Budgets** | Virtual keys OSS; tag & model budgets, soft alerts Enterprise | OSS basic; Enterprise governance | Paid / Enterprise | Included (paid) | Enterprise plugins | USD caps (SaaS) | **Included (QuotaPlex: ACID rolling/tumbling/calendar, per-principal/actor, loans, webhooks)** |
-| **Prompt & Tool Guardrails / Hooks** | Basic OSS; enterprise guardrails paid | Enterprise | Paid / Enterprise (50+ guardrails) | Included (paid) | Enterprise | Paid add-ons | **Included (request hooks, PII/secret redaction, HTTP sidecars, CEL tool policy rules)** |
-| **MCP + A2A + LLM + Coding Harnesses in one plane** | LLM + basic MCP; separate pieces | LLM + MCP + Agent gateway | LLM + MCP GA (Enterprise) | LLM + MCP + Agent Identity | LLM + MCP + A2A (3.14 Enterprise) | LLM focus | **Included (LLMPlex + MCPlex + A2APlex + ClientPlex + SkillsPlex + QuotaPlex)** |
-| **Zero-secret Cloud WIF & IAP** | API keys / basic cloud creds | Long-lived bearer keys | BYOK vault (SaaS/Ent) | OIDC + MDM scripts (paid) | Vault (Enterprise) | Secrets Store (SaaS) | **Included (10 agent WIF presets, 6 user presets incl. IAP, outbound STS/WIF)** |
-| **MDM Fleet Distribution (Jamf / Intune / Fleet)** | Not native | Not native | Not native | Paid docs/scripts (`tfy-local-ai-setup`) | Not native | Not native | **Included (`pkg/mdm`, Console MDM Studio, `aiplex mdm export`, token-proxy daemons)** |
-| **OpenTelemetry GenAI + Harness OTLP Ingest** | Callbacks / OTel | OTel export | OTel export (paid/Ent) | OTel GenAI | OTel AI policy (Ent) | Logpush | **Included (GenAI spans/metrics/logs, Prometheus, Grafana pack, OTLP harness ingest)** |
-| **Native Provider Wire Fidelity** | OpenAI-translated primary | OpenAI-translated primary | OpenAI-translated primary | Unified + pass-through | Plugin-based | Pass-through + unified | **Native wire preserved (OpenAI, Anthropic, Gemini/Vertex, Bedrock, Azure, BusinessAICode)** |
-| **Zero-secret / Unknown-never-zero Accounting** | Missing usage often `0` | Estimated | Estimated | Estimated | Estimated | Estimated | **Enforced invariant: unknown stays `null`/unknown; secrets are always references** |
+| Start with | When the requirement is | What to check |
+| --- | --- | --- |
+| [LiteLLM](https://docs.litellm.ai/) | Broad provider compatibility, a Python SDK, MCP tools and A2A agents. | [Budget reservation](https://docs.litellm.ai/docs/proxy/budgets) can reserve estimated costs for eligible requests. Its coverage depends on scope and pricing. Check what happens on an unpriced route and after a cancelled stream. |
+| [Bifrost](https://getbifrost.ai/pricing) | An OpenAI-compatible endpoint, virtual keys, routing rules and [hierarchical budgets](https://docs.getbifrost.ai/features/governance/budget-and-limits). | Map customers, teams and keys to your actual identities. Verify the features available in your chosen edition. |
+| [agentgateway](https://agentgateway.dev/docs/kubernetes/latest/documentation/about/overview/) or [Agent Router](https://theagentrouter.ai/) | Your platform team already runs Kubernetes or Envoy and wants to reuse gateway policy or telemetry. | Trace an actual model call through your existing ingress. Identify which component owns each retry and each billable attempt. |
 
----
+### Commercial and managed platforms
 
-## Detailed system-by-system comparison
+| Start with | When the requirement is | What to check |
+| --- | --- | --- |
+| [TrueFoundry](https://www.truefoundry.com/ai-gateway) | Governing coding assistants across employee laptops. Its [setup utility](https://github.com/truefoundry/tfy-local-ai-setup) discovers and configures Claude Code and Codex. | Run an upgrade on an already configured laptop. Identify the caller behind a managed request. Compare the report with the assigned device list. |
+| [Portkey](https://portkey.ai/features/observability) | Tracing requests and applying [built-in guardrails](https://portkey.ai/features/guardrails). | Inspect a failed run. Check how much of the prompt and tool payload operators can see, where logs reside and how to delete them. |
+| [Kong](https://developer.konghq.com/ai-gateway/get-started-with-ai-agent/) or [Azure API Management](https://learn.microsoft.com/en-au/azure/api-management/genai-gateway-capabilities) | Extending the API management platform your team already operates. | Verify which credentials reach the backend and which identity the gateway uses to meter and authorize requests. |
+| [Google Cloud Agent Gateway and Apigee](https://docs.cloud.google.com/gemini-enterprise-agent-platform/govern?hl=en) | A Google Cloud deployment using agent identities, IAM and Model Armor. | Trace both an agent and the employee who delegated work. Check the direct provider path as well as the managed route. |
+| [Cloudflare AI Gateway](https://developers.cloudflare.com/ai-gateway/features/unified-billing/) | Managed billing and [edge caching](https://developers.cloudflare.com/ai-gateway/features/caching/). | Compare the logging, billing and retention settings for your own credentials and provider access managed by Cloudflare. |
 
-### 1. LiteLLM (Open Source MIT vs Enterprise)
-- **Strengths:** Massive provider catalog (100+ providers), broad Python ecosystem adoption, familiar virtual-key UX, simple OpenAI-compatible facade.
-- **Commercial paywall:** Enterprise gates SSO beyond 5 users, Organizations (outer multi-tenant layer above Teams), delegated admin roles, audit logs, SCIM, tag-based budgets, model-specific budgets per key, soft budget alerts, and multi-region HA.
-- **Operational & architectural trade-offs:** Python runtime overhead under high concurrency, mandatory self-managed PostgreSQL + Redis for production features, and OpenAI-centric translation that can drop provider-native features (Anthropic cache-TTL nuances, Gemini Live, Business AI Code).
-- **How AIPlex bridges & beats the gap:** Single compiled Go binary + Rust `aiplex-authz`, native wire forwarding across OpenAI/Anthropic/Gemini/Vertex/Bedrock/Azure/BusinessAICode, QuotaPlex ACID multi-interval rolling/calendar budgets, zero-paywall SSO/WIF/IAP/RBAC/audit logs/alerting webhooks, plus SQLite (zero-ops local) and PostgreSQL (production) support.
+## Where AIPlex fits
 
-### 2. Bifrost by Maxim AI (Apache 2.0 Core vs Enterprise)
-- **Strengths:** High-throughput Go runtime, Apache 2.0 core, built-in MCP support, strong single-node benchmark latency.
-- **Commercial paywall:** Multi-node replica clustering/sync, SSO, RBAC, audit logs, guardrails, custom plugins, and Vault/KMS secret integration require Bifrost Enterprise. Service workloads still rely heavily on long-lived bearer keys, and policy changes lack native approval workflows.
-- **How AIPlex bridges & beats the gap:** All enterprise governance—multi-replica SQL/Firestore persistence, SSO/WIF/IAP, RBAC, persistent audit log, request hooks, CEL tool rules, native cloud governance plans with approval receipts, and EnvoyLite edge packaging—is Apache 2.0 forever. Short-lived cryptographic WIF/STS tokens replace static service keys.
+Consider AIPlex when you want to operate an Apache 2.0 control plane yourself and need **the same rollout to answer all three questions**.
 
-### 3. Portkey (Prisma AIRS AI Gateway)
-- **Strengths:** Polished SaaS admin UI, low-friction `$49/mo` entry tier, 50+ built-in guardrails, semantic caching, GA MCP gateway on Enterprise.
-- **Commercial paywall:** The self-hosted OSS gateway is minimal; the admin console, RBAC/SSO, multi-tenant workspaces, guardrails, MCP governance, and log retention beyond 10k/mo require paid SaaS or Enterprise contracts (with data transiting vendor cloud unless paying for hybrid/Enterprise).
-- **How AIPlex bridges & beats the gap:** Full self-hosted React Admin Console embedded in the CLI and deployable as an unprivileged container, zero data exfiltration (strictly content-free ledger and telemetry), full in-VPC/on-prem control plane, and Apache 2.0 forever.
+1. **Which laptops need attention?** [Client setup](../managed-client-paths.md) previews a change, checks the result and supports undo. [Fleet](../fleet-rollouts.md) groups unresolved devices by next action and withholds delivery advice on incomplete reports. Your device management system (MDM) delivers bundles. Compare its assignment list with enrollments because missing laptops are absent from the gate.
+2. **Would a fallback defeat a proposed restriction?** [Simulate a draft](../access-policies.md#check-a-draft-against-both-model-backends) with `--expect blocked --expect-rule preview-model-block/block-model` using the example policy. The check fails if one backend is eligible or an outage explains the denial. Simulation uses the signed-in administrator and a representative stateless request. Test other identities, hooks and remaining quota at dispatch.
+3. **Whose budget paid for the work?** Use [organization allocations](../organization-allocation.md) for a shared ceiling and [quota policies](../quotaplex-allocation-and-metering.md) for separate principal and actor limits. An agent's internal calls require their own instrumentation. Compare the [usage coverage](../reference/usage-formats/coverage.md) for each protocol with the provider's billing export.
 
-### 4. TrueFoundry AI Gateway
-- **Strengths:** One of the strongest enterprise single-pane-of-glass portals in 2026: unified LLM + MCP + Agent Identity, OIDC + MDM enforcement guides for Claude Code & Codex, OTel GenAI conventions, managed zero-ops DB, and optional self-hosted model inference hosting.
-- **Commercial paywall:** Fully proprietary SaaS/VPC subscription (`$25/user/month` + request overages, custom Enterprise).
-- **How AIPlex bridges & beats the gap:** Delivers an Apache 2.0 single-pane-of-glass admin portal for single & multi-tenant management, first-class MDM Fleet Distribution Studio (Jamf `.mobileconfig`, Kandji, Intune OMA-URI/PowerShell, FleetDM osquery, plus `launchd`/`systemd` token-proxy daemons), deep OTel GenAI + Grafana/Prometheus pack, and managed-DB compatibility (Cloud SQL, AlloyDB, AWS Aurora, Azure PostgreSQL). *Honest difference:* AIPlex is a control plane and gateway; it does not provision GPU inference clusters or host model weights (unlike TrueFoundry's compute plane).
+## Run the same pilot on both systems
 
-### 5. Kong AI Gateway & Agent Gateway (Konnect)
-- **Strengths:** Battle-tested API gateway lineage, Kubernetes-native, A2A governance (3.14), deep plugin ecosystem for orgs already standardized on Kong.
-- **Commercial paywall:** Konnect unified control plane, enterprise AI plugins (advanced guardrails, semantic cache, OTel AI policy), multi-workspace analytics, RBAC, and SSO require Kong Enterprise / Konnect licenses.
-- **How AIPlex bridges & beats the gap:** Purpose-built from day one for AI protocols (SSE streaming, WebSockets, Live voice, prompt caching, MCP JSON-RPC, A2A, coding harnesses), with EnvoyLite standalone/sidecar packaging so teams can pair Envoy's data plane with AIPlex's Apache 2.0 control plane without buying Konnect.
+Choose the closest alternative above. Keep the clients, upstreams, identities, budgets and failure schedule fixed. Record the versions, enabled features, operator time and manual steps.
 
-### 6. Cloudflare AI Gateway
-- **Strengths:** Zero-infrastructure global edge proxy, instant adoption, unified billing, edge caching, Cloudflare Access identity integration.
-- **Architectural boundary:** SaaS-only; prompts and logs transit Cloudflare's cloud, and identity/controls lock into the Cloudflare ecosystem. Not viable for air-gapped, regulated VPC, or multi-cloud private-connectivity workloads.
-- **How AIPlex bridges & beats the gap:** Runs inside your own VPC, Kubernetes cluster, VM, or laptop (`aiplex dev`), supports Private Service Connect / AWS PrivateLink / Azure Private Endpoint plans, keeps all telemetry content-free, and never forces vendor cloud transit.
+| Exercise | Evidence to collect |
+| --- | --- |
+| Enroll two users in different groups behind the same edge. Revoke one user's access. | The two identities have distinct decisions and charges. In [required IAP mode](../enforced-egress.md), authenticate each human at IAP. A broker with a shared service account collapses their identities. |
+| Leave one assigned laptop unenrolled and modify another laptop's managed file. Pause, then roll back. | Compare assigned, enrolled and verified counts. Record every write after the pause and compare restored files with their original bytes. A request ID alone cannot establish which local process sent it. |
+| Fail the primary, cancel a stream, interrupt settlement and restart the gateway. | Match provider attempts to holds, settlements and unresolved charges by request ID. No duplicate charge should appear. AIPlex includes [local failure drills](../operations-resilience.md). |
+| Reconcile one provider billing period. | List unmatched requests, unpriced usage and unexplained cost differences separately. The [billing comparator](../production-qualification.md) needs provider evidence supplied by the operator. |
 
-### 7. Agent Router (formerly Envoy AI Gateway) & Solo.io AgentGateway
-- **Strengths:** Pure Apache 2.0 CNCF/AAIF high-performance data planes (Envoy C++ and Rust) for LLM, MCP, and A2A traffic.
-- **Complementary gap:** Focus primarily on the Kubernetes data plane and routing CRDs; they do not ship a turnkey multi-tenant admin portal, QuotaPlex multi-interval rolling/calendar budgets with loans & reconciliation, MDM workstation fleet exporters, or multi-cloud WIF/IAP onboarding wizards.
-- **How AIPlex bridges & integrates:** AIPlex integrates directly with Envoy via **EnvoyLite** (`pkg/envoylite/`, standalone/sidecar `envoy.yaml`, Envoy Gateway `SecurityPolicy`, upgraded ES256/ES384/IAP-aware `aiplex-authz`, and unified `/internal/envoy/authorize`), turning Envoy into a governed data plane backed by AIPlex's full Apache 2.0 control plane.
-
----
-
-## Honest boundaries: where paid SaaS platforms still lead today
-
-AIPlex is **pre-1.0** and documents its gaps explicitly (see [project status](../project-status.md)):
-
-1. **Managed hosting & SLA:** AIPlex is self-hosted software. You run the binary/container and your database (though PostgreSQL support lets you offload DB operations to Cloud SQL, AlloyDB, RDS/Aurora, or Neon).
-2. **Semantic caching:** AIPlex provides an opt-in exact-match response cache; it does not yet ship embedding-based semantic caching (which carries tenant-isolation and false-reuse risks).
-3. **Model weight hosting / GPU orchestration:** AIPlex governs access to managed and self-hosted model endpoints (e.g., vLLM, Vertex, Bedrock); it does not schedule GPU pods.
-4. **Live-provider qualification:** Many newer provider surfaces, OTel export pipelines, and cloud deployments have been verified hermetically against fixtures and emulators rather than long-running live cloud soak tests.
-5. **Pre-built third-party ML guardrail catalog:** AIPlex provides built-in redaction/size/regex request hooks, CEL tool-policy rules, and an HTTP sidecar contract (compatible with Presidio, LLM Guard, etc.) rather than bundling 50+ proprietary hosted ML classifiers.
+Review [what has run against live services](../project-status.md#validation) before relying on a result. AIPlex has local recovery and emulator coverage. Production workstation enrollment, managed database failover and provider invoice reconciliation still need live qualification.
