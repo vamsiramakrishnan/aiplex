@@ -138,9 +138,9 @@ func runAnvil(cmd *cobra.Command, id string, f anvilFlags) error {
 			return usageError("--apply requires an explicit --tools selection")
 		}
 		if !spStructured(cmd, names) {
-			fmt.Fprintf(out, "Eligible read tools\n  %s\n\nPreview with --tools NAME --endpoint https://HOST/mcp\n", strings.Join(names, "\n  "))
+			_, err = fmt.Fprintf(out, "Eligible read tools\n  %s\n\nPreview with --tools NAME --endpoint https://HOST/mcp\n", strings.Join(names, "\n  "))
 		}
-		return nil
+		return err
 	}
 	spec, err := anvilConnection(id, f, names)
 	if err != nil {
@@ -148,8 +148,12 @@ func runAnvil(cmd *cobra.Command, id string, f anvilFlags) error {
 	}
 	if !f.apply {
 		if !spStructured(cmd, spec) {
-			preview, _ := json.MarshalIndent(spec, "", "  ")
-			fmt.Fprintf(out, "%s\n\nPreview only. Add --apply to create this connection.\n", preview)
+			preview, err := json.MarshalIndent(spec, "", "  ")
+			if err != nil {
+				return fmt.Errorf("render Anvil connection: %w", err)
+			}
+			_, err = fmt.Fprintf(out, "%s\n\nPreview only. Add --apply to create this connection.\n", preview)
+			return err
 		}
 		return nil
 	}
@@ -158,9 +162,12 @@ func runAnvil(cmd *cobra.Command, id string, f anvilFlags) error {
 		return fmt.Errorf("create Anvil connection %s (existing connections are never replaced): %w", id, err)
 	}
 	if !spStructured(cmd, saved) {
-		fmt.Fprintf(out, "Created read-only connection %s (revision %d).\n", id, saved.Revision)
-		fmt.Fprintf(out, "Grant a caller access with aiplex access-points create TEAM --tool %s --allow-users USER\n", id)
-		fmt.Fprintf(out, "Verify as that caller with aiplex mcp anvil %s --check TEAM --tools %s\n", id, strings.Join(f.tools, ","))
+		_, err = fmt.Fprintf(out, "Created read-only connection %s (revision %d).\n"+
+			"Grant a caller access with aiplex access-points create TEAM --tool %s --callers user --allow-users USER\n"+
+			"Verify as that caller with aiplex mcp anvil %s --check TEAM --tools %s\n", id, saved.Revision, id, id, strings.Join(f.tools, ","))
+		if err != nil {
+			return fmt.Errorf("created Anvil connection %s but could not print setup instructions: %w", id, err)
+		}
 	}
 	return nil
 }
@@ -228,7 +235,7 @@ func checkAnvil(cmd *cobra.Command, id string, f anvilFlags) error {
 		}
 	}
 	if !spStructured(cmd, map[string]any{"ANVIL_GATEWAY_URL": endpoint, "ANVIL_GATEWAY_CONNECTOR": id, "read_tools": f.tools}) {
-		fmt.Fprintf(cmd.OutOrStdout(), "Verified read tools: %s\nANVIL_GATEWAY_URL=%s\nANVIL_GATEWAY_CONNECTOR=%s\nSet ANVIL_GATEWAY_TOKEN_FILE to a protected file containing this caller's AIPlex token.\n", strings.Join(f.tools, ", "), endpoint, id)
+		_, err = fmt.Fprintf(cmd.OutOrStdout(), "Verified read tools: %s\nANVIL_GATEWAY_URL=%s\nANVIL_GATEWAY_CONNECTOR=%s\nSet ANVIL_GATEWAY_TOKEN_FILE to a protected file containing this caller's AIPlex token.\n", strings.Join(f.tools, ", "), endpoint, id)
 	}
-	return nil
+	return err
 }

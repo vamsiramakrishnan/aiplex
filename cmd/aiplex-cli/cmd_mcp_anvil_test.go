@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -84,6 +86,27 @@ func TestAnvilPreviewIsOfflineAndApplyCreatesOnly(t *testing.T) {
 	}
 	if _, err := run(append(args, "--apply")...); err != nil || writes.Load() != 1 {
 		t.Fatal("create", err, writes.Load())
+	}
+}
+
+func TestAnvilReportsInterruptedPreview(t *testing.T) {
+	previous := output
+	output = "table"
+	t.Cleanup(func() { output = previous })
+	file := filepath.Join(t.TempDir(), "manifest.json")
+	if err := os.WriteFile(file, []byte(`{"schemaVersion":1,"methods":[`+anvilMethod+`]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	reader, writer := io.Pipe()
+	_ = reader.Close()
+	defer func() { _ = writer.Close() }()
+	cmd := mcpAnvilCmd()
+	cmd.SetOut(writer)
+	for _, names := range [][]string{nil, {"payments_get_payment"}} {
+		err := runAnvil(cmd, "payments", anvilFlags{manifest: file, tools: names, identity: "anvil", endpoint: "https://anvil.example.com/mcp"})
+		if !errors.Is(err, io.ErrClosedPipe) {
+			t.Fatalf("tools %v: expected output failure, got %v", names, err)
+		}
 	}
 }
 
