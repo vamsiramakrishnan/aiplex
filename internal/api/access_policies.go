@@ -259,31 +259,9 @@ func (h *ConnectedHandler) accessPolicyCaller(r *http.Request) accesspolicy.Call
 	return caller
 }
 
-func (h *ConnectedHandler) evaluateModelAccessPolicy(
-	r *http.Request,
-	tenant, surfaceID string,
-	s modelapi.Surface,
-	op modelapi.Operation,
-	m modelapi.Metadata,
-	usage *usageCapture,
-) error {
-	if h == nil || h.Store == nil || r == nil {
-		return nil
-	}
-	compiled, err := h.compiledAccessPolicies(r.Context(), tenant)
-	if err != nil {
-		telemetry.Metrics().RecordAccessPolicy(r.Context(), accesspolicy.PlaneModel, accesspolicy.ModeEnforce, "error")
-		usage.accessPolicyDecision("", "", "access_policy_unavailable")
-		return &execution.StatusError{
-			Status:  http.StatusServiceUnavailable,
-			Code:    "ACCESS_POLICY_UNAVAILABLE",
-			Message: "access policy evaluation unavailable",
-		}
-	}
-	if len(compiled) == 0 {
-		return nil
-	}
-
+// modelPolicyInput is shared by live checks and simulations. Keep each
+// operation's native path, alias, labels, caller and grants identical.
+func (h *ConnectedHandler) modelPolicyInput(r *http.Request, tenant, surfaceID string, s modelapi.Surface, op modelapi.Operation, m modelapi.Metadata) accesspolicy.EvalInput {
 	modelID := m.Model
 	if modelID != "" {
 		if norm, normErr := s.ModelID(m.Model); normErr == nil && norm != "" {
@@ -299,7 +277,7 @@ func (h *ConnectedHandler) evaluateModelAccessPolicy(
 	}
 	alias := accessPointModelAliasFrom(r.Context())
 
-	in := accesspolicy.EvalInput{
+	return accesspolicy.EvalInput{
 		Plane:       accesspolicy.PlaneModel,
 		Now:         time.Now().UTC(),
 		Caller:      h.accessPolicyCaller(r),
@@ -332,7 +310,35 @@ func (h *ConnectedHandler) evaluateModelAccessPolicy(
 			Publisher: s.Publisher,
 		},
 	}
+}
 
+func (h *ConnectedHandler) evaluateModelAccessPolicy(
+	r *http.Request,
+	tenant, surfaceID string,
+	s modelapi.Surface,
+	op modelapi.Operation,
+	m modelapi.Metadata,
+	usage *usageCapture,
+) error {
+	if h == nil || h.Store == nil || r == nil {
+		return nil
+	}
+	compiled, err := h.compiledAccessPolicies(r.Context(), tenant)
+	if err != nil {
+		telemetry.Metrics().RecordAccessPolicy(r.Context(), accesspolicy.PlaneModel, accesspolicy.ModeEnforce, "error")
+		usage.accessPolicyDecision("", "", "access_policy_unavailable")
+		return &execution.StatusError{
+			Status:  http.StatusServiceUnavailable,
+			Code:    "ACCESS_POLICY_UNAVAILABLE",
+			Message: "access policy evaluation unavailable",
+		}
+	}
+	if len(compiled) == 0 {
+		return nil
+	}
+
+	in := h.modelPolicyInput(r, tenant, surfaceID, s, op, m)
+	modelID, alias := in.Model.ID, in.Model.Alias
 	dec := accesspolicy.EvaluateCompiledStack(r.Context(), compiled, in)
 	if len(dec.AuditHits) > 0 {
 		usage.accessPolicyAudit(dec.AuditHits)
@@ -509,24 +515,41 @@ func (h *ConnectedHandler) ExplainAccessPolicy(w http.ResponseWriter, r *http.Re
 		Error(w, r, http.StatusBadRequest, "INVALID_REQUEST", "input.plane must be model, tool, skill, agent, or memory")
 		return
 	}
+	compiled, ok := h.previewPolicyStack(w, r, tenant, req.Candidate)
+	if !ok {
+		return
+	}
+	dec := accesspolicy.EvaluateCompiledStack(r.Context(), compiled, req.Input)
+	w.Header().Set("Cache-Control", "no-store")
+	JSON(w, http.StatusOK, dec)
+}
+
+// previewPolicyStack compiles an optional draft in isolation. Always allocate
+// a new slice on replacement so parallel previews cannot mutate the live stack.
+func (h *ConnectedHandler) previewPolicyStack(w http.ResponseWriter, r *http.Request, tenant string, candidate *accesspolicy.Policy) ([]*accesspolicy.CompiledPolicy, bool) {
 	var candCompiled *accesspolicy.CompiledPolicy
-	if req.Candidate != nil {
+	if candidate != nil {
 		var cErr error
-		candCompiled, cErr = accesspolicy.CompilePolicy(*req.Candidate)
+		candCompiled, cErr = accesspolicy.CompilePolicy(*candidate)
 		if cErr != nil {
-			Error(w, r, http.StatusBadRequest, "INVALID_POLICY", cErr.Error())
-			return
+			// CEL diagnostics can quote a whole expression, including literals.
+			message := "check the candidate policy scope, mode, selectors and rule effects"
+			if errors.Is(cErr, accesspolicy.ErrInvalidExpression) {
+				message = "check the candidate policy's CEL expressions and field names"
+			}
+			Error(w, r, http.StatusBadRequest, "INVALID_POLICY", message)
+			return nil, false
 		}
 	}
 	compiled, err := h.compiledAccessPolicies(r.Context(), tenant)
 	if err != nil {
 		writeAccessPolicyLoadError(w, r, err)
-		return
+		return nil, false
 	}
 	if candCompiled != nil {
 		filtered := make([]*accesspolicy.CompiledPolicy, 0, len(compiled)+1)
 		for _, cp := range compiled {
-			if req.Candidate.ID != "" && cp.Policy.ID == req.Candidate.ID {
+			if candidate.ID != "" && cp.Policy.ID == candidate.ID {
 				continue
 			}
 			filtered = append(filtered, cp)
@@ -534,9 +557,7 @@ func (h *ConnectedHandler) ExplainAccessPolicy(w http.ResponseWriter, r *http.Re
 		filtered = append(filtered, candCompiled)
 		compiled = filtered
 	}
-	dec := accesspolicy.EvaluateCompiledStack(r.Context(), compiled, req.Input)
-	w.Header().Set("Cache-Control", "no-store")
-	JSON(w, http.StatusOK, dec)
+	return compiled, true
 }
 
 func writeAccessPolicyLoadError(w http.ResponseWriter, r *http.Request, err error) {

@@ -1,11 +1,13 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
+import ShortId from '../components/ShortId'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useAccess } from '../hooks/useAccess'
 import {
-  FLEET_OSES, deleteDevice, enrollDevice, errorStatus, getDevice, invalidField, isRevisionConflict, knownRevision, listDevices, listRings, updateDevice,
+  DEVICE_ID, FLEET_OSES, deleteDevice, enrollDevice, errorStatus, getDevice, invalidField, isRevisionConflict, knownRevision, listDevices, listRings, updateDevice,
   type Device, type FleetRecord,
 } from '../api/fleet'
-import { Button, Code, ConfirmAction, EmptyState, Field, LoadError, Loading, Notice, Panel, ReloadButton, Section, Table, Td, Th, Time, inputClass, selectClass } from '../components/ui'
+import { Button, Code, ConfirmAction, EmptyState, Field, LoadError, Loading, Notice, Pager, Panel, ReloadButton, Section, Table, Td, Th, Time, inputClass, selectClass } from '../components/ui'
 import DeviceEvidence from './FleetEvidence'
 import { ConflictNotice, STALE, UNKNOWN_REVISION, fieldMessage, msg, osLabel, refusalLine, revisionText } from './FleetCommon'
 
@@ -13,28 +15,54 @@ export default function Devices() {
   const access = useAccess()
   const cache = useQueryClient()
   const [enrolling, setEnrolling] = useState(false)
-  const [open, setOpen] = useState<string | null>(null)
-  const list = useQuery({ queryKey: ['fleet', 'devices'], queryFn: listDevices })
+  const [params, setParams] = useSearchParams()
+  const selected = params.get('device') ?? ''
+  const [open, setOpen] = useState<string | null>(selected)
+  const [input, setSearch] = useState<string>()
+  const search = input ?? selected
+  const [cursors, setCursors] = useState<string[]>([])
+  const cursor = cursors.at(-1) ?? ''
+  const page = useQuery({ queryKey: ['fleet', 'devices', cursor], queryFn: () => listDevices(cursor), enabled: !selected })
+  const detail = useQuery({
+    queryKey: ['fleet', 'device', selected], enabled: !!selected,
+    queryFn: () => {
+      if (!DEVICE_ID.test(selected)) throw new Error('Enter a device ID beginning with dev- followed by 24 lowercase hexadecimal digits.')
+      return getDevice(selected)
+    },
+  })
   const rings = useQuery({ queryKey: ['fleet', 'rings'], queryFn: listRings })
-  const rows = list.data ? [...list.data].sort((a, b) => a.id.localeCompare(b.id)) : undefined
+  const list = selected ? detail : page
+  const rows = selected ? (detail.data && [detail.data.device]) : page.data?.records
+  const next = selected ? undefined : page.data?.next_cursor
+  const move = (stack: string[]) => { setOpen(null); setCursors(stack) }
+  const lookup = (id: string) => { setCursors([]); setOpen(id); setParams(id ? { device: id } : {}); setSearch(undefined) }
   const failed = list.isError
-  const refresh = () => { void cache.invalidateQueries({ queryKey: ['fleet', 'devices'] }); void cache.invalidateQueries({ queryKey: ['fleet', 'device'] }) }
+  const refresh = () => { void cache.invalidateQueries({ queryKey: ['fleet'] }) }
   const adminReason = access.reason('admin')
   const ringIds = rings.data?.map((r) => r.id)
-  return <Section title="Devices" description="An enrolled device is an agent identity binding, pinned at enrollment, bound to a ring and an operating system. Its principal is derived from the binding and the device reports with that binding's credential. It holds no host name, serial number or user name."
+  return <Section title="Devices" description="Find an enrollment by device ID or open a device to inspect its binding and the latest evidence."
     actions={<>
       <Button variant="primary" disabledReason={adminReason ?? (enrolling ? 'The enroll form is already open.' : undefined)} onClick={() => setEnrolling(true)}>Enroll device</Button>
-      <ReloadButton onClick={() => { void list.refetch(); void rings.refetch() }} fetching={list.isFetching} />
+      <ReloadButton onClick={refresh} fetching={list.isFetching} />
     </>}>
-    {access.isAdmin && enrolling && <EnrollForm rings={ringIds} onClose={() => setEnrolling(false)} onSaved={() => { setEnrolling(false); refresh() }} />}
+    {access.isAdmin && enrolling && <EnrollForm rings={ringIds} onClose={() => setEnrolling(false)} onSaved={() => { setEnrolling(false); lookup(''); refresh() }} />}
+    <form className="flex flex-wrap items-end gap-2" onSubmit={e => { e.preventDefault(); if (DEVICE_ID.test(search.trim())) lookup(search.trim()) }}>
+      <Field label="Device ID" className="w-full sm:w-80">{c =>
+        <input {...c} type="search" value={search} onChange={e => setSearch(e.target.value)} className={inputClass} placeholder="dev-…" />}</Field>
+      <Button type="submit" disabledReason={DEVICE_ID.test(search.trim()) ? undefined : 'Enter a full device ID from the rollout.'}>Find device</Button>
+      {(selected || search) && <Button variant="link" onClick={() => lookup('')}>Show all devices</Button>}
+    </form>
     {list.isPending && <Loading label="Loading enrolled devices…" />}
     {failed && <LoadError what="enrolled devices" error={`${msg(list.error)}. ${rows ? 'The rows below were read earlier and may be out of date.' : 'This is an error, not an empty list.'}`} onRetry={() => void list.refetch()} />}
-    {rows && rows.length === 0 && !failed && <EmptyState>No enrolled devices. Enroll a device by the agent identity binding its credential comes from.</EmptyState>}
-    {rows && rows.length > 0 && <Table caption={failed ? 'Enrolled devices (possibly out of date)' : 'Enrolled devices'}>
-      <thead><tr><Th>Device</Th><Th>Ring</Th><Th>OS</Th><Th>Enrolled</Th><Th align="right">Revision</Th><Th><span className="sr-only">Actions</span></Th></tr></thead>
-      <tbody>{rows.map((r) => <Row key={r.id} record={r} rings={ringIds} stale={failed} adminReason={adminReason} open={open === r.id}
-        onToggle={() => setOpen(open === r.id ? null : r.id)} onChanged={refresh} onReload={() => void list.refetch()} />)}</tbody>
+    {rows && rows.length === 0 && !failed && <EmptyState>{cursor || next ? 'No devices on this page. Check the adjacent pages.' : 'No enrolled devices. Enroll a device by the agent identity binding its credential comes from.'}</EmptyState>}
+    {rows && rows.length > 0 && <Table compact caption={failed ? 'Enrolled devices (possibly out of date)' : 'Enrolled devices'}>
+      <thead><tr><Th>Device</Th><Th>Ring</Th><Th className="hidden sm:table-cell">OS</Th><Th className="hidden sm:table-cell">Enrolled</Th><Th className="hidden sm:table-cell" align="right">Revision</Th><Th><span className="sr-only">Actions</span></Th></tr></thead>
+      <tbody>{rows.map((r) => <Row key={`${r.id}:${r.revision}`} record={r} rings={ringIds} stale={failed} adminReason={adminReason} open={open === r.id}
+        onToggle={() => setOpen(open === r.id ? null : r.id)} onChanged={refresh} onRemoved={() => { if (selected) lookup(''); refresh() }} onReload={() => void list.refetch()} />)}</tbody>
     </Table>}
+    {!selected && <Pager page={cursors.length + 1} disabled={list.isFetching} hasPrevious={!!cursor} hasNext={!!next && !cursors.includes(next)}
+      onPrevious={() => move(cursors.slice(0, -1))} onNext={() => next && move([...cursors, next])} />}
+    {next && cursors.includes(next) && <Notice tone="warning">The device cursor repeated. Reload before continuing.</Notice>}
   </Section>
 }
 
@@ -45,22 +73,22 @@ function RingInput({ label, rings, value, onChange, disabled, error }: { label: 
     : <input {...c} className={inputClass} value={value} disabled={disabled} onChange={(e) => onChange(e.target.value)} />}</Field>
 }
 
-function Row({ record: r, rings, stale, adminReason, open, onToggle, onChanged, onReload }: {
-  record: FleetRecord<Device>; rings: string[] | undefined; stale: boolean; adminReason: string | undefined; open: boolean; onToggle: () => void; onChanged: () => void; onReload: () => void
+function Row({ record: r, rings, stale, adminReason, open, onToggle, onChanged, onRemoved, onReload }: {
+  record: FleetRecord<Device>; rings: string[] | undefined; stale: boolean; adminReason: string | undefined; open: boolean; onToggle: () => void; onChanged: () => void; onRemoved: () => void; onReload: () => void
 }) {
   const [confirming, setConfirming] = useState(false)
   const [changing, setChanging] = useState(false)
-  const remove = useMutation({ mutationFn: () => deleteDevice(r.id, r.revision as number), onSuccess: () => { setConfirming(false); onChanged() } })
+  const remove = useMutation({ mutationFn: () => deleteDevice(r.id, r.revision as number), onSuccess: () => { setConfirming(false); onRemoved() } })
   const gone = remove.isError && errorStatus(remove.error) === 404
   const conflict = remove.isError && (isRevisionConflict(remove.error) || gone)
   const why = adminReason ?? (knownRevision(r) ? (stale ? STALE : undefined) : UNKNOWN_REVISION)
   return <Fragment>
     <tr>
-      <Td mono><Button variant="link" aria-expanded={open} aria-label={`${open ? 'Hide' : 'Show'} details of ${r.id}`} onClick={onToggle}>{r.id}</Button></Td>
-      <Td>{r.spec.ring}</Td><Td>{osLabel(r.spec.os)}</Td>
-      <Td><Time value={r.spec.enrolled_at} /></Td>
-      <Td numeric>{revisionText(r)}</Td>
-      <Td className="whitespace-nowrap"><span className="inline-flex items-center gap-2">
+      <Td mono><Button variant="link" aria-expanded={open} aria-label={`${open ? 'Hide' : 'Show'} details of ${r.id}`} onClick={onToggle}><ShortId value={r.id} head={8} tail={4} /></Button></Td>
+      <Td><ShortId value={r.spec.ring} head={6} tail={4} /></Td><Td className="hidden sm:table-cell">{osLabel(r.spec.os)}</Td>
+      <Td className="hidden sm:table-cell"><Time value={r.spec.enrolled_at} /></Td>
+      <Td numeric className="hidden sm:table-cell">{revisionText(r)}</Td>
+      <Td><span className="inline-flex flex-wrap items-center gap-2">
         <Button size="sm" disabled={changing} disabledReason={why} aria-label={`Change ring of ${r.id}`} onClick={() => setChanging(true)}>Change ring</Button>
         <Button variant="danger" size="sm" disabledReason={why} aria-expanded={confirming} aria-label={`Delete ${r.id}`} onClick={() => { remove.reset(); setConfirming(true) }}>Delete</Button>
       </span></Td>
@@ -71,15 +99,17 @@ function Row({ record: r, rings, stale, adminReason, open, onToggle, onChanged, 
       message={<>Delete the enrolled device <strong>{r.id}</strong> at revision {r.revision}? Its credential can no longer report evidence until it is enrolled again.</>}
       pending={remove.isPending} pendingLabel="Deleting…" onConfirm={() => remove.mutate()} onCancel={() => { setConfirming(false); remove.reset() }}
       error={remove.isError ? `Could not delete: ${refusalLine(remove.error)}` : undefined} />}
-    {open && <tr><td colSpan={6} className="border-b border-line px-3 py-3"><DeviceDetailPanel id={r.id} device={r.spec} /></td></tr>}
+    {open && <tr><td colSpan={6} className="max-w-0 border-b border-line px-3 py-3"><DeviceDetailPanel id={r.id} /></td></tr>}
   </Fragment>
 }
 
-function DeviceDetailPanel({ id, device }: { id: string; device: Device }) {
+function DeviceDetailPanel({ id }: { id: string }) {
   const q = useQuery({ queryKey: ['fleet', 'device', id], queryFn: () => getDevice(id) })
   if (q.isPending) return <Loading label="Loading device evidence" />
   if (q.isError) return <div className="space-y-2"><LoadError what="device evidence" error={q.error} onRetry={() => void q.refetch()} /><Notice tone="unknown">The evidence is unknown: it did not load.</Notice></div>
+  const device = q.data.device.spec
   return <div className="space-y-3">
+    <p className="text-xs text-muted"><Code copyText={id} copyLabel="device ID">{id}</Code> · Enrolled <Time value={device.enrolled_at} /> · Revision {revisionText(q.data.device)}</p>
     {device.agent && device.binding && device.enrollment_id
       ? <p className="text-sm">Agent <Code>{device.agent}</Code>, binding <Code>{device.binding}</Code>, enrollment <Code>{device.enrollment_id}</Code>.</p>
       : <Notice tone="warning">This device has no agent, binding or enrollment ID, so it is not enrolled: it cannot report. Delete it and enroll it again.</Notice>}

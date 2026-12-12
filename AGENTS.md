@@ -28,18 +28,20 @@ AIPlex connects agents, models, tools and harnesses. Configure your harness to c
    aiplex login --context prod
    ```
 
-3. Write the harness's own configuration. Supported `--write` clients are `claude-code`, `codex`, `gemini-cli`, `antigravity` and `branchyard`. Preview, then write:
+3. Run `aiplex connect` to discover installed clients and visible access points. Confirm the deployment with `aiplex config check` and `aiplex doctor --client`. Supported `--write` clients are `claude-code`, `codex`, `gemini-cli`, `antigravity` and `branchyard`. Preview, then write:
 
    ```bash
    aiplex connect local --client claude-code --write --dry-run
    aiplex connect local --client claude-code --write
+   aiplex connect local --client claude-code --check
    ```
 
    It shows a diff, asks for confirmation (`--yes` when there is no terminal, only after the user agreed), backs up the original under `~/.aiplex/connect-backups`, merges rather than replaces, and refuses a file that is not valid JSON or TOML. It never writes a token value. Whatever it lists under "Still to do by hand" is shell environment the user must set, usually the access token. Undo with `aiplex connect --undo --client claude-code`. For `antigravity`, `--write` writes only its MCP server list (`aiplex mcp serve`); its model settings are print-only. For `branchyard`, `--write` merges `[models.backends]`, `[[models.routes]]`, optional `[models.telemetry]` (`--with-telemetry aiplex`), and optional `[skills]` (`--with-skills`) into `./branchyard.toml`, `~/.config/branchyard/config.toml` (`--scope user`), or `--file PATH`, with `--token-helper` (`auth = "token-proxy"`) or `--auth turn-token --audience <url>`. For multi-tenant organizations, use `aiplex tenants` and `aiplex org init|validate|apply|render-branchyard`. For infrastructure operations via [Anvil](docs/anvil-deployment-provider.md), use `aiplex infra`. `--with-telemetry aiplex` points the client's OpenTelemetry export at this deployment's receiver.
 
-4. For the local mock stack, make one managed request and inspect its matching ledger entry:
+4. On the local mock stack, check the primary route and fallback before making one managed request. Simulation uses the signed-in administrator's grants and spends no quota. `dev try` sends a mock request and reads its ledger entry.
 
    ```bash
+   aiplex access-points simulate local --model mock-gpt-ha --expect eligible
    aiplex dev try
    ```
 

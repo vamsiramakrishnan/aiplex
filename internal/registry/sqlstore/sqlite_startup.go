@@ -5,11 +5,33 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/url"
+	"strings"
 	"time"
 
 	"modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
 )
+
+// Reserve the writer before reading a snapshot. Otherwise a commit by
+// another pool between read and write causes SQLITE_BUSY_SNAPSHOT even
+// with a busy timeout. modernc keeps read-only transactions deferred.
+func sqliteRuntimeDSN(dsn string) string {
+	// Match the driver's interpretation of paths and file: URIs without
+	// re-encoding the filename or overriding a caller's transaction mode.
+	q := strings.IndexByte(dsn, '?')
+	if q < 0 {
+		return dsn + "?_txlock=immediate"
+	}
+	if q == 0 {
+		return dsn // A leading '?' is part of a literal filename.
+	}
+	params, err := url.ParseQuery(dsn[q+1:])
+	if err != nil || params.Has("_txlock") {
+		return dsn // Leave malformed options for the driver to reject.
+	}
+	return dsn + "&_txlock=immediate"
+}
 
 // pingSQLiteStartup installs a busy handler before the first database read. A
 // preceding Store may have released the migration lock but still be closing its

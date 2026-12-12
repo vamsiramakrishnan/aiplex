@@ -62,6 +62,7 @@ export interface EvidenceStatus {
 export interface DeviceReport {
   device_id: string; ring: string; os: string; targeted: boolean; expected_digest?: string; state: string; reason?: string
   last_seen_at?: string | null; evidence: EvidenceStatus[]
+  next_action?: string; baseline_digest?: string
 }
 export interface RolloutReport {
   rollout_id: string; revision: number; state: RolloutState; stage: number; access_point: string; generated_at: string
@@ -107,17 +108,49 @@ export const deleteRollout = (id: string, revision: number) =>
   authenticatedRequest<void>(path('rollouts', id), { method: 'DELETE', headers: ifMatch(revision, true) })
 export async function rolloutStatus(id: string): Promise<RolloutReport> {
   const r = await authenticatedRequest<RolloutReport>(`${path('rollouts', id)}/status`)
-  if (!r || typeof r !== 'object' || !Array.isArray(r.rings) || !Array.isArray(r.devices)) throw new Error('Invalid rollout status response')
+  if (!knownRevision(r) || r.rollout_id !== id || typeof r.truncated !== 'boolean' || !Number.isFinite(Date.parse(r.generated_at))
+    || !Array.isArray(r.rings) || !Array.isArray(r.devices) || !Number.isInteger(r.stage)
+    || r.stage < 0 || r.stage >= r.rings.length || typeof r.state !== 'string') throw new Error('Invalid rollout status response')
+  // Never claim the rollout is clear if the response omitted or duplicated a target.
+  const remaining = new Map<string, Pick<Counts, 'devices' | 'verified'> & { targeted: boolean }>()
+  for (const [i, ring] of r.rings.entries()) {
+    const targeted = !!r.state && r.state !== 'preparing' && i <= r.stage
+    if (!ring?.counts || typeof ring.ring !== 'string' || !ring.ring || remaining.has(ring.ring) || ring.targeted !== targeted ||
+      !Number.isSafeInteger(ring.counts.devices) || !Number.isSafeInteger(ring.counts.verified)) throw new Error('Invalid rollout ring')
+    remaining.set(ring.ring, { ...ring.counts, targeted: ring.targeted })
+  }
+  const seen = new Set<string>()
+  for (const d of r.devices) {
+    const ring = remaining.get(d?.ring)
+    if (!ring || d.targeted !== ring.targeted || typeof d.device_id !== 'string' || !DEVICE_ID.test(d.device_id) || seen.has(d.device_id)
+      || typeof d.state !== 'string' || typeof d.os !== 'string' || (d.reason != null && typeof d.reason !== 'string')
+      || (d.next_action != null && typeof d.next_action !== 'string')
+      || !Array.isArray(d.evidence) || d.evidence.some(e => !e || typeof e.state !== 'string')) throw new Error('Invalid rollout device')
+    seen.add(d.device_id)
+    ring.devices--
+    if (d.state === 'verified') ring.verified--
+  }
+  for (const c of remaining.values()) {
+    if (c.devices !== 0 || c.verified !== 0) throw new Error('Rollout counts do not match the devices in this report')
+  }
   return r
 }
 /** The decision is made against the revision the page read; the server refuses a stale one with REVISION_CONFLICT. */
 export const decide = (id: string, revision: number, req: DecisionRequest) =>
   authenticatedRequest<DecisionResult>(`${path('rollouts', id)}/decisions`, { method: 'POST', headers: ifMatch(revision), body: stringifyJSON(req) })
 
-export const listDevices = () => list<Device>(`${base}/devices`, 'device')
+export const DEVICE_ID = /^dev-[0-9a-f]{24}$/
+export async function listDevices(cursor: string) {
+  const query = new URLSearchParams({ limit: '25' })
+  if (cursor) query.set('cursor', cursor)
+  const page = await authenticatedRequest<{ records: FleetRecord<Device>[]; next_cursor?: string }>(`${base}/devices?${query}`)
+  if (!page || !Array.isArray(page.records) || page.records.length > 25 ||
+    (page.next_cursor != null && typeof page.next_cursor !== 'string')) throw new Error('Invalid enrolled devices page')
+  return { records: page.records.map(r => record(r, 'device')), next_cursor: page.next_cursor }
+}
 export async function getDevice(id: string): Promise<DeviceDetail> {
   const d = await authenticatedRequest<DeviceDetail>(path('devices', id))
-  if (!d || typeof d !== 'object' || !d.device || !d.report || typeof d.report !== 'object') throw new Error('Invalid device response')
+  if (!d || d.device?.id !== id || d.report?.device_id !== id) throw new Error('Invalid device response')
   return { ...d, device: record(d.device, 'device') }
 }
 export const enrollDevice = async (req: EnrollRequest) =>

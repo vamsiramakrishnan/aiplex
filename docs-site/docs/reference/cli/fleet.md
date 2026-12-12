@@ -431,6 +431,7 @@ Available Commands:
   update      Replace a fleet rollout from a file
   delete      Delete a fleet rollout
   status      Show each ring's gate and each device's evidence
+  drift       Group unverified rollout targets by their next safe action
   promote     Move the rollout to the next ring
   pause       Pause an active rollout
   resume      Resume a paused rollout
@@ -675,6 +676,49 @@ Examples:
 
 Flags:
   -h, --help   help for status
+
+Global Flags:
+      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug            Show debug output, including raw API errors
+      --no-color         Disable colour (also: NO_COLOR=1)
+  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string     Bearer token (env: AIPLEX_TOKEN)
+      --url string       AIPlex API URL (env: AIPLEX_URL)
+
+Exit codes:
+  0  success
+  1  error (including server errors)
+  2  invalid input: bad flags or arguments, or a specification the server rejected
+  3  not signed in, token rejected, or not permitted
+  4  not found
+  5  conflict: the resource changed since it was read, or already exists
+  6  the API could not be reached
+```
+
+#### `aiplex fleet rollouts drift`
+
+```text
+Read one rollout snapshot. List one next step per unverified target, including
+offline devices and missing evidence. Filter by ring or OS to scope the check.
+--action filters only the displayed devices. Counts cover the entire scope.
+Use -o wide or -o json for the approved bundle digests.
+
+No device or rollout is changed. With --check, exit 5 unless the report
+is complete and the scope contains at least one target, all verified.
+
+Usage:
+  aiplex fleet rollouts drift <id> [flags]
+
+Examples:
+  aiplex fleet rollouts drift q1-policy --ring canary --check
+  aiplex fleet rollouts drift q1-policy --os linux --action deploy_bundle -o json
+
+Flags:
+      --action string   Show only this action without narrowing the check
+      --check           Exit 5 for incomplete reports, empty scope or any unverified target
+  -h, --help            help for drift
+      --os string       Limit the scope to macos, linux or windows
+      --ring string     Limit the scope to this rollout ring
 
 Global Flags:
       --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)

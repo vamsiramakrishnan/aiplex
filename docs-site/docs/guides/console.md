@@ -32,7 +32,7 @@ Overview summarises the deployment for a time range: tracked callers, access poi
 
 Choose **Set up a client** in Overview and select an access point. The Console shows the resources and quota coverage for that endpoint. Choose a client, copy the preview command and run it from a terminal signed in to the same AIPlex deployment. Use `aiplex config check` to check the target and `aiplex doctor --client` to verify your identity.
 
-After applying the reviewed settings, send a request. Choose **Check latest request** and match the response header `X-Aiplex-Request-Id` to the request ID shown. Other clients can use the same endpoint. Open **View managed requests** if the latest ID belongs to someone else.
+Use **Verify client files** after applying the settings. Send a request from your client. Paste the `X-Aiplex-Request-Id` response header in **Request ID** and select **Check request ID**. **View managed requests** opens Usage with the same time range, access point, source and ID. Leave the ID blank to inspect the latest managed request from any caller on that access point.
 
 ![Client setup showing the local access point, a client chooser and the last request with its status and request ID.](/img/console/client-setup.webp)
 
@@ -47,6 +47,16 @@ Access points are the team endpoints (`/ap/{id}/...`) that harnesses and workloa
 ![The detail of the local access point: who may call it, the four mock models and the local-tools connection it exposes, quality of service and routing.](/img/console/access-point.webp)
 
 An access point's detail shows who may call it, the models and tools it exposes, its quality-of-service limits and its routing state. Use Connect a client to prepare a harness for it.
+
+### Test an access policy before saving it
+
+As an administrator, open **Access points → local → Model simulation**. Choose `mock-gpt-ha`, select **Compare a draft policy** and run **Compare policies**. The example denies the alias. Both the primary backend and its fallback should name the same blocking rule. Edit the draft to see the difference.
+
+![Comparison of current eligibility and the blocking rule on both mock backends.](/img/console/model-simulation.webp)
+
+The two previews use your signed-in identity and read current settings separately. Repeat the comparison if someone edits the route or policies during the check. The displayed price uses the input and output weights shown under the results. The ledger records the actual request cost when known. **Uncertain** means a check could not be completed. No model traffic, approval or quota reservation results from the preview. [Routing checks and limitations](../library/reliability-and-routing.md)
+
+### Inspect a request
 
 ![The Usage screen: filters for time range, plane, status, model, tool and access point, and a usage summary grouped by model.](/img/console/usage.webp)
 
@@ -146,7 +156,7 @@ Budgets cap spend, tokens or requests for a team or project, with live counters.
 
 ## Operations
 
-Open **Fleet → Rollouts** to see verified, pending, failed and offline devices by ring. Open a device to see which evidence is missing. For a recorded request, select **Explain** to inspect its ledger entry. Administrators can promote a ring or record an override with a reason. [Fleet rollouts and device evidence](../library/fleet-rollouts.md)
+Open **Fleet → Rollouts** and choose a rollout. Filter unresolved devices by ring, operating system or the next action. A missing receipt calls for fresh evidence. A conflict calls for review. For a deployment, compare the target and previous digests with your approved bundles before using the MDM preview. For a recorded request, select **Explain** to inspect its ledger entry. Administrators can promote a ring or record an override with a reason. [Fleet rollouts and device evidence](../library/fleet-rollouts.md)
 
 For registered agents and their runs, see [SSO & agent identity](./identity.mdx) and [Durable runs](./runs.md).
 

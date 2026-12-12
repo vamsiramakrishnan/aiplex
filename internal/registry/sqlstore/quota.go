@@ -45,10 +45,6 @@ func (a *quotaAdapter) View(ctx context.Context, tenant string, fn func(quotaple
 	if fn == nil {
 		return fmt.Errorf("quota view callback required")
 	}
-	if a.s.dialect == DialectSQLite {
-		a.s.sqliteMu.Lock()
-		defer a.s.sqliteMu.Unlock()
-	}
 	opts := &sql.TxOptions{ReadOnly: true}
 	if a.s.dialect == DialectPostgres {
 		opts.Isolation = sql.LevelRepeatableRead

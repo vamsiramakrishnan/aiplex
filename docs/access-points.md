@@ -129,6 +129,7 @@ one. The route classes are in [authorization](authorization.md).
 | `PUT /api/v1/access-points/{id}` | Create or replace. Updates send the current revision in `If-Match`. |
 | `DELETE /api/v1/access-points/{id}` | Delete. |
 | `POST /api/v1/access-points/{id}/quota-plan` | Render the QoS block as QuotaPlex controls for review. Admin only. Does not activate anything. |
+| `POST /api/v1/access-points/{id}/simulate` | [Preview a model route](reliability-and-routing.md#preview-a-route-before-deployment) with the signed-in administrator’s grants and an optional draft policy. |
 | `GET /api/v1/access-points/{id}/routing` | Live routing state of the routed models in the API process that answers: each backend's circuit breaker and last outcomes, and the response-cache occupancy. Admin or deployer. See [reliability and routing](reliability-and-routing.md). |
 | `POST /api/v1/access-points/{id}/cache/purge` | Remove the access point's cached answers (or one model's, with `?model=`) in the API process that answers. Admin only. |
 | `GET /api/v1/overview/subjects?kind=agent\|user\|client` | Callers of one kind, with identity source, last seen, access points and a usage roll-up. Admin or deployer. The usage roll-up, last-seen times and ledger-derived subjects are admin only. A deployer gets the rest with those fields reported as unavailable. |

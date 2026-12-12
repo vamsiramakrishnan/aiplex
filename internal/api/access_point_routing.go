@@ -555,33 +555,40 @@ func (x *routeExchange) prices(ctx context.Context) []routing.Price {
 	if err != nil {
 		return out
 	}
-	in, outTokens := int64(x.policy.InputWeight)*1_000_000, int64(x.policy.OutputWeight)*1_000_000
+	now := x.h.now().UTC()
 	for i, b := range x.backends {
 		connection, err := x.h.accessPointSurface(ctx, x.tenant, b.SurfaceRef)
-		if err != nil {
-			continue
+		if err == nil {
+			out[i] = routingPrice(prices, x.policy, connection.Surface, b, now)
 		}
-		modelID, err := connection.Surface.ModelID(b.NativeModel)
-		if err != nil {
-			continue
-		}
-		provider := connection.Surface.Publisher
-		if connection.Surface.IsBusinessAICode() {
-			provider = modelapi.ProviderBusinessAICode
-		} else if connection.Surface.Provider != nil {
-			provider = connection.Surface.Provider.ID
-		}
-		now := x.h.now().UTC()
-		rec := usageledger.Record{Plane: usageledger.PlaneLLM, Provider: provider, ModelID: modelID, ResourceID: b.SurfaceRef, StartedAt: now, FinishedAt: now, Requests: 1, Usage: &usageledger.Usage{InputTokens: &in, OutputTokens: &outTokens}}
-		cost := usageledger.Estimate(prices, rec)
-		amount, ok := cost.AmountInt()
-		if cost.Basis != usageledger.BasisEstimated || !ok {
-			continue
-		}
-		scale := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(cost.Scale)), nil)
-		out[i] = routing.Price{Known: true, Currency: cost.Currency, Amount: new(big.Rat).SetFrac(amount, scale)}
 	}
 	return out
+}
+
+// routingPrice uses the same comparison basis for the router and simulator.
+// All candidates of one decision use the same instant for effective prices.
+func routingPrice(prices []usageledger.Price, policy routing.Effective, surface modelapi.Surface, b routing.Backend, now time.Time) routing.Price {
+	modelID, err := surface.ModelID(b.NativeModel)
+	if err != nil {
+		return routing.Price{}
+	}
+	provider := surface.Publisher
+	if surface.IsBusinessAICode() {
+		provider = modelapi.ProviderBusinessAICode
+	} else if surface.Provider != nil {
+		provider = surface.Provider.ID
+	}
+	in, out := int64(policy.InputWeight)*1_000_000, int64(policy.OutputWeight)*1_000_000
+	cost := usageledger.Estimate(prices, usageledger.Record{
+		Plane: usageledger.PlaneLLM, Provider: provider, ModelID: modelID, ResourceID: b.SurfaceRef,
+		StartedAt: now, FinishedAt: now, Requests: 1, Usage: &usageledger.Usage{InputTokens: &in, OutputTokens: &out},
+	})
+	amount, ok := cost.AmountInt()
+	if cost.Basis != usageledger.BasisEstimated || !ok {
+		return routing.Price{}
+	}
+	scale := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(cost.Scale)), nil)
+	return routing.Price{Known: true, Currency: cost.Currency, Amount: new(big.Rat).SetFrac(amount, scale)}
 }
 
 // retryKey derives the quota idempotency key of a retry on the same backend

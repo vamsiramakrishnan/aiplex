@@ -385,6 +385,7 @@ var completionTable = map[string][]idSource{
 	"access-points quota-plan":  {srcAccessPoints},
 	"access-points purge-cache": {srcAccessPoints},
 	"access-points routing":     {srcAccessPoints},
+	"access-points simulate":    {srcAccessPoints},
 	"auth token-proxy":          {srcAccessPoints},
 	"connect":                   {srcAccessPoints},
 
@@ -453,6 +454,7 @@ var completionTable = map[string][]idSource{
 	"fleet rollouts update":   {srcFleetRollouts},
 	"fleet rollouts delete":   {srcFleetRollouts},
 	"fleet rollouts status":   {srcFleetRollouts},
+	"fleet rollouts drift":    {srcFleetRollouts},
 	"fleet rollouts promote":  {srcFleetRollouts},
 	"fleet rollouts pause":    {srcFleetRollouts},
 	"fleet rollouts resume":   {srcFleetRollouts},

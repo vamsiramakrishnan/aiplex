@@ -1,0 +1,16 @@
+# For "aiplex access-points simulate local --model mock-gpt-ha --candidate ...".
+# This draft intentionally blocks every backend of the local failover alias.
+id: preview-model-block
+scope:
+  kind: access_point
+  id: local
+mode: enforce
+planes: [model]
+default_effect: allow
+rules:
+  - id: block-model
+    effect: deny
+    subjects:
+      any: true
+    targets:
+      models: [mock-gpt-ha]

@@ -181,6 +181,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/access-points/{id}/simulate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Check a model with the signed-in administrator's grants and an optional draft access policy. Never calls a provider or reserves quota. A result of eligible does not authorize dispatch. */
+        post: operations["simulateAccessPoint"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/agents/identities/verify": {
         parameters: {
             query?: never;
@@ -5387,6 +5404,8 @@ export interface components {
                     claim?: string;
                     hook?: string;
                 }[];
+                next_action?: string;
+                baseline_digest?: string;
             };
         };
         FleetDeviceList: (components["schemas"]["FleetDeviceRecord"][] | null) | components["schemas"]["FleetDevicePage"];
@@ -5720,6 +5739,8 @@ export interface components {
                     claim?: string;
                     hook?: string;
                 }[];
+                next_action?: string;
+                baseline_digest?: string;
             }[];
             truncated: boolean;
             notices?: null | string[];
@@ -9021,6 +9042,123 @@ export interface components {
             gate_name: string;
             resolution_json?: string;
         };
+        /** Simulation */
+        Simulation: {
+            access_point_id: string;
+            model: string;
+            /** @enum {string} */
+            strategy: "priority" | "weighted" | "lowest_cost";
+            /** @enum {string} */
+            outcome: "eligible" | "blocked" | "uncertain";
+            candidates: {
+                surface_ref: string;
+                native_model: string;
+                operation: string;
+                reason: string;
+                /** @enum {string} */
+                breaker: "closed" | "open" | "half_open" | "disabled";
+                /** @enum {string} */
+                decision: "eligible" | "blocked" | "uncertain";
+                explanation: string;
+                policy_id?: string;
+                rule_id?: string;
+                budget_ids: string[];
+                budget_known: boolean;
+                price_known: boolean;
+                price_amount?: string;
+                price_currency?: string;
+            }[];
+            notes: string[];
+        };
+        /** SimulationRequest */
+        SimulationRequest: {
+            model: string;
+            candidate?: null | {
+                id?: string;
+                description?: string;
+                scope: {
+                    kind: string;
+                    id?: string;
+                };
+                planes?: null | string[];
+                mode: string;
+                default_effect?: string;
+                subjects?: null | {
+                    any?: boolean;
+                    principals?: null | string[];
+                    subjects?: null | string[];
+                    groups?: null | {
+                        source?: string;
+                        id: string;
+                    }[];
+                    roles?: null | string[];
+                    workloads?: null | string[];
+                    scopes?: null | string[];
+                };
+                rules?: null | {
+                    id: string;
+                    description?: string;
+                    planes?: null | string[];
+                    effect: string;
+                    approval?: null | {
+                        ttl_seconds?: number;
+                        max_uses?: number;
+                        approver_roles?: null | string[];
+                        approver_groups?: null | {
+                            source?: string;
+                            id: string;
+                        }[];
+                        require_justification?: boolean;
+                    };
+                    subjects?: {
+                        any?: boolean;
+                        principals?: null | string[];
+                        subjects?: null | string[];
+                        groups?: null | {
+                            source?: string;
+                            id: string;
+                        }[];
+                        roles?: null | string[];
+                        workloads?: null | string[];
+                        scopes?: null | string[];
+                    };
+                    except?: null | {
+                        any?: boolean;
+                        principals?: null | string[];
+                        subjects?: null | string[];
+                        groups?: null | {
+                            source?: string;
+                            id: string;
+                        }[];
+                        roles?: null | string[];
+                        workloads?: null | string[];
+                        scopes?: null | string[];
+                    };
+                    targets?: {
+                        any?: boolean;
+                        models?: null | string[];
+                        native_models?: null | string[];
+                        providers?: null | string[];
+                        surfaces?: null | string[];
+                        protocols?: null | string[];
+                        operations?: null | string[];
+                        model_labels?: {
+                            [key: string]: null | string[];
+                        };
+                        connections?: null | string[];
+                        tools?: null | string[];
+                        tool_sets?: null | string[];
+                        skills?: null | string[];
+                        agents?: null | string[];
+                        access_points?: null | string[];
+                    };
+                    when?: string;
+                    message?: string;
+                    expires_at?: null | string;
+                }[];
+                expires_at?: null | string;
+            };
+        };
         /** SkillInvocation */
         SkillInvocation: {
             reported_by?: string;
@@ -11433,6 +11571,42 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    simulateAccessPoint: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description One resource path segment; encode once, refuse traversal and nested path separators. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SimulationRequest"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Simulation"];
+                };
             };
             /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
             default: {

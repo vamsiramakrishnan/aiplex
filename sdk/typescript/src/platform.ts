@@ -113,11 +113,11 @@ export interface FleetRolloutReport {
   rolloutId: string;
   revision: Revision;
   state: string;
-  stage: string;
+  stage: number;
   accessPoint: string;
   generatedAt: string;
   rings: Array<Record<string, unknown>>;
-  devices: Array<Record<string, unknown>>;
+  devices: NonNullable<components["schemas"]["FleetRolloutReport"]["devices"]>;
   truncated: boolean;
   notices: string[];
   raw: Record<string, unknown>;
@@ -156,8 +156,8 @@ export interface FleetReceiptResult {
   replayed: boolean;
   outcome: string;
   reason: string | null;
-  claim: Record<string, unknown> | null;
-  hook: Record<string, unknown> | null;
+  claim: string | null;
+  hook: string | null;
   presenceCode: string | null;
   presenceExpiresAt: string | null;
   raw: Record<string, unknown>;
@@ -196,16 +196,20 @@ export function parseFleetRolloutRecord(value: unknown): FleetRolloutRecord {
 export function parseFleetRolloutReport(value: unknown): FleetRolloutReport {
   const ctx = "FleetRolloutReport";
   const obj = asObject(value, ctx);
+  const truncated = optBoolean(obj, "truncated", ctx);
+  if (truncated === null || !Array.isArray(obj["devices"]) || !Array.isArray(obj["rings"])) {
+    throw decodeError(`${ctx}: expected rings, devices and a truncation flag`);
+  }
   return {
     rolloutId: reqString(obj, "rollout_id", ctx),
     revision: reqRevision(obj, "revision", ctx),
     state: reqString(obj, "state", ctx),
-    stage: reqString(obj, "stage", ctx),
+    stage: reqInt(obj, "stage", ctx),
     accessPoint: reqString(obj, "access_point", ctx),
     generatedAt: reqString(obj, "generated_at", ctx),
     rings: objectList(obj, "rings", ctx),
-    devices: objectList(obj, "devices", ctx),
-    truncated: optBoolean(obj, "truncated", ctx) === true,
+    devices: objectList(obj, "devices", ctx) as FleetRolloutReport["devices"],
+    truncated,
     notices: stringList(obj, "notices", ctx),
     raw: obj,
   };
@@ -217,7 +221,7 @@ export function parseFleetDecisionResult(value: unknown): FleetDecisionResult {
   const rollout = optObject(obj, "rollout", ctx);
   if (!rollout) throw decodeError(`${ctx}.rollout: expected object`);
   return {
-    decision: reqString(obj, "decision", ctx),
+    decision: reqString(asObject(obj["decision"], `${ctx}.decision`), "action", `${ctx}.decision`),
     revision: reqRevision(obj, "revision", ctx),
     rollout: rollout as FleetRolloutSpec,
     notices: stringList(obj, "notices", ctx),
@@ -268,8 +272,8 @@ export function parseFleetReceiptResult(value: unknown): FleetReceiptResult {
     replayed,
     outcome: reqString(obj, "outcome", ctx),
     reason: optString(obj, "reason", ctx),
-    claim: optObject(obj, "claim", ctx),
-    hook: optObject(obj, "hook", ctx),
+    claim: optString(obj, "claim", ctx),
+    hook: optString(obj, "hook", ctx),
     presenceCode: optString(obj, "presence_code", ctx),
     presenceExpiresAt: optString(obj, "presence_expires_at", ctx),
     raw: obj,

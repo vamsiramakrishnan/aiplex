@@ -1,0 +1,299 @@
+package api
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"slices"
+	"strings"
+
+	"github.com/vamsiramakrishnan/aiplex/internal/auth"
+	"github.com/vamsiramakrishnan/aiplex/pkg/accesspolicy"
+	"github.com/vamsiramakrishnan/aiplex/pkg/budgets"
+	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
+	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi/bridge"
+	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
+	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
+	"github.com/vamsiramakrishnan/aiplex/pkg/routing"
+	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
+)
+
+// SimulateAccessPoint evaluates one stateless model call for the signed-in
+// administrator. Do not run the live request pipeline: even a denied call can
+// create an approval request, reserve a probe or emit a ledger record.
+func (h *ConnectedHandler) SimulateAccessPoint(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	identity := GetWIFIdentity(r.Context())
+	if identity == nil || identity.PrincipalID == "" || GetWIFAccess(r.Context()) == nil {
+		Error(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "sign in to simulate a request")
+		return
+	}
+	if !h.requireAdministrator(w, r) {
+		return
+	}
+	tenant, ok := h.tenant(w, r)
+	if !ok {
+		return
+	}
+	r, err := h.prepareTenantExecution(r, tenant)
+	if err != nil {
+		writeExecutionAdmissionError(w, r, err)
+		return
+	}
+	var req routing.SimulationRequest
+	limit := h.maxControlBodyBytes()
+	raw, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
+	if err != nil || int64(len(raw)) > limit || modelapi.ValidateJSON(raw) != nil || decodeSpec(raw, &req) != nil ||
+		!accessPointModelPattern.MatchString(req.Model) || strings.Contains(req.Model, "..") {
+		Error(w, r, http.StatusBadRequest, "INVALID_REQUEST", "send a model alias and an optional candidate access policy")
+		return
+	}
+	record, ap, err := h.loadAccessPointRecord(r.Context(), tenant, idParam(r))
+	if err != nil {
+		accessPointLoadError(w, r, err, func(err error) bool { return errors.Is(err, resources.ErrNotFound) })
+		return
+	}
+	caller, err := h.resolveAccessPointCaller(r.Context(), tenant, identity)
+	if err != nil {
+		Error(w, r, http.StatusServiceUnavailable, "CALLER_UNAVAILABLE", "caller resolution is unavailable")
+		return
+	}
+	i := slices.IndexFunc(ap.Models, func(m AccessPointModel) bool { return m.Name == req.Model })
+	if i < 0 {
+		Error(w, r, http.StatusNotFound, "MODEL_NOT_FOUND", "select a model exposed by this access point")
+		return
+	}
+	if _, err := h.validateAccessPoint(r.Context(), tenant, ap.ID, record.Spec); err != nil {
+		Error(w, r, http.StatusServiceUnavailable, "ACCESS_POINT_UNAVAILABLE", "verify the access point configuration and its references")
+		return
+	}
+	stack, ok := h.previewPolicyStack(w, r, tenant, req.Candidate)
+	if !ok {
+		return
+	}
+	entry := ap.Models[i]
+	result := routing.Simulation{
+		AccessPointID: ap.ID, Model: entry.Name, Strategy: entry.Routing.Effective().Strategy,
+		Candidates: []routing.SimulationCandidate{}, Outcome: routing.SimulationBlocked,
+		Notes: []string{"Static checks for the signed-in caller. Dispatch still checks credentials, hooks, capacity and available quota."},
+	}
+	if !ap.admits(identity, caller) {
+		result.Notes = append(result.Notes, "The access point does not admit this caller kind or identity.")
+	} else if ap.QoS != nil && h.Quota == nil {
+		result.Notes = append(result.Notes, "This access point requires quota enforcement, which is disabled.")
+	} else {
+		call := &accessPointCall{ID: ap.ID, CallerKind: caller.Kind, ClientID: caller.ClientID, Project: ap.Project, labels: ap.Labels}
+		ctx := withAccessPointModelAlias(withAccessPointCall(r.Context(), call), entry.Name)
+		if !h.simulateRoutes(r.WithContext(ctx), tenant, entry, stack, &result) {
+			Error(w, r, http.StatusServiceUnavailable, "SIMULATION_UNAVAILABLE", "check the model surfaces and price catalog before retrying")
+			return
+		}
+	}
+	JSON(w, http.StatusOK, result)
+}
+
+// Read each surface once after the access-point validation pass. The wire,
+// grant, policy, price and budget checks then use the same saved definition.
+func (h *ConnectedHandler) simulateRoutes(r *http.Request, tenant string, entry AccessPointModel, stack []*accesspolicy.CompiledPolicy, result *routing.Simulation) bool {
+	ctx := r.Context()
+	catalog, err := h.ModelPrices(ctx, tenant)
+	if err != nil {
+		return false
+	}
+	policy, backends, now := entry.Routing.Effective(), entry.allBackends(), h.now()
+	prices := make([]routing.Price, len(backends))
+	surfaces := make(map[string]modelapi.Surface, len(backends))
+	var wires []string
+	for i, b := range backends {
+		s, ok := surfaces[b.SurfaceRef]
+		if !ok {
+			conn, err := h.accessPointSurface(ctx, tenant, b.SurfaceRef)
+			if err != nil {
+				return false
+			}
+			s = conn.Surface
+			surfaces[b.SurfaceRef] = s
+		}
+		prices[i] = routingPrice(catalog, policy, s, b, now)
+		served := accessPointServedWiresWithBridge(s, b.NativeModel, effectiveBackendBridge(entry, b))
+		if i == 0 {
+			wires = served
+		} else {
+			wires = intersectWires(wires, served)
+		}
+	}
+	order, excluded := routing.Order(policy, backends, prices, nil)
+	dynamic := policy.Strategy == routing.StrategyWeighted || policy.AffinityMode != ""
+	if dynamic {
+		// Never present a deterministic random pick or hash an invented prompt.
+		slices.SortFunc(order, func(a, b routing.Choice) int { return a.Index - b.Index })
+		result.Notes = append(result.Notes, "Weights or prompt affinity determine the live order. Candidates appear in configuration order.")
+	}
+	wires = filterAliasServedWires(entry.Name, wires)
+	var wire string
+	if len(wires) != 0 {
+		wire = wires[0]
+		result.Notes = append(result.Notes, "The preview uses a stateless, non-streaming "+wire+" operation. Budget matches do not reserve funds.")
+	}
+	tree, facts := h.simulationBudgets(r, tenant)
+	if slices.ContainsFunc(prices, func(p routing.Price) bool { return p.Known }) {
+		result.Notes = append(result.Notes, fmt.Sprintf("Prices cover %d million input and %d million output tokens for comparison. Actual charges depend on usage.", policy.InputWeight, policy.OutputWeight))
+	}
+	for _, choice := range append(order, excluded...) {
+		b := backends[choice.Index]
+		c := routing.SimulationCandidate{
+			SurfaceRef: b.SurfaceRef, NativeModel: b.NativeModel, Reason: choice.Reason, Breaker: "disabled",
+			BudgetIDs: []string{}, PriceKnown: prices[choice.Index].Known,
+		}
+		if p := prices[choice.Index]; p.Known {
+			// Ledger prices have finite decimal scale bounded by MaxScale.
+			c.PriceAmount = strings.TrimSuffix(strings.TrimRight(p.Amount.FloatString(usageledger.MaxScale), "0"), ".")
+			c.PriceCurrency = p.Currency
+		}
+		if dynamic && c.Reason != routing.ReasonExcludedNoCost {
+			c.Reason = "dynamic"
+		}
+		if entry.routed() && policy.Breaker {
+			c.Breaker = h.routeBreakers().State(routing.BreakerKey(tenant, result.AccessPointID, entry.Name, b)).State
+		}
+		switch {
+		case choice.Reason == routing.ReasonExcludedNoCost:
+			c.Decision, c.Explanation = routing.SimulationBlocked, "Routing requires a known price. Check the model price."
+			if c.PriceKnown {
+				c.Explanation = "This price uses a different currency from the routing comparison."
+			}
+		case c.Breaker == routing.StateOpen:
+			c.Decision, c.Explanation = routing.SimulationBlocked, "The circuit breaker is open on this replica."
+		default:
+			c.Decision, c.Explanation = h.simulateBackend(r, tenant, wire, effectiveBackendBridge(entry, b), surfaces[b.SurfaceRef], stack, tree, facts, &c)
+		}
+		result.Candidates = append(result.Candidates, c)
+	}
+	result.Outcome = result.Result()
+	return true
+}
+
+// simulationBudgets uses the live quota authority when configured. Without
+// it we can preview saved selectors using verified identity facts only.
+func (h *ConnectedHandler) simulationBudgets(r *http.Request, tenant string) (*budgets.Tree, budgets.Facts) {
+	ctx := r.Context()
+	id, call := GetWIFIdentity(ctx), accessPointCallFrom(ctx)
+	var principal quotaplex.Subject
+	var actor *quotaplex.Subject
+	var source BudgetSource = h.budgetCache()
+	if h.Quota != nil && h.Quota.budgets != nil {
+		source = h.Quota.budgets
+	}
+	tree, err := source.Tree(ctx, tenant)
+	if err != nil || tree == nil {
+		return nil, budgets.Facts{}
+	}
+	all := tree.All()
+	if len(all) == 0 {
+		return tree, budgets.Facts{}
+	}
+	if h.Quota != nil {
+		principal, actor, err = h.Quota.subjects(ctx, r, tenant, h.Quota.now())
+		if err != nil {
+			return nil, budgets.Facts{}
+		}
+	} else {
+		principal.ID = id.PrincipalID
+		view, known := auth.VerifiedIdentityGroups(id, h.now())
+		if !known && slices.ContainsFunc(all, func(b budgets.Budget) bool { return len(b.Members.Groups) > 0 }) {
+			return nil, budgets.Facts{}
+		}
+		for _, g := range view.IDs {
+			principal.Membership.Groups = append(principal.Membership.Groups, quotaplex.GroupRef{ID: g, Source: view.Source})
+		}
+	}
+	target := quotaplex.Target{AccessPointID: call.ID, ClientID: call.ClientID}
+	return tree, budgetFacts(principal, actor, id, target, call.Project)
+}
+
+func (h *ConnectedHandler) simulateBackend(r *http.Request, tenant, wire, bridgeName string, s modelapi.Surface, stack []*accesspolicy.CompiledPolicy, tree *budgets.Tree, facts budgets.Facts, c *routing.SimulationCandidate) (string, string) {
+	if spec, ok := bridge.LookupSpec(bridgeName); ok && matchModelBridge(bridgeName, wire, s.Protocol) {
+		wire = spec.TargetWire
+	}
+	op, path, ok := simulationOperation(s, c.NativeModel, wire)
+	if !ok {
+		return routing.SimulationUncertain, "No representative stateless operation could be resolved for this wire."
+	}
+	c.Operation = op.ID
+	native := r.Clone(r.Context())
+	native.URL.Path = "/api/v1/llm/native/" + c.SurfaceRef + path
+	m := modelapi.Metadata{Model: c.NativeModel}
+	missing, err := h.missingModelGrants(native, c.SurfaceRef, s, op, m)
+	if err != nil {
+		return routing.SimulationUncertain, "The surface could not resolve the native model."
+	}
+	if len(missing) > 0 {
+		return routing.SimulationBlocked, "Missing action grants: " + strings.Join(missing, ", ")
+	}
+	in := h.modelPolicyInput(native, tenant, c.SurfaceRef, s, op, m)
+	dec := accesspolicy.EvaluateCompiledStack(r.Context(), stack, in)
+	if !dec.Allowed {
+		c.PolicyID, c.RuleID = dec.PolicyID, dec.RuleID
+	}
+	switch {
+	case dec.Class == accesspolicy.ClassEvalError:
+		if dec.Reason == accesspolicy.ReasonGroupsUnknown {
+			return routing.SimulationUncertain, "Access policy requires verified group membership."
+		}
+		return routing.SimulationUncertain, "Access policy evaluation failed. Dispatch would refuse the request."
+	case dec.RequiresApproval:
+		return routing.SimulationUncertain, "The policy requires approval. Simulation never opens or consumes an approval."
+	case !dec.Allowed:
+		return routing.SimulationBlocked, "The access policy denies this operation."
+	case tree == nil:
+		return routing.SimulationUncertain, "Check saved budgets and verified quota membership. Budget matches are unavailable."
+	}
+	facts.SurfaceID, facts.Model, facts.Provider = c.SurfaceRef, in.Model.ID, s.ProviderID()
+	matches, _, err := tree.ResolveStrictForPlane(facts, budgets.PlaneModels, false)
+	if err != nil {
+		return routing.SimulationBlocked, "Budget overrides conflict. Resolve equal precedence before dispatch."
+	}
+	for _, match := range matches {
+		if _, err := budgetPartitionScopeKey(match.Budget, facts); err != nil {
+			c.BudgetIDs = []string{}
+			return routing.SimulationBlocked, "A matched budget requires a different caller partition."
+		}
+		c.BudgetIDs = append(c.BudgetIDs, match.ID)
+	}
+	c.BudgetKnown = true
+	if c.Breaker == routing.StateHalfOpen {
+		return routing.SimulationUncertain, "A half-open circuit requires a live probe. No probe was taken."
+	}
+	if len(dec.AuditHits) != 0 {
+		c.PolicyID, c.RuleID = dec.AuditHits[0].PolicyID, dec.AuditHits[0].RuleID
+		return routing.SimulationEligible, "An audit-only policy matched. Enforced access checks passed."
+	}
+	c.PolicyID, c.RuleID = dec.PolicyID, dec.RuleID
+	return routing.SimulationEligible, "Caller, action grants and enforced access policies passed."
+}
+
+// Resolve the installed operation exactly as the client facade does. The
+// synthetic body is consumed in memory and is never sent to a gateway.
+func simulationOperation(s modelapi.Surface, native, wire string) (modelapi.Operation, string, bool) {
+	if wire == "" || accessPointWebSocket(wire) {
+		return modelapi.Operation{}, "", false
+	}
+	path, err := accessPointFacadePath(s, wire, native, accessPointWireSample(wire, native))
+	if err != nil {
+		return modelapi.Operation{}, "", false
+	}
+	body, _ := json.Marshal(map[string]string{"model": native})
+	if wire == WireGenAI {
+		body = []byte(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`)
+	}
+	req, _ := http.NewRequest(http.MethodPost, "/", bytes.NewReader(body))
+	path, _, err = clientNativePath(s, req, path)
+	if err != nil {
+		return modelapi.Operation{}, "", false
+	}
+	op, _, ok := s.OperationFor(http.MethodPost, path)
+	return op, path, ok
+}

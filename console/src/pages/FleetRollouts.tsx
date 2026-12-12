@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import ShortId from '../components/ShortId'
 import { useAccess } from '../hooks/useAccess'
 import {
   EVIDENCE_KINDS, FLEET_OSES, MAX_BUNDLES, deleteRollout, errorStatus, invalidField, isRevisionConflict, knownRevision, listRollouts, putRollout,
@@ -31,7 +32,7 @@ export default function Rollouts() {
   const reload = () => { void list.refetch(); void cache.invalidateQueries({ queryKey: ['fleet', 'status'] }) }
   const refresh = () => { void cache.invalidateQueries({ queryKey: ['fleet', 'rollouts'] }); void cache.invalidateQueries({ queryKey: ['fleet', 'status'] }) }
   const adminReason = access.reason('admin')
-  return <Section title="Rollouts" description="A fleet rollout moves one approved bundle per operating system through its rings, and records each decision."
+  return <Section title="Rollouts" description="Open a rollout to review drift, inspect device evidence and decide whether to advance."
     actions={<>
       <Button variant="primary" disabledReason={adminReason ?? (creating ? 'The rollout form is already open.' : undefined)} onClick={() => setCreating(true)}>Add rollout</Button>
       <ReloadButton onClick={reload} fetching={list.isFetching} />
@@ -40,8 +41,8 @@ export default function Rollouts() {
     {list.isPending && <Loading label="Loading rollouts…" />}
     {failed && <LoadError what="fleet rollouts" error={`${msg(list.error)}. ${rows ? 'The rows below were read earlier and may be out of date.' : 'This is an error, not an empty list.'}`} onRetry={() => void list.refetch()} />}
     {rows && rows.length === 0 && !failed && <EmptyState>No fleet rollouts. No bundle is staged across rings.</EmptyState>}
-    {rows && rows.length > 0 && <Table caption={failed ? 'Fleet rollouts (possibly out of date)' : 'Fleet rollouts'}>
-      <thead><tr><Th>ID</Th><Th>State</Th><Th>Stage</Th><Th>Access point</Th><Th>Bundles</Th><Th align="right">Revision</Th><Th><span className="sr-only">Actions</span></Th></tr></thead>
+    {rows && rows.length > 0 && <Table compact caption={failed ? 'Fleet rollouts (possibly out of date)' : 'Fleet rollouts'}>
+      <thead><tr><Th>ID</Th><Th>State</Th><Th className="hidden sm:table-cell">Stage</Th><Th className="hidden sm:table-cell">Access point</Th><Th className="hidden sm:table-cell">Bundles</Th><Th className="hidden sm:table-cell" align="right">Revision</Th><Th><span className="sr-only">Actions</span></Th></tr></thead>
       <tbody>{rows.map((r) => <Row key={r.id} record={r} stale={failed} adminReason={adminReason} open={open === r.id}
         onToggle={() => setOpen(open === r.id ? null : r.id)} onChanged={refresh} onReload={reload} />)}</tbody>
     </Table>}
@@ -59,13 +60,13 @@ function Row({ record: r, stale, adminReason, open, onToggle, onChanged, onReloa
   const state = r.spec.status?.state
   return <Fragment>
     <tr>
-      <Td><Button variant="link" aria-expanded={open} aria-label={`${open ? 'Hide' : 'Show'} details of ${r.id}`} onClick={onToggle}>{r.id}</Button>
-        {nameOf(r) !== r.id && <div className="text-xs text-muted">{nameOf(r)}</div>}</Td>
+      <Td><Button variant="link" aria-expanded={open} aria-label={`${open ? 'Hide' : 'Show'} details of ${r.id}`} onClick={onToggle}><ShortId value={r.id} head={9} /></Button>
+        {nameOf(r) !== r.id && <div className="break-all text-xs text-muted">{nameOf(r)}</div>}</Td>
       <Td>{state ? <StatusBadge domain="fleet" status={state} /> : <StatusBadge domain="fleet" status="unknown" />}</Td>
-      <Td>{stageText(r.spec)}</Td>
-      <Td>{r.spec.access_point}</Td>
-      <Td>{r.spec.bundles?.length ? r.spec.bundles.map((b) => osLabel(b.os)).join(', ') : 'unknown'}</Td>
-      <Td numeric>{revisionText(r)}</Td>
+      <Td className="hidden sm:table-cell">{stageText(r.spec)}</Td>
+      <Td className="hidden sm:table-cell"><ShortId value={r.spec.access_point} /></Td>
+      <Td className="hidden sm:table-cell">{r.spec.bundles?.length ? r.spec.bundles.map((b) => osLabel(b.os)).join(', ') : 'unknown'}</Td>
+      <Td numeric className="hidden sm:table-cell">{revisionText(r)}</Td>
       <Td className="whitespace-nowrap">
         <Button variant="danger" size="sm" disabledReason={why} aria-expanded={confirming} aria-label={`Delete ${r.id}`} onClick={() => { remove.reset(); setConfirming(true) }}>Delete</Button>
       </Td>
@@ -76,7 +77,7 @@ function Row({ record: r, stale, adminReason, open, onToggle, onChanged, onReloa
       message={<>Delete the fleet rollout <strong>{r.id}</strong> at revision {r.revision}? Its decision history is deleted with it. Only a preparing, completed or rolled back rollout can be deleted.{state === 'preparing' && ' Deleting a preparing rollout releases the ring claims it took.'}</>}
       pending={remove.isPending} pendingLabel="Deleting…" onConfirm={() => remove.mutate()} onCancel={() => { setConfirming(false); remove.reset() }}
       error={remove.isError ? `Could not delete: ${refusalLine(remove.error)}` : undefined} />}
-    {open && <tr><td colSpan={7} className="border-b border-line px-3 py-3"><RolloutDetail record={r} onChanged={onChanged} onReload={onReload} /></td></tr>}
+    {open && <tr><td colSpan={7} className="max-w-0 border-b border-line px-3 py-3"><RolloutDetail record={r} stale={stale} onChanged={onChanged} onReload={onReload} /></td></tr>}
   </Fragment>
 }
 

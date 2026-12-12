@@ -225,6 +225,7 @@ const sidebars: SidebarsConfig = {
               items: [
                 L('local-development', 'Local development internals'),
                 L('storage-and-databases', 'Storage and managed databases'),
+                L('operations-resilience', 'Run failure drills'),
                 L('observability', 'Observability (OpenTelemetry)'),
                 L('policy-denials', 'Policy denials'),
                 L('authorization', 'Authorization policy architecture'),

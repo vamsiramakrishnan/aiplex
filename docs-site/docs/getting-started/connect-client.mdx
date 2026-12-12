@@ -14,17 +14,21 @@ import TabItem from '@theme/TabItem';
   <span className="guide-meta__item"><strong>Safety</strong> Always previews diff + backs up originals</span>
 </div>
 
-`aiplex connect` generates or merges harness configuration so your coding tool calls models, MCP tools, and skills through an AIPlex access point (`/ap/<id>/...`) without writing static API keys or tokens into config files.
+## Discover the target
 
-Every `--write` operation:
-1. Parses and validates the target JSON or TOML file first (refuses to overwrite invalid syntax).
-2. Backs up the existing file under `~/.aiplex/connect-backups`.
-3. Shows a diff (preview safely with `--dry-run`) and asks before writing.
-4. Undo anytime with `aiplex connect --undo --client <name>`.
+Run these checks in the terminal where you use the coding tool. For a local trial, [start the mock server](./local-development.mdx) first.
+
+```bash
+aiplex config check
+aiplex doctor --client
+aiplex connect
+```
+
+The first check is offline. The second verifies the API and your identity. The last lists detected clients and the access points you can see. AIPlex checks paths without executing the clients. When exactly one client and one access point match, `aiplex connect --dry-run` can infer both. If a list is incomplete or ambiguous, name your choices.
+
+Replace `local` in the examples with your access point. Review the diff before you confirm a write. The CLI backs up originals under `~/.aiplex/connect-backups` and refuses to rewrite invalid JSON or TOML.
 
 ## Choose your coding tool
-
-Ensure your CLI context points at your team server (or run `aiplex dev --detach` to test against `local` first).
 
 <Tabs groupId="coding-tool">
 <TabItem value="claude-code" label="Claude Code" default>
@@ -42,10 +46,10 @@ aiplex connect local --client claude-code --write
 </TabItem>
 <TabItem value="codex" label="Codex CLI">
 
-Preview and write Codex’s `~/.codex/config.toml` (or project scope with `--scope project`):
+Preview and write Codex’s `~/.codex/config.toml`:
 
 ```bash
-aiplex connect local --client codex --write --dry-run
+aiplex connect local --client codex --token-helper --dry-run
 aiplex connect local --client codex --write --token-helper
 ```
 
@@ -57,7 +61,7 @@ aiplex connect local --client codex --write --token-helper
 Preview and write Gemini CLI’s `settings.json`:
 
 ```bash
-aiplex connect local --client gemini-cli --write --dry-run
+aiplex connect local --client gemini-cli --with-telemetry aiplex --dry-run
 aiplex connect local --client gemini-cli --write --with-telemetry aiplex
 ```
 
@@ -93,20 +97,27 @@ For headless orchestrated turns that exchange signed workload assertions for tur
 </TabItem>
 </Tabs>
 
-## Give your agent read-only awareness of AIPlex (optional)
+## Verify files and traffic separately
 
-`aiplex mcp serve` exposes **31 read-only inspection tools** (including `whoami`, `list_models`, `budget_status`, `usage_summary`, `list_shared_skills`, `explain_access_policy`, `search_marketplace`, `list_runs`, `get_audit_checkpoint`, `list_approvals`, `list_memory_namespaces`, and `list_workspace_attestations`) and **3 snapshot resources** (`aiplex://whoami`, `aiplex://access-points`, `aiplex://marketplace`) over stdio.
-
-- **Claude Code / Gemini CLI / Antigravity:** automatically wired by `aiplex connect <ap> --client <client> --write` (or via bundled extensions in `integrations/claude-code` and `integrations/gemini-cli`).
-- **Codex CLI:** run `codex mcp add aiplex -- aiplex mcp serve`.
-
-## Verify the connection
-
-Make one request inside your coding tool (or run `aiplex dev try`), then confirm the request landed in AIPlex’s ledger:
+Reuse the options from your write. For the Codex example above, run
 
 ```bash
-aiplex usage records --since 15m -o wide
+aiplex connect local --client codex --token-helper --check
 ```
+
+Exit code 5 means the files need attention or the CLI could not verify them. Preview again before overwriting local edits. A matching file cannot prove a running client has loaded it.
+
+Send a request from the client. Copy the `X-Aiplex-Request-Id` value from the response into **Overview → Client setup → Request ID**, or set `REQUEST_ID` to the value and run
+
+```bash
+aiplex connect local --client codex --token-helper --check --request-id "$REQUEST_ID"
+```
+
+The CLI checks for a successful managed model request by your principal on that access point. This does not identify the process that made the call. If the ledger lags, repeat the check without resending the prompt. On a refusal, use `aiplex requests explain "$REQUEST_ID"`.
+
+## Give your agent read-only access
+
+`aiplex mcp serve` lets agents inspect models, budgets, access policies, usage and approvals over stdio. For Codex, run `codex mcp add aiplex -- aiplex mcp serve`. Adding this MCP server alone does not redirect model requests.
 
 <details>
 <summary>Token helpers & local credential proxy (avoid copying bearer tokens into shells)</summary>

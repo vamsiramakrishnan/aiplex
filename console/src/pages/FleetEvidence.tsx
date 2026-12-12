@@ -28,31 +28,31 @@ export default function DeviceEvidence({ report, contentPolicy, rolloutId }: { r
   return <div className="space-y-3">
     <p className="text-sm text-muted">
       {osLabel(report.os)} device in ring {report.ring}.
-      {report.expected_digest ? <> Expected bundle <Code>{report.expected_digest}</Code>.</> : ' No bundle is expected: no rollout targets this device yet.'}
+      {report.expected_digest ? <> Expected bundle <Code>{report.expected_digest}</Code>.</> : report.targeted ? ' The expected bundle is unknown.' : ' No rollout targets this device yet.'}
     </p>
-    <Table caption={`Evidence from device ${report.device_id}`}>
-      <thead><tr><Th>Kind</Th><Th>Required</Th><Th>State</Th><Th>Outcome</Th><Th>Reason</Th><Th>Observed</Th><Th>Established by</Th><Th>Detail</Th></tr></thead>
+    <Table compact caption={`Evidence from device ${report.device_id}`}>
+      <thead><tr><Th>Check</Th><Th>State</Th><Th>Evidence</Th></tr></thead>
       <tbody>{EVIDENCE_KINDS.flatMap((kind) => {
         const rows = evidenceOf(report, kind)
         if (rows.length === 0) return [<tr key={kind}>
-          <Td>{KIND_LABEL[kind]}</Td><Td muted>unknown</Td><Td><StatusBadge domain="fleet" status="unknown" /></Td>
-          <Td muted>unknown</Td><Td muted>unknown</Td><Td muted>unknown</Td><Td muted>unknown</Td><Td muted>none</Td></tr>]
+          <Td>{KIND_LABEL[kind]}</Td><Td><StatusBadge domain="fleet" status="unknown" /></Td>
+          <Td muted>No evidence supplied.</Td></tr>]
         return rows.map((e, i) => <tr key={`${kind}-${i}`}>
-          <Td>{KIND_LABEL[kind]}</Td>
-          <Td>{e.required ? 'Yes' : 'No'}</Td>
-          <Td><StatusBadge domain="fleet" status={e.state} /></Td>
-          <Td>{e.outcome ? <Code nowrap>{e.outcome}</Code> : <span className="text-muted">unknown</span>}</Td>
-          <Td><ReasonCell code={e.reason} /></Td>
-          <Td><Time value={e.observed_at} /></Td>
-          <Td>{establishedBy(e)}</Td>
-          <Td>
+          <Td>{KIND_LABEL[kind]}<div className="text-xs text-muted">{e.required ? 'Required' : 'Optional'}</div></Td>
+          <Td><StatusBadge domain="fleet" status={e.state} />
+            {e.outcome && <div><Code nowrap>{e.outcome}</Code></div>}
+          </Td>
+          <Td className="space-y-1">
+            {e.reason && <ReasonCell code={e.reason} />}
+            {e.observed_at || e.verification || e.outcome
+              ? <div><span>{establishedBy(e)}</span> · <Time value={e.observed_at} /></div>
+              : <span className="text-muted">No observation.</span>}
             <ClaimText e={e} rule={contentPolicy} rolloutId={rolloutId} />
             {e.digest && <div>Digest <Code>{e.digest}</Code></div>}
             {e.provider && <div>Provider {e.provider}</div>}
             {e.harness && <div>Harness {e.harness} (as the reporter states)</div>}
             {e.request_id && <div className="flex flex-wrap items-center gap-2">Request <Code copyText={e.request_id} copyLabel="request ID">{e.request_id}</Code>
               <Button size="sm" aria-label={`Explain request ${e.request_id}`} aria-pressed={explainId === e.request_id} onClick={() => setExplainId(explainId === e.request_id ? '' : e.request_id!)}>{explainId === e.request_id ? 'Hide explanation' : 'Explain'}</Button></div>}
-            {!e.digest && !e.provider && !e.harness && !e.request_id && !(e.kind === 'content_policy' && e.claim) && <span className="text-muted">none</span>}
           </Td>
         </tr>)
       })}</tbody>

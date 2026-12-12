@@ -142,14 +142,7 @@ func (h *ConnectedHandler) nativeModelOptions(
 	return opts, true
 }
 
-func (h *ConnectedHandler) authorizeNativeModel(
-	r *http.Request,
-	tenant, id string,
-	s modelapi.Surface,
-	op modelapi.Operation,
-	m modelapi.Metadata,
-	usage *usageCapture,
-) error {
+func (h *ConnectedHandler) missingModelGrants(r *http.Request, id string, s modelapi.Surface, op modelapi.Operation, m modelapi.Metadata) ([]string, error) {
 	// Every required grant is checked (not just the first) so a refusal
 	// through an access point can name all that are missing.
 	required := []string{"llm:surface:" + id + ":" + op.ID}
@@ -159,7 +152,7 @@ func (h *ConnectedHandler) authorizeNativeModel(
 	if m.Model != "" {
 		model, e := s.ModelID(m.Model)
 		if e != nil {
-			return e
+			return nil, e
 		}
 		required = append(required, "llm:model:"+model)
 	}
@@ -168,6 +161,21 @@ func (h *ConnectedHandler) authorizeNativeModel(
 		if h.authorize(r, scope) != nil {
 			missing = append(missing, scope)
 		}
+	}
+	return missing, nil
+}
+
+func (h *ConnectedHandler) authorizeNativeModel(
+	r *http.Request,
+	tenant, id string,
+	s modelapi.Surface,
+	op modelapi.Operation,
+	m modelapi.Metadata,
+	usage *usageCapture,
+) error {
+	missing, err := h.missingModelGrants(r, id, s, op, m)
+	if err != nil {
+		return err
 	}
 	if len(missing) == 0 {
 		return h.evaluateModelAccessPolicy(r, tenant, id, s, op, m, usage)

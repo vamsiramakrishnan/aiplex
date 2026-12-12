@@ -704,7 +704,7 @@ func ClassifyMutation(method, path string) (resourceKind, resourceID, action str
 				if len(parts) > 1 {
 					sub := parts[len(parts)-1]
 					switch sub {
-					case "test", "verify", "plan", "preview", "validate", "render", "import":
+					case "test", "verify", "plan", "preview", "simulate", "validate", "render", "import":
 						action = sub
 					case "purge", "return", "apply", "approve", "deny", "revoke", "execute", "observe", "invalidate", "redrive", "reconcile", "cancel", "signal", "compensate", "compact", "feedback":
 						action = sub

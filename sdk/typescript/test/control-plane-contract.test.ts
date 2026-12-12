@@ -108,6 +108,7 @@ describe('operation route conformance', () => {
       queryUsageRecords: () => client.listUsageRecords(),
       getUsageRecord: () => client.getUsageRecord(id),
       summarizeUsage: () => client.usageSummary(),
+      simulateAccessPoint: () => client.simulateAccessPoint(id, { model: "mock-gpt-ha" }),
       explainRequest: () => client.explainRequest(id),
       searchPriceCatalog: () => client.searchPriceCatalog(),
       importPriceCatalog: () => client.importPriceCatalog({ ids: ['openai/gpt-4o'] }),

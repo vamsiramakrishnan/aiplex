@@ -1214,10 +1214,6 @@ func (s *Store) ModifyUserScopes(ctx context.Context, userID string, fn func([]s
 // ReadIdentityAccess returns role bindings, manual grants, and configuration
 // generation from one consistent SQL snapshot.
 func (s *Store) ReadIdentityAccess(ctx context.Context, principal string) ([]models.RoleBinding, []string, int64, error) {
-	if s.dialect == DialectSQLite {
-		s.sqliteMu.Lock()
-		defer s.sqliteMu.Unlock()
-	}
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, nil, 0, err

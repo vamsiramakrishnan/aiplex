@@ -2,6 +2,7 @@ package aiplex
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -159,11 +160,20 @@ func (c *Client) FleetRolloutStatus(ctx context.Context, id string) (*fleet.Roll
 	if err != nil {
 		return nil, err
 	}
-	var out fleet.RolloutReport
+	// A missing truncation flag must never turn an unknown scan into a
+	// complete one. Decode its presence alongside the normal status fields.
+	var out struct {
+		fleet.RolloutReport
+		Truncated *bool `json:"truncated"`
+	}
 	if err = c.do(ctx, http.MethodGet, path+"/status", nil, &out); err != nil {
 		return nil, err
 	}
-	return &out, nil
+	if out.Truncated == nil {
+		return nil, errors.New("aiplex: rollout status missing truncation flag")
+	}
+	out.RolloutReport.Truncated = *out.Truncated
+	return &out.RolloutReport, nil
 }
 
 // DecideFleetRollout applies a decision (administrators only). The rollout

@@ -842,15 +842,14 @@ func (h *ConnectedHandler) routedModelServedWires(ctx context.Context, tenant st
 			common = append([]string(nil), wires...)
 			continue
 		}
-		next := make([]string, 0, len(common))
-		for _, w := range common {
-			if slices.Contains(wires, w) {
-				next = append(next, w)
-			}
-		}
-		common = next
+		common = intersectWires(common, wires)
 	}
 	return common
+}
+
+// intersectWires narrows a private list in place, preserving preference order.
+func intersectWires(common, wires []string) []string {
+	return slices.DeleteFunc(common, func(w string) bool { return !slices.Contains(wires, w) })
 }
 
 func matchModelBridge(bridgeName, clientWire, surfaceProtocol string) bool {

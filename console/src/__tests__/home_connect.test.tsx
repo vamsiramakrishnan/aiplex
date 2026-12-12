@@ -74,6 +74,8 @@ describe('client setup', () => {
     await waitFor(() => expect(navigator.clipboard.writeText).toHaveBeenCalledWith(command + ' --dry-run'))
     fireEvent.click(screen.getByRole('button', { name: 'Copy apply command' }))
     await waitFor(() => expect(navigator.clipboard.writeText).toHaveBeenCalledWith(command))
+    fireEvent.click(screen.getByRole('button', { name: 'Copy verify command' }))
+    await waitFor(() => expect(navigator.clipboard.writeText).toHaveBeenCalledWith(command.replace('--write', '--check')))
     expect(overview.getConnect).toHaveBeenCalledTimes(1)
     fireEvent.change(choice, { target: { value: 'generic' } })
     expect(screen.queryByLabelText('Connection details')).toBeNull()

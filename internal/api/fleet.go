@@ -956,58 +956,78 @@ func (h *ConnectedHandler) fleetRolloutDelete(w http.ResponseWriter, r *http.Req
 // evidence. A store walk that stops early marks the report truncated and
 // clears every gate, so a partial view can never open a gate.
 func (h *ConnectedHandler) fleetReport(ctx context.Context, tenant string, ro fleet.Rollout, rev uint64) (fleet.RolloutReport, error) {
-	ringRecs, err := h.Store.List(ctx, tenant, fleet.KindRing)
-	if err != nil {
-		return fleet.RolloutReport{}, err
+	if ro.Validate() != nil || ro.Status == nil || ro.Status.Stage < 0 || ro.Status.Stage >= len(ro.Rings) {
+		return fleet.RolloutReport{}, errors.New("invalid stored rollout")
 	}
+	// Fetch at most eight rings, independent of the size of the tenant.
 	rings := map[string]fleet.Ring{}
-	for _, rec := range ringRecs {
+	for _, id := range ro.Rings {
+		rec, err := h.Store.Get(ctx, tenant, fleet.KindRing, id)
+		if errors.Is(err, resources.ErrNotFound) {
+			continue // No gate for a missing ring.
+		}
+		if err != nil {
+			return fleet.RolloutReport{}, err
+		}
 		var ring fleet.Ring
-		if json.Unmarshal(rec.Spec, &ring) == nil && ring.ID == rec.ID {
-			rings[rec.ID] = ring
+		if json.Unmarshal(rec.Spec, &ring) != nil || ring.ID != id || ring.Validate() != nil {
+			return fleet.RolloutReport{}, errors.New("invalid stored ring")
 		}
+		rings[id] = ring
 	}
+	// Skip unrelated cohorts before decoding their (much larger) evidence.
+	// A malformed device could belong to this rollout. Silently dropping it
+	// could reduce the gate denominator and allow a promotion.
 	var devices []fleet.Device
+	var invalid error
 	devTrunc, err := h.fleetWalk(ctx, tenant, fleet.KindDevice, func(rec resources.Record) {
-		if d, err := fleetDecodeDevice(rec); err == nil {
-			devices = append(devices, d)
+		d, err := fleetDecodeDevice(rec)
+		if err != nil || !fleet.ValidID(d.Ring) || !fleet.ValidOS(d.OS) || !fleet.ValidDeviceID(d.ID) {
+			invalid = errors.New("invalid stored device")
+			return
 		}
-	})
-	if err != nil {
-		return fleet.RolloutReport{}, err
-	}
-	byRecord := map[string]fleet.Evidence{}
-	evTrunc, err := h.fleetWalk(ctx, tenant, fleet.KindEvidence, func(rec resources.Record) {
-		if ev, err := fleetDecodeEvidence(rec); err == nil {
-			byRecord[rec.ID] = ev
+		if _, _, covered := fleet.ExpectedDigest(ro, d.Ring, d.OS); !covered {
+			return
 		}
+		devices = append(devices, d)
 	})
-	if err != nil {
-		return fleet.RolloutReport{}, err
+	if err != nil || invalid != nil {
+		return fleet.RolloutReport{}, errors.Join(err, invalid)
 	}
-	// Each device sees only the evidence of its own current enrollment.
+	if len(devices) > fleet.MaxReportDevices {
+		// All devices here are covered. Project before reading evidence,
+		// including replay history, which can dominate the memory footprint.
+		devices, _ = fleet.ReportDevices(ro, devices)
+		devTrunc = true
+	}
+	enrollments := make(map[string]int, len(devices))
+	for i, d := range devices {
+		if fleetEnrolled(d) {
+			enrollments[fleet.EvidenceID(d.ID, d.EnrollmentID)] = i
+		}
+	}
 	evidence := map[string]fleet.Evidence{}
-	for _, d := range devices {
-		if !fleetEnrolled(d) {
-			continue
+	evTrunc, err := h.fleetWalk(ctx, tenant, fleet.KindEvidence, func(rec resources.Record) {
+		i, ok := enrollments[rec.ID]
+		if !ok {
+			return
 		}
-		if ev, ok := byRecord[fleet.EvidenceID(d.ID, d.EnrollmentID)]; ok && ev.EnrollmentID == d.EnrollmentID {
-			ev.DeviceID = d.ID
+		ev, err := fleetDecodeEvidence(rec)
+		if err != nil {
+			invalid = err
+			return
+		}
+		d := devices[i]
+		if ev.EnrollmentID == d.EnrollmentID && ev.DeviceID == d.ID {
 			evidence[d.ID] = ev
 		}
+	})
+	if err != nil || invalid != nil {
+		return fleet.RolloutReport{}, errors.Join(err, invalid)
 	}
 	rep := fleet.Evaluate(ro, rev, rings, devices, evidence, h.fleetNow())
 	if devTrunc || evTrunc {
-		rep.Truncated = true
-	}
-	if rep.Truncated {
-		no := false
-		for i := range rep.Rings {
-			if rep.Rings[i].GateMet != nil {
-				v := no
-				rep.Rings[i].GateMet = &v
-			}
-		}
+		rep.MarkTruncated()
 	}
 	return rep, nil
 }
@@ -1033,6 +1053,17 @@ func (h *ConnectedHandler) fleetRolloutStatus(w http.ResponseWriter, r *http.Req
 	rep, err := h.fleetReport(r.Context(), tenant, ro, rec.Revision)
 	if err != nil {
 		fleetStoreErr(w, r, err)
+		return
+	}
+	// A promotion, pause or rollback during a long scan can invalidate
+	// every delivery suggestion. Decisions already use revision-checked writes.
+	current, err := h.Store.Get(r.Context(), tenant, fleet.KindRollout, rec.ID)
+	if err != nil {
+		fleetStoreErr(w, r, err)
+		return
+	}
+	if current.Revision != rec.Revision {
+		Error(w, r, http.StatusConflict, "REVISION_CONFLICT", "rollout changed while building the report, refresh status")
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")

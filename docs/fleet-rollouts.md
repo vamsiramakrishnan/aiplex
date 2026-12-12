@@ -4,6 +4,43 @@ Your MDM delivers the approved bundle and runs the device checks. Fleet records 
 
 For an existing estate, select a canary with previously configured laptops for each OS and harness you deploy. Enroll each laptop with its own binding and compare the ring's enrolled count with your MDM assignment list. An unenrolled laptop is absent from the gate denominator. On the canary, preview the file changes, resolve conflicts with the policy owner, and check the effective CLI context in the developer's regular shell. Keep the current and previous approved bundles for the upgrade and rollback. See [enrolling an existing laptop fleet](integrations-iap-wif-envoylite-mdm.md#enrolling-an-existing-laptop-fleet).
 
+## Find and repair drift
+
+A rollout can meet a 95% gate while a hundred laptops still need help. For an existing rollout, open **Fleet → Rollouts**, choose the rollout and open **Needs attention**. Or run these read-only checks as an operator.
+
+```bash
+aiplex fleet rollouts drift claude-code-2026-12
+aiplex fleet rollouts drift claude-code-2026-12 --ring canary --os macos --check
+aiplex fleet rollouts drift claude-code-2026-12 --action deploy_bundle -o json
+```
+
+Each invocation reads one status report. Before returning deployment pins, the CLI checks the current rollout revision, direction, stage and approved OS bundle once for the whole plan. The plan lists one next action per unverified target, starting with file evidence before developer checks. Repeat it after each fix. The server excludes later rings from delivery advice, even if they already report a different bundle.
+
+| Next action | Who acts and what to do |
+| --- | --- |
+| `refresh_files`, `reconnect` | IT restores check-in and requests a [new device report](#reporting-from-a-device). An absent or stale receipt cannot establish file drift. |
+| `resolve_conflict`, `review_files` | IT previews local changes with the file owner. Check the OS, ownership and bundle provenance. Keep unrecognized files intact. |
+| `deploy_bundle` | IT previews the approved change on the device with the digest checks below. |
+| `check_sign_in` | The assigned developer runs `aiplex mdm verify-user --bundle enrollment.json` in their own shell, corrects any context mismatch and reports sign-in. |
+| `verify_inference`, `rehearse_policy` | The developer [reports a new exchange](#reporting-from-a-developer-session) after file convergence. Check the request ID and access point. |
+| `check_network` | The network owner checks egress policy. IT repeats the probe. |
+| `hold`, `investigate` | Confirm the rollout is active or rolling back and the ring and report are complete. Older servers supply no next action. Inspect the evidence before proceeding. |
+
+**Automated checks.** The JSON includes `rollout_id`, `revision`, `generated_at`, `state`, `targeted`, `verified`, `truncated`, action counts, device rows and `ok`. Device rows omit developer identities and request IDs. The ring and OS select the scope. The action filter only narrows the displayed rows. With `--check`, exit 5 means a partial report, zero targets in scope or at least one unverified target. Exit 0 requires a complete report with every selected target verified. Check the rollout gate separately before promoting. Neither check covers laptops missing from enrollment.
+
+### Pin an approved change
+
+For a `deploy_bundle` device, read `expected_digest` and, when present, `baseline_digest` from the same row. Confirm both against the reviewed artifacts for that OS. Obtain the files through your trusted MDM channel. Run the preview as the device management account, with `EXPECTED` and `BASELINE` set to those approved values.
+
+```bash
+aiplex mdm plan --bundle transition.json \
+  --expect-digest "$EXPECTED" --expect-previous-digest "$BASELINE"
+```
+
+For an initial install without a baseline, use `--bundle enrollment.json --expect-digest "$EXPECTED"`. For a transition, the baseline authorizes byte-matched replacements and removals. A rollback reverses the two enrollments and their pins. These are digests of the decoded enrollment payloads, so hashing the transition file itself gives the wrong value.
+
+Review the paths. If the rollout revision, target or direction changed, refresh the plan. In the approved MDM job, change `plan` to `apply` with the same arguments, then run `verify` with those arguments and [report the files](#reporting-from-a-device). Explicit empty or missing pins in a pinned transition fail with exit 2. A digest mismatch fails with exit 5 before AIPlex inspects or changes any managed path. Existing unpinned commands still work. Pinning checks the files locally. It cannot authorize a deployment or observe a later rollout pause.
+
 ## Resources
 
 All fleet resources are tenant resources. The tenant comes from the caller's verified credential.
@@ -512,7 +549,7 @@ aiplex fleet report content-policy --request-id <X-Aiplex-Request-Id>
 | `ROLE_REQUIRED` | 403 | Route policy: the caller lacks the operator role (reads) or the administrator role (writes and decisions). A delegated agent (a credential with an actor) is refused on these routes even when its principal holds the role. |
 | `FORBIDDEN` | 403 | The handler's own role check, which route policy normally answers first. |
 | `REVISION_REQUIRED` | 428 | A device update, a delete (rings, rollouts and devices) or a decision without `If-Match`. |
-| `REVISION_CONFLICT` | 409 | `If-Match` is not the current revision. |
+| `REVISION_CONFLICT` | 409 | The supplied revision is stale or the rollout changed during a status scan. Refresh the rollout and status. |
 | `FLEET_UNAVAILABLE` | 503 | The resource store failed, enrollment could not read the binding store or generate an enrollment ID, or a create with `content_policy` could not read the hook policies. A preparing rollout stays; repeat the create. |
 
 The API returns these codes unchanged and the Console shows them. For the `FLEET_*` codes and `USAGE_LEDGER_UNAVAILABLE`, the CLI explains the refusal in words, prints the code in parentheses at the end of the message and sets its exit code, so the CLI and the Console show the same codes. The generic codes in the table (`INVALID_SPEC`, `INVALID_REVISION`, `INVALID_PAGE`, `NOT_FOUND`, `UNAUTHENTICATED`, `ROLE_REQUIRED`, `FORBIDDEN`, `REVISION_REQUIRED`, `REVISION_CONFLICT`) go through the CLI's general error handling, which sets the exit code from the status and shows the code only with `--debug`.
@@ -530,7 +567,7 @@ The API returns these codes unchanged and the Console shows them. For the `FLEET
 | `POST /api/v1/fleet/devices`, `PUT`, `DELETE /api/v1/fleet/devices/{id}` | Administrator |
 | `POST /api/v1/fleet/receipts` | Any verified caller; the handler checks the origin |
 
-The operations, their request and response schemas and their preconditions are in the [control-plane contract](control-plane-contract.md#fleet-operations-and-preconditions). The Go SDK and the Console use the routes. SDK convenience methods for Python and TypeScript are not yet present; the generated contract and the shared transports are.
+The operations, their request and response schemas and their preconditions are in the [control-plane contract](control-plane-contract.md#fleet-operations-and-preconditions). Read rollout status with Go `FleetRolloutStatus`, TypeScript `getFleetRolloutStatus` or Python `get_fleet_rollout_status`. Inspect `truncated` before using the device rows. Each targeted, unverified device may carry `next_action`. A proposed upgrade or rollback includes the approved replacement baseline in `baseline_digest`.
 
 List routes for rings, rollouts and devices return the full array unless `limit` (1 to 1000) or `cursor` is passed, which pages the result; a bad value is refused with `400 INVALID_PAGE`. See [persistence contracts](persistence-contracts.md).
 
@@ -545,7 +582,8 @@ Receipts are evidence, not control-plane changes. They are not written to the au
   - `stale_after_seconds` is 300 to 2,592,000 and `offline_after_seconds` runs from that value to 7,776,000.
 - **Truncation.**
   - A rollout report covers at most 5000 matching devices, and store walks stop at 50000 records per kind.
-  - When either limit is hit, the report sets `truncated: true` and every ring gate is forced to not met. Promote or complete then returns `FLEET_GATE_UNMET` unless `override_gate` is set.
+  - When either limit cuts the scan short, the report sets `truncated: true` and holds all remediation. Every gate fails. Promote or complete returns `FLEET_GATE_UNMET` unless `override_gate` is set. CLI filters run after the scan, so they cannot recover omitted rows. Split large estates across non-overlapping rollouts within the tenant scan limits.
+  - A malformed device record could hide a target. Status and decisions return `503 FLEET_UNAVAILABLE` when the service cannot determine membership. Repair the record before retrying.
   - Ring delete refuses with `FLEET_RING_IN_USE` when its scan is truncated.
 - **Ring references.** Ring delete, rollout create and device enroll or move check references without a transaction. Retiring a ring first, and the checks that run again after each write, close the gap but rely on the store serializing single-record writes and reads. A reference can still point at a missing ring if a delete races a write that the second check does not catch, and then its gate is never met. See [Retiring and deleting a ring](#retiring-and-deleting-a-ring).
 - **Single-device evidence.**
@@ -571,8 +609,8 @@ Receipts are evidence, not control-plane changes. They are not written to the au
   - A generic claim says only that a managed hook denied the exchange.
   - A named claim is checked against hook results the ledger recorded. A record keeps at most 64 hook results, and a result with no `policy_revision` never matches.
   - It is verified only against ledger records produced by this code and test doubles, not a live Model Armor service.
-- **Not in the SDK convenience methods.** The fleet routes are in the generated control-plane contract. The Go SDK and the Console use them directly. The Python and TypeScript SDKs have no fleet convenience methods yet.
 - **Qualification.**
+  - `go test ./internal/api -run TestFleetDriftAcrossStorePages -count=1 -v` seeds 5,000 synthetic device records on the memory store, checks all recommendations through HTTP, adds one more device and verifies that every visible recommendation is held.
   - The in-process simulation at `01c6e28` ran 100 simulated Linux devices across two tenants (70 and 30) through the API and usage ledger. It sent 431 receipts, including 95 replays and 13 refusals. The same run passed the regression for a device moving between access points. [CI test log](https://github.com/vamsiramakrishnan/aiplex/actions/runs/47456705017/job/145471859374)
   - Use the [staging procedure](#staging-procedure) to qualify live MDM delivery, your issuer and employee devices.
 

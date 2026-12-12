@@ -1,15 +1,17 @@
 # Control-plane contracts and SDK boundaries
 
-`schemas/control-plane/openapi.json` is the checked wire contract for access
-points, budgets, usage queries, capability availability and the [Fleet
-routes](fleet-rollouts.md#routes). It describes 33 operations: 17 for access
-points, budgets, usage, inspection and capabilities, and 16 for Fleet. Each has a
-stable operation ID, request and response shapes, query parameters, revision
-headers and access-policy metadata. It is a declared subset of the API; routes
-outside that manifest are not covered by this artifact. The [Fleet
-operations](#fleet-operations-and-preconditions) are in the contract and have Go
-SDK methods. The Python and TypeScript SDKs have no Fleet convenience methods
-yet; they reach the routes through their transports.
+`schemas/control-plane/openapi.json` defines the covered API routes, operation
+IDs, wire formats, revision headers and authorization requirements. It covers
+access points, model simulation, budgets, usage, inspection, capabilities and
+[Fleet](#fleet-operations-and-preconditions). Look up the operation ID in this
+file before building an integration. Routes outside this manifest may still
+exist in the API.
+
+For example, an administrator can call `simulateAccessPoint` before changing a
+policy. The Go, Python and TypeScript methods are `SimulateAccessPoint`,
+`simulate_access_point` and `simulateAccessPoint`. The result describes the
+signed-in administrator’s request, without calling the provider or reserving
+quota. Dispatch checks the live policy and quota again.
 
 ## Source and regeneration
 
@@ -22,11 +24,10 @@ a changed filter cannot silently leave a stale checked-in schema.
 
 `openapi-typescript` generates TypeScript wire DTOs from that schema. The SDK's
 public `wire` subpath exports these types. Console's access-point, budget and
-usage adapters consume them; they no longer keep independent copies of those
-complete server specifications. Python's existing dataclass API and Go's client
+usage adapters consume the same declarations. Python's existing dataclass API and Go's client
 types remain maintained APIs, checked against the same schema and fixtures.
 
-From the repository root:
+To regenerate and verify the contracts, run these commands from the repository root.
 
 ```bash
 go run ./tools/controlplanecontract
@@ -44,14 +45,13 @@ python -m pytest sdk/python/tests
 
 The generation command also derives nested canonical-key inventories for TypeScript and Python. These reject alternate-case and Unicode field aliases that Go would treat as modeled fields, while retaining genuinely unmodeled extensions.
 
-Each manifest entry can also declare its `If-Match` semantics, whether its success
-response carries an `ETag`, and the refusals it documents; see [Fleet operations
-and preconditions](#fleet-operations-and-preconditions). An operation names a
-client method per language only when that method exists: `x-aiplex-clients` lists
-the languages that have one and leaves out the rest.
+Each manifest entry can also declare `If-Match` behavior, `ETag` responses and
+[actionable refusals](#fleet-operations-and-preconditions). The
+`x-aiplex-clients` extension lists the SDK methods declared by the generator.
+Fleet has additional Python and TypeScript methods outside that mapping.
 
 Commit the generated artifacts when changing a covered DTO or operation. Do not
-hand-edit generated artifacts. The generator checks schema freshness; the
+hand-edit generated artifacts. The generator checks schema freshness. The
 TypeScript check compares generated declarations byte for byte. The API test
 resolves each declared operation through the mounted router and verifies its
 explicit access and tenant-scoping policy. Client checks verify declared method
@@ -106,47 +106,40 @@ current revision and server validation; it is not a policy bypass.
 
 ## Fleet operations and preconditions
 
-The Fleet manifest entries are `listFleetRings`, `getFleetRing`, `putFleetRing`,
-`deleteFleetRing`, `listFleetRollouts`, `getFleetRollout`, `putFleetRollout`,
-`deleteFleetRollout`, `getFleetRolloutStatus`, `decideFleetRollout`,
-`listFleetDevices`, `getFleetDevice`, `enrollFleetDevice`, `updateFleetDevice`,
-`deleteFleetDevice` and `submitFleetReceipt`. Their paths are the mounted routes
-under `/api/v1/fleet`, and `TestControlPlaneContractMatchesMountedRoutesAndPolicy`
-checks each against the router and the route policy (reads need the operator
-access, changes and decisions the administrator, receipts any verified caller;
-the receipt handler then checks the credential against the receipt's origin).
-The schemas come from the Go types in `pkg/fleet`; `fleet.DeviceDetail`, the
-response of `getFleetDevice`, is the type the handler and the Go SDK both use.
+[Fleet routes](fleet-rollouts.md#routes) use the types in `pkg/fleet`.
+Operators can read reports. Administrators can change the rollout. The
+receipt handler checks whether the verified caller can report the selected
+kind of evidence. `TestControlPlaneContractMatchesMountedRoutesAndPolicy`
+checks the route policies.
 
-Each operation declares what the server will refuse before it changes anything.
-The generator emits it as `x-aiplex-preconditions`, a list of `{code, status,
-when}`. Every code is one a handler sends for that operation, and a test fails
-when a listed code appears in no handler. The list is for the refusals a caller
-can act on; it does not repeat the generic 401 and 403 answers. Operations that
-predate the list, such as access points and budgets, do not carry one.
+Use the status call to plan [drift remediation](fleet-rollouts.md#find-and-repair-drift).
+The Go, Python and TypeScript methods are `FleetRolloutStatus`,
+`get_fleet_rollout_status` and `getFleetRolloutStatus`. The zero-based `stage`
+is an integer. Check `truncated` before using the counts. A rollout that
+changes during the scan returns 409 `REVISION_CONFLICT`. Discard the plan
+and read the rollout and report again.
 
-The `If-Match` semantics are a manifest field, not a rule applied by method:
+The `x-aiplex-preconditions` extension describes actionable refusals by code,
+status and condition. Check the operation’s `If-Match` rules before sending
+a change.
 
-| Semantics | Used by | Meaning |
-| --- | --- | --- |
-| none | reads, enrollment, receipts | no `If-Match` parameter |
-| `create-or-replace` | `putFleetRing`, `putFleetRollout` (and access points and budgets) | absent or `0` creates; a positive revision replaces only if it is current |
-| `required` | every delete, `updateFleetDevice`, `decideFleetRollout` | missing or `0` is 428 `REVISION_REQUIRED`; a stale value is 409 `REVISION_CONFLICT` |
+| Operation | Required revision |
+| --- | --- |
+| Reads, device enrollment and receipts | Omit `If-Match`. |
+| `putFleetRing`, `putFleetRollout` | Omit or send `0` to create. Send the current revision to replace. |
+| Deletes, `updateFleetDevice`, `decideFleetRollout` | Send a positive current revision. Missing or zero returns 428 `REVISION_REQUIRED`. A stale value returns 409 `REVISION_CONFLICT`. |
 
-A rollout create (`putFleetRollout` without a positive `If-Match`) is not a plain
-write: it saves the rollout as `preparing`, takes the ring claims and activates it
-in one revision-checked write, so the response is the active rollout at revision
-2. Repeating the same create resumes an interrupted one. A decision is a POST that
-needs the rollout's current revision. A promotion that leaves a ring whose gate is
-not met is 409 `FLEET_GATE_UNMET` with the gate result in `details.gate`, unless
-the request sets `override_gate` with a reason. Fleet answers a stale revision
-with 409, like access points and budgets. The `ETag` is the quoted revision on
-every Fleet read, write, enrollment and decision that returns a record.
+A new rollout starts in `preparing` and activates after acquiring the ring
+claims. The active record has revision 2. Repeat the same create to resume
+an interrupted operation. A blocked promotion returns 409 `FLEET_GATE_UNMET`
+with the gate result in `details.gate`. An administrator can explicitly override
+a gate with a recorded reason. The wire response to a successful decision
+includes a `decision` object. Its `action` is the TypeScript result’s
+`decision` string.
 
-A receipt is keyed by its `receipt_id`. Sending the same receipt again returns the
-stored result with `replayed: true`; clients key on `replayed`, because `applied`
-stays as it was recorded for the first send. The same `receipt_id` with a
-different body is 409 `FLEET_RECEIPT_CONFLICT`.
+Sending an identical receipt again returns `replayed: true`. The value of
+`applied` reflects the original result. Reusing the receipt ID with a different
+body returns 409 `FLEET_RECEIPT_CONFLICT`.
 
 ### Fleet fixtures
 
@@ -162,7 +155,7 @@ the handler that sends it.
 | `receipt_replay` | the same device receipt twice (`replayed: true` the second time) and a changed body (409 `FLEET_RECEIPT_CONFLICT`) |
 | `refused_promotion` | a promotion with an unmet gate: 409 `FLEET_GATE_UNMET` with `details.gate`, and the rollout unchanged |
 
-Five tests read the file, so it cannot drift:
+The following tests keep clients and handlers aligned.
 
 - `TestFleetSharedContractFixture` (`internal/api`) runs every step through the
   real router and handlers and requires the whole response to equal the recorded
@@ -173,16 +166,12 @@ Five tests read the file, so it cannot drift:
   schema.
 - The Go SDK test decodes each response with the typed methods and checks
   `IsRevisionConflict`, `IsRevisionRequired` and `details`.
-- The TypeScript and Python tests replay each response through `httpRequest` and
-  `Client._request` with a mocked transport. The route-conformance tests cover the
-  operations that name a method for that language. Every operation without one
-  must be a Fleet operation that a shared scenario covers or that the test lists,
-  so a new operation cannot appear unclassified.
+- TypeScript and Python tests replay each response through `httpRequest` and
+  `Client._request` with a mocked transport. Separate SDK tests exercise Fleet
+  client methods.
 
-What is not covered: the fixtures run against the in-memory store and a frozen
-clock, not against Firestore or a live deployment, and no scenario sends a
-Fleet request with a Python or TypeScript convenience method, because none
-exists. Those methods are a separate, smaller change.
+These fixtures use the memory store and a frozen clock. Live MDM delivery,
+device credentials and network policy require [staging checks](fleet-rollouts.md#staging-procedure).
 
 ## Refusals in every client
 

@@ -6,6 +6,41 @@ Use access policies when you want one rule set to govern access across harnesses
 
 See [the request lifecycle](request-lifecycle.md) for where policy checks sit in the check pipeline, [authorization](authorization.md) for routes and grants, [policy rules on tool calls](tool-policy-rules.md) for MCP tool-level argument rules, and [ClientPlex](clientplex.md) for static client projections.
 
+## Check a draft against both model backends
+
+Suppose a rule should block `mock-gpt-ha` on the `local` access point. One backend might still admit the call. Check both before saving anything.
+
+Start the local development stack with `aiplex dev --detach --quota-tariff`, then run `eval "$(aiplex dev env)"`. As an admin, open **Access points → Local development → Model simulation**. Select `mock-gpt-ha`, enable **Compare a draft policy** and choose **Compare policies**. The Console checks the current policy and the editable example in two separate reads. If the configuration or breaker state changes during the comparison, run it again.
+
+The current policy should leave both backends eligible. The draft should block both and name rule `block-model`. Check the same condition in CI with two commands.
+
+```bash
+aiplex access-points simulate local --model mock-gpt-ha --expect eligible &&
+aiplex access-points simulate local --model mock-gpt-ha --candidate - \
+  --expect blocked --expect-rule preview-model-block/block-model -o json <<'YAML'
+id: preview-model-block
+scope: {kind: access_point, id: local}
+planes: [model]
+mode: enforce
+default_effect: allow
+rules:
+  - id: block-model
+    effect: deny
+    subjects: {any: true}
+    targets: {models: [mock-gpt-ha]}
+YAML
+```
+
+`--candidate` accepts one JSON or YAML policy from a file or standard input. It replaces any policy with the same ID for this check only. `--expect` tests the overall outcome and exits 1 on a mismatch, keeping the report on stdout. The additional `--expect-rule policy-id/rule-id` check requires `--expect blocked` and a matching denial on every backend. It fails if no backend was evaluated, a different policy denied one route, or a missing grant, budget conflict or open breaker explains the block.
+
+| Outcome | What to check next |
+| --- | --- |
+| `eligible` | At least one backend passed the simulated checks. Dispatch still checks credentials, hooks, capacity and remaining quota. |
+| `blocked` | Check the access point's caller restrictions, then each backend's explanation. A denial before backend selection leaves the list empty. |
+| `uncertain` | Read the incomplete checks. A pending approval, unverified groups or an unavailable budget tree can prevent a definite answer, even when another backend passes. |
+
+The admin-only endpoint `POST /api/v1/access-points/{id}/simulate` uses your verified identity and a representative stateless operation. It sends no model request, saves no policy and reserves no quota. Budget IDs show matching limits. The comparison price uses the routing weights in the report and does not predict a prompt's cost. See [routing](reliability-and-routing.md) for live selection. To test a hypothetical caller or group, use `aiplex policies explain`.
+
 ## How policies work
 
 An access policy is a tenant-scoped JSON/YAML resource with:

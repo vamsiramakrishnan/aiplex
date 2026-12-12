@@ -54,11 +54,29 @@ func readFile(path string) (data []byte, existed bool, mode os.FileMode, err err
 	if st.IsDir() {
 		return nil, false, 0, fmt.Errorf("%s is a directory", path)
 	}
+	if !st.Mode().IsRegular() {
+		return nil, false, 0, fmt.Errorf("%s is not a regular file", path)
+	}
 	data, err = os.ReadFile(real)
 	if err != nil {
 		return nil, false, 0, err
 	}
 	return data, true, st.Mode().Perm(), nil
+}
+
+// VerifyFiles checks the complete plan, including files unchanged at preview.
+// It proves that the bytes reached disk, independent of the client process.
+func VerifyFiles(changes []Change) error {
+	for _, c := range changes {
+		current, exists, _, err := readFile(c.Path)
+		if err != nil {
+			return err
+		}
+		if exists == c.Delete || (exists && !bytes.Equal(current, c.After)) {
+			return fmt.Errorf("%s differs from the preview", c.Path)
+		}
+	}
+	return nil
 }
 
 // resolveLink follows a symlink (dotfile managers link config files) so the

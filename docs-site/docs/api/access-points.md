@@ -13,6 +13,7 @@ An access point is one stable URL, `/ap/{id}/…`, in front of a tenant's models
 | PUT | `/api/v1/access-points/{id}` | Create or update an access point | `admin` role |
 | DELETE | `/api/v1/access-points/{id}` | Delete an access point | `admin` role |
 | POST | `/api/v1/access-points/{id}/quota-plan` | Render and validate the QoS quota fragment. Never activates a policy. | `admin` role |
+| POST | `/api/v1/access-points/{id}/simulate` | Check model routing, access and budget matches under the signed-in administrator’s identity. | `admin` role |
 | GET | `/api/v1/access-points/{id}/routing` | Live routing state of routed models in the answering API process: per backend, the circuit breaker (`state`, `consecutive_failures`, `opened_at`, `half_open_at`) and the last outcomes; response-cache occupancy (`cache_store`). | `admin` or `deployer` role |
 | POST | `/api/v1/access-points/{id}/cache/purge` | Remove cached answers of the access point, or of one model with `?model=`, in the answering API process. Returns `{"purged": n}`. | `admin` role |
 
@@ -201,6 +202,43 @@ curl -sS -X DELETE "$AIPLEX_URL/api/v1/access-points/ap-example" \
   -H "Authorization: Bearer $AIPLEX_TOKEN" \
   -H 'If-Match: "2"'
 ```
+
+## POST `/api/v1/access-points/{id}/simulate`
+
+Send the client-facing `model` alias. An optional `candidate` contains one
+[access policy](/docs/library/access-policies#check-a-draft-against-both-model-backends)
+that replaces a policy with the same ID for this simulation only. The
+caller and tenant always come from the verified request.
+
+```json
+{
+  "model": "mock-gpt-ha",
+  "candidate": {
+    "id": "block-secondary",
+    "scope": {"kind": "access_point", "id": "local"},
+    "mode": "enforce",
+    "planes": ["model"],
+    "rules": [{
+      "id": "skip-secondary",
+      "effect": "deny",
+      "subjects": {"any": true},
+      "targets": {"surfaces": ["local-models-b"]}
+    }]
+  }
+}
+```
+
+On a fresh local stack the response is HTTP 200 with `outcome: eligible`.
+The first candidate can still serve the model. The second has
+`decision: blocked` and `rule_id: skip-secondary`. Reject a rollout that
+needs two usable routes if either candidate fails. See the
+[route preview guide](/docs/library/reliability-and-routing#preview-a-route-before-deployment)
+for the checks and their limits.
+
+HTTP 200 carries a report even when the outcome is `blocked` or
+`uncertain`. Malformed input or a bad draft returns 400. Missing model
+aliases or access points return 404. If the server cannot read a required
+policy, model surface or price catalog, retry after restoring that dependency.
 
 ## POST `/api/v1/access-points/{id}/quota-plan`
 

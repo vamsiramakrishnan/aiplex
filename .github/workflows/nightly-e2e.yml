@@ -5,7 +5,13 @@ on:
     paths:
       - 'console/**'
       - 'cmd/aiplex-cli/**'
-      - 'pkg/cliconfig/**'
+      - 'internal/cliconfig/**'
+      - 'internal/harness/**'
+      - 'internal/api/access_point*.go'
+      - 'internal/api/fleet*.go'
+      - 'pkg/fleet/**'
+      - 'pkg/routing/**'
+      - 'sdk/typescript/src/**'
       - 'tools/consolee2e/**'
       - '.github/workflows/nightly-e2e.yml'
   schedule:
@@ -54,6 +60,7 @@ jobs:
           trap 'console/e2e/run.sh stop /tmp/aiplex-e2e || true' EXIT
           HARNESS=$(console/e2e/run.sh start /tmp/aiplex-e2e)
           node console/e2e/setup.mjs --harness "$HARNESS"
+          node console/e2e/simulate.mjs --harness "$HARNESS"
           if [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
             node console/e2e/flows.mjs --harness "$HARNESS" --only navigation,access-points,connect,deployer,sessions,keyboard-and-login
           else
@@ -61,6 +68,8 @@ jobs:
             node console/e2e/crawl.mjs --harness "$HARNESS" --depth 3
             node console/e2e/flows.mjs --harness "$HARNESS"
           fi
+          # This journey creates a test rollout. Keep other checks independent of it.
+          node console/e2e/fleet-drift.mjs --harness "$HARNESS"
 
       - name: Upload E2E logs on failure
         if: failure()

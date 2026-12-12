@@ -8,6 +8,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/vamsiramakrishnan/aiplex/internal/cliconfig"
+	"github.com/vamsiramakrishnan/aiplex/pkg/fleet"
 	"github.com/vamsiramakrishnan/aiplex/pkg/mdm"
 )
 
@@ -25,7 +26,7 @@ func readEnrollment(cmd *cobra.Command, path string) (mdm.Enrollment, *mdm.Enrol
 }
 
 func mdmEnrollmentCmd(verb, description string) *cobra.Command {
-	var bundle, previous string
+	var bundle, previous, expected, priorDigest string
 	cmd := &cobra.Command{Use: verb, Short: description, Example: "  aiplex mdm " + verb + " --bundle enrollment.json", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		if bundle == "" || (bundle == "-" && previous == "-") {
 			return usageError("give --bundle a file or stdin; only one bundle can use stdin")
@@ -46,6 +47,23 @@ func mdmEnrollmentCmd(verb, description string) *cobra.Command {
 				return usageError("--previous needs one enrollment, not a transition")
 			}
 			baseline = &v
+		}
+		// Use Changed so a missing environment variable cannot silently
+		// disable the digest check. The baseline authorizes replacements
+		// and removals, so a transition must pin both enrollments.
+		if cmd.Flags().Changed("expect-digest") || cmd.Flags().Changed("expect-previous-digest") {
+			if !fleet.ValidDigest(expected) {
+				return usageError("--expect-digest needs the approved 64-character lowercase SHA-256")
+			}
+			if baseline == nil && cmd.Flags().Changed("expect-previous-digest") {
+				return usageError("--expect-previous-digest requires a transition or --previous")
+			}
+			if baseline != nil && !fleet.ValidDigest(priorDigest) {
+				return usageError("pin the approved baseline with --expect-previous-digest for this transition")
+			}
+			if mdm.Digest(desired) != expected || (baseline != nil && mdm.Digest(*baseline) != priorDigest) {
+				return newCLIError(exitConflict, "enrollment digest differs from the approved rollout", "Nothing changed. Check the OS, rollout direction and approved files.")
+			}
 		}
 		result, err := mdm.Reconcile(cmd.Context(), desired, baseline, verb == "apply")
 		if err != nil {
@@ -69,6 +87,8 @@ func mdmEnrollmentCmd(verb, description string) *cobra.Command {
 	}}
 	cmd.Flags().StringVar(&bundle, "bundle", "", "Enrollment JSON from mdm export, or - for stdin")
 	cmd.Flags().StringVar(&previous, "previous", "", "Previously approved enrollment JSON for upgrades, removals or rollback")
+	cmd.Flags().StringVar(&expected, "expect-digest", "", "Require the approved SHA-256 of the desired enrollment before inspecting or changing files")
+	cmd.Flags().StringVar(&priorDigest, "expect-previous-digest", "", "Pin the previous SHA-256 as well when checking a transition")
 	return cmd
 }
 

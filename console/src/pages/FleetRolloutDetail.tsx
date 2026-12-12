@@ -1,4 +1,4 @@
-import { Fragment, useState } from 'react'
+import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useAccess } from '../hooks/useAccess'
 import {
@@ -6,8 +6,8 @@ import {
   HOOK_DENIED_LABEL, type ContentPolicy, type Decision, type DecisionAction, type DecisionResult, type FleetRecord, type GateResult, type Rollout, type RolloutReport,
 } from '../api/fleet'
 import { Button, Code, ConfirmAction, Field, LoadError, Loading, Notice, Panel, StatusBadge, Table, Td, Th, Time, checkboxClass, textareaClass } from '../components/ui'
-import DeviceEvidence from './FleetEvidence'
-import { CHANGED, KIND_LABEL, KindBadge, ReloadLatest, UNKNOWN_REVISION, evidenceOf, osLabel, refusalLine } from './FleetCommon'
+import FleetDrift from './FleetDrift'
+import { CHANGED, ReloadLatest, STALE, UNKNOWN_REVISION, osLabel, refusalLine, revisionText } from './FleetCommon'
 
 const ACTIONS: { action: DecisionAction; label: string; confirm: string }[] = [
   { action: 'promote', label: 'Promote', confirm: 'Confirm promote' },
@@ -99,12 +99,13 @@ function resultText(action: DecisionAction, r: DecisionResult): string {
   return `${head}. Revision ${r.revision}.`
 }
 
-export default function RolloutDetail({ record, onChanged, onReload }: { record: FleetRecord<Rollout>; onChanged: () => void; onReload: () => void }) {
+export default function RolloutDetail({ record, stale, onChanged, onReload }: { record: FleetRecord<Rollout>; stale: boolean; onChanged: () => void; onReload: () => void }) {
   const access = useAccess()
   const cache = useQueryClient()
   const adminReason = access.reason('admin')
   const status = useQuery({ queryKey: ['fleet', 'status', record.id], queryFn: () => rolloutStatus(record.id) })
-  const [pending, setPending] = useState<DecisionAction | null>(null)
+  const [intent, setIntent] = useState<{ action: DecisionAction; revision?: number } | null>(null)
+  const pending = intent?.action
   const [reason, setReason] = useState('')
   const [override, setOverride] = useState(false)
   const [done, setDone] = useState<{ action: DecisionAction; result: DecisionResult } | null>(null)
@@ -113,7 +114,7 @@ export default function RolloutDetail({ record, onChanged, onReload }: { record:
   const run = useMutation({
     mutationFn: ({ action, overrideGate }: { action: DecisionAction; overrideGate: boolean }) => decide(record.id, record.revision as number, { action, reason: reason.trim(), ...(overrideGate ? { override_gate: true } : {}) }),
     onSuccess: (result, { action }) => {
-      setDone({ action, result }); setPending(null); setReason(''); setOverride(false)
+      setDone({ action, result }); setIntent(null); setReason(''); setOverride(false)
       void cache.invalidateQueries({ queryKey: ['fleet', 'status', record.id] })
       onChanged()
     },
@@ -121,20 +122,22 @@ export default function RolloutDetail({ record, onChanged, onReload }: { record:
     onError: () => setOverride(false),
   })
   const unmet = run.isError ? gateUnmet(run.error) : null
-  const conflict = run.isError && isRevisionConflict(run.error)
+  const outdated = !!status.data && (!revisionKnown || status.data.revision !== record.revision)
+  const conflict = (run.isError && isRevisionConflict(run.error)) || (!!intent && (intent.revision !== record.revision || outdated || stale))
   const overrideApplies = override && !!unmet
-  const close = () => { setPending(null); setReason(''); setOverride(false); run.reset() }
+  const close = () => { setIntent(null); setReason(''); setOverride(false); run.reset() }
   const reload = () => { close(); void status.refetch(); onReload() }
   const chosen = ACTIONS.find((a) => a.action === pending)
   const trimmed = reason.trim()
   const state = spec.status?.state
+  const blocked = adminReason ?? (stale ? STALE : !revisionKnown ? UNKNOWN_REVISION : outdated ? 'Reload the current rollout revision first.' : undefined)
   return <div className="space-y-4">
     <div className="space-y-2">
-      <p className="text-sm font-medium text-fg">Decisions</p>
+      <p className="break-all text-sm sm:hidden"><Code>{record.id}</Code> · Revision {revisionText(record)} · {spec.access_point} · {spec.bundles.map(b => osLabel(b.os)).join(', ')}</p>
       <div className="flex flex-wrap items-center gap-2">
         {ACTIONS.map((a) => <Button key={a.action} size="sm" variant={a.action === 'rollback' ? 'danger' : 'secondary'}
-          disabledReason={adminReason ?? (!revisionKnown ? UNKNOWN_REVISION : undefined) ?? actionUnavailable(a.action, spec) ?? (pending && pending !== a.action ? 'Finish or cancel the decision in progress first.' : undefined)}
-          onClick={() => { run.reset(); setDone(null); setOverride(false); setPending(a.action) }}>{a.label}</Button>)}
+          disabledReason={blocked ?? actionUnavailable(a.action, spec) ?? (pending && pending !== a.action ? 'Finish or cancel the decision in progress first.' : undefined)}
+          onClick={() => { run.reset(); setDone(null); setOverride(false); setIntent({ action: a.action, revision: record.revision }) }}>{a.label}</Button>)}
       </div>
       {!state && <p className="text-xs text-muted">State unknown</p>}
       {state && <p className="text-xs text-muted">State <StatusBadge domain="fleet" status={state} />{spec.status && ` at ring ${spec.rings[spec.status.stage] ?? 'unknown'}, stage ${spec.status.stage + 1} of ${spec.rings.length}`}</p>}
@@ -165,6 +168,18 @@ export default function RolloutDetail({ record, onChanged, onReload }: { record:
     {conflict && <div className="space-y-2"><Notice tone="denied" role="alert">{CHANGED}</Notice><ReloadLatest onReload={reload} /></div>}
 
     <div className="space-y-2">
+      <p className="text-sm font-medium text-fg">Ring progress</p>
+      {status.isPending && <Loading label="Loading rollout status" />}
+      {status.isError && <div className="space-y-2">
+        <LoadError what="rollout status" error={status.error} onRetry={() => void status.refetch()} />
+        <Notice tone="unknown">The device counts are unknown: they did not load.</Notice>
+      </div>}
+      {status.isSuccess && !stale && (outdated
+        ? <Notice tone="warning">The report and rollout revisions differ. Reload the rollout to see current device evidence.</Notice>
+        : <Report report={status.data} spec={spec} />)}
+    </div>
+
+    <div className="space-y-2">
       <p className="text-sm font-medium text-fg">Content-policy rehearsal</p>
       <p className="text-sm">{rehearsalText(spec.content_policy)}.</p>
     </div>
@@ -172,60 +187,26 @@ export default function RolloutDetail({ record, onChanged, onReload }: { record:
       <p className="text-sm font-medium text-fg">Decision history</p>
       <DecisionHistory decisions={spec.status?.decisions ?? []} />
     </div>
-
-    <div className="space-y-2">
-      <p className="text-sm font-medium text-fg">Ring progress</p>
-      {status.isPending && <Loading label="Loading rollout status" />}
-      {status.isError && <div className="space-y-2">
-        <LoadError what="rollout status" error={status.error} onRetry={() => void status.refetch()} />
-        <Notice tone="unknown">The device counts are unknown: they did not load.</Notice>
-      </div>}
-      {status.data && <Report report={status.data} contentPolicy={spec.content_policy} />}
-    </div>
   </div>
 }
 
-function Report({ report, contentPolicy }: { report: RolloutReport; contentPolicy?: ContentPolicy }) {
-  const [open, setOpen] = useState<string | null>(null)
+function Report({ report, spec }: { report: RolloutReport; spec: Rollout }) {
   const notices = [...(report.notices ?? [])]
   return <div className="space-y-3">
     {report.state === 'preparing' && <Notice tone="warning">{PREPARING_NOTICE}</Notice>}
     {report.truncated && <Notice tone="warning">Only the first {report.devices.length} devices are shown; counts cover those devices.</Notice>}
     {notices.map((n) => <Notice key={n} tone="unknown">{n}</Notice>)}
-    <Table caption={`Ring progress of rollout ${report.rollout_id}`}>
+    {report.rings.length > 0 && <Table compact caption={`Ring progress of rollout ${report.rollout_id}`}>
       <thead><tr><Th>Ring</Th><Th>Targeted</Th><Th>Gate</Th><Th align="right">Devices</Th><Th align="right">Verified</Th><Th align="right">Pending</Th><Th align="right">Conflict</Th><Th align="right">Failed</Th><Th align="right">Stale</Th><Th align="right">Offline</Th><Th align="right">Unknown</Th><Th align="right">Received bundle</Th></tr></thead>
       <tbody>{report.rings.map((r) => {
         const c = r.counts
         return <tr key={r.ring}>
           <Td>{r.ring}</Td><Td>{r.targeted ? 'Yes' : 'No'}</Td>
-          <Td>{r.gate_met === true ? 'met' : r.gate_met === false ? 'not met' : '–'}</Td>
+          <Td>{r.gate_met === true ? 'met' : r.gate_met === false ? 'not met' : r.targeted ? 'unknown' : '–'}</Td>
           {[c?.devices, c?.verified, c?.pending, c?.conflict, c?.failed, c?.stale, c?.offline, c?.unknown, c?.files_reported].map((n, i) => <Td key={i} numeric>{count(n)}</Td>)}
         </tr>
       })}</tbody>
-    </Table>
-    {report.devices.length === 0 ? <p className="text-sm text-muted">No enrolled device is in this rollout's rings yet.</p>
-      : <Table caption={`Devices of rollout ${report.rollout_id}`}>
-        <thead><tr><Th>Device</Th><Th>Ring</Th><Th>OS</Th><Th>State</Th><Th>Reason</Th><Th>Files</Th><Th>Sign-in</Th><Th>Inference</Th><Th>Content policy</Th><Th>Network</Th><Th>Last seen</Th></tr></thead>
-        <tbody>{report.devices.map((d) => {
-          const isOpen = open === d.device_id
-          return <Fragment key={d.device_id}>
-            <tr>
-              <Td mono><Button variant="link" aria-expanded={isOpen} aria-label={`${isOpen ? 'Hide' : 'Show'} evidence of ${d.device_id}`} onClick={() => setOpen(isOpen ? null : d.device_id)}>{d.device_id}</Button></Td>
-              <Td>{d.ring}</Td><Td>{osLabel(d.os)}</Td>
-              <Td><StatusBadge domain="fleet" status={d.state} /></Td>
-              <Td>{d.reason ? <Code nowrap>{d.reason}</Code> : <span className="text-muted">none</span>}</Td>
-              {(['files', 'sign_in', 'inference', 'content_policy', 'network'] as const).map((k) => <Td key={k}><KindCell report={d} kind={k} /></Td>)}
-              <Td><Time value={d.last_seen_at} /></Td>
-            </tr>
-            {isOpen && <tr><td colSpan={11} className="border-b border-line px-3 py-3"><DeviceEvidence report={d} contentPolicy={contentPolicy} rolloutId={report.rollout_id} /></td></tr>}
-          </Fragment>
-        })}</tbody>
-      </Table>}
+    </Table>}
+    <FleetDrift report={report} spec={spec} />
   </div>
-}
-
-function KindCell({ report, kind }: { report: RolloutReport['devices'][number]; kind: keyof typeof KIND_LABEL }) {
-  const rows = evidenceOf(report, kind)
-  if (rows.length === 0) return <KindBadge status={undefined} />
-  return <span className="inline-flex flex-wrap gap-1">{rows.map((e, i) => <KindBadge key={i} status={e} />)}</span>
 }

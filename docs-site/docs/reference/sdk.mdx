@@ -18,6 +18,43 @@ You use **two layers** of SDKs with AIPlex depending on whether you are calling 
 1. **Calling models, MCP tools, or A2A agents:** point your existing OpenAI, Anthropic, Google GenAI, or MCP SDK at your team's access point base URL (`/ap/<id>/...`) with an `$AIPLEX_TOKEN`—no custom proprietary runtime SDK required.
 2. **Automating AIPlex administration & reporting:** use the **Go**, **TypeScript**, or **Python** control-plane SDKs to manage access points, query usage ledgers, read instances, and enforce typed error handling.
 
+
+## Check a model without dispatching it
+
+The control-plane SDKs expose the same admin-only check as `aiplex access-points simulate`. These examples use clients connected to the [local stack](../getting-started/local-development.mdx).
+
+<Tabs groupId="simulation-sdk">
+<TabItem value="go" label="Go" default>
+
+```go
+result, err := client.SimulateAccessPoint(ctx, "local", aiplex.SimulationRequest{Model: "mock-gpt-ha"})
+if err != nil {
+    return err
+}
+fmt.Println(result.Outcome)
+```
+
+</TabItem>
+<TabItem value="ts" label="TypeScript">
+
+```ts
+const result = await client.simulateAccessPoint("local", { model: "mock-gpt-ha" })
+console.log(result.outcome)
+```
+
+</TabItem>
+<TabItem value="python" label="Python">
+
+```python
+result = client.simulate_access_point("local", "mock-gpt-ha")
+print(result.outcome)
+```
+
+</TabItem>
+</Tabs>
+
+Pass an optional draft `candidate` to evaluate a proposed policy. Treat `uncertain` as an incomplete check. Inspect each backend's `policy_id` and `rule_id` before attributing a refusal to the draft. Live dispatch still checks available quota and provider credentials.
+
 ## 1. Calling models through your existing SDK
 
 Run `aiplex connect <ap>` to print the exact base URLs for your server, or export them locally with `eval "$(aiplex dev env)"`:

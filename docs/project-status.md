@@ -4,6 +4,13 @@ AIPlex is **pre-1.0**. Interfaces, flags and output formats can change between r
 
 For the meaning of the module names used below (LLMPlex, MCPlex and so on), see [naming and glossary](naming.md).
 
+## Verify a change before deployment
+
+- [Connect and check a client](managed-client-paths.md). The CLI checks on-disk settings and can look up a managed request. A matching request alone cannot establish which local process sent it.
+- [Simulate a model route](reliability-and-routing.md). Administrators can test an unsaved policy against their current grants. Hooks, capacity, available quota and provider responses still depend on live dispatch.
+- [Review rollout drift](fleet-rollouts.md). The server reports up to 5,000 devices per rollout and withholds deployment advice on incomplete reports. MDM delivery stays with the operator.
+- [Run the failure drills](operations-resilience.md). The drills exercise local mock providers and SQL backends. Actual cloud failover, vendor delivery and production SLOs need deployment-specific qualification.
+
 ## Components
 
 | Component | Language | State |

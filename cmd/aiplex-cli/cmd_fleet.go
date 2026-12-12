@@ -549,7 +549,7 @@ create. For Model Armor sensitive-data protection the positive rule is sdp_match
 		fleetRolloutOps.createCmd(),
 		fleetRolloutOps.updateCmd("Changes a rollout's name, required evidence or freshness. A file that carries status is sent as it is and the server refuses it; a record printed by get has its status removed."),
 		fleetRolloutOps.deleteCmd("Deletes a rollout that is preparing, completed or rolled back. An active, paused or rolling-back rollout cannot be deleted. Deleting a preparing rollout releases the ring claims it took."),
-		fleetRolloutsStatusCmd(),
+		fleetRolloutsStatusCmd(), fleetRolloutsDriftCmd(),
 		fleetDecisionCmd(fleet.ActionPromote, "Move the rollout to the next ring", "Promotes the rollout so the next ring receives the desired bundle. Every ring that already receives it must meet its gate, or the decision is refused (exit 5) unless you add --override-gate with a reason that explains the override."),
 		fleetDecisionCmd(fleet.ActionPause, "Pause an active rollout", "Pauses the rollout. Rings that already received the bundle keep their expected bundle."),
 		fleetDecisionCmd(fleet.ActionResume, "Resume a paused rollout", "Resumes a paused rollout at the stage it stopped at."),

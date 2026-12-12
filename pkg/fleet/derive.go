@@ -251,7 +251,7 @@ func deriveNetwork(n []NetworkEvidence) EvidenceStatus {
 			oldest = e
 		}
 		reachable = reachable || e.Outcome == NetworkReachable
-		failed = failed || e.Outcome == NetworkFailed
+		failed = failed || (e.Outcome != NetworkBlocked && e.Outcome != NetworkReachable)
 	}
 	s := baseStatus(EvidenceNetwork, oldest.Observation)
 	s.Outcome, s.Reason = NetworkBlocked, ""
@@ -288,17 +288,11 @@ func countState(c *Counts, s State) {
 	}
 }
 
-// Evaluate derives the rollout report. rings holds the ring records by ID;
-// evidence holds each device's evidence by device ID.
-func Evaluate(r Rollout, revision uint64, rings map[string]Ring, devices []Device, evidence map[string]Evidence, now time.Time) RolloutReport {
-	rep := RolloutReport{RolloutID: r.ID, Revision: revision, AccessPoint: r.AccessPoint, GeneratedAt: now, Rings: []RingReport{}, Devices: []DeviceReport{}}
-	if r.Status != nil {
-		rep.State, rep.Stage = r.Status.State, r.Status.Stage
-	}
-	if rep.State == StateRollingBack || rep.State == StateRolledBack {
-		rep.Notices = append(rep.Notices, RollbackNotice)
-	}
-	var in []Device
+// ReportDevices returns the covered devices in stable report order. Store
+// adapters can limit the evidence they decode without changing which devices
+// the report shows. A clipped result must be marked truncated.
+func ReportDevices(r Rollout, devices []Device) ([]Device, bool) {
+	in := make([]Device, 0, len(devices))
 	for _, d := range devices {
 		if ringIndex(r, d.Ring) >= 0 && bundleFor(r, d.OS) != nil {
 			in = append(in, d)
@@ -312,8 +306,24 @@ func Evaluate(r Rollout, revision uint64, rings map[string]Ring, devices []Devic
 		return in[i].ID < in[j].ID
 	})
 	if len(in) > MaxReportDevices {
-		in, rep.Truncated = in[:MaxReportDevices], true
+		return in[:MaxReportDevices], true
 	}
+	return in, false
+}
+
+// Evaluate derives the rollout report. rings holds the ring records by ID;
+// evidence holds each device's evidence by device ID.
+func Evaluate(r Rollout, revision uint64, rings map[string]Ring, devices []Device, evidence map[string]Evidence, now time.Time) RolloutReport {
+	rep := RolloutReport{RolloutID: r.ID, Revision: revision, AccessPoint: r.AccessPoint, GeneratedAt: now, Rings: []RingReport{}}
+	if r.Status != nil {
+		rep.State, rep.Stage = r.Status.State, r.Status.Stage
+	}
+	if rep.State == StateRollingBack || rep.State == StateRolledBack {
+		rep.Notices = append(rep.Notices, RollbackNotice)
+	}
+	in, truncated := ReportDevices(r, devices)
+	rep.Truncated = truncated
+	rep.Devices = make([]DeviceReport, 0, len(in))
 	counts := make([]Counts, len(r.Rings))
 	for _, d := range in {
 		var ev *Evidence
@@ -321,6 +331,10 @@ func Evaluate(r Rollout, revision uint64, rings map[string]Ring, devices []Devic
 			ev = &e
 		}
 		dr := DeriveDevice(d, ev, &r, now)
+		if dr.Targeted && dr.State != StateVerified {
+			ring, exists := rings[d.Ring]
+			dr.NextAction, dr.BaselineDigest = remediation(dr, r, rep.Truncated || !exists || ring.Gate.MinVerifiedDevices < 1)
+		}
 		rep.Devices = append(rep.Devices, dr)
 		c := &counts[ringIndex(r, d.Ring)]
 		c.Devices++
