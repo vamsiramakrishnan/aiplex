@@ -59,10 +59,11 @@ try {
     report.ok(width + ' pins both approved digests in the read-only plan',
       await page.evaluate(() => navigator.clipboard.readText()) ===
       'aiplex mdm plan --bundle transition.json --expect-digest ' + digest + ' --expect-previous-digest ' + previous)
+    await page.evaluate(() => document.fonts.ready.then(() => true))
     const widths = await page.locator('main table').evaluateAll(tables => tables
       .filter(t => !t.caption.textContent.startsWith('Ring progress'))
-      .map(t => [t.clientWidth, t.parentElement.clientWidth]))
-    report.ok(width + ' keeps decisions, filters, device rows and evidence within their panels', widths.every(([w, p]) => w <= p + 1), JSON.stringify(widths))
+      .map(t => [t.caption.textContent, t.clientWidth, t.parentElement.clientWidth]))
+    report.ok(width + ' keeps decisions, filters, device rows and evidence within their panels', widths.every(([, w, p]) => w <= p + 1), JSON.stringify(widths))
     const issues = await a11yScan(page)
     report.ok(width + ' expanded device passes accessibility checks', !issues.length, JSON.stringify(issues).slice(0, 320))
     await page.getByRole('button', { name: 'Clear filters' }).click()
@@ -86,9 +87,16 @@ try {
     report.ok('fresh evidence resolves drift and removes the command', await row.getByText('verified', { exact: true }).isVisible() && !await row.getByRole('button', { name: 'Copy bundle preview command' }).count())
     await row.getByRole('button', { name: 'Show evidence of ' + device.id }).click()
     report.ok('verified evidence stays within the device table', await row.evaluate(t => t.clientWidth <= t.parentElement.clientWidth + 1))
-    await page.getByRole('link', { name: 'View enrollment' }).click()
-    await page.getByRole('table', { name: 'Evidence from device ' + device.id }).waitFor()
-    report.ok('drill-through loads the enrolled device directly', await page.getByRole('searchbox', { name: 'Device ID' }).inputValue() === device.id)
+    // Both routes display the same evidence table. Wait for the enrollment route and its own GET.
+    const [enrollment] = await Promise.all([
+      page.waitForResponse(r => r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/v1/fleet/devices/' + device.id),
+      page.waitForURL(url => url.pathname === '/fleet/devices' && url.searchParams.get('device') === device.id),
+      page.getByRole('link', { name: 'View enrollment' }).click(),
+    ])
+    const inventory = page.getByRole('table', { name: 'Enrolled devices', exact: true })
+    await inventory.getByRole('table', { name: 'Evidence from device ' + device.id, exact: true }).waitFor()
+    const lookup = page.getByRole('searchbox', { name: 'Device ID', exact: true })
+    report.ok('drill-through loads the enrolled device directly', enrollment.ok() && await lookup.inputValue() === device.id)
     const paged = page.waitForResponse(r => r.url().includes('/api/v1/fleet/devices?limit=25'))
     await page.getByRole('button', { name: 'Show all devices' }).click()
     report.ok('the inventory reads a bounded page', (await paged).ok())

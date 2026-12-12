@@ -57,7 +57,7 @@ const stateText = (s: string | undefined) => (s ? s.replace(/_/g, ' ') : 'none')
 
 function DecisionHistory({ decisions }: { decisions: Decision[] }) {
   if (decisions.length === 0) return <p className="text-xs text-muted">No decision is recorded.</p>
-  return <Table caption="Decision history">
+  return <Table compact className="[overflow-wrap:anywhere]" caption="Decision history">
     <thead><tr><Th>When</Th><Th>Decision</Th><Th>State</Th><Th>Reason</Th></tr></thead>
     <tbody>{decisions.map((d, i) => <tr key={i}>
       <Td><Time value={d.at} /></Td>
