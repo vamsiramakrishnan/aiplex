@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -34,9 +33,6 @@ const (
 type Store struct {
 	db      *sql.DB
 	dialect Dialect
-	// sqliteMu serializes SQLite write transactions inside one process so
-	// concurrent QuotaPlex/resource mutations never collide with SQLITE_BUSY.
-	sqliteMu sync.Mutex
 }
 
 var (
@@ -60,6 +56,7 @@ func Open(ctx context.Context, dialect Dialect, dsn string) (*Store, error) {
 			return nil, fmt.Errorf("lock sqlite migrations: %w", err)
 		}
 		defer release()
+		dsn = sqliteRuntimeDSN(dsn)
 	case DialectPostgres:
 		driver = "pgx"
 	default:
@@ -71,7 +68,9 @@ func Open(ctx context.Context, dialect Dialect, dsn string) (*Store, error) {
 		return nil, fmt.Errorf("open %s store: %w", dialect, err)
 	}
 	if dialect == DialectSQLite {
-		// Single open connection keeps WAL + in-memory :memory: consistent across goroutines.
+		// One connection serializes access to :memory: and WAL databases.
+		// The pool respects waiting callers' cancellations. An extra mutex
+		// would block cancelled operations until the current writer returns.
 		db.SetMaxOpenConns(1)
 		db.SetMaxIdleConns(1)
 	} else {
@@ -191,47 +190,30 @@ func RebindForDialect(dialect Dialect, query string) string {
 }
 
 func (s *Store) withWriteTx(ctx context.Context, serializable bool, fn func(*sql.Tx) error) error {
-	if s.dialect == DialectSQLite {
-		s.sqliteMu.Lock()
-		defer s.sqliteMu.Unlock()
-		tx, err := s.db.BeginTx(ctx, nil)
-		if err != nil {
-			return err
-		}
-		if err := fn(tx); err != nil {
-			_ = tx.Rollback()
-			return err
-		}
-		return tx.Commit()
-	}
-
 	opts := &sql.TxOptions{}
-	if serializable {
+	if serializable && s.dialect == DialectPostgres {
 		opts.Isolation = sql.LevelSerializable
 	}
 	const maxAttempts = 5
-	for attempt := 0; attempt < maxAttempts; attempt++ {
+	for attempt := 1; ; attempt++ {
 		tx, err := s.db.BeginTx(ctx, opts)
 		if err != nil {
 			return err
 		}
-		err = fn(tx)
-		if err != nil {
-			_ = tx.Rollback()
-			if isRetryablePGError(err) && attempt+1 < maxAttempts {
-				continue
-			}
+		err = runWriteTx(tx, fn)
+		if attempt == maxAttempts || s.dialect != DialectPostgres || !isRetryablePGError(err) {
 			return err
 		}
-		if cerr := tx.Commit(); cerr != nil {
-			if isRetryablePGError(cerr) && attempt+1 < maxAttempts {
-				continue
-			}
-			return cerr
-		}
-		return nil
 	}
-	return fmt.Errorf("sql transaction retries exhausted")
+}
+
+func runWriteTx(tx *sql.Tx, fn func(*sql.Tx) error) error {
+	// Release the connection even if a caller's callback panics.
+	defer func() { _ = tx.Rollback() }()
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func scanErrNotFound(err error) bool {

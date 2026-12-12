@@ -5,22 +5,28 @@ import { countNoun, listUsageRecords, presetSince } from '../api/usage'
 import ConnectWizard from './ConnectWizard'
 import { CoverageBadge } from './SubjectDetailPanel'
 import { ErrorPanel } from './UsageError'
-import { Button, Code, Field, Notice, Panel, Section, StatusBadge, TextLink, Time, selectClass } from './ui'
+import { Button, Code, Field, Notice, Panel, Section, StatusBadge, TextLink, Time, inputClass, selectClass } from './ui'
 
 function RequestCheck({ id, since }: { id: string; since: SincePreset }) {
+  const [input, setInput] = useState('')
+  const request = input.trim()
+  const invalid = !!request && !/^req-(?:[0-9a-f]{16}-)?[0-9]+$/.test(request)
+  const matches = (record?: {access_point_id?: string; source?: string; request_id?: string}) =>
+    record?.access_point_id === id && record.source === 'managed' && (!request || record.request_id === request)
   // Check the ledger only on demand. A client may send real traffic outside this screen.
   const query = useQuery({
-    queryKey: ['setup-latest-request', id, since],
-    queryFn: () => listUsageRecords({ access_point_id: id, source: 'managed', since: presetSince(since) }, 1),
+    queryKey: ['setup-latest-request', id, since, invalid ? null : request],
+    queryFn: () => listUsageRecords({ access_point_id: id, source: 'managed', since: presetSince(since), ...(request && { request_id: request }) }, 1),
     retry: false,
     enabled: false,
     gcTime: 0,
   })
   const client = useQueryClient()
   const check = async () => {
+    if (invalid || query.isFetching) return
     const result = await query.refetch()
     const latest = result.data?.records?.[0]
-    if (result.isSuccess && latest?.access_point_id === id && latest.source === 'managed') {
+    if (result.isSuccess && matches(latest)) {
       // The first call can arrive while Overview's summary is still fresh in cache.
       void client.invalidateQueries({ queryKey: ['overview-usage-summary', since] })
       void client.invalidateQueries({ queryKey: ['overview-subjects'] })
@@ -28,24 +34,33 @@ function RequestCheck({ id, since }: { id: string; since: SincePreset }) {
   }
   const record = query.data?.records?.[0]
   const search = new URLSearchParams({ access_point_id: id, source: 'managed', since })
+  if (request && !invalid) search.set('request_id', request)
 
   return (
     <div className="space-y-3">
-      <div className="flex flex-wrap items-center gap-3">
-        <Button onClick={check} disabled={query.isFetching}>
-          {query.isFetching ? 'Checking…' : 'Check latest request'}
-        </Button>
-        <TextLink to={`/usage?${search}`}>View managed requests</TextLink>
-      </div>
+      <form onSubmit={event => { event.preventDefault(); void check() }} className="space-y-2">
+        <Field label="Request ID (optional)" announceError={false}
+          error={invalid ? 'Paste the response ID starting with req-.' : undefined}>
+          {control => <input {...control} className={inputClass} autoComplete="off" spellCheck={false}
+            value={input} maxLength={128} placeholder="Leave blank for the latest request"
+            onChange={e => setInput(e.target.value)} />}
+        </Field>
+        <div className="flex flex-wrap items-center gap-3">
+          <Button type="submit" disabled={query.isFetching || invalid}>
+            {query.isFetching ? 'Checking…' : request ? 'Check request ID' : 'Check latest request'}
+          </Button>
+          {!invalid && <TextLink to={`/usage?${search}`}>View managed requests</TextLink>}
+        </div>
+      </form>
       <div aria-live="polite" className="break-words text-sm">
-        {!query.isFetching && query.isFetchedAfterMount && (
-          query.isError ? <ErrorPanel error={query.error} what="the latest request" onRetry={check} />
+        {!invalid && !query.isFetching && query.isFetchedAfterMount && (
+          query.isError ? <ErrorPanel error={query.error} what="the managed request" onRetry={check} />
             : !record ? (
               <p className="text-muted">{query.data?.next_cursor
                 ? 'No match on this page. Open managed requests to search older records.'
                 : 'No matching record yet. Allow a few seconds for the ledger to update, then check again.'}</p>
-            ) : record.access_point_id !== id || record.source !== 'managed' ? (
-              <Notice tone="warning">The returned record does not match this access point and source.</Notice>
+            ) : !matches(record) ? (
+              <Notice tone="warning">The returned record does not match the request filters.</Notice>
             ) : (
               <div className="space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
@@ -115,14 +130,14 @@ export default function OverviewSetup({ rows, since, development }: {
             <Button variant="primary" aria-haspopup="dialog" onClick={() => setConnecting(id)}>Choose client</Button>
           </Section>
           <Section level={3} title="Verify a request" className="min-w-0">
-            <p className="text-muted">Compare the response header <Code>X-Aiplex-Request-Id</Code> with the latest managed record in the last {since}.</p>
+            <p className="text-muted">Find the latest managed record in the last {since}, or paste the <Code>X-Aiplex-Request-Id</Code> response header.</p>
             {local && hasCoverage(selected) && (
               <div className="flex flex-wrap items-center gap-2 text-muted">
                 Local mock stack only
                 <Code copyText="aiplex dev try" copyLabel="local test command">aiplex dev try</Code>
               </div>
             )}
-            <RequestCheck id={id} since={since} />
+            <RequestCheck key={id} id={id} since={since} />
           </Section>
         </div>
       </Panel>

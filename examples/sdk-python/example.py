@@ -48,6 +48,10 @@ def main() -> None:
         ap = client.get_access_point("local")
         print(f"access point {ap.id} (revision {ap.revision}), callers: {', '.join(ap.spec.caller_kinds)}")
 
+        preview = client.simulate_access_point("local", "mock-gpt-ha")
+        if preview.outcome != "eligible" or len(preview.candidates) != 2:
+            raise RuntimeError("Check the two mock-gpt-ha backends before continuing")
+
         page = client.list_usage_records(UsageFilter(access_point_id="local"), limit=5)
         print(f"usage records on local: {len(page.records)} shown")
         for record in page.records:

@@ -1,3 +1,4 @@
+import { parseSimulation, type Simulation, type SimulationRequest } from "./simulation.js";
 import { assertCanonicalSpecification } from './wire-guards.js';
 import { AiplexError } from "./errors.js";
 import { consumeSSE } from "./sse.js";
@@ -759,6 +760,17 @@ export class AiplexClient {
   public async listBudgetsPage(limit = 100, cursor?: string): Promise<ResourcePage<BudgetRecord>> {
     validateLimit(limit);
     return parseResourcePage(await this.#request("GET", "/api/v1/budgets/", { query: queryParams({ limit, cursor }) }), parseBudgetRecord);
+  }
+
+  /** Preview stateless eligibility for the current administrator without dispatch. */
+  public async simulateAccessPoint(id: string, request: SimulationRequest): Promise<Simulation> {
+    if (typeof request?.model !== "string" || !request.model.trim()) throw new TypeError("model is required");
+    const { model, candidate } = request;
+    if (candidate !== undefined) assertCanonicalAccessPolicy(candidate, "SimulationRequest.candidate");
+    const raw = await this.#request("POST", `/api/v1/access-points/${encodeResourceId(id)}/simulate`, {
+      body: { model, candidate },
+    });
+    return parseSimulation(raw, id, model);
   }
 
   public async explainRequest(id: string): Promise<RequestExplanation> {

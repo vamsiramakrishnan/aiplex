@@ -3,7 +3,7 @@
 export const name = 'workspace'
 export const seed = null
 
-export async function capture({ page, go, shot }) {
+export async function capture({ page, go, shot, top }) {
   await go('/overview')
   await page.getByRole('heading', { level: 1 }).first().waitFor()
   await shot('overview')
@@ -20,6 +20,13 @@ export async function capture({ page, go, shot }) {
   await go('/access-points/local')
   await page.getByText('local').first().waitFor()
   await shot('access-point')
+  await page.getByLabel('Model to simulate').selectOption('mock-gpt-ha')
+  await page.getByLabel('Compare a draft policy').check()
+  await page.getByRole('button', { name: 'Compare policies' }).click()
+  const verdict = page.getByRole('status', { name: 'Dry run result' })
+  await verdict.getByText(/Current policy · eligible. With draft · blocked/).waitFor()
+  await top(page.getByRole('heading', { name: 'Model simulation' }))
+  await shot('model-simulation', { height: 1040 })
 
   await go('/usage')
   await page.getByRole('form', { name: 'Usage filters' }).waitFor()

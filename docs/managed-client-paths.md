@@ -1,5 +1,46 @@
 # Managed client files and fleet qualification
 
+## Set up one developer workstation
+
+Run `aiplex connect` to see which clients have a command on `PATH` or a configuration file. Discovery checks file metadata and executable names without reading client settings or running a client. With a deployment selected, it also lists the first 20 visible access points. On a fresh machine it shows how to start the local mock deployment.
+
+Try the full flow on a local stack with Codex. Preview the changes before editing your real user settings. Run the final command to restore the backup if you want to revert this setup.
+
+```bash
+aiplex dev --detach
+aiplex connect
+aiplex connect local --client codex --dry-run
+aiplex connect local --client codex --write
+aiplex connect local --client codex --check
+aiplex connect --undo --client codex
+```
+
+Discovery, preview and check never edit client files or refresh credentials. If your session has expired, sign in again. You can omit an ID for preview, interactive apply or check when AIPlex finds exactly one candidate. A partial access point list always requires an explicit choice. Scripts that write with `--yes` must supply both IDs. A write checks the reviewed files again before replacing them, backs them up and reads the results back from disk.
+
+Use the same options each time, including `--token-helper`, `--model`, `--scope` and `--file` where applicable. Discovery and writes use user settings by default for Claude Code, Codex, Gemini CLI and Antigravity. Codex requires user scope. Branchyard defaults to an existing `./branchyard.toml`. Use `--scope user` for its user profile or `--file PATH` to select or create a specific file.
+
+### Verify what changed
+
+`--check -o json` and `--dry-run -o yaml` show the client, access point, file paths and actions without file contents. Preview succeeds when it can build a plan. Check exits 5 for a difference, a manual plan or a requested exchange it cannot confirm from complete ledger results.
+
+| File state | Meaning | Next step |
+| --- | --- | --- |
+| `current` | Reapplying this plan would leave the files unchanged. | Complete any shell steps from the preview and restart the client. |
+| `changes_required` | At least one file needs creating or updating. | Run `--dry-run` with the same options, review the diff and then use `--write`. |
+| `manual` | The plan has no writable file to compare. | Check the selected access point and destination. For Branchyard, choose an existing project or pass `--file PATH`. |
+
+A file check cannot establish that a process loaded its settings. Gemini CLI needs the printed shell environment. Antigravity writes only an MCP entry. Configure model routing separately.
+
+For an existing model request, take the `X-Aiplex-Request-Id` response header and run the following against the same deployment and principal.
+
+```bash
+aiplex connect local --client codex --check --request-id "$REQUEST_ID" -o json
+```
+
+`managed_request: verified` means the ledger contains a successful managed model exchange for that request ID, tenant, principal and access point. The check makes no model calls. Client reports and MCP requests do not qualify. This evidence cannot identify the application that sent the request, establish when it loaded the configuration or prove that other traffic follows this route. If the ledger write is delayed, repeat the check without resending the request.
+
+## Deploy managed settings
+
 Use the same exported enrollment for machine-level `aiplex mdm plan`, `apply` and `verify`. Run the native client as the developer to verify that it consumed the setting. An approved file on disk and a model request recorded against the intended AIPlex access point answer different questions.
 
 | Client | Linux | macOS | Windows |

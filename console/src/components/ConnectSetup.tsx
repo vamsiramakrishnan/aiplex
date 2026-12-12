@@ -7,10 +7,10 @@ import { Code, Notice, Panel, Section, checkboxClass } from './ui'
 // and canonical access point IDs may appear in a copyable shell command.
 const WRITABLE = new Set(['claude-code', 'codex', 'gemini-cli', 'antigravity', 'branchyard'])
 
-function Command({ action, command }: { action: 'Preview' | 'Apply'; command: string }) {
+function Command({ action, command }: { action: 'Preview' | 'Apply' | 'Verify'; command: string }) {
   return (
     <div className="space-y-1">
-      <dt className="text-xs font-medium text-muted">{action} changes</dt>
+      <dt className="text-xs font-medium text-muted">{action} {action === 'Verify' ? 'client files' : 'changes'}</dt>
       <dd><Code key={command} copyText={command} copyLabel={`${action.toLowerCase()} command`}>{command}</Code></dd>
     </div>
   )
@@ -27,7 +27,7 @@ export default function ConnectSetup({ details }: { details: ConnectInfo }) {
     (client === 'claude-code' && !!urls?.anthropic)
   const scope = client === 'branchyard' && !project ? ' --scope user'
     : client !== 'branchyard' && project ? ' --scope project' : ''
-  const write = `aiplex connect ${id} --client ${client} --write${scope}${supportsHelper && helper ? ' --token-helper' : ''}`
+  const command = (flag: '--write' | '--check') => `aiplex connect ${id} --client ${client} ${flag}${scope}${supportsHelper && helper ? ' --token-helper' : ''}`
   return (
     <Panel>
       <Section level={3} title="Set up with the CLI" description="Sign in to this deployment in your terminal. Check the preview before applying changes.">
@@ -56,8 +56,9 @@ export default function ConnectSetup({ details }: { details: ConnectInfo }) {
         )}
         {supportsHelper && helper && <p className="text-xs text-muted">Sign in to a saved CLI context and keep aiplex on the client’s PATH for token refresh.</p>}
         <dl className="space-y-3">
-          <Command action="Preview" command={write + ' --dry-run'} />
-          <Command action="Apply" command={write} />
+          <Command action="Preview" command={command('--write') + ' --dry-run'} />
+          <Command action="Apply" command={command('--write')} />
+          <Command action="Verify" command={command('--check')} />
         </dl>
         <p className="text-xs text-muted">Complete any steps the CLI prints. Review the latest backup for this client with <Code copyText={`aiplex connect --undo --client ${client} --dry-run`} copyLabel="restore preview command">aiplex connect --undo --client {client} --dry-run</Code></p>
       </Section>

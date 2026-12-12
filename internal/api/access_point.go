@@ -893,6 +893,7 @@ func (h *ConnectedHandler) MountAccessPoints(r chi.Router) {
 		r.Delete("/{id}", write)
 		r.Post("/{id}/quota-plan", h.AccessPointQuotaPlan)
 		r.Get("/{id}/routing", h.AccessPointRouting)
+		r.Post("/{id}/simulate", h.SimulateAccessPoint)
 		r.Post("/{id}/cache/purge", h.AccessPointCachePurge)
 	})
 }

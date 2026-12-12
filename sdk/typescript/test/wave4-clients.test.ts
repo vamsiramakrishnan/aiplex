@@ -27,13 +27,13 @@ describe("Wave 4 parity clients", () => {
       json: { id: "canary", revision: 3, spec: { id: "canary", gate: { min_devices: 1 } } },
     });
     api.route("POST", "/api/v1/fleet/rollouts/roll-1/decisions", {
-      json: { decision: "promote", revision: 5, rollout: { id: "roll-1", access_point: "ap1", bundles: [], rings: [], required_evidence: [], freshness: {} }, notices: [] },
+      json: { decision: { action: "promote", from_revision: 4, to_state: "active" }, revision: 5, rollout: { id: "roll-1", access_point: "ap1", bundles: [], rings: [], required_evidence: [], freshness: {} }, notices: [] },
     });
     api.route("PUT", "/api/v1/fleet/devices/dev-1", {
       json: { id: "dev-1", revision: 4, spec: { id: "dev-1", principal_id: "u1", agent: "claude-code", binding: {}, enrollment_id: "e1", ring: "stable", os: "linux", enrolled_at: "2026-01-01T00:00:00Z", enrolled_by: "admin" } },
     });
     api.route("POST", "/api/v1/fleet/receipts", {
-      json: { device_id: "dev-1", kind: "presence", applied: true, replayed: false, outcome: "accepted" },
+      json: { device_id: "dev-1", kind: "content_policy", applied: true, replayed: false, outcome: "enforced", claim: "rule_matched", hook: "policy/guard" },
     });
 
     const ringPage = await client.listFleetRingsPage(10);
@@ -50,8 +50,25 @@ describe("Wave 4 parity clients", () => {
     const dev = await client.updateFleetDevice("dev-1", { ring: "stable", os: "linux" }, 3);
     expect(dev.spec.ring).toBe("stable");
 
-    const receipt = await client.submitFleetReceipt({ receipt_id: "rc-1", kind: "presence", observed_at: "2026-12-09T00:00:00Z" });
+    const receipt = await client.submitFleetReceipt({ receipt_id: "rc-1", kind: "content_policy", observed_at: "2026-12-09T00:00:00Z" });
     expect(receipt.applied).toBe(true);
+    expect(receipt.claim).toBe("rule_matched");
+    expect(receipt.hook).toBe("policy/guard");
+  });
+
+  it("reads numeric rollout stages and keeps missing completeness distinct from false", async () => {
+    const { api, client } = await setup();
+    const report = {
+      rollout_id: "roll-1", revision: 7, stage: 0, state: "active", access_point: "ap1",
+      generated_at: "2026-12-09T00:00:00Z", rings: [{ ring: "canary", targeted: true }],
+      devices: [{ device_id: "dev-1", ring: "canary", os: "linux", targeted: true, state: "conflict", next_action: "resolve_conflict", evidence: [] }],
+    };
+    api.route("GET", "/api/v1/fleet/rollouts/roll-1/status", { json: { ...report, truncated: false } });
+    const status = await client.getFleetRolloutStatus("roll-1");
+    expect(status.stage).toBe(0);
+    expect(status.devices[0]?.next_action).toBe("resolve_conflict");
+    api.route("GET", "/api/v1/fleet/rollouts/roll-2/status", { json: report });
+    await expect(client.getFleetRolloutStatus("roll-2")).rejects.toThrow(/truncation flag/);
   });
 
   it("supports Marketplace model plane, distinct_workforce_users, cost, reported_unique_principals, and Skill activations", async () => {

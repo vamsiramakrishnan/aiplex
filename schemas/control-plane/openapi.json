@@ -12992,6 +12992,12 @@
                   ],
                   "additionalProperties": false
                 }
+              },
+              "next_action": {
+                "type": "string"
+              },
+              "baseline_digest": {
+                "type": "string"
               }
             },
             "required": [
@@ -14416,6 +14422,12 @@
                     ],
                     "additionalProperties": false
                   }
+                },
+                "next_action": {
+                  "type": "string"
+                },
+                "baseline_digest": {
+                  "type": "string"
                 }
               },
               "required": [
@@ -26876,6 +26888,652 @@
         ],
         "additionalProperties": false
       },
+      "Simulation": {
+        "type": "object",
+        "properties": {
+          "access_point_id": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "strategy": {
+            "type": "string",
+            "enum": [
+              "priority",
+              "weighted",
+              "lowest_cost"
+            ]
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "eligible",
+              "blocked",
+              "uncertain"
+            ]
+          },
+          "candidates": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "surface_ref": {
+                  "type": "string"
+                },
+                "native_model": {
+                  "type": "string"
+                },
+                "operation": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string"
+                },
+                "breaker": {
+                  "type": "string",
+                  "enum": [
+                    "closed",
+                    "open",
+                    "half_open",
+                    "disabled"
+                  ]
+                },
+                "decision": {
+                  "type": "string",
+                  "enum": [
+                    "eligible",
+                    "blocked",
+                    "uncertain"
+                  ]
+                },
+                "explanation": {
+                  "type": "string"
+                },
+                "policy_id": {
+                  "type": "string"
+                },
+                "rule_id": {
+                  "type": "string"
+                },
+                "budget_ids": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "budget_known": {
+                  "type": "boolean"
+                },
+                "price_known": {
+                  "type": "boolean"
+                },
+                "price_amount": {
+                  "type": "string",
+                  "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]{1,18})?$"
+                },
+                "price_currency": {
+                  "type": "string",
+                  "pattern": "^[A-Z]{3}$"
+                }
+              },
+              "required": [
+                "surface_ref",
+                "native_model",
+                "operation",
+                "reason",
+                "breaker",
+                "decision",
+                "explanation",
+                "budget_ids",
+                "budget_known",
+                "price_known"
+              ],
+              "additionalProperties": false
+            },
+            "maxItems": 8
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          }
+        },
+        "title": "Simulation",
+        "required": [
+          "access_point_id",
+          "model",
+          "strategy",
+          "outcome",
+          "candidates",
+          "notes"
+        ],
+        "additionalProperties": false
+      },
+      "SimulationRequest": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "candidate": {
+            "type": [
+              "null",
+              "object"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              },
+              "scope": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string"
+                  },
+                  "id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "additionalProperties": false
+              },
+              "planes": {
+                "type": [
+                  "null",
+                  "array"
+                ],
+                "items": {
+                  "type": "string"
+                }
+              },
+              "mode": {
+                "type": "string"
+              },
+              "default_effect": {
+                "type": "string"
+              },
+              "subjects": {
+                "type": [
+                  "null",
+                  "object"
+                ],
+                "properties": {
+                  "any": {
+                    "type": "boolean"
+                  },
+                  "principals": {
+                    "type": [
+                      "null",
+                      "array"
+                    ],
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "subjects": {
+                    "type": [
+                      "null",
+                      "array"
+                    ],
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "groups": {
+                    "type": [
+                      "null",
+                      "array"
+                    ],
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "source": {
+                          "type": "string"
+                        },
+                        "id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "id"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "roles": {
+                    "type": [
+                      "null",
+                      "array"
+                    ],
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "workloads": {
+                    "type": [
+                      "null",
+                      "array"
+                    ],
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "scopes": {
+                    "type": [
+                      "null",
+                      "array"
+                    ],
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "additionalProperties": false
+              },
+              "rules": {
+                "type": [
+                  "null",
+                  "array"
+                ],
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "description": {
+                      "type": "string"
+                    },
+                    "planes": {
+                      "type": [
+                        "null",
+                        "array"
+                      ],
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "effect": {
+                      "type": "string"
+                    },
+                    "approval": {
+                      "type": [
+                        "null",
+                        "object"
+                      ],
+                      "properties": {
+                        "ttl_seconds": {
+                          "type": "integer"
+                        },
+                        "max_uses": {
+                          "type": "integer"
+                        },
+                        "approver_roles": {
+                          "type": [
+                            "null",
+                            "array"
+                          ],
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "approver_groups": {
+                          "type": [
+                            "null",
+                            "array"
+                          ],
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "source": {
+                                "type": "string"
+                              },
+                              "id": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "id"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "require_justification": {
+                          "type": "boolean"
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "subjects": {
+                      "type": "object",
+                      "properties": {
+                        "any": {
+                          "type": "boolean"
+                        },
+                        "principals": {
+                          "type": [
+                            "null",
+                            "array"
+                          ],
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "subjects": {
+                          "type": [
+                            "null",
+                            "array"
+                          ],
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "groups": {
+                          "type": [
+                            "null",
+                            "array"
+                          ],
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "source": {
+                                "type": "string"
+                              },
+                              "id": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "id"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "roles": {
+                          "type": [
+                            "null",
+                            "array"
+                          ],
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "workloads": {
+                          "type": [
+                            "null",
+                            "array"
+                          ],
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "scopes": {
+                          "type": [
+                            "null",
+                            "array"
+                          ],
+                          "items": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "except": {
+                      "type": [
+                        "null",
+                        "object"
+                      ],
+                      "properties": {
+                        "any": {
+                          "type": "boolean"
+                        },
+                        "principals": {
+                          "type": [
+                            "null",
+                            "array"
+                          ],
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "subjects": {
+                          "type": [
+                            "null",
+                            "array"
+                          ],
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "groups": {
+                          "type": [
+                            "null",
+                            "array"
+                          ],
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "source": {
+                                "type": "string"
+                              },
+                              "id": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "id"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "roles": {
+                          "type": [
+                            "null",
+                            "array"
+                          ],
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "workloads": {
+                          "type": [
+                            "null",
+                            "array"
+                          ],
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "scopes": {
+                          "type": [
+                            "null",
+                            "array"
+                          ],
+                          "items": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "targets": {
+                      "type": "object",
+                      "properties": {
+                        "any": {
+                          "type": "boolean"
+                        },
+                        "models": {
+                          "type": [
+                            "null",
+                            "array"
+                          ],
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "native_models": {
+                          "type": [
+                            "null",
+                            "array"
+                          ],
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "providers": {
+                          "type": [
+                            "null",
+                            "array"
+                          ],
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "surfaces": {
+                          "type": [
+                            "null",
+                            "array"
+                          ],
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "protocols": {
+                          "type": [
+                            "null",
+                            "array"
+                          ],
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "operations": {
+                          "type": [
+                            "null",
+                            "array"
+                          ],
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "model_labels": {
+                          "type": "object",
+                          "additionalProperties": {
+                            "type": [
+                              "null",
+                              "array"
+                            ],
+                            "items": {
+                              "type": "string"
+                            }
+                          }
+                        },
+                        "connections": {
+                          "type": [
+                            "null",
+                            "array"
+                          ],
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "tools": {
+                          "type": [
+                            "null",
+                            "array"
+                          ],
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "tool_sets": {
+                          "type": [
+                            "null",
+                            "array"
+                          ],
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "skills": {
+                          "type": [
+                            "null",
+                            "array"
+                          ],
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "agents": {
+                          "type": [
+                            "null",
+                            "array"
+                          ],
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "access_points": {
+                          "type": [
+                            "null",
+                            "array"
+                          ],
+                          "items": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "when": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "expires_at": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "effect"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "expires_at": {
+                "type": [
+                  "null",
+                  "string"
+                ]
+              }
+            },
+            "required": [
+              "scope",
+              "mode"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "title": "SimulationRequest",
+        "required": [
+          "model"
+        ],
+        "additionalProperties": false
+      },
       "SkillInvocation": {
         "type": "object",
         "properties": {
@@ -35067,6 +35725,63 @@
         "x-aiplex-tenant-scoped": true
       }
     },
+    "/api/v1/access-points/{id}/simulate": {
+      "post": {
+        "description": "Check a model with the signed-in administrator's grants and an optional draft access policy. Never calls a provider or reserves quota. A result of eligible does not authorize dispatch.",
+        "operationId": "simulateAccessPoint",
+        "parameters": [
+          {
+            "description": "One resource path segment; encode once, refuse traversal and nested path separators.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SimulationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Simulation"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "admin",
+        "x-aiplex-clients": {
+          "go": "SimulateAccessPoint",
+          "python": "simulate_access_point",
+          "typescript": "simulateAccessPoint"
+        },
+        "x-aiplex-tenant-scoped": true
+      }
+    },
     "/api/v1/agents/identities/verify": {
       "post": {
         "operationId": "verifyAgentIdentityToken",
@@ -38933,6 +39648,11 @@
             "code": "FLEET_UNAVAILABLE",
             "status": 503,
             "when": "The fleet resources cannot be read or written."
+          },
+          {
+            "code": "REVISION_CONFLICT",
+            "status": 409,
+            "when": "The rollout changed during the device scan. Read the report again."
           }
         ],
         "x-aiplex-tenant-scoped": true

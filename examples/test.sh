@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Runs the examples in this directory against a fresh `aiplex dev` (make examples-test).
 #
+#   examples/policies     expect an eligible route, block every backend in a draft, verify no change
 #   examples/openai-sdk   chat.sh always; chat.py and chat.mjs when the OpenAI SDK is available
 #   examples/mcp-tools    mcp.sh, and the MCP URL from `aiplex connect local`
 #   examples/usage-report report.sh
@@ -83,6 +84,14 @@ done
 aiplex dev env >/dev/null 2>&1 || fail "aiplex dev did not become ready"
 eval "$(aiplex dev env)"
 [[ -n "${AIPLEX_TOKEN:-}" && -n "${OPENAI_BASE_URL:-}" ]] || fail "aiplex dev env did not export AIPLEX_TOKEN and OPENAI_BASE_URL"
+
+step "Check a draft policy across every fallback, without calling a model"
+simulate=(aiplex access-points simulate local --model mock-gpt-ha)
+"${simulate[@]}" --expect eligible || fail "baseline route"
+"${simulate[@]}" --candidate "$EX/policies/block-model.yaml" --expect blocked \
+    --expect-rule preview-model-block/block-model || fail "draft did not block both backends"
+"${simulate[@]}" --expect eligible || fail "the draft changed the saved route"
+ok "draft policy"
 
 # ─── openai-sdk ─────────────────────────────────────────────────────────────
 step "openai-sdk: chat.sh (plain HTTP)"
@@ -230,8 +239,8 @@ for f in quickstart.yaml quickstart.json mcplex-only.yaml durable-tape-runtime.y
 done
 # Every manifest-shaped file is covered by the list above.
 for f in "$EX"/*.yaml "$EX"/*/*.yaml; do
-    # Hook policies are not manifests; hooks.sh applies policy.yaml above.
-    case "$f" in */modules/*|*/hooks/*) continue ;; esac
+    # hooks.sh applies the hook policy and simulate tests the draft above.
+    case "$f" in */modules/*|*/hooks/*|"$EX"/policies/block-model.yaml) continue ;; esac
     rel="${f#"$EX"/}"
     case " quickstart.yaml mcplex-only.yaml durable-tape-runtime.yaml aiplex-tape-treasury/treasury.yaml " in
         *" $rel "*) ;;

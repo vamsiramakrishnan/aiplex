@@ -12,15 +12,17 @@ import (
 type Target struct {
 	ID            string
 	ConnectClient string
+	command       string
+	paths         func(Options) []string
 	plan          func(*aiplex.AccessPointConnect, Options) (*Plan, error)
 }
 
 var writableTargets = []Target{
-	{ID: "claude-code", ConnectClient: "claude-code", plan: PlanClaudeCode},
-	{ID: "codex", ConnectClient: "codex", plan: PlanCodex},
-	{ID: "gemini-cli", ConnectClient: "generic", plan: PlanGeminiCLI},
-	{ID: "antigravity", ConnectClient: "generic", plan: PlanAntigravity},
-	{ID: "branchyard", ConnectClient: "generic", plan: PlanBranchyard},
+	{ID: "claude-code", command: "claude", paths: claudeFiles, ConnectClient: "claude-code", plan: PlanClaudeCode},
+	{ID: "codex", command: "codex", paths: codexFiles, ConnectClient: "codex", plan: PlanCodex},
+	{ID: "gemini-cli", command: "gemini", paths: geminiFiles, ConnectClient: "generic", plan: PlanGeminiCLI},
+	{ID: "antigravity", command: "agy", paths: antigravityFiles, ConnectClient: "generic", plan: PlanAntigravity},
+	{ID: "branchyard", command: "by", paths: branchyardFiles, ConnectClient: "generic", plan: PlanBranchyard},
 }
 
 func FindTarget(id string) (Target, bool) {

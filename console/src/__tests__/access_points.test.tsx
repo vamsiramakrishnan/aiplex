@@ -754,6 +754,10 @@ describe('routing panel', () => {
     const purge = within(panel).getByRole('button', { name: 'Purge cache' })
     expect(purge).toBeDisabled()
     expect(purge).toHaveAttribute('title', 'Purging the cache requires the admin role.')
+    const simulate = screen.getByRole('button', { name: 'Simulate request' })
+    expect(simulate).toBeDisabled()
+    expect(simulate).toHaveAttribute('title', 'You need the admin role for this.')
+    expect(screen.queryByLabelText('Draft policy JSON')).toBeNull()
     expect(api.purgeAccessPointCache).not.toHaveBeenCalled()
   })
 

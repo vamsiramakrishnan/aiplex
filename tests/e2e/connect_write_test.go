@@ -117,6 +117,15 @@ func TestConnectWriteCodex(t *testing.T) {
 	orig := "# keep me\nsandbox_mode = \"read-only\"\n\n[profiles.fast]\nmodel = \"gpt-fast\"\n"
 	os.WriteFile(cfg, []byte(orig), 0o600)
 
+	// The seeded deployment has one access point. Preview and check must
+	// agree without changing the file, even when the AP is inferred.
+	preview := e.mustCLI("connect", "--client", "codex", "--dry-run", "-o", "json")
+	drift := e.cli("connect", "--client", "codex", "--check", "-o", "json")
+	if drift.Code != 5 || drift.Out != preview.Out || fileText(t, cfg) != orig {
+		t.Fatalf("unexpected preview or drift check: %s / %s", preview, drift)
+	}
+	contains(t, preview.Out, `"state": "changes_required"`, "file change")
+
 	e.mustCLI("connect", "local", "--client", "codex", "--write", "--yes")
 	got := fileText(t, cfg)
 	for _, want := range []string{"# keep me", `sandbox_mode = "read-only"`, `model_provider = "aiplex"`, `model = "mock-responses"`,
@@ -129,6 +138,23 @@ func TestConnectWriteCodex(t *testing.T) {
 	contains(t, r.Out, "Nothing to change.", "second run")
 	if fileText(t, cfg) != got {
 		t.Error("second run changed the file")
+	}
+
+	current := e.mustCLI("connect", "--client", "codex", "--check", "-o", "json")
+	contains(t, current.Out, `"state": "current"`, "file check")
+	// Checking existing evidence only reads the ledger. Send the mock
+	// request once and wait for its record before checking.
+	resp := e.post("/ap/local/v1/responses", `{"model":"mock-responses","input":"hi"}`)
+	rid := resp.Header.Get("X-Aiplex-Request-Id")
+	if resp.Status != 200 || rid == "" {
+		t.Fatalf("missing mock request evidence: %d", resp.Status)
+	}
+	findRecords(t, e, 1, "--request-id", rid)
+	match := e.mustCLI("connect", "--client", "codex", "--check", "--request-id", rid, "-o", "json")
+	contains(t, match.Out, `"managed_request": "verified"`, "managed exchange")
+	miss := e.cli("connect", "--client", "codex", "--check", "--request-id", "missing", "-o", "json")
+	if miss.Code != 5 || !strings.Contains(miss.Out, `"managed_request": "EXCHANGE_NOT_FOUND"`) {
+		t.Fatalf("missing request accepted: %s", miss)
 	}
 
 	e.mustCLI("connect", "--undo", "--client", "codex", "--yes")

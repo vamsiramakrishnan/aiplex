@@ -7,7 +7,7 @@ AIPlex supports memory, SQLite, PostgreSQL and Firestore through the same regist
 | Backend | Persistence and transactions | Query behavior | Validation boundary |
 | --- | --- | --- | --- |
 | `memory` | Process-local state. A restart loses data. Quota mutations are serialized within that process. | In-memory filtering with tenant and record-count bounds. | Used by unit tests and the default local stack. Refused for production QuotaPlex. |
-| `sqlite` | Pure-Go SQLite, WAL mode, one database connection per store, a process-local write mutex and a 5-second busy timeout. | Indexed usage projections apply every current usage filter before JSON decoding; audit free-text filtering remains bounded in Go. | File reopen, CAS, concurrent admission and ledger contracts are tested against SQLite. No throughput limit has been qualified. |
+| `sqlite` | Pure-Go SQLite, WAL mode, one connection per store, immediate write transactions by default and a 5-second busy timeout. | Indexed usage projections apply every current usage filter before JSON decoding; audit free-text filtering remains bounded in Go. | File reopen, CAS, concurrent admission and ledger contracts are tested against SQLite. No throughput limit has been qualified. |
 | `postgres` | The shared SQL adapter uses `pgx`. Quota/resource transactions use `SERIALIZABLE` and retry serialization failures or deadlocks up to five attempts. | Indexed usage projections and membership tables; canonical records are JSON in `TEXT` columns. | Local PostgreSQL 17.12 migration, advisory lock, projection and CAS tests run under the race detector. Managed PostgreSQL failover and deployment capacity remain unqualified. |
 | `firestore` | Native transactions; quota transactions retain the package's bounded record count. | Tenant-scoped ordered scans, with a continuation cursor when the filter scan bound is reached. | Transaction and recovery tests exist for the official emulator. Managed Firestore is not qualified by those tests. |
 
@@ -26,6 +26,19 @@ The SQL adapter creates ordinary tables and indexes. It does **not** install Pos
 PostgreSQL hosting options include Cloud SQL, AlloyDB, RDS, Aurora, Azure Database for PostgreSQL, Neon and self-hosted PostgreSQL. These are deployment candidates for the shared adapter; the repository has not qualified each service. Connection authentication, TLS, backup/restore, network access and workload capacity remain deployment responsibilities.
 
 Startup fails if an explicitly selected SQL backend cannot connect or migrate. It also fails when QuotaPlex is enabled outside development mode with the memory backend. Ordered embedded Goose migrations run in `sqlstore.Open` under a PostgreSQL advisory lock or portable SQLite file lock. Existing version-1 installations are preserved by an idempotent baseline; usage projections are backfilled transactionally. The API does not run destructive rollback migrations. See [persistence contracts](persistence-contracts.md).
+
+### SQLite under contention
+
+Independent pools on the same local WAL file reserve the writer before
+reading a snapshot. This avoids a stale reader failing with
+`SQLITE_BUSY_SNAPSHOT` when promoted to a writer. Read-only transactions
+still allow a peer to write. An explicit `_txlock` option keeps its configured
+behavior. Use the default for ordinary file paths.
+
+Callers can cancel while waiting for the pool's single connection. SQLite's
+own lock wait can still consume the native busy timeout. Do not use the WAL
+file as shared storage across hosts. For multi-host deployments, use a shared
+database and run the [failure drills](operations-resilience.md).
 
 ## Pagination and retention
 

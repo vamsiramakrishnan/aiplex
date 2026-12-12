@@ -12,6 +12,38 @@ Nothing on this page changes a model entry that has only `surface_ref` and
 `native_model`: such a model is served exactly as before. Routing applies to a
 model with a `backends` list, a `routing` block or a `cache` block.
 
+## Preview a route before deployment
+
+An administrator can check a model without sending a prompt. Try the two
+backends of the local mock model.
+
+```bash
+aiplex dev --detach --quota-tariff
+eval "$(aiplex dev env)"
+aiplex access-points simulate local --model mock-gpt-ha --expect eligible -o json
+```
+
+On a fresh stack, both `local-models` and `local-models-b` should match
+`dev-team-daily`. Each comparison price is USD 1.05 for the default weights
+of three million input tokens and one million output tokens. AIPlex sends
+no traffic to either backend and reserves no funds.
+
+| If you see | What to check |
+| --- | --- |
+| One backend is blocked but the result is `eligible` | Another backend passed. Review each `decision` before relying on failover. [Test a draft rule on both backends](access-policies.md#check-a-draft-against-both-model-backends). |
+| `reason: excluded_price_unknown` | The route requires a comparable price. Check the model and surface price selectors. A known price in another currency also falls outside the comparison. |
+| `breaker: half_open` | A live call must test the recovering backend. The preview leaves that probe available. Breakers belong to the answering replica. |
+| `budget_known: false` | A preceding check stopped evaluation, or budget selection was inconclusive. An empty list in this case says nothing about coverage. |
+| `reason: dynamic` | Weights or prompt affinity choose the live order. The preview shows candidates in configuration order, with any price exclusions last. |
+
+The preview uses the signed-in caller and the first common wire for the
+alias. Check `operation` before applying the result to a client. Streaming,
+stateful follow-ups and other operations can have different grants or
+policies. If a representative stateless operation cannot be resolved, the
+result is `uncertain`. Dispatch still checks live authority, credentials,
+hooks, capacity and available quota. A simulation never creates an approval
+or records model usage. Control-plane auditing records the `simulate` action.
+
 ## Configuration
 
 ```yaml

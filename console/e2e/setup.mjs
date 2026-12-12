@@ -20,23 +20,37 @@ for (const url of [base, h.api_url]) {
 
 // Compare clipboard text exactly. Never pass browser text to a shell or
 // inherit any workstation-specific client paths, credentials or settings.
-function preview(client, copied) {
+function verifyConfig(client, copied, verify) {
   const argv = ['connect', 'local', '--client', client, '--write', '--dry-run']
   if (copied !== ['aiplex', ...argv].join(' ')) throw Error(`Unexpected preview command for ${client}`)
+  const check = ['connect', 'local', '--client', client, '--check']
+  if (verify !== ['aiplex', ...check].join(' ')) throw Error(`Unexpected verification command for ${client}`)
   const home = mkdtempSync(join(tmpdir(), 'aiplex-setup-'))
   try {
     const file = join(home, 'branchyard.toml')
     const original = '# Existing project\n'
     writeFileSync(file, original)
-    const run = spawnSync(cli, argv, {
-      cwd: home, encoding: 'utf8', timeout: 15000,
-      env: { HOME: home, PATH: process.env.PATH, AIPLEX_URL: h.api_url, AIPLEX_TOKEN: h.admin_token },
-    })
-    report.ok(`${client} preview runs on the CLI`, run.status === 0 && run.stdout.includes('Dry run: nothing was written.'), `exit ${run.status}`)
-    report.ok(`${client} preview keeps the token private`, !(run.stdout + run.stderr).includes(h.admin_token))
-    // The CLI may initialize an empty ~/.aiplex directory.
+    function run(command, expected) {
+      const result = spawnSync(cli, command, {
+        cwd: home, encoding: 'utf8', timeout: 15000,
+        env: { HOME: home, PATH: process.env.PATH, AIPLEX_URL: h.api_url, AIPLEX_TOKEN: h.admin_token },
+      })
+      if ((result.stdout + result.stderr).includes(h.admin_token)) throw Error(`${client} exposed its token`)
+      if (result.status !== expected) throw Error(`${client} ${command.join(' ')} returned ${result.status}, expected ${expected}`)
+      return result.stdout
+    }
+    report.ok(`${client} previews the changes`, run(argv, 0).includes('Dry run: nothing was written.'))
+    const state = expected => JSON.parse(run([...check, '-o', 'json'], expected)).state
+    report.ok(`${client} detects missing settings`, state(5) === 'changes_required')
     const files = readdirSync(home, { recursive: true, withFileTypes: true }).filter(entry => !entry.isDirectory())
-    report.ok(`${client} preview leaves files intact`, files.length === 1 && readFileSync(file, 'utf8') === original)
+    report.ok(`${client} preview and check leave files intact`, files.length === 1 && readFileSync(file, 'utf8') === original)
+    const apply = [...argv.slice(0, -1), '--yes']
+    run(apply, 0)
+    report.ok(`${client} verifies the applied configuration`, state(0) === 'current')
+    run(apply, 0)
+    run(['connect', '--undo', '--client', client, '--yes'], 0)
+    report.ok(`${client} reapply preserves the original backup and undo restores drift`,
+      state(5) === 'changes_required' && readFileSync(file, 'utf8') === original)
   } finally {
     rmSync(home, { recursive: true, force: true })
   }
@@ -63,7 +77,10 @@ async function verifyClients(page, width) {
     report.ok(`${width} ${client} keeps the toggle readable while switching states`, !swapsColors)
     await dialog.getByRole('button', { name: 'Copy preview command' }).click()
     const copied = await clipboard(page)
-    if (width === 390) preview(client, copied)
+    if (width === 390) {
+      await dialog.getByRole('button', { name: 'Copy verify command' }).click()
+      verifyConfig(client, copied, await clipboard(page))
+    }
     report.ok(`${width} ${client} previews a local write`, copied === `aiplex connect local --client ${client} --write --dry-run`)
     report.ok(`${width} ${client} has no horizontal modal overflow`, await dialog.evaluate(el =>
       [el, el.lastElementChild].every(node => node.scrollWidth <= node.clientWidth + 1)))
@@ -101,8 +118,12 @@ async function verifyManagedRequest(page) {
   if (!response.ok || !id) throw Error(`Mock request failed or missing request ID (${response.status})`)
   await setup.getByRole('button', { name: 'Check latest request' }).click()
   await setup.getByText(id, { exact: true }).waitFor()
+  await setup.getByLabel('Request ID (optional)').fill(id)
+  await setup.getByRole('button', { name: 'Check request ID' }).click()
+  await setup.getByText(id, { exact: true }).waitFor()
   await setup.getByRole('link', { name: 'View managed requests' }).click()
   const filters = page.getByRole('form', { name: 'Usage filters' })
+  report.ok('Usage opens with the exact request ID', await filters.getByLabel('Request ID', { exact: true }).inputValue() === id)
   report.ok('Usage filters carry the access point and source',
     await filters.getByLabel('Access point', { exact: true }).inputValue() === 'local'
     && await filters.getByLabel('Source', { exact: true }).inputValue() === 'managed')

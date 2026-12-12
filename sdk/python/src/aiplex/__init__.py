@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from ._simulation import Simulation, SimulationCandidate
 from .client import (
     AsyncClient,
     Client,
@@ -367,6 +368,8 @@ from .models import (
 __version__ = "0.1.0"
 
 __all__ = [
+    "Simulation",
+    "SimulationCandidate",
     "__version__",
     "HEADER_CLIENT_REQUEST_ID",
     "HEADER_TAGS",

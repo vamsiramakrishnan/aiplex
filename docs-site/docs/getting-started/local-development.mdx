@@ -60,7 +60,15 @@ Seeds placeholder tariffs and a shared daily USD budget (`dev-team-daily`) acros
 
 </details>
 
-## Step 2: Send a managed request & verify the ledger
+## Step 2: Check routing and verify a request
+
+```bash
+aiplex access-points simulate local --model mock-gpt-ha --expect eligible
+```
+
+The simulator checks both backends as the signed-in administrator. It contacts no model provider and spends no quota. To try a temporary deny rule in the [Console](../guides/console.md), open **Access points → local → Model simulation**.
+
+Now send one mock request and follow it into the ledger.
 
 ```bash
 aiplex dev try

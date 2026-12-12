@@ -34,6 +34,7 @@ Available Commands:
   apply       Create or replace an access point from a JSON or YAML file
   delete      Delete an access point
   quota-plan  Render the access point's QoS block as quota controls for review
+  simulate    Check a model request against current or proposed policy as the signed-in admin
   routing     Show the live routing state of an access point's models (operators)
   purge-cache Remove cached answers of an access point (admins)
 
@@ -331,6 +332,53 @@ Examples:
 
 Flags:
   -h, --help   help for quota-plan
+
+Global Flags:
+      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug            Show debug output, including raw API errors
+      --no-color         Disable colour (also: NO_COLOR=1)
+  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string     Bearer token (env: AIPLEX_TOKEN)
+      --url string       AIPlex API URL (env: AIPLEX_URL)
+
+Exit codes:
+  0  success
+  1  error (including server errors)
+  2  invalid input: bad flags or arguments, or a specification the server rejected
+  3  not signed in, token rejected, or not permitted
+  4  not found
+  5  conflict: the resource changed since it was read, or already exists
+  6  the API could not be reached
+```
+
+### `aiplex access-points simulate`
+
+```text
+Check the backends for a model without sending a prompt, reserving quota or
+changing configuration. The API uses your verified identity. A candidate
+replaces the policy with the same ID for this check only.
+
+An eligible backend passed the simulated checks. The live request still
+needs quota and a working provider. Without --expect all three outcomes
+exit 0. A mismatch prints the result and exits 1, including with -o json.
+
+To verify why a call is blocked, add --expect-rule policy-id/rule-id.
+Every backend must report that exact denial. A block before backend
+selection, for example a caller restriction, fails this check.
+
+Usage:
+  aiplex access-points simulate <id> --model <name> [flags]
+
+Examples:
+  aiplex access-points simulate local --model mock-gpt-ha
+  aiplex access-points simulate local --model mock-gpt-ha --candidate draft.yaml --expect blocked --expect-rule preview-model-block/block-model -o json
+
+Flags:
+      --candidate string     Unsaved access policy in JSON or YAML, or - for stdin
+      --expect string        Exit 1 unless the outcome matches eligible, blocked or uncertain
+      --expect-rule string   Require every backend to report this policy-id/rule-id with --expect blocked
+  -h, --help                 help for simulate
+      --model string         Model name on this access point (required)
 
 Global Flags:
       --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)

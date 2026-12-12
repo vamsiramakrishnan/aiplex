@@ -14,6 +14,7 @@ from urllib.parse import urljoin, urlsplit
 
 import httpx
 
+from ._simulation import Simulation, simulation_body
 from ._client_enterprise import _AsyncClientEnterpriseMixin, _ClientEnterpriseMixin
 from ._client_wave4 import (
     _USE_DEFAULT_TIMEOUT,
@@ -651,6 +652,14 @@ class Client(_ClientBase, _ClientWave4Mixin, _ClientEnterpriseMixin):
         if cursor is not None:
             params["cursor"] = cursor
         return ResourcePage.from_wire(self._request("GET", "/api/v1/budgets/", params=params), BudgetRecord.from_wire)
+
+    def simulate_access_point(
+        self, id: str, model: str, *, candidate: AccessPolicy | dict[str, Any] | None = None,
+    ) -> Simulation:
+        """Check policy and routing as the current administrator without dispatching a request."""
+        path = f"/api/v1/access-points/{_quote_segment(id, 'id')}/simulate"
+        raw = self._request("POST", path, json_body=simulation_body(model, candidate))
+        return Simulation.from_wire(raw, id, model)
 
     def explain_request(self, request_id: str) -> dict[str, Any]:
         """Read the bounded managed exchanges visible to this caller."""
@@ -1426,6 +1435,14 @@ class AsyncClient(_ClientBase, _AsyncClientEnterpriseMixin):
                 event_hooks=_ASYNC_OWNED_HOOKS,
             )
             self._owns_client = True
+
+    async def simulate_access_point(
+        self, id: str, model: str, *, candidate: AccessPolicy | dict[str, Any] | None = None,
+    ) -> Simulation:
+        """Check policy and routing as the current administrator without dispatching a request."""
+        path = f"/api/v1/access-points/{_quote_segment(id, 'id')}/simulate"
+        raw = await self._request("POST", path, json_body=simulation_body(model, candidate))
+        return Simulation.from_wire(raw, id, model)
 
     async def aclose(self) -> None:
         """Close the underlying async HTTP client if owned by this instance."""

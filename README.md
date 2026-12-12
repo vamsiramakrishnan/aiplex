@@ -3,45 +3,43 @@
   <img src="brand/logo/aiplex-lockup-horizontal.svg" width="190" alt="AIPlex">
 </picture>
 
-**One control plane for your team’s AI models, MCP tools, skills, agents, and budgets.**
+**Give a team one URL for models, MCP tools and agents. Keep provider credentials on the server.**
 
-Instead of scattering API keys, per-tool tokens, and spending guardrails across laptops and CI runners, AIPlex puts approved models, remote MCP servers, reusable skills, A2A agents, and budgets behind one team URL (`/ap/<id>/...`). Teammates sign in with SSO; upstream credentials stay on the server.
+AIPlex checks each caller, enforces policy and budgets, and records managed requests. Developers keep their coding tools. Operators can trace a request from a laptop to a backend, test a proposed rule, and see which devices still need attention.
 
-## Install & 2-minute quickstart
+## Try it locally
 
-Install via Homebrew or the release install script, then launch a local mock stack (mock OpenAI/Anthropic/Gemini models, mock MCP tools, mock agent, and web Console) with no cloud account or API key required:
+Install the binary on macOS or Linux. This example runs against local mock providers with a shared budget. It requires no cloud account or API key.
 
 ```bash
-# macOS & Linux (Homebrew)
 brew install vamsiramakrishnan/tap/aiplex
-
-# Or curl install script (macOS, Linux, Git Bash on Windows)
-# curl -fsSL https://raw.githubusercontent.com/vamsiramakrishnan/aiplex/main/install.sh | bash
-
-aiplex dev --detach
-# Use a fresh shell for the local SDK settings.
+aiplex dev --detach --quota-tariff --open
 eval "$(aiplex dev env)"
-aiplex config check
-aiplex doctor --client
+aiplex access-points simulate local --model mock-gpt-ha --expect eligible
 aiplex dev try
-aiplex dev status
 ```
 
-`config check` explains the effective context, URL and token source offline. `doctor --client` checks the API and signed-in identity without requiring Google Cloud or Kubernetes tools.
+`simulate` checks both backends without sending a prompt. `dev try` sends one mock request and looks up its ID in the usage ledger. In **Access points → local → Model simulation**, choose **Compare a draft policy** to see which rule would stop each backend.
 
-In the Console, choose **Set up a client**, pick an access point and a client, then review the preview command. For Claude Code, run
+[![The saved model route and an unsaved deny rule evaluated side by side](docs-site/static/img/console/model-simulation.webp)][docs-console]
+
+## Connect a coding tool
 
 ```bash
-aiplex connect local --client claude-code --write --dry-run
+aiplex connect
+aiplex connect local --client codex --dry-run
+aiplex connect local --client codex --write
+aiplex connect local --client codex --check
 ```
 
-Remove `--dry-run` to apply the reviewed changes. Follow the CLI instructions, send a request and verify it in **Usage**. Antigravity setup adds the MCP server only. Model routing needs separate configuration.
+The first command discovers clients and visible access points. The preview shows the diff. The write asks for confirmation and backs up your files. The last check compares those files with the intended settings. To check traffic, add `--request-id` with the value of the `X-Aiplex-Request-Id` response header.
 
-When finished, run `aiplex dev stop` and close this shell to drop the local SDK settings.
+Use `aiplex connect --undo --client codex` to restore the previous settings. When finished, run `aiplex dev stop` and close the shell to drop the temporary environment variables. [Connect Claude Code, Codex, Gemini CLI, Antigravity or Branchyard][docs-connect].
 
 <details>
 <summary>Other install methods (build from source, Docker container, .deb / .rpm / .apk packages)</summary>
 
+- **Install script** (macOS, Linux or Git Bash) — review [install.sh](install.sh) or download a [signed release](https://github.com/vamsiramakrishnan/aiplex/releases).
 - **From source** (requires Go 1.25+, Make, and Node.js 22+ for the embedded web Console):
 
   ```bash
@@ -65,14 +63,15 @@ When finished, run `aiplex dev stop` and close this shell to drop the local SDK 
 | Deploy to Google Cloud, connect SSO, redact PII & roll out to laptops | [Deploy platform][docs-platform] · [SSO & identity][docs-identity] · [Workstation rollout][docs-mdm] | `aiplex platform apply`, `aiplex policies`, `aiplex mdm export` |
 | Integrate Go / TypeScript / Python SDKs, REST API, or A2A agents | [SDKs][docs-sdk] · [REST API][docs-api] · [Agents & A2A][docs-a2a] | `aiplex a2a invoke`, `aiplex mcp serve` |
 
-## What’s inside
+## Diagnose a rollout
 
-- **Credentials off developer laptops:** upstream LLM keys and MCP tokens stay behind `--secret-ref` on the server; laptops use browser SSO, `aiplex auth print-token`, or loopback `aiplex auth token-proxy`.
-- **Safe harness integration:** `aiplex connect <ap> --write` merges settings safely after JSON/TOML parsing, previewing diffs, and backing up `~/.aiplex/connect-backups` (`--undo` rolls back).
-- **Model failover & bridges:** route aliases across weighted backends with `prefix_hash` cache affinity and opt-in cross-protocol translation (`genai` ↔ `anthropic` ↔ `openai-chat`).
-- **MCP guardrails & schema pinning:** filter downstream MCP tools with CEL rules (`rules test` before saving), SHA-256 `schema_pin` drift detection, and per-user OAuth (`aiplex tool-auth`).
-- **Shared budgets that fail closed:** atomic reserve-and-settle USD, token, or request caps (`--include-tool-calls`, `--include-agent-calls`) that refuse unpriced calls by default instead of guessing `$0.00`.
-- **Inspectable observability & unknown semantics:** missing token counts, prices, trust scores, and cache ratios stay `unknown` (never `0`); inspect any refusal with `aiplex requests explain <id>` or export verified SIEM NDJSON with `aiplex audit export`.
+| Question | Check |
+| --- | --- |
+| Which URL and credentials will the CLI use? | Run `aiplex config check` offline, then `aiplex doctor --client` to verify identity. |
+| Will the proposed rule block every fallback? | [Test a draft](examples/policies/block-model.yaml) with `--expect blocked --expect-rule preview-model-block/block-model`. An open circuit alone cannot satisfy the rule check. |
+| Why did a real request fail or cost money? | Open **Usage** by request ID or run `aiplex requests explain <id>`. Missing prices remain unknown. |
+| Is a rollout safe to advance? | Run `aiplex fleet rollouts drift <id> --ring canary --check`. [Review device evidence](docs/fleet-rollouts.md) before promotion. |
+| What happens during an outage? | Run [`make resilience`](docs/operations-resilience.md) from a source checkout. It checks dispatch counts, retries, settlement and recovery. |
 
 ## Web Console preview
 
@@ -101,7 +100,7 @@ aiplex dev stop
 
 ## Project status
 
-The gateway, CLI, web Console, local mock stack, and end-to-end integration tests run today—and have been exercised live against **Gemini Developer API**, **z.ai**, and local Claude Code / Gemini CLI / Codex harness setups (plus Claude Code OTLP telemetry). Managed cloud integrations (first-party OpenAI/Anthropic upstream accounts, Cloud SQL, Firestore, GKE/Helm apply, Model Armor HTTP sidecars, webhook targets, and MDM vendor delivery) are implemented and unit/contract-tested, with live environment qualification tracked in [`docs/project-status.md`](docs/project-status.md).
+AIPlex is pre-1.0. The default checks use local providers, test databases and emulators. Before deploying to a cloud account or pushing an MDM change, check the [qualification record](docs/project-status.md) for that integration.
 
 ## Related projects
 

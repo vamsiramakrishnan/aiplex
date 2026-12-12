@@ -50,50 +50,19 @@ export const groupName = (f: string): string => GROUP_LABELS[f] ?? (f.startsWith
 
 // ---- filters -------------------------------------------------------------
 
-export interface FilterDraft {
-  preset: api.TimePreset
-  plane: string
-  model_id: string
-  tool_name: string
-  actor_id: string
-  principal_id: string
-  client_id: string
-  access_point_id: string
-  caller_kind: string
-  status: string
-  source: string
-  error_class: string
-  policy_id: string
-  policy_rule: string
-  usage_bound: string
-  batch: string
-  harness: string
-  billing_tier: string
-  workflow_loop: string
-  actor_origin: string
-}
+// One set of keys drives the form, reset values and request serialization.
+export const MORE_FILTERS = [
+  'request_id', 'actor_id', 'principal_id', 'client_id', 'caller_kind', 'source', 'error_class',
+  'policy_id', 'policy_rule', 'usage_bound', 'batch', 'harness', 'billing_tier',
+  'workflow_loop', 'actor_origin',
+] as const
 
+const FILTER_FIELDS = ['plane', 'model_id', 'tool_name', 'status', 'access_point_id', ...MORE_FILTERS] as const
+type DraftFields = Record<typeof FILTER_FIELDS[number], string>
+export type FilterDraft = DraftFields & { preset: api.TimePreset }
 export const emptyDraft: FilterDraft = {
   preset: '24h',
-  plane: '',
-  model_id: '',
-  tool_name: '',
-  actor_id: '',
-  principal_id: '',
-  client_id: '',
-  access_point_id: '',
-  caller_kind: '',
-  status: '',
-  source: '',
-  error_class: '',
-  policy_id: '',
-  policy_rule: '',
-  usage_bound: '',
-  batch: '',
-  harness: '',
-  billing_tier: '',
-  workflow_loop: '',
-  actor_origin: '',
+  ...Object.fromEntries(FILTER_FIELDS.map(name => [name, ''])) as DraftFields,
 }
 
 const SOURCES = ['managed', 'reported', 'egress_callout']
@@ -114,6 +83,7 @@ export function draftFromQuery(search: string): FilterDraft {
   return {
     ...emptyDraft,
     status: STATUSES.includes(status) ? status : '',
+    request_id: q.get('request_id')?.trim() ?? '',
     access_point_id: q.get('access_point_id')?.trim() ?? '',
     source: SOURCES.includes(source) ? source : '',
     preset: api.TIME_PRESETS.find((p) => p.id === since)?.id ?? emptyDraft.preset,
@@ -128,23 +98,12 @@ export function draftFromQuery(search: string): FilterDraft {
 /** Turns the form into API filters; the time window is resolved once, at apply time. */
 export function buildFilter(draft: FilterDraft, now: Date = new Date()): api.UsageFilter {
   const filter: api.UsageFilter = { since: api.presetSince(draft.preset, now) }
-  for (const name of [
-    'plane', 'model_id', 'tool_name', 'actor_id', 'principal_id', 'client_id',
-    'access_point_id', 'caller_kind', 'status', 'source', 'error_class', 'policy_id',
-    'policy_rule', 'usage_bound', 'batch', 'harness', 'billing_tier', 'workflow_loop', 'actor_origin',
-  ] as const) {
+  for (const name of FILTER_FIELDS) {
     const value = draft[name].trim()
     if (value) filter[name] = value
   }
   return filter
 }
-
-/** Filters kept behind "More filters"; the six most used stay visible. */
-export const MORE_FILTERS = [
-  'actor_id', 'principal_id', 'client_id', 'caller_kind', 'source', 'error_class',
-  'policy_id', 'policy_rule', 'usage_bound', 'batch', 'harness', 'billing_tier',
-  'workflow_loop', 'actor_origin',
-] as const
 
 /** How many of the less common filters hold a value. */
 export const activeMoreFilters = (draft: FilterDraft): number => MORE_FILTERS.filter((n) => draft[n].trim() !== '').length
@@ -188,6 +147,7 @@ function UsageFilters({
       <Field label="Access point">{(c) => <input {...c} className={inputClass} value={draft.access_point_id} onChange={set('access_point_id')} placeholder="access point ID" />}</Field>
       {expanded && (
         <div id="usage-more-filters" role="group" aria-label="More filters" className={grid + ' col-span-full'}>
+          <Field label="Request ID">{(c) => <input {...c} className={inputClass} value={draft.request_id} onChange={set('request_id')} placeholder="Exact request ID" />}</Field>
           <Field label="Agent" hint={maskedViewer ? 'Masked view: actor filter requires admin.' : undefined}>
             {(c) => <input {...c} className={inputClass} value={draft.actor_id} disabled={maskedViewer} onChange={set('actor_id')} placeholder={maskedViewer ? 'masked for finops_viewer' : 'agent / actor ID'} />}
           </Field>

@@ -452,12 +452,7 @@ func (h *ConnectedHandler) validateRoutedBackend(ctx context.Context, tenant str
 func validateRoutedWires(m AccessPointModel, metas []routedBackendMeta, at func(string) string) error {
 	common := append([]string(nil), metas[0].wires...)
 	for j := 1; j < len(metas); j++ {
-		next := make([]string, 0, len(common))
-		for _, w := range common {
-			if slices.Contains(metas[j].wires, w) {
-				next = append(next, w)
-			}
-		}
+		next := intersectWires(common, metas[j].wires)
 		if len(next) == 0 {
 			field := fmt.Sprintf("backends/%d/surface_ref", j)
 			return withField(at(field), fmt.Errorf("model %q backend %d (%s/%s) serves %s, which shares no common client wire protocol with backend 1 (%s/%s) serving %s: every backend of a model must speak the same client wire natively or via a bridge", m.Name, j+1, metas[j].surfaceRef, metas[j].nativeModel, strings.Join(metas[j].wires, ", "), metas[0].surfaceRef, metas[0].nativeModel, strings.Join(metas[0].wires, ", ")))

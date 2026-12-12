@@ -645,6 +645,10 @@ type DeviceReport struct {
 	Reason         string           `json:"reason,omitempty"`
 	LastSeenAt     *time.Time       `json:"last_seen_at,omitempty"`
 	Evidence       []EvidenceStatus `json:"evidence"`
+	// Rollout status recommends one next step for each unverified target.
+	// A deployment may also pin its authorized replacement/removal baseline.
+	NextAction     string `json:"next_action,omitempty"`
+	BaselineDigest string `json:"baseline_digest,omitempty"`
 }
 
 // RingReport is one ring's counts and gate within a rollout.

@@ -89,7 +89,7 @@ export const reasonText = (code: string | undefined) => (code ? REASON_TEXT[code
 export function ReasonCell({ code }: { code: string | undefined }) {
   if (!code) return <span className="text-muted">none</span>
   const text = reasonText(code)
-  return <span className="inline-flex flex-col gap-0.5"><Code nowrap>{code}</Code>{text && <span className="text-xs text-muted">{text}</span>}</span>
+  return <span className="inline-flex flex-col gap-0.5"><Code>{code}</Code>{text && <span className="text-xs text-muted">{text}</span>}</span>
 }
 
 const CONTENT_POLICY_REASON: Record<string, string> = {

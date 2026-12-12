@@ -226,6 +226,7 @@ func TestSQLiteMigrationFilenameMatchesDriver(t *testing.T) {
 		{"escaped URI path", sqliteTestFileURI(filepath.Join(root, "data +#%.db")).String()},
 		{"URI localhost", localURI.String()},
 		{"URI fragment before query", "file:fragment.db#ignored?mode=memory"},
+		{"caller transaction mode", "explicit.db?_txlock=deferred"},
 		{"memory", ":memory:"},
 		{"memory query", ":memory:?_pragma=foreign_keys(1)"},
 		{"memory URI", "file::memory:?cache=shared"},
@@ -251,7 +252,7 @@ func assertSQLiteMigrationFilename(t *testing.T, dsn string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	db, err := sql.Open("sqlite", dsn)
+	db, err := sql.Open("sqlite", sqliteRuntimeDSN(dsn))
 	if err != nil {
 		t.Fatal(err)
 	}

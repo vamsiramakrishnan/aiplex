@@ -36,6 +36,9 @@ async function main() {
   const ap = await client.getAccessPoint("local");
   console.log(`access point ${ap.id} (revision ${ap.revision}), callers: ${ap.spec.callerKinds.join(", ")}`);
 
+  const preview = await client.simulateAccessPoint("local", { model: "mock-gpt-ha" });
+  check(preview.outcome === "eligible" && preview.candidates.length === 2, "Check the two mock-gpt-ha backends");
+
   const page = await client.listUsageRecords({ accessPointId: "local" }, { limit: 5 });
   console.log(`usage records on local: ${page.records.length} shown`);
   for (const record of page.records) {

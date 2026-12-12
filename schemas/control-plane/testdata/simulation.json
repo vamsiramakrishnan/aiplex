@@ -1,0 +1,37 @@
+{
+  "access_point_id": "local",
+  "model": "mock-gpt-ha",
+  "strategy": "priority",
+  "outcome": "eligible",
+  "candidates": [
+    {
+      "surface_ref": "local-models",
+      "native_model": "mock-gpt",
+      "operation": "chat.completions",
+      "reason": "priority",
+      "breaker": "closed",
+      "decision": "eligible",
+      "explanation": "Enforced access checks passed.",
+      "budget_known": true,
+      "budget_ids": ["dev-team-daily"],
+      "price_known": true,
+      "price_amount": "0.000000000000000001",
+      "price_currency": "USD"
+    },
+    {
+      "surface_ref": "local-models-b",
+      "native_model": "mock-gpt",
+      "operation": "chat.completions",
+      "reason": "priority",
+      "breaker": "closed",
+      "decision": "blocked",
+      "explanation": "The access policy denies this operation.",
+      "policy_id": "preview",
+      "rule_id": "deny-secondary",
+      "budget_known": false,
+      "budget_ids": [],
+      "price_known": false
+    }
+  ],
+  "notes": ["Dispatch still checks available quota."]
+}

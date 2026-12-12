@@ -14,6 +14,7 @@ import AccessPointForm from '../components/AccessPointForm'
 import AccessPointUsagePanel from '../components/AccessPointUsagePanel'
 import EndpointList from '../components/EndpointList'
 import QuotaPlanPanel from '../components/QuotaPlanPanel'
+import ModelSimulation from '../components/ModelSimulation'
 import AccessPointRoutingPanel from '../components/AccessPointRoutingPanel'
 import { useAccess, ADMIN_REASON } from '../hooks/useAccess'
 import { ForbiddenNotice } from '../components/Forbidden'
@@ -371,6 +372,10 @@ function OperatorDetail() {
           resource={`access point ${spec.id}`}
         />
       )}
+
+      {!!spec.models?.length && (access.isAdmin
+        ? <ModelSimulation revision={r.revision} id={spec.id} models={spec.models} />
+        : <Button disabledReason={ADMIN_REASON}>Simulate request</Button>)}
 
       <Section title="Who may call" description={<>Caller kinds: <strong>{spec.caller_kinds.join(', ') || 'none'}</strong>. Principals, groups and agents form one identity constraint; client registrations are a separate constraint that is AND-ed with it.</>}>
         {legacyAgentSelectors(spec).length > 0 && (

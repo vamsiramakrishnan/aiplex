@@ -72,7 +72,7 @@ beforeEach(() => {
   vi.mocked(api.listRollouts).mockResolvedValue([rollout()])
   vi.mocked(api.rolloutStatus).mockResolvedValue(report())
   vi.mocked(api.listRings).mockResolvedValue([{ id: 'canary', revision: 1, spec: { id: 'canary', gate } }, { id: 'early', revision: 2, spec: { id: 'early', display_name: 'Early adopters', gate: { min_verified_percent: 90, min_verified_devices: 3, max_failed_devices: 2 } } }])
-  vi.mocked(api.listDevices).mockResolvedValue([])
+  vi.mocked(api.listDevices).mockResolvedValue({ records: [], next_cursor: undefined })
 })
 
 describe('Fleet rollouts', () => {
@@ -268,6 +268,7 @@ describe('Fleet rollouts', () => {
 
   it('shows evidence badges with reasons, and who established each kind', async () => {
     await openRollout()
+    fireEvent.click(screen.getByRole('tab', { name: /All devices/ }))
     const table = screen.getByRole('table', { name: /Devices of rollout/ })
     const row = within(table).getByRole('button', { name: /Show evidence of dev-aaaa/ }).closest('tr')!
     expect(within(row).getByText('reason WRONG_ACCESS_POINT')).toBeInTheDocument()
@@ -320,12 +321,147 @@ describe('Fleet rollouts', () => {
   })
 })
 
+describe('Fleet device drift', () => {
+  const upgrade = (over: Partial<api.DeviceReport> = {}) => device({
+    next_action: 'deploy_bundle', baseline_digest: 'b'.repeat(64),
+    evidence: [ev({ kind: 'files', state: 'pending', reason: 'DIGEST_PENDING', digest: over.baseline_digest ?? 'b'.repeat(64) })], ...over,
+  })
+
+  it('checks ring totals, target membership and distinct device IDs before displaying a snapshot', async () => {
+    const { rolloutStatus } = await vi.importActual<typeof import('../api/fleet')>('../api/fleet')
+    const d = upgrade({ device_id: 'dev-' + 'f'.repeat(24) })
+    const ok = report({ stage: 0, rings: [{ ring: 'canary', targeted: true, gate, counts: counts({ devices: 1, verified: 0 }) }], devices: [d] })
+    vi.mocked(client.authenticatedRequest).mockResolvedValueOnce(ok)
+    await expect(rolloutStatus(ok.rollout_id)).resolves.toEqual(ok)
+    for (const bad of [
+      { ...ok, truncated: undefined }, { ...ok, revision: 0 }, { ...ok, rollout_id: 'other' },
+      { ...ok, devices: [] }, { ...ok, devices: [{ ...d, targeted: false }] },
+      { ...ok, rings: [{ ...ok.rings[0], counts: counts({ devices: 2, verified: 0 }) }], devices: [d, d] },
+      { ...ok, rings: [{ ...ok.rings[0], counts: { devices: '1', verified: 0 } }] },
+      { ...ok, devices: [{ ...d, state: 'verified' }] }, { ...ok, devices: [{ ...d, device_id: 'bad' }] },
+    ]) {
+      vi.mocked(client.authenticatedRequest).mockResolvedValueOnce(bad)
+      await expect(rolloutStatus(ok.rollout_id)).rejects.toThrow(/rollout/i)
+    }
+  })
+
+  it('paginates 5,000 devices and combines target, ring, OS, reason and action filters', async () => {
+    const devices = Array.from({ length: 4997 }, (_, i) => upgrade({ device_id: 'dev-' + i }))
+    devices.push(device({ device_id: 'dev-later', targeted: false, ring: 'broad' }),
+      device({ device_id: 'dev-ok', state: 'verified' }),
+      device({ device_id: 'dev-target', ring: 'early', os: 'linux', state: 'offline', reason: 'OFFLINE', next_action: 'reconnect' }))
+    vi.mocked(api.rolloutStatus).mockResolvedValue(report({ devices }))
+    await openRollout()
+    expect(screen.getByRole('tab', { name: 'Needs attention (4998)' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('tab', { name: 'All devices (5000)' })).toBeInTheDocument()
+    expect(screen.getAllByRole('button', { name: /Show evidence of/ })).toHaveLength(25)
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+    expect(screen.getByText('Page 2')).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('Ring'), { target: { value: 'early' } })
+    fireEvent.change(screen.getByLabelText('Operating system'), { target: { value: 'linux' } })
+    fireEvent.change(screen.getByLabelText('Next step'), { target: { value: 'reconnect' } })
+    fireEvent.change(screen.getByLabelText('Device ID or reason'), { target: { value: 'OffLine' } })
+    expect(screen.getByText('1 matching device')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Show evidence of dev-target' })).toBeInTheDocument()
+    expect(screen.queryByText('Page 2')).toBeNull()
+    fireEvent.change(screen.getByLabelText('Device ID or reason'), { target: { value: 'none' } })
+    expect(screen.getByText('No devices match these filters.')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }))
+    expect(screen.getByText('Page 1')).toBeInTheDocument()
+  })
+
+  it('reverses digest pins for a rollback and only offers a read-only preview', async () => {
+    vi.mocked(api.listRollouts).mockResolvedValue([rollout({ status: { state: 'rolling_back', stage: 1, decisions: [] } })])
+    vi.mocked(api.rolloutStatus).mockResolvedValue(report({
+      state: 'rolling_back', devices: [upgrade({ baseline_digest: 'a'.repeat(64), expected_digest: 'b'.repeat(64) })],
+    }))
+    await openRollout()
+    fireEvent.click(screen.getByRole('button', { name: 'Show evidence of dev-aaaa' }))
+    expect(screen.getByText('aiplex mdm plan --bundle transition.json --expect-digest ' + 'b'.repeat(64) + ' --expect-previous-digest ' + 'a'.repeat(64))).toBeInTheDocument()
+    expect(screen.queryByText(/mdm apply/)).toBeNull()
+  })
+
+  it.each(['inference', 'content_policy'] as const)('previews an upgrade before refreshing stale %s evidence', async kind => {
+    const d = upgrade({ state: 'stale', reason: 'STALE' })
+    d.evidence.push(ev({ kind, state: 'stale' }), ev({ kind: 'network', state: 'stale', required: false }))
+    vi.mocked(api.rolloutStatus).mockResolvedValue(report({ devices: [d] }))
+    await openRollout()
+    fireEvent.click(screen.getByRole('button', { name: 'Show evidence of dev-aaaa' }))
+    expect(screen.getByText('aiplex mdm plan --bundle transition.json --expect-digest ' + 'a'.repeat(64) + ' --expect-previous-digest ' + 'b'.repeat(64))).toBeInTheDocument()
+  })
+
+  const staleExchange = ev({ kind: 'inference', state: 'stale' })
+  const staleWith = (e: api.EvidenceStatus) => ({ state: 'stale', evidence: [...upgrade().evidence, staleExchange, e] })
+  it.each([
+    ['truncated', { truncated: true }, {}],
+    ['paused', { state: 'paused' }, {}],
+    ['missing approval', { rings: [{ ring: 'canary', targeted: true, counts: counts() }] }, {}],
+    ['mismatched target', {}, { expected_digest: 'c'.repeat(64) }],
+    ['missing baseline', {}, { baseline_digest: undefined }],
+    ['stale target', {}, { state: 'stale' }],
+    ['unrecognized required status', {}, staleWith(ev({ kind: 'network', state: 'new-state' }))],
+    ['pending despite stale exchange', {}, { evidence: [...upgrade().evidence, staleExchange] }],
+    ['pending despite stale sign-in', {}, { evidence: [...upgrade().evidence, ev({ kind: 'sign_in', state: 'stale' })] }],
+    ['pending despite failed network', {}, { evidence: [...upgrade().evidence, ev({ kind: 'network', state: 'failed' })] }],
+    ['only optional stale exchanges', {}, { state: 'stale', evidence: [...upgrade().evidence, { ...staleExchange, required: false }] }],
+    ['stale file receipt', {}, { state: 'stale', evidence: [{ ...upgrade().evidence[0], state: 'stale' }, staleExchange] }],
+    ['stale sign-in', {}, staleWith(ev({ kind: 'sign_in', state: 'stale' }))],
+    ['stale network', {}, staleWith(ev({ kind: 'network', state: 'stale' }))],
+    ['failed policy check', {}, staleWith(ev({ kind: 'content_policy', state: 'failed' }))],
+    ['conflicting evidence', {}, staleWith(ev({ kind: 'network', state: 'conflict' }))],
+    ['offline evidence', {}, staleWith(ev({ kind: 'network', state: 'offline' }))],
+    ['unknown OS', {}, { os: 'unsupported' }],
+    ['mismatched stage', { stage: 0 }, {}],
+    ['missing files', {}, { evidence: [] }],
+    ['unexpected reported digest', {}, { evidence: [ev({ kind: 'files', reason: 'DIGEST_PENDING', state: 'pending', digest: 'f'.repeat(64) })] }],
+    ['older API', {}, { next_action: undefined }],
+    ['unknown action', {}, { next_action: 'constructor' }],
+  ] as const)('withholds the plan for %s', async (_, change, over) => {
+    vi.mocked(api.rolloutStatus).mockResolvedValue(report({ ...change, devices: [upgrade(over)] }))
+    await openRollout()
+    fireEvent.click(screen.getByRole('button', { name: 'Show evidence of dev-aaaa' }))
+    expect(screen.queryByText(/aiplex mdm plan/)).toBeNull()
+    expect(screen.queryByText('Preview bundle')).toBeNull()
+    expect(screen.getByRole('table', { name: 'Evidence from device dev-aaaa' })).toBeInTheDocument()
+  })
+
+  it('never labels an incomplete report clean, even when every visible device is verified', async () => {
+    vi.mocked(api.rolloutStatus).mockResolvedValue(report({ truncated: true, devices: [device({ state: 'verified' })] }))
+    await openRollout()
+    expect(screen.getByText(/Fleet coverage is unknown/)).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'Visible devices (1)' })).toBeInTheDocument()
+    expect(screen.queryByText(/Every targeted device/)).toBeNull()
+  })
+
+  it('hides previously loaded remediation if a refresh fails', async () => {
+    vi.mocked(api.rolloutStatus).mockResolvedValueOnce(report({ devices: [upgrade()] })).mockRejectedValue(new Error('evidence unavailable'))
+    await openRollout()
+    fireEvent.click(screen.getByRole('button', { name: 'Show evidence of dev-aaaa' }))
+    expect(screen.getByText(/aiplex mdm plan/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Reload' }))
+    await screen.findByText(/evidence unavailable/)
+    expect(screen.queryByText(/aiplex mdm plan/)).toBeNull()
+  })
+
+  it('prevents a confirmation opened on an older revision from acting on a newer one', async () => {
+    await openRollout()
+    fireEvent.click(screen.getByRole('button', { name: 'Pause' }))
+    fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'hold' } })
+    vi.mocked(api.listRollouts).mockResolvedValue([rollout({}, 5)])
+    vi.mocked(api.rolloutStatus).mockResolvedValue(report({ revision: 5 }))
+    fireEvent.click(screen.getByRole('button', { name: 'Reload' }))
+    await screen.findByText(/This record changed since/)
+    expect(screen.queryByRole('button', { name: 'Confirm pause' })).toBeNull()
+    expect(api.decide).not.toHaveBeenCalled()
+  })
+})
+
 describe('Fleet rollouts, merge conditions', () => {
   const preparing = () => rollout({ status: { state: 'preparing', stage: 0, decisions: [{ ...decision('create', 'preparing'), from_state: undefined, from_stage: 0, to_stage: 0, from_revision: 0 }] } }, 1)
 
   it('shows a preparing rollout with its explanation, no decision available, and a delete offer', async () => {
     vi.mocked(api.listRollouts).mockResolvedValue([preparing()])
-    vi.mocked(api.rolloutStatus).mockResolvedValue(report({ state: 'preparing', rings: [], devices: [] }))
+    vi.mocked(api.rolloutStatus).mockResolvedValue(report({ revision: 1, state: 'preparing', rings: [], devices: [] }))
     show()
     const row = (await screen.findByRole('button', { name: /Show details of claude-2026-12/ })).closest('tr')!
     expect(within(row).getByText('preparing')).toBeInTheDocument()
@@ -343,6 +479,7 @@ describe('Fleet rollouts, merge conditions', () => {
       { ...decision('create', 'preparing'), from_stage: 0, to_stage: 0, from_revision: 0, reason: 'created' },
       { ...decision('activate', 'active'), from_state: 'preparing', from_stage: 0, to_stage: 0, from_revision: 1, reason: 'claims verified' },
     ] } }, 2)])
+    vi.mocked(api.rolloutStatus).mockResolvedValue(report({ revision: 2, stage: 0 }))
     await openRollout()
     const table = screen.getByRole('table', { name: 'Decision history' })
     expect(within(table).getByText('Activate')).toBeInTheDocument()
@@ -512,7 +649,33 @@ describe('Fleet rings', () => {
 
 describe('Fleet devices', () => {
   const rec: api.FleetRecord<api.Device> = { id: 'dev-aaaa', revision: 7, spec: { id: 'dev-aaaa', principal_id: 'principal-' + '1'.repeat(64), agent: 'agent-1', binding: 'bind-1', enrollment_id: 'e'.repeat(32), ring: 'canary', os: 'macos', enrolled_at: '2026-12-01T09:00:00Z', enrolled_by: 'admin' } }
-  beforeEach(() => { vi.mocked(api.listDevices).mockResolvedValue([rec]) })
+  beforeEach(() => { vi.mocked(api.listDevices).mockResolvedValue({ records: [rec], next_cursor: undefined }) })
+
+  it('requests bounded pages, continues through an empty scan page and returns to the previous cursor', async () => {
+    vi.mocked(api.listDevices).mockResolvedValueOnce({ records: [], next_cursor: 'scan' })
+    show(<FleetDevices />)
+    expect(await screen.findByText(/No devices on this page/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+    expect(await screen.findByRole('button', { name: 'Show details of dev-aaaa' })).toBeInTheDocument()
+    expect(api.listDevices).toHaveBeenCalledWith('scan')
+    fireEvent.click(screen.getByRole('button', { name: 'Previous' }))
+    await waitFor(() => expect(api.listDevices).toHaveBeenLastCalledWith(''))
+  })
+
+  it('fetches the exact device across pages and returns to the inventory', async () => {
+    const id = 'dev-' + 'f'.repeat(24)
+    vi.mocked(api.getDevice).mockResolvedValue({ device: { ...rec, id }, report: device({ device_id: id }) })
+    show(<FleetDevices />)
+    const search = screen.getByRole('searchbox', { name: 'Device ID' })
+    fireEvent.change(search, { target: { value: 'incomplete' } })
+    expect(screen.getByRole('button', { name: 'Find device' })).toBeDisabled()
+    fireEvent.change(search, { target: { value: id } })
+    fireEvent.click(screen.getByRole('button', { name: 'Find device' }))
+    expect(await screen.findByRole('table', { name: 'Evidence from device ' + id })).toBeInTheDocument()
+    expect(api.getDevice).toHaveBeenCalledWith(id)
+    fireEvent.click(screen.getByRole('button', { name: 'Show all devices' }))
+    expect(await screen.findByRole('button', { name: 'Show details of dev-aaaa' })).toBeInTheDocument()
+  })
 
   it('lists devices and opens the evidence with the rollout ID', async () => {
     vi.mocked(api.getDevice).mockResolvedValue({ device: rec, rollout_id: 'claude-2026-12', report: device() })
@@ -579,7 +742,7 @@ describe('Fleet devices', () => {
 
   it('warns when a stored device has no agent, binding or enrollment ID', async () => {
     const bare = { ...rec, spec: { ...rec.spec, agent: undefined, binding: undefined, enrollment_id: undefined } }
-    vi.mocked(api.listDevices).mockResolvedValue([bare])
+    vi.mocked(api.listDevices).mockResolvedValue({ records: [bare], next_cursor: undefined })
     vi.mocked(api.getDevice).mockResolvedValue({ device: bare, report: device() })
     show(<FleetDevices />)
     fireEvent.click(await screen.findByRole('button', { name: /Show details of dev-aaaa/ }))

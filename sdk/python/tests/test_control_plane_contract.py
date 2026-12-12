@@ -391,6 +391,7 @@ def test_every_declared_operation_sends_its_manifest_method_and_path():
             "listLicensedRoster": client.list_licensed_roster,
             "syncLicensedRoster": lambda: client.sync_licensed_roster({"seats": []}),
             "deleteLicensedRoster": lambda: client.delete_licensed_roster(resource_id),
+            "simulateAccessPoint": lambda: client.simulate_access_point(resource_id, "mock-gpt-ha"),
             "explainRequest": lambda: client.explain_request(resource_id),
             "queryUsageRecords": client.list_usage_records,
             "getUsageRecord": lambda: client.get_usage_record(resource_id),

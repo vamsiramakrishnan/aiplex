@@ -107,6 +107,7 @@ func pre(list ...precondition) []precondition { return list }
 var operations = []operation{
 	{ID: "listAccessPoints", Method: "get", Path: "/api/v1/access-points/", Access: "authenticated", Response: "AccessPointList", Go: "ListAccessPoints", Python: "list_access_points", TypeScript: "listAccessPoints", Description: "Operators receive full resource records; other admitted callers receive reduced views. limit or cursor opts into a page envelope; no paging keys retains the legacy array.", Query: []string{"limit", "cursor"}},
 	{ID: "getAccessPoint", Method: "get", Path: "/api/v1/access-points/{id}", Access: "authenticated", Response: "AccessPointDetail", Go: "GetAccessPoint", Python: "get_access_point", TypeScript: "getAccessPoint", ETag: true},
+	{ID: "simulateAccessPoint", Method: "post", Path: "/api/v1/access-points/{id}/simulate", Access: "admin", Request: "SimulationRequest", Response: "Simulation", Go: "SimulateAccessPoint", Python: "simulate_access_point", TypeScript: "simulateAccessPoint", Description: "Check a model with the signed-in administrator's grants and an optional draft access policy. Never calls a provider or reserves quota. A result of eligible does not authorize dispatch."},
 	{ID: "putAccessPoint", Method: "put", Path: "/api/v1/access-points/{id}", Access: "admin", Response: "AccessPointRecord", Request: "AccessPoint", Go: "PutAccessPoint", Python: "put_access_point", TypeScript: "putAccessPoint", Description: "Create at revision 0 or replace the complete saved spec at its current revision. This is not a PATCH; omitted policy fields are removed. Unknown fields are rejected by this server version.", IfMatch: ifMatchCreateOrReplace},
 	{ID: "deleteAccessPoint", Method: "delete", Path: "/api/v1/access-points/{id}", Access: "admin", Go: "DeleteAccessPoint", Python: "delete_access_point", TypeScript: "deleteAccessPoint", IfMatch: ifMatchRequired},
 	{ID: "listBudgets", Method: "get", Path: "/api/v1/budgets/", Access: "operator", Response: "BudgetList", Go: "ListBudgets", Python: "list_budgets", TypeScript: "listBudgets", Query: []string{"limit", "cursor"}},
@@ -153,7 +154,7 @@ var operations = []operation{
 	{ID: "deleteFleetRollout", Method: "delete", Path: "/api/v1/fleet/rollouts/{id}", Access: "admin", Go: "DeleteFleetRollout", IfMatch: ifMatchRequired, Description: "Removes a preparing, completed or rolled back rollout and releases its claims.", Preconditions: pre(refuseRequired, refuseStale, refuseNotFound,
 		precondition{"FLEET_ROLLOUT_ACTIVE", 409, "The rollout is active, paused or rolling back."},
 		refuseStoreDown)},
-	{ID: "getFleetRolloutStatus", Method: "get", Path: "/api/v1/fleet/rollouts/{id}/status", Access: "operator", Response: "FleetRolloutReport", Go: "FleetRolloutStatus", Preconditions: pre(refuseNotFound, refuseStoreDown)},
+	{ID: "getFleetRolloutStatus", Method: "get", Path: "/api/v1/fleet/rollouts/{id}/status", Access: "operator", Response: "FleetRolloutReport", Go: "FleetRolloutStatus", Preconditions: pre(refuseNotFound, refuseStoreDown, precondition{"REVISION_CONFLICT", 409, "The rollout changed during the device scan. Read the report again."})},
 	{ID: "decideFleetRollout", Method: "post", Path: "/api/v1/fleet/rollouts/{id}/decisions", Access: "admin", Response: "FleetDecisionResult", Request: "FleetDecisionRequest", Go: "DecideFleetRollout", IfMatch: ifMatchRequired, ETag: true, Description: "Apply one decision (promote, pause, resume, rollback or complete) to the rollout at its current revision. A promotion needs the gate of the ring it leaves to be met unless override_gate is set with a reason.", Preconditions: pre(refuseRequired, refuseStale, refuseNotFound,
 		precondition{"FLEET_DECISION_INVALID", 400, "The body is not a valid decision; details.field names the field."},
 		precondition{"FLEET_GATE_UNMET", 409, "A ring gate is not met; details.gate is the gate result."},
@@ -273,6 +274,9 @@ func buildSchemas(root string, filters []string) (object, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
+		if name == "Simulation" {
+			constrainSimulation(schema)
+		}
 		schema.Title = name
 		// The schema describes wire shape, not semantic authorization. CEL,
 		// reference resolution, quota requirements and trust remain server checks.
@@ -291,8 +295,28 @@ func buildSchemas(root string, filters []string) (object, error) {
 	return schemas, nil
 }
 
+// The simulator always emits lists. A missing list must not look like a
+// completed evaluation that found no routes or matching budgets.
+func constrainSimulation(s *jsonschema.Schema) {
+	candidates, notes := s.Properties["candidates"], s.Properties["notes"]
+	backend := candidates.Items.Properties
+	for _, list := range []*jsonschema.Schema{candidates, notes, backend["budget_ids"]} {
+		list.Type, list.Types = "array", nil
+	}
+	candidates.MaxItems = jsonschema.Ptr(routing.MaxBackends)
+	notes.MinItems = jsonschema.Ptr(1)
+	verdicts := []any{routing.SimulationEligible, routing.SimulationBlocked, routing.SimulationUncertain}
+	s.Properties["outcome"].Enum, backend["decision"].Enum = verdicts, verdicts
+	s.Properties["strategy"].Enum = []any{routing.StrategyPriority, routing.StrategyWeighted, routing.StrategyLowestCost}
+	backend["price_amount"].Pattern = `^(0|[1-9][0-9]*)(\.[0-9]{1,18})?$`
+	backend["price_currency"].Pattern = "^[A-Z]{3}$"
+	backend["breaker"].Enum = []any{routing.StateClosed, routing.StateOpen, routing.StateHalfOpen, "disabled"}
+}
+
 func buildCoreTypes() map[string]reflect.Type {
 	return map[string]reflect.Type{
+		"SimulationRequest":  reflect.TypeFor[routing.SimulationRequest](),
+		"Simulation":         reflect.TypeFor[routing.Simulation](),
 		"RequestExplanation": reflect.TypeFor[usageledger.Explanation](),
 		"InspectionCoverage": reflect.TypeFor[hooks.CoverageCatalog](),
 		"InspectionPreview":  reflect.TypeFor[hooks.Preview](),

@@ -393,10 +393,7 @@ func PlanGeminiCLI(c *aiplex.AccessPointConnect, o Options) (*Plan, error) {
 	if c.MCPURL == "" && o.Telemetry == "" && genaiBase == "" {
 		return p, nil
 	}
-	path := filepath.Join(o.Home, ".gemini", "settings.json")
-	if o.scope() == "project" {
-		path = filepath.Join(o.Cwd, ".gemini", "settings.json")
-	}
+	path := geminiPath(o)
 	ch, err := editJSON(path, func(root *fragment.Object) error {
 		if genaiBase != "" {
 			if err := fragment.SetGeminiCLIModel(root, model); err != nil {
@@ -458,10 +455,7 @@ func PlanAntigravity(c *aiplex.AccessPointConnect, o Options) (*Plan, error) {
 	if o.TokenHelper || o.Telemetry != "" {
 		return nil, fmt.Errorf("--token-helper and --with-telemetry do not apply to antigravity: only its MCP server list is written; for short-lived WIF tokens on model traffic, run `aiplex auth token-proxy %s --listen %s`", c.AccessPointID, DefaultTokenProxyAddr)
 	}
-	path := filepath.Join(o.Home, ".gemini", "config", "mcp_config.json")
-	if o.scope() == "project" {
-		path = filepath.Join(o.Cwd, ".agents", "mcp_config.json")
-	}
+	path := antigravityPath(o)
 	ch, err := editJSON(path, func(root *fragment.Object) error {
 		servers, err := root.Child("mcpServers")
 		if err != nil {
@@ -556,11 +550,7 @@ func PlanCodex(c *aiplex.AccessPointConnect, o Options) (*Plan, error) {
 	}
 
 	p := &Plan{Client: "codex"}
-	dir := os.Getenv("CODEX_HOME")
-	if dir == "" {
-		dir = filepath.Join(o.Home, ".codex")
-	}
-	path := filepath.Join(dir, "config.toml")
+	path := codexPath(o)
 
 	var (
 		top      string

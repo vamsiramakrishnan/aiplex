@@ -153,9 +153,11 @@ Examples:
   aiplex mdm plan --bundle enrollment.json
 
 Flags:
-      --bundle string     Enrollment JSON from mdm export, or - for stdin
-  -h, --help              help for plan
-      --previous string   Previously approved enrollment JSON for upgrades, removals or rollback
+      --bundle string                   Enrollment JSON from mdm export, or - for stdin
+      --expect-digest string            Require the approved SHA-256 of the desired enrollment before inspecting or changing files
+      --expect-previous-digest string   Pin the previous SHA-256 as well when checking a transition
+  -h, --help                            help for plan
+      --previous string                 Previously approved enrollment JSON for upgrades, removals or rollback
 
 Global Flags:
       --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
@@ -187,9 +189,11 @@ Examples:
   aiplex mdm apply --bundle enrollment.json
 
 Flags:
-      --bundle string     Enrollment JSON from mdm export, or - for stdin
-  -h, --help              help for apply
-      --previous string   Previously approved enrollment JSON for upgrades, removals or rollback
+      --bundle string                   Enrollment JSON from mdm export, or - for stdin
+      --expect-digest string            Require the approved SHA-256 of the desired enrollment before inspecting or changing files
+      --expect-previous-digest string   Pin the previous SHA-256 as well when checking a transition
+  -h, --help                            help for apply
+      --previous string                 Previously approved enrollment JSON for upgrades, removals or rollback
 
 Global Flags:
       --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
@@ -221,9 +225,11 @@ Examples:
   aiplex mdm verify --bundle enrollment.json
 
 Flags:
-      --bundle string     Enrollment JSON from mdm export, or - for stdin
-  -h, --help              help for verify
-      --previous string   Previously approved enrollment JSON for upgrades, removals or rollback
+      --bundle string                   Enrollment JSON from mdm export, or - for stdin
+      --expect-digest string            Require the approved SHA-256 of the desired enrollment before inspecting or changing files
+      --expect-previous-digest string   Pin the previous SHA-256 as well when checking a transition
+  -h, --help                            help for verify
+      --previous string                 Previously approved enrollment JSON for upgrades, removals or rollback
 
 Global Flags:
       --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)

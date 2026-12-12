@@ -85,6 +85,7 @@ var routeRules = func() []api.RouteRule {
 		// Routing state (breakers, recent outcomes) names backends: operators
 		// only. Purging the response cache: admins.
 		tenantRule(get, "/api/v1/access-points/{id}/routing", api.RouteOperator),
+		tenantRule(post, "/api/v1/access-points/{id}/simulate", api.RouteAdmin),
 		tenantRule(post, "/api/v1/access-points/{id}/cache/purge", api.RouteAdmin),
 		// Public IdentityPlex login discovery metadata.
 		tenantRule(get, "/.well-known/aiplex-auth", api.RoutePublic),
