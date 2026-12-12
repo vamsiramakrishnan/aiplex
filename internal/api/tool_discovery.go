@@ -68,6 +68,18 @@ func (h *ConnectedHandler) renewToolHint(ctx context.Context, trusted contracts.
 		return flight.ok
 	}
 
+	tool, listed := discoverToolHint(ctx, trusted, connection, name, opts, current)
+	if !listed {
+		return false
+	}
+	saved := h.mergeAnnotations(ctx, record.TenantID, record, map[string]bool{name: true}, []toolexec.ListedTool{tool}, true, name)
+	flight.ok = saved && tool.ReadOnlyHint != nil && ctx.Err() == nil && current(ctx)
+	return flight.ok
+}
+
+// discoverToolHint distinguishes an unavailable list from a successful
+// response that no longer advertises the tool. Only the latter clears a hint.
+func discoverToolHint(ctx context.Context, trusted contracts.RequestContext, connection toolexec.Connection, name string, opts toolexec.Options, current func(context.Context) bool) (toolexec.ListedTool, bool) {
 	// One bounded page in a separate isolated session. Use the normal list
 	// parser, schema pins, endpoint and credential fences. The synthetic RPC
 	// carries no caller-controlled headers, arguments, cursor or session.
@@ -96,23 +108,20 @@ func (h *ConnectedHandler) renewToolHint(ctx context.Context, trusted contracts.
 	opts.List = &list
 	gateway, err := toolexec.NewGateway(connection, opts)
 	if err != nil {
-		return false
+		return toolexec.ListedTool{}, false
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
 	if err != nil {
-		return false
+		return toolexec.ListedTool{}, false
 	}
 	out := &bufferedResponse{header: http.Header{}}
 	req.Header.Set("Content-Type", "application/json")
 	gateway.ServeHTTP(out, req)
 	if out.status != http.StatusOK || !listed || ctx.Err() != nil || !current(ctx) {
-		return false
+		return toolexec.ListedTool{}, false
 	}
 	if len(found) != 1 {
-		// A missing or ambiguous entry revokes renewal eligibility.
-		found = []toolexec.ListedTool{{Name: name}}
+		return toolexec.ListedTool{Name: name}, true
 	}
-	saved := h.mergeAnnotations(ctx, record.TenantID, record, map[string]bool{name: true}, found, true, name)
-	flight.ok = saved && found[0].ReadOnlyHint != nil && ctx.Err() == nil && current(ctx)
-	return flight.ok
+	return found[0], true
 }
