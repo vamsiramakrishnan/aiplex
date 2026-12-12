@@ -12,6 +12,7 @@ from typing import Any
 from urllib.parse import quote, unquote
 
 from ._codec import _expect_dict, _expect_list, _serialize_wire_value
+from ._sandbox import SandboxLease, SandboxPolicy, SandboxRequest, _sandbox_leases
 from ._models_wave4 import (
     A2AGatewayRPCResponse,
     AccessPointAgentsDiscovery,
@@ -549,6 +550,14 @@ def _apply_tool_connection_change(spec: dict[str, Any], change: ToolConnectionCh
         out["schema_pin"] = _to_wire_payload(change.schema_pin, "change.schema_pin")
 
     return out
+
+
+def _sandbox_policy_body(policy: SandboxPolicy | dict[str, Any], revision: int) -> dict[str, Any]:
+    _validate_non_negative_revision(revision)
+    body = _to_wire_payload(policy, "policy")
+    if body.pop("revision", revision) != revision:
+        raise ValueError("sandbox policy revision differs from the expected revision")
+    return body
 
 
 class _ClientWave4Mixin:
@@ -1367,6 +1376,65 @@ class _ClientWave4Mixin:
         return UsageBackfillResult.from_wire(
             self._request("POST", "/api/v1/usage/backfill", json_body=body)
         )
+
+    # ---- Sandbox allocations ----
+
+    def get_sandbox_policy(self) -> SandboxPolicy:
+        """Get the current tenant's capacity limits and revision."""
+        return SandboxPolicy.from_wire(self._request("GET", "/api/v1/sandboxes/policy"))
+
+    def put_sandbox_policy(
+        self, policy: SandboxPolicy | dict[str, Any], revision: int
+    ) -> SandboxPolicy:
+        """Create at revision zero or replace one exact revision."""
+        body = _sandbox_policy_body(policy, revision)
+        return SandboxPolicy.from_wire(self._request(
+            "PUT", "/api/v1/sandboxes/policy", json_body=body, headers={"If-Match": str(revision)}
+        ))
+
+    def list_sandbox_leases(self) -> list[SandboxLease]:
+        """List outstanding reservations, including uncertain runtime outcomes."""
+        return _sandbox_leases(self._request("GET", "/api/v1/sandboxes/leases"))
+
+    def get_sandbox_lease(self, id: str) -> SandboxLease:
+        """Inspect one reservation and any final usage evidence."""
+        quoted = _quote_segment(id, "id")
+        return SandboxLease.from_wire(self._request("GET", f"/api/v1/sandboxes/leases/{quoted}"))
+
+    def admit_sandbox(self, request: SandboxRequest | dict[str, Any]) -> SandboxLease:
+        """Check the request without reserving capacity."""
+        body = _to_wire_payload(request, "request")
+        return SandboxLease.from_wire(self._request("POST", "/api/v1/sandboxes/admit", json_body=body))
+
+    def reserve_sandbox(self, request: SandboxRequest | dict[str, Any]) -> SandboxLease:
+        """Hold capacity using a stable attempt ID for retries."""
+        body = _to_wire_payload(request, "request")
+        return SandboxLease.from_wire(self._request("POST", "/api/v1/sandboxes/reserve", json_body=body))
+
+    def activate_sandbox(self, request: SandboxRequest | dict[str, Any]) -> SandboxLease:
+        """Bind a runtime ID to a reservation."""
+        body = _to_wire_payload(request, "request")
+        return SandboxLease.from_wire(self._request("POST", "/api/v1/sandboxes/activate", json_body=body))
+
+    def renew_sandbox(self, request: SandboxRequest | dict[str, Any]) -> SandboxLease:
+        """Extend the lease within its lifetime limit."""
+        body = _to_wire_payload(request, "request")
+        return SandboxLease.from_wire(self._request("POST", "/api/v1/sandboxes/renew", json_body=body))
+
+    def cancel_sandbox(self, request: SandboxRequest | dict[str, Any]) -> SandboxLease:
+        """Request cancellation of this lease generation."""
+        body = _to_wire_payload(request, "request")
+        return SandboxLease.from_wire(self._request("POST", "/api/v1/sandboxes/cancel", json_body=body))
+
+    def settle_sandbox(self, request: SandboxRequest | dict[str, Any]) -> SandboxLease:
+        """Report runtime evidence. An unknown outcome keeps the reservation."""
+        body = _to_wire_payload(request, "request")
+        return SandboxLease.from_wire(self._request("POST", "/api/v1/sandboxes/settle", json_body=body))
+
+    def reconcile_sandbox_lease(self, request: SandboxRequest | dict[str, Any]) -> SandboxLease:
+        """Resolve uncertain termination with an administrator receipt."""
+        body = _to_wire_payload(request, "request")
+        return SandboxLease.from_wire(self._request("POST", "/api/v1/sandboxes/reconcile", json_body=body))
 
     # ---- Egress ----
 

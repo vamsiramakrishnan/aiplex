@@ -35,8 +35,9 @@ var shortDescriptions = map[string]string{
 	"identity": "Let people sign in with your corporate identity provider",
 	"iam":      "Map identity-provider groups to roles (admin, deployer, viewer) with role bindings",
 
-	"usage": "See what each request cost: records, totals and model prices",
-	"quota": "Inspect quota policy, balances, loans and admission decisions",
+	"sandboxes": "Check sandbox capacity, set limits and reconcile outstanding leases",
+	"usage":     "See what each request cost: records, totals and model prices",
+	"quota":     "Inspect quota policy, balances, loans and admission decisions",
 
 	"platform":     "Deploy, inspect or destroy the AIPlex platform on Google Cloud",
 	"upgrade":      "Upgrade a deployed AIPlex platform",

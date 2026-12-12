@@ -22,11 +22,11 @@ api:
 3. Download the chart and verify its checksum. Helm waits for the API readiness probe. Use your intended Kubernetes context.
 
 ```bash
-base=https://github.com/vamsiramakrishnan/aiplex/releases/download/v1.0.1
-curl -fsSLO "$base/aiplex-1.0.1.tgz"
+base=https://github.com/vamsiramakrishnan/aiplex/releases/download/v1.1.0
+curl -fsSLO "$base/aiplex-1.1.0.tgz"
 curl -fsSLO "$base/helm-checksums.txt"
 sha256sum -c helm-checksums.txt
-helm upgrade --install aiplex ./aiplex-1.0.1.tgz \
+helm upgrade --install aiplex ./aiplex-1.1.0.tgz \
   --namespace aiplex-system --values team.yaml --wait --atomic
 kubectl -n aiplex-system rollout status deployment/aiplex-api
 kubectl -n aiplex-system port-forward svc/aiplex-api 8080:8080

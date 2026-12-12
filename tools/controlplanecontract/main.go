@@ -29,6 +29,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/modules"
 	"github.com/vamsiramakrishnan/aiplex/pkg/pricecatalog"
 	"github.com/vamsiramakrishnan/aiplex/pkg/routing"
+	"github.com/vamsiramakrishnan/aiplex/pkg/sandboxplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/toolpolicy"
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 )
@@ -105,6 +106,17 @@ var (
 func pre(list ...precondition) []precondition { return list }
 
 var operations = []operation{
+	{ID: "getSandboxPolicy", Method: "get", Path: "/api/v1/sandboxes/policy", Access: "operator", Response: "SandboxPolicy", Go: "GetSandboxPolicy", Python: "get_sandbox_policy", TypeScript: "getSandboxPolicy", ETag: true, Description: "Read the current tenant policy and its revision."},
+	{ID: "putSandboxPolicy", Method: "put", Path: "/api/v1/sandboxes/policy", Access: "admin", Response: "SandboxPolicy", Request: "SandboxPolicy", IfMatch: ifMatchCreateOrReplace, Go: "PutSandboxPolicy", Python: "put_sandbox_policy", TypeScript: "putSandboxPolicy", ETag: true, Description: "Create the tenant policy at revision 0 or replace it with the current revision in If-Match. Existing reservations continue to count."},
+	{ID: "listSandboxLeases", Method: "get", Path: "/api/v1/sandboxes/leases", Access: "operator", Response: "SandboxLeaseList", Go: "ListSandboxLeases", Python: "list_sandbox_leases", TypeScript: "listSandboxLeases", Description: "List outstanding reservations, including expired leases pending teardown. Administrators see all schedulers in the tenant."},
+	{ID: "getSandboxLease", Method: "get", Path: "/api/v1/sandboxes/leases/{id}", Access: "operator", Response: "SandboxLease", Go: "GetSandboxLease", Python: "get_sandbox_lease", TypeScript: "getSandboxLease", Description: "Read a lease including any final receipt. Administrators can inspect any scheduler in the tenant."},
+	{ID: "admitSandbox", Method: "post", Path: "/api/v1/sandboxes/admit", Access: "operator", Response: "SandboxLease", Request: "SandboxRequest", Go: "AdmitSandbox", Python: "admit_sandbox", TypeScript: "admitSandbox", Description: "Preview eligibility for an attempt without holding capacity. Does not authorize a launch."},
+	{ID: "reserveSandbox", Method: "post", Path: "/api/v1/sandboxes/reserve", Access: "operator", Response: "SandboxLease", Request: "SandboxRequest", Go: "ReserveSandbox", Python: "reserve_sandbox", TypeScript: "reserveSandbox", Description: "Hold tenant capacity for a scheduler attempt. Replaying an identical attempt returns its current lease, including a terminal result."},
+	{ID: "activateSandbox", Method: "post", Path: "/api/v1/sandboxes/activate", Access: "operator", Response: "SandboxLease", Request: "SandboxRequest", Go: "ActivateSandbox", Python: "activate_sandbox", TypeScript: "activateSandbox", Description: "Bind the runtime ID to a reserved lease at its current generation."},
+	{ID: "renewSandbox", Method: "post", Path: "/api/v1/sandboxes/renew", Access: "operator", Response: "SandboxLease", Request: "SandboxRequest", Go: "RenewSandbox", Python: "renew_sandbox", TypeScript: "renewSandbox", Description: "Extend an active lease from now, within the total lifetime limit. Use the new generation for subsequent operations."},
+	{ID: "cancelSandbox", Method: "post", Path: "/api/v1/sandboxes/cancel", Access: "operator", Response: "SandboxLease", Request: "SandboxRequest", Go: "CancelSandbox", Python: "cancel_sandbox", TypeScript: "cancelSandbox", Description: "Request cancellation of this lease and its descendants. Each lease retains capacity until teardown is confirmed."},
+	{ID: "settleSandbox", Method: "post", Path: "/api/v1/sandboxes/settle", Access: "operator", Response: "SandboxLease", Request: "SandboxRequest", Go: "SettleSandbox", Python: "settle_sandbox", TypeScript: "settleSandbox", Description: "Record a scheduler receipt for this generation. An unknown outcome retains capacity until administrator reconciliation."},
+	{ID: "reconcileSandboxLease", Method: "post", Path: "/api/v1/sandboxes/reconcile", Access: "admin", Response: "SandboxLease", Request: "SandboxRequest", Go: "ReconcileSandboxLease", Python: "reconcile_sandbox_lease", TypeScript: "reconcileSandboxLease", Description: "Record administrator evidence of teardown for a tenant lease. A settled receipt cannot be replaced."},
 	{ID: "listAccessPoints", Method: "get", Path: "/api/v1/access-points/", Access: "authenticated", Response: "AccessPointList", Go: "ListAccessPoints", Python: "list_access_points", TypeScript: "listAccessPoints", Description: "Operators receive full resource records; other admitted callers receive reduced views. limit or cursor opts into a page envelope; no paging keys retains the legacy array.", Query: []string{"limit", "cursor"}},
 	{ID: "getAccessPoint", Method: "get", Path: "/api/v1/access-points/{id}", Access: "authenticated", Response: "AccessPointDetail", Go: "GetAccessPoint", Python: "get_access_point", TypeScript: "getAccessPoint", ETag: true},
 	{ID: "simulateAccessPoint", Method: "post", Path: "/api/v1/access-points/{id}/simulate", Access: "admin", Request: "SimulationRequest", Response: "Simulation", Go: "SimulateAccessPoint", Python: "simulate_access_point", TypeScript: "simulateAccessPoint", Description: "Check a model with the signed-in administrator's grants and an optional draft access policy. Never calls a provider or reserves quota. A result of eligible does not authorize dispatch."},
@@ -315,6 +327,10 @@ func constrainSimulation(s *jsonschema.Schema) {
 
 func buildCoreTypes() map[string]reflect.Type {
 	return map[string]reflect.Type{
+		"SandboxLease":       reflect.TypeFor[sandboxplex.Lease](),
+		"SandboxLeaseList":   reflect.TypeFor[api.SandboxLeaseList](),
+		"SandboxPolicy":      reflect.TypeFor[sandboxplex.Policy](),
+		"SandboxRequest":     reflect.TypeFor[sandboxplex.Request](),
 		"SimulationRequest":  reflect.TypeFor[routing.SimulationRequest](),
 		"Simulation":         reflect.TypeFor[routing.Simulation](),
 		"RequestExplanation": reflect.TypeFor[usageledger.Explanation](),

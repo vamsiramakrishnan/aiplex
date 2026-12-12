@@ -42,6 +42,7 @@ description: Every aiplex command, generated from the CLI's own help output.
 | [`aiplex requests`](./requests.md) | Inspect managed request evidence |
 | [`aiplex quota`](./quota.md) | Inspect quota policy, balances, loans and admission decisions |
 | [`aiplex budgets`](./budgets.md) | Budgets: team and project limits above per-caller quota |
+| [`aiplex sandboxes`](./sandboxes.md) | Check sandbox capacity, set limits and reconcile outstanding leases |
 | [`aiplex hooks`](./hooks.md) | Request hooks — inspect, mask or refuse prompts, responses and tool calls |
 | [`aiplex me`](./me.md) | Inspect your personal budgets, usage and top-up requests |
 | [`aiplex top-ups`](./top-ups.md) | Review and decide self-service budget top-up requests |
@@ -150,6 +151,7 @@ Usage and quota:
   requests      Inspect managed request evidence
   quota         Inspect quota policy, balances, loans and admission decisions
   budgets       Budgets: team and project limits above per-caller quota
+  sandboxes     Check sandbox capacity, set limits and reconcile outstanding leases
   hooks         Request hooks — inspect, mask or refuse prompts, responses and tool calls
   me            Inspect your personal budgets, usage and top-up requests
   top-ups       Review and decide self-service budget top-up requests

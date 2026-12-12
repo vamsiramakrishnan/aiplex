@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from ._sandbox import SandboxLease, SandboxPolicy, SandboxReceipt, SandboxRequest
 from ._simulation import Simulation, SimulationCandidate
 from .client import (
     AsyncClient,
@@ -689,6 +690,10 @@ __all__ = [
     "MemoryNamespace",
     "MemorySearchResult",
     "PutMemoryEntryRequest",
+    "SandboxLease",
+    "SandboxPolicy",
+    "SandboxReceipt",
+    "SandboxRequest",
     "SandboxPosture",
     "SearchMemoryRequest",
     "UpdateMemoryNamespaceRequest",

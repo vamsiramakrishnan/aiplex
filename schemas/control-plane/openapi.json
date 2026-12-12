@@ -26021,6 +26021,488 @@
         ],
         "additionalProperties": false
       },
+      "SandboxLease": {
+        "type": "object",
+        "properties": {
+          "attempt_id": {
+            "type": "string"
+          },
+          "parent_id": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "image_digest": {
+            "type": "string"
+          },
+          "egress_digest": {
+            "type": "string"
+          },
+          "cpu_millis": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "memory_mib": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "lifetime_seconds": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "id": {
+            "type": "string"
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 0,
+            "format": "uint64"
+          },
+          "runtime_id": {
+            "type": "string"
+          },
+          "receipt": {
+            "type": [
+              "null",
+              "object"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "runtime_id": {
+                "type": "string"
+              },
+              "outcome": {
+                "type": "string"
+              },
+              "cpu_millis_seconds": {
+                "type": [
+                  "null",
+                  "integer"
+                ],
+                "format": "int64"
+              },
+              "storage_bytes_seconds": {
+                "type": [
+                  "null",
+                  "integer"
+                ],
+                "format": "int64"
+              }
+            },
+            "required": [
+              "id",
+              "outcome"
+            ],
+            "additionalProperties": false
+          },
+          "actor": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "policy_revision": {
+            "type": "integer",
+            "minimum": 0,
+            "format": "uint64"
+          },
+          "reserved_at": {
+            "type": "string"
+          },
+          "expires_at": {
+            "type": "string"
+          },
+          "activated_at": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "settled_at": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "wall_seconds": {
+            "type": [
+              "null",
+              "integer"
+            ],
+            "format": "int64"
+          },
+          "unknown_receipt": {
+            "type": [
+              "null",
+              "object"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "runtime_id": {
+                "type": "string"
+              },
+              "outcome": {
+                "type": "string"
+              },
+              "cpu_millis_seconds": {
+                "type": [
+                  "null",
+                  "integer"
+                ],
+                "format": "int64"
+              },
+              "storage_bytes_seconds": {
+                "type": [
+                  "null",
+                  "integer"
+                ],
+                "format": "int64"
+              }
+            },
+            "required": [
+              "id",
+              "outcome"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "title": "SandboxLease",
+        "required": [
+          "actor",
+          "state",
+          "policy_revision",
+          "reserved_at",
+          "expires_at"
+        ],
+        "additionalProperties": false
+      },
+      "SandboxLeaseList": {
+        "type": "object",
+        "properties": {
+          "leases": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "attempt_id": {
+                  "type": "string"
+                },
+                "parent_id": {
+                  "type": "string"
+                },
+                "provider": {
+                  "type": "string"
+                },
+                "image_digest": {
+                  "type": "string"
+                },
+                "egress_digest": {
+                  "type": "string"
+                },
+                "cpu_millis": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "memory_mib": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "lifetime_seconds": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "generation": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "format": "uint64"
+                },
+                "runtime_id": {
+                  "type": "string"
+                },
+                "receipt": {
+                  "type": [
+                    "null",
+                    "object"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "runtime_id": {
+                      "type": "string"
+                    },
+                    "outcome": {
+                      "type": "string"
+                    },
+                    "cpu_millis_seconds": {
+                      "type": [
+                        "null",
+                        "integer"
+                      ],
+                      "format": "int64"
+                    },
+                    "storage_bytes_seconds": {
+                      "type": [
+                        "null",
+                        "integer"
+                      ],
+                      "format": "int64"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "outcome"
+                  ],
+                  "additionalProperties": false
+                },
+                "actor": {
+                  "type": "string"
+                },
+                "state": {
+                  "type": "string"
+                },
+                "policy_revision": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "format": "uint64"
+                },
+                "reserved_at": {
+                  "type": "string"
+                },
+                "expires_at": {
+                  "type": "string"
+                },
+                "activated_at": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "settled_at": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "wall_seconds": {
+                  "type": [
+                    "null",
+                    "integer"
+                  ],
+                  "format": "int64"
+                },
+                "unknown_receipt": {
+                  "type": [
+                    "null",
+                    "object"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "runtime_id": {
+                      "type": "string"
+                    },
+                    "outcome": {
+                      "type": "string"
+                    },
+                    "cpu_millis_seconds": {
+                      "type": [
+                        "null",
+                        "integer"
+                      ],
+                      "format": "int64"
+                    },
+                    "storage_bytes_seconds": {
+                      "type": [
+                        "null",
+                        "integer"
+                      ],
+                      "format": "int64"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "outcome"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "actor",
+                "state",
+                "policy_revision",
+                "reserved_at",
+                "expires_at"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "title": "SandboxLeaseList",
+        "required": [
+          "leases"
+        ],
+        "additionalProperties": false
+      },
+      "SandboxPolicy": {
+        "type": "object",
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "minimum": 0,
+            "format": "uint64"
+          },
+          "max_concurrent": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "max_per_actor": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "max_cpu_millis": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "max_memory_mib": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "max_lifetime_seconds": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "providers": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "image_digests": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "egress_digests": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "title": "SandboxPolicy",
+        "required": [
+          "max_concurrent",
+          "max_cpu_millis",
+          "max_memory_mib",
+          "max_lifetime_seconds",
+          "providers"
+        ],
+        "additionalProperties": false
+      },
+      "SandboxRequest": {
+        "type": "object",
+        "properties": {
+          "attempt_id": {
+            "type": "string"
+          },
+          "parent_id": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "image_digest": {
+            "type": "string"
+          },
+          "egress_digest": {
+            "type": "string"
+          },
+          "cpu_millis": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "memory_mib": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "lifetime_seconds": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "id": {
+            "type": "string"
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 0,
+            "format": "uint64"
+          },
+          "runtime_id": {
+            "type": "string"
+          },
+          "receipt": {
+            "type": [
+              "null",
+              "object"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "runtime_id": {
+                "type": "string"
+              },
+              "outcome": {
+                "type": "string"
+              },
+              "cpu_millis_seconds": {
+                "type": [
+                  "null",
+                  "integer"
+                ],
+                "format": "int64"
+              },
+              "storage_bytes_seconds": {
+                "type": [
+                  "null",
+                  "integer"
+                ],
+                "format": "int64"
+              }
+            },
+            "required": [
+              "id",
+              "outcome"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "title": "SandboxRequest",
+        "additionalProperties": false
+      },
       "SearchMemoryRequest": {
         "type": "object",
         "properties": {
@@ -43754,6 +44236,518 @@
           "typescript": "signalRun"
         },
         "x-aiplex-tenant-scoped": false
+      }
+    },
+    "/api/v1/sandboxes/activate": {
+      "post": {
+        "description": "Bind the runtime ID to a reserved lease at its current generation.",
+        "operationId": "activateSandbox",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SandboxRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SandboxLease"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "operator",
+        "x-aiplex-clients": {
+          "go": "ActivateSandbox",
+          "python": "activate_sandbox",
+          "typescript": "activateSandbox"
+        },
+        "x-aiplex-tenant-scoped": true
+      }
+    },
+    "/api/v1/sandboxes/admit": {
+      "post": {
+        "description": "Preview eligibility for an attempt without holding capacity. Does not authorize a launch.",
+        "operationId": "admitSandbox",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SandboxRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SandboxLease"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "operator",
+        "x-aiplex-clients": {
+          "go": "AdmitSandbox",
+          "python": "admit_sandbox",
+          "typescript": "admitSandbox"
+        },
+        "x-aiplex-tenant-scoped": true
+      }
+    },
+    "/api/v1/sandboxes/cancel": {
+      "post": {
+        "description": "Request cancellation of this lease and its descendants. Each lease retains capacity until teardown is confirmed.",
+        "operationId": "cancelSandbox",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SandboxRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SandboxLease"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "operator",
+        "x-aiplex-clients": {
+          "go": "CancelSandbox",
+          "python": "cancel_sandbox",
+          "typescript": "cancelSandbox"
+        },
+        "x-aiplex-tenant-scoped": true
+      }
+    },
+    "/api/v1/sandboxes/leases": {
+      "get": {
+        "description": "List outstanding reservations, including expired leases pending teardown. Administrators see all schedulers in the tenant.",
+        "operationId": "listSandboxLeases",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SandboxLeaseList"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "operator",
+        "x-aiplex-clients": {
+          "go": "ListSandboxLeases",
+          "python": "list_sandbox_leases",
+          "typescript": "listSandboxLeases"
+        },
+        "x-aiplex-tenant-scoped": true
+      }
+    },
+    "/api/v1/sandboxes/leases/{id}": {
+      "get": {
+        "description": "Read a lease including any final receipt. Administrators can inspect any scheduler in the tenant.",
+        "operationId": "getSandboxLease",
+        "parameters": [
+          {
+            "description": "One resource path segment; encode once, refuse traversal and nested path separators.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SandboxLease"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "operator",
+        "x-aiplex-clients": {
+          "go": "GetSandboxLease",
+          "python": "get_sandbox_lease",
+          "typescript": "getSandboxLease"
+        },
+        "x-aiplex-tenant-scoped": true
+      }
+    },
+    "/api/v1/sandboxes/policy": {
+      "get": {
+        "description": "Read the current tenant policy and its revision.",
+        "operationId": "getSandboxPolicy",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SandboxPolicy"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "ETag": {
+                "description": "Quoted resource revision.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "operator",
+        "x-aiplex-clients": {
+          "go": "GetSandboxPolicy",
+          "python": "get_sandbox_policy",
+          "typescript": "getSandboxPolicy"
+        },
+        "x-aiplex-tenant-scoped": true
+      },
+      "put": {
+        "description": "Create the tenant policy at revision 0 or replace it with the current revision in If-Match. Existing reservations continue to count.",
+        "operationId": "putSandboxPolicy",
+        "parameters": [
+          {
+            "description": "Exact uint64 revision (optionally quoted). PUT 0 creates; replacement and DELETE require the current revision. DELETE must be positive; stale values return 409.",
+            "in": "header",
+            "name": "If-Match",
+            "required": false,
+            "schema": {
+              "pattern": "^(?:[0-9]+|\"[0-9]+\")$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SandboxPolicy"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SandboxPolicy"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "ETag": {
+                "description": "Quoted resource revision.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "admin",
+        "x-aiplex-clients": {
+          "go": "PutSandboxPolicy",
+          "python": "put_sandbox_policy",
+          "typescript": "putSandboxPolicy"
+        },
+        "x-aiplex-tenant-scoped": true
+      }
+    },
+    "/api/v1/sandboxes/reconcile": {
+      "post": {
+        "description": "Record administrator evidence of teardown for a tenant lease. A settled receipt cannot be replaced.",
+        "operationId": "reconcileSandboxLease",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SandboxRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SandboxLease"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "admin",
+        "x-aiplex-clients": {
+          "go": "ReconcileSandboxLease",
+          "python": "reconcile_sandbox_lease",
+          "typescript": "reconcileSandboxLease"
+        },
+        "x-aiplex-tenant-scoped": true
+      }
+    },
+    "/api/v1/sandboxes/renew": {
+      "post": {
+        "description": "Extend an active lease from now, within the total lifetime limit. Use the new generation for subsequent operations.",
+        "operationId": "renewSandbox",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SandboxRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SandboxLease"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "operator",
+        "x-aiplex-clients": {
+          "go": "RenewSandbox",
+          "python": "renew_sandbox",
+          "typescript": "renewSandbox"
+        },
+        "x-aiplex-tenant-scoped": true
+      }
+    },
+    "/api/v1/sandboxes/reserve": {
+      "post": {
+        "description": "Hold tenant capacity for a scheduler attempt. Replaying an identical attempt returns its current lease, including a terminal result.",
+        "operationId": "reserveSandbox",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SandboxRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SandboxLease"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "operator",
+        "x-aiplex-clients": {
+          "go": "ReserveSandbox",
+          "python": "reserve_sandbox",
+          "typescript": "reserveSandbox"
+        },
+        "x-aiplex-tenant-scoped": true
+      }
+    },
+    "/api/v1/sandboxes/settle": {
+      "post": {
+        "description": "Record a scheduler receipt for this generation. An unknown outcome retains capacity until administrator reconciliation.",
+        "operationId": "settleSandbox",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SandboxRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SandboxLease"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "operator",
+        "x-aiplex-clients": {
+          "go": "SettleSandbox",
+          "python": "settle_sandbox",
+          "typescript": "settleSandbox"
+        },
+        "x-aiplex-tenant-scoped": true
       }
     },
     "/api/v1/skills/invocations": {

@@ -4,6 +4,18 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-13
+
+### Compute admission for shared runners
+
+- Use [SandboxPlex](https://github.com/vamsiramakrishnan/aiplex/blob/v1.1.0/docs/sandboxplex.md) to limit simultaneous sandboxes, CPU, memory and lifetime per tenant. Preview a request with `aiplex sandboxes admit` before reserving capacity.
+- Inspect outstanding leases, bind them to a runtime and reconcile interrupted cleanup. Expired and uncertain reservations retain capacity until the scheduler or administrator confirms what happened.
+- Follow the [Branchyard guide](https://github.com/vamsiramakrishnan/aiplex/blob/v1.1.0/docs/branchyard.md) to connect models independently from compute policy.
+
+### Upgrade
+
+Existing model routes need no changes. Deploy the API before enabling managed runners. Configure an explicit tenant policy and keep operator credentials on the scheduler. The API does not start containers or calculate a cloud compute bill.
+
 ## [1.0.1] - 2026-12-13
 
 ### Reliability and verification
