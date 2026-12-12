@@ -185,7 +185,46 @@ func (a *quotaScheduledAdmission) Recheck(ctx context.Context, e *quotaplex.Engi
 	}
 	return nil
 }
-func (a *quotaScheduledAdmission) Admit(ctx context.Context, e *quotaplex.Engine, d quotaplex.Demand) (quotaplex.Decision, error) {
+
+func (entry *configuredSchedule) resolveFlow(d quotaplex.Demand, payer string) (string, error) {
+	flow := ""
+	narrowed := false
+	for _, route := range entry.deployment.Routes {
+		if route.ResourceID == d.Target.ResourceID && route.OperationID == d.Target.Operation && (route.PayerID == "" || route.PayerID == payer) && (route.AccessPointID == "" || route.AccessPointID == d.Target.AccessPointID) {
+			specific := route.AccessPointID != ""
+			if narrowed && !specific {
+				continue
+			}
+			if specific && !narrowed {
+				flow, narrowed = "", true
+			}
+			if flow != "" {
+				return "", fmt.Errorf("scheduler route overlaps for selected payer")
+			}
+			flow = route.FlowID
+		}
+	}
+	if flow == "" {
+		return "", fmt.Errorf("scheduled target has no authorized flow")
+	}
+	return flow, nil
+}
+
+// cancelUnfinished also covers a lost admission acknowledgement. A confirmed
+// cancellation without a grant has no hold. Otherwise only the engine can
+// determine whether it is safe to release the attempt.
+func (s *configuredSchedule) cancelUnfinished(ctx context.Context, e *quotaplex.Engine, d quotaplex.Demand) error {
+	s.mu.Lock()
+	status, cancelErr := s.scheduler.Cancel(ctx, d.AttemptID)
+	s.mu.Unlock()
+	if cancelErr == nil && (status.Decision == nil || !status.Decision.Allowed) {
+		return nil
+	}
+	abortErr := e.Abort(ctx, d.Context.TenantID, d.AttemptID)
+	return errors.Join(cancelErr, abortErr)
+}
+
+func (a *quotaScheduledAdmission) Admit(ctx context.Context, e *quotaplex.Engine, d quotaplex.Demand) (decision quotaplex.Decision, err error) {
 	entry := a.entries[schedulerCoordinate(d.Context.TenantID, d.Target.PoolID)]
 	if entry == nil {
 		return e.Admit(ctx, d)
@@ -197,25 +236,9 @@ func (a *quotaScheduledAdmission) Admit(ctx context.Context, e *quotaplex.Engine
 	if err != nil {
 		return e.Admit(ctx, d)
 	}
-	flow := ""
-	narrowed := false
-	for _, route := range entry.deployment.Routes {
-		if route.ResourceID == d.Target.ResourceID && route.OperationID == d.Target.Operation && (route.PayerID == "" || route.PayerID == plan.PayerID) && (route.AccessPointID == "" || route.AccessPointID == d.Target.AccessPointID) {
-			specific := route.AccessPointID != ""
-			if narrowed && !specific {
-				continue
-			}
-			if specific && !narrowed {
-				flow, narrowed = "", true
-			}
-			if flow != "" {
-				return quotaplex.Decision{}, fmt.Errorf("scheduler route overlaps for selected payer")
-			}
-			flow = route.FlowID
-		}
-	}
-	if flow == "" {
-		return quotaplex.Decision{}, fmt.Errorf("scheduled target has no authorized flow")
+	flow, err := entry.resolveFlow(d, plan.PayerID)
+	if err != nil {
+		return quotaplex.Decision{}, err
 	}
 	deadline := time.Now().Add(entry.deployment.Config.Queue.MaxWait)
 	if stop, ok := ctx.Deadline(); ok && stop.Before(deadline) {
@@ -243,10 +266,9 @@ func (a *quotaScheduledAdmission) Admit(ctx context.Context, e *quotaplex.Engine
 		if !finished {
 			bounded, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer cancel()
-			entry.mu.Lock()
-			_, _ = entry.scheduler.Cancel(bounded, d.AttemptID)
-			entry.mu.Unlock()
-			_ = e.Abort(bounded, d.Context.TenantID, d.AttemptID)
+			if cleanupErr := entry.cancelUnfinished(bounded, e, d); cleanupErr != nil {
+				err = errors.Join(err, fmt.Errorf("scheduled admission cleanup: %w", cleanupErr))
+			}
 		}
 	}()
 	timer := time.NewTicker(entry.deployment.PollInterval)

@@ -66,7 +66,9 @@ func (l *Lease) BeforeDispatch(ctx context.Context) error {
 		} else if info.Claim.Fence != 0 {
 			copy := info.Claim
 			l.claim = &copy
-			_ = l.engine.MarkUnknown(bounded, copy, "dispatch claim acknowledgement unavailable")
+			if markErr := l.engine.MarkUnknown(bounded, copy, "dispatch claim acknowledgement unavailable"); markErr != nil {
+				return statusError(503, "QUOTA_UNKNOWN_UNACKNOWLEDGED", "uncertain execution could not be durably recorded")
+			}
 		}
 		var status *execution.StatusError
 		if errors.As(err, &status) {

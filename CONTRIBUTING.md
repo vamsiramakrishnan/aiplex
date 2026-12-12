@@ -30,10 +30,31 @@ make examples-test              # every example in examples/, against `aiplex de
 
 `make e2e-race` builds the API with the race detector. Some tests (the Firestore emulator lane) skip unless `FIRESTORE_EMULATOR_HOST` is set; see [production qualification](docs/production-qualification.md) to run them.
 
+### Find a regression
+
+| Command | Scope |
+| --- | --- |
+| `make check BASE=HEAD` | Fast local Go feedback on working-tree changes. `BASE=origin/main` includes branch changes. The selector follows production imports and imports used only by tests. Missing files, other inputs, inactive build tags and an empty diff select all ordinary Go packages. Changes under `tests/e2e` also run the tagged suite. CI keeps full coverage. |
+| `make lint BASE=origin/main` | Go vet including E2E, AIPlex checks, golangci-lint v2.15.0 including changed-code complexity and error checks, and Console ESLint. Run `npm --prefix console ci` once first. |
+| `make presubmit` | Lint, ordinary Go packages under the race detector, Console tests, qualification tool tests and the seven mutation checks. |
+| `make mutate` | Build temporary Go overlays. Each unchanged test must pass, then fail at the intended assertion. A build failure, stale edit, timeout or unrelated failure earns no credit. For one case run `python3 tools/qualification/mutate.py --only repeat-settlement`. |
+| `make simulate` and `make replay CASE=42:12` | Run three seeded schedules or replay the first 12 operations of seed 42. Use `CASE=42` for all steps. Two SQLite connections and independent engines check balances against a small accounting model after each operation. The scheduler interleaves clients serially under virtual time. Concurrent writer tests cover actual contention. |
+| `make verify-histories` | Rust and Cargo required. Verify three freshly generated histories per store against Stateright. Checked-in traces stay unchanged. |
+| `make qualify`, `make certify BINARY=...`, `make cross-client BINARY=...` | [Enterprise acceptance](docs/production-qualification.md#enterprise-acceptance) with simulated providers. |
+
+`tools/plexlint/check.sh` reads compiler export data for production files in
+the current Go build. Run it with a package argument to narrow diagnostics.
+`TENANT001` detects direct HTTP inputs in tenant assignments, fields and
+arguments. `QUOTA002` detects discarded quota lifecycle errors. `STORE001`
+covers selected durable writes and task ownership. The checks use declared
+Go methods and result types. They do not follow arbitrary values through
+wrappers. Keep the HTTP authorization and fault-injection tests.
+
 ### Console
 
 ```bash
 npm --prefix console ci
+npm --prefix console run lint
 npm --prefix console test
 npm --prefix console run build   # tsc, then vite build into console/built
 ```

@@ -210,10 +210,8 @@ func TestManagedTranscriptionSettlesAudioDuration(t *testing.T) {
 	}
 }
 
-// Message Batches under a batch-usage binding: admitted at create, open until
-// complete results are fetched, settled once from succeeded lines, never on a
-// partial or repeated fetch, recorded once on the ledger.
-func TestManagedMessageBatchSettlesOnceFromResults(t *testing.T) {
+func openManagedMessageBatch(t *testing.T) (*mediaFixture, string, []byte) {
+	t.Helper()
 	anthropic := modelapi.Provider{ID: modelapi.ProviderAnthropic, AnthropicVersion: "2023-06-01"}
 	m := newMediaFixture(t, anthropic, modelapi.ProtocolAnthropicBatches, anthropicRef,
 		[]string{"anthropic.message-batches-create", "anthropic.message-batches-get", "anthropic.message-batches-results"},
@@ -244,6 +242,14 @@ func TestManagedMessageBatchSettlesOnceFromResults(t *testing.T) {
 	}
 	full, _ := os.ReadFile("../../pkg/modelapi/testdata/usage-formats/anthropic/batch-results.jsonl")
 	full = bytes.ReplaceAll(full, []byte("claude-opus-5-5"), []byte("model-v1"))
+	return m, batchAttempt, full
+}
+
+// Message Batches under a batch-usage binding: admitted at create, open until
+// complete results are fetched, settled once from succeeded lines, never on a
+// partial or repeated fetch, recorded once on the ledger.
+func TestManagedMessageBatchSettlesOnceFromResults(t *testing.T) {
+	m, batchAttempt, full := openManagedMessageBatch(t)
 	partial, _ := os.ReadFile("../../pkg/modelapi/testdata/usage-formats/anthropic/batch-results-partial.jsonl")
 	m.route("GET", "/v1/messages/batches/msgbatch_q1/results", mediaRoute{200, "application/binary", partial, false})
 	if w := m.call(t, "GET", "/v1/messages/batches/msgbatch_q1/results", "", "", nil); w.Code != 200 {
@@ -260,7 +266,7 @@ func TestManagedMessageBatchSettlesOnceFromResults(t *testing.T) {
 			t.Fatalf("results fetch %d: %d %s", i, w.Code, w.Body)
 		}
 	}
-	info = quotaHostModelAttempt(t, m.quotaHostModelFixture, batchAttempt)
+	info := quotaHostModelAttempt(t, m.quotaHostModelFixture, batchAttempt)
 	if info.Decision.State != "settled" || info.Actual["batch_items"] != 2 || info.Actual["out"] != 910 || info.Actual["usd"] != 1820 || info.Actual["requests"] != 1 {
 		t.Fatalf("batch settlement: %s %v", info.Decision.State, info.Actual)
 	}
@@ -279,5 +285,88 @@ func TestManagedMessageBatchSettlesOnceFromResults(t *testing.T) {
 	rec := usageRecords[0]
 	if *rec.Usage.OutputTokens != 910 || *rec.Usage.InputTokens != 5590 || rec.Usage.CacheWriteTokens != nil || rec.QuotaAttemptID != batchAttempt || rec.ModelID != "model-v1" || rec.Cost.Basis != usageledger.BasisSettled || rec.Cost.Amount != "1820" || rec.UsageBound != "" {
 		t.Fatalf("batch ledger record: %+v usage=%+v", rec, rec.Usage)
+	}
+}
+
+// Block only the batch settlement worker's claim. Its evidence transaction
+// and the independent quota leases for the results requests can still commit.
+type blockedBatchWorker struct {
+	quotaplex.Store
+	eventID string
+}
+
+type blockedBatchWorkerTx struct {
+	quotaplex.Tx
+	eventID string
+}
+
+func (s blockedBatchWorker) Update(ctx context.Context, tenant string, fn func(quotaplex.Tx) error) error {
+	return s.Store.Update(ctx, tenant, func(tx quotaplex.Tx) error {
+		return fn(blockedBatchWorkerTx{tx, s.eventID})
+	})
+}
+
+func (tx blockedBatchWorkerTx) Put(kind, id string, value any) error {
+	if kind == "terminal-work" && id == tx.eventID {
+		return fmt.Errorf("injected unavailable worker")
+	}
+	return tx.Tx.Put(kind, id, value)
+}
+
+func TestManagedMessageBatchWaitsForConfirmedSettlement(t *testing.T) {
+	m, attempt, full := openManagedMessageBatch(t)
+	const path = "/v1/messages/batches/msgbatch_q1/results"
+	m.route("GET", path, mediaRoute{200, "application/binary", full, false})
+	id, err := quotaDigest([]string{"tenant", attempt, "native-batch", "terminal"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	normal := m.host.tenants["tenant"]
+	blocked, err := quotaplex.NewEngine(normal.policy, blockedBatchWorker{m.store, id}, m.host.clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The asynchronous create recorder also reads the tenant engine. Drain it
+	// before swapping the fixture, just as m.ledger() does before recovery.
+	m.handler.Ledger.Flush()
+	m.host.tenants["tenant"] = quotaTenant{engine: blocked, policy: normal.policy}
+	got := m.call(t, "GET", path, "", "", nil)
+	last := bytes.LastIndexByte(bytes.TrimSpace(full), '\n')
+	if last < 0 || !bytes.Equal(got.Body.Bytes(), full[:last+1]) {
+		t.Fatalf("pending settlement must withhold only the final line, got %d of %d bytes", got.Body.Len(), len(full))
+	}
+	ctx := context.Background()
+	ack, err := normal.engine.GetUsageAcknowledgement(ctx, "tenant", id)
+	if err != nil || ack.Status != quotaplex.UsagePending {
+		t.Fatalf("durable evidence was lost: %+v %v", ack, err)
+	}
+	for _, rec := range m.ledger() {
+		if rec.Usage != nil {
+			t.Fatalf("unsettled batch recorded usage: %+v", rec)
+		}
+	}
+
+	// An independent worker settles after recovery. A later fetch can then
+	// complete the batch record without charging for the job again.
+	m.host.tenants["tenant"] = normal
+	if ack, err = normal.engine.ProcessTerminal(ctx, "tenant", id); err != nil || ack.Status != quotaplex.UsageSettled {
+		t.Fatalf("worker recovery: %+v %v", ack, err)
+	}
+	for range 2 {
+		if got := m.call(t, "GET", path, "", "", nil); got.Code != 200 || !bytes.Equal(got.Body.Bytes(), full) {
+			t.Fatalf("recovered results: status=%d bytes=%d", got.Code, got.Body.Len())
+		}
+	}
+	recorded := 0
+	for _, rec := range m.ledger() {
+		if rec.Usage != nil {
+			recorded++
+			if rec.QuotaAttemptID != attempt || rec.Cost.Basis != usageledger.BasisSettled || rec.Cost.Amount != "1820" {
+				t.Fatalf("incorrect recovered cost: %+v", rec)
+			}
+		}
+	}
+	if recorded != 1 {
+		t.Fatalf("recorded %d batch charges", recorded)
 	}
 }

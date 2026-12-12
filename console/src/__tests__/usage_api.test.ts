@@ -38,6 +38,8 @@ describe('unknown versus zero counts', () => {
     expect(formatCount(null)).toBe('unknown')
     expect(formatCount(undefined)).toBe('unknown')
     expect(formatCount(0)).toBe('0')
+    expect(formatCount('-001234')).toBe('-001,234')
+    expect(formatCount('1' + '234'.repeat(10000))).toBe('1' + ',234'.repeat(10000))
     expect(formatCount(1234567)).toBe('1,234,567')
     expect(formatCount('9007199254740993')).toBe('9,007,199,254,740,993')
   })

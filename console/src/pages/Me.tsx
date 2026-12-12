@@ -231,7 +231,7 @@ export default function Me() {
         budgetId: urlBudgetId,
         windowId: resolvedWindow || prev.windowId,
       }))
-      if (matched || budgetsQuery.isFetched) setDeepLinkApplied(true)
+      if (matched || budgetsQuery.isSuccess) setDeepLinkApplied(true)
       return
     }
     if (!form.budgetId && eligibleBudgets.length > 0) {
@@ -243,7 +243,7 @@ export default function Me() {
       }))
       setDeepLinkApplied(true)
     }
-  }, [budgets, eligibleBudgets, urlBudgetId, deepLinkApplied, form.budgetId, budgetsQuery.isFetched])
+  }, [budgets, eligibleBudgets, urlBudgetId, deepLinkApplied, form.budgetId, budgetsQuery.isSuccess])
 
   const selectedBudget = useMemo(
     () => budgets.find((b) => b.id === form.budgetId) ?? null,
@@ -397,7 +397,9 @@ export default function Me() {
       >
         {tab === 'budgets' ? (
           <div className="space-y-8">
-            {topupOpen && (
+            {/* A URL supplies only a budget ID. Wait for the verified response
+                and its window selection before accepting form edits. */}
+            {topupOpen && budgetsQuery.isSuccess && (!urlBudgetId || deepLinkApplied) && (
               <TopUpRequestForm
                 budgets={budgetOptions}
                 selectedBudget={selectedBudget}

@@ -3,8 +3,6 @@ package api
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -552,7 +550,8 @@ func (h *A2AGatewayHandler) handleConnectionA2A(
 
 	// Enforce TaskOwnershipStore AFTER caller admission/policy (prevents task-ID oracle leaks)
 	// and BEFORE credential minting or upstream invocation.
-	if !h.enforceTaskOwnership(w, r, tenant, identity.PrincipalID, identity.ActorID, ap.ID, conn.ID, rpcReq, usage) {
+	if err := h.enforceTaskOwnership(r.Context(), tenant, identity, ap.ID, conn.ID, rpcReq); err != nil {
+		h.writeTaskOwnershipError(w, r, tenant, conn.ID, err, usage)
 		return
 	}
 
@@ -698,22 +697,6 @@ func (h *A2AGatewayHandler) handleConnectionA2A(
 		Error(w, r, http.StatusBadGateway, "A2A_INVALID_RESPONSE", "upstream A2A response is not valid JSON")
 		return
 	}
-	if rpcReq.TaskID == "" && rpcReq.Method == a2aprotocol.MethodTasksSend {
-		if assigned := extractJSONRPCTaskID(respBytes); assigned != "" {
-			now := h.now()
-			_ = h.deps.Tasks.Bind(r.Context(), a2aprotocol.TaskOwner{
-				TaskID:        assigned,
-				TenantID:      tenant,
-				PrincipalID:   identity.PrincipalID,
-				ActorID:       identity.ActorID,
-				AccessPointID: ap.ID,
-				ConnectionID:  conn.ID,
-				CreatedAt:     now,
-				ExpiresAt:     now.Add(h.taskTTL()),
-			})
-		}
-	}
-
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(respBytes)
@@ -759,7 +742,10 @@ func (h *A2AGatewayHandler) handleSharedAgentA2A(
 		return
 	}
 
-	if rpcReq.Method == a2aprotocol.MethodTasksGet || rpcReq.Method == a2aprotocol.MethodTasksCancel {
+	// Successful sends record usage inside ExecuteSharedAgent. Only begin
+	// an exchange here when we handle the request without dispatching.
+	ownerErr := h.enforceTaskOwnership(r.Context(), tenant, identity, ap.ID, agentID, rpcReq)
+	if ownerErr != nil || rpcReq.Method == a2aprotocol.MethodTasksGet || rpcReq.Method == a2aprotocol.MethodTasksCancel {
 		var usage *usageCapture
 		if h.deps.BeginUsage != nil {
 			w, r, usage = h.deps.BeginUsage(w, r, tenant, usageledger.PlaneA2A, agentID)
@@ -772,7 +758,8 @@ func (h *A2AGatewayHandler) handleSharedAgentA2A(
 				rec.ResourceID = agentID
 			})
 		}
-		if !h.enforceTaskOwnership(w, r, tenant, identity.PrincipalID, identity.ActorID, ap.ID, agentID, rpcReq, usage) {
+		if ownerErr != nil {
+			h.writeTaskOwnershipError(w, r, tenant, agentID, ownerErr, usage)
 			return
 		}
 		state := "completed"
@@ -793,36 +780,6 @@ func (h *A2AGatewayHandler) handleSharedAgentA2A(
 		return
 	}
 
-	// For tasks/send or tasks/sendSubscribe: bind TaskID first if client supplied one.
-	if rpcReq.TaskID != "" {
-		now := h.now()
-		if err := h.deps.Tasks.Bind(r.Context(), a2aprotocol.TaskOwner{
-			TaskID:        rpcReq.TaskID,
-			TenantID:      tenant,
-			PrincipalID:   identity.PrincipalID,
-			ActorID:       identity.ActorID,
-			AccessPointID: ap.ID,
-			ConnectionID:  agentID,
-			CreatedAt:     now,
-			ExpiresAt:     now.Add(h.taskTTL()),
-		}); err != nil {
-			var usage *usageCapture
-			if h.deps.BeginUsage != nil {
-				w, r, usage = h.deps.BeginUsage(w, r, tenant, usageledger.PlaneA2A, agentID)
-				defer usage.finish()
-				usage.agent(cloudagents.ProviderA2A, op)
-				usage.set(func(rec *usageledger.Record) {
-					rec.Plane = usageledger.PlaneA2A
-					rec.Provider = string(cloudagents.ProviderA2A)
-					rec.ModelID = agentID
-					rec.ResourceID = agentID
-				})
-			}
-			h.writeTaskOwnershipError(w, r, tenant, agentID, err, usage)
-			return
-		}
-	}
-
 	sharedPayload := a2aParamsToSharedAgentPayload(rpcReq.Params)
 	bufW := newA2ABufferedResponseWriter(a2aprotocol.MaxRequestBytes)
 	innerReq := r.Clone(r.Context())
@@ -840,28 +797,12 @@ func (h *A2AGatewayHandler) handleSharedAgentA2A(
 		return
 	}
 
-	taskID := rpcReq.TaskID
-	if taskID == "" {
-		taskID = newRandomTaskID()
-		now := h.now()
-		_ = h.deps.Tasks.Bind(r.Context(), a2aprotocol.TaskOwner{
-			TaskID:        taskID,
-			TenantID:      tenant,
-			PrincipalID:   identity.PrincipalID,
-			ActorID:       identity.ActorID,
-			AccessPointID: ap.ID,
-			ConnectionID:  agentID,
-			CreatedAt:     now,
-			ExpiresAt:     now.Add(h.taskTTL()),
-		})
-	}
-
 	var decoded any
 	if err := json.Unmarshal(bufW.body.Bytes(), &decoded); err != nil {
 		decoded = map[string]any{"raw": bufW.body.String()}
 	}
 	resultObj := map[string]any{
-		"id": taskID,
+		"id": rpcReq.TaskID,
 		"status": map[string]any{
 			"state": "completed",
 		},
@@ -905,42 +846,29 @@ func (h *A2AGatewayHandler) handleSharedAgentA2A(
 	}
 }
 
+// ParseRequest requires a client-supplied task ID for every method. Never
+// wait for an upstream response or generate a replacement ID to bind it.
 func (h *A2AGatewayHandler) enforceTaskOwnership(
-	w http.ResponseWriter,
-	r *http.Request,
-	tenant, principalID, actorID, apID, targetID string,
-	rpcReq a2aprotocol.Request,
-	usage *usageCapture,
-) bool {
-	now := h.now()
+	ctx context.Context, tenant string, identity *models.WIFIdentity, apID, targetID string, rpcReq a2aprotocol.Request,
+) error {
 	switch rpcReq.Method {
 	case a2aprotocol.MethodTasksSend, a2aprotocol.MethodTasksSendSubscribe:
-		if rpcReq.TaskID == "" {
-			return true
-		}
-		if err := h.TasksBind(r.Context(), a2aprotocol.TaskOwner{
+		now := h.now()
+		return h.TasksBind(ctx, a2aprotocol.TaskOwner{
 			TaskID:        rpcReq.TaskID,
 			TenantID:      tenant,
-			PrincipalID:   principalID,
-			ActorID:       actorID,
+			PrincipalID:   identity.PrincipalID,
+			ActorID:       identity.ActorID,
 			AccessPointID: apID,
 			ConnectionID:  targetID,
 			CreatedAt:     now,
 			ExpiresAt:     now.Add(h.taskTTL()),
-		}); err != nil {
-			h.writeTaskOwnershipError(w, r, tenant, targetID, err, usage)
-			return false
-		}
-		return true
+		})
 	case a2aprotocol.MethodTasksGet, a2aprotocol.MethodTasksCancel:
-		if _, err := h.deps.Tasks.VerifyOwner(r.Context(), tenant, principalID, actorID, targetID, rpcReq.TaskID); err != nil {
-			h.writeTaskOwnershipError(w, r, tenant, targetID, err, usage)
-			return false
-		}
-		return true
+		_, err := h.deps.Tasks.VerifyOwner(ctx, tenant, identity.PrincipalID, identity.ActorID, targetID, rpcReq.TaskID)
+		return err
 	default:
-		Error(w, r, http.StatusBadRequest, "UNSUPPORTED_A2A_METHOD", "unsupported A2A JSON-RPC method")
-		return false
+		return a2aprotocol.ErrInvalidRequest
 	}
 }
 
@@ -949,6 +877,8 @@ func (h *A2AGatewayHandler) TasksBind(ctx context.Context, owner a2aprotocol.Tas
 }
 
 func (h *A2AGatewayHandler) writeTaskOwnershipError(w http.ResponseWriter, r *http.Request, tenant, targetID string, err error, usage *usageCapture) {
+	usage.uncosted()
+	usage.set(func(*usageledger.Record) { usage.notSent = true })
 	switch {
 	case errors.Is(err, a2aprotocol.ErrTaskForbidden):
 		usage.noteClass("task_forbidden")
@@ -963,9 +893,15 @@ func (h *A2AGatewayHandler) writeTaskOwnershipError(w http.ResponseWriter, r *ht
 	case errors.Is(err, a2aprotocol.ErrTaskStoreFull):
 		usage.noteClass("task_store_full")
 		Error(w, r, http.StatusServiceUnavailable, "TASK_STORE_FULL", "task ownership capacity reached")
-	default:
+	case errors.Is(err, a2aprotocol.ErrTaskInvalid):
 		usage.noteClass("invalid_task")
-		Error(w, r, http.StatusBadRequest, "INVALID_TASK", err.Error())
+		Error(w, r, http.StatusBadRequest, "INVALID_TASK", "invalid task ownership")
+	case errors.Is(err, a2aprotocol.ErrInvalidRequest):
+		usage.noteClass("unsupported_a2a_method")
+		Error(w, r, http.StatusBadRequest, "UNSUPPORTED_A2A_METHOD", "unsupported A2A JSON-RPC method")
+	default:
+		usage.noteClass("task_store_unavailable")
+		Error(w, r, http.StatusServiceUnavailable, "TASK_STORE_UNAVAILABLE", "task ownership store unavailable")
 	}
 }
 
@@ -1203,18 +1139,6 @@ func a2aParamsToSharedAgentPayload(rawParams json.RawMessage) []byte {
 	return []byte(`{"input":{}}`)
 }
 
-func extractJSONRPCTaskID(raw []byte) string {
-	var env struct {
-		Result struct {
-			ID string `json:"id"`
-		} `json:"result"`
-	}
-	if json.Unmarshal(raw, &env) == nil {
-		return strings.TrimSpace(env.Result.ID)
-	}
-	return ""
-}
-
 func readBoundedBody(r io.Reader, maxBytes int64) ([]byte, error) {
 	if r == nil {
 		return nil, errors.New("empty body")
@@ -1240,14 +1164,6 @@ func isLoopbackHostPort(hostport string) bool {
 	}
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
-}
-
-func newRandomTaskID() string {
-	var b [12]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return fmt.Sprintf("task-%d", time.Now().UnixNano())
-	}
-	return "task-" + hex.EncodeToString(b[:])
 }
 
 type boundedCaptureBuffer struct {

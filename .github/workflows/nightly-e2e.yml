@@ -7,8 +7,14 @@ on:
       - 'cmd/aiplex-cli/**'
       - 'internal/cliconfig/**'
       - 'internal/harness/**'
-      - 'internal/api/access_point*.go'
-      - 'internal/api/fleet*.go'
+      - 'internal/api/**'
+      - 'internal/apiserver/**'
+      - 'internal/devstack/**'
+      - 'pkg/budgets/**'
+      - 'pkg/usageledger/**'
+      - 'pkg/quotaplex/**'
+      - 'pkg/accounting/**'
+      - 'pkg/accesspolicy/**'
       - 'pkg/fleet/**'
       - 'pkg/routing/**'
       - 'sdk/typescript/src/**'
@@ -62,7 +68,7 @@ jobs:
           node console/e2e/setup.mjs --harness "$HARNESS"
           node console/e2e/simulate.mjs --harness "$HARNESS"
           if [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
-            node console/e2e/flows.mjs --harness "$HARNESS" --only navigation,access-points,connect,deployer,sessions,keyboard-and-login
+            node console/e2e/flows.mjs --harness "$HARNESS" --only navigation,access-points,connect,deployer,sessions,keyboard-and-login,enterprise
           else
             console/e2e/screens-all.sh "$HARNESS"
             node console/e2e/crawl.mjs --harness "$HARNESS" --depth 3
@@ -79,3 +85,34 @@ jobs:
           path: /tmp/aiplex-e2e/*.log
           if-no-files-found: ignore
           retention-days: 7
+
+  enterprise:
+    name: Enterprise repeatability and quota latency
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - run: go mod download
+      - name: Check 4,000 principals with the strict p99 threshold
+        shell: bash
+        run: make perf | tee "$RUNNER_TEMP/latency.log"
+      - name: Repeat enterprise scenarios on identical CLI bytes
+        if: success() || failure()
+        shell: bash
+        run: |
+          make build-cli
+          bash tools/qualify_enterprise_agy.sh --artifact bin/aiplex --repeat 3 | tee "$RUNNER_TEMP/enterprise.log"
+      - name: Save synthetic measurements and outcomes
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: enterprise-local-evidence
+          path: |
+            ${{ runner.temp }}/latency.log
+            ${{ runner.temp }}/enterprise.log
+          retention-days: 14

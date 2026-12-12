@@ -7,7 +7,7 @@ import { launchBrowser, parseArgs, loadHarness, newSession, settle, Report, a11y
 const args = parseArgs()
 const h = loadHarness(args.harness ?? 'harness.json')
 const base = args.console ?? 'http://127.0.0.1:19090'
-const only = args.only ? String(args.only).split(',') : null
+const only = args.only === undefined ? null : new Set(String(args.only).split(','))
 const report = new Report()
 const browser = await launchBrowser()
 
@@ -16,7 +16,7 @@ const api = async (who, method, path, body, headers = {}) => {
   const r = await fetch(h.api_url + path, { method, headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...headers }, body: body === undefined ? undefined : JSON.stringify(body) })
   const text = await r.text()
   let json; try { json = JSON.parse(text) } catch { json = text }
-  return { status: r.status, json }
+  return { status: r.status, json, requestId: r.headers.get('X-Aiplex-Request-Id') }
 }
 const unexpected = (s, allow = []) => s.problems.filter((p) => !allow.some((re) => re.test(p.text)))
 
@@ -25,7 +25,7 @@ async function session(who, opts) {
   return newSession(browser, base, token, opts)
 }
 const section = async (name, fn) => {
-  if (only && !only.includes(name)) return
+  if (only && !only.delete(name)) return
   console.log(`\n== ${name}`)
   try { await fn() } catch (e) { report.ok(`${name} ran to completion`, false, e.message.split('\n')[0] + ' ' + (e.stack.match(/flows.mjs:\d+/)?.[0] ?? '')) }
 }
@@ -802,5 +802,124 @@ await section('cross-plex', async () => {
   await s.context.close()
 })
 
+// Both callers draw from the same seeded USD budget. Bob has no operator role.
+// The two model requests are the only writes. Never retry a model request.
+await section('enterprise', async () => {
+  if (![h.api_url, base].every(url => ['127.0.0.1', 'localhost', '[::1]'].includes(new URL(url).hostname))) {
+    throw new Error('Expected the loopback Console harness')
+  }
+  const budgetID = 'dev-team-daily'
+  const balance = who => {
+    const result = cliJSON(who, 'me', 'budgets', '-o', 'json')
+    const budget = result.budgets.find(b => b.id === budgetID)
+    if (budget?.currency !== 'USD' || budget.counters !== 'available' || !result.principal_id) {
+      throw new Error('Start the harness with QUOTA_TARIFF=1 for the shared USD budget')
+    }
+    return { ...budget, principal: result.principal_id }
+  }
+  const micros = amount => {
+    if (!/^\d+\.\d{6}$/.test(amount)) throw new Error('Expected a known USD amount at scale six')
+    return BigInt(amount.replace('.', ''))
+  }
+  const chat = async (who, principal) => {
+    const { status, requestId, json } = await api(who, 'POST', '/ap/local/v1/chat/completions', {
+      model: 'mock-gpt', messages: [{ role: 'user', content: 'Console acceptance' }],
+    })
+    if (status !== 200 || !requestId || !json.usage?.total_tokens) throw new Error(`Expected a metered mock completion for ${who} (HTTP ${status})`)
+    // The response can arrive before the ledger write. Poll only the read.
+    const deadline = Date.now() + 10000
+    while (Date.now() < deadline) {
+      const records = cliJSON(who, 'usage', 'records', '--request-id', requestId, '-o', 'json').records
+      if (records?.length) {
+        const r = records[0]
+        report.ok(`${who} has exactly one managed ledger entry for the response`,
+          records.length === 1 && r.request_id === requestId && r.source === 'managed' && r.status === 'ok'
+          && r.principal_id === principal && r.model_id === 'mock-gpt' && r.access_point_id === 'local'
+          && r.usage?.input_tokens === json.usage.prompt_tokens
+          && r.usage?.output_tokens === json.usage.completion_tokens && r.usage?.total_tokens === json.usage.total_tokens)
+        report.ok(`${who} settled one mock tariff on the shared budget`,
+          r.quota_attempt_id && r.budget_ids?.includes(budgetID) && r.cost?.basis === 'settled'
+          && r.cost.currency === 'USD' && r.cost.scale === 6 && r.cost.amount === '1000')
+        return { requestId, record: r, usage: json.usage }
+      }
+      await new Promise(resolve => setTimeout(resolve, 100))
+    }
+    throw new Error(`No ledger entry for ${who} within 10s`)
+  }
+
+  const personal = () => {
+    const usage = cliJSON('norole', 'me', 'usage', '--since', '24h', '-o', 'json')
+    if (usage.principal_id !== h.norole_principal || usage.truncated) throw new Error('Missing complete personal usage for Bob')
+    return usage.by_model.find(row => row.key.model_id === 'mock-gpt')
+  }
+  const baseline = personal()
+  const before = balance('admin')
+  const admin = await chat('admin', before.principal)
+  const bob = await chat('norole', h.norole_principal)
+  const after = balance('norole')
+  const own = personal()
+  report.ok('only Bob’s request and tokens increase his usage',
+    own.requests - baseline.requests === 1
+    && own.tokens.input_tokens - baseline.tokens.input_tokens === bob.usage.prompt_tokens
+    && own.tokens.output_tokens - baseline.tokens.output_tokens === bob.usage.completion_tokens)
+  report.ok('distinct callers and requests share a single balance',
+    before.principal !== after.principal && after.principal === h.norole_principal
+    && admin.requestId !== bob.requestId && admin.record.quota_attempt_id !== bob.record.quota_attempt_id
+    && before.window_start && before.window_start === after.window_start
+    && before.limit === after.limit && micros(after.limit) === 25000000n
+    && micros(after.spent) - micros(before.spent) === 2000n
+    && micros(before.remaining) - micros(after.remaining) === 2000n && micros(after.held) === 0n)
+
+  const { context, page, problems } = await session('norole')
+  page.setDefaultTimeout(10000)
+  const fields = container => container.locator('dt:visible').evaluateAll(terms =>
+    Object.fromEntries(terms.map(term => [term.innerText, term.nextElementSibling.innerText])))
+  const usageURL = id => base + '/usage?source=managed&request_id=' + encodeURIComponent(id)
+  try {
+    await page.goto(base + '/me/budgets')
+    const budgets = page.getByRole('region', { name: 'Personal budgets' })
+    await budgets.getByText(budgetID, { exact: true }).waitFor()
+    const shown = await fields(budgets)
+    for (const key of ['Limit', 'Spent', 'Held', 'Remaining']) {
+      report.ok(`Bob sees the CLI balance for ${key}`, shown[key] === 'USD ' + after[key.toLowerCase()])
+    }
+    await page.getByRole('tab', { name: 'Personal usage' }).click()
+    const models = page.getByRole('table', { name: 'Personal spend by model' })
+    const row = models.getByRole('row').filter({ has: page.getByRole('cell', { name: 'mock-gpt', exact: true }) })
+    await row.waitFor()
+    const cells = await row.getByRole('cell').allInnerTexts()
+    report.ok('the personal breakdown matches the CLI request count and tokens',
+      [own.requests, own.tokens.input_tokens, own.tokens.output_tokens].every((n, i) => cells[i + 1] === n.toLocaleString('en-US')))
+    await page.goto(usageURL(bob.requestId))
+    await page.getByRole('button', { name: 'Open details for record ' + bob.record.id, exact: true }).click()
+    const drawer = page.getByRole('dialog', { name: 'Usage record detail' })
+    await drawer.waitFor()
+    const detail = await fields(drawer)
+    const expected = {
+      'Request ID': bob.requestId, 'Quota attempt': bob.record.quota_attempt_id,
+      Principal: h.norole_principal, Source: 'managed', Model: 'mock-gpt',
+      'Input tokens': bob.usage.prompt_tokens, 'Output tokens': bob.usage.completion_tokens,
+      'Total tokens': bob.usage.total_tokens, 'Cost basis': 'settled',
+      'Cost currency': 'USD', 'Cost amount (minor units)': '1000', 'Cost scale': 6,
+    }
+    for (const [label, value] of Object.entries(expected)) {
+      report.ok(`Usage drawer matches ${label}`, detail[label] === String(value))
+    }
+    await page.goto(usageURL(admin.requestId))
+    const requests = page.getByRole('region', { name: 'Requests', exact: true })
+    await requests.getByText('No requests match these filters.', { exact: true }).waitFor()
+    report.ok('Bob cannot see the admin request even with its exact ID',
+      await requests.locator('tbody tr').count() === 0 && !(await page.locator('main').innerText()).includes(before.principal))
+    const detailStatus = async id => (await api('norole', 'GET', '/api/v1/usage/records/' + encodeURIComponent(id))).status
+    report.ok('direct record lookup also enforces caller isolation',
+      await detailStatus(bob.record.id) === 200 && await detailStatus(admin.record.id) === 404)
+    report.ok('enterprise views had no browser or HTTP errors', problems.length === 0, problems.map(p => p.kind).join(', '))
+  } finally {
+    await context.close()
+  }
+})
+
+// A misspelled CI selection must never turn a missing journey into a pass.
+if (only?.size) report.ok('all requested sections exist', false, [...only].join(', '))
 await browser.close()
 report.finish()

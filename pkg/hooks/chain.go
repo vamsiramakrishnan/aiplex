@@ -304,8 +304,12 @@ func runRedact(h ResolvedHook, in Input) (Verdict, error) {
 		return Verdict{Action: Deny, Rule: "inspect_limit"}, nil
 	}
 	v := Verdict{Action: Allow, Counts: map[string]int{}, Replacements: map[int]string{}}
+	budget := newRedactBudget()
 	for i, p := range in.Parts {
-		masked, denied := redactText(rules, p.Text, v.Counts)
+		masked, denied := budget.apply(rules, p.Text, v.Counts)
+		if denied == "inspect_limit" {
+			return Verdict{Action: Deny, Rule: denied}, nil
+		}
 		if denied != "" && v.Rule == "" {
 			v.Rule = denied
 		}

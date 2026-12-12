@@ -466,7 +466,13 @@ export function formatTotal(total: Pick<CostTotal, 'currency' | 'amount' | 'scal
   try { return `${total.currency} ${formatMoney(total.amount, total.scale)}` } catch { return 'invalid amount' }
 }
 
-const group3 = (digits: string) => digits.replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+// Group exact decimal strings in one pass, including leading zeroes.
+function group3(digits: string): string {
+  const first = digits.length % 3 || 3
+  const groups = [digits.slice(0, first)]
+  for (let i = first; i < digits.length; i += 3) groups.push(digits.slice(i, i + 3))
+  return groups.join(',')
+}
 
 /** Thousands-separated integer; null/undefined render as "unknown", never 0. */
 export function formatCount(value: Count | null | undefined): string {

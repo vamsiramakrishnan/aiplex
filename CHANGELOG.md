@@ -4,6 +4,15 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-13
+
+### Reliability and verification
+
+- Prevent premature batch completion when settlement is pending. Surface failures to record unknown dispatches, cancel reservations or persist grant expiry. Return a sanitized 503 if task ownership storage is unavailable.
+- Limit a redaction run to 65,536 candidate matches and 4 MiB of text before and after masking. Over-limit requests receive `inspect_limit`.
+- Wait for budget metadata before opening a deep-linked top-up form. Format large usage counts in linear time.
+- Add [local enterprise acceptance](docs/production-qualification.md#enterprise-acceptance), archive checks, type-aware lint, mutation tests and reproducible SQLite failure schedules.
+
 ## [1.0.0] - 2026-12-12
 
 ### Compatibility
@@ -528,7 +537,8 @@ An existing deployment needs steps before the Helm upgrade: the secret, Firestor
 - The API reference states the role each route needs and the code it returns, corrected from a running API: 43 read routes were documented as open to any verified identity and are operator-only, and the 403 code is `ROLE_REQUIRED`. `tools/apidoc-authz-check.py` repeats the check.
 - `docs/naming.md` defines the vocabulary (plex, caller, surface, wire, connection) and `docs/project-status.md` holds the inventory of what is implemented and validated; the README carries the summary.
 
-[Unreleased]: https://github.com/vamsiramakrishnan/aiplex/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/vamsiramakrishnan/aiplex/compare/v1.0.1...HEAD
+[1.0.1]: https://github.com/vamsiramakrishnan/aiplex/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.9.0...v1.0.0
 [0.9.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.7.0...v0.8.0

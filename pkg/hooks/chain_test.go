@@ -53,7 +53,7 @@ func TestBuiltinRedactionPatterns(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got, _ := redactText(rules, c.in, map[string]int{})
+		got, _ := newRedactBudget().apply(rules, c.in, map[string]int{})
 		if got != c.want {
 			t.Errorf("%s: %q -> %q, want %q", c.builtin, c.in, got, c.want)
 		}
@@ -90,7 +90,7 @@ func TestDenyRuleCannotBeHiddenByAMask(t *testing.T) {
 		{ID: "wide", Pattern: `x+KEY[a-z]*`, Action: ActionMask},
 		{ID: "key", Pattern: `KEY`, Action: ActionDeny},
 	}})
-	if _, denied := redactText(rules, "xxxKEYabc", map[string]int{}); denied != "key" {
+	if _, denied := newRedactBudget().apply(rules, "xxxKEYabc", map[string]int{}); denied != "key" {
 		t.Fatalf("deny hidden by overlapping mask: %q", denied)
 	}
 }

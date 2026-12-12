@@ -60,7 +60,7 @@ const PROPER_NOUNS = new Set([
 const titleCaseWords = (text: string): string[] => text
   .split(/[.!?:]\s*/)
   .flatMap((sentence) => {
-    const words = sentence.trim().split(/\s+/).map((w) => w.replace(/^[^A-Za-z]+|[^A-Za-z]+$/g, ''))
+    const words = sentence.trim().split(/\s+/).map((w) => w.replace(/^[^A-Za-z]+|(?<=[A-Za-z])[^A-Za-z]+$/g, ''))
     return words.flatMap((w, i) => {
       if (i === 0 || !/^[A-Z][a-z]+$/.test(w) || PROPER_NOUNS.has(w)) return []
       if (w === 'Desktop' && words[i - 1] === 'Claude') return []

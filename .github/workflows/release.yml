@@ -68,6 +68,8 @@ jobs:
         run: |
           go test ./... -count=1
           python3 -B -m unittest discover -s tools -p 'test_*.py' -v
+          python3 -B -m unittest discover -s tools/qualification -p 'test_*.py' -v
+          make mutate
 
       - name: Release notes from CHANGELOG.md (tags only)
         if: startsWith(github.ref, 'refs/tags/v')
@@ -133,6 +135,7 @@ jobs:
             bash install.sh --version "v$ver"
           env -i HOME="$work/home" PATH="$work/install:/usr/bin:/bin" TERM=dumb aiplex version | grep -q "built-in (aiplex serve)"
           env -i HOME="$work/home" PATH="$work/install:/usr/bin:/bin" TERM=dumb aiplex serve --help | grep -q "Run the AIPlex API server"
+          make certify BINARY="$work/install/aiplex"
           PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
           CPORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
           (cd "$work" && env -i HOME="$work/home" PATH="$work/install:/usr/bin:/bin" TERM=dumb aiplex dev --detach --port "$PORT" --console-port "$CPORT")

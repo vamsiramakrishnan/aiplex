@@ -326,19 +326,27 @@ func validateActorAndReason(actor Approver, reason string) (string, error) {
 	return trimmedReason, nil
 }
 
-func (s *Store) markExpiredCAS(ctx context.Context, tenant string, req Request) {
+// An expired grant is never usable, even if its status cannot be written.
+// Keep backend details out of the conflict text returned by the HTTP API.
+func (s *Store) expire(ctx context.Context, tenant string, req Request) error {
 	expired := req.Clone()
 	expired.Status = StatusExpired
 	specBytes, err := encodeRequestRecord(expired)
-	if err != nil {
-		return
+	if err == nil {
+		_, err = s.res.Put(ctx, resources.Record{
+			TenantID: tenant,
+			Kind:     Kind,
+			ID:       req.ID,
+			Spec:     specBytes,
+		}, req.Revision)
 	}
-	_, _ = s.res.Put(ctx, resources.Record{
-		TenantID: tenant,
-		Kind:     Kind,
-		ID:       req.ID,
-		Spec:     specBytes,
-	}, req.Revision)
+	if err != nil {
+		return fmt.Errorf("%w: %w: expiry write could not be confirmed", ErrConflict, ErrExpired)
+	}
+	if req.Status == StatusApproved {
+		return fmt.Errorf("%w: %w: grant expired at %s", ErrConflict, ErrExpired, req.GrantExpiresAt.UTC().Format(time.RFC3339))
+	}
+	return fmt.Errorf("%w: %w: request expired at %s", ErrConflict, ErrExpired, req.ExpiresAt.UTC().Format(time.RFC3339))
 }
 
 // Approve transitions an active, non-expired pending Request to StatusApproved via CAS.
@@ -378,8 +386,7 @@ func (s *Store) Approve(ctx context.Context, tenant, id string, actor Approver, 
 		return Request{}, fmt.Errorf("%w: %w: cannot approve request in status %q", ErrConflict, ErrInvalidTransition, req.Status)
 	}
 	if now.After(req.ExpiresAt) {
-		s.markExpiredCAS(ctx, tenant, req)
-		return Request{}, fmt.Errorf("%w: %w: request expired at %s", ErrConflict, ErrExpired, req.ExpiresAt.UTC().Format(time.RFC3339))
+		return Request{}, s.expire(ctx, tenant, req)
 	}
 	if req.RequireJustification && trimmedReason == "" {
 		return Request{}, fmt.Errorf("%w: %w", ErrInvalid, ErrJustificationRequired)
@@ -448,8 +455,7 @@ func (s *Store) Deny(ctx context.Context, tenant, id string, actor Approver, rea
 		return Request{}, fmt.Errorf("%w: %w: cannot deny request in status %q", ErrConflict, ErrInvalidTransition, req.Status)
 	}
 	if now.After(req.ExpiresAt) {
-		s.markExpiredCAS(ctx, tenant, req)
-		return Request{}, fmt.Errorf("%w: %w: request expired at %s", ErrConflict, ErrExpired, req.ExpiresAt.UTC().Format(time.RFC3339))
+		return Request{}, s.expire(ctx, tenant, req)
 	}
 
 	decidedAt := now
@@ -566,8 +572,7 @@ func (s *Store) ConsumeGrant(ctx context.Context, tenant, id string, caller Call
 		return Request{}, fmt.Errorf("%w: grant_expires_at is missing", ErrInvalid)
 	}
 	if now.After(*req.GrantExpiresAt) {
-		s.markExpiredCAS(ctx, tenant, req)
-		return Request{}, fmt.Errorf("%w: %w: grant expired at %s", ErrConflict, ErrExpired, req.GrantExpiresAt.UTC().Format(time.RFC3339))
+		return Request{}, s.expire(ctx, tenant, req)
 	}
 	if req.UseCount >= req.MaxUses {
 		return Request{}, fmt.Errorf("%w: %w: grant uses exhausted (%d/%d)", ErrConflict, ErrInvalidTransition, req.UseCount, req.MaxUses)

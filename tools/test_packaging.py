@@ -98,6 +98,9 @@ class InstallScriptTests(unittest.TestCase):
                 **os.environ,
                 "HOME": str(home),
                 "SHELL": "/bin/bash",
+                # Keep completions inside the disposable HOME even on XDG desktops.
+                "XDG_DATA_HOME": "",
+                "XDG_CONFIG_HOME": "",
                 "AIPLEX_DOWNLOAD_BASE": f"file://{dl}/",  # trailing slash tested
                 "AIPLEX_INSTALL_DIR": str(install_dir),
             }

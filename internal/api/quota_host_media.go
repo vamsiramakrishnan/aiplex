@@ -324,7 +324,15 @@ func (h *QuotaHost) SettleBatch(ctx context.Context, tenant, attemptID, batchID 
 		}
 		return quotaStatus(503, "QUOTA_USAGE_UNACKNOWLEDGED", "batch usage could not be durably acknowledged")
 	}
-	_, _ = value.engine.ProcessTerminal(bounded, ack.TenantID, ack.EventID)
+	// Enqueue acknowledges immutable evidence, not necessarily settlement.
+	// Keep the batch open and its last line withheld until the outbox confirms
+	// settlement. Workers and repeated fetches reuse the same event.
+	if ack.Status != quotaplex.UsageSettled {
+		processed, err := value.engine.ProcessTerminal(bounded, ack.TenantID, ack.EventID)
+		if err != nil || processed.Status != quotaplex.UsageSettled {
+			return quotaStatus(503, "QUOTA_BATCH_SETTLEMENT_PENDING", "batch usage recorded, settlement awaiting confirmation")
+		}
+	}
 	return nil
 }
 

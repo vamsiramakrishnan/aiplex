@@ -297,6 +297,19 @@ describe('Self-service /me budgets, usage & top-up workflow', () => {
     expect(within(tierUsageTable).getAllByText('unknown').length).toBeGreaterThanOrEqual(1)
   })
 
+  it('keeps a deep-linked top-up closed when budget metadata is unavailable', async () => {
+    const budgets = routes['GET /api/v1/me/budgets']
+    routes['GET /api/v1/me/budgets'] = () => ({ status: 503, body: { code: 'BUDGETS_UNAVAILABLE' } })
+    mount(<Me />, '/me/budgets?request_topup=1&budget_id=eng-payg-daily')
+    const panel = within(screen.getByRole('region', { name: 'Personal budgets' }))
+    expect(await panel.findByRole('alert')).toHaveTextContent(/load personal budgets/i)
+    expect(screen.queryByRole('button', { name: 'Submit top-up request' })).not.toBeInTheDocument()
+    routes['GET /api/v1/me/budgets'] = budgets
+    fireEvent.click(panel.getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByLabelText('Budget')).toHaveValue('eng-payg-daily')
+    expect(screen.getByLabelText('Project or cost center (required)')).toBeInTheDocument()
+  })
+
   it('supports ?request_topup=1&budget_id=... deep-linking and submits survey questions cleanly', async () => {
     routes['POST /api/v1/me/top-up-requests'] = (_url, init) => ({
       status: 201,
@@ -321,6 +334,7 @@ describe('Self-service /me budgets, usage & top-up workflow', () => {
 
     const budgetSelect = await screen.findByLabelText('Budget')
     await waitFor(() => expect(budgetSelect).toHaveValue('eng-payg-daily'))
+    const project = await screen.findByLabelText('Project or cost center (required)')
 
     fireEvent.change(screen.getByLabelText('Requested amount'), { target: { value: '25.00' } })
     fireEvent.change(screen.getByLabelText('Justification'), { target: { value: 'Release QA burst' } })
@@ -330,7 +344,7 @@ describe('Self-service /me budgets, usage & top-up workflow', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(/Project or cost center/)
     expect(calls.some((c) => c.method === 'POST' && c.url.pathname === '/api/v1/me/top-up-requests')).toBe(false)
 
-    fireEvent.change(screen.getByLabelText('Project or cost center (required)'), { target: { value: 'core-ai' } })
+    fireEvent.change(project, { target: { value: 'core-ai' } })
     fireEvent.change(screen.getByLabelText('Tracking issue URL'), { target: { value: 'https://issues.example/42' } })
     fireEvent.click(screen.getByRole('button', { name: 'Submit top-up request' }))
 

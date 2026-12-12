@@ -105,8 +105,58 @@ e2e-aiplex-tape: ## Run the AIPlex+Tape end-to-end demo as an in-process smoke t
 
 # ─── Lint ───────────────────────────────────────────────
 
-lint: ## Run Go vet
+.PHONY: check presubmit lint-go lint-console qualify mutate simulate replay perf certify verify-histories cross-client
+BASE ?= HEAD
+export BASE CASE BINARY
+GOLANGCI_VERSION := 2.15.0
+
+check: ## Test changed Go packages and dependents since BASE (default HEAD)
+	python3 -B tools/qualification/affected.py --base "$$BASE"
+
+lint-go: ## Run vet and the same Go lint checks as CI
 	$(GO) vet ./...
+	$(GO) vet -tags=e2e ./tests/e2e
+	bash tools/plexlint/check.sh
+	@golangci-lint version | grep -Fq 'version $(GOLANGCI_VERSION) ' || { echo "Need golangci-lint v$(GOLANGCI_VERSION)"; exit 1; }
+	golangci-lint run
+	golangci-lint run --enable=gocyclo,funlen,errcheck --new-from-rev="$$BASE"
+
+lint-console: ## Check React hooks, control flow and regex complexity
+	npm --prefix console run lint
+
+lint: lint-go lint-console ## Run Go and Console linters
+
+presubmit: lint ## Run lint, Go race tests, Console tests, qualification tools and mutation checks
+	$(GO) test -race -count=1 ./...
+	npm --prefix console test
+	python3 -B -m unittest discover -s tools/qualification -p 'test_*.py' -v
+	$(MAKE) mutate
+
+qualify: ## Run local enterprise acceptance with mock providers and strict p99
+	bash tools/qualify_enterprise_agy.sh --hermetic
+
+perf: ## Check 4,000 principals with the strict 5 ms p99 bound on an idle host
+	bash tools/qualify_enterprise_agy.sh --perf
+
+certify: ## Run enterprise scenarios against a prebuilt unified BINARY
+	@test -n "$$BINARY" || { echo 'Pass BINARY=/path/to/aiplex'; exit 2; }
+	bash tools/qualify_enterprise_agy.sh --artifact "$$BINARY"
+
+cross-client: ## Use CLI and both SDKs against one local mock stack
+	python3 -B tools/qualification/cross_client.py --binary "$${BINARY:-bin/aiplex}" --typescript
+
+mutate: ## Check that seven specific regressions trip the intended assertions
+	python3 -B tools/qualification/mutate.py
+
+simulate: ## Exercise two quota engines and SQLite recovery under virtual time
+	env -u AIPLEX_REPLAY_CASE $(GO) test ./internal/registry/sqlstore -count=1 -v -run '^TestSQLiteQuotaReplay$$'
+
+replay: ## Replay one SQLite schedule or failing prefix, e.g. CASE=42:12
+	@test -n "$$CASE" || { echo 'Pass CASE=seed or CASE=seed:steps'; exit 2; }
+	AIPLEX_REPLAY_CASE="$$CASE" $(GO) test ./internal/registry/sqlstore -count=1 -v -run '^TestSQLiteQuotaReplay$$'
+
+verify-histories: ## Verify fresh memory and SQLite execution histories in Stateright
+	AIPLEX_STATERIGHT_WRITE_TRACE=0 AIPLEX_STATERIGHT_VERIFY=1 $(GO) test ./pkg/quotaplex ./internal/registry/sqlstore -count=3 -v -run '^Test(QuotaPlexMemoryStore|SQLiteQuotaPlex)Linearizability$$'
 
 # ─── Run ────────────────────────────────────────────────
 
