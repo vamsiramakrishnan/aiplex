@@ -515,15 +515,17 @@ jobs:
           set -euo pipefail
           test -s dist/checksums.txt
           archive=$(ls dist/aiplex_*_linux_amd64.tar.gz)
-          tar -tzf "$archive" | tee /dev/stderr | grep -qx 'aiplex'
-          if tar -tzf "$archive" | grep -qx 'aiplex-api'; then
+          tar -tzf "$archive" > "$RUNNER_TEMP/archive.list"
+          grep -Fx 'aiplex' "$RUNNER_TEMP/archive.list"
+          if grep -Fx 'aiplex-api' "$RUNNER_TEMP/archive.list"; then
             echo "unexpected separate aiplex-api binary in single-binary archive" >&2
             exit 1
           fi
           ls dist/aiplex_*_linux_amd64.deb dist/aiplex_*_linux_amd64.rpm dist/aiplex_*_linux_amd64.apk >/dev/null
           mkdir "$RUNNER_TEMP/x" && tar -xzf "$archive" -C "$RUNNER_TEMP/x"
-          "$RUNNER_TEMP/x/aiplex" version | grep -q "built-in (aiplex serve)"
-          "$RUNNER_TEMP/x/aiplex" serve --help | grep -q "Run the AIPlex API server"
+          # Consume all CLI output. An early grep exit can cause SIGPIPE under pipefail.
+          "$RUNNER_TEMP/x/aiplex" version | grep -F "built-in (aiplex serve)"
+          "$RUNNER_TEMP/x/aiplex" serve --help | grep -F "Run the AIPlex API server"
           python3 -B -m unittest discover -s tools -p 'test_*.py' -v
 
       - name: Exercise the exact extracted binary with local enterprise scenarios

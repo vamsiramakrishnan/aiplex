@@ -42,8 +42,8 @@ step "Packaging unit tests"
 step "goreleaser check and snapshot (no publish, no docker images, no signing, no SBOM)"
 GORELEASER_VERSION="v2.20.0"
 GR="$(command -v goreleaser || true)"
-if [ -z "$GR" ] || ! "$GR" --version 2>/dev/null | grep -q "${GORELEASER_VERSION#v}"; then
-    if [ -x "$HOME/.local/bin/goreleaser" ] && "$HOME/.local/bin/goreleaser" --version 2>/dev/null | grep -q "${GORELEASER_VERSION#v}"; then
+if [ -z "$GR" ] || ! "$GR" --version 2>/dev/null | grep -F "${GORELEASER_VERSION#v}"; then
+    if [ -x "$HOME/.local/bin/goreleaser" ] && "$HOME/.local/bin/goreleaser" --version 2>/dev/null | grep -F "${GORELEASER_VERSION#v}"; then
         GR="$HOME/.local/bin/goreleaser"
     else
         echo "installing goreleaser $GORELEASER_VERSION with go install"
@@ -58,8 +58,9 @@ mv "$ROOT/dist" "$WORK/goreleaser-dist" || fail "snapshot output directory dist/
 [ -s "$WORK/goreleaser-dist/checksums.txt" ] || fail "snapshot has no checksums.txt"
 SNAP_ARCHIVE="$(ls "$WORK/goreleaser-dist"/aiplex_*_"$OS"_"$ARCH".tar.gz 2>/dev/null | head -n 1 || true)"
 [ -n "$SNAP_ARCHIVE" ] || fail "snapshot has no archive for $OS/$ARCH"
-tar -tzf "$SNAP_ARCHIVE" | grep -qx aiplex || fail "snapshot archive lacks aiplex"
-if tar -tzf "$SNAP_ARCHIVE" | grep -qx aiplex-api; then
+tar -tzf "$SNAP_ARCHIVE" > "$WORK/archive.list" || fail "cannot read snapshot archive"
+grep -Fx aiplex "$WORK/archive.list" || fail "snapshot archive lacks aiplex"
+if grep -Fx aiplex-api "$WORK/archive.list"; then
     fail "snapshot archive unexpectedly includes separate aiplex-api binary"
 fi
 ls "$WORK/goreleaser-dist"/aiplex_*_linux_amd64.deb \
@@ -86,8 +87,8 @@ tar -tzf "$DIST/$ARCHIVE"
 step "install.sh --dry-run and install from local archive"
 mkdir -p "$WORK/download/v$VERSION" && cp "$DIST"/* "$WORK/download/v$VERSION/"
 AIPLEX_DOWNLOAD_BASE="file://$WORK/download/" AIPLEX_INSTALL_DIR="$WORK/install" HOME="$DEV_HOME" \
-    bash "$ROOT/install.sh" --version "v$VERSION" --dry-run | grep -q "Dry run" || fail "install.sh --dry-run"
-AIPLEX_DOWNLOAD_BASE="file://$WORK/download/" AIPLEX_INSTALL_DIR="$WORK/install" HOME="$DEV_HOME" SHELL=/bin/bash \
+    bash "$ROOT/install.sh" --version "v$VERSION" --dry-run | grep -F "Dry run" || fail "install.sh --dry-run"
+AIPLEX_DOWNLOAD_BASE="file://$WORK/download/" AIPLEX_INSTALL_DIR="$WORK/install" HOME="$DEV_HOME" XDG_DATA_HOME="$DEV_HOME/.local/share" SHELL=/bin/bash \
     bash "$ROOT/install.sh" --version "v$VERSION" --completions || fail "install.sh"
 [ -s "$DEV_HOME/.local/share/bash-completion/completions/aiplex" ] || fail "bash completion not installed"
 
@@ -98,7 +99,7 @@ step "aiplex version and serve --help"
 run aiplex version | tee "$WORK/version.txt"
 grep -q "aiplex version $VERSION" "$WORK/version.txt" || fail "version"
 grep -q "api:      built-in (aiplex serve)" "$WORK/version.txt" || fail "expected built-in API status"
-run aiplex serve --help | grep -q "Run the AIPlex API server" || fail "serve --help"
+run aiplex serve --help | grep -F "Run the AIPlex API server" || fail "serve --help"
 
 step "aiplex dev --detach (single binary, no aiplex-api, no Go on PATH, no source tree)"
 PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
@@ -108,10 +109,10 @@ CPORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); p
 step "chat request through the local access point"
 eval "$(run aiplex dev env)"
 curl --noproxy '*' -fsS "$AIPLEX_URL/ap/local/v1/chat/completions" -H "Authorization: Bearer $AIPLEX_TOKEN" \
-    -H "Content-Type: application/json" -d '{"model":"mock-gpt","messages":[{"role":"user","content":"hi"}]}' | grep -q "mock model" || fail "chat"
+    -H "Content-Type: application/json" -d '{"model":"mock-gpt","messages":[{"role":"user","content":"hi"}]}' | grep -F "mock model" || fail "chat"
 
 step "aiplex usage records / dev status / dev stop"
-run aiplex usage records | grep -q mock-gpt || fail "usage records"
+run aiplex usage records | grep -F mock-gpt || fail "usage records"
 run aiplex dev status || fail "dev status"
 run aiplex dev stop || fail "dev stop"
 if run aiplex dev status >/dev/null 2>&1; then fail "dev status after stop"; fi
