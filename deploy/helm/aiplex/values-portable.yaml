@@ -1,0 +1,39 @@
+# Included as the defaults of the portable release package.
+# Existing namespace, external identity and Postgres. No cloud or ingress assumed.
+global:
+  registry: ghcr.io/vamsiramakrishnan
+  projectId: ""
+  trustDomain: cluster.local
+  domain: ""
+namespaces:
+  systemOnly: true
+  create: false
+api:
+  rbac:
+    create: false
+  automountServiceAccountToken: false
+  requireAccessPoint: true
+  availability:
+    enabled: true
+  storage:
+    backend: postgres
+    databaseUrlSecret:
+      name: aiplex-postgres
+      key: url
+gateway:
+  enabled: false
+mesh:
+  enabled: false
+  revision: ""
+console:
+  enabled: false
+opa:
+  enabled: false
+otel:
+  enabled: false
+alloydbProxy:
+  enabled: false
+hydra:
+  enabled: false
+kratos:
+  enabled: false

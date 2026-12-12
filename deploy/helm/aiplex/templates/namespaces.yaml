@@ -1,45 +1,42 @@
-apiVersion: v1
-kind: Namespace
-metadata:
-  name: aiplex-system
-  labels:
-    {{- include "aiplex.labels" . | nindent 4 }}
-    istio.io/rev: asm-managed-rapid
+{{- /* A previous release's reused values may omit the entire namespaces block. */ -}}
+{{- $options := .Values.namespaces | default dict }}
+{{- $create := dig "create" true $options }}
+{{- $systemOnly := dig "systemOnly" false $options }}
+{{- if not (kindIs "bool" $create) }}
+{{- fail "namespaces.create must be a boolean" }}
+{{- end }}
+{{- if not (kindIs "bool" $systemOnly) }}
+{{- fail "namespaces.systemOnly must be a boolean" }}
+{{- end }}
+{{- if and $systemOnly (or (not (kindIs "bool" .Values.api.rbac.create)) .Values.api.rbac.create) }}
+{{- fail "namespaces.systemOnly requires api.rbac.create=false because the deploy engine targets plane namespaces" }}
+{{- end }}
+{{- if and $systemOnly .Values.gateway.enabled }}
+{{- fail "namespaces.systemOnly requires gateway.enabled=false because the GKE Gateway creates plane routes" }}
+{{- end }}
+{{- if $create }}
+{{- $sysNs := include "aiplex.namespace" . }}
+{{- range $ns := list $sysNs "mcplex" "a2aplex" "llmplex" "skillsplex" }}
+{{- if and $systemOnly (ne $ns $sysNs) }}{{ continue }}{{ end }}
 ---
 apiVersion: v1
 kind: Namespace
 metadata:
-  name: mcplex
+  name: {{ $ns }}
+  annotations:
+    # Pruning a namespace would delete unrelated workloads and Secrets too.
+    helm.sh/resource-policy: keep
   labels:
-    {{- include "aiplex.labels" . | nindent 4 }}
-    istio.io/rev: asm-managed-rapid
-    aiplex.io/plane: mcplex
----
-apiVersion: v1
-kind: Namespace
-metadata:
-  name: a2aplex
-  labels:
-    {{- include "aiplex.labels" . | nindent 4 }}
-    istio.io/rev: asm-managed-rapid
-    aiplex.io/plane: a2aplex
----
-apiVersion: v1
-kind: Namespace
-metadata:
-  name: llmplex
-  labels:
-    {{- include "aiplex.labels" . | nindent 4 }}
-    istio.io/rev: asm-managed-rapid
-    aiplex.io/plane: llmplex
----
-# The deploy engine places skillsplex instances in this namespace
-# (internal/deploy uses the plane name as the namespace).
-apiVersion: v1
-kind: Namespace
-metadata:
-  name: skillsplex
-  labels:
-    {{- include "aiplex.labels" . | nindent 4 }}
-    istio.io/rev: asm-managed-rapid
-    aiplex.io/plane: skillsplex
+    {{- include "aiplex.labels" $ | nindent 4 }}
+    {{- if $.Values.mesh.enabled }}
+    {{- with dig "revision" "asm-managed-rapid" $.Values.mesh }}
+    istio.io/rev: {{ . | quote }}
+    {{- else }}
+    istio-injection: enabled
+    {{- end }}
+    {{- end }}
+    {{- if ne $ns $sysNs }}
+    aiplex.io/plane: {{ $ns }}
+    {{- end }}
+{{- end }}
+{{- end }}

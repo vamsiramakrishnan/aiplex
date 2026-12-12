@@ -1,6 +1,8 @@
 # Anvil deployment provider
 
-Anvil is an optional provider for infrastructure actions that Aiplex does not
+For generated SDK calls over MCP, use [Connect an Anvil SDK](anvil-mcp.md).
+
+Anvil is an optional provider for infrastructure actions that AIPlex does not
 model natively. It is not a second identity authority, an automatic IaC compiler,
 or a replacement for the existing native networking plans. For the architecture
 changes needed in Anvil itself to act as a unified pluggable module across both

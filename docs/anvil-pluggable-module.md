@@ -1,10 +1,12 @@
 # Anvil as a Pluggable Module for AIPlex and Branchyard
 
+For the shipped integration, see [Connect an Anvil SDK](anvil-mcp.md) and [Kubernetes and Istio](kubernetes.md). The proposal below predates that integration. Multi-tenant fleet federation, shared approval protocols and catalogue exchange remain design work.
+
 This design specifies the exact changes needed in [Anvil](https://github.com/vamsiramakrishnan/anvil) so that one Anvil runtime, bundle format, and fleet gateway plugs cleanly into **both** [AIPlex](https://github.com/vamsiramakrishnan/aiplex) (the org-wide control plane for models, tools, agents, skills, identity, and budgets) and [Branchyard](https://github.com/vamsiramakrishnan/branchyard) (the multi-agent branch runner and meta-harness).
 
-## Why Anvil Needs Refactoring Today
+## Original design constraints
 
-Today Anvil integrates with the two systems through **two incompatible, host-specific paths**:
+The original integration used **two incompatible, host-specific paths**:
 
 | Dimension | Current Branchyard path (`anvil` PR #91 / contract v2) | Current AIPlex path (`pkg/deployment/anvil.go`) | Friction |
 | --- | --- | --- | --- |

@@ -4,6 +4,11 @@ AIPlex is **pre-1.0**. Interfaces, flags and output formats can change between r
 
 For the meaning of the module names used below (LLMPlex, MCPlex and so on), see [naming and glossary](naming.md).
 
+## Kubernetes and Anvil
+
+- The [portable Kubernetes chart](kubernetes.md) runs the API in one namespace with external identity and shared storage. An existing Gateway, Istio policy, HPA and projected Anvil identity are optional. Live mesh, workload issuer and managed database failover qualification remain deployment-specific.
+- The [Anvil importer](anvil-mcp.md) selects read tools from the generated SDK manifest. Two local payments dry runs exercised the generated Python and TypeScript SDKs, AIPlex authorisation and quota, and the real Anvil server with one bundle. Production OIDC and payment execution were outside this test.
+
 ## Verify a change before deployment
 
 - [Connect and check a client](managed-client-paths.md). The CLI checks on-disk settings and can look up a managed request. A matching request alone cannot establish which local process sent it.

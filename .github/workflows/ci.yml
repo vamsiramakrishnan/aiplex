@@ -599,9 +599,9 @@ jobs:
           retention-days: 7
 
   helm:
-    name: Helm Lint
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
+    name: Helm and Kubernetes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -612,6 +612,23 @@ jobs:
       - run: helm lint deploy/helm/aiplex
       - run: helm lint deploy/helm/aiplex --values deploy/helm/aiplex/values-dev.yaml
       - run: helm lint deploy/helm/aiplex --values deploy/helm/aiplex/values-prod.yaml
+
+      - name: Check external identity, API scaling, Gateway API and Anvil
+        run: |
+          python3 -m venv "$RUNNER_TEMP/chart"
+          "$RUNNER_TEMP/chart/bin/pip" install PyYAML==6.0.3
+          export PATH="$RUNNER_TEMP/chart/bin:$PATH"
+          echo "$RUNNER_TEMP/chart/bin" >> "$GITHUB_PATH"
+          python3 tools/check-api-scaling.py
+          python3 tools/check-mesh.py
+          python3 tools/check-anvil.py
+          python3 tools/check-portable.py
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Start the packaged server in a disposable kind cluster
+        run: bash tools/qualification/kind-api.sh
 
   authz:
     name: Rust authorization

@@ -149,6 +149,7 @@ const sidebars: SidebarsConfig = {
               items: [
                 L('tool-connection-auth', 'Tool connection auth'),
                 L('tool-policy-rules', 'Policy rules on tool calls'),
+                L('anvil-mcp', 'Connect an Anvil SDK'),
                 L('mcp-registry-import', 'Import from the MCP Registry'),
                 L('mcp-runtime-authorization', 'Owned MCP OAuth execution'),
               ],
@@ -184,6 +185,7 @@ const sidebars: SidebarsConfig = {
                 L('aws-agent-governance', 'AWS'),
                 L('entra-agent-governance', 'Microsoft Entra'),
                 L('native-governance-controller', 'Governance controller'),
+                L('kubernetes', 'Kubernetes and Istio'),
                 L('helm-identity-config', 'Identity configuration (Helm)'),
               ],
             },

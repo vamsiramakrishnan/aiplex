@@ -32,7 +32,7 @@ func (t *TransportRetry) attempts() int {
 	return t.Attempts
 }
 
-func (g *Gateway) sendWithSession(ctx context.Context, body []byte, retry bool, sessionID string) (Credential, *http.Response, error) {
+func (g *Gateway) sendWithSession(ctx context.Context, method string, body []byte, retry bool, sessionID string) (Credential, *http.Response, error) {
 	tries := 1
 	if retry {
 		tries = g.options.Retry.attempts()
@@ -54,7 +54,7 @@ func (g *Gateway) sendWithSession(ctx context.Context, body []byte, retry bool, 
 				return nil, nil, err
 			}
 		}
-		credential, upstream, err := g.upstreamRequestWithSession(ctx, body, sessionID)
+		credential, upstream, err := g.upstreamRequestWithSession(ctx, method, body, sessionID)
 		if err != nil {
 			return nil, nil, errCredential{err}
 		}

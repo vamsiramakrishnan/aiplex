@@ -152,12 +152,24 @@ jobs:
             --output dist/aiplex.rb \
             --repo "${{ github.repository }}"
 
-      - name: Upload aiplex.rb to draft GitHub Release
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4
+        with:
+          version: v3.17.0
+
+      - name: Package the portable Kubernetes chart
+        run: |
+          python3 -m venv "$RUNNER_TEMP/chart"
+          "$RUNNER_TEMP/chart/bin/pip" install PyYAML==6.0.3
+          export PATH="$RUNNER_TEMP/chart/bin:$PATH"
+          bash tools/render-chart.sh --package dist
+          (cd dist && sha256sum aiplex-*.tgz > helm-checksums.txt)
+
+      - name: Upload Homebrew formula and chart to draft GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release upload "$GITHUB_REF_NAME" dist/aiplex.rb --clobber -R "${{ github.repository }}"
+          gh release upload "$GITHUB_REF_NAME" dist/aiplex.rb dist/aiplex-*.tgz dist/helm-checksums.txt --clobber -R "${{ github.repository }}"
 
       - name: Attest release artifacts (GitHub Build Provenance)
         if: startsWith(github.ref, 'refs/tags/v')
@@ -170,3 +182,5 @@ jobs:
             dist/aiplex_*.rpm
             dist/aiplex_*.apk
             dist/checksums.txt
+            dist/aiplex-*.tgz
+            dist/helm-checksums.txt

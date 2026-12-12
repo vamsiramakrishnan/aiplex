@@ -1,8 +1,21 @@
+{{- $scale := (.Values.api.autoscaling | default dict).enabled -}}
+{{- $ha := or $scale (.Values.api.availability | default dict).enabled -}}
+{{- $env := .Values.api.env | default dict -}}
+{{- $anvil := (.Values.anvil | default dict).enabled -}}
+{{- $anvilDir := include "aiplex.anvil.dir" . -}}
+{{- $automount := true -}}
+{{- if hasKey .Values.api "automountServiceAccountToken" }}
+{{- $automount = .Values.api.automountServiceAccountToken -}}
+{{- if not (kindIs "bool" $automount) }}{{ fail "api.automountServiceAccountToken must be a boolean" }}{{ end -}}
+{{- end -}}
+{{- $bootstrap := .Values.api.bootstrapAdminGroup -}}
 {{- $apiVolumeNames := dict -}}
 {{- range .Values.api.extraVolumes }}
 {{- $name := required "api.extraVolumes entries require a name" .name -}}
 {{- if hasKey $apiVolumeNames $name }}{{ fail "duplicate api.extraVolumes name" }}{{ end -}}
 {{- if eq $name "tmp" }}{{ fail "api.extraVolumes name tmp is reserved for the API's scratch directory" }}{{ end -}}
+{{- if and $bootstrap (eq $name "aiplex-bootstrap") }}{{ fail "api.extraVolumes name aiplex-bootstrap is reserved for role bindings" }}{{ end -}}
+{{- if and $anvil (eq $name "aiplex-anvil") }}{{ fail "api.extraVolumes name aiplex-anvil is reserved when anvil.enabled" }}{{ end -}}
 {{- $_ := set $apiVolumeNames $name true -}}
 {{- if eq (hasKey . "secret") (hasKey . "configMap") }}{{ fail "api.extraVolumes must select exactly one Secret or ConfigMap" }}{{ end -}}
 {{- range $key, $value := . }}
@@ -15,6 +28,15 @@
 {{- if not (hasKey $apiVolumeNames .name) }}{{ fail "api.extraVolumeMounts references an undeclared volume" }}{{ end -}}
 {{- $path := required "api.extraVolumeMounts requires mountPath" .mountPath -}}
 {{- if or (not (hasPrefix "/" $path)) (eq $path "/") (ne (clean $path) $path) }}{{ fail "api mountPath must be a canonical absolute non-root path" }}{{ end -}}
+{{- $mounted := regexReplaceAll "^/run/" (printf "%s/" $path) "/var/run/" -}}
+{{- $rolesDir := "/etc/aiplex/bootstrap/" -}}
+{{- if and $bootstrap (or (hasPrefix $rolesDir $mounted) (hasPrefix $mounted $rolesDir)) }}
+{{- fail "api.extraVolumeMounts must not overlap /etc/aiplex/bootstrap" }}
+{{- end }}
+{{- $reserved := printf "%s/" $anvilDir -}}
+{{- if and $anvil (or (hasPrefix $reserved $mounted) (hasPrefix $mounted $reserved)) }}
+{{- fail "api.extraVolumeMounts must not overlap the Anvil projection" }}
+{{- end -}}
 {{- if and (hasKey . "readOnly") (ne .readOnly true) }}{{ fail "API configuration mounts must be read-only" }}{{ end -}}
 {{- if .subPath }}{{- if or (hasPrefix "/" .subPath) (hasPrefix "../" .subPath) (eq .subPath "..") (ne (clean .subPath) .subPath) }}{{ fail "API configuration subPath must be a canonical relative path" }}{{ end -}}{{- end -}}
 {{- range $key, $value := . }}
@@ -26,8 +48,10 @@ kind: ServiceAccount
 metadata:
   name: aiplex-api
   namespace: {{ include "aiplex.namespace" . }}
+  {{- with .Values.global.projectId }}
   annotations:
-    iam.gke.io/gcp-service-account: aiplex-api@{{ .Values.global.projectId }}.iam.gserviceaccount.com
+    iam.gke.io/gcp-service-account: aiplex-api@{{ . }}.iam.gserviceaccount.com
+  {{- end }}
   labels:
     {{- include "aiplex.labels" . | nindent 4 }}
 ---
@@ -41,28 +65,59 @@ metadata:
     app.kubernetes.io/name: aiplex-api
     app.kubernetes.io/component: api
 spec:
+  {{- if not $scale }}
   replicas: {{ .Values.api.replicas }}
+  {{- end }}
+  {{- if $ha }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  {{- end }}
   selector:
     matchLabels:
       app.kubernetes.io/name: aiplex-api
   template:
     metadata:
+      {{- if or $anvil $bootstrap }}
+      annotations:
+        {{- if $bootstrap }}
+        checksum/bootstrap: {{ include "aiplex.bootstrap" . | sha256sum | quote }}
+        {{- end }}
+        {{- if $anvil }}
+        checksum/anvil: {{ include "aiplex.anvil.connections" . | sha256sum | quote }}
+        {{- end }}
+      {{- end }}
       labels:
         app.kubernetes.io/name: aiplex-api
     spec:
       serviceAccountName: aiplex-api
+      {{- if $ha }}
+      topologySpreadConstraints:
+      {{- range $key := list "kubernetes.io/hostname" "topology.kubernetes.io/zone" }}
+      - maxSkew: 1
+        topologyKey: {{ $key }}
+        whenUnsatisfiable: ScheduleAnyway
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/name: aiplex-api
+      {{- end }}
+      {{- end }}
       # At least drainTimeout + preStopSeconds plus margin so in-flight metered
       # attempts drain cleanly before kubelet sends SIGKILL.
       terminationGracePeriodSeconds: {{ .Values.api.terminationGracePeriodSeconds | default 45 }}
-      # The API keeps the Kubernetes service account token: the deploy engine
-      # (internal/deploy) talks to the Kubernetes API in-cluster, with the
-      # namespaced Roles in api-rbac.yaml.
-      automountServiceAccountToken: true
+      # The deploy engine uses the default token. The Anvil projection has its own audience.
+      automountServiceAccountToken: {{ $automount }}
       securityContext:
         runAsNonRoot: true
         # distroless/static:nonroot
         runAsUser: 65532
         runAsGroup: 65532
+        {{- if $anvil }}
+        # Keep the projection readable when an injected proxy uses a different UID.
+        fsGroup: 65532
+        {{- end }}
         seccompProfile:
           type: RuntimeDefault
       containers:
@@ -77,20 +132,39 @@ spec:
         - containerPort: 8080
           name: http
         env:
+        {{- if $bootstrap }}
+        - name: AIPLEX_ROLE_BINDINGS_FILE
+          value: /etc/aiplex/bootstrap/roles.json
+        {{- end }}
         - name: PORT
           value: "8080"
         - name: AIPLEX_DRAIN_TIMEOUT
           value: {{ .Values.api.drainTimeout | default "25s" | quote }}
+        {{- if $anvil }}
+        - name: AIPLEX_CONNECTIONS_FILE
+          value: {{ $anvilDir }}/connections.json
+        {{- end }}
+        {{- with .Values.global.projectId }}
         - name: GCP_PROJECT
-          value: {{ .Values.global.projectId | quote }}
+          value: {{ . | quote }}
+        {{- end }}
+        {{- /* Empty URLs suppress the server's in-cluster DNS defaults when Ory is disabled. */}}
+        {{- if not (hasKey $env "HYDRA_ADMIN_URL") }}
         - name: HYDRA_ADMIN_URL
-          value: "http://{{ .Release.Name }}-hydra-admin:4445"
+          value: {{ ternary (printf "http://%s-hydra-admin:4445" .Release.Name) "" .Values.hydra.enabled | quote }}
+        {{- end }}
+        {{- if not (hasKey $env "HYDRA_PUBLIC_URL") }}
         - name: HYDRA_PUBLIC_URL
-          value: "http://{{ .Release.Name }}-hydra-public:4444"
+          value: {{ ternary (printf "http://%s-hydra-public:4444" .Release.Name) "" .Values.hydra.enabled | quote }}
+        {{- end }}
+        {{- if not (hasKey $env "KRATOS_ADMIN_URL") }}
         - name: KRATOS_ADMIN_URL
-          value: "http://{{ .Release.Name }}-kratos-admin:4434"
+          value: {{ ternary (printf "http://%s-kratos-admin:4434" .Release.Name) "" .Values.kratos.enabled | quote }}
+        {{- end }}
+        {{- if not (hasKey $env "KRATOS_PUBLIC_URL") }}
         - name: KRATOS_PUBLIC_URL
-          value: "http://{{ .Release.Name }}-kratos-public:4433"
+          value: {{ ternary (printf "http://%s-kratos-public:4433" .Release.Name) "" .Values.kratos.enabled | quote }}
+        {{- end }}
         - name: TRUST_DOMAIN
           value: {{ .Values.global.trustDomain | quote }}
         - name: LOG_LEVEL
@@ -217,14 +291,24 @@ spec:
           value: {{ ternary "true" "false" (eq .forward true) | quote }}
         {{- end }}
         {{- end }}
-        {{- range $key, $value := .Values.api.env }}
-        - name: {{ $key }}
+        {{- range $key, $value := $env }}
+        - name: {{ $key | quote }}
           value: {{ $value | quote }}
         {{- end }}
         volumeMounts:
         # Writable scratch space; the root filesystem is read-only.
         - name: tmp
           mountPath: /tmp
+        {{- if $bootstrap }}
+        - name: aiplex-bootstrap
+          mountPath: /etc/aiplex/bootstrap
+          readOnly: true
+        {{- end }}
+        {{- if $anvil }}
+        - name: aiplex-anvil
+          mountPath: {{ $anvilDir }}
+          readOnly: true
+        {{- end }}
         {{- with .Values.api.extraVolumeMounts }}
         {{- range . }}
         - name: {{ .name | quote }}
@@ -259,6 +343,26 @@ spec:
       volumes:
       - name: tmp
         emptyDir: {}
+      {{- if $bootstrap }}
+      - name: aiplex-bootstrap
+        configMap:
+          name: aiplex-bootstrap
+      {{- end }}
+      {{- if $anvil }}
+      - name: aiplex-anvil
+        projected:
+          defaultMode: 0440
+          sources:
+          - configMap:
+              name: aiplex-anvil
+              items:
+              - key: connections.json
+                path: connections.json
+          - serviceAccountToken:
+              path: token
+              audience: {{ .Values.anvil.audience | quote }}
+              expirationSeconds: 600
+      {{- end }}
       {{- with .Values.api.extraVolumes }}
         {{- toYaml . | nindent 6 }}
       {{- end }}
@@ -276,5 +380,8 @@ spec:
     app.kubernetes.io/name: aiplex-api
   ports:
   - name: http
+    {{- if or $ha (.Values.gateway.existing | default dict).enabled }}
+    appProtocol: http
+    {{- end }}
     port: 8080
     targetPort: http

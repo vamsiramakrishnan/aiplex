@@ -190,6 +190,52 @@ describe('create a connection (part A)', () => {
     expect(writes()).toHaveLength(0)
   })
 
+  it('pins only isolated sessions to their protocol and lets the operator decide when to list tools', async () => {
+    await openForm()
+    fillBase('payments')
+    const protocol = screen.getByLabelText('MCP protocol version')
+    const transport = screen.getByLabelText('Transport')
+    expect(transport).toHaveValue('streamable-http')
+    fireEvent.change(protocol, { target: { value: '2025-11-25' } })
+    fireEvent.change(transport, { target: { value: 'isolated-session' } })
+    expect(protocol).toHaveValue('2025-06-18')
+    expect(protocol).toHaveAttribute('readonly')
+    expect(screen.getByText('sdk/manifest.json')).toBeInTheDocument()
+    fireEvent.change(transport, { target: { value: 'json' } })
+    expect(protocol).not.toHaveAttribute('readonly')
+    expect(protocol).toHaveValue('2025-11-25')
+    expect(screen.queryByText('sdk/manifest.json')).toBeNull()
+    fireEvent.change(transport, { target: { value: 'isolated-session' } })
+    const tools = screen.getByLabelText(/^Allowed tools/)
+    for (const value of ['', 'payments_*', 'lookup, lookup', 'a'.repeat(129)]) {
+      fireEvent.change(tools, { target: { value } })
+      fireEvent.click(screen.getByRole('button', { name: 'Create connection' }))
+      expect(tools).toHaveAttribute('aria-invalid', 'true')
+      expect(calls('GET', `${BASE}/payments`)).toHaveLength(0)
+      expect(writes()).toHaveLength(0)
+    }
+    fireEvent.change(tools, { target: { value: 'payments_get_payment' } })
+    const url = screen.getByLabelText(/^MCP server URL/)
+    for (const value of ['http://anvil.example/mcp', 'https://anvil.example/mcp?opt=1']) {
+      fireEvent.change(url, { target: { value } })
+      fireEvent.click(screen.getByRole('button', { name: 'Create connection' }))
+      expect(url).toHaveAttribute('aria-invalid', 'true')
+      expect(writes()).toHaveLength(0)
+    }
+    fireEvent.change(url, { target: { value: 'https://anvil.example/mcp' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Create connection' }))
+    expect(await screen.findByRole('button', { name: 'List tools' })).toBeEnabled()
+    expect(body(calls('PUT')[0]).execution).toMatchObject({
+      protocol_version: '2025-06-18', mode: 'isolated-session', allowed_tools: ['payments_get_payment'],
+    })
+    expect(calls('POST')).toHaveLength(0)
+    fireEvent.click(screen.getByText(/Connect an Anvil/))
+    expect(screen.getByText('ANVIL_GATEWAY_CONNECTOR').closest('li')).toHaveTextContent('payments')
+    expect(screen.getByText('ANVIL_GATEWAY_URL').closest('li')).toHaveTextContent('/ap/<access-point-id>/mcp')
+    fireEvent.click(screen.getByRole('button', { name: 'List tools of search' }))
+    expect(screen.queryByText(/Connect an Anvil/)).toBeNull()
+  })
+
   it('requires the allowed tools and the auth fields the catalog marks required', async () => {
     await openForm()
     fireEvent.change(screen.getByLabelText(/^Connection ID/), { target: { value: 'docs' } })
@@ -228,6 +274,13 @@ describe('create a connection (part A)', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Create connection' }))
     }
     const base = { id: 'user-oauth', resource_url: 'https://u.example/mcp', execution: { id: 'user-oauth', endpoint: 'https://u.example/mcp', credential_mode: 'delegated-oauth', allowed_tools: ['a'], protocol_version: '2025-06-18', mode: 'stateless-json' } }
+
+    it('rejects a pasted isolated connection with an unsupported protocol or wildcards', async () => {
+      await paste({ ...base, execution: { ...base.execution, mode: 'isolated-session', protocol_version: '2025-11-25', allowed_tools: ['*'] } })
+      expect(screen.getByText(/isolated sessions require 2025-06-18/)).toBeInTheDocument()
+      expect(screen.getByText(/Wildcards are not allowed/)).toBeInTheDocument()
+      expect(writes()).toHaveLength(0)
+    })
 
     it('creates a connection of an auth type the form does not offer', async () => {
       await paste({ ...base, auth: { type: 'oauth_user' }, extra: { kept: true } })

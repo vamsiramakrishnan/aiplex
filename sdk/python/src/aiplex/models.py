@@ -2596,7 +2596,7 @@ class ToolExecution(_WireModel):
     identity_ref: str | None = None
     credential_mode: str | None = None
     allowed_tools: list[str] = _list_field()
-    #: ``stateless-json`` or ``stateless-streamable-http``.
+    #: ``stateless-json``, ``stateless-streamable-http`` or ``isolated-session``.
     mode: str | None = None
     #: A date such as ``2025-06-18``.
     protocol_version: str | None = None

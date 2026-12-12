@@ -7,6 +7,8 @@
 
 AIPlex checks each caller, enforces policy and budgets, and records managed requests. Developers keep their coding tools. Operators can trace a request from a laptop to a backend, test a proposed rule, and see which devices still need attention.
 
+[Deploy on Kubernetes with an existing Gateway and Istio](docs/kubernetes.md) · [Connect Anvil’s generated SDKs](docs/anvil-mcp.md)
+
 ## Try it locally
 
 Install the binary on macOS or Linux. This example runs against local mock providers with a shared budget. It requires no cloud account or API key.

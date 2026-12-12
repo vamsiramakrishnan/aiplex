@@ -1,0 +1,83 @@
+{{- $api := .Values.api -}}
+{{- $hpa := $api.autoscaling | default (dict "enabled" false) -}}
+{{- $availability := $api.availability | default (dict "enabled" false) -}}
+{{- if or (not (kindIs "bool" $hpa.enabled)) (not (kindIs "bool" $availability.enabled)) }}
+{{- fail "api.autoscaling.enabled and api.availability.enabled must be booleans" }}
+{{- end }}
+{{- if or $hpa.enabled $availability.enabled }}
+{{- /* Each replica must see the same policy, reservations and settlements. */}}
+{{- $storage := $api.storage | default dict }}
+{{- if eq $storage.backend "postgres" }}
+{{- $_ := required "postgres requires api.storage.databaseUrlSecret.name" (get ($storage.databaseUrlSecret | default dict) "name" | default "" | trim) }}
+{{- else if eq $storage.backend "firestore" }}
+{{- if or (empty .Values.global.projectId) (eq .Values.global.projectId "my-gcp-project") }}
+{{- fail "firestore requires your global.projectId" }}
+{{- end }}
+{{- else }}
+{{- fail "API availability and autoscaling require shared storage: set api.storage.backend to postgres or firestore" }}
+{{- end }}
+{{- range $key := list "AIPLEX_STORAGE_BACKEND" "AIPLEX_DATABASE_URL" "GCP_PROJECT" }}
+{{- if hasKey ($api.env | default dict) $key }}
+{{- fail (printf "remove api.env.%s to avoid overriding the shared storage configuration" $key) }}
+{{- end }}
+{{- end }}
+{{- $replicas := ternary $hpa.minReplicas $api.replicas $hpa.enabled }}
+{{- if or (not (regexMatch "^[1-9][0-9]*$" (toString $replicas))) (lt (int $replicas) 2) }}
+{{- fail (printf "%s must be an integer of at least 2 for the API disruption budget" (ternary "api.autoscaling.minReplicas" "api.replicas" $hpa.enabled)) }}
+{{- end }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: aiplex-api-pdb
+  namespace: {{ include "aiplex.namespace" . }}
+  labels:
+    {{- include "aiplex.labels" . | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: aiplex-api
+{{- if $hpa.enabled }}
+{{- if or (not (regexMatch "^[1-9][0-9]*$" (toString $hpa.maxReplicas))) (lt (int $hpa.maxReplicas) (int $replicas)) }}
+{{- fail "api.autoscaling.maxReplicas must be an integer at least as large as minReplicas" }}
+{{- end }}
+{{- if not (regexMatch "^[1-9][0-9]*$" (toString $hpa.targetCPUUtilizationPercentage)) }}
+{{- fail "api.autoscaling.targetCPUUtilizationPercentage must be a positive integer" }}
+{{- end }}
+{{- $requests := ($api.resources | default dict).requests | default dict }}
+{{- if not (regexMatch "^[+]?[0.]*[1-9]" (toString $requests.cpu)) }}
+{{- fail "CPU autoscaling requires a positive api.resources.requests.cpu" }}
+{{- end }}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: aiplex-api-hpa
+  namespace: {{ include "aiplex.namespace" . }}
+  labels:
+    {{- include "aiplex.labels" . | nindent 4 }}
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: aiplex-api
+  minReplicas: {{ $replicas }}
+  maxReplicas: {{ $hpa.maxReplicas }}
+  metrics:
+  # The mesh proxy's load and resource requests should not determine API capacity.
+  - type: ContainerResource
+    containerResource:
+      name: cpu
+      container: aiplex-api
+      target:
+        type: Utilization
+        averageUtilization: {{ $hpa.targetCPUUtilizationPercentage }}
+  behavior:
+    scaleDown:
+      stabilizationWindowSeconds: 300
+      policies:
+      - type: Pods
+        value: 1
+        periodSeconds: 120
+{{- end }}
+{{- end }}

@@ -144,6 +144,12 @@ func NewGateway(connection Connection, options Options) (*Gateway, error) {
 		}
 		options.SchemaPin = options.SchemaPin.Clone()
 	}
+	if connection.Mode == IsolatedSession {
+		// Upstream session IDs are private to one operation. Never persist a
+		// server-selected ID or replay an operation after a transport failure.
+		options.Sessions = nil
+		options.Retry = nil
+	}
 	if options.SessionTTL < 0 {
 		return nil, fmt.Errorf("session TTL must be non-negative")
 	}
@@ -227,7 +233,11 @@ func (g *Gateway) writeSessionError(w http.ResponseWriter, err error) {
 	}
 }
 
-func (g *Gateway) upstreamSessionAllowed(reqSessionID, respSessionID string) bool {
+func (g *Gateway) upstreamSessionAllowed(reqSessionID string, header http.Header) bool {
+	if g.connection.Mode == IsolatedSession {
+		return sameIsolatedSession(header, reqSessionID)
+	}
+	respSessionID := header.Get("MCP-Session-Id")
 	if g.options.Sessions == nil {
 		return respSessionID == ""
 	}
@@ -306,6 +316,10 @@ func (g *Gateway) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		errorcode.Refuse(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "POST required")
 		return
 	}
+	if g.connection.Mode == IsolatedSession && (len(r.Header.Values("MCP-Session-Id")) > 0 || len(r.Header.Values("Last-Event-ID")) > 0) {
+		errorcode.Refuse(w, http.StatusBadRequest, "INVALID_REQUEST", "isolated-session does not accept client session or replay headers")
+		return
+	}
 	if r.Header.Get("Last-Event-ID") != "" {
 		errorcode.Refuse(w, http.StatusBadRequest, "INVALID_REQUEST", "session and replay transports are unsupported by this connection")
 		return
@@ -376,6 +390,10 @@ func (g *Gateway) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if primReq.Method != MethodToolsCall {
+			if g.connection.Mode == IsolatedSession {
+				errorcode.Refuse(w, http.StatusBadRequest, "INVALID_REQUEST", "isolated-session supports governed tools/list and tools/call only")
+				return
+			}
 			g.servePrimitive(w, r, trusted, primReq, reqSessionID, owner)
 			return
 		}
@@ -426,7 +444,7 @@ func (g *Gateway) servePrimitive(w http.ResponseWriter, r *http.Request, trusted
 		errorcode.Refuse(w, http.StatusBadRequest, "INVALID_REQUEST", err.Error())
 		return
 	}
-	credential, response, err := g.sendWithSession(r.Context(), upstreamBody, true, reqSessionID)
+	credential, response, err := g.sendWithSession(r.Context(), http.MethodPost, upstreamBody, true, reqSessionID)
 	if err != nil {
 		if _, ok := err.(errCredential); ok {
 			errorcode.Refuse(w, http.StatusServiceUnavailable, "CREDENTIAL_UNAVAILABLE", "operator tool credential unavailable")
@@ -445,13 +463,13 @@ func (g *Gateway) servePrimitive(w http.ResponseWriter, r *http.Request, trusted
 	raw, readErr := io.ReadAll(io.LimitReader(response.Body, g.options.MaxResponseBytes+1))
 	media, _, mediaErr := mime.ParseMediaType(response.Header.Get("Content-Type"))
 	respSessionID := response.Header.Get("MCP-Session-Id")
-	sessionHeaderValid := g.upstreamSessionAllowed(reqSessionID, respSessionID)
+	sessionHeaderValid := g.upstreamSessionAllowed(reqSessionID, response.Header)
 	var message []byte
 	switch {
 	case readErr != nil || int64(len(raw)) > g.options.MaxResponseBytes || mediaErr != nil || response.StatusCode < 200 || response.StatusCode > 299 || !sessionHeaderValid:
 	case media == "application/json" && ValidateResponse(raw, req.ID) == nil:
 		message = raw
-	case media == "text/event-stream" && g.connection.Mode == StatelessStreamableHTTP:
+	case media == "text/event-stream" && g.connection.streamable():
 		message, _ = streamTerminal(raw, req.ID)
 	}
 	if message == nil {
@@ -498,6 +516,11 @@ func (g *Gateway) serveToolCall(w http.ResponseWriter, r *http.Request, trusted 
 		errorcode.Refuse(w, http.StatusBadRequest, "INVALID_REQUEST", "invalid or oversized tool request")
 		return
 	}
+	reqSessionID, closeSession, ok := g.operationSession(r.Context(), w, reqSessionID)
+	if !ok {
+		return
+	}
+	defer closeSession()
 	// The credential is checked before the dispatch claim; send acquires it
 	// again for each try.
 	if g.options.BeforeDispatch != nil {
@@ -506,7 +529,7 @@ func (g *Gateway) serveToolCall(w http.ResponseWriter, r *http.Request, trusted 
 			return
 		}
 	}
-	if _, _, err = g.upstreamRequestWithSession(r.Context(), upstreamBody, reqSessionID); err != nil {
+	if _, _, err = g.upstreamRequestWithSession(r.Context(), http.MethodPost, upstreamBody, reqSessionID); err != nil {
 		errorcode.Refuse(w, http.StatusServiceUnavailable, "CREDENTIAL_UNAVAILABLE", "operator tool credential unavailable")
 		return
 	}
@@ -534,7 +557,7 @@ func (g *Gateway) serveToolCall(w http.ResponseWriter, r *http.Request, trusted 
 	// The duration runs on the gateway clock (monotonic when using time.Now)
 	// from the first dispatch to the end of the response body.
 	dispatchedAt := g.options.Now()
-	credential, response, err := g.sendWithSession(sendContext, upstreamBody, repeatable, reqSessionID)
+	credential, response, err := g.sendWithSession(sendContext, http.MethodPost, upstreamBody, repeatable, reqSessionID)
 	if err != nil {
 		g.handleToolSendFailure(w, r.Context(), err, connected(), metered, finishEarly)
 		return
@@ -547,11 +570,11 @@ func (g *Gateway) serveToolCall(w http.ResponseWriter, r *http.Request, trusted 
 	complete := readErr == nil && int64(len(responseBody)) <= g.options.MaxResponseBytes
 	media, _, mediaErr := mime.ParseMediaType(response.Header.Get("Content-Type"))
 	validResponse := media == "application/json" && ValidateResponse(responseBody, request.ID) == nil
-	if media == "text/event-stream" && g.connection.Mode == StatelessStreamableHTTP {
+	if media == "text/event-stream" && g.connection.streamable() {
 		validResponse = validateStreamResponse(responseBody, request.ID) == nil
 	}
 	respSessionID := response.Header.Get("MCP-Session-Id")
-	sessionHeaderValid := g.upstreamSessionAllowed(reqSessionID, respSessionID)
+	sessionHeaderValid := g.upstreamSessionAllowed(reqSessionID, response.Header)
 	terminal := complete && response.StatusCode >= 200 && response.StatusCode < 300 && mediaErr == nil && sessionHeaderValid && validResponse
 	if !terminal {
 		g.handleNonTerminalToolResponse(w, r.Context(), response.StatusCode, complete, metered, finishEarly)

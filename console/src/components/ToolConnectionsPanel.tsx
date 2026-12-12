@@ -69,7 +69,7 @@ export default function ToolConnectionsPanel() {
         <ToolConnectionCreate catalog={catalog.data} onCancel={() => setView(null)}
           onCreated={(created) => {
             queryClient.setQueryData<ToolConnectionRecord[]>(['tool-connections'], (prev) => [...(prev ?? []).filter((r) => r.id !== created.id), created])
-            setView(null)
+            setView(created.spec.execution?.mode === 'isolated-session' ? { kind: 'tools', id: created.id } : null)
             void refreshList()
           }} />
       )}
@@ -118,7 +118,7 @@ export default function ToolConnectionsPanel() {
           onReload={() => reload(record.id)}
           onCancel={() => setView(null)} />
       )}
-      {record && view?.kind === 'tools' && <ToolConnectionTools key={record.id} id={record.id} onClose={() => setView(null)} />}
+      {record && view?.kind === 'tools' && <ToolConnectionTools key={record.id} id={record.id} isolated={record.spec.execution?.mode === 'isolated-session'} onClose={() => setView(null)} />}
       {record && view?.kind === 'rules' && (
         <ToolRulesPanel key={record.id} record={record} stale={stale}
           onSaved={replace} onReload={() => reload(record.id)} onClose={() => setView(null)} />

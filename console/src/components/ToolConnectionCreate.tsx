@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { splitList, validateAuthValues, type AuthValues, type ToolAuthCatalog, type ToolConnectionRecord } from '../api/toolAuth'
 import {
-  FORM_AUTH_TYPES, buildConnectionSpec, createToolConnection, errorStatus, errorWithCode, isAlreadyExists, parsePastedSpec, validateConnectionId, validateServerUrl,
+  FORM_AUTH_TYPES, SESSION_PROTOCOL, buildConnectionSpec, createToolConnection, errorStatus, errorWithCode, isAlreadyExists, parsePastedSpec, validateAllowedTools, validateConnectionId, validateToolEndpoint,
   type TransportMode,
 } from '../api/toolConnections'
 import { FieldInput } from './ToolAuthEditor'
@@ -29,7 +29,9 @@ export default function ToolConnectionCreate({ catalog, onCreated, onCancel }: P
   const [id, setId] = useState('')
   const [url, setUrl] = useState('')
   const [transport, setTransport] = useState<TransportMode>('streamable-http')
-  const [protocolVersion, setProtocolVersion] = useState('2025-06-18')
+  const [version, setVersion] = useState(SESSION_PROTOCOL)
+  const isolated = transport === 'isolated-session'
+  const protocolVersion = isolated ? SESSION_PROTOCOL : version
   const [authType, setAuthType] = useState(offered.find((t) => t.type === 'none')?.type ?? offered[0]?.type ?? '')
   const [values, setValues] = useState<AuthValues>({})
   const [tools, setTools] = useState('')
@@ -67,10 +69,11 @@ export default function ToolConnectionCreate({ catalog, onCreated, onCancel }: P
     const found: Record<string, string> = {}
     const idProblem = validateConnectionId(id)
     if (idProblem) found.id = idProblem
-    const urlProblem = validateServerUrl(url)
+    const urlProblem = validateToolEndpoint(url)
     if (urlProblem) found.url = urlProblem
     const names = splitList(tools, /[\n,]+/)
-    if (names.length === 0) found.tools = 'At least one tool is required. The Console cannot discover tools from the server; list them here, or use: aiplex mcp connections add'
+    const toolsProblem = validateAllowedTools(names)
+    if (toolsProblem) found.tools = toolsProblem
     if (!protocolVersion.trim()) found.version = 'Required'
     Object.assign(found, validateAuthValues(catalog, type, values))
     setErrors(found)
@@ -120,20 +123,21 @@ export default function ToolConnectionCreate({ catalog, onCreated, onCancel }: P
                 <Field label="Connection ID (required)" error={errors.id && <span role="alert">id: {errors.id}</span>}>
                   {(c) => <input {...c} className={inputClass} value={id} onChange={(e) => setId(e.target.value)} autoComplete="off" spellCheck={false} />}
                 </Field>
-                <Field label="MCP server URL (required)" hint="The streamable HTTP endpoint. No credentials in the URL." error={errors.url && <span role="alert">url: {errors.url}</span>}>
+                <Field label="MCP server URL (required)" hint={isolated ? 'Use the HTTPS endpoint for the upstream MCP server, such as https://anvil.example.com/mcp. Keep credentials out of the URL.' : 'The streamable HTTP endpoint. No credentials in the URL.'} error={errors.url && <span role="alert">url: {errors.url}</span>}>
                   {(c) => <input {...c} className={inputClass} value={url} onChange={(e) => setUrl(e.target.value)} autoComplete="off" spellCheck={false} placeholder="https://mcp.example.com/mcp" />}
                 </Field>
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                  <Field label="Transport">
+                  <Field label="Transport" hint={isolated && 'AIPlex opens a fresh session for each tool list or call. Sessions are never shared.'}>
                     {(c) => (
                       <select {...c} className={selectClass} value={transport} onChange={(e) => setTransport(e.target.value as TransportMode)}>
                         <option value="streamable-http">streamable-http</option>
                         <option value="json">json</option>
+                        <option value="isolated-session">Isolated session (Anvil)</option>
                       </select>
                     )}
                   </Field>
-                  <Field label="MCP protocol version" error={errors.version && <span role="alert">protocol version: {errors.version}</span>}>
-                    {(c) => <input {...c} className={inputClass} value={protocolVersion} onChange={(e) => setProtocolVersion(e.target.value)} autoComplete="off" />}
+                  <Field label="MCP protocol version" hint={isolated && 'Isolated sessions require this version.'} error={!isolated && errors.version && <span role="alert">protocol version: {errors.version}</span>}>
+                    {(c) => <input {...c} className={inputClass} value={protocolVersion} readOnly={isolated} onChange={(e) => setVersion(e.target.value)} autoComplete="off" />}
                   </Field>
                 </div>
                 <Field
@@ -152,7 +156,9 @@ export default function ToolConnectionCreate({ catalog, onCreated, onCancel }: P
                     onChange={(v) => setValues((prev) => ({ ...prev, [field.name]: v }))}
                     pattern={catalog.secret_references.pattern} namespace={catalog.secret_references.namespace} />
                 ))}
-                <Field label="Allowed tools (required)" hint="The tools callers may use (execution.allowed_tools), one per line or comma separated." error={errors.tools && <span role="alert">tools: {errors.tools}</span>}>
+                <Field label="Allowed tools (required)" hint={isolated
+                  ? <>Enter exact tool names, one per line or comma separated. For an Anvil bundle, choose reviewed <Code>mcpTool</Code> entries from <Code>sdk/manifest.json</Code>.</>
+                  : 'The tools callers may use (execution.allowed_tools), one per line or comma separated.'} error={errors.tools && <span role="alert">tools: {errors.tools}</span>}>
                   {(c) => <textarea {...c} className={textareaClass} rows={3} value={tools} onChange={(e) => setTools(e.target.value)} spellCheck={false} />}
                 </Field>
                 {actions}

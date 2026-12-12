@@ -1,0 +1,23 @@
+{{- define "aiplex.bootstrap" -}}
+{{- $env := .Values.api.env | default dict }}
+{{- $group := .Values.api.bootstrapAdminGroup }}
+{{- if or (not (kindIs "string" $group)) (ne (trim $group) $group) (contains "*" $group) }}
+{{- fail "api.bootstrapAdminGroup requires the exact workforce group name" }}
+{{- end }}
+{{- if or .Values.api.iap.enabled $env.AIPLEX_IDENTITY_PROVIDERS_FILE (hasKey $env "AIPLEX_ROLE_BINDINGS_FILE") (and (hasKey $env "IDENTITY_WORKFORCE") (ne (toString $env.IDENTITY_WORKFORCE) "true")) }}
+{{- fail "api.bootstrapAdminGroup needs a single workforce JWT issuer and manages AIPLEX_ROLE_BINDINGS_FILE" }}
+{{- end }}
+{{- $issuer := required "api.bootstrapAdminGroup requires api.env.JWT_ISSUER" $env.JWT_ISSUER }}
+{{- $pool := get $env "WORKFORCE_POOL_ID" | default "aiplex-users" }}
+{{- $admin := dict "id" "aiplex-bootstrap-admin" "group" $group "provider" $issuer "pool_id" $pool "role" "admin" }}
+{{- dict "role_bindings" (list $admin) | toJson }}
+{{- end -}}
+{{- if .Values.api.bootstrapAdminGroup }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: aiplex-bootstrap
+  namespace: {{ include "aiplex.namespace" . }}
+data:
+  roles.json: {{ include "aiplex.bootstrap" . | quote }}
+{{- end }}

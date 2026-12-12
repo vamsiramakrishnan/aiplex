@@ -1,19 +1,33 @@
+{{- if not (kindIs "bool" .Values.mesh.enabled) }}
+{{- fail "mesh.enabled must be a boolean" }}
+{{- end }}
+{{- if not (kindIs "bool" .Values.mesh.strictMtls) }}
+{{- fail "mesh.strictMtls must be a boolean" }}
+{{- end }}
 {{- if .Values.mesh.enabled }}
+{{- $systemOnly := (.Values.namespaces | default dict).systemOnly }}
 {{- $sysNs := include "aiplex.namespace" . }}
 {{- if .Values.mesh.strictMtls }}
 {{- range $ns := list $sysNs "mcplex" "a2aplex" "llmplex" "skillsplex" }}
+{{- if and $systemOnly (ne $ns $sysNs) }}{{ continue }}{{ end }}
 apiVersion: security.istio.io/v1
 kind: PeerAuthentication
 metadata:
   name: strict-mtls
   namespace: {{ $ns }}
 spec:
+  {{- if $systemOnly }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: aiplex-api
+  {{- end }}
   mtls:
     mode: STRICT
 ---
 {{- end }}
 {{- end }}
 
+{{- if not $systemOnly }}
 # Blast radius isolation: plane namespaces only accept traffic from {{ $sysNs }}
 {{- range $ns := list "mcplex" "a2aplex" "skillsplex" }}
 apiVersion: security.istio.io/v1
@@ -29,6 +43,7 @@ spec:
         namespaces: [{{ $sysNs | quote }}]
 ---
 {{- end }}
+{{- end }}
 
 apiVersion: security.istio.io/v1
 kind: AuthorizationPolicy
@@ -36,9 +51,59 @@ metadata:
   name: allow-system-internal
   namespace: {{ $sysNs }}
 spec:
+  {{- if $systemOnly }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: aiplex-api
+  {{- end }}
   action: ALLOW
   rules:
   - from:
     - source:
         namespaces: [{{ $sysNs | quote }}]
+
+{{- $gateway := .Values.gateway.existing | default dict }}
+{{- if $gateway.enabled }}
+{{- $source := printf "%s/%s" $gateway.namespace $gateway.serviceAccount }}
+---
+# The Gateway authenticates to the sidecar with its workload certificate.
+# AIPlex still verifies the caller and applies access-point policy.
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: allow-gateway-access-points
+  namespace: {{ $sysNs }}
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: aiplex-api
+  action: ALLOW
+  rules:
+  - from:
+    - source:
+        serviceAccounts: [{{ $source | quote }}]
+    to:
+    - operation:
+        ports: ["8080"]
+        paths: ["/ap/*"]
+---
+# DENY takes precedence even if another ALLOW rule admits the Gateway.
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: deny-gateway-other-api-paths
+  namespace: {{ $sysNs }}
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: aiplex-api
+  action: DENY
+  rules:
+  - from:
+    - source:
+        serviceAccounts: [{{ $source | quote }}]
+    to:
+    - operation:
+        notPaths: ["/ap/*"]
+{{- end }}
 {{- end }}
