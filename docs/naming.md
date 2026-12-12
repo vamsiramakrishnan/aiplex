@@ -24,6 +24,8 @@ ledger are shared across modules.
 
 ## Glossary
 
+**[SandboxPlex](sandboxplex.md)** manages sandbox capacity through `aiplex sandboxes` and `/api/v1/sandboxes`. A lease holds capacity for one attempt. The scheduler starts the sandbox and reports the outcome. AIPlex tracks the lease separately from model usage.
+
 ### Entry points
 
 | Term | Meaning |

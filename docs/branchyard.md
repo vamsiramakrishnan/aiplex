@@ -1,5 +1,28 @@
 # Branchyard
 
+## Connect a project
+
+With AIPlex and Branchyard on your path, start in a Git repository.
+
+```sh
+aiplex dev --detach --no-console
+by models connect local --dry-run
+by models connect local
+by config validate
+```
+
+Review the destinations, secrets references and commands in `branchyard.toml`.
+When you approve the sensitive sections, run `by config trust` and then
+`by models`. With Branchyard 0.8 or later, `by explain BRANCH` shows the
+request IDs to look up after a turn. Read the corresponding AIPlex record
+with `aiplex usage records --request-id ID`. Stop the temporary stack with
+`aiplex dev stop`. Reconnect to your real access point before using it.
+
+For shared compute capacity, configure [SandboxPlex](sandboxplex.md) on
+the scheduler. Connecting a model access point leaves the runtime unchanged.
+
+## How the gateway works
+
 How to use an AIPlex [access point](access-points.md) as the model backend of Branchyard, a separate tool that runs several coding agents at once. This page describes the integration from AIPlex's side. The other side, Branchyard's `[models]` configuration and model gateway, is documented in the Branchyard repository.
 
 Words from Branchyard that appear here. "Agent" in the rest of these docs is an AIPlex agent (a registered workload); Branchyard's are called coding agents.

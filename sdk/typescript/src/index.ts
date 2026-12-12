@@ -1,3 +1,4 @@
+export type { SandboxLease, SandboxLeaseList, SandboxPolicy, SandboxReceipt, SandboxRequest } from "./sandboxes.js";
 export { parseSimulation, type Simulation, type SimulationCandidate, type SimulationRequest } from "./simulation.js";
 export {
   type AccessPolicy,

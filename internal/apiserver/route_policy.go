@@ -130,6 +130,18 @@ var routeRules = func() []api.RouteRule {
 		tenantRule(get, "/api/v1/top-up-requests/{id}", api.RouteAuthenticated),
 		tenantRule(post, "/api/v1/top-up-requests/{id}/decide", api.RouteAuthenticated),
 
+		// Compute admission is tenant-scoped. Only admins set policy or reconcile.
+		tenantRule(get, "/api/v1/sandboxes/policy", api.RouteOperator),
+		tenantRule([]string{http.MethodPut}, "/api/v1/sandboxes/policy", api.RouteAdmin),
+		tenantRule(get, "/api/v1/sandboxes/leases", api.RouteOperator),
+		tenantRule(get, "/api/v1/sandboxes/leases/{id}", api.RouteOperator),
+		tenantRule(post, "/api/v1/sandboxes/admit", api.RouteOperator),
+		tenantRule(post, "/api/v1/sandboxes/reserve", api.RouteOperator),
+		tenantRule(post, "/api/v1/sandboxes/activate", api.RouteOperator),
+		tenantRule(post, "/api/v1/sandboxes/renew", api.RouteOperator),
+		tenantRule(post, "/api/v1/sandboxes/cancel", api.RouteOperator),
+		tenantRule(post, "/api/v1/sandboxes/settle", api.RouteOperator),
+		tenantRule(post, "/api/v1/sandboxes/reconcile", api.RouteAdmin),
 		// Enforced egress callout API (tenant and principal come strictly from verified identity).
 		tenantRule(post, "/api/v1/egress/evaluate", api.RouteAuthenticated),
 		tenantRule(post, "/api/v1/egress/settle", api.RouteAuthenticated),

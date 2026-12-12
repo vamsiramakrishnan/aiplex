@@ -38,6 +38,7 @@ const sidebars: SidebarsConfig = {
         {type: 'doc', id: 'guides/a2aplex', label: 'Connect & invoke AI agents'},
         {type: 'doc', id: 'guides/memplex', label: 'Governed memory (MemPlex)'},
         {type: 'doc', id: 'guides/quotaplex', label: 'Set budgets & track spend'},
+        L('sandboxplex', 'Limit sandbox capacity'),
         {type: 'doc', id: 'guides/policies-and-safety', label: 'Access policies, hooks & redaction'},
         {type: 'doc', id: 'guides/identity', label: 'Sign in with SSO & agent identity'},
         {type: 'doc', id: 'guides/clientplex', label: 'Harness onboarding & Branchyard'},

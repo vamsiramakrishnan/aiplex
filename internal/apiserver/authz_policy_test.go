@@ -30,6 +30,19 @@ import (
 //
 // A trailing "+grant" documents an additional handler-level action grant.
 var intendedRoutePolicy = map[string]string{
+	// SandboxPlex compute admission and lifecycle.
+	"GET /api/v1/sandboxes/policy":      "op/t",
+	"PUT /api/v1/sandboxes/policy":      "admin/t",
+	"GET /api/v1/sandboxes/leases":      "op/t",
+	"GET /api/v1/sandboxes/leases/{id}": "op/t",
+	"POST /api/v1/sandboxes/admit":      "op/t",
+	"POST /api/v1/sandboxes/reserve":    "op/t",
+	"POST /api/v1/sandboxes/activate":   "op/t",
+	"POST /api/v1/sandboxes/renew":      "op/t",
+	"POST /api/v1/sandboxes/cancel":     "op/t",
+	"POST /api/v1/sandboxes/settle":     "op/t",
+	"POST /api/v1/sandboxes/reconcile":  "admin/t",
+
 	// Health, login, metadata.
 	"GET /healthz":                 "public/t",
 	"GET /readyz":                  "public/t",

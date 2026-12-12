@@ -4,6 +4,15 @@ The [v1 compatibility policy](compatibility.md) defines the supported control-pl
 
 For the meaning of the module names used below (LLMPlex, MCPlex and so on), see [naming and glossary](naming.md).
 
+## SandboxPlex and Branchyard
+
+[SandboxPlex](sandboxplex.md) manages compute reservations for a trusted
+scheduler. The API stores admission and settlement evidence in the tenant
+registry. AIPlex does not run Docker. A successful policy preview cannot
+certify the host runtime, image contents, network enforcement or provider
+billing. Verify those on each deployment before relying on the limit.
+[Connect Branchyard](branchyard.md) separately for model requests.
+
 ## Kubernetes and Anvil
 
 - The [portable Kubernetes chart](kubernetes.md) runs the API in one namespace with external identity and shared storage. CI checks a Helm upgrade and rollback on PostgreSQL, operator handover, and HTTPS ingress using Gateway API and Istio. Production load, issuer reachability and managed database failover require deployment-specific tests.

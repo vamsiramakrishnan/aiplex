@@ -11,7 +11,7 @@ import TabItem from '@theme/TabItem';
 <div className="guide-meta">
   <span className="guide-meta__item"><strong>Time</strong> 3 min</span>
   <span className="guide-meta__item"><strong>Supports</strong> Claude Code, Codex, Gemini CLI, Antigravity, Branchyard</span>
-  <span className="guide-meta__item"><strong>Safety</strong> Always previews diff + backs up originals</span>
+  <span className="guide-meta__item"><strong>Safety</strong> Review the diff before writing</span>
 </div>
 
 ## Discover the target
@@ -30,7 +30,7 @@ Replace `local` in the examples with your access point. Review the diff before y
 
 ## Choose your coding tool
 
-<Tabs groupId="coding-tool">
+<Tabs groupId="coding-tool" queryString="client">
 <TabItem value="claude-code" label="Claude Code" default>
 
 Preview and write Claude Code’s `settings.json` and MCP server config (or switch `--scope user` to `--scope project` for repo-local settings):
@@ -82,17 +82,19 @@ Run `aiplex connect local --client antigravity` without `--write` to view the fu
 </TabItem>
 <TabItem value="branchyard" label="Branchyard">
 
-Merge `[models.backends]`, `[[models.routes]]`, optional `[models.telemetry]`, and optional `[skills]` into `./branchyard.toml` (or `~/.config/branchyard/config.toml` with `--scope user`, or `--file <path>`):
+Run these commands from a Git repository with `by` and `aiplex` installed. The preview and the write use the same settings for model routes, shared skills and telemetry.
 
 ```bash
-aiplex connect local --client branchyard \
-  --with-telemetry aiplex \
-  --with-skills \
-  --token-helper \
-  --write --dry-run
+by models connect local --dry-run
+by models connect local
+by config validate
 ```
 
-For headless orchestrated turns that exchange signed workload assertions for turn tokens, use `--auth turn-token --audience <url>` instead of `--token-helper`.
+**Saved but inactive?** Check the validation notes and review the whole `branchyard.toml`, including destinations and commands. Only run `by config trust` if you approve its sensitive settings. Then run `by models` to see the routes. Changing a trusted destination requires a new review.
+
+The default local token proxy uses your AIPlex session. To use signed turns from a Branchyard server, see [agent federation](../library/branchyard.md). [Sandbox capacity](../library/sandboxplex.md) requires separate configuration on the execution host.
+
+After a model call, run `by explain BRANCH` with the branch name. If a request ID was recorded, the Ledger line shows the lookup command. [Trace individual calls](../guides/clientplex.md#connect-branchyard-multi-agent-workflows) when you need to investigate a refusal or unexpected spend.
 
 </TabItem>
 </Tabs>
@@ -107,7 +109,7 @@ aiplex connect local --client codex --token-helper --check
 
 Exit code 5 means the files need attention or the CLI could not verify them. Preview again before overwriting local edits. A matching file cannot prove a running client has loaded it.
 
-Send a request from the client. Copy the `X-Aiplex-Request-Id` value from the response into **Overview → Client setup → Request ID**, or set `REQUEST_ID` to the value and run
+For clients that expose response headers, send a request and copy the `X-Aiplex-Request-Id` value from the response into **Overview → Client setup → Request ID**, or set `REQUEST_ID` to the value and run
 
 ```bash
 aiplex connect local --client codex --token-helper --check --request-id "$REQUEST_ID"
@@ -124,7 +126,7 @@ The CLI checks for a successful managed model request by your principal on that 
 
 Instead of exporting long-lived `AIPLEX_TOKEN` environment variables in every terminal:
 
-1. **CLI token helper (`--token-helper`):** configures compatible clients (Claude Code, Codex, Branchyard) to execute `aiplex --context <name> auth print-token` on demand using your active session.
+1. **CLI token helper (`--token-helper`):** configures compatible clients (Claude Code and Codex) to execute `aiplex --context <name> auth print-token` on demand using your active session.
 2. **Loopback token proxy (`aiplex auth token-proxy`):** run `aiplex auth token-proxy <access-point> --listen 127.0.0.1:8787` (with optional `--context <name>`, `--url <url>`, or `--cors-origin <origin>`) to inject short-lived tokens transparently for harnesses or local browser apps that cannot invoke CLI credential helpers.
 
 </details>

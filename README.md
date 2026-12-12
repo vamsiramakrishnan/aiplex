@@ -7,7 +7,7 @@
 
 AIPlex checks each caller, enforces policy and budgets, and records managed requests. Developers keep their coding tools. Operators can trace a request from a laptop to a backend, test a proposed rule, and see which devices still need attention.
 
-[Deploy on Kubernetes with an existing Gateway and Istio](docs/kubernetes.md) · [Connect Anvil’s generated SDKs](docs/anvil-mcp.md)
+[Connect Branchyard](docs/branchyard.md) · [Limit sandbox capacity](docs/sandboxplex.md) · [Deploy on Kubernetes with an existing Gateway and Istio](docs/kubernetes.md) · [Connect Anvil’s generated SDKs](docs/anvil-mcp.md)
 
 ## Try it locally
 
@@ -24,19 +24,6 @@ aiplex dev try
 `simulate` checks both backends without sending a prompt. `dev try` sends one mock request and looks up its ID in the usage ledger. In **Access points → local → Model simulation**, choose **Compare a draft policy** to see which rule would stop each backend.
 
 [![The saved model route and an unsaved deny rule evaluated side by side](docs-site/static/img/console/model-simulation.webp)][docs-console]
-
-## Connect a coding tool
-
-```bash
-aiplex connect
-aiplex connect local --client codex --dry-run
-aiplex connect local --client codex --write
-aiplex connect local --client codex --check
-```
-
-The first command discovers clients and visible access points. The preview shows the diff. The write asks for confirmation and backs up your files. The last check compares those files with the intended settings. To check traffic, add `--request-id` with the value of the `X-Aiplex-Request-Id` response header.
-
-Use `aiplex connect --undo --client codex` to restore the previous settings. When finished, run `aiplex dev stop` and close the shell to drop the temporary environment variables. [Connect Claude Code, Codex, Gemini CLI, Antigravity or Branchyard][docs-connect].
 
 <details>
 <summary>Other install methods (build from source, Docker container, .deb / .rpm / .apk packages)</summary>
@@ -55,10 +42,38 @@ Use `aiplex connect --undo --client codex` to restore the previous settings. Whe
 
 </details>
 
+## Connect a coding tool
+
+For Codex, preview the changes before writing to your configuration files. [Branchyard users can skip to repository setup](#use-branchyard-in-a-repository).
+
+```bash
+aiplex connect
+aiplex connect local --client codex --dry-run
+aiplex connect local --client codex --write
+aiplex connect local --client codex --check
+```
+
+The first command discovers clients and visible access points. The preview shows the diff. The write asks for confirmation and backs up your files. The last check compares those files with the intended settings. To check traffic, add `--request-id` with the value of the `X-Aiplex-Request-Id` response header.
+
+Use `aiplex connect --undo --client codex` to restore the previous settings. [Connect Claude Code, Codex, Gemini CLI, Antigravity or Branchyard][docs-connect].
+
+### Use Branchyard in a repository
+
+With [Branchyard](https://github.com/vamsiramakrishnan/branchyard) installed and the local stack running, preview the project settings from your repository. This sends no model request.
+
+```bash
+by models connect local --dry-run
+```
+
+For a team deployment, replace `local` with your access point. The [Branchyard guide](docs/branchyard.md) covers applying the settings, reviewing trust and tracing a call. Operators can [limit concurrent sandboxes](docs/sandboxplex.md) independently. Branchyard runs the sandbox on your host. AIPlex decides whether capacity is available.
+
+When finished with the local stack, run `aiplex dev stop` and close the shell to drop the temporary environment variables.
+
 ## Start with your goal
 
 | What you want to do | Guide | Key commands |
 | --- | --- | --- |
+| Inspect reserved sandbox capacity | [SandboxPlex](docs/sandboxplex.md) | `aiplex sandboxes policy get`, `aiplex sandboxes list` |
 | Try locally or wire Claude Code, Codex, Gemini CLI, Antigravity, or Branchyard | [5-minute quickstart][docs-local] · [Connect your tool][docs-connect] | `aiplex dev`, `aiplex connect` |
 | Put models, MCP tools & groups behind one team URL with budgets | [Access points][docs-ap] · [Budgets & QuotaPlex][docs-quota] | `aiplex access-points create`, `aiplex budgets create` |
 | Configure model failover, CEL tool rules, schema pinning & shared skills | [Models][docs-llm] · [MCP tools][docs-mcp] · [Skills & Marketplace][docs-skills] | `aiplex llm surfaces`, `aiplex mcp connections`, `aiplex marketplace` |

@@ -140,6 +140,7 @@ func mountAPIv1Routes(r chi.Router, cfg *config.Config, h serverHandlers, mods s
 		h.connectedH.MountAccessPoints(r)
 		h.connectedH.MountBudgets(r)
 		h.connectedH.MountFleet(r)
+		h.connectedH.MountSandboxes(r)
 		h.egressH.MountAPI(r)
 		h.tenantsH.Mount(r)
 		h.auditH.Mount(r)

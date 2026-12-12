@@ -1,3 +1,11 @@
+import {
+  parseSandboxLease,
+  parseSandboxLeaseList,
+  parseSandboxPolicy,
+  type SandboxLease,
+  type SandboxPolicy,
+  type SandboxRequest,
+} from "./sandboxes.js";
 import { parseSimulation, type Simulation, type SimulationRequest } from "./simulation.js";
 import { assertCanonicalSpecification } from './wire-guards.js';
 import { AiplexError } from "./errors.js";
@@ -2931,6 +2939,65 @@ export class AiplexClient {
         `/api/v1/agents/${encodeResourceId(clientId)}/identities/${encodeResourceId(id)}/plan`,
       ),
     );
+  }
+
+  // ---------------------------------------------------------------- sandbox allocations
+
+  public async getSandboxPolicy(): Promise<SandboxPolicy & { revision: Revision }> {
+    return parseSandboxPolicy(await this.#request("GET", "/api/v1/sandboxes/policy"));
+  }
+
+  /** Create at revision zero or replace one exact policy revision. */
+  public async putSandboxPolicy(
+    policy: SandboxPolicy,
+    revision: Revision,
+  ): Promise<SandboxPolicy & { revision: Revision }> {
+    const expected = revisionHeader(revision);
+    const { revision: pinned, ...body } = policy;
+    if (pinned !== undefined && revisionHeader(pinned) !== expected) {
+      throw new TypeError("sandbox policy revision differs from the expected revision");
+    }
+    return parseSandboxPolicy(await this.#request("PUT", "/api/v1/sandboxes/policy", {
+      body, headers: { "If-Match": expected },
+    }));
+  }
+
+  /** Outstanding reservations include uncertain runtime outcomes. */
+  public async listSandboxLeases(): Promise<SandboxLease[]> {
+    return parseSandboxLeaseList(await this.#request("GET", "/api/v1/sandboxes/leases")).leases;
+  }
+
+  public async getSandboxLease(id: string): Promise<SandboxLease> {
+    validateId(id, "id");
+    return parseSandboxLease(await this.#request("GET", `/api/v1/sandboxes/leases/${encodeResourceId(id)}`));
+  }
+
+  public async admitSandbox(request: SandboxRequest): Promise<SandboxLease> {
+    return parseSandboxLease(await this.#request("POST", "/api/v1/sandboxes/admit", { body: request }));
+  }
+
+  public async reserveSandbox(request: SandboxRequest): Promise<SandboxLease> {
+    return parseSandboxLease(await this.#request("POST", "/api/v1/sandboxes/reserve", { body: request }));
+  }
+
+  public async activateSandbox(request: SandboxRequest): Promise<SandboxLease> {
+    return parseSandboxLease(await this.#request("POST", "/api/v1/sandboxes/activate", { body: request }));
+  }
+
+  public async renewSandbox(request: SandboxRequest): Promise<SandboxLease> {
+    return parseSandboxLease(await this.#request("POST", "/api/v1/sandboxes/renew", { body: request }));
+  }
+
+  public async cancelSandbox(request: SandboxRequest): Promise<SandboxLease> {
+    return parseSandboxLease(await this.#request("POST", "/api/v1/sandboxes/cancel", { body: request }));
+  }
+
+  public async settleSandbox(request: SandboxRequest): Promise<SandboxLease> {
+    return parseSandboxLease(await this.#request("POST", "/api/v1/sandboxes/settle", { body: request }));
+  }
+
+  public async reconcileSandboxLease(request: SandboxRequest): Promise<SandboxLease> {
+    return parseSandboxLease(await this.#request("POST", "/api/v1/sandboxes/reconcile", { body: request }));
   }
 
   // ---------------------------------------------------------------- egress

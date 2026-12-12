@@ -267,6 +267,11 @@ var (
 		l, err := c.ListDelegations(ctx)
 		return idsOf(l, err, func(d aiplex.Delegation) string { return d.ID })
 	}
+	// GET /api/v1/sandboxes/leases
+	srcSandboxLeases idSource = func(ctx context.Context, c *aiplex.Client, _ []string) ([]string, error) {
+		l, err := c.ListSandboxLeases(ctx)
+		return idsOf(l, err, func(lease aiplex.SandboxLease) string { return lease.ID })
+	}
 	// GET /api/v1/runs
 	srcRuns idSource = func(ctx context.Context, c *aiplex.Client, _ []string) ([]string, error) {
 		l, err := c.ListRuns(ctx, aiplex.ListRunsOpts{Limit: completionMaxIDs})
@@ -512,6 +517,8 @@ var completionTable = map[string][]idSource{
 	"get instance":   {srcInstances},
 	"logs":           {srcInstances},
 	"undeploy":       {srcInstances},
+
+	"sandboxes get": {srcSandboxLeases},
 
 	"runs inspect":     {srcRuns},
 	"runs events":      {srcRuns},

@@ -122,13 +122,13 @@ const WORKFLOW_STEPS = [
   {
     id: 'harness',
     tab: '2. Connect a tool',
-    title: 'Wire Claude Code, Codex, Gemini CLI, or Branchyard once',
+    title: 'Connect Claude Code to the local access point',
     summary:
-      'Preview exact config edits before writing a single byte. --write creates backups under ~/.aiplex/connect-backups and wires --with-telemetry aiplex without writing raw tokens into config files.',
+      'Preview the same model and telemetry settings you will write. AIPlex backs up the original files before making changes.',
     command:
-      'aiplex connect local --client claude-code --write --dry-run\naiplex connect local --client claude-code --write --with-telemetry aiplex\naiplex connect --undo --client claude-code',
+      'aiplex connect local --client claude-code --with-telemetry aiplex --dry-run\naiplex connect local --client claude-code --with-telemetry aiplex --write\naiplex connect local --client claude-code --with-telemetry aiplex --check',
     outcome:
-      'Your coding assistant routes model, MCP tool, and skill calls through your access point and exports OTLP telemetry back to AIPlex.',
+      'The check compares your files with the expected configuration. Verify actual traffic separately by looking up a request ID.',
     ctaLabel: 'Connect your coding tool',
     ctaTo: '/docs/getting-started/connect-client',
   },
@@ -157,6 +157,18 @@ const WORKFLOW_STEPS = [
       'Every refusal returns a named policy rule and request ID; operators get full audit trails while prompts and secrets stay out of logs.',
     ctaLabel: 'Policies, hooks & audit guides',
     ctaTo: '/docs/guides/policies-and-safety',
+  },
+  {
+    id: 'branchyard',
+    tab: '5. Branchyard',
+    title: 'Check capacity before starting another sandbox',
+    summary:
+      'With an operator account on a configured deployment, inspect the tenant policy and the leases you can see. These commands leave running jobs alone.',
+    command: 'aiplex config check\naiplex sandboxes policy get\naiplex sandboxes list',
+    outcome:
+      'An outstanding lease can hold a slot even after a worker stops responding. Check the worker before reconciling the lease. Model spend has a separate budget.',
+    ctaLabel: 'Set up SandboxPlex',
+    ctaTo: '/docs/library/sandboxplex',
   },
 ] as const;
 

@@ -1918,6 +1918,177 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/sandboxes/activate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Bind the runtime ID to a reserved lease at its current generation. */
+        post: operations["activateSandbox"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sandboxes/admit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Preview eligibility for an attempt without holding capacity. Does not authorize a launch. */
+        post: operations["admitSandbox"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sandboxes/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Request cancellation of this lease and its descendants. Each lease retains capacity until teardown is confirmed. */
+        post: operations["cancelSandbox"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sandboxes/leases": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description List outstanding reservations, including expired leases pending teardown. Administrators see all schedulers in the tenant. */
+        get: operations["listSandboxLeases"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sandboxes/leases/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Read a lease including any final receipt. Administrators can inspect any scheduler in the tenant. */
+        get: operations["getSandboxLease"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sandboxes/policy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Read the current tenant policy and its revision. */
+        get: operations["getSandboxPolicy"];
+        /** @description Create the tenant policy at revision 0 or replace it with the current revision in If-Match. Existing reservations continue to count. */
+        put: operations["putSandboxPolicy"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sandboxes/reconcile": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Record administrator evidence of teardown for a tenant lease. A settled receipt cannot be replaced. */
+        post: operations["reconcileSandboxLease"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sandboxes/renew": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Extend an active lease from now, within the total lifetime limit. Use the new generation for subsequent operations. */
+        post: operations["renewSandbox"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sandboxes/reserve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Hold tenant capacity for a scheduler attempt. Replaying an identical attempt returns its current lease, including a terminal result. */
+        post: operations["reserveSandbox"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sandboxes/settle": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Record a scheduler receipt for this generation. An unknown outcome retains capacity until administrator reconciliation. */
+        post: operations["settleSandbox"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/skills/invocations": {
         parameters: {
             query?: never;
@@ -8795,6 +8966,145 @@ export interface components {
             scanned: number;
             truncated: boolean;
             next_cursor?: string;
+        };
+        /** SandboxLease */
+        SandboxLease: {
+            attempt_id?: string;
+            parent_id?: string;
+            provider?: string;
+            image_digest?: string;
+            egress_digest?: string;
+            /** Format: int64 */
+            cpu_millis?: number;
+            /** Format: int64 */
+            memory_mib?: number;
+            /** Format: int64 */
+            lifetime_seconds?: number;
+            id?: string;
+            /** Format: uint64 */
+            generation?: number;
+            runtime_id?: string;
+            receipt?: null | {
+                id: string;
+                runtime_id?: string;
+                outcome: string;
+                /** Format: int64 */
+                cpu_millis_seconds?: null | number;
+                /** Format: int64 */
+                storage_bytes_seconds?: null | number;
+            };
+            actor: string;
+            state: string;
+            /** Format: uint64 */
+            policy_revision: number;
+            reserved_at: string;
+            expires_at: string;
+            activated_at?: null | string;
+            settled_at?: null | string;
+            /** Format: int64 */
+            wall_seconds?: null | number;
+            unknown_receipt?: null | {
+                id: string;
+                runtime_id?: string;
+                outcome: string;
+                /** Format: int64 */
+                cpu_millis_seconds?: null | number;
+                /** Format: int64 */
+                storage_bytes_seconds?: null | number;
+            };
+        };
+        /** SandboxLeaseList */
+        SandboxLeaseList: {
+            leases: null | {
+                attempt_id?: string;
+                parent_id?: string;
+                provider?: string;
+                image_digest?: string;
+                egress_digest?: string;
+                /** Format: int64 */
+                cpu_millis?: number;
+                /** Format: int64 */
+                memory_mib?: number;
+                /** Format: int64 */
+                lifetime_seconds?: number;
+                id?: string;
+                /** Format: uint64 */
+                generation?: number;
+                runtime_id?: string;
+                receipt?: null | {
+                    id: string;
+                    runtime_id?: string;
+                    outcome: string;
+                    /** Format: int64 */
+                    cpu_millis_seconds?: null | number;
+                    /** Format: int64 */
+                    storage_bytes_seconds?: null | number;
+                };
+                actor: string;
+                state: string;
+                /** Format: uint64 */
+                policy_revision: number;
+                reserved_at: string;
+                expires_at: string;
+                activated_at?: null | string;
+                settled_at?: null | string;
+                /** Format: int64 */
+                wall_seconds?: null | number;
+                unknown_receipt?: null | {
+                    id: string;
+                    runtime_id?: string;
+                    outcome: string;
+                    /** Format: int64 */
+                    cpu_millis_seconds?: null | number;
+                    /** Format: int64 */
+                    storage_bytes_seconds?: null | number;
+                };
+            }[];
+        };
+        /** SandboxPolicy */
+        SandboxPolicy: {
+            /** Format: uint64 */
+            revision?: number;
+            /** Format: int64 */
+            max_concurrent: number;
+            /** Format: int64 */
+            max_per_actor?: number;
+            /** Format: int64 */
+            max_cpu_millis: number;
+            /** Format: int64 */
+            max_memory_mib: number;
+            /** Format: int64 */
+            max_lifetime_seconds: number;
+            providers: null | string[];
+            image_digests?: null | string[];
+            egress_digests?: null | string[];
+        };
+        /** SandboxRequest */
+        SandboxRequest: {
+            attempt_id?: string;
+            parent_id?: string;
+            provider?: string;
+            image_digest?: string;
+            egress_digest?: string;
+            /** Format: int64 */
+            cpu_millis?: number;
+            /** Format: int64 */
+            memory_mib?: number;
+            /** Format: int64 */
+            lifetime_seconds?: number;
+            id?: string;
+            /** Format: uint64 */
+            generation?: number;
+            runtime_id?: string;
+            receipt?: null | {
+                id: string;
+                runtime_id?: string;
+                outcome: string;
+                /** Format: int64 */
+                cpu_millis_seconds?: null | number;
+                /** Format: int64 */
+                storage_bytes_seconds?: null | number;
+            };
         };
         /** SearchMemoryRequest */
         SearchMemoryRequest: {
@@ -16311,6 +16621,367 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    activateSandbox: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SandboxRequest"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SandboxLease"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    admitSandbox: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SandboxRequest"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SandboxLease"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    cancelSandbox: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SandboxRequest"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SandboxLease"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    listSandboxLeases: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SandboxLeaseList"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    getSandboxLease: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description One resource path segment; encode once, refuse traversal and nested path separators. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SandboxLease"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    getSandboxPolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    /** @description Quoted resource revision. */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SandboxPolicy"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    putSandboxPolicy: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Exact uint64 revision (optionally quoted). PUT 0 creates; replacement and DELETE require the current revision. DELETE must be positive; stale values return 409. */
+                "If-Match"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SandboxPolicy"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    /** @description Quoted resource revision. */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SandboxPolicy"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    reconcileSandboxLease: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SandboxRequest"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SandboxLease"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    renewSandbox: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SandboxRequest"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SandboxLease"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    reserveSandbox: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SandboxRequest"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SandboxLease"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    settleSandbox: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SandboxRequest"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SandboxLease"];
+                };
             };
             /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
             default: {

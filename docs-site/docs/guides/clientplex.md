@@ -6,7 +6,7 @@ description: Choose between local aiplex connect writes, centrally tracked clien
 <div class="guide-meta">
   <span class="guide-meta__item"><strong>Time</strong> 5 min</span>
   <span class="guide-meta__item"><strong>Clients</strong> Claude Code, Codex CLI, Gemini CLI, Antigravity, Branchyard</span>
-  <span class="guide-meta__item"><strong>Safety</strong> Never writes secrets or raw tokens to disk</span>
+  <span class="guide-meta__item"><strong>Safety</strong> Keep credentials out of project files</span>
 </div>
 
 Most developers only need [Connect your coding tool](../getting-started/connect-client.mdx) (`aiplex connect <ap> --client <name> --write`). When you manage teams of harnesses, orchestrated **Branchyard** agents, or multiple AIPlex tenants together, use **ClientPlex** registrations and `aiplex org`.
@@ -29,24 +29,21 @@ aiplex clients list
 
 ## Connect Branchyard multi-agent workflows
 
-**Branchyard** orchestrates parallel branches of agents and reports workflow DAG tags (`by_dag`, `by_branch`) alongside token usage. Wire Branchyard cleanly to an AIPlex access point:
+Each Branchyard branch can make several model calls. To investigate a bill or refusal, start with one call and match it to its AIPlex usage record.
 
-```bash
-# Write [models.backends], [[models.routes]], telemetry & shared skills into branchyard.toml
-aiplex connect prod --client branchyard \
-  --with-telemetry aiplex \
-  --with-skills \
-  --token-helper \
-  --write --dry-run
-```
+1. [Connect the repository](/docs/getting-started/connect-client?client=branchyard#choose-your-coding-tool) and review which project settings you trust. The local token proxy uses your AIPlex session.
+2. After a turn, run `by explain BRANCH` with your branch name. The Ledger line shows the lookup command when a request ID is available. For every call, check `calls[].control_plane.request_id` in `by explain BRANCH --json`. A local refusal before dispatch can have no AIPlex request ID.
+3. Run `aiplex usage records --request-id ID` with that value. Compare the model, status and client request ID with the event. The client request ID should match Branchyard’s `control_plane.call_id`.
 
-For headless Branchyard servers authenticating worker turns with EdDSA assertions instead of local CLI sessions, pass `--auth turn-token --audience https://aiplex.example.com`.
-
-Once branches run, break down spend and prompt-cache efficiency per DAG workflow:
+When your access point records the `by_dag` tag, compare spend across delegation trees.
 
 ```bash
 aiplex usage summary --by tag:by_dag --since 7d -o wide
 ```
+
+**If the sandbox cannot start**, check [SandboxPlex allocations](../library/sandboxplex.md). When a managed launch is recorded, the Compute line in `by explain BRANCH` gives you the [`aiplex sandboxes get` command](../reference/cli/sandboxes.md) to inspect the lease. A model budget can have credit left while all compute slots are in use. Branchyard owns execution and cleanup. AIPlex records the reservation separately from the model request.
+
+For a shared Branchyard server, [configure signed turn credentials](../library/branchyard.md) and bind the correct issuer and audience. A project’s model settings do not register that issuer.
 
 ## Declare multi-tenant organizations (`aiplex org`)
 

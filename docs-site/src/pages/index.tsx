@@ -88,8 +88,8 @@ export default function Home(): ReactNode {
               Start with your goal
             </Heading>
             <p>
-              Pick the workflow you need first. Every guide begins with working steps and tucks
-              advanced flags, YAML specs, and edge cases behind expandable sections.
+              Running parallel jobs in Branchyard? <Link to="/docs/getting-started/connect-client?client=branchyard#choose-your-coding-tool">Connect your repository</Link>
+              {' '}or <Link to="/docs/library/sandboxplex">set a limit on concurrent sandboxes</Link>.
             </p>
           </div>
           <JourneyCards items={HERO_GOALS} columns={4} ariaLabel="Start with your goal" />
@@ -101,8 +101,8 @@ export default function Home(): ReactNode {
               See it in action
             </Heading>
             <p>
-              Try the whole workflow locally in minutes using the built-in mock models, MCP tools,
-              skills, and sample policies.
+              Start with the local stack to try mock models and tools. For a team deployment,
+              check the active context before changing policy.
             </p>
           </div>
           <WorkflowShowcase />
