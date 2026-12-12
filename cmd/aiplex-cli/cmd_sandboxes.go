@@ -47,18 +47,18 @@ func printSandboxPolicy(cmd *cobra.Command, p *aiplex.SandboxPolicy) {
 		return
 	}
 	out := cmd.OutOrStdout()
-	fmt.Fprintf(out, "Sandbox policy (revision %d)\n", p.Revision)
-	fmt.Fprintf(out, "Concurrent slots:   %d\n", p.MaxConcurrent)
+	_, _ = fmt.Fprintf(out, "Sandbox policy (revision %d)\n", p.Revision)
+	_, _ = fmt.Fprintf(out, "Concurrent slots:   %d\n", p.MaxConcurrent)
 	if p.MaxPerActor > 0 {
-		fmt.Fprintf(out, "Slots per actor:    %d\n", p.MaxPerActor)
+		_, _ = fmt.Fprintf(out, "Slots per actor:    %d\n", p.MaxPerActor)
 	}
-	fmt.Fprintf(out, "CPU capacity:       %d millicores\nMemory capacity:    %d MiB\nMaximum lifetime:   %d seconds\n", p.MaxCPUMillis, p.MaxMemoryMiB, p.MaxLifetimeSeconds)
-	fmt.Fprintf(out, "Providers:          %s\n", strings.Join(p.Providers, ", "))
+	_, _ = fmt.Fprintf(out, "CPU capacity:       %d millicores\nMemory capacity:    %d MiB\nMaximum lifetime:   %d seconds\n", p.MaxCPUMillis, p.MaxMemoryMiB, p.MaxLifetimeSeconds)
+	_, _ = fmt.Fprintf(out, "Providers:          %s\n", strings.Join(p.Providers, ", "))
 	if len(p.ImageDigests) > 0 {
-		fmt.Fprintf(out, "Image digests:      %s\n", strings.Join(p.ImageDigests, ", "))
+		_, _ = fmt.Fprintf(out, "Image digests:      %s\n", strings.Join(p.ImageDigests, ", "))
 	}
 	if len(p.EgressDigests) > 0 {
-		fmt.Fprintf(out, "Egress digests:     %s\n", strings.Join(p.EgressDigests, ", "))
+		_, _ = fmt.Fprintf(out, "Egress digests:     %s\n", strings.Join(p.EgressDigests, ", "))
 	}
 }
 
@@ -128,7 +128,7 @@ func sandboxListCmd() *cobra.Command {
 			}
 			out := cmd.OutOrStdout()
 			if len(leases) == 0 {
-				fmt.Fprintln(out, "No outstanding sandbox reservations.")
+				_, _ = fmt.Fprintln(out, "No outstanding sandbox reservations.")
 				return nil
 			}
 			t := newTable(keyCol("ID"), col("STATE"), idCol("ACTOR"), col("PROVIDER"), col("CPU m"), col("MiB"), wideCol("ATTEMPT"), wideCol("GENERATION"), wideCol("DEADLINE"))
@@ -136,7 +136,7 @@ func sandboxListCmd() *cobra.Command {
 				t.add(l.ID, l.State, l.Actor, l.Provider, strconv.FormatInt(l.CPUMillis, 10), strconv.FormatInt(l.MemoryMiB, 10), l.AttemptID, strconv.FormatUint(l.Generation, 10), runsTime(l.ExpiresAt))
 			}
 			t.render(out)
-			fmt.Fprintf(out, "\n%d outstanding reservation(s)\n", len(leases))
+			_, _ = fmt.Fprintf(out, "\n%d outstanding reservation(s)\n", len(leases))
 			return nil
 		},
 	}
@@ -159,14 +159,14 @@ func sandboxGetCmd() *cobra.Command {
 }
 
 func renderSandboxLease(out io.Writer, l *aiplex.SandboxLease) {
-	fmt.Fprintf(out, "Sandbox %s (generation %d)\nState:        %s\nActor:        %s\nAttempt:      %s\n", l.ID, l.Generation, l.State, l.Actor, l.AttemptID)
-	fmt.Fprintf(out, "Provider:     %s\nRuntime:      %s\nReservation:  %d millicores, %d MiB\nDeadline:     %s\n", l.Provider, orUnknown(l.RuntimeID), l.CPUMillis, l.MemoryMiB, runsTime(l.ExpiresAt))
+	_, _ = fmt.Fprintf(out, "Sandbox %s (generation %d)\nState:        %s\nActor:        %s\nAttempt:      %s\n", l.ID, l.Generation, l.State, l.Actor, l.AttemptID)
+	_, _ = fmt.Fprintf(out, "Provider:     %s\nRuntime:      %s\nReservation:  %d millicores, %d MiB\nDeadline:     %s\n", l.Provider, orUnknown(l.RuntimeID), l.CPUMillis, l.MemoryMiB, runsTime(l.ExpiresAt))
 	if l.UnknownReceipt != nil {
-		fmt.Fprintf(out, "Uncertain receipt: %s\n", l.UnknownReceipt.ID)
+		_, _ = fmt.Fprintf(out, "Uncertain receipt: %s\n", l.UnknownReceipt.ID)
 	}
 	if r := l.Receipt; r != nil {
-		fmt.Fprintf(out, "Receipt:      %s (%s)\n", r.ID, r.Outcome)
-		fmt.Fprintf(out, "Wall seconds: %s\nCPU millicore-seconds: %s\nStorage byte-seconds: %s\n", formatTrustInt64(l.WallSeconds), formatTrustInt64(r.CPUMillisSeconds), formatTrustInt64(r.StorageBytesSeconds))
+		_, _ = fmt.Fprintf(out, "Receipt:      %s (%s)\n", r.ID, r.Outcome)
+		_, _ = fmt.Fprintf(out, "Wall seconds: %s\nCPU millicore-seconds: %s\nStorage byte-seconds: %s\n", formatTrustInt64(l.WallSeconds), formatTrustInt64(r.CPUMillisSeconds), formatTrustInt64(r.StorageBytesSeconds))
 	}
 }
 
@@ -185,9 +185,9 @@ func sandboxAdmitCmd() *cobra.Command {
 			}
 			if !spStructured(cmd, l) {
 				if l.State == "admitted" {
-					fmt.Fprintln(cmd.OutOrStdout(), "Eligible at the time of this check. No capacity reserved.")
+					_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Eligible at the time of this check. No capacity reserved.")
 				} else {
-					fmt.Fprintln(cmd.OutOrStdout(), "This attempt already has a lease.")
+					_, _ = fmt.Fprintln(cmd.OutOrStdout(), "This attempt already has a lease.")
 					renderSandboxLease(cmd.OutOrStdout(), l)
 				}
 			}
