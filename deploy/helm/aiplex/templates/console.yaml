@@ -1,3 +1,7 @@
+{{- $console := dig "enabled" true .Values.console }}
+{{- if not (kindIs "bool" $console) }}{{ fail "console.enabled must be a boolean" }}{{ end }}
+{{- if and (not $console) .Values.gateway.enabled }}{{ fail "the GKE Gateway requires console.enabled=true" }}{{ end }}
+{{- if $console }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -66,3 +70,4 @@ spec:
   - name: http
     port: 80
     targetPort: http
+{{- end }}

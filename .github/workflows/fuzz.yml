@@ -30,6 +30,8 @@ jobs:
             target: FuzzVertexMessagesTranslation
           - package: ./pkg/toolexec
             target: FuzzToolResponseIdentity
+          - package: ./pkg/toolexec
+            target: FuzzIsolatedInitialize
           - package: ./pkg/otlpingest
             target: FuzzOTLPIngestLogs
           - package: ./pkg/modelapi

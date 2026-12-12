@@ -49,12 +49,31 @@ export function validateConnectionId(id: string): string | undefined {
   return undefined
 }
 
-export { validateServerUrl }
+/** Pinned tool endpoints have stricter URL rules than the other authentication fields. */
+export function validateToolEndpoint(text: string): string | undefined {
+  const problem = validateServerUrl(text)
+  if (problem) return problem
+  const { hostname, protocol, search, hash } = new URL(text.trim())
+  if (search || hash) return 'Remove the query or fragment from the MCP endpoint.'
+  const loopback = hostname === 'localhost' || hostname === '[::1]' || /^127(?:\.\d{1,3}){3}$/.test(hostname)
+  if (protocol !== 'https:' && !loopback) return 'Use an HTTPS endpoint. HTTP is only available for approved loopback connections.'
+}
 
 // Spec building --------------------------------------------------------------
 
-export const TRANSPORT_MODES = { 'streamable-http': 'stateless-streamable-http', json: 'stateless-json' } as const
+export const TRANSPORT_MODES = { 'streamable-http': 'stateless-streamable-http', json: 'stateless-json', 'isolated-session': 'isolated-session' } as const
 export type TransportMode = keyof typeof TRANSPORT_MODES
+export const SESSION_PROTOCOL = '2025-06-18'
+
+// execution.allowed_tools is an exact list. Only the separate policy accepts wildcards.
+export function validateAllowedTools(names: unknown): string | undefined {
+  if (!Array.isArray(names) || !names.length) return 'At least one tool is required. Enter an exact name from the server.'
+  if (names.length > 1024) return 'Allow at most 1,024 tools per connection.'
+  if (names.some((name) => typeof name !== 'string' || !/^[A-Za-z0-9_.-]{1,128}$/.test(name))) {
+    return 'Use exact tool names of 1–128 letters, numbers, dots, underscores or hyphens. Wildcards are not allowed.'
+  }
+  if (new Set(names).size !== names.length) return 'List each tool only once.'
+}
 
 /** The auth types the guided form offers (those `aiplex mcp connections add` offers). Others are pasted as a full specification. */
 export const FORM_AUTH_TYPES = ['none', 'api_key', 'bearer', 'basic', 'oauth_client_credentials']
@@ -121,8 +140,16 @@ export function parsePastedSpec(text: string, catalog: ToolAuthCatalog): SpecPar
   const errors: string[] = []
   const idProblem = typeof s.id === 'string' ? validateConnectionId(s.id) : 'Required'
   if (idProblem) errors.push(`id: ${idProblem}`)
+  if (s.execution?.mode === 'isolated-session') {
+    if (s.execution.protocol_version !== SESSION_PROTOCOL) errors.push(`execution.protocol_version: isolated sessions require ${SESSION_PROTOCOL}.`)
+    const toolsProblem = validateAllowedTools(s.execution.allowed_tools)
+    if (toolsProblem) errors.push(`execution.allowed_tools: ${toolsProblem}`)
+  }
   for (const [where, value] of [['resource_url', s.resource_url], ['execution.endpoint', (s.execution as { endpoint?: unknown } | undefined)?.endpoint]] as const) {
-    if (typeof value === 'string' && value !== '') { const p = validateServerUrl(value); if (p) errors.push(`${where}: ${p}`) }
+    if (typeof value === 'string' && value !== '') {
+      const p = where === 'execution.endpoint' ? validateToolEndpoint(value) : validateServerUrl(value)
+      if (p) errors.push(`${where}: ${p}`)
+    }
   }
   if (s.auth !== undefined) {
     const auth = s.auth as Record<string, unknown>

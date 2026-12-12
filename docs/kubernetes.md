@@ -1,0 +1,96 @@
+# Run the AIPlex API on Kubernetes
+
+Use the portable package for a **new** API deployment on Kubernetes 1.30 or later. Start with a private ClusterIP, two API replicas, a service account and a disruption budget. Add an existing Gateway, Istio and an Anvil connection only when you need them. No cloud account, in-chart identity server, cluster role or console image is required.
+
+**Existing installations** should keep the full chart and their existing namespace choices. Switching a full installation to the portable package can remove resources, including namespaces managed by older charts. The full chart now marks chart-created namespaces for retention on uninstall. Check ownership before reinstalling. Merge overrides with current defaults rather than reusing stale values.
+
+## Install privately
+
+1. Prepare the `aiplex-system` namespace, an existing PostgreSQL database and a Secret named `aiplex-postgres` in that namespace. Its `url` key holds the database connection string. Use your secret manager. Override `api.storage.databaseUrlSecret` to reuse another name or key.
+2. Save this file as `team.yaml`. Replace the issuer, JWKS, audience, tenant and administrator group with your own values. The administrator group must match a verified workforce group in the issuer's tokens.
+
+```yaml
+api:
+  env:
+    AIPLEX_TENANT_ID: engineering
+    JWT_ISSUER: https://login.example.com
+    JWT_AUDIENCE: aiplex-api
+    JWT_JWKS_URL: https://login.example.com/keys
+  bootstrapAdminGroup: aiplex-operators
+```
+
+3. Download the chart and verify its checksum. Helm waits for the API readiness probe. Use your intended Kubernetes context.
+
+```bash
+base=https://github.com/vamsiramakrishnan/aiplex/releases/download/v0.9.0
+curl -fsSLO "$base/aiplex-0.9.0.tgz"
+curl -fsSLO "$base/helm-checksums.txt"
+sha256sum -c helm-checksums.txt
+helm upgrade --install aiplex ./aiplex-0.9.0.tgz \
+  --namespace aiplex-system --values team.yaml --wait --atomic
+kubectl -n aiplex-system rollout status deployment/aiplex-api
+kubectl -n aiplex-system port-forward svc/aiplex-api 8080:8080
+```
+
+In another shell, check `curl -fsS http://127.0.0.1:8080/readyz`. For management commands use this loopback address or a private management endpoint and a verified token with the right audience. Confirm the operator role with `aiplex whoami`. Readiness alone cannot verify caller grants.
+
+`api.bootstrapAdminGroup` creates a deployment-managed binding named `aiplex-bootstrap-admin` pinned to the JWT issuer and workforce pool. It is optional when you already have an operator. Each API startup reapplies the binding. To retire it, establish another administrator, remove the value, wait for rollout and delete the saved binding with `aiplex iam role-bindings delete aiplex-bootstrap-admin`. For several issuers use [mounted configuration](helm-identity-config.md) and [explicit role bindings](authorization.md).
+
+To build the same package from a checkout, run `bash tools/render-chart.sh --package .` with Helm 3, Python 3 and PyYAML. The package omits the optional Ory dependencies. The source chart retains its original GKE defaults.
+
+## Attach an existing Gateway and Istio
+
+The [example values](https://github.com/vamsiramakrishnan/aiplex/blob/main/deploy/helm/istio-anvil.yaml) combine these options. Keep the identity and database settings on each upgrade. For a shared ingress, configure the HTTPS listener's `allowedRoutes` to accept HTTPRoutes from `aiplex-system`. Use the actual service account of the gateway pods. The controller owns the load balancer and certificate.
+
+```yaml
+gateway:
+  existing:
+    enabled: true
+    name: public
+    namespace: istio-ingress
+    sectionName: https
+    hostname: ai.example.com
+    serviceAccount: public-istio
+mesh:
+  enabled: true
+api:
+  autoscaling:
+    enabled: true
+```
+
+Merge these keys into the same values file. Set `api.env.AIPLEX_PUBLIC_URL` to `https://ai.example.com`. Enable sidecar injection in the existing namespace **before** starting the pods, and use a mesh-enrolled ingress with mTLS. This profile requires an Istio release whose v1 AuthorizationPolicy supports `source.serviceAccounts`. Only `/ap` reaches the API through this HTTPRoute. The gateway identity receives access to `/ap/*` on port 8080. An explicit denial covers other API paths. The API still verifies each caller. Keep administrative traffic private. For a controller without Istio, leave mesh disabled and omit `serviceAccount`. Then only the HTTPRoute path filter and AIPlex controls apply.
+
+- Check `kubectl -n aiplex-system describe httproute ap-route` for Accepted and ResolvedRefs on the selected listener. Verify an authenticated access-point call, anonymous refusal and absence of a public management route. Verify injected proxies separately. Rendering policy alone cannot create a mesh.
+- Choose one owner for retries. Disable ingress and intermediate retries for tool calls, streaming requests and other operations with side effects. Istio policy checks workload identity. AIPlex owns caller decisions, admission, metering and model fallback.
+- Autoscaling needs container CPU metrics from `metrics.k8s.io`. The HPA targets the API container at 70% of its CPU request, with 2–10 pods by default. It ignores injected proxy CPU. The disruption budget allows one voluntary eviction. Rolling updates use zero unavailable pods and one surge pod. Node and zone spread are preferences. Do not install the standalone HPA or PDB alongside the chart.
+- The portable package disables the cluster deployer roles and automatic Kubernetes API token mount. It serves existing endpoints. Use the full chart to deploy managed instances into plane namespaces.
+
+## Give AIPlex an identity for Anvil
+
+Start with one existing Anvil service behind trusted HTTPS. Add this block only after configuring Anvil to verify the workload. Keep the Anvil endpoint private to authorised workloads.
+
+```yaml
+anvil:
+  enabled: true
+  origin: https://payments.example.com
+  audience: anvil-payments
+  # For a private address, add the exact approved Service IP.
+  # privateCIDRs: ["10.88.4.7/32"]
+```
+
+The chart projects a 600-second service-account token and generates the operator connections file for identity `anvil`. The token is scoped to the dedicated audience. AIPlex rereads it on every upstream exchange and restricts its use to the configured tenant and exact HTTPS `/mcp` endpoint. Anvil verifies the signature, issuer, audience and authorised principal. AIPlex records the human or agent separately. This setup does not delegate the employee's credentials to Anvil.
+
+For the payments example configure Anvil with the cluster's actual issuer and trusted public HTTPS JWKS endpoint. Verify that Anvil can fetch it. Private-only issuer discovery may require a different identity adapter. Use an explicit principal directory, including the issuer and service account subject.
+
+```yaml
+ANVIL_INBOUND_AUTH_MODE: oidc
+ANVIL_INBOUND_ISSUER: https://issuer.example.com
+ANVIL_INBOUND_JWKS_URI: https://issuer.example.com/keys
+ANVIL_INBOUND_AUDIENCE: anvil-payments
+ANVIL_INBOUND_RESOURCE: https://payments.example.com/mcp
+ANVIL_PRINCIPALS: '{"https://issuer.example.com:system:serviceaccount:aiplex-system:aiplex-api":{"id":"aiplex-api","scopes":["payments.read"]}}'
+```
+
+Confirm Anvil rejects an unrelated principal and a token with a different audience. Keep downstream credentials in Anvil. The convenience option owns the whole connections file. If you already mount one, keep that file and define the projected identity and dedicated volume yourself. The chart rejects conflicting mounts. No tool is published until an administrator [selects and connects operations](anvil-mcp.md).
+
+The packaged chart has a [disposable cluster check](https://github.com/vamsiramakrishnan/aiplex/blob/main/tools/qualification/kind-api.sh). It exercises startup with memory storage, a single replica and an Anvil projection. A production rollout still needs your database failover, real workload authentication, Gateway routing and mesh policy checks.

@@ -358,6 +358,46 @@ await section('identity', async () => {
   await s.context.close()
 })
 
+await section('isolated-session', async () => {
+  const s = await session('admin', { width: 390, height: 844, dark: true })
+  const { page } = s
+  const id = 'e2e-isolated-session'
+  const path = '/api/v1/mcp/connections/' + id
+  // Check configuration only. The local upstream is stateless and must never be contacted.
+  let invoked = false
+  page.on('request', r => { if (r.url() === base + path + '/invoke') invoked = true })
+  await page.goto(base + '/mcplex')
+  await page.getByRole('tab', { name: 'Tool connections' }).click()
+  await page.getByRole('button', { name: 'Add connection' }).click()
+  await page.getByLabel(/^Connection ID/).fill(id)
+  await page.getByLabel(/^MCP server URL/).fill(h.mcp_url)
+  await page.getByLabel('Transport', { exact: true }).selectOption('isolated-session')
+  const protocol = page.getByLabel('MCP protocol version')
+  report.ok('isolated mode pins the protocol', await protocol.inputValue() === '2025-06-18' && !(await protocol.isEditable()))
+  const tools = page.getByLabel(/^Allowed tools/)
+  await tools.fill('payments_*')
+  const create = page.getByRole('button', { name: 'Create connection' })
+  await create.click()
+  report.ok('isolated mode rejects wildcards', await tools.getAttribute('aria-invalid') === 'true')
+  await tools.fill('payments_get_payment')
+  const put = page.waitForResponse(r => r.request().method() === 'PUT' && r.url() === base + path, { timeout: 5000 })
+  await create.click()
+  const saved = await put
+  report.ok('isolated connection saved', saved.ok(), String(saved.status()))
+  if (saved.ok()) {
+    const record = (await api('admin', 'GET', path)).json
+    report.ok('the server retained the exact tool and mode', record.spec?.execution?.mode === 'isolated-session' && record.spec.execution.allowed_tools?.join() === 'payments_get_payment')
+    await page.getByText(/Connect an Anvil/).click({ timeout: 5000 })
+    report.ok('SDK instructions show the gateway URL variable', await page.getByText('ANVIL_GATEWAY_URL').isVisible())
+    report.ok('listing is opt-in', !invoked && await page.getByRole('button', { name: 'List tools', exact: true }).isEnabled())
+    const issues = await a11yScan(page)
+    report.ok('SDK handoff fits a narrow dark screen', issues.length === 0, JSON.stringify(issues).slice(0, 300))
+    const gone = await api('admin', 'DELETE', path, undefined, { 'If-Match': `"${record.revision}"` })
+    report.ok('removed isolated test connection', [200, 204].includes(gone.status))
+  }
+  await s.context.close()
+})
+
 await section('mcplex', async () => {
   const s = await session('admin')
   const { page } = s

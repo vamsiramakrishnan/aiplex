@@ -1,0 +1,71 @@
+{{- define "aiplex.anvil.dir" -}}/var/run/secrets/aiplex/anvil{{- end -}}
+
+{{- define "aiplex.anvil.connections" -}}
+{{- $addon := .Values.anvil -}}
+{{- $env := .Values.api.env | default dict -}}
+{{- if or (not (kindIs "bool" .Values.api.requireAccessPoint)) (not .Values.api.requireAccessPoint) }}
+{{- fail "anvil.enabled requires api.requireAccessPoint=true" }}
+{{- end }}
+{{- range $key := list "AIPLEX_CONNECTIONS_FILE" "AIPLEX_REQUIRE_ACCESS_POINT" }}
+{{- if hasKey $env $key }}
+{{- fail (printf "anvil.enabled manages api.env.%s. Remove the override or mount your own connections file with the add-on disabled" $key) }}
+{{- end }}
+{{- end }}
+{{- $tenant := $env.AIPLEX_TENANT_ID }}
+{{- if or (not (kindIs "string" $tenant)) (not (regexMatch "^[a-z0-9][a-z0-9._-]{0,62}$" $tenant)) }}
+{{- fail "anvil.enabled requires a canonical api.env.AIPLEX_TENANT_ID" }}
+{{- end }}
+{{- if or (not (kindIs "string" $addon.audience)) (gt (len $addon.audience) 63) (not (regexMatch "^anvil(-[a-z0-9]+)*$" $addon.audience)) (eq $addon.audience (toString $env.JWT_AUDIENCE)) }}
+{{- fail "anvil.audience must be a dedicated name like anvil-payments, distinct from JWT_AUDIENCE and the Kubernetes API audience" }}
+{{- end }}
+{{- $label := "[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?" }}
+{{- if or (not (kindIs "string" $addon.origin)) (not (regexMatch (printf "^https://%s([.]%s)+(:[1-9][0-9]{0,4})?$" $label $label) $addon.origin)) }}
+{{- fail "anvil.origin must be one HTTPS DNS origin, optionally with a port, without the /mcp path" }}
+{{- end }}
+{{- $hostPort := splitList ":" (trimPrefix "https://" $addon.origin) }}
+{{- $host := first $hostPort }}
+{{- if or (gt (len $host) 253) (regexMatch "^[0-9.]+$|[.]localhost$|^kubernetes[.]default([.]|$)" $host) (and (eq (len $hostPort) 2) (gt (int (last $hostPort)) 65535)) }}
+{{- fail "anvil.origin must identify an Anvil DNS service with a valid port" }}
+{{- end }}
+{{- $origins := list $addon.origin }}
+{{- $network := dict "allowed_origins" $origins }}
+{{- if and (hasKey $addon "privateCIDRs") (not (kindIs "slice" $addon.privateCIDRs)) }}
+{{- fail "anvil.privateCIDRs must be a list" }}
+{{- end }}
+{{- with $addon.privateCIDRs }}
+{{- /* Restrict private routing to RFC 1918 or IPv6 ULA. The runtime also parses every CIDR. */}}
+{{- $octet := "(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])" }}
+{{- $v4 := printf "^(10[.]%s|172[.](1[6-9]|2[0-9]|3[01])|192[.]168)[.]%s[.]%s/[1-9][0-9]?$" $octet $octet $octet }}
+{{- range . }}
+{{- if not (kindIs "string" .) }}{{ fail "anvil.privateCIDRs must contain private CIDR strings" }}{{ end }}
+{{- $bits := int (last (splitList "/" .)) }}
+{{- $min := ternary 8 (ternary 12 16 (hasPrefix "172." .)) (hasPrefix "10." .) }}
+{{- $ipv4 := and (regexMatch $v4 .) (ge $bits $min) (le $bits 32) }}
+{{- $ip := lower (first (splitList "/" .)) }}
+{{- $full := regexMatch "^f[cd][a-f0-9]{2}(:[a-f0-9]{1,4}){7}$" $ip }}
+{{- $short := and (regexMatch "^f[cd][a-f0-9]{2}(:[a-f0-9]{1,4})*::([a-f0-9]{1,4}(:[a-f0-9]{1,4})*)?$" $ip) (lt (len (regexFindAll "[a-f0-9]+" $ip -1)) 8) }}
+{{- $ipv6 := and (or $full $short) (regexMatch "^[^/]+/[1-9][0-9]{0,2}$" .) (ge $bits 7) (le $bits 128) }}
+{{- if not (or $ipv4 $ipv6) }}{{ fail "anvil.privateCIDRs must stay within private IPv4 or IPv6 ranges" }}{{ end }}
+{{- end }}
+{{- $_ := set $network "allow_private_cidrs" . }}
+{{- end }}
+{{- $identity := dict "id" "anvil" "type" "projected-token" "tenant_id" $tenant
+    "subject_token_file" (printf "%s/token" (include "aiplex.anvil.dir" .))
+    "audience" $addon.audience "allowed_origins" $origins }}
+{{- mustToJson (dict "network" $network "identities" (list $identity)) -}}
+{{- end -}}
+
+{{- $addon := .Values.anvil | default (dict "enabled" false) -}}
+{{- if not (kindIs "bool" $addon.enabled) }}{{ fail "anvil.enabled must be a boolean" }}{{ end }}
+{{- if $addon.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: aiplex-anvil
+  namespace: {{ include "aiplex.namespace" . }}
+  labels:
+    {{- include "aiplex.labels" . | nindent 4 }}
+data:
+  connections.json: |-
+    {{ include "aiplex.anvil.connections" . }}
+{{- end }}

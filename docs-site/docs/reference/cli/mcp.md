@@ -26,6 +26,7 @@ Examples:
 Available Commands:
   connections Add, list, inspect, test and delete MCP tool connections
   registry    Search the MCP Registry and import a remote server as a tool connection
+  anvil       Preview or connect read tools from an Anvil SDK manifest
   serve       Run a read-only MCP server on stdio that lets a coding agent inspect AIPlex
 
 Flags:
@@ -214,7 +215,7 @@ Flags:
   -f, --file string                 Full tool-connection specification (JSON or YAML; '-' for stdin) instead of flags
       --header-name string          api-key: header (or query parameter) that carries the key (default "X-Api-Key")
   -h, --help                        help for create
-      --mode string                 Server transport: streamable-http or json (default "streamable-http")
+      --mode string                 Server transport: streamable-http, json or isolated-session (one MCP handshake per operation) (default "streamable-http")
       --no-test                     Do not run tools/list through the gateway after writing
       --protocol-version string     MCP protocol version to send (default "2025-06-18")
       --read-only                   Tools policy: only tools annotated readOnlyHint=true
@@ -826,6 +827,55 @@ Global Flags:
       --registry string   Registry base URL (default https://registry.modelcontextprotocol.io; or AIPLEX_MCP_REGISTRY)
       --token string      Bearer token (env: AIPLEX_TOKEN)
       --url string        AIPlex API URL (env: AIPLEX_URL)
+
+Exit codes:
+  0  success
+  1  error (including server errors)
+  2  invalid input: bad flags or arguments, or a specification the server rejected
+  3  not signed in, token rejected, or not permitted
+  4  not found
+  5  conflict: the resource changed since it was read, or already exists
+  6  the API could not be reached
+```
+
+### `aiplex mcp anvil`
+
+```text
+Read a generated Anvil SDK manifest locally. Without --tools, list eligible
+MCP names. With --tools and --endpoint, preview the exact read-only connection.
+--apply creates it once. It never updates an existing connection, grants
+access, runs a bundle, or sends the manifest to a server.
+
+Use a single-bundle MCP endpoint. AIPlex creates a fresh upstream session
+for each operation. Run --check through the access point before calling a
+generated Python or TypeScript SDK. This refreshes read-only annotations
+and tests discovery as the current caller without invoking any tool.
+
+Usage:
+  aiplex mcp anvil <connection> (--manifest <sdk/manifest.json> | --check <access-point>) [flags]
+
+Examples:
+  aiplex mcp anvil payments --manifest payments/sdk/manifest.json
+  aiplex mcp anvil payments --manifest payments/sdk/manifest.json --tools payments_get_payment --endpoint https://payments.example.com/mcp --apply
+  aiplex mcp anvil payments --check finance --tools payments_get_payment
+
+Flags:
+      --apply                 Create the selected connection in the current AIPlex context
+      --check string          Verify selected read tools through this access point in the current context
+      --endpoint string       Single-bundle MCP endpoint ending in /mcp
+  -h, --help                  help for anvil
+      --identity-ref string   Operator identity for Anvil, such as the chart's projected token (default "anvil")
+      --manifest string       Local Anvil sdk/manifest.json
+      --secret-ref string     Use this tenant bearer secret reference instead of an operator identity
+      --tools strings         Exact MCP names to include, comma separated
+
+Global Flags:
+      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug            Show debug output, including raw API errors
+      --no-color         Disable colour (also: NO_COLOR=1)
+  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string     Bearer token (env: AIPLEX_TOKEN)
+      --url string       AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success

@@ -1,0 +1,31 @@
+# Start from the portable release package. Replace all example names.
+# Pre-create the aiplex-system namespace with Istio sidecar injection enabled.
+api:
+  env:
+    AIPLEX_TENANT_ID: engineering
+    JWT_ISSUER: https://login.example.com
+    JWT_AUDIENCE: aiplex-api
+    JWT_JWKS_URL: https://login.example.com/keys
+    AIPLEX_PUBLIC_URL: https://ai.example.com
+  # Optional. Restrict to the group that administers this deployment.
+  bootstrapAdminGroup: aiplex-operators
+  autoscaling:
+    enabled: true
+
+gateway:
+  existing:
+    enabled: true
+    name: public
+    namespace: istio-ingress
+    sectionName: https
+    hostname: ai.example.com
+    serviceAccount: public-istio
+
+mesh:
+  enabled: true
+
+# Delete this block to run without Anvil.
+anvil:
+  enabled: true
+  origin: https://payments.example.com
+  audience: anvil-payments

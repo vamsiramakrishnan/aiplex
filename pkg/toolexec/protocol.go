@@ -1,4 +1,4 @@
-// Package toolexec provides a bounded stateless JSON HTTP tools/call adapter.
+// Package toolexec provides bounded MCP tool execution over HTTP.
 // OAuth registration, identity acquisition and admission remain host-owned.
 package toolexec
 
@@ -20,13 +20,19 @@ import (
 
 const StatelessJSON = "stateless-json"
 const StatelessStreamableHTTP = "stateless-streamable-http"
+
+// IsolatedSession initializes a private Streamable HTTP session for each
+// authorized list or call, then discards it. No client session is forwarded.
+const IsolatedSession = "isolated-session"
+const isolatedProtocolVersion = "2025-06-18"
+
 const OperatorBearer = "operator-bearer"
 const DelegatedOAuth = "delegated-oauth"
 
 var toolName = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
 var protocolVersion = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}$`)
 
-// Connection explicitly selects a server that accepts independent JSON calls.
+// Connection explicitly selects the transport for a pinned MCP server.
 // Session initialization, SSE delivery and delegated OAuth tokens are not
 // inferred from an OAuth registration or a stateless endpoint declaration.
 type Connection struct {
@@ -45,12 +51,19 @@ type Connection struct {
 	MaxDurationSeconds int64 `json:"max_duration_seconds,omitempty"`
 }
 
+func (c Connection) streamable() bool {
+	return c.Mode == StatelessStreamableHTTP || c.Mode == IsolatedSession
+}
+
 func (c Connection) Validate() error {
+	if c.Mode == IsolatedSession && c.ProtocolVersion != isolatedProtocolVersion {
+		return fmt.Errorf("isolated-session requires MCP protocol version %s", isolatedProtocolVersion)
+	}
 	_, versionErr := time.Parse("2006-01-02", c.ProtocolVersion)
 	credentialValid := (c.CredentialMode == "" || c.CredentialMode == OperatorBearer) && validIdentifier(c.IdentityRef)
 	credentialValid = credentialValid || ((c.CredentialMode == DelegatedOAuth || c.CredentialMode == ConnectionAuth) && c.IdentityRef == "")
-	if !validIdentifier(c.ID) || !credentialValid || (c.Mode != StatelessJSON && c.Mode != StatelessStreamableHTTP) || !protocolVersion.MatchString(c.ProtocolVersion) || versionErr != nil || len(c.AllowedTools) == 0 || len(c.AllowedTools) > 1024 {
-		return fmt.Errorf("bounded identity, explicit stateless mode, protocol version and tools are required")
+	if !validIdentifier(c.ID) || !credentialValid || (c.Mode != StatelessJSON && !c.streamable()) || !protocolVersion.MatchString(c.ProtocolVersion) || versionErr != nil || len(c.AllowedTools) == 0 || len(c.AllowedTools) > 1024 {
+		return fmt.Errorf("bounded identity, explicit transport mode, protocol version and tools are required")
 	}
 	if c.MaxResponseBytes < 0 || c.MaxResponseBytes > MaxResponseBytesLimit || c.MaxDurationSeconds < 0 || c.MaxDurationSeconds > MaxDurationSecondsLimit {
 		return fmt.Errorf("max_response_bytes must be 1 to %d and max_duration_seconds 1 to %d", MaxResponseBytesLimit, MaxDurationSecondsLimit)

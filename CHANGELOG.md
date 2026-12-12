@@ -4,6 +4,20 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-12
+
+### Added
+
+- Run `aiplex mcp anvil` to inspect a generated SDK manifest offline, select read tools and create a connection. Use `--check` to verify discovery as the SDK caller. Python and TypeScript clients use the same access point as other MCP callers.
+- The Console and CLI can open an isolated MCP 2025-06-18 session per list or call. Each operation has a bounded handshake, fresh authorisation and best-effort cleanup. AIPlex never retries these tool calls.
+- The portable Helm package starts the API with external identity and PostgreSQL in a single namespace. Attach an existing Gateway API listener, restrict its Istio service account to access points and optionally scale on API container CPU. A disruption budget and rolling update strategy protect availability.
+- The Anvil chart option projects a rotating, audience-specific Kubernetes token for one tenant and HTTPS MCP endpoint. It connects to an existing Anvil deployment.
+
+### Upgrade notes
+
+- Use the portable package for a new installation. Keep existing full-chart installations on the full chart. Switching profiles can remove resources. Chart-created namespaces are now retained on uninstall. The aggregate access point reserves the connection name `aiplex_memory` for built-in memory tools.
+- The Anvil importer requires a fresh read-only annotation. Run `--check` before first use, after edits and at least once within each 24-hour interval. Use one Anvil replica or verify session affinity.
+
 ## [0.8.0] - 2026-12-12
 
 ### Added
@@ -497,7 +511,8 @@ An existing deployment needs steps before the Helm upgrade: the secret, Firestor
 - The API reference states the role each route needs and the code it returns, corrected from a running API: 43 read routes were documented as open to any verified identity and are operator-only, and the 403 code is `ROLE_REQUIRED`. `tools/apidoc-authz-check.py` repeats the check.
 - `docs/naming.md` defines the vocabulary (plex, caller, surface, wire, connection) and `docs/project-status.md` holds the inventory of what is implemented and validated; the README carries the summary.
 
-[Unreleased]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.6.2...v0.7.0
 [0.6.2]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.6.1...v0.6.2

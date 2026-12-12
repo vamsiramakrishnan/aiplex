@@ -321,6 +321,9 @@ func accessPointAliasRewritable(s modelapi.Surface) bool {
 }
 
 func accessPointConnectionNamespaced(id string) error {
+	if id == memoryMCPNamespace {
+		return fmt.Errorf("tool connection %q conflicts with built-in memory tools", id)
+	}
 	if !accessPointConnectionPattern.MatchString(id) || strings.Contains(id, "__") || strings.HasSuffix(id, "_") {
 		return fmt.Errorf("tool connection %q cannot be namespaced as {connection}__{tool}: ids need [A-Za-z0-9_.-], no '__' and no trailing '_'", id)
 	}

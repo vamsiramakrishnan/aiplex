@@ -26,7 +26,7 @@ type ListedTool struct {
 }
 
 // ListOptions governs tools/list. Listing is discovery: it is authorized and
-// filtered but not quota-metered, and it never opens an MCP session.
+// filtered but not quota-metered. Isolated sessions never persist across pages.
 type ListOptions struct {
 	// Authorize runs before any credential is acquired.
 	Authorize func(context.Context, contracts.RequestContext, Connection) error
@@ -96,18 +96,20 @@ func (g *Gateway) credential(ctx context.Context) (Credential, error) {
 	return bearerToken(token), nil
 }
 
-func (g *Gateway) upstreamRequestWithSession(ctx context.Context, body []byte, sessionID string) (Credential, *http.Request, error) {
+func (g *Gateway) upstreamRequestWithSession(ctx context.Context, method string, body []byte, sessionID string) (Credential, *http.Request, error) {
 	credential, err := g.credential(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
-	upstream, err := http.NewRequestWithContext(ctx, http.MethodPost, g.connection.Endpoint, bytes.NewReader(body))
+	upstream, err := http.NewRequestWithContext(ctx, method, g.connection.Endpoint, bytes.NewReader(body))
 	if err != nil {
 		return nil, nil, err
 	}
-	upstream.Header.Set("Content-Type", "application/json")
+	if method == http.MethodPost {
+		upstream.Header.Set("Content-Type", "application/json")
+	}
 	upstream.Header.Set("Accept", "application/json")
-	if g.connection.Mode == StatelessStreamableHTTP {
+	if g.connection.streamable() {
 		upstream.Header.Set("Accept", "application/json, text/event-stream")
 	}
 	upstream.Header.Set("MCP-Protocol-Version", g.connection.ProtocolVersion)
@@ -250,8 +252,13 @@ func (g *Gateway) serveList(w http.ResponseWriter, r *http.Request, trusted cont
 		errorcode.Refuse(w, http.StatusBadRequest, "INVALID_REQUEST", err.Error())
 		return
 	}
+	reqSessionID, closeSession, ok := g.operationSession(r.Context(), w, reqSessionID)
+	if !ok {
+		return
+	}
+	defer closeSession()
 	// Listing only reads: a transport failure may be retried (retry.go).
-	credential, response, err := g.sendWithSession(r.Context(), upstreamBody, true, reqSessionID)
+	credential, response, err := g.sendWithSession(r.Context(), http.MethodPost, upstreamBody, true, reqSessionID)
 	if err != nil {
 		if _, ok := err.(errCredential); ok {
 			errorcode.Refuse(w, http.StatusServiceUnavailable, "CREDENTIAL_UNAVAILABLE", "operator tool credential unavailable")
@@ -270,13 +277,13 @@ func (g *Gateway) serveList(w http.ResponseWriter, r *http.Request, trusted cont
 	raw, readErr := io.ReadAll(io.LimitReader(response.Body, g.options.MaxResponseBytes+1))
 	media, _, mediaErr := mime.ParseMediaType(response.Header.Get("Content-Type"))
 	respSessionID := response.Header.Get("MCP-Session-Id")
-	sessionHeaderValid := g.upstreamSessionAllowed(reqSessionID, respSessionID)
+	sessionHeaderValid := g.upstreamSessionAllowed(reqSessionID, response.Header)
 	var message []byte
 	switch {
 	case readErr != nil || int64(len(raw)) > g.options.MaxResponseBytes || mediaErr != nil || response.StatusCode < 200 || response.StatusCode > 299 || !sessionHeaderValid:
 	case media == "application/json" && ValidateResponse(raw, id) == nil:
 		message = raw
-	case media == "text/event-stream" && g.connection.Mode == StatelessStreamableHTTP:
+	case media == "text/event-stream" && g.connection.streamable():
 		message, _ = streamTerminal(raw, id)
 	}
 	if message == nil {

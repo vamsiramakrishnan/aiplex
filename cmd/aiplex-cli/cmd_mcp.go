@@ -36,7 +36,7 @@ callers may use. Expose it to callers by adding it to an access point:
 		Example: `  aiplex mcp connections list
   aiplex mcp connections add docs --url http://127.0.0.1:3000/mcp`,
 	}
-	cmd.AddCommand(mcpConnectionsCmd(), mcpRegistryCmd(), mcpServeCmd())
+	cmd.AddCommand(mcpConnectionsCmd(), mcpRegistryCmd(), mcpAnvilCmd(), mcpServeCmd())
 	return cmd
 }
 
@@ -254,7 +254,7 @@ replaced (the revision is read for you); without it the id must be new.`,
 	fl.StringSliceVar(&f.allow, "allow", nil, "Tools policy: only these tools or prefixes ending in '*'")
 	fl.StringSliceVar(&f.deny, "deny", nil, "Tools policy: never these tools or prefixes ending in '*'")
 	fl.BoolVar(&f.readOnly, "read-only", false, "Tools policy: only tools annotated readOnlyHint=true")
-	fl.StringVar(&f.mode, "mode", "streamable-http", "Server transport: streamable-http or json")
+	fl.StringVar(&f.mode, "mode", "streamable-http", "Server transport: streamable-http, json or isolated-session (one MCP handshake per operation)")
 	fl.StringVar(&f.protocolVersion, "protocol-version", "2025-06-18", "MCP protocol version to send")
 	fl.BoolVar(&f.noTest, "no-test", false, "Do not run tools/list through the gateway after writing")
 	fl.BoolVar(&f.update, "update", false, "Replace the whole connection at its current revision if it exists; fields you omit are removed")
@@ -332,9 +332,12 @@ func buildToolConnectionSpec(ctx context.Context, id string, f mcpAddFlags, out 
 	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
 		return nil, usageError(fmt.Sprintf("--url %q is not an http(s) URL", f.url))
 	}
-	mode := map[string]string{"streamable-http": "stateless-streamable-http", "json": "stateless-json"}[f.mode]
+	mode := map[string]string{"streamable-http": "stateless-streamable-http", "json": "stateless-json", "isolated-session": "isolated-session"}[f.mode]
 	if mode == "" {
-		return nil, usageError(fmt.Sprintf("--mode %q is not a transport", f.mode), "Use streamable-http (default) or json")
+		return nil, usageError(fmt.Sprintf("--mode %q is not a transport", f.mode), "Use streamable-http (default), json or isolated-session")
+	}
+	if f.mode == "isolated-session" && (f.protocolVersion != "2025-06-18" || len(nonEmpty(f.tools)) == 0) {
+		return nil, usageError("isolated-session requires --tools with exact names and --protocol-version 2025-06-18")
 	}
 	auth := map[string]any{}
 	switch normalizeAuthType(f.auth) {

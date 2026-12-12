@@ -233,6 +233,8 @@ func (id Identity) validateWith(netPolicy *endpointpolicy.Policy, allowLoopback 
 		return fmt.Errorf("oauth_profile_ref is only supported for delegated-oauth identities")
 	}
 	switch id.Type {
+	case projectedToken:
+		return validateProjectedIdentity(id, netPolicy)
 	case "gcp-adc", "azure-default":
 	case "bearer-env":
 		if id.TokenEnv == "" {
@@ -340,7 +342,18 @@ func New(cfg Config, sm *secrets.Manager) (*Runtime, error) {
 		}
 	}
 	seen := map[string]bool{}
+	tokenFiles := map[string]string{}
 	for _, id := range cfg.Identities {
+		if id.Type == projectedToken && netPolicy == nil {
+			return nil, fmt.Errorf("projected-token needs an approved network origin")
+		}
+		if id.SubjectTokenFile != "" {
+			file := tokenFileKey(id.SubjectTokenFile)
+			if prior, exists := tokenFiles[file]; exists && (prior == projectedToken || id.Type == projectedToken) {
+				return nil, fmt.Errorf("projected-token needs a dedicated token file")
+			}
+			tokenFiles[file] = id.Type
+		}
 		k := id.TenantID + "\x00" + id.ID
 		if id.ID == "" || id.TenantID == "" || seen[k] {
 			return nil, fmt.Errorf("invalid duplicate identity profile")
@@ -488,6 +501,11 @@ func (r *Runtime) Token(ctx context.Context, tenant, ref string) (string, error)
 	if e != nil {
 		return "", e
 	}
+	return r.bearerToken(ctx, id)
+}
+
+func (r *Runtime) bearerToken(ctx context.Context, id Identity) (string, error) {
+	tenant, ref := id.TenantID, id.ID
 	switch id.Type {
 	case "bearer-env":
 		value := os.Getenv(id.TokenEnv)
@@ -503,6 +521,7 @@ func (r *Runtime) Token(ctx context.Context, tenant, ref string) (string, error)
 		r.mu.Lock()
 		credential := r.azure[key]
 		if credential == nil {
+			var e error
 			credential, e = azidentity.NewDefaultAzureCredential(nil)
 			if e != nil {
 				r.mu.Unlock()
@@ -621,6 +640,12 @@ func (r *Runtime) CheckDestination(tenant, ref, origin string) error {
 	id, e := r.Identity(tenant, ref)
 	if e != nil {
 		return e
+	}
+	if id.Type == projectedToken {
+		if len(id.AllowedOrigins) != 1 || origin != id.AllowedOrigins[0]+"/mcp" || r.Policy == nil {
+			return fmt.Errorf("projected-token requires the pinned MCP endpoint")
+		}
+		return r.Policy.ValidateURL(origin)
 	}
 	if len(id.AllowedOrigins) == 0 {
 		return fmt.Errorf("identity profile needs explicit allowed_origins")

@@ -158,7 +158,7 @@ func (h *ConnectedHandler) NativeTool(w http.ResponseWriter, r *http.Request) {
 	client = telemetry.Client(client)
 	requestedTool := ""
 	opts := toolexec.Options{HTTPClient: client, TokenSource: toolexec.TokenSourceFunc(func(ctx context.Context) (string, error) {
-		return h.Runtime.Token(outboundTokenContextWithTenant(ctx, r, tenant), tenant, config.IdentityRef)
+		return h.Runtime.ToolToken(outboundTokenContextWithTenant(ctx, r, tenant), tenant, config.IdentityRef, config.Endpoint)
 	}), Context: func(req *http.Request) (contracts.RequestContext, error) { return h.trusted(req, id) }, Authorize: func(ctx context.Context, _ contracts.RequestContext, _ toolexec.Connection, request toolexec.Request) error {
 		requestedTool = request.Name
 		return h.authorizeCurrent(ctx, r, "mcp:tools:"+request.Name)

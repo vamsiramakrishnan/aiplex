@@ -393,6 +393,7 @@ var completionTable = map[string][]idSource{
 	"llm surfaces delete": {srcSurfaces},
 	"llm capacity":        {srcSurfaces},
 
+	"mcp anvil":                    {srcToolConnections},
 	"mcp connections get":          {srcToolConnections},
 	"mcp connections delete":       {srcToolConnections},
 	"mcp connections test":         {srcToolConnections},

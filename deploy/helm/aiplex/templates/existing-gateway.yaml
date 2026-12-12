@@ -1,0 +1,65 @@
+{{- if not (kindIs "bool" .Values.gateway.enabled) }}
+{{- fail "gateway.enabled must be a boolean" }}
+{{- end }}
+{{- $g := .Values.gateway.existing | default (dict "enabled" false) -}}
+{{- if not (kindIs "bool" $g.enabled) }}
+{{- fail "gateway.existing.enabled must be a boolean" }}
+{{- end }}
+{{- if $g.enabled }}
+{{- if .Values.gateway.enabled }}
+{{- fail "set gateway.enabled=false before enabling gateway.existing" }}
+{{- end }}
+{{- if .Values.gateway.envoyGatewayPolicies }}
+{{- fail "gateway.envoyGatewayPolicies targets the chart Gateway and cannot be used with gateway.existing" }}
+{{- end }}
+{{- $sysNs := include "aiplex.namespace" . }}
+{{- $label := "[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?" }}
+{{- $dns := printf "^%s([.]%s)*$" $label $label }}
+{{- range $field := list "name" "sectionName" "hostname" }}
+{{- $value := index $g $field }}
+{{- if or (not (kindIs "string" $value)) (gt (len $value) 253) (not (regexMatch $dns $value)) }}
+{{- fail (printf "gateway.existing.%s must be an exact DNS name" $field) }}
+{{- end }}
+{{- end }}
+{{- if regexMatch "^[0-9.]+$" $g.hostname }}
+{{- fail "gateway.existing.hostname must be a DNS hostname, not an IP address" }}
+{{- end }}
+{{- if or (not (kindIs "string" $g.namespace)) (not (regexMatch (printf "^%s$" $label) $g.namespace)) }}
+{{- fail "gateway.existing.namespace must be a Kubernetes namespace name" }}
+{{- end }}
+{{- if .Values.mesh.enabled }}
+{{- if not .Values.mesh.strictMtls }}
+{{- fail "gateway.existing with Istio requires mesh.strictMtls=true" }}
+{{- end }}
+{{- if eq $g.namespace $sysNs }}
+{{- fail "gateway.existing.namespace must be outside the trusted aiplex-system namespace with Istio" }}
+{{- end }}
+{{- if or (not (kindIs "string" $g.serviceAccount)) (gt (len $g.serviceAccount) 253) (not (regexMatch $dns $g.serviceAccount)) }}
+{{- fail "gateway.existing.serviceAccount must name the Gateway workload service account with Istio" }}
+{{- end }}
+{{- else if $g.serviceAccount }}
+{{- fail "gateway.existing.serviceAccount requires mesh.enabled=true" }}
+{{- end }}
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: ap-route
+  namespace: {{ $sysNs }}
+  labels:
+    {{- include "aiplex.labels" . | nindent 4 }}
+spec:
+  parentRefs:
+  - name: {{ $g.name | quote }}
+    namespace: {{ $g.namespace | quote }}
+    sectionName: {{ $g.sectionName | quote }}
+  hostnames:
+  - {{ $g.hostname | quote }}
+  rules:
+  - matches:
+    - path:
+        type: PathPrefix
+        value: /ap
+    backendRefs:
+    - name: aiplex-api
+      port: 8080
+{{- end }}

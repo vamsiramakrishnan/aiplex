@@ -21,11 +21,11 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/toolexec"
 )
 
-// MCP Streamable HTTP, stateless subset. The access point is an
+// MCP Streamable HTTP. The access point is an
 // initialize-era ("legacy" in the 2026-07-28 terminology) server: it answers
 // initialize, notifications, ping, tools/list and tools/call over POST with
-// JSON responses, never mints an Mcp-Session-Id and answers GET/DELETE with
-// 405. A dual-era client that first tries a newer revision receives a 400
+// JSON responses. When a session store is configured, it issues and revokes
+// its own caller-bound IDs independently of upstream tool sessions. A dual-era client that first tries a newer revision receives a 400
 // whose body is not a modern MCP error, which is the documented signal to
 // fall back to initialize.
 var accessPointMCPVersions = []string{"2025-11-25", "2025-06-18", "2025-03-26"}

@@ -1,0 +1,70 @@
+# Connect an Anvil SDK to AIPlex
+
+Keep your generated Python or TypeScript client. Send its MCP requests to a team access point. AIPlex checks the caller, applies configured limits and records the managed exchange. Anvil runs the reviewed operation and holds the downstream API credentials.
+
+Use this guide with a trusted, compiled Anvil bundle and a running HTTPS MCP endpoint serving **one bundle**. A one-bundle fleet works too. For infrastructure plans and approved infrastructure changes, use the [Anvil deployment provider](anvil-deployment-provider.md).
+
+## 1. Select operations
+
+Use the generated `sdk/manifest.json`, separate from the source `anvil.yaml`. The first command lists eligible names. The second previews the exact connection. Both run offline.
+
+```bash
+manifest=generated/payments/sdk/manifest.json
+aiplex mcp anvil payments --manifest "$manifest"
+aiplex mcp anvil payments --manifest "$manifest" \
+  --endpoint https://payments.example.com/mcp --tools payments_get_payment
+```
+
+The importer reads schema version 1. It accepts only explicitly selected read operations with no confirmation, human approval or idempotency-key requirement. It ignores the manifest's base URL and credentials. It never executes a bundle or uploads the manifest. Verify the bundle's origin and review the API operation yourself. A manifest cannot establish that a remote deployment runs the same code.
+
+## 2. Create the connection and restrict access
+
+Use an administrative context with access to the management API. The [portable Kubernetes package](kubernetes.md) can provision an operator identity named `anvil` for one origin. Alternatively use `--identity-ref NAME` for an existing approved bearer identity, or `--secret-ref NAME` for a tenant bearer secret reference. Configure the operator's network policy to allow that exact HTTPS origin first.
+
+```bash
+aiplex mcp anvil payments --manifest "$manifest" \
+  --endpoint https://payments.example.com/mcp --tools payments_get_payment --apply
+aiplex access-points create finance --tool payments --callers user --allow-users alice
+```
+
+Replace `alice` with the verified subject. The two commands create separate resources. Neither overwrites an existing one. For an existing access point, add the connection to its reviewed specification and preserve the other grants. Enforce access-point-only execution to close direct connection paths. With quota enforcement enabled, configure a binding for resource `payments` and operation `tools/call:payments_get_payment` before testing. See [tool metering](quotaplex-integration.md).
+
+## 3. Check the caller's route
+
+Switch to the employee's context and the public AIPlex address. This check lists tools on the aggregate endpoint, verifies that each selected name advertises `readOnlyHint=true` and prints SDK settings. It invokes no business operation.
+
+```bash
+aiplex mcp anvil payments --check finance --tools payments_get_payment
+```
+
+Run this before first use, after every connection revision and before the 24-hour read-only annotation expires. Unattended clients need a periodic check, for example every 12 hours. Missing or stale hints stop access before dispatch. A list can contact other connections exposed by the same access point. Use a dedicated access point to isolate discovery.
+
+Use the returned URL and connector. Point the token file at a protected, rotating **AIPlex caller** credential. Keep the Kubernetes service token in the AIPlex pod.
+
+```bash
+export ANVIL_GATEWAY_URL=https://ai.example.com/ap/finance/mcp
+export ANVIL_GATEWAY_CONNECTOR=payments
+export ANVIL_GATEWAY_TOKEN_FILE=/run/secrets/aiplex-caller
+```
+
+With the generated payments Python SDK available, preview a request.
+
+```python
+from anvil_payments import PaymentsClient
+
+plan = PaymentsClient().get_payment(payment_id="pay_123", dry_run=True)
+print(plan)
+```
+
+The SDK sends `payments__payments_get_payment`. AIPlex removes the connection prefix and sends `payments_get_payment` to Anvil. A dry run still counts as a managed tool invocation. Check `aiplex usage records` for the caller, access point and tool. Anvil's internal requests require their own instrumentation.
+
+## Protocol and limits
+
+The optional `isolated-session` transport for MCP 2025-06-18 initialises a private upstream session, sends the initialised notification, performs one list or call and attempts bounded DELETE cleanup. It accepts JSON and finite SSE. It never automatically replays a tool call or shares upstream session IDs with clients. The operation deadline includes the handshake. Tool response bytes and duration measure the business operation. Existing stateless modes keep their behaviour.
+
+- A failed handshake returns `UPSTREAM_SESSION_FAILED` before the tool call. Check protocol, auth, TLS and session affinity. Anvil stores sessions in memory. Use one replica or verify that the entire exchange reaches the same replica.
+- A successful check establishes visibility. Actual invocation still needs runtime authorisation and quota. Do not configure retries for MCP POSTs in intermediaries.
+- Multi-bundle fleets add a second prefix. This importer targets one bundle per endpoint. The importer does not translate write approvals or claim Go or Java client compatibility.
+- The Console offers **Isolated session (Anvil)** for manual connections. Select exact tool names and credentials. Use the manifest importer for the read-only selection checks above.
+
+[Repeat the real Anvil SDK test](https://github.com/vamsiramakrishnan/aiplex/tree/main/tools/qualification/anvil). The test uses a temporary scoped bearer and both generated SDKs against Anvil commit [91770d95](https://github.com/vamsiramakrishnan/anvil/tree/91770d95efe7c8d011ec452044a697f0be075b34) on loopback. It checks two attributed dry runs without sending a payment request.

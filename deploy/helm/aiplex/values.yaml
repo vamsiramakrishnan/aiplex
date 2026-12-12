@@ -10,6 +10,18 @@ global:
 # ─── AIPlex API ───
 api:
   replicas: 2
+  # Optional deployment-managed admin group for one workforce issuer.
+  # Clearing it stops bootstrapping. Revoke the saved binding separately.
+  bootstrapAdminGroup: ""
+  # Scale on API container CPU and enable the availability settings. Requires shared storage and metrics.k8s.io.
+  autoscaling:
+    enabled: false
+    minReplicas: 2
+    maxReplicas: 10
+    targetCPUUtilizationPercentage: 70
+  # Enable PDB, topology spread and surge-only rollouts for fixed replica counts.
+  availability:
+    enabled: false
   image:
     repository: ""  # defaults to global.registry/aiplex-api
     tag: ""         # defaults to the chart appVersion
@@ -32,6 +44,9 @@ api:
   # to ConfigMap/Secret references; the chart never embeds their contents.
   extraVolumes: []
   extraVolumeMounts: []  # name, mountPath, optional subPath; always read-only
+  # Set false when the deploy engine does not need the Kubernetes API.
+  # The dedicated Anvil token is projected independently.
+  automountServiceAccountToken: true
   # Namespaced RBAC for the API's in-cluster deploy engine (internal/deploy):
   # one Role + RoleBinding per namespace it deploys into, with exactly the
   # kinds it renders and the verbs its Kubernetes client uses (create, patch,
@@ -80,6 +95,14 @@ api:
   # Extra environment variables
   # MY_VAR: my-value
 
+# Connect to one existing Anvil MCP service. This shortcut owns the entire
+# connections file. For multiple upstreams, mount your own file instead.
+anvil:
+  enabled: false
+  origin: ""       # e.g. https://anvil.example.org (no /mcp path)
+  audience: ""     # e.g. anvil-payments, distinct from the Kubernetes API
+  privateCIDRs: [] # For a private service, prefer its exact /32 or /128
+
 # ─── Denial ingest ───
 # POST /internal/policy-denials accepts denials from the authz sidecar. It is
 # guarded by a shared bearer secret and answers 503 until one is configured.
@@ -122,6 +145,7 @@ authz:
 
 # ─── AIPlex Console ───
 console:
+  enabled: true
   replicas: 2
   image:
     repository: ""  # defaults to global.registry/aiplex-console
@@ -151,6 +175,16 @@ gateway:
   # HTTPRoutes via OPA or aiplex-authz) and BackendTrafficPolicy rate limiting.
   # Only for clusters running Envoy Gateway; GKE Gateway ignores them.
   envoyGatewayPolicies: false
+  # To share an existing HTTPS Gateway, set gateway.enabled to false and
+  # existing.enabled to true. The listener must admit routes from aiplex-system.
+  # Only /ap is published. Keep administration on a separate, private path.
+  existing:
+    enabled: false
+    name: ""
+    namespace: ""
+    sectionName: ""
+    hostname: ""       # One exact DNS name
+    serviceAccount: "" # Gateway workload SA in that namespace, required with Istio
 
 # ─── OPA ext_authz ───
 opa:
@@ -205,9 +239,17 @@ alloydbProxy:
       memory: 128Mi
 
 # ─── Mesh ───
+namespaces:
+  # Limit installation to the API namespace when the plane deployer is off.
+  systemOnly: false
+  # Set false on first install if the platform already manages all five
+  # namespaces and sidecar injection. Do not change ownership on upgrade.
+  create: true
 mesh:
   enabled: true
   strictMtls: true
+  # For chart-created namespaces. Use "" for istio-injection=enabled.
+  revision: asm-managed-rapid
 
 # ─── Ory Hydra (subchart) ───
 hydra:
