@@ -2,6 +2,7 @@ package aiplex
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -53,6 +54,9 @@ func (c *Client) ListSandboxLeases(ctx context.Context) ([]SandboxLease, error) 
 	}
 	if err := c.do(ctx, http.MethodGet, sandboxPath+"leases", nil, &out); err != nil {
 		return nil, err
+	}
+	if out.Leases == nil {
+		return nil, errors.New("aiplex: sandbox response lacks a leases array")
 	}
 	return out.Leases, nil
 }

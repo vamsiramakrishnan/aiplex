@@ -93,3 +93,11 @@ func TestSandboxAdmissionShowsExistingLease(t *testing.T) {
 		}
 	}
 }
+
+func TestSandboxIncompleteListIsNotEmpty(t *testing.T) {
+	var calls []spCall
+	spServer(t, &calls, map[string]string{"GET /api/v1/sandboxes/leases": `{}`})
+	if out, err := runSP(t, "", sandboxesCmd(), "list"); err == nil || strings.Contains(out, "No outstanding") {
+		t.Fatalf("misreported an invalid response: %q, %v", out, err)
+	}
+}

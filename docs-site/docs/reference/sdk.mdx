@@ -161,6 +161,48 @@ except AiplexError as err:
 </TabItem>
 </Tabs>
 
+## 3. Inspect outstanding sandbox reservations
+
+Use the client setup above with an operator identity. These calls list the scheduler's outstanding leases without launching a sandbox. An administrator sees all outstanding leases in the current tenant.
+
+<Tabs groupId="sdk-lang">
+<TabItem value="go" label="Go" default>
+
+```go
+leases, err := client.ListSandboxLeases(ctx)
+if err != nil {
+    panic(err)
+}
+for _, lease := range leases {
+    fmt.Println(lease.ID, lease.AttemptID, lease.State, lease.ExpiresAt)
+}
+```
+
+</TabItem>
+<TabItem value="typescript" label="TypeScript / Node">
+
+```ts
+for (const lease of await client.listSandboxLeases()) {
+  console.log(lease.id, lease.attempt_id, lease.state, lease.expires_at);
+}
+```
+
+</TabItem>
+<TabItem value="python" label="Python">
+
+```python
+from aiplex import Client
+
+with Client() as client:
+    for lease in client.list_sandbox_leases():
+        print(lease.id, lease.attempt_id, lease.state, lease.expires_at)
+```
+
+</TabItem>
+</Tabs>
+
+Match the attempt ID to the runner's records. An expired lease can still hold capacity. [Check the runtime and reconcile the lease](../library/sandboxplex.md#when-a-slot-appears-stuck) before reusing that capacity.
+
 <details>
 <summary>Examples directory & REST API fallback</summary>
 

@@ -123,9 +123,6 @@ func sandboxListCmd() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("list sandbox leases: %w", err)
 			}
-			if leases == nil {
-				leases = []aiplex.SandboxLease{}
-			}
 			if spStructured(cmd, map[string]any{"leases": leases}) {
 				return nil
 			}
