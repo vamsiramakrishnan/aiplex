@@ -9,8 +9,10 @@ import (
 )
 
 type checker struct {
-	info   types.Info
-	report func(token.Pos, string)
+	info    types.Info
+	report  func(token.Pos, string)
+	uses    map[types.Object]int
+	aliases map[types.Object]ast.Expr
 }
 
 func analyze(fset *token.FileSet, cfg types.Config, path string, files []*ast.File, report func(token.Pos, string)) error {
@@ -18,11 +20,19 @@ func analyze(fset *token.FileSet, cfg types.Config, path string, files []*ast.Fi
 		info: types.Info{
 			Types: make(map[ast.Expr]types.TypeAndValue),
 			Uses:  make(map[*ast.Ident]types.Object),
+			Defs:  make(map[*ast.Ident]types.Object),
 		},
-		report: report,
+		report:  report,
+		uses:    make(map[types.Object]int),
+		aliases: make(map[types.Object]ast.Expr),
 	}
 	if _, err := cfg.Check(path, fset, files, &c.info); err != nil {
 		return err
+	}
+	for _, obj := range c.info.Uses {
+		if v, ok := obj.(*types.Var); ok && !v.IsField() {
+			c.uses[v]++
+		}
 	}
 	for _, file := range files {
 		for n := range ast.Preorder(file) {
@@ -69,6 +79,12 @@ func (c *checker) assignment(lhs, rhs []ast.Expr) {
 				c.discard(value)
 			} else {
 				c.tenant(name.Name, value)
+				// Follow only a local declaration with a single use. A guard,
+				// reassignment or address escape disqualifies a later read.
+				obj := c.info.Defs[name]
+				if obj != nil && c.uses[obj] == 1 && obj.Parent() != obj.Pkg().Scope() && !tenantName(name.Name) {
+					c.aliases[obj] = value
+				}
 			}
 		case *ast.SelectorExpr:
 			c.tenant(c.fieldName(name.X, name.Sel.Name), value)
@@ -76,11 +92,28 @@ func (c *checker) assignment(lhs, rhs []ast.Expr) {
 	}
 }
 
+// A local's initializer cannot refer back to the same declaration. Resolve by
+// object identity so shadowed names do not affect one another.
+func (c *checker) original(expr ast.Expr) ast.Expr {
+	for {
+		expr = ast.Unparen(expr)
+		id, ok := expr.(*ast.Ident)
+		if !ok {
+			return expr
+		}
+		next := c.aliases[c.info.Uses[id]]
+		if next == nil {
+			return expr
+		}
+		expr = next
+	}
+}
+
 // Selector identifiers refer to the declared method even through type aliases,
 // embedded interfaces, pointer receivers and renamed imports.
 func (c *checker) callee(call *ast.CallExpr) *types.Func {
 	var id *ast.Ident
-	switch x := ast.Unparen(call.Fun).(type) {
+	switch x := c.original(call.Fun).(type) {
 	case *ast.Ident:
 		id = x
 	case *ast.SelectorExpr:
@@ -91,7 +124,7 @@ func (c *checker) callee(call *ast.CallExpr) *types.Func {
 }
 
 func (c *checker) discard(expr ast.Expr) {
-	call, ok := ast.Unparen(expr).(*ast.CallExpr)
+	call, ok := c.original(expr).(*ast.CallExpr)
 	if !ok {
 		return
 	}
@@ -102,6 +135,9 @@ func (c *checker) discard(expr ast.Expr) {
 	results := fn.Signature().Results()
 	if results.Len() == 0 || !types.Identical(results.At(results.Len()-1).Type(), types.Universe.Lookup("error").Type()) {
 		return
+	}
+	if sandboxWrite(fn) {
+		c.report(call.Pos(), fmt.Sprintf("SANDBOX001 handle the error from %s before assuming the sandbox decision succeeded", fn.Name()))
 	}
 	path := strings.TrimPrefix(fn.Pkg().Path(), module)
 	switch path {
@@ -132,9 +168,10 @@ func (c *checker) discard(expr ast.Expr) {
 
 func (c *checker) arguments(call *ast.CallExpr) {
 	fn := c.callee(call)
-	if fn == nil || fn.Pkg() == nil || !strings.HasPrefix(fn.Pkg().Path(), module) {
+	if fn == nil || fn.Pkg() == nil || !inModule(fn.Pkg().Path()) {
 		return
 	}
+	c.sandboxRequest(fn, call)
 	sig, ok := c.info.TypeOf(call.Fun).(*types.Signature)
 	if !ok || len(call.Args) != sig.Params().Len() {
 		return
@@ -159,27 +196,38 @@ func (c *checker) fieldName(owner ast.Expr, name string) string {
 	return name
 }
 
-// Detect direct use only. Filters on authorized reads, comparisons, and
-// verified identity resolvers are deliberately outside this rule.
-func (c *checker) tenant(name string, value ast.Expr) {
+func tenantName(name string) bool {
 	switch strings.ToLower(name) {
 	case "tenantid", "tenant", "verifiedtenant", "federatedtenantid":
+		return true
 	default:
+		return false
+	}
+}
+
+// Filters on authorized reads, comparisons, and verified identity resolvers
+// are deliberately outside this rule.
+func (c *checker) tenant(name string, value ast.Expr) {
+	if !tenantName(name) {
 		return
 	}
-	call, ok := ast.Unparen(value).(*ast.CallExpr)
-	if !ok || len(call.Args) == 0 {
+	for expr := value; ; {
+		call, ok := c.original(expr).(*ast.CallExpr)
+		if !ok || len(call.Args) == 0 {
+			return
+		}
+		fn := c.callee(call)
+		if fn == nil {
+			return
+		}
+		switch fn.FullName() {
+		case "strings.TrimSpace", "strings.ToLower", "strings.ToUpper":
+			expr = call.Args[0]
+			continue
+		case "(net/http.Header).Get", "(net/url.Values).Get", "(*net/http.Request).FormValue",
+			"(*net/http.Request).PostFormValue", "(*net/http.Request).PathValue":
+			c.report(value.Pos(), "TENANT001 derive the tenant from verified identity instead of HTTP input")
+		}
 		return
-	}
-	fn := c.callee(call)
-	if fn == nil {
-		return
-	}
-	switch fn.FullName() {
-	case "strings.TrimSpace", "strings.ToLower", "strings.ToUpper":
-		c.tenant(name, call.Args[0])
-	case "(net/http.Header).Get", "(net/url.Values).Get", "(*net/http.Request).FormValue",
-		"(*net/http.Request).PostFormValue", "(*net/http.Request).PathValue":
-		c.report(call.Pos(), "TENANT001 derive the tenant from verified identity instead of HTTP input")
 	}
 }

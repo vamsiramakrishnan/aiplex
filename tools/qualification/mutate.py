@@ -25,10 +25,11 @@ class Mutation:
     after: str
     test: str
     assertion: str
+    test_package: str = ""
 
     @property
     def package(self):
-        return Path(self.source).parent.as_posix()
+        return self.test_package or Path(self.source).parent.as_posix()
 
 
 CASES = (
@@ -74,6 +75,28 @@ CASES = (
         "s.TokensUnknown[name]++", "s.Tokens[name] += 0",
         "TestSummaryKeepsUnknownDistinctAndSumsExactly",
         "token sums must skip, and count, unknown counters",
+    ),
+    Mutation(
+        "stale-sandbox-parent", "internal/sandboxplex/policy.go",
+        "(l.ParentGeneration == 0 || l.ParentGeneration == parent.Generation) &&",
+        "",
+        "TestSandboxSchedulerContract",
+        "reserve child-attempt returned 200, want 403",
+        test_package="internal/apiserver",
+    ),
+    Mutation(
+        "unaccounted-sandbox-storage", "internal/sandboxplex/policy.go",
+        "c.storage += l.StorageMiB", "c.storage += 0",
+        "TestSandboxSchedulerContract",
+        "reserve extra returned 200, want 429",
+        test_package="internal/apiserver",
+    ),
+    Mutation(
+        "renamed-sandbox-unit", "pkg/sandboxplex/types.go",
+        'json:"storage_mib,omitempty"', 'json:"storage_bytes,omitempty"',
+        "TestSandboxSchedulerContract",
+        "reserve child-attempt returned 400, want 403",
+        test_package="internal/apiserver",
     ),
 )
 

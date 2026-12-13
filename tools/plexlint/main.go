@@ -18,6 +18,10 @@ import (
 
 const module = "github.com/vamsiramakrishnan/aiplex/"
 
+func inModule(path string) bool {
+	return path == strings.TrimSuffix(module, "/") || strings.HasPrefix(path, module)
+}
+
 type listedPackage struct {
 	ImportPath, Dir, Export string
 	CompiledGoFiles         []string
@@ -52,7 +56,7 @@ func check(in io.Reader, out io.Writer) error {
 			return fmt.Errorf("incomplete package %q", p.ImportPath)
 		}
 		exports[p.ImportPath] = p.Export
-		if !p.DepOnly && strings.HasPrefix(p.ImportPath, module) && len(p.CompiledGoFiles) != 0 {
+		if !p.DepOnly && inModule(p.ImportPath) && len(p.CompiledGoFiles) != 0 {
 			targets = append(targets, p)
 		}
 	}

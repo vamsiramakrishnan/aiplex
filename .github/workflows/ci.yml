@@ -780,11 +780,15 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      - name: Check verified tenant and durable write handling with Go type information
-        run: |
-          echo "::add-matcher::.github/plexlint.json"
-          bash tools/plexlint/check.sh
-          echo "::remove-matcher owner=plexlint::"
+      - name: Analyze tenant, accounting and sandbox contracts
+        run: python3 -B tools/analyze.py --extended --github --report-dir "$RUNNER_TEMP/review"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: aiplex-analysis
+          path: ${{ runner.temp }}/review
+          if-no-files-found: error
+          retention-days: 14
       - name: Run golangci-lint (unused, ineffassign, staticcheck)
         uses: golangci/golangci-lint-action@9fae48acfc02a90574d7c304a1758ef9895495fa # v7
         with:
