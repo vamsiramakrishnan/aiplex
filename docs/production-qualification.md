@@ -114,6 +114,10 @@ python3 tools/analyze.py --extended --peer ../branchyard --json
 
 The default check uses the Go compiler's package graph and the
 `plexlint` rules. Cache dependencies with `go mod download` first.
+If the compiler reports an error, the final count disagrees with the
+diagnostics, or more diagnostics follow the summary, the analyzer exits
+with code 2. Run `bash tools/plexlint/check.sh` to inspect the raw output.
+
 `--extended` posts the Branchyard scheduler fixture through the local
 AIPlex API. It checks parent generation, missing fields and the first
 MiB over the shared limit. `make mutate` verifies that the assertions
@@ -122,9 +126,13 @@ These local checks do not exercise a live cluster or billing system.
 
 Exit 0 means every selected check passed. Exit 1 means findings. Exit 2
 means analysis was incomplete, even if another check produced findings.
-Use `--debug` locally to see analyzer exceptions. The JSON report names
-the checkout's HEAD, so uncommitted edits can give two reports the same
-revision. The reports contain locations, rules, guidance and timings.
+Use a separate `--report-dir` for each run you want to keep. Reusing a
+directory clears its previous JSON and SARIF files before analysis.
+If Git cannot identify the commit or either report fails to write,
+the command exits 2. Use `--debug` locally to see analyzer exceptions.
+
+The JSON report names the checkout's HEAD, so uncommitted edits can give
+two reports the same revision. The reports contain locations, rules, guidance and timings.
 CI annotates the affected files and retains `analysis.json` and
 `analysis.sarif` in `aiplex-analysis` for 14 days.
 

@@ -3,6 +3,7 @@
 import json
 import re
 import subprocess
+from itertools import dropwhile
 
 from analysis_core import ROOT, Check, Finding, parser, review
 
@@ -17,20 +18,29 @@ GUIDANCE = {
 
 def diagnostics(code: int, output: str) -> list[Finding]:
     """Require plexlint's final count. A partial scan or compiler error cannot pass."""
-    found: list[Finding] = []
-    lines = [s for s in output.splitlines() if not s.startswith("go: downloading ")]
+    download = re.compile(r"go: downloading \S+ \S+")
+    lines = list(dropwhile(download.fullmatch, output.splitlines()))
     if code == 0 and len(lines) == 1 and re.fullmatch(r"plexlint: checked [1-9]\d* production packages", lines[0]):
         return []
-    complete = False
+
+    incomplete = "Run bash tools/plexlint/check.sh to diagnose incomplete analysis"
+    if lines and lines[-1] == "exit status 1":  # go run adds this after plexlint exits.
+        lines.pop()
+    if code != 1 or len(lines) < 2:
+        raise RuntimeError(incomplete)
+    summary = lines.pop()
+    if not re.fullmatch(rf"plexlint: {len(lines)} findings in [1-9]\d* packages", summary):
+        raise RuntimeError(incomplete)
+
+    found: list[Finding] = []
     for line in lines:
-        match = re.fullmatch(r"(.+\.go):(\d+):(\d+): ([A-Z]+\d{3}) (.+)", line)
-        if match:
-            path, row, col, rule, message = match.groups()
-            found.append(Finding(rule, path, int(row), message, GUIDANCE[rule], int(col)))
-        elif re.fullmatch(r"plexlint: [1-9]\d* findings in [1-9]\d* packages", line):
-            complete = line.split()[1] == str(len(found))
-    if not complete or not found or code != 1:
-        raise RuntimeError("Run bash tools/plexlint/check.sh to diagnose incomplete analysis")
+        match = re.fullmatch(r"(.+\.go):([1-9]\d*):([1-9]\d*): ([A-Z]+\d{3}) (.+)", line)
+        if not match:
+            raise RuntimeError(incomplete)
+        path, row, col, rule, message = match.groups()
+        if rule not in GUIDANCE:
+            raise RuntimeError(incomplete)
+        found.append(Finding(rule, path, int(row), message, GUIDANCE[rule], int(col)))
     return found
 
 

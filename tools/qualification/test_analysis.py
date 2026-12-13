@@ -77,6 +77,48 @@ class Analysis(unittest.TestCase):
         peer.unlink()
         self.assertEqual(core.status(core.analyze("aiplex", {"peer": check}, self.root)), 2)
 
+    def run_review(self):
+        args = core.parser().parse_args(["--json", "--report-dir", str(self.root)])
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as errors:
+            result = core.review("aiplex", args, {"fixture": list})
+        self.assertNotIn("private-line", errors.getvalue())
+        return result
+
+    def test_failed_revision_invalidates_previous_reports(self):
+        for revision in (OSError("private-line"), core.subprocess.TimeoutExpired("git", 10), "HEAD"):
+            with self.subTest(revision=revision):
+                self.assertEqual(self.run_review(), 0)
+                with patch.object(core.subprocess, "check_output", side_effect=[revision]):
+                    self.assertEqual(self.run_review(), 2)
+                self.assertEqual(list(self.root.glob("analysis.*")), [])
+                self.assertEqual(self.path.read_text(), "private-line\n")
+
+    def test_second_write_failure_does_not_publish_partial_results(self):
+        self.assertEqual(self.run_review(), 0)
+        write = Path.write_text
+
+        def write_or_fail(path, *args, **kwargs):
+            if path.name == "analysis.sarif":
+                raise OSError("private-line")
+            return write(path, *args, **kwargs)
+
+        with patch.object(Path, "write_text", write_or_fail):
+            self.assertEqual(self.run_review(), 2)
+        self.assertEqual(list(self.root.glob("analysis.*")), [])
+        self.assertEqual(self.run_review(), 0)
+
+    def test_failed_json_publication_clears_sarif(self):
+        replace = Path.replace
+
+        def publish_or_fail(path, target):
+            if path.name == "analysis.json":
+                raise PermissionError("private-line")
+            return replace(path, target)
+
+        with patch.object(Path, "replace", publish_or_fail):
+            self.assertEqual(self.run_review(), 2)
+        self.assertEqual(list(self.root.iterdir()), [self.path])
+
     def test_reports_are_machine_readable(self):
         args = core.parser().parse_args(["--json", "--report-dir", str(self.root)])
         with contextlib.redirect_stdout(io.StringIO()) as output:
@@ -120,3 +162,40 @@ class Analysis(unittest.TestCase):
             result.stdout = event("fail")
             result.returncode = 1
             self.assertEqual(analyze.contract()[0].rule, "CONTRACT002")
+
+
+class PlexlintOutput(unittest.TestCase):
+    def test_rejects_partial_or_ambiguous_findings(self):
+        problem = "x.go:5:3: TENANT001 unverified"
+        summary = "plexlint: 1 findings in 104 packages"
+        trailer = "exit status 1"
+        download = "go: downloading example.test/module v1.0.0"
+        for lines in [
+            ["go: build failed", problem, summary],
+            ["go: build failed", problem, "plexlint: 2 findings in 104 packages"],
+            ["x.go:0:3: TENANT001 unverified", summary],
+            ["x.go:5:3: UNKNOWN001 unknown", summary],
+            [problem, "could not compile", summary, trailer],
+            [problem, summary, "go: build failed"],
+            [problem, summary, problem, trailer],
+            [problem, summary, summary],
+            [problem, problem, summary],
+            [problem, "plexlint: 2 findings in 104 packages"],
+            [problem, summary, "exit status 2"],
+            [problem, trailer, summary],
+            [problem, summary, trailer, trailer],
+            [problem, summary, download],
+        ]:
+            with self.subTest(lines=lines), self.assertRaises(RuntimeError):
+                analyze.diagnostics(1, "\n".join(lines))
+
+    def test_accepts_download_preamble_and_matching_count_with_or_without_go_run(self):
+        output = (
+            "go: downloading example.test/module v1.0.0\n"
+            "x.go:5:3: TENANT001 unverified\n"
+            "x.go:7:2: STORE001 ignored\n"
+            "plexlint: 2 findings in 104 packages\n"
+        )
+        for trailer in ("", "exit status 1\n"):
+            findings = analyze.diagnostics(1, output + trailer)
+            self.assertEqual([f.rule for f in findings], ["TENANT001", "STORE001"])
