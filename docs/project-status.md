@@ -20,6 +20,14 @@ scheduler confirmed deletion and the retry succeeded. A delegated turn
 produced separate parent and child receipts. The scheduler and API ran
 locally with simulated Docker, Kubernetes and agent responses. Verify live
 isolation, storage enforcement and provider billing separately.
+
+The [published-package replay](https://github.com/vamsiramakrishnan/branchyard/blob/a9fc0868b49e0f279dcdfeaee9fb1def4187fb44/tools/sandboxplex_compat/results.md)
+on 13 December 2026 UTC used AIPlex 1.1.0 and 1.2.0 with Branchyard 0.8.0
+and 0.9.0 on Linux x86-64. Nine cases passed, including the staged upgrade
+and rollback. Five cases exposed unsafe version combinations. The replay
+used SQLite and simulated providers. Follow the [upgrade procedure](sandboxplex.md#upgrade-and-roll-back-sandboxplex)
+before changing storage modes.
+
 [Connect Branchyard](branchyard.md) separately for model requests.
 
 ## Kubernetes and Anvil

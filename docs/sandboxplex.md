@@ -79,8 +79,9 @@ ignores the runner storage setting on an uncapped pool.
 
 1. Pause new admissions, delegation and policy automation. Keep cleanup
    available at the original API origin with the same scheduler identity.
-   Upgrade every API replica, CLI and policy writer to 1.2.0 and every
-   scheduler to 0.9.0. Leave storage and generation pins off during the rollout.
+   Upgrade every API replica, CLI and policy writer to AIPlex 1.2 and every
+   scheduler to Branchyard 0.9. Leave storage and generation pins off
+   during the rollout.
 2. For each affected tenant, use `aiplex whoami -o json` to verify admin
    access. Require an empty `leases` array from `aiplex sandboxes list -o json`.
    Verify teardown for each parent and child, including expired and uncertain
