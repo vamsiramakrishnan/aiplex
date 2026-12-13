@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"go/ast"
 	"go/importer"
@@ -8,6 +9,8 @@ import (
 	"go/token"
 	"go/types"
 	"io"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -86,6 +89,39 @@ func TestRejectsIncompleteAnalysis(t *testing.T) {
 			t.Errorf("accepted %q", input)
 		}
 	}
+}
+
+func TestModuleSelection(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "sample.go"), []byte("package sample\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	path := strings.TrimSuffix(module, "/")
+	var input, log strings.Builder
+	enc := json.NewEncoder(&input)
+	for _, pkg := range []listedPackage{
+		{ImportPath: path, Dir: root, CompiledGoFiles: []string{"sample.go"}},
+		{ImportPath: module + "sub", Dir: root, CompiledGoFiles: []string{"sample.go"}},
+		{ImportPath: module + "dep", DepOnly: true, Dir: root, CompiledGoFiles: []string{"missing.go"}},
+		{ImportPath: path + "-other", Dir: root, CompiledGoFiles: []string{"missing.go"}},
+	} {
+		if err := enc.Encode(pkg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := check(strings.NewReader(input.String()), &log); err != nil {
+		t.Fatal(err)
+	}
+	if log.String() != "plexlint: checked 2 production packages\n" {
+		t.Errorf("expected module root and subpackage, got %q", log.String())
+	}
+	checkDiagnostics(t, path, `package sample
+import "net/http"
+func use(tenantID string) {}
+func handle(r *http.Request) {
+	use(r.Header.Get("X-Tenant")) // want TENANT001
+}
+`)
 }
 
 func diagnostics(t *testing.T, path, source string) []string {

@@ -42,8 +42,9 @@ make examples-test              # every example in examples/, against `aiplex de
 | `make verify-histories` | Rust and Cargo required. Verify three freshly generated histories per store against Stateright. Checked-in traces stay unchanged. |
 | `make qualify`, `make certify BINARY=...`, `make cross-client BINARY=...` | [Enterprise acceptance](docs/production-qualification.md#enterprise-acceptance) with simulated providers. |
 
-`tools/plexlint/check.sh` reads compiler export data for production files in
-the current Go build. Run it with a package argument to narrow diagnostics.
+`tools/plexlint/check.sh` reads compiler export data for production files at
+the module root and in subpackages in the current Go build. Pass a package
+argument to narrow diagnostics.
 `TENANT001` detects HTTP inputs in tenant assignments, fields and arguments,
 including single-use local aliases. `QUOTA002` detects discarded quota lifecycle errors. `STORE001`
 covers selected durable writes and task ownership. `SANDBOX001` flags

@@ -168,7 +168,7 @@ func (c *checker) discard(expr ast.Expr) {
 
 func (c *checker) arguments(call *ast.CallExpr) {
 	fn := c.callee(call)
-	if fn == nil || fn.Pkg() == nil || !strings.HasPrefix(fn.Pkg().Path(), module) {
+	if fn == nil || fn.Pkg() == nil || !inModule(fn.Pkg().Path()) {
 		return
 	}
 	c.sandboxRequest(fn, call)
