@@ -16,6 +16,9 @@ KUBE = ["kubectl", "--context", CONTEXT, "-n", NS]
 
 
 def postgres():
+    # Pod admission needs the default account even with token automount disabled.
+    # The controller creates it asynchronously after the namespace appears.
+    subprocess.run([*KUBE, "wait", "--for=create", "serviceaccount/default", "--timeout=60s"], check=True)
     # Generate credentials for this disposable database only. Keep them off argv and logs.
     password = secrets.token_hex(24)
     secret = {"apiVersion": "v1", "kind": "Secret", "metadata": {"name": "aiplex-postgres"},

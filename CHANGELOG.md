@@ -4,6 +4,18 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-13
+
+### SandboxPlex upgrades
+
+- Follow the [upgrade and rollback guide](https://github.com/vamsiramakrishnan/aiplex/blob/v1.2.1/docs/sandboxplex.md#upgrade-and-roll-back-sandboxplex) before enabling storage budgets. An AIPlex 1.1 policy writer can erase a storage limit even with the current revision. Drain every reservation before switching modes and use fresh yards for a Branchyard 0.8 rollback.
+- This patch leaves runtime accounting unchanged. The [published-package tests](https://github.com/vamsiramakrishnan/branchyard/blob/a9fc0868b49e0f279dcdfeaee9fb1def4187fb44/tools/sandboxplex_compat/results.md) covered AIPlex 1.1.0 and 1.2.0 with Branchyard 0.8.0 and 0.9.0. The staged path passed. Five mixed-version cases remained unsafe.
+
+### Verification
+
+- Run [source checks](https://github.com/vamsiramakrishnan/aiplex/blob/v1.2.1/docs/production-qualification.md#review-a-change) to catch ignored sandbox writes and missing lease IDs or generations. The extended checks exercise the scheduler contract. Incomplete analysis exits with code 2.
+- The Helm upgrade and rollback test waits for the namespace’s default service account before creating the PostgreSQL fixture. This avoids a race on new clusters.
+
 ## [1.2.0] - 2026-12-13
 
 ### Shared storage and delegated sandboxes
@@ -561,7 +573,8 @@ An existing deployment needs steps before the Helm upgrade: the secret, Firestor
 - The API reference states the role each route needs and the code it returns, corrected from a running API: 43 read routes were documented as open to any verified identity and are operator-only, and the 403 code is `ROLE_REQUIRED`. `tools/apidoc-authz-check.py` repeats the check.
 - `docs/naming.md` defines the vocabulary (plex, caller, surface, wire, connection) and `docs/project-status.md` holds the inventory of what is implemented and validated; the README carries the summary.
 
-[Unreleased]: https://github.com/vamsiramakrishnan/aiplex/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/vamsiramakrishnan/aiplex/compare/v1.2.1...HEAD
+[1.2.1]: https://github.com/vamsiramakrishnan/aiplex/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v1.0.1...v1.1.0
 [1.0.1]: https://github.com/vamsiramakrishnan/aiplex/compare/v1.0.0...v1.0.1
