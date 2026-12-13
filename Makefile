@@ -113,10 +113,14 @@ GOLANGCI_VERSION := 2.15.0
 check: ## Test changed Go packages and dependents since BASE (default HEAD)
 	python3 -B tools/qualification/affected.py --base "$$BASE"
 
+.PHONY: analyze
+analyze: ## Analyze tenant, accounting and sandbox contracts with local doubles
+	python3 -B tools/analyze.py --extended
+
 lint-go: ## Run vet and the same Go lint checks as CI
 	$(GO) vet ./...
 	$(GO) vet -tags=e2e ./tests/e2e
-	bash tools/plexlint/check.sh
+	python3 -B tools/analyze.py
 	@golangci-lint version | grep -Fq 'version $(GOLANGCI_VERSION) ' || { echo "Need golangci-lint v$(GOLANGCI_VERSION)"; exit 1; }
 	golangci-lint run
 	golangci-lint run --enable=gocyclo,funlen,errcheck --new-from-rev="$$BASE"
@@ -145,7 +149,7 @@ certify: ## Run enterprise scenarios against a prebuilt unified BINARY
 cross-client: ## Use CLI and both SDKs against one local mock stack
 	python3 -B tools/qualification/cross_client.py --binary "$${BINARY:-bin/aiplex}" --typescript
 
-mutate: ## Check that seven specific regressions trip the intended assertions
+mutate: ## Check that targeted regressions trip the intended assertions
 	python3 -B tools/qualification/mutate.py
 
 simulate: ## Exercise two quota engines and SQLite recovery under virtual time

@@ -99,6 +99,63 @@ isolated staging deployment. Never log tokens, raw prompts or response bodies.
 Only the three reads in phase 1 are automated against a deployment. The local
 suite cannot provision staging, generate paid traffic or restart a remote API.
 
+## Review a change
+
+Run this from the repository root with Git and Python 3.11 or newer.
+The default run checks source. Add `--extended` to run the behavioral
+tests too. Include `--peer` only when both repositories are checked out. It checks
+that the two copies of the sandbox request fixture match byte for byte.
+
+```bash
+python3 tools/analyze.py
+python3 tools/analyze.py --extended --report-dir /tmp/before
+python3 tools/analyze.py --extended --peer ../branchyard --json
+```
+
+The default check uses the Go compiler's package graph and the
+`plexlint` rules. Cache dependencies with `go mod download` first.
+`--extended` posts the Branchyard scheduler fixture through the local
+AIPlex API. It checks parent generation, missing fields and the first
+MiB over the shared limit. `make mutate` verifies that the assertions
+detect a stale parent, missing storage accounting and a renamed unit.
+These local checks do not exercise a live cluster or billing system.
+
+Exit 0 means every selected check passed. Exit 1 means findings. Exit 2
+means analysis was incomplete, even if another check produced findings.
+Use `--debug` locally to see analyzer exceptions. The JSON report names
+the checkout's HEAD, so uncommitted edits can give two reports the same
+revision. The reports contain locations, rules, guidance and timings.
+CI annotates the affected files and retains `analysis.json` and
+`analysis.sarif` in `aiplex-analysis` for 14 days.
+
+### Compare results and record feedback
+
+After changing the code, run the same checks again. The comparison counts
+new, persistent and cleared occurrences. A line moving within a file keeps
+its fingerprint. Editing the line or moving it to another file can change
+the fingerprint. A cleared finding alone cannot prove a fix.
+
+```bash
+python3 tools/analyze.py --extended --report-dir /tmp/after
+python3 tools/analysis_feedback.py /tmp/before/analysis.json /tmp/after/analysis.json
+```
+
+For a local vote, append `--votes /tmp/review-votes --vote FINGERPRINT useful caught-bug`
+to the comparison command. Replace `FINGERPRINT` with the hash from either
+report. Use `--help` for other reason codes. Run with `--votes /tmp/review-votes`
+to include saved votes. Each fingerprint gets one vote per project. Votes
+measure reviewer opinion and never suppress diagnostics. Failed scans or
+different sets of checks cannot be compared.
+
+### Use the checks with a coding agent
+
+With Branchyard already configured, pass
+`--check "python3 tools/analyze.py --extended"` and
+`--goal "Resolve the reported issue and pass analysis" --goal-rounds 1`
+to `by run` for at most one follow-up turn. Use the normal budget and
+approval settings for the harness. Running the analyzer on its own makes
+no model calls. Keep the full CI suite and review the proposed diff.
+
 ## Automated evidence
 
 | Check | What runs | Boundary |
