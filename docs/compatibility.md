@@ -17,13 +17,15 @@ The compatibility boundary excludes internal Go packages, database tables, gener
 
 ## Upgrade from 0.9.0
 
+Use the same steps when upgrading from an earlier 1.x release.
+
 1. Record the running version, namespace, chart profile and current Helm revision. Save the exact previous chart and your deployment values securely. Back up the database and verify restore in a separate environment. A Helm rollback does not undo SQL changes, external writes or role bindings.
 2. Keep the same profile. Use the [portable package](kubernetes.md) for an existing portable release. Keep a full-chart deployment on the full chart. Check ownership and namespace changes before applying either one.
-3. Deploy the API first. For the portable example, verify the 1.1.0 archive as shown in the install guide. Supply the complete reviewed values including the existing identity, PostgreSQL Secret reference, gateway and workload settings.
+3. Deploy the API first. For the portable example, verify the 1.2.0 archive as shown in the install guide. Supply the complete reviewed values including the existing identity, PostgreSQL Secret reference, gateway and workload settings.
 
 ```bash
 helm history aiplex -n aiplex-system
-helm upgrade aiplex ./aiplex-1.1.0.tgz -n aiplex-system \
+helm upgrade aiplex ./aiplex-1.2.0.tgz -n aiplex-system \
   --reset-values --values team.yaml --atomic --wait --timeout 5m
 kubectl -n aiplex-system rollout status deployment/aiplex-api
 ```
@@ -31,6 +33,8 @@ kubectl -n aiplex-system rollout status deployment/aiplex-api
 4. Before updating clients, run `aiplex whoami --server -o json` in the private operator context. Check the expected tenant and role. Confirm an ordinary caller cannot administer the deployment. Verify the shared listener serves an access point and excludes the management API.
 5. Check a known model route using `aiplex access-points simulate TEAM --model MODEL --expect eligible`. Use `aiplex mcp anvil payments --check finance --tools payments_get_payment` for the example Anvil connection. Neither command invokes a model or a business operation. For metering, make one approved test request and verify its exact request ID in `aiplex usage records --request-id ID`.
 6. Roll out the CLI and SDKs in stages. Stop if tenant, caller, grant, request count or billing attribution changes unexpectedly.
+
+For [SandboxPlex storage and delegation](sandboxplex.md), upgrade all API replicas, policy writers and schedulers to compatible versions before enabling the new fields. Drain outstanding reservations before switching storage modes. Before reverting to an API older than 1.2, settle all storage holds and generation-pinned children, then remove the storage limit. Older replicas cannot update a tenant's reservations while these features are in use.
 
 For rollback, inspect `helm history` again. Set `PREVIOUS_REVISION` to the recorded working revision. Confirm its data compatibility and operator group first. An old bootstrap setting can restore a retired grant.
 

@@ -37,7 +37,7 @@ func TestSandboxPolicyPinsAndReadsRevision(t *testing.T) {
 		}
 	}
 	calls = nil
-	for _, spec := range []string{`{"revision":4}`, `{"tenant_id":"other"}`, `{"max_mem_mib":4}`} {
+	for _, spec := range []string{`{"revision":4}`, `{"tenant_id":"other"}`, `{"max_mem_mib":4}`, `{"max_storage_mib":null}`, `{"max_storage_mib":8,"Max_storage_mib":0}`} {
 		if _, err := runSP(t, spec, sandboxesCmd(), "policy", "apply", "-f", "-", "--expected-revision", "2"); err == nil || len(calls) > 0 {
 			t.Fatal(spec, err, calls)
 		}
@@ -99,5 +99,41 @@ func TestSandboxIncompleteListIsNotEmpty(t *testing.T) {
 	spServer(t, &calls, map[string]string{"GET /api/v1/sandboxes/leases": `{}`})
 	if out, err := runSP(t, "", sandboxesCmd(), "list"); err == nil || strings.Contains(out, "No outstanding") {
 		t.Fatalf("misreported an invalid response: %q, %v", out, err)
+	}
+}
+
+func TestSandboxStorageAndParentGeneration(t *testing.T) {
+	var calls []spCall
+	spServer(t, &calls, map[string]string{
+		"GET /api/v1/sandboxes/policy":         `{"max_storage_mib":2048,"revision":5}`,
+		"GET /api/v1/sandboxes/leases":         `{"leases":[{"id":"lease-1","storage_mib":512,"parent_id":"parent"}]}`,
+		"GET /api/v1/sandboxes/leases/lease-1": `{"id":"lease-1","storage_mib":512,"parent_id":"parent","parent_generation":4}`,
+		"POST /api/v1/sandboxes/admit":         `{"state":"admitted"}`,
+	})
+	for _, tc := range []struct{ args, want []string }{
+		{[]string{"policy", "get"}, []string{"Storage capacity", "2048 MiB"}},
+		{[]string{"list"}, []string{"STORAGE MiB", "512"}},
+		{[]string{"get", "lease-1"}, []string{"Storage cap", "512 MiB", "Parent generation: 4"}},
+	} {
+		out, err := runSP(t, "", sandboxesCmd(), tc.args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range tc.want {
+			if !strings.Contains(out, want) {
+				t.Fatalf("missing %s in %s", want, out)
+			}
+		}
+	}
+	calls = nil
+	for _, invalid := range []string{`{"parent_id":"parent","parent_generation":0}`, `{"parent_generation":1}`, `{"parent_id":"parent","parent_generation":null}`} {
+		if _, err := runSP(t, invalid, sandboxesCmd(), "admit", "-f", "-"); err == nil || len(calls) != 0 {
+			t.Fatalf("accepted %s: %v", invalid, err)
+		}
+	}
+	req := `{"storage_mib":512,"parent_id":"parent","parent_generation":4}`
+	_, err := runSP(t, req, sandboxesCmd(), "admit", "-f", "-")
+	if err != nil || len(calls) != 1 || !strings.Contains(calls[0].body, `"storage_mib":512`) || !strings.Contains(calls[0].body, `"parent_generation":4`) {
+		t.Fatal(calls, err)
 	}
 }

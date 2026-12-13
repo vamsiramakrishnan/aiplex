@@ -55,8 +55,36 @@ func New(store resources.Store) *Service {
 }
 
 type pool struct {
-	Policy Policy           `json:"policy"`
-	Holds  map[string]Lease `json:"holds"`
+	Policy Policy
+	Holds  map[string]Lease
+}
+
+// Older replicas ignore unknown fields and would erase storage limits
+// or generation pins on write. Omit the legacy policy field while either is
+// present so those replicas fail their policy revision check.
+type poolRecord struct {
+	Policy   *Policy          `json:"policy,omitempty"`
+	PolicyV2 *Policy          `json:"policy_v2,omitempty"`
+	Holds    map[string]Lease `json:"holds"`
+}
+
+func (p pool) requiresV2() bool {
+	if p.Policy.MaxStorageMiB > 0 {
+		return true
+	}
+	for _, l := range p.Holds {
+		if l.StorageMiB > 0 || l.ParentGeneration > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func (p pool) record() poolRecord {
+	if p.requiresV2() {
+		return poolRecord{PolicyV2: &p.Policy, Holds: p.Holds}
+	}
+	return poolRecord{Policy: &p.Policy, Holds: p.Holds}
 }
 
 func (s *Service) read(ctx context.Context, tenant, id string, dest any) (uint64, error) {
@@ -80,12 +108,21 @@ func (s *Service) read(ctx context.Context, tenant, id string, dest any) (uint64
 }
 
 func (s *Service) load(ctx context.Context, tenant string) (pool, uint64, error) {
-	var p pool
-	revision, err := s.read(ctx, tenant, poolID, &p)
+	var rec poolRecord
+	revision, err := s.read(ctx, tenant, poolID, &rec)
 	if err != nil {
 		return pool{}, 0, err
 	}
-	if p.Policy.Revision == 0 || !validPolicy(p.Policy) || p.Holds == nil || len(p.Holds) > maxConcurrent {
+	if (rec.Policy == nil) == (rec.PolicyV2 == nil) || rec.Holds == nil || len(rec.Holds) > maxConcurrent {
+		return pool{}, 0, ErrUnavailable
+	}
+	p := pool{Holds: rec.Holds}
+	if rec.PolicyV2 != nil {
+		p.Policy = *rec.PolicyV2
+	} else {
+		p.Policy = *rec.Policy
+	}
+	if p.Policy.Revision == 0 || !validPolicy(p.Policy) || p.requiresV2() != (rec.PolicyV2 != nil) {
 		return pool{}, 0, ErrUnavailable
 	}
 	for id, l := range p.Holds {
@@ -111,7 +148,7 @@ func (s *Service) commit(ctx context.Context, tenant string, p pool, revision ui
 	if !ok {
 		return ErrUnavailable
 	}
-	entry, err := op(tenant, poolID, p, revision)
+	entry, err := op(tenant, poolID, p.record(), revision)
 	if err != nil {
 		return err
 	}

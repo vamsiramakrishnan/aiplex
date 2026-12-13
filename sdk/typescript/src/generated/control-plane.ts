@@ -8971,6 +8971,8 @@ export interface components {
         SandboxLease: {
             attempt_id?: string;
             parent_id?: string;
+            /** Format: uint64 */
+            parent_generation?: number;
             provider?: string;
             image_digest?: string;
             egress_digest?: string;
@@ -8978,6 +8980,8 @@ export interface components {
             cpu_millis?: number;
             /** Format: int64 */
             memory_mib?: number;
+            /** Format: int64 */
+            storage_mib?: number;
             /** Format: int64 */
             lifetime_seconds?: number;
             id?: string;
@@ -9018,6 +9022,8 @@ export interface components {
             leases: null | {
                 attempt_id?: string;
                 parent_id?: string;
+                /** Format: uint64 */
+                parent_generation?: number;
                 provider?: string;
                 image_digest?: string;
                 egress_digest?: string;
@@ -9025,6 +9031,8 @@ export interface components {
                 cpu_millis?: number;
                 /** Format: int64 */
                 memory_mib?: number;
+                /** Format: int64 */
+                storage_mib?: number;
                 /** Format: int64 */
                 lifetime_seconds?: number;
                 id?: string;
@@ -9074,6 +9082,8 @@ export interface components {
             /** Format: int64 */
             max_memory_mib: number;
             /** Format: int64 */
+            max_storage_mib?: number;
+            /** Format: int64 */
             max_lifetime_seconds: number;
             providers: null | string[];
             image_digests?: null | string[];
@@ -9083,6 +9093,8 @@ export interface components {
         SandboxRequest: {
             attempt_id?: string;
             parent_id?: string;
+            /** Format: uint64 */
+            parent_generation?: number;
             provider?: string;
             image_digest?: string;
             egress_digest?: string;
@@ -9090,6 +9102,8 @@ export interface components {
             cpu_millis?: number;
             /** Format: int64 */
             memory_mib?: number;
+            /** Format: int64 */
+            storage_mib?: number;
             /** Format: int64 */
             lifetime_seconds?: number;
             id?: string;

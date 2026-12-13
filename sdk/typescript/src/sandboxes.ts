@@ -27,6 +27,7 @@ export function parseSandboxPolicy(value: unknown): SandboxPolicy & { revision: 
     reqRevision(obj, key, ctx);
   }
   optRevision(obj, "max_per_actor", ctx);
+  optRevision(obj, "max_storage_mib", ctx);
   if (!Array.isArray(obj.providers)) throw decodeError("SandboxPolicy.providers: expected array");
   for (const key of ["providers", "image_digests", "egress_digests"]) stringList(obj, key, ctx);
   return { ...obj, revision } as SandboxPolicy & { revision: Revision };
@@ -37,7 +38,8 @@ export function parseSandboxLease(value: unknown): SandboxLease {
   const obj = asObject(value, ctx);
   for (const key of ["actor", "state", "reserved_at", "expires_at"]) reqString(obj, key, ctx);
   reqRevision(obj, "policy_revision", ctx);
-  for (const key of ["generation", "cpu_millis", "memory_mib", "lifetime_seconds", "wall_seconds"]) {
+  for (const key of ["generation", "parent_generation", "cpu_millis", "memory_mib", "storage_mib",
+    "lifetime_seconds", "wall_seconds"]) {
     optRevision(obj, key, ctx);
   }
   for (const key of ["attempt_id", "parent_id", "provider", "image_digest", "egress_digest",

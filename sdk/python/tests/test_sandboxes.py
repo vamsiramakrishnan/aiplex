@@ -14,7 +14,7 @@ from aiplex import (
     SandboxRequest,
 )
 
-POLICY = SandboxPolicy(1, 500, 512, 60, ["local"])
+POLICY = SandboxPolicy(1, 500, 512, 60, ["local"], max_storage_mib=4096)
 LEASE = {
     "actor": "scheduler",
     "state": "settled",
@@ -40,15 +40,33 @@ def test_sandbox_policy_and_usage():
         client = Client("https://aiplex.invalid", "session", http_client=transport)
         created = client.put_sandbox_policy(POLICY, 0)
         assert created.revision == 1
+        assert created.max_storage_mib == 4096
         with pytest.raises(ValueError, match="revision"):
             client.put_sandbox_policy(created, 0)
         with pytest.raises(ValueError):
             client.get_sandbox_lease("..")
         lease = client.get_sandbox_lease("lease-1")
+        assert lease.storage_mib is None
         assert lease.receipt.cpu_millis_seconds == 0
         assert lease.receipt.storage_bytes_seconds is None
         with pytest.raises(AiplexError):
             SandboxLease.from_wire({**LEASE, "generation": True})
+
+
+def test_reserved_storage_is_independent_of_unknown_usage():
+    def respond(request):
+        assert json.loads(request.content) == {
+            "attempt_id": "build", "storage_mib": 1024, "parent_id": "parent", "parent_generation": 4
+        }
+        return httpx.Response(200, json={**LEASE, **json.loads(request.content)})
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as transport:
+        client = Client("https://aiplex.invalid", "session", http_client=transport)
+        request = SandboxRequest(attempt_id="build", storage_mib=1024, parent_id="parent", parent_generation=4)
+        reserved = client.reserve_sandbox(request)
+        assert reserved.storage_mib == 1024
+        assert reserved.parent_generation == 4
+        assert reserved.receipt.storage_bytes_seconds is None
 
 
 def test_async_sandbox_receipt_preserves_generation_and_missing_measurements():

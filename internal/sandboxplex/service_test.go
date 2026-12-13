@@ -124,14 +124,16 @@ func TestPolicyPreviewIsolationAndIdempotency(t *testing.T) {
 
 func TestPolicyBounds(t *testing.T) {
 	for label, mutate := range map[string]func(*Policy){
-		"slots":     func(q *Policy) { q.MaxConcurrent = 257 },
-		"cpu":       func(q *Policy) { q.MaxCPUMillis = math.MaxInt64 },
-		"memory":    func(q *Policy) { q.MaxMemoryMiB = 0 },
-		"wall time": func(q *Policy) { q.MaxLifetimeSeconds = math.MaxInt64 },
-		"actor":     func(q *Policy) { q.MaxPerActor = -1 },
-		"image":     func(q *Policy) { q.ImageDigests = []string{"latest"} },
-		"network":   func(q *Policy) { q.EgressDigests = []string{"*"} },
-		"provider":  func(q *Policy) { q.Providers = nil },
+		"slots":            func(q *Policy) { q.MaxConcurrent = 257 },
+		"cpu":              func(q *Policy) { q.MaxCPUMillis = math.MaxInt64 },
+		"memory":           func(q *Policy) { q.MaxMemoryMiB = 0 },
+		"storage":          func(q *Policy) { q.MaxStorageMiB = maxUnits + 1 },
+		"negative storage": func(q *Policy) { q.MaxStorageMiB = -1 },
+		"wall time":        func(q *Policy) { q.MaxLifetimeSeconds = math.MaxInt64 },
+		"actor":            func(q *Policy) { q.MaxPerActor = -1 },
+		"image":            func(q *Policy) { q.ImageDigests = []string{"latest"} },
+		"network":          func(q *Policy) { q.EgressDigests = []string{"*"} },
+		"provider":         func(q *Policy) { q.Providers = nil },
 	} {
 		t.Run(label, func(t *testing.T) {
 			s := New(resources.NewMemoryStore())
@@ -256,6 +258,23 @@ func TestRenewalFencingAndReceipts(t *testing.T) {
 }
 
 func TestSQLiteRecoveryAndFinalSlot(t *testing.T) {
+	q := limits()
+	q.MaxConcurrent = 1
+	testSQLiteRecovery(t, q, 0)
+}
+
+func TestSQLiteRecoveryAndFinalMiB(t *testing.T) {
+	q := limits()
+	q.MaxStorageMiB = 1
+	testSQLiteRecovery(t, q, 1)
+}
+
+func testSQLiteRecovery(t *testing.T, q Policy, storageMiB int64) {
+	newJob := func(attempt string) Request {
+		r := request(attempt)
+		r.StorageMiB = storageMiB
+		return r
+	}
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "pool.sqlite")
 	open := func() *sqlstore.Store {
@@ -271,14 +290,12 @@ func TestSQLiteRecoveryAndFinalSlot(t *testing.T) {
 	for _, s := range replicas {
 		s.now = func() time.Time { return now }
 	}
-	q := limits()
-	q.MaxConcurrent = 1
 	configure(t, replicas[0], q)
 	winners := make(chan Lease, 12)
 	var wg sync.WaitGroup
 	for i := range cap(winners) {
 		wg.Go(func() {
-			l, err := replicas[i%2].Apply(ctx, tenant, scheduler, "reserve", request(fmt.Sprintf("job-%d", i)))
+			l, err := replicas[i%2].Apply(ctx, tenant, scheduler, "reserve", newJob(fmt.Sprintf("job-%d", i)))
 			if err == nil {
 				winners <- l
 			} else if !errors.Is(err, ErrExhausted) {
@@ -294,7 +311,7 @@ func TestSQLiteRecoveryAndFinalSlot(t *testing.T) {
 	l := <-winners
 	now = now.Add(301 * time.Second)
 	refuses(t, replicas[1], scheduler, "activate", Request{ID: l.ID, Generation: l.Generation, RuntimeID: "late"}, ErrConflict)
-	refuses(t, replicas[0], scheduler, "reserve", request("job-x"), ErrExhausted)
+	refuses(t, replicas[0], scheduler, "reserve", newJob("job-x"), ErrExhausted)
 	must(t, replicas[0], scheduler, "settle", settle(l, "unknown"))
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
@@ -306,18 +323,18 @@ func TestSQLiteRecoveryAndFinalSlot(t *testing.T) {
 	defer reopened.Close()
 	s := New(reopened.ModuleResources())
 	s.now = func() time.Time { return now }
-	refuses(t, s, scheduler, "reserve", request("job-x"), ErrExhausted)
+	refuses(t, s, scheduler, "reserve", newJob("job-x"), ErrExhausted)
 	proof := settle(l, "not_started")
 	refuses(t, s, scheduler, "settle", proof, ErrConflict)
 	refuses(t, s, scheduler, "reconcile", proof, ErrDenied)
 	done := must(t, s, "", "reconcile", proof)
-	if done.State != "settled" || done.UnknownReceipt == nil || done.WallSeconds != nil {
+	if done.State != "settled" || done.UnknownReceipt == nil || done.WallSeconds != nil || done.StorageMiB != storageMiB || done.Receipt.StorageBytesSeconds != nil {
 		t.Fatal(done)
 	}
 	if retry := must(t, s, "", "reconcile", proof); !reflect.DeepEqual(done, retry) {
 		t.Fatal(retry)
 	}
-	must(t, s, scheduler, "reserve", request("job-x"))
+	must(t, s, scheduler, "reserve", newJob("job-x"))
 }
 
 type failingStorage struct{ *resources.MemoryStore }

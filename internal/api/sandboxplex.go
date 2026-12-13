@@ -144,7 +144,16 @@ func decodeSandboxJSON(body []byte, dst any) bool {
 			}
 		}
 	}
-	return decodeJSONStrictBytes(body, dst) == nil
+	if decodeJSONStrictBytes(body, dst) != nil {
+		return false
+	}
+	// Omission permits legacy delegation. An explicit zero must never
+	// silently downgrade a caller's generation check.
+	if req, ok := dst.(*sandboxplex.Request); ok {
+		_, pinned := fields["parent_generation"]
+		return !pinned || req.ParentGeneration > 0
+	}
+	return true
 }
 
 func sandboxError(w http.ResponseWriter, r *http.Request, err error) {

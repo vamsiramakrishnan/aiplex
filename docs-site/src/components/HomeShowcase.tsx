@@ -163,10 +163,10 @@ const WORKFLOW_STEPS = [
     tab: '5. Branchyard',
     title: 'Check capacity before starting another sandbox',
     summary:
-      'With an operator account on a configured deployment, inspect the tenant policy and the leases you can see. These commands leave running jobs alone.',
-    command: 'aiplex config check\naiplex sandboxes policy get\naiplex sandboxes list',
+      'Use an operator account to inspect the tenant’s CPU, memory and storage limits. Check which leases belong to delegated work.',
+    command: 'aiplex config check\naiplex sandboxes policy get\naiplex sandboxes list -o wide',
     outcome:
-      'An outstanding lease can hold a slot even after a worker stops responding. Check the worker before reconciling the lease. Model spend has a separate budget.',
+      'Each child holds its own capacity until the scheduler confirms teardown. Check the runtime before reconciling a lease. Model spend has a separate budget.',
     ctaLabel: 'Set up SandboxPlex',
     ctaTo: '/docs/library/sandboxplex',
   },

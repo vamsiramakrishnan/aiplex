@@ -84,6 +84,15 @@ fields and nested extensions; explicitly edited fields win over the old raw copy
 Writes take the revision you read (0 creates) and send it as `If-Match`; a stale revision throws `AiplexError` with code `REVISION_CONFLICT` (status 409 for access points and budgets, 412 for configuration objects) and `isRevisionConflict` true; other 409 refusals such as `QUOTAPLEX_REQUIRED` are not revision conflicts. A write without a revision has `isRevisionRequired` true. `retryAfterMs` carries `Retry-After` (or `null`). The standalone `isRevisionConflict(error)` and `isRevisionRequired(error)` accept the transport's `HTTPError` too. See [refusals in every client](../../docs/control-plane-contract.md#refusals-in-every-client). Deletes need a positive revision. The specifications you write (`BudgetSpec`, `ModelSurfaceSpec`, `ToolConnectionSpec`, `HookPolicySpec`) use the stored JSON field names (snake_case), so reading a record's `spec`, changing it and writing it back keeps every field, including ones this SDK version does not know. Credentials in them are references (`secret_ref`, `auth_secret_ref`, `identity_ref`), never values. An absent optional number in a result (a limit window's `remaining`, a policy's `headroomFraction`) is `undefined`, never `0`. The SDK does not validate these specifications beyond their required fields; the server does.
 - Overview: `listOverviewAccessPoints()` / `iterOverviewAccessPoints()`, `getOverviewAccessPoint(id)`, `listOverviewSubjects(kind)` / `iterOverviewSubjects(kind)`, `getOverviewSubject(kind, id)`
 
+## Reserve sandbox capacity
+
+Read `getSandboxPolicy()` before proposing work. If `max_storage_mib` is
+set, include a positive `storage_mib` in `admitSandbox()` and
+`reserveSandbox()`. Use `parent_id` with `parent_generation` for delegated
+work. Preserve the returned generation as a `number` or `bigint`. Pass the
+child's generation on its own lifecycle calls. See the
+[SandboxPlex guide](../../docs/sandboxplex.md) for settlement and recovery.
+
 ## Not covered
 
 - Model and tool calls themselves (chat completions, MCP, A2A). Point an OpenAI or Anthropic SDK at the access point URL instead.

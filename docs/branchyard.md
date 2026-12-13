@@ -19,7 +19,12 @@ with `aiplex usage records --request-id ID`. Stop the temporary stack with
 `aiplex dev stop`. Reconnect to your real access point before using it.
 
 For shared compute capacity, configure [SandboxPlex](sandboxplex.md) on
-the scheduler. Connecting a model access point leaves the runtime unchanged.
+the scheduler. Use AIPlex 1.2 and Branchyard 0.9 or later for storage
+budgets, Kubernetes or delegated reservations. Choose `container` or
+`agent-sandbox` in the tenant policy to match the runner. When the policy
+includes a storage budget, set `BRANCHYARD_SANDBOXPLEX_STORAGE_MIB` on
+each runner. Allow space and slots for both the parent and its children.
+Connecting a model access point leaves the runtime unchanged.
 
 ## How the gateway works
 

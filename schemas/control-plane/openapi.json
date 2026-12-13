@@ -26030,6 +26030,11 @@
           "parent_id": {
             "type": "string"
           },
+          "parent_generation": {
+            "type": "integer",
+            "minimum": 0,
+            "format": "uint64"
+          },
           "provider": {
             "type": "string"
           },
@@ -26044,6 +26049,10 @@
             "format": "int64"
           },
           "memory_mib": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "storage_mib": {
             "type": "integer",
             "format": "int64"
           },
@@ -26198,6 +26207,11 @@
                 "parent_id": {
                   "type": "string"
                 },
+                "parent_generation": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "format": "uint64"
+                },
                 "provider": {
                   "type": "string"
                 },
@@ -26212,6 +26226,10 @@
                   "format": "int64"
                 },
                 "memory_mib": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "storage_mib": {
                   "type": "integer",
                   "format": "int64"
                 },
@@ -26380,6 +26398,10 @@
             "type": "integer",
             "format": "int64"
           },
+          "max_storage_mib": {
+            "type": "integer",
+            "format": "int64"
+          },
           "max_lifetime_seconds": {
             "type": "integer",
             "format": "int64"
@@ -26431,6 +26453,11 @@
           "parent_id": {
             "type": "string"
           },
+          "parent_generation": {
+            "type": "integer",
+            "minimum": 0,
+            "format": "uint64"
+          },
           "provider": {
             "type": "string"
           },
@@ -26445,6 +26472,10 @@
             "format": "int64"
           },
           "memory_mib": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "storage_mib": {
             "type": "integer",
             "format": "int64"
           },
