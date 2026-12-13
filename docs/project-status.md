@@ -8,9 +8,18 @@ For the meaning of the module names used below (LLMPlex, MCPlex and so on), see 
 
 [SandboxPlex](sandboxplex.md) manages compute reservations for a trusted
 scheduler. The API stores admission and settlement evidence in the tenant
-registry. AIPlex does not run Docker. A successful policy preview cannot
-certify the host runtime, image contents, network enforcement or provider
-billing. Verify those on each deployment before relying on the limit.
+registry. Optional aggregate storage limits and parent generation checks
+apply to delegated reservations. Local tests exercise competing schedulers,
+policy changes, parent renewal races, cancellation and SQLite restart with
+an uncertain storage hold.
+
+On 13 December 2026, the paired AIPlex and Branchyard source builds passed
+all six local compute checks. With 128 MiB held for a simulated Pod under
+a 256 MiB tenant limit, AIPlex refused a 129 MiB Docker request. A fresh
+scheduler confirmed deletion and the retry succeeded. A delegated turn
+produced separate parent and child receipts. The scheduler and API ran
+locally with simulated Docker, Kubernetes and agent responses. Verify live
+isolation, storage enforcement and provider billing separately.
 [Connect Branchyard](branchyard.md) separately for model requests.
 
 ## Kubernetes and Anvil

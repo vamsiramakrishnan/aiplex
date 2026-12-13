@@ -1,7 +1,8 @@
 # Limit concurrent sandboxes with SandboxPlex
 
 Use SandboxPlex when several runners share a compute budget. For example, give
-one tenant two slots, four CPUs and 8 GiB across all active reservations.
+one tenant two slots, four CPUs, 8 GiB of memory and 512 MiB of scratch storage
+across all outstanding reservations.
 A third job waits for capacity or receives a refusal from its scheduler.
 An idle sandbox still occupies capacity. Model requests have independent
 [QuotaPlex limits](quotaplex-core.md).
@@ -22,9 +23,10 @@ cat >policy.json <<'JSON'
 {
   "providers": ["container"],
   "max_concurrent": 2,
-  "max_per_actor": 1,
+  "max_per_actor": 2,
   "max_cpu_millis": 4000,
   "max_memory_mib": 8192,
+  "max_storage_mib": 512,
   "max_lifetime_seconds": 900
 }
 JSON
@@ -38,14 +40,38 @@ The actor is the authenticated scheduler principal. A fleet using a single
 service account shares a single actor limit. Use separate principals when
 you need separate limits. Optional `image_digests` and `egress_digests`
 allow-lists restrict the exact approved content and network policy.
+For a Kubernetes Agent Sandbox runner, use `"providers": ["agent-sandbox"]`
+and change `provider` in the request below to match. Branchyard requires a
+positive storage reservation for managed Kubernetes runs. List both providers
+only if they may share this tenant's capacity.
 
 Choose a concurrency limit from 1 to 256 and a maximum lifetime from one
 second to seven days. The optional per-actor limit cannot exceed the tenant
 limit. A renewal measures the requested duration from now and must extend the
 deadline within the maximum total lifetime measured from the original reservation.
-A delegated reservation uses the same actor, provider, image and egress policy
-as its parent. Cancelling a parent also requests cancellation of its children.
-Each child needs its own termination evidence before its capacity returns.
+
+## Set a storage budget
+
+Set `max_storage_mib` to the total concurrent storage budget in MiB. Every
+admission and reservation must specify a positive integer `storage_mib`.
+Both values must be at most 2^40. AIPlex checks the sum again on activation
+and renewal. It counts expired, canceling and uncertain holds until it
+records evidence of teardown. Reducing a limit blocks new work and extensions
+that exceed it. Existing workloads still need a scheduler to stop them.
+
+If you have older runners, omit both fields to keep storage accounting off.
+Zero in the policy also disables it. A positive storage request requires
+an explicit budget. To change modes, upgrade all replicas, CLIs and policy
+writers, drain outstanding work, apply the new policy and configure the
+runners. Until holds from the previous mode settle, new admissions cannot
+assume that unmeasured storage is free. Older API replicas cannot update
+pools with a storage budget, a storage hold or a child pinned to a parent
+generation. Drain those holds and remove the budget before rolling back.
+
+The scheduler enforces the storage limit on its chosen runtime. Check the
+provider's storage class, mount and eviction rules independently. AIPlex
+never turns the reserved MiB into `storage_bytes_seconds` or a charge.
+Omit that receipt field unless the scheduler measured usage.
 
 ## Check a request without taking a slot
 
@@ -58,6 +84,7 @@ cat >request.json <<'JSON'
   "egress_digest": "sha256:140bedbf9c3f6d56a9846d2ba7088798683f4da0c248231336e6a05679e4fdfe",
   "cpu_millis": 1000,
   "memory_mib": 1024,
+  "storage_mib": 256,
   "lifetime_seconds": 300
 }
 JSON
@@ -72,12 +99,16 @@ stack with `aiplex dev stop` after testing.
 
 ## Connect a scheduler
 
-[Branchyard's managed container guide](https://github.com/vamsiramakrishnan/branchyard/blob/main/docs/sandboxplex.md)
-covers the host settings. Give the scheduler a verified operator identity on one tenant
+[Branchyard's managed sandbox guide](https://github.com/vamsiramakrishnan/branchyard/blob/main/docs/sandboxplex.md)
+covers the host settings. On a compatible runner, set
+`BRANCHYARD_SANDBOXPLEX_STORAGE_MIB=256` for a 256 MiB reservation per
+sandbox under the example policy. Docker scratch mounts use memory. Leave
+room in the memory limit for the harness and its processes.
+Give the scheduler a verified operator identity on one tenant
 and keep its credential outside the guest. Use a token file that the host can
 refresh before expiry. The development identity is only for local tests. Reserve administrative access for
 policy changes and reconciliation. A trusted scheduler is responsible for the
-truth of its runtime reports. AIPlex cannot independently observe Docker.
+truth of its runtime reports. AIPlex cannot independently observe Docker or Kubernetes.
 
 The HTTP API is under `/api/v1/sandboxes`. The scheduler must preserve the
 attempt ID across retries and use a new ID for each new attempt.
@@ -91,6 +122,34 @@ attempt ID across retries and use a new ID for each new attempt.
 | POST `/cancel` | Ask to stop work. The scheduler must still terminate the runtime. |
 | POST `/settle` | Submit an idempotent receipt after verifying termination or a known failure to launch. Report uncertainty as `unknown`. |
 | POST `/reconcile` | Resolve uncertain state using independently verified termination evidence. |
+
+## Delegate a reservation
+
+After activating the parent, read its `id`, `generation` and `expires_at`.
+Use a fresh attempt ID and the same scheduler principal, provider, image
+digest and egress digest. Include `parent_id` and the current positive
+`parent_generation` in the child's admission and reservation. Use the
+child's own ID and generation for its subsequent operations.
+
+For example, a parent holding 256 MiB of scratch space can delegate one
+256 MiB child under the policy above. Both count against the tenant's
+512 MiB and occupy both slots. Direct children together must fit within
+their parent's CPU, memory and storage. Choose a duration that fits the
+parent's **remaining** lifetime. Give teardown time to finish.
+
+An old parent generation is refused. A parent cannot renew while a pinned
+child is reserved or active. Renew the parent first, then create children.
+Older clients may omit `parent_generation` and use the active parent by
+ID. Replaying an attempt with a different pin or storage amount conflicts.
+When the parent cancels or settles, AIPlex marks its runnable descendants
+as canceling in the same transaction. The scheduler must terminate each
+runtime. Every child needs its own receipt before its capacity returns.
+
+Use `aiplex sandboxes list -o wide` to find parent IDs and inspect a child
+with `aiplex sandboxes get LEASE_ID -o json`. If admission fails, check
+the policy and parent on HTTP 403, the current generation and outstanding
+children on 409, and all outstanding reservations on 429. An administrator
+can see holds belonging to other scheduler principals.
 
 ## When a slot appears stuck
 

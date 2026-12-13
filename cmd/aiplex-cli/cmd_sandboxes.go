@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"strconv"
@@ -10,6 +11,31 @@ import (
 
 	"github.com/vamsiramakrishnan/aiplex/sdk/aiplex"
 )
+
+// Match the API's top-level field checks before re-encoding. Otherwise a
+// null storage cap or parent generation silently disappears via omitempty.
+func readSandboxManifest(path string, in io.Reader, dst any) error {
+	raw, err := spReadSpec(path, in)
+	if err != nil {
+		return err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return err
+	}
+	for key, value := range fields {
+		if strings.Trim(key, "abcdefghijklmnopqrstuvwxyz_") != "" || string(value) == "null" {
+			return fmt.Errorf("use lowercase sandbox fields and omit unknown values")
+		}
+	}
+	if err := spStrictDecode(raw, dst); err != nil {
+		return err
+	}
+	if req, ok := dst.(*aiplex.SandboxRequest); ok && fields["parent_generation"] != nil && (req.ParentGeneration == 0 || req.ParentID == "") {
+		return fmt.Errorf("parent_generation requires a positive generation and parent_id")
+	}
+	return nil
+}
 
 func sandboxesCmd() *cobra.Command {
 	cmd := &cobra.Command{
@@ -52,7 +78,11 @@ func printSandboxPolicy(cmd *cobra.Command, p *aiplex.SandboxPolicy) {
 	if p.MaxPerActor > 0 {
 		_, _ = fmt.Fprintf(out, "Slots per actor:    %d\n", p.MaxPerActor)
 	}
-	_, _ = fmt.Fprintf(out, "CPU capacity:       %d millicores\nMemory capacity:    %d MiB\nMaximum lifetime:   %d seconds\n", p.MaxCPUMillis, p.MaxMemoryMiB, p.MaxLifetimeSeconds)
+	_, _ = fmt.Fprintf(out, "CPU capacity:       %d millicores\nMemory capacity:    %d MiB\n", p.MaxCPUMillis, p.MaxMemoryMiB)
+	if p.MaxStorageMiB > 0 {
+		_, _ = fmt.Fprintf(out, "Storage capacity:   %d MiB\n", p.MaxStorageMiB)
+	}
+	_, _ = fmt.Fprintf(out, "Maximum lifetime:   %d seconds\n", p.MaxLifetimeSeconds)
 	_, _ = fmt.Fprintf(out, "Providers:          %s\n", strings.Join(p.Providers, ", "))
 	if len(p.ImageDigests) > 0 {
 		_, _ = fmt.Fprintf(out, "Image digests:      %s\n", strings.Join(p.ImageDigests, ", "))
@@ -79,7 +109,7 @@ source pins a revision, the CLI reads the current revision before writing.`,
 				aiplex.SandboxPolicy
 				Revision *uint64 `json:"revision"`
 			}
-			if err := spReadManifest(file, cmd.InOrStdin(), 1<<20, &spec); err != nil {
+			if err := readSandboxManifest(file, cmd.InOrStdin(), &spec); err != nil {
 				return usageError("read sandbox policy: " + err.Error())
 			}
 			rev, err := spPinRevision(cmd, expected, spec.Revision)
@@ -131,9 +161,13 @@ func sandboxListCmd() *cobra.Command {
 				_, _ = fmt.Fprintln(out, "No outstanding sandbox reservations.")
 				return nil
 			}
-			t := newTable(keyCol("ID"), col("STATE"), idCol("ACTOR"), col("PROVIDER"), col("CPU m"), col("MiB"), wideCol("ATTEMPT"), wideCol("GENERATION"), wideCol("DEADLINE"))
+			t := newTable(keyCol("ID"), col("STATE"), idCol("ACTOR"), col("PROVIDER"), col("CPU m"), col("MEM MiB"), col("STORAGE MiB"), wideCol("ATTEMPT"), wideCol("GENERATION"), wideCol("DEADLINE"), wideCol("PARENT"))
 			for _, l := range leases {
-				t.add(l.ID, l.State, l.Actor, l.Provider, strconv.FormatInt(l.CPUMillis, 10), strconv.FormatInt(l.MemoryMiB, 10), l.AttemptID, strconv.FormatUint(l.Generation, 10), runsTime(l.ExpiresAt))
+				storage := spUnknown
+				if l.StorageMiB > 0 {
+					storage = strconv.FormatInt(l.StorageMiB, 10)
+				}
+				t.add(l.ID, l.State, l.Actor, l.Provider, strconv.FormatInt(l.CPUMillis, 10), strconv.FormatInt(l.MemoryMiB, 10), storage, l.AttemptID, strconv.FormatUint(l.Generation, 10), runsTime(l.ExpiresAt), l.ParentID)
 			}
 			t.render(out)
 			_, _ = fmt.Fprintf(out, "\n%d outstanding reservation(s)\n", len(leases))
@@ -160,7 +194,17 @@ func sandboxGetCmd() *cobra.Command {
 
 func renderSandboxLease(out io.Writer, l *aiplex.SandboxLease) {
 	_, _ = fmt.Fprintf(out, "Sandbox %s (generation %d)\nState:        %s\nActor:        %s\nAttempt:      %s\n", l.ID, l.Generation, l.State, l.Actor, l.AttemptID)
-	_, _ = fmt.Fprintf(out, "Provider:     %s\nRuntime:      %s\nReservation:  %d millicores, %d MiB\nDeadline:     %s\n", l.Provider, orUnknown(l.RuntimeID), l.CPUMillis, l.MemoryMiB, runsTime(l.ExpiresAt))
+	if l.ParentID != "" {
+		_, _ = fmt.Fprintf(out, "Parent:       %s\n", l.ParentID)
+		if l.ParentGeneration > 0 {
+			_, _ = fmt.Fprintf(out, "Parent generation: %d\n", l.ParentGeneration)
+		}
+	}
+	_, _ = fmt.Fprintf(out, "Provider:     %s\nRuntime:      %s\nReservation:  %d millicores, %d MiB memory\n", l.Provider, orUnknown(l.RuntimeID), l.CPUMillis, l.MemoryMiB)
+	if l.StorageMiB > 0 {
+		_, _ = fmt.Fprintf(out, "Storage cap:  %d MiB\n", l.StorageMiB)
+	}
+	_, _ = fmt.Fprintf(out, "Deadline:     %s\n", runsTime(l.ExpiresAt))
 	if l.UnknownReceipt != nil {
 		_, _ = fmt.Fprintf(out, "Uncertain receipt: %s\n", l.UnknownReceipt.ID)
 	}
@@ -176,7 +220,7 @@ func sandboxAdmitCmd() *cobra.Command {
 		Example: "  aiplex sandboxes admit -f request.json", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			var req aiplex.SandboxRequest
-			if err := spReadManifest(file, cmd.InOrStdin(), 1<<20, &req); err != nil {
+			if err := readSandboxManifest(file, cmd.InOrStdin(), &req); err != nil {
 				return usageError("read sandbox request: " + err.Error())
 			}
 			l, err := newClient().AdmitSandbox(cmd.Context(), req)
@@ -213,7 +257,7 @@ Omit unmeasured usage. An expired lease alone is insufficient evidence.`,
 				Generation uint64                `json:"generation"`
 				Receipt    aiplex.SandboxReceipt `json:"receipt"`
 			}
-			if err := spReadManifest(file, cmd.InOrStdin(), 1<<20, &req); err != nil {
+			if err := readSandboxManifest(file, cmd.InOrStdin(), &req); err != nil {
 				return usageError("read sandbox receipt: " + err.Error())
 			}
 			r := req.Receipt

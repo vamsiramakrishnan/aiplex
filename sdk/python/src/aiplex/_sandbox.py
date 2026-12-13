@@ -19,6 +19,7 @@ class SandboxPolicy:
     image_digests: list[str] | None = None
     egress_digests: list[str] | None = None
     revision: int | None = None
+    max_storage_mib: int | None = None
 
     def to_wire(self) -> dict[str, Any]:
         return {k: v for k, v in asdict(self).items() if v is not None}
@@ -30,6 +31,7 @@ class SandboxPolicy:
             max_concurrent=_req_int(obj, "max_concurrent"),
             max_cpu_millis=_req_int(obj, "max_cpu_millis"),
             max_memory_mib=_req_int(obj, "max_memory_mib"),
+            max_storage_mib=_opt_int(obj, "max_storage_mib"),
             max_lifetime_seconds=_req_int(obj, "max_lifetime_seconds"),
             providers=_str_list(obj, "providers"),
             max_per_actor=_opt_int(obj, "max_per_actor"),
@@ -76,6 +78,8 @@ class SandboxRequest:
     generation: int | None = None
     runtime_id: str | None = None
     receipt: SandboxReceipt | None = None
+    storage_mib: int | None = None
+    parent_generation: int | None = None
 
     def to_wire(self) -> dict[str, Any]:
         out = {k: v for k, v in asdict(self).items() if v is not None}
@@ -107,6 +111,8 @@ class SandboxLease:
     settled_at: str | None = None
     wall_seconds: int | None = None
     unknown_receipt: SandboxReceipt | None = None
+    storage_mib: int | None = None
+    parent_generation: int | None = None
 
     @classmethod
     def from_wire(cls, data: Any) -> SandboxLease:
@@ -120,11 +126,13 @@ class SandboxLease:
             expires_at=_req_str(obj, "expires_at"),
             attempt_id=_opt_str(obj, "attempt_id"),
             parent_id=_opt_str(obj, "parent_id"),
+            parent_generation=_opt_int(obj, "parent_generation"),
             provider=_opt_str(obj, "provider"),
             image_digest=_opt_str(obj, "image_digest"),
             egress_digest=_opt_str(obj, "egress_digest"),
             cpu_millis=_opt_int(obj, "cpu_millis"),
             memory_mib=_opt_int(obj, "memory_mib"),
+            storage_mib=_opt_int(obj, "storage_mib"),
             lifetime_seconds=_opt_int(obj, "lifetime_seconds"),
             id=_opt_str(obj, "id"),
             generation=_opt_int(obj, "generation"),

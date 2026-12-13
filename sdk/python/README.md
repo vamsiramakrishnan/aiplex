@@ -82,6 +82,15 @@ collections are distinct, and unknown usage or caller-group observations remain
 - Hook policies: `list_hook_policies()`, `get_hook_policy(id)`, `put_hook_policy(policy, revision)`, `delete_hook_policy(id, revision)`, `test_hook_policy(id, sample)`
 - Overview: `list_overview_access_points()` / `iter_overview_access_points()`, `get_overview_access_point(id)`, `list_overview_subjects(kind)` / `iter_overview_subjects(kind)`, `get_overview_subject(kind, id)`
 
+## Reserve sandbox capacity
+
+Read `get_sandbox_policy()` before proposing work. If `max_storage_mib` is
+set, include a positive `storage_mib` on the `SandboxRequest` you pass to
+`admit_sandbox()` and `reserve_sandbox()`. Use `parent_id` with
+`parent_generation` for delegated work. Pass the child's generation on
+its own lifecycle calls. See the [SandboxPlex guide](../../docs/sandboxplex.md)
+for settlement and recovery.
+
 ## Not covered
 
 - Model and tool calls themselves (chat completions, MCP, A2A). Point an OpenAI or Anthropic SDK at the access point URL instead.

@@ -65,7 +65,7 @@ With [Branchyard](https://github.com/vamsiramakrishnan/branchyard) installed and
 by models connect local --dry-run
 ```
 
-For a team deployment, replace `local` with your access point. The [Branchyard guide](docs/branchyard.md) covers applying the settings, reviewing trust and tracing a call. Operators can [limit concurrent sandboxes](docs/sandboxplex.md) independently. Branchyard runs the sandbox on your host. AIPlex decides whether capacity is available.
+For a team deployment, replace `local` with your access point. The [Branchyard guide](docs/branchyard.md) covers applying the settings, reviewing trust and tracing a call. Operators can [limit concurrent sandboxes](docs/sandboxplex.md) independently. Branchyard manages the runtime on a host or Kubernetes. AIPlex checks slots, CPU, memory and optional storage for each reservation, including delegated work.
 
 When finished with the local stack, run `aiplex dev stop` and close the shell to drop the temporary environment variables.
 

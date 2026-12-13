@@ -29,6 +29,7 @@ func validActor(actor string) bool {
 		strings.TrimSpace(actor) == actor && !strings.ContainsFunc(actor, unicode.IsControl)
 }
 func validUnits(v int64) bool    { return v > 0 && v <= maxUnits }
+func optionalUnits(v int64) bool { return v == 0 || validUnits(v) }
 func validLifetime(v int64) bool { return v > 0 && v <= maxLifetime }
 
 func validList(items []string, pattern *regexp.Regexp) bool {
@@ -46,16 +47,17 @@ func validList(items []string, pattern *regexp.Regexp) bool {
 func validPolicy(p Policy) bool {
 	return p.MaxConcurrent > 0 && p.MaxConcurrent <= maxConcurrent &&
 		p.MaxPerActor >= 0 && p.MaxPerActor <= p.MaxConcurrent &&
-		validUnits(p.MaxCPUMillis) && validUnits(p.MaxMemoryMiB) && validLifetime(p.MaxLifetimeSeconds) &&
+		validUnits(p.MaxCPUMillis) && validUnits(p.MaxMemoryMiB) && optionalUnits(p.MaxStorageMiB) &&
+		validLifetime(p.MaxLifetimeSeconds) &&
 		len(p.Providers) > 0 && validList(p.Providers, provider) &&
 		validList(p.ImageDigests, digest) && validList(p.EgressDigests, digest)
 }
 
 func validRequest(action string, r Request) bool {
 	if action == "reserve" || action == "admit" {
-		return name.MatchString(r.AttemptID) && (r.ParentID == "" || validID(r.ParentID)) &&
+		return name.MatchString(r.AttemptID) && ((r.ParentID == "" && r.ParentGeneration == 0) || validID(r.ParentID)) &&
 			provider.MatchString(r.Provider) && digest.MatchString(r.ImageDigest) && digest.MatchString(r.EgressDigest) &&
-			validLifetime(r.LifetimeSeconds) && validUnits(r.CPUMillis) && validUnits(r.MemoryMiB) &&
+			validLifetime(r.LifetimeSeconds) && validUnits(r.CPUMillis) && validUnits(r.MemoryMiB) && optionalUnits(r.StorageMiB) &&
 			r.ID == "" && r.Generation == 0 && r.RuntimeID == "" && r.Receipt == nil
 	}
 	if !validID(r.ID) || r.Generation == 0 {
@@ -123,43 +125,66 @@ func validLease(tenant, id string, l Lease) bool {
 	return false
 }
 
+type capacity struct {
+	cpu, memory, storage int64
+}
+
+func (c *capacity) add(l Lease) {
+	c.cpu += l.CPUMillis
+	c.memory += l.MemoryMiB
+	c.storage += l.StorageMiB
+}
+
+func (c capacity) fits(cpu, memory, storage int64) bool {
+	return c.cpu <= cpu && c.memory <= memory && c.storage <= storage
+}
+
+func (p pool) delegated(l Lease, children capacity, now time.Time) bool {
+	parent, ok := p.Holds[l.ParentID]
+	return ok && parent.Actor == l.Actor && parent.State == "active" && now.Before(parent.ExpiresAt) &&
+		(l.ParentGeneration == 0 || l.ParentGeneration == parent.Generation) &&
+		parent.ImageDigest == l.ImageDigest && parent.Provider == l.Provider && parent.EgressDigest == l.EgressDigest &&
+		!l.ExpiresAt.After(parent.ExpiresAt) &&
+		children.fits(parent.CPUMillis, parent.MemoryMiB, parent.StorageMiB)
+}
+
 // allow evaluates the same conditions for preview, reservation, activation and
 // renewal. Never release a slot purely because the deadline has passed.
 func (p pool) allow(l Lease, now time.Time) error {
 	q := p.Policy
-	if !slices.Contains(q.Providers, l.Provider) ||
+	if (q.MaxStorageMiB == 0) != (l.StorageMiB == 0) || !slices.Contains(q.Providers, l.Provider) ||
 		(len(q.ImageDigests) > 0 && !slices.Contains(q.ImageDigests, l.ImageDigest)) ||
 		(len(q.EgressDigests) > 0 && !slices.Contains(q.EgressDigests, l.EgressDigest)) ||
 		l.ExpiresAt.After(l.ReservedAt.Add(seconds(q.MaxLifetimeSeconds))) {
 		return ErrDenied
 	}
 	var slots, actorSlots int64 = 1, 1
-	cpu, mem := l.CPUMillis, l.MemoryMiB
-	childCPU, childMemory := cpu, mem
+	var total capacity
+	total.add(l)
+	children := total
 	for id, held := range p.Holds {
 		if id == l.ID {
 			continue
 		}
+		// When switching policy modes, drain outstanding reservations first.
+		// A legacy reservation has unknown storage and cannot count as zero.
+		if (held.StorageMiB == 0) != (q.MaxStorageMiB == 0) {
+			return ErrExhausted
+		}
 		slots++
-		cpu += held.CPUMillis
-		mem += held.MemoryMiB
+		total.add(held)
 		if held.Actor == l.Actor {
 			actorSlots++
 		}
 		if l.ParentID != "" && held.ParentID == l.ParentID {
-			childCPU += held.CPUMillis
-			childMemory += held.MemoryMiB
+			children.add(held)
 		}
 	}
-	if l.ParentID != "" {
-		parent, ok := p.Holds[l.ParentID]
-		if !ok || parent.Actor != l.Actor || parent.State != "active" || !now.Before(parent.ExpiresAt) ||
-			parent.ImageDigest != l.ImageDigest || parent.Provider != l.Provider || parent.EgressDigest != l.EgressDigest ||
-			l.ExpiresAt.After(parent.ExpiresAt) || childCPU > parent.CPUMillis || childMemory > parent.MemoryMiB {
-			return ErrDenied
-		}
+	if l.ParentID != "" && !p.delegated(l, children, now) {
+		return ErrDenied
 	}
-	if slots > q.MaxConcurrent || cpu > q.MaxCPUMillis || mem > q.MaxMemoryMiB || (q.MaxPerActor > 0 && actorSlots > q.MaxPerActor) {
+	if slots > q.MaxConcurrent || !total.fits(q.MaxCPUMillis, q.MaxMemoryMiB, q.MaxStorageMiB) ||
+		(q.MaxPerActor > 0 && actorSlots > q.MaxPerActor) {
 		return ErrExhausted
 	}
 	return nil

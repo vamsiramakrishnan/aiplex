@@ -6,12 +6,15 @@ import "time"
 
 // Policy bounds aggregate concurrent tenant capacity and the maximum total
 // lifetime of a reservation. A zero MaxPerActor leaves only the tenant cap.
+// Set MaxStorageMiB to require an explicit storage reservation for every
+// attempt. Leave it zero for schedulers that do not reserve storage.
 type Policy struct {
 	Revision           uint64   `json:"revision,omitempty"`
 	MaxConcurrent      int64    `json:"max_concurrent"`
 	MaxPerActor        int64    `json:"max_per_actor,omitempty"`
 	MaxCPUMillis       int64    `json:"max_cpu_millis"`
 	MaxMemoryMiB       int64    `json:"max_memory_mib"`
+	MaxStorageMiB      int64    `json:"max_storage_mib,omitempty"`
 	MaxLifetimeSeconds int64    `json:"max_lifetime_seconds"`
 	Providers          []string `json:"providers"`
 	ImageDigests       []string `json:"image_digests,omitempty"`
@@ -20,19 +23,23 @@ type Policy struct {
 
 // Request identifies either a new attempt (admit/reserve) or an existing
 // allocation by its ID and generation. Identity comes from authentication.
+// StorageMiB is reserved capacity. Only a receipt can report measured usage.
+// ParentGeneration pins a child to an active parent's current generation.
 type Request struct {
-	AttemptID       string   `json:"attempt_id,omitempty"`
-	ParentID        string   `json:"parent_id,omitempty"`
-	Provider        string   `json:"provider,omitempty"`
-	ImageDigest     string   `json:"image_digest,omitempty"`
-	EgressDigest    string   `json:"egress_digest,omitempty"`
-	CPUMillis       int64    `json:"cpu_millis,omitempty"`
-	MemoryMiB       int64    `json:"memory_mib,omitempty"`
-	LifetimeSeconds int64    `json:"lifetime_seconds,omitempty"`
-	ID              string   `json:"id,omitempty"`
-	Generation      uint64   `json:"generation,omitempty"`
-	RuntimeID       string   `json:"runtime_id,omitempty"`
-	Receipt         *Receipt `json:"receipt,omitempty"`
+	AttemptID        string   `json:"attempt_id,omitempty"`
+	ParentID         string   `json:"parent_id,omitempty"`
+	ParentGeneration uint64   `json:"parent_generation,omitempty"`
+	Provider         string   `json:"provider,omitempty"`
+	ImageDigest      string   `json:"image_digest,omitempty"`
+	EgressDigest     string   `json:"egress_digest,omitempty"`
+	CPUMillis        int64    `json:"cpu_millis,omitempty"`
+	MemoryMiB        int64    `json:"memory_mib,omitempty"`
+	StorageMiB       int64    `json:"storage_mib,omitempty"`
+	LifetimeSeconds  int64    `json:"lifetime_seconds,omitempty"`
+	ID               string   `json:"id,omitempty"`
+	Generation       uint64   `json:"generation,omitempty"`
+	RuntimeID        string   `json:"runtime_id,omitempty"`
+	Receipt          *Receipt `json:"receipt,omitempty"`
 }
 
 // Receipt reports a trusted scheduler's observation for one lease. Omit

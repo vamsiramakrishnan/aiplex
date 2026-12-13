@@ -43,7 +43,7 @@ func (p pool) transition(l *Lease, action string, r Request, now time.Time) (boo
 		l.ActivatedAt = &now
 		l.State = "active"
 	case "renew":
-		if l.State != "active" {
+		if l.State != "active" || p.generationPinned(l.ID) {
 			return false, ErrConflict
 		}
 		until := now.Add(seconds(r.LifetimeSeconds))
@@ -57,6 +57,17 @@ func (p pool) transition(l *Lease, action string, r Request, now time.Time) (boo
 	}
 	l.PolicyRevision = p.Policy.Revision
 	return true, p.allow(*l, now)
+}
+
+// Check the same pool revision as the renewal. A concurrent child reservation
+// either pins this generation first or must recheck the new generation.
+func (p pool) generationPinned(id string) bool {
+	for _, child := range p.Holds {
+		if child.ParentID == id && child.ParentGeneration != 0 && (child.State == "reserved" || child.State == "active") {
+			return true
+		}
+	}
+	return false
 }
 
 // A launch can finish before its activation is recorded. Even in that case

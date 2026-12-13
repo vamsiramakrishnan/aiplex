@@ -4,6 +4,18 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-13
+
+### Shared storage and delegated sandboxes
+
+- Set `max_storage_mib` in a [SandboxPlex policy](https://github.com/vamsiramakrishnan/aiplex/blob/v1.2.0/docs/sandboxplex.md) to share one scratch storage budget across Docker and Kubernetes runners. Failed cleanup holds capacity until the scheduler confirms removal.
+- Pin a child to the active parent's generation. AIPlex checks the scheduler identity, provider, image, network policy, deadline and total resources of all direct children. Each child needs its own slot and cleanup receipt.
+- Use [Branchyard 0.9](https://github.com/vamsiramakrishnan/aiplex/blob/v1.2.0/docs/branchyard.md) for managed Kubernetes Agent Sandboxes or delegated turns. The scheduler controls the runtime. Reserved MiB alone provide no evidence of usage or cost.
+
+### Upgrade
+
+Existing Docker runners can keep their current settings. Upgrade every API replica, policy writer and scheduler before enabling the new fields. Drain outstanding reservations before switching storage modes. To roll back, settle all storage reservations and generation-pinned children and remove the storage limit before restoring the older API.
+
 ## [1.1.0] - 2026-12-13
 
 ### Compute admission for shared runners
@@ -549,7 +561,9 @@ An existing deployment needs steps before the Helm upgrade: the secret, Firestor
 - The API reference states the role each route needs and the code it returns, corrected from a running API: 43 read routes were documented as open to any verified identity and are operator-only, and the 403 code is `ROLE_REQUIRED`. `tools/apidoc-authz-check.py` repeats the check.
 - `docs/naming.md` defines the vocabulary (plex, caller, surface, wire, connection) and `docs/project-status.md` holds the inventory of what is implemented and validated; the README carries the summary.
 
-[Unreleased]: https://github.com/vamsiramakrishnan/aiplex/compare/v1.0.1...HEAD
+[Unreleased]: https://github.com/vamsiramakrishnan/aiplex/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v1.1.0...v1.2.0
+[1.1.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v1.0.1...v1.1.0
 [1.0.1]: https://github.com/vamsiramakrishnan/aiplex/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.9.0...v1.0.0
 [0.9.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.8.0...v0.9.0

@@ -159,3 +159,48 @@ func TestSandboxDevelopmentRequiresPolicy(t *testing.T) {
 	s.sandboxCall(t, "PUT", "policy", "", sandboxPolicy, 200)
 	s.sandboxCall(t, "POST", "reserve", "", sandboxAttempt, 200)
 }
+
+func TestSandboxStorageAndPinnedDelegation(t *testing.T) {
+	s := newAuthzServer(t)
+	policy := `{"providers":["agent-sandbox"],"max_concurrent":4,"max_cpu_millis":4000,"max_memory_mib":4096,"max_storage_mib":512,"max_lifetime_seconds":1800}`
+	s.sandboxCall(t, "PUT", "policy", callerAdmin, policy, 200)
+	plain := strings.Replace(sandboxAttempt, "container", "agent-sandbox", 1)
+	with := func(fields string) string {
+		return strings.TrimSuffix(plain, "}") + "," + fields + "}"
+	}
+	for _, invalid := range []string{
+		`"storage_mib":-1`, `"storage_mib":null`, `"storage_mib":1.5`, `"storage_mib":1,"storage_mib":2`,
+		`"storage_mib":1,"parent_generation":1`, `"storage_mib":1,"parent_generation":0`,
+	} {
+		s.sandboxCall(t, "POST", "reserve", callerDeployer, with(invalid), 400)
+	}
+	s.sandboxCall(t, "POST", "reserve", callerDeployer, plain, 403)
+	s.sandboxCall(t, "POST", "reserve", callerDeployer, with(`"storage_mib":0`), 403)
+	s.sandboxCall(t, "POST", "admit", callerDeployer, with(`"storage_mib":513`), 429)
+	post := func(action, body string) sandboxplex.Lease {
+		t.Helper()
+		rec := s.sandboxCall(t, "POST", action, callerDeployer, body, 200)
+		var l sandboxplex.Lease
+		if err := json.Unmarshal(rec.Body.Bytes(), &l); err != nil || l.StorageMiB != 256 {
+			t.Fatalf("unexpected %s result %s: %v", action, rec.Body, err)
+		}
+		return l
+	}
+	root := post("reserve", with(`"storage_mib":256`))
+	post("activate", fmt.Sprintf(`{"id":%q,"generation":%d,"runtime_id":"rt"}`, root.ID, root.Generation))
+	child := func(gen uint64) string {
+		body := with(fmt.Sprintf(`"storage_mib":256,"parent_id":%q,"parent_generation":%d`, root.ID, gen))
+		return strings.NewReplacer("attempt-1", "attempt-2", `"lifetime_seconds":900`, `"lifetime_seconds":60`).Replace(body)
+	}
+	s.sandboxCall(t, "POST", "reserve", callerDeployer, child(0), 400)
+	s.sandboxCall(t, "POST", "reserve", callerDeployer, child(root.Generation+1), 403)
+	for _, action := range []string{"admit", "reserve"} {
+		l := post(action, child(root.Generation))
+		if l.ParentID != root.ID || l.ParentGeneration != root.Generation {
+			t.Fatal(l)
+		}
+	}
+	s.sandboxCall(t, "POST", "reserve", callerAdmin, with(`"storage_mib":1`), 429)
+	renew := fmt.Sprintf(`{"id":%q,"generation":%d,"lifetime_seconds":950}`, root.ID, root.Generation)
+	s.sandboxCall(t, "POST", "renew", callerDeployer, renew, 409)
+}
