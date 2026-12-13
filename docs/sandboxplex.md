@@ -59,19 +59,50 @@ and renewal. It counts expired, canceling and uncertain holds until it
 records evidence of teardown. Reducing a limit blocks new work and extensions
 that exceed it. Existing workloads still need a scheduler to stop them.
 
-If you have older runners, omit both fields to keep storage accounting off.
-Zero in the policy also disables it. A positive storage request requires
-an explicit budget. To change modes, upgrade all replicas, CLIs and policy
-writers, drain outstanding work, apply the new policy and configure the
-runners. Until holds from the previous mode settle, new admissions cannot
-assume that unmeasured storage is free. Older API replicas cannot update
-pools with a storage budget, a storage hold or a child pinned to a parent
-generation. Drain those holds and remove the budget before rolling back.
+Leave both storage fields unset for the legacy Docker profile. A positive
+request requires a budget. While a hold from the previous mode remains,
+even a request matching the new policy can receive HTTP 429. A successful
+policy change alone does not establish that the fleet has drained.
 
 The scheduler enforces the storage limit on its chosen runtime. Check the
 provider's storage class, mount and eviction rules independently. AIPlex
 never turns the reserved MiB into `storage_bytes_seconds` or a charge.
 Omit that receipt field unless the scheduler measured usage.
+
+## Upgrade and roll back SandboxPlex
+
+**Retire AIPlex 1.1 policy writers before enabling storage.** The 1.1 CLI
+and Python SDK omit `max_storage_mib` when reading a 1.2 policy. If an
+administrator edits another limit and writes that copy back, the 1.2 API
+accepts the current revision and removes the cap. Branchyard 0.8 also
+ignores the runner storage setting on an uncapped pool.
+
+1. Pause new admissions, delegation and policy automation. Keep cleanup
+   available at the original API origin with the same scheduler identity.
+   Upgrade every API replica, CLI and policy writer to 1.2.0 and every
+   scheduler to 0.9.0. Leave storage and generation pins off during the rollout.
+2. For each affected tenant, use `aiplex whoami -o json` to verify admin
+   access. Require an empty `leases` array from `aiplex sandboxes list -o json`.
+   Verify teardown for each parent and child, including expired and uncertain
+   holds. A successful cleanup command alone does not prove that capacity returned.
+3. Start from `aiplex sandboxes policy get -o json`, retain restrictions,
+   set the cap and apply with the reviewed revision. Read the policy back
+   before setting runner storage. Verify one canary reservation and receipt
+   before reopening admissions.
+
+For rollback, drain again on 1.2 and 0.9. Save the full 1.2 receipts.
+Retire managed Kubernetes placements and unset the runner storage setting.
+Use a 1.2 writer to set `max_storage_mib` to zero. Verify the new revision,
+an absent or zero cap and no outstanding holds for every affected tenant.
+Keep Branchyard 0.8 writers out of 0.9 managed yards. Use fresh yards for 0.8.
+
+A 1.1 replica can start but return HTTP 503 `SANDBOX_UNAVAILABLE` when a
+budget, a metered hold or a generation pin remains. Restore 1.2 on the
+same store and inspect the pool. If 1.2 also fails, investigate storage.
+Never edit the stored capacity record to force a downgrade.
+
+See the [cross-release tests and read-only preflight](https://github.com/vamsiramakrishnan/branchyard/tree/main/tools/sandboxplex_compat)
+for the Linux package matrix, interrupted transitions and rollback procedure.
 
 ## Check a request without taking a slot
 
