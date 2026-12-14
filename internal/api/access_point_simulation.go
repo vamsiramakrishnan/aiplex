@@ -258,7 +258,7 @@ func (h *ConnectedHandler) simulateBackend(r *http.Request, tenant, wire, bridge
 		return routing.SimulationBlocked, "Budget overrides conflict. Resolve equal precedence before dispatch."
 	}
 	for _, match := range matches {
-		if _, err := budgetPartitionScopeKey(match.Budget, facts); err != nil {
+		if _, err := match.Budget.ScopeKey(facts); err != nil {
 			c.BudgetIDs = []string{}
 			return routing.SimulationBlocked, "A matched budget partition requires a verified caller, model or project that is missing."
 		}

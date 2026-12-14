@@ -34,6 +34,12 @@ class Mutation:
 
 CASES = (
     Mutation(
+        "split-model-aliases", "pkg/budgets/budgets.go",
+        "facts.PrincipalID, facts.ModelProvider, facts.CanonicalModel)",
+        "facts.PrincipalID, facts.ModelProvider, facts.Model)",
+        "TestScopeKeyUsesVerifiedModel", "alias changed counter",
+    ),
+    Mutation(
         "cross-tenant-admission", "pkg/quotaplex/enforcement.go",
         "decision.TenantID != b.demand.Context.TenantID || decision.AttemptID != b.demand.AttemptID",
         "decision.AttemptID != b.demand.AttemptID",

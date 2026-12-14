@@ -352,3 +352,28 @@ func TestMeteringBasisValidation(t *testing.T) {
 		t.Fatalf("Draws did not copy MeteringBasis: %+v err=%v", draws, err)
 	}
 }
+
+func TestScopeKeyUsesVerifiedModel(t *testing.T) {
+	b := Budget{ID: "paid", Partition: PartitionPerPrincipalModel}
+	f := Facts{PrincipalID: "alex", ModelProvider: "vertex", CanonicalModel: "model/1", Model: "latest"}
+	key, err := b.ScopeKey(f)
+	if err != nil || key == "" {
+		t.Fatalf("verified scope: %q %v", key, err)
+	}
+	f.Model = "another-alias"
+	if alias, err := b.ScopeKey(f); err != nil || alias != key {
+		t.Fatalf("alias changed counter: %q %v", alias, err)
+	}
+	for _, field := range []*string{&f.PrincipalID, &f.ModelProvider, &f.CanonicalModel} {
+		original := *field
+		*field = original + "-other"
+		if other, err := b.ScopeKey(f); err != nil || other == key || other == "" {
+			t.Fatalf("distinct dimension merged: %q %v", other, err)
+		}
+		*field = ""
+		if missing, err := b.ScopeKey(f); err == nil || missing != "" {
+			t.Fatalf("missing dimension accepted: %q %v", missing, err)
+		}
+		*field = original
+	}
+}

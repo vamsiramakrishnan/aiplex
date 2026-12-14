@@ -316,7 +316,7 @@ func populateBudgetPreviewOutcome(out *BudgetPreview, res budgets.PreviewResolut
 		out.Draws = append(out.Draws, draw)
 		out.Notes = append(out.Notes, notes...)
 		if m.Budget.IsCompoundPartition() {
-			if _, err := budgetPartitionScopeKey(m.Budget, facts); err != nil {
+			if _, err := m.Budget.ScopeKey(facts); err != nil {
 				out.Notes = append(out.Notes, "a real request missing these facts would be refused with 403 QUOTA_BUDGET_PARTITION_REQUIRED: "+err.Error())
 			}
 		}

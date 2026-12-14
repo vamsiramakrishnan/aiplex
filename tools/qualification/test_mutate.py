@@ -15,7 +15,7 @@ CASE = mutate.CASES[0]
 
 
 def result(action, message="", test=CASE.test):
-    package = "github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
+    package = f"github.com/vamsiramakrishnan/aiplex/{CASE.package}"
     events = [
         {"Action": "start"},
         {"Action": "run", "Test": test},

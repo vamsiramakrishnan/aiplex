@@ -4,7 +4,7 @@ A budget caps cost, tokens or requests for a team, project, access point or othe
 
 Budgets are not a second limiter. A budget is a saved tenant resource (`kind: budget`). When a managed model or tool request is admitted, the quota host works out which budgets the request draws from and passes them to QuotaPlex in the request's demand. QuotaPlex checks them in the same transaction as the operator policy's own budgets, rates and concurrency limits, so there is one admission decision, one reservation and one settlement.
 
-What this page states is what the code does and what its tests cover. The last section lists what is not implemented or not validated.
+Admission, preview and replay use the same counter key. For a per-principal model budget, aliases of one verified provider model share a counter. Missing identity or model information prevents constructing that key.
 
 ## Requirements
 

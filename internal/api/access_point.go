@@ -16,6 +16,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/internal/auth"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/internal/registry"
+	"github.com/vamsiramakrishnan/aiplex/pkg/budgets"
 	"github.com/vamsiramakrishnan/aiplex/pkg/clientplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/memplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
@@ -531,7 +532,7 @@ func (h *ConnectedHandler) validateAccessPoint(ctx context.Context, tenant, id s
 	if err = h.validateAccessPointQoS(tenant, ap.QoS); err != nil {
 		return ap, err
 	}
-	if ap.Project != "" && !budgetLabelPattern.MatchString(ap.Project) {
+	if ap.Project != "" && !budgets.ValidProject(ap.Project) {
 		return ap, withField("project", fmt.Errorf("project must match [A-Za-z0-9][A-Za-z0-9._-]{0,127}"))
 	}
 	if err = validateAccessPointLabels(ap.Labels); err != nil {

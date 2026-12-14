@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"regexp"
 	"runtime"
 	"sort"
 	"strings"
@@ -24,8 +23,6 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/tenants"
 	"golang.org/x/sync/singleflight"
 )
-
-var budgetLabelPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 
 // BudgetSource supplies a tenant's validated budget tree to the quota host.
 type BudgetSource interface {
@@ -286,46 +283,6 @@ func budgetFactsWithModel(principal quotaplex.Subject, actor *quotaplex.Subject,
 	return f
 }
 
-func budgetPartitionScopeKey(b budgets.Budget, facts budgets.Facts) (string, error) {
-	switch b.EffectivePartition() {
-	case budgets.PartitionShared:
-		return "", nil
-	case budgets.PartitionPerPrincipal:
-		if facts.PrincipalID == "" {
-			return "", fmt.Errorf("budget %q is partitioned per_principal and requires a principal identity", b.ID)
-		}
-		if strings.HasPrefix(facts.PrincipalID, "principal:") {
-			return facts.PrincipalID, nil
-		}
-		return "principal:" + facts.PrincipalID, nil
-	case budgets.PartitionPerActor:
-		if len(facts.AgentIDs) == 0 || facts.AgentIDs[0] == "" {
-			return "", fmt.Errorf("budget %q is partitioned per_actor and requires an agent caller or delegated actor", b.ID)
-		}
-		if strings.HasPrefix(facts.AgentIDs[0], "actor:") {
-			return facts.AgentIDs[0], nil
-		}
-		return "actor:" + facts.AgentIDs[0], nil
-	case budgets.PartitionPerPrincipalModel:
-		key, err := quotaplex.CompoundBudgetScopeKey(b.Partition, facts.PrincipalID, facts.ModelProvider, facts.CanonicalModel)
-		if err != nil {
-			return "", fmt.Errorf("budget %q requires a verified principal and canonical provider model: %w", b.ID, err)
-		}
-		return key, nil
-	case budgets.PartitionPerPrincipalProject:
-		if !budgetLabelPattern.MatchString(facts.Project) {
-			return "", fmt.Errorf("budget %q requires a configured access point project", b.ID)
-		}
-		key, err := quotaplex.CompoundBudgetScopeKey(b.Partition, facts.PrincipalID, facts.Project)
-		if err != nil {
-			return "", fmt.Errorf("budget %q requires a verified principal and a configured access point project: %w", b.ID, err)
-		}
-		return key, nil
-	default:
-		return "", fmt.Errorf("budget %q has unsupported partition %q", b.ID, b.Partition)
-	}
-}
-
 func normalizeBudgetScopeKey(b budgets.Budget, raw string) (string, error) {
 	if b.IsCompoundPartition() {
 		if _, err := quotaplex.ParseCompoundBudgetScopeKey(b.Partition, raw); err != nil {
@@ -395,7 +352,7 @@ func (h *QuotaHost) resolveBudgets(ctx context.Context, tenantID string, tenant 
 	adjSrc := h.budgetAdjustments()
 	now := h.now()
 	for _, m := range matches {
-		scopeKey, err := budgetPartitionScopeKey(m.Budget, facts)
+		scopeKey, err := m.Budget.ScopeKey(facts)
 		if err != nil {
 			if m.Budget.IsCompoundPartition() {
 				return out, quotaStatus(403, "QUOTA_BUDGET_PARTITION_REQUIRED", err.Error())

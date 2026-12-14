@@ -1,10 +1,7 @@
 package marketplace
 
 import (
-	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -752,7 +749,7 @@ func (s *CatalogService) agentConnectionEntry(
 	}
 	vis = normalizeVisibility(vis)
 
-	digest := canonicalSpecDigest(rec.Spec)
+	digest := sharing.SpecDigest(rec.Spec)
 	info, err := tc.resolve(ctx, tenantID, usageledger.PlaneA2A, rec.ID, digest, owner, sharing.Provenance{})
 	if err != nil {
 		return CatalogEntry{}, false, err
@@ -889,7 +886,7 @@ func (s *CatalogService) toolConnectionEntry(
 	if spec.Provenance != nil {
 		version = spec.Provenance.Version
 	}
-	digest := canonicalSpecDigest(rec.Spec)
+	digest := sharing.SpecDigest(rec.Spec)
 	info, err := tc.resolve(ctx, tenantID, usageledger.PlaneMCP, rec.ID, digest, owner, sharing.Provenance{})
 	if err != nil {
 		return CatalogEntry{}, false, err
@@ -1025,7 +1022,7 @@ func (s *CatalogService) modelSurfaceEntry(
 	vis = normalizeVisibility(vis)
 
 	version := strings.TrimSpace(spec.Surface.APIVersion)
-	digest := canonicalSpecDigest(rec.Spec)
+	digest := sharing.SpecDigest(rec.Spec)
 	info, err := tc.resolve(ctx, tenantID, usageledger.PlaneLLM, rec.ID, digest, spec.Owner, sharing.Provenance{})
 	if err != nil {
 		return CatalogEntry{}, false, err
@@ -1164,7 +1161,7 @@ func canonicalNamespaceDigest(ns *memplex.NamespaceSpec) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return canonicalSpecDigest(raw), nil
+	return sharing.SpecDigest(raw), nil
 }
 
 func modelSurfaceEffectiveProvider(protocol string, provider *struct {
@@ -1369,67 +1366,6 @@ func tierSortRank(tier string) int {
 		return rank
 	}
 	return -2
-}
-
-func canonicalSpecDigest(rawSpec []byte) string {
-	var generic any
-	dec := json.NewDecoder(bytes.NewReader(rawSpec))
-	dec.UseNumber()
-	if err := dec.Decode(&generic); err != nil {
-		sum := sha256.Sum256(rawSpec)
-		return "sha256:" + hex.EncodeToString(sum[:])
-	}
-	var buf bytes.Buffer
-	writeCanonicalSpecJSON(&buf, generic)
-	sum := sha256.Sum256(buf.Bytes())
-	return "sha256:" + hex.EncodeToString(sum[:])
-}
-
-func writeCanonicalSpecJSON(buf *bytes.Buffer, v any) {
-	switch x := v.(type) {
-	case nil:
-		buf.WriteString("null")
-	case bool:
-		if x {
-			buf.WriteString("true")
-		} else {
-			buf.WriteString("false")
-		}
-	case json.Number:
-		buf.WriteString(x.String())
-	case string:
-		b, _ := json.Marshal(x)
-		buf.Write(b)
-	case []any:
-		buf.WriteByte('[')
-		for i, item := range x {
-			if i > 0 {
-				buf.WriteByte(',')
-			}
-			writeCanonicalSpecJSON(buf, item)
-		}
-		buf.WriteByte(']')
-	case map[string]any:
-		keys := make([]string, 0, len(x))
-		for k := range x {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		buf.WriteByte('{')
-		for i, k := range keys {
-			if i > 0 {
-				buf.WriteByte(',')
-			}
-			kb, _ := json.Marshal(k)
-			buf.Write(kb)
-			buf.WriteByte(':')
-			writeCanonicalSpecJSON(buf, x[k])
-		}
-		buf.WriteByte('}')
-	default:
-		b, _ := json.Marshal(x)
-		buf.Write(b)
-	}
 }
 
 func copyFloat64Ptr(p *float64) *float64 {

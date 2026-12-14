@@ -1,15 +1,11 @@
 package api
 
 import (
-	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
-	"sort"
 	"strings"
 	"time"
 
@@ -347,67 +343,8 @@ func accessPolicyCallerFromSharing(c sharing.Caller) accesspolicy.Caller {
 	return out
 }
 
-// agentConnectionDigest computes a deterministic sha256:<64hex> digest over the
-// canonicalized JSON of a saved agent-connection specification.
 func agentConnectionDigest(rawSpec []byte) string {
-	var generic any
-	dec := json.NewDecoder(bytes.NewReader(rawSpec))
-	dec.UseNumber()
-	if err := dec.Decode(&generic); err != nil {
-		sum := sha256.Sum256(rawSpec)
-		return "sha256:" + hex.EncodeToString(sum[:])
-	}
-	var buf bytes.Buffer
-	writeCanonicalSpecJSON(&buf, generic)
-	sum := sha256.Sum256(buf.Bytes())
-	return "sha256:" + hex.EncodeToString(sum[:])
-}
-
-func writeCanonicalSpecJSON(buf *bytes.Buffer, v any) {
-	switch x := v.(type) {
-	case nil:
-		buf.WriteString("null")
-	case bool:
-		if x {
-			buf.WriteString("true")
-		} else {
-			buf.WriteString("false")
-		}
-	case json.Number:
-		buf.WriteString(x.String())
-	case string:
-		b, _ := json.Marshal(x)
-		buf.Write(b)
-	case []any:
-		buf.WriteByte('[')
-		for i, item := range x {
-			if i > 0 {
-				buf.WriteByte(',')
-			}
-			writeCanonicalSpecJSON(buf, item)
-		}
-		buf.WriteByte(']')
-	case map[string]any:
-		keys := make([]string, 0, len(x))
-		for k := range x {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		buf.WriteByte('{')
-		for i, k := range keys {
-			if i > 0 {
-				buf.WriteByte(',')
-			}
-			kb, _ := json.Marshal(k)
-			buf.Write(kb)
-			buf.WriteByte(':')
-			writeCanonicalSpecJSON(buf, x[k])
-		}
-		buf.WriteByte('}')
-	default:
-		b, _ := json.Marshal(x)
-		buf.Write(b)
-	}
+	return sharing.SpecDigest(rawSpec)
 }
 
 func (h *ConnectedHandler) loadAgentConnectionACL(ctx context.Context, tenant, connID string) (*AgentConnectionACL, uint64, error) {

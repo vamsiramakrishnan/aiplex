@@ -178,7 +178,7 @@ func (h *ConnectedHandler) checkBudgetMetering(tenant string, b budgets.Budget) 
 	probeScope := ""
 	if b.IsPartitioned() {
 		var err error
-		probeScope, err = budgetPartitionScopeKey(b, budgets.Facts{
+		probeScope, err = b.ScopeKey(budgets.Facts{
 			PrincipalID: "probe", AgentIDs: []string{"probe"}, Project: "probe", CanonicalModel: "probe", ModelProvider: "probe",
 		})
 		if err != nil {
@@ -1125,7 +1125,7 @@ func (h *ConnectedHandler) verifyBudgetStatusMember(w http.ResponseWriter, r *ht
 			continue
 		}
 		if b.IsCompoundPartition() && requestedScope != "" {
-			key, err := budgetPartitionScopeKey(b, f)
+			key, err := b.ScopeKey(f)
 			if err != nil || key != requestedScope {
 				continue
 			}
@@ -1167,7 +1167,7 @@ func resolveBudgetStatusScopeKey(w http.ResponseWriter, r *http.Request, b budge
 	} else if !identity.IsWorkforce {
 		callerF.AgentIDs = []string{identity.PrincipalID}
 	}
-	scopeKey, err := budgetPartitionScopeKey(b, callerF)
+	scopeKey, err := b.ScopeKey(callerF)
 	if err != nil {
 		Error(w, r, http.StatusBadRequest, "PARTITION_SCOPE_REQUIRED", err.Error())
 		return "", false

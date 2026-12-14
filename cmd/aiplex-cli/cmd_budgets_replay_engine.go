@@ -228,7 +228,7 @@ func planBudgetReplaySample(record usageledger.Record, facts budgets.Facts, poli
 			continue
 		}
 		for _, match := range matches {
-			scope, err := budgetReplayScope(match.Budget, facts)
+			scope, err := match.Budget.ScopeKey(facts)
 			if err != nil {
 				return sample, "", err
 			}
@@ -263,20 +263,6 @@ func planBudgetReplaySample(record usageledger.Record, facts budgets.Facts, poli
 		sample.gross = gross
 	}
 	return sample, "", nil
-}
-
-func budgetReplayScope(b budgets.Budget, facts budgets.Facts) (string, error) {
-	switch b.EffectivePartition() {
-	case quotaplex.PartitionPerPrincipalModel:
-		return quotaplex.CompoundBudgetScopeKey(quotaplex.PartitionPerPrincipalModel, facts.PrincipalID, facts.ModelProvider, facts.CanonicalModel)
-	case budgets.PartitionPerPrincipal:
-		if strings.HasPrefix(facts.PrincipalID, "principal:") {
-			return facts.PrincipalID, nil
-		}
-		return "principal:" + facts.PrincipalID, nil
-	default:
-		return "", nil
-	}
 }
 
 func runBudgetReplay(ctx context.Context, tenant string, samples []budgetReplaySample, events []budgetReplayEvent, scenario int) (budgetReplayScenario, []bool, error) {
