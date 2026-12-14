@@ -98,6 +98,7 @@ func budgetReplayFacts(record usageledger.Record, requireGroups bool) (budgets.F
 	facts := budgets.Facts{
 		PrincipalID: record.PrincipalID, AccessPointID: record.AccessPointID, Provider: record.Provider,
 		SurfaceID: record.ResourceID, Model: record.ModelID,
+		CanonicalModel: record.ModelID, ModelProvider: record.Provider,
 	}
 	if requireGroups {
 		for _, group := range record.CallerGroups {
@@ -267,7 +268,7 @@ func planBudgetReplaySample(record usageledger.Record, facts budgets.Facts, poli
 func budgetReplayScope(b budgets.Budget, facts budgets.Facts) (string, error) {
 	switch b.EffectivePartition() {
 	case quotaplex.PartitionPerPrincipalModel:
-		return quotaplex.CompoundBudgetScopeKey(quotaplex.PartitionPerPrincipalModel, facts.PrincipalID, facts.Provider, facts.Model)
+		return quotaplex.CompoundBudgetScopeKey(quotaplex.PartitionPerPrincipalModel, facts.PrincipalID, facts.ModelProvider, facts.CanonicalModel)
 	case budgets.PartitionPerPrincipal:
 		if strings.HasPrefix(facts.PrincipalID, "principal:") {
 			return facts.PrincipalID, nil

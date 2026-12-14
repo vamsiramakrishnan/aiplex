@@ -170,3 +170,26 @@ func TestBudgetsReplayReturnsOutputError(t *testing.T) {
 type failedReplayOutput struct{}
 
 func (failedReplayOutput) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
+
+func TestBudgetsReplayModelPartitionFiltersBeforeCharging(t *testing.T) {
+	start := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)
+	b := replayBudgetFixture("model-seat", "1")
+	b.Partition = budgets.PartitionPerPrincipalModel
+	b.Members.Providers = []string{"example"}
+	b.Members.Models = []string{"model"}
+	records := []usageledger.Record{
+		replayRecordFixture("first", start),
+		replayRecordFixture("second", start.Add(time.Minute)),
+		replayRecordFixture("other-provider", start.Add(2*time.Minute)),
+		replayRecordFixture("other-model", start.Add(3*time.Minute)),
+	}
+	records[2].Provider = "other"
+	records[3].ModelID = "other"
+	report, err := replayBudgets(context.Background(), records, mustReplayBudgetPolicy(t, b), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Candidate.Unmatched != 2 || report.Candidate.Refused != 1 || report.Candidate.Allowed != 3 {
+		t.Fatalf("provider/model filters changed in replay: %+v", report.Candidate)
+	}
+}
