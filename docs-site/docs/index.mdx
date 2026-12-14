@@ -1,8 +1,8 @@
 ---
 id: index
-title: Where should I start?
+title: Set AI quotas once. Use them across providers.
 sidebar_label: Where should I start?
-description: Pick the path that matches what you want to do with AIPlex — try locally in 5 minutes, connect a coding tool, run team budgets, or deploy SSO and guardrails.
+description: One control plane for managed and self-hosted AI. Route model and tool calls, keep provider keys off laptops and trace usage to each person or agent.
 ---
 
 import {JourneyCards} from '@site/src/components/JourneyCards';
@@ -10,21 +10,21 @@ import {JourneyCards} from '@site/src/components/JourneyCards';
 export const startJourneys = [
   {
     eyebrow: 'Developer · 5 min',
-    title: 'Try AIPlex locally & connect a coding tool',
+    title: 'Try a one-request quota',
     description:
-      'Spin up the mock stack on your laptop with one command, or wire Claude Code, Codex, Gemini CLI, Antigravity, or Branchyard to your team URL.',
+      'See why the second model request fails while the team still has quota. Raise one limit and spend the next request on a tool.',
     to: '/docs/getting-started/local-development',
-    icon: 'clientplex',
-    meta: 'aiplex dev → connect',
+    icon: 'quotaplex',
+    meta: 'aiplex dev --quota',
   },
   {
     eyebrow: 'Team lead · 15 min',
-    title: 'Set up models, tools, skills & budgets',
+    title: 'Set team, user and agent budgets',
     description:
-      'Give your team one access-point URL with upstream API keys kept server-side, weighted failover, CEL tool rules, shared skills, and USD spend caps.',
-    to: '/docs/guides/access-points',
+      'Combine shared and individual limits. Choose a time window, preview which budgets apply and inspect spend.',
+    to: '/docs/guides/quotaplex',
     icon: 'access-point',
-    meta: 'AP + QuotaPlex',
+    meta: 'aiplex budgets preview',
   },
   {
     eyebrow: 'Platform & Security',
@@ -46,23 +46,24 @@ export const startJourneys = [
   },
 ];
 
-AIPlex puts **models**, **MCP tools**, **shared skills**, **A2A agents**, and **budgets** behind one team URL so credentials stay on the server while every coding tool and agent shares the same guardrails.
+One control plane for managed and self-hosted AI. Route requests to models and MCP tools through one team URL. Keep provider keys on the server and trace usage to the person or agent behind each call.
 
-Pick the track that matches what you want to do today:
+Give engineering $500 a month, a developer 100 requests an hour and a CI agent 10 calls a minute. Share a budget across models, tools and agents. Direct calls bypass those limits.
 
 <JourneyCards items={startJourneys} columns={2} ariaLabel="Starting paths by role" />
 
 ## What AIPlex handles for you
 
-Instead of copying API keys and MCP credentials onto every developer laptop and CI runner, callers talk to a **team access point** (`/ap/<id>/...`) using short-lived SSO or workload tokens:
+A [team access point](./guides/access-points.md) routes requests using credentials held on the server. Callers sign in with a user or workload identity.
 
 | Need | How AIPlex handles it | Go deeper |
 | --- | --- | --- |
 | Keep provider & tool keys off laptops | Secrets stay referenced in the server store; laptops only fetch short-lived tokens via `aiplex auth token-proxy` or `aiplex connect`. | [Connect your coding tool](./getting-started/connect-client.mdx) |
 | Route & fail over across model providers | Alias one model name across multiple backends with weighted failover and opt-in protocol bridges. | [Models & failover routing](./guides/llmplex.mdx) |
 | Govern MCP servers without breaking workflows | Allow/deny individual tools with CEL rules, dry-run changes first, and pin tool schemas by SHA-256 hash. | [MCP tools & schema pin](./guides/mcplex.mdx) |
-| Prevent surprise spend across tools & agents | Reserve & settle shared USD or request-count budgets across models, tools, skills, and A2A calls. | [Set budgets & track spend](./guides/quotaplex.mdx) |
-| Debug refusals & prove spend | Every response includes `X-Aiplex-Request-Id`; run `aiplex requests explain <id>` or export SIEM NDJSON logs. | [Monitor, audit & alerts](./guides/observability-and-audit.mdx) |
+| Share a quota across services | Count routed model, MCP tool and agent requests against a common cap. Use tariffs to price them in USD. | [Set budgets & track spend](./guides/quotaplex.mdx) |
+| Share sandbox capacity | Limit how much CPU, memory and scratch space runners can reserve together. Your scheduler owns the runtime. | [Set sandbox limits](./library/sandboxplex.md) |
+| Investigate a request | Look up a recorded request with `aiplex usage records --request-id ID` and check its budget with `aiplex budgets status NAME`. | [Monitor, audit & alerts](./guides/observability-and-audit.mdx) |
 
 <details>
 <summary>Honesty & current qualification scope before production rollout</summary>

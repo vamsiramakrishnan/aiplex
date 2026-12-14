@@ -69,7 +69,7 @@ def render_formula(
 
     return f"""# Generated from release checksums.txt by tools/homebrew_formula.py.
 class Aiplex < Formula
-  desc "Connect agents, models, tools and coding harnesses (single binary: CLI, API server, local dev stack, Console, MCP)"
+  desc "Route AI requests, set quotas across providers and track usage"
   homepage "https://github.com/{repo}"
   version "{clean}"
   license "Apache-2.0"

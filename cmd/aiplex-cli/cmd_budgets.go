@@ -327,7 +327,7 @@ func (f *budgetSpecFlags) bind(cmd *cobra.Command, forCreate bool) {
 	if forCreate {
 		fl.StringSliceVar(&f.groups, "group", nil, "Member group name from your identity provider (or the one named by --group-provider), repeatable")
 		fl.StringSliceVar(&f.users, "user", nil, "Member user (subject at the identity provider, principal id, or name@localhost in aiplex dev), repeatable")
-		fl.StringSliceVar(&f.agents, "agent", nil, "Member agent ID, repeatable")
+		fl.StringSliceVar(&f.agents, "agent", nil, "Agent principal ID from aiplex agents identity get, repeatable")
 		fl.StringSliceVar(&f.clients, "client", nil, "Member client registration ID, repeatable")
 		fl.StringSliceVar(&f.accessPoints, "access-point", nil, "Member access point ID, repeatable")
 		fl.StringSliceVar(&f.projects, "project", nil, "Member project label (set on an access point with its project field), repeatable")
@@ -552,8 +552,8 @@ positive one needs --update, and 0 requires that the budget does not exist.`,
 		Example: `  aiplex budgets create platform --name "Platform team" --unit cost --currency USD --amount 250.00 --window month --group platform-eng
   aiplex budgets create engineering --unit tokens --amount 50000000 --window month
   aiplex budgets create platform-chat --parent engineering --unit tokens --amount 10000000 --window week --access-point ide
-  aiplex budgets create ci --unit requests --amount 5000 --window 6h --agent spiffe://example/ci
-  aiplex budgets create seat --unit cost --currency USD --amount 10.00 --window rolling --hours 5 --partition per_principal
+  aiplex budgets create ci --unit requests --amount 5000 --window 6h --agent "${AGENT_PRINCIPAL:?set the agent principal ID}"
+  aiplex budgets create seat --unit cost --currency USD --amount 10.00 --window rolling --hours 5 --group platform-eng --partition per_principal
   aiplex budgets create vertex-1p --unit cost --currency USD --amount 50.00 --window 336h --anchor 2026-03-10T06:00:00Z --surface vertex-shared --model-prefix gemini- --group platform-eng
   aiplex budgets create entra-eng --unit tokens --amount 5000000 --window month --group eng --group-provider entra`,
 		Args: cobra.ExactArgs(1),

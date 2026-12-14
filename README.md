@@ -3,27 +3,52 @@
   <img src="brand/logo/aiplex-lockup-horizontal.svg" width="190" alt="AIPlex">
 </picture>
 
-**Give a team one URL for models, MCP tools and agents. Keep provider credentials on the server.**
+# Set AI quotas once. Use them across providers.
 
-AIPlex checks each caller, enforces policy and budgets, and records managed requests. Developers keep their coding tools. Operators can trace a request from a laptop to a backend, test a proposed rule, and see which devices still need attention.
+One control plane for managed and self-hosted AI. Give your team one URL for OpenAI, Gemini, your own vLLM server and MCP tools. Keep provider keys off laptops. See who called what and how much it cost when pricing is available.
 
-[Connect Branchyard](docs/branchyard.md) · [Limit sandbox capacity](docs/sandboxplex.md) · [Deploy on Kubernetes with an existing Gateway and Istio](docs/kubernetes.md) · [Connect Anvil’s generated SDKs](docs/anvil-mcp.md)
+Give engineering $500 a month, a developer 100 requests an hour and a CI agent 10 calls a minute. Model calls, tool calls and requests to other agents can draw from the same budget. Direct provider calls bypass AIPlex.
+
+Running agents in sandboxes? [Reserve CPU, memory and scratch space](docs/sandboxplex.md) across runners. Your scheduler starts and stops the sandboxes.
 
 ## Try it locally
 
-Install the binary on macOS or Linux. This example runs against local mock providers with a shared budget. It requires no cloud account or API key.
+**One user runs out. The team still has 999 requests.** See it happen with a local mock model. No cloud account or API key required.
+
+Start in a fresh shell without `AIPLEX_URL`, `AIPLEX_TOKEN` or `AIPLEX_CONTEXT` overrides. Install with Homebrew or use a [release binary](https://github.com/vamsiramakrishnan/aiplex/releases).
 
 ```bash
 brew install vamsiramakrishnan/tap/aiplex
-aiplex dev --detach --quota-tariff --open
-eval "$(aiplex dev env)"
-aiplex access-points simulate local --model mock-gpt-ha --expect eligible
+aiplex dev --detach --quota --no-default-origins
+aiplex budgets create personal --user developer@localhost \
+  --unit requests --amount 1 --window rolling --hours 1
+aiplex dev try
 aiplex dev try
 ```
 
-`simulate` checks both backends without sending a prompt. `dev try` sends one mock request and looks up its ID in the usage ledger. In **Access points → local → Model simulation**, choose **Compare a draft policy** to see which rule would stop each backend.
+The first call prints the mock reply and a usage record. The second **should fail** with `QUOTA_BUDGET_EXHAUSTED` and name `personal`. Check both balances.
 
-[![The saved model route and an unsaved deny rule evaluated side by side](docs-site/static/img/console/model-simulation.webp)][docs-console]
+```bash
+aiplex budgets status personal
+aiplex budgets status dev-team-daily
+```
+
+| Budget | Limit | Spent | Remaining |
+| --- | ---: | ---: | ---: |
+| Personal, rolling hour | 1 | 1 | 0 |
+| Team, UTC day | 1,000 | 1 | 999 |
+
+Raise only the personal limit. Spend the extra request on an MCP tool using the same identity.
+
+```bash
+aiplex budgets update personal --amount 2
+aiplex mcp connections call local-tools echo --args '{"text":"hello"}'
+aiplex budgets status personal
+```
+
+The tool returns `hello`. Personal spend is now two requests. Run `aiplex dev stop` to discard the demo, or leave it running to [connect a coding tool](#connect-a-coding-tool).
+
+[Five-minute walkthrough][docs-local] · [Set team and agent quotas][docs-quota] · [Connect managed or self-hosted models][docs-llm]
 
 <details>
 <summary>Other install methods (build from source, Docker container, .deb / .rpm / .apk packages)</summary>
@@ -34,7 +59,7 @@ aiplex dev try
   ```bash
   git clone https://github.com/vamsiramakrishnan/aiplex.git
   cd aiplex && make console && make build
-  ./bin/aiplex dev --detach && ./bin/aiplex dev try
+  export PATH="$PWD/bin:$PATH"
   ```
 
 - **Docker container** (`ghcr.io/vamsiramakrishnan/aiplex:latest`) and **`.deb` / `.rpm` / `.apk` packages**: see the [GitHub Releases](https://github.com/vamsiramakrishnan/aiplex/releases) page or the [Install guide][docs-install].
@@ -44,7 +69,7 @@ aiplex dev try
 
 ## Connect a coding tool
 
-For Codex, preview the changes before writing to your configuration files. [Branchyard users can skip to repository setup](#use-branchyard-in-a-repository).
+The demo has spent both personal requests. To allow more mock calls, run `aiplex budgets update personal --amount 10`. For Codex, preview the changes before writing to your configuration files. [Branchyard users can skip to repository setup](#use-branchyard-in-a-repository).
 
 ```bash
 aiplex connect
@@ -71,9 +96,10 @@ When finished with the local stack, run `aiplex dev stop` and close the shell to
 
 ## Start with your goal
 
+[Deploy on Kubernetes](docs/kubernetes.md) · [Connect Anvil’s generated SDKs](docs/anvil-mcp.md) · [Limit Branchyard sandbox capacity](docs/sandboxplex.md)
+
 | What you want to do | Guide | Key commands |
 | --- | --- | --- |
-| Inspect reserved sandbox capacity | [SandboxPlex](docs/sandboxplex.md) | `aiplex sandboxes policy get`, `aiplex sandboxes list` |
 | Try locally or wire Claude Code, Codex, Gemini CLI, Antigravity, or Branchyard | [5-minute quickstart][docs-local] · [Connect your tool][docs-connect] | `aiplex dev`, `aiplex connect` |
 | Put models, MCP tools & groups behind one team URL with budgets | [Access points][docs-ap] · [Budgets & QuotaPlex][docs-quota] | `aiplex access-points create`, `aiplex budgets create` |
 | Configure model failover, CEL tool rules, schema pinning & shared skills | [Models][docs-llm] · [MCP tools][docs-mcp] · [Skills & Marketplace][docs-skills] | `aiplex llm surfaces`, `aiplex mcp connections`, `aiplex marketplace` |
@@ -100,18 +126,23 @@ Open `http://127.0.0.1:9090` with `aiplex dev --open` (or see the full [Console 
 | **MCP tool policy dry-run** | **Shared budgets & thresholds** |
 | [![MCPlex CEL policy dry-run](docs-site/static/img/console/mcplex-dry-run.webp)][docs-console] | [![QuotaPlex budgets and spend thresholds](docs-site/static/img/console/quotaplex-budgets.webp)][docs-console] |
 
+[![The saved model route and an unsaved deny rule evaluated side by side](docs-site/static/img/console/model-simulation.webp)][docs-console]
+
 <details>
 <summary>60-second shared budget demo (models, MCP tools &amp; agents on one USD cap)</summary>
 
+Stop any existing demo with `aiplex dev stop` first.
+
 ```bash
-aiplex dev --quota-tariff --detach
-eval "$(aiplex dev env)"
+aiplex dev --quota-tariff --detach --no-default-origins
 aiplex dev try
+aiplex mcp connections call local-tools echo --args '{"text":"hello"}'
+aiplex a2a invoke local-agent --operation query
 aiplex budgets status dev-team-daily
 aiplex dev stop
 ```
 
-`--quota-tariff` seeds placeholder prices across the mock models (`local-models`), mock MCP tools (`local-tools`), and `local-agent`, enforcing a shared `dev-team-daily` budget before calls run.
+On AIPlex 1.2.1 these three calls settled at USD 0.005 against a USD 25 daily budget. The tariffs are local examples.
 
 </details>
 

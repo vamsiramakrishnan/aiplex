@@ -2,92 +2,75 @@
 id: local-development
 title: 5-minute quickstart
 sidebar_label: 5-minute quickstart
-description: Start the local mock stack with aiplex dev, send a managed model call, inspect your usage record, and explore the web Console.
+description: Set a rolling quota for one developer, see a mock call refused, and spend an extra request on an MCP tool. No cloud account or API key required.
 ---
 
-import Tabs from '@theme/Tabs';
-import TabItem from '@theme/TabItem';
+## Give one user a smaller budget than the team
 
-<div className="guide-meta">
-  <span className="guide-meta__item"><strong>Time</strong> 5 min</span>
-  <span className="guide-meta__item"><strong>Prerequisites</strong> <code>aiplex</code> binary installed</span>
-  <span className="guide-meta__item"><strong>Cloud account</strong> None required</span>
-</div>
+A team has 1,000 requests per day. One developer can make only one request per rolling hour. See which limit blocks the second call, then raise just that limit.
 
-Run a full AIPlex stack on `127.0.0.1` in memory—complete with mock OpenAI/Anthropic/Gemini model endpoints, mock MCP tools, a mock A2A agent, and the web Console—without creating a cloud account or pasting an API key.
+Use the [AIPlex binary](./index.mdx) in a fresh terminal with no AIPlex environment overrides or existing dev stack. The CLI starts an in-memory server on loopback, selects a temporary `local` context and signs you in as `developer@localhost`. All upstreams in this exercise are mocks.
 
-## Step 1: Start the local stack
-
-<Tabs groupId="dev-mode">
-<TabItem value="detach" label="Background (recommended)" default>
+### 1. Set a personal quota
 
 ```bash
-aiplex dev --detach
-aiplex dev status
-eval "$(aiplex dev env)"
+aiplex dev --detach --quota --no-default-origins
+aiplex budgets create personal --user developer@localhost \
+  --unit requests --amount 1 --window rolling --hours 1
 ```
 
-`--detach` runs the local stack in the background, creates a temporary CLI context named `local`, and points your shell at `127.0.0.1` via `AIPLEX_URL` and `AIPLEX_TOKEN`.
+`--quota` enables request counting and creates the shared `dev-team-daily` budget for the `local` access point. Both budgets apply to this developer.
 
-</TabItem>
-<TabItem value="foreground" label="Foreground (watch logs)">
-
-```bash
-aiplex dev
-```
-
-Leave that terminal running and open a second terminal for the commands below (`eval "$(aiplex dev env)"`). Press `Ctrl+C` when finished.
-
-</TabItem>
-<TabItem value="quota" label="With shared USD budgets">
-
-```bash
-aiplex dev --quota-tariff --detach
-eval "$(aiplex dev env)"
-```
-
-Seeds placeholder tariffs and a shared daily USD budget (`dev-team-daily`) across models, MCP tools, and A2A agent calls so you can see reserve/settle enforcement right away.
-
-</TabItem>
-</Tabs>
-
-<details>
-<summary>What <code>aiplex dev</code> seeds for you automatically</summary>
-
-- **Signed-in identity:** `developer@localhost` with the `admin` role (`aiplex dev token` mints non-admin test tokens like `bob@localhost` so you can test role boundaries).
-- **Team access point:** `local`, exposing four deterministic mock models (`mock-gpt`, `mock-responses`, `mock-claude`, `mock-gemini` + failover alias `mock-gpt-ha`), two MCP servers (`local-tools` and key-protected `local-tools-keyed`), and agent `local-agent`.
-- **Sample shared registry & safety rules:** shared skill `dev-repo-audit`, shared agent `dev-local-assistant`, audit-mode access policy `dev-audit-destructive-tools`, and ClientPlex registration `dev-cli`.
-
-</details>
-
-## Step 2: Check routing and verify a request
-
-```bash
-aiplex access-points simulate local --model mock-gpt-ha --expect eligible
-```
-
-The simulator checks both backends as the signed-in administrator. It contacts no model provider and spends no quota. To try a temporary deny rule in the [Console](../guides/console.md), open **Access points → local → Model simulation**.
-
-Now send one mock request and follow it into the ledger.
+### 2. Send the same request twice
 
 ```bash
 aiplex dev try
+aiplex dev try
 ```
 
-`aiplex dev try` sends one managed model request through the `local` access point, prints the response and its unique `X-Aiplex-Request-Id`, and queries the usage ledger to confirm tokens and timing were recorded.
-
-You can inspect recent calls or test a second mock workflow at any time:
+The first call prints a mock model reply, a usage row and an `aiplex usage get` command for that record. **The second command should exit 1** with `QUOTA_BUDGET_EXHAUSTED`. The error names the exhausted budget and shows when the window resets.
 
 ```bash
-aiplex usage records --since 1h -o wide
+aiplex budgets status personal
+aiplex budgets status dev-team-daily
 ```
 
-![AIPlex Console Overview showing live access points, callers, and request volume](/img/console/overview.webp)
+| Budget | Spent | Reserved | Remaining |
+| --- | ---: | ---: | ---: |
+| `personal` | 1 | 0 | 0 |
+| `dev-team-daily` | 1 | 0 | 999 |
 
-## Step 3: Open the web Console or connect a real tool
+The refused call spent nothing. The team still has capacity for other callers. The team counter resets at midnight UTC.
 
-- **Open the web Console:** run `aiplex dev status` to see the Console URL (by default `http://127.0.0.1:9090`), or start with `--open`. _(Available whenever the binary embeds static Console assets; prebuilt releases and `make console && make build` include it.)_
-- **Connect Claude Code, Codex, Gemini CLI, Antigravity, or Branchyard:** run `aiplex connect local --client claude-code --write --dry-run` (or follow [Connect your coding tool](./connect-client.mdx)).
+### 3. Spend one more request on a different service
+
+Raise the personal limit to two. Call the local MCP echo tool with the same identity.
+
+```bash
+aiplex budgets update personal --amount 2
+aiplex mcp connections call local-tools echo --args '{"text":"hello"}'
+aiplex budgets status personal
+```
+
+The tool replies `hello`. Personal spend is now two requests, one model call and one tool call. AIPlex kept the first charge when you edited the limit. This budget counts requests; the mock stack has no provider pricing unless you start it with `--quota-tariff`.
+
+### 4. Preview a group policy
+
+```bash
+aiplex budgets create team --group eng --unit requests --amount 250 --window week
+aiplex budgets preview --group eng --access-point local
+```
+
+Look for both `team` and `dev-team-daily`. The preview uses a hypothetical group and spends nothing. Actual requests use verified identity and group membership.
+
+## Connect a service or client
+
+The personal allowance is spent. To make more local calls, run `aiplex budgets update personal --amount 10`.
+
+- [Set team, user and agent limits](../guides/quotaplex.mdx) on a tenant with the appropriate quota meters.
+- [Route managed or self-hosted models](../guides/llmplex.mdx) through an access point. Calls made directly to providers bypass AIPlex.
+- [Preview client settings](./connect-client.mdx) for Claude Code, Codex, Gemini CLI, Antigravity or Branchyard. A configuration check alone cannot prove traffic took that route.
+- Run `aiplex dev status` and open the displayed Console URL. In **Access points → local → Model simulation**, test a draft rule without spending quota.
 
 ## Clean up when you’re done
 
@@ -95,7 +78,7 @@ aiplex usage records --since 1h -o wide
 aiplex dev stop
 ```
 
-Stopping `aiplex dev` shuts down the local API and mock runtimes and restores your previous CLI context.
+Stopping the local stack discards the in-memory budgets and restores your previous CLI context.
 
 <details>
 <summary>Keep state across restarts, use a real provider key, or export OpenTelemetry traces</summary>
