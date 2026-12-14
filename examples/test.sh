@@ -6,7 +6,7 @@
 #   examples/mcp-tools    mcp.sh, and the MCP URL from `aiplex connect local`
 #   examples/usage-report report.sh
 #   examples/hooks        hooks.sh (redaction policy: masked and refused prompts)
-#   examples/budgets      request and shared spend examples, against `aiplex dev --quota-tariff`
+#   examples/budgets      request, shared and delegated spend examples against `aiplex dev --quota-tariff`
 #   examples/sdk-python   example.py, with the aiplex Python SDK from sdk/python
 #   examples/sdk-typescript example.mjs, with @aiplex/sdk built from sdk/typescript
 #
@@ -293,6 +293,11 @@ out=$(bash "$EX/budgets/shared-spend.sh" 2>&1) || fail "shared-spend.sh: $out"
 echo "$out"
 [[ "$out" == *"quota_budget_exhausted"* && "$out" == *"0.003000"* ]] || fail "shared-spend.sh did not exhaust the mock USD budget: $out"
 ok "shared-spend.sh"
+step "budgets: delegated-spend.sh"
+out=$(bash "$EX/budgets/delegated-spend.sh" 2>&1) || fail "delegated-spend.sh: $out"
+echo "$out"
+[[ "$out" == *"QUOTA_BUDGET_EXHAUSTED, root "* && "$out" == *"0.002000"* ]] || fail "delegated-spend.sh did not exhaust the developer budget: $out"
+ok "delegated-spend.sh"
 step "Stop aiplex dev --quota-tariff"
 kill -INT "$DEV_PID"
 wait "$DEV_PID" || fail "aiplex dev --quota-tariff exited with an error on Ctrl+C"

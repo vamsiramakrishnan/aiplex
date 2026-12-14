@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -16,12 +17,41 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/pkg/agentplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/budgets"
+	"github.com/vamsiramakrishnan/aiplex/pkg/errorcode"
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 	"github.com/vamsiramakrishnan/aiplex/pkg/hooks"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 )
+
+func TestManagedDelegationPreservesOnlyLocalNativeBudgetRefusal(t *testing.T) {
+	const code = "QUOTA_BUDGET_EXHAUSTED"
+	const message = `budget "Developer model spend" (developer-models) is exhausted`
+	r, cancel := startDelegation(httptest.NewRequest(http.MethodPost, "/", nil), time.Now(), "root")
+	defer cancel()
+	for _, tc := range []struct {
+		name, marker, wantCode, wantMessage string
+	}{
+		{"local", code, code, message},
+		{"provider", "", "DELEGATION_FAILED", "A managed child did not return a verified result."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := nativeErrorBodyWithTopUp(WireOpenAIChat, http.StatusTooManyRequests, code, message, "")
+			headers := http.Header{"Content-Type": {"application/json"}}
+			if tc.marker != "" {
+				errorcode.Set(headers, tc.marker)
+			}
+			w := httptest.NewRecorder()
+			writeDelegationFailure(w, r, http.StatusTooManyRequests, headers, body, nil)
+			var failure models.APIError
+			if err := json.Unmarshal(w.Body.Bytes(), &failure); err != nil || w.Code != http.StatusTooManyRequests ||
+				failure.Code != tc.wantCode || failure.Message != tc.wantMessage || failure.RequestID != "root" {
+				t.Fatalf("delegation refusal: %d %s (%v)", w.Code, w.Body.String(), err)
+			}
+		})
+	}
+}
 
 func TestManagedDelegationPinnedChildrenAndPartialFailure(t *testing.T) {
 	env := newSharingTrustEnv(t)

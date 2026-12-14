@@ -302,6 +302,7 @@ func (h *ConnectedHandler) AccessPointBusinessAICode(w http.ResponseWriter, r *h
 		return
 	}
 	r = r.WithContext(withAccessPointCall(r.Context(), call))
+	r = h.captureManagedProcess(r)
 	if !h.moduleEnabled("llmplex") {
 		fail(w, r, http.StatusNotFound, "MODULE_DISABLED", "model endpoints are disabled")
 		return
@@ -412,6 +413,7 @@ func (h *ConnectedHandler) AccessPointBusinessAICodeGlobal(w http.ResponseWriter
 		return
 	}
 	r = r.WithContext(withAccessPointCall(r.Context(), call))
+	r = h.captureManagedProcess(r)
 	if !h.moduleEnabled("llmplex") {
 		fail(w, r, http.StatusNotFound, "MODULE_DISABLED", "model endpoints are disabled")
 		return

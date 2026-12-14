@@ -56,6 +56,8 @@ the previous active policy digest. The durable host-configuration head prevents
 old replicas from silently dispatching under replaced bindings. Deploy the same
 revision across replicas; stale replicas fail readiness/dispatch checks.
 
+For Antigravity, [choose what happens when included credits run out](business-ai-code-spend.md). The optional `host.tenants[].business_ai_code` setting is part of the host configuration digest.
+
 ## Exact coverage
 
 | Path | Enabled coverage |

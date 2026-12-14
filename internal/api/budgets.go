@@ -177,7 +177,13 @@ func (h *ConnectedHandler) checkBudgetMetering(tenant string, b budgets.Budget) 
 	meters := engine.PolicyMeters()
 	probeScope := ""
 	if b.IsPartitioned() {
-		probeScope = "probe"
+		var err error
+		probeScope, err = budgetPartitionScopeKey(b, budgets.Facts{
+			PrincipalID: "probe", AgentIDs: []string{"probe"}, Project: "probe", CanonicalModel: "probe", ModelProvider: "probe",
+		})
+		if err != nil {
+			return err
+		}
 	}
 	unit := b.EffectiveUnit()
 	if unit == budgets.UnitCost {
@@ -486,6 +492,11 @@ func (h *ConnectedHandler) budgetAllWindowCountersForModel(ctx context.Context, 
 		return nil, 0, err
 	}
 	if b.IsPartitioned() && scopeKey != "" {
+		if b.Partition == budgets.PartitionPerPrincipalModel {
+			// Draws validated this key. Its model also selects adjustments.
+			values, _ := quotaplex.ParseCompoundBudgetScopeKey(b.Partition, scopeKey)
+			model = values[2]
+		}
 		if adjSrc := h.effectiveAdjustmentSource(); adjSrc != nil {
 			var adjs []*budgets.Adjustment
 			if b.OverrideGroup != "" {
@@ -931,6 +942,7 @@ func (h *ConnectedHandler) callerFacts(ctx context.Context, tenant string, ident
 				fm := f
 				fm.Provider = conn.Surface.ProviderID()
 				fm.Model = modelID
+				fm.CanonicalModel, fm.ModelProvider = fm.Model, fm.Provider
 				fm.SurfaceID = conn.Surface.ID
 				out = append(out, fm)
 			}
@@ -988,10 +1000,6 @@ func (h *ConnectedHandler) budgetStatusHandler(w http.ResponseWriter, r *http.Re
 		return
 	}
 	requestedScope := r.URL.Query().Get("scope_key")
-	if requestedScope != "" && !operator {
-		Error(w, r, http.StatusForbidden, "FORBIDDEN", "inspecting another subject's partition requires the admin or deployer role")
-		return
-	}
 	includeZeroSeats, rosterID, ok := parseBudgetZeroUsageQuery(w, r)
 	if !ok {
 		return
@@ -1009,7 +1017,28 @@ func (h *ConnectedHandler) budgetStatusHandler(w http.ResponseWriter, r *http.Re
 	if !ok {
 		return
 	}
-	if !operator && !h.verifyBudgetStatusMember(w, r, tenant, tree, id, identity) {
+	if !operator {
+		if requestedScope != "" {
+			if !b.IsCompoundPartition() {
+				Error(w, r, http.StatusForbidden, "FORBIDDEN", "inspecting another subject's partition requires the admin or deployer role")
+				return
+			}
+			values, err := quotaplex.ParseCompoundBudgetScopeKey(b.Partition, requestedScope)
+			if err != nil {
+				Error(w, r, http.StatusBadRequest, "INVALID_SPEC", err.Error())
+				return
+			}
+			if values[0] != identity.PrincipalID {
+				Error(w, r, http.StatusForbidden, "FORBIDDEN", "inspecting another subject's partition requires the admin or deployer role")
+				return
+			}
+		}
+		if !h.verifyBudgetStatusMember(w, r, tenant, tree, b, identity, requestedScope) {
+			return
+		}
+	}
+	if includeZeroSeats && b.IsCompoundPartition() {
+		Error(w, r, http.StatusBadRequest, "INVALID_SPEC", "zero-usage licensed seats require a shared or per_principal budget")
 		return
 	}
 	if includeZeroSeats && b.IsPartitioned() && b.EffectivePartition() == budgets.PartitionPerPrincipal && requestedScope == "" {
@@ -1024,6 +1053,13 @@ func (h *ConnectedHandler) budgetStatusHandler(w http.ResponseWriter, r *http.Re
 	scopeKey, ok := resolveBudgetStatusScopeKey(w, r, b, identity, requestedScope)
 	if !ok {
 		return
+	}
+	if b.Partition == budgets.PartitionPerPrincipalModel {
+		values, _ := quotaplex.ParseCompoundBudgetScopeKey(b.Partition, scopeKey)
+		if model != "" && model != values[2] {
+			Error(w, r, http.StatusBadRequest, "INVALID_SPEC", "model conflicts with the partition scope_key")
+			return
+		}
 	}
 	st, _, summary, err := h.budgetStatusForModelImpl(r.Context(), tenant, tree, b, scopeKey, model, operator, operator && h.isAdmin(r))
 	if err != nil {
@@ -1078,16 +1114,23 @@ func (h *ConnectedHandler) loadBudgetForStatus(w http.ResponseWriter, r *http.Re
 	return tree, b, true
 }
 
-func (h *ConnectedHandler) verifyBudgetStatusMember(w http.ResponseWriter, r *http.Request, tenant string, tree *budgets.Tree, id string, identity *models.WIFIdentity) bool {
+func (h *ConnectedHandler) verifyBudgetStatusMember(w http.ResponseWriter, r *http.Request, tenant string, tree *budgets.Tree, b budgets.Budget, identity *models.WIFIdentity, requestedScope string) bool {
 	facts, err := h.callerFacts(r.Context(), tenant, identity)
 	if err != nil {
 		Error(w, r, http.StatusServiceUnavailable, "BUDGETS_UNAVAILABLE", "budgets are unavailable")
 		return false
 	}
 	for _, f := range facts {
-		if tree.DirectMember(id, f) {
-			return true
+		if !tree.DirectMember(b.ID, f) {
+			continue
 		}
+		if b.IsCompoundPartition() && requestedScope != "" {
+			key, err := budgetPartitionScopeKey(b, f)
+			if err != nil || key != requestedScope {
+				continue
+			}
+		}
+		return true
 	}
 	// The same answer as a missing budget: non-members learn nothing.
 	Error(w, r, http.StatusNotFound, "NOT_FOUND", "budget not found")
@@ -1109,6 +1152,10 @@ func resolveBudgetStatusScopeKey(w http.ResponseWriter, r *http.Request, b budge
 			return "", false
 		}
 		return scopeKey, true
+	}
+	if b.IsCompoundPartition() {
+		Error(w, r, http.StatusBadRequest, "PARTITION_SCOPE_REQUIRED", fmt.Sprintf("budget %q is partitioned %s; pass a compound scope_key", b.ID, b.EffectivePartition()))
+		return "", false
 	}
 	if identity == nil {
 		Error(w, r, http.StatusBadRequest, "PARTITION_SCOPE_REQUIRED", fmt.Sprintf("budget %q is partitioned %s; pass ?scope_key=<subject> to inspect one partition's counters", b.ID, b.EffectivePartition()))

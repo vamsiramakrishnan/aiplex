@@ -44,9 +44,9 @@ Every managed operation still needs its QuotaPlex binding; budgets do not add co
 | `limit.currency` | Required for `cost` (three upper-case letters), refused otherwise. |
 | `limit.amount` | An exact non-negative decimal **string**. Whole numbers for `tokens` and `requests`. For `cost`, no more decimal places than the scale of the policy's money meter; an amount that is finer is refused, never rounded. |
 | `window` / `windows[]` | Either one `limit` + `window`, or `windows[]` of 1 to 8 `{id, limit, window}` entries enforced atomically together (for example a `5h` rolling window, a custom-anchored `tumbling` window, and a `month` calendar window). `tumbling` windows accept optional `window.anchor` (RFC 3339 UTC ending in `Z`). See [windows](#windows). |
-| `partition` | `shared` (default: one counter shared by all matching members), `per_principal` (an isolated counter per verified caller principal without creating one budget resource per user), or `per_actor` (an isolated counter per delegated or workload agent actor). |
-| `override_group`, `precedence` | Optional override group (`[A-Za-z0-9._-]`, up to 64 characters) and integer `precedence`, for `per_principal` or `per_actor` budgets only. When multiple matching budgets share an `override_group`, only the highest `precedence` budget (and its ancestors) draws; an equal-precedence tie fails closed with `409 QUOTA_BUDGET_AMBIGUOUS`. Shared caps remain additive. |
-| `counter_scope` | `budget` (default: each budget keeps its own counter, allowing heterogeneous window shapes within an `override_group`) or `override_group` (requires `per_principal` or `per_actor` and a non-empty `override_group`). Sets QuotaPlex `CounterID` to `override-group:<group>` so spent, reserved, and threshold counters carry over when a caller moves between tier budgets in the same `override_group`. All `counter_scope: "override_group"` budgets in the same group must agree on `partition`, `unit`, `currency`, and single/multi-window shapes (including matching `tumbling` `window.anchor`) and window IDs. |
+| `partition` | `shared` (default, one counter for all matching members), `per_principal` (one per verified caller), `per_actor` (one per delegated or workload actor), `per_principal_model` (one per verified caller and provider-qualified canonical model), or `per_principal_project` (one per verified caller and configured access point project). |
+| `override_group`, `precedence` | Optional override group (`[A-Za-z0-9._-]`, up to 64 characters) and integer `precedence`, for partitioned budgets only. When multiple matching budgets share an `override_group`, only the highest `precedence` budget (and its ancestors) draws, and an equal-precedence tie fails closed with `409 QUOTA_BUDGET_AMBIGUOUS`. Shared caps remain additive. |
+| `counter_scope` | `budget` (default, each budget keeps its own counter and groups can have different window shapes) or `override_group` (requires a partitioned budget and a non-empty `override_group`). Sets QuotaPlex `CounterID` to `override-group:<group>` so spent, reserved, and threshold counters carry over when a caller moves between tier budgets in the same `override_group`. All `counter_scope: "override_group"` budgets in the same group must agree on `partition`, `unit`, `currency`, and single/multi-window shapes (including matching `tumbling` `window.anchor`) and window IDs. |
 | `members` | See [members](#members). Empty members match nobody directly; such a budget draws only through its children. |
 | `on_unknown_cost` | `cost` only. `deny` (default) or `allow_and_flag`. See [unknown cost](#cost-and-unknown-prices). |
 | `metering_basis` | `cost` only, optional. `"net"` (default: meters post-discount spend when an active [contract discount](usage-ledger.md#contract-discounts--dual-grossnet-costs) applies) or `"gross"` (meters pre-discount list price; selects a distinct `DrawShape` counter). Refused on `tokens` and `requests` budgets (`400 INVALID_SPEC`). See [metering basis: net vs gross](#metering-basis-net-vs-gross). |
@@ -81,6 +81,17 @@ Access points also carry `labels` (trusted tag keys stamped on usage records, se
 A free-form project label is trusted only because only an administrator can set it, on the access point specification (`"project": "apollo"`). A request header such as `X-Project` never selects a budget (there is a test for this).
 
 A request also draws from **every applicable ancestor** of each budget it matches: if `platform` has parent `engineering`, a platform request draws from both, and `engineering` may have no members of its own. Ancestors must opt in to the call's plane where required, such as `include_tool_calls` for tool cost. A caller who belongs to two unrelated budgets draws from both and their ancestors; a shared ancestor is drawn once. A request may draw from at most 256 budget window counters; beyond that it is refused (`QUOTA_BUDGET_TOO_MANY`). These draws commit together with the operator policy's budget, rate and concurrency controls, within the [core transaction bounds](quotaplex-core.md#storage-and-module-lifecycle).
+
+### Compound partitions
+
+`per_principal_model` counts model calls and uses the provider and canonical model resolved by the managed surface. Two aliases for the same provider and model share the caller's counter. Model IDs from different providers have separate counters. On egress, this requires a model matched to a saved access point route and a valid saved surface. In this mode, `members.providers`, `members.models`, and `members.model_prefixes` use the resolved provider and model. A missing provider or model cannot rule out a budget whose filter would require that dimension.
+
+`per_principal_project` uses the saved access point's `project` field. Two access points with the same project share the caller's counter, and each project has its own counter. A call that matches a compound budget but lacks a required dimension is refused with `403 QUOTA_BUDGET_PARTITION_REQUIRED`. Use access point membership selectors when a project budget should apply only to specific routes.
+
+```sh
+aiplex budgets create model-allowance --unit requests --amount 100 --window day \
+  --access-point ide --partition per_principal_model
+```
 
 ### Unknown group membership
 
@@ -175,7 +186,9 @@ The bound is conservative in the other direction: because reservations are worst
 
 When settled consumption reaches a configured threshold, QuotaPlex records a threshold event in the budget's counter for that window. The list is bounded by the threshold set (at most 8), resets with the window, and is read through the status route. There are **no outbound notifications**: no webhook, email or chat message is sent. A reader has to poll `status`.
 
-`GET /api/v1/budgets/{id}/status` returns the current window's counters (and `windows[]` per-window status entries when `windows[]` is configured). For partitioned budgets (`partition: per_principal` or `per_actor`), a direct member's call reads their own partition counter, while operators may inspect a specific partition with `?scope_key=<key>` (non-operators supplying `?scope_key=` receive `403 FORBIDDEN`).
+`GET /api/v1/budgets/{id}/status` returns the current window's counters (and `windows[]` per-window status entries when `windows[]` is configured). Direct members of `per_principal` and `per_actor` budgets read their own counter by default. Operators may inspect an explicit partition with `?scope_key=<key>`.
+
+For compound budgets, pass `--scope-key` to `aiplex budgets status` or `?scope_key=<key>` to the API. Direct members can read their own compound partition when they match the budget on that route. The key is `principal-model:<principal>/<provider>/<model>` or `principal-project:<principal>/<project>`. Encode each value as a URL path segment before joining with `/`, using Go's `url.PathEscape` or the equivalent. When using HTTP directly, also query-encode the entire key. For example, a canonical model ID `org/model` becomes `org%2Fmodel` inside the key. The model in a compound key also selects applicable model-scoped adjustments. The unscoped `aiplex me budgets` view reports compound counters as unavailable.
 
 | Field | Who sees it |
 | --- | --- |
@@ -243,11 +256,11 @@ All routes are tenant-scoped; the tenant comes from the verified binding. Writes
 
 Each replica caches budget definitions for 5 seconds. A local write invalidates the cached tree and forces any in-flight refresh of that tree to read again before publishing or using its result. A replica that cannot refresh keeps using its previous tree for at most 30 more seconds, then refuses requests (`503 QUOTA_BUDGETS_UNAVAILABLE`). Saved budgets that do not validate (for example a tree broken by concurrent edits) also refuse requests until fixed; the system does not enforce a partial tree.
 
-### Per-principal / per-actor overrides and expiring top-ups (`budget-adjustment`)
+### Partition overrides and expiring top-ups (`budget-adjustment`)
 
-Tenants remain bounded to at most 128 budget resources, 4 tree levels, 8 windows per budget, and 256 draws per demand (fitting within Firestore's 500-write transaction limit). To support large teams (tested past 20,000 principals) without creating per-user budget documents in that tree, `pkg/budgets/adjustments.go`, `internal/api/budget_adjustments.go`, and `internal/api/budget_adjustments_bulk.go` store per-principal and per-actor exceptions separately as `kind: budget-adjustment` resources:
+Tenants remain bounded to at most 128 budget resources, 4 tree levels, 8 windows per budget, and 256 draws per demand (fitting within Firestore's 500-write transaction limit). Partition exceptions are stored separately as `kind: budget-adjustment` resources, so they use none of the tenant's budget slots. Administrators can apply adjustments to compound partitions using their full scope key. Self-service top-up requests require `per_principal`.
 
-- **O(1) SHA-256 lookup & prefix pagination.** Each resource ID has canonical deterministic form `<target_kind>:<target_id>/<sha256(scope_key)>`, where `target_kind` is `budget` or `override_group` and `scope_key` is `principal:<id>` or `actor:<id>`. At admission, `AdjustmentCache` issues targeted `Store.Get` reads by SHA-256 key rather than scanning tenant collections, and invalidates per tenant on writes or store `KindVersion` advances (failing closed on store errors or invalid stored specs). Listing via `?limit=&cursor=` uses key-prefix `ListPage` scans instead of loading the entire tenant adjustment collection in memory. Each adjustment holds at most 64 entries (`MaxAdjustmentEntries`).
+- **O(1) SHA-256 lookup & prefix pagination.** Each resource ID has canonical deterministic form `<target_kind>:<target_id>/<sha256(scope_key)>`, where `target_kind` is `budget` or `override_group` and `scope_key` is `principal:<id>`, `actor:<id>`, or a compound partition key. At admission, `AdjustmentCache` issues targeted `Store.Get` reads by SHA-256 key and invalidates per tenant on writes or store `KindVersion` advances (failing closed on store errors or invalid stored specs). Listing via `?limit=&cursor=` uses key-prefix `ListPage` scans. Each adjustment holds at most 64 entries (`MaxAdjustmentEntries`).
 - **Chunked `:bulk` ingestion & deterministic top-ups.** `POST .../adjustments:bulk` accepts a 32 MiB JSON body (up to 25,000 items), validates every item up front, rejects duplicate normalized `scope_key` values in one request, and commits in transactional batches bounded to `MaxBatchChunkOps` (250) and `MaxBatchChunkBytes` (4 MiB) so every transaction fits beneath Cloud Firestore's 500-write limit. `top_up` items derive a deterministic idempotent entry ID (`bulk-<sha256[:24]>`) from `batch_id` + `scope_key`, returning `409 TOP_UP_CONFLICT` if reused with a different payload.
 - **Precedence without counter loss (`counter_scope: "override_group"`).** Setting `counter_scope: "override_group"` on partitioned budgets in an `override_group` sets QuotaPlex `CounterID` to `override-group:<group>`. Moving a principal from one tier budget to another in that group updates the effective limit without resetting or splitting spent/reserved/threshold counters.
 - **`override_limit` vs expiring `top_up`.** `override_limit` replaces the matching window limit using specificity scoring (`target_kind == "budget"` adds `+8`, `model` adds `+4`, `window_start` adds `+2`, `window_id` adds `+1`; an equal highest specificity tie fails closed as ambiguous). Additive `top_up` entries increase effective allowance without changing counter or draw identity and automatically stop contributing at `expires_at`. `window_start` targeting is rejected on `rolling` windows.
@@ -575,3 +588,36 @@ Both modes use in-memory counters. The tariffs are fixtures for exercising admis
 * **Tool-internal work.** Managed tool-usage bindings meter response bytes and elapsed milliseconds. Internal provider work such as rows scanned requires a separate trusted meter.
 * **Budgets without QuotaPlex.** Direct provider, Envoy and other paths that bypass managed dispatch are not metered unless explicitly routed through `/api/v1/egress/evaluate` and `/settle`, as for all of QuotaPlex.
 * **Live validation.** Budgets (including `metering_basis` `net` vs `gross`, `window.anchor` custom-anchored tumbling windows, `members.surfaces` / `members.model_prefixes` splits, multi-window `windows[]`, `calendar` `day_of_month` / non-DST zones, aligned `rolling` windows of up to 32 sub-buckets, `partition` counters, `override_group` precedence, `counter_scope: "override_group"` and `"budget"`, `POST /api/v1/budgets/preview` conflict diagnostics, `budget-adjustment` `override_limit` / expiring `top_up` rules, 20,000-row idempotent `adjustments:bulk`, `/me/*` & two-phase CAS Ed25519-receipted top-ups, and HTTP `429` `self_service_topup_url` deep-links) are exercised under `-race` with in-memory/SQLite/PostgreSQL stores, loopback Envoy `ext_proc` streams, mock upstreams, and placeholder prices (plus the non-race `TestQuotaPlexScale4kConcurrentPrincipalsSub5msP99` 4,000-principal `< 5ms` p99 benchmark). Counters against managed Firestore (only the emulator was exercised for base budgets, see above), real provider usage, live IdPs, live Envoy clusters, and live cloud billing have NOT been compared with budgets or adjustments in this environment. Mixed model, tool, skill, and agent spend is exercised end to end against local mocks and fixed tariffs. The tool-usage integration tests also exercise priced response bytes.
+
+## Replay budget changes on historical usage
+
+`aiplex budgets replay` runs offline against a JSON usage snapshot. It applies each budget specification to the same eligible exchanges, with a separate empty set of QuotaPlex counters for each scenario. Supply an optional baseline to see which exchanges the candidate newly allows or refuses. A refusal does not consume capacity, so accepting one earlier exchange can change the result for a later one even when the total refusal count stays the same.
+
+Export one tenant's raw usage ledger for the comparison period. Start at or before the earliest budget window you want to analyze so the snapshot includes earlier activity. A report counts exclusions but can only account for records present in the file.
+
+```sh
+aiplex usage records --since 2026-04-01T00:00:00Z --until 2026-04-08T00:00:00Z \
+  --all -o json > ledger.json
+aiplex budgets list -o json | jq 'map(.spec)' > baseline.json
+aiplex budgets replay --records ledger.json --budgets candidate.json --baseline baseline.json -o json
+```
+
+Both budget files are JSON arrays of specifications. Include every parent and any competing tiers in the scenario. An empty array represents a scenario with no budget limits. For example, this candidate caps each principal's requests for each provider and model, per UTC day, through the `ide` access point.
+
+```json
+[
+  {
+    "id": "ide-daily-model-requests",
+    "partition": "per_principal_model",
+    "members": {"access_points": ["ide"]},
+    "limit": {"unit": "requests", "amount": "500"},
+    "window": {"kind": "calendar", "unit": "day", "time_zone": "UTC"}
+  }
+]
+```
+
+Replay supports request limits and USD cost limits with `metering_basis: "gross"` and up to six decimal places. It supports shared, per-principal and per-principal-model counters, source-qualified groups and principal or access-point selectors with provider, surface and model filters. The report counts allowed exchanges (including those with no matching budget), refusals by reason and budget, and excluded exchanges by reason. Input with a truncation marker or continuation cursor is refused.
+
+Replay uses completed, successful, single-attempt managed model exchanges with recorded dispatch evidence. Other planes, reported and egress-callout usage, cache hits, batches, sessions, delegated or nested calls, and multiple routing attempts fall outside this sample. When either policy needs group membership or settled gross USD and that evidence is unavailable, the exchange is excluded from both scenarios. Project, client registration and agent selectors, actor and project partitions, token limits, and net cost limits require data or accounting outside this replay.
+
+The ledger's start and finish times approximate admission and settlement. For cost replay, the recorded gross amount stands in for the cost bound that live admission would reserve. The report estimates effects on the observed sample. It does not reconstruct prior balances, open holds, top-ups, per-caller and organization controls, routing changes, or the traffic a different policy would have generated. Settled ledger costs are AIPlex accounting amounts. Replay makes no claim about provider invoices or future savings.

@@ -64,9 +64,10 @@ func (h *QuotaHost) configureHeads(ctx context.Context, cfg QuotaHostConfig) err
 			Bindings            []QuotaBinding
 			MembershipAge       time.Duration
 			BoundsAuthority     string
-			MembershipAuthority string `json:",omitempty"`
-			AdmissionController string `json:",omitempty"`
-		}{bindings, h.maxMembershipAge, authorityDigest, membershipAuthority, admissionController})
+			MembershipAuthority string           `json:",omitempty"`
+			AdmissionController string           `json:",omitempty"`
+			BusinessAICode      *BAICSpendPolicy `json:",omitempty"`
+		}{bindings, h.maxMembershipAge, authorityDigest, membershipAuthority, admissionController, tenant.BusinessAICode})
 		if err != nil {
 			return err
 		}

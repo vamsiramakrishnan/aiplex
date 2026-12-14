@@ -124,6 +124,9 @@ func openServerStorage(ctx context.Context, cfg *config.Config, opts serverOptio
 	default:
 		return serverStorage{}, fmt.Errorf("unsupported AIPLEX_STORAGE_BACKEND %q (expected auto, memory, sqlite, postgres, or firestore)", cfg.StorageBackend)
 	}
+	if cfg.BAICProcessVerifierFile != "" && st.backend == "memory" {
+		return serverStorage{}, fmt.Errorf("BAIC process verification requires durable resource storage for replay prevention")
+	}
 	return st, nil
 }
 

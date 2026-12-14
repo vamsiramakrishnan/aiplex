@@ -10,6 +10,10 @@ switches and content inspection. External product contracts were checked on
 4 December 2026. Local regression tests do not establish a deployed network
 perimeter, a live subscription entitlement, or a classifier's accuracy.
 
+Deployments can additionally require broker-verified Antigravity process
+identity on Business AI Code routes. See
+[Business AI Code process verification](business-ai-code-process-verification.md).
+
 ## Choose the authentication and billing path first
 
 | Requirement | Deployment | What still needs qualification |

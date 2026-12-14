@@ -28,6 +28,7 @@ var egressStrippedIdentityHeaders = []string{
 	"x-aiplex-principal",
 	"x-aiplex-groups",
 	"x-goog-iap-jwt-assertion",
+	"x-aiplex-process-assertion",
 }
 
 var egressForwardedHeaders = []string{
@@ -42,6 +43,7 @@ var egressForwardedHeaders = []string{
 	"traceparent",
 	"anthropic-version",
 	"x-goog-api-client",
+	"x-aiplex-process-assertion",
 	"x-envoy-upstream-service-time",
 }
 
@@ -289,7 +291,8 @@ func normalizeEgressIdentityHeader(raw string) (string, error) {
 	}
 	switch hdr {
 	case "authorization", "proxy-authorization", "x-api-key", "x-goog-api-key", "api-key",
-		"cookie", "set-cookie", "host", "content-length", "transfer-encoding":
+		"cookie", "set-cookie", "host", "content-length", "transfer-encoding",
+		"x-aiplex-process-assertion", "x-aiplex-destination-query-sha256":
 		return "", fmt.Errorf("egress_proxy.identity_header %q cannot be a credential, cookie, or framing header", hdr)
 	}
 	return hdr, nil

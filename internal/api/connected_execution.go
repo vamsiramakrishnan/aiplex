@@ -47,6 +47,9 @@ func (h *ConnectedHandler) NativeModel(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if connection.Surface.IsBusinessAICode() && accessPointCallFrom(r.Context()) == nil {
+		r = h.captureManagedProcess(r)
+	}
 	oauthState := &delegatedOAuthState{}
 	opts, ok := h.nativeModelOptions(w, r, tenant, id, record, connection, liveDialer, oauthState, usage)
 	if !ok {
@@ -173,6 +176,11 @@ func (h *ConnectedHandler) authorizeNativeModel(
 	m modelapi.Metadata,
 	usage *usageCapture,
 ) error {
+	if s.IsBusinessAICode() {
+		if status := h.admitManagedProcess(r, tenant); status != nil {
+			return status
+		}
+	}
 	missing, err := h.missingModelGrants(r, id, s, op, m)
 	if err != nil {
 		return err

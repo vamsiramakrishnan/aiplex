@@ -252,6 +252,7 @@ func (h *ConnectedHandler) simulateBackend(r *http.Request, tenant, wire, bridge
 		return routing.SimulationUncertain, "Check saved budgets and verified quota membership. Budget matches are unavailable."
 	}
 	facts.SurfaceID, facts.Model, facts.Provider = c.SurfaceRef, in.Model.ID, s.ProviderID()
+	facts.CanonicalModel, facts.ModelProvider = facts.Model, facts.Provider
 	matches, _, err := tree.ResolveStrictForPlane(facts, budgets.PlaneModels, false)
 	if err != nil {
 		return routing.SimulationBlocked, "Budget overrides conflict. Resolve equal precedence before dispatch."
@@ -259,7 +260,7 @@ func (h *ConnectedHandler) simulateBackend(r *http.Request, tenant, wire, bridge
 	for _, match := range matches {
 		if _, err := budgetPartitionScopeKey(match.Budget, facts); err != nil {
 			c.BudgetIDs = []string{}
-			return routing.SimulationBlocked, "A matched budget requires a different caller partition."
+			return routing.SimulationBlocked, "A matched budget requires a caller or route dimension that could not be resolved."
 		}
 		c.BudgetIDs = append(c.BudgetIDs, match.ID)
 	}

@@ -306,12 +306,33 @@ func budgetPartitionScopeKey(b budgets.Budget, facts budgets.Facts) (string, err
 			return facts.AgentIDs[0], nil
 		}
 		return "actor:" + facts.AgentIDs[0], nil
+	case budgets.PartitionPerPrincipalModel:
+		key, err := quotaplex.CompoundBudgetScopeKey(b.Partition, facts.PrincipalID, facts.ModelProvider, facts.CanonicalModel)
+		if err != nil {
+			return "", fmt.Errorf("budget %q requires a verified principal and canonical provider model: %w", b.ID, err)
+		}
+		return key, nil
+	case budgets.PartitionPerPrincipalProject:
+		if !budgetLabelPattern.MatchString(facts.Project) {
+			return "", fmt.Errorf("budget %q requires a configured access point project", b.ID)
+		}
+		key, err := quotaplex.CompoundBudgetScopeKey(b.Partition, facts.PrincipalID, facts.Project)
+		if err != nil {
+			return "", fmt.Errorf("budget %q requires a verified principal and a configured access point project: %w", b.ID, err)
+		}
+		return key, nil
 	default:
 		return "", fmt.Errorf("budget %q has unsupported partition %q", b.ID, b.Partition)
 	}
 }
 
 func normalizeBudgetScopeKey(b budgets.Budget, raw string) (string, error) {
+	if b.IsCompoundPartition() {
+		if _, err := quotaplex.ParseCompoundBudgetScopeKey(b.Partition, raw); err != nil {
+			return "", err
+		}
+		return raw, nil
+	}
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return "", fmt.Errorf("partition scope_key is required")
@@ -376,6 +397,9 @@ func (h *QuotaHost) resolveBudgets(ctx context.Context, tenantID string, tenant 
 	for _, m := range matches {
 		scopeKey, err := budgetPartitionScopeKey(m.Budget, facts)
 		if err != nil {
+			if m.Budget.IsCompoundPartition() {
+				return out, quotaStatus(403, "QUOTA_BUDGET_PARTITION_REQUIRED", err.Error())
+			}
 			return out, quotaStatus(403, "QUOTA_BUDGET_ACTOR_REQUIRED", err.Error())
 		}
 		scale, err := budgetDrawScale(m.Budget, meters)
@@ -386,8 +410,7 @@ func (h *QuotaHost) resolveBudgets(ctx context.Context, tenantID string, tenant 
 		if err != nil {
 			return out, quotaStatus(503, "QUOTA_BUDGET_UNUSABLE", "a budget cannot be enforced under the quota policy")
 		}
-		// Only partitioned budgets accept per-principal / per-actor adjustments;
-		// unpartitioned parent budgets keep their configured limits untouched.
+		// Only partitioned budgets accept adjustments.
 		if m.Budget.IsPartitioned() && adjSrc != nil && scopeKey != "" {
 			var adjs []*budgets.Adjustment
 			if m.Budget.OverrideGroup != "" {
@@ -409,7 +432,11 @@ func (h *QuotaHost) resolveBudgets(ctx context.Context, tenantID string, tenant 
 				adjs = append(adjs, budAdj)
 			}
 			if len(adjs) > 0 {
-				adjusted, _, aerr := budgets.ApplyAdjustments(draws, m.Budget, scale, facts.Model, now, adjs...)
+				model := facts.Model
+				if m.Budget.Partition == budgets.PartitionPerPrincipalModel {
+					model = facts.CanonicalModel
+				}
+				adjusted, _, aerr := budgets.ApplyAdjustments(draws, m.Budget, scale, model, now, adjs...)
 				if aerr != nil {
 					log.Error().Err(aerr).Str("tenant", tenantID).Str("budget_id", m.ID).Msg("budget adjustments invalid")
 					return out, quotaStatus(503, "QUOTA_BUDGETS_UNAVAILABLE", "tenant budget adjustments cannot be verified")
@@ -497,7 +524,14 @@ func (h *QuotaHost) budgetAdmissionError(ctx context.Context, tenant quotaTenant
 			}
 			base.Message += fmt.Sprintf("; the window resets in %s", rounded)
 		}
-		h.attachBudgetExhaustedTopUp(ctx, tenantID, true, match.ID, base)
+		if match.Budget.IsCompoundPartition() {
+			if base.Headers == nil {
+				base.Headers = map[string]string{}
+			}
+			base.Headers["X-Aiplex-Budget-ID"] = match.ID
+		} else {
+			h.attachBudgetExhaustedTopUp(ctx, tenantID, true, match.ID, base)
+		}
 	case quotaplex.ReasonUnpricedMeter, quotaplex.ReasonBudgetCostUnknown:
 		what := "this model has"
 		switch bd.Plane {

@@ -138,6 +138,12 @@ func ws2BudgetSpent(t *testing.T, router http.Handler, adminTok, budgetID string
 }
 
 func TestRoutedBAICToVertexQuotaDeniedFallbackWithHooks(t *testing.T) {
+	for _, scenario := range []string{"existing", "local exhaustion", "provider 429", "unapproved fallback", "missing cap"} {
+		t.Run(scenario, func(t *testing.T) { testBAICToVertex(t, scenario) })
+	}
+}
+
+func testBAICToVertex(t *testing.T, scenario string) {
 	t.Setenv("COHESION_HOST_CREDENTIAL", "host-tok")
 	now := time.Now().UTC().Truncate(time.Hour)
 
@@ -148,6 +154,12 @@ func TestRoutedBAICToVertexQuotaDeniedFallbackWithHooks(t *testing.T) {
 	)
 	baicUp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ws2RecordReq(t, &mu, &baicCalls, r)
+		if scenario == "provider 429" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(429)
+			_, _ = io.WriteString(w, `{"error":{"code":429,"message":"provider limit","status":"RESOURCE_EXHAUSTED"}}`)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"response":{"candidates":[{"index":0,"finishReason":"STOP","content":{"role":"model","parts":[{"text":"baic secret AKIAIOSFODNN7EXAMPLE"}]}}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":4,"totalTokenCount":14}}}`)
 	}))
@@ -219,9 +231,18 @@ func TestRoutedBAICToVertexQuotaDeniedFallbackWithHooks(t *testing.T) {
 		Accounts:    []quotaplex.Account{{ID: "team", TenantWide: true}},
 		Concurrency: []quotaplex.ConcurrencyRule{{ID: "conc", Scope: quotaplex.Scope{Kind: "tenant"}, Limit: 16}},
 	}
+	var guard *BAICSpendPolicy
+	if scenario != "existing" {
+		guard = &BAICSpendPolicy{Mode: "included_only", FallbackBudgetID: "paid"}
+		if scenario == "unapproved fallback" {
+			guard.FallbackBudgetID = ""
+		}
+		policy.Meters["usd"] = quotaplex.Meter{ID: "usd", Unit: "money", Currency: "USD", Scale: 6}
+		policy.PriceBooks = []quotaplex.PriceBook{{ID: "paygo", Revision: 1, Match: quotaplex.Match{ResourceID: "vertex-paygo"}, Prices: []quotaplex.UnitPrice{{MeterID: "requests", MoneyMeterID: "usd", Numerator: 10000, Denominator: 1}}}}
+	}
 	qHost, err := NewQuotaHost(context.Background(), QuotaHostConfig{
 		MaxMembershipAge: 5 * time.Minute,
-		Tenants:          []QuotaTenantConfig{{Policy: policy, Activate: true}},
+		Tenants:          []QuotaTenantConfig{{Policy: policy, Activate: true, BusinessAICode: guard}},
 		Bindings: []QuotaBinding{
 			{
 				ID: "baic-gen", TenantID: "tenant", Plane: "llmplex", ResourceID: "baic-1p",
@@ -261,7 +282,7 @@ func TestRoutedBAICToVertexQuotaDeniedFallbackWithHooks(t *testing.T) {
 		Surface: modelapi.Surface{
 			ID: "baic-1p", Protocol: modelapi.ProtocolBusinessAICode, Origin: baicUp.URL, APIVersion: "v1beta",
 			Project: "ge-prod", Location: "us", Models: []string{"gemini-3.8-flash-low"}, Operations: baicOps,
-			BusinessAICode: &modelapi.BusinessAICodeConfig{UserTier: "gcp-ge-standard-tier"},
+			BusinessAICode: &modelapi.BusinessAICodeConfig{UserTier: "gcp-ge-standard-tier", BillingMode: modelapi.BusinessAICodeBillingModeIncludedPool},
 		},
 		IdentityRef: "host",
 	})
@@ -285,7 +306,7 @@ func TestRoutedBAICToVertexQuotaDeniedFallbackWithHooks(t *testing.T) {
 			Routing: &routing.Routing{
 				Strategy: routing.StrategyPriority,
 				Retry:    &routing.Retry{MaxAttempts: 1},
-				Fallback: &routing.Fallback{OnQuotaDenied: routing.QuotaDeniedNextBackend},
+				Fallback: &routing.Fallback{OnQuotaDenied: routing.QuotaDeniedNextBackend, OnRateLimited: routing.RateLimitedNextBackend},
 			},
 		}},
 	})
@@ -321,6 +342,13 @@ func TestRoutedBAICToVertexQuotaDeniedFallbackWithHooks(t *testing.T) {
 		Members: budgets.Members{Groups: []quotaplex.GroupRef{groupRef}, Surfaces: []string{"vertex-paygo"}},
 	})
 
+	if guard != nil && scenario != "missing cap" {
+		ws2PutBudget(t, router, jwtAdmin, budgets.Budget{
+			ID: "paid", Limit: budgets.Limit{Unit: "cost", Currency: "USD", Amount: "0.01"}, MeteringBasis: "gross",
+			Window:  budgets.Window{Kind: budgets.WindowTumbling, Hours: 24, Anchor: now.Add(-time.Hour).Format(time.RFC3339)},
+			Members: budgets.Members{Groups: []quotaplex.GroupRef{groupRef}, Surfaces: []string{"vertex-paygo"}},
+		})
+	}
 	doGen := func(tok, ua, text string) *httptest.ResponseRecorder {
 		body := fmt.Sprintf(`{"contents":[{"role":"user","parts":[{"text":%q}]}]}`, text)
 		req := httptest.NewRequest(http.MethodPost, "/ap/agy/v1beta/models/workhorse:generateContent", strings.NewReader(body))
@@ -334,8 +362,24 @@ func TestRoutedBAICToVertexQuotaDeniedFallbackWithHooks(t *testing.T) {
 		return rec
 	}
 
+	upstreamCounts := func() (int, int) {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(baicCalls), len(vertexCalls)
+	}
+
 	// Request 1: hits baic-1p, passes User-Agent, pins userTier, rewrites experience, masks PII once, redacts response.
 	w1 := doGen(jwtAlice, "antigravity-client/1.0", "mail alice@example.com")
+	if scenario == "provider 429" {
+		if primary, secondary := upstreamCounts(); w1.Code != 200 || primary != 1 || secondary != 1 {
+			t.Fatalf("provider fallback: status=%d primary=%d secondary=%d body=%s", w1.Code, primary, secondary, w1.Body.String())
+		}
+		w2 := doGen(jwtAlice, "antigravity-client/1.0", "again")
+		if _, secondary := upstreamCounts(); w2.Code != 429 || secondary != 1 {
+			t.Fatalf("fallback cap not enforced: %d %s", w2.Code, w2.Body.String())
+		}
+		return
+	}
 	if w1.Code != http.StatusOK {
 		t.Fatalf("request 1 status=%d body=%s", w1.Code, w1.Body.String())
 	}
@@ -364,6 +408,12 @@ func TestRoutedBAICToVertexQuotaDeniedFallbackWithHooks(t *testing.T) {
 
 	// Request 2: baic-1p fails QuotaPlex (1/1 used) -> fails over to vertex-paygo without body_mismatch.
 	w2 := doGen(jwtAlice, "antigravity-client/1.0", "mail alice@example.com")
+	if scenario == "unapproved fallback" || scenario == "missing cap" {
+		if _, secondary := upstreamCounts(); w2.Code < 400 || secondary != 0 {
+			t.Fatalf("unfunded alternate called: %d %s", w2.Code, w2.Body.String())
+		}
+		return
+	}
 	if w2.Code != http.StatusOK {
 		t.Fatalf("request 2 failover status=%d err=%q body=%s", w2.Code, w2.Header().Get(errorcode.Header), w2.Body.String())
 	}
@@ -423,6 +473,12 @@ func TestRoutedBAICToVertexQuotaDeniedFallbackWithHooks(t *testing.T) {
 	}
 	if recs[1].Hooks == nil || len(recs[1].Hooks.Results) != 2 || recs[1].Hooks.Results[0].Phase != hooks.PhaseRequest || recs[1].Hooks.Results[1].Phase != hooks.PhaseResponse {
 		t.Fatalf("request 2 hooks did not run request once + response once: %+v", recs[1].Hooks)
+	}
+	if scenario == "local exhaustion" {
+		w4 := doGen(jwtAlice, "antigravity-client/1.0", "again")
+		if primary, secondary := upstreamCounts(); w4.Code != 429 || secondary != 1 || primary != 1 {
+			t.Fatalf("paid cap failed: %d %s", w4.Code, w4.Body.String())
+		}
 	}
 }
 

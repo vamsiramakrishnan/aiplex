@@ -37,7 +37,7 @@ For an existing model request, take the `X-Aiplex-Request-Id` response header an
 aiplex connect local --client codex --check --request-id "$REQUEST_ID" -o json
 ```
 
-`managed_request: verified` means the ledger contains a successful managed model exchange for that request ID, tenant, principal and access point. The check makes no model calls. Client reports and MCP requests do not qualify. This evidence cannot identify the application that sent the request, establish when it loaded the configuration or prove that other traffic follows this route. If the ledger write is delayed, repeat the check without resending the request.
+`managed_request: verified` means the ledger contains a successful managed model exchange for that request ID, tenant, principal and access point. The check makes no model calls. The separate `process_identity: unverified` field means this ledger lookup cannot establish which executable opened the connection, even when the exchange is verified. Client reports and MCP requests do not qualify. This evidence cannot identify the application that sent the request, establish when it loaded the configuration or prove that other traffic follows this route. If the ledger write is delayed, repeat the check without resending the request.
 
 ## Deploy managed settings
 

@@ -91,6 +91,7 @@ type ConnectedHandler struct {
 	// RequireAccessPoint refuses managed execution without admission from the
 	// access-point gate. Caller-supplied headers and URL labels are not proof.
 	RequireAccessPoint bool
+	BAICProcess        *BAICProcessVerifier
 	// Capacity holds the last provider limit observation per tenant+surface.
 	Capacity *providerlimits.Store
 	// CapacityGate acts on Capacity for surfaces with a capacity_policy.
@@ -156,6 +157,7 @@ type ConnectedHandlerConfig struct {
 	Development         bool
 	PublicURL           string
 	RequireAccessPoint  bool
+	BAICProcess         *BAICProcessVerifier
 	MaxControlBodyBytes int64
 	MaxModelBodyBytes   int64
 	MaxAgentBodyBytes   int64
@@ -229,6 +231,7 @@ func NewConnectedHandlerWithConfig(cfg ConnectedHandlerConfig) *ConnectedHandler
 		Development:         cfg.Development,
 		PublicURL:           cfg.PublicURL,
 		RequireAccessPoint:  cfg.RequireAccessPoint,
+		BAICProcess:         cfg.BAICProcess,
 		MaxControlBodyBytes: cfg.MaxControlBodyBytes,
 		MaxModelBodyBytes:   cfg.MaxModelBodyBytes,
 		MaxAgentBodyBytes:   cfg.MaxAgentBodyBytes,

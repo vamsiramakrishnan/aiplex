@@ -66,8 +66,10 @@ type BudgetDraw struct {
 	Limit         int64  `json:"limit"`
 	Period        Period `json:"period"`
 	OnUnknownCost string `json:"on_unknown_cost,omitempty"`
-	MeteringBasis string `json:"metering_basis,omitempty"`
-	Thresholds    []int  `json:"thresholds,omitempty"`
+	// RequirePositiveCost rejects zero-priced exposure on a mandatory spend cap.
+	RequirePositiveCost bool   `json:"require_positive_cost,omitempty"`
+	MeteringBasis       string `json:"metering_basis,omitempty"`
+	Thresholds          []int  `json:"thresholds,omitempty"`
 }
 
 // EffectiveMeteringBasis returns the normalized metering basis for cost draws
@@ -179,8 +181,12 @@ func ValidateDraw(d BudgetDraw) error {
 		if d.ScopeKey == "" {
 			return fmt.Errorf("partitioned budget draw requires scope_key")
 		}
+	case PartitionPerPrincipalModel, PartitionPerPrincipalProject:
+		if _, err := ParseCompoundBudgetScopeKey(d.Partition, d.ScopeKey); err != nil {
+			return err
+		}
 	default:
-		return fmt.Errorf("budget draw partition must be shared, per_principal or per_actor")
+		return fmt.Errorf("unsupported budget draw partition %q", d.Partition)
 	}
 	if err := validateDrawUnit(d); err != nil {
 		return err
@@ -204,12 +210,15 @@ func ValidateDraw(d BudgetDraw) error {
 func validateDrawUnit(d BudgetDraw) error {
 	switch d.Unit {
 	case DrawRequests, DrawTokens:
-		if d.Currency != "" || d.Scale != 0 || d.OnUnknownCost != "" || d.MeteringBasis != "" {
+		if d.Currency != "" || d.Scale != 0 || d.OnUnknownCost != "" || d.MeteringBasis != "" || d.RequirePositiveCost {
 			return fmt.Errorf("currency, on_unknown_cost and metering_basis apply only to cost draws")
 		}
 	case DrawCost:
 		if !validDrawCurrency(d.Currency) || d.Scale > 18 {
 			return fmt.Errorf("cost draw needs a three-letter currency and a scale up to 18")
+		}
+		if d.RequirePositiveCost && d.OnUnknownCost == UnknownCostAllowAndFlag {
+			return fmt.Errorf("a positive cost reservation cannot allow unknown cost")
 		}
 		switch d.OnUnknownCost {
 		case "", UnknownCostDeny, UnknownCostAllowAndFlag:
@@ -555,6 +564,9 @@ func (c *CompiledPolicy) resolveSingleDraw(d BudgetDraw, rawBounds Vector, plan 
 		if demandSum, err = checkedAdd(demandSum, sourceBounds[id]); err != nil {
 			return drawDenied(ReasonQuantityOverflow, "budget exposure overflows", d.ID)
 		}
+	}
+	if d.RequirePositiveCost && demandSum <= 0 {
+		return drawDenied(ReasonBudgetCostUnknown, "a positive cost reservation is required", d.ID)
 	}
 	if d.Unit == DrawRequests && demandSum == 0 {
 		return drawDenied(ReasonUnsupportedMeter, "requests require a positive attempt bound", d.ID)

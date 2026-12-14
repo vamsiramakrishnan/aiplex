@@ -50,7 +50,7 @@ not tool calls for this purpose: they are never charged or refused by it.`,
 		Example:     "  aiplex budgets list\n  aiplex budgets status platform",
 		Annotations: map[string]string{"kind": "budget"},
 	}
-	cmd.AddCommand(budgetsListCmd(), budgetsGetCmd(), budgetsCreateCmd(), budgetsUpdateCmd(), budgetsDeleteCmd(), budgetsStatusCmd(), budgetsPreviewCmd(), budgetsAdjustmentsCmd(), budgetsTopUpCmd(), budgetsBulkAdjustCmd())
+	cmd.AddCommand(budgetsListCmd(), budgetsGetCmd(), budgetsCreateCmd(), budgetsUpdateCmd(), budgetsDeleteCmd(), budgetsStatusCmd(), budgetsPreviewCmd(), budgetsAdjustmentsCmd(), budgetsTopUpCmd(), budgetsBulkAdjustCmd(), budgetsReplayCmd())
 	registerLister("budgets", func(ctx context.Context, c *aiplex.Client) ([]string, error) {
 		list, err := c.ListBudgets(ctx)
 		ids := make([]string, 0, len(list))
@@ -313,7 +313,7 @@ func (f *budgetSpecFlags) bind(cmd *cobra.Command, forCreate bool) {
 	fl.IntVar(&f.minutes, "minutes", 0, "Window duration in minutes for rolling (or tumbling) windows")
 	fl.StringVar(&f.timezone, "timezone", "", "IANA time zone of a calendar window (default UTC)")
 	fl.StringVar(&f.anchor, "anchor", "", "RFC 3339 UTC timestamp ending in Z anchoring tumbling windows (for example 2026-03-10T06:00:00Z)")
-	fl.StringVar(&f.partition, "partition", "", "Counter partition mode: shared (default), per_principal or per_actor")
+	fl.StringVar(&f.partition, "partition", "", "Counter partition mode: shared (default), per_principal, per_actor, per_principal_model or per_principal_project")
 	fl.StringVar(&f.overrideGroup, "override-group", "", "Override group ID for partitioned precedence competition")
 	fl.IntVar(&f.precedence, "precedence", 0, "Precedence within override-group (higher wins)")
 	fl.StringVar(&f.onUnknown, "on-unknown-cost", "", "Cost budgets: deny (default) refuses a model with no price; allow_and_flag admits it and counts it as unknown cost")
@@ -1179,7 +1179,7 @@ admin role, the top spenders by principal from the usage ledger.`,
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&scopeKey, "scope-key", "", "Partition scope key (e.g. principal:<id> or actor:<id>; operators only)")
+	cmd.Flags().StringVar(&scopeKey, "scope-key", "", "Partition scope key (e.g. principal-model:alice/google/gemini-2.5-pro); operators or members inspecting their own compound partition")
 	return cmd
 }
 

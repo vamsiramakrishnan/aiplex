@@ -4,6 +4,18 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-14
+
+### Take control of Business AI Code spend
+
+- Stop generation when only included usage is approved, or require a named gross cost budget before any potentially paid request. The same tenant policy covers managed model calls and native egress.
+- Give an approved fallback its own spending cap. A missing budget or unpriced request blocks dispatch. [Configure Business AI Code spending](https://github.com/vamsiramakrishnan/aiplex/blob/v1.3.0/docs/business-ai-code-spend.md).
+- Partition saved budgets by developer and canonical model or project. Replay candidate request and gross USD budgets against a local usage export with `aiplex budgets replay`.
+- Return the originating developer’s budget explanation on a refused delegated task.
+- Require a signed, short-lived request assertion from a managed endpoint broker to restrict Business AI Code to approved Antigravity builds.
+- Check application identity separately from client configuration and request routing. The CLI reports exactly what the ledger can prove.
+- Apply new controls after upgrading every gateway, policy writer and scheduler. Existing deployments keep their policy until an operator opts in.
+
 ## [1.2.1] - 2026-12-13
 
 ### SandboxPlex upgrades

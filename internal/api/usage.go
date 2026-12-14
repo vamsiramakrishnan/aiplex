@@ -418,9 +418,9 @@ func validateUsageFilterEnums(f usageledger.Filter) error {
 
 func validateFinOpsFilterEnums(f usageledger.Filter) error {
 	switch f.BillingTier {
-	case "", usageledger.BillingTierIncludedPool, usageledger.BillingTier1PPAYG, usageledger.BillingTier3PPAYG, usageledger.BillingTierUnknown:
+	case "", usageledger.BillingTierIncludedPool, usageledger.BillingTier1PPAYG, usageledger.BillingTier3PPAYG, usageledger.BillingTierPayGo, usageledger.BillingTierUnknown:
 	default:
-		return errors.New("billing_tier must be included_pool, 1p_payg, 3p_payg or unknown")
+		return errors.New("billing_tier must be included_pool, 1p_payg, 3p_payg, paygo or unknown")
 	}
 	switch f.WorkflowLoop {
 	case "", usageledger.WorkflowLoopInner, usageledger.WorkflowLoopOuter, usageledger.WorkflowLoopUnknown:

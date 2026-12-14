@@ -48,6 +48,7 @@ Available Commands:
   adjustments Manage per-principal / per-actor budget overrides and adjustments
   top-up      Grant an expiring top-up to a principal or actor budget partition
   bulk-adjust Validate or apply up to 20,000 per-principal budget adjustments
+  replay      Simulate budget changes against a local usage ledger snapshot
 
 Flags:
   -h, --help   help for budgets
@@ -205,7 +206,7 @@ Flags:
       --on-unknown-cost string   Cost budgets: deny (default) refuses a model with no price; allow_and_flag admits it and counts it as unknown cost
       --override-group string    Override group ID for partitioned precedence competition
       --parent string            Parent budget ID (a request also draws from every ancestor)
-      --partition string         Counter partition mode: shared (default), per_principal or per_actor
+      --partition string         Counter partition mode: shared (default), per_principal, per_actor, per_principal_model or per_principal_project
       --precedence int           Precedence within override-group (higher wins)
       --project strings          Member project label (set on an access point with its project field), repeatable
       --provider strings         Restrict matches to provider ID, repeatable
@@ -290,7 +291,7 @@ Flags:
       --on-unknown-cost string   Cost budgets: deny (default) refuses a model with no price; allow_and_flag admits it and counts it as unknown cost
       --override-group string    Override group ID for partitioned precedence competition
       --parent string            Parent budget ID (a request also draws from every ancestor)
-      --partition string         Counter partition mode: shared (default), per_principal or per_actor
+      --partition string         Counter partition mode: shared (default), per_principal, per_actor, per_principal_model or per_principal_project
       --precedence int           Precedence within override-group (higher wins)
       --remove stringArray       Remove a member: KIND=VALUE, repeatable
       --surface strings          Restrict matches to model-surface ID, repeatable
@@ -370,7 +371,7 @@ Examples:
 
 Flags:
   -h, --help               help for status
-      --scope-key string   Partition scope key (e.g. principal:<id> or actor:<id>; operators only)
+      --scope-key string   Partition scope key (e.g. principal-model:alice/google/gemini-2.5-pro); operators or members inspecting their own compound partition
 
 Global Flags:
       --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
@@ -688,6 +689,45 @@ Flags:
       --reason string            Optional audit reason
       --unit string              Budget unit: cost, tokens, or requests
       --window string            Target window ID for multi-window budgets
+
+Global Flags:
+      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug            Show debug output, including raw API errors
+      --no-color         Disable colour (also: NO_COLOR=1)
+  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string     Bearer token (env: AIPLEX_TOKEN)
+      --url string       AIPlex API URL (env: AIPLEX_URL)
+
+Exit codes:
+  0  success
+  1  error (including server errors)
+  2  invalid input: bad flags or arguments, or a specification the server rejected
+  3  not signed in, token rejected, or not permitted
+  4  not found
+  5  conflict: the resource changed since it was read, or already exists
+  6  the API could not be reached
+```
+
+### `aiplex budgets replay`
+
+```text
+Replay completed single-attempt managed model exchanges against a fixed
+budget snapshot in memory. Supports requests and settled gross USD costs.
+Historical observed costs stand in for admission bounds. Each simulation starts
+with empty counters and uses only the eligible records in the file.
+
+Usage:
+  aiplex budgets replay [flags]
+
+Examples:
+  aiplex usage records --since 2026-04-01T00:00:00Z --until 2026-04-08T00:00:00Z --all -o json > ledger.json
+  aiplex budgets replay --records ledger.json --budgets candidate.json --baseline baseline.json -o json
+
+Flags:
+      --baseline string   Baseline JSON array of budget specifications
+      --budgets string    Candidate JSON array of budget specifications
+  -h, --help              help for replay
+      --records string    Complete JSON output of usage records --all
 
 Global Flags:
       --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)

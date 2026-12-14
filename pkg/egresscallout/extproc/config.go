@@ -257,7 +257,8 @@ func validateIdentityHeader(h string) error {
 	}
 	switch h {
 	case "authorization", "proxy-authorization", "x-api-key", "x-goog-api-key", "api-key",
-		"cookie", "set-cookie", "host", "content-length", "transfer-encoding":
+		"cookie", "set-cookie", "host", "content-length", "transfer-encoding",
+		"x-aiplex-process-assertion", "x-aiplex-destination-query-sha256":
 		return fmt.Errorf("identity_header %q is forbidden", h)
 	}
 	for i := 0; i < len(h); i++ {

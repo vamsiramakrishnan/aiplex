@@ -266,6 +266,18 @@ func writeDelegationFailure(w http.ResponseWriter, r *http.Request, status int, 
 	code, message, ok := aiplexError(headers.Get("Content-Type"), body)
 	if fromHeader := headers.Get(errorcode.Header); fromHeader != "" {
 		code = fromHeader
+		// Model handlers render local refusals in the client wire format.
+		// Provider response header allowlists exclude the local refusal marker.
+		if !ok && nonRetryableQuotaExhaustion(status, code) {
+			var native struct {
+				Error struct {
+					Message string `json:"message"`
+				} `json:"error"`
+			}
+			if json.Unmarshal(body, &native) == nil && len(native.Error.Message) <= 512 {
+				message, ok = native.Error.Message, true
+			}
+		}
 	}
 	if code == "" {
 		code = "DELEGATION_FAILED"

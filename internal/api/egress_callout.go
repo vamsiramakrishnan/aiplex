@@ -110,6 +110,8 @@ type egressExchangeState struct {
 	apTags          map[string]string
 	surfaceID       string
 	modelAlias      string
+	canonicalModel  string
+	modelProvider   string
 	reqHookResults  []usageledger.HookResult
 	reqUninspected  int
 	respHookResults []usageledger.HookResult
@@ -381,10 +383,26 @@ func (h *EgressCalloutHandler) evaluatePolicy(ctx context.Context, id egresscall
 	if denied != nil {
 		return *denied, nil
 	}
+	if h.Connected.BAICProcess != nil && target.Provider == modelapi.ProviderBusinessAICode {
+		if err := h.Connected.admitEgressProcess(ctx, id, req, apID, state); err != nil {
+			h.emitEgressPolicyDenial(id.TenantID, target.Model, surfaceID, apID, req.ProxyID, "approved_process_required")
+			return egresscallout.PolicyOutcome{}, err
+		}
+	}
 
-	modelLabels, surfaceLocation, surfacePublisher, surfaceBillingTier, err := h.loadEgressModelSurface(ctx, id.TenantID, surfaceID, target.Model, nativeModel)
+	surface, _, err := h.loadEgressSurfaceSpec(ctx, id.TenantID, surfaceID)
 	if err != nil {
 		return egresscallout.PolicyOutcome{}, err
+	}
+	modelLabels := surface.LabelsForModel(target.Model)
+	if len(modelLabels) == 0 && nativeModel != "" && nativeModel != target.Model {
+		modelLabels = surface.LabelsForModel(nativeModel)
+	}
+	surfaceLocation, surfacePublisher, surfaceBillingTier := surface.Location, surface.Publisher, surface.ResolvedBillingTier()
+	// Native OAuth and consumer-project headers are opaque to the gateway.
+	// An access point alone cannot prove the subscription being charged.
+	if target.Provider == modelapi.ProviderBusinessAICode && !target.ControlOp && h.Connected.Quota != nil && h.Connected.Quota.tenants[id.TenantID].baic.Mode != "" {
+		surfaceBillingTier = modelapi.BillingTierUnknown
 	}
 
 	apTags, apLabels := egressOutcomeTags(state, apFacts)
@@ -632,7 +650,7 @@ func (h *EgressCalloutHandler) evaluateAccessPointPolicy(ctx context.Context, id
 			Message: "caller kind " + caller.Kind + " or identity is not admitted by this access point",
 		}, nil
 	}
-	var surfaceID, modelAlias, nativeModel string
+	var surfaceID, modelAlias, nativeModel, canonicalModel, modelProvider string
 	if !target.ControlOp && len(ap.Models) > 0 {
 		match, denialCode, merr := h.matchEgressAccessPointModel(ctx, id.TenantID, ap, target, req)
 		if merr != nil {
@@ -644,6 +662,7 @@ func (h *EgressCalloutHandler) evaluateAccessPointPolicy(ctx context.Context, id
 		surfaceID = match.surfaceRef
 		modelAlias = match.modelAlias
 		nativeModel = match.nativeModel
+		canonicalModel, modelProvider = match.canonicalModel, match.modelProvider
 	}
 	apFacts := accesspolicy.AccessPoint{ID: ap.ID, Labels: ap.Labels}
 	if state != nil {
@@ -653,6 +672,7 @@ func (h *EgressCalloutHandler) evaluateAccessPointPolicy(ctx context.Context, id
 		state.apLabels = ap.Labels
 		state.surfaceID = surfaceID
 		state.modelAlias = modelAlias
+		state.canonicalModel, state.modelProvider = canonicalModel, modelProvider
 		if state.r != nil {
 			state.apTags = h.Connected.Tags.requestTagsForIdentity(state.r, id.TenantID, ap.Labels, identity)
 		}
@@ -661,10 +681,12 @@ func (h *EgressCalloutHandler) evaluateAccessPointPolicy(ctx context.Context, id
 }
 
 type egressModelMatch struct {
-	modelAlias  string
-	surfaceRef  string
-	nativeModel string
-	exactNative bool
+	modelAlias     string
+	surfaceRef     string
+	nativeModel    string
+	exactNative    bool
+	canonicalModel string
+	modelProvider  string
 }
 
 func (h *EgressCalloutHandler) denyEgressModelMatch(tenant, apID, model, destHost, code string) *egresscallout.PolicyOutcome {
@@ -851,6 +873,16 @@ func (h *EgressCalloutHandler) matchEgressAccessPointModel(ctx context.Context, 
 		if exists && !egressSurfaceCompatible(surf, target, req) {
 			continue
 		}
+		if exists {
+			cand.modelProvider = surf.ProviderID()
+			// Transparent egress sends the extracted model to the provider.
+			// An access point alias may match policy without proving its model.
+			actualModel, actualErr := surf.ModelID(target.Model)
+			configuredModel, configuredErr := surf.ModelID(cand.nativeModel)
+			if actualErr == nil && configuredErr == nil && actualModel == configuredModel {
+				cand.canonicalModel = actualModel
+			}
+		}
 		sc := scoreEgressSurfaceCandidate(surf, exists, cand.exactNative, req)
 		if sc > bestScore {
 			bestScore = sc
@@ -866,28 +898,6 @@ func (h *EgressCalloutHandler) matchEgressAccessPointModel(ctx context.Context, 
 		return egressModelMatch{}, "SURFACE_AMBIGUOUS", nil
 	}
 	return best[0], "", nil
-}
-
-func (h *EgressCalloutHandler) loadEgressModelSurface(ctx context.Context, tenant, surfaceID, model, nativeModel string) (map[string]string, string, string, string, error) {
-	if surfaceID == "" || h == nil || h.Connected == nil || h.Connected.Store == nil {
-		return nil, "", "", "", nil
-	}
-	rec, err := h.Connected.Store.Get(ctx, tenant, "model-surface", surfaceID)
-	if err != nil {
-		if errors.Is(err, resources.ErrNotFound) {
-			return nil, "", "", "", nil
-		}
-		return nil, "", "", "", err
-	}
-	var conn ModelConnection
-	if json.Unmarshal(rec.Spec, &conn) != nil || conn.Surface.ID != surfaceID || conn.Surface.Validate() != nil {
-		return nil, "", "", "", nil
-	}
-	labels := conn.Surface.LabelsForModel(model)
-	if len(labels) == 0 && nativeModel != "" && nativeModel != model {
-		labels = conn.Surface.LabelsForModel(nativeModel)
-	}
-	return labels, conn.Surface.Location, conn.Surface.Publisher, conn.Surface.ResolvedBillingTier(), nil
 }
 
 func buildEgressAccessPolicyCaller(connected *ConnectedHandler, id egresscallout.Identity, state *egressExchangeState) accesspolicy.Caller {
@@ -1229,6 +1239,18 @@ func (h *EgressCalloutHandler) reserveQuota(ctx context.Context, id egresscallou
 	if earlyResp != nil {
 		return *earlyResp, nil
 	}
+	if tenantQuota.baic.applies(qTarget) {
+		if refusal := tenantQuota.baic.enforce(qTarget, modelapi.BillingTierUnknown, budgetSet.Draws); refusal != nil {
+			return egresscallout.QuotaReservation{Code: refusal.Code, Message: refusal.Message}, nil
+		}
+		// The egress bridge can prove one request. A zero token hold cannot
+		// enforce a token ceiling. Only admit a bounded request tariff here.
+		for _, d := range budgetSet.Draws {
+			if d.Unit == quotaplex.DrawTokens {
+				return egresscallout.QuotaReservation{Code: "BAIC_TOKEN_BOUND_REQUIRED", Message: "use a managed token binding to enforce token budgets on Business AI Code"}, nil
+			}
+		}
+	}
 	return h.admitEgressQuotaDemand(ctx, tenantQuota, id, target, req, principal, actor, identity, qTarget, budgetSet)
 }
 
@@ -1306,21 +1328,22 @@ func (h *EgressCalloutHandler) resolveEgressQuotaBudgets(
 	}
 
 	facts := budgetFactsWithModel(principal, actor, identity, qTarget, apProject, target.Model)
-	surfaceID, earlyDeny, err := h.resolvedEgressSurfaceID(ctx, id.TenantID, state, apObj, target, req)
+	match, earlyDeny, err := h.resolvedEgressBudgetModel(ctx, id.TenantID, state, apObj, target, req)
 	if err != nil {
 		return quotaplex.Subject{}, nil, nil, quotaplex.Target{}, budgetDraws{}, nil, err
 	}
 	if earlyDeny != nil {
 		return quotaplex.Subject{}, nil, nil, quotaplex.Target{}, budgetDraws{}, earlyDeny, nil
 	}
-	facts.SurfaceID = surfaceID
+	facts.SurfaceID = match.surfaceRef
+	facts.CanonicalModel, facts.ModelProvider = match.canonicalModel, match.modelProvider
 	budgetSet, err := h.Connected.Quota.resolveBudgets(
 		ctx,
 		id.TenantID,
 		tenantQuota,
 		facts,
 		budgets.PlaneModels,
-		false,
+		tenantQuota.baic.Mode != "" && target.ControlOp && target.Provider == modelapi.ProviderBusinessAICode,
 	)
 	if err != nil {
 		var statusErr *execution.StatusError
@@ -1337,35 +1360,35 @@ func (h *EgressCalloutHandler) resolveEgressQuotaBudgets(
 	return principal, actor, identity, qTarget, budgetSet, nil, nil
 }
 
-func (h *EgressCalloutHandler) resolvedEgressSurfaceID(
+func (h *EgressCalloutHandler) resolvedEgressBudgetModel(
 	ctx context.Context,
 	tenant string,
 	state *egressExchangeState,
 	apObj *AccessPoint,
 	target egresscallout.ExtractedTarget,
 	req egresscallout.EvaluateRequest,
-) (string, *egresscallout.QuotaReservation, error) {
+) (egressModelMatch, *egresscallout.QuotaReservation, error) {
 	if state != nil && state.surfaceID != "" {
-		return state.surfaceID, nil, nil
+		return egressModelMatch{surfaceRef: state.surfaceID, canonicalModel: state.canonicalModel, modelProvider: state.modelProvider}, nil, nil
 	}
 	if apObj == nil || target.Model == "" || len(apObj.Models) == 0 {
-		return "", nil, nil
+		return egressModelMatch{}, nil, nil
 	}
 	match, denialCode, err := h.matchEgressAccessPointModel(ctx, tenant, *apObj, target, req)
 	if err != nil {
-		return "", nil, err
+		return egressModelMatch{}, nil, err
 	}
 	if denialCode == "SURFACE_AMBIGUOUS" {
-		return "", &egresscallout.QuotaReservation{
+		return egressModelMatch{}, &egresscallout.QuotaReservation{
 			Allowed: false,
 			Code:    "SURFACE_AMBIGUOUS",
 			Message: fmt.Sprintf("multiple surfaces on access point %q match model %q for destination %q", apObj.ID, target.Model, req.DestinationHost),
 		}, nil
 	}
 	if denialCode != "" {
-		return "", nil, nil
+		return egressModelMatch{}, nil, nil
 	}
-	return match.surfaceRef, nil, nil
+	return match, nil, nil
 }
 
 func (h *EgressCalloutHandler) admitEgressQuotaDemand(
@@ -1415,6 +1438,19 @@ func (h *EgressCalloutHandler) admitEgressQuotaDemand(
 		return h.egressQuotaDeniedResult(ctx, tenantQuota, id.TenantID, attemptID, dec, budgetSet, budgetIDs), nil
 	}
 
+	// Claim before the proxy can forward a protected request. Recovery may
+	// release expired, unclaimed admissions even while an upstream is running.
+	var fence uint64
+	if requiresPositiveCost(demand.Budgets) {
+		claim, err := tenantQuota.engine.ClaimDispatch(ctx, id.TenantID, attemptID)
+		if err != nil {
+			cleanup, cancel := quotaDurableContext(ctx)
+			defer cancel()
+			return egresscallout.QuotaReservation{}, errors.Join(err, tenantQuota.engine.Abort(cleanup, id.TenantID, attemptID))
+		}
+		fence = claim.Fence
+	}
+
 	var unknownHint bool
 	if info, gerr := tenantQuota.engine.GetAttempt(ctx, id.TenantID, attemptID); gerr == nil {
 		for _, limit := range info.Plan.Budgets {
@@ -1428,6 +1464,7 @@ func (h *EgressCalloutHandler) admitEgressQuotaDemand(
 	return egresscallout.QuotaReservation{
 		Allowed:            true,
 		QuotaAttemptID:     attemptID,
+		QuotaClaimFence:    fence,
 		QuotaReservationID: attemptID,
 		BudgetIDs:          budgetIDs,
 		UsageUnknownHint:   unknownHint,
@@ -1544,7 +1581,26 @@ func (h *EgressCalloutHandler) abortQuota(ctx context.Context, res egresscallout
 	if engine == nil {
 		return nil
 	}
-	return engine.Abort(ctx, res.TenantID, res.QuotaAttemptID)
+	if res.QuotaClaimFence == 0 {
+		return engine.Abort(ctx, res.TenantID, res.QuotaAttemptID)
+	}
+	// The reservation failed to persist before the proxy received an allow.
+	info, err := engine.GetAttempt(ctx, res.TenantID, res.QuotaAttemptID)
+	if err != nil {
+		return err
+	}
+	if info.Claim.Fence != res.QuotaClaimFence {
+		return fmt.Errorf("stale dispatch claim on unsent egress attempt")
+	}
+	zero := quotaplex.Vector{}
+	for meter := range info.Demand.Bounds {
+		zero[meter] = 0
+	}
+	_, err = engine.Settle(ctx, quotaplex.Settlement{
+		TenantID: res.TenantID, AttemptID: res.QuotaAttemptID, EventID: "egress-unsent:" + res.QuotaAttemptID,
+		Claim: info.Claim, Usage: zero, Unpriced: true,
+	})
+	return err
 }
 
 func (h *EgressCalloutHandler) settleQuota(ctx context.Context, res egresscallout.Reservation, req egresscallout.SettleRequest, usage *egresscallout.ObservedUsage, unknownExposure bool) error {
@@ -1558,6 +1614,9 @@ func (h *EgressCalloutHandler) settleQuota(ctx context.Context, res egresscallou
 	info, err := engine.GetAttempt(ctx, res.TenantID, res.QuotaAttemptID)
 	if err != nil {
 		return err
+	}
+	if requiresPositiveCost(info.Demand.Budgets) && (res.QuotaClaimFence == 0 || res.QuotaClaimFence != info.Claim.Fence) {
+		return fmt.Errorf("missing or stale protected egress dispatch claim")
 	}
 	switch info.Decision.State {
 	case "settled":
@@ -1576,14 +1635,24 @@ func (h *EgressCalloutHandler) settleQuota(ctx context.Context, res egresscallou
 		return fmt.Errorf("cannot settle quota attempt in state %q", info.Decision.State)
 	}
 
+	// Never let a missing response zero a protected money draw. The
+	// dispatch claim and hold survive disconnects and policy changes.
+	protected := requiresPositiveCost(info.Demand.Budgets)
+	if protected && (unknownExposure || res.UsageUnknownHint || len(info.Plan.Prices) == 0) {
+		return engine.MarkUnknown(ctx, info.Claim, "Business AI Code egress usage is unconfirmed")
+	}
 	actual := quotaplex.Vector{}
 	for meter, boundVal := range info.Demand.Bounds {
 		actual[meter] = boundVal
 	}
-	if !unknownExposure {
+	if !unknownExposure && !protected {
 		applyObservedUsageToQuotaVector(actual, info.Plan.Meters, usage)
 	}
 	unpriced := res.UsageUnknownHint || unknownExposure || len(info.Plan.Prices) == 0
+	if protected && execution.RejectedBeforeProcessing(req.HTTPStatus) && !req.Aborted && (usage == nil || !usage.Known()) {
+		// A definitive refusal still counts as a request. It consumed no inference.
+		unpriced = true
+	}
 	_, err = engine.Settle(ctx, quotaplex.Settlement{
 		TenantID:  res.TenantID,
 		AttemptID: res.QuotaAttemptID,
@@ -1694,9 +1763,6 @@ func (h *EgressCalloutHandler) recordLedger(ctx context.Context, res egresscallo
 
 	hookSummary := egressHookSummary(ctx)
 	billingTier := h.deriveEgressBillingTier(ctx, res)
-	if res.BillingTier == usageledger.BillingTierUnknown {
-		billingTier = usageledger.BillingTierUnknown
-	}
 	actorOrigin := deriveEgressActorOrigin(ctx, res)
 
 	rec := usageledger.Record{
@@ -1828,6 +1894,12 @@ func (h *EgressCalloutHandler) applyEgressLedgerPricing(ctx context.Context, res
 }
 
 func (h *EgressCalloutHandler) deriveEgressBillingTier(ctx context.Context, res egresscallout.Reservation) string {
+	if res.BillingTier != "" {
+		return res.BillingTier
+	}
+	if res.Target.Provider == modelapi.ProviderBusinessAICode || res.Target.WireFormat == egresscallout.WireBusinessAICode {
+		return usageledger.BillingTierUnknown
+	}
 	if res.SurfaceID != "" {
 		if surf, exists, err := h.loadEgressSurfaceSpec(ctx, res.TenantID, res.SurfaceID); err == nil && exists {
 			switch classifySurfaceTierCategory(surf) {
@@ -1841,7 +1913,7 @@ func (h *EgressCalloutHandler) deriveEgressBillingTier(ctx context.Context, res 
 		}
 	}
 	switch res.Target.WireFormat {
-	case egresscallout.WireBusinessAICode, egresscallout.WireCloudCodePA, egresscallout.WireAntigravityWeb:
+	case egresscallout.WireCloudCodePA, egresscallout.WireAntigravityWeb:
 		return usageledger.BillingTierIncludedPool
 	case egresscallout.WireAnthropic, egresscallout.WireOpenAI:
 		return usageledger.BillingTier3PPAYG

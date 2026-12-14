@@ -23,6 +23,7 @@ type QuotaHostConfig struct {
 }
 
 type QuotaTenantConfig struct {
+	BusinessAICode *BAICSpendPolicy `json:"business_ai_code,omitempty"`
 	Policy         quotaplex.Policy `json:"policy"`
 	ExpectedDigest string           `json:"expected_digest,omitempty"`
 	Activate       bool             `json:"activate,omitempty"`
@@ -127,6 +128,7 @@ type TrustedBoundsAuthority interface {
 }
 
 type quotaTenant struct {
+	baic   BAICSpendPolicy
 	engine *quotaplex.Engine
 	policy *quotaplex.CompiledPolicy
 }
@@ -155,19 +157,21 @@ type QuotaHost struct {
 // QuotaInvocation is constructed by a trusted model/tool adapter. BeforeDispatch
 // must recheck the saved configuration and current execution grants.
 type QuotaInvocation struct {
-	Context       contracts.RequestContext
-	Plane         string
-	ResourceID    string
-	OperationID   string
-	Model         string
-	Target        quotaplex.Target
-	Body          []byte
-	Method        string
-	Path          string
-	RawQuery      string
-	Headers       http.Header
-	Configuration any
-	Reauthorize   func(context.Context) error
+	// BAICBillingTier is resolved from the saved model surface, never the native request.
+	BAICBillingTier string
+	Context         contracts.RequestContext
+	Plane           string
+	ResourceID      string
+	OperationID     string
+	Model           string
+	Target          quotaplex.Target
+	Body            []byte
+	Method          string
+	Path            string
+	RawQuery        string
+	Headers         http.Header
+	Configuration   any
+	Reauthorize     func(context.Context) error
 	// SessionAllowance is the per-meter Live allowance window from the
 	// saved surface configuration (websocket.token_allowance); 0 when the
 	// surface does not meter sessions by token.

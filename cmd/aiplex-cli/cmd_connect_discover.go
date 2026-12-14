@@ -228,6 +228,7 @@ func reportConnectPlan(cmd *cobra.Command, api *aiplex.Client, ap, client string
 			return err
 		}
 		report["managed_request"] = request
+		report["process_identity"] = "unverified"
 	}
 	out := cmd.OutOrStdout()
 	if machineOutput() {
