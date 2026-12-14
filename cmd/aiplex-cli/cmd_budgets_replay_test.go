@@ -97,10 +97,17 @@ func TestBudgetsReplayCommandUsesSnapshot(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	writeJSON(budgetFile, []budgets.Budget{replayBudgetFixture("requests", "1")})
+	budget := replayBudgetFixture("spend", "0.15")
+	budget.Limit.Unit, budget.Limit.Currency, budget.MeteringBasis = budgets.UnitCost, "USD", budgets.MeteringBasisGross
+	writeJSON(budgetFile, []budgets.Budget{budget})
+	records := []usageledger.Record{replayRecordFixture("r1", start), replayRecordFixture("r2", start.Add(time.Minute))}
+	for i := range records {
+		records[i].Cost = usageledger.Cost{Basis: usageledger.BasisSettled, Currency: "USD", Amount: "10", Scale: 2}
+		records[i].GrossCostUSD = "0.10"
+	}
 	for _, truncated := range []bool{false, true} {
 		writeJSON(ledgerFile, budgetReplayLedger{
-			Records:   []usageledger.Record{replayRecordFixture("r1", start), replayRecordFixture("r2", start)},
+			Records:   records,
 			Truncated: &truncated,
 		})
 		out := &bytes.Buffer{}

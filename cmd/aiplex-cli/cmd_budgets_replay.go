@@ -122,7 +122,12 @@ func decodeBudgetReplayFile(path string, dst any) (err error) {
 		}
 	}()
 	dec := json.NewDecoder(f)
-	dec.DisallowUnknownFields()
+	// Ledger exports include derived display fields (amount_decimal and
+	// gross_amount_decimal). Decode them like the SDK. Keep policy input strict
+	// so a misspelled limit or selector cannot change the simulation.
+	if _, snapshot := dst.(*budgetReplayLedger); !snapshot {
+		dec.DisallowUnknownFields()
+	}
 	if err := dec.Decode(dst); err != nil {
 		return fmt.Errorf("decode %s: %w", path, err)
 	}
