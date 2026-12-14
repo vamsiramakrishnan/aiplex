@@ -174,6 +174,11 @@ func (a *routeAttempt) instrument(r *http.Request, opts *modelapi.Options, usage
 	opts.Authorize = func(ctx context.Context, request contracts.RequestContext, s modelapi.Surface, op modelapi.Operation, m modelapi.Metadata) error {
 		a.set(func(a *routeAttempt) { a.operation = op })
 		err := authorize(ctx, request, s, op, m)
+		var status *execution.StatusError
+		if errors.As(err, &status) && (status.Code == processDenialCode || status.Code == processUnavailableCode) {
+			a.noteError(err)
+			return err
+		}
 		if err != nil && !isServerStatusError(err) {
 			a.set(func(a *routeAttempt) { a.notGranted = true })
 		}
@@ -276,6 +281,10 @@ func (a *routeAttempt) canRetry(outcome string) bool {
 func (a *routeAttempt) continuable() bool {
 	x := a.route
 	a.mu.Lock()
+	if a.errorCode == processDenialCode || a.errorCode == processUnavailableCode {
+		a.mu.Unlock()
+		return false
+	}
 	outcome := a.outcome
 	if a.operation.Stateful || a.operation.Transport == modelapi.WebSocket {
 		// The operation table marks it stateful (stored responses, batches,
@@ -619,6 +628,20 @@ func (h *ConnectedHandler) serveRoutedModel(w http.ResponseWriter, r *http.Reque
 	defer span.End()
 	x.span = span
 	r = r.WithContext(withAlertSink(ctx, h.alertSink()))
+	if h.BAICProcess != nil {
+		hasBAIC, err := x.hasBAIC(r.Context())
+		var status *execution.StatusError
+		if err != nil {
+			status = &execution.StatusError{Status: http.StatusServiceUnavailable, Code: processUnavailableCode, Message: "cannot verify route backends for process admission"}
+		} else if hasBAIC {
+			status = h.admitManagedProcess(r, tenant)
+		}
+		if status != nil {
+			fail(w, r, status.Status, status.Code, status.Message)
+			h.routeLedgerWithoutAttempt(w, r, x, status.Status)
+			return
+		}
+	}
 	breakers := h.routeBreakers()
 	order := x.prepareBackendOrder(ctx)
 	if !h.checkRoutedWireSupported(w, r, x, fail) {

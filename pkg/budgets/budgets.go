@@ -60,9 +60,11 @@ const (
 
 // Partition modes.
 const (
-	PartitionShared       = "shared"
-	PartitionPerPrincipal = "per_principal"
-	PartitionPerActor     = "per_actor"
+	PartitionShared              = "shared"
+	PartitionPerPrincipal        = "per_principal"
+	PartitionPerActor            = "per_actor"
+	PartitionPerPrincipalModel   = quotaplex.PartitionPerPrincipalModel
+	PartitionPerPrincipalProject = quotaplex.PartitionPerPrincipalProject
 )
 
 // Counter scopes for partitioned budgets in an override_group.
@@ -106,8 +108,8 @@ type Budget struct {
 	Window      Window       `json:"window,omitempty"`
 	Windows     []WindowSpec `json:"windows,omitempty"`
 	Members     Members      `json:"members,omitempty"`
-	// Partition controls counter isolation: shared (default), per_principal,
-	// or per_actor. Partitioned budgets cannot be parents of child budgets.
+	// Partition controls counter isolation. Partitioned budgets cannot be
+	// parents of child budgets.
 	Partition string `json:"partition,omitempty"`
 	// OverrideGroup and Precedence allow a matched partitioned budget with a
 	// higher precedence to supersede lower-precedence defaults in the same
@@ -324,10 +326,14 @@ func (b Budget) EffectivePartition() string {
 	return b.Partition
 }
 
-// IsPartitioned reports whether the budget partitions counters per principal or actor.
+// IsPartitioned reports whether the budget uses partition-specific counters.
 func (b Budget) IsPartitioned() bool {
-	p := b.EffectivePartition()
-	return p == PartitionPerPrincipal || p == PartitionPerActor
+	return b.Partition == PartitionPerPrincipal || b.Partition == PartitionPerActor || b.IsCompoundPartition()
+}
+
+// IsCompoundPartition reports whether the counter also depends on the route.
+func (b Budget) IsCompoundPartition() bool {
+	return b.Partition == PartitionPerPrincipalModel || b.Partition == PartitionPerPrincipalProject
 }
 
 // EffectiveCounterScope returns the normalized counter scope ("budget" or "override_group").
@@ -399,16 +405,20 @@ func validateBudgetWindows(b Budget) error {
 
 func validateBudgetPartitioning(b Budget) error {
 	switch b.Partition {
-	case "", PartitionShared, PartitionPerPrincipal, PartitionPerActor:
+	case "", PartitionShared, PartitionPerPrincipal, PartitionPerActor, PartitionPerPrincipalProject:
+	case PartitionPerPrincipalModel:
+		if b.IncludeToolCalls || b.IncludeAgentCalls || b.IncludeSkillCalls {
+			return fieldErr("partition", "per_principal_model applies only to model calls")
+		}
 	default:
-		return fieldErr("partition", "partition must be shared, per_principal or per_actor")
+		return fieldErr("partition", "partition must be shared, per_principal, per_actor, per_principal_model or per_principal_project")
 	}
 	if !b.IsPartitioned() {
 		if b.OverrideGroup != "" {
-			return fieldErr("override_group", "override_group requires partition per_principal or per_actor")
+			return fieldErr("override_group", "override_group requires a partitioned budget")
 		}
 		if b.Precedence != 0 {
-			return fieldErr("precedence", "precedence requires partition per_principal or per_actor")
+			return fieldErr("precedence", "precedence requires a partitioned budget")
 		}
 	} else {
 		if b.OverrideGroup != "" && !idPattern.MatchString(b.OverrideGroup) {
@@ -423,7 +433,7 @@ func validateBudgetPartitioning(b Budget) error {
 		return nil
 	case CounterScopeOverrideGroup:
 		if !b.IsPartitioned() || b.OverrideGroup == "" {
-			return fieldErr("counter_scope", "counter_scope %q requires partition per_principal or per_actor and a non-empty override_group", CounterScopeOverrideGroup)
+			return fieldErr("counter_scope", "counter_scope %q requires a partitioned budget and a non-empty override_group", CounterScopeOverrideGroup)
 		}
 		return nil
 	default:
@@ -943,7 +953,7 @@ func (b Budget) windowDraw(ws WindowSpec, idx int, scale uint8, scopeKey string,
 	case "", CounterScopeBudget:
 	case CounterScopeOverrideGroup:
 		if !b.IsPartitioned() || b.OverrideGroup == "" {
-			return quotaplex.BudgetDraw{}, fieldErr("counter_scope", "counter_scope %q requires partition per_principal or per_actor and a non-empty override_group", CounterScopeOverrideGroup)
+			return quotaplex.BudgetDraw{}, fieldErr("counter_scope", "counter_scope %q requires a partitioned budget and a non-empty override_group", CounterScopeOverrideGroup)
 		}
 	default:
 		return quotaplex.BudgetDraw{}, fieldErr("counter_scope", "counter_scope must be budget or override_group")
@@ -1008,6 +1018,11 @@ func (b Budget) Draws(scale uint8, scopeKey string) ([]quotaplex.BudgetDraw, err
 	if b.IsPartitioned() {
 		if !text(scopeKey, 1024) {
 			return nil, fieldErr("partition", "partitioned budget %q requires a non-empty scopeKey", b.ID)
+		}
+		if b.IsCompoundPartition() {
+			if _, err := quotaplex.ParseCompoundBudgetScopeKey(b.Partition, scopeKey); err != nil {
+				return nil, fieldErr("partition", "%v", err)
+			}
 		}
 	} else {
 		scopeKey = ""
@@ -1230,16 +1245,18 @@ func (t *Tree) Ancestors(id string) []Budget {
 // Facts are the verified or trusted properties of one request. None of them
 // comes from a header, query or body the caller controls.
 type Facts struct {
-	Groups        []quotaplex.GroupRef // verified principal token groups; unknown membership never reaches here
-	ActorGroups   []quotaplex.GroupRef // verified actor token groups
-	PrincipalID   string
-	AgentIDs      []string
-	ClientID      string
-	AccessPointID string
-	Project       string // the access point's configured project label
-	Provider      string
-	SurfaceID     string // verified model-surface id
-	Model         string
+	Groups         []quotaplex.GroupRef // verified principal token groups; unknown membership never reaches here
+	ActorGroups    []quotaplex.GroupRef // verified actor token groups
+	PrincipalID    string
+	AgentIDs       []string
+	ClientID       string
+	AccessPointID  string
+	Project        string // the access point's configured project label
+	Provider       string
+	SurfaceID      string // verified model-surface id
+	Model          string
+	CanonicalModel string // server-resolved model on a verified surface
+	ModelProvider  string // provider of the server-resolved model
 }
 
 // Match is one budget a request draws from and why.
@@ -1321,11 +1338,20 @@ func (b Budget) Reasons(f Facts) []string {
 	if len(out) == 0 {
 		return nil
 	}
+	model, provider := f.Model, f.Provider
+	canonical := b.Partition == PartitionPerPrincipalModel
+	if canonical {
+		model, provider = f.CanonicalModel, f.ModelProvider
+	}
 	if len(b.Members.Providers) > 0 {
-		if !hasString(b.Members.Providers, f.Provider) {
+		switch {
+		case canonical && provider == "":
+			out = append(out, "provider_unresolved")
+		case !hasString(b.Members.Providers, provider):
 			return nil
+		default:
+			out = append(out, "provider:"+provider)
 		}
-		out = append(out, "provider:"+f.Provider)
 	}
 	if len(b.Members.Surfaces) > 0 {
 		if !hasString(b.Members.Surfaces, f.SurfaceID) {
@@ -1334,7 +1360,12 @@ func (b Budget) Reasons(f Facts) []string {
 		out = append(out, "surface:"+f.SurfaceID)
 	}
 	if len(b.Members.Models) > 0 || len(b.Members.ModelPrefixes) > 0 {
-		reason, ok := b.matchModelReason(f.Model)
+		if canonical && model == "" {
+			// A missing canonical value cannot rule out the cap. Admission
+			// will require the missing dimension before reserving a draw.
+			return append(out, "model_unresolved")
+		}
+		reason, ok := b.matchModelReason(model)
 		if !ok {
 			return nil
 		}
@@ -1670,6 +1701,9 @@ func (t *Tree) ResolveStrictForPlane(facts Facts, plane string, deployment bool)
 // set, agent calls (a2aplex) when IncludeAgentCalls is set, and skill calls
 // (skillsplex) when IncludeSkillCalls is set.
 func (b Budget) Applies(plane string) bool {
+	if b.Partition == PartitionPerPrincipalModel {
+		return plane == PlaneModels
+	}
 	unit := b.EffectiveUnit()
 	switch {
 	case unit == UnitRequests:
@@ -1691,7 +1725,7 @@ func (b Budget) Applies(plane string) bool {
 // request budgets (which count every plane) count them: include_tool_calls
 // is about tool calls and never charges, or refuses, a deployment.
 func (b Budget) AppliesToDeploymentAction() bool {
-	return b.EffectiveUnit() == UnitRequests
+	return b.Partition != PartitionPerPrincipalModel && b.EffectiveUnit() == UnitRequests
 }
 
 // Planes a budget may count beyond requests.
@@ -1709,6 +1743,8 @@ func (b Budget) NotApplied(plane string) string {
 	switch {
 	case b.Applies(plane):
 		return ""
+	case b.Partition == PartitionPerPrincipalModel:
+		return "per_principal_model budgets count model calls only"
 	case plane == PlaneTools && unit == UnitCost:
 		return "this cost budget counts model traffic only; set include_tool_calls to count tool calls"
 	case plane == PlaneAgents && (unit == UnitCost || unit == UnitTokens):

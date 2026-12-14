@@ -445,14 +445,10 @@ func (h *MeHandler) buildMeBudgetItem(ctx context.Context, tenant string, b budg
 	// Counters unavailable: keep spent/held/remaining nil (NEVER 0!), and try to
 	// report current window boundaries if deterministically resolvable.
 	if len(ew) > 0 {
-		if scale, serr := budgetDrawScale(b, nil); serr == nil {
-			if draws, err := b.Draws(scale, scopeKey); err == nil && len(draws) > 0 {
-				if win, werr := draws[0].Period.Resolve(now); werr == nil {
-					ws, we := win.Start.UTC(), win.End.UTC()
-					item.WindowStart = &ws
-					item.WindowEnd = &we
-				}
-			}
+		if win, err := budgets.ResolveWindow(ew[0].Window, now); err == nil {
+			ws, we := win.Start.UTC(), win.End.UTC()
+			item.WindowStart = &ws
+			item.WindowEnd = &we
 		}
 	}
 	return item

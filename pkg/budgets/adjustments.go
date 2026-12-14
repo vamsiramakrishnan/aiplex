@@ -116,6 +116,11 @@ func validAdjustmentScopeKey(scopeKey string) bool {
 	case strings.HasPrefix(scopeKey, "actor:"):
 		return len(scopeKey) > len("actor:")
 	default:
+		for _, partition := range []string{PartitionPerPrincipalModel, PartitionPerPrincipalProject} {
+			if _, err := quotaplex.ParseCompoundBudgetScopeKey(partition, scopeKey); err == nil {
+				return true
+			}
+		}
 		return false
 	}
 }
@@ -135,7 +140,7 @@ func (a Adjustment) Validate() error {
 		return fieldErr("target_id", "target_id must match [A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 	}
 	if !validAdjustmentScopeKey(a.ScopeKey) {
-		return fieldErr("scope_key", "scope_key must be bounded printable text with prefix principal: or actor:")
+		return fieldErr("scope_key", "scope_key must be a canonical partition key")
 	}
 	wantID := AdjustmentResourceID(a.TargetKind, a.TargetID, a.ScopeKey)
 	if a.ID != wantID || len(a.ID) > 512 {
@@ -298,6 +303,10 @@ func validateAdjustmentTargetMatch(adj *Adjustment, b Budget) error {
 	case PartitionPerActor:
 		if !strings.HasPrefix(adj.ScopeKey, "actor:") {
 			return fmt.Errorf("adjustment %q scope_key %q does not match per_actor budget %q", adj.ID, adj.ScopeKey, b.ID)
+		}
+	case PartitionPerPrincipalModel, PartitionPerPrincipalProject:
+		if _, err := quotaplex.ParseCompoundBudgetScopeKey(b.Partition, adj.ScopeKey); err != nil {
+			return fmt.Errorf("adjustment %q scope_key does not match budget %q: %w", adj.ID, b.ID, err)
 		}
 	}
 	return nil

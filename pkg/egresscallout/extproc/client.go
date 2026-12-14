@@ -136,11 +136,13 @@ func (c *HTTPClient) Settle(ctx context.Context, caller CallerIdentity, req egre
 }
 
 func (c *HTTPClient) doJSON(ctx context.Context, caller CallerIdentity, endpoint string, payload any, out any) (http.Header, error) {
-	body, err := json.Marshal(payload)
-	if err != nil {
+	var body bytes.Buffer
+	enc := json.NewEncoder(&body)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(payload); err != nil {
 		return nil, fmt.Errorf("encode egress request: %w", err)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+endpoint, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+endpoint, &body)
 	if err != nil {
 		return nil, fmt.Errorf("build egress request: %w", err)
 	}
@@ -154,6 +156,14 @@ func (c *HTTPClient) doJSON(ctx context.Context, caller CallerIdentity, endpoint
 	}
 	if caller.Traceparent != "" {
 		req.Header.Set("Traceparent", caller.Traceparent)
+	}
+	if endpoint == evaluatePath {
+		if assertion := sanitizeHeaderValue(caller.ProcessAssertion, egresscallout.MaxProcessAssertionBytes); assertion != "" {
+			req.Header.Set(egresscallout.ProcessAssertionHeader, assertion)
+			if caller.ProcessQueryDigest != "" {
+				req.Header.Set(egresscallout.ProcessQueryDigestHeader, caller.ProcessQueryDigest)
+			}
+		}
 	}
 
 	resp, err := c.httpClient.Do(req)

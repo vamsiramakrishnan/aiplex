@@ -470,3 +470,12 @@ func isBoundedNoControlNoSpace(s string) bool {
 	}
 	return true
 }
+
+// ProcessAssertionHeader carries separately signed managed-process evidence.
+const ProcessAssertionHeader = "X-Aiplex-Process-Assertion"
+
+// ProcessQueryDigestHeader carries the egress destination query's SHA-256
+// without exposing its contents to the evaluation API.
+const ProcessQueryDigestHeader = "X-Aiplex-Destination-Query-Sha256"
+
+const MaxProcessAssertionBytes = 4096

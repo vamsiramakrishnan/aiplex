@@ -657,6 +657,7 @@ func (h *ConnectedHandler) AccessPointModel(protocol string) http.HandlerFunc {
 		}
 		defer release()
 		r = r.WithContext(ctx)
+		r = h.captureManagedProcess(r)
 		local, ok := accessPointLocalPath(r)
 		if !ok {
 			fail(w, r, http.StatusBadRequest, "INVALID_PATH", "invalid request path")

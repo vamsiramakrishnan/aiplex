@@ -101,6 +101,13 @@ bound. Tariffs need deployment qualification. The in-process wrappers are local
 orchestration, and each records its own request accounting. A root with a ceiling
 requires QuotaPlex. A new root invocation receives a fresh subtree allowance.
 
+A developer's existing model budget also counts eligible model calls made by
+their delegated children, even when someone else published the agent. Direct
+calls and descendant calls share that developer allowance across root
+invocations. Either the existing budget or the subtree ceiling can stop the
+next child before model dispatch. Request budgets also count eligible local agent
+invocations. Reproduce this with the [delegated spend example](../examples/budgets/README.md#share-one-developer-budget-with-delegated-agents).
+
 The success response contains `children` with immutable agent pins and child
 request IDs, followed in the output text by each child's answer in order. The
 root and its managed descendants share a server-issued `delegation_run_id`.
@@ -111,8 +118,10 @@ an allowance.
 
 The first failed child stops later siblings. Completed siblings keep their effects.
 The error gives the root request ID and `details.completed_children` for verified
-immediate successes. A failed child's provider may already have executed. Read
-the root receipt with `aiplex quota attempt <attempt-id>` when present, and use
+immediate successes. If a managed model exhausts an existing budget, the error
+preserves the budget explanation QuotaPlex authorizes for the caller. A failed
+child's provider may already have executed. Read the root receipt with
+`aiplex quota attempt <attempt-id>` when present, and use
 `aiplex usage records --parent-request-id <id>` to follow recorded children. A
 missing row leaves the outcome unknown. The runtime never replays earlier siblings
 to recover a partial run. A fresh invocation can repeat their work. There is no

@@ -82,6 +82,10 @@ The first command discovers clients and visible access points. The preview shows
 
 Use `aiplex connect --undo --client codex` to restore the previous settings. [Connect Claude Code, Codex, Gemini CLI, Antigravity or Branchyard][docs-connect].
 
+### Decide what happens when Antigravity runs out of credits
+
+[Stop generation or cap paid usage](docs/business-ai-code-spend.md). Keep native Google sign-in behind an enforced proxy, or give a managed route a separate budget for Vertex. [Restrict access to approved builds](docs/business-ai-code-process-verification.md) with a trusted endpoint broker.
+
 ### Use Branchyard in a repository
 
 With [Branchyard](https://github.com/vamsiramakrishnan/branchyard) installed and the local stack running, preview the project settings from your repository. This sends no model request.

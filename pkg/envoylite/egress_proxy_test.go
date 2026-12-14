@@ -482,6 +482,7 @@ func assertProcessorContract(t *testing.T, p *extprocv3.ExternalProcessor, wantT
 		"traceparent",
 		"anthropic-version",
 		"x-goog-api-client",
+		"x-aiplex-process-assertion",
 		"x-envoy-upstream-service-time",
 	}
 	if identityHeader != "" {

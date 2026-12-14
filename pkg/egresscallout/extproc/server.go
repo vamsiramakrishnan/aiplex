@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -92,6 +94,7 @@ type streamState struct {
 	path                   string
 	method                 string
 	wireFormat             string
+	stripProcessAssertion  bool
 	reqBody                []byte
 	reqStart               time.Time
 	evaluated              bool
@@ -141,10 +144,22 @@ func (st *streamState) handleRequestHeaders(ctx context.Context, meta *corev3.Me
 		return nil, false, status.Error(codes.FailedPrecondition, "duplicate request headers after evaluation")
 	}
 	headers := rh.GetHeaders().GetHeaders()
+	var assertions int
+	var assertion string
+	for _, hdr := range headers {
+		if strings.EqualFold(hdr.GetKey(), egresscallout.ProcessAssertionHeader) {
+			assertions++
+			assertion = sanitizeHeaderValue(headerValueString(hdr), egresscallout.MaxProcessAssertionBytes)
+		}
+	}
+	st.stripProcessAssertion = assertions != 0
 	rawHost, rawPath, method := extractRequestMeta(headers)
 	normHost, hostErr := NormalizeHost(rawHost)
 	if hostErr == nil && st.cfg.isExemptAuthHost(normHost) {
 		st.exempt = true
+		if st.stripProcessAssertion {
+			return emptyRequestHeadersResponse(st.requestStripResponse("")), false, nil
+		}
 		return emptyRequestHeadersResponse(nil), false, nil
 	}
 
@@ -166,6 +181,9 @@ func (st *streamState) handleRequestHeaders(ctx context.Context, meta *corev3.Me
 	}
 
 	st.caller = caller
+	if assertions == 1 {
+		st.caller.ProcessAssertion = assertion
+	}
 	st.host = normHost
 	st.path = rawPath
 	st.method = method
@@ -183,19 +201,22 @@ func (st *streamState) handleRequestHeaders(ctx context.Context, meta *corev3.Me
 		st.pendingAllowSent = true
 		return emptyRequestHeadersResponse(common), false, nil
 	}
-	return emptyRequestHeadersResponse(st.identityStripCommonResponse()), false, nil
+	return emptyRequestHeadersResponse(st.requestStripResponse(st.cfg.IdentityHeader)), false, nil
 }
 
-func (st *streamState) identityStripCommonResponse() *extprocv3.CommonResponse {
-	if st.cfg.IdentityHeader == "" {
-		return &extprocv3.CommonResponse{Status: extprocv3.CommonResponse_CONTINUE}
+func (st *streamState) requestStripResponse(identityHeader string) *extprocv3.CommonResponse {
+	var headers []string
+	if identityHeader != "" {
+		headers = append(headers, identityHeader)
 	}
-	return &extprocv3.CommonResponse{
-		Status: extprocv3.CommonResponse_CONTINUE,
-		HeaderMutation: &extprocv3.HeaderMutation{
-			RemoveHeaders: []string{st.cfg.IdentityHeader},
-		},
+	if st.stripProcessAssertion {
+		headers = append(headers, strings.ToLower(egresscallout.ProcessAssertionHeader))
 	}
+	response := &extprocv3.CommonResponse{Status: extprocv3.CommonResponse_CONTINUE}
+	if len(headers) != 0 {
+		response.HeaderMutation = &extprocv3.HeaderMutation{RemoveHeaders: headers}
+	}
+	return response
 }
 
 func (st *streamState) handleRequestBody(ctx context.Context, rb *extprocv3.HttpBody) (*extprocv3.ProcessingResponse, bool, error) {
@@ -235,7 +256,11 @@ func (st *streamState) evaluateAndDecide(ctx context.Context) (*extprocv3.Common
 		body = json.RawMessage(trimmed)
 	}
 
-	destPath, _, _ := strings.Cut(st.path, "?")
+	destPath, query, hasQuery := strings.Cut(st.path, "?")
+	if st.caller.ProcessAssertion != "" && hasQuery {
+		digest := sha256.Sum256([]byte(query))
+		st.caller.ProcessQueryDigest = hex.EncodeToString(digest[:])
+	}
 	evalReq := egresscallout.EvaluateRequest{
 		ProxyID:         st.cfg.ProxyID,
 		DestinationHost: st.host,
@@ -248,7 +273,10 @@ func (st *streamState) evaluateAndDecide(ctx context.Context) (*extprocv3.Common
 	evalCtx, cancel := context.WithTimeout(ctx, st.cfg.EvaluateTimeout)
 	defer cancel()
 
-	resp, err := st.client.Evaluate(evalCtx, st.caller, evalReq)
+	caller := st.caller
+	st.caller.ProcessAssertion = ""
+	st.caller.ProcessQueryDigest = ""
+	resp, err := st.client.Evaluate(evalCtx, caller, evalReq)
 	if err != nil || resp.Decision != egresscallout.DecisionAllow {
 		return nil, st.buildEvaluateDenyResponse(resp, err)
 	}
@@ -257,7 +285,7 @@ func (st *streamState) evaluateAndDecide(ctx context.Context) (*extprocv3.Common
 	}
 	st.reservationID = resp.ReservationID
 
-	common := st.identityStripCommonResponse()
+	common := st.requestStripResponse(st.cfg.IdentityHeader)
 	if st.cfg.AllowRequestTransform && len(bytes.TrimSpace(resp.TransformedBody)) > 0 {
 		common.BodyMutation = &extprocv3.BodyMutation{
 			Mutation: &extprocv3.BodyMutation_Body{

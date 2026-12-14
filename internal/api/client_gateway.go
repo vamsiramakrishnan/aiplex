@@ -81,6 +81,9 @@ func (h *ConnectedHandler) ClientGateway(w http.ResponseWriter, r *http.Request)
 		resourceError(w, r, e)
 		return
 	}
+	if connection.Surface.IsBusinessAICode() && accessPointCallFrom(r.Context()) == nil {
+		r = h.captureManagedProcess(r)
+	}
 	local := strings.TrimPrefix(r.URL.Path, "/api/v1/llm/gateway/"+id)
 	limit := effectiveSurfaceMaxBody(connection.Surface, h.maxModelBodyBytes())
 	path, body, e := clientNativePathWithLimit(connection.Surface, r, local, limit)

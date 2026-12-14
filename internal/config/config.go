@@ -122,7 +122,8 @@ type Config struct {
 	IAPAccessLevels []string `env:"AIPLEX_IAP_ACCESS_LEVELS,default="`
 	// RequireAccessPoint disables direct model, tool and agent execution. The
 	// access-point gate must establish an internal, caller-bound admission.
-	RequireAccessPoint bool `env:"AIPLEX_REQUIRE_ACCESS_POINT,default=false"`
+	RequireAccessPoint      bool   `env:"AIPLEX_REQUIRE_ACCESS_POINT,default=false"`
+	BAICProcessVerifierFile string `env:"AIPLEX_BAIC_PROCESS_VERIFIER_FILE,default="`
 	// RequireRegisteredTenant requires an active directory entry even for the
 	// deployment home tenant. Registered suspensions are always enforced.
 	RequireRegisteredTenant bool `env:"AIPLEX_REQUIRE_REGISTERED_TENANT,default=false"`

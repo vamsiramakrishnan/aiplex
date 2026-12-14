@@ -160,6 +160,13 @@ func connectedHandlers(deps connectedDeps) (*api.ConnectedHandler, *api.ClientHa
 	if e := validatePublicOrigin(cfg.PublicURL, cfg.DevelopmentMode); e != nil {
 		return nil, nil, e
 	}
+	baicProcess, e := api.LoadBAICProcessVerifier(cfg.BAICProcessVerifierFile, cfg.JWTIssuer)
+	if e != nil {
+		return nil, nil, e
+	}
+	if baicProcess != nil && cfg.DevelopmentMode {
+		return nil, nil, fmt.Errorf("BAIC process verification requires production authentication")
+	}
 	providerConfig, e := loadConnectedConfig(cfg.ConnectionsFile, cfg.DevelopmentMode)
 	if e != nil {
 		return nil, nil, e
@@ -206,6 +213,7 @@ func connectedHandlers(deps connectedDeps) (*api.ConnectedHandler, *api.ClientHa
 		Development:         cfg.DevelopmentMode,
 		PublicURL:           cfg.PublicURL,
 		RequireAccessPoint:  cfg.RequireAccessPoint,
+		BAICProcess:         baicProcess,
 		MaxControlBodyBytes: cfg.EffectiveMaxControlBodyBytes(),
 		MaxModelBodyBytes:   cfg.EffectiveMaxModelBodyBytes(),
 		MaxAgentBodyBytes:   cfg.EffectiveMaxAgentBodyBytes(),

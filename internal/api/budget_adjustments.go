@@ -491,7 +491,7 @@ func (c *budgetAdjustmentsController) loadTarget(ctx context.Context, tenant, ta
 			return out, fmt.Errorf("saved budget %q: %w: %v", rec.ID, errBudgetInvalid, err)
 		}
 		if !b.IsPartitioned() {
-			return out, withField("partition", fmt.Errorf("budget %q is not partitioned; adjustments require per_principal or per_actor", b.ID))
+			return out, withField("partition", fmt.Errorf("budget %q must be partitioned to accept adjustments", b.ID))
 		}
 		scale, err := adjustmentTargetScale(b, meters)
 		if err != nil {

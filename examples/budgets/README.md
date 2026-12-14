@@ -30,7 +30,26 @@ The script creates a USD 0.003 daily budget for the local developer with `--incl
 | Call `local-tools__echo` | USD 0.002 | USD 0.000 |
 | Call echo again | Refused before dispatch | USD 0.000 |
 
-The final commands show the settled budget status and its usage summary. These local prices are per request and per call. Token-based budgets require operator-attested bounds. `make examples-test` runs both examples against the mock tariff.
+The final commands show the settled budget status and its usage summary. These local prices are per request and per call. Token-based budgets require operator-attested bounds.
+
+## Share one developer budget with delegated agents
+
+Run this from a second terminal while `aiplex dev --quota-tariff` is running.
+
+```bash
+bash examples/budgets/delegated-spend.sh
+```
+
+The script publishes a private parent and two digest-pinned children. A direct
+model call spends USD 0.001 from the developer's USD 0.002 budget. The first
+child spends the remaining USD 0.001. The developer budget refuses the second
+child before model dispatch. The root's ceiling still has USD 0.001 left.
+The partial receipt includes the completed child and the root request ID. The
+ledger shows both dispatched model calls on the developer budget.
+
+The script deletes the budget when it exits and leaves the three private
+agents available for inspection in the local stack.
+`make examples-test` exercises all three scripts against the mock tariff.
 
 ## Configure a real price policy
 

@@ -124,7 +124,14 @@ func NewQuotaHost(ctx context.Context, cfg QuotaHostConfig, store quotaplex.Stor
 		if err != nil {
 			return nil, err
 		}
-		h.tenants[id] = quotaTenant{engine: engine, policy: compiled}
+		var baic BAICSpendPolicy
+		if tenant.BusinessAICode != nil {
+			baic = *tenant.BusinessAICode
+			if err := baic.validate(); err != nil {
+				return nil, err
+			}
+		}
+		h.tenants[id] = quotaTenant{engine: engine, policy: compiled, baic: baic}
 	}
 	seenIDs := map[string]bool{}
 	for _, input := range cfg.Bindings {
@@ -527,9 +534,27 @@ func (h *QuotaHost) prepare(ctx context.Context, r *http.Request, in QuotaInvoca
 	if accessPoint != nil {
 		project = accessPoint.Project
 	}
-	budgetSet, err := h.resolveBudgets(ctx, in.Context.TenantID, tenant, budgetFactsWithModel(principal, actor, identity, target, project, in.Model), in.Plane, in.DeploymentAction)
+	facts := budgetFactsWithModel(principal, actor, identity, target, project, in.Model)
+	if in.Plane == budgets.PlaneModels {
+		facts.CanonicalModel, facts.ModelProvider = in.Model, target.Provider
+	}
+	budgetSet, err := h.resolveBudgets(ctx, in.Context.TenantID, tenant, facts, in.Plane, in.DeploymentAction)
 	if err != nil {
 		return nil, err
+	}
+	if err := tenant.baic.enforce(target, in.BAICBillingTier, budgetSet.Draws); err != nil {
+		return nil, err
+	}
+	if a := routeAttemptFrom(r.Context()); a != nil && tenant.baic.Mode != "" && target.Provider != modelapi.ProviderBusinessAICode && in.Plane == budgets.PlaneModels {
+		mixed, err := a.route.hasBAIC(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if mixed {
+			if refusal := requireSpendBudget(tenant.baic.FallbackBudgetID, budgetSet.Draws); refusal != nil {
+				return nil, refusal
+			}
+		}
 	}
 	configuration := struct {
 		Binding       QuotaBinding
@@ -672,8 +697,12 @@ func (h *QuotaHost) prepare(ctx context.Context, r *http.Request, in QuotaInvoca
 		}
 		return quotaAdmissionError(err)
 	}
+	usagePolicy := quotaUsagePolicy(binding, proof)
+	if requiresPositiveCost(demand.Budgets) {
+		usagePolicy.UnpricedOnRejection = true
+	}
 	lease, err := accounting.Admit(ctx, accounting.Config{
-		Engine: tenant.engine, Demand: demand, Policy: quotaUsagePolicy(binding, proof),
+		Engine: tenant.engine, Demand: demand, Policy: usagePolicy,
 		Authorize: authorize, Admit: admit,
 		Quarantine: func(callCtx context.Context, observed, reason string) error {
 			return h.quarantineBinding(callCtx, binding, observed, reason)

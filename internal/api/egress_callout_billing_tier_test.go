@@ -23,7 +23,7 @@ func TestEgressCalloutBAICBillingTierAttributionAndUsageFilters(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	putBAIC := func(id, origin string, allowOverage bool) {
+	putBAIC := func(id, origin, billingMode string, allowOverage bool) {
 		f.put("model-surface", id, ModelConnection{
 			Surface: modelapi.Surface{
 				ID:         id,
@@ -37,14 +37,15 @@ func TestEgressCalloutBAICBillingTierAttributionAndUsageFilters(t *testing.T) {
 				BusinessAICode: &modelapi.BusinessAICodeConfig{
 					UserTier:     "gcp-ge-plus-tier",
 					AllowOverage: allowOverage,
-					BillingMode:  modelapi.BusinessAICodeBillingModeIncludedPool,
+					BillingMode:  billingMode,
 				},
 			},
 			IdentityRef: "host",
 		})
 	}
-	putBAIC("baic-overage", "https://businessaicode.googleapis.com", true)
-	putBAIC("baic-included", "https://businessaicode.us.rep.googleapis.com", false)
+	putBAIC("baic-overage", "https://businessaicode.googleapis.com", modelapi.BusinessAICodeBillingModeIncludedPool, true)
+	putBAIC("baic-included", "https://businessaicode.us.rep.googleapis.com", modelapi.BusinessAICodeBillingModeIncludedPool, false)
+	putBAIC("baic-paygo", "https://businessaicode.googleapis.com", modelapi.BusinessAICodeBillingModePayGo, false)
 
 	f.put(AccessPointKind, "ap-overage", AccessPoint{
 		ID:          "ap-overage",
@@ -58,6 +59,13 @@ func TestEgressCalloutBAICBillingTierAttributionAndUsageFilters(t *testing.T) {
 		CallerKinds: []string{CallerUser},
 		Models: []AccessPointModel{
 			{Name: "gemini-2.5-pro", SurfaceRef: "baic-included", NativeModel: "gemini-2.5-pro"},
+		},
+	})
+	f.put(AccessPointKind, "ap-paygo", AccessPoint{
+		ID:          "ap-paygo",
+		CallerKinds: []string{CallerUser},
+		Models: []AccessPointModel{
+			{Name: "gemini-2.5-pro", SurfaceRef: "baic-paygo", NativeModel: "gemini-2.5-pro"},
 		},
 	})
 	f.access = &models.ResolvedAccess{
@@ -96,10 +104,11 @@ func TestEgressCalloutBAICBillingTierAttributionAndUsageFilters(t *testing.T) {
 
 	runEgress("ap-overage", "businessaicode.googleapis.com")
 	runEgress("ap-included", "businessaicode.us.rep.googleapis.com")
+	runEgress("ap-paygo", "businessaicode.googleapis.com")
 
 	recs := f.records()
-	if len(recs) != 2 {
-		t.Fatalf("expected 2 ledger records, got %d", len(recs))
+	if len(recs) != 3 {
+		t.Fatalf("expected 3 ledger records, got %d", len(recs))
 	}
 	byAP := map[string]string{}
 	for _, r := range recs {
@@ -110,6 +119,9 @@ func TestEgressCalloutBAICBillingTierAttributionAndUsageFilters(t *testing.T) {
 	}
 	if byAP["ap-included"] != modelapi.BillingTierIncludedPool {
 		t.Fatalf("ap-included BillingTier = %q, want %q", byAP["ap-included"], modelapi.BillingTierIncludedPool)
+	}
+	if byAP["ap-paygo"] != modelapi.BillingTierPayGo {
+		t.Fatalf("ap-paygo BillingTier = %q, want %q", byAP["ap-paygo"], modelapi.BillingTierPayGo)
 	}
 
 	// Verify UsageHandler supports ?billing_tier filter and group_by=billing_tier.
@@ -126,16 +138,15 @@ func TestEgressCalloutBAICBillingTierAttributionAndUsageFilters(t *testing.T) {
 	ur.Get("/api/v1/usage/records", usageH.ListRecords)
 	ur.Get("/api/v1/usage/summary", usageH.Summary)
 
-	listW := httptest.NewRecorder()
-	ur.ServeHTTP(listW, httptest.NewRequest(http.MethodGet, "/api/v1/usage/records?billing_tier=unknown", nil))
-	if listW.Code != http.StatusOK {
-		t.Fatalf("records?billing_tier=unknown = %d %s", listW.Code, listW.Body.String())
-	}
-	var page struct {
-		Records []usageledger.Record `json:"records"`
-	}
-	if err := json.Unmarshal(listW.Body.Bytes(), &page); err != nil || len(page.Records) != 1 || page.Records[0].ResourceID != "ap-overage" {
-		t.Fatalf("unexpected filtered records: %+v err=%v", page.Records, err)
+	for tier, wantAP := range map[string]string{"unknown": "ap-overage", "paygo": "ap-paygo"} {
+		listW := httptest.NewRecorder()
+		ur.ServeHTTP(listW, httptest.NewRequest(http.MethodGet, "/api/v1/usage/records?billing_tier="+tier, nil))
+		var page struct {
+			Records []usageledger.Record `json:"records"`
+		}
+		if err := json.Unmarshal(listW.Body.Bytes(), &page); err != nil || listW.Code != http.StatusOK || len(page.Records) != 1 || page.Records[0].ResourceID != wantAP {
+			t.Fatalf("unexpected records for %s: %d %s", tier, listW.Code, listW.Body.String())
+		}
 	}
 
 	badW := httptest.NewRecorder()
@@ -150,7 +161,7 @@ func TestEgressCalloutBAICBillingTierAttributionAndUsageFilters(t *testing.T) {
 		t.Fatalf("summary?group_by=billing_tier = %d %s", sumW.Code, sumW.Body.String())
 	}
 	var sum usageledger.Summary
-	if err := json.Unmarshal(sumW.Body.Bytes(), &sum); err != nil || len(sum.Groups) != 2 {
+	if err := json.Unmarshal(sumW.Body.Bytes(), &sum); err != nil || len(sum.Groups) != 3 {
 		t.Fatalf("unexpected grouped summary: %+v err=%v", sum, err)
 	}
 }

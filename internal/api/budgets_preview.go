@@ -198,7 +198,7 @@ func (h *ConnectedHandler) budgetPreview(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	res := tree.ResolvePreviewForPlane(facts, plane, false)
-	populateBudgetPreviewOutcome(&out, res, req.Draft, plane, h.now())
+	populateBudgetPreviewOutcome(&out, res, req.Draft, facts, plane, h.now())
 	h.appendBudgetPreviewGuardrailNotes(r.Context(), tenant, plane, req, &out)
 	JSON(w, http.StatusOK, out)
 }
@@ -266,13 +266,15 @@ func (h *ConnectedHandler) applyPreviewDraft(ctx context.Context, tenant string,
 
 func previewFactsFromRequest(req BudgetPreviewRequest) budgets.Facts {
 	facts := budgets.Facts{
-		Groups:      req.Subject.Groups,
-		ActorGroups: req.Subject.ActorGroups,
-		PrincipalID: req.Subject.Principal,
-		ClientID:    req.Subject.Client,
-		Provider:    req.Provider,
-		SurfaceID:   req.Surface,
-		Model:       req.Model,
+		Groups:         req.Subject.Groups,
+		ActorGroups:    req.Subject.ActorGroups,
+		PrincipalID:    req.Subject.Principal,
+		ClientID:       req.Subject.Client,
+		Provider:       req.Provider,
+		SurfaceID:      req.Surface,
+		Model:          req.Model,
+		CanonicalModel: req.Model,
+		ModelProvider:  req.Provider,
 	}
 	if req.Subject.Agent != "" {
 		facts.AgentIDs = []string{req.Subject.Agent}
@@ -295,7 +297,7 @@ func (h *ConnectedHandler) applyPreviewAccessPoint(w http.ResponseWriter, r *htt
 	return true
 }
 
-func populateBudgetPreviewOutcome(out *BudgetPreview, res budgets.PreviewResolution, draftSpec *budgets.Budget, plane string, now time.Time) {
+func populateBudgetPreviewOutcome(out *BudgetPreview, res budgets.PreviewResolution, draftSpec *budgets.Budget, facts budgets.Facts, plane string, now time.Time) {
 	out.Superseded = res.Superseded
 	out.OverrideGroups = res.OverrideGroups
 	out.Conflicts = res.Conflicts
@@ -313,6 +315,11 @@ func populateBudgetPreviewOutcome(out *BudgetPreview, res budgets.PreviewResolut
 		draw, notes := previewDraw(m, isDraft, now)
 		out.Draws = append(out.Draws, draw)
 		out.Notes = append(out.Notes, notes...)
+		if m.Budget.IsCompoundPartition() {
+			if _, err := budgetPartitionScopeKey(m.Budget, facts); err != nil {
+				out.Notes = append(out.Notes, "a real request missing these facts would be refused with 403 QUOTA_BUDGET_PARTITION_REQUIRED: "+err.Error())
+			}
+		}
 	}
 	if totalWindowDraws > quotaplex.MaxDrawsPerDemand {
 		out.Notes = append(out.Notes, fmt.Sprintf("a real request would be refused: it draws from more than %d budget windows", quotaplex.MaxDrawsPerDemand))

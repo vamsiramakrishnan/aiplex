@@ -14,16 +14,18 @@ import (
 // Envoy dynamic metadata, plus optional correlation headers and stripped
 // corporate assertion credentials.
 type CallerIdentity struct {
-	PrincipalID      string
-	Groups           []string
-	GroupsKnown      bool
-	TenantID         string
-	WorkloadKind     string
-	IsServiceAccount bool
-	BearerToken      string
-	IAPJWT           string
-	RequestID        string
-	Traceparent      string
+	PrincipalID        string
+	Groups             []string
+	GroupsKnown        bool
+	TenantID           string
+	WorkloadKind       string
+	IsServiceAccount   bool
+	BearerToken        string
+	IAPJWT             string
+	RequestID          string
+	Traceparent        string
+	ProcessAssertion   string `json:"-"`
+	ProcessQueryDigest string `json:"-"`
 }
 
 type denyError struct {

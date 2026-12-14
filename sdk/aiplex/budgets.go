@@ -217,7 +217,8 @@ type BudgetStatus struct {
 
 // BudgetStatusOptions scopes or filters a budget status query.
 type BudgetStatusOptions struct {
-	// ScopeKey selects one partition key (operators only when non-empty).
+	// ScopeKey selects one partition. Operators can inspect any partition.
+	// Members can select their own compound partition on a matching route.
 	ScopeKey string
 	// Model filters model-scoped budget counters.
 	Model string
@@ -235,13 +236,13 @@ func (c *Client) GetBudgetStatus(ctx context.Context, id string) (*BudgetStatus,
 }
 
 // BudgetStatusWithScope returns a budget's counters, optionally scoped to one
-// partition key (operators only when scopeKey is non-empty).
+// partition key. Members may select their own compound partition.
 func (c *Client) BudgetStatusWithScope(ctx context.Context, id, scopeKey string) (*BudgetStatus, error) {
 	return c.GetBudgetStatusWithOptions(ctx, id, BudgetStatusOptions{ScopeKey: scopeKey})
 }
 
 // GetBudgetStatusWithOptions returns a budget's counters, optionally scoped by
-// ScopeKey (operators only), filtered by Model, and enriched with zero-usage seats.
+// ScopeKey, filtered by Model, and enriched with zero-usage seats.
 func (c *Client) GetBudgetStatusWithOptions(ctx context.Context, id string, opts BudgetStatusOptions) (*BudgetStatus, error) {
 	path, err := budgetPath(id)
 	if err != nil {

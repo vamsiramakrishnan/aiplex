@@ -217,7 +217,7 @@ func TestConnectCheckBindsRequestToPrincipalTenantAndAccessPoint(t *testing.T) {
 			}
 			out, errs, err := runCLI(t, "connect", "ide", "--client", "claude-code", "--check", "--request-id", "req-1", "-o", "json")
 			var report map[string]any
-			if json.Unmarshal([]byte(out), &report) != nil || report["state"] != "current" || report["managed_request"] != test.outcome || (err == nil) != (test.outcome == "verified") || strings.Contains(out, principal) {
+			if json.Unmarshal([]byte(out), &report) != nil || report["state"] != "current" || report["managed_request"] != test.outcome || report["process_identity"] != "unverified" || (err == nil) != (test.outcome == "verified") || strings.Contains(out, principal) {
 				t.Fatalf("request check: %s %s %v", out, errs, err)
 			}
 		})

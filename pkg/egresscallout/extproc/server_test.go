@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -307,6 +309,7 @@ func TestExtractVerifiedCallerAndSACollapse(t *testing.T) {
 
 func TestHTTPClientAuthAndErrors(t *testing.T) {
 	var seenAuth, seenIAP, seenReqID, seenTrace string
+	var seenProcess, seenQueryDigest string
 	var statusToSend atomic.Int32
 	statusToSend.Store(http.StatusOK)
 
@@ -315,6 +318,8 @@ func TestHTTPClientAuthAndErrors(t *testing.T) {
 		seenIAP = r.Header.Get("X-Goog-Iap-Jwt-Assertion")
 		seenReqID = r.Header.Get("X-Request-Id")
 		seenTrace = r.Header.Get("Traceparent")
+		seenProcess = r.Header.Get(egresscallout.ProcessAssertionHeader)
+		seenQueryDigest = r.Header.Get(egresscallout.ProcessQueryDigestHeader)
 		code := int(statusToSend.Load())
 		if code != http.StatusOK {
 			w.Header().Set("Retry-After", "19")
@@ -353,16 +358,21 @@ func TestHTTPClientAuthAndErrors(t *testing.T) {
 
 	// Uses caller IAP JWT and forwards correlation headers.
 	resp, err := clientStrict.Evaluate(context.Background(), CallerIdentity{
-		PrincipalID: "alice",
-		IAPJWT:      "iap-jwt-abc",
-		RequestID:   "req-9",
-		Traceparent: "00-1111-2222-01",
+		PrincipalID:        "alice",
+		IAPJWT:             "iap-jwt-abc",
+		RequestID:          "req-9",
+		Traceparent:        "00-1111-2222-01",
+		ProcessAssertion:   "process-token",
+		ProcessQueryDigest: strings.Repeat("0", 64),
 	}, evalReq)
 	if err != nil || resp.ReservationID != "res-http-1" {
 		t.Fatalf("Evaluate with IAPJWT failed: resp=%+v err=%v", resp, err)
 	}
 	if seenIAP != "iap-jwt-abc" || seenAuth != "" || seenReqID != "req-9" || seenTrace != "00-1111-2222-01" {
 		t.Fatalf("unexpected headers sent: iap=%q auth=%q reqID=%q trace=%q", seenIAP, seenAuth, seenReqID, seenTrace)
+	}
+	if seenProcess != "process-token" || seenQueryDigest != strings.Repeat("0", 64) {
+		t.Fatal("process assertion or query digest was not forwarded")
 	}
 
 	// Uses StaticBearerToken when AllowNonHumanWorkloadMode=true, and decodes *APIError cleanly.
@@ -1347,13 +1357,19 @@ func TestExtProcStripsQueryCredentialsFromDestinationPath(t *testing.T) {
 				":authority", "generativelanguage.googleapis.com",
 				":method", "POST",
 				":path", "/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse&key=AIzaSecretQueryCred",
+				strings.ToLower(egresscallout.ProcessAssertionHeader), "mock-process-token",
 			)},
 		},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.Recv(); err != nil {
+	recv, err := st.Recv()
+	if err != nil {
 		t.Fatal(err)
+	}
+	headers := recv.GetRequestHeaders().GetResponse().GetHeaderMutation().GetRemoveHeaders()
+	if len(headers) != 1 || headers[0] != strings.ToLower(egresscallout.ProcessAssertionHeader) {
+		t.Fatalf("process assertion was not stripped: %v", headers)
 	}
 	if err := st.Send(&extprocv3.ProcessingRequest{
 		Request: &extprocv3.ProcessingRequest_RequestBody{
@@ -1373,5 +1389,9 @@ func TestExtProcStripsQueryCredentialsFromDestinationPath(t *testing.T) {
 	}
 	if strings.Contains(mc.evalCalls[0].DestinationPath, "?") || strings.Contains(mc.evalCalls[0].DestinationPath, "AIzaSecretQueryCred") {
 		t.Fatalf("DestinationPath leaked query string/credentials: %q", mc.evalCalls[0].DestinationPath)
+	}
+	queryHash := sha256.Sum256([]byte("alt=sse&key=AIzaSecretQueryCred"))
+	if caller := mc.evalCallers[0]; caller.ProcessAssertion != "mock-process-token" || caller.ProcessQueryDigest != hex.EncodeToString(queryHash[:]) {
+		t.Fatal("expected process assertion and exact query digest")
 	}
 }
