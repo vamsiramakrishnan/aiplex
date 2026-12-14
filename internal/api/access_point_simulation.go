@@ -260,7 +260,7 @@ func (h *ConnectedHandler) simulateBackend(r *http.Request, tenant, wire, bridge
 	for _, match := range matches {
 		if _, err := budgetPartitionScopeKey(match.Budget, facts); err != nil {
 			c.BudgetIDs = []string{}
-			return routing.SimulationBlocked, "A matched budget requires a caller or route dimension that could not be resolved."
+			return routing.SimulationBlocked, "A matched budget partition requires a verified caller, model or project that is missing."
 		}
 		c.BudgetIDs = append(c.BudgetIDs, match.ID)
 	}

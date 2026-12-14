@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -151,3 +153,13 @@ func replayRecordFixture(id string, started time.Time) usageledger.Record {
 		Cost: usageledger.UnknownCost(),
 	}
 }
+
+func TestBudgetsReplayReturnsOutputError(t *testing.T) {
+	if err := renderBudgetReplay(failedReplayOutput{}, budgetReplayReport{}); !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("write failure was lost: %v", err)
+	}
+}
+
+type failedReplayOutput struct{}
+
+func (failedReplayOutput) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }

@@ -218,3 +218,25 @@ func TestBAICSpendRecoveryKeepsDispatchHold(t *testing.T) {
 		t.Fatalf("late settle %d %s", w.Code, w.Body.String())
 	}
 }
+
+type unavailableBAICBackend struct {
+	egresscallout.ReservationBackend
+}
+
+func (unavailableBAICBackend) Put(context.Context, egresscallout.Reservation) (egresscallout.Reservation, error) {
+	return egresscallout.Reservation{}, fmt.Errorf("reservation store offline")
+}
+
+func TestBAICSpendRefundOnlyBeforeForward(t *testing.T) {
+	f := baicEgressFixture(t, BAICSpendPolicy{Mode: "budgeted", BudgetID: "paid"}, 10000)
+	healthy := f.eh.Engine
+	f.eh.Engine = egresscallout.NewEngineWithBackend(unavailableBAICBackend{}, f.eh.engineOptions())
+	w := f.call(http.MethodPost, "/api/v1/egress/evaluate", baicBody)
+	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "RESERVATION_UNAVAILABLE") {
+		t.Fatalf("failed reservation %d %s", w.Code, w.Body.String())
+	}
+	f.eh.Engine = healthy
+	if out := baicEvaluate(t, f, baicBody); out.Decision != "allow" {
+		t.Fatalf("unsent request stranded budget: %+v", out)
+	}
+}

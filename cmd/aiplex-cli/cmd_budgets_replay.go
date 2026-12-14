@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -99,8 +100,7 @@ with empty counters and uses only the eligible records in the file.`,
 			if spStructured(cmd, report) {
 				return nil
 			}
-			renderBudgetReplay(cmd.OutOrStdout(), report)
-			return nil
+			return renderBudgetReplay(cmd.OutOrStdout(), report)
 		},
 	}
 	cmd.Flags().StringVar(&candidateFile, "budgets", "", "Candidate JSON array of budget specifications")
@@ -111,12 +111,16 @@ with empty counters and uses only the eligible records in the file.`,
 	return cmd
 }
 
-func decodeBudgetReplayFile(path string, dst any) error {
+func decodeBudgetReplayFile(path string, dst any) (err error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer func() {
+		if closeErr := f.Close(); err == nil {
+			err = closeErr
+		}
+	}()
 	dec := json.NewDecoder(f)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
@@ -139,13 +143,15 @@ func loadBudgetReplayPolicy(path string) (*budgetReplayPolicy, error) {
 	return newBudgetReplayPolicy(specs)
 }
 
-func renderBudgetReplay(out io.Writer, report budgetReplayReport) {
+func renderBudgetReplay(w io.Writer, report budgetReplayReport) error {
+	// Flush reports the first write error, including writes from the table renderer.
+	out := bufio.NewWriter(w)
 	if report.TenantID != "" {
-		fmt.Fprintf(out, "Tenant %s\n", report.TenantID)
+		_, _ = fmt.Fprintf(out, "Tenant %s\n", report.TenantID)
 	}
-	fmt.Fprintf(out, "Replayed %d of %d ledger records.\n", report.Replayed, report.Input)
+	_, _ = fmt.Fprintf(out, "Replayed %d of %d ledger records.\n", report.Replayed, report.Input)
 	if report.FirstStart != nil {
-		fmt.Fprintf(out, "Observed starts from %s to %s.\n", report.FirstStart.Format(time.RFC3339Nano), report.LastStart.Format(time.RFC3339Nano))
+		_, _ = fmt.Fprintf(out, "Observed starts from %s to %s.\n", report.FirstStart.Format(time.RFC3339Nano), report.LastStart.Format(time.RFC3339Nano))
 	}
 	reasons := make([]string, 0, len(report.Excluded))
 	for reason := range report.Excluded {
@@ -153,7 +159,7 @@ func renderBudgetReplay(out io.Writer, report budgetReplayReport) {
 	}
 	sort.Strings(reasons)
 	for _, reason := range reasons {
-		fmt.Fprintf(out, "  Excluded %d · %s\n", report.Excluded[reason], reason)
+		_, _ = fmt.Fprintf(out, "  Excluded %d · %s\n", report.Excluded[reason], reason)
 	}
 	table := newTable(keyCol("SCENARIO"), col("ALLOWED"), col("NO MATCH"), col("REFUSED"))
 	add := func(label string, scenario budgetReplayScenario) {
@@ -165,11 +171,11 @@ func renderBudgetReplay(out io.Writer, report budgetReplayReport) {
 	add("Candidate", report.Candidate)
 	table.render(out)
 	if report.Baseline != nil {
-		fmt.Fprintf(out, "Candidate newly allows %d and newly refuses %d.\n", *report.NewlyAllowed, *report.NewlyRefused)
+		_, _ = fmt.Fprintf(out, "Candidate newly allows %d and newly refuses %d.\n", *report.NewlyAllowed, *report.NewlyRefused)
 	}
 	printRefusals := func(label string, scenario budgetReplayScenario) {
 		for _, refusal := range scenario.Refusals {
-			fmt.Fprintf(out, "  %s refused %d · %s %s\n", label, refusal.Count, refusal.Reason, refusal.Budget)
+			_, _ = fmt.Fprintf(out, "  %s refused %d · %s %s\n", label, refusal.Count, refusal.Reason, refusal.Budget)
 		}
 	}
 	if report.Baseline != nil {
@@ -177,6 +183,7 @@ func renderBudgetReplay(out io.Writer, report budgetReplayReport) {
 	}
 	printRefusals("Candidate", report.Candidate)
 	for _, limitation := range report.Limitations {
-		fmt.Fprintln(out, limitation)
+		_, _ = fmt.Fprintln(out, limitation)
 	}
+	return out.Flush()
 }

@@ -53,9 +53,8 @@ func LoadBAICProcessVerifier(path, userIssuer string) (*BAICProcessVerifier, err
 	if err != nil {
 		return nil, fmt.Errorf("open BAIC process verifier configuration: %w", err)
 	}
-	defer f.Close()
 	data, err := io.ReadAll(io.LimitReader(f, (64<<10)+1))
-	if err != nil || len(data) > 64<<10 {
+	if closeErr := f.Close(); err != nil || closeErr != nil || len(data) > 64<<10 {
 		return nil, errors.New("unreadable or oversized BAIC process verifier configuration")
 	}
 	var cfg struct {
