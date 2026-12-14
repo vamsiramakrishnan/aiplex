@@ -11,6 +11,8 @@ AIPlex records the reservation. The scheduler creates and destroys the runtime.
 AIPlex needs no cluster credentials, terminal access or workspace contents.
 For model routing alone, start with [Branchyard](branchyard.md).
 
+See the [package compatibility results](https://github.com/vamsiramakrishnan/branchyard/blob/main/docs/status.md) before mixing versions. Check the exact versions tested. A source build or a later release needs its own qualification.
+
 ## Try a policy locally
 
 Use a fresh local context. This exercise changes the local development tenant.

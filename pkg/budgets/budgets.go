@@ -318,6 +318,51 @@ func (b Budget) EffectiveUnit() string { return b.PrimaryUnit() }
 // EffectiveCurrency returns the budget's currency regardless of single/multi-window form.
 func (b Budget) EffectiveCurrency() string { return b.PrimaryCurrency() }
 
+// ValidProject checks access point labels before they become budget dimensions.
+func ValidProject(project string) bool { return labelPattern.MatchString(project) }
+
+// ScopeKey derives the counter identity after membership selection. Unresolved
+// dimensions must never fall back to the shared counter.
+func (b Budget) ScopeKey(facts Facts) (string, error) {
+	switch b.EffectivePartition() {
+	case PartitionShared:
+		return "", nil
+	case PartitionPerPrincipal:
+		if facts.PrincipalID == "" {
+			return "", fmt.Errorf("budget %q is partitioned per_principal and requires a principal identity", b.ID)
+		}
+		if strings.HasPrefix(facts.PrincipalID, "principal:") {
+			return facts.PrincipalID, nil
+		}
+		return "principal:" + facts.PrincipalID, nil
+	case PartitionPerActor:
+		if len(facts.AgentIDs) == 0 || facts.AgentIDs[0] == "" {
+			return "", fmt.Errorf("budget %q is partitioned per_actor and requires an agent caller or delegated actor", b.ID)
+		}
+		if strings.HasPrefix(facts.AgentIDs[0], "actor:") {
+			return facts.AgentIDs[0], nil
+		}
+		return "actor:" + facts.AgentIDs[0], nil
+	case PartitionPerPrincipalModel:
+		key, err := quotaplex.CompoundBudgetScopeKey(b.Partition, facts.PrincipalID, facts.ModelProvider, facts.CanonicalModel)
+		if err != nil {
+			return "", fmt.Errorf("budget %q requires a verified principal and canonical provider model: %w", b.ID, err)
+		}
+		return key, nil
+	case PartitionPerPrincipalProject:
+		if !ValidProject(facts.Project) {
+			return "", fmt.Errorf("budget %q requires a configured access point project", b.ID)
+		}
+		key, err := quotaplex.CompoundBudgetScopeKey(b.Partition, facts.PrincipalID, facts.Project)
+		if err != nil {
+			return "", fmt.Errorf("budget %q requires a verified principal and a configured access point project: %w", b.ID, err)
+		}
+		return key, nil
+	default:
+		return "", fmt.Errorf("budget %q has unsupported partition %q", b.ID, b.Partition)
+	}
+}
+
 // EffectivePartition returns the normalized partition mode (default "shared").
 func (b Budget) EffectivePartition() string {
 	if b.Partition == "" {

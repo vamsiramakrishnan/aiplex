@@ -205,13 +205,16 @@ func TestBAICSpendRecoveryKeepsDispatchHold(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	now = now.Add(10 * time.Minute)
-	if _, err := rec.RecoverAttempts(ctx, quotaplex.RecoveryPage{TenantID: "tenant", Limit: 10}); err != nil {
-		t.Fatal(err)
-	}
-	after, err := engine.GetAttempt(ctx, "tenant", records[0].ID)
-	if err != nil || (after.Decision.State != "dispatching" && after.Decision.State != "unknown") || after.Claim.Fence != info.Claim.Fence {
-		t.Fatalf("recovered to %q %v", after.Decision.State, err)
+	// Retry recovery immediately, after expiry and twice at the same instant.
+	for _, elapsed := range []time.Duration{0, time.Minute, 10 * time.Minute, 10 * time.Minute} {
+		now = apQuotaNow.Add(elapsed)
+		if _, err := rec.RecoverAttempts(ctx, quotaplex.RecoveryPage{TenantID: "tenant", Limit: 10}); err != nil {
+			t.Fatal(err)
+		}
+		after, err := engine.GetAttempt(ctx, "tenant", records[0].ID)
+		if err != nil || (after.Decision.State != "dispatching" && after.Decision.State != "unknown") || after.Claim.Fence != info.Claim.Fence {
+			t.Fatalf("after %v recovered to %q %v", elapsed, after.Decision.State, err)
+		}
 	}
 	w := f.call(http.MethodPost, "/api/v1/egress/settle", fmt.Sprintf(`{"reservation_id":%q,"http_status":200,"observed_usage":{"total_tokens":10}}`, out.ReservationID))
 	if w.Code != 200 {

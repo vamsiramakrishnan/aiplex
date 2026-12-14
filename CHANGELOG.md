@@ -4,6 +4,11 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 
 ## [Unreleased]
 
+## [1.3.1] - 2026-12-15
+
+- Use the same budget counter selection for replay, preview and admission. Reject missing dimensions instead of silently drawing from a shared counter.
+- Keep grant and catalog digests consistent across reordered specifications. Exercise repeated recovery of outstanding Business AI Code dispatches.
+
 ## [1.3.0] - 2026-12-14
 
 ### Take control of Business AI Code spend

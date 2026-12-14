@@ -426,7 +426,7 @@ func (h *MeHandler) buildMeBudgetItem(ctx context.Context, tenant string, b budg
 		WindowID:        winID,
 		CanRequestTopUp: b.IsPartitioned() && b.EffectivePartition() == budgets.PartitionPerPrincipal,
 	}
-	scopeKey, scopeErr := budgetPartitionScopeKey(b, baseFact)
+	scopeKey, scopeErr := b.ScopeKey(baseFact)
 	if scopeErr == nil {
 		item.ScopeKey = scopeKey
 	}

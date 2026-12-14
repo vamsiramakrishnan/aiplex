@@ -81,7 +81,7 @@ func (h *OverviewHandler) budgetsFor(ctx context.Context, tenant string, variant
 				b := m.Budget
 				ew := b.EffectiveWindows()[0]
 				item = &OverviewBudget{ID: b.ID, DisplayName: b.DisplayName, Parent: b.Parent, Unit: b.EffectiveUnit(), Currency: b.EffectiveCurrency(), Limit: ew.Limit.Amount, Partition: b.Partition, Counters: "unavailable"}
-				if scopeKey, serr := budgetPartitionScopeKey(b, v.facts); serr == nil {
+				if scopeKey, serr := b.ScopeKey(v.facts); serr == nil {
 					if bals, scale, cerr := c.budgetAllWindowCounters(ctx, tenant, b, scopeKey, now); cerr == nil && len(bals) > 0 {
 						bal := bals[0]
 						item.Counters = "available"
