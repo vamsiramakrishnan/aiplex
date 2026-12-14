@@ -89,15 +89,25 @@ var groupOf = map[string]string{
 func newRootCmd() *cobra.Command {
 	root := &cobra.Command{
 		Use:   "aiplex",
-		Short: "Invoke agents, call models, run tools and connect coding harnesses",
-		Long: `Use AIPlex to invoke agents, call models, run tools and connect coding harnesses.
+		Short: "Set AI quotas once. Use them across providers.",
+		Long: `Set AI quotas once. Use them across providers.
 
-Try these commands locally with the built-in mocks:
-  aiplex dev --detach
-  aiplex a2a invoke local-agent --operation query
+Use one control plane for managed and self-hosted AI. Route calls to
+models, MCP tools and agents. Keep provider keys on the server and
+trace usage to each caller.
+
+Give a team $500 a month, a developer 100 requests an hour and a CI agent
+10 calls a minute. Limits apply to calls routed through AIPlex.
+
+Try a one-request limit locally with mock services. The second call should
+fail with QUOTA_BUDGET_EXHAUSTED while the team still has quota.
+
+  aiplex dev --detach --quota --no-default-origins
+  aiplex budgets create personal --user developer@localhost --unit requests --amount 1 --window rolling --hours 1
   aiplex dev try
-  aiplex mcp connections call local-tools echo --args '{"text":"hello"}'
-  aiplex connect local --client codex
+  aiplex dev try
+  aiplex budgets status personal
+  aiplex budgets status dev-team-daily
   aiplex dev stop`,
 		SilenceUsage:  true,
 		SilenceErrors: true,

@@ -35,12 +35,21 @@
 
 .hero h1 {
   margin: 0;
-  max-width: 19ch;
-  font-size: clamp(2.4rem, 4vw, 3.65rem);
+  font-size: clamp(2rem, 3.55vw, 3.1rem);
   font-weight: 650;
   line-height: 1.06;
   letter-spacing: -0.055em;
   text-wrap: balance;
+}
+
+.hero h1 span {
+  display: block;
+}
+
+.boundary strong {
+  color: var(--aiplex-color-text);
+  font-weight: 650;
+  white-space: nowrap;
 }
 
 .subtitle {
@@ -48,6 +57,14 @@
   margin: 1.15rem 0 0;
   font-size: 1.06rem;
   line-height: 1.6;
+  color: var(--aiplex-color-text-muted);
+}
+
+.boundary {
+  margin: 0.8rem 0 0;
+  max-width: 54ch;
+  font-size: 0.93rem;
+  line-height: 1.5;
   color: var(--aiplex-color-text-muted);
 }
 
@@ -135,7 +152,7 @@
   }
 
   .hero h1 {
-    max-width: 24ch;
+    font-size: clamp(2rem, 6.5vw, 3.1rem);
   }
 }
 

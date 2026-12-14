@@ -14,24 +14,37 @@ import TabItem from '@theme/TabItem';
   <span className="guide-meta__item"><strong>Safety</strong> Atomic reserve/settle; unknown cost fails closed by default</span>
 </div>
 
-**QuotaPlex** enforces budgets before upstream model, MCP tool, or A2A requests execute—reserving estimated headroom up front and settling actual metered spend when the response finishes.
+**QuotaPlex** checks the budgets that match a verified caller and route before dispatch. It reserves capacity, then settles against usage. Direct provider calls bypass these limits. [Try a one-request limit](../getting-started/local-development.mdx) before configuring a shared deployment.
 
-## 60-second local demo
+## Choose who draws from the budget
 
-Try real USD budget admission and threshold tracking locally with placeholder tariffs and no cloud setup:
+| Scope | Selector | Example |
+| --- | --- | --- |
+| Team | `--group platform-eng` | $500 a month for the team |
+| Individual | `--user developer@localhost` | 100 requests per rolling hour |
+| Each member | `--group platform-eng --partition per_principal` | Independent counters under the same rule |
+| Agent | `--agent "$AGENT_PRINCIPAL"` | 10 calls per rolling minute |
+
+For an agent, use the **Principal** shown by `aiplex agents identity get AGENT_ID BINDING_ID`. Set `AGENT_PRINCIPAL` to that `principal-…` value. A client name or SPIFFE URI fails validation. Selecting an agent as the caller differs from including the cost of calls to an agent.
+
+## Share a cost budget across services
+
+Start a fresh demo after stopping any request-count demo with `aiplex dev stop`. This mode uses sample tariffs for the local mock services.
 
 ```bash
-aiplex dev --quota-tariff --detach
-eval "$(aiplex dev env)"
+aiplex dev --quota-tariff --detach --no-default-origins
 aiplex dev try
+aiplex mcp connections call local-tools echo --args '{"text":"hello"}'
+aiplex a2a invoke local-agent --operation query
 aiplex budgets status dev-team-daily
+aiplex dev stop
 ```
 
-Running `aiplex dev try` draws from the seeded `dev-team-daily` budget across models, MCP tools (`local-tools`), and `local-agent`.
+The model, MCP tool and agent draw from one USD budget. With the v1.2.1 sample tariffs, these three calls settled at **USD 0.005** and left **USD 24.995** available. These are demo prices.
 
 ## Create a budget
 
-Every budget specifies a `--unit` (`cost`, `tokens`, or `requests`), an `--amount`, a `--window`, and which callers or resources belong to it:
+Use a deployment with QuotaPlex enabled and a matching meter for each unit you use. Every budget specifies a `--unit` (`cost`, `tokens`, or `requests`), an `--amount`, a `--window`, and which callers or resources belong to it:
 
 <Tabs groupId="budget-type">
 <TabItem value="team-usd" label="Team monthly USD" default>
@@ -41,7 +54,7 @@ aiplex budgets create platform \
   --name "Platform engineering" \
   --unit cost \
   --currency USD \
-  --amount 250.00 \
+  --amount 500.00 \
   --window month \
   --group platform-eng \
   --include-tool-calls \
@@ -52,7 +65,19 @@ aiplex budgets create platform \
 - Fires default alert threshold events at `50%`, `80%`, and `100%` (customize with repeatable `--threshold`).
 
 </TabItem>
+<TabItem value="developer" label="Developer requests">
+
+```bash
+aiplex budgets create developer --user developer@localhost \
+  --unit requests --amount 100 --window rolling --hours 1
+```
+
+The development user gets 100 requests in a rolling hour. For your own deployment, replace `developer@localhost` with the verified user subject or principal ID.
+
+</TabItem>
 <TabItem value="per-user" label="Per-user rolling limit + top-up">
+
+For the optional top-up, set `USER_PRINCIPAL` to the recipient’s verified principal ID. The recipient can check `identity.principal_id` with `aiplex whoami -o json`.
 
 ```bash
 # Give every teammate a $10 rolling 5-hour allowance
@@ -62,16 +87,27 @@ aiplex budgets create seat-allowance \
   --amount 10.00 \
   --window rolling \
   --hours 5 \
+  --group platform-eng \
   --partition per_principal
 
 # Grant an expiring temporary top-up for one developer without resetting counters
 aiplex budgets top-up seat-allowance \
-  --scope-key principal:alice@example.com \
+  --scope-key "principal:${USER_PRINCIPAL:?set the verified user principal ID}" \
   --amount 15.00 \
   --expires-in 24h
 ```
 
 `--partition per_principal` maintains an independent counter per caller under one budget definition, and `top-up` lifts the active limit via an expiring adjustment (`--expires-in` or `--expires-at`) without wiping accrued spend.
+
+</TabItem>
+<TabItem value="agent" label="Agent requests">
+
+```bash
+aiplex budgets create ci --unit requests --amount 10 --window rolling --minutes 1 \
+  --agent "${AGENT_PRINCIPAL:?set the agent principal ID}"
+```
+
+This agent can make 10 requests per rolling minute. A shared team limit can also apply if the request matches it.
 
 </TabItem>
 <TabItem value="hierarchy" label="Nested token / request cap">

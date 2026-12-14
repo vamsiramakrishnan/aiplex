@@ -12,67 +12,70 @@ import styles from './index.module.css';
 
 const HERO_GOALS: JourneyCardItem[] = [
   {
-    icon: 'clientplex',
-    eyebrow: 'Developers',
-    title: 'Connect a coding tool',
+    icon: 'quotaplex',
+    eyebrow: 'Quotas',
+    title: 'Set different allowances',
     description:
-      'Wire Claude Code, Codex, Gemini CLI, Antigravity, or Branchyard cleanly with dry-run previews and automatic backups.',
-    to: '/docs/getting-started/connect-client',
-    meta: 'aiplex connect --write',
+      'Choose who shares a budget, set the reset window and preview which limits apply.',
+    to: '/docs/guides/quotaplex',
+    meta: 'aiplex budgets create',
   },
   {
     icon: 'access-point',
-    eyebrow: 'Team leads',
-    title: 'Publish team models & tools',
+    eyebrow: 'Services',
+    title: 'Route a model request',
     description:
-      'Put one stable access point in front of model surfaces, MCP tool servers, shared skills, and agents.',
-    to: '/docs/guides/access-points',
-    meta: 'aiplex access-points create',
+      'Put OpenAI, Anthropic, Gemini or a self-hosted OpenAI-compatible endpoint behind one team URL.',
+    to: '/docs/guides/llmplex',
+    meta: 'aiplex llm providers',
   },
   {
-    icon: 'quotaplex',
-    eyebrow: 'Spend & safety',
-    title: 'Cap spend & enforce policy',
+    icon: 'clientplex',
+    eyebrow: 'Clients',
+    title: 'Connect a coding tool',
     description:
-      'Share USD or request budgets across models and tools, restrict frontier models by group, and redact PII before dispatch.',
-    to: '/docs/guides/quotaplex',
-    meta: 'aiplex budgets & policies',
+      'Preview local settings for Claude Code, Codex, Gemini CLI, Antigravity or Branchyard before changing any files.',
+    to: '/docs/getting-started/connect-client',
+    meta: 'aiplex connect',
   },
   {
     icon: 'identity',
-    eyebrow: 'IT & security',
-    title: 'Roll out SSO & managed laptops',
+    eyebrow: 'Identity',
+    title: 'Identify people and agents',
     description:
-      'Authenticate engineers via Google Workspace, Entra, or Okta and export zero-secret Jamf, Intune, or Chrome MDM bundles.',
+      'Use verified group membership for team budgets and bind workload identities to agent registrations.',
     to: '/docs/guides/identity',
-    meta: 'aiplex identity & mdm',
+    meta: 'aiplex whoami',
   },
 ];
 
 export default function Home(): ReactNode {
   return (
     <Layout
-      title="One control plane for your team's AI tools, models, and budgets"
-      description="Connect Claude Code, Codex, Gemini CLI, MCP servers, and models through one stable access point with SSO, shared budgets, hooks, and audit trails."
+      title="Set AI quotas once. Use them across providers."
+      description="One control plane for managed and self-hosted AI. Route model and tool calls, keep provider keys off laptops and trace usage to each person or agent."
     >
       <main className={styles.home}>
         <section className={styles.hero} aria-labelledby="hero-title">
           <div className={styles.heroCopy}>
             <span className={styles.eyebrow}>Open source · Apache 2.0</span>
             <Heading as="h1" id="hero-title">
-              One control plane for your team’s AI tools, models, and budgets.
+              Set AI quotas once. <span>Use them across providers.</span>
             </Heading>
             <p className={styles.subtitle}>
-              Give engineers one URL for OpenAI, Anthropic, Gemini, MCP tools, shared skills, and
-              agents. Sign in with your corporate IdP, set shared spend caps, block sensitive data,
-              and trace every call without writing raw keys onto developer laptops.
+              One control plane for managed and self-hosted AI. Route model and tool calls,
+              keep provider keys off laptops and trace usage to each person or agent.
+            </p>
+            <p className={styles.boundary}>
+              Give engineering <strong>$500 a month</strong>, a developer <strong>100 requests an hour</strong>
+              {' '}and a CI agent <strong>10 calls a minute</strong>. Limits apply to calls routed through AIPlex.
             </p>
             <div className={styles.actions}>
               <Link className={styles.primary} to="/docs/getting-started/local-development">
-                5-minute quickstart
+                Try it in 5 minutes
               </Link>
-              <Link className={styles.secondary} to="/docs/getting-started/connect-client">
-                Connect your coding tool <span aria-hidden="true">→</span>
+              <Link className={styles.secondary} to="/docs/guides/quotaplex">
+                Set custom quotas <span aria-hidden="true">→</span>
               </Link>
             </div>
           </div>
@@ -88,8 +91,7 @@ export default function Home(): ReactNode {
               Start with your goal
             </Heading>
             <p>
-              Running parallel jobs in Branchyard? <Link to="/docs/getting-started/connect-client?client=branchyard#choose-your-coding-tool">Connect your repository</Link>
-              {' '}or <Link to="/docs/library/sandboxplex">set a limit on concurrent sandboxes</Link>.
+              Start with mock services. Connect your own models, MCP tools or agents when you’re ready.
             </p>
           </div>
           <JourneyCards items={HERO_GOALS} columns={4} ariaLabel="Start with your goal" />
@@ -101,8 +103,8 @@ export default function Home(): ReactNode {
               See it in action
             </Heading>
             <p>
-              Start with the local stack to try mock models and tools. For a team deployment,
-              check the active context before changing policy.
+              Test a budget and a fallback route locally. For Branchyard jobs, use a separate{' '}
+              <Link to="/docs/library/sandboxplex">sandbox policy</Link> to cap CPU, memory and scratch space.
             </p>
           </div>
           <WorkflowShowcase />
@@ -114,9 +116,8 @@ export default function Home(): ReactNode {
               One Console for developers and operators
             </Heading>
             <p>
-              The single <code>aiplex</code> binary embeds the web Console alongside the CLI and API
-              server. Screenshots below come from the local mock stack; missing counters stay
-              honestly labeled as <code>unknown</code>, never zero.
+              The CLI, API server and Console ship in one binary. Open the local Console to
+              inspect budgets, usage and route decisions.
             </p>
           </div>
           <ConsolePreview />

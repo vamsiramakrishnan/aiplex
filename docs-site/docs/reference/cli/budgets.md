@@ -177,14 +177,14 @@ Examples:
   aiplex budgets create platform --name "Platform team" --unit cost --currency USD --amount 250.00 --window month --group platform-eng
   aiplex budgets create engineering --unit tokens --amount 50000000 --window month
   aiplex budgets create platform-chat --parent engineering --unit tokens --amount 10000000 --window week --access-point ide
-  aiplex budgets create ci --unit requests --amount 5000 --window 6h --agent spiffe://example/ci
-  aiplex budgets create seat --unit cost --currency USD --amount 10.00 --window rolling --hours 5 --partition per_principal
+  aiplex budgets create ci --unit requests --amount 5000 --window 6h --agent "${AGENT_PRINCIPAL:?set the agent principal ID}"
+  aiplex budgets create seat --unit cost --currency USD --amount 10.00 --window rolling --hours 5 --group platform-eng --partition per_principal
   aiplex budgets create vertex-1p --unit cost --currency USD --amount 50.00 --window 336h --anchor 2026-03-10T06:00:00Z --surface vertex-shared --model-prefix gemini- --group platform-eng
   aiplex budgets create entra-eng --unit tokens --amount 5000000 --window month --group eng --group-provider entra
 
 Flags:
       --access-point strings     Member access point ID, repeatable
-      --agent strings            Member agent ID, repeatable
+      --agent strings            Agent principal ID from aiplex agents identity get, repeatable
       --amount string            Limit as an exact decimal, such as 250.00 (cost) or 1000000 (tokens, requests)
       --anchor string            RFC 3339 UTC timestamp ending in Z anchoring tumbling windows (for example 2026-03-10T06:00:00Z)
       --client strings           Member client registration ID, repeatable

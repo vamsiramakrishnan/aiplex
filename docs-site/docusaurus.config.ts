@@ -40,7 +40,7 @@ const referenceLinks = [
 
 const config: Config = {
   title: 'AIPlex',
-  tagline: 'One control plane for your team’s AI models, MCP tools, skills, agents, and budgets.',
+  tagline: 'Set AI quotas once. Use them across providers.',
   favicon: 'img/favicon.svg',
 
   future: {

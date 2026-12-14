@@ -26,26 +26,36 @@ function useTabState<T extends string>(keys: readonly T[], initial: T) {
   return {selected, setSelected, onKeyDown, setRef};
 }
 
+const QUOTA_DEMO = [
+  'aiplex dev --detach --quota --no-default-origins',
+  'aiplex budgets create personal \\',
+  '  --user developer@localhost --unit requests \\',
+  '  --amount 1 --window rolling --hours 1',
+  'aiplex dev try',
+  'aiplex dev try',
+  'aiplex budgets status personal',
+  'aiplex budgets status dev-team-daily',
+].join('\n');
+
 const INSTALL_TABS = [
   {
     id: 'homebrew',
     label: 'Homebrew',
-    command: 'brew install vamsiramakrishnan/tap/aiplex\naiplex dev --detach\naiplex dev try',
-    note: 'macOS & Linux. Includes CLI, API server, local mock stack, and stdio MCP server.',
+    command: 'brew install vamsiramakrishnan/tap/aiplex',
+    note: 'macOS or Linux.',
   },
   {
     id: 'shell',
     label: 'Shell',
-    command:
-      'curl -fsSL https://raw.githubusercontent.com/vamsiramakrishnan/aiplex/main/install.sh | bash\naiplex dev --detach\naiplex dev try',
-    note: 'macOS, Linux, or Git Bash on Windows.',
+    command: 'curl -fsSL https://raw.githubusercontent.com/vamsiramakrishnan/aiplex/main/install.sh | bash',
+    note: 'macOS, Linux or Git Bash. Make sure the install directory is on PATH.',
   },
   {
     id: 'source',
     label: 'Source',
     command:
-      'git clone https://github.com/vamsiramakrishnan/aiplex.git\ncd aiplex && make console && make build\n./bin/aiplex dev --detach && ./bin/aiplex dev try',
-    note: 'Needs Go 1.25+ and Make; add Node 22 (make console) to embed the web Console.',
+      'git clone https://github.com/vamsiramakrishnan/aiplex.git\ncd aiplex && make console && make build\nexport PATH="$PWD/bin:$PATH"',
+    note: 'Build with Go 1.25+, Make and Node 22+.',
   },
 ] as const;
 
@@ -95,8 +105,12 @@ export function InstallSnippet(): ReactNode {
             hidden={!isSelected}
           >
             <div className={styles.panelInner}>
-              <CodeBlock language="bash">{tab.command}</CodeBlock>
-              <p className={styles.panelNote}>{tab.note}</p>
+              <CodeBlock language="bash">{[tab.command, QUOTA_DEMO].join('\n')}</CodeBlock>
+              <p className={styles.panelNote}>
+                {tab.note} Use a fresh shell. The mock model replies once. The second call fails
+                because the personal allowance is spent while the team still has 999 requests.
+                Run <code>aiplex dev stop</code> to clean up.
+              </p>
             </div>
           </div>
         );
@@ -108,55 +122,55 @@ export function InstallSnippet(): ReactNode {
 const WORKFLOW_STEPS = [
   {
     id: 'local',
-    tab: '1. Try locally',
-    title: 'Run models, tools, and agents locally with zero API keys',
+    tab: '1. Try a tool',
+    title: 'Spend the next request on a tool',
     summary:
-      'Start the loopback stack in one command. It seeds mock OpenAI, Anthropic, and Gemini surfaces, an MCP server, a local agent, shared skills, and sample access policies.',
+      'Continue the demo above. Increase just the personal limit from one to two. Use the extra request to call a mock MCP tool.',
     command:
-      'aiplex dev --detach\naiplex dev try\naiplex mcp connections call local-tools echo --args \'{"text":"hello"}\'\naiplex marketplace list',
+      'aiplex budgets update personal --amount 2\naiplex mcp connections call local-tools echo --args \'{"text":"hello"}\'\naiplex budgets status personal',
     outcome:
-      'Your terminal receives a model reply, prints its X-Aiplex-Request-Id ledger receipt, echoes from local-tools, and lists seeded catalog assets.',
+      'The tool replies hello. The first model call and the tool call used two requests. The rejected call used none.',
     ctaLabel: '5-minute quickstart',
     ctaTo: '/docs/getting-started/local-development',
   },
   {
-    id: 'harness',
-    tab: '2. Connect a tool',
-    title: 'Connect Claude Code to the local access point',
-    summary:
-      'Preview the same model and telemetry settings you will write. AIPlex backs up the original files before making changes.',
-    command:
-      'aiplex connect local --client claude-code --with-telemetry aiplex --dry-run\naiplex connect local --client claude-code --with-telemetry aiplex --write\naiplex connect local --client claude-code --with-telemetry aiplex --check',
-    outcome:
-      'The check compares your files with the expected configuration. Verify actual traffic separately by looking up a request ID.',
-    ctaLabel: 'Connect your coding tool',
-    ctaTo: '/docs/getting-started/connect-client',
-  },
-  {
     id: 'budget',
-    tab: '3. Cap spend',
-    title: 'Share one USD or request budget across models and MCP tools',
+    tab: '2. Preview a team',
+    title: 'Test a group allowance before routing traffic',
     summary:
-      'Create team or per-user budgets with expiring top-ups. QuotaPlex reserves exposure before dispatch, settles confirmed cost, and blocks requests once exhausted.',
+      'Create a weekly limit for engineering in the demo. Preview the budgets that would apply to a member using the local access point.',
     command:
-      'aiplex budgets create team-daily --name "Team daily" --unit cost --currency USD --amount 25.00 --window day --group eng --include-tool-calls\naiplex budgets preview --group eng --access-point local\naiplex budgets status team-daily',
+      'aiplex budgets create team --group eng --unit requests --amount 250 --window week\naiplex budgets preview --group eng --access-point local',
     outcome:
-      'Models and tool calls draw from one shared allowance; missing usage never turns into a silent $0.00.',
-    ctaLabel: 'Budgets & spend guide',
+      'The preview lists team and dev-team-daily. It spends no quota. Real requests use verified group membership.',
+    ctaLabel: 'Set up team and agent quotas',
     ctaTo: '/docs/guides/quotaplex',
   },
   {
     id: 'govern',
-    tab: '4. Inspect & govern',
-    title: 'Explain any request, enforce group rules, and export audits',
+    tab: '3. Check routing',
+    title: 'Inspect both model backends',
     summary:
-      'Block frontier models for specific groups, redact PII before prompts leave your network, trace any request by ID, and export tamper-checked SIEM NDJSON.',
+      'Simulate the local failover route to see which backends pass the current policy.',
     command:
-      'aiplex policies deny-model interns-no-opus --group interns --model "claude-opus-*"\naiplex policies explain --model claude-opus-4-6 --group interns --access-point local\naiplex usage records --since 24h -o wide\naiplex audit export --since 7d',
+      'aiplex access-points simulate local --model mock-gpt-ha --expect eligible',
     outcome:
-      'Every refusal returns a named policy rule and request ID; operators get full audit trails while prompts and secrets stay out of logs.',
-    ctaLabel: 'Policies, hooks & audit guides',
-    ctaTo: '/docs/guides/policies-and-safety',
+      'Two backends are eligible. The simulator sends no prompt. A real call must still have enough budget.',
+    ctaLabel: 'Configure model routes',
+    ctaTo: '/docs/guides/llmplex',
+  },
+  {
+    id: 'harness',
+    tab: '4. Connect a client',
+    title: 'Preview Claude Code settings',
+    summary:
+      'Inspect the proposed model and telemetry settings before deciding whether to connect your client.',
+    command:
+      'aiplex connect local --client claude-code --with-telemetry aiplex --dry-run',
+    outcome:
+      'The preview leaves your files unchanged. After connecting, check a request ID in the usage ledger to verify traffic.',
+    ctaLabel: 'Connect your coding tool',
+    ctaTo: '/docs/getting-started/connect-client',
   },
   {
     id: 'branchyard',

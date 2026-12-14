@@ -147,13 +147,12 @@ PRODUCT_MODULES = ("a2aplex", "llmplex", "mcplex", "clientplex")
 def social():
     W, H, bg = 1200, 630, N["950"]
     d = Doc("aiplex-social", W, H, "AIPlex",
-            "Connect agents, models, tools and harnesses through A2APlex, LLMPlex, MCPlex and ClientPlex. "
-            "Inspect usage and set budgets for managed calls.")
+            "Set AI quotas once. Use them across providers. One control plane for managed and self-hosted AI.")
     d.add(f'<rect id="background" width="{W}" height="{H}" fill="{bg}"/>')
     d.add('<g id="lockup">' + lockup_h(70, 49, 2.2, INKD, GATED, INKD) + '</g>')
-    d.text(72, 241, "Connect agents, models,", 76, INKD, bg, 600)
-    d.text(72, 326, "tools and harnesses.", 76, INKD, bg, 600)
-    d.text(75, 396, "Inspect usage and set budgets for managed calls.", 30, N["300"], bg, 400)
+    d.text(72, 241, "Set AI quotas once.", 76, INKD, bg, 600)
+    d.text(72, 326, "Use them across providers.", 76, INKD, bg, 600)
+    d.text(75, 396, "One control plane for managed and self-hosted AI.", 30, N["300"], bg, 400)
     d.add(f'<path d="M72 469H1128" stroke="{N["700"]}" stroke-width="2"/>')
     for i, n in enumerate(PRODUCT_MODULES):
         x = 72 + i * 270
@@ -166,11 +165,12 @@ def social():
 def banner():
     W, H = 1280, 320
     d = Doc("aiplex-banner", W, H, "AIPlex",
-            "Connect agents, models, tools and harnesses through A2APlex, LLMPlex, MCPlex and ClientPlex.")
+            "Set AI quotas once. Use them across providers. One control plane for managed and self-hosted AI.")
     d.add(f'<rect id="panel" width="{W}" height="{H}" rx="16" fill="{INK}"/>')
     d.add('<g id="lockup">' + lockup_h(58, 30, 1.85, INKD, GATED, INKD) + '</g>')
-    d.text(60, 171, "Connect agents, models, tools and harnesses.", 52, INKD, INK, 600)
-    d.add(f'<path d="M60 216H1220" stroke="{N["700"]}" stroke-width="2"/>')
+    d.text(60, 161, "Set AI quotas once. Use them across providers.", 40, INKD, INK, 600)
+    d.text(60, 196, "One control plane for managed and self-hosted AI.", 24, N["300"], INK, 400)
+    d.add(f'<path d="M60 219H1220" stroke="{N["700"]}" stroke-width="2"/>')
     for i, n in enumerate(PRODUCT_MODULES):
         x = 60 + i * 295
         d.icon(n, x, 240, 52, P.MODULES[n]["dark"])

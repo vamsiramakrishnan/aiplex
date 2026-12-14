@@ -123,7 +123,7 @@ nfpms:
     vendor: AIPlex
     homepage: "https://github.com/vamsiramakrishnan/aiplex"
     maintainer: "AIPlex Maintainers <https://github.com/vamsiramakrishnan/aiplex>"
-    description: "Connect agents, models, tools and coding harnesses (single binary: CLI, API server, local dev stack, Console, MCP)."
+    description: "Set AI quotas once. Use them across providers. Route calls to managed and self-hosted models, tools and agents. Track usage by caller."
     license: "Apache-2.0"
     formats:
       - deb
