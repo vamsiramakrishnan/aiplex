@@ -12,6 +12,7 @@ import (
 )
 
 const quotaHostConfigurationKind = "quota-host-config"
+const quotaDigestHint = "review GET /api/v1/quota/policy with aiplex:quota:read and set expected_digest to active.digest"
 
 type quotaHostConfiguration struct {
 	Policy              quotaplex.PolicyRef `json:"policy"`
@@ -93,8 +94,10 @@ func (h *QuotaHost) configureHeads(ctx context.Context, cfg QuotaHostConfig) err
 				if head.ConfigurationDigest != digest {
 					return fmt.Errorf("quota binding changes require a new policy revision: %w", quotaplex.ErrConflict)
 				}
-			} else if !tenant.Activate || head.Policy.Digest != tenant.ExpectedDigest || head.Policy.ID != reference.ID || reference.Revision <= head.Policy.Revision {
-				return fmt.Errorf("quota host activation revision changed: %w", quotaplex.ErrConflict)
+			} else if !tenant.Activate || head.Policy.ID != reference.ID || reference.Revision <= head.Policy.Revision {
+				return fmt.Errorf("quota host activation requires activate=true, the existing policy ID and a higher revision: %w", quotaplex.ErrConflict)
+			} else if head.Policy.Digest != tenant.ExpectedDigest {
+				return fmt.Errorf("%s: %w", quotaDigestHint, quotaplex.ErrPolicyDigestConflict)
 			}
 			previous[id] = &head
 			return nil

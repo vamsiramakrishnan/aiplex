@@ -116,10 +116,6 @@ func budgetSummaryLimitAndWindow(s budgets.Budget) (string, string) {
 	return strings.Join(parts, ", "), strings.Join(winParts, ", ")
 }
 
-func budgetMemberCount(m budgets.Members) int {
-	return len(m.Groups) + len(m.Principals) + len(m.Agents) + len(m.ClientRegistrations) + len(m.AccessPoints) + len(m.Projects) + len(m.Providers) + len(m.Surfaces) + len(m.Models) + len(m.ModelPrefixes)
-}
-
 func budgetsListCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:     "list",
@@ -142,7 +138,7 @@ func budgetsListCmd() *cobra.Command {
 			for _, r := range list {
 				s := r.Spec
 				limitText, winText := budgetSummaryLimitAndWindow(s)
-				t.add(r.ID, spDash(s.DisplayName), spDash(s.Parent), limitText, winText, strconv.Itoa(budgetMemberCount(s.Members)), strconv.FormatUint(r.Revision, 10))
+				t.add(r.ID, spDash(s.DisplayName), spDash(s.Parent), limitText, winText, strconv.Itoa(s.Members.SelectorCount()), strconv.FormatUint(r.Revision, 10))
 			}
 			t.render(cmd.OutOrStdout())
 			return nil
@@ -205,7 +201,7 @@ func renderBudgetRecord(ctx context.Context, out io.Writer, c *aiplex.Client, r 
 		}
 	}
 	renderBudgetCountsLine(out, "  Counts:   ", s.IncludeToolCalls, s.IncludeAgentCalls)
-	renderBudgetRecordMembers(out, s.Members)
+	renderBudgetRecordMembers(out, s)
 	_, _ = fmt.Fprintf(out, "  Alerts:   %s %%\n", intsText(s.EffectiveThresholds()))
 	renderBudgetRecordCounters(ctx, out, c, r.ID)
 	_, _ = fmt.Fprintf(out, "Next: aiplex budgets status %s    aiplex budgets preview --access-point <id>\n", r.ID)
@@ -221,31 +217,38 @@ func renderBudgetCountsLine(out io.Writer, prefix string, includeTools, includeA
 	}
 }
 
-func renderBudgetRecordMembers(out io.Writer, m budgets.Members) {
-	if m.Empty() {
+func warnBudgetMembership(out io.Writer, s budgets.Budget) {
+	switch {
+	case s.IsPartitioned() && s.Members.Empty():
+		_, _ = fmt.Fprintf(out, "Warning: budget %s matches no requests. Add a member, for example: aiplex budgets update %s --add group=<group>\n", s.ID, s.ID)
+	case s.Members.FiltersOnly():
+		_, _ = fmt.Fprintf(out, "Warning: budget %s has filters but no direct members. Only child budgets can draw from it.\n", s.ID)
+	}
+}
+
+func renderBudgetRecordMembers(out io.Writer, s budgets.Budget) {
+	m := s.Members
+	warnBudgetMembership(out, s)
+	if m.Empty() && !s.IsPartitioned() && !m.FiltersOnly() {
 		_, _ = fmt.Fprintln(out, "  Members:  none directly (draws only through child budgets)")
 	}
 	for _, g := range m.Groups {
 		_, _ = fmt.Fprintf(out, "  Member:   group %s (source %s)\n", g.ID, g.Source)
 	}
-	for _, kv := range []struct {
-		kind   string
-		values []string
-	}{
-		{"principal", m.Principals},
-		{"agent", m.Agents},
-		{"client registration", m.ClientRegistrations},
-		{"access point", m.AccessPoints},
-		{"project", m.Projects},
-		{"provider", m.Providers},
-		{"surface", m.Surfaces},
-		{"model", m.Models},
-		{"model prefix", m.ModelPrefixes},
-	} {
-		for _, v := range kv.values {
-			_, _ = fmt.Fprintf(out, "  Member:   %s %s\n", kv.kind, v)
+	printValues := func(label, kind string, values []string) {
+		for _, v := range values {
+			_, _ = fmt.Fprintf(out, "  %s:   %s %s\n", label, kind, v)
 		}
 	}
+	printValues("Member", "principal", m.Principals)
+	printValues("Member", "agent", m.Agents)
+	printValues("Member", "client registration", m.ClientRegistrations)
+	printValues("Member", "access point", m.AccessPoints)
+	printValues("Member", "project", m.Projects)
+	printValues("Filter", "provider", m.Providers)
+	printValues("Filter", "surface", m.Surfaces)
+	printValues("Filter", "model", m.Models)
+	printValues("Filter", "model prefix", m.ModelPrefixes)
 }
 
 func renderBudgetRecordCounters(ctx context.Context, out io.Writer, c *aiplex.Client, id string) {
@@ -528,8 +531,10 @@ func budgetsCreateCmd() *cobra.Command {
 		Use:   "create <id>",
 		Short: "Create (or with --update replace) a budget",
 		Long: `Creates a budget, or replaces it with --update. A budget needs a limit (--unit,
---amount, and --currency for cost), a window and, usually, members. Without
-members a budget draws only through its child budgets.
+--amount, and --currency for cost) and a window. Select members with --group,
+--user, --agent, --client, --access-point or --project. Provider, surface and
+model filters only narrow membership. Only shared budgets can draw through
+child budgets. A partitioned budget with filters requires a member.
 
 --update replaces the whole specification of an existing budget at its current
 revision (the CLI reads it for you): members, the parent and any other field
@@ -648,6 +653,9 @@ func runBudgetsCreate(cmd *cobra.Command, id, file string, expected uint64, f *b
 	if err := f.checkGroupProvider(); err != nil {
 		return err
 	}
+	if err := spec.ValidateMemberSelection(); err != nil {
+		return usageError(err.Error(), "For example, use --group <group> or set members.groups in the file")
+	}
 	if !rev.pinned {
 		existing, err := c.GetBudget(cmd.Context(), id)
 		switch {
@@ -667,6 +675,7 @@ func runBudgetsCreate(cmd *cobra.Command, id, file string, expected uint64, f *b
 	if err != nil {
 		return fmt.Errorf("save budget: %w", err)
 	}
+	warnBudgetMembership(cmd.ErrOrStderr(), spec)
 	if spStructured(cmd, saved) {
 		return nil
 	}
@@ -753,10 +762,14 @@ func runBudgetsUpdate(cmd *cobra.Command, id, file string, expected uint64, f *b
 	if err := f.checkGroupProvider(); err != nil {
 		return err
 	}
+	if err := spec.ValidateMemberSelection(); err != nil {
+		return usageError(err.Error(), "For example, use --add group=<group>")
+	}
 	saved, err := c.PutBudget(cmd.Context(), spec, rev.value)
 	if err != nil {
 		return fmt.Errorf("update budget: %w", err)
 	}
+	warnBudgetMembership(cmd.ErrOrStderr(), spec)
 	if spStructured(cmd, saved) {
 		return nil
 	}

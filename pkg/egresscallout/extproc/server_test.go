@@ -1395,3 +1395,95 @@ func TestExtProcStripsQueryCredentialsFromDestinationPath(t *testing.T) {
 		t.Fatal("expected process assertion and exact query digest")
 	}
 }
+
+func TestRequireBAICTokenBudgetHostValidation(t *testing.T) {
+	for _, cfg := range []Config{
+		{ExemptAuthHosts: []string{"BusinessAICode.googleapis.com:443"}},
+		{ExemptAuthHosts: []string{"antigravity.google"}},
+		{HostWireOverrides: map[string]string{"businessaicode.us.rep.googleapis.com:443": egresscallout.WireOpenAI}},
+		{HostWireOverrides: map[string]string{"bridge.test": egresscallout.WireBusinessAICode}, ExemptAuthHosts: []string{"bridge.test"}},
+	} {
+		cfg.RequireBAICTokenBudget = true
+		if _, err := NewServer(&mockClient{}, cfg); err == nil || !strings.Contains(err.Error(), "require_baic_token_budget") {
+			t.Fatalf("expected BAIC config error, got %v", err)
+		}
+	}
+}
+
+func TestRequireBAICTokenBudget(t *testing.T) {
+	const (
+		host = "businessaicode.googleapis.com"
+		path = "/v1beta/projects/p/locations/global:"
+		body = `{"aicode":{"experience":"gemini-2.5-pro"},"contents":[]}`
+	)
+	legacy := egresscallout.EvaluateResponse{Decision: egresscallout.DecisionAllow, ReservationID: "r", BudgetIDs: []string{"request-count"}}
+	protected := legacy
+	protected.BAICTokenBudget = true
+	denied := egresscallout.EvaluateResponse{Decision: egresscallout.DecisionDeny, Code: "QUOTA_EXCEEDED"}
+	for _, tc := range []struct {
+		name, host, path, body     string
+		response                   egresscallout.EvaluateResponse
+		disabled, partial, require bool
+		wantCode                   string
+	}{
+		{name: "opt-in", host: host, path: path + "generateContent", body: body, response: legacy, disabled: true},
+		{name: "regional stream", host: "BusinessAICode.us.rep.googleapis.com:443", path: path + "streamGenerateContent?alt=sse", body: body, response: protected, require: true},
+		{name: "request budget only", host: host, path: path + "generateContent?op=fetchConfig", body: body, response: legacy, require: true, wantCode: "BAIC_TOKEN_BUDGET_REQUIRED"},
+		{name: "BAIC via Web", host: "antigravity.google", path: path + "generateContent", body: body, response: legacy, require: true, wantCode: "BAIC_TOKEN_BUDGET_REQUIRED"},
+		{name: "custom BAIC host", host: "bridge.test", path: path + "generateContent", body: body, response: legacy, require: true, wantCode: "BAIC_TOKEN_BUDGET_REQUIRED"},
+		{name: "exhausted", host: host, path: path + "generateContent", body: body, response: denied, require: true, wantCode: "QUOTA_EXCEEDED"},
+		{name: "admin controls", host: host, path: path + "fetchConfig", response: legacy},
+		{name: "other wire", host: "api.openai.com", path: "/v1/responses", body: `{"model":"test"}`, response: legacy},
+		{name: "invalid route", host: host, path: path + "unknown", body: body, response: legacy, wantCode: "INVALID_REQUEST"},
+		{name: "streamed request", host: host, path: path + "generateContent", body: body, response: protected, partial: true, wantCode: "INVALID_REQUEST"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &mockClientWithAbort{mockClient: &mockClient{evalFn: func(context.Context, CallerIdentity, egresscallout.EvaluateRequest) (egresscallout.EvaluateResponse, error) {
+				return tc.response, nil
+			}}}
+			cfg := DefaultConfig()
+			cfg.RequireBAICTokenBudget = !tc.disabled
+			cfg.HostWireOverrides = map[string]string{"bridge.test": egresscallout.WireBusinessAICode}
+			srv, err := NewServer(client, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx := context.Background()
+			st := &streamState{cfg: srv.cfg, client: client}
+			method := "POST"
+			if tc.body == "" {
+				method = "GET"
+			}
+			meta := makeExtAuthzMeta(map[string]any{"principal_id": "alice"})
+			resp, done, err := st.handleRequestHeaders(ctx, meta, &extprocv3.HttpHeaders{
+				Headers:     makeHeaders(":authority", tc.host, ":path", tc.path, ":method", method),
+				EndOfStream: tc.body == "",
+			})
+			if !done && err == nil && tc.body != "" {
+				resp, done, err = st.handleRequestBody(ctx, &extprocv3.HttpBody{Body: []byte(tc.body), EndOfStream: !tc.partial})
+			}
+			if err != nil || done != (tc.wantCode != "") || resp.GetImmediateResponse().GetDetails() != tc.wantCode || st.pendingAllowSent != !done {
+				t.Fatalf("unexpected decision: %+v done=%t err=%v", resp, done, err)
+			}
+			if tc.wantCode == "INVALID_REQUEST" {
+				if len(client.evalCalls) != 0 {
+					t.Fatal("evaluated invalid request")
+				}
+				return
+			}
+			if len(client.evalCalls) != 1 || client.evalCalls[0].RequireBAICTokenBudget != tc.require {
+				t.Fatalf("unexpected evaluation: %+v", client.evalCalls)
+			}
+			if done {
+				st.cleanup(ctx)
+				if tc.wantCode == "BAIC_TOKEN_BUDGET_REQUIRED" {
+					if len(client.abortCalls) != 1 || client.abortCalls[0] != "r" || resp.GetImmediateResponse().GetStatus().GetCode() != typev3.StatusCode_Forbidden {
+						t.Fatalf("unconfirmed hold was not refused and aborted: %+v, %v", resp, client.abortCalls)
+					}
+				} else if len(client.abortCalls) != 0 {
+					t.Fatal("unexpected abort on denial")
+				}
+			}
+		})
+	}
+}

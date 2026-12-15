@@ -13,6 +13,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/pkg/accesspolicy"
 	"github.com/vamsiramakrishnan/aiplex/pkg/budgets"
+	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/routing"
@@ -210,4 +211,74 @@ func TestSimulationKeepsFreeAndIncomparablePricesDistinct(t *testing.T) {
 		!b.PriceKnown || b.PriceAmount != "0" || b.PriceCurrency != "EUR" || b.Decision != "blocked" || !strings.Contains(b.Explanation, "currency") {
 		t.Fatalf("free price or currency evidence lost: %+v", got)
 	}
+}
+
+func TestSimulationBAICRequiresExplicitAliasAndBothActiveVersionPins(t *testing.T) {
+	f := newAPFixture(t)
+	h := withAPQuota(t, f, nil)
+	s := testBAICSurface("baic")
+	s.Origin = f.upstream.URL
+	s.Models = []string{"base-medium"}
+	s.Operations, _ = modelapi.SelectOperations(modelapi.BusinessAICodeGenerateOperation, modelapi.BusinessAICodeStreamGenerateOperation)
+	f.put("model-surface", s.ID, ModelConnection{Surface: s, IdentityRef: "host"})
+	ap := apSpec()
+	ap.ID = "preflight"
+	ap.Models = []AccessPointModel{{Name: "flash", NativeModel: "base-medium", SurfaceRef: s.ID}}
+	f.put(AccessPointKind, ap.ID, ap)
+	f.access.Scopes = append(f.access.Scopes, "llm:surface:baic:*", "llm:model:*")
+	const path = "/api/v1/access-points/preflight/simulate"
+	const req = `{"model":"flash","expected_baic_version":"base"}`
+	for _, version := range []string{`null`, `""`, `" base"`, `[]`} {
+		if w := f.do("POST", path, strings.Replace(req, `"base"`, version, 1)); w.Code != http.StatusBadRequest {
+			t.Fatalf("invalid version %s: %d %s", version, w.Code, w.Body)
+		}
+	}
+	if w := f.do("POST", path, req); w.Code != 403 || !strings.Contains(w.Body.String(), "QUOTA_ACTION_DENIED") {
+		t.Fatalf("missing quota grant: %d %s", w.Code, w.Body)
+	}
+	f.access.Scopes = append(f.access.Scopes, "aiplex:quota:simulate")
+	if w := f.do("POST", path, `{"model":"base","expected_baic_version":"base"}`); w.Code != 404 || !strings.Contains(w.Body.String(), "CLIENT_NAME=SURFACE:EXPERIENCE") {
+		t.Fatalf("implicit alias: %d %s", w.Code, w.Body)
+	}
+	check := func(want, version, why string) {
+		t.Helper()
+		w := f.do("POST", path, req)
+		var got routing.Simulation
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.Validate(ap.ID, "flash") != nil ||
+			got.Outcome != want || len(got.Candidates) != 1 || got.Candidates[0].VerifiedBAICVersion != version ||
+			!strings.Contains(got.Candidates[0].Explanation, why) {
+			t.Fatalf("want %s, version %q, reason containing %q, got %d %s", want, version, why, w.Code, w.Body)
+		}
+		if len(f.upstreamCalls()) != 0 || len(quotaHostTestAttempts(t, f.h.Quota.store)) != 0 {
+			t.Fatal("preflight dispatched or reserved quota")
+		}
+	}
+	generate := QuotaBinding{
+		ID: "generate", TenantID: "tenant", Plane: "llmplex", ResourceID: s.ID, OperationID: modelapi.BusinessAICodeGenerateOperation,
+		Model: "base-medium", ModelVersion: "base", Provider: modelapi.ProviderBusinessAICode, Profile: quotaProfileRequests,
+		Meters: map[string]string{"requests": "requests"},
+	}
+	stream := generate
+	stream.ID, stream.OperationID = "stream", modelapi.BusinessAICodeStreamGenerateOperation
+	activate := func(bindings ...QuotaBinding) {
+		t.Helper()
+		cfg := QuotaHostConfig{Tenants: []QuotaTenantConfig{{Policy: h.tenants["tenant"].policy.Policy(), Activate: true}}, Bindings: bindings}
+		var err error
+		f.h.Quota, err = NewQuotaHost(t.Context(), cfg, quotaplex.NewMemoryStore(), h.clock, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	activate(generate)
+	check("blocked", "", modelapi.BusinessAICodeStreamGenerateOperation)
+	stream.ModelVersion = "base-medium"
+	activate(generate, stream)
+	check("blocked", "", "model_version")
+	stream.ModelVersion = "base"
+	activate(generate, stream)
+	check("eligible", "base", "")
+	if err := f.h.Quota.quarantineBinding(t.Context(), stream, "changed", "test"); err != nil {
+		t.Fatal(err)
+	}
+	check("blocked", "", "quarantined")
 }

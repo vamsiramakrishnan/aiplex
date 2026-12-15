@@ -1,0 +1,69 @@
+{
+  "version": "v1",
+  "host": {
+    "tenants": [
+      {
+        "activate": true,
+        "business_ai_code": {
+          "mode": "budgeted",
+          "budget_id": "paid",
+          "principal_budget_id": "person",
+          "native_tariffs": [
+            {
+              "model": "gemini-2.5-pro",
+              "model_version": "local-v1",
+              "bounds": {
+                "uncached_input_tokens": 100,
+                "cached_tokens": 100,
+                "output_tokens": 100,
+                "thought_tokens": 100
+              }
+            }
+          ]
+        },
+        "policy": {
+          "version": "v1",
+          "tenant_id": "tenant",
+          "id": "baic-native-example",
+          "revision": 1,
+          "effective_at": "2026-01-01T00:00:00Z",
+          "accounts": [{ "id": "team", "tenant_wide": true }],
+          "meters": {
+            "requests": { "id": "requests", "unit": "requests" },
+            "uncached_input_tokens": { "id": "uncached_input_tokens", "unit": "tokens", "billable": true },
+            "cached_tokens": { "id": "cached_tokens", "unit": "tokens", "billable": true },
+            "output_tokens": { "id": "output_tokens", "unit": "tokens", "billable": true },
+            "thought_tokens": { "id": "thought_tokens", "unit": "tokens", "billable": true },
+            "usd": { "id": "usd", "unit": "money", "currency": "USD", "scale": 6 }
+          },
+          "price_books": [
+            {
+              "id": "synthetic-rates",
+              "revision": 1,
+              "match": { "provider": "google-businessaicode", "model_version": "local-v1" },
+              "prices": [
+                { "meter_id": "uncached_input_tokens", "money_meter_id": "usd", "numerator": 4, "denominator": 1 },
+                { "meter_id": "cached_tokens", "money_meter_id": "usd", "numerator": 1, "denominator": 1 },
+                { "meter_id": "output_tokens", "money_meter_id": "usd", "numerator": 3, "denominator": 1 },
+                { "meter_id": "thought_tokens", "money_meter_id": "usd", "numerator": 2, "denominator": 1 }
+              ]
+            }
+          ],
+          "concurrency": [{ "id": "active", "scope": { "kind": "tenant" }, "limit": 64 }]
+        }
+      }
+    ],
+    "bindings": [
+      {
+        "id": "baic-config",
+        "tenant_id": "tenant",
+        "plane": "llmplex",
+        "resource_id": "baic",
+        "operation_id": "businessaicode.fetchConfig",
+        "profile": "request-count",
+        "provider": "google-businessaicode",
+        "meters": { "requests": "requests" }
+      }
+    ]
+  }
+}

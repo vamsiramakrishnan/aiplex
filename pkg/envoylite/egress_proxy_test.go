@@ -600,3 +600,92 @@ func assertVirtualHostGoverned(t *testing.T, vh *routev3.VirtualHost, host, iden
 		t.Fatalf("governed route %s timeout/idle_timeout mismatch: timeout=%v idle=%v", host, rt.GetRoute().GetTimeout(), rt.GetRoute().GetIdleTimeout())
 	}
 }
+
+func TestEgressProxyTrustedIdentity(t *testing.T) {
+	const host = "businessaicode.us-central1.rep.googleapis.com"
+	bootstrap, hcm, bundle := decodeBootstrap(t, Request{EgressProxy: &EgressProxy{
+		ExtProcUpstream:  "https://processor.example:9443",
+		ExtAuthzUpstream: "https://identity.example:8443",
+		TimeoutMS:        1250,
+		GovernedHosts:    []string{host},
+	}})
+	if !strings.Contains(strings.Join(bundle.Notes, " "), "disclose Authorization") {
+		t.Fatal("render must explain credential disclosure")
+	}
+	if got := filterNames(hcm.HttpFilters); !slices.Equal(got, []string{"envoy.filters.http.ext_authz", "envoy.filters.http.ext_proc", "envoy.filters.http.router"}) {
+		t.Fatalf("unexpected filter chain %v", got)
+	}
+	var authz authzv3.ExtAuthz
+	if err := hcm.HttpFilters[0].GetTypedConfig().UnmarshalTo(&authz); err != nil {
+		t.Fatal(err)
+	}
+	if err := authz.ValidateAll(); err != nil {
+		t.Fatal(err)
+	}
+	if authz.FailureModeAllow || authz.GetStatusOnError().GetCode() != 503 || !authz.ValidateMutations ||
+		!authz.GetDecoderHeaderMutationRules().GetDisallowAll().GetValue() || !authz.GetDecoderHeaderMutationRules().GetDisallowIsError().GetValue() {
+		t.Fatal("identity check must fail closed and prohibit request header mutations")
+	}
+	if patterns := authz.GetAllowedHeaders().GetPatterns(); len(patterns) != 1 || patterns[0].GetExact() != "authorization" || authz.WithRequestBody != nil {
+		t.Fatal("identity service must only receive the provider authorization header and no body")
+	}
+	service := authz.GetGrpcService()
+	if service.GetEnvoyGrpc().GetClusterName() != "aiplex_egress_ext_authz" || service.GetTimeout().AsDuration().Milliseconds() != 1250 {
+		t.Fatalf("invalid identity gRPC service %v", service)
+	}
+	var identityCluster *clusterv3.Cluster
+	for _, c := range bootstrap.StaticResources.Clusters {
+		if c.Name == service.GetEnvoyGrpc().GetClusterName() {
+			identityCluster = c
+		}
+	}
+	assertHTTP2TLSCluster(t, identityCluster, "identity.example", 8443, true)
+	processor := unmarshalExtProc(t, hcm.HttpFilters[1])
+	assertProcessorContract(t, processor, 1250, "", []string{"envoy.filters.http.ext_authz"})
+	if processor.GetMutationRules().GetDisallowExpression().GetRegex() != "^(authorization|proxy-authorization)$" {
+		t.Fatal("ext_proc must not mutate native OAuth credentials")
+	}
+
+	vhosts := hcm.GetRouteConfig().GetVirtualHosts()
+	exempt := DefaultExemptAuthHosts()
+	slices.Sort(exempt)
+	for i, h := range exempt {
+		assertVirtualHostExempt(t, vhosts[i], h, false, true)
+	}
+	baic := vhosts[len(exempt)]
+	assertVirtualHostGoverned(t, baic, host, "", 1800)
+	if len(baic.GetRoutes()[0].GetTypedPerFilterConfig()) != 0 || slices.Contains(baic.GetRequestHeadersToRemove(), "authorization") {
+		t.Fatal("governed route must require both checks and preserve native OAuth")
+	}
+	unknown := vhosts[len(exempt)+1].GetRoutes()[0]
+	var disabled authzv3.ExtAuthzPerRoute
+	if err := unknown.GetTypedPerFilterConfig()["envoy.filters.http.ext_authz"].UnmarshalTo(&disabled); err != nil || !disabled.GetDisabled() || unknown.GetDirectResponse().GetStatus() != 403 {
+		t.Fatalf("unknown hosts must be denied without an identity check: %v", err)
+	}
+}
+
+func TestEgressProxyRejectsUnsafeIdentityService(t *testing.T) {
+	const host = "businessaicode.googleapis.com"
+	for name, change := range map[string]func(*EgressProxy){
+		"plaintext":             func(c *EgressProxy) { c.ExtAuthzUpstream = "http://identity.example:8443" },
+		"credentials":           func(c *EgressProxy) { c.ExtAuthzUpstream = "https://user:topsecret@identity.example" },
+		"path":                  func(c *EgressProxy) { c.ExtAuthzUpstream = "https://identity.example/check" },
+		"default provider set":  func(c *EgressProxy) { c.GovernedHosts = nil },
+		"unrelated provider":    func(c *EgressProxy) { c.GovernedHosts = []string{host, "api.openai.com"} },
+		"lookalike":             func(c *EgressProxy) { c.GovernedHosts = []string{host + ".invalid"} },
+		"nonstandard exemption": func(c *EgressProxy) { c.ExemptAuthHosts = []string{"api.example"} },
+		"identity header":       func(c *EgressProxy) { c.IdentityHeader = "x-other-identity" },
+		"extra metadata":        func(c *EgressProxy) { c.MetadataNamespaces = defaultEgressMetadataNamespaces() },
+		"upstream override":     func(c *EgressProxy) { c.UpstreamOverrides = map[string]string{host: "https://other.example"} },
+		"IAP":                   func(*EgressProxy) {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := &EgressProxy{ExtProcUpstream: "https://processor.example", ExtAuthzUpstream: "https://identity.example", GovernedHosts: []string{host}}
+			change(c)
+			_, err := Render(Request{EgressProxy: c, EnableIAP: name == "IAP", IAPAudience: "/projects/123/global/backendServices/456"})
+			if err == nil || !strings.Contains(err.Error(), "ext_authz_upstream") || strings.Contains(err.Error(), "topsecret") {
+				t.Fatalf("expected redacted identity config rejection, got %v", err)
+			}
+		})
+	}
+}

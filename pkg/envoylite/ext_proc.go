@@ -111,7 +111,7 @@ func writeCorsPreflightRoute(b *strings.Builder, prefix string, req Request) {
 		b.WriteString("                            envoy.filters.http.jwt_authn:\n                              \"@type\": type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.PerRouteConfig\n                              disabled: true\n")
 	}
 	if req.AuthzMode != "none" {
-		b.WriteString("                            envoy.filters.http.ext_authz:\n                              \"@type\": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute\n                              disabled: true\n")
+		writeDisabledAuthz(b)
 	}
 	if req.ExternalProcessing != nil {
 		writeDisabledProcessor(b)
@@ -125,7 +125,7 @@ func writeHealthRoutes(b *strings.Builder, req Request) {
 			b.WriteString("                          typed_per_filter_config:\n")
 		}
 		if req.AuthzMode != "none" {
-			b.WriteString("                            envoy.filters.http.ext_authz:\n                              \"@type\": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute\n                              disabled: true\n")
+			writeDisabledAuthz(b)
 		}
 		if req.ExternalProcessing != nil {
 			writeDisabledProcessor(b)
@@ -157,12 +157,16 @@ func writePublicDiscoveryRoutes(b *strings.Builder, req Request) {
 			b.WriteString("                          typed_per_filter_config:\n")
 		}
 		if req.AuthzMode != "none" {
-			b.WriteString("                            envoy.filters.http.ext_authz:\n                              \"@type\": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute\n                              disabled: true\n")
+			writeDisabledAuthz(b)
 		}
 		if req.ExternalProcessing != nil {
 			writeDisabledProcessor(b)
 		}
 	}
+}
+
+func writeDisabledAuthz(b *strings.Builder) {
+	b.WriteString("                            envoy.filters.http.ext_authz:\n                              \"@type\": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute\n                              disabled: true\n")
 }
 
 func writeDisabledProcessor(b *strings.Builder) {

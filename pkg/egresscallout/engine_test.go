@@ -1263,3 +1263,22 @@ func TestSettlePartialUsageMergeTransientRetryAndUsageConflict(t *testing.T) {
 		t.Fatalf("follow-up settle after USAGE_CONFLICT failed: resp=%+v err=%v quotaCalls=%d", sr3Retry, err, conflictQuotaCalls)
 	}
 }
+
+func TestBAICTransformCannotSubstituteExperience(t *testing.T) {
+	for _, wire := range []string{WireBusinessAICode, WireAntigravityWeb} {
+		e := NewEngine(NewReservationStore(), EngineOptions{
+			RequestHookEvaluator: func(context.Context, Identity, ExtractedTarget, EvaluateRequest) (HookOutcome, error) {
+				return HookOutcome{Allowed: true, Decision: "transform", TransformedBody: json.RawMessage(`{"aicode":{"experience":"other"}}`)}, nil
+			},
+			QuotaReserver: func(context.Context, Identity, ExtractedTarget, EvaluateRequest) (QuotaReservation, error) {
+				t.Fatal("reserved against a substituted model")
+				return QuotaReservation{}, nil
+			},
+		})
+		req := EvaluateRequest{ProxyID: "edge", DestinationHost: "businessaicode.googleapis.com", DestinationPath: "/v1beta/projects/p/locations/global:generateContent", Method: "POST", WireFormat: wire, Body: json.RawMessage(`{"aicode":{"experience":"gemini-2.5-pro"}}`)}
+		got, err := e.Evaluate(t.Context(), Identity{TenantID: "tenant", PrincipalID: "user"}, req)
+		if err != nil || got.Code != "HOOK_TRANSFORM_INVALID" || got.Decision != DecisionDeny {
+			t.Fatalf("wire %s: %+v %v", wire, got, err)
+		}
+	}
+}

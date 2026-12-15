@@ -123,6 +123,9 @@ func (st *streamState) handleMessage(ctx context.Context, req *extprocv3.Process
 	case *extprocv3.ProcessingRequest_ResponseBody:
 		return st.handleResponseBody(ctx, part.ResponseBody)
 	case *extprocv3.ProcessingRequest_RequestTrailers:
+		if st.requiresBAICCheck() && !st.evaluated {
+			return immediateProcessingResponse(st.buildImmediateError(http.StatusBadRequest, "INVALID_REQUEST", "Business AI Code request ended before evaluation")), true, nil
+		}
 		return &extprocv3.ProcessingResponse{
 			Response: &extprocv3.ProcessingResponse_RequestTrailers{
 				RequestTrailers: &extprocv3.TrailersResponse{},
@@ -219,9 +222,17 @@ func (st *streamState) requestStripResponse(identityHeader string) *extprocv3.Co
 	return response
 }
 
+func (st *streamState) requiresBAICCheck() bool {
+	return st.cfg.RequireBAICTokenBudget && (st.wireFormat == egresscallout.WireBusinessAICode || st.wireFormat == egresscallout.WireAntigravityWeb)
+}
+
 func (st *streamState) handleRequestBody(ctx context.Context, rb *extprocv3.HttpBody) (*extprocv3.ProcessingResponse, bool, error) {
 	if st.exempt || st.evaluated {
 		return emptyRequestBodyResponse(nil), false, nil
+	}
+	// In streamed mode a CONTINUE here would release bytes before admission.
+	if st.requiresBAICCheck() && !rb.GetEndOfStream() {
+		return immediateProcessingResponse(st.buildImmediateError(http.StatusBadRequest, "INVALID_REQUEST", "Business AI Code token budgets require a buffered request without trailers")), true, nil
 	}
 	chunk := rb.GetBody()
 	if len(st.reqBody)+len(chunk) > st.cfg.MaxRequestBodyBytes {
@@ -248,14 +259,6 @@ func (st *streamState) evaluateAndDecide(ctx context.Context) (*extprocv3.Common
 	trimmed := bytes.TrimSpace(st.reqBody)
 	st.reqBody = nil
 
-	var body json.RawMessage
-	if len(trimmed) > 0 {
-		if !json.Valid(trimmed) {
-			return nil, st.buildImmediateError(http.StatusBadRequest, "INVALID_REQUEST", "request body must be valid JSON")
-		}
-		body = json.RawMessage(trimmed)
-	}
-
 	destPath, query, hasQuery := strings.Cut(st.path, "?")
 	if st.caller.ProcessAssertion != "" && hasQuery {
 		digest := sha256.Sum256([]byte(query))
@@ -268,7 +271,18 @@ func (st *streamState) evaluateAndDecide(ctx context.Context) (*extprocv3.Common
 		Method:          st.method,
 		WireFormat:      st.wireFormat,
 		AccessPointID:   st.cfg.AccessPointID,
-		Body:            body,
+		Body:            trimmed,
+	}
+	if st.requiresBAICCheck() {
+		// Use the same parser as the API. Only recognized control operations
+		// (including fetchConfig) may proceed without a token reservation.
+		target, err := egresscallout.ExtractTarget(evalReq)
+		if err != nil {
+			return nil, st.buildImmediateError(http.StatusBadRequest, "INVALID_REQUEST", "invalid Business AI Code request")
+		}
+		evalReq.RequireBAICTokenBudget = target.IsBAICGeneration()
+	} else if len(trimmed) > 0 && !json.Valid(trimmed) {
+		return nil, st.buildImmediateError(http.StatusBadRequest, "INVALID_REQUEST", "request body must be valid JSON")
 	}
 	evalCtx, cancel := context.WithTimeout(ctx, st.cfg.EvaluateTimeout)
 	defer cancel()
@@ -284,6 +298,11 @@ func (st *streamState) evaluateAndDecide(ctx context.Context) (*extprocv3.Common
 		return nil, st.buildImmediateError(http.StatusServiceUnavailable, "EGRESS_CALLOUT_UNAVAILABLE", "egress evaluation returned no reservation")
 	}
 	st.reservationID = resp.ReservationID
+	if evalReq.RequireBAICTokenBudget && !resp.BAICTokenBudget {
+		// An older peer may have ignored the requirement. Leave the allow
+		// unsent so cleanup aborts this reservation before dispatch.
+		return nil, st.buildImmediateError(http.StatusForbidden, "BAIC_TOKEN_BUDGET_REQUIRED", "AIPlex did not confirm a per-principal Business AI Code USD token budget")
+	}
 
 	common := st.requestStripResponse(st.cfg.IdentityHeader)
 	if st.cfg.AllowRequestTransform && len(bytes.TrimSpace(resp.TransformedBody)) > 0 {

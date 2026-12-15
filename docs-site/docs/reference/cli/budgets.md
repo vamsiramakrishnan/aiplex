@@ -149,8 +149,10 @@ Exit codes:
 
 ```text
 Creates a budget, or replaces it with --update. A budget needs a limit (--unit,
---amount, and --currency for cost), a window and, usually, members. Without
-members a budget draws only through its child budgets.
+--amount, and --currency for cost) and a window. Select members with --group,
+--user, --agent, --client, --access-point or --project. Provider, surface and
+model filters only narrow membership. Only shared budgets can draw through
+child budgets. A partitioned budget with filters requires a member.
 
 --update replaces the whole specification of an existing budget at its current
 revision (the CLI reads it for you): members, the parent and any other field

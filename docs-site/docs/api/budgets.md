@@ -36,7 +36,9 @@ The body is the specification. `id` must equal the path id. Unknown fields are r
 
 The response is the stored record: `tenant_id`, `kind` (`budget`), `id`, `revision` and `spec`.
 
-Validation errors answer `400 INVALID_SPEC` with `details.field` naming the specification path, such as `limit/currency`, `limit/amount`, `window/kind`, `parent` or `members/client_registrations/0`. They cover: a cross-currency child, a cycle, a tree deeper than 4 levels, more than 24 budgets, an amount finer than the money meter's scale, a rolling window, a currency or unit the quota policy cannot meter, and a member that does not resolve (client registration, access point).
+Validation errors return `400 INVALID_SPEC` with `details.field` naming the specification path, such as `limit/currency`, `limit/amount`, `window/kind`, `parent` or `members/client_registrations/0`. The API rejects cross-currency children, cycles, trees deeper than 4 levels, more than 128 budgets per tenant, amounts finer than the meter's scale, unsupported units or currencies, and unresolved client registrations or access points.
+
+For partitioned budgets, setting only `providers`, `surfaces`, `models` or `model_prefixes` returns `details.field` equal to `members`. These filters narrow a match. Select at least one group, principal, agent, client registration, access point or project. Only shared budgets can draw through children.
 
 | Status | Code | Meaning |
 |---|---|---|

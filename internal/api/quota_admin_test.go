@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -51,6 +52,12 @@ func TestQuotaAdministrationUsesFreshActionGrantsAndVerifiedTenant(t *testing.T)
 	if err := json.Unmarshal(w.Body.Bytes(), &state); err != nil || state.Reference != state.Active || state.Reference.Revision != 1 {
 		t.Fatal(state, err)
 	}
+	*grants = []string{"aiplex:quota:simulate"}
+	w = httptest.NewRecorder()
+	router.ServeHTTP(w, adminRequest("GET", "/quota/policy", "", "reader-private", "", []string{"aiplex:quota:read"}))
+	if w.Code != 403 || !strings.Contains(w.Body.String(), "aiplex:quota:read") || strings.Contains(w.Body.String(), state.Active.Digest) || strings.Contains(w.Body.String(), "reader-private") {
+		t.Fatal("missing read grant must identify only the required scope", w.Code, w.Body.String())
+	}
 	*grants = []string{"aiplex:quota:read"}
 	w = httptest.NewRecorder()
 	router.ServeHTTP(w, adminRequest("POST", "/quota/loans", `{"id":"loan","rule_id":"x","amount":1}`, "reader", "op", []string{"aiplex:quota:*"}))
@@ -77,6 +84,54 @@ func TestQuotaAdministrationUsesFreshActionGrantsAndVerifiedTenant(t *testing.T)
 	}
 	if page, err := f.host.Engines()["tenant"].Inventory(context.Background(), "tenant", "audit", "", 20); err != nil || len(page.Records) != 0 {
 		t.Fatal("denied operations mutated administration", page, err)
+	}
+}
+
+func TestQuotaAdministrationActivationDiagnostics(t *testing.T) {
+	f, _, router, _ := adminHTTPFixture(t)
+	active := f.host.tenants["tenant"].policy.Reference()
+	stale := strings.Repeat("a", 64)
+	for _, tc := range []struct {
+		name, expected, hint string
+		conflict             error
+	}{
+		{"missing digest", "", "active.digest", quotaplex.ErrPolicyDigestConflict},
+		{"stale digest", stale, "aiplex:quota:read", quotaplex.ErrPolicyDigestConflict},
+		{"changed billable flag", active.Digest, "restore the existing meter definitions", quotaplex.ErrPolicyMeterConflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := quotaHostTestConfig(f.now)
+			tenant := &cfg.Tenants[0]
+			tenant.ExpectedDigest = tc.expected
+			tenant.Policy.Revision++
+			if tc.conflict == quotaplex.ErrPolicyMeterConflict {
+				m := tenant.Policy.Meters["requests"]
+				m.Billable = true
+				tenant.Policy.Meters[m.ID] = m
+			}
+			_, err := NewQuotaHost(context.Background(), cfg, f.store, func() time.Time { return f.now }, nil, nil)
+			if !errors.Is(err, tc.conflict) || !errors.Is(err, quotaplex.ErrConflict) {
+				t.Fatalf("expected wrapped activation conflict, got %v", err)
+			}
+			raw, errJSON := json.Marshal(map[string]any{"policy": tenant.Policy, "expected_digest": tc.expected})
+			if errJSON != nil {
+				t.Fatal(errJSON)
+			}
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, adminRequest("POST", "/quota/policy/validate", string(raw), "editor-private", "", nil))
+			if w.Code != 409 || !strings.Contains(w.Body.String(), "QUOTA_STATE_CONFLICT") {
+				t.Fatal("validation conflict status changed", w.Code, w.Body.String())
+			}
+			for _, message := range []string{err.Error(), w.Body.String()} {
+				if !strings.Contains(message, tc.hint) || strings.Contains(message, active.Digest) || strings.Contains(message, stale) ||
+					strings.Contains(message, active.ID) || strings.Contains(message, "editor-private") {
+					t.Fatalf("expected actionable redacted diagnostic, got %q", message)
+				}
+			}
+			if err := f.host.Ready(context.Background()); err != nil {
+				t.Fatal("failed activation displaced the previous policy", err)
+			}
+		})
 	}
 }
 func TestQuotaAdministrationReconciliationMountPreservesNativeFacts(t *testing.T) {

@@ -547,12 +547,25 @@ func (m *quotaRuntime) pass(ctx context.Context) {
 			if kind == 1 {
 				m.observeUnknown(w, report, err)
 			}
+			if report.Failed > 0 {
+				warn := log.Warn().Str("tenant", w.tenant).Int("kind", kind).Int("failed", report.Failed)
+				// RecoveryReport samples at most 16 failures. Only aggregate
+				// known codes. Never log an event ID or provider evidence.
+				versions := make(map[string]int)
+				for _, failure := range report.Failures {
+					switch failure.Code {
+					case "model_version_mismatch", "model_version_missing":
+						versions[failure.Code]++
+					}
+				}
+				if len(versions) > 0 {
+					warn.Interface("sampled_version_failures", versions).
+						Str("action", "Run aiplex quota inventory terminal-work and compare model_version with provider evidence. Keep holds pending review and do not replay provider calls.")
+				}
+				warn.Msg("quota recovery has pending failures")
+			}
 			if err != nil {
 				log.Error().Str("tenant", w.tenant).Int("kind", kind).Msg("quota recovery pass failed")
-				continue
-			}
-			if report.Failed > 0 {
-				log.Warn().Str("tenant", w.tenant).Int("failed", report.Failed).Msg("quota recovery has pending failures")
 			}
 		}
 	}

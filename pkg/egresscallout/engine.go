@@ -20,6 +20,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 )
@@ -882,6 +883,13 @@ func extractAntigravityWeb(host, pathPart, method, hintModel string, doc map[str
 // safely without guessing zeroes when fields are absent. Returns (nil, false)
 // when usage is missing, empty, or malformed.
 func ExtractUsageFromResponse(wireFormat string, raw json.RawMessage) (*ObservedUsage, bool) {
+	u, valid := parseUsageFrame(wireFormat, raw)
+	return u, valid && u.Known()
+}
+
+// A valid frame may contain only content. Keep it distinct from a corrupt
+// frame so SSE consumers cannot settle using a stale, lower usage snapshot.
+func parseUsageFrame(wireFormat string, raw json.RawMessage) (*ObservedUsage, bool) {
 	if !ValidWireFormat(wireFormat) {
 		return nil, false
 	}
@@ -908,12 +916,9 @@ func ExtractUsageFromResponse(wireFormat string, raw json.RawMessage) (*Observed
 			if err != nil {
 				return nil, false
 			}
-			if present {
+			if present || wireFormat == WireBusinessAICode || wireFormat == WireAntigravityWeb {
 				latest = u
 			}
-		}
-		if latest == nil || !latest.Known() {
-			return nil, false
 		}
 		return latest, true
 	}
@@ -921,11 +926,8 @@ func ExtractUsageFromResponse(wireFormat string, raw json.RawMessage) (*Observed
 	if trimmed[0] != '{' {
 		return nil, false
 	}
-	u, present, err := extractUsageObject(wireFormat, trimmed)
-	if err != nil || !present || !u.Known() {
-		return nil, false
-	}
-	return u, true
+	u, _, err := extractUsageObject(wireFormat, trimmed)
+	return u, err == nil
 }
 
 func extractUsageObject(wireFormat string, raw []byte) (*ObservedUsage, bool, error) {
@@ -1127,13 +1129,40 @@ func extractUsageObject(wireFormat string, raw []byte) (*ObservedUsage, bool, er
 		TotalTokens:      ptrOf("total_tokens"),
 		UsageUnknown:     false,
 	}
-	if err := out.Validate(); err != nil {
+	if err := out.validateWire(wireFormat); err != nil {
 		return nil, false, err
 	}
-	if wireFormat == WireOpenAI && out.OutputTokens != nil && out.ThoughtTokens != nil && *out.ThoughtTokens > *out.OutputTokens {
-		return nil, false, fmt.Errorf("reasoning tokens exceed completion tokens")
-	}
 	return out, true, nil
+}
+
+// Apply the same rules to a single response, a merged stream and the
+// counters supplied by a trusted processor at settlement.
+func (u *ObservedUsage) validateWire(wireFormat string) error {
+	if u == nil {
+		return nil
+	}
+	if err := u.Validate(); err != nil {
+		return err
+	}
+	switch wireFormat {
+	case WireGenAI, WireBusinessAICode, WireCloudCodePA, WireAntigravityWeb:
+		// Gemini reports thoughts separately from candidates. Either may
+		// be larger. Other components (e.g. tool prompts) can add to total.
+		var minimum int64
+		for _, count := range []*int64{u.InputTokens, u.OutputTokens, u.ThoughtTokens} {
+			if count != nil {
+				minimum += *count
+			}
+		}
+		if u.TotalTokens != nil && minimum > *u.TotalTokens {
+			return fmt.Errorf("reported Google token components exceed total tokens")
+		}
+	case WireOpenAI, WireAnthropic:
+		if u.OutputTokens != nil && u.ThoughtTokens != nil && *u.ThoughtTokens > *u.OutputTokens {
+			return fmt.Errorf("reasoning tokens exceed completion tokens")
+		}
+	}
+	return nil
 }
 
 // ReservationStoreOption configures a ReservationStore.
@@ -2167,10 +2196,23 @@ func (e *Engine) Evaluate(ctx context.Context, id Identity, req EvaluateRequest)
 	if hookDeny != nil {
 		return hookDeny.resp, hookDeny.err
 	}
+	// Price the actual forwarded experience. A transform may redact content,
+	// but it must not switch a model after authorization.
+	if len(transformedBody) != 0 && target.Provider == modelapi.ProviderBusinessAICode {
+		norm.Body = transformedBody
+		forwarded, err := ExtractTarget(norm)
+		if err != nil || forwarded != target {
+			return EvaluateResponse{Decision: DecisionDeny, Code: "HOOK_TRANSFORM_INVALID", Message: "Business AI Code target changed after authorization"}, nil
+		}
+	}
 	if resp := e.evaluateQuotaStep(ctx, id, target, norm, &res); resp != nil {
 		return resp.resp, resp.err
 	}
 
+	if norm.RequireBAICTokenBudget && target.IsBAICGeneration() && res.CostBasisHint != BAICPrincipalTokenTariff {
+		e.abortQuota(ctx, res)
+		return EvaluateResponse{Decision: DecisionDeny, Code: "BAIC_TOKEN_BUDGET_REQUIRED", Message: "enable QuotaPlex with native tariffs and a required per-principal USD budget"}, nil
+	}
 	stored, err := e.backend.Put(ctx, res)
 	if err != nil {
 		e.abortQuota(ctx, res)
@@ -2190,6 +2232,7 @@ func (e *Engine) Evaluate(ctx context.Context, id Identity, req EvaluateRequest)
 	return EvaluateResponse{
 		Decision:         DecisionAllow,
 		ReservationID:    stored.ReservationID,
+		BAICTokenBudget:  stored.CostBasisHint == BAICPrincipalTokenTariff,
 		PolicyID:         stored.PolicyID,
 		PolicyRule:       stored.PolicyRule,
 		AuditPolicyRules: append([]string(nil), stored.AuditPolicyRules...),
@@ -2389,6 +2432,9 @@ func resolveSettleUsage(res Reservation, req SettleRequest) (*ObservedUsage, boo
 		return nil, true, true
 	}
 	usage := mergeObservedUsage(req.ObservedUsage, extracted, hasExtracted)
+	if usage.validateWire(res.Target.WireFormat) != nil {
+		return nil, true, true
+	}
 	unknownExposure := false
 	switch {
 	case req.Aborted:
@@ -2399,6 +2445,10 @@ func resolveSettleUsage(res Reservation, req SettleRequest) (*ObservedUsage, boo
 		if usage == nil || usage.UsageUnknown || !usage.Known() {
 			unknownExposure = true
 		}
+	}
+	if res.CostBasisHint == BAICPrincipalTokenTariff && !unknownExposure {
+		rejected := execution.RejectedBeforeProcessing(req.HTTPStatus) && !usage.Known()
+		unknownExposure = !rejected && !usage.CompleteBAICTokens()
 	}
 	return usage, unknownExposure, false
 }

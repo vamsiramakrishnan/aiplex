@@ -359,12 +359,17 @@ changing configuration. The API uses your verified identity. A candidate
 replaces the policy with the same ID for this check only.
 
 An eligible backend passed the simulated checks. The live request still
-needs quota and a working provider. Without --expect all three outcomes
-exit 0. A mismatch prints the result and exits 1, including with -o json.
+needs quota and a working provider. Without an expectation all three
+outcomes exit 0. A mismatch prints the result and exits 1, including with -o json.
 
 To verify why a call is blocked, add --expect-rule policy-id/rule-id.
 Every backend must report that exact denial. A block before backend
 selection, for example a caller restriction, fails this check.
+
+For a Business AI Code gateway, use the client alias as --model and the
+provider's independently verified modelVersion as --expect-baic-version.
+Every backend must pass the static checks and have matching active bindings
+for both generation operations. Requires aiplex:quota:simulate.
 
 Usage:
   aiplex access-points simulate <id> --model <name> [flags]
@@ -374,11 +379,12 @@ Examples:
   aiplex access-points simulate local --model mock-gpt-ha --candidate draft.yaml --expect blocked --expect-rule preview-model-block/block-model -o json
 
 Flags:
-      --candidate string     Unsaved access policy in JSON or YAML, or - for stdin
-      --expect string        Exit 1 unless the outcome matches eligible, blocked or uncertain
-      --expect-rule string   Require every backend to report this policy-id/rule-id with --expect blocked
-  -h, --help                 help for simulate
-      --model string         Model name on this access point (required)
+      --candidate string             Unsaved access policy in JSON or YAML, or - for stdin
+      --expect string                Exit 1 unless the outcome matches eligible, blocked or uncertain
+      --expect-baic-version string   Require every backend to match this Business AI Code modelVersion
+      --expect-rule string           Require every backend to report this policy-id/rule-id with --expect blocked
+  -h, --help                         help for simulate
+      --model string                 Model name on this access point (required)
 
 Global Flags:
       --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)

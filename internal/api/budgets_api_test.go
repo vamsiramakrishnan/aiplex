@@ -122,6 +122,7 @@ func TestBudgetCRUDValidationAndRoutes(t *testing.T) {
 		"no meter":         {"x7", strings.Replace(budgetJSON("x7", "", "X", "cost", "1.00", ""), `"USD"`, `"JPY"`, 1), "limit/currency"},
 		"unknown client":   {"x8", budgetJSON("x8", "", "X", "requests", "5", `,"members":{"client_registrations":["nope"]}`), "members/client_registrations/0"},
 		"unknown ap":       {"x9", budgetJSON("x9", "", "X", "requests", "5", `,"members":{"access_points":["nope"]}`), "members/access_points/0"},
+		"filters only":     {"x10", budgetJSON("x10", "", "X", "requests", "5", `,"partition":"per_principal","members":{"providers":["google"],"model_prefixes":["gemini-"]}`), "members"},
 	} {
 		w := b.call("PUT", "/api/v1/budgets/"+c.id, c.body)
 		if w.Code != 400 {

@@ -136,6 +136,9 @@ func (h *ConnectedHandler) validateBudget(ctx context.Context, tenant, id string
 	if err = b.Validate(); err != nil {
 		return b, err
 	}
+	if err = b.ValidateMemberSelection(); err != nil {
+		return b, err
+	}
 	if h.Quota == nil || h.budgetEngine(tenant) == nil {
 		return b, errBudgetsNeedQuota
 	}

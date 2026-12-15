@@ -17,6 +17,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/pkg/budgets"
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
+	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/pricecatalog"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
@@ -350,6 +351,11 @@ func (h *QuotaHost) resolveBudgets(ctx context.Context, tenantID string, tenant 
 	out.Skipped = append(out.Skipped, skipped...)
 	meters := tenant.policy.Policy().Meters
 	adjSrc := h.budgetAdjustments()
+	if tenant.baic.Mode != "" && facts.Provider == modelapi.ProviderBusinessAICode {
+		if cache, ok := adjSrc.(*AdjustmentCache); ok {
+			adjSrc = directAdjustmentSource{cache}
+		}
+	}
 	now := h.now()
 	for _, m := range matches {
 		scopeKey, err := m.Budget.ScopeKey(facts)
@@ -369,24 +375,10 @@ func (h *QuotaHost) resolveBudgets(ctx context.Context, tenantID string, tenant 
 		}
 		// Only partitioned budgets accept adjustments.
 		if m.Budget.IsPartitioned() && adjSrc != nil && scopeKey != "" {
-			var adjs []*budgets.Adjustment
-			if m.Budget.OverrideGroup != "" {
-				grpAdj, found, gerr := adjSrc.Get(ctx, tenantID, budgets.AdjustmentTargetOverrideGroup, m.Budget.OverrideGroup, scopeKey)
-				if gerr != nil {
-					log.Error().Err(gerr).Str("tenant", tenantID).Str("override_group", m.Budget.OverrideGroup).Msg("budget override_group adjustments unavailable")
-					return out, quotaStatus(503, "QUOTA_BUDGETS_UNAVAILABLE", "tenant budget adjustments cannot be verified")
-				}
-				if found && grpAdj != nil {
-					adjs = append(adjs, grpAdj)
-				}
-			}
-			budAdj, found, berr := adjSrc.Get(ctx, tenantID, budgets.AdjustmentTargetBudget, m.ID, scopeKey)
-			if berr != nil {
-				log.Error().Err(berr).Str("tenant", tenantID).Str("budget_id", m.ID).Msg("budget adjustments unavailable")
+			adjs, err := loadBudgetAdjustmentsForScope(ctx, adjSrc, tenantID, m.Budget, scopeKey)
+			if err != nil {
+				log.Error().Err(err).Str("tenant", tenantID).Str("budget_id", m.ID).Str("override_group", m.Budget.OverrideGroup).Msg("budget adjustments unavailable")
 				return out, quotaStatus(503, "QUOTA_BUDGETS_UNAVAILABLE", "tenant budget adjustments cannot be verified")
-			}
-			if found && budAdj != nil {
-				adjs = append(adjs, budAdj)
 			}
 			if len(adjs) > 0 {
 				model := facts.Model

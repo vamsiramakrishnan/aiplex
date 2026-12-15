@@ -18,6 +18,7 @@ const (
 	maxEgressStreamIdleSeconds       = 86400
 	maxEgressIdentityHeaderBytes     = 128
 	maxEgressMetadataNamespaceBytes  = 256
+	egressAuthzNamespace             = "envoy.filters.http.ext_authz"
 )
 
 var egressStrippedIdentityHeaders = []string{
@@ -73,7 +74,7 @@ func DefaultGovernedEgressHosts() []string {
 
 func defaultEgressMetadataNamespaces() []string {
 	return []string{
-		"envoy.filters.http.ext_authz",
+		egressAuthzNamespace,
 		"envoy.filters.http.jwt_authn",
 	}
 }
@@ -83,6 +84,7 @@ func defaultEgressMetadataNamespaces() []string {
 // service while allowing auth/token hosts to pass without payload inspection.
 type EgressProxy struct {
 	ExtProcUpstream          string            `json:"ext_proc_upstream"`
+	ExtAuthzUpstream         string            `json:"ext_authz_upstream,omitempty"`
 	TimeoutMS                int               `json:"timeout_ms,omitempty"`
 	MaxRequestBodyBytes      int               `json:"max_request_body_bytes,omitempty"`
 	StreamIdleTimeoutSeconds int               `json:"stream_idle_timeout_seconds,omitempty"`
@@ -119,12 +121,51 @@ func (c EgressProxy) normalized(req Request) (EgressProxy, error) {
 	}
 	c.IdentityHeader = hdr
 
+	if c.ExtAuthzUpstream != "" {
+		if err := validateEgressIdentityService(req, c); err != nil {
+			return c, err
+		}
+		c.MetadataNamespaces = []string{egressAuthzNamespace}
+	}
 	namespaces, err := normalizeEgressMetadataNamespaces(c.MetadataNamespaces)
 	if err != nil {
 		return c, err
 	}
 	c.MetadataNamespaces = namespaces
 	return c, nil
+}
+
+// Only a deliberate, BAIC-only policy may disclose the provider bearer to
+// another service. The normal multi-provider defaults must fail validation.
+func validateEgressIdentityService(req Request, c EgressProxy) error {
+	host, _, tls, err := parseHostPort(c.ExtAuthzUpstream)
+	if err != nil {
+		return fmt.Errorf("invalid egress_proxy.ext_authz_upstream: %w", err)
+	}
+	if !tls && !isLoopbackHost(host) {
+		return fmt.Errorf("egress_proxy.ext_authz_upstream requires HTTPS except on loopback")
+	}
+	if req.EnableIAP || c.IdentityHeader != "" {
+		return fmt.Errorf("egress_proxy.ext_authz_upstream cannot be combined with enable_iap or identity_header")
+	}
+	if len(c.MetadataNamespaces) > 0 && !slices.Equal(c.MetadataNamespaces, []string{egressAuthzNamespace}) {
+		return fmt.Errorf("egress_proxy.ext_authz_upstream only accepts %s metadata", egressAuthzNamespace)
+	}
+	baic := regexp.MustCompile(`^businessaicode(\.[a-z0-9-]+\.rep)?\.googleapis\.com$`)
+	for _, h := range c.GovernedHosts {
+		if !baic.MatchString(h) {
+			return fmt.Errorf("egress_proxy.ext_authz_upstream requires explicit governed_hosts containing only Business AI Code endpoints")
+		}
+	}
+	for _, h := range c.ExemptAuthHosts {
+		if !slices.Contains(DefaultExemptAuthHosts(), h) {
+			return fmt.Errorf("egress_proxy.ext_authz_upstream supports only the standard exempt_auth_hosts")
+		}
+	}
+	if len(c.UpstreamOverrides) != 0 {
+		return fmt.Errorf("egress_proxy.ext_authz_upstream cannot be combined with upstream_overrides")
+	}
+	return nil
 }
 
 func validateEgressModeAndUpstream(req Request, upstream string) error {
@@ -385,7 +426,7 @@ func writeEgressVirtualHosts(b *strings.Builder, req Request, cfg EgressProxy) {
 	for _, host := range cfg.GovernedHosts {
 		writeGovernedEgressVirtualHost(b, cfg, host)
 	}
-	writeEgressCatchAllVirtualHost(b)
+	writeEgressCatchAllVirtualHost(b, cfg)
 }
 
 func writeExemptAuthVirtualHost(b *strings.Builder, req Request, host string) {
@@ -395,6 +436,9 @@ func writeExemptAuthVirtualHost(b *strings.Builder, req Request, host string) {
 	_, _ = fmt.Fprintf(b, "                        - match: { prefix: \"/\" }\n                          route: { cluster: %s, timeout: 30s }\n", egressClusterName(host))
 	b.WriteString("                          typed_per_filter_config:\n")
 	writeDisabledProcessor(b)
+	if req.EgressProxy.ExtAuthzUpstream != "" {
+		writeDisabledAuthz(b)
+	}
 	if req.EnableIAP {
 		b.WriteString("                            envoy.filters.http.jwt_authn:\n                              \"@type\": type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.PerRouteConfig\n                              disabled: true\n")
 	}
@@ -408,11 +452,14 @@ func writeGovernedEgressVirtualHost(b *strings.Builder, cfg EgressProxy, host st
 	_, _ = fmt.Fprintf(b, "                        - match: { prefix: \"/\" }\n                          route: { cluster: %s, timeout: 0s, idle_timeout: %ds }\n", egressClusterName(host), cfg.StreamIdleTimeoutSeconds)
 }
 
-func writeEgressCatchAllVirtualHost(b *strings.Builder) {
+func writeEgressCatchAllVirtualHost(b *strings.Builder, cfg EgressProxy) {
 	b.WriteString("                    - name: deny_unknown_egress\n                      domains: [\"*\"]\n                      routes:\n")
 	b.WriteString("                        - match: { prefix: \"/\" }\n                          direct_response:\n                            status: 403\n                            body: { inline_string: \"Outbound host is not permitted by EnvoyLite egress policy\" }\n")
 	b.WriteString("                          typed_per_filter_config:\n")
 	writeDisabledProcessor(b)
+	if cfg.ExtAuthzUpstream != "" {
+		writeDisabledAuthz(b)
+	}
 }
 
 func writeEgressHeaderStripList(b *strings.Builder, identityHeader string) {
@@ -429,6 +476,9 @@ func writeEgressHTTPFilters(b *strings.Builder, req Request, cfg EgressProxy) {
 	b.WriteString("                http_filters:\n")
 	if req.EnableIAP {
 		writeEgressJWTAuthnFilter(b, req, cfg)
+	}
+	if cfg.ExtAuthzUpstream != "" {
+		writeEgressExtAuthzFilter(b, cfg)
 	}
 	writeEgressExtProcFilter(b, cfg)
 	b.WriteString("                  - name: envoy.filters.http.router\n                    typed_config:\n                      \"@type\": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router\n\n")
@@ -450,6 +500,27 @@ func writeEgressJWTAuthnFilter(b *strings.Builder, req Request, cfg EgressProxy)
 	b.WriteString("                        - match: { prefix: \"/\" }\n                          requires: { provider_name: google_iap }\n")
 }
 
+func writeEgressExtAuthzFilter(b *strings.Builder, cfg EgressProxy) {
+	_, _ = fmt.Fprintf(b, `                  - name: envoy.filters.http.ext_authz
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthz
+                      transport_api_version: V3
+                      failure_mode_allow: false
+                      validate_mutations: true
+                      status_on_error: { code: ServiceUnavailable }
+                      decoder_header_mutation_rules:
+                        disallow_all: true
+                        disallow_is_error: true
+                      allowed_headers:
+                        patterns:
+                          - exact: authorization
+                      grpc_service:
+                        envoy_grpc:
+                          cluster_name: aiplex_egress_ext_authz
+                        timeout: %d.%03ds
+`, cfg.TimeoutMS/1000, cfg.TimeoutMS%1000)
+}
+
 func writeEgressExtProcFilter(b *strings.Builder, cfg EgressProxy) {
 	b.WriteString("                  - name: envoy.filters.http.ext_proc\n                    typed_config:\n")
 	b.WriteString("                      \"@type\": type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExternalProcessor\n")
@@ -457,6 +528,9 @@ func writeEgressExtProcFilter(b *strings.Builder, cfg EgressProxy) {
 	_, _ = fmt.Fprintf(b, "                      message_timeout: %d.%03ds\n", cfg.TimeoutMS/1000, cfg.TimeoutMS%1000)
 	b.WriteString("                      failure_mode_allow: false\n                      observability_mode: false\n                      allow_mode_override: false\n                      disable_clear_route_cache: true\n")
 	b.WriteString("                      mutation_rules:\n                        disallow_system: true\n                        disallow_is_error: true\n")
+	if cfg.ExtAuthzUpstream != "" {
+		b.WriteString("                        disallow_expression: { regex: \"^(authorization|proxy-authorization)$\" }\n")
+	}
 	writeEgressMetadataOptions(b, cfg.MetadataNamespaces)
 	writeEgressForwardRules(b, cfg.IdentityHeader)
 	b.WriteString("                      processing_mode:\n                        request_header_mode: SEND\n                        request_body_mode: BUFFERED\n                        request_trailer_mode: SKIP\n                        response_header_mode: SEND\n                        response_body_mode: STREAMED\n                        response_trailer_mode: SKIP\n")
@@ -485,9 +559,10 @@ func writeEgressForwardRules(b *strings.Builder, identityHeader string) {
 
 func writeEgressClusters(b *strings.Builder, req Request, cfg EgressProxy) {
 	b.WriteString("  clusters:\n")
-	epHost, epPort, epTLS, _ := parseHostPort(cfg.ExtProcUpstream)
-	writeEgressCluster(b, "aiplex_egress_ext_proc", epHost, epPort, epTLS)
-	b.WriteString("      typed_extension_protocol_options:\n        envoy.extensions.upstreams.http.v3.HttpProtocolOptions:\n          \"@type\": type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions\n          explicit_http_config:\n            http2_protocol_options: {}\n")
+	writeEgressGRPCCluster(b, "aiplex_egress_ext_proc", cfg.ExtProcUpstream)
+	if cfg.ExtAuthzUpstream != "" {
+		writeEgressGRPCCluster(b, "aiplex_egress_ext_authz", cfg.ExtAuthzUpstream)
+	}
 	if req.EnableIAP {
 		writeEgressCluster(b, "google_iap_jwks", "www.gstatic.com", 443, true)
 	}
@@ -497,6 +572,12 @@ func writeEgressClusters(b *strings.Builder, req Request, cfg EgressProxy) {
 	for _, host := range cfg.GovernedHosts {
 		writeEgressHostCluster(b, cfg, host)
 	}
+}
+
+func writeEgressGRPCCluster(b *strings.Builder, name, origin string) {
+	epHost, epPort, epTLS, _ := parseHostPort(origin)
+	writeEgressCluster(b, name, epHost, epPort, epTLS)
+	b.WriteString("      typed_extension_protocol_options:\n        envoy.extensions.upstreams.http.v3.HttpProtocolOptions:\n          \"@type\": type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions\n          explicit_http_config:\n            http2_protocol_options: {}\n")
 }
 
 func writeEgressHostCluster(b *strings.Builder, cfg EgressProxy, host string) {
@@ -586,7 +667,9 @@ func buildEgressProxyNotes(req Request) []string {
 		"Credential headers (authorization, x-api-key, x-goog-api-key, cookie, set-cookie) are never forwarded to ext_proc, and internal identity headers plus X-Goog-Iap-Jwt-Assertion are stripped before upstream dispatch.",
 		"No secrets or tokens are embedded in generated Envoy or Compose manifests; mount TLS certificates and runtime tokens from your secret store.",
 	}
-	if !req.EnableIAP {
+	if req.EgressProxy.ExtAuthzUpstream != "" {
+		notes = append(notes, "Governed Business AI Code requests disclose Authorization to the configured gRPC ext_authz identity service. It must verify the caller and return AIPlex credentials only in dynamic metadata. Exempt auth hosts skip this check.")
+	} else if !req.EnableIAP {
 		notes = append(notes, "Edge jwt_authn is disabled (authz_mode: none); supply identity_header or deploy behind an authenticated gRPC ext_authz boundary populating dynamic metadata so aiplex-egress-extproc fails closed on verified identity.")
 	} else {
 		notes = append(notes, "Edge Cloud IAP verification runs before ext_proc, forwards configured dynamic metadata namespaces to the processor, and strips X-Goog-Iap-Jwt-Assertion before upstream dispatch.")

@@ -197,9 +197,19 @@ type Members struct {
 	ModelPrefixes []string `json:"model_prefixes,omitempty"`
 }
 
+// SelectorCount counts identity and entry-point selectors, excluding target filters.
+func (m Members) SelectorCount() int {
+	return len(m.Groups) + len(m.Principals) + len(m.Agents) + len(m.ClientRegistrations) + len(m.AccessPoints) + len(m.Projects)
+}
+
 // Empty reports whether no identity/entry-point selector is set.
 func (m Members) Empty() bool {
-	return len(m.Groups)+len(m.Principals)+len(m.Agents)+len(m.ClientRegistrations)+len(m.AccessPoints)+len(m.Projects) == 0
+	return m.SelectorCount() == 0
+}
+
+// FiltersOnly reports whether target filters have no members to narrow.
+func (m Members) FiltersOnly() bool {
+	return m.Empty() && len(m.Providers)+len(m.Surfaces)+len(m.Models)+len(m.ModelPrefixes) > 0
 }
 
 // FieldError names the specification field a validation error is about.
@@ -387,6 +397,16 @@ func (b Budget) EffectiveCounterScope() string {
 		return CounterScopeOverrideGroup
 	}
 	return CounterScopeBudget
+}
+
+// ValidateMemberSelection checks a proposed write. A partitioned budget cannot
+// have children, so filters alone can never draw. Keep this out of Validate:
+// a previously saved inert budget must not prevent the whole tree from loading.
+func (b Budget) ValidateMemberSelection() error {
+	if b.IsPartitioned() && b.Members.FiltersOnly() {
+		return fieldErr("members", "partitioned budget matches no requests: provider, surface and model filters only narrow membership. Add a group, principal, agent, client registration, access point or project")
+	}
+	return nil
 }
 
 // Validate checks one specification on its own.

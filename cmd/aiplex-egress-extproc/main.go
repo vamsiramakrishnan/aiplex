@@ -150,6 +150,9 @@ func applyEnvTypedDefaults(cfg *daemonConfig, lookupEnv func(string) (string, bo
 	if err := applyEnvBool("AIPLEX_EGRESS_ALLOW_REQUEST_TRANSFORM", lookupEnv, &cfg.Bridge.AllowRequestTransform); err != nil {
 		return err
 	}
+	if err := applyEnvBool("AIPLEX_EGRESS_REQUIRE_BAIC_TOKEN_BUDGET", lookupEnv, &cfg.Bridge.RequireBAICTokenBudget); err != nil {
+		return err
+	}
 	if err := applyEnvInt("AIPLEX_EGRESS_MAX_REQUEST_BODY_BYTES", lookupEnv, &cfg.Bridge.MaxRequestBodyBytes); err != nil {
 		return err
 	}
@@ -192,6 +195,7 @@ func parseFlags(cfg *daemonConfig, args []string, lookupEnv func(string) (string
 	overridesVal := fs.String("host-wire-overrides", "", "comma-separated host=wire overrides")
 	fs.BoolVar(&cfg.Bridge.AllowNonHumanWorkloadMode, "allow-non-human-workload", cfg.Bridge.AllowNonHumanWorkloadMode, "allow service-account and static-token non-human workloads")
 	fs.BoolVar(&cfg.Bridge.AllowRequestTransform, "allow-request-transform", cfg.Bridge.AllowRequestTransform, "apply AIPlex request transformed_body mutations")
+	fs.BoolVar(&cfg.Bridge.RequireBAICTokenBudget, "require-baic-token-budget", cfg.Bridge.RequireBAICTokenBudget, "require a per-principal USD token budget before Business AI Code generation")
 	fs.StringVar(&cfg.Bridge.ProxyServiceAccount, "proxy-service-account", cfg.Bridge.ProxyServiceAccount, "shared proxy service account email to block")
 	fs.IntVar(&cfg.Bridge.MaxRequestBodyBytes, "max-request-body-bytes", cfg.Bridge.MaxRequestBodyBytes, "max buffered request body bytes")
 	fs.IntVar(&cfg.Bridge.MaxUnaryUsageBytes, "max-unary-usage-bytes", cfg.Bridge.MaxUnaryUsageBytes, "max buffered unary response body bytes for usage extraction")

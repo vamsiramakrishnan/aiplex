@@ -49,6 +49,7 @@ func TestAccessPointSimulationRefusesInvalidInputBeforeRequest(t *testing.T) {
 	spServer(t, &calls, nil)
 	for _, args := range [][]string{
 		{}, {"--model", " "}, {"--model", "flash", "--expect", "allow"}, {"--model", "flash", "--expect="},
+		{"--model", "flash", "--expect-baic-version="}, {"--model", "flash", "--expect-baic-version", "base", "--expect", "blocked"},
 		{"--model", "flash", "--expect-rule", "p/r"}, {"--model", "flash", "--expect", "eligible", "--expect-rule", "p/r"},
 		{"--model", "flash", "--expect", "blocked", "--expect-rule", "p/r/x"}, {"--model", "flash", "--candidate="}, {"--model", "flash", "--candidate", "-"},
 	} {
@@ -101,6 +102,37 @@ func TestAccessPointSimulationExpectsEveryBackendBlockedByRule(t *testing.T) {
 			out, err := runSP(t, "", accessPointsCmd(), "simulate", "ide", "--model", "flash", "--expect", "blocked", "--expect-rule", "preview/block")
 			if (err == nil) != tc.succeeds || (err != nil && explain(nil, nil, err).code != exitError) || !json.Valid([]byte(out)) {
 				t.Fatalf("gate = %s, %v", out, err)
+			}
+		})
+	}
+}
+
+func TestAccessPointSimulationRequiresExplicitBAICVersionEvidence(t *testing.T) {
+	const west = `{"surface_ref":"west","native_model":"base-medium","operation":"businessaicode.generateContent",
+		"breaker":"closed","decision":"eligible","explanation":"Eligible","reason":"priority",
+		"budget_known":true,"budget_ids":[],"price_known":false,"verified_baic_version":"base"}`
+	east := strings.Replace(west, "west", "east", 1)
+	for _, tc := range []struct {
+		name, candidates string
+		succeeds         bool
+	}{
+		{"verified", west, true},
+		{"old server", strings.Replace(west, `,"verified_baic_version":"base"`, "", 1), false},
+		{"wrong pin", strings.Replace(west, `"base"`, `"other"`, 1), false},
+		{"blocked fallback", west + "," + strings.Replace(strings.Replace(east, `,"verified_baic_version":"base"`, "", 1), "eligible", "blocked", 1), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls []spCall
+			spServer(t, &calls, map[string]string{simulationPath: `{
+				"access_point_id":"ide","model":"flash","strategy":"priority","outcome":"eligible",
+				"candidates":[` + tc.candidates + `],"notes":["No quota reserved."]}`})
+			out, err := runSP(t, "", accessPointsCmd(), "simulate", "ide", "--model", "flash", "--expect-baic-version", "base")
+			if (err == nil) != tc.succeeds || (err != nil && explain(nil, nil, err).code != exitError) || (tc.succeeds && !strings.Contains(out, "modelVersion base matches both generation bindings")) {
+				t.Fatalf("preflight = %s, %v", out, err)
+			}
+			var req aiplex.SimulationRequest
+			if len(calls) != 1 || json.Unmarshal([]byte(calls[0].body), &req) != nil || req.Model != "flash" || req.ExpectedBAICVersion != "base" {
+				t.Fatalf("requests = %+v", calls)
 			}
 		})
 	}

@@ -20,6 +20,10 @@ var (
 	ErrDenied            = errors.New("quota admission denied")
 	ErrInvalidTransition = errors.New("invalid quota lifecycle transition")
 	ErrDispatchClaimed   = errors.New("quota dispatch was already claimed")
+	// These conflicts let hosts report safe recovery steps without exposing
+	// the active policy, supplied digest or underlying storage errors.
+	ErrPolicyDigestConflict = fmt.Errorf("expected_digest does not match the active policy: %w", ErrConflict)
+	ErrPolicyMeterConflict  = fmt.Errorf("policy lineage changed: restore the existing meter definitions before retrying: %w", ErrConflict)
 )
 
 const (
@@ -222,7 +226,10 @@ func (e *Engine) activateTx(tx Tx, expectedDigest string, policy Policy, referen
 		return nil
 	}
 	if head.Digest != expectedDigest {
-		return ErrConflict
+		if head.Digest == "" {
+			return fmt.Errorf("first policy activation requires an empty expected_digest: %w", ErrConflict)
+		}
+		return ErrPolicyDigestConflict
 	}
 	if head.Digest != "" && (head.ID != reference.ID || reference.Revision <= head.Revision) {
 		return fmt.Errorf("policy identity replacement or non-increasing revision: %w", ErrConflict)
@@ -248,6 +255,13 @@ func (e *Engine) activateCheckPrevious(tx Tx, head PolicyRef, policy Policy) err
 	var previous policyRecord
 	if err := tx.Get(policyKind, quotaHash(head.ID, head.Revision), &previous); err != nil {
 		return err
+	}
+	// Meter definitions also feed rule fingerprints. Diagnose this specific
+	// conflict before a dependent rule can produce a generic lineage error.
+	for id, meter := range policy.Meters {
+		if old, ok := previous.Policy.Meters[id]; ok && old != meter {
+			return ErrPolicyMeterConflict
+		}
 	}
 	if p := previous.Policy.Organization; p != nil && !reflect.DeepEqual(p, policy.Organization) {
 		next := policy.Organization

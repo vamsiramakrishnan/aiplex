@@ -4,6 +4,21 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-15
+
+### Set a weekly Antigravity allowance without changing Google sign-in
+
+- Reserve the maximum cost of each native Business AI Code generation against both a developer and a shared USD budget. Settle at the admitted model rates and retain the hold when usage is uncertain. [Configure per-user limits](https://github.com/vamsiramakrishnan/aiplex/blob/v1.4.0/docs/business-ai-code-spend.md).
+- Count Google reasoning tokens separately from candidate output, including streamed responses where reasoning exceeds the visible answer.
+- Require confirmed token admission with `aiplex-egress-extproc --require-baic-token-budget`. Connect Envoy to an [approved identity service](https://github.com/vamsiramakrishnan/aiplex/blob/v1.4.0/docs/egress-identity.md) without patching its generated configuration.
+- [Block or release a developer from an existing spend portal](https://github.com/vamsiramakrishnan/aiplex/tree/v1.4.0/examples/baic-portal). With a Business AI Code policy, replicas read matching adjustments directly from the shared store.
+- Check gateway aliases and generation bindings before dispatch with `aiplex access-points simulate --expect-baic-version`. Diagnose changed meters, stale policy revisions and pending version mismatches.
+- Reject new partitioned budget writes that specify only filters and would match no members. Existing records remain readable.
+
+### Upgrade
+
+Upgrade API replicas, schedulers, policy writers and processors before enabling the new controls. Verify rates and enforceable upper bounds for each model. Local prices do not establish a provider bill. A provider overrun can exceed a reservation. Pause generation and reconcile outstanding holds before downgrading.
+
 ## [1.3.1] - 2026-12-15
 
 - Use the same budget counter selection for replay, preview and admission. Reject missing dimensions instead of silently drawing from a shared counter.
@@ -590,7 +605,10 @@ An existing deployment needs steps before the Helm upgrade: the secret, Firestor
 - The API reference states the role each route needs and the code it returns, corrected from a running API: 43 read routes were documented as open to any verified identity and are operator-only, and the 403 code is `ROLE_REQUIRED`. `tools/apidoc-authz-check.py` repeats the check.
 - `docs/naming.md` defines the vocabulary (plex, caller, surface, wire, connection) and `docs/project-status.md` holds the inventory of what is implemented and validated; the README carries the summary.
 
-[Unreleased]: https://github.com/vamsiramakrishnan/aiplex/compare/v1.2.1...HEAD
+[Unreleased]: https://github.com/vamsiramakrishnan/aiplex/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v1.3.1...v1.4.0
+[1.3.1]: https://github.com/vamsiramakrishnan/aiplex/compare/v1.3.0...v1.3.1
+[1.3.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/vamsiramakrishnan/aiplex/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v1.0.1...v1.1.0

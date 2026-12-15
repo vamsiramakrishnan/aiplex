@@ -11604,6 +11604,9 @@
       "EgressEvaluateRequest": {
         "type": "object",
         "properties": {
+          "require_baic_token_budget": {
+            "type": "boolean"
+          },
           "proxy_id": {
             "type": "string"
           },
@@ -11640,6 +11643,9 @@
       "EgressEvaluateResponse": {
         "type": "object",
         "properties": {
+          "baic_token_budget": {
+            "type": "boolean"
+          },
           "decision": {
             "type": "string"
           },
@@ -11978,6 +11984,9 @@
             ],
             "properties": {
               "ext_proc_upstream": {
+                "type": "string"
+              },
+              "ext_authz_upstream": {
                 "type": "string"
               },
               "timeout_ms": {
@@ -27488,6 +27497,9 @@
                 "price_currency": {
                   "type": "string",
                   "pattern": "^[A-Z]{3}$"
+                },
+                "verified_baic_version": {
+                  "type": "string"
                 }
               },
               "required": [
@@ -28039,6 +28051,9 @@
               "mode"
             ],
             "additionalProperties": false
+          },
+          "expected_baic_version": {
+            "type": "string"
           }
         },
         "title": "SimulationRequest",
