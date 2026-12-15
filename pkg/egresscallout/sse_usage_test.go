@@ -338,3 +338,32 @@ data: {"usageMetadata":{"candidatesTokenCount":8,"totalTokenCount":28}}
 		}
 	}
 }
+
+func TestBAICUnsupportedUsageSurvivesLaterSnapshots(t *testing.T) {
+	const terminal = `{"usageMetadata":{"promptTokenCount":20,"candidatesTokenCount":8,"totalTokenCount":28}}`
+	for _, wire := range []string{WireBusinessAICode, WireAntigravityWeb} {
+		for _, field := range []string{
+			"cache_write_tokens", "cache_creation_input_tokens", "cache_write_input_tokens", "cache_creation_tokens", "cache_write_token_count",
+			"toolUsePromptTokenCount", "tool_use_prompt_token_count", "tool_use_prompt_tokens", "tool_use_tokens", "totalToolUseTokens", "total_tool_use_tokens",
+		} {
+			t.Run(wire+"/"+field, func(t *testing.T) {
+				prefix := `{"usageMetadata":{"promptTokenCount":20,"` + field + `":1}}`
+				stream := "data: " + prefix + "\n\ndata: " + terminal + "\n\n"
+				sse, _ := extractUsageFromSSE(wire, []byte(stream))
+				array, _ := ExtractUsageFromResponse(wire, []byte("["+prefix+","+terminal+"]"))
+				if sse.CompleteBAICTokens() || array.CompleteBAICTokens() {
+					t.Fatalf("unsupported usage lost: stream %+v, array %+v", sse, array)
+				}
+			})
+		}
+	}
+}
+
+func TestBAICOversizedEventCannotBeClearedByTerminalUsage(t *testing.T) {
+	acc := NewSSEUsageAccumulator(WireBusinessAICode, WithMaxSSELineBytes(128))
+	acc.Feed([]byte("data: " + strings.Repeat("x", 130) + "\n\n"))
+	acc.Feed([]byte(`data: {"usageMetadata":{"promptTokenCount":20,"candidatesTokenCount":8,"totalTokenCount":28}}` + "\n\n"))
+	if u, complete := acc.Finish(true); complete || !u.UsageUnknown || !u.Known() {
+		t.Fatalf("expected uncertain terminal usage, got %+v (complete=%v)", u, complete)
+	}
+}

@@ -30,7 +30,7 @@ Choose the control you can substantiate.
 | --- | --- |
 | Your portal sees the authoritative USD total | [Block or release one user](../examples/baic-portal/README.md) with a revision-checked adjustment. Keep the existing durable backstop. |
 | You can bound the cost of any single call | Use a conservative fixed USD price per request with `budget_id`. Every successful call costs the same locally. |
-| You have verified token maxima and rates by experience | Use the native token tariffs below. Every generation reserves its maximum, then settles to measured usage. |
+| You have independently verified enforceable token maxima and rates for the exact native experience | Use the native token tariffs below. Every generation reserves its maximum, then settles to measured usage. |
 
 One prompt can generate several provider calls. Each call can spend money.
 A request cap counts each admission separately. A token or USD cap accumulates
@@ -39,6 +39,8 @@ No part of this policy infers remaining credits, the project's effective
 billing tier or an invoice from the response.
 
 ### Reserve a weekly allowance per developer
+
+Follow the [native spend qualification runbook](business-ai-code-qualification.md) before enabling a real dollar ceiling.
 
 The [complete example](../examples/baic-native/quota.json) uses **synthetic
 prices and bounds**. Replace both before enabling traffic. It includes a
@@ -105,15 +107,18 @@ as zero only when prompt plus candidates exactly explains the total.
 
 | Outcome | Accounting |
 | --- | --- |
-| Confirmed pre-processing refusal without usage | Count one request and release the inference hold. |
-| Disconnect, ambiguous failure, missing breakdown or unexplained total | Retain the hold. Investigate with `aiplex quota unknown` and [review terminal evidence](quotaplex-administration.md#reviewed-terminal-reconciliation). |
+| Native token tariff, HTTP 4xx without complete usage | Retain the hold. Status alone cannot establish zero cost. |
+| Native token tariff, HTTP 4xx with complete usage | Debit the verified cost and record the failed status in the ledger. |
+| Disconnect, server failure, missing breakdown, unsupported charges or unexplained total | Retain the hold. Investigate with `aiplex quota unknown` and [review terminal evidence](quotaplex-administration.md#reviewed-terminal-reconciliation). |
 | A verified counter exceeds its bound | Record actual usage and flag an overrun. Pause this experience and correct its bounds. The cap can be exceeded. |
 | No enforceable maxima, incompatible usage format or unverified rate | Keep the model out of the tariff list. Use the portal decision or block generation. |
 
 For a portal-based stop, allow for observation lag, decision delivery and
-all calls already admitted. A useful minimum buffer is peak spend per second
-times worst measured detection and delivery time, plus outstanding exposure.
+all calls already admitted. Multiply the maximum spend rate by the upper
+bound on detection and delivery time, then add outstanding exposure.
 If any term is unbounded, an early threshold cannot guarantee a hard cap.
+See the [USD 0.20 example](business-ai-code-qualification.md#portal-safety-buffer).
+
 With a tenant BAIC spend policy, matching partition adjustments are read
 directly on each admission. A committed decision needs a read-after-write
 consistent store. Changes to group membership, budget definitions and

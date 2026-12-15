@@ -1,0 +1,111 @@
+[
+  {
+    "name": "PR78 synthetic (not provider pricing)",
+    "bounds": {"uncached_input_tokens": 100, "cached_tokens": 100, "output_tokens": 100, "thought_tokens": 100},
+    "prices": [
+      {"meter_id": "uncached_input_tokens", "money_meter_id": "usd", "numerator": 4, "denominator": 1},
+      {"meter_id": "cached_tokens", "money_meter_id": "usd", "numerator": 1, "denominator": 1},
+      {"meter_id": "output_tokens", "money_meter_id": "usd", "numerator": 3, "denominator": 1},
+      {"meter_id": "thought_tokens", "money_meter_id": "usd", "numerator": 2, "denominator": 1}
+    ],
+    "observed_usage": {"input_tokens": 20, "cached_tokens": 7, "output_tokens": 3, "thought_tokens": 81, "total_tokens": 104}
+  },
+  {
+    "name": "2.5 Pro reference: 8k input, 1k+1k response/thoughts",
+    "bounds": {"uncached_input_tokens": 8000, "cached_tokens": 8000, "output_tokens": 1024, "thought_tokens": 1024},
+    "prices": [
+      {"meter_id": "uncached_input_tokens", "money_meter_id": "usd", "numerator": 5, "denominator": 4},
+      {"meter_id": "cached_tokens", "money_meter_id": "usd", "numerator": 1, "denominator": 8},
+      {"meter_id": "output_tokens", "money_meter_id": "usd", "numerator": 10, "denominator": 1},
+      {"meter_id": "thought_tokens", "money_meter_id": "usd", "numerator": 10, "denominator": 1}
+    ],
+    "observed_usage": {"input_tokens": 4000, "cached_tokens": 3000, "output_tokens": 300, "thought_tokens": 200, "total_tokens": 4500}
+  },
+  {
+    "name": "2.5 Pro reference: 32k input, 2k+4k response/thoughts",
+    "bounds": {"uncached_input_tokens": 32000, "cached_tokens": 32000, "output_tokens": 2048, "thought_tokens": 4096},
+    "prices": [
+      {"meter_id": "uncached_input_tokens", "money_meter_id": "usd", "numerator": 5, "denominator": 4},
+      {"meter_id": "cached_tokens", "money_meter_id": "usd", "numerator": 1, "denominator": 8},
+      {"meter_id": "output_tokens", "money_meter_id": "usd", "numerator": 10, "denominator": 1},
+      {"meter_id": "thought_tokens", "money_meter_id": "usd", "numerator": 10, "denominator": 1}
+    ],
+    "observed_usage": {"input_tokens": 4000, "cached_tokens": 3000, "output_tokens": 300, "thought_tokens": 200, "total_tokens": 4500}
+  },
+  {
+    "name": "2.5 Pro reference: 100k input, 8k+8k response/thoughts",
+    "bounds": {"uncached_input_tokens": 100000, "cached_tokens": 100000, "output_tokens": 8192, "thought_tokens": 8192},
+    "prices": [
+      {"meter_id": "uncached_input_tokens", "money_meter_id": "usd", "numerator": 5, "denominator": 4},
+      {"meter_id": "cached_tokens", "money_meter_id": "usd", "numerator": 1, "denominator": 8},
+      {"meter_id": "output_tokens", "money_meter_id": "usd", "numerator": 10, "denominator": 1},
+      {"meter_id": "thought_tokens", "money_meter_id": "usd", "numerator": 10, "denominator": 1}
+    ],
+    "observed_usage": {"input_tokens": 4000, "cached_tokens": 3000, "output_tokens": 300, "thought_tokens": 200, "total_tokens": 4500}
+  },
+  {
+    "name": "2.5 Pro reference: public model maxima, high tier envelope",
+    "bounds": {"uncached_input_tokens": 1048576, "cached_tokens": 1048576, "output_tokens": 65536, "thought_tokens": 32768},
+    "prices": [
+      {"meter_id": "uncached_input_tokens", "money_meter_id": "usd", "numerator": 5, "denominator": 2},
+      {"meter_id": "cached_tokens", "money_meter_id": "usd", "numerator": 1, "denominator": 4},
+      {"meter_id": "output_tokens", "money_meter_id": "usd", "numerator": 15, "denominator": 1},
+      {"meter_id": "thought_tokens", "money_meter_id": "usd", "numerator": 15, "denominator": 1}
+    ]
+  },
+  {
+    "name": "3.1 Pro Preview reference: 8k input, 1k+1k response/thoughts",
+    "bounds": {"uncached_input_tokens": 8000, "cached_tokens": 8000, "output_tokens": 1024, "thought_tokens": 1024},
+    "prices": [
+      {"meter_id": "uncached_input_tokens", "money_meter_id": "usd", "numerator": 2, "denominator": 1},
+      {"meter_id": "cached_tokens", "money_meter_id": "usd", "numerator": 1, "denominator": 5},
+      {"meter_id": "output_tokens", "money_meter_id": "usd", "numerator": 12, "denominator": 1},
+      {"meter_id": "thought_tokens", "money_meter_id": "usd", "numerator": 12, "denominator": 1}
+    ],
+    "observed_usage": {"input_tokens": 4000, "cached_tokens": 3000, "output_tokens": 300, "thought_tokens": 200, "total_tokens": 4500}
+  },
+  {
+    "name": "3.8 Flash reference: hypothetical 50% discount, sensitivity only",
+    "bounds": {"uncached_input_tokens": 8000, "cached_tokens": 8000, "output_tokens": 1024, "thought_tokens": 1024},
+    "prices": [
+      {"meter_id": "uncached_input_tokens", "money_meter_id": "usd", "numerator": 3, "denominator": 4},
+      {"meter_id": "cached_tokens", "money_meter_id": "usd", "numerator": 3, "denominator": 40},
+      {"meter_id": "output_tokens", "money_meter_id": "usd", "numerator": 15, "denominator": 4},
+      {"meter_id": "thought_tokens", "money_meter_id": "usd", "numerator": 15, "denominator": 4}
+    ],
+    "observed_usage": {"input_tokens": 4000, "cached_tokens": 3000, "output_tokens": 300, "thought_tokens": 200, "total_tokens": 4500}
+  },
+  {
+    "name": "3.8 Flash reference: gross before credits",
+    "bounds": {"uncached_input_tokens": 8000, "cached_tokens": 8000, "output_tokens": 1024, "thought_tokens": 1024},
+    "prices": [
+      {"meter_id": "uncached_input_tokens", "money_meter_id": "usd", "numerator": 3, "denominator": 2},
+      {"meter_id": "cached_tokens", "money_meter_id": "usd", "numerator": 3, "denominator": 20},
+      {"meter_id": "output_tokens", "money_meter_id": "usd", "numerator": 15, "denominator": 2},
+      {"meter_id": "thought_tokens", "money_meter_id": "usd", "numerator": 15, "denominator": 2}
+    ],
+    "observed_usage": {"input_tokens": 4000, "cached_tokens": 3000, "output_tokens": 300, "thought_tokens": 200, "total_tokens": 4500}
+  },
+  {
+    "name": "4 Hydrogen reference: illustrative global rates excluding cache writes",
+    "bounds": {"uncached_input_tokens": 8000, "cached_tokens": 8000, "output_tokens": 1024, "thought_tokens": 1024},
+    "prices": [
+      {"meter_id": "uncached_input_tokens", "money_meter_id": "usd", "numerator": 3, "denominator": 2},
+      {"meter_id": "cached_tokens", "money_meter_id": "usd", "numerator": 3, "denominator": 40},
+      {"meter_id": "output_tokens", "money_meter_id": "usd", "numerator": 15, "denominator": 2},
+      {"meter_id": "thought_tokens", "money_meter_id": "usd", "numerator": 15, "denominator": 2}
+    ],
+    "observed_usage": {"input_tokens": 4000, "cached_tokens": 3000, "output_tokens": 300, "thought_tokens": 200, "total_tokens": 4500}
+  },
+  {
+    "name": "4 Argon reference: illustrative global rates",
+    "bounds": {"uncached_input_tokens": 8000, "cached_tokens": 8000, "output_tokens": 1024, "thought_tokens": 1024},
+    "prices": [
+      {"meter_id": "uncached_input_tokens", "money_meter_id": "usd", "numerator": 4, "denominator": 1},
+      {"meter_id": "cached_tokens", "money_meter_id": "usd", "numerator": 1, "denominator": 5},
+      {"meter_id": "output_tokens", "money_meter_id": "usd", "numerator": 20, "denominator": 1},
+      {"meter_id": "thought_tokens", "money_meter_id": "usd", "numerator": 20, "denominator": 1}
+    ],
+    "observed_usage": {"input_tokens": 4000, "cached_tokens": 3000, "output_tokens": 300, "thought_tokens": 200, "total_tokens": 4500}
+  }
+]

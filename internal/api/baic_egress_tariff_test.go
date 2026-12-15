@@ -14,6 +14,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/egresscallout"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
+	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 )
 
 func nativeEgressFixture(t *testing.T, cfg QuotaHostConfig, amount string) *egressAPIFixture {
@@ -73,10 +74,27 @@ func TestBAICNativeSettlement(t *testing.T) {
 		{"cache omitted", `"http_status":200,"observed_usage":{"input_tokens":20,"output_tokens":3,"total_tokens":23}`, 89, false, false},
 		{"partial", `"http_status":200,"observed_usage":{"total_tokens":7}`, 0, true, false},
 		{"unclassified tokens", `"http_status":200,"observed_usage":{"input_tokens":20,"output_tokens":3,"total_tokens":24}`, 0, true, false},
+		{"tool prompts in wire total", `"http_status":200,"response_body":{"response":{"usageMetadata":{"promptTokenCount":20,"candidatesTokenCount":3,"toolUsePromptTokenCount":1,"totalTokenCount":24}}}`, 0, true, false},
+		{"tool prompts omitted from wire total", `"http_status":200,"response_body":{"response":{"usageMetadata":{"promptTokenCount":20,"candidatesTokenCount":3,"toolUsePromptTokenCount":1,"totalTokenCount":23}}}`, 0, true, false},
+		{"tool prompts explicitly zero", `"http_status":200,"response_body":{"response":{"usageMetadata":{"promptTokenCount":20,"candidatesTokenCount":3,"toolUsePromptTokenCount":0,"totalTokenCount":23}}}`, 89, false, false},
+		{"billed search without tool prompts", `"http_status":200,"response_body":{"usageMetadata":{"promptTokenCount":20,"candidatesTokenCount":3,"billedToolCalls":[{"tool":"GOOGLE_SEARCH","searchQueryCount":1}],"totalTokenCount":23}}`, 0, true, false},
+		{"empty tool list", `"http_status":200,"response_body":{"usageMetadata":{"promptTokenCount":20,"candidatesTokenCount":3,"billedToolCalls":[],"totalTokenCount":23}}`, 89, false, false},
+		{"cache writes in wire", `"http_status":200,"response_body":{"response":{"usageMetadata":{"promptTokenCount":20,"cache_write_tokens":7,"candidatesTokenCount":3,"totalTokenCount":23}}}`, 0, true, false},
+		{"tool prompts with matching observed totals", `"http_status":200,"response_body":{"usageMetadata":{"promptTokenCount":20,"candidatesTokenCount":3,"tool_use_prompt_token_count":1,"totalTokenCount":23}},"observed_usage":{"input_tokens":20,"output_tokens":3,"total_tokens":23}`, 0, true, false},
+		{"no discount in final response", `"http_status":200,"response_body":{"usageMetadata":{"promptTokenCount":20,"candidatesTokenCount":3,"totalTokenCount":23}},"observed_usage":{"input_tokens":20,"cached_tokens":10,"output_tokens":3,"total_tokens":23}`, 89, false, false},
+		{"processor reports unknown", `"http_status":200,"response_body":{"usageMetadata":{"promptTokenCount":20,"candidatesTokenCount":3,"totalTokenCount":23}},"observed_usage":{"usage_unknown":true}`, 0, true, false},
+		{"earlier cache write", `"http_status":200,"response_body":[{"usageMetadata":{"promptTokenCount":20,"cache_write_tokens":1}},{"usageMetadata":{"promptTokenCount":20,"candidatesTokenCount":3,"totalTokenCount":23}}]`, 0, true, false},
+		{"earlier tool prompt", `"http_status":200,"response_text":"data: {\"usageMetadata\":{\"toolUsePromptTokenCount\":1}}\n\ndata: {\"usageMetadata\":{\"promptTokenCount\":20,\"candidatesTokenCount\":3,\"totalTokenCount\":23}}\n\n"`, 0, true, false},
 		{"missing", `"http_status":200`, 0, true, false},
 		{"interrupted", `"http_status":200,"aborted":true,"observed_usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}`, 0, true, false},
 		{"ambiguous failure", `"http_status":503`, 0, true, false},
-		{"refusal", `"http_status":429`, 0, false, false},
+		{"429 without usage", `"http_status":429`, 0, true, false},
+		{"400 without usage", `"http_status":400`, 0, true, false},
+		{"401 without usage", `"http_status":401`, 0, true, false},
+		{"403 without usage", `"http_status":403`, 0, true, false},
+		{"404 without usage", `"http_status":404`, 0, true, false},
+		{"429 with complete usage", `"http_status":429,"observed_usage":{"input_tokens":20,"output_tokens":3,"total_tokens":23}`, 89, false, false},
+		{"cache write", `"http_status":200,"observed_usage":{"input_tokens":20,"cache_write_tokens":7,"output_tokens":3,"total_tokens":23}`, 0, true, false},
 		{"overrun", `"http_status":200,"observed_usage":{"input_tokens":300,"output_tokens":3,"total_tokens":303}`, 1209, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -99,9 +117,18 @@ func TestBAICNativeSettlement(t *testing.T) {
 			if err != nil || (info.Decision.State == "unknown") != tc.unknown || info.Decision.Overrun != tc.overrun || info.Actual["usd"] != tc.usd || !tc.unknown && info.Actual["requests"] != 1 {
 				t.Fatalf("state %s overrun %v actual %v, err %v", info.Decision.State, info.Decision.Overrun, info.Actual, err)
 			}
+			records := f.records()
+			if len(records) != 1 || !tc.unknown && records[0].Cost.Amount != fmt.Sprint(tc.usd) {
+				t.Fatalf("expected ledger debit %d, got %+v", tc.usd, records)
+			}
+			if tc.unknown && records[0].Cost.Basis != usageledger.BasisUnknown {
+				t.Fatalf("priced unresolved attempt: %+v", records[0].Cost)
+			}
+			if records[0].HTTPStatus >= 400 && records[0].Status != usageledger.StatusError {
+				t.Fatalf("failed call lost error status: %+v", records[0])
+			}
 			if tc.usd == 230 {
-				records := f.records()
-				if len(records) != 1 || records[0].Cost.Amount != "230" || info.Actual["uncached_input_tokens"] != 13 || info.Actual["cached_tokens"] != 7 || info.Actual["thought_tokens"] != 81 {
+				if info.Actual["uncached_input_tokens"] != 13 || info.Actual["cached_tokens"] != 7 || info.Actual["thought_tokens"] != 81 {
 					t.Fatalf("cost or token split incorrect, actual %v ledger %+v", info.Actual, records)
 				}
 			}
@@ -222,4 +249,72 @@ func TestBAICNativeTokenBudgetUsesDisjointMeters(t *testing.T) {
 	if next := baicEvaluate(t, f, strictBAICBody()); !next.BAICTokenBudget {
 		t.Fatalf("remaining 400 tokens %+v", next)
 	}
+}
+
+// This is a reference-rate fixture, NOT a qualified live BAIC tariff.
+// It drives the actual admission/settlement path at a $0.20 weekly allowance.
+func TestBAICNativeReferenceWeeklyBoundary(t *testing.T) {
+	config := func() QuotaHostConfig {
+		cfg := baicNativeTariffConfig()
+		tenant := &cfg.Tenants[0]
+		// Isolate the dollar boundary from the shared fixture's ten-request cap.
+		for i := range tenant.Policy.Budgets {
+			tenant.Policy.Budgets[i].Limit = 100
+		}
+		tenant.BusinessAICode.NativeTariffs[0].Bounds = quotaplex.Vector{
+			"uncached_input_tokens": 8000, "cached_tokens": 8000,
+			"output_tokens": 1024, "thought_tokens": 1024,
+		}
+		p := tenant.Policy.PriceBooks[0].Prices
+		p[0].Numerator, p[0].Denominator = 5, 4
+		p[1].Numerator, p[1].Denominator = 1, 8
+		p[2].Numerator, p[3].Numerator = 10, 10
+		return cfg
+	}
+	for _, tc := range []struct {
+		amount string
+		allow  bool
+	}{{"0.031479", false}, {"0.031480", true}} {
+		t.Run(tc.amount, func(t *testing.T) {
+			f := nativeEgressFixture(t, config(), tc.amount)
+			r := baicEvaluate(t, f, strictBAICBody())
+			if (r.Decision == "allow") != tc.allow || !tc.allow && r.Code != "QUOTA_BUDGET_EXHAUSTED" {
+				t.Fatalf("%+v", r)
+			}
+		})
+	}
+	t.Run("six outstanding, seventh denied", func(t *testing.T) {
+		f := nativeEgressFixture(t, config(), "0.20")
+		for i := 0; i < 7; i++ {
+			r := baicEvaluate(t, f, strictBAICBody())
+			if i < 6 && !r.BAICTokenBudget || i == 6 && r.Code != "QUOTA_BUDGET_EXHAUSTED" {
+				t.Fatalf("call %d: %+v", i, r)
+			}
+		}
+	})
+	t.Run("settlement frees capacity until stranded remainder", func(t *testing.T) {
+		f := nativeEgressFixture(t, config(), "0.20")
+		for i := 0; i < 26; i++ {
+			r := baicEvaluate(t, f, strictBAICBody())
+			if !r.BAICTokenBudget {
+				t.Fatalf("call %d: %+v", i, r)
+			}
+			body := fmt.Sprintf(`{"reservation_id":%q,"http_status":200,"observed_usage":{"input_tokens":4000,"cached_tokens":3000,"output_tokens":300,"thought_tokens":200,"total_tokens":4500}}`, r.ReservationID)
+			if w := f.call(http.MethodPost, "/api/v1/egress/settle", body); w.Code != 200 {
+				t.Fatalf("settle %d %s", w.Code, w.Body.String())
+			}
+		}
+		if next := baicEvaluate(t, f, strictBAICBody()); next.Code != "QUOTA_BUDGET_EXHAUSTED" {
+			t.Fatalf("27th %+v", next)
+		}
+		records := f.records()
+		if len(records) != 26 {
+			t.Fatalf("expected 26 records: %d", len(records))
+		}
+		for _, rec := range records {
+			if rec.Cost.Amount != "6625" {
+				t.Fatalf("unexpected cost %+v", rec.Cost)
+			}
+		}
+	})
 }

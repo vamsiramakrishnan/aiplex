@@ -44,6 +44,7 @@ type SSEUsageAccumulator struct {
 	skipLine          bool
 	skipEvent         bool
 	sawOversizedEvent bool
+	invalidBAICFrame  bool
 	sawFirstLine      bool
 	prevCR            bool
 	finished          bool
@@ -133,7 +134,7 @@ func (a *SSEUsageAccumulator) Finish(endOfStream bool) (*ObservedUsage, bool) {
 	if a.merged.validateWire(a.wireFormat) != nil {
 		return &ObservedUsage{UsageUnknown: true}, false
 	}
-	if !isCompleteSSEUsage(a.wireFormat, a.merged) {
+	if a.invalidBAICFrame || !isCompleteSSEUsage(a.wireFormat, a.merged) {
 		return a.incompleteUsage(), false
 	}
 	out := a.merged.Clone()
@@ -198,6 +199,7 @@ func (a *SSEUsageAccumulator) appendEventData(val []byte) {
 func (a *SSEUsageAccumulator) markOversized() {
 	a.merged = nil
 	a.sawOversizedEvent = true
+	a.invalidBAICFrame = isBAICWire(a.wireFormat)
 	a.skipEvent = true
 	a.hasData = false
 	a.eventBuf = a.eventBuf[:0]
@@ -219,12 +221,18 @@ func (a *SSEUsageAccumulator) flushEvent() {
 	}
 	u, valid := parseUsageFrame(a.wireFormat, payload)
 	if !valid {
+		a.invalidBAICFrame = isBAICWire(a.wireFormat)
 		a.merged = nil
 		return
 	}
 	// BAIC reports cumulative snapshots. Only a prompt-only prefix can
 	// supply a missing input count. Never carry a discount or total forward.
-	if a.wireFormat == WireBusinessAICode || a.wireFormat == WireAntigravityWeb {
+	if isBAICWire(a.wireFormat) {
+		// A later cumulative snapshot can omit an earlier cache write.
+		// Once seen, the four-meter tariff cannot settle this stream.
+		if u.hasCacheWrite() {
+			a.invalidBAICFrame = true
+		}
 		prev := a.merged
 		a.merged = nil
 		if prev != nil && prev.InputTokens != nil && prev.OutputTokens == nil && prev.TotalTokens == nil &&
