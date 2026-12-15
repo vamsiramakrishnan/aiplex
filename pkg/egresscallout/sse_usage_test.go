@@ -300,10 +300,14 @@ func TestSSEReasoningFailsClosedOnInconsistentCounters(t *testing.T) {
 }
 
 func TestBAICLaterPayloadSupersedesPriceEvidence(t *testing.T) {
-	const early = `{"usageMetadata":{"promptTokenCount":20,"cachedContentTokenCount":10,"candidatesTokenCount":1,"totalTokenCount":21}}`
+	const complete = `{"usageMetadata":{"promptTokenCount":20,"cachedContentTokenCount":10,"candidatesTokenCount":1,"totalTokenCount":21}}`
 	const content = `{"response":{"candidates":[{"finishReason":"STOP"}]}}`
 	const terminal = `{"usageMetadata":{"promptTokenCount":20,"candidatesTokenCount":8,"totalTokenCount":28}}`
-	for _, last := range []string{content, terminal} {
+	const partial = `{"usageMetadata":{"promptTokenCount":20,"cachedContentTokenCount":10}}`
+	const totalOnly = `{"usageMetadata":{"totalTokenCount":28}}`
+	const noTotal = `{"usageMetadata":{"promptTokenCount":20,"candidatesTokenCount":8}}`
+	for _, pair := range [][2]string{{complete, content}, {complete, terminal}, {partial, terminal}, {totalOnly, noTotal}} {
+		early, last := pair[0], pair[1]
 		stream := "data: " + early + "\n\ndata: " + last + "\n\ndata: [DONE]\n\n"
 		sse, _ := extractUsageFromSSE(WireBusinessAICode, []byte(stream))
 		array, _ := ExtractUsageFromResponse(WireBusinessAICode, []byte("["+early+","+last+"]"))
@@ -311,9 +315,26 @@ func TestBAICLaterPayloadSupersedesPriceEvidence(t *testing.T) {
 			if last == content && u.Known() {
 				t.Fatalf("stale counters %+v", u)
 			}
+			if last == noTotal && u != nil && u.TotalTokens != nil {
+				t.Fatalf("stale total %+v", u)
+			}
 			if last == terminal && (!u.CompleteBAICTokens() || u.CachedTokens != nil || *u.TotalTokens != 28) {
 				t.Fatalf("stale discount %+v", u)
 			}
+		}
+	}
+}
+
+func TestBAICSSEPromptPrefixSuppliesOnlyInput(t *testing.T) {
+	const stream = `data: {"usageMetadata":{"promptTokenCount":20,"cachedContentTokenCount":10}}
+
+data: {"usageMetadata":{"candidatesTokenCount":8,"totalTokenCount":28}}
+
+`
+	for _, wire := range []string{WireBusinessAICode, WireAntigravityWeb} {
+		u, ok := extractUsageFromSSE(wire, []byte(stream))
+		if !ok || !u.CompleteBAICTokens() || *u.InputTokens != 20 || u.CachedTokens != nil {
+			t.Fatalf("%s: wrong split usage %+v", wire, u)
 		}
 	}
 }

@@ -222,11 +222,15 @@ func (a *SSEUsageAccumulator) flushEvent() {
 		a.merged = nil
 		return
 	}
-	// A later BAIC payload supersedes a complete snapshot. Reusing its
-	// cache discount or an earlier total could undercharge a longer stream.
-	// Keep support for prompt-only prefixes followed by terminal counters.
-	if (a.wireFormat == WireBusinessAICode || a.wireFormat == WireAntigravityWeb) && (!u.Known() || a.merged.CompleteBAICTokens()) {
+	// BAIC reports cumulative snapshots. Only a prompt-only prefix can
+	// supply a missing input count. Never carry a discount or total forward.
+	if a.wireFormat == WireBusinessAICode || a.wireFormat == WireAntigravityWeb {
+		prev := a.merged
 		a.merged = nil
+		if prev != nil && prev.InputTokens != nil && prev.OutputTokens == nil && prev.TotalTokens == nil &&
+			prev.ThoughtTokens == nil && u.Known() && u.InputTokens == nil {
+			u.InputTokens = prev.InputTokens
+		}
 	}
 	a.merged = mergeLatestSSEUsage(a.merged, u)
 }
