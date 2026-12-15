@@ -1659,34 +1659,33 @@ func (h *EgressCalloutHandler) settleQuota(ctx context.Context, res egresscallou
 		return engine.MarkUnknown(ctx, info.Claim, "Business AI Code egress usage is unconfirmed")
 	}
 	actual := quotaplex.CloneVector(info.Demand.Bounds)
-	refused := protected && execution.RejectedBeforeProcessing(req.HTTPStatus) && !req.Aborted && !usage.Known()
-	if res.CostBasisHint == egresscallout.BAICPrincipalTokenTariff {
+	nativeTokens := res.CostBasisHint == egresscallout.BAICPrincipalTokenTariff
+	if nativeTokens {
 		// Use the admitted plan even if a policy has changed. Do not apply the
 		// generic token aliases here: all four meters must be disjoint.
 		if !protected || info.Demand.Target.ModelVersion == "" || actual["thought_tokens"] == 0 {
 			return fmt.Errorf("protected Business AI Code tariff does not match the admitted plan")
 		}
-		if !refused && !usage.CompleteBAICTokens() {
+		if !usage.CompleteBAICTokens() {
 			return engine.MarkUnknown(ctx, info.Claim, "Business AI Code token breakdown is incomplete")
 		}
 		for _, meter := range quotaProfileCounters(quotaProfileGemini) {
 			actual[meter] = 0
 		}
-		if !refused {
-			// With no cache breakdown, charge all input at the full rate.
-			if usage.CachedTokens != nil {
-				actual["cached_tokens"] = *usage.CachedTokens
-			}
-			actual["uncached_input_tokens"] = *usage.InputTokens - actual["cached_tokens"]
-			actual["output_tokens"] = *usage.OutputTokens
-			if usage.ThoughtTokens != nil {
-				actual["thought_tokens"] = *usage.ThoughtTokens
-			}
+		// With no cache breakdown, charge all input at the full rate.
+		if usage.CachedTokens != nil {
+			actual["cached_tokens"] = *usage.CachedTokens
+		}
+		actual["uncached_input_tokens"] = *usage.InputTokens - actual["cached_tokens"]
+		actual["output_tokens"] = *usage.OutputTokens
+		if usage.ThoughtTokens != nil {
+			actual["thought_tokens"] = *usage.ThoughtTokens
 		}
 	} else if !unknownExposure && !protected {
 		applyObservedUsageToQuotaVector(actual, info.Plan.Meters, usage)
 	}
-	// A definitive refusal still counts as a request. It consumed no inference.
+	// Only the fixed request tariff retains status-based refusal handling.
+	refused := protected && !nativeTokens && execution.RejectedBeforeProcessing(req.HTTPStatus) && !req.Aborted && !usage.Known()
 	unpriced := refused || res.UsageUnknownHint || unknownExposure || len(info.Plan.Prices) == 0
 	_, err = engine.Settle(ctx, quotaplex.Settlement{
 		TenantID:  res.TenantID,
@@ -1846,7 +1845,9 @@ func (h *EgressCalloutHandler) recordLedger(ctx context.Context, res egresscallo
 	}
 	rec.WorkflowLoop = deriveEgressWorkflowLoop(res, rec)
 
-	if !unknownExposure && !res.Target.ControlOp && req.HTTPStatus >= 200 && req.HTTPStatus < 300 {
+	// A failed native call may still have a verified token debit.
+	nativeTokens := res.CostBasisHint == egresscallout.BAICPrincipalTokenTariff
+	if !unknownExposure && !res.Target.ControlOp && (nativeTokens || req.HTTPStatus >= 200 && req.HTTPStatus < 300) {
 		settled := false
 		if !res.UsageUnknownHint && res.QuotaAttemptID != "" && h.Connected.Quota != nil {
 			if c, _, ok, unsettled := h.Connected.Quota.settledCostAll(ctx, res.TenantID, []string{res.QuotaAttemptID}); ok && !unsettled {
@@ -1854,7 +1855,7 @@ func (h *EgressCalloutHandler) recordLedger(ctx context.Context, res egresscallo
 				settled = true
 			}
 		}
-		if !settled && res.CostBasisHint != egresscallout.BAICPrincipalTokenTariff && rec.Usage != nil && h.Connected.Store != nil {
+		if !settled && !nativeTokens && rec.Usage != nil && h.Connected.Store != nil {
 			h.applyEgressLedgerPricing(ctx, res, &rec)
 		}
 	}
