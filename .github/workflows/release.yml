@@ -180,6 +180,7 @@ jobs:
         with:
           subject-path: |
             dist/aiplex_*.tar.gz
+            dist/aiplex-broker_*.tar.gz
             dist/aiplex_*.zip
             dist/aiplex_*.deb
             dist/aiplex_*.rpm

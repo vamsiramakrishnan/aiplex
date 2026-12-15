@@ -1,0 +1,15 @@
+[Unit]
+Description=One AIPlex broker request
+
+[Service]
+ExecStart=/usr/local/libexec/aiplex-broker -config /etc/aiplex/broker.json
+StandardInput=socket
+StandardOutput=null
+StandardError=journal
+User=root
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_SYS_PTRACE CAP_DAC_READ_SEARCH
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LimitCORE=0
+RuntimeMaxSec=630

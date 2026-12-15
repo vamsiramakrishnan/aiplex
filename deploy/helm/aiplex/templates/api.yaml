@@ -9,12 +9,22 @@
 {{- if not (kindIs "bool" $automount) }}{{ fail "api.automountServiceAccountToken must be a boolean" }}{{ end -}}
 {{- end -}}
 {{- $bootstrap := .Values.api.bootstrapAdminGroup -}}
+{{- $verifier := .Values.api.baicProcessVerifier -}}
+{{- if and (hasKey .Values.api "baicProcessVerifier") (not (kindIs "map" $verifier)) }}{{ fail "api.baicProcessVerifier must be a ConfigMap reference with name and key" }}{{ end -}}
+{{- if $verifier -}}
+{{- if or (ne (len $verifier) 2) (not (hasKey $verifier "name")) (not (hasKey $verifier "key")) }}{{ fail "api.baicProcessVerifier requires exactly name and key" }}{{ end -}}
+{{- $label := "[a-z0-9]([-a-z0-9]*[a-z0-9])?" -}}
+{{- if or (not (kindIs "string" $verifier.name)) (gt (len $verifier.name) 253) (not (regexMatch (printf "^%s([.]%s)*$" $label $label) $verifier.name)) }}{{ fail "api.baicProcessVerifier.name must be a valid ConfigMap name" }}{{ end -}}
+{{- if or (not (kindIs "string" $verifier.key)) (not (regexMatch "^[a-zA-Z0-9._-]{1,253}$" $verifier.key)) (eq $verifier.key ".") (hasPrefix ".." $verifier.key) }}{{ fail "api.baicProcessVerifier.key must be a valid ConfigMap key" }}{{ end -}}
+{{- if hasKey $env "AIPLEX_BAIC_PROCESS_VERIFIER_FILE" }}{{ fail "api.baicProcessVerifier manages api.env.AIPLEX_BAIC_PROCESS_VERIFIER_FILE. Remove the override" }}{{ end -}}
+{{- end -}}
 {{- $apiVolumeNames := dict -}}
 {{- range .Values.api.extraVolumes }}
 {{- $name := required "api.extraVolumes entries require a name" .name -}}
 {{- if hasKey $apiVolumeNames $name }}{{ fail "duplicate api.extraVolumes name" }}{{ end -}}
 {{- if eq $name "tmp" }}{{ fail "api.extraVolumes name tmp is reserved for the API's scratch directory" }}{{ end -}}
 {{- if and $bootstrap (eq $name "aiplex-bootstrap") }}{{ fail "api.extraVolumes name aiplex-bootstrap is reserved for role bindings" }}{{ end -}}
+{{- if and $verifier (eq $name "aiplex-baic") }}{{ fail "api.extraVolumes name aiplex-baic is reserved for process verification" }}{{ end -}}
 {{- if and $anvil (eq $name "aiplex-anvil") }}{{ fail "api.extraVolumes name aiplex-anvil is reserved when anvil.enabled" }}{{ end -}}
 {{- $_ := set $apiVolumeNames $name true -}}
 {{- if eq (hasKey . "secret") (hasKey . "configMap") }}{{ fail "api.extraVolumes must select exactly one Secret or ConfigMap" }}{{ end -}}
@@ -32,6 +42,10 @@
 {{- $rolesDir := "/etc/aiplex/bootstrap/" -}}
 {{- if and $bootstrap (or (hasPrefix $rolesDir $mounted) (hasPrefix $mounted $rolesDir)) }}
 {{- fail "api.extraVolumeMounts must not overlap /etc/aiplex/bootstrap" }}
+{{- end }}
+{{- $verifierDir := "/etc/aiplex/baic/" -}}
+{{- if and $verifier (or (hasPrefix $verifierDir $mounted) (hasPrefix $mounted $verifierDir)) }}
+{{- fail "api.extraVolumeMounts must not overlap /etc/aiplex/baic" }}
 {{- end }}
 {{- $reserved := printf "%s/" $anvilDir -}}
 {{- if and $anvil (or (hasPrefix $reserved $mounted) (hasPrefix $mounted $reserved)) }}
@@ -132,6 +146,10 @@ spec:
         - containerPort: 8080
           name: http
         env:
+        {{- if $verifier }}
+        - name: AIPLEX_BAIC_PROCESS_VERIFIER_FILE
+          value: /etc/aiplex/baic/verifier.json
+        {{- end }}
         {{- if $bootstrap }}
         - name: AIPLEX_ROLE_BINDINGS_FILE
           value: /etc/aiplex/bootstrap/roles.json
@@ -180,7 +198,8 @@ spec:
         - name: AIPLEX_SQLITE_PATH
           value: {{ .sqlitePath | quote }}
         {{- end }}
-        {{- if and .databaseUrlSecret .databaseUrlSecret.name }}
+        {{- /* The portable chart defaults to a PostgreSQL Secret. Firestore needs no DSN. */}}
+        {{- if and (ne .backend "firestore") .databaseUrlSecret .databaseUrlSecret.name }}
         - name: AIPLEX_DATABASE_URL
           valueFrom:
             secretKeyRef:
@@ -299,6 +318,11 @@ spec:
         # Writable scratch space; the root filesystem is read-only.
         - name: tmp
           mountPath: /tmp
+        {{- if $verifier }}
+        - name: aiplex-baic
+          mountPath: /etc/aiplex/baic
+          readOnly: true
+        {{- end }}
         {{- if $bootstrap }}
         - name: aiplex-bootstrap
           mountPath: /etc/aiplex/bootstrap
@@ -343,6 +367,15 @@ spec:
       volumes:
       - name: tmp
         emptyDir: {}
+      {{- if $verifier }}
+      - name: aiplex-baic
+        configMap:
+          name: {{ $verifier.name | quote }}
+          optional: false
+          items:
+          - key: {{ $verifier.key | quote }}
+            path: verifier.json
+      {{- end }}
       {{- if $bootstrap }}
       - name: aiplex-bootstrap
         configMap:

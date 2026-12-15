@@ -11983,6 +11983,9 @@
               "object"
             ],
             "properties": {
+              "downstream_mtls": {
+                "type": "boolean"
+              },
               "ext_proc_upstream": {
                 "type": "string"
               },

@@ -315,6 +315,7 @@ type envoyliteRenderOpts struct {
 	extProcResp                string
 	egressProxyExtProcUp       string
 	egressProxyExtAuthzUp      string
+	egressProxyDownstreamMTLS  bool
 	egressProxyTimeoutMS       int
 	egressProxyMaxBodyBytes    int
 	egressProxyStreamIdleSec   int
@@ -363,6 +364,7 @@ func registerEnvoyLiteRenderFlags(cmd *cobra.Command, opts *envoyliteRenderOpts)
 	cmd.Flags().IntVar(&opts.extProcMax, "ext-proc-max-body-bytes", 8<<20, "External processing connection buffer limit in bytes (1024..67108864)")
 	cmd.Flags().StringVar(&opts.extProcResp, "ext-proc-response-mode", envoylite.ResponseBuffer, "Response inspection: buffer or explicit passthrough_uninspected")
 	cmd.Flags().StringVar(&opts.egressProxyExtProcUp, "egress-proxy-ext-proc-upstream", "", "Operator-managed gRPC aiplex-egress-extproc HTTPS origin (HTTP allowed on loopback) for forward-proxy egress")
+	cmd.Flags().BoolVar(&opts.egressProxyDownstreamMTLS, "egress-proxy-downstream-mtls", false, "Require client certificates on the standalone egress listener (mount tls.crt, tls.key and ca.crt under /etc/envoy/mtls)")
 	cmd.Flags().StringVar(&opts.egressProxyExtAuthzUp, "egress-proxy-ext-authz-upstream", "", "Trusted gRPC identity service receiving the Authorization header for explicitly governed Business AI Code hosts (HTTPS or loopback)")
 	cmd.Flags().IntVar(&opts.egressProxyTimeoutMS, "egress-proxy-timeout-ms", 5000, "Deadline for each egress ext_proc decision in forward-proxy mode (1..30000 ms)")
 	cmd.Flags().IntVar(&opts.egressProxyMaxBodyBytes, "egress-proxy-max-request-body-bytes", 8<<20, "Egress forward-proxy connection buffer limit in bytes (1024..67108864)")
@@ -428,6 +430,7 @@ func buildEnvoyLiteRequest(cmd *cobra.Command, opts envoyliteRenderOpts) (envoyl
 		egressProxy = &envoylite.EgressProxy{
 			ExtProcUpstream:          opts.egressProxyExtProcUp,
 			ExtAuthzUpstream:         opts.egressProxyExtAuthzUp,
+			DownstreamMTLS:           opts.egressProxyDownstreamMTLS,
 			TimeoutMS:                opts.egressProxyTimeoutMS,
 			MaxRequestBodyBytes:      opts.egressProxyMaxBodyBytes,
 			StreamIdleTimeoutSeconds: opts.egressProxyStreamIdleSec,
@@ -437,6 +440,7 @@ func buildEnvoyLiteRequest(cmd *cobra.Command, opts envoyliteRenderOpts) (envoyl
 		}
 	} else if anyFlagChanged(cmd.Flags(),
 		"egress-proxy-ext-authz-upstream",
+		"egress-proxy-downstream-mtls",
 		"egress-proxy-timeout-ms",
 		"egress-proxy-max-request-body-bytes",
 		"egress-proxy-stream-idle-timeout-seconds",

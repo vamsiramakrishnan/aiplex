@@ -38,6 +38,27 @@ In another shell, check `curl -fsS http://127.0.0.1:8080/readyz`. For management
 
 To build the same package from a checkout, run `bash tools/render-chart.sh --package .` with Helm 3, Python 3 and PyYAML. The package omits the optional Ory dependencies. The source chart retains its original GKE defaults.
 
+## Require an approved Antigravity process on GKE
+
+Enable this only when the [endpoint broker](endpoint-broker.md) and mandatory egress route are ready. It covers **every API replica** in the deployment. Keep ordinary quota enforcement independent. Use a chart and API image that support your [verifier configuration](business-ai-code-process-verification.md). The v1.4.0 chart ignores this new values field. Check the rendered Deployment before sending traffic.
+
+1. Use shared PostgreSQL or Firestore for replay state. For Firestore set `api.storage.backend: firestore` and `global.projectId` to your project. Retain the API's existing database permissions.
+2. For device enrollment, run the issuer under a separate Kubernetes service account using [Workload Identity Federation for GKE](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/workload-identity). Grant only the issuer [Cloud KMS CryptoKey Signer](https://docs.cloud.google.com/iam/docs/roles-permissions/cloudkms) on the dedicated CryptoKey. Pin the signing version in the issuer. The API and workstations need no KMS permissions.
+3. Create a versioned, immutable ConfigMap in `aiplex-system`. Store only the verifier's public configuration in its `verifier.json` key. Restrict who can change the deployment and replace the ConfigMap. Merge these values into `team.yaml`.
+
+```yaml
+api:
+  baicProcessVerifier:
+    name: aiplex-baic-v1
+    key: verifier.json
+```
+
+The chart mounts that key read-only at `/etc/aiplex/baic/verifier.json` and sets `AIPLEX_BAIC_PROCESS_VERIFIER_FILE` to the same path. Omit the shortcut if you already mount the file through `api.env` and `api.extraVolumeMounts`. Missing keys prevent pod startup. The API rejects invalid pins at startup.
+
+**Activate and rotate.** Pause protected traffic during first activation. Change the ConfigMap name for each revision to trigger a rollout. For planned rotation, deploy overlapping public keys to every replica before switching the issuer. Retire old pins after the old enrollments and proofs expire. Wait for rollout completion and test a valid request plus a missing proof on each replica before reopening traffic. The latter must fail before reservation or provider dispatch.
+
+**Roll back safely.** Keep the route closed if a rollout stalls or Helm restores a revision without enforcement. Restore the last working image and verifier reference that still trust only approved keys. Keep one replay mode across replicas. Pause issuance and drain outstanding proofs plus the clock-skew window before changing replay mode in either direction.
+
 ## Attach an existing Gateway and Istio
 
 The [example values](https://github.com/vamsiramakrishnan/aiplex/blob/main/deploy/helm/istio-anvil.yaml) combine these options. Keep the identity and database settings on each upgrade. For a shared ingress, configure the HTTPS listener's `allowedRoutes` to accept HTTPRoutes from `aiplex-system`. Use the actual service account of the gateway pods. The controller owns the load balancer and certificate.

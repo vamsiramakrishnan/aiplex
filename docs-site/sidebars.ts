@@ -161,7 +161,9 @@ const sidebars: SidebarsConfig = {
               collapsed: true,
               items: [
                 L('business-ai-code-spend', 'When Antigravity credits run out'),
-                L('business-ai-code-process-verification', 'Verify Antigravity builds'),
+                L('endpoint-broker', 'Verify the app on Linux'),
+                L('business-ai-code-process-verification', 'Process assertion contract'),
+                L('process-replay', 'Prevent replay across replicas'),
                 L('quotaplex-core', 'Core policy & activation'),
                 L('quotaplex-integration', 'Managed execution'),
                 L('quotaplex-administration', 'Loans & reconciliation'),

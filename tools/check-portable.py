@@ -29,8 +29,15 @@ def main():
             return objects
 
         render(error="JWT_ISSUER")
-        plain = render("--set", "api.env.JWT_ISSUER=https://id.example,api.env.JWT_AUDIENCE=api,api.env.JWT_JWKS_URL=https://id.example/keys")
+        identity = "api.env.JWT_ISSUER=https://id.example,api.env.JWT_AUDIENCE=api,api.env.JWT_JWKS_URL=https://id.example/keys"
+        plain = render("--set", identity)
         assert sorted(i["kind"] for i in plain) == ["Deployment", "PodDisruptionBudget", "Service", "ServiceAccount"]
+        gke = render("--set", identity, "--set", "global.projectId=fleet,api.storage.backend=firestore",
+                     "--set", "api.baicProcessVerifier.name=aiplex-baic-v1,api.baicProcessVerifier.key=verifier.json")
+        pod = next(i["spec"]["template"]["spec"] for i in gke if i["kind"] == "Deployment")
+        env = {item["name"]: item for item in pod["containers"][0]["env"]}
+        assert env["AIPLEX_STORAGE_BACKEND"]["value"] == "firestore" and "AIPLEX_DATABASE_URL" not in env
+        assert env["AIPLEX_BAIC_PROCESS_VERIFIER_FILE"]["value"] == "/etc/aiplex/baic/verifier.json"
         objs = render(*example)
         kinds = [obj["kind"] for obj in objs]
         assert kinds.count("Deployment") == kinds.count("HTTPRoute") == 1

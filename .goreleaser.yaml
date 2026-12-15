@@ -7,7 +7,7 @@
 # (GORELEASER_VERSION). Bump all four together, deliberately, after checking
 # `goreleaser check` on the new version for deprecations.
 #
-# Each release archive holds the single `aiplex` binary (plus LICENSE, README.md
+# Each CLI archive holds the single `aiplex` binary (plus LICENSE, README.md
 # and CHANGELOG.md). `aiplex dev` re-executes `aiplex serve` directly, so no
 # sibling `aiplex-api` binary is needed on developer machines. install.sh depends
 # on the archive name and on `aiplex` being at the archive root; keep both in step.
@@ -19,6 +19,7 @@
 #
 # On a version tag, .github/workflows/release.yml publishes:
 #   - single-binary release archives (linux/darwin/windows x amd64/arm64) + checksums.txt
+#   - separate Linux broker bundles (amd64/arm64) with systemd units and examples
 #   - native Linux packages (.deb, .rpm, .apk) via nfpms
 #   - SBOMs (syft) over release archives
 #   - keyless cosign signatures of checksums.txt and container images
@@ -99,6 +100,25 @@ builds:
       - -X main.version={{.Version}}
       - -X main.commit={{.ShortCommit}}
 
+  # Opt-in Linux broker and its separate enrollment tool.
+  - id: aiplex-broker
+    main: ./cmd/aiplex-broker
+    binary: aiplex-broker
+    env: [CGO_ENABLED=0]
+    flags: [-trimpath]
+    goos: [linux]
+    goarch: [amd64, arm64]
+    ldflags: ["-s -w"]
+
+  - id: aiplex-broker-enroll
+    main: ./cmd/aiplex-broker-enroll
+    binary: aiplex-broker-enroll
+    env: [CGO_ENABLED=0]
+    flags: [-trimpath]
+    goos: [linux]
+    goarch: [amd64, arm64]
+    ldflags: ["-s -w"]
+
 archives:
   - id: default
     ids:
@@ -114,6 +134,20 @@ archives:
       - LICENSE
       - README.md
       - CHANGELOG.md
+
+  - id: broker
+    ids:
+      - aiplex-broker
+      - aiplex-broker-enroll
+    formats: [tar.gz]
+    name_template: "aiplex-broker_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - LICENSE
+      - examples/process-broker/aiplex-broker.socket
+      - examples/process-broker/aiplex-broker@.service
+      - examples/process-broker/assignment.json
+      - examples/process-broker/broker.json
+      - examples/process-broker/verifier.json
 
 nfpms:
   - id: aiplex
@@ -262,4 +296,5 @@ release:
     ```
 
     Native Linux packages (`.deb`, `.rpm`, `.apk`) are attached below alongside single-binary archives.
+    The optional `aiplex-broker_{{ .Version }}_linux_<arch>.tar.gz` bundle includes the Linux process broker, enrollment tool, systemd units and sample configuration.
     Verify downloads against `checksums.txt`, keyless Cosign signatures (`checksums.txt.sig` / `.pem`), or `gh attestation verify`.

@@ -64,6 +64,7 @@ Flags:
       --authz-mode string                              ext_authz target: aiplex-authz, aiplex-api, or none (default "aiplex-authz")
       --authz-upstream string                          Upstream ext_authz origin (defaults to API upstream for aiplex-api, localhost:9191 for Rust)
       --browser-origins strings                        Exact canonical browser origins permitted for CORS and OPTIONS preflight (HTTPS, or loopback HTTP)
+      --egress-proxy-downstream-mtls                   Require client certificates on the standalone egress listener (mount tls.crt, tls.key and ca.crt under /etc/envoy/mtls)
       --egress-proxy-exempt-auth-hosts strings         Auth/token DNS hostnames bypassing ext_proc payload inspection in forward-proxy egress mode
       --egress-proxy-ext-authz-upstream string         Trusted gRPC identity service receiving the Authorization header for explicitly governed Business AI Code hosts (HTTPS or loopback)
       --egress-proxy-ext-proc-upstream string          Operator-managed gRPC aiplex-egress-extproc HTTPS origin (HTTP allowed on loopback) for forward-proxy egress

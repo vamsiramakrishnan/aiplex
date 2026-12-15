@@ -2,7 +2,7 @@
 
 Set `AIPLEX_BAIC_PROCESS_VERIFIER_FILE` to a deployment-owned JSON file to require a signed process assertion on Business AI Code requests. The check applies to native model calls, client façades, access-point inference and control operations, and egress evaluations. An access-point route with any Business AI Code backend requires an assertion even when it selects another backend. AIPlex still requires the usual authentication, access grants, and quota admission.
 
-The assertion issuer is a separate, managed OS broker. The broker must identify the calling process through the OS, verify the executable's code signature and build digest, and bind the exact outbound request to the established AIPlex caller. Protect the broker signing key from ordinary users and applications. The broker must retain the signing credential and attach the assertion on a controlled outbound channel. AIPlex verifies signed claims and single use. Host process inspection and broker deployment are external prerequisites.
+A trusted OS broker identifies the sending process, checks the approved executable and binds the request to the authenticated caller. It forwards the request without returning the assertion or signing key to the client. Use the [Linux endpoint broker](endpoint-broker.md) with a cooperating application, or integrate an independently trusted broker using the contract below. The Linux implementation checks the executable digest against an administrator-approved signed package. It does not intercept stock Antigravity traffic.
 
 Deploy the same pins on all API replicas. Use a durable resource store for replay protection and share the store across replicas. Keep broker and API clocks synchronized. Route provider traffic through the governed proxy and block direct network paths to Business AI Code. Keep the assertion header out of proxy and application logs. EnvoyLite forwards it to ext_proc and removes it before provider dispatch. With standalone Envoy, add the header to the ext_proc header allowlist and strip it before upstream dispatch.
 
@@ -12,7 +12,11 @@ Deploy the same pins on all API replicas. Use a durable resource store for repla
 | --- | --- |
 | `issuer` | Dedicated process broker issuer, separate from the deployment's user identity issuer |
 | `audience` | Value unique to this AIPlex deployment |
-| `public_key` | Standard Base64 of the broker's DER SubjectPublicKeyInfo for a P-256 ECDSA public key |
+| `public_key` | Single signing authority mode. Standard Base64 of a P-256 broker public key in DER SubjectPublicKeyInfo format. |
+| `enrollment_keys` | Device mode. Map of 1–8 key IDs to authority public keys in the same format. Use exactly one of this field and `public_key`. |
+| `require_fleet_enrollment` | Device mode only. Require a matching active Fleet enrollment on every new admission. Defaults to false. |
+| `revoked_devices` | Device mode only. Array of denied device IDs across this deployment. Reload by rolling all API replicas. |
+| `replay_store` | Existing `shards` format by default. Use `nonce` for a conditional insert per proof. Follow the [migration procedure](process-replay.md) before changing formats. |
 | `antigravity_signer` | Broker's canonical identifier for the verified Antigravity code signer |
 | `antigravity_builds` | Array of approved Antigravity build SHA-256 digests in lowercase hex |
 
@@ -30,6 +34,15 @@ Send the broker-signed JWT in one `X-Aiplex-Process-Assertion` header. Its JOSE 
 | `jti` | Fresh 16-byte random nonce encoded as unpadded Base64URL |
 | `app`, `signer`, `build_sha256` | `antigravity`, the verified code signer, and the approved executable digest |
 | `route` | Exact request binding from the table below |
+| `enrollment` | Device mode requires the signed assignment below. Omit in single signing authority mode. |
+
+### Device enrollment
+
+The nested compact JWT is at most 2,048 bytes and counts toward the 4,096-byte outer limit. Its header contains only `typ: aiplex-device+jwt`, `alg: ES256` and a pinned `kid`. The authority signs `iss`, one `aud`, `iat`, `exp`, `sub`, `tenant_id`, optional `actor_id`, `device_id`, optional `fleet_enrollment_id` and the device's `public_key` in standard Base64 DER SubjectPublicKeyInfo. Use a dedicated P-256 device key. The credential lasts at most 24 hours. See the [enrollment command](../cmd/aiplex-broker-enroll/README.md).
+
+The device signs the outer JWT. Both identities must match the verified caller, including the tenant and any actor. Both tokens must be valid at admission. The API checks the device against the current Fleet record whenever an enrollment ID is present, even if the deployment allows devices without Fleet. Missing or superseded membership fails closed. An unavailable Fleet store returns HTTP 503.
+
+### Request binding
 
 | `route` field | Managed HTTP | Evaluated egress |
 | --- | --- | --- |

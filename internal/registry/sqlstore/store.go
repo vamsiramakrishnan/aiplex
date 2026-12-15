@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -31,8 +32,9 @@ const (
 
 // Store backs all AIPlex persistence interfaces on SQLite or PostgreSQL.
 type Store struct {
-	db      *sql.DB
-	dialect Dialect
+	db            *sql.DB
+	dialect       Dialect
+	nonceAttempts atomic.Uint64
 }
 
 var (

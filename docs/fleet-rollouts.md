@@ -4,6 +4,10 @@ Your MDM delivers the approved bundle and runs the device checks. Fleet records 
 
 For an existing estate, select a canary with previously configured laptops for each OS and harness you deploy. Enroll each laptop with its own binding and compare the ring's enrolled count with your MDM assignment list. An unenrolled laptop is absent from the gate denominator. On the canary, preview the file changes, resolve conflicts with the policy owner, and check the effective CLI context in the developer's regular shell. Keep the current and previous approved bundles for the upgrade and rollback. See [enrolling an existing laptop fleet](integrations-iap-wif-envoylite-mdm.md#enrolling-an-existing-laptop-fleet).
 
+## Require a current enrollment for Business AI Code
+
+For a [cooperating Linux app](endpoint-broker.md), include the device's `spec.id` and `spec.enrollment_id` in the signed assignment and enable `require_fleet_enrollment`. The API checks the current record on each new admission. Removal invalidates that assignment. Re-enrolling the same device requires a new credential. MDM still owns software installation, key provisioning and delivery.
+
 ## Find and repair drift
 
 A rollout can meet a 95% gate while a hundred laptops still need help. For an existing rollout, open **Fleet → Rollouts**, choose the rollout and open **Needs attention**. Or run these read-only checks as an operator.

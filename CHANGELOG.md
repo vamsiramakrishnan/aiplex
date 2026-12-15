@@ -1,8 +1,21 @@
 # Changelog
 
-AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for the [supported interfaces](docs/compatibility.md). This log follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for the [supported interfaces](https://github.com/vamsiramakrishnan/aiplex/blob/v1.5.0/docs/compatibility.md). This log follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
+
+## [1.5.0] - 2026-12-16
+
+### Verify the application before reserving spend
+
+- Pilot an opt-in [Linux endpoint broker](https://github.com/vamsiramakrishnan/aiplex/blob/v1.5.0/docs/endpoint-broker.md) with a cooperating client. Sign device assignments with Cloud KMS, forward each request with a device key and reject stale Fleet enrollments. Stock Antigravity remains outside this integration.
+- Require client certificates on a standalone [EnvoyLite listener](https://github.com/vamsiramakrishnan/aiplex/blob/v1.5.0/docs/egress-identity.md#connect-a-managed-broker-directly) without editing generated YAML.
+- Mount public verifier settings through Helm on GKE. Choose a single-use claim per assertion in Firestore, PostgreSQL or SQLite. Existing deployments keep their replay format. [Pause and drain](https://github.com/vamsiramakrishnan/aiplex/blob/v1.5.0/docs/process-replay.md) before switching formats or rolling back.
+- Require the entire managed request body to match its proof. Keep existing user authentication, budgets and settlement independent.
+
+### Upgrade
+
+The broker is a separate Linux download for amd64 and arm64. Process verification stays opt-in. Upgrade all API replicas and the chart before activation. Test a protected pilot route with a cooperating client before enforcing the policy. A deployment running v1.4.0 cannot validate device assignments. Keep that route closed on downgrade.
 
 ## [1.4.0] - 2026-12-15
 
@@ -605,7 +618,8 @@ An existing deployment needs steps before the Helm upgrade: the secret, Firestor
 - The API reference states the role each route needs and the code it returns, corrected from a running API: 43 read routes were documented as open to any verified identity and are operator-only, and the 403 code is `ROLE_REQUIRED`. `tools/apidoc-authz-check.py` repeats the check.
 - `docs/naming.md` defines the vocabulary (plex, caller, surface, wire, connection) and `docs/project-status.md` holds the inventory of what is implemented and validated; the README carries the summary.
 
-[Unreleased]: https://github.com/vamsiramakrishnan/aiplex/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/vamsiramakrishnan/aiplex/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v1.3.1...v1.4.0
 [1.3.1]: https://github.com/vamsiramakrishnan/aiplex/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v1.2.1...v1.3.0

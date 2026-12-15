@@ -164,6 +164,9 @@ func connectedHandlers(deps connectedDeps) (*api.ConnectedHandler, *api.ClientHa
 	if e != nil {
 		return nil, nil, e
 	}
+	if err := baicProcess.CheckStore(store); err != nil {
+		return nil, nil, err
+	}
 	if baicProcess != nil && cfg.DevelopmentMode {
 		return nil, nil, fmt.Errorf("BAIC process verification requires production authentication")
 	}

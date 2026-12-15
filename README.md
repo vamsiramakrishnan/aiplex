@@ -84,7 +84,7 @@ Use `aiplex connect --undo --client codex` to restore the previous settings. [Co
 
 ### Decide what happens when Antigravity runs out of credits
 
-[Stop generation or cap paid usage](docs/business-ai-code-spend.md). Keep native Google sign-in behind an enforced proxy, or give a managed route a separate budget for Vertex. [Restrict access to approved builds](docs/business-ai-code-process-verification.md) with a trusted endpoint broker.
+[Stop generation or cap paid usage](docs/business-ai-code-spend.md). Keep native Google sign-in behind an enforced proxy, or give a managed route a separate budget for Vertex. [Verify the sending app](docs/endpoint-broker.md) on managed Linux laptops with a cooperating client. Stock Antigravity can use spend limits independently.
 
 ### Use Branchyard in a repository
 
