@@ -76,6 +76,7 @@ type Config struct {
 	ProxyServiceAccount       string
 	AllowNonHumanWorkloadMode bool
 	AllowRequestTransform     bool
+	RequireBAICTokenBudget    bool
 	ExemptAuthHosts           []string
 	HostWireOverrides         map[string]string
 	MaxRequestBodyBytes       int
@@ -192,6 +193,9 @@ func validateNormalizedHosts(n *Config) error {
 		if err != nil {
 			return fmt.Errorf("invalid exempt_auth_host %q: %w", raw, err)
 		}
+		if n.RequireBAICTokenBudget && (isBusinessAICodeHost(norm) || isAntigravityWebHost(norm)) {
+			return fmt.Errorf("require_baic_token_budget forbids exempting Business AI Code host %q", norm)
+		}
 		n.ExemptAuthHosts[i] = norm
 	}
 	if len(n.HostWireOverrides) == 0 {
@@ -205,6 +209,14 @@ func validateNormalizedHosts(n *Config) error {
 		}
 		if !egresscallout.ValidWireFormat(wf) {
 			return fmt.Errorf("invalid wire format %q for host %q", wf, host)
+		}
+		if n.RequireBAICTokenBudget {
+			if (isBusinessAICodeHost(norm) && wf != egresscallout.WireBusinessAICode) || (isAntigravityWebHost(norm) && wf != egresscallout.WireAntigravityWeb) {
+				return fmt.Errorf("require_baic_token_budget forbids changing the wire format for Business AI Code host %q", norm)
+			}
+			if (wf == egresscallout.WireBusinessAICode || wf == egresscallout.WireAntigravityWeb) && n.isExemptAuthHost(norm) {
+				return fmt.Errorf("require_baic_token_budget forbids exempting Business AI Code host %q", norm)
+			}
 		}
 		normOverrides[norm] = wf
 	}

@@ -57,7 +57,11 @@ func (h *ConnectedHandler) quotaAdministrator(w http.ResponseWriter, r *http.Req
 		return nil, "", quotaplex.Administrator{}, false
 	}
 	if err = h.authorizeCurrent(r.Context(), r, "aiplex:quota:"+action); err != nil {
-		Error(w, r, 403, "QUOTA_ACTION_DENIED", "current quota administration grant required")
+		message := "current quota administration grant required"
+		if action == "read" {
+			message = "request the aiplex:quota:read grant to read quota administration data"
+		}
+		Error(w, r, 403, "QUOTA_ACTION_DENIED", message)
 		return nil, "", quotaplex.Administrator{}, false
 	}
 	engine := h.Quota.Engines()[tenant]
@@ -101,6 +105,7 @@ func quotaAdminDecode(r *http.Request, out any) error {
 func quotaAdminError(w http.ResponseWriter, r *http.Request, err error) {
 	status := 400
 	code := "QUOTA_INVALID_REQUEST"
+	message := "quota operation could not be completed"
 	switch {
 	case errors.Is(err, quotaplex.ErrNotFound):
 		status = 404
@@ -108,6 +113,12 @@ func quotaAdminError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, quotaplex.ErrConflict), errors.Is(err, quotaplex.ErrInvalidTransition):
 		status = 409
 		code = "QUOTA_STATE_CONFLICT"
+		switch {
+		case errors.Is(err, quotaplex.ErrPolicyDigestConflict):
+			message = quotaDigestHint
+		case errors.Is(err, quotaplex.ErrPolicyMeterConflict):
+			message = "restore the existing meter definitions, including unit, currency, scale and billable flag"
+		}
 	case errors.Is(err, quotaplex.ErrDenied):
 		status = 403
 		code = "QUOTA_OPERATION_DENIED"
@@ -115,7 +126,7 @@ func quotaAdminError(w http.ResponseWriter, r *http.Request, err error) {
 		status = 413
 		code = "QUOTA_OPERATION_BOUND_EXCEEDED"
 	}
-	Error(w, r, status, code, "quota operation could not be completed")
+	Error(w, r, status, code, message)
 }
 func (h *ConnectedHandler) quotaPolicy(w http.ResponseWriter, r *http.Request) {
 	e, tenant, _, ok := h.quotaAdministrator(w, r, "read", false)

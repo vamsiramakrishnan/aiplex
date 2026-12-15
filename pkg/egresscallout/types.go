@@ -67,14 +67,15 @@ var (
 // Caller-supplied tenant_id and principal_id are strictly forbidden; verified
 // identity must come exclusively from the server authentication boundary.
 type EvaluateRequest struct {
-	ProxyID         string          `json:"proxy_id"`
-	DestinationHost string          `json:"destination_host"`
-	DestinationPath string          `json:"destination_path"`
-	Method          string          `json:"method"`
-	WireFormat      string          `json:"wire_format"`
-	AccessPointID   string          `json:"access_point_id,omitempty"`
-	Model           string          `json:"model,omitempty"`
-	Body            json.RawMessage `json:"body,omitempty"`
+	RequireBAICTokenBudget bool            `json:"require_baic_token_budget,omitempty"`
+	ProxyID                string          `json:"proxy_id"`
+	DestinationHost        string          `json:"destination_host"`
+	DestinationPath        string          `json:"destination_path"`
+	Method                 string          `json:"method"`
+	WireFormat             string          `json:"wire_format"`
+	AccessPointID          string          `json:"access_point_id,omitempty"`
+	Model                  string          `json:"model,omitempty"`
+	Body                   json.RawMessage `json:"body,omitempty"`
 }
 
 // ExtractedTarget captures the canonical provider, model, and operation
@@ -90,6 +91,7 @@ type ExtractedTarget struct {
 
 // EvaluateResponse communicates an admission decision back to the proxy/bridge.
 type EvaluateResponse struct {
+	BAICTokenBudget     bool            `json:"baic_token_budget,omitempty"`
 	Decision            string          `json:"decision"`
 	ReservationID       string          `json:"reservation_id,omitempty"`
 	Code                string          `json:"code,omitempty"`

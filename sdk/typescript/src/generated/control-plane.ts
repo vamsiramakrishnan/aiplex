@@ -5219,6 +5219,7 @@ export interface components {
         };
         /** EgressEvaluateRequest */
         EgressEvaluateRequest: {
+            require_baic_token_budget?: boolean;
             proxy_id: string;
             destination_host: string;
             destination_path: string;
@@ -5230,6 +5231,7 @@ export interface components {
         };
         /** EgressEvaluateResponse */
         EgressEvaluateResponse: {
+            baic_token_budget?: boolean;
             decision: string;
             reservation_id?: string;
             code?: string;
@@ -5326,6 +5328,7 @@ export interface components {
             };
             egress_proxy?: null | {
                 ext_proc_upstream: string;
+                ext_authz_upstream?: string;
                 timeout_ms?: number;
                 max_request_body_bytes?: number;
                 stream_idle_timeout_seconds?: number;
@@ -9391,6 +9394,7 @@ export interface components {
                 price_known: boolean;
                 price_amount?: string;
                 price_currency?: string;
+                verified_baic_version?: string;
             }[];
             notes: string[];
         };
@@ -9482,6 +9486,7 @@ export interface components {
                 }[];
                 expires_at?: null | string;
             };
+            expected_baic_version?: string;
         };
         /** SkillInvocation */
         SkillInvocation: {

@@ -61,6 +61,44 @@ func TestBudgetsListGetStatusAndDelete(t *testing.T) {
 	}
 }
 
+func TestBudgetsFiltersAloneNeverSelectMembers(t *testing.T) {
+	const spec = `{"id":"seat","partition":"per_principal","limit":{"unit":"requests","amount":"1"},"window":{"kind":"calendar","unit":"day","time_zone":"UTC"},"members":{"providers":["google"],"model_prefixes":["gemini-"]}}`
+	const legacy = `{"id":"seat","revision":1,"spec":` + spec + `}`
+	var calls []spCall
+	spServer(t, &calls, map[string]string{
+		"GET /api/v1/budgets/seat": legacy,
+		"GET /api/v1/budgets/team": strings.ReplaceAll(strings.Replace(legacy, `"providers"`, `"projects":["team"],"providers"`, 1), "seat", "team"),
+		"PUT /api/v1/budgets/seat": legacy,
+		"PUT /api/v1/budgets/org":  `{"id":"org","revision":1}`,
+	})
+	for _, args := range [][]string{
+		{"create", "seat", "--unit", "requests", "--amount", "1", "--window", "day", "--partition", "per_principal", "--provider", "google", "--model-prefix", "gemini-"},
+		{"create", "seat", "-f", "-"},
+		{"update", "team", "--remove", "project=team"},
+	} {
+		if _, err := runSP(t, spec, budgetsCmd(), args...); err == nil || !strings.Contains(err.Error(), "matches no requests") {
+			t.Fatalf("%v: %v", args, err)
+		}
+	}
+	for _, call := range calls {
+		if call.method == "PUT" {
+			t.Fatalf("sent ineffective budget: %+v", call)
+		}
+	}
+	out, err := runSP(t, "", budgetsCmd(), "get", "seat")
+	if err != nil || !strings.Contains(out, "matches no requests") || strings.Contains(out, "child budgets") {
+		t.Fatalf("legacy budget warning: %v\n%s", err, out)
+	}
+	out, err = runSP(t, "", budgetsCmd(), "update", "seat", "--add", "project=team")
+	if err != nil || strings.Contains(out, "Warning") || !strings.Contains(calls[len(calls)-1].body, `"projects":["team"]`) {
+		t.Fatalf("repair: %v\n%s", err, out)
+	}
+	out, err = runSP(t, "", budgetsCmd(), "create", "org", "--unit", "requests", "--amount", "1", "--window", "day", "--model", "gemini-pro")
+	if err != nil || !strings.Contains(out, "Only child budgets") {
+		t.Fatalf("shared parent: %v\n%s", err, out)
+	}
+}
+
 func TestBudgetsCreateBuildsTheSpecAndRefusesWithoutUpdate(t *testing.T) {
 	var calls []spCall
 	spServer(t, &calls, map[string]string{
@@ -189,16 +227,16 @@ func TestBudgetsEnterpriseMultiWindowRollingPartitionOverrideAndScopeKey(t *test
 		"GET /api/v1/iam/whoami":                  `{"identity":{"provider":"https://idp.example","pool_id":"people"}}`,
 	})
 
-	// 1. list: renders multi-window limits/windows cleanly and counts providers+models in MEMBERS (1 group + 1 provider + 1 model = 3).
+	// 1. list: only the group counts as a member. Provider and model are filters.
 	listOut, err := runSP(t, "", budgetsCmd(), "list")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(listOut, " ()") || !strings.Contains(listOut, "5h:10.00 USD") || !strings.Contains(listOut, "5h:rolling 5h") || !strings.Contains(listOut, " 3 ") {
+	if strings.Contains(listOut, " ()") || !strings.Contains(listOut, "5h:10.00 USD") || !strings.Contains(listOut, "5h:rolling 5h") || !strings.Contains(listOut, " 1 ") {
 		t.Fatalf("unexpected multi-window list output:\n%s", listOut)
 	}
 
-	// 2. get: renders per-window lines, partition, override, counts, provider/model members.
+	// 2. get: renders per-window lines, partition, override, counts, provider/model filters.
 	getOut, err := runSP(t, "", budgetsCmd(), "get", "seat-default")
 	if err != nil {
 		t.Fatal(err)
@@ -241,7 +279,7 @@ func TestBudgetsEnterpriseMultiWindowRollingPartitionOverrideAndScopeKey(t *test
 		"--unit", "cost", "--currency", "USD", "--amount", "10.00",
 		"--window", "rolling", "--hours", "5",
 		"--partition", "per_principal", "--override-group", "seat-tier", "--precedence", "10",
-		"--include-agent-calls", "--provider", "openai", "--model", "gpt-4o")
+		"--include-agent-calls", "--project", "team", "--provider", "openai", "--model", "gpt-4o")
 	if err != nil {
 		t.Fatalf("create rolling failed: %v", err)
 	}
@@ -400,7 +438,7 @@ func TestBudgetsCreateAndUpdateAnchorSurfaceAndModelPrefix(t *testing.T) {
 
 	// 4. list & get render surfaces, model prefixes, anchor, and counter_scope cleanly.
 	listOut, err := runSP(t, "", budgetsCmd(), "list")
-	if err != nil || !strings.Contains(listOut, "every 336h (anchor "+anchor1+")") || !strings.Contains(listOut, " 5 ") {
+	if err != nil || !strings.Contains(listOut, "every 336h (anchor "+anchor1+")") || !strings.Contains(listOut, " 1 ") {
 		t.Fatalf("list output missing anchor/member count: err=%v\n%s", err, listOut)
 	}
 	getOut, err := runSP(t, "", budgetsCmd(), "get", "vertex-1p")
@@ -410,10 +448,10 @@ func TestBudgetsCreateAndUpdateAnchorSurfaceAndModelPrefix(t *testing.T) {
 	for _, want := range []string{
 		"every 336h (anchor " + anchor1 + ")",
 		"Counter scope: override_group",
-		"Member:   surface vertex-shared",
-		"Member:   surface vertex-backup",
-		"Member:   model prefix gemini-",
-		"Member:   model prefix gemini-2.5-",
+		"Filter:   surface vertex-shared",
+		"Filter:   surface vertex-backup",
+		"Filter:   model prefix gemini-",
+		"Filter:   model prefix gemini-2.5-",
 	} {
 		if !strings.Contains(getOut, want) {
 			t.Fatalf("get output missing %q:\n%s", want, getOut)

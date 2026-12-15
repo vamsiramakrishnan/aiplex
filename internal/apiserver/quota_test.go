@@ -15,6 +15,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/internal/config"
 	"github.com/vamsiramakrishnan/aiplex/internal/registry"
 	"github.com/vamsiramakrishnan/aiplex/pkg/contracts"
+	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 )
 
@@ -41,6 +42,54 @@ func TestQuotaWorkerRetainsPartialProgressWithoutStarvingLaterRecords(t *testing
 	}
 	if m.workers[0].cursors[1] != "" || m.workers[0].cursors[2] != "previous-loan" {
 		t.Fatal("independent cursors were lost", m.workers[0].cursors)
+	}
+}
+
+func TestQuotaWorkerReportsVersionFailuresWithoutProviderOrIdentityData(t *testing.T) {
+	ctx := t.Context()
+	now := time.Now().UTC()
+	host, err := api.NewQuotaHost(ctx, quotaStartupSpec(now).Host, quotaplex.NewMemoryStore(), func() time.Time { return now }, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine := host.Engines()["tenant"]
+	for id, observed := range map[string]string{"private-first": "private-observed", "private-second": ""} {
+		d := schedulingDemand(now, id)
+		d.Target.Plane, d.Target.Provider, d.Target.Operation = "llmplex", modelapi.ProviderBusinessAICode, modelapi.BusinessAICodeGenerateOperation
+		d.Target.ModelVersion, d.RequireModelVersion = "private-pinned", true
+		if dec, err := engine.Admit(ctx, d); err != nil || !dec.Allowed {
+			t.Fatal(dec, err)
+		}
+		claim, err := engine.ClaimDispatch(ctx, "tenant", id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = engine.EnqueueTerminal(ctx, quotaplex.TerminalEvidence{
+			Version: quotaplex.Version, ProducerID: "private-producer", ConfigurationDigest: d.Target.ConfigurationDigest,
+			ObservedModelVersion: observed, RequireModelVersion: true,
+			Settlement: quotaplex.Settlement{TenantID: "tenant", AttemptID: id, EventID: id + "-event", Claim: claim, Usage: d.Bounds},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	recovery, err := quotaplex.NewRecovery(engine, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	buf := captureLog(t)
+	m := quotaRuntime{workers: []quotaWorker{{tenant: "tenant", recovery: recovery}}}
+	m.pass(ctx)
+	line := buf.String()
+	if strings.Contains(line, "private-") || strings.Contains(line, "human") ||
+		!strings.Contains(line, `"model_version_mismatch":1`) || !strings.Contains(line, `"model_version_missing":1`) ||
+		!strings.Contains(line, "aiplex quota inventory terminal-work") || !strings.Contains(line, "do not replay") {
+		t.Fatalf("unsafe or incomplete recovery warning: %s", line)
+	}
+	for _, id := range []string{"private-first", "private-second"} {
+		if ack, err := engine.GetUsageAcknowledgement(ctx, "tenant", id+"-event"); err != nil || ack.Status != quotaplex.UsagePending {
+			t.Fatalf("pending evidence changed: %+v %v", ack, err)
+		}
 	}
 }
 

@@ -20,8 +20,9 @@ const (
 // SimulationRequest describes a stateless model call under the signed-in
 // caller's grants. Candidate replaces a policy of the same ID for this check.
 type SimulationRequest struct {
-	Model     string               `json:"model"`
-	Candidate *accesspolicy.Policy `json:"candidate,omitempty"`
+	Model               string               `json:"model"`
+	Candidate           *accesspolicy.Policy `json:"candidate,omitempty"`
+	ExpectedBAICVersion string               `json:"expected_baic_version,omitempty"`
 }
 
 // Simulation describes static eligibility. It never authorizes a request or
@@ -39,20 +40,21 @@ type Simulation struct {
 // a routing comparison is available, never a quote for a specific prompt.
 // BudgetIDs are complete only when BudgetKnown is true.
 type SimulationCandidate struct {
-	SurfaceRef    string   `json:"surface_ref"`
-	NativeModel   string   `json:"native_model"`
-	Operation     string   `json:"operation"`
-	Reason        string   `json:"reason"`
-	Breaker       string   `json:"breaker"`
-	Decision      string   `json:"decision"`
-	Explanation   string   `json:"explanation"`
-	PolicyID      string   `json:"policy_id,omitempty"`
-	RuleID        string   `json:"rule_id,omitempty"`
-	BudgetIDs     []string `json:"budget_ids"`
-	BudgetKnown   bool     `json:"budget_known"`
-	PriceKnown    bool     `json:"price_known"`
-	PriceAmount   string   `json:"price_amount,omitempty"`
-	PriceCurrency string   `json:"price_currency,omitempty"`
+	SurfaceRef          string   `json:"surface_ref"`
+	NativeModel         string   `json:"native_model"`
+	Operation           string   `json:"operation"`
+	Reason              string   `json:"reason"`
+	Breaker             string   `json:"breaker"`
+	Decision            string   `json:"decision"`
+	Explanation         string   `json:"explanation"`
+	PolicyID            string   `json:"policy_id,omitempty"`
+	RuleID              string   `json:"rule_id,omitempty"`
+	BudgetIDs           []string `json:"budget_ids"`
+	BudgetKnown         bool     `json:"budget_known"`
+	PriceKnown          bool     `json:"price_known"`
+	PriceAmount         string   `json:"price_amount,omitempty"`
+	PriceCurrency       string   `json:"price_currency,omitempty"`
+	VerifiedBAICVersion string   `json:"verified_baic_version,omitempty"`
 }
 
 // UnmarshalJSON distinguishes explicit false and an empty operation (valid
@@ -63,7 +65,7 @@ func (c *SimulationCandidate) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &fields); err != nil {
 		return err
 	}
-	for _, key := range []string{"operation", "budget_known", "price_known", "price_amount", "price_currency", "policy_id", "rule_id"} {
+	for _, key := range []string{"operation", "budget_known", "price_known", "price_amount", "price_currency", "verified_baic_version", "policy_id", "rule_id"} {
 		if string(fields[key]) == "null" {
 			return errors.New("null simulation evidence")
 		}

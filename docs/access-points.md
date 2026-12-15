@@ -243,6 +243,28 @@ admission, quota lease and credential.
 
 A model is reachable through a protocol when its surface speaks that protocol natively or when an opt-in cross-protocol `bridge` is configured on the model (`AccessPointModel.bridge`) or individually per routed backend (`backends[].bridge` — `genai-to-anthropic`, `openai-chat-to-anthropic`, `anthropic-to-openai-chat`, or `anthropic-to-genai`; see [model surfaces](model-surfaces.md)). A request that uses a wire protocol outside the model's effective client wire set returns `400 PROTOCOL_MISMATCH` in that protocol's own error shape, and the message lists the paths that do serve the model.
 
+### Check a Business AI Code gateway alias
+
+Use the exact model name the client sends. For example, if the client requests
+`flash` and the surface `baic` serves experience `base-medium`, create the mapping
+with `--model flash=baic:base-medium`. Set the quota binding's `model` to
+`base-medium`. Set `model_version` to the provider's independently verified
+`modelVersion` for that experience. Never infer it by stripping a suffix.
+
+If the verified version is `base`, check the saved configuration before rollout.
+
+```sh
+aiplex access-points simulate ide --model flash --expect-baic-version base
+```
+
+This requires an administrator with `aiplex:quota:simulate`. The command succeeds
+only when every backend passes the route preview and has active, matching
+bindings for both generate and stream-generate. A missing client alias, missing
+binding, version mismatch or quarantine fails the check. The preview makes no
+provider call and reserves no quota. It checks the saved pins against your
+evidence. Live provider behavior, user-specific grants and streaming policies
+still need a separate test.
+
 ### Admission is not a grant
 
 Admission lets a caller reach the access point. It does not let the caller use a model. A

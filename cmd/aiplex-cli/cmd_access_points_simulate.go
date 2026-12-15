@@ -13,7 +13,7 @@ import (
 )
 
 func spAPSimulateCmd() *cobra.Command {
-	var model, candidate, expect, expectRule string
+	var model, candidate, expect, expectRule, baicVersion string
 	cmd := &cobra.Command{
 		Use:   "simulate <id> --model <name>",
 		Short: "Check a model request against current or proposed policy as the signed-in admin",
@@ -22,12 +22,17 @@ changing configuration. The API uses your verified identity. A candidate
 replaces the policy with the same ID for this check only.
 
 An eligible backend passed the simulated checks. The live request still
-needs quota and a working provider. Without --expect all three outcomes
-exit 0. A mismatch prints the result and exits 1, including with -o json.
+needs quota and a working provider. Without an expectation all three
+outcomes exit 0. A mismatch prints the result and exits 1, including with -o json.
 
 To verify why a call is blocked, add --expect-rule policy-id/rule-id.
 Every backend must report that exact denial. A block before backend
-selection, for example a caller restriction, fails this check.`,
+selection, for example a caller restriction, fails this check.
+
+For a Business AI Code gateway, use the client alias as --model and the
+provider's independently verified modelVersion as --expect-baic-version.
+Every backend must pass the static checks and have matching active bindings
+for both generation operations. Requires aiplex:quota:simulate.`,
 		Example: "  aiplex access-points simulate local --model mock-gpt-ha\n  aiplex access-points simulate local --model mock-gpt-ha --candidate draft.yaml --expect blocked --expect-rule preview-model-block/block-model -o json",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -43,7 +48,12 @@ selection, for example a caller restriction, fails this check.`,
 					return usageError("--expect-rule requires --expect blocked and a policy-id/rule-id pair", "Example: --expect blocked --expect-rule preview-model-block/block-model")
 				}
 			}
-			req := aiplex.SimulationRequest{Model: model}
+			if cmd.Flags().Changed("expect-baic-version") {
+				if baicVersion == "" || strings.TrimSpace(baicVersion) != baicVersion || (expect != "" && expect != "eligible") {
+					return usageError("--expect-baic-version requires a non-empty provider modelVersion and is compatible only with --expect eligible")
+				}
+			}
+			req := aiplex.SimulationRequest{Model: model, ExpectedBAICVersion: baicVersion}
 			if cmd.Flags().Changed("candidate") {
 				if candidate == "" {
 					return usageError("--candidate requires a file or - for stdin")
@@ -64,6 +74,16 @@ selection, for example a caller restriction, fails this check.`,
 			if expect != "" && expect != result.Outcome {
 				return newCLIError(exitError, fmt.Sprintf("expected %s, got %s for %s on %s", expect, result.Outcome, model, args[0]))
 			}
+			if baicVersion != "" {
+				if result.Outcome != "eligible" || len(result.Candidates) == 0 {
+					return newCLIError(exitError, "Business AI Code preflight requires an eligible gateway route")
+				}
+				for _, c := range result.Candidates {
+					if c.Decision != "eligible" || c.VerifiedBAICVersion != baicVersion {
+						return newCLIError(exitError, fmt.Sprintf("Business AI Code version check failed for %s/%s", c.SurfaceRef, c.NativeModel))
+					}
+				}
+			}
 			if expectRule != "" {
 				if len(result.Candidates) == 0 {
 					return newCLIError(exitError, "no backends were checked, so the expected denial could not be verified")
@@ -82,6 +102,7 @@ selection, for example a caller restriction, fails this check.`,
 	cmd.Flags().StringVar(&candidate, "candidate", "", "Unsaved access policy in JSON or YAML, or - for stdin")
 	cmd.Flags().StringVar(&expect, "expect", "", "Exit 1 unless the outcome matches eligible, blocked or uncertain")
 	cmd.Flags().StringVar(&expectRule, "expect-rule", "", "Require every backend to report this policy-id/rule-id with --expect blocked")
+	cmd.Flags().StringVar(&baicVersion, "expect-baic-version", "", "Require every backend to match this Business AI Code modelVersion")
 	return cmd
 }
 
@@ -109,6 +130,9 @@ func writeSimulation(w io.Writer, result *aiplex.Simulation, draft *aiplex.Acces
 			fmt.Fprintf(&b, " · %s", c.Operation)
 		}
 		fmt.Fprintf(&b, "\n    %s\n", c.Explanation)
+		if c.VerifiedBAICVersion != "" {
+			fmt.Fprintf(&b, "    Business AI Code modelVersion %s matches both generation bindings\n", c.VerifiedBAICVersion)
+		}
 		if c.PolicyID != "" {
 			fmt.Fprintf(&b, "    Policy %s", c.PolicyID)
 			if c.RuleID != "" {

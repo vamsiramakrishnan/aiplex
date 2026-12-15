@@ -117,7 +117,7 @@ func (a *SSEUsageAccumulator) Finish(endOfStream bool) (*ObservedUsage, bool) {
 		return &ObservedUsage{UsageUnknown: true}, false
 	}
 	if !endOfStream {
-		return incompleteSSEUsage(a.merged), false
+		return a.incompleteUsage(), false
 	}
 	if !a.finished {
 		a.finished = true
@@ -130,11 +130,11 @@ func (a *SSEUsageAccumulator) Finish(endOfStream bool) (*ObservedUsage, bool) {
 		a.lineBuf = nil
 		a.eventBuf = nil
 	}
-	if !isValidMergedSSEUsage(a.merged) {
+	if a.merged.validateWire(a.wireFormat) != nil {
 		return &ObservedUsage{UsageUnknown: true}, false
 	}
 	if !isCompleteSSEUsage(a.wireFormat, a.merged) {
-		return incompleteSSEUsage(a.merged), false
+		return a.incompleteUsage(), false
 	}
 	out := a.merged.Clone()
 	out.UsageUnknown = false
@@ -196,6 +196,7 @@ func (a *SSEUsageAccumulator) appendEventData(val []byte) {
 }
 
 func (a *SSEUsageAccumulator) markOversized() {
+	a.merged = nil
 	a.sawOversizedEvent = true
 	a.skipEvent = true
 	a.hasData = false
@@ -216,33 +217,27 @@ func (a *SSEUsageAccumulator) flushEvent() {
 	if len(payload) == 0 || bytes.Equal(payload, []byte("[DONE]")) {
 		return
 	}
-	u, ok := ExtractUsageFromResponse(a.wireFormat, payload)
-	if !ok || u == nil {
+	u, valid := parseUsageFrame(a.wireFormat, payload)
+	if !valid {
+		a.merged = nil
 		return
+	}
+	// A later BAIC payload supersedes a complete snapshot. Reusing its
+	// cache discount or an earlier total could undercharge a longer stream.
+	// Keep support for prompt-only prefixes followed by terminal counters.
+	if (a.wireFormat == WireBusinessAICode || a.wireFormat == WireAntigravityWeb) && (!u.Known() || a.merged.CompleteBAICTokens()) {
+		a.merged = nil
 	}
 	a.merged = mergeLatestSSEUsage(a.merged, u)
 }
 
-func incompleteSSEUsage(merged *ObservedUsage) *ObservedUsage {
-	if !isValidMergedSSEUsage(merged) || merged == nil {
+func (a *SSEUsageAccumulator) incompleteUsage() *ObservedUsage {
+	if a.merged == nil || a.merged.validateWire(a.wireFormat) != nil {
 		return &ObservedUsage{UsageUnknown: true}
 	}
-	out := merged.Clone()
+	out := a.merged.Clone()
 	out.UsageUnknown = true
 	return out
-}
-
-func isValidMergedSSEUsage(merged *ObservedUsage) bool {
-	if merged == nil {
-		return true
-	}
-	if merged.Validate() != nil {
-		return false
-	}
-	if merged.OutputTokens != nil && merged.ThoughtTokens != nil && *merged.ThoughtTokens > *merged.OutputTokens {
-		return false
-	}
-	return true
 }
 
 func isCompleteSSEUsage(wireFormat string, merged *ObservedUsage) bool {

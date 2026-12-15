@@ -59,6 +59,10 @@ Unknown fields are refused. A cost budget's currency must equal the currency of 
 
 ## Members
 
+**Select who draws before filtering what they use.** For example, `--partition per_principal --group developers --model-prefix gemini-` gives each developer a separate counter for matching models. Omitting the group would match nobody. The API and CLI reject writes to partitioned budgets with target filters alone. Existing records still load. Check `aiplex budgets list` for zero members and repair a budget with `aiplex budgets update <id> --add group=developers` after verifying the intended group.
+
+Shared budgets can draw through children without any direct members. An empty partitioned budget can be staged without filters, but it enforces nothing until you add members.
+
 A request draws from a budget when at least one identity or entry-point selector matches (`groups`, `principals`, `agents`, `client_registrations`, `access_points`, or `projects`) **and**, when target filters are configured (`providers`, `surfaces`, `models`, or `model_prefixes`), those filters also match. Every selector is a verified fact or administrator-set configuration. None is read from a header, query or body.
 
 | Selector | Matches | Applies to |

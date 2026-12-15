@@ -27,6 +27,7 @@ import (
 	"time"
 
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
+	authservicev3 "github.com/envoyproxy/go-control-plane/envoy/service/auth/v3"
 	extprocv3 "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
 	typev3 "github.com/envoyproxy/go-control-plane/envoy/type/v3"
 	"github.com/vamsiramakrishnan/aiplex/pkg/egresscallout"
@@ -34,6 +35,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/structpb"
 )
 
 // TestEnvoyProxyIntegration qualifies the generated config against the actual
@@ -949,5 +951,96 @@ func runEgressExtProcPresetTest(t *testing.T, image string) {
 	}
 	if settled503.HTTPStatus != http.StatusServiceUnavailable || settled503.Aborted {
 		t.Fatalf("upstream 503 misclassified (missing x-envoy-upstream-service-time?): %+v", settled503)
+	}
+
+	t.Run("trusted BAIC identity", func(t *testing.T) {
+		const host = "businessaicode.googleapis.com"
+		const path = "/v1beta/projects/p/locations/global:generateContent"
+		const payload = `{"aicode":{"experience":"gemini-2.5-pro"},"contents":[{"parts":[{"text":"hi"}]}]}`
+		bridge := &testIdentityService{}
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		server := grpc.NewServer()
+		authservicev3.RegisterAuthorizationServer(server, bridge)
+		go func() { _ = server.Serve(listener) }()
+		t.Cleanup(server.Stop)
+		var calls atomic.Int32
+		baic := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			if r.Header.Get("Authorization") != "Bearer native" || r.Header.Get("X-Aiplex-Principal") != "" || strings.Contains(fmt.Sprint(r.Header), "internal-token") {
+				t.Error("native credentials changed or internal identity leaked to BAIC")
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"response":{"usageMetadata":{"promptTokenCount":25,"candidatesTokenCount":11,"totalTokenCount":36}}}`)
+		}))
+		t.Cleanup(baic.Close)
+		port, admin := availableProxyPorts(t)
+		req := Request{Name: "identity", Mode: ModeStandalone, AuthzMode: "none", ListenPort: port, AdminPort: admin}
+		cfg, err := (EgressProxy{
+			ExtProcUpstream: "http://" + extLn.Addr().String(), ExtAuthzUpstream: "http://" + listener.Addr().String(),
+			GovernedHosts: []string{host}, ExemptAuthHosts: []string{"sts.googleapis.com"},
+		}).normalized(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Only this in-package fixture may substitute loopback for the pinned hosts.
+		cfg.UpstreamOverrides = map[string]string{host: baic.URL, "sts.googleapis.com": stsUp.URL}
+		req.EgressProxy = &cfg
+		startDockerEnvoy(t, image, renderEgressProxyBootstrap(req), admin)
+		before := recClient.evalCount()
+		if code, _, _ := doViaEnvoy(port, "sts.googleapis.com", "/v1/token", `{}`, nil); code != 200 || bridge.calls.Load() != 0 {
+			t.Fatalf("token exchange reached identity service or failed with %d", code)
+		}
+		if code, _, _ := doViaEnvoy(port, "unlisted.example.com", path, payload, nil); code != 403 || bridge.calls.Load() != 0 {
+			t.Fatalf("unknown host reached identity service or returned %d", code)
+		}
+		for token, want := range map[string]int{"unavailable": 503, "missing-metadata": 401, "invalid": 403, "native": 200} {
+			code, _, _ := doViaEnvoy(port, host, path, payload, map[string]string{
+				"Authorization": "Bearer " + token, "X-Aiplex-Principal": "spoofed", "Cookie": "private", "X-Goog-Api-Key": "private",
+			})
+			if code != want {
+				t.Fatalf("identity check for %q returned %d, want %d", token, code, want)
+			}
+		}
+		if bridge.calls.Load() != 4 || calls.Load() != 1 || recClient.evalCount() != before+1 || spySrv.seenHeader("authorization") {
+			t.Fatal("expected four identity checks, one evaluation without native credentials, and one BAIC request")
+		}
+		recClient.mu.Lock()
+		caller := recClient.evalCallers[before]
+		recClient.mu.Unlock()
+		if caller.PrincipalID != "verified-user" || caller.BearerToken != "internal-token" {
+			t.Fatal("processor did not receive the verified identity in dynamic metadata")
+		}
+	})
+}
+
+type testIdentityService struct {
+	authservicev3.UnimplementedAuthorizationServer
+	calls atomic.Int32
+}
+
+func (s *testIdentityService) Check(_ context.Context, req *authservicev3.CheckRequest) (*authservicev3.CheckResponse, error) {
+	s.calls.Add(1)
+	h := req.GetAttributes().GetRequest().GetHttp()
+	if len(h.GetHeaders()) != 1 || h.GetBody() != "" || len(h.GetRawBody()) != 0 {
+		return nil, status.Error(codes.InvalidArgument, "unexpected data sent to identity service")
+	}
+	response := &authservicev3.CheckResponse{
+		Status:       status.New(codes.OK, "").Proto(),
+		HttpResponse: &authservicev3.CheckResponse_OkResponse{OkResponse: &authservicev3.OkHttpResponse{}},
+	}
+	switch h.GetHeaders()["authorization"] {
+	case "Bearer unavailable":
+		return nil, status.Error(codes.Unavailable, "test service down")
+	case "Bearer missing-metadata":
+		return response, nil
+	case "Bearer native":
+		metadata, err := structpb.NewStruct(map[string]any{"principal_id": "verified-user", "bearer_token": "internal-token"})
+		response.DynamicMetadata = metadata
+		return response, err
+	default:
+		return &authservicev3.CheckResponse{Status: status.New(codes.PermissionDenied, "test denial").Proto()}, nil
 	}
 }

@@ -314,6 +314,7 @@ type envoyliteRenderOpts struct {
 	extProcMax                 int
 	extProcResp                string
 	egressProxyExtProcUp       string
+	egressProxyExtAuthzUp      string
 	egressProxyTimeoutMS       int
 	egressProxyMaxBodyBytes    int
 	egressProxyStreamIdleSec   int
@@ -362,6 +363,7 @@ func registerEnvoyLiteRenderFlags(cmd *cobra.Command, opts *envoyliteRenderOpts)
 	cmd.Flags().IntVar(&opts.extProcMax, "ext-proc-max-body-bytes", 8<<20, "External processing connection buffer limit in bytes (1024..67108864)")
 	cmd.Flags().StringVar(&opts.extProcResp, "ext-proc-response-mode", envoylite.ResponseBuffer, "Response inspection: buffer or explicit passthrough_uninspected")
 	cmd.Flags().StringVar(&opts.egressProxyExtProcUp, "egress-proxy-ext-proc-upstream", "", "Operator-managed gRPC aiplex-egress-extproc HTTPS origin (HTTP allowed on loopback) for forward-proxy egress")
+	cmd.Flags().StringVar(&opts.egressProxyExtAuthzUp, "egress-proxy-ext-authz-upstream", "", "Trusted gRPC identity service receiving the Authorization header for explicitly governed Business AI Code hosts (HTTPS or loopback)")
 	cmd.Flags().IntVar(&opts.egressProxyTimeoutMS, "egress-proxy-timeout-ms", 5000, "Deadline for each egress ext_proc decision in forward-proxy mode (1..30000 ms)")
 	cmd.Flags().IntVar(&opts.egressProxyMaxBodyBytes, "egress-proxy-max-request-body-bytes", 8<<20, "Egress forward-proxy connection buffer limit in bytes (1024..67108864)")
 	cmd.Flags().IntVar(&opts.egressProxyStreamIdleSec, "egress-proxy-stream-idle-timeout-seconds", 1800, "Egress forward-proxy SSE stream idle timeout in seconds (60..86400)")
@@ -419,9 +421,13 @@ func buildEnvoyLiteRequest(cmd *cobra.Command, opts envoyliteRenderOpts) (envoyl
 	}
 
 	var egressProxy *envoylite.EgressProxy
+	if cmd.Flags().Changed("egress-proxy-ext-authz-upstream") && opts.egressProxyExtAuthzUp == "" {
+		return envoylite.Request{}, usageError("empty --egress-proxy-ext-authz-upstream", "Set the trusted gRPC identity service origin")
+	}
 	if opts.egressProxyExtProcUp != "" || cmd.Flags().Changed("egress-proxy-ext-proc-upstream") {
 		egressProxy = &envoylite.EgressProxy{
 			ExtProcUpstream:          opts.egressProxyExtProcUp,
+			ExtAuthzUpstream:         opts.egressProxyExtAuthzUp,
 			TimeoutMS:                opts.egressProxyTimeoutMS,
 			MaxRequestBodyBytes:      opts.egressProxyMaxBodyBytes,
 			StreamIdleTimeoutSeconds: opts.egressProxyStreamIdleSec,
@@ -430,6 +436,7 @@ func buildEnvoyLiteRequest(cmd *cobra.Command, opts envoyliteRenderOpts) (envoyl
 			IdentityHeader:           opts.egressProxyIdentityHeader,
 		}
 	} else if anyFlagChanged(cmd.Flags(),
+		"egress-proxy-ext-authz-upstream",
 		"egress-proxy-timeout-ms",
 		"egress-proxy-max-request-body-bytes",
 		"egress-proxy-stream-idle-timeout-seconds",

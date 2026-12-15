@@ -65,6 +65,7 @@ Flags:
       --authz-upstream string                          Upstream ext_authz origin (defaults to API upstream for aiplex-api, localhost:9191 for Rust)
       --browser-origins strings                        Exact canonical browser origins permitted for CORS and OPTIONS preflight (HTTPS, or loopback HTTP)
       --egress-proxy-exempt-auth-hosts strings         Auth/token DNS hostnames bypassing ext_proc payload inspection in forward-proxy egress mode
+      --egress-proxy-ext-authz-upstream string         Trusted gRPC identity service receiving the Authorization header for explicitly governed Business AI Code hosts (HTTPS or loopback)
       --egress-proxy-ext-proc-upstream string          Operator-managed gRPC aiplex-egress-extproc HTTPS origin (HTTP allowed on loopback) for forward-proxy egress
       --egress-proxy-governed-hosts strings            Outbound AI provider DNS hostnames governed by ext_proc in forward-proxy egress mode
       --egress-proxy-identity-header string            Optional non-credential caller identity header forwarded to and stripped by egress ext_proc

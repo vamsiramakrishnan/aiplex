@@ -116,7 +116,8 @@ func NewQuotaHost(ctx context.Context, cfg QuotaHostConfig, store quotaplex.Stor
 		if err != nil {
 			return nil, err
 		}
-		id := compiled.Policy().TenantID
+		policy := compiled.Policy()
+		id := policy.TenantID
 		if _, exists := h.tenants[id]; exists {
 			return nil, fmt.Errorf("duplicate quota tenant")
 		}
@@ -126,8 +127,11 @@ func NewQuotaHost(ctx context.Context, cfg QuotaHostConfig, store quotaplex.Stor
 		}
 		var baic BAICSpendPolicy
 		if tenant.BusinessAICode != nil {
-			baic = *tenant.BusinessAICode
+			baic = tenant.BusinessAICode.clone()
 			if err := baic.validate(); err != nil {
+				return nil, err
+			}
+			if err := baic.validateNativeTariffs(policy); err != nil {
 				return nil, err
 			}
 		}

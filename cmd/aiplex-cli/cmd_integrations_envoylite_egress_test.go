@@ -109,8 +109,38 @@ func TestEnvoyLiteRenderEgressProxyJSONOutputWithIAPAndOptionARejectsHTTPAuthz(t
 	}
 }
 
+func TestEnvoyLiteRenderEgressProxyTrustedIdentity(t *testing.T) {
+	outDir := t.TempDir()
+	cmd := envoyliteRenderCmd()
+	cmd.SetArgs([]string{
+		"--egress-proxy-ext-proc-upstream", "http://127.0.0.1:9443",
+		"--egress-proxy-ext-authz-upstream", "http://127.0.0.1:8443",
+		"--egress-proxy-governed-hosts", "businessaicode.googleapis.com",
+		"--out-dir", outDir,
+	})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := os.ReadFile(filepath.Join(outDir, "envoy.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"cluster_name: aiplex_egress_ext_authz", "port_value: 8443", "exact: authorization"} {
+		if !strings.Contains(string(cfg), want) {
+			t.Fatalf("missing %q in trusted identity bootstrap", want)
+		}
+	}
+}
+
 func TestEnvoyLiteEgressProxyFlagValidationErrors(t *testing.T) {
 	cases := map[string][]string{
+		"identity service without processor": {
+			"--egress-proxy-ext-authz-upstream", "https://identity.example",
+		},
+		"blank identity service": {
+			"--egress-proxy-ext-proc-upstream", "https://processor.example",
+			"--egress-proxy-ext-authz-upstream", "",
+		},
 		"timeout without upstream": {
 			"--egress-proxy-timeout-ms", "2500",
 		},

@@ -60,6 +60,7 @@ func TestParseConfigEnvFlagsAndSecurityValidation(t *testing.T) {
 		"AIPLEX_EGRESS_SETTLE_TIMEOUT":          "4s",
 		"AIPLEX_EGRESS_ALLOW_REQUEST_TRANSFORM": "false",
 	}
+	env["AIPLEX_EGRESS_REQUIRE_BAIC_TOKEN_BUDGET"] = "true"
 	cfg, err := parseConfig([]string{"--proxy-id=flag-proxy"}, mapLookup(env), nil)
 	if err != nil {
 		t.Fatalf("parseConfig failed: %v", err)
@@ -74,8 +75,16 @@ func TestParseConfigEnvFlagsAndSecurityValidation(t *testing.T) {
 		cfg.Bridge.EvaluateTimeout != 3*time.Second ||
 		cfg.Bridge.SettleTimeout != 4*time.Second ||
 		cfg.Bridge.AllowRequestTransform ||
+		!cfg.Bridge.RequireBAICTokenBudget ||
 		cfg.Bridge.ExemptAuthHosts != nil {
 		t.Fatalf("unexpected parsed config: %+v", cfg)
+	}
+	if overridden, err := parseConfig([]string{"--require-baic-token-budget=false"}, mapLookup(env), nil); err != nil || overridden.Bridge.RequireBAICTokenBudget {
+		t.Fatalf("failed to override strict BAIC token budget: %v", err)
+	}
+	env["AIPLEX_EGRESS_REQUIRE_BAIC_TOKEN_BUDGET"] = "maybe"
+	if _, err := parseConfig(nil, mapLookup(env), nil); err == nil {
+		t.Fatal("invalid BAIC token budget setting accepted")
 	}
 
 	// Explicit --exempt-auth-hosts="" clears defaults.
@@ -135,9 +144,19 @@ func TestDaemonStartupHealthGRPCAndGracefulShutdown(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/api/v1/egress/evaluate":
+			var req egresscallout.EvaluateRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil || !req.RequireBAICTokenBudget || req.WireFormat != egresscallout.WireBusinessAICode {
+				t.Errorf("missing native BAIC budget requirement: %+v, %v", req, err)
+			}
 			seenEval.Store(true)
-			_, _ = w.Write([]byte(`{"decision":"allow","reservation_id":"res-daemon-1"}`))
+			_, _ = w.Write([]byte(`{"decision":"allow","reservation_id":"res-daemon-1","baic_token_budget":true}`))
 		case "/api/v1/egress/settle":
+			var req egresscallout.SettleRequest
+			err := json.NewDecoder(r.Body).Decode(&req)
+			u := req.ObservedUsage
+			if err != nil || req.Aborted || u == nil || u.UsageUnknown || u.ThoughtTokens == nil || *u.ThoughtTokens != 41 || u.OutputTokens == nil || *u.OutputTokens != 2 {
+				t.Errorf("missing BAIC thinking usage: %+v, %v", u, err)
+			}
 			seenSettle.Store(true)
 			_, _ = w.Write([]byte(`{"settled":true,"decision":"allow"}`))
 		default:
@@ -150,6 +169,7 @@ func TestDaemonStartupHealthGRPCAndGracefulShutdown(t *testing.T) {
 		"--listen-addr=127.0.0.1:0",
 		"--health-addr=127.0.0.1:0",
 		"--aiplex-url=" + apiSrv.URL,
+		"--require-baic-token-budget",
 	}, func(string) (string, bool) { return "", false }, nil)
 	if err != nil {
 		t.Fatalf("parseConfig: %v", err)
@@ -205,8 +225,8 @@ func TestDaemonStartupHealthGRPCAndGracefulShutdown(t *testing.T) {
 		Request: &extprocv3.ProcessingRequest_RequestHeaders{
 			RequestHeaders: &extprocv3.HttpHeaders{
 				Headers: &corev3.HeaderMap{Headers: []*corev3.HeaderValue{
-					{Key: ":authority", RawValue: []byte("api.openai.com")},
-					{Key: ":path", RawValue: []byte("/v1/chat/completions")},
+					{Key: ":authority", RawValue: []byte("businessaicode.googleapis.com")},
+					{Key: ":path", RawValue: []byte("/v1beta/projects/test/locations/global:generateContent")},
 					{Key: ":method", RawValue: []byte("POST")},
 				}},
 			},
@@ -219,7 +239,7 @@ func TestDaemonStartupHealthGRPCAndGracefulShutdown(t *testing.T) {
 	}
 	if err := stream.Send(&extprocv3.ProcessingRequest{
 		Request: &extprocv3.ProcessingRequest_RequestBody{
-			RequestBody: &extprocv3.HttpBody{Body: []byte(`{"model":"gpt-4o"}`), EndOfStream: true},
+			RequestBody: &extprocv3.HttpBody{Body: []byte(`{"aicode":{"experience":"gemini-2.5-pro"},"contents":[]}`), EndOfStream: true},
 		},
 	}); err != nil {
 		t.Fatal(err)
@@ -246,7 +266,7 @@ func TestDaemonStartupHealthGRPCAndGracefulShutdown(t *testing.T) {
 	if err := stream.Send(&extprocv3.ProcessingRequest{
 		Request: &extprocv3.ProcessingRequest_ResponseBody{
 			ResponseBody: &extprocv3.HttpBody{
-				Body:        []byte(`{"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}`),
+				Body:        []byte(`{"response":{"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":2,"thoughtsTokenCount":41,"totalTokenCount":46}}}`),
 				EndOfStream: true,
 			},
 		},

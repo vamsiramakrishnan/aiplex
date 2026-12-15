@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -238,4 +239,81 @@ func TestSSEUsageAccumulatorOversizedRecoveryAndO1Memory(t *testing.T) {
 			t.Fatalf("merged UsageUnknown fallback must still pass ObservedUsage.Validate(), got %v (%+v)", err, u)
 		}
 	})
+}
+
+func TestGoogleThinkingCountersAcrossDeliveryPaths(t *testing.T) {
+	const body = `{"response":{"usageMetadata":{"promptTokenCount":20,"cachedContentTokenCount":7,"candidatesTokenCount":3,"thoughtsTokenCount":81,"totalTokenCount":104}}}`
+	const stream = "data: " + body + "\r\n\r\ndata: [DONE]\r\n\r\n"
+	for _, wire := range []string{WireGenAI, WireBusinessAICode, WireCloudCodePA, WireAntigravityWeb} {
+		unary, ok := ExtractUsageFromResponse(wire, json.RawMessage(body))
+		if !ok || unary.UsageUnknown || unary.OutputTokens == nil || *unary.OutputTokens != 3 ||
+			unary.ThoughtTokens == nil || *unary.ThoughtTokens != 81 || unary.TotalTokens == nil || *unary.TotalTokens != 104 {
+			t.Fatalf("%s: incomplete unary usage: %+v", wire, unary)
+		}
+		for cut := 0; cut <= len(stream); cut++ {
+			acc := NewSSEUsageAccumulator(wire)
+			acc.Feed([]byte(stream[:cut]))
+			acc.Feed([]byte(stream[cut:]))
+			got, complete := acc.Finish(true)
+			if !complete || got.UsageUnknown || !reflect.DeepEqual(got, unary) {
+				t.Fatalf("%s cut %d: got %+v, want %+v", wire, cut, got, unary)
+			}
+		}
+	}
+
+	// The processor sends observed_usage. A direct caller can supply the
+	// SSE response instead. Both must feed identical quota and ledger draws.
+	for _, req := range []SettleRequest{
+		{ObservedUsage: &ObservedUsage{InputTokens: int64Ptr(20), CachedTokens: int64Ptr(7), OutputTokens: int64Ptr(3), ThoughtTokens: int64Ptr(81), TotalTokens: int64Ptr(104)}},
+		{ResponseContentType: "text/event-stream", ResponseText: stream},
+	} {
+		res := Reservation{Target: ExtractedTarget{WireFormat: WireBusinessAICode}}
+		req.HTTPStatus = http.StatusOK
+		u, unknown, conflict := resolveSettleUsage(res, req)
+		if unknown || conflict {
+			t.Fatalf("valid thinking usage lost during settlement: unknown=%v conflict=%v", unknown, conflict)
+		}
+		ledger := u.ToLedgerUsage()
+		if ledger == nil || *ledger.InputTokens != 20 || *ledger.CacheReadTokens != 7 || *ledger.OutputTokens != 3 ||
+			*ledger.ReasoningTokens != 81 || *ledger.TotalTokens != 104 || ledger.CacheWriteTokens != nil {
+			t.Fatalf("wrong ledger counters: %+v", ledger)
+		}
+	}
+}
+
+func TestSSEReasoningFailsClosedOnInconsistentCounters(t *testing.T) {
+	for _, tc := range []struct{ wire, first, last string }{
+		// Reasoning tokens on OpenAI are already included in completion.
+		{WireOpenAI, `{"usage":{"completion_tokens":3}}`, `{"usage":{"completion_tokens_details":{"reasoning_tokens":8}}}`},
+		// Each event alone is valid but the merged total cannot cover all components.
+		{WireBusinessAICode, `{"usageMetadata":{"promptTokenCount":20}}`, `{"usageMetadata":{"candidatesTokenCount":3,"thoughtsTokenCount":81,"totalTokenCount":103}}`},
+		// A corrupt final usage report must not leave an earlier snapshot chargeable.
+		{WireBusinessAICode, `{"usageMetadata":{"totalTokenCount":20}}`, `{"usageMetadata":{"thoughtsTokenCount":81,"totalTokenCount":20}}`},
+		{WireBusinessAICode, `{"usageMetadata":{"totalTokenCount":20}}`, `{"usageMetadata":{"thoughtsTokenCount":-1}}`},
+	} {
+		acc := NewSSEUsageAccumulator(tc.wire)
+		acc.Feed([]byte("data: " + tc.first + "\n\ndata: " + tc.last + "\n\n"))
+		if u, complete := acc.Finish(true); complete || !u.UsageUnknown || u.Known() {
+			t.Fatalf("%s accepted inconsistent usage after %s: %+v", tc.wire, tc.last, u)
+		}
+	}
+}
+
+func TestBAICLaterPayloadSupersedesPriceEvidence(t *testing.T) {
+	const early = `{"usageMetadata":{"promptTokenCount":20,"cachedContentTokenCount":10,"candidatesTokenCount":1,"totalTokenCount":21}}`
+	const content = `{"response":{"candidates":[{"finishReason":"STOP"}]}}`
+	const terminal = `{"usageMetadata":{"promptTokenCount":20,"candidatesTokenCount":8,"totalTokenCount":28}}`
+	for _, last := range []string{content, terminal} {
+		stream := "data: " + early + "\n\ndata: " + last + "\n\ndata: [DONE]\n\n"
+		sse, _ := extractUsageFromSSE(WireBusinessAICode, []byte(stream))
+		array, _ := ExtractUsageFromResponse(WireBusinessAICode, []byte("["+early+","+last+"]"))
+		for _, u := range []*ObservedUsage{sse, array} {
+			if last == content && u.Known() {
+				t.Fatalf("stale counters %+v", u)
+			}
+			if last == terminal && (!u.CompleteBAICTokens() || u.CachedTokens != nil || *u.TotalTokens != 28) {
+				t.Fatalf("stale discount %+v", u)
+			}
+		}
+	}
 }

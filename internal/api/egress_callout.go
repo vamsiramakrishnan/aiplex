@@ -1218,6 +1218,11 @@ func (h *EgressCalloutHandler) reserveQuota(ctx context.Context, id egresscallou
 	if h == nil || h.Connected == nil {
 		return egresscallout.QuotaReservation{}, fmt.Errorf("quota host unavailable")
 	}
+	if req.RequireBAICTokenBudget && target.IsBAICGeneration() {
+		if h.Connected.Quota == nil || len(h.Connected.Quota.tenants[id.TenantID].baic.NativeTariffs) == 0 {
+			return egresscallout.QuotaReservation{Code: "BAIC_TOKEN_BUDGET_REQUIRED", Message: "enable QuotaPlex with native tariffs and a required per-principal USD budget"}, nil
+		}
+	}
 	if h.Connected.Quota == nil {
 		if h.Connected.EnabledModules != nil && h.Connected.EnabledModules["quotaplex"] {
 			return egresscallout.QuotaReservation{}, fmt.Errorf("quotaplex module enabled but quota host unavailable")
@@ -1232,7 +1237,15 @@ func (h *EgressCalloutHandler) reserveQuota(ctx context.Context, id egresscallou
 		return egresscallout.QuotaReservation{Allowed: true}, nil
 	}
 
-	principal, actor, identity, qTarget, budgetSet, earlyResp, err := h.resolveEgressQuotaBudgets(ctx, tenantQuota, id, target, req)
+	var tariff BAICNativeTariff
+	if target.IsBAICGeneration() && len(tenantQuota.baic.NativeTariffs) != 0 {
+		var found bool
+		tariff, found = tenantQuota.baic.nativeTariff(target.Model)
+		if !found {
+			return egresscallout.QuotaReservation{Code: "BAIC_TARIFF_REQUIRED", Message: "no native tariff for this Business AI Code experience"}, nil
+		}
+	}
+	principal, actor, identity, qTarget, budgetSet, earlyResp, err := h.resolveEgressQuotaBudgets(ctx, tenantQuota, id, target, req, tariff.ModelVersion)
 	if err != nil {
 		return egresscallout.QuotaReservation{}, err
 	}
@@ -1243,15 +1256,11 @@ func (h *EgressCalloutHandler) reserveQuota(ctx context.Context, id egresscallou
 		if refusal := tenantQuota.baic.enforce(qTarget, modelapi.BillingTierUnknown, budgetSet.Draws); refusal != nil {
 			return egresscallout.QuotaReservation{Code: refusal.Code, Message: refusal.Message}, nil
 		}
-		// The egress bridge can prove one request. A zero token hold cannot
-		// enforce a token ceiling. Only admit a bounded request tariff here.
-		for _, d := range budgetSet.Draws {
-			if d.Unit == quotaplex.DrawTokens {
-				return egresscallout.QuotaReservation{Code: "BAIC_TOKEN_BOUND_REQUIRED", Message: "use a managed token binding to enforce token budgets on Business AI Code"}, nil
-			}
+		if len(tenantQuota.baic.NativeTariffs) == 0 && slices.ContainsFunc(budgetSet.Draws, func(d quotaplex.BudgetDraw) bool { return d.Unit == quotaplex.DrawTokens }) {
+			return egresscallout.QuotaReservation{Code: "BAIC_TOKEN_BOUND_REQUIRED", Message: "configure native_tariffs with verified token bounds or use a managed token binding"}, nil
 		}
 	}
-	return h.admitEgressQuotaDemand(ctx, tenantQuota, id, target, req, principal, actor, identity, qTarget, budgetSet)
+	return h.admitEgressQuotaDemand(ctx, tenantQuota, id, target, req, principal, actor, identity, qTarget, budgetSet, tariff.Bounds)
 }
 
 func (h *EgressCalloutHandler) resolveEgressQuotaBudgets(
@@ -1260,6 +1269,7 @@ func (h *EgressCalloutHandler) resolveEgressQuotaBudgets(
 	id egresscallout.Identity,
 	target egresscallout.ExtractedTarget,
 	req egresscallout.EvaluateRequest,
+	priceVersion string,
 ) (quotaplex.Subject, *quotaplex.Subject, *models.WIFIdentity, quotaplex.Target, budgetDraws, *egresscallout.QuotaReservation, error) {
 	state := egressStateFrom(ctx)
 	var r *http.Request
@@ -1295,10 +1305,11 @@ func (h *EgressCalloutHandler) resolveEgressQuotaBudgets(
 	}
 
 	qTarget := quotaplex.Target{
-		Plane:      usageledger.PlaneLLM,
-		Provider:   target.Provider,
-		Operation:  target.Operation,
-		ResourceID: resourceID,
+		Plane:        usageledger.PlaneLLM,
+		Provider:     target.Provider,
+		Operation:    target.Operation,
+		ModelVersion: priceVersion, // Local price selector, never evidence of a provider version.
+		ResourceID:   resourceID,
 	}
 	if apID != "" {
 		qTarget.AccessPointID = apID
@@ -1402,6 +1413,7 @@ func (h *EgressCalloutHandler) admitEgressQuotaDemand(
 	identity *models.WIFIdentity,
 	qTarget quotaplex.Target,
 	budgetSet budgetDraws,
+	tokenBounds quotaplex.Vector,
 ) (egresscallout.QuotaReservation, error) {
 	policy := tenantQuota.policy.Policy()
 	budgetIDs := uniqueBudgetIDs(budgetSet.Draws)
@@ -1418,6 +1430,12 @@ func (h *EgressCalloutHandler) admitEgressQuotaDemand(
 
 	attemptID := "ec_" + egresscallout.NewReservationID()
 	demand := buildEgressQuotaDemand(policy, id, target, req, principal, actor, identity, qTarget, budgetSet, reqMeter, attemptID)
+	var basis string
+	if tokenBounds != nil {
+		demand.Bounds = tokenBounds
+		demand.Bounds[reqMeter] = 1
+		basis = egresscallout.BAICPrincipalTokenTariff
+	}
 	if derr := h.Connected.Quota.applyContractDiscount(ctx, id.TenantID, qTarget.Provider, budgetSet.Facts.SurfaceID, target.Model, h.Connected.Quota.now(), &demand); derr != nil {
 		var statusErr *execution.StatusError
 		if errors.As(derr, &statusErr) && statusErr != nil && statusErr.Status < 500 {
@@ -1451,14 +1469,12 @@ func (h *EgressCalloutHandler) admitEgressQuotaDemand(
 		fence = claim.Fence
 	}
 
+	// Only a draw that explicitly opts into unpriced admission can carry
+	// this flag. Avoid another store round trip on the strict path.
 	var unknownHint bool
-	if info, gerr := tenantQuota.engine.GetAttempt(ctx, id.TenantID, attemptID); gerr == nil {
-		for _, limit := range info.Plan.Budgets {
-			if limit.UnknownCost {
-				unknownHint = true
-				break
-			}
-		}
+	if slices.ContainsFunc(demand.Budgets, func(d quotaplex.BudgetDraw) bool { return d.OnUnknownCost == quotaplex.UnknownCostAllowAndFlag }) {
+		info, err := tenantQuota.engine.GetAttempt(ctx, id.TenantID, attemptID)
+		unknownHint = err != nil || slices.ContainsFunc(info.Plan.Budgets, func(b quotaplex.BudgetLimit) bool { return b.UnknownCost })
 	}
 
 	return egresscallout.QuotaReservation{
@@ -1468,6 +1484,7 @@ func (h *EgressCalloutHandler) admitEgressQuotaDemand(
 		QuotaReservationID: attemptID,
 		BudgetIDs:          budgetIDs,
 		UsageUnknownHint:   unknownHint,
+		CostBasisHint:      basis,
 	}, nil
 }
 
@@ -1641,18 +1658,36 @@ func (h *EgressCalloutHandler) settleQuota(ctx context.Context, res egresscallou
 	if protected && (unknownExposure || res.UsageUnknownHint || len(info.Plan.Prices) == 0) {
 		return engine.MarkUnknown(ctx, info.Claim, "Business AI Code egress usage is unconfirmed")
 	}
-	actual := quotaplex.Vector{}
-	for meter, boundVal := range info.Demand.Bounds {
-		actual[meter] = boundVal
-	}
-	if !unknownExposure && !protected {
+	actual := quotaplex.CloneVector(info.Demand.Bounds)
+	refused := protected && execution.RejectedBeforeProcessing(req.HTTPStatus) && !req.Aborted && !usage.Known()
+	if res.CostBasisHint == egresscallout.BAICPrincipalTokenTariff {
+		// Use the admitted plan even if a policy has changed. Do not apply the
+		// generic token aliases here: all four meters must be disjoint.
+		if !protected || info.Demand.Target.ModelVersion == "" || actual["thought_tokens"] == 0 {
+			return fmt.Errorf("protected Business AI Code tariff does not match the admitted plan")
+		}
+		if !refused && !usage.CompleteBAICTokens() {
+			return engine.MarkUnknown(ctx, info.Claim, "Business AI Code token breakdown is incomplete")
+		}
+		for _, meter := range quotaProfileCounters(quotaProfileGemini) {
+			actual[meter] = 0
+		}
+		if !refused {
+			// With no cache breakdown, charge all input at the full rate.
+			if usage.CachedTokens != nil {
+				actual["cached_tokens"] = *usage.CachedTokens
+			}
+			actual["uncached_input_tokens"] = *usage.InputTokens - actual["cached_tokens"]
+			actual["output_tokens"] = *usage.OutputTokens
+			if usage.ThoughtTokens != nil {
+				actual["thought_tokens"] = *usage.ThoughtTokens
+			}
+		}
+	} else if !unknownExposure && !protected {
 		applyObservedUsageToQuotaVector(actual, info.Plan.Meters, usage)
 	}
-	unpriced := res.UsageUnknownHint || unknownExposure || len(info.Plan.Prices) == 0
-	if protected && execution.RejectedBeforeProcessing(req.HTTPStatus) && !req.Aborted && (usage == nil || !usage.Known()) {
-		// A definitive refusal still counts as a request. It consumed no inference.
-		unpriced = true
-	}
+	// A definitive refusal still counts as a request. It consumed no inference.
+	unpriced := refused || res.UsageUnknownHint || unknownExposure || len(info.Plan.Prices) == 0
 	_, err = engine.Settle(ctx, quotaplex.Settlement{
 		TenantID:  res.TenantID,
 		AttemptID: res.QuotaAttemptID,
@@ -1819,7 +1854,7 @@ func (h *EgressCalloutHandler) recordLedger(ctx context.Context, res egresscallo
 				settled = true
 			}
 		}
-		if !settled && rec.Usage != nil && h.Connected.Store != nil {
+		if !settled && res.CostBasisHint != egresscallout.BAICPrincipalTokenTariff && rec.Usage != nil && h.Connected.Store != nil {
 			h.applyEgressLedgerPricing(ctx, res, &rec)
 		}
 	}

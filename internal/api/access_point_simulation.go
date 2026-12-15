@@ -43,13 +43,27 @@ func (h *ConnectedHandler) SimulateAccessPoint(w http.ResponseWriter, r *http.Re
 		writeExecutionAdmissionError(w, r, err)
 		return
 	}
-	var req routing.SimulationRequest
+	// Distinguish omission from an explicit empty or null version. An invalid
+	// preflight must never silently become an ordinary policy preview.
+	var req struct {
+		routing.SimulationRequest
+		Version json.RawMessage `json:"expected_baic_version"`
+	}
 	limit := h.maxControlBodyBytes()
 	raw, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
 	if err != nil || int64(len(raw)) > limit || modelapi.ValidateJSON(raw) != nil || decodeSpec(raw, &req) != nil ||
 		!accessPointModelPattern.MatchString(req.Model) || strings.Contains(req.Model, "..") {
 		Error(w, r, http.StatusBadRequest, "INVALID_REQUEST", "send a model alias and an optional candidate access policy")
 		return
+	}
+	if req.Version != nil {
+		if json.Unmarshal(req.Version, &req.ExpectedBAICVersion) != nil || !quotaText(req.ExpectedBAICVersion, true) {
+			Error(w, r, http.StatusBadRequest, "INVALID_REQUEST", "provide a non-empty Business AI Code modelVersion")
+			return
+		}
+		if _, _, _, ok := h.quotaAdministrator(w, r, "simulate", false); !ok {
+			return
+		}
 	}
 	record, ap, err := h.loadAccessPointRecord(r.Context(), tenant, idParam(r))
 	if err != nil {
@@ -63,7 +77,11 @@ func (h *ConnectedHandler) SimulateAccessPoint(w http.ResponseWriter, r *http.Re
 	}
 	i := slices.IndexFunc(ap.Models, func(m AccessPointModel) bool { return m.Name == req.Model })
 	if i < 0 {
-		Error(w, r, http.StatusNotFound, "MODEL_NOT_FOUND", "select a model exposed by this access point")
+		message := "select a model exposed by this access point"
+		if req.ExpectedBAICVersion != "" {
+			message = "configure the exact model name sent by the client as an alias, using --model CLIENT_NAME=SURFACE:EXPERIENCE on the access point"
+		}
+		Error(w, r, http.StatusNotFound, "MODEL_NOT_FOUND", message)
 		return
 	}
 	if _, err := h.validateAccessPoint(r.Context(), tenant, ap.ID, record.Spec); err != nil {
@@ -87,7 +105,7 @@ func (h *ConnectedHandler) SimulateAccessPoint(w http.ResponseWriter, r *http.Re
 	} else {
 		call := &accessPointCall{ID: ap.ID, CallerKind: caller.Kind, ClientID: caller.ClientID, Project: ap.Project, labels: ap.Labels}
 		ctx := withAccessPointModelAlias(withAccessPointCall(r.Context(), call), entry.Name)
-		if !h.simulateRoutes(r.WithContext(ctx), tenant, entry, stack, &result) {
+		if !h.simulateRoutes(r.WithContext(ctx), tenant, entry, stack, req.ExpectedBAICVersion, &result) {
 			Error(w, r, http.StatusServiceUnavailable, "SIMULATION_UNAVAILABLE", "check the model surfaces and price catalog before retrying")
 			return
 		}
@@ -97,7 +115,7 @@ func (h *ConnectedHandler) SimulateAccessPoint(w http.ResponseWriter, r *http.Re
 
 // Read each surface once after the access-point validation pass. The wire,
 // grant, policy, price and budget checks then use the same saved definition.
-func (h *ConnectedHandler) simulateRoutes(r *http.Request, tenant string, entry AccessPointModel, stack []*accesspolicy.CompiledPolicy, result *routing.Simulation) bool {
+func (h *ConnectedHandler) simulateRoutes(r *http.Request, tenant string, entry AccessPointModel, stack []*accesspolicy.CompiledPolicy, expectedBAICVersion string, result *routing.Simulation) bool {
 	ctx := r.Context()
 	catalog, err := h.ModelPrices(ctx, tenant)
 	if err != nil {
@@ -170,10 +188,41 @@ func (h *ConnectedHandler) simulateRoutes(r *http.Request, tenant string, entry 
 		default:
 			c.Decision, c.Explanation = h.simulateBackend(r, tenant, wire, effectiveBackendBridge(entry, b), surfaces[b.SurfaceRef], stack, tree, facts, &c)
 		}
+		if expectedBAICVersion != "" && c.Decision == routing.SimulationEligible {
+			if why := h.Quota.checkBAICVersion(r, tenant, surfaces[b.SurfaceRef], &c, expectedBAICVersion); why != "" {
+				c.Decision, c.Explanation = routing.SimulationBlocked, why
+			} else {
+				c.VerifiedBAICVersion = expectedBAICVersion
+			}
+		}
 		result.Candidates = append(result.Candidates, c)
 	}
 	result.Outcome = result.Result()
 	return true
+}
+
+// Compare a caller-supplied expectation with active pins. Never learn a pin
+// from a request, infer it from an experience suffix, or clear quarantine.
+func (h *QuotaHost) checkBAICVersion(r *http.Request, tenant string, s modelapi.Surface, c *routing.SimulationCandidate, expected string) string {
+	model, err := s.ModelID(c.NativeModel)
+	if !s.IsBusinessAICode() || err != nil {
+		return "Select a Business AI Code gateway alias."
+	}
+	for _, id := range []string{modelapi.BusinessAICodeGenerateOperation, modelapi.BusinessAICodeStreamGenerateOperation} {
+		if !slices.ContainsFunc(s.Operations, func(op modelapi.Operation) bool { return op.ID == id }) {
+			return "The surface does not install " + id + "."
+		}
+		b, ok := h.bindings[quotaBindingKey(tenant, "llmplex", c.SurfaceRef, id, model)]
+		switch {
+		case !ok || b.Provider != s.ProviderID():
+			return "Missing matching quota binding for " + id + ". Set model to the selected experience."
+		case b.ModelVersion != expected:
+			return "Check model_version for " + id + ". Pin the provider's modelVersion independently of the experience name."
+		case h.assertBindingActive(r.Context(), tenant, b.ID) != nil:
+			return "Quota binding inactive or quarantined for " + id + ". Check policy activation and reconcile outstanding attempts."
+		}
+	}
+	return ""
 }
 
 // simulationBudgets uses the live quota authority when configured. Without

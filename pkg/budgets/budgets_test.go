@@ -25,6 +25,39 @@ func TestDecodeRefusesUnknownFieldsAndIDMismatch(t *testing.T) {
 	}
 }
 
+func TestPartitionedBudgetFiltersNeedMembersOnWriteOnly(t *testing.T) {
+	b := cost("seat", "", "USD", "5")
+	for _, partition := range []string{PartitionPerPrincipal, PartitionPerActor, PartitionPerPrincipalModel, PartitionPerPrincipalProject} {
+		b.Partition = partition
+		for _, filters := range []Members{
+			{Providers: []string{"google"}}, {Surfaces: []string{"vertex"}},
+			{Models: []string{"gemini-pro"}}, {ModelPrefixes: []string{"gemini-"}},
+		} {
+			b.Members = filters
+			if _, err := NewTree([]Budget{b}); err != nil {
+				t.Fatalf("legacy budget blocked tree load: %v", err)
+			}
+			var fe *FieldError
+			if err := b.ValidateMemberSelection(); !errors.As(err, &fe) || fe.Field != "members" {
+				t.Fatalf("accepted %s with only %+v: %v", partition, filters, err)
+			}
+			b.Members.AccessPoints = []string{"ide"}
+			if err := b.ValidateMemberSelection(); err != nil {
+				t.Fatalf("entry point with filters: %v", err)
+			}
+		}
+		b.Members = Members{}
+		if err := b.ValidateMemberSelection(); err != nil {
+			t.Fatalf("empty staged budget: %v", err)
+		}
+	}
+	b.Partition = PartitionShared
+	b.Members = Members{Models: []string{"gemini-pro"}}
+	if err := b.ValidateMemberSelection(); err != nil {
+		t.Fatalf("shared parent: %v", err)
+	}
+}
+
 func TestValidateRefusesBadSpecifications(t *testing.T) {
 	ok := cost("a", "", "USD", "10.00")
 	if err := ok.Validate(); err != nil {

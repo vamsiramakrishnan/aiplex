@@ -295,26 +295,57 @@ func (c *AdjustmentCache) lookupCached(tenantID, adjID string, ttl time.Duration
 	return nil, false, false
 }
 
+func (c *AdjustmentCache) lookupID(ctx context.Context, tenantID, targetKind, targetID, scopeKey string) (string, error) {
+	if c == nil || c.Store == nil {
+		return "", fmt.Errorf("adjustment store unavailable")
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if tenantID == "" || targetID == "" || scopeKey == "" {
+		return "", fmt.Errorf("tenant_id, target_id, and scope_key are required")
+	}
+	if targetKind != budgets.AdjustmentTargetBudget && targetKind != budgets.AdjustmentTargetOverrideGroup {
+		return "", fmt.Errorf("invalid adjustment target_kind %q", targetKind)
+	}
+	return budgets.AdjustmentResourceID(targetKind, targetID, scopeKey), nil
+}
+
+// A protected admission must not reuse a cached hit, miss, or read that began
+// before a portal update committed on another replica.
+type directAdjustmentSource struct{ *AdjustmentCache }
+
+func (d directAdjustmentSource) Get(ctx context.Context, tenantID, targetKind, targetID, scopeKey string) (*budgets.Adjustment, bool, error) {
+	adjID, err := d.lookupID(ctx, tenantID, targetKind, targetID, scopeKey)
+	if err != nil {
+		return nil, false, err
+	}
+	return d.readAdjustment(ctx, tenantID, targetKind, targetID, scopeKey, adjID)
+}
+
+func (c *AdjustmentCache) readAdjustment(ctx context.Context, tenantID, targetKind, targetID, scopeKey, adjID string) (*budgets.Adjustment, bool, error) {
+	rec, err := c.Store.Get(ctx, tenantID, budgets.KindAdjustment, adjID)
+	if errors.Is(err, resources.ErrNotFound) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	adj, err := decodeValidatedAdjustment(rec, tenantID, targetKind, targetID, scopeKey)
+	return adj, err == nil, err
+}
+
 // Get returns the Adjustment targeting (targetKind, targetID, scopeKey) for tenantID.
 // Missing records return (nil, false, nil). Store errors or invalid saved specs fail closed.
 func (c *AdjustmentCache) Get(ctx context.Context, tenantID, targetKind, targetID, scopeKey string) (*budgets.Adjustment, bool, error) {
-	if c == nil || c.Store == nil {
-		return nil, false, fmt.Errorf("adjustment store unavailable")
-	}
-	if err := ctx.Err(); err != nil {
+	adjID, err := c.lookupID(ctx, tenantID, targetKind, targetID, scopeKey)
+	if err != nil {
 		return nil, false, err
-	}
-	if tenantID == "" || targetID == "" || scopeKey == "" {
-		return nil, false, fmt.Errorf("tenant_id, target_id, and scope_key are required")
-	}
-	if targetKind != budgets.AdjustmentTargetBudget && targetKind != budgets.AdjustmentTargetOverrideGroup {
-		return nil, false, fmt.Errorf("invalid adjustment target_kind %q", targetKind)
 	}
 	ttl := c.TTL
 	if ttl <= 0 {
 		ttl = budgetCacheTTL
 	}
-	adjID := budgets.AdjustmentResourceID(targetKind, targetID, scopeKey)
 	sfKey := adjustmentSFKey(tenantID, adjID)
 
 	for {
@@ -346,26 +377,12 @@ func (c *AdjustmentCache) fetchAndStore(ctx context.Context, tenantID, targetKin
 	keyGen := tc.keyGen[adjID]
 	c.mu.Unlock()
 
-	rec, err := c.Store.Get(ctx, tenantID, budgets.KindAdjustment, adjID)
-	checkedAt := c.now()
-
-	var found bool
-	var storedAdj *budgets.Adjustment
-	switch {
-	case errors.Is(err, resources.ErrNotFound):
-		found = false
-	case err != nil:
+	storedAdj, found, err := c.readAdjustment(ctx, tenantID, targetKind, targetID, scopeKey, adjID)
+	if err != nil {
 		c.retireAdjustmentCacheItem(tenantID, adjID, gen)
 		return adjustmentFetchResult{}, err
-	default:
-		adj, decErr := decodeValidatedAdjustment(rec, tenantID, targetKind, targetID, scopeKey)
-		if decErr != nil {
-			c.retireAdjustmentCacheItem(tenantID, adjID, gen)
-			return adjustmentFetchResult{}, decErr
-		}
-		found = true
-		storedAdj = adj
 	}
+	checkedAt := c.now()
 
 	c.mu.Lock()
 	cur := c.entries[tenantID]
