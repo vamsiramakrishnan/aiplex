@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"fmt"
 	"io"
 	"os"
@@ -27,7 +28,7 @@ func listCmd() *cobra.Command {
 // listSnapshots owns the polling and output contract for all non-cursor
 // lists. Use one YAML encoder to delimit successive documents. Machine output
 // and redirected tables must never contain screen controls or progress text.
-func listSnapshots[T any](cmd *cobra.Command, watch bool, fetch func(*aiplex.Client) ([]T, error), table func(io.Writer, []T)) error {
+func listSnapshots[T any](cmd *cobra.Command, watch bool, fetch func(*aiplex.Client) ([]T, error), table func(io.Writer, []T)) (result error) {
 	ctx, out := cmd.Context(), cmd.OutOrStdout()
 	file, ok := out.(*os.File)
 	interactive := watch && !machineOutput() && ok && term.IsTerminal(file.Fd()) && os.Getenv("TERM") != "dumb"
@@ -37,7 +38,11 @@ func listSnapshots[T any](cmd *cobra.Command, watch bool, fetch func(*aiplex.Cli
 		encode = newJSONEncoder(out).Encode
 	case "yaml":
 		stream := newYAMLEncoder(out)
-		defer stream.Close()
+		defer func() {
+			if err := stream.Close(); result == nil {
+				result = err
+			}
+		}()
 		encode = stream.Encode
 	}
 	for {
@@ -53,13 +58,21 @@ func listSnapshots[T any](cmd *cobra.Command, watch bool, fetch func(*aiplex.Cli
 				return err
 			}
 		} else {
-			table(out, items)
+			// Table renderers issue many small writes. Flush once per
+			// snapshot and stop polling if the output is no longer open.
+			w := bufio.NewWriter(out)
+			table(w, items)
+			if err := w.Flush(); err != nil {
+				return err
+			}
 		}
 		if !watch {
 			return nil
 		}
 		if interactive {
-			fmt.Fprintln(out, "\n--- refreshing in 5s (ctrl-c to stop) ---")
+			if _, err := fmt.Fprintln(out, "\n--- refreshing in 5s (ctrl-c to stop) ---"); err != nil {
+				return err
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -67,7 +80,9 @@ func listSnapshots[T any](cmd *cobra.Command, watch bool, fetch func(*aiplex.Cli
 		case <-time.After(5 * time.Second):
 		}
 		if interactive {
-			fmt.Fprint(out, "\033[H\033[2J")
+			if _, err := fmt.Fprint(out, "\033[H\033[2J"); err != nil {
+				return err
+			}
 		}
 	}
 }
@@ -97,7 +112,7 @@ func listInstancesCmd() *cobra.Command {
 					t.add(inst.ID, inst.Plane, inst.TemplateID, inst.Status, inst.Owner)
 				}
 				t.render(out)
-				fmt.Fprintf(out, "\n%d instance(s)\n", len(list))
+				_, _ = fmt.Fprintf(out, "\n%d instance(s)\n", len(list))
 			})
 		},
 	}
@@ -147,7 +162,7 @@ func listAgentsCmd() *cobra.Command {
 					t.add(a.ClientID, a.DisplayName, a.AuthMethod, a.Status, strings.Join(a.AllowedScopes, ", "))
 				}
 				t.render(out)
-				fmt.Fprintf(out, "\n%d agent(s)\n", len(list))
+				_, _ = fmt.Fprintf(out, "\n%d agent(s)\n", len(list))
 			})
 		},
 	}

@@ -516,6 +516,7 @@ CONTRACTS = {
         "cmd/aiplex-cli": (
             "TestYAMLExportPreservesJSONTypesAndOrder", "TestApplyRetainsFullWidthYAMLRevision",
             "TestListWatchStopsOnCancellation",
+            "TestListWatchStopsOnClosedOutput",
         ),
         "internal/registry": (
             "TestConfigurationDependencyGenerationRejectsValidationRaces",

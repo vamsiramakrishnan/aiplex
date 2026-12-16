@@ -57,3 +57,29 @@ func TestListWatchStopsOnCancellation(t *testing.T) {
 		})
 	}
 }
+
+func TestListWatchStopsOnClosedOutput(t *testing.T) {
+	old := output
+	t.Cleanup(func() { output = old })
+	for _, format := range []string{"table", "json", "yaml"} {
+		t.Run(format, func(t *testing.T) {
+			output = format
+			reader, writer := io.Pipe()
+			_ = reader.Close()
+			defer func() { _ = writer.Close() }()
+			cmd := &cobra.Command{}
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			cmd.SetContext(ctx)
+			cmd.SetOut(writer)
+			calls := 0
+			err := listSnapshots(cmd, true, func(*aiplex.Client) ([]int, error) {
+				calls++
+				return []int{1}, nil
+			}, func(w io.Writer, _ []int) { _, _ = io.WriteString(w, "one\n") })
+			if calls != 1 || err == nil || errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("calls=%d, watch did not propagate a closed writer: %v", calls, err)
+			}
+		})
+	}
+}

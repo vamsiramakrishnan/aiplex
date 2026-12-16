@@ -42,7 +42,7 @@ func spStructured(cmd *cobra.Command, v any) bool {
 		return false
 	}
 	if err := writeRecord(cmd.OutOrStdout(), v); err != nil {
-		fmt.Fprintf(cmd.ErrOrStderr(), "Error: render %s: %v\n", output, err)
+		cmd.PrintErrf("Error: render %s: %v\n", output, err)
 	}
 	return true
 }

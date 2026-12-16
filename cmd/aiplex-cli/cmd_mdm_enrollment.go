@@ -192,7 +192,7 @@ func mdmHubEnterpriseCmd() *cobra.Command {
 					return err
 				}
 			}
-			fmt.Fprintln(cmd.ErrOrStderr(), "Business sign-in alone does not enforce AIPlex quotas. Review existing policy and egress coverage, then run aiplex doctor --voice.")
+			cmd.PrintErrln("Business sign-in alone does not enforce AIPlex quotas. Review existing policy and egress coverage, then run aiplex doctor --voice.")
 			return writeRecord(cmd.OutOrStdout(), enrollment)
 		},
 	}
