@@ -1,12 +1,14 @@
 package main
 
 import (
-	"context"
 	"fmt"
+	"io"
+	"os"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/charmbracelet/x/term"
 	"github.com/spf13/cobra"
 
 	"github.com/vamsiramakrishnan/aiplex/sdk/aiplex"
@@ -22,6 +24,54 @@ func listCmd() *cobra.Command {
 	return cmd
 }
 
+// listSnapshots owns the polling and output contract for all non-cursor
+// lists. Use one YAML encoder to delimit successive documents. Machine output
+// and redirected tables must never contain screen controls or progress text.
+func listSnapshots[T any](cmd *cobra.Command, watch bool, fetch func(*aiplex.Client) ([]T, error), table func(io.Writer, []T)) error {
+	ctx, out := cmd.Context(), cmd.OutOrStdout()
+	file, ok := out.(*os.File)
+	interactive := watch && !machineOutput() && ok && term.IsTerminal(file.Fd()) && os.Getenv("TERM") != "dumb"
+	var encode func(any) error
+	switch output {
+	case "json":
+		encode = newJSONEncoder(out).Encode
+	case "yaml":
+		stream := newYAMLEncoder(out)
+		defer stream.Close()
+		encode = stream.Encode
+	}
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		items, err := fetch(newClient())
+		if err != nil {
+			return err
+		}
+		if encode != nil {
+			if err := encode(items); err != nil {
+				return err
+			}
+		} else {
+			table(out, items)
+		}
+		if !watch {
+			return nil
+		}
+		if interactive {
+			fmt.Fprintln(out, "\n--- refreshing in 5s (ctrl-c to stop) ---")
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(5 * time.Second):
+		}
+		if interactive {
+			fmt.Fprint(out, "\033[H\033[2J")
+		}
+	}
+}
+
 func listInstancesCmd() *cobra.Command {
 	var plane string
 	var sortBy string
@@ -32,44 +82,23 @@ func listInstancesCmd() *cobra.Command {
 		Aliases: []string{"inst", "i"},
 		Short:   "List deployed instances",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			for {
-				c := newClient()
-				var opts *aiplex.ListInstancesOpts
-				if plane != "" {
-					opts = &aiplex.ListInstancesOpts{Plane: plane}
-				}
-				list, err := c.ListInstances(context.Background(), opts)
+			return listSnapshots(cmd, watch, func(c *aiplex.Client) ([]aiplex.Instance, error) {
+				list, err := c.ListInstances(cmd.Context(), &aiplex.ListInstancesOpts{Plane: plane})
 				if err != nil {
-					return fmt.Errorf("list instances: %w", err)
+					return nil, fmt.Errorf("list instances: %w", err)
 				}
-
 				if sortBy != "" {
 					sortInstances(list, sortBy)
 				}
-
-				if output == "json" {
-					printJSON(list)
-				} else if output == "yaml" {
-					printYAML(list)
-				} else {
-					headers := []string{"ID", "PLANE", "TEMPLATE", "STATUS", "OWNER"}
-					var rows [][]string
-					for _, inst := range list {
-						rows = append(rows, []string{
-							inst.ID, inst.Plane, inst.TemplateID, inst.Status, inst.Owner,
-						})
-					}
-					printTable(headers, rows)
-					fmt.Printf("\n%d instance(s)\n", len(list))
+				return list, nil
+			}, func(out io.Writer, list []aiplex.Instance) {
+				t := newTable(keyCol("ID"), col("PLANE"), col("TEMPLATE"), col("STATUS"), col("OWNER"))
+				for _, inst := range list {
+					t.add(inst.ID, inst.Plane, inst.TemplateID, inst.Status, inst.Owner)
 				}
-
-				if !watch {
-					return nil
-				}
-				fmt.Println("\n--- refreshing in 5s (ctrl-c to stop) ---")
-				time.Sleep(5 * time.Second)
-				fmt.Print("\033[H\033[2J") // clear terminal
-			}
+				t.render(out)
+				fmt.Fprintf(out, "\n%d instance(s)\n", len(list))
+			})
 		},
 	}
 	cmd.Flags().StringVarP(&plane, "plane", "p", "", "Filter by plane")
@@ -79,8 +108,9 @@ func listInstancesCmd() *cobra.Command {
 }
 
 func sortInstances(list []aiplex.Instance, field string) {
+	field = strings.ToLower(field)
 	sort.Slice(list, func(i, j int) bool {
-		switch strings.ToLower(field) {
+		switch field {
 		case "plane":
 			return list[i].Plane < list[j].Plane
 		case "status":
@@ -102,44 +132,23 @@ func listAgentsCmd() *cobra.Command {
 		Aliases: []string{"agent", "a"},
 		Short:   "List OAuth agent registrations",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			for {
-				c := newClient()
-				list, err := c.ListAgents(context.Background())
+			return listSnapshots(cmd, watch, func(c *aiplex.Client) ([]aiplex.Agent, error) {
+				list, err := c.ListAgents(cmd.Context())
 				if err != nil {
-					return fmt.Errorf("list agents: %w", err)
+					return nil, fmt.Errorf("list agents: %w", err)
 				}
-
 				if sortBy != "" {
 					sortAgents(list, sortBy)
 				}
-
-				if output == "json" {
-					printJSON(list)
-				} else if output == "yaml" {
-					printYAML(list)
-				} else {
-					headers := []string{"CLIENT_ID", "NAME", "AUTH", "STATUS", "SCOPES"}
-					var rows [][]string
-					for _, a := range list {
-						scopes := strings.Join(a.AllowedScopes, ", ")
-						if len(scopes) > 60 {
-							scopes = scopes[:57] + "..."
-						}
-						rows = append(rows, []string{
-							a.ClientID, a.DisplayName, a.AuthMethod, a.Status, scopes,
-						})
-					}
-					printTable(headers, rows)
-					fmt.Printf("\n%d agent(s)\n", len(list))
+				return list, nil
+			}, func(out io.Writer, list []aiplex.Agent) {
+				t := newTable(keyCol("CLIENT_ID"), col("NAME"), col("AUTH"), col("STATUS"), col("SCOPES"))
+				for _, a := range list {
+					t.add(a.ClientID, a.DisplayName, a.AuthMethod, a.Status, strings.Join(a.AllowedScopes, ", "))
 				}
-
-				if !watch {
-					return nil
-				}
-				fmt.Println("\n--- refreshing in 5s (ctrl-c to stop) ---")
-				time.Sleep(5 * time.Second)
-				fmt.Print("\033[H\033[2J")
-			}
+				t.render(out)
+				fmt.Fprintf(out, "\n%d agent(s)\n", len(list))
+			})
 		},
 	}
 	cmd.Flags().StringVar(&sortBy, "sort-by", "", "Sort results by field (client_id, name, status)")
@@ -148,8 +157,9 @@ func listAgentsCmd() *cobra.Command {
 }
 
 func sortAgents(list []aiplex.Agent, field string) {
+	field = strings.ToLower(field)
 	sort.Slice(list, func(i, j int) bool {
-		switch strings.ToLower(field) {
+		switch field {
 		case "name":
 			return list[i].DisplayName < list[j].DisplayName
 		case "status":
@@ -183,34 +193,19 @@ func listDelegationsCmd() *cobra.Command {
 				}
 				return runListDelegationsPage(cmd, opts, sortBy)
 			}
-			for {
-				c := newClient()
+			return listSnapshots(cmd, watch, func(c *aiplex.Client) ([]aiplex.Delegation, error) {
 				list, err := c.ListDelegationsWithOptions(cmd.Context(), opts)
 				if err != nil {
-					return a2aErr("list delegations", err)
+					return nil, a2aErr("list delegations", err)
 				}
-
 				if sortBy != "" {
 					sortDelegations(list, sortBy)
 				}
-
-				if output == "json" {
-					printJSON(list)
-				} else if output == "yaml" {
-					printYAML(list)
-				} else {
-					// The same columns as "aiplex a2a delegations list".
-					delegationTable(list).render(cmd.OutOrStdout())
-					writeDelegationFooter(cmd.OutOrStdout(), len(list), opts.Limit)
-				}
-
-				if !watch {
-					return nil
-				}
-				fmt.Println("\n--- refreshing in 5s (ctrl-c to stop) ---")
-				time.Sleep(5 * time.Second)
-				fmt.Print("\033[H\033[2J")
-			}
+				return list, nil
+			}, func(out io.Writer, list []aiplex.Delegation) {
+				delegationTable(list).render(out)
+				writeDelegationFooter(out, len(list), opts.Limit)
+			})
 		},
 	}
 	cmd.Flags().StringVar(&sortBy, "sort-by", "", "Sort results by field (id, caller, callee, status, task)")
@@ -243,8 +238,9 @@ func runListDelegationsPage(cmd *cobra.Command, opts aiplex.ListDelegationsOptio
 }
 
 func sortDelegations(list []aiplex.Delegation, field string) {
+	field = strings.ToLower(field)
 	sort.Slice(list, func(i, j int) bool {
-		switch strings.ToLower(field) {
+		switch field {
 		case "caller":
 			return list[i].CallerAgentID < list[j].CallerAgentID
 		case "callee":
@@ -287,33 +283,19 @@ cursor pagination and receive next_cursor for older pages.`,
 				}
 				return runListDenialsPage(cmd, opts, sortBy)
 			}
-			for {
-				c := newClient()
+			return listSnapshots(cmd, watch, func(c *aiplex.Client) ([]aiplex.PolicyDenial, error) {
 				list, err := c.ListPolicyDenialsWithOptions(cmd.Context(), opts)
 				if err != nil {
-					return fmt.Errorf("list denials: %w", err)
+					return nil, fmt.Errorf("list denials: %w", err)
 				}
-
 				if sortBy != "" {
 					sortDenials(list, sortBy)
 				}
-
-				if output == "json" {
-					printJSON(list)
-				} else if output == "yaml" {
-					printYAML(list)
-				} else {
-					renderDenialsTable(cmd.OutOrStdout(), list, false)
-					writePageNote(cmd.OutOrStdout(), len(list), opts.Limit, "denial")
-				}
-
-				if !watch {
-					return nil
-				}
-				fmt.Println("\n--- refreshing in 5s (ctrl-c to stop) ---")
-				time.Sleep(5 * time.Second)
-				fmt.Print("\033[H\033[2J")
-			}
+				return list, nil
+			}, func(out io.Writer, list []aiplex.PolicyDenial) {
+				renderDenialsTable(out, list)
+				writePageNote(out, len(list), opts.Limit, "denial")
+			})
 		},
 	}
 	cmd.Flags().StringVar(&sortBy, "sort-by", "", "Sort results by field (id, plane, agent, action, time)")
@@ -335,7 +317,7 @@ func runListDenialsPage(cmd *cobra.Command, opts aiplex.ListPolicyDenialsOptions
 		return nil
 	}
 	out := cmd.OutOrStdout()
-	renderDenialsTable(out, page.Denials, true)
+	renderDenialsTable(out, page.Denials)
 	_, _ = fmt.Fprintf(out, "\n%d denial(s)\n", len(page.Denials))
 	if page.NextCursor != "" {
 		_, _ = fmt.Fprintf(out, "Continue with: %s\n", listContinueCommand("aiplex list denials", cmd, []string{"limit", "sort-by"}, page.NextCursor))
@@ -343,7 +325,7 @@ func runListDenialsPage(cmd *cobra.Command, opts aiplex.ListPolicyDenialsOptions
 	return nil
 }
 
-func renderDenialsTable(out interface{ Write([]byte) (int, error) }, list []aiplex.PolicyDenial, useOut bool) {
+func renderDenialsTable(out io.Writer, list []aiplex.PolicyDenial) {
 	headers := []string{"ID", "PLANE", "AGENT", "ACTION", "REASON", "TIME", "TRACE"}
 	rows := make([][]string, 0, len(list))
 	for _, d := range list {
@@ -356,11 +338,7 @@ func renderDenialsTable(out interface{ Write([]byte) (int, error) }, list []aipl
 			d.ID, d.Plane, d.AgentID, d.Action, d.Reason, ts, trace,
 		})
 	}
-	if useOut {
-		spTable(out, headers, rows)
-		return
-	}
-	printTable(headers, rows)
+	spTable(out, headers, rows)
 }
 
 func listContinueCommand(prefix string, cmd *cobra.Command, flags []string, next string) string {
@@ -375,8 +353,9 @@ func listContinueCommand(prefix string, cmd *cobra.Command, flags []string, next
 }
 
 func sortDenials(list []aiplex.PolicyDenial, field string) {
+	field = strings.ToLower(field)
 	sort.Slice(list, func(i, j int) bool {
-		switch strings.ToLower(field) {
+		switch field {
 		case "plane":
 			return list[i].Plane < list[j].Plane
 		case "agent":

@@ -3,7 +3,8 @@ package main
 import (
 	"fmt"
 	"io"
-	"sort"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -17,11 +18,7 @@ func usageServerTools(tools map[string]int64) string {
 	if len(tools) == 0 {
 		return "—"
 	}
-	kinds := make([]string, 0, len(tools))
-	for kind := range tools {
-		kinds = append(kinds, kind)
-	}
-	sort.Strings(kinds)
+	kinds := slices.Sorted(maps.Keys(tools))
 	parts := make([]string, 0, len(kinds))
 	for _, kind := range kinds {
 		parts = append(parts, fmt.Sprintf("%s=%d", kind, tools[kind]))

@@ -12,7 +12,6 @@ import (
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
-	"gopkg.in/yaml.v3"
 
 	"github.com/vamsiramakrishnan/aiplex/internal/harness"
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
@@ -21,34 +20,6 @@ import (
 
 // spUnknown marks a value the platform does not know. It is never shown as 0.
 const spUnknown = "unknown"
-
-// spStructured writes JSON or YAML when -o asks for it and reports whether it
-// did. YAML is produced from the JSON form so both formats carry the same
-// field names. Output goes to the command's writer.
-func spStructured(cmd *cobra.Command, value any) bool {
-	switch output {
-	case "json":
-		enc := json.NewEncoder(cmd.OutOrStdout())
-		enc.SetIndent("", "  ")
-		_ = enc.Encode(value)
-		return true
-	case "yaml":
-		raw, err := json.Marshal(value)
-		if err == nil {
-			var generic any
-			if err = json.Unmarshal(raw, &generic); err == nil {
-				enc := yaml.NewEncoder(cmd.OutOrStdout())
-				enc.SetIndent(2)
-				_ = enc.Encode(generic)
-				_ = enc.Close()
-				return true
-			}
-		}
-		fmt.Fprintln(cmd.ErrOrStderr(), "Error: render yaml:", err)
-		return true
-	}
-	return false
-}
 
 func spTable(out io.Writer, headers []string, rows [][]string) {
 	tableFrom(headers, rows).render(out)
