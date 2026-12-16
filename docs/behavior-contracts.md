@@ -191,7 +191,9 @@ session without replaying recorded speech.
 
 The last caption can arrive after the last turn. Finish drains late captions
 within a deadline. A resumed microphone or a second utterance during
-continuous dictation cannot reuse the previous turn's completion. Separate
+continuous dictation cannot reuse the previous turn's completion. If a
+second utterance first appears after Finish, cancel the pending completion
+and wait for its own turn marker within the original deadline. Separate
 the speaker's transcript from model audio, replies and tool requests. Only
 explicit review and return of a finished prompt can write it to stdout,
 once. Never put audio or transcripts in a usage record.

@@ -131,6 +131,12 @@ CASES = (
         "TestBridgeStopsAfterFailedDelivery", "bridge lost first delivery failure",
     ),
     Mutation(
+        "reuse-prior-dictation-turn", "cmd/aiplex-cli/voice_session.go",
+        'event.Type == "input" && s.capturedAfterTurn',
+        'event.Type == "input" && !s.finishing && s.capturedAfterTurn',
+        "TestVoiceSecondTranscriptAfterFinish", "previous turn still authorized Finish after new input",
+    ),
+    Mutation(
         "forget-oauth-cleanup", "internal/connections/delegated_oauth.go",
         "repair.EnsurePredecessorRetired(ctx, secretID, version); err != nil {",
         "repair.EnsurePredecessorRetired(ctx, secretID, version); err != nil && !forRefresh {",

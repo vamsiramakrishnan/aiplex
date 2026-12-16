@@ -218,6 +218,32 @@ func TestVoiceContinuousDictation(t *testing.T) {
 	}
 }
 
+func TestVoiceSecondTranscriptAfterFinish(t *testing.T) {
+	s := voiceSession{ready: true}
+	s.beginAudio()
+	s.observe(voiceEvent{Type: "turn"})
+	s.beginAudio() // Microphone continues while the next transcript is in flight.
+	s.finishing, s.streaming = true, false
+	s.drain()
+	if s.drained == nil {
+		t.Fatal("silence alone must not require a second turn")
+	}
+	s.observe(voiceEvent{Type: "input", Text: "A second"})
+	if s.drained != nil || s.turnEnded {
+		t.Fatal("previous turn still authorized Finish after new input")
+	}
+	s.observe(voiceEvent{Type: "input", Text: " sentence"})
+	if s.drained != nil {
+		t.Fatal("incomplete second turn allowed review")
+	}
+	s.observe(voiceEvent{Type: "turn"})
+	final := s.drained
+	s.observe(voiceEvent{Type: "input", Text: "."})
+	if final == nil || s.drained == nil || s.drained == final {
+		t.Fatal("trailing caption without new capture should extend the final drain")
+	}
+}
+
 func TestVoiceCancelDuringGatewayUpgrade(t *testing.T) {
 	connected := make(chan struct{})
 	disconnected := make(chan struct{})

@@ -249,6 +249,9 @@ func (s *voiceSession) microphone(f voiceFrame, upstream *websocket.Conn) string
 // Transcription is asynchronous. Allow late captions, bounded by the
 // original finish deadline, even when there is no further model turn.
 func (s *voiceSession) drain() {
+	// Only the current turn can authorize review. Disarm any previous
+	// timer before checking the evidence for this event.
+	s.drained = nil
 	if s.finishing && s.turnEnded {
 		s.drained = time.After(voiceTranscriptGrace)
 	}
@@ -271,15 +274,14 @@ func (s *voiceSession) observe(event voiceEvent) string {
 		return "Gemini Live repeated the session setup."
 	case "interrupted", "audio":
 		s.turnEnded = false
-		s.drained = nil
 	case "turn":
 		s.turnEnded = true
 		s.capturedAfterTurn = false
 	case "input", "output":
-		// A fresh input transcript while the microphone is still sending
-		// opens another turn. After Finish, trailing captions only extend
-		// the drain. Silence alone must not invalidate a completed turn.
-		if event.Type == "input" && !s.finishing && s.capturedAfterTurn {
+		// Capture precedes transcription. New input after more audio
+		// opens a turn even if Finish has already stopped the microphone.
+		// Without more capture, a trailing caption only extends the drain.
+		if event.Type == "input" && s.capturedAfterTurn {
 			s.turnEnded = false
 		}
 		s.captionBytes += len(event.Text)
