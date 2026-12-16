@@ -69,7 +69,10 @@ CONTRACTS = {
             "TestUnmarkedProvider429KeepsOriginalBody",
             "TestRoutedBAICToVertexQuotaDeniedFallbackWithHooks",
         ),
-        "pkg/egresscallout/extproc": ("TestRateLimitIsNotBudgetExhaustion",),
+        "pkg/egresscallout/extproc": (
+            "TestRateLimitIsNotBudgetExhaustion",
+            "TestLegacyQuotaCapRemainsFinalWithoutOfferingCredit",
+        ),
         "sdk/aiplex": ("TestSharedErrorFixtureClassifiesRefusals",),
     },
     "spend.reserve": {

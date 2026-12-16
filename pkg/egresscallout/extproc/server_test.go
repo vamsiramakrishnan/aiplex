@@ -1499,3 +1499,21 @@ func TestRateLimitIsNotBudgetExhaustion(t *testing.T) {
 		t.Fatalf("temporary rate limit misclassified: %v %s", hdrs, resp.GetBody())
 	}
 }
+
+func TestLegacyQuotaCapRemainsFinalWithoutOfferingCredit(t *testing.T) {
+	st := streamState{wireFormat: egresscallout.WireOpenAI}
+	resp := st.buildEvaluateDenyResponse(egresscallout.EvaluateResponse{
+		Decision: egresscallout.DecisionDeny, Code: "QUOTA_EXCEEDED",
+		Message: "egress quota exceeded", RetryAfterSeconds: 60,
+		SelfServiceTopUpURL: "https://example.org/topup",
+	}, nil)
+	headers := headerOptMap(resp.GetHeaders().GetSetHeaders())
+	body := string(resp.GetBody())
+	if headers["x-aiplex-error-code"] != "QUOTA_EXCEEDED" || headers["retry-after"] != "60" ||
+		headers["x-should-retry"] != "false" || !strings.Contains(body, "insufficient_quota") {
+		t.Fatalf("legacy quota cap lost its final refusal: %v %s", headers, body)
+	}
+	if headers["x-aiplex-top-up-url"] != "" || headers["link"] != "" || strings.Contains(body, "topup") {
+		t.Fatalf("generic quota cap offered a budget top-up: %v %s", headers, body)
+	}
+}

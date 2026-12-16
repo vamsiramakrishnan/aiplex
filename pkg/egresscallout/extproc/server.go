@@ -581,9 +581,11 @@ func (st *streamState) buildEvaluateErrorResponse(err error) *extprocv3.Immediat
 }
 
 func (st *streamState) buildQuotaImmediateError(code, message string, retryAfterSeconds int64, topUpURL string) *extprocv3.ImmediateResponse {
-	// Rate and concurrency controls also return 429. Only a budget
-	// refusal should stop automatic retries or offer a top-up.
-	budgetDenied := normalizeAiplexErrorCode(code) == "QUOTA_BUDGET_EXHAUSTED"
+	// A legacy quota cap is final on the wire, but does not identify a
+	// budget. Only an explicit budget refusal can offer a credit.
+	reason := normalizeAiplexErrorCode(code)
+	budgetDenied := reason == "QUOTA_BUDGET_EXHAUSTED"
+	final := budgetDenied || reason == "QUOTA_EXCEEDED"
 	var safeTopUp string
 	var extra []headerPair
 	if retryAfterSeconds > 0 {
@@ -591,6 +593,8 @@ func (st *streamState) buildQuotaImmediateError(code, message string, retryAfter
 	}
 	if budgetDenied {
 		safeTopUp = sanitizeExtProcTopUpURL(topUpURL)
+	}
+	if final {
 		extra = append(extra, headerPair{key: "x-should-retry", value: "false"})
 	}
 	if safeTopUp != "" {
@@ -603,7 +607,7 @@ func (st *streamState) buildQuotaImmediateError(code, message string, retryAfter
 		http.StatusTooManyRequests,
 		code,
 		message,
-		budgetDenied,
+		final,
 		safeTopUp,
 		extra...,
 	)
