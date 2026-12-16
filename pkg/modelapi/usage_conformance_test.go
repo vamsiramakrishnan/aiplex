@@ -815,7 +815,10 @@ func runFixtureWebSocket(t *testing.T, route fixtureRoute, data []byte, mode lea
 			return
 		}
 		defer conn.Close()
-		if route.call.ws == "live" {
+		// setup and session.start must reach the provider before it can
+		// reply. Otherwise its close can race the relay's opening write.
+		if route.call.body != "" {
+			_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
 			if _, _, err = conn.ReadMessage(); err != nil {
 				return
 			}
@@ -884,7 +887,9 @@ func runFixtureWebSocket(t *testing.T, route fixtureRoute, data []byte, mode lea
 	} else {
 		run.code = http.StatusSwitchingProtocols
 		if route.call.body != "" {
-			_ = conn.WriteMessage(websocket.TextMessage, []byte(route.call.body))
+			if err := conn.WriteMessage(websocket.TextMessage, []byte(route.call.body)); err != nil && mode != modeStrict {
+				t.Errorf("mode %d: sending session setup: %v", mode, err)
+			}
 		}
 		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
 		for {

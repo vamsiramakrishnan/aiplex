@@ -32,7 +32,7 @@ CONTRACTS = {
             "TestVoiceContinuousDictation", "TestVoiceCancelDuringGatewayUpgrade",
             "TestVoiceSetupAndAudio", "TestVoiceReplyEvents", "TestVoiceReplyRefusesInvalidFrames",
         ),
-        "pkg/modelapi": ("TestGeminiLiveFrameAccounting", "TestRealtimeBinaryMessagesRemainOpaque"),
+        "pkg/modelapi": ("TestGeminiLiveFrameAccounting", "TestRealtimeBinaryMessagesRemainOpaque", "TestUsageFormatConformance"),
     },
     "session.refresh": {
         "pkg/identityplex": (

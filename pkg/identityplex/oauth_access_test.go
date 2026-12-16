@@ -111,6 +111,9 @@ func TestOAuthStableGrantAvoidsVersionChurn(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// Each tick in the synctest clock starts a new refresh window.
+		windows := time.NewTicker(time.Hour - DefaultRefreshLead)
+		defer windows.Stop()
 		for i := 1; i <= 100; i++ {
 			if i%2 == 0 {
 				provider.extra = `,"refresh_token":"refresh"`
@@ -127,7 +130,7 @@ func TestOAuthStableGrantAvoidsVersionChurn(t *testing.T) {
 			if err != nil || !status.Connected || !status.ExpiresAt.Equal(time.Now().Add(time.Hour)) {
 				t.Fatalf("missing local expiry at refresh %d: %v", i, err)
 			}
-			time.Sleep(time.Hour - DefaultRefreshLead)
+			<-windows.C
 		}
 		after, err := store.Get(t.Context(), "t", key)
 		if err != nil || !bytes.Equal(before, after) || store.writes != 1 || store.checks != 100 || provider.calls.Load() != 100 {
@@ -242,7 +245,7 @@ func TestOAuthLocalAccessInvalidation(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			b, p, store, provider := newLocalRefreshBroker(t)
 			requireLocalAccess(t, b, p, 1)
-			time.Sleep(time.Hour)
+			<-time.After(time.Hour) // Virtual expiry inside synctest.
 			store.checkErr = ErrSessionRefreshUnavailable
 			if got, err := b.AccessToken(t.Context(), "t", "alice", p); got != "" || !errors.Is(err, ErrSessionRefreshUnavailable) || provider.calls.Load() != 1 {
 				t.Fatal("expired overlay bypassed preflight")
@@ -345,7 +348,7 @@ func TestOAuthLocalAccessClockChanges(t *testing.T) {
 		wall = wall.Add(-time.Hour)
 		requireLocalAccess(t, b, p, 2)
 		// Even with frozen wall time, elapsed time must force another exchange.
-		time.Sleep(time.Hour)
+		<-time.After(time.Hour) // Virtual expiry inside synctest.
 		requireLocalAccess(t, b, p, 3)
 		provider.onRefresh = func() { store.onRead = func() { wall = wall.Add(time.Hour) } }
 		wall = wall.Add(time.Hour)
