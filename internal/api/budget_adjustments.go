@@ -5,6 +5,7 @@ import (
 	"container/list"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -567,6 +569,32 @@ func (c *budgetAdjustmentsController) loadTarget(ctx context.Context, tenant, ta
 	}
 }
 
+// Validate selectors before committing any grant or its permanent replay
+// marker. Group members may have different window IDs. At least one member
+// must have the named window, and each member must accept the time pins.
+func (t adjustmentTargetSpec) validateAdjustment(adj budgets.Adjustment) error {
+	members := t.members
+	if len(members) == 0 {
+		members = []budgets.Budget{t.refBudget}
+	}
+	for _, member := range members {
+		if err := adj.ValidateForBudget(member); err != nil {
+			return err
+		}
+	}
+	for i, entry := range adj.Entries {
+		if entry.WindowID == "" {
+			continue
+		}
+		if !slices.ContainsFunc(members, func(b budgets.Budget) bool {
+			return budgetHasWindowID(b, entry.WindowID)
+		}) {
+			return withField(fmt.Sprintf("entries/%d/window_id", i), fmt.Errorf("%s %q has no window %q", t.kind, t.id, entry.WindowID))
+		}
+	}
+	return nil
+}
+
 func adjustmentTargetScale(b budgets.Budget, meters map[string]quotaplex.Meter) (uint8, error) {
 	if b.EffectiveUnit() != budgets.UnitCost {
 		return 0, nil
@@ -613,11 +641,7 @@ func (c *budgetAdjustmentsController) listGroup(w http.ResponseWriter, r *http.R
 }
 
 func (c *budgetAdjustmentsController) list(w http.ResponseWriter, r *http.Request, targetKind, targetID string) {
-	if !c.h.isOperator(r) {
-		Error(w, r, http.StatusForbidden, "FORBIDDEN", "listing budget adjustments requires the admin or deployer role")
-		return
-	}
-	tenant, ok := c.h.tenant(w, r)
+	tenant, ok := c.h.budgetAdjustmentTenant(w, r, targetKind, targetID)
 	if !ok {
 		return
 	}
@@ -744,10 +768,7 @@ func (c *budgetAdjustmentsController) putGroup(w http.ResponseWriter, r *http.Re
 }
 
 func (c *budgetAdjustmentsController) put(w http.ResponseWriter, r *http.Request, targetKind, targetID string) {
-	if !c.h.requireBudgetAdministrator(w, r) {
-		return
-	}
-	tenant, ok := c.h.tenant(w, r)
+	tenant, ok := c.h.budgetAdjustmentTenant(w, r, targetKind, targetID)
 	if !ok {
 		return
 	}
@@ -830,7 +851,7 @@ func (c *budgetAdjustmentsController) put(w http.ResponseWriter, r *http.Request
 	}
 	decoded, err := budgets.DecodeAdjustment(adjID, spec)
 	if err == nil {
-		err = decoded.Validate()
+		err = target.validateAdjustment(decoded)
 	}
 	if err != nil {
 		budgetFieldError(w, r, err)
@@ -841,12 +862,35 @@ func (c *budgetAdjustmentsController) put(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	rec, err := c.h.Store.Put(r.Context(), resources.Record{
+	var prior budgets.Adjustment
+	current, err := c.h.Store.Get(r.Context(), tenant, budgets.KindAdjustment, adjID)
+	switch {
+	case errors.Is(err, resources.ErrNotFound) && expected == 0:
+		// A create still has to claim any newly supplied grant IDs.
+	case errors.Is(err, resources.ErrNotFound) || err == nil && current.Revision != expected:
+		budgetStoreError(w, r, resources.ErrConflict)
+		return
+	case err != nil:
+		budgetStoreError(w, r, err)
+		return
+	default:
+		prior, err = budgets.DecodeAdjustment(current.ID, current.Spec)
+		if err != nil || prior.Validate() != nil {
+			Error(w, r, http.StatusConflict, "BUDGETS_INVALID", "stored adjustment specification is invalid")
+			return
+		}
+	}
+	if err := c.validateGrantTransition(r.Context(), tenant, prior, adj); err != nil {
+		writeGrantTransitionError(w, r, err)
+		return
+	}
+	markers := newGrantMarkerIDs(prior, adj)
+	rec, err := c.saveWithGrantMarkers(r.Context(), resources.Record{
 		TenantID: tenant,
 		Kind:     budgets.KindAdjustment,
 		ID:       adjID,
 		Spec:     spec,
-	}, expected)
+	}, expected, markers...)
 	if err != nil {
 		budgetStoreError(w, r, err)
 		return
@@ -901,10 +945,7 @@ func (c *budgetAdjustmentsController) deleteGroupSplit(w http.ResponseWriter, r 
 }
 
 func (c *budgetAdjustmentsController) del(w http.ResponseWriter, r *http.Request, targetKind, targetID, rawAdjID string) {
-	if !c.h.requireBudgetAdministrator(w, r) {
-		return
-	}
-	tenant, ok := c.h.tenant(w, r)
+	tenant, ok := c.h.budgetAdjustmentTenant(w, r, targetKind, targetID)
 	if !ok {
 		return
 	}
@@ -977,10 +1018,7 @@ func (c *budgetAdjustmentsController) topUpGroup(w http.ResponseWriter, r *http.
 }
 
 func (c *budgetAdjustmentsController) topUp(w http.ResponseWriter, r *http.Request, targetKind, targetID string) {
-	if !c.h.requireBudgetAdministrator(w, r) {
-		return
-	}
-	tenant, ok := c.h.tenant(w, r)
+	tenant, ok := c.h.budgetAdjustmentTenant(w, r, targetKind, targetID)
 	if !ok {
 		return
 	}
@@ -1014,10 +1052,13 @@ func (c *budgetAdjustmentsController) topUp(w http.ResponseWriter, r *http.Reque
 		Error(w, r, http.StatusBadRequest, "INVALID_SPEC", err.Error())
 		return
 	}
-	var req topUpRequest
+	var input struct {
+		topUpRequest
+		EntryID json.RawMessage `json:"entry_id"`
+	}
 	dec := json.NewDecoder(bytes.NewReader(trimmed))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&req); err != nil {
+	if err := dec.Decode(&input); err != nil {
 		budgetFieldError(w, r, err)
 		return
 	}
@@ -1026,109 +1067,46 @@ func (c *budgetAdjustmentsController) topUp(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	req := input.topUpRequest
+	keyed := input.EntryID != nil
+	if keyed {
+		if err := json.Unmarshal(input.EntryID, &req.EntryID); err != nil || strings.TrimSpace(req.EntryID) == "" {
+			budgetFieldError(w, r, withField("entry_id", fmt.Errorf("supply a non-empty entry_id or omit it to generate one")))
+			return
+		}
+		req.EntryID = strings.TrimSpace(req.EntryID)
+	}
 	normScope, err := normalizeBudgetScopeKey(target.refBudget, req.ScopeKey)
 	if err != nil {
 		budgetFieldError(w, r, withField("scope_key", err))
 		return
 	}
 
-	wantUnit := target.refBudget.EffectiveUnit()
-	wantCurrency := target.refBudget.EffectiveCurrency()
-	unit := strings.TrimSpace(req.Unit)
-	if unit == "" {
-		unit = wantUnit
-	} else if unit != wantUnit {
-		budgetFieldError(w, r, withField("unit", fmt.Errorf("unit %q must match budget unit %q", unit, wantUnit)))
-		return
-	}
-	currency := strings.TrimSpace(req.Currency)
-	if wantUnit == budgets.UnitCost {
-		if currency == "" {
-			currency = wantCurrency
-		} else if currency != wantCurrency {
-			budgetFieldError(w, r, withField("currency", fmt.Errorf("currency %q must match budget currency %q", currency, wantCurrency)))
-			return
-		}
-	} else if currency != "" {
-		budgetFieldError(w, r, withField("currency", fmt.Errorf("currency applies only to cost budgets")))
-		return
-	}
-
-	scale := target.scale
-	if wantUnit == budgets.UnitCost && c.h.budgetEngine(tenant) == nil {
-		if _, frac, ok := strings.Cut(req.Amount, "."); ok && uint8(len(frac)) > scale {
-			if len(frac) > 18 {
-				budgetFieldError(w, r, withField("amount", fmt.Errorf("amount %q exceeds maximum cost precision", req.Amount)))
-				return
-			}
-			scale = uint8(len(frac))
-		}
-	}
-	parsedAmount, err := budgets.ParseAmount(req.Amount, scale)
-	if err != nil {
-		budgetFieldError(w, r, withField("amount", err))
-		return
-	}
-	if parsedAmount <= 0 {
-		budgetFieldError(w, r, withField("amount", fmt.Errorf("top-up amount must be positive")))
-		return
-	}
-
-	now := c.h.now().UTC()
-	var exp time.Time
-	switch {
-	case req.ExpiresAt != nil && req.ExpiresInSeconds != 0:
-		budgetFieldError(w, r, withField("expires_at", fmt.Errorf("specify expires_at or expires_in_seconds, not both")))
-		return
-	case req.ExpiresAt != nil:
-		exp = req.ExpiresAt.UTC()
-		if exp.IsZero() || !exp.After(now) {
-			budgetFieldError(w, r, withField("expires_at", fmt.Errorf("expires_at must be in the future")))
-			return
-		}
-	case req.ExpiresInSeconds > 0:
-		const maxTopUpSeconds = 100 * 365 * 86400
-		if req.ExpiresInSeconds > maxTopUpSeconds {
-			budgetFieldError(w, r, withField("expires_in_seconds", fmt.Errorf("expires_in_seconds exceeds maximum duration")))
-			return
-		}
-		exp = now.Add(time.Duration(req.ExpiresInSeconds) * time.Second)
-	default:
-		budgetFieldError(w, r, withField("expires_at", fmt.Errorf("future expires_at or positive expires_in_seconds is required")))
-		return
-	}
-
-	entryID := strings.TrimSpace(req.EntryID)
-	if entryID == "" {
+	if !keyed {
 		var b [8]byte
 		if _, rerr := rand.Read(b[:]); rerr != nil {
 			Error(w, r, http.StatusServiceUnavailable, "INTERNAL_ERROR", "unable to allocate top-up entry id")
 			return
 		}
-		entryID = "tu-" + hex.EncodeToString(b[:])
+		req.EntryID = "tu-" + hex.EncodeToString(b[:])
 	}
 
 	var grantedBy string
 	if identity := GetWIFIdentity(r.Context()); identity != nil {
 		grantedBy = boundedPrintable(identity.PrincipalID, 256)
 	}
-
-	entry := budgets.AdjustmentEntry{
-		ID:          entryID,
-		Mode:        budgets.AdjustmentModeTopUp,
-		Unit:        unit,
-		Currency:    currency,
-		Amount:      req.Amount,
-		WindowID:    req.WindowID,
-		Model:       req.Model,
-		WindowStart: req.WindowStart,
-		ExpiresAt:   &exp,
-		Reason:      req.Reason,
-		GrantedBy:   grantedBy,
-		CreatedAt:   now,
+	now := c.h.now().UTC()
+	entry, err := c.buildTopUpEntry(tenant, target, "", req, grantedBy, now)
+	if err != nil {
+		budgetFieldError(w, r, err)
+		return
 	}
-
 	adjID := budgets.AdjustmentResourceID(targetKind, targetID, normScope)
+	var markers []string
+	if keyed {
+		markers = []string{grantMarkerID(adjID, entry.ID)}
+	}
+	used := false
 	const maxCASRetries = 8
 	for attempt := 0; attempt < maxCASRetries; attempt++ {
 		var expectedRev uint64
@@ -1164,14 +1142,51 @@ func (c *budgetAdjustmentsController) topUp(w http.ResponseWriter, r *http.Reque
 				Error(w, r, http.StatusConflict, "BUDGETS_INVALID", fmt.Sprintf("saved adjustment %q is invalid: %v", rec.ID, err))
 				return
 			}
-			if len(adj.Entries) >= budgets.MaxAdjustmentEntries {
-				budgetFieldError(w, r, withField("entries", fmt.Errorf("at most %d adjustment entries per principal", budgets.MaxAdjustmentEntries)))
+			// Check after every CAS conflict, including a retry racing a grant
+			// on another replica. A full record still accepts a replay.
+			matched, stop := checkExistingTopUp(w, r, adj.Entries, entry, req.ExpiresAt != nil)
+			if stop {
+				return
+			}
+			if matched {
+				w.Header().Set("ETag", fmt.Sprintf("\"%d\"", rec.Revision))
+				w.Header().Set("X-Aiplex-Top-Up-Status", "unchanged")
+				JSON(w, http.StatusOK, rec)
 				return
 			}
 		}
-
+		if used {
+			writeGrantTransitionError(w, r, errTopUpRetired)
+			return
+		}
+		// At capacity or after expiry a retired key must still be recognized,
+		// even when a new write would fail validation before reaching the CAS.
+		if keyed && (len(adj.Entries) == budgets.MaxAdjustmentEntries || !entry.ExpiresAt.After(now)) {
+			used, err = c.hasGrantMarker(r.Context(), tenant, markers[0])
+			if err != nil {
+				budgetStoreError(w, r, err)
+				return
+			}
+			if used {
+				if attempt+1 == maxCASRetries {
+					budgetStoreError(w, r, resources.ErrConflict)
+					return
+				}
+				continue
+			}
+		}
+		if !entry.ExpiresAt.After(now) {
+			budgetFieldError(w, r, withField("expires_at", fmt.Errorf("expires_at must be in the future")))
+			return
+		}
+		if len(adj.Entries) == budgets.MaxAdjustmentEntries {
+			if err := c.retireExpiredGrant(r.Context(), tenant, &adj, now); err != nil {
+				budgetStoreError(w, r, err)
+				return
+			}
+		}
 		adj.Entries = append(adj.Entries, entry)
-		if err := adj.Validate(); err != nil {
+		if err := target.validateAdjustment(adj); err != nil {
 			budgetFieldError(w, r, err)
 			return
 		}
@@ -1180,24 +1195,278 @@ func (c *budgetAdjustmentsController) topUp(w http.ResponseWriter, r *http.Reque
 			Error(w, r, http.StatusBadRequest, "INVALID_SPEC", merr.Error())
 			return
 		}
-		saved, perr := c.h.Store.Put(r.Context(), resources.Record{
+		saved, perr := c.saveWithGrantMarkers(r.Context(), resources.Record{
 			TenantID: tenant,
 			Kind:     budgets.KindAdjustment,
 			ID:       adjID,
 			Spec:     spec,
-		}, expectedRev)
+		}, expectedRev, markers...)
 		if perr == nil {
 			c.cache.NoteLocalWrite(tenant, saved.ID)
 			w.Header().Set("ETag", fmt.Sprintf("\"%d\"", saved.Revision))
 			JSON(w, http.StatusOK, saved)
 			return
 		}
-		if errors.Is(perr, resources.ErrConflict) && !hasIfMatch && attempt+1 < maxCASRetries {
-			continue
+		if errors.Is(perr, resources.ErrConflict) && attempt+1 < maxCASRetries {
+			// Check the marker after a conflict. Re-read the adjustment next
+			// so a racing grant is distinguished from a removed grant.
+			if keyed {
+				used, err = c.hasGrantMarker(r.Context(), tenant, markers[0])
+				if err != nil {
+					budgetStoreError(w, r, err)
+					return
+				}
+			}
+			if used || !hasIfMatch {
+				continue
+			}
 		}
 		budgetStoreError(w, r, perr)
 		return
 	}
+}
+
+var (
+	errTopUpConflict = errors.New("a keyed top-up cannot be edited. Remove it and use a new entry_id for a new grant")
+	errTopUpRetired  = errors.New("this entry_id was granted and subsequently removed. Use a new entry_id for a new grant")
+)
+
+func grantMarkerID(adjID, entryID string) string {
+	digest := sha256.Sum256([]byte(adjID + "\x00" + entryID))
+	return "grant:" + hex.EncodeToString(digest[:])
+}
+
+func (c *budgetAdjustmentsController) hasGrantMarker(ctx context.Context, tenant, markerID string) (bool, error) {
+	_, err := c.h.Store.Get(ctx, tenant, budgets.KindAdjustment, markerID)
+	if errors.Is(err, resources.ErrNotFound) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// Allow a keyed grant to be retained verbatim or removed. Replacements
+// must not alter its terms, rewrite its attribution or restore it later.
+// Only additions and edits need a marker read. Override-only edits do not.
+func (c *budgetAdjustmentsController) validateGrantTransition(ctx context.Context, tenant string, before, after budgets.Adjustment) error {
+	prior := make(map[string]budgets.AdjustmentEntry, len(before.Entries))
+	for _, e := range before.Entries {
+		prior[e.ID] = e
+	}
+	for _, e := range after.Entries {
+		old, exists := prior[e.ID]
+		if e.Mode != budgets.AdjustmentModeTopUp && old.Mode != budgets.AdjustmentModeTopUp {
+			continue
+		}
+		if exists && topUpMatches(old, e, true) && old.GrantedBy == e.GrantedBy && old.CreatedAt.Equal(e.CreatedAt) {
+			continue
+		}
+		used, err := c.hasGrantMarker(ctx, tenant, grantMarkerID(after.ID, e.ID))
+		if err != nil {
+			return err
+		}
+		if used {
+			if exists {
+				return errTopUpConflict
+			}
+			return errTopUpRetired
+		}
+	}
+	return nil
+}
+
+func writeGrantTransitionError(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, errTopUpConflict):
+		Error(w, r, http.StatusConflict, "TOP_UP_CONFLICT", errTopUpConflict.Error())
+	case errors.Is(err, errTopUpRetired):
+		Error(w, r, http.StatusConflict, "TOP_UP_RETIRED", errTopUpRetired.Error())
+	default:
+		budgetStoreError(w, r, err)
+	}
+}
+
+// Rotate only a grant whose marker will keep preventing delayed delivery.
+// Removing it and adding its successor share one adjustment revision.
+func (c *budgetAdjustmentsController) retireExpiredGrant(ctx context.Context, tenant string, adj *budgets.Adjustment, now time.Time) error {
+	for i, e := range adj.Entries {
+		if e.Mode != budgets.AdjustmentModeTopUp || e.ExpiresAt == nil || e.ExpiresAt.After(now) {
+			continue
+		}
+		used, err := c.hasGrantMarker(ctx, tenant, grantMarkerID(adj.ID, e.ID))
+		if err != nil {
+			return err
+		}
+		if used {
+			adj.Entries = slices.Delete(adj.Entries, i, i+1)
+			break
+		}
+	}
+	return nil
+}
+
+// Claim newly introduced grant IDs in the same transaction as the replacement.
+func newGrantMarkerIDs(before, after budgets.Adjustment) []string {
+	var markers []string
+	for _, entry := range after.Entries {
+		if entry.Mode == budgets.AdjustmentModeTopUp && !slices.ContainsFunc(before.Entries, func(e budgets.AdjustmentEntry) bool {
+			return e.ID == entry.ID && e.Mode == budgets.AdjustmentModeTopUp
+		}) {
+			markers = append(markers, grantMarkerID(after.ID, entry.ID))
+		}
+	}
+	return markers
+}
+
+func grantWriteOps(record resources.Record, expected uint64, markerIDs ...string) []resources.BatchOp {
+	ops := []resources.BatchOp{{Record: record, Expected: expected}}
+	for _, id := range markerIDs {
+		marker := resources.Record{TenantID: record.TenantID, Kind: record.Kind, ID: id, Spec: json.RawMessage(`{}`)}
+		ops = append(ops, resources.BatchOp{Record: marker})
+	}
+	return ops
+}
+
+// Keep a minimal, create-only marker for each caller-supplied grant ID.
+// The store's atomic batch spans one tenant and kind. The reserved grant:
+// prefix cannot match a budget: or override_group: lookup, list or delete.
+// A replacement or deletion must never let a delayed webhook regrant funds.
+func (c *budgetAdjustmentsController) saveWithGrantMarkers(ctx context.Context, record resources.Record, expected uint64, markerIDs ...string) (resources.Record, error) {
+	if len(markerIDs) == 0 {
+		return c.h.Store.Put(ctx, record, expected)
+	}
+	batch, ok := c.h.Store.(resources.BatchStore)
+	if !ok {
+		return resources.Record{}, fmt.Errorf("keyed top-ups require atomic batch support")
+	}
+	ops := grantWriteOps(record, expected, markerIDs...)
+	saved, err := batch.ApplyBatch(ctx, record.TenantID, record.Kind, ops)
+	if err != nil {
+		return resources.Record{}, err
+	}
+	if len(saved) != len(ops) || saved[0].ID != record.ID {
+		return resources.Record{}, fmt.Errorf("invalid top-up commit result")
+	}
+	return saved[0], nil
+}
+
+// Single grants and override-group batches use the same validation and
+// normalization. Expiry in the past is checked by the caller so single-grant
+// retries can acknowledge an expired grant without extending its lifetime.
+func (c *budgetAdjustmentsController) buildTopUpEntry(tenant string, target adjustmentTargetSpec, fieldPrefix string, req topUpRequest, grantedBy string, now time.Time) (budgets.AdjustmentEntry, error) {
+	wantUnit := target.refBudget.EffectiveUnit()
+	wantCurrency := target.refBudget.EffectiveCurrency()
+	unit := strings.TrimSpace(req.Unit)
+	if unit == "" {
+		unit = wantUnit
+	} else if unit != wantUnit {
+		return budgets.AdjustmentEntry{}, withField(fieldPrefix+"unit", fmt.Errorf("unit %q must match budget unit %q", unit, wantUnit))
+	}
+	currency := strings.TrimSpace(req.Currency)
+	if wantUnit == budgets.UnitCost {
+		if currency == "" {
+			currency = wantCurrency
+		} else if currency != wantCurrency {
+			return budgets.AdjustmentEntry{}, withField(fieldPrefix+"currency", fmt.Errorf("currency %q must match budget currency %q", currency, wantCurrency))
+		}
+	} else if currency != "" {
+		return budgets.AdjustmentEntry{}, withField(fieldPrefix+"currency", fmt.Errorf("currency applies only to cost budgets"))
+	}
+
+	scale := target.scale
+	if wantUnit == budgets.UnitCost && c.h.budgetEngine(tenant) == nil {
+		if _, frac, ok := strings.Cut(req.Amount, "."); ok && len(frac) > int(scale) {
+			if len(frac) > 18 {
+				return budgets.AdjustmentEntry{}, withField(fieldPrefix+"amount", fmt.Errorf("amount %q exceeds maximum cost precision", req.Amount))
+			}
+			scale = uint8(len(frac))
+		}
+	}
+	parsedAmount, err := budgets.ParseAmount(req.Amount, scale)
+	if err != nil {
+		return budgets.AdjustmentEntry{}, withField(fieldPrefix+"amount", err)
+	}
+	if parsedAmount <= 0 {
+		return budgets.AdjustmentEntry{}, withField(fieldPrefix+"amount", fmt.Errorf("top-up amount must be positive"))
+	}
+
+	var exp time.Time
+	switch {
+	case req.ExpiresAt != nil && req.ExpiresInSeconds != 0:
+		return budgets.AdjustmentEntry{}, withField(fieldPrefix+"expires_at", fmt.Errorf("specify expires_at or expires_in_seconds, not both"))
+	case req.ExpiresAt != nil:
+		exp = req.ExpiresAt.UTC()
+		if exp.IsZero() {
+			return budgets.AdjustmentEntry{}, withField(fieldPrefix+"expires_at", fmt.Errorf("expires_at must be in the future"))
+		}
+	case req.ExpiresInSeconds > 0:
+		const maxTopUpSeconds = 100 * 365 * 86400
+		if req.ExpiresInSeconds > maxTopUpSeconds {
+			return budgets.AdjustmentEntry{}, withField(fieldPrefix+"expires_in_seconds", fmt.Errorf("expires_in_seconds exceeds maximum duration"))
+		}
+		exp = now.Add(time.Duration(req.ExpiresInSeconds) * time.Second)
+	default:
+		return budgets.AdjustmentEntry{}, withField(fieldPrefix+"expires_at", fmt.Errorf("future expires_at or positive expires_in_seconds is required"))
+	}
+
+	return budgets.AdjustmentEntry{
+		ID:          req.EntryID,
+		Mode:        budgets.AdjustmentModeTopUp,
+		Unit:        unit,
+		Currency:    currency,
+		Amount:      req.Amount,
+		WindowID:    req.WindowID,
+		Model:       req.Model,
+		WindowStart: req.WindowStart,
+		ExpiresAt:   &exp,
+		Reason:      req.Reason,
+		GrantedBy:   grantedBy,
+		CreatedAt:   now,
+	}, nil
+}
+
+func topUpMatches(a, b budgets.AdjustmentEntry, checkExpiresAt bool) bool {
+	if a.Mode != b.Mode ||
+		a.Unit != b.Unit ||
+		a.Currency != b.Currency ||
+		a.Amount != b.Amount ||
+		a.WindowID != b.WindowID ||
+		a.Model != b.Model ||
+		a.Reason != b.Reason ||
+		!timePtrEqual(a.WindowStart, b.WindowStart) {
+		return false
+	}
+	if checkExpiresAt {
+		return timePtrEqual(a.ExpiresAt, b.ExpiresAt)
+	}
+	// A retry with a relative lifetime uses the original grant's clock.
+	// Comparing wall times would reject a genuine retry. Ignoring expiry
+	// would silently accept a change in the requested duration.
+	return a.ExpiresAt != nil && b.ExpiresAt != nil && !a.CreatedAt.IsZero() &&
+		a.ExpiresAt.Sub(a.CreatedAt) == b.ExpiresAt.Sub(b.CreatedAt)
+}
+
+func timePtrEqual(a, b *time.Time) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return a.UTC().Equal(b.UTC())
+}
+
+func checkExistingTopUp(w http.ResponseWriter, r *http.Request, entries []budgets.AdjustmentEntry, entry budgets.AdjustmentEntry, absoluteExpiry bool) (matched, stop bool) {
+	for _, existing := range entries {
+		if existing.ID != entry.ID {
+			continue
+		}
+		if !topUpMatches(existing, entry, absoluteExpiry) {
+			Error(w, r, http.StatusConflict, "TOP_UP_CONFLICT", fmt.Sprintf("entry_id %q already exists with conflicting top-up parameters", entry.ID))
+			return false, true
+		}
+		return true, false
+	}
+	return false, false
 }
 
 func boundedPrintable(s string, maxLen int) string {

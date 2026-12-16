@@ -42,7 +42,7 @@ func FuzzQuotaPriceParity(f *testing.F) {
 		if mult != 10000 {
 			n, d = mult, 10000
 		}
-		net, gross, err := priceUsageGrossAndNet(Vector{"tokens": qty}, prices, meters, n, d)
+		net, gross, err := priceUsageGrossAndNet(Vector{"tokens": qty}, prices, meters, n, d, nil)
 		if !wantGross.IsInt64() {
 			if !errors.Is(err, ErrQuantityOverflow) {
 				t.Fatalf("gross %s overflows, got net %v gross %v error %v", wantGross, net, gross, err)

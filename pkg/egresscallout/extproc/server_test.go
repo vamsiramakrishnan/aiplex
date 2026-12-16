@@ -732,7 +732,7 @@ func TestServerDenialsExemptAndFailures(t *testing.T) {
 			wantRA     string
 			wantSubstr string
 		}{
-			{"generativelanguage.googleapis.com", "/v1beta/models/gemini-2.5-pro:generateContent", 0, "60", `"RESOURCE_EXHAUSTED"`},
+			{"generativelanguage.googleapis.com", "/v1beta/models/gemini-2.5-pro:generateContent", 0, "", `"RESOURCE_EXHAUSTED"`},
 			{"api.anthropic.com", "/v1/messages", 17, "17", `"rate_limit_error"`},
 			{"api.openai.com", "/v1/chat/completions", 25, "25", `"insufficient_quota"`},
 		} {
@@ -1485,5 +1485,35 @@ func TestRequireBAICTokenBudget(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestRateLimitIsNotBudgetExhaustion(t *testing.T) {
+	st := streamState{wireFormat: egresscallout.WireOpenAI}
+	resp := st.buildEvaluateDenyResponse(egresscallout.EvaluateResponse{
+		Code: "QUOTA_RATE_EXHAUSTED", RetryAfterSeconds: 7,
+	}, nil)
+	hdrs := headerOptMap(resp.GetHeaders().GetSetHeaders())
+	if hdrs["retry-after"] != "7" || hdrs["x-should-retry"] != "" ||
+		strings.Contains(string(resp.GetBody()), "insufficient_quota") || !strings.Contains(string(resp.GetBody()), "quota_rate_exhausted") {
+		t.Fatalf("temporary rate limit misclassified: %v %s", hdrs, resp.GetBody())
+	}
+}
+
+func TestLegacyQuotaCapRemainsFinalWithoutOfferingCredit(t *testing.T) {
+	st := streamState{wireFormat: egresscallout.WireOpenAI}
+	resp := st.buildEvaluateDenyResponse(egresscallout.EvaluateResponse{
+		Decision: egresscallout.DecisionDeny, Code: "QUOTA_EXCEEDED",
+		Message: "egress quota exceeded", RetryAfterSeconds: 60,
+		SelfServiceTopUpURL: "https://example.org/topup",
+	}, nil)
+	headers := headerOptMap(resp.GetHeaders().GetSetHeaders())
+	body := string(resp.GetBody())
+	if headers["x-aiplex-error-code"] != "QUOTA_EXCEEDED" || headers["retry-after"] != "60" ||
+		headers["x-should-retry"] != "false" || !strings.Contains(body, "insufficient_quota") {
+		t.Fatalf("legacy quota cap lost its final refusal: %v %s", headers, body)
+	}
+	if headers["x-aiplex-top-up-url"] != "" || headers["link"] != "" || strings.Contains(body, "topup") {
+		t.Fatalf("generic quota cap offered a budget top-up: %v %s", headers, body)
 	}
 }

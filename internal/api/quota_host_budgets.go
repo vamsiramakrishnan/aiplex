@@ -419,7 +419,7 @@ func (h *QuotaHost) resolveBudgets(ctx context.Context, tenantID string, tenant 
 // that is a direct member of the budget learns its name and remaining
 // allowance; a caller that reaches it only through a child budget learns only
 // the child's name; anything else gets the generic quota message.
-func (h *QuotaHost) budgetAdmissionError(ctx context.Context, tenant quotaTenant, tenantID string, denied *quotaplex.AdmissionDenied, bd budgetDraws) error {
+func (h *QuotaHost) budgetAdmissionError(ctx context.Context, tenantID string, denied *quotaplex.AdmissionDenied, bd budgetDraws) error {
 	base := quotaAdmissionError(denied).(*execution.StatusError)
 	id := denied.Decision.BudgetID
 	if id == "" {
@@ -462,9 +462,24 @@ func (h *QuotaHost) budgetAdmissionError(ctx context.Context, tenant quotaTenant
 	name := fmt.Sprintf("%q (%s)", match.Budget.Name(), match.ID)
 	switch denied.Decision.Reason {
 	case quotaplex.ReasonBudgetExhausted:
-		base.Message = fmt.Sprintf("budget %s is exhausted", name)
-		if remaining, ok := h.budgetRemaining(ctx, tenant, tenantID, match.Budget, bd); ok {
-			base.Message += "; remaining " + remaining
+		base.Message = fmt.Sprintf("budget %s cannot cover this request", name)
+		if d, ok := bd.deniedDraw(denied.Decision); ok {
+			sf := denied.Decision.Shortfall
+			remaining := drawAmountText(d, sf.Available)
+			reservation := drawAmountText(d, sf.Reservation)
+			if d.WindowID != "" {
+				name += " (" + d.WindowID + ")"
+			}
+			if sf.Available > 0 {
+				base.Message = fmt.Sprintf("budget %s has %s remaining, below this call's maximum reservation of %s", name, remaining, reservation)
+			} else {
+				base.Message = fmt.Sprintf("budget %s is exhausted; remaining %s", name, remaining)
+			}
+			if base.Headers == nil {
+				base.Headers = map[string]string{}
+			}
+			base.Headers["X-Aiplex-Reservation"] = reservation
+			base.Headers["X-Aiplex-Remaining"] = remaining
 		}
 		if denied.Decision.RetryAfter > 0 {
 			rounded := denied.Decision.RetryAfter.Round(time.Second)
@@ -498,45 +513,25 @@ func (h *QuotaHost) budgetAdmissionError(ctx context.Context, tenant quotaTenant
 	return base
 }
 
-func (h *QuotaHost) budgetRemaining(ctx context.Context, tenant quotaTenant, tenantID string, b budgets.Budget, bd budgetDraws) (string, bool) {
-	now := h.now()
-	var bestAvail int64
-	var bestScale uint8
-	var bestWindowID string
-	found := false
-	for _, d := range bd.Draws {
-		if d.ID != b.ID {
-			continue
-		}
-		bal, err := tenant.engine.DrawBalance(ctx, tenantID, d, now)
-		if err != nil {
-			return "", false
-		}
-		if !found || bal.Available < bestAvail {
-			found = true
-			bestAvail = bal.Available
-			bestScale = d.Scale
-			bestWindowID = d.WindowID
+// deniedDraw uses the window selected by admission. Never reconstruct a
+// historic decision from a later balance, even on replay after a reset.
+func (bd budgetDraws) deniedDraw(dec quotaplex.Decision) (quotaplex.BudgetDraw, bool) {
+	if dec.Shortfall.Available < dec.Shortfall.Reservation {
+		for _, d := range bd.Draws {
+			if d.ID == dec.BudgetID && d.WindowID == dec.Shortfall.WindowID {
+				return d, true
+			}
 		}
 	}
-	if !found {
-		return "", false
-	}
-	txt := budgetAmountText(b, bestAvail, bestScale)
-	if bestWindowID != "" {
-		txt += " (" + bestWindowID + ")"
-	}
-	return txt, true
+	return quotaplex.BudgetDraw{}, false
 }
 
-func budgetAmountText(b budgets.Budget, v int64, scale uint8) string {
-	if v < 0 {
-		v = 0
+func drawAmountText(d quotaplex.BudgetDraw, amount int64) string {
+	unit := d.Unit
+	if unit == quotaplex.DrawCost {
+		unit = d.Currency
 	}
-	if b.EffectiveUnit() == budgets.UnitCost {
-		return budgets.FormatAmount(v, scale) + " " + b.EffectiveCurrency()
-	}
-	return budgets.FormatAmount(v, 0) + " " + b.EffectiveUnit()
+	return budgets.FormatAmount(max(amount, 0), d.Scale) + " " + unit
 }
 
 // errBudgetInvalid marks saved budgets that do not validate; the cache never

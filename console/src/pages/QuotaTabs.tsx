@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import QuotaPlex from './QuotaPlex'
-import Budgets from './Budgets'
+import Budgets, { NamedBudgetAdjustments } from './Budgets'
 import OrganizationQuotaPanel from '../components/OrganizationQuotaPanel'
 import { RequireRole } from '../components/Forbidden'
 import { Notice, Page, PageHeader, TabNav } from '../components/ui'
@@ -37,7 +37,14 @@ function QuotaTabs({ children }: { children: ReactNode }) {
 }
 
 export function QuotaOverview() { return <QuotaTabs><QuotaPlex /></QuotaTabs> }
-export function QuotaBudgets() { return <QuotaTabs><Budgets /></QuotaTabs> }
+export function QuotaBudgets() {
+  const access = useAccess()
+  if (access.isOperator) return <QuotaTabs><Budgets /></QuotaTabs>
+  return <Page>
+    <PageHeader title="Budget adjustments" module="quotaplex" description="Manage top-ups and limit overrides for your assigned budgets." />
+    <NamedBudgetAdjustments key={access.tenantId} ids={access.adjustmentBudgetIds} tenantId={access.tenantId} />
+  </Page>
+}
 export function QuotaOrganization() {
   const restricted = useOrganizationRestriction()
   return <RequireRole need="admin" what="Organization quota">

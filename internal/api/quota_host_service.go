@@ -483,7 +483,8 @@ func (h *QuotaHost) prepare(ctx context.Context, r *http.Request, in QuotaInvoca
 	if !ok {
 		return nil, quotaStatus(503, "QUOTA_COVERAGE_UNAVAILABLE", "operation has no protected quota binding")
 	}
-	if err := h.assertBindingActive(ctx, in.Context.TenantID, binding.ID); err != nil {
+	fallback, err := h.bindingFallback(ctx, in.Context.TenantID, binding.ID)
+	if err != nil {
 		return nil, quotaStatus(503, "QUOTA_CONFIGURATION_INACTIVE", "quota binding is inactive or quarantined")
 	}
 	if in.Reauthorize == nil || in.Context.ResourceID != in.ResourceID {
@@ -524,10 +525,8 @@ func (h *QuotaHost) prepare(ctx context.Context, r *http.Request, in QuotaInvoca
 		return nil, quotaStatus(503, "QUOTA_TARGET_UNAVAILABLE", "resolved quota target disagrees with binding")
 	}
 	target.Plane, target.ResourceID, target.Operation = in.Plane, in.ResourceID, in.OperationID
-	for _, pair := range [][2]string{{binding.BillingAccount, target.BillingAccount}, {binding.Region, target.Region}} {
-		if pair[0] != "" && pair[0] != pair[1] {
-			return nil, quotaStatus(503, "QUOTA_TARGET_UNAVAILABLE", "resolved provider authority disagrees with binding")
-		}
+	if !binding.matchesBillingTarget(target) {
+		return nil, quotaStatus(503, "QUOTA_TARGET_UNAVAILABLE", "resolved provider authority disagrees with binding")
 	}
 	target.PoolID, target.ModelVersion = binding.PoolID, binding.ModelVersion
 	accessPoint := accessPointCallFrom(r.Context())
@@ -584,7 +583,7 @@ func (h *QuotaHost) prepare(ctx context.Context, r *http.Request, in QuotaInvoca
 		}
 	}
 	target.ConfigurationDigest = baseDigest
-	nativeBounds, proof, err := h.nativeBounds(ctx, binding, target, in, now)
+	nativeBounds, proof, err := h.nativeBounds(ctx, binding, target, in, now, fallback)
 	if err != nil {
 		return nil, err
 	}
@@ -628,11 +627,25 @@ func (h *QuotaHost) prepare(ctx context.Context, r *http.Request, in QuotaInvoca
 	}
 	budgetSet.Draws = append(budgetSet.Draws, delegationDraws...)
 	demand := quotaplex.Demand{Version: quotaplex.Version, Context: request, Principal: principal, Actor: actor, LogicalOperationID: logical, AttemptID: attempt, ParentAttemptIDs: filteredParents, PayloadDigest: payloadDigest, Target: target, FundingAccountID: requestedFunding, Bounds: bounds, RequireModelVersion: quotaStrictProfile(binding.Profile), Budgets: budgetSet.Draws}
+	if proof != nil && proof.CombinedTokenBounds {
+		if binding.Provider != modelapi.ProviderBusinessAICode || (binding.Profile != quotaProfileGemini && binding.Profile != quotaProfileGeminiAgentic) {
+			return nil, quotaStatus(503, "QUOTA_BOUNDS_UNAVAILABLE", "combined token bounds require a Business AI Code text binding")
+		}
+		// Derive groups from the validated binding, never request data. Other
+		// meters (including optional cache writes) keep independent ceilings.
+		demand.TokenBoundGroups = map[string]string{
+			binding.Meters["uncached_input_tokens"]: "input",
+			binding.Meters["cached_tokens"]:         "input",
+			binding.Meters["output_tokens"]:         "output",
+			binding.Meters["thought_tokens"]:        "output",
+		}
+	}
 	if err := h.applyContractDiscount(ctx, in.Context.TenantID, target.Provider, target.ResourceID, in.Model, now, &demand); err != nil {
 		return nil, err
 	}
 	authorize := func(callCtx context.Context, pinned quotaplex.Demand) error {
-		if err := h.assertBindingActive(callCtx, request.TenantID, binding.ID); err != nil {
+		currentFallback, err := h.bindingFallback(callCtx, request.TenantID, binding.ID)
+		if err != nil || currentFallback != fallback {
 			return quotaStatus(503, "QUOTA_CONFIGURATION_INACTIVE", "quota host configuration changed")
 		}
 		if h.admission != nil {
@@ -670,7 +683,7 @@ func (h *QuotaHost) prepare(ctx context.Context, r *http.Request, in QuotaInvoca
 		if proof != nil {
 			baseTarget := target
 			baseTarget.ConfigurationDigest = baseDigest
-			freshBounds, freshProof, err := h.nativeBounds(callCtx, binding, baseTarget, in, h.clock().UTC())
+			freshBounds, freshProof, err := h.nativeBounds(callCtx, binding, baseTarget, in, h.clock().UTC(), fallback)
 			if err != nil {
 				return err
 			}
@@ -695,9 +708,9 @@ func (h *QuotaHost) prepare(ctx context.Context, r *http.Request, in QuotaInvoca
 		var denied *quotaplex.AdmissionDenied
 		if errors.As(err, &denied) {
 			if alertSink != nil && denied.Decision.Reason == quotaplex.ReasonBudgetExhausted && denied.Decision.BudgetID != "" {
-				emitExhaustedBudgetFromDecision(ctx, tenant.engine, request.TenantID, denied.Decision.BudgetID, budgetSet, h.now(), alertSink)
+				emitBudgetExhaustedAlert(alertSink, request.TenantID, denied.Decision, budgetSet)
 			}
-			return h.budgetAdmissionError(ctx, tenant, in.Context.TenantID, denied, budgetSet)
+			return h.budgetAdmissionError(ctx, in.Context.TenantID, denied, budgetSet)
 		}
 		return quotaAdmissionError(err)
 	}
@@ -752,35 +765,6 @@ func snapshotCrossedDraws(ctx context.Context, engine *quotaplex.Engine, tenantI
 		}
 	}
 	return out
-}
-
-func emitExhaustedBudgetFromDecision(ctx context.Context, engine *quotaplex.Engine, tenantID, budgetID string, bd budgetDraws, now time.Time, sink alerts.EventSink) {
-	if sink == nil || budgetID == "" {
-		return
-	}
-	var matched *budgets.Budget
-	for i := range bd.Matches {
-		if bd.Matches[i].ID == budgetID {
-			matched = &bd.Matches[i].Budget
-			break
-		}
-	}
-	currency := "units"
-	limitStr := "0"
-	if matched != nil {
-		currency = budgetAlertCurrency(*matched)
-		for _, d := range bd.Draws {
-			if d.ID != budgetID {
-				continue
-			}
-			bal, err := engine.DrawBalance(ctx, tenantID, d, now)
-			if err == nil {
-				limitStr = budgetAmount(*matched, bal.Limit, d.Scale)
-				break
-			}
-		}
-	}
-	emitBudgetExhaustedAlert(sink, tenantID, budgetID, currency, limitStr)
 }
 
 type budgetAlertLease struct {
@@ -1011,4 +995,9 @@ func (h *QuotaHost) allowsAnthropicCacheControl(tenant string, surface modelapi.
 		return valid && len(writes) > 0
 	}
 	return true
+}
+
+func (b QuotaBinding) matchesBillingTarget(target quotaplex.Target) bool {
+	return (b.BillingAccount == "" || b.BillingAccount == target.BillingAccount) &&
+		(b.Region == "" || b.Region == target.Region)
 }

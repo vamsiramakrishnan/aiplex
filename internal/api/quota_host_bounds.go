@@ -546,7 +546,11 @@ func quotaGeminiTextGenerationConfig(genRaw json.RawMessage) (int64, error) {
 	return output, nil
 }
 
-func (h *QuotaHost) nativeBounds(ctx context.Context, binding QuotaBinding, target quotaplex.Target, in QuotaInvocation, now time.Time) (map[string]int64, *QuotaBoundsProof, error) {
+func (h *QuotaHost) nativeBounds(ctx context.Context, binding QuotaBinding, target quotaplex.Target, in QuotaInvocation, now time.Time, fallback bool) (map[string]int64, *QuotaBoundsProof, error) {
+	baicText := binding.Provider == modelapi.ProviderBusinessAICode && (binding.Profile == quotaProfileGemini || binding.Profile == quotaProfileGeminiAgentic)
+	if fallback && !baicText {
+		return nil, nil, quotaStatus(503, "QUOTA_BOUNDS_UNAVAILABLE", "independent full provider limits are unavailable")
+	}
 	counts := map[string]int64{"requests": 1}
 	if in.Plane == "mcplex" {
 		counts["tool_calls"] = 1
@@ -578,18 +582,29 @@ func (h *QuotaHost) nativeBounds(ctx context.Context, binding QuotaBinding, targ
 		}
 		return counts, nil, nil
 	}
+	if err := validateTokenTransport(binding, in); err != nil {
+		return nil, nil, err
+	}
+	return h.tokenBounds(ctx, binding, target, in, now, counts, baicText, fallback)
+}
+
+func validateTokenTransport(binding QuotaBinding, in QuotaInvocation) error {
 	if (binding.OperationID == "compat.chat-completions" || binding.OperationID == "compat.completions") && !modelapi.TokenUsageSemantics(in.UsageSemantics) {
-		return nil, nil, quotaStatus(503, "QUOTA_PROFILE_UNSUPPORTED", "the compatible server has no declared OpenAI or DeepSeek usage semantics")
+		return quotaStatus(503, "QUOTA_PROFILE_UNSUPPORTED", "the compatible server has no declared OpenAI or DeepSeek usage semantics")
 	}
 	if len(in.Headers.Values("Last-Event-ID")) > 0 || (!quotaAgenticProfile(binding.Profile) && len(in.Headers.Values("Anthropic-Beta")) > 0) {
-		return nil, nil, quotaStatus(400, "QUOTA_PROTOCOL_UNSUPPORTED", "beta features and stream resumption require their own exposure profile")
+		return quotaStatus(400, "QUOTA_PROTOCOL_UNSUPPORTED", "beta features and stream resumption require their own exposure profile")
 	}
 	if quotaAgenticProfile(binding.Profile) && quotaDisallowedAnthropicBeta(in.Headers.Values("Anthropic-Beta")) {
-		return nil, nil, quotaStatus(400, "QUOTA_PROTOCOL_UNSUPPORTED", "server-side beta tools are outside the token-metered agentic profile")
+		return quotaStatus(400, "QUOTA_PROTOCOL_UNSUPPORTED", "server-side beta tools are outside the token-metered agentic profile")
 	}
+	return validateTokenQuery(binding, in)
+}
+
+func validateTokenQuery(binding QuotaBinding, in QuotaInvocation) error {
 	query, queryErr := url.ParseQuery(in.RawQuery)
 	if queryErr != nil {
-		return nil, nil, quotaStatus(400, "QUOTA_QUERY_UNSUPPORTED", "request query is outside the protected profile")
+		return quotaStatus(400, "QUOTA_QUERY_UNSUPPORTED", "request query is outside the protected profile")
 	}
 	for key, values := range query {
 		if key == "model" && binding.OperationID == "openai.v1.realtime" && len(values) == 1 && values[0] == binding.Model {
@@ -602,7 +617,7 @@ func (h *QuotaHost) nativeBounds(ctx context.Context, binding QuotaBinding, targ
 			continue // operator-pinned; caller values never cross upstream
 		}
 		if (binding.Profile != quotaProfileGemini && binding.Profile != quotaProfileGeminiAgentic) || key != "alt" || len(values) != 1 || (values[0] != "json" && values[0] != "sse") {
-			return nil, nil, quotaStatus(400, "QUOTA_QUERY_UNSUPPORTED", "partial responses and unknown query options are unsupported")
+			return quotaStatus(400, "QUOTA_QUERY_UNSUPPORTED", "partial responses and unknown query options are unsupported")
 		}
 	}
 	// streamGenerateContent is admitted with alt=sse (SSE frames) or without
@@ -614,8 +629,12 @@ func (h *QuotaHost) nativeBounds(ctx context.Context, binding QuotaBinding, targ
 		in.OperationID == modelapi.CloudCodePAGenerateOperation ||
 		in.OperationID == modelapi.CloudCodePACompleteCodeOperation ||
 		in.OperationID == modelapi.CloudCodePAGenerateCodeOperation) && query.Get("alt") == "sse" {
-		return nil, nil, quotaStatus(400, "QUOTA_QUERY_UNSUPPORTED", "request transport does not match protected native response semantics")
+		return quotaStatus(400, "QUOTA_QUERY_UNSUPPORTED", "request transport does not match protected native response semantics")
 	}
+	return nil
+}
+
+func (h *QuotaHost) tokenBounds(ctx context.Context, binding QuotaBinding, target quotaplex.Target, in QuotaInvocation, now time.Time, counts map[string]int64, baicText, fallback bool) (map[string]int64, *QuotaBoundsProof, error) {
 	var output int64
 	var err error
 	if binding.Profile == quotaProfileGemini {
@@ -637,14 +656,27 @@ func (h *QuotaHost) nativeBounds(ctx context.Context, binding QuotaBinding, targ
 	if err != nil || !quotaText(proof.EvidenceRef, true) || !proof.ExpiresAt.After(now) || proof.ModelVersion != binding.ModelVersion || proof.ConfigurationDigest != target.ConfigurationDigest {
 		return nil, nil, quotaStatus(503, "QUOTA_BOUNDS_UNAVAILABLE", "provider exposure authority is unavailable or stale")
 	}
+	if err := expandTokenProof(binding, &proof, output, baicText, fallback); err != nil {
+		return nil, nil, err
+	}
+	for native := range binding.Meters {
+		if native != "requests" {
+			counts[native] = proof.NativeBounds[native]
+		}
+	}
+	return counts, &proof, nil
+}
+
+// Expand a validated provider proof into the actual per-meter limits used for
+// admission. Never mutate the authority's map, even when switching to fallback.
+func expandTokenProof(binding QuotaBinding, proof *QuotaBoundsProof, output int64, baicText, fallback bool) error {
 	copyBounds := map[string]int64{}
 	for key, value := range proof.NativeBounds {
 		if !quotaText(key, true) || value < 0 {
-			return nil, nil, quotaStatus(503, "QUOTA_BOUNDS_UNAVAILABLE", "provider exposure proof is invalid")
+			return quotaStatus(503, "QUOTA_BOUNDS_UNAVAILABLE", "provider exposure proof is invalid")
 		}
 		copyBounds[key] = value
 	}
-	proof.NativeBounds = copyBounds
 	// The proof attests one provider-enforced input ceiling (keyed by the
 	// first input subset) and the requested output cap. Every disjoint input
 	// subset (uncached, cache read, each mapped cache-write meter) reserves
@@ -655,22 +687,32 @@ func (h *QuotaHost) nativeBounds(ctx context.Context, binding QuotaBinding, targ
 		ceiling = copyBounds["input_tokens"]
 	}
 	if ceiling <= 0 || copyBounds["output_tokens"] != output || ((binding.Profile == quotaProfileGemini || binding.Profile == quotaProfileGeminiAgentic || binding.Profile == quotaProfileInteraction) && copyBounds["thought_tokens"] != output) {
-		return nil, nil, quotaStatus(503, "QUOTA_BOUNDS_UNAVAILABLE", "provider exposure proof omits a conservative token bound")
+		return quotaStatus(503, "QUOTA_BOUNDS_UNAVAILABLE", "provider exposure proof omits a conservative token bound")
 	}
 	for _, native := range inputs {
 		if value, present := copyBounds[native]; present && value != ceiling {
-			return nil, nil, quotaStatus(503, "QUOTA_BOUNDS_UNAVAILABLE", "provider exposure proof omits a conservative token bound")
+			return quotaStatus(503, "QUOTA_BOUNDS_UNAVAILABLE", "provider exposure proof omits a conservative token bound")
 		}
 		copyBounds[native] = ceiling
+	}
+	if fallback || proof.FallbackInput != 0 || proof.FallbackOutput != 0 {
+		if !baicText || proof.FallbackInput < ceiling || proof.FallbackOutput < output {
+			return quotaStatus(503, "QUOTA_BOUNDS_UNAVAILABLE", "independent full provider limits are unavailable")
+		}
+		if fallback {
+			// The provider has already exceeded a request-specific limit. Do
+			// not depend on that cap, or on the primary proof's pricing groups.
+			for _, native := range inputs {
+				copyBounds[native] = proof.FallbackInput
+			}
+			output = proof.FallbackOutput
+			proof.FallbackInput, proof.FallbackOutput = 0, 0
+			proof.CombinedTokenBounds = false
+		}
 	}
 	for _, native := range quotaProfileOutputCounters(binding.Profile) {
 		copyBounds[native] = output
 	}
 	proof.NativeBounds = copyBounds
-	for native := range binding.Meters {
-		if native != "requests" {
-			counts[native] = copyBounds[native]
-		}
-	}
-	return counts, &proof, nil
+	return nil
 }

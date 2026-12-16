@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -21,13 +22,14 @@ type errorFixture struct {
 		Body    json.RawMessage   `json:"body"`
 		Text    *string           `json:"text"`
 		Expect  struct {
-			Code              string   `json:"code"`
-			RevisionConflict  bool     `json:"revision_conflict"`
-			RevisionRequired  bool     `json:"revision_required"`
-			RetryAfterSeconds *float64 `json:"retry_after_seconds"`
-			RequestID         *string  `json:"request_id"`
-			AttemptID         string   `json:"attempt_id"`
-			ETag              string   `json:"etag"`
+			Code              string         `json:"code"`
+			Details           map[string]any `json:"details"`
+			RevisionConflict  bool           `json:"revision_conflict"`
+			RevisionRequired  bool           `json:"revision_required"`
+			RetryAfterSeconds *float64       `json:"retry_after_seconds"`
+			RequestID         *string        `json:"request_id"`
+			AttemptID         string         `json:"attempt_id"`
+			ETag              string         `json:"etag"`
 		} `json:"expect"`
 	} `json:"cases"`
 }
@@ -67,6 +69,15 @@ func TestSharedErrorFixtureClassifiesRefusals(t *testing.T) {
 			}
 			if apiErr.StatusCode != tc.Status || apiErr.Code != tc.Expect.Code {
 				t.Fatalf("status %d code %q, want %d %q", apiErr.StatusCode, apiErr.Code, tc.Status, tc.Expect.Code)
+			}
+			if IsBudgetExhausted(err) != (tc.Expect.Code == "QUOTA_BUDGET_EXHAUSTED") {
+				t.Errorf("unexpected budget classification: %v", err)
+			}
+			if tc.Expect.Details["automatic_retry"] == false && (apiErr.AutomaticRetry == nil || *apiErr.AutomaticRetry) {
+				t.Error("budget refusal is missing explicit no-retry guidance")
+			}
+			if tc.Expect.Details != nil && !reflect.DeepEqual(apiErr.Details, tc.Expect.Details) {
+				t.Errorf("details = %#v, want %#v", apiErr.Details, tc.Expect.Details)
 			}
 			if got := IsRevisionConflict(err); got != tc.Expect.RevisionConflict {
 				t.Errorf("IsRevisionConflict = %v", got)

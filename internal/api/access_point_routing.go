@@ -24,14 +24,12 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
-	"github.com/rs/zerolog/log"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/pkg/contracts"
 	"github.com/vamsiramakrishnan/aiplex/pkg/errorcode"
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 	"github.com/vamsiramakrishnan/aiplex/pkg/hooks"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
-	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi/bridge"
 	"github.com/vamsiramakrishnan/aiplex/pkg/routing"
 	"github.com/vamsiramakrishnan/aiplex/pkg/telemetry"
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
@@ -208,8 +206,28 @@ func (a *routeAttempt) instrument(r *http.Request, opts *modelapi.Options, usage
 			observe(ctx, outcome)
 		}
 	}
+	observeReadError := opts.ObserveStreamReadError
+	opts.ObserveStreamReadError = func() {
+		a.noteDeliveryFailure(r.Context().Err() != nil)
+		if observeReadError != nil {
+			observeReadError()
+		}
+	}
 	if a.route.entry.Cache != nil {
 		opts.Cache = &routeCache{attempt: a, usage: usage}
+	}
+}
+
+// A committed response stays final. Refine its health signal for future
+// requests only, preserving the first observed cause of interruption.
+func (a *routeAttempt) noteDeliveryFailure(clientGone bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.dispatched && a.outcome == routing.OutcomeOK {
+		a.outcome = routing.OutcomeStreamAborted
+		if clientGone {
+			a.outcome = routing.OutcomeClientDisconnected
+		}
 	}
 }
 
@@ -240,8 +258,12 @@ func (a *routeAttempt) classify(status int) {
 	case a.bodyMismatch:
 		a.outcome = routing.OutcomeBodyMismatch
 	case a.dispatched && a.dispatch.Err != nil:
+		// Test the incoming context, not the gateway's own timeout.
+		// A caller cancellation says nothing about backend health.
 		a.outcome = routing.OutcomeTransportError
-		if a.dispatch.NotSent {
+		if a.req != nil && a.req.Context().Err() != nil {
+			a.outcome = routing.OutcomeClientDisconnected
+		} else if a.dispatch.NotSent {
 			a.outcome = routing.OutcomeConnectError
 		}
 	case a.dispatched:
@@ -363,7 +385,14 @@ func (w *routeWriter) Write(p []byte) (int, error) {
 		w.WriteHeader(http.StatusOK)
 	}
 	if w.committed {
-		return w.w.Write(p)
+		n, err := w.w.Write(p)
+		if err == nil && n != len(p) {
+			err = io.ErrShortWrite
+		}
+		if err != nil {
+			w.attempt.noteDeliveryFailure(true)
+		}
+		return n, err
 	}
 	if w.buf.Len()+len(p) > routeHeldBodyLimit {
 		w.overflow = true
@@ -372,13 +401,18 @@ func (w *routeWriter) Write(p []byte) (int, error) {
 	return w.buf.Write(p)
 }
 
-func (w *routeWriter) Flush() {
+func (w *routeWriter) Flush() { _ = w.FlushError() }
+
+func (w *routeWriter) FlushError() error {
+	// Held errors have not committed. Never flush those to the caller.
 	if !w.committed {
-		return
+		return nil
 	}
-	if f, ok := w.w.(http.Flusher); ok {
-		f.Flush()
+	err := http.NewResponseController(w.w).Flush()
+	if err != nil && !errors.Is(err, http.ErrNotSupported) {
+		w.attempt.noteDeliveryFailure(true)
 	}
+	return err
 }
 
 // upgrade commits the attempt for a WebSocket upgrade: a session is
@@ -418,34 +452,17 @@ func (w *routeWriter) replay() {
 	}
 	body := w.buf.Bytes()
 	if w.overflow {
-		retryAfter := w.header.Get("Retry-After")
-		shouldRetry := w.header.Get("X-Should-Retry")
-		attemptID := w.header.Get("X-Aiplex-Attempt-ID")
-		topUpURL := w.header.Get("X-Aiplex-Top-Up-URL")
-		linkHdr := w.header.Get("Link")
-		// The held error body did not fit: answer with a protocol-native
-		// error instead of a truncated provider body.
-		for k := range w.header {
-			delete(w.header, k)
+		// Replace the oversized payload and its representation headers.
+		// Retain both provider delay formats and local recovery metadata.
+		source := w.header
+		w.header = make(http.Header)
+		for _, name := range []string{"Retry-After", "Retry-After-Ms", "X-Should-Retry", "X-Aiplex-Attempt-ID", "X-Aiplex-Top-Up-URL", "Link"} {
+			if value := source.Get(name); value != "" {
+				w.header.Set(name, value)
+			}
 		}
 		w.header.Set("Content-Type", "text/plain; charset=utf-8")
-		// AIPlex writes this body, so it is AIPlex's refusal.
 		errorcode.Set(w.header, "UPSTREAM_RESPONSE_TOO_LARGE")
-		if retryAfter != "" {
-			w.header.Set("Retry-After", retryAfter)
-		}
-		if shouldRetry != "" {
-			w.header.Set("X-Should-Retry", shouldRetry)
-		}
-		if attemptID != "" {
-			w.header.Set("X-Aiplex-Attempt-ID", attemptID)
-		}
-		if topUpURL != "" {
-			w.header.Set("X-Aiplex-Top-Up-URL", topUpURL)
-		}
-		if linkHdr != "" {
-			w.header.Set("Link", linkHdr)
-		}
 		body = []byte("upstream error response exceeds the retained bound")
 	}
 	w.commit()
@@ -822,18 +839,7 @@ func (h *ConnectedHandler) runRouteAttempt(
 	// protocol, exactly as for a single-backend model.
 	native := &nativeErrorWriter{ResponseWriter: w, protocol: x.in.protocol, call: call}
 	rw := &routeWriter{w: native, attempt: attempt, header: http.Header{}}
-	var outW http.ResponseWriter = rw
-	var brw *bridge.ResponseWriter
-	if b, ok := newBridgeResponseWriterForBridge(rw, attemptIn.bridge, attemptIn); ok {
-		outW = b
-		brw = b
-	}
-	h.ClientGateway(outW, inner)
-	if brw != nil {
-		if finishErr := brw.Finish(); finishErr != nil {
-			log.Warn().Err(finishErr).Str("request_id", GetRequestID(r.Context())).Msg("bridge response finish failed")
-		}
-	}
+	h.ClientGateway(rw, inner)
 	if !rw.decided {
 		// The handler returned without a status: an empty 200.
 		rw.WriteHeader(http.StatusOK)
@@ -845,6 +851,10 @@ func (h *ConnectedHandler) runRouteAttempt(
 }
 
 func (x *routeExchange) recordAttemptOutcome(r *http.Request, call *accessPointCall, breakers *routing.Breakers, key string, attempt *routeAttempt, lastDispatch *string) (string, *time.Duration) {
+	// Cancellation between frames can stop the reader before its next Read.
+	if r.Context().Err() != nil {
+		attempt.noteDeliveryFailure(true)
+	}
 	attempt.mu.Lock()
 	outcome, upstream, hint, dispatched := attempt.outcome, attempt.upstream, attempt.retryAfter, attempt.dispatched
 	attempt.mu.Unlock()

@@ -137,6 +137,33 @@ def check_v1_contracts() -> None:
     reject(descriptor_checker, {**descriptor, "config_schema": []})
 
 
+def check_native_refusal(case: dict) -> None:
+    # These examples also go through the real protocol producers in Go.
+    body, headers, expect = case["body"], case["headers"], case["expect"]
+    if case["status"] != 429 or not isinstance(body, dict) or not isinstance(headers, dict):
+        raise AssertionError("expected a native refusal with response headers")
+    error = body.get("error", body)
+    if not isinstance(error, dict) or not isinstance(error.get("message"), str) or not error["message"]:
+        raise AssertionError("native refusal must explain the decision")
+    code = error.get("code")
+    if code not in (429, "quota_budget_exhausted", "insufficient_quota"):
+        raise AssertionError("invalid native quota code")
+    if expect["code"] == "QUOTA_BUDGET_EXHAUSTED":
+        details = expect["details"]
+        required = {
+            "X-Aiplex-Error-Code": expect["code"],
+            "X-Should-Retry": "false",
+            "X-Aiplex-Reservation": details["reservation"],
+            "X-Aiplex-Remaining": details["remaining"],
+            "X-Aiplex-Budget-ID": details["budget_id"],
+            "X-Aiplex-Top-Up-URL": details["self_service_topup_url"],
+        }
+        if details["automatic_retry"] is not False or not required.items() <= headers.items():
+            raise AssertionError("native recovery guidance differs from SDK expectations")
+    elif code != expect["code"] or any(k.lower().startswith("x-aiplex-") for k in headers):
+        raise AssertionError("provider refusal was relabeled as local")
+
+
 def check_control_plane_contracts() -> tuple[int, int]:
     cp_root = ROOT / "control-plane"
     openapi = load_json_strict(cp_root / "openapi.json")
@@ -223,7 +250,9 @@ def check_control_plane_contracts() -> tuple[int, int]:
         raise AssertionError("testdata/errors.json must contain a non-empty cases list")
     for case in errors_doc["cases"]:
         body = case.get("body") if isinstance(case, dict) else None
-        if isinstance(body, dict) and "jsonrpc" not in body:
+        if isinstance(case, dict) and case.get("native") is True:
+            check_native_refusal(case)
+        elif isinstance(body, dict) and "jsonrpc" not in body:
             error_checker.validate(body)
     reject(error_checker, {"message": "missing code"})
     reject(error_checker, {"code": "ERR", "message": "extra", "unexpected_field": True})

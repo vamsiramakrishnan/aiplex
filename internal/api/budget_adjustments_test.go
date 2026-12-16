@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
+	"github.com/vamsiramakrishnan/aiplex/internal/registry/sqlstore"
 	"github.com/vamsiramakrishnan/aiplex/pkg/budgets"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 )
@@ -387,5 +389,159 @@ func TestOverrideGroupAdjustmentsAndTopUps(t *testing.T) {
 	b.api.ServeHTTP(wDel, reqDel)
 	if wDel.Code != http.StatusNoContent {
 		t.Fatalf("override group DELETE = %d %s, want 204", wDel.Code, wDel.Body.String())
+	}
+}
+
+func TestTopUpRetryAcrossConcurrentRequestsAndExpiration(t *testing.T) {
+	b, _ := budgetAdjustmentFixture(t)
+	createBulkTestSeatBudget(t, b, "class", "pool")
+	now := apQuotaNow
+	b.h.clock = func() time.Time { return now }
+	const path = "/api/v1/budgets/class/top-ups"
+	const grant = `{"entry_id":"grant-1","scope_key":"alice","amount":"6.00","expires_in_seconds":3600,"reason":"approved"}`
+
+	// Simultaneous deliveries share a single revision, including the first
+	// insertion of an adjustment for a new principal.
+	const deliveries = 16
+	responses := make(chan *httptest.ResponseRecorder, deliveries)
+	start := make(chan struct{})
+	for range deliveries {
+		go func() {
+			<-start
+			responses <- b.call(http.MethodPost, path, grant)
+		}()
+	}
+	close(start)
+	unchanged := 0
+	for range deliveries {
+		w := <-responses
+		if w.Code != http.StatusOK || w.Header().Get("ETag") != `"1"` {
+			t.Fatalf("concurrent delivery failed: %d %s", w.Code, w.Body.String())
+		}
+		if w.Header().Get("X-Aiplex-Top-Up-Status") == "unchanged" {
+			unchanged++
+		}
+	}
+	if unchanged != deliveries-1 {
+		t.Fatalf("unchanged = %d, want %d", unchanged, deliveries-1)
+	}
+
+	now = now.Add(2 * time.Hour)
+	replay := strings.Replace(grant, `"alice"`, `"principal:alice"`, 1)
+	w := b.call(http.MethodPost, path, replay)
+	var record resources.Record
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &record) != nil || record.Revision != 1 {
+		t.Fatalf("retry after expiration: %d %s", w.Code, w.Body.String())
+	}
+	adj, err := budgets.DecodeAdjustment(record.ID, record.Spec)
+	if err != nil || len(adj.Entries) != 1 || !adj.Entries[0].CreatedAt.Equal(apQuotaNow) ||
+		!adj.Entries[0].ExpiresAt.Equal(apQuotaNow.Add(time.Hour)) {
+		t.Fatalf("retry changed original grant: %+v err=%v", adj, err)
+	}
+	for old, newValue := range map[string]string{
+		"3600": "7200", "6.00": "12.00", "approved": "changed",
+		`"reason"`: `"model":"only-one","reason"`,
+	} {
+		w := b.call(http.MethodPost, path, strings.Replace(grant, old, newValue, 1))
+		if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "TOP_UP_CONFLICT") {
+			t.Fatalf("changed %q: %d %s", old, w.Code, w.Body.String())
+		}
+	}
+	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(grant))
+	req.Header.Set("If-Match", "0")
+	w = httptest.NewRecorder()
+	b.api.ServeHTTP(w, req)
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "REVISION_CONFLICT") {
+		t.Fatalf("replay ignored explicit revision: %d %s", w.Code, w.Body.String())
+	}
+	for _, other := range []struct{ path, body string }{
+		{path, strings.Replace(grant, "alice", "bob", 1)},
+		{"/api/v1/budgets/override-groups/pool/top-ups", grant},
+	} {
+		w := b.call(http.MethodPost, other.path, other.body)
+		if w.Code != http.StatusOK || w.Header().Get("X-Aiplex-Top-Up-Status") != "" {
+			t.Fatalf("independent scope/target: %d %s", w.Code, w.Body.String())
+		}
+	}
+}
+
+func TestKeyedTopUpCannotRestoreRemovedGrantAcrossSQLiteRestart(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "grants.db")
+	open := func() (*budgetAPIFixture, *sqlstore.Store) {
+		s, err := sqlstore.Open(t.Context(), sqlstore.DialectSQLite, db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = s.Close() })
+		b, cache := budgetAdjustmentFixture(t)
+		b.h.Store = s.ModuleResources()
+		cache.Store = b.h.Store
+		b.h.clock = func() time.Time { return apQuotaNow }
+		return b, s
+	}
+	b, conn := open()
+	createBulkTestSeatBudget(t, b, "class", "")
+	const path = "/api/v1/budgets/class"
+	grant := fmt.Sprintf(`{"entry_id":"portal-42","scope_key":"alice","amount":"6","expires_at":%q}`, apQuotaNow.Add(time.Hour).Format(time.RFC3339))
+	post := func(body string) *httptest.ResponseRecorder { return b.call(http.MethodPost, path+"/top-ups", body) }
+	first := post(grant)
+	if first.Code != http.StatusOK || first.Header().Get("ETag") != `"1"` {
+		t.Fatalf("first grant: %d %s", first.Code, first.Body.String())
+	}
+	if w := post(grant); w.Code != http.StatusOK || w.Body.String() != first.Body.String() {
+		t.Fatalf("absolute replay: %d %s", w.Code, w.Body.String())
+	}
+	if w := b.call(http.MethodGet, path+"/adjustments", ""); w.Code != http.StatusOK || strings.Contains(w.Body.String(), "grant:") {
+		t.Fatalf("list exposed grant marker: %d %s", w.Code, w.Body.String())
+	}
+	replace := httptest.NewRequest(http.MethodPut, path+"/adjustments", strings.NewReader(`{"scope_key":"alice","entries":[]}`))
+	replace.Header.Set("If-Match", "1")
+	w := httptest.NewRecorder()
+	b.api.ServeHTTP(w, replace)
+	if w.Code != http.StatusOK || w.Header().Get("ETag") != `"2"` {
+		t.Fatalf("replace: %d %s", w.Code, w.Body.String())
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	b, _ = open()
+	checkRemoved := func() {
+		t.Helper()
+		if w := post(grant); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "TOP_UP_RETIRED") {
+			t.Fatalf("late retry: %d %s", w.Code, w.Body.String())
+		}
+	}
+	checkRemoved()
+	id := budgets.AdjustmentResourceID(budgets.AdjustmentTargetBudget, "class", "principal:alice")
+	// The rejected batch must roll back its adjustment write, even when
+	// the adjustment sorts before the marker in the SQL transaction.
+	if err := b.h.Store.Delete(t.Context(), "tenant", budgets.KindAdjustment, id, 2); err != nil {
+		t.Fatal(err)
+	}
+	checkRemoved()
+	if w := b.call(http.MethodGet, path+"/adjustments", ""); w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != "[]" {
+		t.Fatalf("late retry re-created adjustment: %d %s", w.Code, w.Body.String())
+	}
+	if w := post(strings.Replace(grant, "portal-42", "portal-43", 1)); w.Code != http.StatusOK || w.Header().Get("ETag") != `"3"` {
+		t.Fatalf("new grant: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestKeyedTopUpRejectsUnknownWindowBeforeConsumingGrantID(t *testing.T) {
+	b, _ := budgetAdjustmentFixture(t)
+	createBulkTestSeatBudget(t, b, "class", "pool")
+	for _, path := range []string{"/api/v1/budgets/class", "/api/v1/budgets/override-groups/pool"} {
+		const invalid = `{"scope_key":"alice","entry_id":"portal-9","window_id":"missing","amount":"6","expires_in_seconds":600}`
+		if w := b.call(http.MethodPost, path+"/top-ups", invalid); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "window_id") {
+			t.Fatalf("unknown window on grant: %d %s", w.Code, w.Body.String())
+		}
+		const badOverride = `{"scope_key":"alice","entries":[{"id":"override","mode":"override_limit","unit":"cost","currency":"USD","amount":"12","window_id":"missing"}]}`
+		if w := b.call(http.MethodPut, path+"/adjustments", badOverride); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "window_id") {
+			t.Fatalf("unknown window on replacement: %d %s", w.Code, w.Body.String())
+		}
+		valid := strings.Replace(invalid, `"window_id":"missing",`, "", 1)
+		if w := b.call(http.MethodPost, path+"/top-ups", valid); w.Code != http.StatusOK || w.Header().Get("ETag") != `"1"` {
+			t.Fatalf("valid retry after window correction: %d %s", w.Code, w.Body.String())
+		}
 	}
 }

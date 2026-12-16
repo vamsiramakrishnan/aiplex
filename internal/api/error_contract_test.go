@@ -10,9 +10,11 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/vamsiramakrishnan/aiplex/internal/deploy"
@@ -22,6 +24,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/contracts"
 	"github.com/vamsiramakrishnan/aiplex/pkg/errorcode"
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
+	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/tenants"
 	"github.com/vamsiramakrishnan/aiplex/pkg/toolexec"
@@ -31,6 +34,7 @@ type errorContractFixture struct {
 	Cases []struct {
 		Name    string            `json:"name"`
 		Source  string            `json:"source"`
+		Native  bool              `json:"native"`
 		Status  int               `json:"status"`
 		Headers map[string]string `json:"headers"`
 		Body    json.RawMessage   `json:"body"`
@@ -61,7 +65,46 @@ func TestErrorContractMatchesControlPlaneFixture(t *testing.T) {
 		t.Fatal("fixture has no cases")
 	}
 
+	// Fix only the decision inputs. The quota host derives the amounts,
+	// recovery URL and message, then the access point renders each wire.
+	budgetRefusal := func(protocol string) func(*testing.T) *httptest.ResponseRecorder {
+		return func(t *testing.T) *httptest.ResponseRecorder {
+			host := &QuotaHost{}
+			host.SetSelfServiceTopUpURL(nil, "https://example.org/topup")
+			budget := budgets.Budget{ID: "demo", DisplayName: "Demo"}
+			denied := &quotaplex.AdmissionDenied{Decision: quotaplex.Decision{
+				Reason: quotaplex.ReasonBudgetExhausted, BudgetID: budget.ID, RetryAfter: 45 * time.Second,
+				Shortfall: quotaplex.BudgetShortfall{Available: 2, Reservation: 5},
+			}}
+			err := host.budgetAdmissionError(t.Context(), "tenant", denied, budgetDraws{
+				Matches: []budgets.Match{{ID: budget.ID, Budget: budget, Direct: true}},
+				Draws:   []quotaplex.BudgetDraw{{ID: budget.ID, Unit: quotaplex.DrawTokens}},
+			})
+			status := quotaHostTestStatus(t, err, http.StatusTooManyRequests)
+			rec := httptest.NewRecorder()
+			for key, value := range status.Headers {
+				rec.Header().Set(key, value)
+			}
+			rec.Header().Set("Retry-After", strconv.Itoa(int(status.RetryAfter/time.Second)))
+			refuseNative(rec, protocol, status.Status, status.Code, status.Message)
+			return rec
+		}
+	}
+
 	producers := map[string]func(t *testing.T) *httptest.ResponseRecorder{
+		"OpenAI quota refusal":    budgetRefusal(WireOpenAIChat),
+		"Anthropic quota refusal": budgetRefusal(WireAnthropic),
+		"Bedrock quota refusal":   budgetRefusal(WireBedrockConverse),
+		"Google quota refusal":    budgetRefusal(WireGenAI),
+		"upstream OpenAI quota refusal": func(t *testing.T) *httptest.ResponseRecorder {
+			rec := httptest.NewRecorder()
+			wire := &nativeErrorWriter{ResponseWriter: rec, protocol: WireOpenAIChat}
+			wire.Header().Set("Content-Type", "application/json")
+			wire.WriteHeader(http.StatusTooManyRequests)
+			_, _ = io.WriteString(wire, `{"error":{"code":"insufficient_quota","type":"insufficient_quota","param":null,"message":"provider quota exceeded"}}`)
+			wire.finish()
+			return rec
+		},
 		"stale revision on a budget": func(t *testing.T) *httptest.ResponseRecorder {
 			b := budgetAPINew(t, true)
 			spec := `{"id":"team","display_name":"Team","limit":{"amount":"100","unit":"requests"},"window":{"kind":"calendar","unit":"month","time_zone":"UTC"}}`
@@ -291,6 +334,29 @@ func TestErrorContractMatchesControlPlaneFixture(t *testing.T) {
 			rec := produce(t)
 			if rec.Code != tc.Status {
 				t.Fatalf("status = %d, want %d; body=%s", rec.Code, tc.Status, rec.Body.String())
+			}
+			if tc.Native {
+				// Native errors can nest the provider code, use a numeric
+				// status or put the reason in google.rpc.ErrorInfo. Pin the
+				// entire envelope and headers including absent local markers.
+				var got, want map[string]any
+				if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+					t.Fatal(err)
+				}
+				if err := json.Unmarshal(tc.Body, &want); err != nil {
+					t.Fatal(err)
+				}
+				if !reflect.DeepEqual(got, want) {
+					t.Errorf("native body = %s, want %s", rec.Body.Bytes(), tc.Body)
+				}
+				headers := make(http.Header)
+				for key, value := range tc.Headers {
+					headers.Set(key, value)
+				}
+				if !reflect.DeepEqual(rec.Result().Header, headers) {
+					t.Errorf("native headers = %v, want %v", rec.Result().Header, headers)
+				}
+				return
 			}
 			if tc.Text != nil {
 				assertTextContractCase(t, rec, tc.Expect.Code, tc.Expect.AttemptID, tc.Headers[AccessPointRequestIDHeader] != "", tc.Headers[errorcode.Header])

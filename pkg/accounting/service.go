@@ -46,7 +46,10 @@ type UsagePolicy struct {
 	UnpricedOnRejection                                bool
 	ValidateTerminal                                   func(map[string]int64) error
 	ExceedsNativeBounds                                func(map[string]int64) bool
-	NormalizeTerminal                                  func(map[string]int64) map[string]int64
+	// WithinFallback checks an independent full provider limit. Without
+	// this proof an overrun always disables the binding generation.
+	WithinFallback    func(map[string]int64) bool
+	NormalizeTerminal func(map[string]int64) map[string]int64
 }
 
 type Config struct {
@@ -115,6 +118,7 @@ func cloneDemand(d quotaplex.Demand) quotaplex.Demand {
 		d.Actor = &actor
 	}
 	d.Bounds = maps.Clone(d.Bounds)
+	d.TokenBoundGroups = maps.Clone(d.TokenBoundGroups)
 	d.ParentAttemptIDs = slices.Clone(d.ParentAttemptIDs)
 	d.Budgets = slices.Clone(d.Budgets)
 	for i := range d.Budgets {
@@ -133,7 +137,13 @@ func AdmissionError(err error) error {
 	var denied *quotaplex.AdmissionDenied
 	if errors.As(err, &denied) {
 		if info, ok := denied.ReasonInfo(); ok {
-			return &execution.StatusError{Status: info.HTTPStatus, Code: info.WireCode, Message: "quota admission denied", RetryAfter: denied.Decision.RetryAfter}
+			status := &execution.StatusError{Status: info.HTTPStatus, Code: info.WireCode, Message: "quota admission denied", RetryAfter: denied.Decision.RetryAfter}
+			if info.Reason == quotaplex.ReasonBudgetExhausted {
+				// A window boundary is informative. It cannot guarantee that the
+				// same request will fit or that funds will still be available.
+				status.Headers = map[string]string{"X-Should-Retry": "false"}
+			}
+			return status
 		}
 		return &execution.StatusError{Status: 429, Code: "QUOTA_" + strings.ToUpper(denied.Decision.Reason), Message: "quota admission denied", RetryAfter: denied.Decision.RetryAfter}
 	}

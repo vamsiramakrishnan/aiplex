@@ -12,6 +12,10 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 )
 
+// RequireFallback disables the primary proof. New calls must reserve the
+// independently attested full limit. Any stronger quarantine takes precedence.
+const RequireFallback = "primary_bound_exceeded"
+
 type Lease struct {
 	mu                  sync.Mutex
 	engine              *quotaplex.Engine
@@ -36,7 +40,7 @@ type Lease struct {
 	evidence          *quotaplex.TerminalEvidence
 	acknowledged      bool
 	completed         bool
-	exposureViolation bool
+	exposureViolation string
 }
 
 func (l *Lease) AttemptID() string       { return l.demand.AttemptID }
@@ -91,10 +95,15 @@ func (l *Lease) resourceLocked(ctx context.Context, id string) error {
 	if l.claim == nil {
 		return quotaplex.ErrDispatchNotClaimed
 	}
-	if l.evidence != nil && l.resource != id {
+	// Only a durable acknowledgement sets resource. Streams can repeat
+	// the same identifier on every frame, including terminal replays.
+	if l.resource == id {
+		return nil
+	}
+	if l.evidence != nil {
 		return statusError(502, "QUOTA_RESOURCE_CHANGED", "resource cannot change after terminal evidence")
 	}
-	if l.resource != "" && l.resource != id {
+	if l.resource != "" {
 		return statusError(502, "QUOTA_RESOURCE_CHANGED", "upstream resource identifier changed")
 	}
 	if err := l.engine.RecordProviderResource(ctx, *l.claim, id); err != nil {
@@ -165,9 +174,8 @@ func (l *Lease) Observe(ctx context.Context, observation execution.Observation) 
 			}
 			return statusError(502, "QUOTA_USAGE_INVALID", "upstream cumulative usage is invalid")
 		}
-		if !observation.Terminal && l.exceedsExposure(l.counters.Snapshot()) {
-			l.exposureViolation = true
-			if err := l.quarantine(bounded, l.modelVersion, "exposure_bound_exceeded"); err != nil {
+		if !observation.Terminal && l.recordOverrun(l.counters.Snapshot()) {
+			if err := l.quarantine(bounded, l.modelVersion, l.exposureViolation); err != nil {
 				return statusError(503, "QUOTA_QUARANTINE_UNACKNOWLEDGED", "provider-exposure quarantine could not be persisted")
 			}
 			// Stop reuse of the disproven exposure profile immediately while
@@ -201,6 +209,20 @@ func (l *Lease) exceedsExposure(native map[string]int64) bool {
 	return l.policy.ExceedsNativeBounds != nil && l.policy.ExceedsNativeBounds(native)
 }
 
+// A partial report can already disprove the primary limit. Later usage
+// may also disprove the fallback, but can never rehabilitate either proof.
+func (l *Lease) recordOverrun(native map[string]int64) bool {
+	if !l.exceedsExposure(native) {
+		return false
+	}
+	if l.policy.WithinFallback == nil || !l.policy.WithinFallback(native) {
+		l.exposureViolation = "exposure_bound_exceeded"
+	} else if l.exposureViolation == "" {
+		l.exposureViolation = RequireFallback
+	}
+	return true
+}
+
 func (l *Lease) observedModelVersion() string {
 	if l.modelVersion != "" {
 		return l.modelVersion
@@ -232,9 +254,7 @@ func (l *Lease) terminalLocked(ctx context.Context, native map[string]int64) err
 		}
 		usage[meter] = value
 	}
-	if l.exceedsExposure(native) {
-		l.exposureViolation = true
-	}
+	l.recordOverrun(native)
 	producer := "native-model"
 	if l.policy.Plane == "mcplex" {
 		producer = "native-tool"
@@ -254,6 +274,9 @@ func (l *Lease) terminalLocked(ctx context.Context, native map[string]int64) err
 		if oldDigest != newDigest {
 			return statusError(502, "QUOTA_TERMINAL_CHANGED", "terminal evidence changed on replay")
 		}
+		if l.completed {
+			return nil
+		}
 	} else {
 		l.evidence = &evidence
 	}
@@ -266,12 +289,12 @@ func (l *Lease) flushTerminalLocked(ctx context.Context) error {
 	}
 	observedVer := l.observedModelVersion()
 	mismatch := (l.policy.Strict && observedVer == "") || (observedVer != "" && l.policy.ModelVersion != "" && observedVer != l.policy.ModelVersion)
-	if mismatch || l.exposureViolation {
+	if mismatch || l.exposureViolation != "" {
 		observed := observedVer
 		if observed == "" {
 			observed = "<missing>"
 		}
-		reason := "exposure_bound_exceeded"
+		reason := l.exposureViolation
 		if mismatch {
 			reason = "model_version_mismatch"
 		}
@@ -279,21 +302,16 @@ func (l *Lease) flushTerminalLocked(ctx context.Context) error {
 			return statusError(503, "QUOTA_QUARANTINE_UNACKNOWLEDGED", "provider-exposure quarantine could not be persisted")
 		}
 	}
-	ack, err := l.engine.EnqueueTerminal(ctx, *l.evidence)
+	_, err := l.engine.EnqueueTerminal(ctx, *l.evidence)
 	if err != nil {
 		return statusError(503, "QUOTA_USAGE_UNACKNOWLEDGED", "terminal usage could not be durably acknowledged")
 	}
 	l.acknowledged = true
-	if !mismatch {
-		processed, processErr := l.engine.ProcessTerminal(ctx, ack.TenantID, ack.EventID)
-		if processErr == nil && processed.Status == quotaplex.UsageSettled && !l.completed {
-			// The durable outbox is authoritative. These idempotent calls complete
-			// the in-process pipeline too; failures cannot undo its settled ledger.
-			if _, err = l.bound.SettleTerminalWithModelVersion(ctx, l.evidence.Settlement.EventID, l.evidence.Settlement.Usage, l.resource, observedVer); err == nil {
-				if err = l.ticket.Complete(ctx, enforcement.Outcome{Successful: true, Usage: l.evidence.Settlement.Usage}); err == nil {
-					l.completed = true
-				}
-			}
+	// Durable acceptance allows recovery even if synchronous settlement fails.
+	// Use the exact queued evidence to complete the same in-process receipt.
+	if !mismatch && !l.completed && l.bound.ProcessTerminal(ctx, *l.evidence) == nil {
+		if err = l.ticket.Complete(ctx, enforcement.Outcome{Successful: true, Usage: l.evidence.Settlement.Usage}); err == nil {
+			l.completed = true
 		}
 	}
 	if mismatch {

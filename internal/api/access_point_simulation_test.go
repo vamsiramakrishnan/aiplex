@@ -220,7 +220,7 @@ func TestSimulationBAICRequiresExplicitAliasAndBothActiveVersionPins(t *testing.
 	s.Origin = f.upstream.URL
 	s.Models = []string{"base-medium"}
 	s.Operations, _ = modelapi.SelectOperations(modelapi.BusinessAICodeGenerateOperation, modelapi.BusinessAICodeStreamGenerateOperation)
-	f.put("model-surface", s.ID, ModelConnection{Surface: s, IdentityRef: "host"})
+	f.put("model-surface", s.ID, ModelConnection{Surface: s, IdentityRef: "host", BillingProject: "billing-override"})
 	ap := apSpec()
 	ap.ID = "preflight"
 	ap.Models = []AccessPointModel{{Name: "flash", NativeModel: "base-medium", SurfaceRef: s.ID}}
@@ -260,11 +260,13 @@ func TestSimulationBAICRequiresExplicitAliasAndBothActiveVersionPins(t *testing.
 	}
 	stream := generate
 	stream.ID, stream.OperationID = "stream", modelapi.BusinessAICodeStreamGenerateOperation
+	var authority TrustedBoundsAuthority
+	policy := h.tenants["tenant"].policy.Policy()
 	activate := func(bindings ...QuotaBinding) {
 		t.Helper()
-		cfg := QuotaHostConfig{Tenants: []QuotaTenantConfig{{Policy: h.tenants["tenant"].policy.Policy(), Activate: true}}, Bindings: bindings}
+		cfg := QuotaHostConfig{Tenants: []QuotaTenantConfig{{Policy: policy, Activate: true}}, Bindings: bindings}
 		var err error
-		f.h.Quota, err = NewQuotaHost(t.Context(), cfg, quotaplex.NewMemoryStore(), h.clock, nil, nil)
+		f.h.Quota, err = NewQuotaHost(t.Context(), cfg, quotaplex.NewMemoryStore(), h.clock, nil, authority)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -275,10 +277,45 @@ func TestSimulationBAICRequiresExplicitAliasAndBothActiveVersionPins(t *testing.
 	activate(generate, stream)
 	check("blocked", "", "model_version")
 	stream.ModelVersion = "base"
+	stream.BillingAccount = s.Project
+	activate(generate, stream)
+	check("blocked", "", "billing project")
+	stream.BillingAccount, stream.Region = "", "other"
+	activate(generate, stream)
+	check("blocked", "", "region")
+	stream.Region = ""
 	activate(generate, stream)
 	check("eligible", "base", "")
 	if err := f.h.Quota.quarantineBinding(t.Context(), stream, "changed", "test"); err != nil {
 		t.Fatal(err)
 	}
 	check("blocked", "", "quarantined")
+
+	// No binding-level pins. Both operations still require proof for the
+	// effective billing override and region, including the stream sibling.
+	generate.Profile, stream.Profile = quotaProfileGeminiAgentic, quotaProfileGeminiAgentic
+	for _, meter := range []string{"uncached_input_tokens", "cached_tokens", "output_tokens", "thought_tokens"} {
+		policy.Meters[meter] = quotaplex.Meter{ID: meter, Unit: "tokens"}
+		generate.Meters[meter] = meter // stream shares this map
+	}
+	limits := preflightLimits{&quotaHostTestBounds{}, s.Project, s.Location}
+	authority = limits
+	activate(generate, stream)
+	check("blocked", "", "provider_limits for "+stream.OperationID)
+	limits.billing = "billing-override"
+	authority = limits
+	activate(generate, stream)
+	check("eligible", "base", "")
+}
+
+type preflightLimits struct {
+	*quotaHostTestBounds
+	billing, region string
+}
+
+func (a preflightLimits) CoversBinding(b QuotaBinding, _ time.Time) bool {
+	if b.OperationID == modelapi.BusinessAICodeGenerateOperation {
+		return b.BillingAccount == "billing-override" && b.Region == a.region
+	}
+	return b.BillingAccount == a.billing && b.Region == a.region
 }

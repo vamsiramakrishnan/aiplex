@@ -212,6 +212,22 @@ func TestRetryAfterTable(t *testing.T) {
 	}
 }
 
+func TestDeliveryFailuresNeverReplay(t *testing.T) {
+	e := (&Routing{Retry: &Retry{}}).Effective()
+	for _, outcome := range []string{OutcomeClientDisconnected, OutcomeStreamAborted} {
+		if e.Retries(outcome) || e.FallsOver(outcome) {
+			t.Errorf("%s cannot trigger automatic replay", outcome)
+		}
+		if (&Routing{Retry: &Retry{On: []string{outcome}}}).Validate(2) == nil ||
+			(&Routing{Fallback: &Fallback{On: []string{outcome}}}).Validate(2) == nil {
+			t.Errorf("policy must reject replay of %s", outcome)
+		}
+	}
+	if BreakerFailure(OutcomeClientDisconnected) || !BreakerFailure(OutcomeStreamAborted) {
+		t.Fatal("only upstream read failures should count against the backend")
+	}
+}
+
 func TestBreakerOpensAndHalfOpens(t *testing.T) {
 	now := time.Unix(1000, 0)
 	b := NewBreakers(func() time.Time { return now })

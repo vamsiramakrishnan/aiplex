@@ -117,7 +117,7 @@ func TestBasicsHealthDoctorWhoamiAndContexts(t *testing.T) {
 // The development-mode loopback guard, against the real binary.
 func TestDevelopmentModeRefusesNonLoopbackBind(t *testing.T) {
 	for _, host := range []string{"0.0.0.0", "::", "192.0.2.1"} {
-		cmd := exec.Command(apiBin)
+		cmd := exec.Command(apiBin, apiArgs...)
 		cmd.Env = append(cleanEnv(), "AIPLEX_DEV_MODE=true", "HOST="+host, "PORT=0")
 		done := make(chan struct{})
 		var out []byte
@@ -139,7 +139,7 @@ func TestDevelopmentModeRefusesNonLoopbackBind(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(apiBin)
+	cmd := exec.Command(apiBin, apiArgs...)
 	cmd.Env = append(cleanEnvWithout("HOST", "PORT"), "AIPLEX_DEV_MODE=true", "PORT="+strconv.Itoa(port))
 	stderr := &syncBuffer{}
 	cmd.Stderr = stderr

@@ -393,7 +393,7 @@ func TestDevStackListensOnLoopbackOnly(t *testing.T) {
 // user who is not the developer, and the unconfigured issuer is refused.
 func TestDevCommandFederationAndKeyedTools(t *testing.T) {
 	home := t.TempDir()
-	base := append(cleanEnv(), "HOME="+home, "AIPLEX_API_BIN="+apiBin, "NO_COLOR=1")
+	base := append(devEnv(), "HOME="+home, "NO_COLOR=1")
 	run := func(extra []string, args ...string) (string, string, int) {
 		t.Helper()
 		cmd := exec.Command(cliBin, args...)

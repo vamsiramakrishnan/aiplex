@@ -57,6 +57,21 @@ func (h *ConnectedHandler) quotaModelConfiguration(ctx context.Context, tenant s
 	return configuration, nil
 }
 
+// Admission and static preflight must resolve the same billing override
+// and provider region from the saved connection.
+func quotaModelTarget(connection ModelConnection, operation string) quotaplex.Target {
+	s := connection.Surface
+	billing := connection.BillingProject
+	if billing == "" {
+		billing = s.Project
+	}
+	region := s.Location
+	if s.Provider != nil {
+		region = s.Provider.Region
+	}
+	return quotaplex.Target{Plane: "llmplex", Provider: s.ProviderID(), ResourceID: s.ID, Operation: operation, BillingAccount: billing, Region: region}
+}
+
 // ModelExecutionPreparer binds the actual saved surface and resolved credential,
 // billing and network facts to the shared quota host. No client group/cost claim
 // or unconfigured model alias can choose its funding/coverage contract.
@@ -91,16 +106,7 @@ func (h *ConnectedHandler) ModelExecutionPreparer(r *http.Request, record resour
 		if err != nil {
 			return nil, err
 		}
-		provider := connection.Surface.ProviderID()
-		billing := connection.BillingProject
-		if billing == "" {
-			billing = connection.Surface.Project
-		}
-		region := connection.Surface.Location
-		if connection.Surface.Provider != nil {
-			region = connection.Surface.Provider.Region
-		}
-		target := quotaplex.Target{Plane: "llmplex", Provider: provider, ResourceID: record.ID, Operation: input.Operation.ID, BillingAccount: billing, Region: region}
+		target := quotaModelTarget(connection, input.Operation.ID)
 		reauthorize := func(callCtx context.Context) error {
 			current, err := h.Store.Get(callCtx, input.Context.TenantID, "model-surface", record.ID)
 			if err != nil {
@@ -157,7 +163,7 @@ func (h *ConnectedHandler) ModelExecutionPreparer(r *http.Request, record resour
 			semantics = connection.Surface.Provider.UsageSemantics
 		}
 		tier := connection.Surface.ResolvedBillingTier()
-		if tier == modelapi.BillingTierIncludedPool && (billing != connection.Surface.Project || !isGoogle1PModelID(model)) {
+		if tier == modelapi.BillingTierIncludedPool && (target.BillingAccount != connection.Surface.Project || !isGoogle1PModelID(model)) {
 			tier = modelapi.BillingTierUnknown
 		}
 		return h.Quota.Prepare(ctx, r, QuotaInvocation{BAICBillingTier: tier, Context: input.Context, Plane: "llmplex", ResourceID: record.ID, OperationID: input.Operation.ID, Model: model, Target: target, Body: append([]byte(nil), input.Body...), Method: input.Method, Path: input.Path, RawQuery: input.RawQuery, Headers: input.Headers, Configuration: invocationConfiguration, Reauthorize: reauthorize, SessionAllowance: connection.Surface.SessionAllowance(), SessionMaxSeconds: connection.Surface.SessionMaxSeconds(), UsageSemantics: semantics, DeploymentAction: modelapi.IsBusinessAICodeControlOperation(input.Operation) || modelapi.IsCloudCodePAControlOperation(input.Operation.ID)})

@@ -20,7 +20,7 @@ import (
 func realDev(t *testing.T) (sh func(script string) (string, int), aiplexRun func(env []string, args ...string) (string, string, int), home string) {
 	t.Helper()
 	home = t.TempDir()
-	base := append(cleanEnv(), "HOME="+home, "AIPLEX_API_BIN="+apiBin, "NO_COLOR=1", "PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	base := append(devEnv(), "HOME="+home, "NO_COLOR=1", "PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	aiplexRun = func(env []string, args ...string) (string, string, int) {
 		t.Helper()
 		cmd := exec.Command(cliBin, args...)

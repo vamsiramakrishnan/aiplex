@@ -624,7 +624,7 @@ func TestBulkBudgetAdjustmentTopUpIdempotencyAndConflict(t *testing.T) {
 		t.Fatalf("missing batch_id and entry_id status = %d %s, want 400", w.Code, w.Body.String())
 	}
 
-	// Commit first chunk of 250 items using batch_id="grant-nov" + expires_in_seconds.
+	// Commit 250 items in two transactions (one adjustment and one claim per row) using batch_id="grant-nov" + expires_in_seconds.
 	items300 := make([]BulkBudgetAdjustmentItem, 300)
 	for i := 0; i < 300; i++ {
 		items300[i] = BulkBudgetAdjustmentItem{
@@ -647,7 +647,7 @@ func TestBulkBudgetAdjustmentTopUpIdempotencyAndConflict(t *testing.T) {
 	if err := json.Unmarshal(w1.Body.Bytes(), &r1); err != nil {
 		t.Fatal(err)
 	}
-	if r1.Applied != 250 || r1.Chunks != 1 || r1.SkippedIdempotent != 0 {
+	if r1.Applied != 250 || r1.Chunks != 2 || r1.SkippedIdempotent != 0 {
 		t.Fatalf("unexpected r1 = %+v", r1)
 	}
 
@@ -1009,5 +1009,67 @@ func TestBulkBudgetAdjustmentTopUpSubChunkRetryAccounting(t *testing.T) {
 	}
 	if rec.Applied != total || rec.SkippedIdempotent != 0 || rec.Chunks != 2 {
 		t.Fatalf("receipt mismatch after sub-chunk CAS retry: %+v (want Applied=%d SkippedIdempotent=0 Chunks=2)", rec, total)
+	}
+}
+
+func TestBulkBudgetAdjustmentProtectsGrantsAndWindowPins(t *testing.T) {
+	b, _ := budgetAdjustmentFixture(t)
+	createBulkTestSeatBudget(t, b, "class", "")
+	const path = "/api/v1/budgets/class/adjustments"
+	initial := `{"scope_key":"alice","entries":[
+		{"id":"portal","mode":"top_up","unit":"cost","currency":"USD","amount":"6.00"},
+		{"id":"pinned","mode":"override_limit","unit":"cost","currency":"USD","amount":"9.00","window_start":"2026-12-01T00:00:00Z"}
+	]}`
+	if w := b.call(http.MethodPut, path, initial); w.Code != http.StatusOK {
+		t.Fatalf("seed: %d %s", w.Code, w.Body.String())
+	}
+	run := func(key, mode, id string, wantApplied int) {
+		t.Helper()
+		body := fmt.Sprintf(`{"idempotency_key":%q,"mode":%q,"unit":"cost","currency":"USD","items":[{"principal_id":"alice","amount":"12.00","entry_id":%q}]}`, key, mode, id)
+		w := b.call(http.MethodPost, path+":bulk", body)
+		var response BulkAdjustmentResponse
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &response) != nil ||
+			response.Applied != wantApplied || response.Failed != 1-wantApplied {
+			t.Fatalf("bulk %q: %d %s", key, w.Code, w.Body.String())
+		}
+	}
+	run("first", "override_limit", "base", 1)
+	run("collision", "override_limit", "portal", 0)
+	run("other-window", "override_limit", "pinned", 0)
+	run("other-mode", "top_up", "base", 0)
+	run("duplicate", "top_up", "portal", 0)
+	id := budgets.AdjustmentResourceID(budgets.AdjustmentTargetBudget, "class", "principal:alice")
+	rec, err := b.h.Store.Get(t.Context(), "tenant", budgets.KindAdjustment, id)
+	if err != nil || rec.Revision != 2 {
+		t.Fatalf("unexpected revision %d: %v", rec.Revision, err)
+	}
+	adj, err := budgets.DecodeAdjustment(id, rec.Spec)
+	if err != nil || len(adj.Entries) != 3 || adj.Entries[0].Amount != "6.00" ||
+		adj.Entries[1].WindowStart == nil || adj.Entries[2].ID != "base" {
+		t.Fatalf("altered another grant or override: %+v err=%v", adj, err)
+	}
+}
+
+func TestBulkBudgetAdjustmentRetryAfterReset(t *testing.T) {
+	b, _ := budgetAdjustmentFixture(t)
+	now := apQuotaNow
+	b.h.clock = func() time.Time { return now }
+	createBulkTestSeatBudget(t, b, "class", "")
+	const path = "/api/v1/budgets/class/adjustments:bulk"
+	body := fmt.Sprintf(`{"idempotency_key":"grant","mode":"top_up","unit":"cost","expires_at":%q,"items":[{"principal_id":"alice","amount":"6"}]}`, now.Add(time.Minute).Format(time.RFC3339))
+	if w := b.call(http.MethodPost, path, body); w.Code != http.StatusOK {
+		t.Fatalf("first run: %d %s", w.Code, w.Body.String())
+	}
+	now = now.Add(time.Hour)
+	w := b.call(http.MethodPost, path, body)
+	var result BulkAdjustmentResponse
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &result) != nil || !result.Replayed || result.Applied != 1 {
+		t.Fatalf("replay: %d %s", w.Code, w.Body.String())
+	}
+	if w := b.call(http.MethodPost, path, strings.Replace(body, `"6"`, `"9"`, 1)); w.Code != http.StatusConflict {
+		t.Fatalf("changed terms: %d %s", w.Code, w.Body.String())
+	}
+	if w := b.call(http.MethodPost, path, strings.Replace(body, "grant", "new-grant", 1)); w.Code != http.StatusBadRequest {
+		t.Fatalf("new expired grant: %d %s", w.Code, w.Body.String())
 	}
 }

@@ -930,7 +930,16 @@ func writeManagedToolResponse(w http.ResponseWriter, id json.RawMessage, out *bu
 	if elevID := out.header.Get(elevationHeaderID); elevID != "" {
 		w.Header().Set(elevationHeaderID, elevID)
 	}
-	if topUp := out.header.Get("X-Aiplex-Top-Up-URL"); topUp != "" {
+	budgetDenied := nonRetryableQuotaExhaustion(out.status, out.refusalCode())
+	if budgetDenied {
+		w.Header().Set("X-Should-Retry", "false")
+		for _, name := range []string{"X-Aiplex-Budget-ID", "X-Aiplex-Remaining", "X-Aiplex-Reservation"} {
+			if value := out.header.Get(name); value != "" {
+				w.Header().Set(name, value)
+			}
+		}
+	}
+	if topUp := sanitizeSelfServiceTopUpURL(out.header.Get("X-Aiplex-Top-Up-URL")); topUp != "" {
 		w.Header().Set("X-Aiplex-Top-Up-URL", topUp)
 	}
 	if link := out.header.Get("Link"); link != "" {
@@ -976,6 +985,16 @@ func writeManagedToolResponse(w http.ResponseWriter, id json.RawMessage, out *bu
 		reason = refusal
 	}
 	data := map[string]any{"http_status": out.status, "reason": strings.ToLower(reason)}
+	if budgetDenied {
+		data["automatic_retry"] = false
+		for key, name := range map[string]string{
+			"budget_id": "X-Aiplex-Budget-ID", "remaining": "X-Aiplex-Remaining", "reservation": "X-Aiplex-Reservation",
+		} {
+			if value := out.header.Get(name); value != "" {
+				data[key] = value
+			}
+		}
+	}
 	if out.status == http.StatusTooManyRequests {
 		if topUp := sanitizeSelfServiceTopUpURL(out.header.Get("X-Aiplex-Top-Up-URL")); topUp != "" {
 			data["self_service_topup_url"] = topUp

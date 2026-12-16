@@ -174,3 +174,58 @@ func TestQuotaModuleRequiresExplicitActivationAndPreservesStore(t *testing.T) {
 		t.Fatal("missing execution authorizer accepted")
 	}
 }
+
+func TestBoundReceiptRequiresExactOutboxEvidence(t *testing.T) {
+	ctx := t.Context()
+	engine, d := adapterFixture(t, "llmplex")
+	d.RequireModelVersion = true
+	d.Target.ModelVersion = "model-v1"
+	bound, err := engine.Bind(d, func(context.Context, Demand) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := bound.Admit(ctx, d.Context)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim, err := bound.ClaimDispatch(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	evidence := TerminalEvidence{
+		Version: Version, ProducerID: "worker", ConfigurationDigest: d.Target.ConfigurationDigest,
+		ObservedModelVersion: d.Target.ModelVersion,
+		Settlement:           Settlement{TenantID: "tenant", AttemptID: d.AttemptID, EventID: "event", Claim: claim, Usage: Vector{"work": 2}, Unpriced: true},
+	}
+	if _, err = engine.EnqueueTerminal(ctx, evidence); err != nil {
+		t.Fatal(err)
+	}
+	for _, change := range []func(*TerminalEvidence){
+		func(v *TerminalEvidence) { v.Settlement.Claim.Fence++ },
+		func(v *TerminalEvidence) { v.Settlement.Unpriced = false },
+		func(v *TerminalEvidence) { v.Settlement.Usage = Vector{"work": 1} },
+		func(v *TerminalEvidence) { v.ObservedModelVersion = "other" },
+	} {
+		mismatch := evidence
+		change(&mismatch)
+		if err = bound.ProcessTerminal(ctx, mismatch); !errors.Is(err, ErrConflict) {
+			t.Fatalf("accepted mismatched evidence: %v", err)
+		}
+	}
+	if ack, err := engine.GetUsageAcknowledgement(ctx, "tenant", "event"); err != nil || ack.Status != UsagePending || ack.Attempts != 0 {
+		t.Fatalf("mismatch processed queued work: %+v %v", ack, err)
+	}
+	if err = receipt.Complete(ctx, enforcement.Outcome{}); !errors.Is(err, ErrTerminalEvidenceRequired) {
+		t.Fatal(err)
+	}
+	if err = bound.ProcessTerminal(ctx, evidence); err != nil {
+		t.Fatal(err)
+	}
+	evidence.Settlement.Usage["work"] = 1
+	if err = receipt.Complete(ctx, enforcement.Outcome{Usage: evidence.Settlement.Usage}); !errors.Is(err, ErrConflict) {
+		t.Fatal("caller changed completed usage", err)
+	}
+	if err = receipt.Complete(ctx, enforcement.Outcome{Usage: Vector{"work": 2}}); err != nil {
+		t.Fatal(err)
+	}
+}

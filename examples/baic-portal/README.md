@@ -18,9 +18,30 @@ aiplex budgets create baic-portal --partition per_principal \
 
 Only those case-sensitive model prefixes on that provider and access point match. Verify each model and alias before rollout. If you change selectors, change `MEMBERS` too. Reserve this budget for the adapter. Top-ups can raise a zero limit. The adapter refuses foreign adjustments and never edits other budgets.
 
+## Limit the worker to this budget
+
+Give the worker its own verified identity. An administrator can save the following binding as
+`portal.yaml` and run `aiplex iam role-bindings apply -f portal.yaml`. Replace the issuer, pool,
+group and `acme` with the worker’s real values. Use a dedicated group with no other privileged roles.
+
+```yaml
+id: baic-portal-worker
+provider: https://idp.example.com
+pool_id: workload
+group: quota-portal-workers
+role: budget_adjuster
+scopes:
+  - aiplex:budget:adjust:acme:baic-portal
+```
+
+[Budget adjusters](../../docs/authorization.md#budget-adjusters) can manage adjustments for
+every principal on the named budget. The scope checks the tenant selected by the verified
+identity. Confirm the worker can read `baic-portal` and gets `403` when it reads another
+budget’s definition. Keep portal approval and generation checks in the worker.
+
 ## Preview and apply
 
-Run from the repository root with Python 3.10+ and the [SDK dependencies](../../sdk/python/README.md). Pin `AIPLEX_URL` to the approved HTTPS endpoint and `PORTAL_TENANT` to its tenant ID. Inject `AIPLEX_TOKEN` from a secret store. Adjustment writes require administrator access. Keep that credential in a trusted worker. Allow only authenticated portal decisions, fix the budget and endpoint in deployment, and restrict worker egress to GET on this budget and GET/PUT on its adjustments. Never pass the token to developers or the portal UI.
+Run from the repository root with Python 3.10+ and the [SDK dependencies](../../sdk/python/README.md). Pin `AIPLEX_URL` to the approved HTTPS endpoint and `PORTAL_TENANT` to its tenant ID. Inject the worker’s `AIPLEX_TOKEN` from a secret store. Allow only authenticated portal decisions, fix the budget and endpoint in deployment, and restrict worker egress to GET on this budget and GET/PUT on its adjustments. Never pass the token to developers or the portal UI.
 
 ```sh
 export PYTHONPATH=sdk/python/src

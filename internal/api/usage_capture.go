@@ -1517,6 +1517,9 @@ func (w *usageWriter) Write(p []byte) (int, error) {
 	}
 	w.mu.Unlock()
 	n, err := w.ResponseWriter.Write(p)
+	if err == nil && n != len(p) {
+		err = io.ErrShortWrite
+	}
 	if err != nil {
 		w.mu.Lock()
 		w.writeFailed = true
@@ -1525,10 +1528,16 @@ func (w *usageWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-func (w *usageWriter) Flush() {
-	if flusher, ok := w.ResponseWriter.(http.Flusher); ok {
-		flusher.Flush()
+func (w *usageWriter) Flush() { _ = w.FlushError() }
+
+func (w *usageWriter) FlushError() error {
+	err := http.NewResponseController(w.ResponseWriter).Flush()
+	if err != nil && !errors.Is(err, http.ErrNotSupported) {
+		w.mu.Lock()
+		w.writeFailed = true
+		w.mu.Unlock()
 	}
+	return err
 }
 
 func (w *usageWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {

@@ -533,12 +533,14 @@ generic. Operators can use --group to preview a verified group's models.`,
 			if cmd.Flags().Changed("scope") {
 				return usageError("--scope requires discovery, --write, --dry-run or --check")
 			}
-			apiClient := newClient()
+			apiClient, _, err := connectAPI(false, true)
+			if err != nil {
+				return err
+			}
 			var (
 				c            *aiplex.AccessPointConnect
 				ms           memberSource
 				hasGroupNote bool
-				err          error
 			)
 			if group != "" {
 				ms, err = resolveMemberSource(cmd.Context(), apiClient, groupProvider, "--group")

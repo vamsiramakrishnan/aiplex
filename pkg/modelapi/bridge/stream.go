@@ -3,6 +3,7 @@ package bridge
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -112,6 +113,7 @@ type StreamTranslator struct {
 	dataLines  [][]byte
 	dataBytes  int
 	finished   bool
+	failure    error
 }
 
 // NewStreamTranslator constructs a StreamTranslator that reads target-wire SSE
@@ -151,17 +153,29 @@ func newStreamTranslatorWithCreated(w io.Writer, bridgeName, clientModel string,
 func (st *StreamTranslator) Write(p []byte) (int, error) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	if err := st.consumeBytesLocked(p); err != nil {
-		return 0, err
+	if st.failure != nil {
+		return 0, st.failure
+	}
+	if st.finished {
+		return 0, io.ErrClosedPipe
+	}
+	if st.failure = st.consumeBytesLocked(p); st.failure != nil {
+		return 0, st.failure
 	}
 	return len(p), nil
 }
 
-// Flush flushes the underlying writer if it implements http.Flusher.
-func (st *StreamTranslator) Flush() {
+func (st *StreamTranslator) Flush() { _ = st.FlushError() }
+
+// FlushError preserves the first failure. Cleanup must never emit a new
+// completion frame after part of a translated event failed to reach the client.
+func (st *StreamTranslator) FlushError() error {
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	flushWriter(st.w)
+	if st.failure == nil && !st.finished {
+		st.failure = flushWriter(st.w)
+	}
+	return st.failure
 }
 
 // Finish dispatches any pending SSE line/event without trailing newline and
@@ -169,10 +183,15 @@ func (st *StreamTranslator) Flush() {
 func (st *StreamTranslator) Finish() error {
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	if st.finished {
-		return nil
+	if st.finished || st.failure != nil {
+		return st.failure
 	}
 	st.finished = true
+	st.failure = st.finishLocked()
+	return st.failure
+}
+
+func (st *StreamTranslator) finishLocked() error {
 	if st.lineBuf.Len() > 0 {
 		line := st.lineBuf.Bytes()
 		st.lineBuf.Reset()
@@ -188,8 +207,7 @@ func (st *StreamTranslator) Finish() error {
 	if err := st.handler.finish(); err != nil {
 		return err
 	}
-	flushWriter(st.w)
-	return nil
+	return flushWriter(st.w)
 }
 
 // Close implements io.Closer by calling Finish.
@@ -284,6 +302,7 @@ type ResponseWriter struct {
 	// Streaming translator
 	translator *StreamTranslator
 	initErr    error
+	failure    error
 }
 
 // NewResponseWriter returns a ResponseWriter that translates upstream responses
@@ -355,7 +374,7 @@ func (rw *ResponseWriter) writeHeaderLocked(status int) {
 		}
 		rw.w.Header().Set("X-Accel-Buffering", "no")
 		rw.w.WriteHeader(status)
-		flushWriter(rw.w)
+		rw.failure = flushWriter(rw.w)
 	}
 }
 
@@ -365,8 +384,19 @@ func (rw *ResponseWriter) Write(p []byte) (int, error) {
 	if !rw.wroteHeader {
 		rw.writeHeaderLocked(http.StatusOK)
 	}
+	if rw.failure != nil {
+		return 0, rw.failure
+	}
+	if rw.finished {
+		return 0, io.ErrClosedPipe
+	}
 	if rw.passthrough {
-		return rw.w.Write(p)
+		n, err := rw.w.Write(p)
+		if err == nil && n != len(p) {
+			err = io.ErrShortWrite
+		}
+		rw.failure = err
+		return n, err
 	}
 	if !rw.stream {
 		if rw.buf.Len()+len(p) > maxUnaryResponseBytes {
@@ -377,15 +407,21 @@ func (rw *ResponseWriter) Write(p []byte) (int, error) {
 	if rw.initErr != nil {
 		return 0, rw.initErr
 	}
-	return rw.translator.Write(p)
+	n, err := rw.translator.Write(p)
+	rw.failure = err
+	return n, err
 }
 
-func (rw *ResponseWriter) Flush() {
+func (rw *ResponseWriter) Flush() { _ = rw.FlushError() }
+
+// FlushError carries transport failures through http.ResponseController.
+func (rw *ResponseWriter) FlushError() error {
 	rw.mu.Lock()
 	defer rw.mu.Unlock()
-	if rw.passthrough || rw.stream {
-		flushWriter(rw.w)
+	if rw.failure == nil && !rw.finished && (rw.passthrough || rw.stream) {
+		rw.failure = flushWriter(rw.w)
 	}
+	return rw.failure
 }
 
 // Finish flushes any pending unary or trailing SSE state. It is safe to call
@@ -393,15 +429,20 @@ func (rw *ResponseWriter) Flush() {
 func (rw *ResponseWriter) Finish() error {
 	rw.mu.Lock()
 	defer rw.mu.Unlock()
-	if rw.finished {
-		return nil
+	if rw.finished || rw.failure != nil {
+		return rw.failure
 	}
 	rw.finished = true
+	rw.failure = rw.finishLocked()
+	return rw.failure
+}
+
+func (rw *ResponseWriter) finishLocked() error {
 	if !rw.wroteHeader {
 		rw.writeHeaderLocked(http.StatusOK)
 	}
-	if rw.passthrough {
-		return nil
+	if rw.passthrough || rw.failure != nil {
+		return rw.failure
 	}
 	if rw.stream {
 		if rw.initErr != nil {
@@ -430,10 +471,21 @@ func (rw *ResponseWriter) Finish() error {
 	return err
 }
 
-func flushWriter(w io.Writer) {
+func flushWriter(w io.Writer) error {
+	if rw, ok := w.(http.ResponseWriter); ok {
+		err := http.NewResponseController(rw).Flush()
+		if errors.Is(err, http.ErrNotSupported) {
+			return nil
+		}
+		return err
+	}
+	if f, ok := w.(interface{ FlushError() error }); ok {
+		return f.FlushError()
+	}
 	if f, ok := w.(http.Flusher); ok {
 		f.Flush()
 	}
+	return nil
 }
 
 func copyHeaders(dst, src http.Header, includeLength bool) {
@@ -460,11 +512,12 @@ func writeSSEEvent(w io.Writer, eventName string, data []byte) error {
 		frame.WriteByte('\n')
 	}
 	frame.WriteByte('\n')
-	if _, err := w.Write(frame.Bytes()); err != nil {
+	if n, err := w.Write(frame.Bytes()); err != nil {
 		return err
+	} else if n != frame.Len() {
+		return io.ErrShortWrite
 	}
-	flushWriter(w)
-	return nil
+	return flushWriter(w)
 }
 
 func writeJSONSSEEvent(w io.Writer, eventName string, v any) error {

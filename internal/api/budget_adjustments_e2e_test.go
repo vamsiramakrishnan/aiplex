@@ -676,9 +676,21 @@ func TestE2EConnectedHandlerDelegatedOAuthFlow(t *testing.T) {
 		return now
 	}
 
+	var sessionPolicy atomic.Bool
 	oauthSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/token" || r.ParseForm() != nil {
 			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if r.PostForm.Get("grant_type") == "refresh_token" {
+			w.Header().Set("Content-Type", "application/json")
+			if sessionPolicy.Load() {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = fmt.Fprintf(w, `{"error":"invalid_grant","error_subtype":"invalid_rapt","error_description":%q}`, refreshSecret)
+			} else {
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = fmt.Fprintf(w, `{"error":"invalid_client","error_description":%q}`, clientSecret)
+			}
 			return
 		}
 		if r.PostForm.Get("grant_type") != "authorization_code" {
@@ -697,7 +709,7 @@ func TestE2EConnectedHandlerDelegatedOAuthFlow(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprintf(w, `{"access_token":%q,"refresh_token":%q,"id_token":%q,"token_type":"Bearer","expires_in":3600,"scope":"https://www.googleapis.com/auth/drive.readonly"}`,
+		_, _ = fmt.Fprintf(w, `{"access_token":%q,"refresh_token":%q,"id_token":%q,"token_type":"Bearer","expires_in":300,"scope":"https://www.googleapis.com/auth/drive.readonly"}`,
 			accessSecret, refreshSecret, idSecret)
 	}))
 	t.Cleanup(oauthSrv.Close)
@@ -955,5 +967,41 @@ func TestE2EConnectedHandlerDelegatedOAuthFlow(t *testing.T) {
 	}
 	if got := upstreamAgentAuth.Load(); got != "Bearer "+accessSecret {
 		t.Fatalf("InvokeAgent upstream auth = %v, want Bearer %s", got, accessSecret)
+	}
+
+	// Client configuration errors preserve the grant. The next refresh can
+	// therefore identify a session policy refusal for this same principal.
+	mu.Lock()
+	now = now.Add(5 * time.Minute)
+	mu.Unlock()
+	failed := callHandler(http.MethodPost, modelPath, modelBody)
+	if failed.Code != http.StatusServiceUnavailable || failed.Header().Get("WWW-Authenticate") != "" || strings.Contains(failed.Body.String(), clientSecret) {
+		t.Fatalf("client failure returned %d, expected 503 without a user challenge", failed.Code)
+	}
+	sessionPolicy.Store(true)
+	denied := callHandler(http.MethodPost, modelPath, modelBody)
+	assertOAuth401("session policy", denied)
+	var problem models.APIError
+	if err := json.Unmarshal(denied.Body.Bytes(), &problem); err != nil || problem.Details["reason"] != "invalid_rapt" {
+		t.Fatal("missing session policy reason")
+	}
+	for _, field := range []string{"session policy", "aiplex identity authorize google-ws", "POST /api/v1/identity/oauth-profiles/google-ws/authorize"} {
+		if !strings.Contains(problem.Message, field) {
+			t.Errorf("missing %q in consent guidance", field)
+		}
+	}
+	if !strings.Contains(denied.Header().Get("WWW-Authenticate"), "invalid_rapt") {
+		t.Error("challenge lost policy reason")
+	}
+	// Access points translate APIError to the native wire format, which drops
+	// the details map. The message must remain actionable without it.
+	rec := httptest.NewRecorder()
+	rec.Header().Set("Content-Type", "application/json")
+	wire := &nativeErrorWriter{ResponseWriter: rec, protocol: WireGenAI}
+	wire.WriteHeader(denied.Code)
+	_, _ = wire.Write(denied.Body.Bytes())
+	wire.finish()
+	if rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Body.String(), "invalid_rapt") || !strings.Contains(rec.Body.String(), "aiplex identity authorize google-ws") {
+		t.Fatal("native consent response lost the recovery action")
 	}
 }

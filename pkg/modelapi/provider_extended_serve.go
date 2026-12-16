@@ -194,40 +194,57 @@ func (x *extendedExchange) serveMediaSSE() {
 	usage := mediaUsage{counters: map[string]int64{}, dimensions: map[string]string{}}
 	completed := int64(0)
 	tokenEvents := 0
-	terminal := false
-	write := func(data []byte) error {
-		_, err := flushWriter{x.w}.Write(data)
-		return err
+	progress := x.g.newSSEProgress(x.op)
+	writer := flushWriter{x.w}
+	fail := func(err error) {
+		_ = x.run.finish(execution.Result{StatusCode: x.response.StatusCode, Evidence: execution.ResultEvidence{Protocol: execution.ProtocolIncomplete}, Err: err})
 	}
 	for {
 		raw, readErr := input.Next(x.r.Context(), tail.Len())
 		if readErr == nil {
-			data, _ := sseFields(raw)
-			if len(data) > 0 && !bytes.Equal(data, []byte("[DONE]")) && x.spec.kind != kindSpeech {
+			data, _, eventName := sseFields(raw)
+			hasPayload, err := progress.frame(data, eventName)
+			if err != nil {
+				fail(err)
+				return
+			}
+			if hasPayload && x.spec.kind != kindSpeech {
+				if progress.final {
+					fail(errors.New("media data followed completion"))
+					return
+				}
 				var event map[string]json.RawMessage
 				if json.Unmarshal(data, &event) != nil {
-					_ = x.run.finish(execution.Result{StatusCode: x.response.StatusCode, Err: fmt.Errorf("invalid media event")})
+					fail(errors.New("invalid media event"))
 					return
 				}
 				var kind string
 				_ = json.Unmarshal(event["type"], &kind)
 				switch {
 				case kind == "transcript.text.done":
+					if x.spec.format != FormatOpenAITranscription {
+						fail(errors.New("unexpected transcription completion"))
+						return
+					}
 					if raw := event["usage"]; raw != nil {
 						counters, err := mediaTranscriptionUsage(raw)
 						if err != nil {
-							_ = x.run.finish(execution.Result{StatusCode: x.response.StatusCode, Err: err})
+							fail(err)
 							return
 						}
 						usage.counters = counters
 					}
-					terminal = true
+					progress.final = true
 				case kind == "image_generation.completed" || kind == "image_edit.completed":
+					if x.spec.format != FormatOpenAIImages {
+						fail(errors.New("unexpected image completion"))
+						return
+					}
 					completed++
 					if event["usage"] != nil {
 						tokenEvents++
 						if err := imageTokenUsage(event["usage"], usage.counters); err != nil {
-							_ = x.run.finish(execution.Result{StatusCode: x.response.StatusCode, Err: err})
+							fail(err)
 							return
 						}
 					}
@@ -238,27 +255,27 @@ func (x *extendedExchange) serveMediaSSE() {
 							usage.dimensions[key] = value
 						}
 					}
-					terminal = completed >= x.images
+					progress.final = completed == x.images
 				}
 			}
-			if terminal {
+			if progress.final {
 				_, _ = tail.Write(raw)
-			} else if err := write(raw); err != nil {
-				_ = x.run.finish(execution.Result{StatusCode: x.response.StatusCode, Err: err})
+			} else if _, err := writer.Write(raw); err != nil {
+				fail(err)
 				return
 			}
 		}
 		if readErr != nil {
 			if !errors.Is(readErr, io.EOF) || x.r.Context().Err() != nil {
-				_ = x.run.finish(execution.Result{StatusCode: x.response.StatusCode, Err: errors.Join(readErr, io.ErrUnexpectedEOF)})
+				fail(readErr)
 				return
 			}
 			if x.spec.kind == kindSpeech {
 				_ = x.run.finish(execution.Result{StatusCode: x.response.StatusCode, ResponseComplete: true})
 				return
 			}
-			if !terminal {
-				_ = x.run.finish(execution.Result{StatusCode: x.response.StatusCode, ResponseComplete: true, Err: fmt.Errorf("media stream ended without its completion event")})
+			if !progress.final {
+				fail(errors.New("media stream ended without its completion event"))
 				return
 			}
 			if x.spec.format == FormatOpenAIImages {
@@ -276,11 +293,11 @@ func (x *extendedExchange) serveMediaSSE() {
 			if err := x.run.finish(execution.Result{StatusCode: x.response.StatusCode, ResponseComplete: true, Terminal: true}); err != nil {
 				return
 			}
-			_ = write(tail.Bytes())
+			_, _ = writer.Write(tail.Bytes())
 			return
 		}
 		if x.r.Context().Err() != nil {
-			_ = x.run.finish(execution.Result{StatusCode: x.response.StatusCode, Err: x.r.Context().Err()})
+			fail(x.r.Context().Err())
 			return
 		}
 	}

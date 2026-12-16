@@ -1,8 +1,30 @@
 # Changelog
 
-AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for the [supported interfaces](https://github.com/vamsiramakrishnan/aiplex/blob/v1.5.0/docs/compatibility.md). This log follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for the [supported interfaces](https://github.com/vamsiramakrishnan/aiplex/blob/v1.6.0/docs/compatibility.md). This log follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
+
+## [1.6.0] - 2026-12-17
+
+### Connect a client, recover a stream and reconcile a charge
+
+- Keep one selected context through diagnosis and connection setup. Stop before writing a stale plan. Check backup integrity and stop a pending restore if a reviewed file changes.
+- Treat a cancelled probe as neutral. A failed upstream read after streaming begins counts against provider health. Never replay committed bytes. Preserve provider retry delays even when replacing an oversized error.
+- Require ordered completion evidence for streamed messages, Bedrock and media. Stop reading on a failed downstream flush. Keep uncertain usage open for reconciliation.
+- Fence recovery workers before accepting a charge. Retain unresolved exposure if the evidence index disagrees with the attempt. Start each lease after waiting for storage.
+- Protect replacement fleet rollouts during delayed cleanup. Respect intervening edits and pauses. Return the recorded sandbox receipt on an identical retry from a replica with a lagging clock.
+- Make [behavior contracts](https://github.com/vamsiramakrishnan/aiplex/blob/v1.6.0/docs/behavior-contracts.md) part of qualification. Exercise both CLI and server upgrade orders, a persistent database, rollback, provider faults and lost replies.
+
+### Business AI Code gateway and quota administration
+
+- Keep delegated sessions through client configuration errors and transient refresh failures. Explain when Google session policy requires a new sign-in. Retire superseded Secret Manager versions and support regional replication and customer-managed keys for delegated sessions.
+- Give portal connectors named budget grants with `budget_adjuster`. A retry of an identical keyed top-up returns the existing grant. Inline adjustment edits preserve other entries and use revision checks.
+- Report the balance, required hold and reset from the same admission decision. Use model selectors when labeling partner budgets on shared Business AI Code surfaces.
+- Optionally reserve disjoint token groups at their highest verified rate. Warn before limit evidence expires and isolate expiry to its binding. Allow continued service under independently attested full limits after an overrun. Keep hard quarantine for model drift and any overrun outside those limits.
+
+### Upgrade
+
+Upgrade all replicas, schedulers and policy writers before enabling new policy fields or the adjuster role. Follow the [shared deployment procedure](https://github.com/vamsiramakrishnan/aiplex/blob/v1.6.0/docs/quotaplex-integration.md) with the unchanged manifest first. Existing grants do not acquire retroactive claims. Inventory older session versions separately. New writes retire the direct predecessor only. Drain affected reservations and remove new policy fields before rollback. A local tariff and reservation do not establish a ceiling on the upstream bill.
 
 ## [1.5.0] - 2026-12-16
 
@@ -623,7 +645,8 @@ An existing deployment needs steps before the Helm upgrade: the secret, Firestor
 - The API reference states the role each route needs and the code it returns, corrected from a running API: 43 read routes were documented as open to any verified identity and are operator-only, and the 403 code is `ROLE_REQUIRED`. `tools/apidoc-authz-check.py` repeats the check.
 - `docs/naming.md` defines the vocabulary (plex, caller, surface, wire, connection) and `docs/project-status.md` holds the inventory of what is implemented and validated; the README carries the summary.
 
-[Unreleased]: https://github.com/vamsiramakrishnan/aiplex/compare/v1.5.0...HEAD
+[Unreleased]: https://github.com/vamsiramakrishnan/aiplex/compare/v1.6.0...HEAD
+[1.6.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v1.3.1...v1.4.0
 [1.3.1]: https://github.com/vamsiramakrishnan/aiplex/compare/v1.3.0...v1.3.1

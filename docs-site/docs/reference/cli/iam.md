@@ -7,10 +7,9 @@ description: "Map identity-provider groups to roles (admin, deployer, viewer) wi
 This page is generated from the output of `aiplex --help` for the CLI built from `cmd/aiplex-cli`. Regenerate it with `npm run gen:cli` in `docs-site/`.
 
 ```text
-A role binding maps an identity-provider group to an AIPlex role (admin,
-deployer, viewer or agent) and optionally to the default scopes of that role. It
-can be restricted to one issuer and pool. Both are required once federation is
-enabled or several identity sources exist; a binding missing either is ignored.
+A role binding maps an identity-provider group to an AIPlex role and scopes.
+Pin the issuer and pool when federation is enabled or several identity sources
+exist. A budget_adjuster always needs both pins and explicit per-budget grants.
 Role bindings decide who can change configuration, so every command except
 'roles' needs the admin role.
 
@@ -216,13 +215,16 @@ The file holds the binding:
 
   id: platform-admins          # optional; derived from the binding when omitted
   group: platform-eng          # the identity-provider group (required)
-  role: admin                  # admin, deployer, viewer or agent (required)
+  role: admin                  # required, see 'aiplex iam roles'
   provider: https://idp.example.com   # required with federation or several sources
   pool_id: workforce           # required with federation or several sources
   description: Platform engineers
   scopes: [mcp:tools:*]        # the scopes granted; see below
 
-When the binding is created, omitting scopes (or writing null) gives it the
+For budget_adjuster, set provider, pool_id and one scope per named budget,
+for example aiplex:budget:adjust:acme:baic-portal. Wildcards are refused.
+
+For other roles, omitting scopes (or writing null) on creation gives the
 role's default scopes ('aiplex iam roles' lists them) and 'scopes: []' grants
 none. With an id that exists, the binding is replaced at its current revision:
 group, role, provider, pool_id and description are set to the file's values

@@ -16,6 +16,33 @@ Set `business_ai_code` on the relevant `host.tenants[]` entry in [the QuotaPlex 
 
 If you cannot verify the Google settings, use `blocked` or `budgeted`. An operator's declaration of included billing cannot enforce Google's overage setting. Change the tenant policy before enabling overage at Google. AIPlex never creates a Google entitlement, changes the subscription or infers permission to spend from a developer's token.
 
+## Set a gateway allowance for each model class
+
+On the Antigravity Enterprise Gateway path, configure a shared tenant budget
+and separate weekly `per_principal` gross USD budgets with explicit model
+selectors. Make the selectors disjoint and test every approved alias against
+the intended class. A tenant budget alone cannot guarantee a per-class cap.
+Align the window anchor and grant expiry with the subscription's reset time.
+
+1. Check both generation operations with `--expect-baic-version`. Verify model
+   version, cache-write billing, tool charges and reasoning usage for each
+   provider. A substitute model only tests routing and the local accounting path.
+2. Size each class for concurrent holds. A developer with a positive balance
+   can receive a 429 when the next maximum reservation exceeds that balance.
+   Use the [denying budget and its amounts](budgets.md) in the portal, even
+   when the separate subscription-wide usage feed still shows headroom.
+3. Use a stable grant ID per approved top-up. Keep the emergency stop on a
+   [separate requests budget](../examples/baic-portal/README.md). Changing a
+   base allowance preserves grants and leaves their expiry intact.
+4. If supported by verified provider evidence, enable
+   [combined token bounds](model-metering-profiles.md#combined-token-bounds-for-business-ai-code).
+   Review the [expiry and overrun procedure](quotaplex-integration.md#respond-to-an-overrun).
+   Leave both options off for an unverified provider.
+5. Check [delegated consent](identityplex.md#recover-a-delegated-session)
+   and [session storage](gcp-permissions.md#delegated-oauth-session-storage)
+   before directing developers to the gateway. Test the next request on a
+   different replica after a block, grant or revocation.
+
 ## Cap native usage without changing sign-in
 
 Keep the developer's Google sign-in. Route **every** Business AI Code (BAIC)

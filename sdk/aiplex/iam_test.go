@@ -103,8 +103,14 @@ func TestIAMClientRoutesBodiesAndRevisions(t *testing.T) {
 func TestIAMClientValidatesLikeTheServer(t *testing.T) {
 	c := aiplex.NewClient("http://127.0.0.1:1") // never reached
 	ctx := context.Background()
+	adjuster := aiplex.RoleBindingInput{Group: "portal", Provider: "https://idp.example", PoolID: "people", Role: "budget_adjuster", Scopes: []string{"aiplex:budget:adjust:acme:baic-portal"}}
+	if err := adjuster.Validate(); err != nil {
+		t.Fatalf("valid adjuster: %v", err)
+	}
+	adjuster.Scopes = nil
 	long := strings.Repeat("a", 513)
 	for name, in := range map[string]aiplex.RoleBindingInput{
+		"no targets":     adjuster,
 		"blank group":    {Group: "  ", Role: "viewer"},
 		"long group":     {Group: long, Role: "viewer"},
 		"newline group":  {Group: "a\nb", Role: "viewer"},

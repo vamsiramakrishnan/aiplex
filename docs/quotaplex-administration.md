@@ -152,8 +152,11 @@ server.
 in pages of 32, one page per recovery interval. When a scan completes, its
 summary becomes that tenant's current figures, exported as the
 `aiplex.quota.unknown.*` metrics (see [observability](observability.md#quotaplex-unknown-attempts)),
-and the worker logs **one warning** for the tenant when the oldest unknown
-attempt is older than `unknown_warn_after`, or when its age is unknown:
+and the worker warns when the oldest unknown attempt passes
+`unknown_warn_after` or its age is unknown. Changes in the oldest dispatch,
+count, unreadable records or held exposure trigger a fresh warning. An
+unchanged summary produces an hourly reminder. Every complete scan still
+updates metrics.
 
 ```text
 quota attempts in the unknown state are older than the warning threshold and still hold budget

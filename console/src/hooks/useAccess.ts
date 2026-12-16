@@ -5,6 +5,7 @@ import { useOptionalAuth } from './useAuth'
 export interface Access {
   roles: string[]
   scopes: string[]
+  adjustmentBudgetIds: string[]
   isAdmin: boolean
   /** admin or deployer: may read configuration. */
   isOperator: boolean
@@ -41,14 +42,24 @@ export const DEPLOYMENT_ADMIN_REASON = 'This screen manages deployment-wide stat
 export function accessFrom(
   roles: readonly string[] = [],
   scopes: readonly string[] = [],
-  meta?: { tenantId?: string; homeTenant?: string; deploymentScoped?: boolean; tenancyMode?: string; platform?: PlatformPosture },
+  meta?: { delegated?: boolean; tenantId?: string; homeTenant?: string; deploymentScoped?: boolean; tenancyMode?: string; platform?: PlatformPosture },
 ): Access {
   const isAdmin = roles.includes('admin')
   const isOperator = isAdmin || roles.includes('deployer')
   const isFinOpsViewer = roles.includes('finops_viewer')
   const canReadTenantUsage = isOperator || isFinOpsViewer
   const isDeploymentScoped = meta?.deploymentScoped ?? true
+  // Navigation hints only. The server checks the binding behind each named
+  // grant when reading the budget and again on every adjustment operation.
+  const candidates = new Set<string>()
+  if (!meta?.delegated && meta?.tenantId && roles.includes('budget_adjuster')) {
+    for (const scope of scopes) {
+      const match = typeof scope === 'string' && /^aiplex:budget:adjust:([a-z0-9][a-z0-9._-]{0,62}):([A-Za-z0-9][A-Za-z0-9._-]{0,63})$/.exec(scope)
+      if (match && match[1] === meta.tenantId) candidates.add(match[2])
+    }
+  }
   return {
+    adjustmentBudgetIds: [...candidates].sort(),
     roles: [...roles],
     scopes: [...scopes],
     isAdmin,
@@ -70,6 +81,7 @@ export function useAccess(): Access {
   // the server remains the authority and answers 403 where it must.
   if (!auth) return accessFrom(['admin'], [])
   return accessFrom(auth.user?.roles, auth.user?.scopes, {
+    delegated: !!auth.user?.actor_id,
     tenantId: auth.user?.tenant_id,
     homeTenant: auth.user?.home_tenant,
     deploymentScoped: auth.user?.deployment_scoped,

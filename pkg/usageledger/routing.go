@@ -25,7 +25,8 @@ type Attempt struct {
 	NativeModel string `json:"native_model,omitempty"`
 	// Outcome is the attempt's class (ok, connect_error, rate_limited,
 	// overloaded, unavailable, server_error, bad_gateway, gateway_timeout,
-	// request_timeout, upstream_error, transport_error, capacity_refused,
+	// request_timeout, upstream_error, transport_error, stream_aborted,
+	// client_disconnected, capacity_refused,
 	// quota_denied, not_granted, breaker_open, refused, body_mismatch,
 	// deadline_exceeded, backend_unavailable, cache_hit).
 	Outcome        string `json:"outcome"`

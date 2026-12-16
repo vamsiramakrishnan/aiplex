@@ -2,6 +2,9 @@ package modelapi
 
 import (
 	"context"
+	"errors"
+	"io"
+	"mime"
 	"net/http"
 	"strings"
 
@@ -39,7 +42,30 @@ func (g *Gateway) do(request *http.Request) (*http.Response, bool, error) {
 		}
 		observe(request.Context(), outcome)
 	}
+	if onError := g.options.ObserveStreamReadError; onError != nil && err == nil && response.StatusCode/100 == 2 {
+		media, _, _ := mime.ParseMediaType(response.Header.Get("Content-Type"))
+		if media == "text/event-stream" || media == "application/vnd.amazon.eventstream" {
+			response.Body = &observedStreamBody{ReadCloser: response.Body, onError: onError}
+		}
+	}
 	return response, notSent, err
+}
+
+// A response head decides whether bytes may be forwarded. Only the body
+// can report a later transport failure. Observe at the read boundary so
+// a downstream write error cannot be mistaken for an upstream failure.
+type observedStreamBody struct {
+	io.ReadCloser
+	onError func()
+}
+
+func (b *observedStreamBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) && b.onError != nil {
+		b.onError()
+		b.onError = nil
+	}
+	return n, err
 }
 
 // transportResult is the execution result of a failed upstream round trip.

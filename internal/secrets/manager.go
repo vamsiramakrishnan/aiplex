@@ -3,11 +3,11 @@ package secrets
 import (
 	"context"
 	"fmt"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 
 	secretmanager "cloud.google.com/go/secretmanager/apiv1"
 	"cloud.google.com/go/secretmanager/apiv1/secretmanagerpb"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // IDPrefix starts every Secret Manager secret ID the API reads or writes.
@@ -18,8 +18,9 @@ const IDPrefix = "aiplex-"
 
 // Manager wraps GCP Secret Manager for validating and reading secrets.
 type Manager struct {
-	client    *secretmanager.Client
-	projectID string
+	client        *secretmanager.Client
+	projectID     string
+	versionPolicy *versionPolicy
 }
 
 // NewManager creates a Secret Manager client.
@@ -83,13 +84,7 @@ func (m *Manager) Create(ctx context.Context, secretID string, data []byte) erro
 	secret, err := m.client.CreateSecret(ctx, &secretmanagerpb.CreateSecretRequest{
 		Parent:   name,
 		SecretId: secretID,
-		Secret: &secretmanagerpb.Secret{
-			Replication: &secretmanagerpb.Replication{
-				Replication: &secretmanagerpb.Replication_Automatic_{
-					Automatic: &secretmanagerpb.Replication_Automatic{},
-				},
-			},
-		},
+		Secret:   &secretmanagerpb.Secret{Replication: m.versionPolicy.replication()},
 	})
 	if err != nil {
 		return fmt.Errorf("create secret %q: %w", secretID, err)
@@ -114,26 +109,42 @@ func (m *Manager) Put(ctx context.Context, secretID string, data []byte) error {
 	_, e := m.PutVersion(ctx, secretID, data)
 	return e
 }
+
 func (m *Manager) PutVersion(ctx context.Context, secretID string, data []byte) (string, error) {
 	if m == nil || m.client == nil {
 		return "", fmt.Errorf("secret manager not configured")
 	}
 	name := fmt.Sprintf("projects/%s/secrets/%s", m.projectID, secretID)
-	_, err := m.client.CreateSecret(ctx, &secretmanagerpb.CreateSecretRequest{Parent: fmt.Sprintf("projects/%s", m.projectID), SecretId: secretID, Secret: &secretmanagerpb.Secret{Replication: &secretmanagerpb.Replication{Replication: &secretmanagerpb.Replication_Automatic_{Automatic: &secretmanagerpb.Replication_Automatic{}}}}})
-	if err != nil && status.Code(err) != codes.AlreadyExists {
-		return "", fmt.Errorf("create credential secret: %w", err)
+	if err := m.ensureVersionParent(ctx, name, secretID); err != nil {
+		return "", err
 	}
 	version, err := m.client.AddSecretVersion(ctx, &secretmanagerpb.AddSecretVersionRequest{Parent: name, Payload: &secretmanagerpb.SecretPayload{Data: data}})
 	if err != nil {
 		return "", fmt.Errorf("write credential secret: %w", err)
 	}
-	return version.Name, nil
+	return m.returnedVersion(secretID, version.GetName())
 }
+
 func (m *Manager) GetLatestVersion(ctx context.Context, secretID string) ([]byte, string, error) {
 	if m == nil || m.client == nil {
 		return nil, "", fmt.Errorf("secret manager not configured")
 	}
 	name := fmt.Sprintf("projects/%s/secrets/%s/versions/latest", m.projectID, secretID)
+	if m.versionPolicy != nil {
+		// Encryption settings are not retroactive. Check the actual version
+		// before requesting its payload, then read that exact version.
+		version, err := m.client.GetSecretVersion(ctx, &secretmanagerpb.GetSecretVersionRequest{Name: name})
+		if err != nil {
+			return nil, "", err
+		}
+		if !m.versionPolicy.matches(version.GetReplicationStatus()) {
+			return nil, "", fmt.Errorf("secret version does not meet replication or encryption requirements")
+		}
+		name, err = m.returnedVersion(secretID, version.GetName())
+		if err != nil {
+			return nil, "", err
+		}
+	}
 	result, e := m.client.AccessSecretVersion(ctx, &secretmanagerpb.AccessSecretVersionRequest{Name: name})
 	if e != nil {
 		return nil, "", e
@@ -141,5 +152,9 @@ func (m *Manager) GetLatestVersion(ctx context.Context, secretID string) ([]byte
 	if result.Payload == nil {
 		return nil, "", fmt.Errorf("empty secret payload")
 	}
-	return result.Payload.Data, result.Name, nil
+	ref, err := m.returnedVersion(secretID, result.GetName())
+	if err != nil || (m.versionPolicy != nil && ref != name) {
+		return nil, "", fmt.Errorf("unexpected secret version response")
+	}
+	return result.Payload.Data, ref, nil
 }

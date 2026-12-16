@@ -401,6 +401,10 @@ func (a *resourceAdapter) ApplyBatch(ctx context.Context, tenant, kind string, o
 					tenant, kind, id, nextRev, specStr, now,
 				)
 			}
+			if isUniqueViolation(err) {
+				// Another transaction created this ID after the initial read.
+				return resources.ErrConflict
+			}
 			if err != nil {
 				return err
 			}

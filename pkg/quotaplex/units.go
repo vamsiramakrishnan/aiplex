@@ -62,7 +62,10 @@ func ValidatePrices(meters map[string]Meter, prices []UnitPrice) error {
 }
 
 // priceUsageRats accumulates each currency at full precision before rounding.
-func priceUsageRats(usage Vector, prices []UnitPrice, meters map[string]Meter) (map[string]*big.Rat, error) {
+// At admission, equal ceilings for a group of disjoint token meters mean
+// the maximum cost occurs with all tokens on its most expensive meter. Select
+// that term independently for each currency. Actual usage always passes nil.
+func priceUsageRats(usage Vector, prices []UnitPrice, meters map[string]Meter, groups map[string]string) (map[string]*big.Rat, error) {
 	if err := ValidateVector(usage); err != nil {
 		return nil, err
 	}
@@ -76,6 +79,7 @@ func priceUsageRats(usage Vector, prices []UnitPrice, meters map[string]Meter) (
 		}
 	}
 	totals := make(map[string]*big.Rat, 1)
+	maxima := make(map[[2]string]*big.Rat)
 	covered := make(map[[2]string]bool, len(prices))
 	for _, price := range prices {
 		if totals[price.MoneyMeterID] == nil {
@@ -85,7 +89,17 @@ func priceUsageRats(usage Vector, prices []UnitPrice, meters map[string]Meter) (
 		quantity := usage[price.MeterID]
 		numerator := new(big.Int).Mul(big.NewInt(quantity), big.NewInt(price.Numerator))
 		term := new(big.Rat).SetFrac(numerator, big.NewInt(price.Denominator))
+		if group, shared := groups[price.MeterID]; shared {
+			key := [2]string{price.MoneyMeterID, group}
+			if best := maxima[key]; best == nil || term.Cmp(best) > 0 {
+				maxima[key] = term
+			}
+			continue
+		}
 		totals[price.MoneyMeterID].Add(totals[price.MoneyMeterID], term)
+	}
+	for key, maximum := range maxima {
+		totals[key[0]].Add(totals[key[0]], maximum)
 	}
 	for id, quantity := range usage {
 		if quantity == 0 || !meters[id].Billable {
@@ -113,7 +127,7 @@ func PriceUsage(usage Vector, prices []UnitPrice, meters map[string]Meter) (Vect
 // each monetary meter's unrounded rational total by (10000 - bps)/10000 when
 // discount is non-nil before rounding up once.
 func PriceUsageWithDiscount(usage Vector, prices []UnitPrice, meters map[string]Meter, discount *ContractDiscount) (Vector, error) {
-	totals, err := priceUsageRats(usage, prices, meters)
+	totals, err := priceUsageRats(usage, prices, meters, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -124,15 +138,20 @@ func PriceUsageWithDiscount(usage Vector, prices []UnitPrice, meters map[string]
 		}
 		discountFactor = new(big.Rat).SetFrac(big.NewInt(10000-discount.PercentBasisPoints), big.NewInt(10000))
 	}
+	return roundMoney(totals, discountFactor)
+}
+
+func roundMoney(totals map[string]*big.Rat, discountFactor *big.Rat) (Vector, error) {
 	out := make(Vector, len(totals))
 	for moneyID, total := range totals {
 		if discountFactor != nil {
 			total = new(big.Rat).Mul(total, discountFactor)
 		}
-		out[moneyID], err = ceilRatToInt64(moneyID, total)
+		rounded, err := ceilRatToInt64(moneyID, total)
 		if err != nil {
 			return nil, err
 		}
+		out[moneyID] = rounded
 	}
 	return out, nil
 }

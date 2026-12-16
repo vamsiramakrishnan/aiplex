@@ -49,11 +49,13 @@ func (r *responseCapture) Write(b []byte) (int, error) {
 	return r.ResponseWriter.Write(b)
 }
 func (r *responseCapture) Unwrap() http.ResponseWriter { return r.ResponseWriter }
-func (r *responseCapture) Flush() {
+func (r *responseCapture) Flush()                      { _ = r.FlushError() }
+
+func (r *responseCapture) FlushError() error {
 	if !r.wroteHeader {
 		r.WriteHeader(http.StatusOK)
 	}
-	_ = http.NewResponseController(r.ResponseWriter).Flush()
+	return http.NewResponseController(r.ResponseWriter).Flush()
 }
 func (r *responseCapture) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	h, ok := r.ResponseWriter.(http.Hijacker)

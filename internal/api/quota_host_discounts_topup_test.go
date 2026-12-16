@@ -229,6 +229,9 @@ func TestQuotaHostDiscountsSelfServiceTopUpURLAnd429NonDisclosure(t *testing.T) 
 	if _, leaked := seIndirect.Headers["X-Aiplex-Budget-ID"]; leaked {
 		t.Fatalf("indirect 429 leaked hidden ancestor budget ID header: %v", seIndirect.Headers)
 	}
+	if seIndirect.Headers["X-Aiplex-Reservation"] != "" || seIndirect.Headers["X-Aiplex-Remaining"] != "" || strings.Contains(seIndirect.Message, "remaining") {
+		t.Fatalf("indirect 429 leaked hidden ancestor amounts: %+v", seIndirect)
+	}
 	topUpHeader := seIndirect.Headers["X-Aiplex-Top-Up-URL"]
 	if topUpHeader == "" || strings.Contains(topUpHeader, "budget_id") || strings.Contains(topUpHeader, "org") {
 		t.Fatalf("indirect 429 top-up URL must omit ancestor budget ID, got %q", topUpHeader)

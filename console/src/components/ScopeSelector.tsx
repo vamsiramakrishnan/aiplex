@@ -3,6 +3,7 @@ import { Button, Code, Field, Panel, SearchField, Section, checkboxClass, inputC
 
 interface ScopeSelectorProps {
   available?: string[]
+  customHint?: string
   selected: string[]
   onChange: (scopes: string[]) => void
   disabled?: boolean
@@ -27,7 +28,7 @@ function scopeLabel(scope: string): string {
   return parts[parts.length - 1]
 }
 
-export default function ScopeSelector({ available, selected, onChange, disabled = false }: ScopeSelectorProps) {
+export default function ScopeSelector({ available, customHint, selected, onChange, disabled = false }: ScopeSelectorProps) {
   const [search, setSearch] = useState('')
   const [customScope, setCustomScope] = useState('')
 
@@ -98,7 +99,7 @@ export default function ScopeSelector({ available, selected, onChange, disabled 
         </Panel>
       ))}
 
-      <Field label="Add custom scope" hint="For example mcp:tools:my_tool. Press Enter or choose Add scope.">
+      <Field label="Add custom scope" hint={customHint ?? "For example mcp:tools:my_tool. Press Enter or choose Add scope."}>
         {(c) => (
           <div className="flex gap-2">
             <input

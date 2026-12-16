@@ -38026,6 +38026,30 @@
           "required": true
         },
         "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetAdjustmentRecord"
+                }
+              }
+            },
+            "description": "Top-up saved or already present.",
+            "headers": {
+              "ETag": {
+                "description": "Quoted resource revision.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Aiplex-Top-Up-Status": {
+                "description": "An identical replay returns unchanged.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
           "201": {
             "content": {
               "application/json": {
@@ -38043,6 +38067,16 @@
                 }
               }
             }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "A conflicting entry ID (TOP_UP_CONFLICT), a removed grant (TOP_UP_RETIRED), or a revision conflict. Read the current adjustment before retrying."
           },
           "default": {
             "content": {
@@ -38202,6 +38236,7 @@
           }
         },
         "x-aiplex-access": "operator",
+        "x-aiplex-budget-adjuster": true,
         "x-aiplex-clients": {
           "go": "GetBudget",
           "python": "get_budget",
@@ -38336,6 +38371,7 @@
           }
         },
         "x-aiplex-access": "operator",
+        "x-aiplex-budget-adjuster": true,
         "x-aiplex-clients": {
           "go": "ListBudgetAdjustments",
           "python": "list_budget_adjustments",
@@ -38408,6 +38444,7 @@
           }
         },
         "x-aiplex-access": "admin",
+        "x-aiplex-budget-adjuster": true,
         "x-aiplex-clients": {
           "go": "PutBudgetAdjustment",
           "python": "put_budget_adjustment",
@@ -38467,6 +38504,7 @@
           }
         },
         "x-aiplex-access": "admin",
+        "x-aiplex-budget-adjuster": true,
         "x-aiplex-clients": {
           "go": "DeleteBudgetAdjustment",
           "python": "delete_budget_adjustment",
@@ -38524,6 +38562,7 @@
           }
         },
         "x-aiplex-access": "admin",
+        "x-aiplex-budget-adjuster": true,
         "x-aiplex-clients": {
           "go": "BulkBudgetAdjustments",
           "python": "bulk_budget_adjustments",
@@ -38642,6 +38681,30 @@
           "required": true
         },
         "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetAdjustmentRecord"
+                }
+              }
+            },
+            "description": "Top-up saved or already present.",
+            "headers": {
+              "ETag": {
+                "description": "Quoted resource revision.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Aiplex-Top-Up-Status": {
+                "description": "An identical replay returns unchanged.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
           "201": {
             "content": {
               "application/json": {
@@ -38660,6 +38723,16 @@
               }
             }
           },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "A conflicting entry ID (TOP_UP_CONFLICT), a removed grant (TOP_UP_RETIRED), or a revision conflict. Read the current adjustment before retrying."
+          },
           "default": {
             "content": {
               "application/json": {
@@ -38672,6 +38745,7 @@
           }
         },
         "x-aiplex-access": "admin",
+        "x-aiplex-budget-adjuster": true,
         "x-aiplex-clients": {
           "go": "CreateBudgetTopUp",
           "python": "create_budget_top_up",

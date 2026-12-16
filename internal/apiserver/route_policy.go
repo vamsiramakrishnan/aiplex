@@ -26,6 +26,11 @@ var routeRules = func() []api.RouteRule {
 	tenantRule := func(methods []string, pattern string, access api.RouteAccess) api.RouteRule {
 		return api.RouteRule{Methods: methods, Pattern: pattern, Access: access, TenantScoped: true}
 	}
+	budgetRule := func(methods []string, pattern string, access api.RouteAccess) api.RouteRule {
+		rule := tenantRule(methods, pattern, access)
+		rule.AllowBudgetAdjuster = true
+		return rule
+	}
 	tenantPrefix := func(methods []string, prefix string, access api.RouteAccess) api.RouteRule {
 		return api.RouteRule{Methods: methods, Pattern: prefix, Prefix: true, Access: access, TenantScoped: true}
 	}
@@ -99,20 +104,21 @@ var routeRules = func() []api.RouteRule {
 		tenantRule(get, "/api/v1/identity/oauth-profiles/{id}/status", api.RouteAuthenticated),
 		tenantRule([]string{http.MethodDelete}, "/api/v1/identity/oauth-profiles/{id}/session", api.RouteAuthenticated),
 
-		// Budgets: operators read definitions, admins write and preview. Any
+		// Adjusters can read one definition and manage its adjustments only
+		// with the matching grant. Admins write and preview definitions. Any
 		// verified caller may ask for the status of a budget; the handler
 		// answers only a direct member (404 otherwise) with spent and
 		// remaining, and gives operators the full view.
+		budgetRule(get, "/api/v1/budgets/{id}", api.RouteOperator),
 		tenantRule(get, "/api/v1/budgets/{id}/status", api.RouteAuthenticated),
 		tenantRule(post, "/api/v1/budgets/preview", api.RouteAdmin),
 		tenantRule([]string{http.MethodPut, http.MethodDelete}, "/api/v1/budgets/{id}", api.RouteAdmin),
-		tenantRule(get, "/api/v1/budgets/{id}/adjustments", api.RouteOperator),
-		tenantRule([]string{http.MethodPut}, "/api/v1/budgets/{id}/adjustments", api.RouteAdmin),
-		tenantRule(post, "/api/v1/budgets/{id}/adjustments:bulk", api.RouteAdmin),
-		tenantRule([]string{http.MethodDelete}, "/api/v1/budgets/{id}/adjustments/{adj_id}", api.RouteAdmin),
-		tenantRule([]string{http.MethodDelete}, "/api/v1/budgets/{id}/adjustments/{adj_prefix}/{adj_digest}", api.RouteAdmin),
-		tenantRule(post, "/api/v1/budgets/{id}/adjustments:bulk", api.RouteAdmin),
-		tenantRule(post, "/api/v1/budgets/{id}/top-ups", api.RouteAdmin),
+		budgetRule(get, "/api/v1/budgets/{id}/adjustments", api.RouteOperator),
+		budgetRule([]string{http.MethodPut}, "/api/v1/budgets/{id}/adjustments", api.RouteAdmin),
+		budgetRule(post, "/api/v1/budgets/{id}/adjustments:bulk", api.RouteAdmin),
+		budgetRule([]string{http.MethodDelete}, "/api/v1/budgets/{id}/adjustments/{adj_id}", api.RouteAdmin),
+		budgetRule([]string{http.MethodDelete}, "/api/v1/budgets/{id}/adjustments/{adj_prefix}/{adj_digest}", api.RouteAdmin),
+		budgetRule(post, "/api/v1/budgets/{id}/top-ups", api.RouteAdmin),
 		tenantRule(get, "/api/v1/budgets/override-groups/{group}/adjustments", api.RouteOperator),
 		tenantRule([]string{http.MethodPut}, "/api/v1/budgets/override-groups/{group}/adjustments", api.RouteAdmin),
 		tenantRule(post, "/api/v1/budgets/override-groups/{group}/adjustments:bulk", api.RouteAdmin),

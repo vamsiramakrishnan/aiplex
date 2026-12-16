@@ -226,7 +226,7 @@ func TestUserProviderHelpExampleIsValid(t *testing.T) {
 // its local API running.
 func TestDevDetachStatusStopAndNoOrphan(t *testing.T) {
 	home := t.TempDir()
-	env := append(cleanEnv(), "HOME="+home, "AIPLEX_API_BIN="+apiBin, "NO_COLOR=1")
+	env := append(devEnv(), "HOME="+home, "NO_COLOR=1")
 	run := func(args ...string) (string, int) {
 		cmd := exec.Command(cliBin, args...)
 		cmd.Env = env

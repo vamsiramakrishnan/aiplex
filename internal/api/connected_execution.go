@@ -14,11 +14,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rs/zerolog/log"
+
 	"github.com/vamsiramakrishnan/aiplex/pkg/cloudagents"
 	"github.com/vamsiramakrishnan/aiplex/pkg/contracts"
 	"github.com/vamsiramakrishnan/aiplex/pkg/errorcode"
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
+	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi/bridge"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/telemetry"
 	"github.com/vamsiramakrishnan/aiplex/pkg/trust"
@@ -208,6 +211,11 @@ func (h *ConnectedHandler) dispatchNativeModel(
 	usage *usageCapture,
 ) {
 	defer h.installCapacityGate(r, tenant, id, connection, &opts, usage)()
+	plan, translating := r.Context().Value(bridgeResponseKey{}).(bridgeResponsePlan)
+	interrupted := false
+	if translating && plan.stream {
+		opts.ObserveStreamReadError = func() { interrupted = true }
+	}
 	if attempt := routeAttemptFrom(r.Context()); attempt != nil {
 		// One attempt of a routed access-point model (access_point_routing.go).
 		attempt.instrument(r, &opts, usage)
@@ -216,6 +224,23 @@ func (h *ConnectedHandler) dispatchNativeModel(
 	if e != nil {
 		Error(w, r, 503, "SURFACE_UNAVAILABLE", e.Error())
 		return
+	}
+	// Translate inside the usage writer on both direct and routed requests.
+	// Native evidence determines cost. Delivery includes the last translated
+	// frame, which can still fail after the provider completed its work.
+	if translating {
+		translated := bridge.NewResponseWriter(w, plan.name, plan.model, plan.stream)
+		w = translated
+		defer func() {
+			// Finish can synthesize a client stop. Never infer a clean EOF
+			// from a partial read, even after a provider's terminal marker.
+			if interrupted || r.Context().Err() != nil {
+				return
+			}
+			if err := translated.Finish(); err != nil {
+				log.Warn().Err(err).Str("request_id", GetRequestID(r.Context())).Msg("bridge response finish failed")
+			}
+		}()
 	}
 	prefix := "/api/v1/llm/native/" + id
 	wrappedW := &delegatedOAuthResponseWriter{ResponseWriter: w, state: oauthState}

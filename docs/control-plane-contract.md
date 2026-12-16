@@ -13,6 +13,14 @@ policy. The Go, Python and TypeScript methods are `SimulateAccessPoint`,
 signed-in administrator’s request, without calling the provider or reserving
 quota. Dispatch checks the live policy and quota again.
 
+On named budget operations `x-aiplex-access` describes the base role check.
+When `x-aiplex-budget-adjuster` is true, an undelegated [budget adjuster](authorization.md#budget-adjusters)
+with an exact tenant and budget grant can also use the operation. Override groups have no such grant.
+
+Both top-up routes return `200` and the current adjustment. An identical retry also returns
+`X-Aiplex-Top-Up-Status: unchanged`. The v1 schema retains the original `201` response for compatibility.
+Treat `409 TOP_UP_CONFLICT` or `409 TOP_UP_RETIRED` as a reason to reconcile the portal grant before retrying.
+
 ## Source and regeneration
 
 The runtime Go DTOs remain the source of truth. The operation manifest in

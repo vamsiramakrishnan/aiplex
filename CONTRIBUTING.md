@@ -1,5 +1,13 @@
 # Contributing to AIPlex
 
+Start a behavior change with the user outcome and the failure sequence that
+could violate it. Update the [behavior contracts](docs/behavior-contracts.md)
+and the required tests in `tools/qualification/behavior.py` before changing
+the implementation. Reproduce the failure at the boundary that owns the
+decision. Capture the caller's result and the final durable state. New runtime
+packages must join this inventory. Run `make behavior` on Linux and include
+the affected customer journey in the PR.
+
 Keep changes focused and include tests. For public interface changes, check the [v1 compatibility policy](docs/compatibility.md) before regenerating contracts.
 
 By contributing you agree that your contribution is licensed under the [Apache License 2.0](LICENSE) and that you will follow the [code of conduct](CODE_OF_CONDUCT.md). Report security issues privately, as described in [SECURITY.md](SECURITY.md).
@@ -36,7 +44,7 @@ make examples-test              # every example in examples/, against `aiplex de
 | --- | --- |
 | `make check BASE=HEAD` | Fast local Go feedback on working-tree changes. `BASE=origin/main` includes branch changes. The selector follows production imports and imports used only by tests. Missing files, other inputs, inactive build tags and an empty diff select all ordinary Go packages. Changes under `tests/e2e` also run the tagged suite. CI keeps full coverage. |
 | `make lint BASE=origin/main` | Go vet including E2E, AIPlex checks, golangci-lint v2.15.0 including changed-code complexity and error checks, and Console ESLint. Run `npm --prefix console ci` once first. |
-| `make presubmit` | Lint, ordinary Go packages under the race detector, Console tests, qualification tool tests and the ten mutation checks. |
+| `make presubmit` | Lint, ordinary Go packages under the race detector, Console tests, qualification tool tests and the behavior and mutation checks. |
 | `make mutate` | Build temporary Go overlays. Each unchanged test must pass, then fail at the intended assertion. A build failure, stale edit, timeout or unrelated failure earns no credit. For one case run `python3 tools/qualification/mutate.py --only repeat-settlement`. |
 | `make simulate` and `make replay CASE=42:12` | Run three seeded schedules or replay the first 12 operations of seed 42. Use `CASE=42` for all steps. Two SQLite connections and independent engines check balances against a small accounting model after each operation. The scheduler interleaves clients serially under virtual time. Concurrent writer tests cover actual contention. |
 | `make verify-histories` | Rust and Cargo required. Verify three freshly generated histories per store against Stateright. Checked-in traces stay unchanged. |

@@ -413,6 +413,19 @@ type attemptRecoveryRecord struct {
 	LastErrorCode string    `json:"last_error_code,omitempty"`
 }
 
+// Lease expiry permits takeover. It is the committed generation change
+// that fences a late worker, including after the next worker has finished.
+func (a attemptRecoveryRecord) ownedLease(tx Tx, id string) (attemptRecoveryRecord, error) {
+	var current attemptRecoveryRecord
+	if err := tx.Get(attemptRecoveryKind, id, &current); err != nil {
+		return attemptRecoveryRecord{}, err
+	}
+	if a.AttemptID != id || current.AttemptID != id || a.LeaseOwner == "" || current.LeaseOwner != a.LeaseOwner || current.Generation != a.Generation {
+		return attemptRecoveryRecord{}, ErrRecoveryLeaseLost
+	}
+	return current, nil
+}
+
 // RecoverAttempts reads already submitted jobs only through the trusted resolver.
 // With no resolver it retains uncertain provider work. The only automatic abort
 // is an undispatched admission whose pinned validity already makes claim
@@ -500,7 +513,8 @@ func (r *Recovery) recoverAttempt(ctx context.Context, tenant string, record Rec
 	var canonical terminalAttemptRecord
 	err := r.engine.store.View(ctx, tenant, func(tx Tx) error { return tx.Get(terminalAttemptKind, record.ID, &canonical) })
 	if err == nil {
-		return settledBy(r.engine.ProcessTerminal(ctx, tenant, canonical.EventID))
+		expected := terminalExpectation{attemptID: record.ID, digest: canonical.Digest}
+		return settledBy(r.engine.processTerminal(ctx, tenant, canonical.EventID, &expected))
 	}
 	if !errors.Is(err, ErrNotFound) {
 		recoveryFailure(report, record.ID, err)
@@ -569,15 +583,11 @@ func (r *Recovery) abortExpiredAdmission(ctx context.Context, tenant, id string)
 	return true, nil
 }
 
-func (r *Recovery) resolveAttempt(ctx context.Context, tenant, id string) (bool, error) {
-	now := r.engine.clock().UTC()
-	if !validAccountingTime(now) {
-		return false, fmt.Errorf("valid quota clock required")
-	}
+func (r *Recovery) acquireAttempt(ctx context.Context, tenant, id string) (attemptRecoveryRecord, AttemptInfo, error) {
 	// A random owner identifies this process invocation; generation fences retries.
 	owner, err := randomRecoveryNonce()
 	if err != nil {
-		return false, err
+		return attemptRecoveryRecord{}, AttemptInfo{}, err
 	}
 	var state attemptRecoveryRecord
 	var info AttemptInfo
@@ -600,6 +610,11 @@ func (r *Recovery) resolveAttempt(ctx context.Context, tenant, id string) (bool,
 		if state.AttemptID != "" && state.AttemptID != id {
 			return ErrConflict
 		}
+		// As for terminal work, a lock wait cannot consume the new lease.
+		now := r.engine.clock().UTC()
+		if !validAccountingTime(now) {
+			return fmt.Errorf("valid quota clock required")
+		}
 		if now.Before(state.NextAttemptAt) || (state.LeaseOwner != "" && now.Before(state.LeaseUntil)) {
 			return ErrRecoveryDeferred
 		}
@@ -616,6 +631,11 @@ func (r *Recovery) resolveAttempt(ctx context.Context, tenant, id string) (bool,
 		info = AttemptInfo{Demand: attempt.Demand, Plan: attempt.Plan, Decision: attempt.Decision, AdmittedAt: attempt.AdmittedAt, Claim: attempt.DispatchClaim, DispatchAt: attempt.DispatchAt, UnknownReason: attempt.UnknownReason, Actual: attempt.Actual, ProviderResource: attempt.ProviderResource, ConcurrencyReferences: attempt.ConcurrencyReferences}
 		return nil
 	})
+	return state, info, err
+}
+
+func (r *Recovery) resolveAttempt(ctx context.Context, tenant, id string) (bool, error) {
+	state, info, err := r.acquireAttempt(ctx, tenant, id)
 	if err != nil {
 		return false, err
 	}
@@ -624,7 +644,9 @@ func (r *Recovery) resolveAttempt(ctx context.Context, tenant, id string) (bool,
 	if resolveErr == nil && evidence != nil {
 		if evidence.Settlement.TenantID != tenant || evidence.Settlement.AttemptID != id || evidence.Settlement.Claim != info.Claim || evidence.Settlement.ProviderResourceID != info.ProviderResource || evidence.ConfigurationDigest != info.Demand.Target.ConfigurationDigest {
 			resolveErr = ErrConflict
-		} else if _, resolveErr = r.engine.EnqueueTerminal(ctx, *evidence); resolveErr == nil {
+		} else if _, resolveErr = r.engine.enqueueTerminal(ctx, *evidence, &state); errors.Is(resolveErr, ErrRecoveryLeaseLost) {
+			return false, resolveErr
+		} else if resolveErr == nil {
 			var ack UsageAcknowledgement
 			ack, resolveErr = r.engine.ProcessTerminal(ctx, tenant, evidence.Settlement.EventID)
 			settled = resolveErr == nil && ack.Status == UsageSettled
@@ -635,12 +657,9 @@ func (r *Recovery) resolveAttempt(ctx context.Context, tenant, id string) (bool,
 		return false, errors.Join(resolveErr, fmt.Errorf("valid quota clock required"))
 	}
 	writeErr := r.engine.store.Update(ctx, tenant, func(tx Tx) error {
-		var current attemptRecoveryRecord
-		if err := tx.Get(attemptRecoveryKind, id, &current); err != nil {
+		current, err := state.ownedLease(tx, id)
+		if err != nil {
 			return err
-		}
-		if current.LeaseOwner != owner || current.Generation != state.Generation {
-			return ErrRecoveryLeaseLost
 		}
 		current.LeaseOwner, current.LeaseUntil = "", time.Time{}
 		current.NextAttemptAt = finished.Add(terminalBackoff(current.Attempts))

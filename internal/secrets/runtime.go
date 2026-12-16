@@ -42,14 +42,54 @@ func (m *Manager) DestroyVersion(ctx context.Context, name string) error {
 	return e
 }
 
-func (m *Manager) exactSecretVersion(name string) bool {
-	if m == nil {
-		return false
-	}
+// splitVersion accepts immutable coordinates only. An alias may resolve to a
+// different payload between access and destruction.
+func splitVersion(name string) (project, secret string, version uint64, ok bool) {
 	parts := strings.Split(name, "/")
-	if len(parts) != 6 || parts[0] != "projects" || parts[1] != m.projectID || parts[2] != "secrets" || parts[3] == "" || parts[4] != "versions" {
-		return false
+	if len(parts) != 6 || parts[0] != "projects" || parts[1] == "" || parts[2] != "secrets" || parts[3] == "" || parts[4] != "versions" {
+		return "", "", 0, false
 	}
 	version, err := strconv.ParseUint(parts[5], 10, 63)
-	return err == nil && version > 0 && strconv.FormatUint(version, 10) == parts[5]
+	if err != nil || version == 0 || strconv.FormatUint(version, 10) != parts[5] {
+		return "", "", 0, false
+	}
+	return parts[1], parts[3], version, true
+}
+
+func (m *Manager) exactSecretVersion(name string) bool {
+	project, _, _, ok := splitVersion(name)
+	return m != nil && ok && project == m.projectID
+}
+
+// returnedVersion is ONLY for a trusted SDK response to a request scoped to
+// m.projectID and secretID. Secret Manager can return the project number even
+// when given the project ID. Keep the request coordinates and take only the
+// version number from the reply. External references still require an exact
+// project match in GetVersion and DestroyVersion.
+func (m *Manager) returnedVersion(secretID, name string) (string, error) {
+	project, secret, version, ok := splitVersion(name)
+	if !ok || secret != secretID || m.projectID == "" {
+		return "", fmt.Errorf("invalid secret version response")
+	}
+	if project != m.projectID {
+		number, err := strconv.ParseUint(project, 10, 64)
+		if err != nil || number == 0 || strconv.FormatUint(number, 10) != project || strings.Trim(m.projectID, "0123456789") == "" {
+			return "", fmt.Errorf("unexpected secret version project")
+		}
+	}
+	return fmt.Sprintf("projects/%s/secrets/%s/versions/%d", m.projectID, secretID, version), nil
+}
+
+// PreviousVersion identifies the version displaced by a successful append.
+// Secret Manager assigns consecutive IDs starting at 1 for each secret.
+// Never use a read of "latest" to select a version for destruction.
+func PreviousVersion(secretID, committed string) (string, error) {
+	project, secret, version, ok := splitVersion(committed)
+	if !ok || secret != secretID {
+		return "", fmt.Errorf("invalid committed secret version")
+	}
+	if version == 1 {
+		return "", nil
+	}
+	return fmt.Sprintf("projects/%s/secrets/%s/versions/%d", project, secretID, version-1), nil
 }

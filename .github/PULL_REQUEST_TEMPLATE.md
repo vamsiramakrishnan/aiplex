@@ -2,6 +2,12 @@
 
 <!-- One or two sentences. Link the issue if there is one. -->
 
+## Behavior contract
+
+<!-- For a behavior change, name the contract and the failing history. Which
+decision owns the invariant? What survives retry, restart and rollback?
+Link the regression test and the observable customer outcome. -->
+
 ## How you verified it
 
 <!-- Commands you ran and what they showed. Say what you did not verify (for example, no live provider). -->

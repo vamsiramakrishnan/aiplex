@@ -313,3 +313,34 @@ func TestBudgetFactsComeOnlyFromVerifiedInputs(t *testing.T) {
 		t.Fatalf("%+v", got)
 	}
 }
+
+// Both windows would deny. The monthly window has more remaining, but its
+// later reset determines Retry-After and both amounts on the refusal.
+func TestBudgetReservationShortfallUsesDenyingWindow(t *testing.T) {
+	cap := budgets.Budget{
+		ID: "team", Members: budgets.Members{Groups: []quotaplex.GroupRef{budgetTestGroup("engineering")}},
+		Windows: []budgets.WindowSpec{
+			{ID: "day", Window: budgets.Window{Kind: budgets.WindowCalendar, Unit: "day", TimeZone: "UTC"}, Limit: budgets.Limit{Unit: budgets.UnitCost, Currency: "USD", Amount: "0.000001"}},
+			{ID: "month", Window: budgets.Window{Kind: budgets.WindowCalendar, Unit: "month", TimeZone: "UTC"}, Limit: budgets.Limit{Unit: budgets.UnitCost, Currency: "USD", Amount: "0.000999"}},
+		},
+	}
+	f := budgetHostNew(t, cap)
+	identity := quotaHostTestIdentity(t, f.now, func(c map[string]any) {
+		c["sub"] = "alice"
+		c["groups"] = []any{"engineering"}
+	})
+	req, in := quotaHostTestInvocation(identity, "short", `{}`)
+	sink := &meTestAlertSink{}
+	_, err := f.host.Prepare(withAlertSink(req.Context(), sink), req, in)
+	failure := quotaHostTestStatus(t, err, 429)
+	if failure.Code != "QUOTA_BUDGET_EXHAUSTED" || strings.Contains(failure.Message, "is exhausted") ||
+		!strings.Contains(failure.Message, "has 0.000999 USD remaining, below this call's maximum reservation of 0.001000 USD") ||
+		!strings.Contains(failure.Message, "(month)") || failure.RetryAfter <= 24*time.Hour ||
+		failure.Headers["X-Aiplex-Reservation"] != "0.001000 USD" || failure.Headers["X-Aiplex-Remaining"] != "0.000999 USD" {
+		t.Errorf("inconsistent shortfall: %+v headers %v", failure, failure.Headers)
+	}
+	events := sink.Events()
+	if len(events) != 1 || events[0].Limit != "0.000999" || events[0].Percent != 0 || !strings.Contains(events[0].Summary, "0.001000 USD") {
+		t.Errorf("a declined reservation is not 100%% consumption: %+v", events)
+	}
+}

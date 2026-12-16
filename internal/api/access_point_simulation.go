@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/vamsiramakrishnan/aiplex/internal/auth"
 	"github.com/vamsiramakrishnan/aiplex/pkg/accesspolicy"
@@ -123,18 +124,18 @@ func (h *ConnectedHandler) simulateRoutes(r *http.Request, tenant string, entry 
 	}
 	policy, backends, now := entry.Routing.Effective(), entry.allBackends(), h.now()
 	prices := make([]routing.Price, len(backends))
-	surfaces := make(map[string]modelapi.Surface, len(backends))
+	connections := make(map[string]ModelConnection, len(backends))
 	var wires []string
 	for i, b := range backends {
-		s, ok := surfaces[b.SurfaceRef]
+		conn, ok := connections[b.SurfaceRef]
 		if !ok {
-			conn, err := h.accessPointSurface(ctx, tenant, b.SurfaceRef)
+			conn, err = h.accessPointSurface(ctx, tenant, b.SurfaceRef)
 			if err != nil {
 				return false
 			}
-			s = conn.Surface
-			surfaces[b.SurfaceRef] = s
+			connections[b.SurfaceRef] = conn
 		}
+		s := conn.Surface
 		prices[i] = routingPrice(catalog, policy, s, b, now)
 		served := accessPointServedWiresWithBridge(s, b.NativeModel, effectiveBackendBridge(entry, b))
 		if i == 0 {
@@ -186,10 +187,10 @@ func (h *ConnectedHandler) simulateRoutes(r *http.Request, tenant string, entry 
 		case c.Breaker == routing.StateOpen:
 			c.Decision, c.Explanation = routing.SimulationBlocked, "The circuit breaker is open on this replica."
 		default:
-			c.Decision, c.Explanation = h.simulateBackend(r, tenant, wire, effectiveBackendBridge(entry, b), surfaces[b.SurfaceRef], stack, tree, facts, &c)
+			c.Decision, c.Explanation = h.simulateBackend(r, tenant, wire, effectiveBackendBridge(entry, b), connections[b.SurfaceRef].Surface, stack, tree, facts, &c)
 		}
 		if expectedBAICVersion != "" && c.Decision == routing.SimulationEligible {
-			if why := h.Quota.checkBAICVersion(r, tenant, surfaces[b.SurfaceRef], &c, expectedBAICVersion); why != "" {
+			if why := h.Quota.checkBAICVersion(r, tenant, connections[b.SurfaceRef], &c, expectedBAICVersion); why != "" {
 				c.Decision, c.Explanation = routing.SimulationBlocked, why
 			} else {
 				c.VerifiedBAICVersion = expectedBAICVersion
@@ -203,7 +204,8 @@ func (h *ConnectedHandler) simulateRoutes(r *http.Request, tenant string, entry 
 
 // Compare a caller-supplied expectation with active pins. Never learn a pin
 // from a request, infer it from an experience suffix, or clear quarantine.
-func (h *QuotaHost) checkBAICVersion(r *http.Request, tenant string, s modelapi.Surface, c *routing.SimulationCandidate, expected string) string {
+func (h *QuotaHost) checkBAICVersion(r *http.Request, tenant string, conn ModelConnection, c *routing.SimulationCandidate, expected string) string {
+	s := conn.Surface
 	model, err := s.ModelID(c.NativeModel)
 	if !s.IsBusinessAICode() || err != nil {
 		return "Select a Business AI Code gateway alias."
@@ -213,13 +215,24 @@ func (h *QuotaHost) checkBAICVersion(r *http.Request, tenant string, s modelapi.
 			return "The surface does not install " + id + "."
 		}
 		b, ok := h.bindings[quotaBindingKey(tenant, "llmplex", c.SurfaceRef, id, model)]
+		target := quotaModelTarget(conn, id)
 		switch {
-		case !ok || b.Provider != s.ProviderID():
+		case !ok || b.Provider != target.Provider:
 			return "Missing matching quota binding for " + id + ". Set model to the selected experience."
+		case !b.matchesBillingTarget(target):
+			return "Check the billing project and region for " + id + "."
 		case b.ModelVersion != expected:
 			return "Check model_version for " + id + ". Pin the provider's modelVersion independently of the experience name."
 		case h.assertBindingActive(r.Context(), tenant, b.ID) != nil:
 			return "Quota binding inactive or quarantined for " + id + ". Check policy activation and reconcile outstanding attempts."
+		}
+		// An omitted binding constraint still needs evidence for the exact
+		// resolved target. Fill only this local copy of the binding.
+		b.BillingAccount, b.Region = target.BillingAccount, target.Region
+		if limits, ok := h.bounds.(interface {
+			CoversBinding(QuotaBinding, time.Time) bool
+		}); ok && quotaStrictProfile(b.Profile) && !limits.CoversBinding(b, h.clock().UTC()) {
+			return "Missing, expired or mismatched provider_limits for " + id + ". Verify the model limits and activate a new policy revision."
 		}
 	}
 	return ""

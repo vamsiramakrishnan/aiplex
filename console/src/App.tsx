@@ -98,7 +98,7 @@ function AppRoutes() {
           {consoleModules.map(({ name, path, component: Component }) => (
             <Route key={name} path={path} element={<RequireRole need="operator" what="This screen"><RequireModule name={name}><Component /></RequireModule></RequireRole>} />
           ))}
-          <Route path="/quotaplex/budgets" element={<RequireRole need="operator" what="QuotaPlex"><RequireModule name="quotaplex"><QuotaBudgets /></RequireModule></RequireRole>} />
+          <Route path="/quotaplex/budgets" element={<RequireRole need="budgets" what="Budget management"><RequireModule name="quotaplex"><QuotaBudgets /></RequireModule></RequireRole>} />
           <Route path="/quotaplex/organization" element={<RequireRole need="operator" what="QuotaPlex"><RequireModule name="quotaplex"><QuotaOrganization /></RequireModule></RequireRole>} />
           <Route path="/quotaplex/usage" element={<Navigate to="/usage" replace />} />
           <Route path="/usage" element={<Usage />} />

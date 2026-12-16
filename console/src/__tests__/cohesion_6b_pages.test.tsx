@@ -392,7 +392,10 @@ describe('Unit 6B cross-plex screens', () => {
     const form = await screen.findByRole('form', { name: 'Add adjustment for eng-monthly' })
     fireEvent.change(within(form).getByLabelText('Scope key'), { target: { value: `principal:${CANONICAL_AGENT}` } })
     fireEvent.change(within(form).getByLabelText('Amount (USD)'), { target: { value: '20.00' } })
-    fireEvent.click(within(form).getByRole('button', { name: 'Grant top-up' }))
+    fireEvent.change(within(form).getByLabelText('Expires at'), { target: { value: '2099-01-01T00:00' } })
+    const grant = within(form).getByRole('button', { name: 'Grant top-up' })
+    await waitFor(() => expect(grant).toBeEnabled())
+    fireEvent.click(grant)
     await waitFor(() => expect(budgetsApi.createBudgetTopUp).toHaveBeenCalled())
 
     cleanup()

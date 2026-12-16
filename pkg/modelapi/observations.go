@@ -621,6 +621,10 @@ func hasTopLevelSSEError(data []byte) bool {
 	if err := json.Unmarshal(data, &root); err != nil || root == nil {
 		return false
 	}
+	var event string
+	if json.Unmarshal(root["type"], &event) == nil && event == "error" {
+		return true
+	}
 	raw, exists := root["error"]
 	if !exists {
 		return false
@@ -658,11 +662,13 @@ func (g *Gateway) observeJSON(ctx context.Context, owner Owner, op Operation, da
 func (g *Gateway) copySSE(w http.ResponseWriter, r *http.Request, reader io.Reader, owner Owner, op Operation) {
 	input := newSSEFrameReader(reader, g.maxSSEFrameBytes())
 	unwrap := shouldUnwrapEnvelopeResponse(r.Context(), g.surface)
-	seenTerminal, seenDone, seenError, cleanEOF := false, false, false, false
+	progress := g.newSSEProgress(op)
+	writer := flushWriter{w}
+	seenError, cleanEOF := false, false
 	var pendingTerminal *UsageObservation
 	defer func() {
 		if pendingTerminal != nil {
-			pendingTerminal.Terminal = cleanEOF && !seenError && seenTerminal && (!chatCompletionsOperation(op) || seenDone)
+			pendingTerminal.Terminal = cleanEOF && !seenError && progress.complete()
 			g.emitLegacy(r.Context(), owner, pendingTerminal)
 		}
 	}()
@@ -673,18 +679,15 @@ func (g *Gateway) copySSE(w http.ResponseWriter, r *http.Request, reader io.Read
 				if e != nil {
 					seenError = true
 				}
-				if err := g.observeSSEFrame(r.Context(), owner, op, raw, &seenTerminal, &seenDone, &seenError, &pendingTerminal); err != nil {
+				if err := g.observeSSEFrame(r.Context(), owner, op, raw, &progress, &seenError, &pendingTerminal); err != nil {
 					return
 				}
 				out := raw
 				if unwrap {
 					out = unwrapBusinessAICodeSSEEvent(raw)
 				}
-				if _, err := w.Write(out); err != nil {
+				if _, err := writer.Write(out); err != nil {
 					return
-				}
-				if flush, ok := w.(http.Flusher); ok {
-					flush.Flush()
 				}
 			}
 		}
@@ -700,29 +703,30 @@ func (g *Gateway) copySSE(w http.ResponseWriter, r *http.Request, reader io.Read
 	}
 }
 
-func (g *Gateway) observeSSEFrame(ctx context.Context, owner Owner, op Operation, event []byte, seenTerminal, seenDone, seenError *bool, pendingTerminal **UsageObservation) error {
-	data, eventID := sseFields(event)
-	if len(data) == 0 {
-		return nil
-	}
-	if bytes.Equal(data, []byte("[DONE]")) {
-		*seenDone = true
-		*seenTerminal = true
-		return nil
-	}
-	if hasTopLevelSSEError(data) {
+func (g *Gateway) observeSSEFrame(ctx context.Context, owner Owner, op Operation, event []byte, progress *sseProgress, seenError *bool, pendingTerminal **UsageObservation) error {
+	data, eventID, eventName := sseFields(event)
+	hasPayload, err := progress.frame(data, eventName)
+	if err != nil {
 		*seenError = true
-		*seenTerminal = false
+	}
+	if !hasPayload {
 		return nil
 	}
 	if g.options.Observe == nil {
 		_, err := g.inspectJSON(ctx, owner, op, data, false, false)
 		return err
 	}
+	if validateJSON(data) != nil {
+		*seenError = true
+	}
 	result, err := g.inspectJSON(ctx, owner, op, data, false, true)
 	if err != nil {
+		*seenError = true
 		_, err = g.inspectJSON(ctx, owner, op, data, false, false)
 		return err
+	}
+	if progress.observe(result) != nil {
+		*seenError = true
 	}
 	if *seenError {
 		if result.usage != nil {
@@ -732,21 +736,10 @@ func (g *Gateway) observeSSEFrame(ctx context.Context, owner Owner, op Operation
 		}
 		return nil
 	}
-	if *seenTerminal && geminiGeneration(op) && result.candidateCount > 0 && !result.nativeTerminal {
-		*seenTerminal = false
-		if *pendingTerminal != nil {
-			(*pendingTerminal).Terminal = false
-			g.emitLegacy(ctx, owner, *pendingTerminal)
-			*pendingTerminal = nil
-		}
-	}
-	if result.nativeTerminal {
-		*seenTerminal = true
-	}
 	if result.usage != nil {
 		result.usage.EventID = eventID
 		result.usage.Terminal = false
-		if *seenTerminal {
+		if progress.final {
 			if *pendingTerminal != nil {
 				if result.usage.ModelVersion == "" {
 					result.usage.ModelVersion = (*pendingTerminal).ModelVersion

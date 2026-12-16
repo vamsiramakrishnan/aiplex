@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -137,5 +139,77 @@ func TestBudgetsAdjustmentsListSetDeleteAndTopUp(t *testing.T) {
 	}
 	if last := calls[len(calls)-1]; last.method != "DELETE" || last.ifMatch != "1" {
 		t.Fatalf("unexpected group delete call: %+v", last)
+	}
+}
+
+func TestInlineOverridePreservesGrantsAndOtherSelectors(t *testing.T) {
+	id := budgets.AdjustmentResourceID(budgets.AdjustmentTargetBudget, "class", "principal:alice")
+	adjustment := `{"id":"` + id + `","kind":"budget-adjustment","revision":7,"spec":{"id":"` + id + `","target_kind":"budget","target_id":"class","scope_key":"principal:alice","principal_id":"alice","entries":[
+		{"id":"portal-42","mode":"top_up","unit":"cost","currency":"USD","amount":"6.00","expires_at":"2099-01-01T00:00:00Z","granted_by":"portal"},
+		{"id":"base","mode":"override_limit","unit":"cost","currency":"USD","amount":"10.00"},
+		{"id":"special","mode":"override_limit","unit":"cost","currency":"USD","amount":"3.00","model":"special"}
+	]}}`
+	var calls []spCall
+	spServer(t, &calls, map[string]string{
+		"GET /api/v1/budgets/class/adjustments": "[" + adjustment + "]",
+		"PUT /api/v1/budgets/class/adjustments": adjustment,
+	})
+	set := func(args ...string) error {
+		calls = nil
+		base := []string{"adjustments", "set", "class", "--scope-key", "alice", "--unit", "cost", "--currency", "USD", "--override-limit"}
+		_, err := runSP(t, "", budgetsCmd(), append(base, args...)...)
+		return err
+	}
+	for _, flags := range [][]string{{"12.00"}, {"12.00", "--expected-revision", "7", "--entry-id", "base"}} {
+		if err := set(flags...); err != nil {
+			t.Fatal(err)
+		}
+		if len(calls) != 2 || calls[0].query != "scope_key=alice" || calls[1].method != "PUT" || calls[1].ifMatch != "7" {
+			t.Fatalf("unsafe write: %+v", calls)
+		}
+		var adj budgets.Adjustment
+		if err := json.Unmarshal([]byte(calls[1].body), &adj); err != nil || adj.ID != id || len(adj.Entries) != 3 || adj.PrincipalID != "alice" ||
+			adj.Entries[0].ID != "portal-42" || adj.Entries[0].GrantedBy != "portal" || adj.Entries[0].ExpiresAt == nil ||
+			adj.Entries[1].ID != "base" || adj.Entries[1].Amount != "12.00" ||
+			adj.Entries[2].Model != "special" || adj.Entries[2].Amount != "3.00" {
+			t.Fatalf("incorrect merged record: %s err=%v", calls[1].body, err)
+		}
+	}
+	if err := set("9.00", "--entry-id", "model-b", "--model", "model-b"); err != nil || len(calls) != 2 ||
+		!strings.Contains(calls[1].body, "portal-42") || !strings.Contains(calls[1].body, "model-b") {
+		t.Fatalf("inserting a selector: %v %+v", err, calls)
+	}
+	for _, flags := range [][]string{
+		{"0.00"},
+		{"12", "--expected-revision", "6"},
+		{"12", "--expected-revision", "0"},
+		{"12", "--entry-id", "portal-42", "--model", "model-b"},
+		{"12", "--entry-id", "special"},
+	} {
+		if err := set(flags...); err == nil || exitCodeOf(err) != exitConflict || len(calls) != 1 || calls[0].method != "GET" {
+			t.Fatalf("unsafe %v: err=%v calls=%+v", flags, err, calls)
+		}
+	}
+}
+
+func TestInlineAdjustmentDoesNotRetryWithANewerRevision(t *testing.T) {
+	var methods []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		methods = append(methods, r.Method+" "+r.Header.Get("If-Match"))
+		if r.Method == http.MethodGet {
+			_, _ = w.Write([]byte("[]"))
+			return
+		}
+		// A portal grant committed between the read and create.
+		w.WriteHeader(http.StatusConflict)
+		_, _ = w.Write([]byte(`{"code":"REVISION_CONFLICT","message":"resource revision changed"}`))
+	}))
+	defer srv.Close()
+	oldURL := apiURL
+	apiURL = srv.URL
+	defer func() { apiURL = oldURL }()
+	_, err := runSP(t, "", budgetsCmd(), "adjustments", "set", "switch", "--scope-key", "alice", "--unit", "requests", "--override-limit", "0")
+	if err == nil || explain(nil, nil, err).code != exitConflict || strings.Join(methods, ",") != "GET ,PUT 0" {
+		t.Fatalf("concurrent create was not protected: %v calls=%v", err, methods)
 	}
 }

@@ -112,6 +112,13 @@ type QuotaBoundsRequest struct {
 }
 
 type QuotaBoundsProof struct {
+	// Optional independently attested full ceilings for use after a primary
+	// exposure violation. These share the target, digest and expiry of the proof.
+	FallbackInput  int64 `json:"fallback_input,omitempty"`
+	FallbackOutput int64 `json:"fallback_output,omitempty"`
+	// CombinedTokenBounds attests that uncached and cached input jointly fit
+	// the input ceiling, and candidates and thoughts jointly fit the request cap.
+	CombinedTokenBounds bool `json:"combined_token_bounds,omitempty"`
 	NativeBounds        map[string]int64
 	EvidenceRef         string
 	ExpiresAt           time.Time

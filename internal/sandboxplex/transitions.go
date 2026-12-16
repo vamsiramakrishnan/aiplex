@@ -8,13 +8,13 @@ import (
 // transition reports whether a CAS is needed. Replaying an already completed
 // operation returns the previous decision without another write or charge.
 func (p pool) transition(l *Lease, action string, r Request, now time.Time) (bool, error) {
-	if l.Generation != r.Generation || now.Before(l.ReservedAt) {
+	if l.Generation != r.Generation {
 		return false, ErrConflict
 	}
 	if action == "settle" || action == "reconcile" {
 		return p.settle(l, action, r.Receipt, now)
 	}
-	if l.State == "settled" || l.State == "unknown" {
+	if now.Before(l.ReservedAt) || l.State == "settled" || l.State == "unknown" {
 		return false, ErrConflict
 	}
 	if action == "cancel" {
@@ -109,7 +109,9 @@ func (p pool) settle(l *Lease, action string, r *Receipt, now time.Time) (bool, 
 	if (l.RuntimeID != "" && l.RuntimeID != r.RuntimeID) || p.runtimeInUse(l, r.RuntimeID) {
 		return false, ErrConflict
 	}
-	if l.ActivatedAt != nil && now.Before(*l.ActivatedAt) {
+	// A committed receipt is immutable. A retry on a lagging replica may read
+	// that decision, but cannot create or revise one before the lease began.
+	if now.Before(l.ReservedAt) || (l.ActivatedAt != nil && now.Before(*l.ActivatedAt)) {
 		return false, ErrConflict
 	}
 	p.cancelChildren(l.ID)

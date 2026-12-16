@@ -2,8 +2,8 @@
 
 This page states how an API request is allowed or refused. It covers the route policy,
 roles, grants, tenant scope, the filtered views, rate limits and response headers.
-The route classes below come from `cmd/aiplex-api/route_policy.go`. The intended policy for
-each mounted route is in `cmd/aiplex-api/authz_policy_test.go`.
+The route classes below come from `internal/apiserver/route_policy.go`. The intended policy for
+each mounted route is in `internal/apiserver/authz_policy_test.go`.
 
 ## Layers
 
@@ -38,6 +38,9 @@ uses the short names in the last column.
 | `operator` | Roles `admin` or `deployer`. This is the default for any route without a rule. | `op` |
 | `admin` | Role `admin` only. | `admin` |
 
+Some named budget routes also admit a [budget adjuster](#budget-adjusters).
+The route test marks this alternative with `adjust/t+grant`.
+
 Every rule also has a scope:
 
 - **Tenant-scoped** routes return data partitioned by the caller's tenant. A caller bound to another
@@ -63,6 +66,7 @@ The table groups routes by API area. It is not a full list. For the complete tab
 | Access point resource | reads `authenticated`; writes `admin` | tenant | `GET /api/v1/access-points`, `GET /api/v1/access-points/{id}`, `PUT` and `DELETE` on `{id}`, `POST {id}/quota-plan` (admin), `GET {id}/routing` (operator: admin or deployer), `POST {id}/cache/purge` (admin). See [filtered access-point view](#filtered-access-point-view). |
 | Self-service and static metadata | `authenticated` | tenant | `/api/v1/iam/whoami`, `/api/v1/iam/roles`, `/api/v1/modules`, `/api/v1/agents/identity-presets`, `/api/v1/identity/user-provider-presets`, `/api/v1/mcp/auth-types`, `/api/v1/llm/operations`, `/api/v1/clients/profiles` |
 | Usage ledger | reads `authenticated`; prices read `operator`; price writes `admin` | tenant | `/api/v1/usage/records` and `/api/v1/usage/summary` (own records unless admin). See [usage ledger](usage-ledger.md). |
+| Named budgets | reads `operator`, writes `admin`, plus [budget adjusters](#budget-adjusters) for specific operations | tenant | Read one definition and manage its adjustments and top-ups. Only admins can change definitions. |
 | Quota attempts | `authenticated` | tenant | `GET /api/v1/quota/attempts/{id}`. See [quota attempt reads](#quota-attempt-reads). |
 | Invocation | `authenticated`, with a handler grant | tenant | `/api/v1/llm/native/{id}/*`, `/api/v1/llm/gateway/{id}/*`, `POST /api/v1/a2a/connections/{id}/invoke`, `POST /api/v1/mcp/connections/{id}/invoke`, the MCP authorization routes under `/api/v1/mcp/connections/{id}/authorization`, `POST /api/v1/iam/native/bindings/{id}/read` |
 | Model batches and capacity | `admin` | tenant | `GET /api/v1/llm/batches`, `GET /api/v1/llm/surfaces/{id}/capacity`. See [model batches](model-batches.md). |
@@ -76,21 +80,21 @@ The table groups routes by API area. It is not a full list. For the complete tab
 | Agent and skill discovery | `authenticated` | deployment | `GET /a2a/{instanceId}/.well-known/agent.json`, `GET /skills/{instanceId}/.well-known/skills.json` |
 
 The intended class of every mounted route is listed in `intendedRoutePolicy` in
-`cmd/aiplex-api/authz_policy_test.go`. A route with a handler grant has an entry ending in `+grant`.
+`internal/apiserver/authz_policy_test.go`. A route with a handler grant has an entry ending in `+grant`.
 
 ### The machine-readable table
 
-`TestRouteTable` in `cmd/aiplex-api/authz_harness_test.go` writes the mounted routes, with the class
+`TestRouteTable` in `internal/apiserver/authz_harness_test.go` writes the mounted routes, with the class
 and scope the policy enforces for each, when the environment variable `AIPLEX_ROUTE_TABLE` names a
 file path:
 
 ```sh
-AIPLEX_ROUTE_TABLE="$PWD/route-table.json" go test ./cmd/aiplex-api -run TestRouteTable -count=1
+AIPLEX_ROUTE_TABLE="$PWD/route-table.json" go test ./internal/apiserver -run TestRouteTable -count=1
 ```
 
 The file is a JSON array. Each entry has `method`, `pattern`, `handler`, `middlewares` and
 `enforced_policy`. The value of `enforced_policy` is `<class>/<scope>`, for example
-`authenticated/tenant` or `admin/deployment`. The test writes the file with mode `0600`. The Makefile
+`authenticated/tenant` or `admin/deployment`. A `+budget_adjuster` suffix indicates an alternate grant for that route. The test writes the file with mode `0600`. The Makefile
 has no target for this.
 
 Two tests check the policy:
@@ -98,23 +102,52 @@ Two tests check the policy:
 - `TestEveryMountedRouteHasAnIntendedPolicy` fails when a mounted route has no entry in
   `intendedRoutePolicy`. A new route is refused to ordinary callers until it is classified.
 - `TestRouteAuthorizationMatrix` sends every mounted route once for each caller: anonymous, no role,
-  viewer, deployer, admin, a foreign-tenant admin and agent. It compares each answer with the
+  viewer, deployer, admin, a foreign-tenant admin, agent and budget adjuster. It compares each answer with the
   intended policy.
 
 ## Roles
 
-The roles are `admin`, `deployer`, `viewer` and `agent` (`internal/models/iam.go`). The route policy
-checks only `admin` and `deployer`, so a `viewer` or `agent` caller has the same route-level access as a
-caller with no role.
-
-The built-in scope defaults apply when a role binding names no scopes:
+The server lists roles and their defaults at `GET /api/v1/iam/roles`.
+Omitting scopes selects the role defaults except for `budget_adjuster`, which requires explicit grants.
 
 | Role | Default scopes |
 | --- | --- |
 | `admin` | `mcp:tools:*`, `mcp:server:*`, `a2a:task:*`, `a2a:agent:*`, `llm:model:*`, `llm:capability:*` |
 | `deployer` | `mcp:tools:*`, `mcp:server:*`, `a2a:task:*`, `a2a:agent:*`, `llm:model:*` |
 | `viewer` | None. The code comment says viewers read and do not execute. |
+| `finops_viewer` | None. The role permits masked tenant usage and exports. |
+| `budget_adjuster` | Explicit grants only. See [budget adjusters](#budget-adjusters). |
 | `agent` | None by default. Scopes are set per agent at registration. |
+
+### Budget adjusters
+
+Use a dedicated `budget_adjuster` identity for a portal worker. An administrator can apply
+the following binding with `aiplex iam role-bindings apply -f portal.yaml` or use the Console's
+**Permissions → Role bindings** tab. Replace the issuer, pool, group, tenant and budget IDs.
+
+```yaml
+id: portal-worker
+provider: https://idp.example.com
+pool_id: workload
+group: quota-portal-workers
+role: budget_adjuster
+scopes:
+  - aiplex:budget:adjust:acme:third-party-usd
+  - aiplex:budget:adjust:acme:third-party-switch
+```
+
+Each scope names one tenant and one budget. The server first resolves the [verified tenant](#tenant-rules)
+independently. A grant for `acme` never selects that tenant or grants access to the same budget ID
+elsewhere. The binding requires both issuer and pool pins, even with a single identity source.
+It accepts only literal `aiplex:budget:adjust:<tenant>:<budget>` scopes. Delegated actors cannot use
+the role. Manual scopes, wildcards and scopes from other roles cannot extend its list.
+
+For each named budget the worker may read its definition, list adjustments, replace or delete
+a partition's adjustment, submit bulk adjustments and post top-ups. This includes **all partitions**
+of that budget, so give the worker only the budgets it manages. The role grants no tenant-wide
+budget list, definition writes, preview, override-group operations, approval privileges, routing
+changes or quota policy access. Other roles remain additive. Remove any old admin or deployer
+binding from the worker and check its effective roles before rollout.
 
 ### Managing role bindings
 
@@ -148,14 +181,14 @@ form shows, so it cannot widen or clear them by omission. Changing the role in t
 selection to the new role's default scopes (shown, with a notice, and adjustable before saving); changing
 it back restores nothing but that role's defaults; if the roles list could not be loaded no defaults are
 guessed and scopes must be stated before Save. A binding whose stored scopes read back as
-unknown cannot be saved until scopes are stated (the form offers "Grant no scopes" for none). On create, scopes are the role's defaults unless the
-form is told to choose them (an empty choice grants none). The tab is covered by unit tests with the API
+unknown cannot be saved until scopes are stated (the form offers "Grant no scopes" for none). On create, the form requires explicit scopes for a budget adjuster.
+Other roles start with their defaults and allow an empty selection. The tab is covered by unit tests with the API
 mocked; it has not been exercised against a running server.
 
 ```yaml
 id: platform-admins        # optional on create; the server derives one from provider, pool, group and role
 group: platform-eng
-role: admin                # admin, deployer, viewer or agent
+role: admin                # see aiplex iam roles
 provider: https://idp.example.com
 pool_id: workforce
 description: Platform engineers
@@ -175,7 +208,8 @@ Concurrency follows the handler, not the other configuration resources:
   is omitted from an update (or takes the new role's defaults when the role changes), so the CLI does not
   rely on that: `apply` of an existing binding must state `scopes`, as a list or `[]` for none, and
   refuses a file that omits it or writes `null` (exit 2) instead of keeping scopes the file does not
-  show. On create, omitting `scopes` gives the role's default scopes and `scopes: []` grants none.
+  show. A budget adjuster always needs explicit scopes. For other roles, omitting `scopes` on
+  create gives the role's default scopes and `scopes: []` grants none.
   `get` prints a binding with no stored scopes as `scopes: []`, so `get -o yaml | apply -f -` works for
   bindings from the bootstrap file too.
 - Input the client refuses (unknown field, unknown role, bad ID) exits 2, as input the server rejects does.
@@ -195,6 +229,7 @@ a deployment backed by Firestore.
 | --- | --- | --- | --- | --- |
 | Anonymous | Public: yes. Internal: only with the route's secret. | No, `401 UNAUTHENTICATED` | No, `401` | No, `401` |
 | No role, viewer or agent | Yes | Yes, scoped to the caller or to a grant | No, `403 ROLE_REQUIRED` | No, `403 ROLE_REQUIRED` |
+| Budget adjuster | Yes | Yes | Read named definitions and adjustments only | Manage named adjustments and top-ups only |
 | Deployer | Yes | Yes | Yes, in the caller's tenant, plus handler grants | No, `403 ROLE_REQUIRED` |
 | Admin | Yes | Yes | Yes | Yes |
 | Admin bound to another tenant | Yes | Yes, in its own tenant | Yes in its own tenant. Deployment-wide routes are refused with `403 DEPLOYMENT_SCOPE_REQUIRED`. | Same as the row above |
@@ -275,16 +310,18 @@ dispatch, independent of quotas and required access-point mode. The strict
 registration flag additionally requires a home directory entry. This gate does
 not disable administrator recovery or revoke work already dispatched.
 
-`cmd/aiplex-api/runs_tenant_test.go` walks every mounted `/api/v1/runs` route of the production router;
+`internal/apiserver/runs_tenant_test.go` walks every mounted `/api/v1/runs` route of the production router;
 a runs route it cannot classify fails the test.
 
 ## Grants
 
-A grant is a scope in the verified access. A grant `X:*` matches any scope that starts with `X:`
-(`scopeAllowed` in `internal/api/connected.go`).
+A grant is a scope in the verified access. For action grants checked by `scopeAllowed` in
+`internal/api/connected.go`, a grant `X:*` matches any scope that starts with `X:`.
+Budget adjustment grants require exact names and a pinned role binding.
 
 | Grant | Used for |
 | --- | --- |
+| `aiplex:budget:adjust:<tenant>:<budget>` | Read the named definition and manage its adjustments as a [budget adjuster](#budget-adjusters). |
 | `aiplex:quota:read` | Quota reads, including other callers' attempts. See [quota attempt reads](#quota-attempt-reads). |
 | `aiplex:quota:*` | Other quota operations. The list is in [QuotaPlex administration](quotaplex-administration.md). |
 | `aiplex:runs:read` | Listing and reading runs, and the runs event stream. |

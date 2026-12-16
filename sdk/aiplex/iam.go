@@ -110,9 +110,13 @@ func (in RoleBindingInput) Validate() error {
 		return fmt.Errorf("aiplex: bounded group identity is required")
 	}
 	switch in.Role {
-	case "admin", "deployer", "viewer", "agent":
+	case "admin", "deployer", "viewer", "finops_viewer", "agent":
+	case "budget_adjuster":
+		if strings.TrimSpace(in.Provider) == "" || strings.TrimSpace(in.PoolID) == "" || len(in.Scopes) == 0 {
+			return fmt.Errorf("aiplex: budget_adjuster requires provider, pool_id and named budget scopes")
+		}
 	default:
-		return fmt.Errorf("aiplex: invalid role; expected admin, deployer, viewer or agent")
+		return fmt.Errorf("aiplex: invalid role; expected admin, deployer, viewer, finops_viewer, budget_adjuster or agent")
 	}
 	if len(in.Provider) > 2048 || len(in.PoolID) > 512 || strings.ContainsAny(in.Provider+in.PoolID, "\x00\r\n") {
 		return fmt.Errorf("aiplex: invalid identity source restriction")

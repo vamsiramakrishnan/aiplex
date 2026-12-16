@@ -90,6 +90,10 @@ type Config struct {
 	GCPProject  string `env:"GCP_PROJECT,default="`
 	FirestoreDB string `env:"FIRESTORE_DATABASE,default=(default)"`
 
+	// Secret Manager policy for delegated OAuth sessions only.
+	OAuthSessionLocation string `env:"AIPLEX_OAUTH_SESSION_LOCATION,default="`
+	OAuthSessionKMSKey   string `env:"AIPLEX_OAUTH_SESSION_KMS_KEY,default="`
+
 	// Envoy AI Gateway & Kubernetes cluster conventions
 	GatewayNamespace string `env:"GATEWAY_NAMESPACE,default=aiplex-system"`
 	GatewayName      string `env:"GATEWAY_NAME,default=aiplex-gateway"`

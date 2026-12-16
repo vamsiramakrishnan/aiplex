@@ -34,6 +34,19 @@ class Mutation:
 
 CASES = (
     Mutation(
+        "expire-entire-deployment", "internal/apiserver/quota.go",
+        "e.IssuedAt.After(now) || !e.ExpiresAt.After(e.IssuedAt)",
+        "e.IssuedAt.After(now) || !e.ExpiresAt.After(now) || !e.ExpiresAt.After(e.IssuedAt)",
+        "TestExpiredAttestationIsBindingLocalAtRestart", "one expired binding stopped restart",
+    ),
+    Mutation(
+        "reopen-quarantined-binding", "internal/api/quota_host_quarantine.go",
+        "old.Reason != accounting.RequireFallback || reason == accounting.RequireFallback",
+        "old.Reason != accounting.RequireFallback && reason != accounting.RequireFallback",
+        "TestBAICOverrunUsesFullLimitsAcrossReplicasAndFencesOldHolds",
+        "later weaker evidence cleared quarantine",
+    ),
+    Mutation(
         "split-model-aliases", "pkg/budgets/budgets.go",
         "facts.PrincipalID, facts.ModelProvider, facts.CanonicalModel)",
         "facts.PrincipalID, facts.ModelProvider, facts.Model)",
@@ -96,6 +109,26 @@ CASES = (
         "TestSandboxSchedulerContract",
         "reserve extra returned 200, want 429",
         test_package="internal/apiserver",
+    ),
+    Mutation(
+        "restore-corrupt-backup", "internal/harness/apply.go",
+        "if sum(orig) != f.SHA256Before {", "if false {",
+        "TestConnectCorruptBackupCannotReplaceClientSettings", "bad backup accepted for restore",
+    ),
+    Mutation(
+        "drop-retry-milliseconds", "internal/api/access_point_routing.go",
+        '"Retry-After", "Retry-After-Ms", "X-Should-Retry"', '"Retry-After", "X-Should-Retry"',
+        "TestRoutedModelOversizedOverloadPreservesRetryHint", "expected bounded error preserving provider delay",
+    ),
+    Mutation(
+        "accept-stale-resolver", "pkg/quotaplex/outbox.go",
+        "readTerminalAttempt(tx, s, resolver)", "readTerminalAttempt(tx, s, nil)",
+        "TestRecoveryResolverTakeoverFencesStaleEvidence", "stale result became durable",
+    ),
+    Mutation(
+        "ignore-stream-flush", "pkg/modelapi/bridge/stream.go",
+        "return flushWriter(w)", "return nil",
+        "TestBridgeStopsAfterFailedDelivery", "bridge lost first delivery failure",
     ),
     Mutation(
         "renamed-sandbox-unit", "pkg/sandboxplex/types.go",

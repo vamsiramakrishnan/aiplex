@@ -150,7 +150,7 @@ With the field set, a managed tool call (the `mcplex` plane, through an access p
 * **Settlement.** A completed call settles at its priced usage. A call whose outcome is unknown (a truncated response, a stream without a final message, a timeout or a connection reset after the request was sent, a client disconnect) keeps its reservation as held exposure: it is never released as zero, and it keeps counting against the budget until recovery or reconciliation.
 * **Mixed spend.** Model and tool calls draw from the same counter, so `spent`, `reserved` and `remaining` in `status` include both.
 
-Both tool routes return the budget refusal code in `X-Aiplex-Error-Code` and supply `Retry-After` for an exhausted budget. The connection’s invoke route returns the HTTP status and a plain-text message. The access point returns HTTP 200 with a JSON-RPC error for the original request ID. For exhaustion, clients see `error.code = -32003`, `error.data.http_status = 429` and `error.data.reason = "quota_budget_exhausted"`.
+Both tool routes return the budget refusal code in `X-Aiplex-Error-Code`, set `X-Should-Retry: false` and include `Retry-After` when a delay is known. The connection’s invoke route returns the HTTP status and a plain-text message. The access point returns HTTP 200 with a JSON-RPC error for the original request ID. For exhaustion, clients see `error.code = -32003`, `error.data.http_status = 429`, `error.data.reason = "quota_budget_exhausted"` and `error.data.automatic_retry = false`. Direct members can also read `budget_id`, `remaining` and `reservation` in `error.data` when available.
 
 Deployment actions run on the `mcplex` plane too (operation `tools/call:anvil.<phase>:…`), but they are not tool calls for this field. The deployment path marks its admissions as deployment actions, and a cost budget never draws from one or refuses one, whatever the price book says, even when the same member's tool calls have exhausted it. A `requests` budget still counts deployment actions, as it counts every call.
 
@@ -204,11 +204,15 @@ A member is a caller who matches the budget's own members; reaching a budget onl
 
 ### What a refusal reveals
 
-When a request is refused because a budget is exhausted, the error is the protocol's own quota error (HTTP 429 with `Retry-After` until the window ends and `X-Should-Retry: false`) with the quota code `QUOTA_BUDGET_EXHAUSTED`.
+AIPlex checks the maximum reservation before dispatch. If a budget cannot cover it,
+the gateway returns HTTP 429 with `QUOTA_BUDGET_EXHAUSTED`, `X-Should-Retry: false`
+and a `Retry-After` delay where available. A refusal does not charge the budget.
 
-* A caller who matches the budget directly learns its display name, id and remaining allowance: `budget "Platform team" (platform) is exhausted; remaining 0 requests; the window resets in 3h12m`.
-* A caller who reaches the exhausted budget only through a child learns only the child's name: `a budget above "Platform team" is exhausted`. The ancestor's name is not disclosed.
-* A budget never refuses a non-member, so no one else sees one.
+* Direct members see the budget name and ID. A positive balance can still be too small. For example, `budget "Model spend" (models) has 5.239054 USD remaining, below this call's maximum reservation of 5.270000 USD`.
+* The model gateway and both tool routes return both amounts in `X-Aiplex-Remaining` and `X-Aiplex-Reservation`. Each value is an exact decimal, one space and the currency or unit. Both come from the admission transaction. If several windows refuse the call, the window with the longest retry delay supplies both values. Older decisions without this snapshot omit the headers on replay.
+* On HTTP 429 the Go, Python and TypeScript SDKs use the local `X-Aiplex-Error-Code: QUOTA_BUDGET_EXHAUSTED` marker to recognize provider-native aliases such as `insufficient_quota`. Error details include `automatic_retry: false` and any available `budget_id`, `remaining`, `reservation` and `self_service_topup_url`. Use the delay to recheck the balance before attempting another call. A provider can also return `insufficient_quota` on its own, so the alias alone cannot identify a local refusal.
+* A caller who reaches a budget only through a child learns the child's name. AIPlex withholds the parent ID, name and amounts.
+* A `budget.exhausted` alert includes the remaining amount and reservation in its summary when funds remain. Only a fully used or overdrawn allowance reports 100% on that alert.
 * **HTTP `429` self-service top-up deep-links (`self_service_topup_url`).** When configured via tenant spec `self_service_topup_url` (validated `http://` or `https://` URL up to 512 UTF-8 bytes without userinfo, control characters, whitespace, or backslashes) or `AIPLEX_SELF_SERVICE_TOPUP_URL` (falling back to `<AIPLEX_PUBLIC_URL>/me/budgets`), direct `QUOTA_BUDGET_EXHAUSTED` refusals attach a `?request_topup=1&budget_id=<id>` deep-link in `X-Aiplex-Top-Up-URL`, `Link: <url>; rel="quota-topup"`, `X-Aiplex-Budget-ID`, and protocol-native JSON error payloads (`self_service_topup_url` on OpenAI and Anthropic error objects; `google.rpc.ErrorInfo.metadata.self_service_topup_url` on Google GenAI, Business AI Code, Cloud Code PA, and Vertex responses), across both Access Point Gateway and Envoy `ext_proc` paths. Indirect ancestor refusals keep `X-Aiplex-Top-Up-URL` and `Link` without `budget_id` or `X-Aiplex-Budget-ID` so hidden ancestor budget IDs remain undisclosed.
 
 ## Preview
@@ -230,21 +234,25 @@ aiplex budgets preview --group platform-eng -f new-budget.yaml
 
 ## API
 
-All routes are tenant-scoped; the tenant comes from the verified binding. Writes use `If-Match` revisions like other resources.
+The verified binding selects the tenant. Writes use `If-Match` revisions like other resources.
+A [budget adjuster](authorization.md) needs the `budget_adjuster` role and
+an exact `aiplex:budget:adjust:<tenant>:<budget>` grant for each named budget.
+This role cannot change a budget definition, modify an override group or decide
+a developer's top-up request.
 
 | Route | Access | Purpose |
 | --- | --- | --- |
 | `GET /api/v1/budgets` | admin, deployer | List budgets with revisions. |
-| `GET /api/v1/budgets/{id}` | admin, deployer | One budget; the `ETag` is its revision. |
+| `GET /api/v1/budgets/{id}` | admin, deployer, budget adjuster | One budget. The `ETag` is its revision. |
 | `PUT /api/v1/budgets/{id}` | admin | Create (`If-Match: 0`) or replace. Validation errors name the field (`limit/currency`, `parent`, `window/kind`, and so on). |
 | `DELETE /api/v1/budgets/{id}` | admin | Delete (`If-Match: <revision>`). `409 BUDGET_HAS_CHILDREN` while it has children. Counters stay until their windows end. |
 | `POST /api/v1/budgets/preview` | admin | The dry run above. |
 | `GET /api/v1/budgets/{id}/status` | any verified caller (admin for `include_zero_usage_seats`) | Counters; scoped as described (`?scope_key=...` for operators inspecting partitions; admins may pass `?include_zero_usage_seats=true[&roster_id=...]` on shared or `per_principal` budgets for up to 1,000 zero-usage seat rows). |
-| `GET /api/v1/budgets/{id}/adjustments` | admin, deployer | List per-principal/actor `budget-adjustment` resources targeting `{id}` (optional `?scope_key=...`, or `?limit=&cursor=` for prefix-indexed paginated `Page` responses). |
-| `PUT /api/v1/budgets/{id}/adjustments` | admin | Create or replace (`If-Match`) a `budget-adjustment` for `{id}` (`?scope_key=...`). |
-| `POST /api/v1/budgets/{id}/adjustments:bulk` | admin | Idempotent batch apply (`dry_run` optional) for up to 20,000 per-principal or per-scope adjustments (`16 MiB` limit, chunked under 250-op storage batches). |
-| `DELETE /api/v1/budgets/{id}/adjustments/{adj_id}` | admin | Delete an adjustment at `If-Match` (also mounted as `/{id}/adjustments/{adj_prefix}/{adj_digest}`). |
-| `POST /api/v1/budgets/{id}/top-ups` | admin | Atomically append an expiring `top_up` entry to a partitioned budget adjustment. |
+| `GET /api/v1/budgets/{id}/adjustments` | admin, deployer, budget adjuster | List per-principal/actor `budget-adjustment` resources targeting `{id}` (optional `?scope_key=...`, or `?limit=&cursor=` for prefix-indexed paginated `Page` responses). |
+| `PUT /api/v1/budgets/{id}/adjustments` | admin, budget adjuster | Create or replace (`If-Match`) a `budget-adjustment` for `{id}` (`?scope_key=...`). |
+| `POST /api/v1/budgets/{id}/adjustments:bulk` | admin, budget adjuster | Idempotent batch apply (`dry_run` optional) for up to 20,000 per-principal or per-scope adjustments (`16 MiB` limit, chunked under 250-op storage batches). |
+| `DELETE /api/v1/budgets/{id}/adjustments/{adj_id}` | admin, budget adjuster | Delete an adjustment at `If-Match` (also mounted as `/{id}/adjustments/{adj_prefix}/{adj_digest}`). |
+| `POST /api/v1/budgets/{id}/top-ups` | admin, budget adjuster | Atomically append an expiring `top_up` entry to a partitioned budget adjustment. |
 | `GET /api/v1/budgets/override-groups/{group}/adjustments` | admin, deployer | List adjustments targeting partitioned members of `override_group` (optional `?scope_key=...`, or `?limit=&cursor=` paginated `Page`). |
 | `PUT /api/v1/budgets/override-groups/{group}/adjustments` | admin | Create or replace an adjustment targeting `override_group`. |
 | `POST /api/v1/budgets/override-groups/{group}/adjustments:bulk` | admin | Chunked bulk `replace`, deterministic `top_up`, or `delete` across members targeting `override_group`. |
@@ -265,18 +273,85 @@ Each replica caches budget definitions for 5 seconds. A local write invalidates 
 Tenants remain bounded to at most 128 budget resources, 4 tree levels, 8 windows per budget, and 256 draws per demand (fitting within Firestore's 500-write transaction limit). Partition exceptions are stored separately as `kind: budget-adjustment` resources, so they use none of the tenant's budget slots. Administrators can apply adjustments to compound partitions using their full scope key. Self-service top-up requests require `per_principal`.
 
 - **O(1) SHA-256 lookup & prefix pagination.** Each resource ID has canonical deterministic form `<target_kind>:<target_id>/<sha256(scope_key)>`, where `target_kind` is `budget` or `override_group` and `scope_key` is `principal:<id>`, `actor:<id>`, or a compound partition key. At admission, `AdjustmentCache` issues targeted `Store.Get` reads by SHA-256 key and invalidates per tenant on writes or store `KindVersion` advances (failing closed on store errors or invalid stored specs). Listing via `?limit=&cursor=` uses key-prefix `ListPage` scans. Each adjustment holds at most 64 entries (`MaxAdjustmentEntries`).
-- **Chunked `:bulk` ingestion & deterministic top-ups.** `POST .../adjustments:bulk` accepts a 32 MiB JSON body (up to 25,000 items), validates every item up front, rejects duplicate normalized `scope_key` values in one request, and commits in transactional batches bounded to `MaxBatchChunkOps` (250) and `MaxBatchChunkBytes` (4 MiB) so every transaction fits beneath Cloud Firestore's 500-write limit. `top_up` items derive a deterministic idempotent entry ID (`bulk-<sha256[:24]>`) from `batch_id` + `scope_key`, returning `409 TOP_UP_CONFLICT` if reused with a different payload.
+- **Override-group batches.** `POST /api/v1/budgets/override-groups/{group}/adjustments:bulk` accepts a 32 MiB JSON body (up to 25,000 items), validates every item up front, rejects duplicate normalized `scope_key` values in one request, and commits in transactional batches bounded to `MaxBatchChunkOps` (250) and `MaxBatchChunkBytes` (4 MiB) so every transaction fits beneath Cloud Firestore's 500-write limit. `top_up` items derive a deterministic idempotent entry ID (`bulk-<sha256[:24]>`) from `batch_id` + `scope_key`, returning `409 TOP_UP_CONFLICT` if reused with a different payload.
 - **Precedence without counter loss (`counter_scope: "override_group"`).** Setting `counter_scope: "override_group"` on partitioned budgets in an `override_group` sets QuotaPlex `CounterID` to `override-group:<group>`. Moving a principal from one tier budget to another in that group updates the effective limit without resetting or splitting spent/reserved/threshold counters.
 - **`override_limit` vs expiring `top_up`.** `override_limit` replaces the matching window limit using specificity scoring (`target_kind == "budget"` adds `+8`, `model` adds `+4`, `window_start` adds `+2`, `window_id` adds `+1`; an equal highest specificity tie fails closed as ambiguous). Additive `top_up` entries increase effective allowance without changing counter or draw identity and automatically stop contributing at `expires_at`. `window_start` targeting is rejected on `rolling` windows.
 
 The [overview](access-points.md#the-single-pane) adds a `budgets` block to a subject's and an access point's detail: the applicable budgets, whether each matches directly or through a child, and their counters. Budgets that select by group apply per request from the token's groups, which the overview cannot know; it says so in its `note`. `counters` is `unavailable` when QuotaPlex is off, never zero.
+
+### Change a base limit while keeping portal grants
+
+```sh
+aiplex budgets top-up class-3p --scope-key alice --entry-id portal-42 --amount 6.00 --expires-in 24h
+aiplex budgets adjustments set class-3p --scope-key alice --override-limit 12.00
+```
+
+Alice has a 12 USD base plus 6 USD until the grant expires, assuming a USD
+budget and no other adjustments. Inline `set` reads the current adjustment,
+updates the override matching `--model` and `--window-id`, and writes once
+with `If-Match`. It keeps the existing entry ID and preserves every other
+entry, including window-start pins. For a new selector, give `--entry-id` a
+unique value if the default `override` is in use. A concurrent write or
+stale `--expected-revision` fails with a conflict. Inspect the current entries
+with `aiplex budgets adjustments list class-3p --scope-key alice -o json`
+before retrying.
+
+**To block all calls**, use a separate per-class request budget with no grants
+or overrides for other selectors. A zero base still allows additive grants.
+Inline `set` refuses zero if a positive grant or more specific override in
+the same record could still apply. This check uses the CLI clock and sees
+only that record. Group grants and future grants may also add headroom.
+
+**To intentionally set a zero base and keep grants**, edit the single record
+returned by `list` and apply it with `adjustments set class-3p -f record.json`.
+Keep the record revision. Both `-f` and API `PUT .../adjustments` replace
+the entire record and remove any entries omitted from the file.
+
+### Retry a portal grant
+
+Use the same `entry_id` on every delivery of an approved grant to
+`POST .../top-ups` for a budget or override group. The key is scoped to
+the tenant, target and normalized scope key. Use an absolute `expires_at`
+at the pool window end if a late delivery must never cross a reset.
+An omitted ID generates a new grant on each call. A `window_id` must
+name a window on the budget or on at least one member of the override group.
+An invalid window fails before the grant ID is consumed.
+
+| Result | Meaning |
+| --- | --- |
+| `200` with `X-Aiplex-Top-Up-Status: unchanged` | Same grant. The current adjustment and its ETag are returned. The original expiry stays fixed, even for a relative lifetime or an expired entry. |
+| `409 TOP_UP_CONFLICT` | An entry with this ID has different terms, including the amount string, selector, expiry or reason. Check the approval. |
+| `409 TOP_UP_RETIRED` | A previous grant with this ID was removed. Use a fresh ID only for a new approval. |
+| `409 REVISION_CONFLICT` | An explicit `If-Match` failed. A precondition takes precedence over replay. |
+
+For new keyed grants the API atomically writes the adjustment and a permanent,
+hash-only marker in the same store. The marker survives replacement and deletion.
+Each distinct grant adds one marker. Back up the complete adjustment namespace.
+The built-in stores support this transaction. Custom stores must implement
+`resources.BatchStore`. Existing grants created before this upgrade can be
+replayed while present. They have no historical marker. Keep all replicas on
+the new version before relying on removal protection. Bulk operations have
+their own idempotency rules below.
+
+The same claim protects new grants introduced through full replacements
+and bulk writes. Retain the saved terms and attribution verbatim or remove
+the grant. A new credit needs a new ID. A single top-up POST rejects a blank
+or null `entry_id`. Omitting it generates a fresh ID. Use an explicit approval
+ID to retry across browser reloads. At the 64-entry limit, a new single
+top-up can replace one expired grant that has a durable claim. Active grants,
+overrides and unmarked entries stay intact.
+
+In override-group batches, each new credit needs two writes. A transaction
+of 250 writes therefore holds at most 125 single-credit rows. A replacement
+may create several claims. The receipt counts logical rows and actual chunks.
 
 ### Bulk adjustments (`adjustments:bulk`)
 
 `POST /api/v1/budgets/{id}/adjustments:bulk` applies up to `20,000` per-principal or per-scope adjustments (`16 MiB` request body limit, `1..20,000` items) for `mode: "top_up"` or `"override_limit"`:
 
 * **Dry-run & validation:** Set `"dry_run": true` (`--dry-run` in `aiplex budgets bulk-adjust`) to validate every row and budget compatibility without mutating adjustments or counters.
-* **Idempotency & conflict safety:** `idempotency_key` (required; auto-generated by the CLI if omitted) keys a persisted `budget-bulk-adjustment-run` record by `SHA-256(budget_id, idempotency_key)` and verifies `request_sha256`. Repeating a completed key returns the recorded summary (`"replayed": true`), while reusing the key with a different payload fails with `409 IDEMPOTENCY_CONFLICT`.
+* **Retries.** The CLI supplies an `idempotency_key` if omitted. The API pins the request digest for that key and budget before changing any row. A different payload returns `409 IDEMPOTENCY_CONFLICT`. An identical retry returns the completed summary with `"replayed": true`, even after the grant window closes. While a batch lacks a final receipt, the same request returns `409 BULK_ADJUSTMENT_PENDING`. An interrupted writer may have applied some rows. Check the affected scopes and reconcile them before submitting only outstanding changes under a fresh key. A batch has no all-or-nothing guarantee across rows.
+* A completed run can replay after its `expires_at`. New runs and dry runs require a future expiry when provided. Use the original run key to retry. A new run cannot overwrite a top-up by reusing its entry ID. Overrides update only a matching selector and leave window-start pins intact.
 * **Targeted cache invalidation & stored result bounds:** Only touched `(tenant, budget_id, scope_key)` entries in `AdjustmentCache` are invalidated via `InvalidateKey`, leaving unaffected principals cached. The initial HTTP response includes all up to `20,000` row results (`"results_truncated": false`), while the stored run record caps persisted `results` at `2,000` rows / `512 KiB` so replaying batches above `2,000` rows sets `"replayed": true` and `"results_truncated": true`.
 
 ```json
@@ -301,7 +376,13 @@ A Console top-up link selects the budget ID. The form waits for the caller's
 budget response, survey questions and window selection. If the read fails,
 retry it before submitting a request.
 
-Developers can inspect their own quota posture and request top-ups on `per_principal` budgets without admin access:
+For a partitioned Business AI Code budget, `aiplex me budgets` uses model
+selectors to refine the provider's default `1p_pool` display category.
+A `claude-` prefix selects `3p_payg`, a `gemini-` prefix keeps `1p_pool`,
+and mixed or unrecognized model families give `unknown`. This label groups
+budgets for display. Check the provider's usage records for actual billing.
+
+Developers can inspect their own budgets and request top-ups on `per_principal` budgets without admin access.
 
 * **`GET /api/v1/me/budgets` & `GET /api/v1/me/usage`:** `/me/budgets` lists only budgets that directly apply to the signed-in caller, annotated with `tier_category` (`1p_pool`, `1p_payg`, `3p_payg`, `shared`, `unknown`), `counters` (`available` or `unavailable`; unavailable amounts stay omitted/`null`, never `0`), `active_top_ups`, `can_request_top_up` (`per_principal` only), configured `survey_questions`, and `top_up_url`. `/me/usage` returns personal usage summaries and rejects mismatched `?principal_id=` queries (`403 ME_SCOPE_FORBIDDEN`).
 * **`GET/POST /api/v1/me/top-up-requests`:** Submitting a request assigns a `tur_<24-hex>` ID (`kind: budget-topup-request`), bounds `justification` (`<= 2,000` bytes) and optional `survey_responses` validated against `AIPLEX_TOPUP_SURVEY_QUESTIONS_JSON` (up to `16` questions), ties expiration to the active window end, enforces at most `1` pending request per `(principal, budget, window)` (`409 TOP_UP_DUPLICATE_PENDING`) and `5` total pending requests per principal (`409 TOP_UP_TOO_MANY_PENDING`), and emits `budget.topup.requested` alerts.

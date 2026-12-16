@@ -60,6 +60,7 @@ func copyDemand(d Demand) Demand {
 		d.Actor = &actor
 	}
 	d.Bounds = CloneVector(d.Bounds)
+	d.TokenBoundGroups = maps.Clone(d.TokenBoundGroups)
 	d.ParentAttemptIDs = slices.Clone(d.ParentAttemptIDs)
 	return d
 }
@@ -178,6 +179,38 @@ func (b *BoundProvider) SettleTerminalWithModelVersion(ctx context.Context, even
 	return decision, nil
 }
 
+// ProcessTerminal completes the bound receipt from an existing durable outbox
+// event. Reconstructing a second direct settlement can lose pricing provenance
+// (for example, an unpriced cache hit). A reviewed correction settles the
+// ledger but cannot attest that the original receipt's usage was correct.
+func (b *BoundProvider) ProcessTerminal(ctx context.Context, evidence TerminalEvidence) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.claim == nil {
+		return ErrDispatchNotClaimed
+	}
+	if evidence.Settlement.Claim != *b.claim {
+		return ErrConflict
+	}
+	evidence, err := normalizeTerminalModelProof(evidence)
+	if err != nil {
+		return err
+	}
+	evidence.RequireModelVersion = evidence.RequireModelVersion || b.demand.RequireModelVersion
+	s := &evidence.Settlement
+	s.Usage = CloneVector(s.Usage)
+	expected := terminalExpectation{attemptID: b.claim.AttemptID, digest: quotaHash(evidence)}
+	ack, err := b.engine.processTerminal(ctx, b.claim.TenantID, s.EventID, &expected)
+	if err != nil {
+		return err
+	}
+	if ack.Status != UsageSettled || ack.ResolutionID != "" {
+		return ErrConflict
+	}
+	b.terminal = s
+	return nil
+}
+
 func (b *BoundProvider) MarkUnknown(ctx context.Context, reason string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -189,7 +222,7 @@ func (b *BoundProvider) MarkUnknown(ctx context.Context, reason string) error {
 
 type boundReceipt struct{ bound *BoundProvider }
 
-func (r *boundReceipt) Complete(ctx context.Context, out enforcement.Outcome) error {
+func (r *boundReceipt) Complete(_ context.Context, out enforcement.Outcome) error {
 	b := r.bound
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -199,8 +232,8 @@ func (r *boundReceipt) Complete(ctx context.Context, out enforcement.Outcome) er
 	if out.Usage != nil && !maps.Equal(out.Usage, b.terminal.Usage) {
 		return ErrConflict
 	}
-	_, err := b.engine.Settle(ctx, *b.terminal)
-	return err
+	// Both direct and outbox paths set terminal only after durable settlement.
+	return nil
 }
 
 func (r *boundReceipt) Abort(ctx context.Context) error {

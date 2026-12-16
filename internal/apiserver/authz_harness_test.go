@@ -45,9 +45,10 @@ const (
 	callerAdmin     authzCaller = "admin"
 	callerForeign   authzCaller = "foreign-admin"
 	callerAgent     authzCaller = "agent"
+	callerAdjuster  authzCaller = "budget-adjuster"
 )
 
-var authzCallers = []authzCaller{callerAnonymous, callerNoRole, callerViewer, callerDeployer, callerAdmin, callerForeign, callerAgent}
+var authzCallers = []authzCaller{callerAnonymous, callerNoRole, callerViewer, callerDeployer, callerAdmin, callerForeign, callerAgent, callerAdjuster}
 
 // authzVerifier accepts any token naming a known caller. A token of the form
 // "<caller>:<marker>" carries the marker in a claim so log-leak tests can
@@ -68,6 +69,8 @@ func (authzVerifier) Verify(_ context.Context, token string) (map[string]any, er
 		claims["groups"] = []any{"viewers"}
 	case callerDeployer:
 		claims["groups"] = []any{"deployers"}
+	case callerAdjuster:
+		claims["groups"] = []any{"adjusters"}
 	case callerAdmin:
 		claims["groups"] = []any{"admins"}
 	case callerForeign:
@@ -126,6 +129,7 @@ func authzRoleBindings(t *testing.T, store *registry.MemoryStore) {
 		{ID: "deployers", Group: "deployers", Role: models.RoleDeployer},
 		{ID: "admins", Group: "admins", Role: models.RoleAdmin},
 		{ID: "agents", Group: "agents", Role: models.RoleAgent},
+		{ID: "adjusters", Group: "adjusters", Role: models.RoleBudgetAdjuster, Provider: authzIssuer, PoolID: "people", Scopes: []string{"aiplex:budget:adjust:tenant:id-1"}},
 		{ID: "foreign-admins", Group: "foreign-admins", Role: models.RoleAdmin, Scopes: append([]string{"aiplex:tenant:" + authzForeign}, models.DefaultRoleScopes[models.RoleAdmin]...)},
 		{ID: "quota-readers", Group: "quota-readers", Role: models.RoleViewer, Scopes: []string{"aiplex:quota:read"}},
 		{ID: "runs-operators", Group: "runs-operators", Role: models.RoleDeployer, Scopes: []string{"aiplex:tenant:" + authzHomeTenant, "aiplex:runs:read", "aiplex:runs:cancel"}},
@@ -288,6 +292,9 @@ func TestRouteTable(t *testing.T) {
 			scope = "tenant"
 		}
 		routes[i].Policy = rule.Access.String() + "/" + scope
+		if rule.AllowBudgetAdjuster {
+			routes[i].Policy += "+budget_adjuster"
+		}
 	}
 	if path := os.Getenv("AIPLEX_ROUTE_TABLE"); path != "" {
 		raw, err := json.MarshalIndent(routes, "", "  ")

@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/rs/zerolog/log"
 	"github.com/vamsiramakrishnan/aiplex/pkg/accesspolicy"
 	"github.com/vamsiramakrishnan/aiplex/pkg/clientplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/errorcode"
@@ -352,6 +351,12 @@ func (w *nativeErrorWriter) WriteHeader(status int) {
 		return
 	}
 	w.wrote = true
+	// A provider may return plain text or a JSON shape identical to our
+	// budget error. Only locally produced refusals carry this marker.
+	if status == http.StatusTooManyRequests && w.Header().Get(errorcode.Header) == "" {
+		w.ResponseWriter.WriteHeader(status)
+		return
+	}
 	if status >= 400 {
 		w.buffering, w.status = true, status
 		return
@@ -391,13 +396,13 @@ func (w *nativeErrorWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	return hijacker.Hijack()
 }
 
-func (w *nativeErrorWriter) Flush() {
+func (w *nativeErrorWriter) Flush() { _ = w.FlushError() }
+
+func (w *nativeErrorWriter) FlushError() error {
 	if w.buffering {
-		return
+		return nil
 	}
-	if f, ok := w.ResponseWriter.(http.Flusher); ok {
-		f.Flush()
-	}
+	return http.NewResponseController(w.ResponseWriter).Flush()
 }
 
 // aiplexError recognises an error this server produced, as opposed to a
@@ -774,16 +779,7 @@ func (h *ConnectedHandler) dispatchAccessPointModel(w http.ResponseWriter, r *ht
 		fail(w, r, failure.status, failure.code, failure.message)
 		return
 	}
-	outW := w
-	if brw, ok := newBridgeResponseWriter(w, *entry, in); ok {
-		outW = brw
-		defer func() {
-			if finishErr := brw.Finish(); finishErr != nil {
-				log.Warn().Err(finishErr).Str("request_id", GetRequestID(r.Context())).Msg("bridge response finish failed")
-			}
-		}()
-	}
-	writer := &nativeErrorWriter{ResponseWriter: outW, protocol: in.protocol, call: call}
+	writer := &nativeErrorWriter{ResponseWriter: w, protocol: in.protocol, call: call}
 	defer writer.finish()
 	h.ClientGateway(writer, inner)
 }
@@ -793,13 +789,6 @@ func effectiveBackendBridge(entry AccessPointModel, b routing.Backend) string {
 		return b.Bridge
 	}
 	return entry.Bridge
-}
-
-func bridgeInputWire(bridgeName string) string {
-	if spec, ok := bridge.LookupSpec(bridgeName); ok {
-		return spec.SourceWire
-	}
-	return ""
 }
 
 func validateModelBridgeTarget(s modelapi.Surface, spec bridge.BridgeSpec, native string) error {
@@ -876,27 +865,13 @@ func openAIChatStreamRequested(data []byte) bool {
 	return ok && bytes.Equal(bytes.TrimSpace(raw), []byte("true"))
 }
 
-func newBridgeResponseWriter(w http.ResponseWriter, entry AccessPointModel, in accessPointClientRequest) (*bridge.ResponseWriter, bool) {
-	return newBridgeResponseWriterForBridge(w, effectiveBackendBridge(entry, entry.primary()), in)
-}
+// Carry the actual translation decision to the response. Re-deriving it
+// outside the gateway used to finish translated events after ledger submission.
+type bridgeResponseKey struct{}
 
-func newBridgeResponseWriterForBridge(w http.ResponseWriter, bridgeName string, in accessPointClientRequest) (*bridge.ResponseWriter, bool) {
-	if bridgeName == "" || bridgeInputWire(bridgeName) != in.protocol {
-		return nil, false
-	}
-	stream := false
-	switch bridgeName {
-	case bridge.GenAIToAnthropic:
-		if in.method != "generateContent" && in.method != "streamGenerateContent" {
-			return nil, false
-		}
-		stream = in.method == "streamGenerateContent"
-	case bridge.OpenAIChatToAnthropic, bridge.AnthropicToOpenAIChat, bridge.AnthropicToGenAI:
-		stream = openAIChatStreamRequested(in.data)
-	default:
-		return nil, false
-	}
-	return bridge.NewResponseWriter(w, bridgeName, in.name, stream), true
+type bridgeResponsePlan struct {
+	name, model string
+	stream      bool
 }
 
 // accessPointClientRequest is what the access point read from the caller's
@@ -1041,7 +1016,9 @@ func (h *ConnectedHandler) accessPointBackendRequest(r *http.Request, tenant str
 			return nil, &backendFailure{http.StatusServiceUnavailable, "SURFACE_UNSUPPORTED", "model surface cannot serve this protocol"}
 		}
 		inner := delegateRequest(r, call, "/api/v1/llm/gateway/"+backend.SurfaceRef+facadePath, backend.SurfaceRef, translated)
-		inner = inner.WithContext(withAccessPointModelAlias(inner.Context(), in.name))
+		ctx := withAccessPointModelAlias(inner.Context(), in.name)
+		plan := bridgeResponsePlan{name: in.bridge, model: in.name, stream: bridgeStream}
+		inner = inner.WithContext(context.WithValue(ctx, bridgeResponseKey{}, plan))
 		inner.URL.RawQuery = rawQuery
 		inner.Header.Set("Content-Type", "application/json")
 		if bridgeStream {

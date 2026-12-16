@@ -180,6 +180,15 @@ export async function listBudgets(): Promise<BudgetRecord[]> {
   return rows
 }
 
+export async function getBudget(id: string, tenantId?: string): Promise<BudgetRecord> {
+  const record = await authenticatedRequest<BudgetRecord>(path(id))
+  if (record?.id !== id || record.spec?.id !== id || (record.tenant_id && record.tenant_id !== tenantId)) {
+    throw new Error('Unexpected budget or tenant in response')
+  }
+  assertCanonicalSpecification('Budget', record.spec)
+  return record
+}
+
 export async function getBudgetStatus(id: string): Promise<BudgetStatus> {
   const s = await authenticatedRequest<BudgetStatus>(`${path(id)}/status`)
   if (!s || typeof s !== 'object') throw new Error('Invalid budget status response')
@@ -257,9 +266,26 @@ export interface BudgetTopUpRequest {
 }
 
 export function normalizeAdjustmentRecord(raw: BudgetAdjustmentRecord): BudgetAdjustmentRecord & { spec: BudgetAdjustment } {
-  const spec = (raw.adjustment ?? raw.spec) as BudgetAdjustment | undefined
-  if (!spec || typeof spec !== 'object') throw new Error('Invalid budget adjustment record')
+  const spec = raw?.adjustment ?? raw?.spec
+  if (!spec || !raw.id || spec.id !== raw.id || !Number.isSafeInteger(raw.revision) || raw.revision <= 0 ||
+    typeof spec.scope_key !== 'string' || !spec.scope_key.trim() || !Array.isArray(spec.entries) ||
+    spec.entries.some(e => !e || typeof e.id !== 'string' || !e.id || !['top_up', 'override_limit'].includes(e.mode) ||
+      typeof e.amount !== 'string' || typeof e.unit !== 'string') ||
+    new Set(spec.entries.map(e => e.id)).size !== spec.entries.length) {
+    throw new Error('Invalid budget adjustment record or revision')
+  }
   return { ...raw, spec, adjustment: spec }
+}
+
+function adjustmentList(rows: BudgetAdjustmentRecord[] | null, kind: AdjustmentTargetKind, id: string) {
+  if (!Array.isArray(rows)) throw new Error('Invalid budget adjustment list')
+  const records = rows.map(normalizeAdjustmentRecord)
+  if (records.some(r => r.spec.target_kind !== kind || r.spec.target_id !== id) ||
+    new Set(records.map(r => r.spec.scope_key)).size !== records.length ||
+    new Set(records.map(r => r.id)).size !== records.length) {
+    throw new Error('Unexpected or duplicate budget adjustment')
+  }
+  return records
 }
 
 export async function canonicalAdjustmentId(targetKind: AdjustmentTargetKind, targetId: string, scopeKey: string): Promise<string> {
@@ -275,7 +301,7 @@ export function encodeAdjustmentPathSegment(adjId: string): string {
 export async function listBudgetAdjustments(budgetId: string, scopeKey?: string): Promise<(BudgetAdjustmentRecord & { spec: BudgetAdjustment })[]> {
   const qs = scopeKey?.trim() ? `?${new URLSearchParams({ scope_key: scopeKey.trim() })}` : ''
   const rows = await authenticatedRequest<BudgetAdjustmentRecord[] | null>(`${path(budgetId)}/adjustments${qs}`)
-  return Array.isArray(rows) ? rows.map(normalizeAdjustmentRecord) : []
+  return adjustmentList(rows, 'budget', budgetId)
 }
 
 export async function putBudgetAdjustment(budgetId: string, adjustment: BudgetAdjustment, revision: number): Promise<BudgetAdjustmentRecord & { spec: BudgetAdjustment }> {
@@ -305,7 +331,7 @@ export async function createBudgetTopUp(budgetId: string, req: BudgetTopUpReques
 export async function listOverrideGroupAdjustments(group: string, scopeKey?: string): Promise<(BudgetAdjustmentRecord & { spec: BudgetAdjustment })[]> {
   const qs = scopeKey?.trim() ? `?${new URLSearchParams({ scope_key: scopeKey.trim() })}` : ''
   const rows = await authenticatedRequest<BudgetAdjustmentRecord[] | null>(`${base}/override-groups/${encodeResourceId(group)}/adjustments${qs}`)
-  return Array.isArray(rows) ? rows.map(normalizeAdjustmentRecord) : []
+  return adjustmentList(rows, 'override_group', group)
 }
 
 export async function putOverrideGroupAdjustment(group: string, adjustment: BudgetAdjustment, revision: number): Promise<BudgetAdjustmentRecord & { spec: BudgetAdjustment }> {

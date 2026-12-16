@@ -265,3 +265,97 @@ func TestSQLiteResilienceWriterReservation(t *testing.T) {
 		})
 	}
 }
+
+// A failed final outbox insert must leave no event or attempt index behind.
+// The hold and recovery backoff must survive closing the entire database.
+func TestSQLiteResolverRecoveryAfterPartialEnqueue(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "resolver.db")
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	policy, err := quotaplex.Compile(sqliteLinPolicy(now))
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, _ := sqliteBudgetKeys(t, policy, now)
+	calls := 0
+	resolver := quotaplex.TrustedRecoveryResolverFunc(func(_ context.Context, info quotaplex.AttemptInfo) (*quotaplex.TerminalEvidence, error) {
+		calls++
+		return &quotaplex.TerminalEvidence{
+			Version: quotaplex.Version, ProducerID: "job-reader", ConfigurationDigest: info.Demand.Target.ConfigurationDigest,
+			Settlement: quotaplex.Settlement{
+				TenantID: "tenant", AttemptID: "job", EventID: "final", Claim: info.Claim,
+				ProviderResourceID: "jobs/42", ModelVersion: "resolved-v1", Usage: quotaplex.Vector{"requests": 1, "tokens": 7},
+			},
+		}, nil
+	})
+	open := func() (*Store, *quotaplex.Engine, *quotaplex.Recovery) {
+		t.Helper()
+		store, err := Open(ctx, DialectSQLite, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = store.Close() })
+		engine, err := quotaplex.NewEngine(policy, store.QuotaStore(), func() time.Time { return now })
+		if err != nil {
+			t.Fatal(err)
+		}
+		worker, err := quotaplex.NewRecovery(engine, resolver)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return store, engine, worker
+	}
+	store, engine, worker := open()
+	if err := engine.Activate(ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	if d, err := engine.Admit(ctx, sqliteLinDemand(now, "job", "lender", 10)); err != nil || !d.Allowed {
+		t.Fatal(d, err)
+	}
+	claim, err := engine.ClaimDispatch(ctx, "tenant", "job")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.RecordProviderResource(ctx, claim, "jobs/42"); err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.MarkUnknown(ctx, claim, "connection lost"); err != nil {
+		t.Fatal(err)
+	}
+	const interrupt = `CREATE TRIGGER interrupt BEFORE INSERT ON quota_records
+		WHEN NEW.kind = 'terminal-work'
+		BEGIN SELECT RAISE(ABORT, 'interrupted enqueue'); END`
+	if _, err := store.db.ExecContext(ctx, interrupt); err != nil {
+		t.Fatal(err)
+	}
+	page := quotaplex.RecoveryPage{TenantID: "tenant", Limit: 8}
+	if r, err := worker.RecoverAttempts(ctx, page); err != nil || r.Failed != 1 || r.Unknown == nil || r.Unknown.Attempts != 1 || calls != 1 {
+		t.Fatal("lost unknown work on failed enqueue", r, calls, err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store, engine, worker = open()
+	if _, err := store.db.ExecContext(ctx, "DROP TRIGGER interrupt"); err != nil {
+		t.Fatal(err)
+	}
+	var records int
+	if err := store.db.QueryRowContext(ctx, "SELECT count(*) FROM quota_records WHERE kind LIKE 'terminal-%'").Scan(&records); err != nil || records != 0 {
+		t.Fatal("partial enqueue survived rollback", records, err)
+	}
+	if b, err := engine.BudgetBalance(ctx, "tenant", key); err != nil || b.Held != 10 || b.Consumed != 0 {
+		t.Fatal("lost hold on restart", b, err)
+	}
+	if r, err := worker.RecoverAttempts(ctx, page); err != nil || r.Deferred != 1 || calls != 1 {
+		t.Fatal("restart skipped backoff", r, calls, err)
+	}
+	now = now.Add(time.Second)
+	for _, want := range []int{1, 0} {
+		if r, err := worker.RecoverAttempts(ctx, page); err != nil || r.Settled != want || r.Pending != 0 || calls != 2 {
+			t.Fatal("failed to converge", r, calls, err)
+		}
+		if b, err := engine.BudgetBalance(ctx, "tenant", key); err != nil || b.Held != 0 || b.Consumed != 7 || b.Available != 3 {
+			t.Fatal("incorrect final charge", b, err)
+		}
+	}
+}

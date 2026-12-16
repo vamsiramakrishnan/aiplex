@@ -130,9 +130,12 @@ func (g *Gateway) observeControlledJSON(owner Owner, op Operation, data []byte, 
 	return value.usage.Terminal, nil
 }
 
-func sseFields(frame []byte) (data []byte, eventID string) {
+func sseFields(frame []byte) (data []byte, eventID, event string) {
 	for _, line := range bytes.Split(frame, []byte("\n")) {
 		line = bytes.TrimSuffix(line, []byte("\r"))
+		if bytes.HasPrefix(line, []byte("event:")) {
+			event = string(bytes.TrimPrefix(bytes.TrimPrefix(line, []byte("event:")), []byte(" ")))
+		}
 		if bytes.HasPrefix(line, []byte("id:")) {
 			eventID = string(bytes.TrimPrefix(bytes.TrimPrefix(line, []byte("id:")), []byte(" ")))
 		}
@@ -152,18 +155,28 @@ func sseFields(frame []byte) (data []byte, eventID string) {
 // usage; this preserves TTFT without delivering a false settled completion.
 func (g *Gateway) copyControlledSSE(w http.ResponseWriter, r *http.Request, reader io.Reader, owner Owner, op Operation, run *executionRun, status int) {
 	input := newSSEFrameReader(reader, g.maxSSEFrameBytes())
-	anthropic := anthropicMessagesOperation(op) || (g.surface.Publisher == "anthropic" && anthropicOperation(op))
+	progress := g.newSSEProgress(op)
+	anthropic := progress.messages
 	validateCumulative := anthropic || !requestCountRun(run)
 	unwrap := shouldUnwrapEnvelopeResponse(r.Context(), g.surface)
 	var tail bytes.Buffer
 	var latest *UsageObservation
-	seenFinal, seenDone := false, false
-	anthropicStarted, anthropicStopped, anthropicFinalUsage := false, false, false
 	modelVersion := ""
 	var anthropicLatest *UsageObservation
 	var cumulative execution.CumulativeUsage
 	deferredVersion := ""
+	emitPartial := func() {
+		if latest != nil {
+			latest.Terminal = false
+			if run.observe(*latest) == nil {
+				g.emitLegacy(run.ctx, owner, latest)
+			}
+		}
+	}
 	finish := func(result execution.Result) {
+		if !result.ResponseComplete {
+			result.Evidence.Protocol = execution.ProtocolIncomplete
+		}
 		if deferredVersion != "" {
 			if err := run.observe(UsageObservation{Source: "upstream", ModelVersion: deferredVersion, Counters: map[string]int64{}, Cumulative: true}); err != nil {
 				result.Err = errors.Join(result.Err, err)
@@ -173,28 +186,18 @@ func (g *Gateway) copyControlledSSE(w http.ResponseWriter, r *http.Request, read
 		result.StatusCode = status
 		_ = run.finish(result)
 	}
-	write := func(data []byte) error {
-		if _, err := w.Write(data); err != nil {
-			return err
-		}
-		if flush, ok := w.(http.Flusher); ok {
-			flush.Flush()
-		}
-		return nil
-	}
+	writer := flushWriter{w}
 	for {
 		raw, readErr := input.Next(r.Context(), tail.Len())
 		if readErr == nil {
-			data, id := sseFields(raw)
-			if (seenDone || anthropicStopped) && len(data) > 0 {
-				finish(execution.Result{Err: fmt.Errorf("native data followed stream completion")})
+			data, id, event := sseFields(raw)
+			hasPayload, err := progress.frame(data, event)
+			if err != nil {
+				emitPartial()
+				finish(execution.Result{Err: err})
 				return
 			}
-			if bytes.Equal(data, []byte("[DONE]")) {
-				seenDone = true
-				seenFinal = true
-			}
-			if len(data) > 0 && !bytes.Equal(data, []byte("[DONE]")) {
+			if hasPayload {
 				value, err := g.inspectControlled(owner, op, data, run, true)
 				if value.deferredVersion && value.modelVersion != "" {
 					deferredVersion = value.modelVersion
@@ -205,14 +208,8 @@ func (g *Gateway) copyControlledSSE(w http.ResponseWriter, r *http.Request, read
 					finish(execution.Result{Err: err})
 					return
 				}
-				if hasTopLevelSSEError(data) {
-					if latest != nil {
-						latest.Terminal = false
-						if run.observe(*latest) == nil {
-							g.emitLegacy(run.ctx, owner, latest)
-						}
-					}
-					finish(execution.Result{ResponseComplete: true, Err: errors.New("upstream SSE error frame")})
+				if err := progress.observe(value); err != nil {
+					finish(execution.Result{Err: err})
 					return
 				}
 				if value.modelVersion != "" {
@@ -224,19 +221,6 @@ func (g *Gateway) copyControlledSSE(w http.ResponseWriter, r *http.Request, read
 						deferredVersion = ""
 					}
 					modelVersion = value.modelVersion
-				}
-				if seenFinal && geminiGeneration(op) && value.candidateCount > 0 && !value.nativeTerminal {
-					finish(execution.Result{Err: fmt.Errorf("native generation continued after final marker")})
-					return
-				}
-				if anthropic && value.eventType == "message_start" && value.resource.ID != "" && value.usage != nil {
-					anthropicStarted = true
-				}
-				if anthropic && value.eventType == "message_stop" {
-					anthropicStopped = true
-				}
-				if anthropic && value.eventType == "message_delta" && value.nativeTerminal && value.usage != nil {
-					_, anthropicFinalUsage = value.usage.Counters["output_tokens"]
 				}
 				// Validate every cumulative update, including the withheld final
 				// tail. Replacing latest must not erase higher observed usage.
@@ -269,7 +253,6 @@ func (g *Gateway) copyControlledSSE(w http.ResponseWriter, r *http.Request, read
 					value.usage = &copy
 				}
 				if value.nativeTerminal {
-					seenFinal = true
 					if anthropic && value.usage == nil && anthropicLatest != nil {
 						copy := *anthropicLatest
 						value.usage = &copy
@@ -278,7 +261,7 @@ func (g *Gateway) copyControlledSSE(w http.ResponseWriter, r *http.Request, read
 				if value.usage != nil {
 					value.usage.EventID = id
 					value.usage.Terminal = false
-					if seenFinal {
+					if progress.final {
 						latest = value.usage
 					} else {
 						if err = run.observe(*value.usage); err != nil {
@@ -293,10 +276,10 @@ func (g *Gateway) copyControlledSSE(w http.ResponseWriter, r *http.Request, read
 			if unwrap {
 				outRaw = unwrapBusinessAICodeSSEEvent(raw)
 			}
-			if seenFinal {
+			if progress.final {
 				_, _ = tail.Write(outRaw)
 			} else {
-				if err := write(outRaw); err != nil {
+				if _, err := writer.Write(outRaw); err != nil {
 					finish(execution.Result{Err: err})
 					return
 				}
@@ -311,27 +294,20 @@ func (g *Gateway) copyControlledSSE(w http.ResponseWriter, r *http.Request, read
 				finish(execution.Result{Err: r.Context().Err()})
 				return
 			}
-			markerComplete := seenFinal && (!chatCompletionsOperation(op) || seenDone) && (!anthropic || (anthropicStarted && anthropicStopped && anthropicFinalUsage))
+			markerComplete := progress.complete()
 			if markerComplete && latest == nil {
 				// Counter-only policies can acknowledge a complete native response
 				// without token usage. Strict metering leases reject this result.
 				if err := run.finish(execution.Result{StatusCode: status, ResponseComplete: true}); err == nil {
-					_ = write(tail.Bytes())
+					_, _ = writer.Write(tail.Bytes())
 				}
 				return
 			}
 			terminal := markerComplete && latest != nil
 			if !terminal {
-				if latest != nil {
-					// Usage seen in a withheld tail whose stream never
-					// completed (e.g. no [DONE]) is kept as non-terminal
-					// telemetry; it settles nothing.
-					latest.Terminal = false
-					if run.observe(*latest) == nil {
-						g.emitLegacy(run.ctx, owner, latest)
-					}
-				}
-				finish(execution.Result{ResponseComplete: true, Err: fmt.Errorf("native terminal usage unavailable")})
+				// A transport EOF alone does not close the provider protocol.
+				emitPartial()
+				finish(execution.Result{Err: errors.New("native terminal usage unavailable")})
 				return
 			}
 			latest.Terminal = true
@@ -362,7 +338,7 @@ func (g *Gateway) copyControlledSSE(w http.ResponseWriter, r *http.Request, read
 				return
 			}
 			g.emitLegacy(run.ctx, owner, latest)
-			_ = write(tail.Bytes())
+			_, _ = writer.Write(tail.Bytes())
 			return
 		}
 		if r.Context().Err() != nil {

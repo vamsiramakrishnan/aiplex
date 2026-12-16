@@ -136,10 +136,10 @@ func (g *Gateway) copyEventStream(w http.ResponseWriter, r *http.Request, body i
 	converse := bedrockConverse(op)
 	var tail bytes.Buffer
 	var latest *UsageObservation
-	stopped, exception, events := false, false, 0
+	stopped, metadata, exception, events := false, false, false, 0
 	// Anthropic-shaped InvokeModel stream state.
 	var merged *UsageObservation
-	invokeStarted, invokeStopped, invokeFinal := false, false, false
+	var invoke messageProgress
 	observe := func(value UsageObservation) error {
 		if run != nil {
 			if err := run.observe(value); err != nil {
@@ -151,31 +151,23 @@ func (g *Gateway) copyEventStream(w http.ResponseWriter, r *http.Request, body i
 		g.emitLegacy(r.Context(), owner, &value)
 		return nil
 	}
-	write := func(data []byte) error {
-		if _, err := w.Write(data); err != nil {
-			return err
-		}
-		if flush, ok := w.(http.Flusher); ok {
-			flush.Flush()
-		}
-		return nil
-	}
+	writer := flushWriter{w}
 	fail := func(err error) {
 		if run != nil {
-			_ = run.finish(execution.Result{StatusCode: status, Err: err})
+			_ = run.finish(execution.Result{StatusCode: status, Evidence: execution.ResultEvidence{Protocol: execution.ProtocolIncomplete}, Err: err})
 		}
 	}
 	for {
 		message, err := readEventMessage(reader)
+		if err := r.Context().Err(); err != nil {
+			fail(err)
+			return
+		}
 		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
 			fail(err)
-			return
-		}
-		if r.Context().Err() != nil {
-			fail(r.Context().Err())
 			return
 		}
 		events++
@@ -190,10 +182,22 @@ func (g *Gateway) copyEventStream(w http.ResponseWriter, r *http.Request, body i
 			}
 			switch event {
 			case "messageStop":
+				var stop struct {
+					Reason string `json:"stopReason"`
+				}
+				if json.Unmarshal(message.payload, &stop) != nil || stop.Reason == "" {
+					fail(errors.New("invalid Bedrock stop event"))
+					return
+				}
 				stopped = true
 			case "metadata":
+				if !stopped || metadata {
+					fail(errors.New("invalid Bedrock metadata sequence"))
+					return
+				}
+				metadata = true
 				var payload map[string]json.RawMessage
-				if json.Unmarshal(message.payload, &payload) != nil {
+				if json.Unmarshal(message.payload, &payload) != nil || payload == nil {
 					fail(fmt.Errorf("invalid Bedrock metadata event"))
 					return
 				}
@@ -205,11 +209,10 @@ func (g *Gateway) copyEventStream(w http.ResponseWriter, r *http.Request, body i
 					}
 					latest = &UsageObservation{Source: "upstream", SurfaceID: g.surface.ID, OperationID: op.ID, Counters: counters, Cumulative: true}
 				}
-				stopped = true
 			}
 		}
 		if !converse && kind == "event" && event == "chunk" {
-			if invokeStarted && invokeStopped {
+			if invoke.phase == messageStopped {
 				fail(fmt.Errorf("native data followed stream completion"))
 				return
 			}
@@ -224,15 +227,9 @@ func (g *Gateway) copyEventStream(w http.ResponseWriter, r *http.Request, body i
 					fail(err)
 					return
 				}
-				switch value.eventType {
-				case "message_start":
-					invokeStarted = value.usage != nil
-				case "message_stop":
-					invokeStopped = invokeStarted
-				case "message_delta":
-					if value.nativeTerminal && value.usage != nil {
-						_, invokeFinal = value.usage.Counters["output_tokens"]
-					}
+				if err := invoke.observe(value); err != nil {
+					fail(err)
+					return
 				}
 				if value.usage != nil {
 					// Per-field last value wins: message_delta usage is cumulative
@@ -265,7 +262,7 @@ func (g *Gateway) copyEventStream(w http.ResponseWriter, r *http.Request, body i
 				}
 			}
 		}
-		if run != nil && ((converse && stopped) || invokeStopped) {
+		if run != nil && ((converse && stopped) || invoke.phase == messageStopped) {
 			if tail.Len()+len(message.raw) > maxEventMessage {
 				fail(fmt.Errorf("event stream tail bound exceeded"))
 				return
@@ -273,21 +270,19 @@ func (g *Gateway) copyEventStream(w http.ResponseWriter, r *http.Request, body i
 			tail.Write(message.raw)
 			continue
 		}
-		if err = write(message.raw); err != nil {
+		if _, err = writer.Write(message.raw); err != nil {
 			fail(err)
 			return
 		}
 	}
-	if !converse && invokeStarted {
+	if !converse && invoke.phase != messageIdle {
 		// An Anthropic-shaped InvokeModel stream: final only with message_start,
 		// a final cumulative message_delta usage report and message_stop.
-		if invokeStopped && invokeFinal && merged != nil && !exception {
+		if invoke.complete() && merged != nil && !exception {
 			final := *merged
 			latest = &final
 		} else if !exception {
-			if run != nil {
-				_ = run.finish(execution.Result{StatusCode: status, ResponseComplete: true, Err: fmt.Errorf("native terminal usage unavailable")})
-			}
+			fail(errors.New("native terminal usage unavailable"))
 			return
 		}
 	}
@@ -300,17 +295,16 @@ func (g *Gateway) copyEventStream(w http.ResponseWriter, r *http.Request, body i
 	}
 	if exception {
 		_ = run.finish(execution.Result{StatusCode: status, ResponseComplete: true, Err: fmt.Errorf("native stream exception")})
-		_ = write(tail.Bytes())
 		return
 	}
 	if converse && !stopped || events == 0 {
-		_ = run.finish(execution.Result{StatusCode: status, ResponseComplete: true, Err: fmt.Errorf("native terminal event unavailable")})
+		fail(errors.New("native terminal event unavailable"))
 		return
 	}
 	if latest == nil || len(latest.Counters) == 0 {
 		// Counter-only policies acknowledge a complete exchange without tokens.
 		if err := run.finish(execution.Result{StatusCode: status, ResponseComplete: true}); err == nil {
-			_ = write(tail.Bytes())
+			_, _ = writer.Write(tail.Bytes())
 		}
 		return
 	}
@@ -328,5 +322,5 @@ func (g *Gateway) copyEventStream(w http.ResponseWriter, r *http.Request, body i
 		return
 	}
 	g.emitLegacy(run.ctx, owner, latest)
-	_ = write(tail.Bytes())
+	_, _ = writer.Write(tail.Bytes())
 }
