@@ -31,30 +31,34 @@ func (s *sseProgress) complete() bool {
 
 // Check the frame before interpreting its data. In particular, late data
 // must not bind a new resource after the provider closed its stream.
-func (s *sseProgress) frame(data []byte, event string) (hasPayload bool, err error) {
-	if event == "error" || hasTopLevelSSEError(data) {
-		return false, errors.New("upstream SSE error frame")
+func (s *sseProgress) frame(data []byte, event string) (nativePayload, error) {
+	payload := nativePayload{data: data}
+	done := bytes.Equal(data, []byte("[DONE]"))
+	// Non-objects (including Gemini arrays) are left for the provider
+	// reducer. Strict validation still runs against the original bytes.
+	if event == "error" || (len(data) != 0 && !done && payload.decodeRoot() == nil && payload.hasTopLevelSSEError()) {
+		return nativePayload{}, errors.New("upstream SSE error frame")
 	}
 	if len(data) == 0 {
-		return false, nil
+		return nativePayload{}, nil
 	}
 	if s.done || s.phase == messageStopped {
-		return false, errors.New("native data followed stream completion")
+		return nativePayload{}, errors.New("native data followed stream completion")
 	}
-	if bytes.Equal(data, []byte("[DONE]")) {
+	if done {
 		if s.op.ID == "openai.v1.audio-speech" {
 			// Speech has no metered tail. Its optional sentinel is relayed.
 			s.done = true
-			return false, nil
+			return nativePayload{}, nil
 		}
 		if !chatCompletionsOperation(s.op) && !s.final {
-			return false, errors.New("missing provider completion before stream end")
+			return nativePayload{}, errors.New("missing provider completion before stream end")
 		}
 		s.done = true
 		s.final = true
-		return false, nil
+		return nativePayload{}, nil
 	}
-	return true, nil
+	return payload, nil
 }
 
 func (s *sseProgress) observe(value jsonObservation) error {
