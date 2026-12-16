@@ -22,13 +22,15 @@ api:
 3. Download the chart and verify its checksum. Helm waits for the API readiness probe. Use your intended Kubernetes context.
 
 ```bash
-base=https://github.com/vamsiramakrishnan/aiplex/releases/download/v1.4.0
-curl -fsSLO "$base/aiplex-1.4.0.tgz"
-curl -fsSLO "$base/helm-checksums.txt"
-sha256sum -c helm-checksums.txt
-helm upgrade --install aiplex ./aiplex-1.4.0.tgz \
-  --namespace aiplex-system --values team.yaml --wait --atomic
-kubectl -n aiplex-system rollout status deployment/aiplex-api
+version=1.5.0
+base="https://github.com/vamsiramakrishnan/aiplex/releases/download/v$version"
+chart="aiplex-$version.tgz"
+curl -fsSLO "$base/$chart" &&
+curl -fsSLO "$base/helm-checksums.txt" &&
+sha256sum -c helm-checksums.txt &&
+helm upgrade --install aiplex "./$chart" \
+  --namespace aiplex-system --values team.yaml --wait --atomic &&
+kubectl -n aiplex-system rollout status deployment/aiplex-api &&
 kubectl -n aiplex-system port-forward svc/aiplex-api 8080:8080
 ```
 
@@ -40,7 +42,7 @@ To build the same package from a checkout, run `bash tools/render-chart.sh --pac
 
 ## Require an approved Antigravity process on GKE
 
-Enable this only when the [endpoint broker](endpoint-broker.md) and mandatory egress route are ready. It covers **every API replica** in the deployment. Keep ordinary quota enforcement independent. Use a chart and API image that support your [verifier configuration](business-ai-code-process-verification.md). The v1.4.0 chart ignores this new values field. Check the rendered Deployment before sending traffic.
+Enable this only when the [endpoint broker](endpoint-broker.md) and mandatory egress route are ready. It covers **every API replica** in the deployment. Keep ordinary quota enforcement independent. Use chart and API version 1.5.0 or later for this [verifier configuration](business-ai-code-process-verification.md). The v1.4.0 chart ignores this new values field. Check the rendered Deployment before sending traffic.
 
 1. Use shared PostgreSQL or Firestore for replay state. For Firestore set `api.storage.backend: firestore` and `global.projectId` to your project. Retain the API's existing database permissions.
 2. For device enrollment, run the issuer under a separate Kubernetes service account using [Workload Identity Federation for GKE](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/workload-identity). Grant only the issuer [Cloud KMS CryptoKey Signer](https://docs.cloud.google.com/iam/docs/roles-permissions/cloudkms) on the dedicated CryptoKey. Pin the signing version in the issuer. The API and workstations need no KMS permissions.
