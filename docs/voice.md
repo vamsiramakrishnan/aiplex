@@ -1,15 +1,50 @@
-# Speak a prompt for Antigravity
+# Choose how to use voice with Antigravity
 
-Use **Dictate** to turn speech into an editable prompt. Use **Live** to talk
-through an idea with Gemini and hear its replies. Only your words go into
-the prompt. You decide what to send to Antigravity.
+**For the microphone inside Hub, start with managed Gemini Enterprise sign-in.**
+AIPlex can render the administrator policy without running a gateway, a
+loopback token proxy or a delegated OAuth session store on this path.
+[Google disables voice input and dictation in Enterprise Gateway mode](https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools/connect-enterprise-gateway).
+Changing the gateway's upstream provider cannot enable a control that Hub
+has disabled. Business AI Code (BAIC) documents enterprise model inference.
+AIPlex has no verified BAIC transport for Hub speech.
 
-[Google's enterprise gateway](https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools/deploy-enterprise-gateway)
-disables native voice input and dictation. AIPlex opens a separate local
-page and routes its audio through your team's Vertex Gemini Live access
-point. It leaves Antigravity Hub, the web app and their microphone settings
-unchanged. Both modes can incur Google Cloud charges, separate from your
-Business AI Code entitlement.
+| Requirement | Route | Where AIPlex can enforce |
+| --- | --- | --- |
+| Use the built-in microphone | Hub with managed business sign-in | No inline control from sign-in alone. Confirm speech availability on the installed build. |
+| Keep native sign-in and cap supported BAIC calls | Business sign-in plus [mandatory enterprise egress](egress-identity.md) | Only calls inspected, attributed and admitted by the approved route. Qualify speech separately. |
+| Require every model request to use the team access point | Keep Enterprise Gateway. Use the [local companion](#record-a-prompt) if separate audio is approved. | AIPlex governs the team route and the separate Vertex Live session. The latter can incur its own charges. |
+
+## Prepare a managed Hub pilot
+
+For a new, approved cohort, an administrator can generate the
+[Google sign-in controls](https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools/restrict-account-and-project-access)
+offline. Use the licence's location (`global`, `us` or `eu`). Select `macos`,
+`windows` or `linux` for the target device.
+
+```bash
+aiplex mdm hub-enterprise --os macos --project example-project --location global --out-dir pilot
+aiplex mdm plan --bundle pilot/enrollment.json
+```
+
+Choose a new output directory. Run the plan on the target OS. The renderer makes no device changes.
+Review `admin_settings.json` before MDM distribution. It blocks personal
+sign-in and pins the enterprise licence, project and location. A licence
+pin prevents pay-as-you-go fallback. Review enterprise overages separately.
+No licence is provisioned and no microphone permission is granted.
+
+Use the organization's MDM to deploy the reviewed administrator settings.
+If a policy already exists, stop and have its owner reconcile the settings.
+Do not replace unrelated restrictions or use the pilot as a transition from
+a broader fleet enrollment. The renderer neither sets nor clears the gateway
+switch. A gateway enabled elsewhere still matters. Run
+`aiplex mdm verify --bundle pilot/enrollment.json` for an exact deployment
+and check the effective route on each pilot device. The Hub policy cannot
+establish coverage of interactive CLI, API key or ADC traffic.
+
+Where per-user limits are mandatory, require approved egress, a trusted
+identity verifier and an attributed denial test **before** enrolling users.
+A policy file or a successful login cannot establish that coverage. If the
+organization cannot approve that path, keep the existing enforced route.
 
 ## Check native Antigravity Hub first
 
@@ -59,6 +94,11 @@ speech attempt never reaches the provider. A text receipt, a successful
 `aiplex voice` test or a host name alone cannot satisfy that check.
 
 ## Record a prompt
+
+The optional companion opens a separate local page. **Dictate** produces
+an editable prompt. **Live** adds spoken replies. Only the user's words
+enter the draft. Review it before pasting anything into Antigravity. Both
+modes use a separate, potentially billable Vertex Gemini Live connection.
 
 Ask your administrator for the access point ID and the full Vertex model
 resource. The example uses `talk`. Substitute your project, region and model.
@@ -111,7 +151,7 @@ or transcript.
 
 ## Set up a team access point
 
-Upgrade the gateway to 1.6.1 for usage accounting in binary and text frames.
+Upgrade the gateway to 1.7.0 for usage accounting in binary and text frames.
 Verify [Live model availability](https://docs.cloud.google.com/gemini/platform/models/live-api/start-manage-session)
 and grant a server-side [Google Cloud identity](model-providers.md) access
 to the project and regional origin. In this example the existing identity is

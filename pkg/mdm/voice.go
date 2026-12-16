@@ -3,9 +3,11 @@ package mdm
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -159,7 +161,7 @@ func hubEnterprisePin(controls json.RawMessage) (pinned, valid bool) {
 	}
 	if project != nil || location != nil {
 		if license == nil || project == nil || strings.TrimSpace(*project) == "" || location == nil ||
-			(*location != "global" && *location != "us" && *location != "eu") {
+			!validHubLocation(*location) {
 			return false, false
 		}
 	}
@@ -193,4 +195,32 @@ func hubFields(raw []byte, fields map[string]any) bool {
 		}
 	}
 	return true
+}
+
+var hubProjectID = regexp.MustCompile(`^[a-z][a-z0-9-]{4,28}[a-z0-9]$`)
+
+func validHubLocation(location string) bool {
+	return location == "global" || location == "us" || location == "eu"
+}
+
+// HubEnterpriseEnrollment renders only the administrator's business sign-in
+// controls. Never change a gateway switch, select an egress route or grant a
+// licence. Existing system policy requires review by its owner before rollout.
+// https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools/restrict-account-and-project-access
+func HubEnterpriseEnrollment(osName, project, location string) (Enrollment, error) {
+	switch {
+	case !validOS[osName]:
+		return Enrollment{}, fmt.Errorf("choose --os macos, windows or linux")
+	case !hubProjectID.MatchString(project):
+		return Enrollment{}, fmt.Errorf("give --project a Google Cloud project ID (6–30 lowercase letters, digits or hyphens, starting with a letter and ending with a letter or digit)")
+	case !validHubLocation(location):
+		return Enrollment{}, fmt.Errorf("set --location to the licence location (global, us or eu)")
+	}
+	policy := mustJSON(map[string]any{"authControls": map[string]any{
+		"disableConsumerLogin": true, "licenseType": "enterprise",
+		"gcpProjectId": project, "gcpLocation": location,
+	}})
+	return Enrollment{Version: "v1", OS: osName, Files: []ManagedFile{
+		{Path: systemPath(osName, ClientAntigravity), Content: policy},
+	}}, nil
 }

@@ -105,3 +105,60 @@ func TestHubVoiceRedaction(t *testing.T) {
 		check(r)
 	}
 }
+
+func TestHubEnterpriseEnrollment(t *testing.T) {
+	for _, system := range []string{OSMacOS, OSLinux, OSWindows} {
+		for _, location := range []string{"global", "us", "eu"} {
+			spec, err := HubEnterpriseEnrollment(system, "example-project", location)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := json.Marshal(spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := DecodeEnrollment(strings.NewReader(string(raw)))
+			if err != nil || got.OS != system || len(got.Files) != 1 || got.Files[0].Path != systemPath(system, ClientAntigravity) {
+				t.Fatalf("invalid %s policy %s: %v", system, raw, err)
+			}
+			dir := t.TempDir()
+			path := filepath.Join(dir, "admin_settings.json")
+			hubTestFile(t, path, got.Files[0].Content)
+			user := filepath.Join(dir, "config.json")
+			r := inspectHubVoice(path, user, false)
+			if !r.EnterprisePinned || r.Mode != "enterprise_pinned" || r.NativeVoice != "unknown" {
+				t.Fatalf("policy must not claim native capability: %+v", r)
+			}
+			if r := inspectHubVoice(path, user, true); r.NativeVoice != "unsupported" || r.Mode != "gateway" {
+				t.Fatalf("a project pin must not hide gateway routing: %+v", r)
+			}
+		}
+	}
+	for _, input := range [][3]string{
+		{"ios", "example-project", "us"}, {OSLinux, "", "us"}, {OSLinux, "example-project", ""},
+		{OSLinux, "example-project", "us-central1"}, {OSLinux, "wrong-id-", "eu"},
+		{OSLinux, "example/project", "eu"}, {OSLinux, "12345678", "global"},
+	} {
+		if e, err := HubEnterpriseEnrollment(input[0], input[1], input[2]); err == nil || len(e.Files) > 0 {
+			t.Fatalf("rendered incomplete business policy for %q", input)
+		}
+	}
+	// A first enrollment cannot overwrite the organization's existing gateway.
+	root := t.TempDir()
+	business, err := HubEnterpriseEnrollment(OSLinux, "example-project", "us")
+	if err != nil {
+		t.Fatal(err)
+	}
+	existing := Enrollment{Version: "v1", OS: OSLinux, Files: []ManagedFile{
+		{Path: business.Files[0].Path, Content: `{"gateway":{"enabled":true,"url":"https://ai.example.com"}}`},
+	}}
+	if _, err := reconcile(t.Context(), existing, nil, true, OSLinux, root); err != nil {
+		t.Fatal(err)
+	}
+	if plan, err := reconcile(t.Context(), business, nil, true, OSLinux, root); err != nil || !plan.Has("conflict") {
+		t.Fatalf("must refuse policy replacement: %+v %v", plan, err)
+	}
+	if plan, err := reconcile(t.Context(), existing, nil, false, OSLinux, root); err != nil || !plan.Has("current") {
+		t.Fatalf("gateway changed: %+v %v", plan, err)
+	}
+}

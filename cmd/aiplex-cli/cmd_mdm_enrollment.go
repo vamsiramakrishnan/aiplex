@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -157,5 +158,47 @@ func mdmVerifyUserCmd() *cobra.Command {
 		return nil
 	}}
 	cmd.Flags().StringVar(&bundle, "bundle", "", "Enrollment JSON from mdm export, or - for stdin")
+	return cmd
+}
+
+// Keep business sign-in separate from mdm export. A missing access point
+// must never select the native path as a fallback.
+func mdmHubEnterpriseCmd() *cobra.Command {
+	var system, project, location, outDir string
+	cmd := &cobra.Command{
+		Use: "hub-enterprise", Args: cobra.NoArgs,
+		Short:   "Render business sign-in policy for an approved Antigravity Hub cohort",
+		Long:    "Pin Hub to a Gemini Enterprise project, location and licence. Writes no device settings. Existing gateway policies remain in effect. Direct sign-in alone provides no AIPlex quota enforcement. Confirm approved egress coverage and run aiplex doctor --voice on each pilot device.",
+		Example: "  aiplex mdm hub-enterprise --os macos --project example-project --location global --out-dir pilot",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			enrollment, err := mdm.HubEnterpriseEnrollment(system, project, location)
+			if err != nil {
+				return usageError(err.Error())
+			}
+			if outDir != "" {
+				raw, err := json.MarshalIndent(enrollment, "", "  ")
+				if err != nil {
+					return err
+				}
+				// Keep a standalone policy out of existing gateway bundles
+				// and out of an already deployed administrator directory.
+				if err := os.Mkdir(outDir, 0o755); err != nil {
+					return fmt.Errorf("choose a new directory for the Hub policy: %w", err)
+				}
+				if err := writeMDMArtifacts(outDir, []mdm.Artifact{
+					{Path: "admin_settings.json", Content: enrollment.Files[0].Content},
+					{Path: "enrollment.json", Content: string(raw) + "\n"},
+				}); err != nil {
+					return err
+				}
+			}
+			fmt.Fprintln(cmd.ErrOrStderr(), "Business sign-in alone does not enforce AIPlex quotas. Review existing policy and egress coverage, then run aiplex doctor --voice.")
+			return writeRecord(cmd.OutOrStdout(), enrollment)
+		},
+	}
+	cmd.Flags().StringVar(&system, "os", "", "Target OS (macos, windows or linux)")
+	cmd.Flags().StringVar(&project, "project", "", "Google Cloud project ID for enterprise licence lookup")
+	cmd.Flags().StringVar(&location, "location", "", "Enterprise licence location (global, us or eu)")
+	cmd.Flags().StringVar(&outDir, "out-dir", "", "New directory for administrator review of admin_settings.json and enrollment.json")
 	return cmd
 }

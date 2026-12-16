@@ -6,6 +6,12 @@ For the meaning of the module names used below (LLMPlex, MCPlex and so on), see 
 
 ## Voice
 
+`aiplex mdm hub-enterprise` renders a [business sign-in policy](voice.md).
+Tests cover administrator settings, conflicts with existing policy and
+detection of gateway overrides. No managed-device trace establishes the
+speech destination, enterprise entitlement or quota coverage. Direct
+business sign-in alone leaves AIPlex outside the request path.
+
 [AIPlex Voice](voice.md) runs locally with an authenticated Vertex Live
 access point. Chromium checks use a synthetic microphone. The enterprise
 test drives the CLI and API through two sessions, then verifies that quota

@@ -84,12 +84,15 @@ Use `aiplex connect --undo --client codex` to restore the previous settings. [Co
 
 ### Speak a prompt for Antigravity
 
-Check native Hub settings offline with `aiplex doctor --voice`. Enterprise
-Gateway disables native voice and dictation. For the separate voice page,
-run `aiplex voice talk --model "$VOICE_MODEL"` with your team's Vertex Live
-resource. Review the transcript and paste it into Antigravity. Use `--mode live`
-for spoken replies. [Configure the access point and voice budget](docs/voice.md).
-Both modes use a separate, potentially billable Gemini Live session.
+For Hub's built-in microphone, use [managed Gemini Enterprise sign-in](docs/voice.md)
+and confirm the route with `aiplex doctor --voice`. Add [approved enterprise
+egress](docs/egress-identity.md) for per-user control of covered Business AI Code
+calls. Speech coverage needs its own evidence.
+
+Enterprise Gateway disables native voice and dictation. If you need that
+route, `aiplex voice talk --model "$VOICE_MODEL"` opens a separate, billable
+Vertex Live session. Review the prompt before pasting it into Antigravity.
+Use `--mode live` for spoken replies.
 
 ### Decide what happens when Antigravity runs out of credits
 

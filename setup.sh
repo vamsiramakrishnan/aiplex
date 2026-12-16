@@ -7,7 +7,7 @@
 # Usage:
 #   ./setup.sh --local                            # local only: Go, then `aiplex dev`
 #   ./setup.sh                                    # interactive cloud setup
-#   ./setup.sh --project vital-octagon-19612      # non-interactive cloud setup
+#   ./setup.sh --project example-project      # non-interactive cloud setup
 #
 # --local needs only Go 1.25+ (from your PATH or mise) and installs no cloud
 # tools; it builds aiplex and aiplex-api and tells you to run `aiplex dev`.
