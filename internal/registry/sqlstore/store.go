@@ -35,6 +35,7 @@ type Store struct {
 	db            *sql.DB
 	dialect       Dialect
 	nonceAttempts atomic.Uint64
+	admissions    quotaAdmissions
 }
 
 var (
@@ -192,11 +193,14 @@ func RebindForDialect(dialect Dialect, query string) string {
 }
 
 func (s *Store) withWriteTx(ctx context.Context, serializable bool, fn func(*sql.Tx) error) error {
+	return s.writeTxAttempts(ctx, serializable, 5, nil, fn)
+}
+
+func (s *Store) writeTxAttempts(ctx context.Context, serializable bool, maxAttempts int, wait func(context.Context, int) error, fn func(*sql.Tx) error) error {
 	opts := &sql.TxOptions{}
 	if serializable && s.dialect == DialectPostgres {
 		opts.Isolation = sql.LevelSerializable
 	}
-	const maxAttempts = 5
 	for attempt := 1; ; attempt++ {
 		tx, err := s.db.BeginTx(ctx, opts)
 		if err != nil {
@@ -205,6 +209,11 @@ func (s *Store) withWriteTx(ctx context.Context, serializable bool, fn func(*sql
 		err = runWriteTx(tx, fn)
 		if attempt == maxAttempts || s.dialect != DialectPostgres || !isRetryablePGError(err) {
 			return err
+		}
+		if wait != nil {
+			if err := wait(ctx, attempt); err != nil {
+				return err
+			}
 		}
 	}
 }

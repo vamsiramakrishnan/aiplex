@@ -160,3 +160,54 @@ func TestAtomicSchedulerStillRejectsAGenuinelyRewoundAccountingClock(t *testing.
 		t.Fatal("fresh clock sampling masked an actual rewind", value, err)
 	}
 }
+
+// A scheduling adapter can delay the transaction and owns its input slice.
+// Neither the old clock nor modified hints can authorize a reservation.
+type admissionWaitStore struct {
+	Store
+	before func(string, []string)
+}
+
+func (s admissionWaitStore) UpdateAdmission(ctx context.Context, tenant string, keys []string, fn func(Tx) error) error {
+	s.before(tenant, keys)
+	return s.Update(ctx, tenant, fn)
+}
+
+func TestAdmissionBudgetHintsAreNotAuthority(t *testing.T) {
+	now := queueTestNow
+	store := &admissionWaitStore{Store: NewMemoryStore()}
+	engine := engineFixture(t, engineFixturePolicy(now), func() time.Time { return now }, store)
+	engineActivate(t, engine, "")
+	demand := engineFixtureDemand(now, "budget-hints", 10)
+	want, err := engine.policy.Resolve(demand, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	called := false
+	store.before = func(tenant string, keys []string) {
+		called = true
+		if tenant != "tenant" || len(keys) != len(want.Budgets) {
+			t.Fatalf("wrong hint set %s %v", tenant, keys)
+		}
+		for i, key := range keys {
+			if key != want.Budgets[i].Key {
+				t.Fatalf("wrong budget key %s", key)
+			}
+		}
+		clear(keys)
+	}
+	if decision := engineAdmit(t, engine, demand); !called || !decision.Allowed {
+		t.Fatal(called, decision)
+	}
+	store.before = func(string, []string) { now = demand.Principal.Membership.ExpiresAt }
+	second := engineFixtureDemand(now, "after-wait", 1)
+	if decision := engineAdmit(t, engine, second); decision.Allowed || decision.Reason != ReasonMembershipInvalid {
+		t.Fatal(decision)
+	}
+	for _, limit := range want.Budgets {
+		balance, err := engine.BudgetBalance(t.Context(), "tenant", limit.Key)
+		if err != nil || balance.Held != limit.Demand {
+			t.Fatalf("wrong reservation: %+v %v", balance, err)
+		}
+	}
+}

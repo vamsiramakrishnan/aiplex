@@ -17,7 +17,7 @@ import (
 )
 
 // Each opt-in local integration test owns a fresh schema, never user tables.
-func postgresTestDSN(t *testing.T) string {
+func postgresTestDSN(t testing.TB) string {
 	t.Helper()
 	raw := os.Getenv("AIPLEX_TEST_POSTGRES_DSN")
 	if raw == "" {

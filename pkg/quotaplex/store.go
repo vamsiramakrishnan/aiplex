@@ -53,6 +53,13 @@ type Store interface {
 	View(context.Context, string, func(Tx) error) error
 }
 
+// admissionStore optionally schedules overlapping admissions before opening
+// a snapshot. Keys are prospective budget record IDs, never authority to read
+// or modify them. The callback has the same atomicity and retry rules as Update.
+type admissionStore interface {
+	UpdateAdmission(context.Context, string, []string, func(Tx) error) error
+}
+
 // Tx exists only during its callback and must not be used concurrently. Writes
 // are read-your-own-writes and Create refuses replacement of an existing record.
 // List is bounded and ordered by ID; it fails instead of returning a truncated
