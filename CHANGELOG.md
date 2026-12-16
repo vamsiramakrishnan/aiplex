@@ -13,6 +13,11 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 - Mount public verifier settings through Helm on GKE. Choose a single-use claim per assertion in Firestore, PostgreSQL or SQLite. Existing deployments keep their replay format. [Pause and drain](https://github.com/vamsiramakrishnan/aiplex/blob/v1.5.0/docs/process-replay.md) before switching formats or rolling back.
 - Require the entire managed request body to match its proof. Keep existing user authentication, budgets and settlement independent.
 
+### Keep native Business AI Code reservations until usage is known
+
+- Keep the hold when a response supplies only an HTTP status or leaves the charge uncertain. Keep the reservation when tool prompts or cache writes add charges outside the configured tariff.
+- [Rehearse a weekly USD 0.20 budget offline](https://github.com/vamsiramakrishnan/aiplex/blob/v1.5.0/docs/business-ai-code-qualification.md) and reconcile recorded attempts. Verify account prices and enforceable request bounds before relying on a provider charge ceiling.
+
 ### Upgrade
 
 The broker is a separate Linux download for amd64 and arm64. Process verification stays opt-in. Upgrade all API replicas and the chart before activation. Test a protected pilot route with a cooperating client before enforcing the policy. A deployment running v1.4.0 cannot validate device assignments. Keep that route closed on downgrade.

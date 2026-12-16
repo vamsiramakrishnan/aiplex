@@ -166,7 +166,7 @@ See [SECURITY.md](../SECURITY.md) for the security model's current limits.
 
 ## Fleet rollouts and device evidence
 
-Fleet gates each ring on an approved bundle and the evidence required by its rollout. Each enrollment pins a verified agent identity binding and has its own evidence key. A developer's sign-in receipt ties their authenticated identity to the enrollment code they presented. A shared binding counts as one device. A copied code establishes neither physical presence nor device ownership. The CLI, Console and Go SDK expose Fleet. The public contract includes its routes. Python and TypeScript have no Fleet convenience methods. [Fleet guide](fleet-rollouts.md)
+Fleet gates each ring on an approved bundle and the evidence required by its rollout. Each enrollment pins a verified agent identity binding and has its own evidence key. A developer's sign-in receipt ties their authenticated identity to the enrollment code they presented. A shared binding counts as one device. A copied code establishes neither physical presence nor device ownership. The CLI, Console and Go, Python and TypeScript SDKs expose Fleet. See the [Fleet operations and preconditions](control-plane-contract.md#fleet-operations-and-preconditions). [Fleet guide](fleet-rollouts.md)
 
 | Evidence | What passed |
 | --- | --- |

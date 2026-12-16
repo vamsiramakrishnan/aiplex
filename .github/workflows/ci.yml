@@ -514,6 +514,9 @@ jobs:
         run: |
           set -euo pipefail
           test -s dist/checksums.txt
+          arches=(amd64)
+          if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then arches+=(arm64); fi
+          bash tools/check-broker-archives.sh dist "${arches[@]}"
           archive=$(ls dist/aiplex_*_linux_amd64.tar.gz)
           tar -tzf "$archive" > "$RUNNER_TEMP/archive.list"
           grep -Fx 'aiplex' "$RUNNER_TEMP/archive.list"

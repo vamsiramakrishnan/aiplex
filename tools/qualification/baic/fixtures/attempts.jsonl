@@ -1,0 +1,2 @@
+{"tenant_id":"tenant","attempt_id":"synthetic-1","model_version":"reference-v1","evidence_ref":"synthetic-attempt-1","counters":{"requests":1,"uncached_input_tokens":1,"cached_tokens":0,"output_tokens":0,"thought_tokens":0},"money":{"USD":{"scale":6,"amount":2}}}
+{"tenant_id":"tenant","attempt_id":"synthetic-2","model_version":"reference-v1","evidence_ref":"synthetic-attempt-2","counters":{"requests":1,"uncached_input_tokens":1,"cached_tokens":0,"output_tokens":0,"thought_tokens":0},"money":{"USD":{"scale":6,"amount":2}}}

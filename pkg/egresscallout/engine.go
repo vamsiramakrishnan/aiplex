@@ -20,7 +20,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 )
@@ -916,7 +915,11 @@ func parseUsageFrame(wireFormat string, raw json.RawMessage) (*ObservedUsage, bo
 			if err != nil {
 				return nil, false
 			}
-			if present || wireFormat == WireBusinessAICode || wireFormat == WireAntigravityWeb {
+			// A later snapshot cannot clear evidence of an unsupported charge.
+			if isBAICWire(wireFormat) && latest.hasCacheWrite() {
+				return nil, false
+			}
+			if present || isBAICWire(wireFormat) {
 				latest = u
 			}
 		}
@@ -1028,6 +1031,23 @@ func extractUsageObject(wireFormat string, raw []byte) (*ObservedUsage, bool, er
 		"totalTokenCount":             "total_tokens",
 	}
 
+	if isBAICWire(wireFormat) {
+		for _, field := range []string{"cache_write_tokens", "cache_creation_tokens", "cache_write_token_count", "cache_write_input_tokens"} {
+			mappings[field] = "cache_write_tokens"
+		}
+		for _, field := range []string{"toolUsePromptTokenCount", "tool_use_prompt_token_count", "tool_use_prompt_tokens", "tool_use_tokens", "totalToolUseTokens", "total_tool_use_tokens"} {
+			mappings[field] = "tool_use_prompt_tokens"
+		}
+		// A billed tool can incur a separate charge even with no tool prompts.
+		for _, field := range []string{"billedToolCalls", "billed_tool_calls"} {
+			if raw := usage[field]; raw != nil {
+				var calls []json.RawMessage
+				if json.Unmarshal(raw, &calls) != nil || len(calls) > 0 {
+					return nil, false, fmt.Errorf("unsupported Business AI Code billed tool usage")
+				}
+			}
+		}
+	}
 	for nativeKey, targetKey := range mappings {
 		if rawVal := usage[nativeKey]; rawVal != nil {
 			if err := setCounter(targetKey, rawVal); err != nil {
@@ -1035,6 +1055,12 @@ func extractUsageObject(wireFormat string, raw []byte) (*ObservedUsage, bool, er
 			}
 		}
 	}
+	// Native token tariffs cannot price tool prompts, even when the
+	// provider omits those tokens from the total.
+	if counters["tool_use_prompt_tokens"] != 0 {
+		return nil, false, fmt.Errorf("unsupported Business AI Code tool prompt usage")
+	}
+	delete(counters, "tool_use_prompt_tokens")
 
 	for _, detailKey := range []string{"input_tokens_details", "prompt_tokens_details"} {
 		if rawDetail := usage[detailKey]; rawDetail != nil && !bytes.Equal(bytes.TrimSpace(rawDetail), []byte("null")) {
@@ -2446,9 +2472,21 @@ func resolveSettleUsage(res Reservation, req SettleRequest) (*ObservedUsage, boo
 			unknownExposure = true
 		}
 	}
-	if res.CostBasisHint == BAICPrincipalTokenTariff && !unknownExposure {
-		rejected := execution.RejectedBeforeProcessing(req.HTTPStatus) && !usage.Known()
-		unknownExposure = !rejected && !usage.CompleteBAICTokens()
+	if res.CostBasisHint == BAICPrincipalTokenTariff {
+		// A refusal alone cannot establish zero billed usage. When the
+		// processor supplies both sources, neither can erase uncertainty
+		// or add a cache discount missing from the terminal response.
+		if req.ObservedUsage != nil && req.ObservedUsage.UsageUnknown {
+			unknownExposure = true
+		}
+		if hasRespBody || req.ResponseText != "" {
+			if !extracted.CompleteBAICTokens() {
+				unknownExposure = true
+			} else {
+				usage.CachedTokens = extracted.CachedTokens
+			}
+		}
+		unknownExposure = unknownExposure || !usage.CompleteBAICTokens()
 	}
 	return usage, unknownExposure, false
 }

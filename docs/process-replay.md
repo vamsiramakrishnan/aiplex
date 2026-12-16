@@ -19,7 +19,10 @@ lag. Always issue a fresh assertion for a new client attempt.
 | PostgreSQL, including Cloud SQL | Migration `00005_nonce_claims.sql` adds `aiplex_nonces` and its expiry index. Grant the API access to insert, select and delete rows and lock them during cleanup. |
 | SQLite | The same migration runs on startup. Use a persistent local file on a single host. |
 
-Firestore uses document creation with an absence precondition. Budget for one
+Firestore creates a document only if the key is absent. When contention
+aborts the write, AIPlex retries the same conditional create up to four times
+with randomized delays. An existing document means replay. If contention
+persists or the result is uncertain, AIPlex refuses dispatch. Budget for one
 document write per successful claim and eventual TTL deletion. Missing TTL
 causes storage growth. SQL removes up to 256 expired claims on the first
 attempt and every 64 attempts thereafter per store. Idle SQL databases retain

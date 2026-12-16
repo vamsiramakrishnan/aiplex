@@ -160,6 +160,7 @@ const sidebars: SidebarsConfig = {
               label: 'Budgets & QuotaPlex',
               collapsed: true,
               items: [
+                L('business-ai-code-qualification', 'Qualify native spend limits'),
                 L('business-ai-code-spend', 'When Antigravity credits run out'),
                 L('endpoint-broker', 'Verify the app on Linux'),
                 L('business-ai-code-process-verification', 'Process assertion contract'),

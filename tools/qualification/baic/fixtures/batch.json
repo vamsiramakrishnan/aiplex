@@ -1,0 +1,16 @@
+{
+  "project":"synthetic-not-a-real-project",
+  "location":"global",
+  "start_utc":"2026-12-15T00:00:00Z",
+  "end_utc":"2026-12-15T01:00:00Z",
+  "tenant_id":"tenant",
+  "model_version":"reference-v1",
+  "isolated_payg":true,
+  "complete":true,
+  "basis":"USD_list_before_credits",
+  "evidence_ref":"synthetic-export-only",
+  "sku_ids":["synthetic-input-not-a-real-sku"],
+  "attempt_count":2,
+  "token_totals":{"uncached_input_tokens":2,"cached_tokens":0,"output_tokens":0,"thought_tokens":0},
+  "cost_at_list_micros":3
+}

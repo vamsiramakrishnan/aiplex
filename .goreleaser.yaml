@@ -288,13 +288,11 @@ release:
     # Shell installer (macOS / Linux / Git Bash on Windows)
     curl -fsSL https://raw.githubusercontent.com/vamsiramakrishnan/aiplex/main/install.sh | bash
 
-    # From source (Go 1.25+): single unified binary
-    go install github.com/vamsiramakrishnan/aiplex/cmd/aiplex-cli@{{ .Tag }}
-
     # Then, locally with no cloud account:
     aiplex dev
     ```
 
+    For a source build with the embedded Console, follow the [build instructions](https://github.com/vamsiramakrishnan/aiplex/blob/{{ .Tag }}/README.md#try-it-locally).
     Native Linux packages (`.deb`, `.rpm`, `.apk`) are attached below alongside single-binary archives.
     The optional `aiplex-broker_{{ .Version }}_linux_<arch>.tar.gz` bundle includes the Linux process broker, enrollment tool, systemd units and sample configuration.
     Verify downloads against `checksums.txt`, keyless Cosign signatures (`checksums.txt.sig` / `.pem`), or `gh attestation verify`.

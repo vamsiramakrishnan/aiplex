@@ -67,14 +67,7 @@ ls "$WORK/goreleaser-dist"/aiplex_*_linux_amd64.deb \
    "$WORK/goreleaser-dist"/aiplex_*_linux_amd64.rpm \
    "$WORK/goreleaser-dist"/aiplex_*_linux_amd64.apk >/dev/null || fail "snapshot missing native Linux packages"
 
-for arch in amd64 arm64; do
-    broker=("$WORK/goreleaser-dist"/aiplex-broker_*_linux_"$arch".tar.gz)
-    [[ ${#broker[@]} -eq 1 && -s "${broker[0]}" ]] || fail "missing or ambiguous Linux $arch broker bundle"
-    tar -tzf "${broker[0]}" > "$WORK/broker.list" || fail "cannot read broker archive"
-    for member in aiplex-broker aiplex-broker-enroll LICENSE examples/process-broker/{aiplex-broker.socket,aiplex-broker@.service,assignment.json,broker.json,verifier.json}; do
-        grep -Fxq "$member" "$WORK/broker.list" || fail "Linux $arch broker bundle lacks $member"
-    done
-done
+bash "$ROOT/tools/check-broker-archives.sh" "$WORK/goreleaser-dist" amd64 arm64
 
 SNAP_VER="$(basename "$SNAP_ARCHIVE" | sed "s/^aiplex_//; s/_${OS}_${ARCH}\.tar\.gz$//")"
 python3 "$ROOT/tools/homebrew_formula.py" \
