@@ -187,6 +187,23 @@ A named Fleet rehearsal needs the qualified hook, phase, AIPlex policy revision 
 
 A2APlex can invoke a bounded tree of digest-pinned shared agents under one admitted access point. Local mounted API tests cover lineage, partial completion, replay refusal and a USD ceiling across two mock model calls. Concurrent QuotaPlex tests cover root and tenant holds. Separate worker credentials and live provider billing require additional qualification. See [pinned child agents](a2a-skills-audit.md#invoke-pinned-child-agents).
 
+## OAuth secret lifecycle
+
+[Delegated sessions](gcp-permissions.md#version-cleanup-and-offboarding)
+check outstanding cleanup before another provider refresh. In a local
+provider test one missed cleanup left two active versions. The next 100
+refresh attempts made no provider exchanges or appends. Restoring cleanup
+returned the session to one active version. A separate in-process Secret
+Manager test started with 101 versions and retired 25 then 75. The next
+pass made no changes.
+
+[Tool authorization](mcp-runtime-authorization.md#api-lifecycle) sets absolute
+expiry when creating new verifier and grant secrets. Existing tool secrets
+retain their prior settings. Verify project permissions, provider expiration,
+delayed destruction, capacity and billing in staging before rollout. The
+optional [Helm job](kubernetes.md#schedule-a-delegated-session-audit-on-gke)
+uses a separate operator identity and defaults to read-only when enabled.
+
 ## Enterprise capabilities status (8 December 2026)
 
 | Capability area | Hermetic / unit / `-race` / contract evidence | Not run live (no live or customer qualification) |
