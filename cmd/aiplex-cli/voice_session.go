@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"time"
 
@@ -23,12 +24,16 @@ type voiceFrame struct {
 	err  error
 }
 
-func readVoiceFrames(ctx context.Context, c *websocket.Conn, limit int64) <-chan voiceFrame {
+func readVoiceFrames(ctx context.Context, c *websocket.Conn, limit int64, onDisconnect context.CancelFunc) <-chan voiceFrame {
 	out := make(chan voiceFrame)
 	c.SetReadLimit(limit)
 	go func() {
 		for {
 			kind, data, err := c.ReadMessage()
+			if err != nil && onDisconnect != nil {
+				onDisconnect()
+				return
+			}
 			select {
 			case <-ctx.Done():
 				return
@@ -85,12 +90,36 @@ func voiceProblem(status int, err error) string {
 	}
 }
 
+// DialContext honors cancellation while opening TCP, but the WebSocket
+// upgrade can still be waiting for HTTP 101. Close the socket in that gap.
+// Setup is the admission boundary, so never send it after observed cancellation.
+func (p *voicePage) dialVoice(ctx context.Context) (*websocket.Conn, *http.Response, error) {
+	var stop func() bool
+	dialer := websocket.Dialer{
+		HandshakeTimeout: 10 * time.Second,
+		NetDialContext: func(dialCtx context.Context, network, addr string) (net.Conn, error) {
+			c, err := new(net.Dialer).DialContext(dialCtx, network, addr)
+			if err == nil {
+				stop = context.AfterFunc(ctx, func() { _ = c.Close() })
+			}
+			return c, err
+		},
+	}
+	c, res, err := dialer.DialContext(ctx, p.endpoint, http.Header{"Authorization": {"Bearer " + p.token}})
+	if stop != nil {
+		stop()
+	}
+	return c, res, err
+}
+
 func (p *voicePage) relay(parent context.Context, client *websocket.Conn, mode string) (completed bool) {
 	ctx, cancel := context.WithTimeout(parent, 20*time.Minute)
 	defer cancel()
 	fail := func(reason string) bool { _ = voiceMessage(client, "error", reason); return false }
-	dialer := websocket.Dialer{HandshakeTimeout: 10 * time.Second}
-	upstream, response, err := dialer.DialContext(ctx, p.endpoint, http.Header{"Authorization": {"Bearer " + p.token}})
+	// An upgraded browser request is hijacked. Only a reader observes
+	// cancellation while the gateway handshake is pending.
+	mic := readVoiceFrames(ctx, client, 8192, cancel)
+	upstream, response, err := p.dialVoice(ctx)
 	if err != nil {
 		var status int
 		if response != nil {
@@ -108,12 +137,14 @@ func (p *voicePage) relay(parent context.Context, client *websocket.Conn, mode s
 		}
 		_ = upstream.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, ""), time.Now().Add(time.Second))
 	}()
+	if ctx.Err() != nil {
+		return false
+	}
 	if err := sendVoice(upstream, websocket.TextMessage, voiceSetup(p.model, mode)); err != nil {
 		return fail(voiceProblem(0, err))
 	}
 
-	mic := readVoiceFrames(ctx, client, 8192)
-	provider := readVoiceFrames(ctx, upstream, 2<<20)
+	provider := readVoiceFrames(ctx, upstream, 2<<20, nil)
 	deadline := time.NewTimer(12 * time.Second)
 	defer deadline.Stop()
 	state := voiceSession{deadline: deadline}
@@ -128,9 +159,6 @@ func (p *voicePage) relay(parent context.Context, client *websocket.Conn, mode s
 			// it has enough evidence to settle usage.
 			return true
 		case f := <-mic:
-			if f.err != nil {
-				return false
-			}
 			if msg := state.microphone(f, upstream); msg != "" {
 				return fail(msg)
 			}
@@ -163,6 +191,7 @@ type voiceSession struct {
 	deadline                               *time.Timer
 	drained                                <-chan time.Time
 	ready, streaming, finishing, turnEnded bool
+	capturedAfterTurn                      bool
 	captionBytes                           int
 }
 
@@ -184,6 +213,7 @@ func (s *voiceSession) beginAudio() {
 		s.turnEnded = false
 		s.streaming = true
 	}
+	s.capturedAfterTurn = s.turnEnded
 }
 
 func (s *voiceSession) microphone(f voiceFrame, upstream *websocket.Conn) string {
@@ -244,7 +274,14 @@ func (s *voiceSession) observe(event voiceEvent) string {
 		s.drained = nil
 	case "turn":
 		s.turnEnded = true
+		s.capturedAfterTurn = false
 	case "input", "output":
+		// A fresh input transcript while the microphone is still sending
+		// opens another turn. After Finish, trailing captions only extend
+		// the drain. Silence alone must not invalidate a completed turn.
+		if event.Type == "input" && !s.finishing && s.capturedAfterTurn {
+			s.turnEnded = false
+		}
 		s.captionBytes += len(event.Text)
 		if s.captionBytes > 256<<10 {
 			return "Transcript limit reached. Copy your text before starting again."

@@ -198,3 +198,61 @@ func TestVoiceRefusal(t *testing.T) {
 		t.Fatal("no recovery action")
 	}
 }
+
+func TestVoiceContinuousDictation(t *testing.T) {
+	s := voiceSession{deadline: time.NewTimer(time.Minute)}
+	defer s.deadline.Stop()
+	s.observe(voiceEvent{Type: "ready"})
+	s.beginAudio()
+	s.observe(voiceEvent{Type: "turn"})
+	s.beginAudio()
+	s.observe(voiceEvent{Type: "input", Text: "A second sentence"})
+	s.finishing = true
+	s.drain()
+	if s.drained != nil {
+		t.Fatal("a previous turn allowed an unfinished second sentence to be returned")
+	}
+	s.observe(voiceEvent{Type: "turn"})
+	if s.drained == nil {
+		t.Fatal("the second turn did not allow review")
+	}
+}
+
+func TestVoiceCancelDuringGatewayUpgrade(t *testing.T) {
+	connected := make(chan struct{})
+	disconnected := make(chan struct{})
+	release := make(chan struct{})
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(connected)
+		select {
+		case <-r.Context().Done():
+			close(disconnected)
+		case <-release:
+			return
+		}
+	}))
+	defer gateway.Close()
+	defer close(release)
+	p := &voicePage{key: "private-key", token: "cli-token", model: testVoiceModel, endpoint: "ws" + strings.TrimPrefix(gateway.URL, "http")}
+	page := httptest.NewUnstartedServer(p)
+	p.host = page.Listener.Addr().String()
+	page.Start()
+	defer page.Close()
+	d := websocket.Dialer{Subprotocols: []string{"aiplex." + p.key}}
+	c, _, err := d.Dial("ws://"+p.host+"/session?mode=dictate", http.Header{"Origin": {page.URL}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	select {
+	case <-connected:
+	case <-time.After(3 * time.Second):
+		t.Fatal("gateway handshake did not start")
+	}
+	_ = c.Close()
+	select {
+	case <-disconnected:
+	case <-time.After(2 * time.Second):
+		t.Fatal("gateway upgrade outlived cancellation and could still admit a session")
+	}
+}

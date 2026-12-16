@@ -15,6 +15,7 @@ CONTRACTS = {
         "cmd/aiplex-cli": (
             "TestVoicePinnedModel", "TestVoicePrivatePage", "TestVoicePromptRequiresReview",
             "TestVoiceTurnOrdering", "TestVoiceDisconnectStopsUpstream", "TestVoiceRefusal",
+            "TestVoiceContinuousDictation", "TestVoiceCancelDuringGatewayUpgrade",
             "TestVoiceSetupAndAudio", "TestVoiceReplyEvents", "TestVoiceReplyRefusesInvalidFrames",
         ),
         "pkg/modelapi": ("TestGeminiLiveFrameAccounting", "TestRealtimeBinaryMessagesRemainOpaque"),

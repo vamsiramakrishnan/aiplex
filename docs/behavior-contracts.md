@@ -101,13 +101,16 @@ A developer opens a [voice page](voice.md) and starts dictation. Only the
 selected access point can admit the session. A second tab cannot open another
 stream while the first is active. A refusal ends the attempt without a direct
 provider retry. Audio starts flowing only after the provider accepts setup.
-Disconnecting closes the upstream session without replaying recorded speech.
+Cancelling while the gateway handshake is pending must stop the upgrade
+before setup can request admission. Disconnecting closes the upstream
+session without replaying recorded speech.
 
 The last caption can arrive after the last turn. Finish drains late captions
-within a deadline. A resumed microphone cannot reuse the previous stream's
-turn. Separate the speaker's transcript from model audio, replies and tool
-requests. Only explicit review and return of a finished prompt can write it
-to stdout, once. Never put audio or transcripts in a usage record.
+within a deadline. A resumed microphone or a second utterance during
+continuous dictation cannot reuse the previous turn's completion. Separate
+the speaker's transcript from model audio, replies and tool requests. Only
+explicit review and return of a finished prompt can write it to stdout,
+once. Never put audio or transcripts in a usage record.
 
 Record the same usage for text and binary Gemini Live JSON messages. Later
 activity without a fresh snapshot leaves a lower bound. In the enterprise
