@@ -791,13 +791,6 @@ func effectiveBackendBridge(entry AccessPointModel, b routing.Backend) string {
 	return entry.Bridge
 }
 
-func bridgeInputWire(bridgeName string) string {
-	if spec, ok := bridge.LookupSpec(bridgeName); ok {
-		return spec.SourceWire
-	}
-	return ""
-}
-
 func validateModelBridgeTarget(s modelapi.Surface, spec bridge.BridgeSpec, native string) error {
 	if spec.TargetWire == bridge.WireAnthropic {
 		return validateModelBridgeSurface(s, spec.Name, native)
