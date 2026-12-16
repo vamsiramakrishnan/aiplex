@@ -6,6 +6,9 @@ provisions a cloud project, certifies native billing equivalence or grants a
 provider throughput reservation. Qualify the exact deployment/profile combination
 before enabling hard limits.
 
+Run `make behavior` to verify the [behavior contracts](behavior-contracts.md)
+for delegated sessions and spend, including lost replies and concurrent edits.
+
 ## Enterprise acceptance
 
 Start with `bash tools/qualify_enterprise_agy.sh --plan` to list the cases without

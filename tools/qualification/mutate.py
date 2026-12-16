@@ -34,6 +34,19 @@ class Mutation:
 
 CASES = (
     Mutation(
+        "expire-entire-deployment", "internal/apiserver/quota.go",
+        "e.IssuedAt.After(now) || !e.ExpiresAt.After(e.IssuedAt)",
+        "e.IssuedAt.After(now) || !e.ExpiresAt.After(now) || !e.ExpiresAt.After(e.IssuedAt)",
+        "TestExpiredAttestationIsBindingLocalAtRestart", "one expired binding stopped restart",
+    ),
+    Mutation(
+        "reopen-quarantined-binding", "internal/api/quota_host_quarantine.go",
+        "old.Reason != accounting.RequireFallback || reason == accounting.RequireFallback",
+        "old.Reason != accounting.RequireFallback && reason != accounting.RequireFallback",
+        "TestBAICOverrunUsesFullLimitsAcrossReplicasAndFencesOldHolds",
+        "later weaker evidence cleared quarantine",
+    ),
+    Mutation(
         "split-model-aliases", "pkg/budgets/budgets.go",
         "facts.PrincipalID, facts.ModelProvider, facts.CanonicalModel)",
         "facts.PrincipalID, facts.ModelProvider, facts.Model)",

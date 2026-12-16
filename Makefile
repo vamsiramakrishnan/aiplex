@@ -115,7 +115,7 @@ e2e-aiplex-tape: ## Run the AIPlex+Tape end-to-end demo as an in-process smoke t
 
 # ─── Lint ───────────────────────────────────────────────
 
-.PHONY: check presubmit lint-go lint-console qualify mutate simulate replay perf certify verify-histories cross-client
+.PHONY: check presubmit lint-go lint-console qualify behavior mutate simulate replay perf certify verify-histories cross-client
 BASE ?= HEAD
 export BASE CASE BINARY
 GOLANGCI_VERSION := 2.15.0
@@ -159,7 +159,10 @@ certify: ## Run enterprise scenarios against a prebuilt unified BINARY
 cross-client: ## Use CLI and both SDKs against one local mock stack
 	python3 -B tools/qualification/cross_client.py --binary "$${BINARY:-bin/aiplex}" --typescript
 
-mutate: ## Check that targeted regressions trip the intended assertions
+behavior: ## Verify required histories for sessions, grants, recovery and spend
+	python3 -B tools/qualification/behavior.py
+
+mutate: behavior ## Check that targeted regressions trip the intended assertions
 	python3 -B tools/qualification/mutate.py
 
 simulate: ## Exercise two quota engines and SQLite recovery under virtual time
