@@ -11,6 +11,8 @@ const (
 	ClaudeCodeTokenEnv = harnessfragment.ClaudeCodeTokenEnv
 )
 
+const AntigravityGatewayVoiceWarning = harnessfragment.AntigravityGatewayVoiceWarning
+
 // SetClaudeCodeEnv writes the model-routing keys Claude Code reads from "env".
 func SetClaudeCodeEnv(env *Object, baseURL, model string) {
 	harnessfragment.SetClaudeCodeEnv(env, baseURL, model)

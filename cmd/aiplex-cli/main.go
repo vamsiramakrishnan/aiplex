@@ -127,6 +127,13 @@ fail with QUOTA_BUDGET_EXHAUSTED while the team still has quota.
 			// Each invocation starts from the saved selection, including
 			// successive commands in a process that embeds the CLI.
 			cliconfig.SetContextOverride("")
+			// The Hub report must also work on an unenrolled device with a
+			// stale AIPlex context. It has no AIPlex target to resolve.
+			if cmd.Name() == "doctor" {
+				if voice, _ := cmd.Flags().GetBool("voice"); voice {
+					return nil
+				}
+			}
 			name := contextFlag
 			if name == "" && cmd.Flags().Lookup("context") == cmd.Root().PersistentFlags().Lookup("context") {
 				name = os.Getenv("AIPLEX_CONTEXT")

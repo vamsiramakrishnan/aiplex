@@ -8,11 +8,13 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 
 ### Added
 
+- Run `aiplex doctor --voice` before enrolling Antigravity Hub users. The offline report flags gateway configurations that disable native speech. It never claims microphone, entitlement or native routing verification.
 - [Dictate a prompt or talk to Gemini Live](https://github.com/vamsiramakrishnan/aiplex/blob/v1.6.1/docs/voice.md) through a team access point with `aiplex voice talk --model "$VOICE_MODEL"`. Review your words before copying them into Antigravity. Add `--mode live` for spoken replies or `--print` to return one reviewed prompt to a script.
 - Both modes use a separate, potentially billable Vertex Live session. Antigravity Hub's built-in microphone and Business AI Code entitlements are unchanged.
 
 ### Fixed
 
+- Point user-level Antigravity gateway plans at `~/.gemini/config/config.json`. Review any older plan before applying it. Existing user files are untouched.
 - Count Gemini Live usage and track session ownership when JSON arrives in binary WebSocket messages. Upgrade the gateway before distributing the voice CLI. Existing ledger entries are unchanged.
 
 ## [1.6.0] - 2026-12-17

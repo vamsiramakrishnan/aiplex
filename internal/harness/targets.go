@@ -481,6 +481,7 @@ func PlanAntigravity(c *aiplex.AccessPointConnect, o Options) (*Plan, error) {
 	}
 	if u != "" {
 		p.Remaining = append(p.Remaining, "model traffic: Antigravity's gateway and model settings are not written (see `aiplex connect "+c.AccessPointID+" --client antigravity` for the print-only fragment; for short-lived WIF tokens, run `aiplex auth token-proxy "+c.AccessPointID+" --listen "+DefaultTokenProxyAddr+"` and set gateway.url to http://"+DefaultTokenProxyAddr+"/ap/"+c.AccessPointID+")")
+		p.Remaining = append(p.Remaining, fragment.AntigravityGatewayVoiceWarning)
 		p.Remaining = append(p.Remaining, "Choose the authentication path explicitly: Enterprise Gateway replaces normal Google sign-in. To retain Google sign-in, use a separately qualified corporate proxy/trust and egress policy; no native BAIC endpoint override is configured here. A gateway key or token proxy also does not supply an IAP credential.")
 	} else if c.SkillsURL != "" {
 		p.Notes = append(p.Notes, "this access point exposes skills/MCP only and has no Google GenAI or Business AI Code model endpoint")

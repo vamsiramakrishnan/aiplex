@@ -95,6 +95,19 @@ that can prove completion after a lost reply.
 
 ## Developer and provider workflows
 
+### `voice.native` Disclose native voice restrictions before rollout
+
+A developer needs spoken interaction with an existing Antigravity conversation.
+A gateway plan must disclose the loss of native dictation and voice even when
+the gateway itself uses delegated OAuth. The same warning must reach the
+client plan, enrollment bundle and connection instructions.
+
+[Inspect Hub settings](voice.md) before login without relying on a working
+AIPlex context. A gateway conflict is actionable. A missing conflict, an
+enterprise pin, a successful text call or a separate Gemini Live session
+cannot establish native speech support. Keep settings values private.
+Qualify text, dictation and live conversation independently.
+
 ### `voice.session` Keep a spoken prompt under the caller's control
 
 A developer opens a [voice page](voice.md) and starts dictation. Only the

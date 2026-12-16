@@ -11,6 +11,53 @@ point. It leaves Antigravity Hub, the web app and their microphone settings
 unchanged. Both modes can incur Google Cloud charges, separate from your
 Business AI Code entitlement.
 
+## Check native Antigravity Hub first
+
+Run this on a workstation before deploying a gateway bundle. The check works
+without signing in, a microphone or network access.
+
+```bash
+aiplex doctor --voice
+aiplex doctor --voice -o json
+```
+
+The report checks the administrator file, the presence of
+`AGY_LLM_GATEWAY_URL` in the current process and `~/.gemini/config/config.json`
+using [Google's settings precedence](https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools/connect-enterprise-gateway).
+A desktop launcher can have a different environment. The output omits
+endpoints, credentials and account identifiers. Exit zero means the report
+was generated. Read `native_voice` before making a rollout decision.
+
+| Result | Action |
+| --- | --- |
+| `unsupported` | Enterprise Gateway disables native voice and dictation. Selecting delegated OAuth upstream leaves that client restriction in place. Keep the approved policy. If native speech is required, stop the rollout for this group. |
+| `unknown` | Review the suggested next step. A licence pin only describes the intended account. Confirm sign-in and test the installed app. |
+
+### Qualify the three journeys separately
+
+For a native pilot, use an approved Gemini Enterprise business sign-in on a
+managed test device. Have an administrator confirm the expected project,
+licence and network route. Never disable the production gateway to try voice.
+Use synthetic phrases in a local conversation after approval for any
+billable activity. [Voice mode](https://antigravity.google/docs/voice-mode/)
+can include audio with a task. [Dictation](https://antigravity.google/docs/features/#voice-transcription)
+can send surrounding context to the recognizer. Use an empty test project.
+
+| Journey | Success condition | Evidence to keep |
+| --- | --- | --- |
+| Typed text | Send an approved test request. Observe the answer. | Match the model request to an AIPlex receipt if governance is required. |
+| Dictation | Dictate, edit, then discard without submitting. Repeat and submit only if approved. | Compare the two time windows. A receipt after submission proves nothing about the recognition service. |
+| Live conversation | Hear a reply, interrupt it, ask the agent for a harmless task, then end the session. | Verify interruption and session end. Record the speech service separately from the agent action and its model request. |
+
+Use approved service logs and existing device diagnostics. Record the app
+build, sign-in mode, UTC window, service, method, result and pseudonymous
+correlation ID per leg. Omit credentials, audio, prompts and transcripts.
+If the service or identity cannot be attributed, leave speech governance
+unknown. For a managed claim, reconcile the corresponding quota entry and
+billing source. Exercise a denied test policy in isolation. Confirm a denied
+speech attempt never reaches the provider. A text receipt, a successful
+`aiplex voice` test or a host name alone cannot satisfy that check.
+
 ## Record a prompt
 
 Ask your administrator for the access point ID and the full Vertex model

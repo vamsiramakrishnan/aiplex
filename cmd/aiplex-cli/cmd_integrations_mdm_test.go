@@ -27,7 +27,7 @@ func TestMDMExportPreservesActivationStepsAndRoutingBoundary(t *testing.T) {
 	if err := cmd.Execute(); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"Required activation and verification", "not an IAP credential", "connecting MCP does not prove model routing", "aiplex-gemini"} {
+	for _, want := range []string{"Required activation and verification", "aiplex doctor --voice", "not an IAP credential", "connecting MCP does not prove model routing", "aiplex-gemini"} {
 		if !strings.Contains(output.String(), want) {
 			t.Errorf("MDM terminal output hides required step/boundary %q", want)
 		}
