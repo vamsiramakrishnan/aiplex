@@ -352,6 +352,12 @@ func (w *nativeErrorWriter) WriteHeader(status int) {
 		return
 	}
 	w.wrote = true
+	// A provider may return plain text or a JSON shape identical to our
+	// budget error. Only locally produced refusals carry this marker.
+	if status == http.StatusTooManyRequests && w.Header().Get(errorcode.Header) == "" {
+		w.ResponseWriter.WriteHeader(status)
+		return
+	}
 	if status >= 400 {
 		w.buffering, w.status = true, status
 		return

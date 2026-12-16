@@ -2,6 +2,51 @@
   "description": "How every AIPlex client classifies a refused API call. Each case is a response the API sends today; source names where. The Go, Python and TypeScript SDK tests read this file, so the three clients decide the same way. A client keys a stale revision on the code REVISION_CONFLICT, whatever the status: access points, budgets and other revisioned resources answer 409, configuration objects (agents, model routes, role bindings, user scopes), tenants and alert webhooks answer 412. Other 409 refusals are not revision conflicts: sending the same change again after re-reading does not help. A missing revision is 428 with REVISION_REQUIRED or PRECONDITION_REQUIRED. retry_after_seconds is null when the response has no Retry-After header.",
   "cases": [
     {
+      "name": "OpenAI quota refusal",
+      "native": true,
+      "source": "internal/api/quota_host_budgets.go budgetAdmissionError and internal/api/access_point_models.go refuseNative",
+      "status": 429,
+      "headers": {"X-Aiplex-Error-Code": "QUOTA_BUDGET_EXHAUSTED", "X-Should-Retry": "false", "Retry-After": "45", "X-Aiplex-Budget-ID": "demo", "X-Aiplex-Reservation": "5 tokens", "X-Aiplex-Remaining": "2 tokens", "X-Aiplex-Top-Up-URL": "https://example.org/topup?budget_id=demo&request_topup=1", "Content-Type": "application/json", "Link": "<https://example.org/topup?budget_id=demo&request_topup=1>; rel=\"quota-topup\"", "Cache-Control": "no-store"},
+      "body": {"error": {"code": "insufficient_quota", "message": "budget \"Demo\" (demo) has 2 tokens remaining, below this call's maximum reservation of 5 tokens; the window resets in 45s; request a top-up at https://example.org/topup?budget_id=demo&request_topup=1", "self_service_topup_url": "https://example.org/topup?budget_id=demo&request_topup=1", "type": "insufficient_quota", "param": null}},
+      "expect": {"code": "QUOTA_BUDGET_EXHAUSTED", "revision_conflict": false, "revision_required": false, "retry_after_seconds": 45, "request_id": null, "details": {"budget_id": "demo", "reservation": "5 tokens", "remaining": "2 tokens", "self_service_topup_url": "https://example.org/topup?budget_id=demo&request_topup=1", "automatic_retry": false}}
+    },
+    {
+      "name": "Anthropic quota refusal",
+      "native": true,
+      "source": "internal/api/quota_host_budgets.go budgetAdmissionError and internal/api/access_point_models.go refuseNative",
+      "status": 429,
+      "headers": {"X-Aiplex-Error-Code": "QUOTA_BUDGET_EXHAUSTED", "X-Should-Retry": "false", "Retry-After": "45", "X-Aiplex-Budget-ID": "demo", "X-Aiplex-Reservation": "5 tokens", "X-Aiplex-Remaining": "2 tokens", "X-Aiplex-Top-Up-URL": "https://example.org/topup?budget_id=demo&request_topup=1", "Content-Type": "application/json", "Link": "<https://example.org/topup?budget_id=demo&request_topup=1>; rel=\"quota-topup\"", "Cache-Control": "no-store"},
+      "body": {"error": {"code": "quota_budget_exhausted", "message": "budget \"Demo\" (demo) has 2 tokens remaining, below this call's maximum reservation of 5 tokens; the window resets in 45s; request a top-up at https://example.org/topup?budget_id=demo&request_topup=1", "self_service_topup_url": "https://example.org/topup?budget_id=demo&request_topup=1", "type": "rate_limit_error"}, "type": "error"},
+      "expect": {"code": "QUOTA_BUDGET_EXHAUSTED", "revision_conflict": false, "revision_required": false, "retry_after_seconds": 45, "request_id": null, "details": {"budget_id": "demo", "reservation": "5 tokens", "remaining": "2 tokens", "self_service_topup_url": "https://example.org/topup?budget_id=demo&request_topup=1", "automatic_retry": false}}
+    },
+    {
+      "name": "Bedrock quota refusal",
+      "native": true,
+      "source": "internal/api/quota_host_budgets.go budgetAdmissionError and internal/api/access_point_models.go refuseNative",
+      "status": 429,
+      "headers": {"X-Aiplex-Error-Code": "QUOTA_BUDGET_EXHAUSTED", "X-Should-Retry": "false", "Retry-After": "45", "X-Aiplex-Budget-ID": "demo", "X-Aiplex-Reservation": "5 tokens", "X-Aiplex-Remaining": "2 tokens", "X-Aiplex-Top-Up-URL": "https://example.org/topup?budget_id=demo&request_topup=1", "Content-Type": "application/json", "Link": "<https://example.org/topup?budget_id=demo&request_topup=1>; rel=\"quota-topup\"", "Cache-Control": "no-store", "X-Amzn-ErrorType": "ServiceQuotaExceededException"},
+      "body": {"code": "quota_budget_exhausted", "message": "budget \"Demo\" (demo) has 2 tokens remaining, below this call's maximum reservation of 5 tokens; the window resets in 45s; request a top-up at https://example.org/topup?budget_id=demo&request_topup=1", "self_service_topup_url": "https://example.org/topup?budget_id=demo&request_topup=1"},
+      "expect": {"code": "QUOTA_BUDGET_EXHAUSTED", "revision_conflict": false, "revision_required": false, "retry_after_seconds": 45, "request_id": null, "details": {"budget_id": "demo", "reservation": "5 tokens", "remaining": "2 tokens", "self_service_topup_url": "https://example.org/topup?budget_id=demo&request_topup=1", "automatic_retry": false}}
+    },
+    {
+      "name": "Google quota refusal",
+      "native": true,
+      "source": "internal/api/quota_host_budgets.go budgetAdmissionError and internal/api/access_point_models.go refuseNative",
+      "status": 429,
+      "headers": {"X-Aiplex-Error-Code": "QUOTA_BUDGET_EXHAUSTED", "X-Should-Retry": "false", "Retry-After": "45", "X-Aiplex-Budget-ID": "demo", "X-Aiplex-Reservation": "5 tokens", "X-Aiplex-Remaining": "2 tokens", "X-Aiplex-Top-Up-URL": "https://example.org/topup?budget_id=demo&request_topup=1", "Content-Type": "application/json", "Link": "<https://example.org/topup?budget_id=demo&request_topup=1>; rel=\"quota-topup\"", "Cache-Control": "no-store"},
+      "body": {"error": {"code": 429, "message": "budget \"Demo\" (demo) has 2 tokens remaining, below this call's maximum reservation of 5 tokens; the window resets in 45s; request a top-up at https://example.org/topup?budget_id=demo&request_topup=1", "status": "RESOURCE_EXHAUSTED", "details": [{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "QUOTA_BUDGET_EXHAUSTED", "domain": "aiplex", "metadata": {"retryable": "false", "self_service_topup_url": "https://example.org/topup?budget_id=demo&request_topup=1"}}]}},
+      "expect": {"code": "QUOTA_BUDGET_EXHAUSTED", "revision_conflict": false, "revision_required": false, "retry_after_seconds": 45, "request_id": null, "details": {"budget_id": "demo", "reservation": "5 tokens", "remaining": "2 tokens", "self_service_topup_url": "https://example.org/topup?budget_id=demo&request_topup=1", "automatic_retry": false}}
+    },
+    {
+      "name": "upstream OpenAI quota refusal",
+      "native": true,
+      "source": "internal/api/access_point_models.go nativeErrorWriter",
+      "status": 429,
+      "headers": {"Content-Type": "application/json"},
+      "body": {"error": {"code": "insufficient_quota", "message": "provider quota exceeded", "type": "insufficient_quota", "param": null}},
+      "expect": {"code": "insufficient_quota", "revision_conflict": false, "revision_required": false, "retry_after_seconds": null, "request_id": null}
+    },
+    {
       "name": "stale revision on a budget",
       "source": "internal/api/budgets.go budgetStoreError",
       "status": 409,

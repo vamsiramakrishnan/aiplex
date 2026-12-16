@@ -172,7 +172,25 @@ func formatJSONCode(v any) string {
 
 func applyErrorHeaders(resp *http.Response, apiErr *Error, numericCode string) {
 	if headerCode := strings.TrimSpace(resp.Header.Get("X-Aiplex-Error-Code")); headerCode != "" {
-		if noCode(apiErr) {
+		// Native providers use these aliases too. Only the local 429 marker
+		// establishes that an AIPlex budget blocked this request.
+		if resp.StatusCode == http.StatusTooManyRequests && headerCode == "QUOTA_BUDGET_EXHAUSTED" &&
+			(noCode(apiErr) || apiErr.Code == headerCode || apiErr.Code == "insufficient_quota" || apiErr.Code == "quota_budget_exhausted") {
+			apiErr.Code = headerCode
+			if apiErr.Details == nil {
+				apiErr.Details = make(map[string]any)
+			}
+			apiErr.AutomaticRetry = new(bool)
+			apiErr.Details["automatic_retry"] = false
+			for key, name := range map[string]string{
+				"budget_id": "X-Aiplex-Budget-ID", "reservation": "X-Aiplex-Reservation",
+				"remaining": "X-Aiplex-Remaining", "self_service_topup_url": "X-Aiplex-Top-Up-URL",
+			} {
+				if value := strings.TrimSpace(resp.Header.Get(name)); value != "" {
+					apiErr.Details[key] = value
+				}
+			}
+		} else if noCode(apiErr) {
 			apiErr.Code = headerCode
 		}
 	}

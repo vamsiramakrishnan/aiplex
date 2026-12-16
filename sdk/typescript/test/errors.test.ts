@@ -9,7 +9,7 @@ interface ErrorCase {
   headers: Record<string, string>;
   body?: unknown;
   text?: string;
-  expect: { code: string; revision_conflict: boolean; revision_required: boolean; retry_after_seconds: number | null; request_id: string | null; attempt_id?: string; etag?: string };
+  expect: { code: string; details?: Record<string, unknown>; revision_conflict: boolean; revision_required: boolean; retry_after_seconds: number | null; request_id: string | null; attempt_id?: string; etag?: string };
 }
 
 // The Go and Python SDK tests read the same file.
@@ -31,6 +31,7 @@ describe("shared error fixture", () => {
       const e = error as AiplexError;
       expect(e.statusCode).toBe(c.status);
       expect(e.code).toBe(c.expect.code);
+      if (c.expect.details) expect(e.details).toEqual(c.expect.details);
       expect(e.isRevisionConflict).toBe(c.expect.revision_conflict);
       expect(e.isRevisionRequired).toBe(c.expect.revision_required);
       expect(isRevisionConflict(e)).toBe(c.expect.revision_conflict);
@@ -45,6 +46,7 @@ describe("shared error fixture", () => {
       expect(error).toBeInstanceOf(HTTPError);
       const e = error as HTTPError;
       expect(e.code).toBe(c.expect.code);
+      if (c.expect.details) expect(e.details).toEqual(c.expect.details);
       expect(isRevisionConflict(e)).toBe(c.expect.revision_conflict);
       expect(isRevisionRequired(e)).toBe(c.expect.revision_required);
       expect(e.retryAfterMs).toBe(c.expect.retry_after_seconds === null ? null : c.expect.retry_after_seconds * 1000);

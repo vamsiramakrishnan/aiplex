@@ -420,6 +420,7 @@ func TestAccessPoint429TopUpURLInNativeBodyAndMCPHeaders(t *testing.T) {
 			nw.Header().Set("Link", `<`+hdrURL+`>; rel="payment"`)
 		}
 		nw.Header().Set("Content-Type", "application/json")
+		nw.Header().Set("X-Aiplex-Error-Code", "QUOTA_BUDGET_EXHAUSTED")
 		nw.WriteHeader(status)
 		_, _ = nw.Write([]byte(`{"code":"QUOTA_BUDGET_EXHAUSTED","message":"budget exhausted"}`))
 		nw.finish()
@@ -496,12 +497,25 @@ func TestAccessPoint429TopUpURLInNativeBodyAndMCPHeaders(t *testing.T) {
 	mcpHdr.Set("X-Aiplex-Top-Up-URL", topUpURL)
 	mcpHdr.Set("Link", `<`+topUpURL+`>; rel="payment"`)
 	mcpHdr.Set("X-Upstream-Leak-Only", "secret")
+	mcpHdr.Set("X-Aiplex-Budget-ID", "b-1")
+	mcpHdr.Set("X-Aiplex-Remaining", "1.25 USD")
+	mcpHdr.Set("X-Aiplex-Reservation", "2.00 USD")
 	out := &bufferedResponse{
 		header: mcpHdr,
 		status: http.StatusTooManyRequests,
 	}
 	_, _ = out.body.WriteString(`{"code":"QUOTA_BUDGET_EXHAUSTED","message":"budget exhausted"}`)
 	writeManagedToolResponse(mcpRec, json.RawMessage(`1`), out)
+	for _, name := range []string{"X-Aiplex-Budget-ID", "X-Aiplex-Remaining", "X-Aiplex-Reservation"} {
+		if mcpRec.Header().Get(name) != mcpHdr.Get(name) {
+			t.Errorf("lost MCP %s", name)
+		}
+	}
+	rpc := decodeJSON(t, mcpRec)
+	data := rpc["error"].(map[string]any)["data"].(map[string]any)
+	if mcpRec.Header().Get("X-Should-Retry") != "false" || data["automatic_retry"] != false || data["budget_id"] != "b-1" || data["remaining"] != "1.25 USD" || data["reservation"] != "2.00 USD" {
+		t.Fatalf("missing MCP recovery information: %v %v", mcpRec.Header(), data)
+	}
 	if mcpRec.Header().Get("X-Aiplex-Top-Up-URL") != topUpURL {
 		t.Fatalf("MCP response did not copy X-Aiplex-Top-Up-URL: %+v", mcpRec.Header())
 	}
@@ -534,5 +548,24 @@ func TestWriteNativeErrorPreservesWWWAuthenticate(t *testing.T) {
 	refuseNative(recDefault, WireGenAI, http.StatusUnauthorized, "UNAUTHENTICATED", "missing token")
 	if got := recDefault.Header().Get("WWW-Authenticate"); got != "Bearer" {
 		t.Fatalf("default WWW-Authenticate=%q, want Bearer", got)
+	}
+}
+
+func TestUnmarkedProvider429KeepsOriginalBody(t *testing.T) {
+	for _, tc := range []struct{ media, body string }{
+		{"application/json", `{"code":"quota_budget_exhausted","message":"provider account limit"}`},
+		{"text/plain", "upstream busy\n"},
+	} {
+		rec := httptest.NewRecorder()
+		nw := &nativeErrorWriter{ResponseWriter: rec, protocol: WireOpenAIChat}
+		nw.Header().Set("Content-Type", tc.media)
+		nw.Header().Set("Retry-After", "7")
+		nw.WriteHeader(http.StatusTooManyRequests)
+		_, _ = nw.Write([]byte(tc.body))
+		nw.finish()
+		if rec.Code != 429 || rec.Body.String() != tc.body || rec.Header().Get("Content-Type") != tc.media ||
+			rec.Header().Get("X-Should-Retry") != "" || rec.Header().Get("X-Aiplex-Error-Code") != "" || rec.Header().Get("Retry-After") != "7" {
+			t.Errorf("provider error rewritten as local refusal: %d %v %s", rec.Code, rec.Header(), rec.Body.String())
+		}
 	}
 }

@@ -409,6 +409,24 @@ class _ClientBase:
             else None
         )
 
+        # Provider-native aliases alone do not identify a local budget refusal.
+        if (
+            response.status_code == 429
+            and header_code == "QUOTA_BUDGET_EXHAUSTED"
+            and code in (header_code, "insufficient_quota", "quota_budget_exhausted")
+        ):
+            code = header_code
+            details = details or {}
+            details["automatic_retry"] = False
+            for key, name in (
+                ("budget_id", "X-Aiplex-Budget-ID"),
+                ("reservation", "X-Aiplex-Reservation"),
+                ("remaining", "X-Aiplex-Remaining"),
+                ("self_service_topup_url", "X-Aiplex-Top-Up-URL"),
+            ):
+                if value := scrub_clean(header(name)):
+                    details[key] = value
+
         upstream_request_id = scrub_clean(header("X-Upstream-Request-Id"))
         request_id = (
             scrub_clean(obj.get("request_id"))

@@ -268,9 +268,9 @@ func explain(cmd *cobra.Command, args []string, err error) (ce *cliError) {
 				"See spend by budget with: aiplex usage summary --by budget",
 			}
 			if apiErr.RetryAfter > 0 {
-				hints = append(hints, fmt.Sprintf("The API asked to retry after %s.", apiErr.RetryAfter.Round(time.Second)))
+				hints = append(hints, fmt.Sprintf("Recheck the budget in %s before sending another request.", apiErr.RetryAfter.Round(time.Second)))
 			}
-			return &cliError{msg: what("budget exhausted: " + apiErr.Message), hints: hints, code: exitError, err: err}
+			return &cliError{msg: what("budget refusal: " + apiErr.Message), hints: hints, code: exitError, err: err}
 		}
 		hints := []string{"Wait a moment and try again."}
 		if apiErr.RetryAfter > 0 {

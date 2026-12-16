@@ -128,6 +128,7 @@ async function responseText(response: Response): Promise<string | undefined> {
  * A symbolic body code takes precedence over X-Aiplex-Error-Code, followed by
  * a numeric JSON-RPC fallback and then "unknown". JSON-RPC numbers describe a
  * protocol category, so they must not hide the specific AIPlex authority code.
+ * A local budget 429 normalizes native aliases to QUOTA_BUDGET_EXHAUSTED.
  * The request ID comes from the body, else X-Aiplex-Request-Id, X-Request-Id, or X-Upstream-Request-Id.
  * Retry-After becomes retryAfterMs.
  */
@@ -151,13 +152,29 @@ export async function readHTTPError(response: Response, token = "", plainText = 
   }
   const header = (name: string): string | undefined => response.headers?.get(name)?.trim() || undefined;
   const symbolicCode = (value: unknown): string | undefined => typeof value === "string" && value.trim() !== "" ? value : undefined;
-  const code = symbolicCode(obj["code"]) ?? symbolicCode(rpc["code"]) ?? header("X-Aiplex-Error-Code")
+  const headerCode = header("X-Aiplex-Error-Code");
+  let code = symbolicCode(obj["code"]) ?? symbolicCode(rpc["code"]) ?? headerCode
     ?? scalar(obj["code"]) ?? scalar(rpc["code"]) ?? "unknown";
+  let details = obj["details"];
+  // Provider-native aliases alone do not identify a local budget refusal.
+  if (response.status === 429 && headerCode === "QUOTA_BUDGET_EXHAUSTED"
+      && [headerCode, "insufficient_quota", "quota_budget_exhausted"].includes(code)) {
+    code = headerCode;
+    const recovery: Record<string, unknown> = { automatic_retry: false };
+    for (const [key, name] of Object.entries({
+      budget_id: "X-Aiplex-Budget-ID", reservation: "X-Aiplex-Reservation",
+      remaining: "X-Aiplex-Remaining", self_service_topup_url: "X-Aiplex-Top-Up-URL",
+    })) {
+      const value = header(name);
+      if (value) recovery[key] = value;
+    }
+    details = { ...(isObject(details) ? details : {}), ...recovery };
+  }
   const upstreamRequestId = header("X-Upstream-Request-Id");
   const requestId = typeof obj["request_id"] === "string" ? obj["request_id"] : header("X-Aiplex-Request-Id") ?? header("X-Request-Id") ?? upstreamRequestId;
   return new HTTPError(
     redactText(message || response.statusText || `HTTP ${response.status}`, token), response.status,
-    redactText(code, token), redactValue(obj["details"], token),
+    redactText(code, token), redactValue(details, token),
     requestId !== undefined ? redactText(requestId, token) : null,
     typeof obj["trace_id"] === "string" ? redactText(obj["trace_id"], token) : null,
     parseRetryAfter(response.headers?.get("Retry-After")),

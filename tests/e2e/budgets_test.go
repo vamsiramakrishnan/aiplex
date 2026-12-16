@@ -319,6 +319,10 @@ func TestBudgetsCostCountsToolCallsOnlyWhenOptedIn(t *testing.T) {
 		if refused.Status != route.want || refused.Header.Get("X-Aiplex-Error-Code") != "QUOTA_BUDGET_EXHAUSTED" || refused.Header.Get("Retry-After") == "" {
 			t.Fatalf("tool refusal on %s: %d %v %s", route.path, refused.Status, refused.Header, refused.Body)
 		}
+		if refused.Header.Get("X-Should-Retry") != "false" || refused.Header.Get("X-Aiplex-Budget-ID") != "tool-spend" ||
+			refused.Header.Get("X-Aiplex-Remaining") != "0.000000 USD" || refused.Header.Get("X-Aiplex-Reservation") != "0.002000 USD" {
+			t.Fatalf("incomplete recovery metadata on %s: %v", route.path, refused.Header)
+		}
 		contains(t, refused.Body, "is exhausted", "tool refusal names the exhausted budget")
 		if route.want == 200 {
 			var rpc rpcResponse

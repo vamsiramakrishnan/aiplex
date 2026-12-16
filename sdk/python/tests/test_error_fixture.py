@@ -37,6 +37,9 @@ def test_client_classifies_refusal(case: dict[str, Any]) -> None:
     want = case["expect"]
     assert err.status_code == case["status"]
     assert err.code == want["code"]
+    assert err.is_budget_exhausted is (want["code"] == "QUOTA_BUDGET_EXHAUSTED")
+    if "details" in want:
+        assert err.details == want["details"]
     assert err.is_revision_conflict is want["revision_conflict"]
     assert err.is_revision_required is want["revision_required"]
     assert err.retry_after == want["retry_after_seconds"]

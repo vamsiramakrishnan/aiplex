@@ -417,6 +417,11 @@ func testBAICToVertex(t *testing.T, scenario string) {
 	if w2.Code != http.StatusOK {
 		t.Fatalf("request 2 failover status=%d err=%q body=%s", w2.Code, w2.Header().Get(errorcode.Header), w2.Body.String())
 	}
+	for _, name := range []string{errorcode.Header, "Retry-After", "X-Should-Retry", "X-Aiplex-Budget-ID", "X-Aiplex-Top-Up-URL", "X-Aiplex-Remaining", "X-Aiplex-Reservation"} {
+		if value := w2.Header().Get(name); value != "" {
+			t.Errorf("success inherited %s=%q from refused primary", name, value)
+		}
+	}
 	if strings.Contains(w2.Body.String(), "AKIAIOSFODNN7EXAMPLE") || !strings.Contains(w2.Body.String(), "[AWS_ACCESS_KEY_ID]") {
 		t.Fatalf("request 2 response not redacted: %s", w2.Body.String())
 	}

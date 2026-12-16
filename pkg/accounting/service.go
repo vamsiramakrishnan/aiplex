@@ -137,7 +137,13 @@ func AdmissionError(err error) error {
 	var denied *quotaplex.AdmissionDenied
 	if errors.As(err, &denied) {
 		if info, ok := denied.ReasonInfo(); ok {
-			return &execution.StatusError{Status: info.HTTPStatus, Code: info.WireCode, Message: "quota admission denied", RetryAfter: denied.Decision.RetryAfter}
+			status := &execution.StatusError{Status: info.HTTPStatus, Code: info.WireCode, Message: "quota admission denied", RetryAfter: denied.Decision.RetryAfter}
+			if info.Reason == quotaplex.ReasonBudgetExhausted {
+				// A window boundary is informative. It cannot guarantee that the
+				// same request will fit or that funds will still be available.
+				status.Headers = map[string]string{"X-Should-Retry": "false"}
+			}
+			return status
 		}
 		return &execution.StatusError{Status: 429, Code: "QUOTA_" + strings.ToUpper(denied.Decision.Reason), Message: "quota admission denied", RetryAfter: denied.Decision.RetryAfter}
 	}

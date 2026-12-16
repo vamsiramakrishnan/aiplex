@@ -278,6 +278,9 @@ func TestAdmissionErrorMapsClosedReasonSet(t *testing.T) {
 		if wantCode := "QUOTA_" + strings.ToUpper(info.Reason); status.Code != wantCode {
 			t.Errorf("%s: code = %q, want %q", info.Reason, status.Code, wantCode)
 		}
+		if (status.Headers["X-Should-Retry"] == "false") != (info.Reason == quotaplex.ReasonBudgetExhausted) {
+			t.Errorf("%s: unexpected retry instructions: %v", info.Reason, status.Headers)
+		}
 		if status.RetryAfter != 3*time.Second {
 			t.Errorf("%s: RetryAfter = %v, want 3s", info.Reason, status.RetryAfter)
 		}

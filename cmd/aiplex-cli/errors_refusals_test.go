@@ -125,8 +125,8 @@ func TestTimedOutWriteHasAnUnknownOutcome(t *testing.T) {
 
 func TestBudgetExhaustionKeepsRetryAfter(t *testing.T) {
 	t.Setenv("AIPLEX_URL", "https://aiplex.example.com")
-	ce := explain(nil, nil, &aiplex.Error{StatusCode: 429, Code: "QUOTA_BUDGET_EXHAUSTED", Message: `budget "Team" (team) is exhausted`, RetryAfter: 90 * time.Second})
-	if text := explainedText(ce); !strings.Contains(text, "budget exhausted") || !strings.Contains(text, "retry after 1m30s") {
+	ce := explain(nil, nil, &aiplex.Error{StatusCode: 429, Code: "QUOTA_BUDGET_EXHAUSTED", Message: `budget "Team" (team) has 1 USD remaining, below the reservation of 2 USD`, RetryAfter: 90 * time.Second})
+	if text := explainedText(ce); strings.Contains(text, "budget exhausted") || strings.Contains(text, "retry after") || !strings.Contains(text, "Recheck the budget in 1m30s") || !strings.Contains(text, "1 USD remaining") {
 		t.Errorf("budget:\n%s", text)
 	}
 }
