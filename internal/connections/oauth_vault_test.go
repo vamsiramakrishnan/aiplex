@@ -238,3 +238,33 @@ func TestOAuthVaultConcurrentWritesLeaveOneActiveVersion(t *testing.T) {
 		t.Fatal("concurrent writes retired the current version or leaked superseded versions")
 	}
 }
+
+func TestOAuthVaultReturnsImmutableGeneration(t *testing.T) {
+	ctx := t.Context()
+	vault := &repairingVault{versionedFakeSecretStore: newVersionedFakeSecretStore()}
+	store := SecretManagerSessionStore{Manager: vault}
+	const tenant, key = "tenant-a", "session"
+	var previous string
+	for i := 1; i <= 2; i++ {
+		if err := store.Put(ctx, tenant, key, []byte("sealed")); err != nil {
+			t.Fatal(err)
+		}
+		value, version, err := store.GetSessionVersion(ctx, tenant, key, false)
+		if err != nil || string(value) != "sealed" || !strings.HasSuffix(version, fmt.Sprintf("/versions/%d", i)) || version == previous {
+			t.Fatal("identical consent must have a new immutable generation")
+		}
+		previous = version
+		value[0] = 0
+		fresh, same, err := store.GetSessionVersion(ctx, tenant, key, true)
+		if err != nil || string(fresh) != "sealed" || same != version || int(vault.checks.Load()) != i {
+			t.Fatal("refresh must check cleanup against the same durable generation")
+		}
+	}
+	if err := store.Delete(ctx, tenant, key); err != nil {
+		t.Fatal(err)
+	}
+	value, version, err := store.GetSessionVersion(ctx, tenant, key, false)
+	if value != nil || version != "" || !errors.Is(err, identityplex.ErrSessionNotFound) {
+		t.Fatal("a tombstone must never expose a reusable generation")
+	}
+}
