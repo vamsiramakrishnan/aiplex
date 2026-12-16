@@ -30,6 +30,34 @@ CONTRACTS = {
             "TestVersionPolicyAndNumberedSDKResponse",
         ),
     },
+    "session.recovery": {
+        "pkg/identityplex": ("TestOAuthRefreshUsesGuardedReadOnlyBeforeExchange",),
+        "internal/connections": (
+            "TestOAuthVaultBlocksRefreshUntilCleanupRecovers",
+            "TestOAuthVaultRefreshChecksOnlyBoundSessions",
+            "TestOAuthVaultRepeatedSignOutAcceptsScheduledPredecessor",
+        ),
+        "internal/secrets": (
+            "TestSessionRepairPinsCommittedSuccessor",
+            "TestSessionReconcileUpgradeAndRestart",
+            "TestSessionReconcileFrequentRefreshCannotMaskBacklog",
+            "TestSessionReconcileRejectsAmbiguousHistory",
+            "TestSessionReconcilePendingAndUncertainWrites",
+        ),
+        "cmd/aiplex-cli": (
+            "TestReconcileSessionsCLIRequiresExplicitScopeAndLimit",
+            "TestReconcileSessionsCLIReportsAggregateCounts",
+            "TestReconcileSessionsCLIPreservesPartialReport",
+            "TestReconcileSessionsCLIPassesCancellation",
+        ),
+    },
+    "tools.lifetime": {
+        "pkg/toolauth": (
+            "TestToolOAuthSecretDeadlines", "TestToolOAuthVerifierCleanup",
+            "TestToolOAuthAmbiguousGrantWrite",
+        ),
+        "internal/secrets": ("TestEphemeralToolSessionVersion",),
+    },
     "budget.authority": {
         "internal/apiserver": ("TestBudgetAdjusterNamedGrants", "TestBudgetAdjusterBootstrap"),
     },

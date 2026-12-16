@@ -329,7 +329,11 @@ func newOAuthTestFixture(t *testing.T) *oauthTestFixture {
 					return
 				}
 			}
-			if r.PostForm.Get("refresh_token") != f.refreshSecret || r.PostForm.Get("client_secret") != f.clientSecret {
+			wantRefresh := f.refreshSecret
+			if n > 1 {
+				wantRefresh = fmt.Sprintf("tok-refresh-rotated-%d", n-1)
+			}
+			if r.PostForm.Get("refresh_token") != wantRefresh || r.PostForm.Get("client_secret") != f.clientSecret {
 				w.WriteHeader(http.StatusUnauthorized)
 				_, _ = io.WriteString(w, `{"error":"invalid_grant"}`)
 				return

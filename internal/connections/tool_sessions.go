@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/vamsiramakrishnan/aiplex/internal/secrets"
 	"github.com/vamsiramakrishnan/aiplex/pkg/toolauth"
@@ -16,6 +17,9 @@ import (
 // SecretToolSessions persists OAuth runtime secrets in version-specific Secret
 // Manager references. The resource store contains only these opaque references.
 type SecretToolSessions struct{ Manager *secrets.Manager }
+
+var _ toolauth.ExpiringSessionVault = SecretToolSessions{}
+
 type toolSecretEnvelope struct {
 	Binding      string `json:"binding"`
 	Verifier     string `json:"verifier,omitempty"`
@@ -23,7 +27,13 @@ type toolSecretEnvelope struct {
 	RefreshToken string `json:"refresh_token,omitempty"`
 }
 
-func (s SecretToolSessions) Seal(ctx context.Context, binding string, value toolauth.SessionSecrets) (string, error) {
+// Seal rejects writes without an absolute deadline. The OAuth runtime uses
+// SealUntil for this vault, including when rotating a refresh token.
+func (s SecretToolSessions) Seal(context.Context, string, toolauth.SessionSecrets) (string, error) {
+	return "", fmt.Errorf("tool session secret deadline required")
+}
+
+func (s SecretToolSessions) SealUntil(ctx context.Context, binding string, value toolauth.SessionSecrets, expiresAt time.Time) (string, error) {
 	if s.Manager == nil || len(binding) != 64 {
 		return "", fmt.Errorf("session secret manager required")
 	}
@@ -36,7 +46,7 @@ func (s SecretToolSessions) Seal(ctx context.Context, binding string, value tool
 	if e != nil {
 		return "", e
 	}
-	return s.Manager.PutVersion(ctx, name, data)
+	return s.Manager.CreateToolSessionVersion(ctx, name, data, expiresAt)
 }
 
 // toolSessionSecretID names the Secret Manager secret for one sealed session.

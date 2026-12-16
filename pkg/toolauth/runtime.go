@@ -55,6 +55,28 @@ type SessionVault interface {
 	Open(context.Context, string, string) (SessionSecrets, error)
 	Destroy(context.Context, string) error
 }
+
+// ExpiringSessionVault can bound the lifetime of abandoned secrets without a
+// callback, a successful cleanup write or another request to the runtime.
+type ExpiringSessionVault interface {
+	SessionVault
+	SealUntil(context.Context, string, SessionSecrets, time.Time) (string, error)
+}
+
+func (r *Runtime) seal(ctx context.Context, binding string, secret SessionSecrets, deadline time.Time) (string, error) {
+	var ref string
+	var err error
+	if vault, ok := r.vault.(ExpiringSessionVault); ok {
+		ref, err = vault.SealUntil(ctx, binding, secret, deadline)
+	} else {
+		ref, err = r.vault.Seal(ctx, binding, secret)
+	}
+	if err != nil || ref == "" {
+		return "", runtimeError("secret_persistence_failed")
+	}
+	return ref, nil
+}
+
 type RuntimeConfig struct {
 	Registration                              *Service
 	Store                                     resources.Store
@@ -272,11 +294,11 @@ func (r *Runtime) Begin(ctx context.Context, in AuthorizationStart) (Authorizati
 	if e != nil {
 		return AuthorizationChallenge{}, runtimeError("entropy_unavailable")
 	}
-	ref, e := r.vault.Seal(ctx, sessionVaultBinding(in.Key, flow), SessionSecrets{Verifier: verifier})
-	if e != nil || ref == "" {
-		return AuthorizationChallenge{}, runtimeError("secret_persistence_failed")
-	}
 	expires := r.clock().UTC().Add(r.authorizationTTL)
+	ref, e := r.seal(ctx, sessionVaultBinding(in.Key, flow), SessionSecrets{Verifier: verifier}, expires)
+	if e != nil {
+		return AuthorizationChallenge{}, e
+	}
 	record := authorizationRecord{Key: in.Key, Registration: reg, RedirectURI: in.RedirectURI, Scopes: scopes, StateHash: sessionHash(state), SecretRef: ref, Status: "pending", ExpiresAt: expires, SessionRevision: sessionRevision, PreviousSecretRefs: previousSecretRefs}
 	if _, e = r.store.Put(ctx, encodeResource(in.Key.Owner.TenantID, "tool-oauth-flow", flow, record), 0); e != nil {
 		_ = r.destroySecret(ctx, ref)
@@ -298,6 +320,15 @@ func (r *Runtime) Begin(ctx context.Context, in AuthorizationStart) (Authorizati
 	endpoint.RawQuery = q.Encode()
 	return AuthorizationChallenge{FlowID: flow, AuthorizationURL: endpoint.String(), ExpiresAt: expires}, nil
 }
+
+func (flow authorizationRecord) validCallback(in AuthorizationResponse) bool {
+	actual := sessionHash(in.State)
+	return subtle.ConstantTimeCompare([]byte(actual), []byte(flow.StateHash)) == 1 &&
+		in.State != "" && boundedIdentity(in.Code, false) && len(in.Code) <= 8192 &&
+		(in.Issuer == "" || in.Issuer == flow.Registration.Issuer) &&
+		(!flow.Registration.RequireIssuer || in.Issuer != "")
+}
+
 func (r *Runtime) Complete(ctx context.Context, key SessionKey, in AuthorizationResponse) (SessionInfo, error) {
 	if key.validate() != nil || !boundedIdentity(in.FlowID, false) || len(in.FlowID) > 128 {
 		return SessionInfo{}, runtimeError("invalid_callback")
@@ -311,14 +342,15 @@ func (r *Runtime) Complete(ctx context.Context, key SessionKey, in Authorization
 		return SessionInfo{}, runtimeError("authorization_not_found")
 	}
 	if flow.Status != "pending" || !r.clock().Before(flow.ExpiresAt) {
+		r.discardVerifier(ctx, in.FlowID, flow, rec.Revision)
 		return SessionInfo{}, runtimeError("authorization_consumed_or_expired")
 	}
-	actual := sessionHash(in.State)
-	if subtle.ConstantTimeCompare([]byte(actual), []byte(flow.StateHash)) != 1 || in.State == "" || !boundedIdentity(in.Code, false) || len(in.Code) > 8192 || (in.Issuer != "" && in.Issuer != flow.Registration.Issuer) || (flow.Registration.RequireIssuer && in.Issuer == "") {
+	if !flow.validCallback(in) {
 		return SessionInfo{}, runtimeError("callback_binding_invalid")
 	}
 	currentSession, sessionErr := r.store.Get(ctx, key.Owner.TenantID, "tool-oauth-session", sessionID(key))
 	if (sessionErr == nil && currentSession.Revision != flow.SessionRevision) || (errors.Is(sessionErr, resources.ErrNotFound) && flow.SessionRevision != 0) {
+		r.discardVerifier(ctx, in.FlowID, flow, rec.Revision)
 		return SessionInfo{}, runtimeError("session_generation_changed")
 	}
 	if sessionErr != nil && !errors.Is(sessionErr, resources.ErrNotFound) {
@@ -343,12 +375,13 @@ func (r *Runtime) Complete(ctx context.Context, key SessionKey, in Authorization
 	if e != nil {
 		return fail("code_exchange_requires_reauthorization")
 	}
-	secretRef, e := r.vault.Seal(ctx, sessionVaultBinding(key, in.FlowID), SessionSecrets{AccessToken: token.AccessToken, RefreshToken: token.RefreshToken})
+	now := r.clock().UTC()
+	expires := now.Add(r.sessionTTL)
+	secretRef, e := r.seal(ctx, sessionVaultBinding(key, in.FlowID), SessionSecrets{AccessToken: token.AccessToken, RefreshToken: token.RefreshToken}, expires)
 	if e != nil {
 		return fail("token_persistence_failed")
 	}
-	now := r.clock().UTC()
-	session := sessionRecord{SessionInfo: SessionInfo{Key: key, GrantID: in.FlowID, Status: "active", Scopes: token.Scopes, CreatedAt: now, ExpiresAt: now.Add(r.sessionTTL), AccessExpiresAt: now.Add(time.Duration(token.ExpiresIn) * time.Second)}, Registration: flow.Registration, SecretRef: secretRef, CleanupRefs: append([]string(nil), flow.PreviousSecretRefs...)}
+	session := sessionRecord{SessionInfo: SessionInfo{Key: key, GrantID: in.FlowID, Status: "active", Scopes: token.Scopes, CreatedAt: now, ExpiresAt: expires, AccessExpiresAt: now.Add(time.Duration(token.ExpiresIn) * time.Second)}, Registration: flow.Registration, SecretRef: secretRef, CleanupRefs: append([]string(nil), flow.PreviousSecretRefs...)}
 	if _, e = r.persistSession(ctx, key, session, flow.SessionRevision); e != nil {
 		if errors.Is(e, resources.ErrConflict) {
 			_ = r.destroySecret(ctx, secretRef)
@@ -356,25 +389,46 @@ func (r *Runtime) Complete(ctx context.Context, key SessionKey, in Authorization
 		return fail("session_generation_changed")
 	}
 	flow.Status = "complete"
-	flow.SecretRef = ""
 	r.updateFlowStatus(ctx, key.Owner.TenantID, in.FlowID, flow, claimed.Revision, "toolauth: failed to mark authorization flow complete")
 	bounded, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	_ = r.vault.Destroy(bounded, claimedSecretRef(rec))
 	_ = r.cleanupSession(bounded, key)
 	return session.SessionInfo, nil
 }
+
+// Fence an expired or superseded pending flow before deleting its verifier.
+// A retry can finish cleanup of terminal flows, never an in-flight exchange.
+func (r *Runtime) discardVerifier(ctx context.Context, id string, flow authorizationRecord, rev uint64) {
+	if flow.SecretRef == "" {
+		return
+	}
+	tenant := flow.Key.Owner.TenantID
+	switch flow.Status {
+	case "pending":
+		flow.Status = "expired"
+		rec, err := r.store.Put(ctx, encodeResource(tenant, "tool-oauth-flow", id, flow), rev)
+		if err != nil {
+			return
+		}
+		rev = rec.Revision
+	case "unknown", "complete", "expired":
+	default:
+		return
+	}
+	r.updateFlowStatus(ctx, tenant, id, flow, rev, "toolauth: failed to record verifier cleanup")
+}
+
 func (r *Runtime) updateFlowStatus(ctx context.Context, tenantID, flowID string, flow authorizationRecord, rev uint64, warnMsg string) {
+	// Only the verifier belongs to this flow. PreviousSecretRefs may still
+	// name the active grant if a replacement exchange did not commit.
+	if r.destroySecret(ctx, flow.SecretRef) == nil {
+		flow.SecretRef = ""
+	}
 	bounded, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	if _, perr := r.store.Put(bounded, encodeResource(tenantID, "tool-oauth-flow", flowID, flow), rev); perr != nil {
 		slog.Warn(warnMsg, "tenant_id", tenantID, "flow_id", flowID, "error", perr)
 	}
-}
-func claimedSecretRef(rec resources.Record) string {
-	var f authorizationRecord
-	_ = json.Unmarshal(rec.Spec, &f)
-	return f.SecretRef
 }
 func (r *Runtime) Info(ctx context.Context, key SessionKey) (SessionInfo, error) {
 	_, s, e := r.loadSession(ctx, key)
@@ -454,7 +508,7 @@ func (r *Runtime) AccessToken(ctx context.Context, key SessionKey, grant string)
 	if e != nil {
 		return fail("refresh_requires_reauthorization")
 	}
-	ref, e := r.vault.Seal(ctx, sessionVaultBinding(key, s.GrantID), SessionSecrets{AccessToken: token.AccessToken, RefreshToken: token.RefreshToken})
+	ref, e := r.seal(ctx, sessionVaultBinding(key, s.GrantID), SessionSecrets{AccessToken: token.AccessToken, RefreshToken: token.RefreshToken}, s.ExpiresAt)
 	if e != nil {
 		return fail("token_persistence_failed")
 	}
@@ -522,6 +576,11 @@ func (r *Runtime) persistSession(ctx context.Context, key SessionKey, value sess
 	current, saved, readErr := r.loadSession(bounded, key)
 	if readErr == nil && sessionHash(saved) == sessionHash(value) {
 		return current, nil
+	}
+	// A retried CAS may report conflict after an earlier attempt committed.
+	// Only a newer revision with a different live reference proves displacement.
+	if errors.Is(err, resources.ErrConflict) && (readErr != nil || current.Revision <= expected || saved.SecretRef == value.SecretRef) {
+		return resources.Record{}, runtimeError("session_acknowledgement_unknown")
 	}
 	return resources.Record{}, err
 }

@@ -29,7 +29,7 @@ import (
 
 const (
 	dirTenant   = "tenant-a"
-	entraTID    = "72f988bf-86f1-41af-91ab-2d7cd011db47"
+	entraTID    = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
 	entraAud    = "11112222-bbbb-3333-cccc-4444dddd5555"
 	readerApp   = "99998888-aaaa-7777-bbbb-666655554444"
 	aliceOID    = "00000000-0000-0000-0000-0000000000a1"

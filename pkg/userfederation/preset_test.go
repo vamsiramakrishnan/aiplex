@@ -33,7 +33,7 @@ func TestCatalogStable(t *testing.T) {
 }
 
 func TestDeriveTable(t *testing.T) {
-	const tenant = "72f988bf-86f1-41af-91ab-2d7cd011db47"
+	const tenant = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
 	type want struct {
 		issuer, jwks, subjectClaim, groupsFrom, groupClaim string
 		required                                           map[string]string
@@ -80,7 +80,7 @@ func TestDeriveTable(t *testing.T) {
 }
 
 func TestDeriveRejects(t *testing.T) {
-	const tenant = "72f988bf-86f1-41af-91ab-2d7cd011db47"
+	const tenant = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
 	entra := func(m map[string]string) map[string]string {
 		base := map[string]string{"tenant_id": tenant, "audience": "client-id", "groups_from": "claim"}
 		for k, v := range m {

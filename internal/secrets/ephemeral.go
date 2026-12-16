@@ -1,0 +1,50 @@
+package secrets
+
+import (
+	"context"
+	"fmt"
+	"regexp"
+	"time"
+
+	pb "cloud.google.com/go/secretmanager/apiv1/secretmanagerpb"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
+)
+
+var toolSessionID = regexp.MustCompile("^" + IDPrefix + "tool-session-[0-9a-f]{64}$")
+
+// CreateToolSessionVersion creates one disposable parent per verifier or token
+// generation. Never attach expiration to a shared parent or append on collision.
+func (m *Manager) CreateToolSessionVersion(ctx context.Context, id string, data []byte, expiresAt time.Time) (string, error) {
+	if m == nil || m.client == nil || !toolSessionID.MatchString(id) || !expiresAt.After(time.Now()) {
+		return "", fmt.Errorf("new tool session secret and future deadline required")
+	}
+	// Secret Manager requires expiration at least 60 seconds in the future.
+	// Allow for RPC latency and a rotation just before the absolute deadline.
+	// This buffer never extends the grant checked by the OAuth runtime.
+	expiry := timestamppb.New(expiresAt.Add(2 * time.Minute).Truncate(time.Second))
+	project := "projects/" + m.projectID
+	replication := m.versionPolicy.replication()
+	secret, err := m.client.CreateSecret(ctx, &pb.CreateSecretRequest{
+		Parent: project, SecretId: id,
+		Secret: &pb.Secret{Replication: replication, Expiration: &pb.Secret_ExpireTime{ExpireTime: expiry}},
+	})
+	if err != nil {
+		return "", fmt.Errorf("create expiring tool session secret: %w", err)
+	}
+	if !proto.Equal(secret.GetExpireTime(), expiry) || !proto.Equal(secret.GetReplication(), replication) {
+		return "", fmt.Errorf("tool session secret policy mismatch")
+	}
+	parent := project + "/secrets/" + id
+	version, err := m.client.AddSecretVersion(ctx, &pb.AddSecretVersionRequest{
+		Parent: parent, Payload: &pb.SecretPayload{Data: data},
+	})
+	if err != nil {
+		return "", fmt.Errorf("write tool session secret: %w", err)
+	}
+	ref, err := m.returnedVersion(id, version.GetName())
+	if err != nil || ref != parent+"/versions/1" {
+		return "", fmt.Errorf("unexpected tool session secret version")
+	}
+	return ref, nil
+}

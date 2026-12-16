@@ -44,10 +44,33 @@ within one broker cannot serialize two independent Secret Manager writers.
 ### `session.storage` Retire only a superseded version
 
 Check requested replica and key placement before sending a session payload.
-Verify the version returned by the store. Only a committed successor authorizes
-retiring the immediately preceding version of that same session. Never guess
-from a later read of `latest`. Retrying a failed deletion finishes cleanup
-behind the existing tombstone. Inventory older versions separately.
+Verify the version returned by the store. On append, retire only the
+immediate predecessor of the committed version in that session. Never guess
+a target from a read of `latest`. A repeated sign-out can finish cleanup
+behind an existing tombstone.
+
+### `session.recovery` Recover after a commit loses its cleanup
+
+An append commits and the broker crashes. Ordinary access can still read
+the current grant. Before refreshing through Secret Manager, confirm or
+finish retirement of the previous version. If that fails, preserve the
+grant and return a retryable service error before the provider exchange.
+Sign-out remains possible. A pending destruction counts towards storage.
+
+An independent operator can inventory older versions without reading payloads.
+An audit changes nothing. An explicit bounded pass protects the current
+version, including a sign-out marker. Require unambiguous metadata, a
+confirmed newer version and an unchanged candidate ETag. Never spend a
+second write on the same uncertain response in one pass. Rerun from the
+provider history after a restart. Report partial failures.
+
+### `tools.lifetime` Expire disposable authorization secrets
+
+The caller might never complete sign-in. Give each new Secret Manager
+verifier and token generation an absolute expiration at creation. A refresh
+cannot extend the grant. Clean up terminal verifiers and preserve a grant
+whose write may have succeeded. Separate shared client registrations from
+these time-limited records.
 
 ## Operator workflows
 

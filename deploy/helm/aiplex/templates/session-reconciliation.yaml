@@ -1,0 +1,71 @@
+{{- /* --reuse-values can omit this entire section on upgrades from older charts. */ -}}
+{{- $defaults := dict "enabled" false "apply" false "schedule" "17 2 * * *" -}}
+{{- $job := mustMergeOverwrite $defaults (.Values.sessionReconciliation | default dict) -}}
+{{- if or (not (kindIs "bool" $job.enabled)) (not (kindIs "bool" $job.apply)) }}
+{{- fail "sessionReconciliation.enabled and sessionReconciliation.apply must be booleans" }}
+{{- end }}
+{{- if $job.enabled }}
+{{- $project := .Values.global.projectId }}
+{{- if or (not (kindIs "string" $project)) (eq $project "my-gcp-project") (not (regexMatch "^([a-z][a-z0-9-]{4,28}[a-z0-9]|[1-9][0-9]{0,18})$" $project)) }}
+{{- fail "sessionReconciliation requires your global.projectId" }}
+{{- end }}
+{{- if or (not (kindIs "string" $job.serviceAccountName)) (has $job.serviceAccountName (list "default" "aiplex-api")) (not (regexMatch "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$" $job.serviceAccountName)) }}
+{{- fail "sessionReconciliation.serviceAccountName must name a dedicated operator service account" }}
+{{- end }}
+{{- if or (not (kindIs "string" $job.image)) (not (regexMatch "^[^[:space:]]+$" $job.image)) (eq $job.image (include "aiplex.api.image" .)) }}
+{{- fail "sessionReconciliation.image must specify the unified CLI image" }}
+{{- end }}
+{{- if or (not (kindIs "string" $job.schedule)) (empty (trim $job.schedule)) }}
+{{- fail "sessionReconciliation.schedule is required" }}
+{{- end }}
+{{- if $job.apply }}
+{{- if or (typeIs "string" $job.maxDestroy) (not (regexMatch "^([1-9][0-9]{0,3}|10000)$" (toString $job.maxDestroy))) }}
+{{- fail "sessionReconciliation.maxDestroy must be an integer from 1 to 10000 when applying" }}
+{{- end }}
+{{- else if hasKey $job "maxDestroy" }}
+{{- fail "sessionReconciliation.maxDestroy requires apply: true" }}
+{{- end }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: aiplex-session-reconciliation
+  namespace: {{ include "aiplex.namespace" . }}
+  labels:
+    {{- include "aiplex.labels" . | nindent 4 }}
+spec:
+  schedule: {{ $job.schedule | quote }}
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      template:
+        spec:
+          serviceAccountName: {{ $job.serviceAccountName | quote }}
+          automountServiceAccountToken: false
+          restartPolicy: Never
+          containers:
+            - name: reconcile-sessions
+              image: {{ $job.image | quote }}
+              command: ["/aiplex"]
+              args:
+                - identity
+                - reconcile-sessions
+                - --project
+                - {{ $project | quote }}
+                - -o
+                - json
+                {{- if $job.apply }}
+                - --apply
+                - --max-destroy
+                - {{ $job.maxDestroy | quote }}
+                {{- end }}
+              securityContext:
+                runAsNonRoot: true
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+                seccompProfile:
+                  type: RuntimeDefault
+{{- end }}

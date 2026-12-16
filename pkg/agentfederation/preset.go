@@ -485,7 +485,7 @@ func presetList() []Preset {
 			IssuerShape:  "https://login.microsoftonline.com/{tenant}/v2.0 (or https://sts.windows.net/{tenant}/ for v1.0 tokens)",
 			SubjectShape: "managed identity object (principal) ID (oid)",
 			Inputs: []Field{
-				{Name: "tenant_id", Label: "Entra tenant ID", Description: "Directory (tenant) GUID.", Required: true, Example: "72f988bf-86f1-41af-91ab-2d7cd011db47"},
+				{Name: "tenant_id", Label: "Entra tenant ID", Description: "Directory (tenant) GUID.", Required: true, Example: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"},
 				{Name: "object_id", Label: "Managed identity object ID", Description: "Object (principal) ID of the managed identity's service principal (az identity show --query principalId). Matched against the immutable oid claim.", Required: true},
 				{Name: "managed_identity_client_id", Label: "Managed identity client ID", Description: "Optional. Client ID of a user-assigned identity; used only in the rendered token command when a host has several identities."},
 				{Name: "audience", Label: "Audience", Description: "Exact aud of the token: for v2.0 tokens the client ID of the Entra application representing AIPlex; for v1.0 tokens the Application ID URI or client ID requested as the resource. No default.", Required: true, Example: "api://aiplex"},

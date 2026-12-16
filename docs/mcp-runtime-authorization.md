@@ -95,6 +95,16 @@ or missing/invalid access-token expiry fails closed. Refresh never extends the
 original local grant lifetime. Exact session-commit readback handles a lost store
 acknowledgement without destroying the committed live token.
 
+For new tool OAuth writes, Secret Manager creates a separate expiring secret
+for each PKCE verifier and each token generation. The verifier expires with the
+flow and all token generations use the original grant deadline. Storage adds
+two minutes for [Secret Manager's 60-second minimum](https://docs.cloud.google.com/secret-manager/docs/creating-and-managing-expiring-secrets)
+and request latency. This does not extend local authorization. A completed or
+failed exchange also attempts immediate verifier destruction. A repeated
+callback can retry that cleanup without repeating the exchange. Provider
+expiration covers abandoned flows and failed cleanup. Existing secrets and
+shared client registrations keep their previous retention policy.
+
 New authorization replaces a prior grant only through its saved session revision.
 A flow created before revocation cannot silently restore that revoked generation.
 Revocation blocks new dispatch immediately after its durable CAS; failed secret

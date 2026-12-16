@@ -61,6 +61,23 @@ The chart mounts that key read-only at `/etc/aiplex/baic/verifier.json` and sets
 
 **Roll back safely.** Keep the route closed if a rollout stalls or Helm restores a revision without enforcement. Restore the last working image and verifier reference that still trust only approved keys. Keep one replay mode across replicas. Pause issuance and drain outstanding proofs plus the clock-skew window before changing replay mode in either direction.
 
+## Schedule a delegated session audit on GKE
+
+The optional CronJob audits delegated OAuth session versions across the entire Secret Manager project. Use a chart and unified CLI image that support `aiplex identity reconcile-sessions`. Pre-create a dedicated service account in `aiplex-system` with Workload Identity and [operator permissions](gcp-permissions.md) for metadata reads. The chart adds no credentials or IAM grants. Verify `global.projectId` before enabling the job because the API also uses this setting.
+
+```yaml
+global:
+  projectId: example-project
+sessionReconciliation:
+  enabled: true
+  image: registry.example.com/aiplex:reviewed-tag
+  serviceAccountName: session-operator
+```
+
+Replace the image with a pinned build of the unified CLI. By default the job runs at 02:17 UTC and emits JSON counts without modifying versions. Check failed jobs, incomplete scans and skipped versions. Keep one scheduler per project. Kubernetes prevents overlapping runs of the same CronJob and the job has no automatic retries.
+
+After reviewing the audit, grant destruction permission only to the operator and set both `apply: true` and an integer `maxDestroy` from 1 to 10000 under `sessionReconciliation`. The limit caps destruction requests per invocation. Treat them as irreversible. Remove both settings and revoke that permission to resume audits.
+
 ## Attach an existing Gateway and Istio
 
 The [example values](https://github.com/vamsiramakrishnan/aiplex/blob/main/deploy/helm/istio-anvil.yaml) combine these options. Keep the identity and database settings on each upgrade. For a shared ingress, configure the HTTPS listener's `allowedRoutes` to accept HTTPRoutes from `aiplex-system`. Use the actual service account of the gateway pods. The controller owns the load balancer and certificate.

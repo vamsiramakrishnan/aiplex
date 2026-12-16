@@ -7,7 +7,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/directory"
 )
 
-const testTID = "72f988bf-86f1-41af-91ab-2d7cd011db47"
+const testTID = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
 
 func entraReq() ProviderRequest {
 	return ProviderRequest{Preset: PresetEntraID, Inputs: map[string]string{"tenant_id": testTID, "audience": "api://aiplex", "groups_from": "claim"}}

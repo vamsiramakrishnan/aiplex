@@ -383,7 +383,7 @@ func presetList() []Preset {
 			GroupSources:     claimOrAuthority,
 			defaultGroupName: "groups",
 			Inputs: append([]Field{
-				{Name: "tenant_id", Label: "Entra tenant ID", Description: "Directory (tenant) GUID, lower-case. Common, organizations and consumers endpoints are never accepted.", Required: true, Example: "72f988bf-86f1-41af-91ab-2d7cd011db47"},
+				{Name: "tenant_id", Label: "Entra tenant ID", Description: "Directory (tenant) GUID, lower-case. Common, organizations and consumers endpoints are never accepted.", Required: true, Example: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"},
 				audienceField("Exact `aud`: for v2.0 tokens the client ID of the Entra application representing AIPlex; for v1.0 tokens the Application ID URI or client ID. No default.", "11112222-bbbb-3333-cccc-4444dddd5555"),
 				{Name: "token_version", Label: "Token version", Description: "Access token version the AIPlex application issues (requestedAccessTokenVersion). Determines the issuer. ID tokens are v2.0.", Enum: []string{"2.0", "1.0"}, Default: "2.0"},
 			}, groupFields("Claim carrying groups. Defaults to `groups` (group object IDs); `roles` carries app roles. Entra omits the claim and sends hasgroups or _claim_names instead when a user has too many groups; AIPlex then treats groups as unavailable, not empty.")...),

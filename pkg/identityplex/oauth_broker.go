@@ -59,6 +59,10 @@ var (
 	// ErrSessionNotFound is returned by SessionSecretStore when no session exists.
 	ErrSessionNotFound = errors.New("delegated OAuth session not found")
 
+	// ErrSessionRefreshUnavailable means the provider exchange did not start.
+	// Keep the existing grant and retry after storage recovers.
+	ErrSessionRefreshUnavailable = errors.New("delegated OAuth refresh temporarily unavailable")
+
 	// ErrInvalidOAuthState indicates a missing, expired, replayed, or mismatched
 	// OAuth authorization state parameter.
 	ErrInvalidOAuthState = errors.New("invalid or expired OAuth state")
@@ -353,6 +357,14 @@ type SessionSecretStore interface {
 	Put(ctx context.Context, tenant, key string, value []byte) error
 	Delete(ctx context.Context, tenant, key string) error
 }
+
+// A store with version cleanup can use the broker's existing refresh read
+// to complete pending maintenance before the provider rotates a grant.
+type sessionRefreshReader interface {
+	GetForRefresh(ctx context.Context, tenant, key string) ([]byte, error)
+}
+
+type sessionRead func(ctx context.Context, tenant, key string) ([]byte, error)
 
 // SessionStoreKey computes the collision-free SHA-256 hex digest key for a
 // (tenant, principalID, profileID) session binding.
@@ -1277,7 +1289,7 @@ func (b *OAuthBroker) AccessToken(ctx context.Context, tenant, principalID strin
 	if err != nil {
 		return "", err
 	}
-	sess, refresh, err := b.sessionForAccess(ctx, tenant, principalID, norm)
+	sess, refresh, err := b.sessionForAccess(ctx, b.sessions.Get, tenant, principalID, norm)
 	if err != nil || !refresh {
 		return sess.AccessToken, err
 	}
@@ -1310,8 +1322,8 @@ func (b *OAuthBroker) AccessToken(ctx context.Context, tenant, principalID strin
 
 // sessionForAccess returns a usable session, one requiring refresh, or an
 // error with no credentials. A non-refreshable token stays usable until expiry.
-func (b *OAuthBroker) sessionForAccess(ctx context.Context, tenant, principalID string, profile OAuthProfile) (OAuthSession, bool, error) {
-	sess, exists, err := b.loadSession(ctx, tenant, principalID, profile)
+func (b *OAuthBroker) sessionForAccess(ctx context.Context, read sessionRead, tenant, principalID string, profile OAuthProfile) (OAuthSession, bool, error) {
+	sess, exists, err := loadSession(ctx, read, tenant, principalID, profile)
 	if err != nil {
 		return OAuthSession{}, false, err
 	}
@@ -1325,7 +1337,11 @@ func (b *OAuthBroker) sessionForAccess(ctx context.Context, tenant, principalID 
 func (b *OAuthBroker) refreshAccessToken(ctx context.Context, tenant, principalID, storeKey string, norm OAuthProfile) (string, error) {
 	// A previous refresh may have completed between the fast read and
 	// joining the flight.
-	sess, refresh, err := b.sessionForAccess(ctx, tenant, principalID, norm)
+	read := b.sessions.Get
+	if guarded, ok := b.sessions.(sessionRefreshReader); ok {
+		read = guarded.GetForRefresh
+	}
+	sess, refresh, err := b.sessionForAccess(ctx, read, tenant, principalID, norm)
 	if err != nil || !refresh {
 		return sess.AccessToken, err
 	}
@@ -1349,7 +1365,7 @@ func (b *OAuthBroker) refreshAccessToken(ctx context.Context, tenant, principalI
 	defer unlock()
 	commitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	current, exists, err := b.loadSession(commitCtx, tenant, principalID, norm)
+	current, exists, err := loadSession(commitCtx, b.sessions.Get, tenant, principalID, norm)
 	if err != nil {
 		return "", err
 	}
@@ -1408,7 +1424,7 @@ func (b *OAuthBroker) Status(ctx context.Context, tenant, principalID string, pr
 	if err != nil {
 		return OAuthSessionStatus{}, err
 	}
-	sess, exists, err := b.loadSession(ctx, tenant, principalID, norm)
+	sess, exists, err := loadSession(ctx, b.sessions.Get, tenant, principalID, norm)
 	if err != nil {
 		return OAuthSessionStatus{}, err
 	}
@@ -1441,7 +1457,7 @@ func (b *OAuthBroker) Revoke(ctx context.Context, tenant, principalID string, pr
 	storeKey := SessionStoreKey(tenant, principalID, norm.ID)
 	unlock := b.lockSession(storeKey)
 	defer unlock()
-	sess, exists, loadErr := b.loadSession(ctx, tenant, principalID, norm)
+	sess, exists, loadErr := loadSession(ctx, b.sessions.Get, tenant, principalID, norm)
 	var remoteErr error
 	if loadErr == nil && exists && norm.RevocationEndpoint != "" {
 		token := sess.RefreshToken
@@ -1466,11 +1482,14 @@ func isNotFoundErr(err error) bool {
 	return errors.Is(err, ErrSessionNotFound) || errors.Is(err, resources.ErrNotFound)
 }
 
-func (b *OAuthBroker) loadSession(ctx context.Context, tenant, principalID string, profile OAuthProfile) (OAuthSession, bool, error) {
-	raw, err := b.sessions.Get(ctx, tenant, SessionStoreKey(tenant, principalID, profile.ID))
+func loadSession(ctx context.Context, read sessionRead, tenant, principalID string, profile OAuthProfile) (OAuthSession, bool, error) {
+	raw, err := read(ctx, tenant, SessionStoreKey(tenant, principalID, profile.ID))
 	if err != nil {
 		if isNotFoundErr(err) {
 			return OAuthSession{}, false, nil
+		}
+		if errors.Is(err, ErrSessionRefreshUnavailable) {
+			return OAuthSession{}, false, ErrSessionRefreshUnavailable
 		}
 		return OAuthSession{}, false, fmt.Errorf("failed to read delegated OAuth session")
 	}

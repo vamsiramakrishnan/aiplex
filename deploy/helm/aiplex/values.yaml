@@ -7,6 +7,15 @@ global:
   trustDomain: my-gcp-project.svc.id.goog
   registry: us-central1-docker.pkg.dev/my-gcp-project/aiplex
 
+# Optional project-wide audit of delegated sessions in Google Secret Manager.
+sessionReconciliation:
+  enabled: false
+  image: ""  # Full reference to the unified CLI image containing /aiplex
+  serviceAccountName: ""  # Existing operator identity in aiplex-system
+  schedule: "17 2 * * *"  # UTC
+  apply: false
+  # maxDestroy: 25  # Required only with apply: true. Integer from 1 to 10000.
+
 # ─── AIPlex API ───
 api:
   replicas: 2

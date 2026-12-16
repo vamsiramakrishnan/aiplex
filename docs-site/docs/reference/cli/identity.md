@@ -26,12 +26,13 @@ Examples:
   aiplex identity authorize google-ws
 
 Available Commands:
-  user-providers User identity providers (Okta, Entra ID, Google Workspace, any OIDC issuer)
-  discover       Show public login discovery methods for this AIPlex instance
-  oauth-profiles Manage delegated OAuth client profiles
-  authorize      Complete a delegated OAuth PKCE authorization for a profile
-  status         Show delegated OAuth session status for a profile
-  revoke         Revoke your delegated OAuth session for a profile
+  user-providers     User identity providers (Okta, Entra ID, Google Workspace, any OIDC issuer)
+  discover           Show public login discovery methods for this AIPlex instance
+  oauth-profiles     Manage delegated OAuth client profiles
+  authorize          Complete a delegated OAuth PKCE authorization for a profile
+  status             Show delegated OAuth session status for a profile
+  revoke             Revoke your delegated OAuth session for a profile
+  reconcile-sessions Audit or retire superseded delegated OAuth session versions in Secret Manager
 
 Flags:
   -h, --help   help for identity
@@ -741,6 +742,52 @@ Examples:
 
 Flags:
   -h, --help   help for revoke
+
+Global Flags:
+      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug            Show debug output, including raw API errors
+      --no-color         Disable colour (also: NO_COLOR=1)
+  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string     Bearer token (env: AIPLEX_TOKEN)
+      --url string       AIPlex API URL (env: AIPLEX_URL)
+
+Exit codes:
+  0  success
+  1  error (including server errors)
+  2  invalid input: bad flags or arguments, or a specification the server rejected
+  3  not signed in, token rejected, or not permitted
+  4  not found
+  5  conflict: the resource changed since it was read, or already exists
+  6  the API could not be reached
+```
+
+### `aiplex identity reconcile-sessions`
+
+```text
+Audit delegated OAuth sessions across the specified Google Cloud project.
+Use a separate operator identity with Application Default Credentials. This
+command reads metadata directly from Secret Manager and prints counts only.
+
+Active includes versions pending destruction. Inventory counts reflect the
+state before cleanup. Destroyed and scheduled count changes in this run.
+
+By default the audit makes no changes. After review, pass --apply and
+--max-destroy together to request destruction without a prompt. A partial
+scan or failed operation returns a nonzero exit code. Check skipped versions
+even after a successful run, especially when the limit was reached.
+
+Usage:
+  aiplex identity reconcile-sessions [flags]
+
+Examples:
+  aiplex identity reconcile-sessions --project example-project -o json
+  aiplex identity reconcile-sessions --project example-project --apply --max-destroy 25
+
+Flags:
+      --apply           Request destruction of eligible versions up to the explicit limit
+  -h, --help            help for reconcile-sessions
+      --max-destroy N   Cap destruction requests at N (1–10000, requires --apply)
+      --project ID      Google Cloud project ID or number (required)
 
 Global Flags:
       --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)

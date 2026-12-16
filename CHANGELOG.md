@@ -4,6 +4,9 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 
 ## [Unreleased]
 
+- Recover interrupted delegated OAuth cleanup before the next provider refresh. Audit older versions with `aiplex identity reconcile-sessions` and retire them in explicitly bounded passes. The optional Helm job uses a separate operator identity.
+- Expire new one-use tool authorization secrets at their original deadlines with a short storage grace period. Preserve grants after an uncertain write and clean up failed sign-in attempts.
+
 ## [1.6.0] - 2026-12-17
 
 ### Connect a client, recover a stream and reconcile a charge

@@ -8,6 +8,16 @@ decision. Capture the caller's result and the final durable state. New runtime
 packages must join this inventory. Run `make behavior` on Linux and include
 the affected customer journey in the PR.
 
+Keep customer names, tenant IDs, project settings and rollout data outside
+the repository. Express differences through validated configuration or
+policy. Use synthetic identities and reserved example domains in fixtures
+and documentation. Keep public provider identifiers where a protocol
+requires them.
+
+For a resource that costs money over time, name its owner, lifetime and
+retirement evidence. Test interruption immediately after creation, a lost
+reply, retry and restart. Assert the number of live resources after recovery.
+
 Keep changes focused and include tests. For public interface changes, check the [v1 compatibility policy](docs/compatibility.md) before regenerating contracts.
 
 By contributing you agree that your contribution is licensed under the [Apache License 2.0](LICENSE) and that you will follow the [code of conduct](CODE_OF_CONDUCT.md). Report security issues privately, as described in [SECURITY.md](SECURITY.md).
