@@ -722,7 +722,7 @@ class Client(_ClientBase, _ClientWave4Mixin, _ClientEnterpriseMixin):
         return [BudgetRecord.from_wire(item) for item in _expect_array_or_null(data, "budgets list")]
 
     def get_budget(self, id: str) -> BudgetRecord:
-        """Fetch one budget with its current revision (operators only)."""
+        """Fetch one budget with its current revision (operators or a named budget adjuster)."""
         quoted = _quote_segment(id, "id")
         return BudgetRecord.from_wire(self._request("GET", f"/api/v1/budgets/{quoted}"))
 

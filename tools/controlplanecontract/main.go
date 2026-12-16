@@ -83,6 +83,9 @@ type operation struct {
 	NoIfMatch bool
 	// TenantUnscoped marks deployment-scoped or public endpoints where x-aiplex-tenant-scoped is false.
 	TenantUnscoped bool
+	// AllowBudgetAdjuster supplements the base access class with a grant on
+	// the exact tenant and budget. It never applies to override groups.
+	AllowBudgetAdjuster bool
 	// ETag is set when a success response carries the quoted revision.
 	ETag bool
 	// Success overrides the success status (200, or 204 for DELETE).
@@ -123,7 +126,7 @@ var operations = []operation{
 	{ID: "putAccessPoint", Method: "put", Path: "/api/v1/access-points/{id}", Access: "admin", Response: "AccessPointRecord", Request: "AccessPoint", Go: "PutAccessPoint", Python: "put_access_point", TypeScript: "putAccessPoint", Description: "Create at revision 0 or replace the complete saved spec at its current revision. This is not a PATCH; omitted policy fields are removed. Unknown fields are rejected by this server version.", IfMatch: ifMatchCreateOrReplace},
 	{ID: "deleteAccessPoint", Method: "delete", Path: "/api/v1/access-points/{id}", Access: "admin", Go: "DeleteAccessPoint", Python: "delete_access_point", TypeScript: "deleteAccessPoint", IfMatch: ifMatchRequired},
 	{ID: "listBudgets", Method: "get", Path: "/api/v1/budgets/", Access: "operator", Response: "BudgetList", Go: "ListBudgets", Python: "list_budgets", TypeScript: "listBudgets", Query: []string{"limit", "cursor"}},
-	{ID: "getBudget", Method: "get", Path: "/api/v1/budgets/{id}", Access: "operator", Response: "BudgetRecord", Go: "GetBudget", Python: "get_budget", TypeScript: "getBudget", ETag: true},
+	{ID: "getBudget", Method: "get", Path: "/api/v1/budgets/{id}", Access: "operator", AllowBudgetAdjuster: true, Response: "BudgetRecord", Go: "GetBudget", Python: "get_budget", TypeScript: "getBudget", ETag: true},
 	{ID: "putBudget", Method: "put", Path: "/api/v1/budgets/{id}", Access: "admin", Response: "BudgetRecord", Request: "Budget", Go: "PutBudget", Python: "put_budget", TypeScript: "putBudget", IfMatch: ifMatchCreateOrReplace},
 	{ID: "deleteBudget", Method: "delete", Path: "/api/v1/budgets/{id}", Access: "admin", Go: "DeleteBudget", Python: "delete_budget", TypeScript: "deleteBudget", IfMatch: ifMatchRequired},
 	{ID: "getBudgetStatus", Method: "get", Path: "/api/v1/budgets/{id}/status", Access: "authenticated", Response: "BudgetStatus", Go: "GetBudgetStatus", Python: "get_budget_status", TypeScript: "getBudgetStatus", Query: []string{"scope_key", "model", "include_zero_usage_seats", "roster_id"}},
@@ -438,6 +441,23 @@ func buildOperationEntry(op operation, filters []string) object {
 		response["headers"] = object{"ETag": object{"schema": object{"type": "string"}, "description": "Quoted resource revision."}}
 	}
 	responses[status] = response
+	if op.ID == "createBudgetTopUp" || op.ID == "createOverrideGroupTopUp" {
+		// Keep 201 for clients generated from the original v1 contract.
+		// The implementation returns 200 for both creation and replay.
+		responses["201"] = response
+		responses["200"] = object{
+			"description": "Top-up saved or already present.",
+			"content":     response["content"],
+			"headers": object{
+				"ETag":                   response["headers"].(object)["ETag"],
+				"X-Aiplex-Top-Up-Status": object{"description": "An identical replay returns unchanged.", "schema": object{"type": "string"}},
+			},
+		}
+		responses["409"] = object{
+			"description": "A conflicting entry ID (TOP_UP_CONFLICT), a removed grant (TOP_UP_RETIRED), or a revision conflict. Read the current adjustment before retrying.",
+			"content":     responses["default"].(object)["content"],
+		}
+	}
 	entry := object{
 		"operationId":            op.ID,
 		"responses":              responses,
@@ -445,6 +465,9 @@ func buildOperationEntry(op operation, filters []string) object {
 		"x-aiplex-access":        op.Access,
 		"x-aiplex-tenant-scoped": !op.TenantUnscoped,
 		"x-aiplex-clients":       clients(op),
+	}
+	if op.AllowBudgetAdjuster {
+		entry["x-aiplex-budget-adjuster"] = true
 	}
 	if len(op.Preconditions) > 0 {
 		entry["x-aiplex-preconditions"] = op.Preconditions

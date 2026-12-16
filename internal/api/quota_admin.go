@@ -178,6 +178,10 @@ func (h *ConnectedHandler) quotaPreview(w http.ResponseWriter, r *http.Request) 
 		Error(w, r, 403, "TENANT_MISMATCH", "demand tenant must match verified tenant")
 		return
 	}
+	if len(input.TokenBoundGroups) != 0 {
+		Error(w, r, 400, "QUOTA_INVALID_REQUEST", "shared token ceilings require trusted provider evidence")
+		return
+	}
 	out, err := e.Preview(r.Context(), input)
 	if err != nil {
 		quotaAdminError(w, r, err)

@@ -12,6 +12,10 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 )
 
+// RequireFallback disables the primary proof. New calls must reserve the
+// independently attested full limit. Any stronger quarantine takes precedence.
+const RequireFallback = "primary_bound_exceeded"
+
 type Lease struct {
 	mu                  sync.Mutex
 	engine              *quotaplex.Engine
@@ -36,7 +40,7 @@ type Lease struct {
 	evidence          *quotaplex.TerminalEvidence
 	acknowledged      bool
 	completed         bool
-	exposureViolation bool
+	exposureViolation string
 }
 
 func (l *Lease) AttemptID() string       { return l.demand.AttemptID }
@@ -165,9 +169,8 @@ func (l *Lease) Observe(ctx context.Context, observation execution.Observation) 
 			}
 			return statusError(502, "QUOTA_USAGE_INVALID", "upstream cumulative usage is invalid")
 		}
-		if !observation.Terminal && l.exceedsExposure(l.counters.Snapshot()) {
-			l.exposureViolation = true
-			if err := l.quarantine(bounded, l.modelVersion, "exposure_bound_exceeded"); err != nil {
+		if !observation.Terminal && l.recordOverrun(l.counters.Snapshot()) {
+			if err := l.quarantine(bounded, l.modelVersion, l.exposureViolation); err != nil {
 				return statusError(503, "QUOTA_QUARANTINE_UNACKNOWLEDGED", "provider-exposure quarantine could not be persisted")
 			}
 			// Stop reuse of the disproven exposure profile immediately while
@@ -201,6 +204,20 @@ func (l *Lease) exceedsExposure(native map[string]int64) bool {
 	return l.policy.ExceedsNativeBounds != nil && l.policy.ExceedsNativeBounds(native)
 }
 
+// A partial report can already disprove the primary limit. Later usage
+// may also disprove the fallback, but can never rehabilitate either proof.
+func (l *Lease) recordOverrun(native map[string]int64) bool {
+	if !l.exceedsExposure(native) {
+		return false
+	}
+	if l.policy.WithinFallback == nil || !l.policy.WithinFallback(native) {
+		l.exposureViolation = "exposure_bound_exceeded"
+	} else if l.exposureViolation == "" {
+		l.exposureViolation = RequireFallback
+	}
+	return true
+}
+
 func (l *Lease) observedModelVersion() string {
 	if l.modelVersion != "" {
 		return l.modelVersion
@@ -232,9 +249,7 @@ func (l *Lease) terminalLocked(ctx context.Context, native map[string]int64) err
 		}
 		usage[meter] = value
 	}
-	if l.exceedsExposure(native) {
-		l.exposureViolation = true
-	}
+	l.recordOverrun(native)
 	producer := "native-model"
 	if l.policy.Plane == "mcplex" {
 		producer = "native-tool"
@@ -266,12 +281,12 @@ func (l *Lease) flushTerminalLocked(ctx context.Context) error {
 	}
 	observedVer := l.observedModelVersion()
 	mismatch := (l.policy.Strict && observedVer == "") || (observedVer != "" && l.policy.ModelVersion != "" && observedVer != l.policy.ModelVersion)
-	if mismatch || l.exposureViolation {
+	if mismatch || l.exposureViolation != "" {
 		observed := observedVer
 		if observed == "" {
 			observed = "<missing>"
 		}
-		reason := "exposure_bound_exceeded"
+		reason := l.exposureViolation
 		if mismatch {
 			reason = "model_version_mismatch"
 		}

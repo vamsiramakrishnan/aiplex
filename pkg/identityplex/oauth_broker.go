@@ -1046,29 +1046,27 @@ func (b *OAuthBroker) now() time.Time {
 	return time.Now().UTC()
 }
 
-func (b *OAuthBroker) lockKey(key string) *keyedMutex {
+// Serialize commits, revocations and refreshes for one session in this broker.
+// Release the map lock before waiting on a potentially slow provider call.
+func (b *OAuthBroker) lockSession(key string) func() {
 	b.locksMu.Lock()
-	defer b.locksMu.Unlock()
-	if b.locks == nil {
-		b.locks = make(map[string]*keyedMutex)
-	}
-	kl, ok := b.locks[key]
-	if !ok {
+	kl := b.locks[key]
+	if kl == nil {
 		kl = &keyedMutex{}
 		b.locks[key] = kl
 	}
 	kl.refs++
-	return kl
-}
-
-func (b *OAuthBroker) unlockKey(key string, kl *keyedMutex) {
-	kl.mu.Unlock()
-	b.locksMu.Lock()
-	kl.refs--
-	if kl.refs <= 0 {
-		delete(b.locks, key)
-	}
 	b.locksMu.Unlock()
+	kl.mu.Lock()
+	return func() {
+		kl.mu.Unlock()
+		b.locksMu.Lock()
+		kl.refs--
+		if kl.refs == 0 {
+			delete(b.locks, key)
+		}
+		b.locksMu.Unlock()
+	}
 }
 
 func randomURLSafe32() (string, error) {
@@ -1247,7 +1245,10 @@ func (b *OAuthBroker) CompleteAuthorization(ctx context.Context, tenant, princip
 	if err != nil {
 		return OAuthSessionStatus{}, err
 	}
-	if err := b.sessions.Put(ctx, tenant, SessionStoreKey(tenant, principalID, norm.ID), sealed); err != nil {
+	storeKey := SessionStoreKey(tenant, principalID, norm.ID)
+	unlock := b.lockSession(storeKey)
+	defer unlock()
+	if err := b.sessions.Put(ctx, tenant, storeKey, sealed); err != nil {
 		return OAuthSessionStatus{}, fmt.Errorf("failed to persist delegated OAuth session")
 	}
 	return OAuthSessionStatus{
@@ -1293,9 +1294,8 @@ func (b *OAuthBroker) AccessToken(ctx context.Context, tenant, principalID strin
 		return "", ErrDelegatedOAuthRequired
 	}
 
-	kl := b.lockKey(storeKey)
-	kl.mu.Lock()
-	defer b.unlockKey(storeKey, kl)
+	unlock := b.lockSession(storeKey)
+	defer unlock()
 
 	// Re-check after acquiring the per-session mutex so concurrent callers reuse
 	// the refreshed session without duplicating token endpoint requests.
@@ -1325,18 +1325,41 @@ func (b *OAuthBroker) AccessToken(ctx context.Context, tenant, principalID strin
 	if err := b.attachClientSecret(ctx, tenant, norm, form); err != nil {
 		return "", err
 	}
-	tok, statusCode, errCode, err := b.postTokenForm(ctx, norm.TokenEndpoint, form)
-	if err != nil {
-		if errCode == "invalid_grant" || statusCode == http.StatusBadRequest || statusCode == http.StatusUnauthorized {
-			delCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			defer cancel()
-			_ = b.sessions.Delete(delCtx, tenant, storeKey)
-			return "", ErrDelegatedOAuthRequired
-		}
+	tok, _, rejection, err := b.postTokenForm(ctx, norm.TokenEndpoint, form)
+	if err != nil && rejection == "" {
 		return "", err
 	}
 
+	// Account for the time spent rereading and persisting the session.
 	now = b.now()
+	// A refresh can rotate the grant. Finish committing the outcome even if
+	// the caller disconnected. Recheck for another replica's consent, refresh
+	// or revocation before mutating the session. This read is not a store CAS.
+	commitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	current, exists, err := b.loadSession(commitCtx, tenant, principalID, norm)
+	if err != nil {
+		return "", err
+	}
+	if !exists {
+		return "", ErrDelegatedOAuthRequired
+	}
+	if !current.UpdatedAt.Equal(sess.UpdatedAt) || current.RefreshToken != sess.RefreshToken || current.AccessToken != sess.AccessToken {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		if b.now().Before(current.ExpiresAt) {
+			return current.AccessToken, nil
+		}
+		return "", fmt.Errorf("delegated OAuth session changed during refresh")
+	}
+	if rejection != "" {
+		if err := b.sessions.Delete(commitCtx, tenant, storeKey); err != nil {
+			return "", fmt.Errorf("failed to retire rejected delegated OAuth session")
+		}
+		return "", rejection
+	}
+
 	sess.AccessToken = tok.accessToken
 	if tok.refreshToken != "" {
 		sess.RefreshToken = tok.refreshToken
@@ -1354,8 +1377,14 @@ func (b *OAuthBroker) AccessToken(ctx context.Context, tenant, principalID strin
 	if err != nil {
 		return "", err
 	}
-	if err := b.sessions.Put(ctx, tenant, storeKey, sealed); err != nil {
+	if err := b.sessions.Put(commitCtx, tenant, storeKey, sealed); err != nil {
 		return "", fmt.Errorf("failed to persist refreshed OAuth session")
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if !b.now().Before(sess.ExpiresAt) {
+		return "", fmt.Errorf("refreshed OAuth access token expired before dispatch")
 	}
 	return sess.AccessToken, nil
 }
@@ -1404,6 +1433,8 @@ func (b *OAuthBroker) Revoke(ctx context.Context, tenant, principalID string, pr
 		return err
 	}
 	storeKey := SessionStoreKey(tenant, principalID, norm.ID)
+	unlock := b.lockSession(storeKey)
+	defer unlock()
 	sess, exists, loadErr := b.loadSession(ctx, tenant, principalID, norm)
 	var remoteErr error
 	if loadErr == nil && exists && norm.RevocationEndpoint != "" {
@@ -1513,7 +1544,7 @@ type parsedTokenResponse struct {
 	scopes       []string
 }
 
-func (b *OAuthBroker) postTokenForm(ctx context.Context, endpoint string, form url.Values) (parsedTokenResponse, int, string, error) {
+func (b *OAuthBroker) postTokenForm(ctx context.Context, endpoint string, form url.Values) (parsedTokenResponse, int, refreshRejection, error) {
 	client, cleanup, err := b.clientForEndpoint(endpoint)
 	if err != nil {
 		return parsedTokenResponse{}, 0, "", err
@@ -1540,8 +1571,11 @@ func (b *OAuthBroker) postTokenForm(ctx context.Context, endpoint string, form u
 		return parsedTokenResponse{}, resp.StatusCode, "", fmt.Errorf("OAuth token endpoint returned redirect (HTTP %d), which is never followed", resp.StatusCode)
 	}
 	if resp.StatusCode != http.StatusOK {
-		errCode := parseSafeOAuthErrorCode(body)
-		return parsedTokenResponse{}, resp.StatusCode, errCode, fmt.Errorf("OAuth token endpoint returned HTTP %d", resp.StatusCode)
+		var rejection refreshRejection
+		if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnauthorized {
+			rejection = parseRefreshRejection(body)
+		}
+		return parsedTokenResponse{}, resp.StatusCode, rejection, fmt.Errorf("OAuth token endpoint returned HTTP %d", resp.StatusCode)
 	}
 	if ct := resp.Header.Get("Content-Type"); ct != "" {
 		mediaType, _, merr := mime.ParseMediaType(ct)
@@ -1630,15 +1664,66 @@ func (b *OAuthBroker) postRevocation(ctx context.Context, tenant string, profile
 	return nil
 }
 
-func parseSafeOAuthErrorCode(body []byte) string {
-	var errDoc struct {
-		Error string `json:"error"`
+// OAuth challenge reasons derived from an explicit invalid_grant response.
+const (
+	OAuthReasonInvalidGrant  = "invalid_grant"
+	OAuthReasonSessionPolicy = "invalid_rapt"
+)
+
+type refreshRejection string
+
+func (r refreshRejection) Error() string { return ErrDelegatedOAuthRequired.Error() + ": " + string(r) }
+func (refreshRejection) Unwrap() error   { return ErrDelegatedOAuthRequired }
+
+// DelegatedOAuthReason exposes only a fixed reason for a consent challenge.
+// Provider descriptions, arbitrary subtypes and storage errors stay private.
+func DelegatedOAuthReason(err error) string {
+	var reason refreshRejection
+	if errors.As(err, &reason) {
+		return string(reason)
 	}
-	if json.Unmarshal(body, &errDoc) != nil {
+	return "delegated OAuth authorization required"
+}
+
+// A malformed or ambiguous error is insufficient evidence to destroy a
+// session. Read the exact OAuth fields, allowing other provider extensions.
+func parseRefreshRejection(body []byte) refreshRejection {
+	if !json.Valid(body) {
 		return ""
 	}
-	if boundedPrintable(errDoc.Error, 64) && !strings.ContainsAny(errDoc.Error, " \t\r\n") {
-		return errDoc.Error
+	d := json.NewDecoder(bytes.NewReader(body))
+	if first, _ := d.Token(); first != json.Delim('{') {
+		return ""
 	}
-	return ""
+	var code, subtype string
+	seen := map[string]bool{}
+	for d.More() {
+		name, err := d.Token()
+		key, ok := name.(string)
+		if err != nil || !ok || seen[key] {
+			return ""
+		}
+		seen[key] = true
+		switch key {
+		case "error":
+			err = d.Decode(&code)
+		case "error_subtype":
+			err = d.Decode(&subtype)
+		default:
+			if strings.EqualFold(key, "error") || strings.EqualFold(key, "error_subtype") {
+				return ""
+			}
+			err = d.Decode(new(json.RawMessage))
+		}
+		if err != nil {
+			return ""
+		}
+	}
+	if code != OAuthReasonInvalidGrant {
+		return ""
+	}
+	if subtype == OAuthReasonSessionPolicy {
+		return OAuthReasonSessionPolicy
+	}
+	return OAuthReasonInvalidGrant
 }

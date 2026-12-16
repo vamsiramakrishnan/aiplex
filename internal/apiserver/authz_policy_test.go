@@ -23,6 +23,7 @@ import (
 //	       auth     any verified identity (handler scopes data or checks grants)
 //	       op       admin or deployer
 //	       admin    admin only
+//	       adjust   admin, named budget adjuster, or deployer for reads
 //	scope: t        partitioned by the caller's tenant (another tenant's
 //	                identity may call it and sees only its own tenant)
 //	       g        deployment-wide state: refused to identities bound to
@@ -226,20 +227,19 @@ var intendedRoutePolicy = map[string]string{
 	"GET /api/v1/access-points/{id}/routing":      "op/t",
 	"POST /api/v1/access-points/{id}/cache/purge": "admin/t",
 
-	// Budgets: operators read, admins write and preview, a verified member
-	// reads the status of its own budget (handler-scoped).
+	// Adjusters only read named definitions and manage their adjustments.
 	"GET /api/v1/budgets":                                                                  "op/t",
-	"GET /api/v1/budgets/{id}":                                                             "op/t",
+	"GET /api/v1/budgets/{id}":                                                             "adjust/t+grant",
 	"PUT /api/v1/budgets/{id}":                                                             "admin/t",
 	"DELETE /api/v1/budgets/{id}":                                                          "admin/t",
 	"POST /api/v1/budgets/preview":                                                         "admin/t",
 	"GET /api/v1/budgets/{id}/status":                                                      "auth/t",
-	"GET /api/v1/budgets/{id}/adjustments":                                                 "op/t",
-	"PUT /api/v1/budgets/{id}/adjustments":                                                 "admin/t",
-	"POST /api/v1/budgets/{id}/adjustments:bulk":                                           "admin/t",
-	"DELETE /api/v1/budgets/{id}/adjustments/{adj_id}":                                     "admin/t",
-	"DELETE /api/v1/budgets/{id}/adjustments/{adj_prefix}/{adj_digest}":                    "admin/t",
-	"POST /api/v1/budgets/{id}/top-ups":                                                    "admin/t",
+	"GET /api/v1/budgets/{id}/adjustments":                                                 "adjust/t+grant",
+	"PUT /api/v1/budgets/{id}/adjustments":                                                 "adjust/t+grant",
+	"POST /api/v1/budgets/{id}/adjustments:bulk":                                           "adjust/t+grant",
+	"DELETE /api/v1/budgets/{id}/adjustments/{adj_id}":                                     "adjust/t+grant",
+	"DELETE /api/v1/budgets/{id}/adjustments/{adj_prefix}/{adj_digest}":                    "adjust/t+grant",
+	"POST /api/v1/budgets/{id}/top-ups":                                                    "adjust/t+grant",
 	"GET /api/v1/budgets/override-groups/{group}/adjustments":                              "op/t",
 	"PUT /api/v1/budgets/override-groups/{group}/adjustments":                              "admin/t",
 	"POST /api/v1/budgets/override-groups/{group}/adjustments:bulk":                        "admin/t",
@@ -566,7 +566,7 @@ func parsePolicy(t *testing.T, policy string) routeExpectation {
 		t.Fatalf("malformed policy %q", policy)
 	}
 	switch class {
-	case "public", "internal", "auth", "op", "admin":
+	case "public", "internal", "auth", "op", "admin", "adjust":
 	default:
 		t.Fatalf("unknown policy class %q", class)
 	}
@@ -575,7 +575,7 @@ func parsePolicy(t *testing.T, policy string) routeExpectation {
 
 // allowedFor reports whether the caller passes the route's authorization
 // layer under the intended policy.
-func (e routeExpectation) allowedFor(c authzCaller) bool {
+func (e routeExpectation) allowedFor(c authzCaller, method string) bool {
 	switch e.class {
 	case "public":
 		return true
@@ -595,6 +595,9 @@ func (e routeExpectation) allowedFor(c authzCaller) bool {
 		return c == callerAdmin || c == callerDeployer || c == callerForeign
 	case "admin":
 		return c == callerAdmin || c == callerForeign
+	case "adjust":
+		return c == callerAdmin || c == callerForeign || c == callerAdjuster ||
+			(c == callerDeployer && (method == http.MethodGet || method == http.MethodHead))
 	}
 	return false
 }
@@ -710,7 +713,7 @@ func TestRouteAuthorizationMatrix(t *testing.T) {
 				s.handler.ServeHTTP(rec, req)
 				cancel()
 				code := authzErrorCode(rec.Body.Bytes())
-				allowed := want.allowedFor(caller)
+				allowed := want.allowedFor(caller, route.Method)
 				switch {
 				case want.class == "internal":
 					if rec.Code != http.StatusUnauthorized && rec.Code != http.StatusServiceUnavailable {

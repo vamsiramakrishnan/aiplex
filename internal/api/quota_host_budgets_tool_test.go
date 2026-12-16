@@ -305,8 +305,11 @@ func TestToolCallOverAnOptedInBudgetIsRefusedBeforeDispatch(t *testing.T) {
 	}
 	w := f.tool(t, "alice", "second")
 	raw := toolRefusal(w)
-	if w.Code != 429 || !strings.Contains(raw, `budget "Tool spend spend" (spend) is exhausted; remaining 0.001000 USD`) || w.Header().Get("Retry-After") == "" {
+	if w.Code != 429 || !strings.Contains(raw, `budget "Tool spend spend" (spend) has 0.001000 USD remaining, below this call's maximum reservation of 0.002000 USD`) || w.Header().Get("Retry-After") == "" {
 		t.Fatalf("exhausted budget: %d %s", w.Code, raw)
+	}
+	if w.Header().Get("X-Aiplex-Reservation") != "0.002000 USD" || w.Header().Get("X-Aiplex-Remaining") != "0.001000 USD" {
+		t.Fatalf("missing exact reservation or remaining amounts: %v", w.Header())
 	}
 	if f.calls.Load() != 1 {
 		t.Fatalf("the refused call reached the tool server: %d calls", f.calls.Load())

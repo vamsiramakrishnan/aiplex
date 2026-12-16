@@ -966,6 +966,7 @@ func cloneDemand(d Demand) Demand {
 	}
 	d.ParentAttemptIDs = slices.Clone(d.ParentAttemptIDs)
 	d.Bounds = maps.Clone(d.Bounds)
+	d.TokenBoundGroups = maps.Clone(d.TokenBoundGroups)
 	if d.Budgets != nil {
 		budgets := make([]BudgetDraw, len(d.Budgets))
 		for i, b := range d.Budgets {

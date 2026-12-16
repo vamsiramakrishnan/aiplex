@@ -206,6 +206,77 @@ has not been validated live.
 The enforcement is in IAM. If you change `api_secret_prefix`, the code still
 names its secrets `aiplex-...`, so reads and writes fail.
 
+### Delegated OAuth session storage
+
+The API stores one secret named `aiplex-oauth-session-<sha256>` per tenant,
+principal and profile. To select a single storage location and a
+[customer-managed encryption key (CMEK)](https://docs.cloud.google.com/secret-manager/docs/cmek),
+set these API environment variables on every replica. In Helm, use `api.env`.
+
+```yaml
+api:
+  env:
+    AIPLEX_OAUTH_SESSION_LOCATION: asia-south1
+    AIPLEX_OAUTH_SESSION_KMS_KEY: projects/key-project/locations/asia-south1/keyRings/apps/cryptoKeys/sessions
+```
+
+| Location | KMS CryptoKey | New delegated session secrets |
+| --- | --- | --- |
+| Unset | Unset | Automatic replication with Google-managed encryption |
+| Unset | Global | Automatic replication with CMEK |
+| Region | Unset | One user-managed replica in the region with Google-managed encryption |
+| Region | Same region | One user-managed replica in the region with CMEK |
+
+These settings control storage on Secret Manager's global API. The API
+endpoint and tool, client-registration and model secrets stay unchanged.
+Grant `roles/cloudkms.cryptoKeyEncrypterDecrypter` on the key to the
+Secret Manager service agent of the **secret project**
+(`service-PROJECT_NUMBER@gcp-sa-secretmanager.iam.gserviceaccount.com`).
+Use the full CryptoKey resource name, without a key version. Check the
+project and key coordinates against the values Secret Manager reports.
+The API checks their exact spelling.
+
+With either setting present, the API requires Secret Manager at startup.
+Before writing, it verifies the parent secret's replication policy. Before
+reading, it checks the version's replica and key metadata, then requests
+that exact version. Missing or incompatible metadata stops that operation.
+A policy change leaves existing versions in place. Before migration,
+quiesce writers, revoke existing sessions, and arrange reauthorization
+after the operator replaces incompatible session secrets. Keep old key
+versions enabled through migration. Verify a new session and a refresh in
+staging before rolling out. Tests use a local gRPC service. Validate IAM,
+key access, replica placement and availability against the target project.
+
+### Version cleanup and offboarding
+
+Each successful authorization, refresh or tombstone append displaces one
+version. For a committed version `N > 1`, AIPlex destroys only `N-1` on
+that secret, using the configured project and the exact
+[version number](https://docs.cloud.google.com/secret-manager/docs/reference/rest/v1/projects.secrets.versions).
+A failed append never starts cleanup. If cleanup fails after commit,
+the new version remains in place and the request returns an error.
+Alert on the log event `oauth_session_cleanup_failed`. A repeated session
+deletion retries cleanup of the tombstone's predecessor. Inspect historical
+versions after upgrading, after a failed cleanup or after a writer crash.
+
+1. Pause writes for the affected sessions across all replicas. Use an
+   operator identity to inspect version **metadata only** for each known
+   `aiplex-oauth-session-<sha256>` secret. The API requires no list permission.
+2. Compare the version history with the last successful write. Preserve the
+   highest committed version, including any tombstone. Allow time for
+   [eventual consistency](https://docs.cloud.google.com/secret-manager/docs/reference/consistency)
+   on listings and `latest`. Stop if the history is ambiguous.
+3. After operator review, retire only confirmed superseded versions using
+   their explicit numeric IDs. Verify the states before restoring traffic.
+4. For offboarding, stop new sign-ins and dispatch, revoke the upstream
+   grant and remove access in the identity provider. An authorized operator
+   can then retire the entire session secret in line with retention policy.
+   Secret cleanup alone cannot invalidate an upstream grant.
+
+Secret Manager has no cross-replica compare-and-swap for session appends.
+Serializing refreshes in one process does not serialize competing writers
+across replicas. Check revocation and concurrent refresh during deployment.
+
 ### Known limits
 
 - **Egress is not restricted.** The "Google APIs" egress rule allows that

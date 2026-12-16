@@ -166,28 +166,38 @@ func emitBudgetThresholdAlert(sink alerts.EventSink, tenant, budgetID string, pe
 	})
 }
 
-func emitBudgetExhaustedAlert(sink alerts.EventSink, tenant, budgetID, currency, limit string) {
+func emitBudgetExhaustedAlert(sink alerts.EventSink, tenant string, dec quotaplex.Decision, bd budgetDraws) {
 	if sink == nil {
 		return
 	}
 	t := sanitizeAlertField(tenant, 512, false, "")
-	bID := sanitizeAlertField(budgetID, 256, false, "")
+	bID := sanitizeAlertField(dec.BudgetID, 256, false, "")
 	if t == "" || bID == "" {
 		return
 	}
-	cur := sanitizeAlertField(currency, 32, false, "units")
-	lim := sanitizeAlertField(limit, 64, false, "0")
-	enqueueValidatedAlert(sink, alerts.Event{
+	ev := alerts.Event{
 		Type:     alerts.EventBudgetExhausted,
 		TenantID: t,
 		Severity: "critical",
-		Title:    "Budget exhausted",
-		Summary:  sanitizeAlertField(fmt.Sprintf("Budget %s exhausted (%s %s limit)", bID, lim, cur), 1024, true, "Budget exhausted"),
 		BudgetID: bID,
-		Percent:  100,
-		Limit:    lim,
-		Currency: cur,
-	})
+		Title:    "Budget refused a reservation",
+		Summary:  fmt.Sprintf("Budget %s could not cover the requested reservation", bID),
+	}
+	if d, ok := bd.deniedDraw(dec); ok {
+		ev.Currency = d.Unit
+		if d.Unit == quotaplex.DrawCost {
+			ev.Currency = d.Currency
+		}
+		ev.Limit = budgets.FormatAmount(d.Limit, d.Scale)
+		if dec.Shortfall.Available > 0 {
+			ev.Summary = fmt.Sprintf("Budget %s has %s remaining and needs %s for this reservation", bID, drawAmountText(d, dec.Shortfall.Available), drawAmountText(d, dec.Shortfall.Reservation))
+		} else {
+			ev.Title = "Budget exhausted"
+			ev.Summary = fmt.Sprintf("Budget %s exhausted (%s %s limit)", bID, ev.Limit, ev.Currency)
+			ev.Percent = 100
+		}
+	}
+	enqueueValidatedAlert(sink, ev)
 }
 
 func emitTrustQuarantinedAlert(sink alerts.EventSink, tenant, plane, resourceID, digest, reason string) {

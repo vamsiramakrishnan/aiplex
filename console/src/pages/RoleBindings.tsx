@@ -127,6 +127,8 @@ function BindingForm({ pinsRequired, form, roles, rolesError, onClose, onSaved, 
   const editing = form.mode === 'edit' ? form.binding : null
   const [group, setGroup] = useState(editing?.group ?? '')
   const [role, setRole] = useState<IAMRole>(editing?.role ?? 'viewer')
+  const adjuster = role === 'budget_adjuster'
+  const needsPins = adjuster || pinsRequired
   const [provider, setProvider] = useState(editing?.provider ?? '')
   const [poolId, setPoolId] = useState(editing?.pool_id ?? '')
   const [description, setDescription] = useState(editing?.description ?? '')
@@ -141,20 +143,26 @@ function BindingForm({ pinsRequired, form, roles, rolesError, onClose, onSaved, 
     mutationFn: () => {
       const input = { group: group.trim(), role, provider: provider.trim(), pool_id: poolId.trim(), description: description.trim() }
       if (editing) return updateRoleBinding(editing.id, editing.revision as number, { ...input, scopes: scopes as string[] })
-      return createRoleBinding({ ...input, ...(explicit ? { scopes: scopes ?? [] } : {}) })
+      return createRoleBinding({ ...input, ...(explicit || adjuster ? { scopes: scopes ?? [] } : {}) })
     },
     onSuccess: onSaved,
     onError: (e) => { setConflict(isRevisionConflict(e) || isRevisionRequired(e) || (editing !== null && errorStatus(e) === 404)) },
   })
-  const scopesStated = editing ? scopes !== null : true
-  const pinsMissing = pinsRequired === true && (provider.trim() === '' || poolId.trim() === '')
+  const scopesStated = adjuster
+    ? !!scopes?.length && scopes.every((scope) => /^aiplex:budget:adjust:[a-z0-9][a-z0-9._-]{0,62}:[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(scope))
+    : !editing || scopes !== null
+  const pinsMissing = needsPins === true && (provider.trim() === '' || poolId.trim() === '')
   const valid = group.trim() !== '' && scopesStated && !pinsMissing
   const locked = save.isPending || conflict
   const dirtyScopes = editing && Array.isArray(editing.scopes) && scopes !== null && (scopes.length !== editing.scopes.length || scopes.some((s) => !editing.scopes!.includes(s)))
   // A new role starts from that role's defaults, shown before saving. Without a loaded defaults list nothing is guessed: the admin must state scopes.
   const changeRole = (next: IAMRole) => {
     setRole(next); save.reset(); setConflict(false)
-    if (!editing || next === role) return
+    if (next === role) return
+    if (!editing) {
+      if (adjuster || next === 'budget_adjuster') { setExplicit(false); setScopes(null) }
+      return
+    }
     const defaults = defaultsFor(next)
     setScopes(defaults ? [...defaults] : null)
     setReset(next)
@@ -162,7 +170,10 @@ function BindingForm({ pinsRequired, form, roles, rolesError, onClose, onSaved, 
   const submit = () => { setConflict(false); save.mutate() }
   const stateScopes = (values: string[]) => { setScopes(values); save.reset(); setConflict(false) }
   const title = editing ? 'Edit role binding' : 'Add role binding'
-  const invalidReason = !valid && !locked ? (group.trim() === '' ? 'Enter a group first.' : !scopesStated ? 'State the scopes first.' : 'Enter both the provider and the pool ID first.') : undefined
+  const invalidReason = valid || locked ? undefined
+    : !group.trim() ? 'Enter a group first.'
+    : !scopesStated ? (adjuster ? 'Add an exact aiplex:budget:adjust:<tenant>:<budget> scope for each budget.' : 'State the scopes first.')
+    : 'Enter both the provider and the pool ID first.'
   return <Panel className="space-y-4">
     <div role="group" aria-label={title} className="space-y-4">
     <Section as="div" level={3} title={title} />
@@ -175,23 +186,25 @@ function BindingForm({ pinsRequired, form, roles, rolesError, onClose, onSaved, 
     </div>
     {pinsRequired === true && <Notice tone="warning">Identity federation is on or several identity sources are configured. A binding without both a provider and a pool ID matches nobody.</Notice>}
     <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-      <Field label={pinsRequired === false ? 'Provider (issuer), optional' : 'Provider (issuer)'}>{(c) => <input {...c} className={inputClass} value={provider} disabled={locked} onChange={(e) => setProvider(e.target.value)} placeholder={pinPlaceholder(pinsRequired, 'issuer')} />}</Field>
-      <Field label={pinsRequired === false ? 'Pool ID, optional' : 'Pool ID'}>{(c) => <input {...c} className={inputClass} value={poolId} disabled={locked} onChange={(e) => setPoolId(e.target.value)} placeholder={pinPlaceholder(pinsRequired, 'pool')} />}</Field>
+      <Field label={needsPins === false ? 'Provider (issuer), optional' : 'Provider (issuer)'}>{(c) => <input {...c} className={inputClass} value={provider} disabled={locked} onChange={(e) => setProvider(e.target.value)} placeholder={pinPlaceholder(needsPins, 'issuer')} />}</Field>
+      <Field label={needsPins === false ? 'Pool ID, optional' : 'Pool ID'}>{(c) => <input {...c} className={inputClass} value={poolId} disabled={locked} onChange={(e) => setPoolId(e.target.value)} placeholder={pinPlaceholder(needsPins, 'pool')} />}</Field>
     </div>
     <Field label="Description, optional">{(c) => <input {...c} className={inputClass} value={description} disabled={locked} onChange={(e) => setDescription(e.target.value)} />}</Field>
     <fieldset className="space-y-2" disabled={locked}>
       <legend className="text-sm font-medium text-fg">Scopes</legend>
-      {!editing && <>
+      {!editing && !adjuster && <>
         <label className="flex items-center gap-2 text-sm"><input type="radio" className={radioClass} name="rb-scope-mode" checked={!explicit} onChange={() => { setExplicit(false); setScopes(null) }} /> Use the role's default scopes</label>
         <label className="flex items-center gap-2 text-sm"><input type="radio" className={radioClass} name="rb-scope-mode" checked={explicit} onChange={() => { setExplicit(true); setScopes([...(defaultsFor(role) ?? [])]) }} /> Choose the scopes (an empty choice grants none)</label>
         {!explicit && <p className="text-xs text-muted">{defaultsFor(role) ? `Defaults for ${role}: ${defaultsFor(role)!.length ? defaultsFor(role)!.join(', ') : 'none'}.` : `The server applies the defaults for ${role}${rolesError ? ` (could not list them: ${rolesError})` : ''}.`}</p>}
       </>}
       {editing && scopes === null && <Notice tone="denied" role="alert">The stored scopes are unknown. State the scopes below before saving; nothing is kept implicitly.</Notice>}
-      {editing && scopes === null && <Button onClick={() => stateScopes([])}>Grant no scopes</Button>}
+      {editing && !adjuster && scopes === null && <Button onClick={() => stateScopes([])}>Grant no scopes</Button>}
       {editing && scopes !== null && !dirtyScopes && <p className="text-xs text-muted">Scopes are unchanged: the {scopes.length} stored scope{scopes.length === 1 ? '' : 's'} are sent as shown.</p>}
-      {(editing || explicit) && <>
-        {scopes !== null && scopes.length === 0 && <p role="status" className="text-sm">This binding will grant no scopes.</p>}
-        <ScopeSelector available={[...new Set([...(roles?.flatMap((r) => r.default_scopes) ?? []), ...(scopes ?? [])])]} selected={scopes ?? []} disabled={locked} onChange={stateScopes} />
+      {(editing || explicit || adjuster) && <>
+        {!adjuster && scopes !== null && scopes.length === 0 && <p role="status" className="text-sm">This binding will grant no scopes.</p>}
+        <ScopeSelector
+          customHint={adjuster ? 'Use one exact scope per budget, for example aiplex:budget:adjust:acme:baic-portal.' : undefined}
+          available={adjuster ? [] : [...new Set([...(roles?.flatMap((r) => r.default_scopes) ?? []), ...(scopes ?? [])])]} selected={scopes ?? []} disabled={locked} onChange={stateScopes} />
       </>}
     </fieldset>
     {conflict && (editing && save.error && errorStatus(save.error) === 404 ? (

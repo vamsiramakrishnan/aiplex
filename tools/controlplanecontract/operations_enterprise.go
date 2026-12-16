@@ -6,16 +6,17 @@ func init() {
 
 var enterpriseOperations = []operation{
 	{
-		ID:          "bulkBudgetAdjustments",
-		Method:      "post",
-		Path:        "/api/v1/budgets/{id}/adjustments:bulk",
-		Access:      "admin",
-		Request:     "BulkAdjustmentRequest",
-		Response:    "BulkAdjustmentResponse",
-		Go:          "BulkBudgetAdjustments",
-		Python:      "bulk_budget_adjustments",
-		TypeScript:  "bulkBudgetAdjustments",
-		Description: "Validate or apply up to 20,000 idempotent per-principal budget adjustments for a budget.",
+		ID:                  "bulkBudgetAdjustments",
+		Method:              "post",
+		Path:                "/api/v1/budgets/{id}/adjustments:bulk",
+		Access:              "admin",
+		AllowBudgetAdjuster: true,
+		Request:             "BulkAdjustmentRequest",
+		Response:            "BulkAdjustmentResponse",
+		Go:                  "BulkBudgetAdjustments",
+		Python:              "bulk_budget_adjustments",
+		TypeScript:          "bulkBudgetAdjustments",
+		Description:         "Validate or apply up to 20,000 idempotent per-principal budget adjustments for a budget.",
 	},
 	{
 		ID:          "getMyBudgets",

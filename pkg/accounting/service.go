@@ -46,7 +46,10 @@ type UsagePolicy struct {
 	UnpricedOnRejection                                bool
 	ValidateTerminal                                   func(map[string]int64) error
 	ExceedsNativeBounds                                func(map[string]int64) bool
-	NormalizeTerminal                                  func(map[string]int64) map[string]int64
+	// WithinFallback checks an independent full provider limit. Without
+	// this proof an overrun always disables the binding generation.
+	WithinFallback    func(map[string]int64) bool
+	NormalizeTerminal func(map[string]int64) map[string]int64
 }
 
 type Config struct {
@@ -115,6 +118,7 @@ func cloneDemand(d quotaplex.Demand) quotaplex.Demand {
 		d.Actor = &actor
 	}
 	d.Bounds = maps.Clone(d.Bounds)
+	d.TokenBoundGroups = maps.Clone(d.TokenBoundGroups)
 	d.ParentAttemptIDs = slices.Clone(d.ParentAttemptIDs)
 	d.Budgets = slices.Clone(d.Budgets)
 	for i := range d.Budgets {

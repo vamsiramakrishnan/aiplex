@@ -4,6 +4,14 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 
 ## [Unreleased]
 
+### Business AI Code gateway and quota administration
+
+- Keep delegated sessions through client configuration errors and transient refresh failures. Explain when Google session policy requires a new sign-in. Retire superseded Secret Manager versions and support regional replication and customer-managed keys for delegated sessions.
+- Give portal connectors named budget grants with `budget_adjuster`. A retry of an identical keyed top-up returns the existing grant. Inline adjustment edits preserve other entries and use revision checks.
+- Report the balance, required hold and reset from the same admission decision. Use model selectors when labeling partner budgets on shared Business AI Code surfaces.
+- Optionally reserve disjoint token groups at their highest verified rate. Warn before limit evidence expires and isolate expiry to its binding. Allow continued service under independently attested full limits after an overrun. Keep hard quarantine for model drift and any overrun outside those limits.
+- Before enabling new policy fields or the adjuster role, upgrade all replicas and policy writers. Drain active reservations that depend on new fields before rolling back. Review existing session versions separately. New writes retire the direct predecessor only.
+
 ## [1.5.0] - 2026-12-16
 
 ### Verify the application before reserving spend

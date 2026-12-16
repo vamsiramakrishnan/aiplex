@@ -67,19 +67,29 @@ func firestoreConfiguration(cfg *config.Config) (string, string) {
 // not a client request limit or tokenizer estimate. Production deployment must
 // verify its source and the exact model/version/account/region before activation.
 type providerLimitEvidence struct {
-	ID                    string    `json:"id"`
-	TenantID              string    `json:"tenant_id"`
-	BindingID             string    `json:"binding_id"`
-	Provider              string    `json:"provider"`
-	Model                 string    `json:"model"`
-	ModelVersion          string    `json:"model_version"`
-	BillingAccount        string    `json:"billing_account"`
-	Region                string    `json:"region"`
-	InputCeiling          int64     `json:"input_ceiling"`
-	CombinedOutputCeiling int64     `json:"combined_output_ceiling"`
-	SourceRef             string    `json:"source_ref"`
-	IssuedAt              time.Time `json:"issued_at"`
-	ExpiresAt             time.Time `json:"expires_at"`
+	CombinedTokenBounds   bool                     `json:"combined_token_bounds,omitempty"`
+	OverrunFallback       *providerOverrunFallback `json:"overrun_fallback,omitempty"`
+	ID                    string                   `json:"id"`
+	TenantID              string                   `json:"tenant_id"`
+	BindingID             string                   `json:"binding_id"`
+	Provider              string                   `json:"provider"`
+	Model                 string                   `json:"model"`
+	ModelVersion          string                   `json:"model_version"`
+	BillingAccount        string                   `json:"billing_account"`
+	Region                string                   `json:"region"`
+	InputCeiling          int64                    `json:"input_ceiling"`
+	CombinedOutputCeiling int64                    `json:"combined_output_ceiling"`
+	SourceRef             string                   `json:"source_ref"`
+	IssuedAt              time.Time                `json:"issued_at"`
+	ExpiresAt             time.Time                `json:"expires_at"`
+}
+
+// The same target and validity interval apply to both attestations.
+// These full provider limits must hold even when the request cap does not.
+type providerOverrunFallback struct {
+	InputCeiling          int64  `json:"input_ceiling"`
+	CombinedOutputCeiling int64  `json:"combined_output_ceiling"`
+	SourceRef             string `json:"source_ref"`
 }
 
 type declaredProviderLimits struct {
@@ -131,8 +141,18 @@ func newDeclaredProviderLimits(entries []providerLimitEvidence, now time.Time) (
 				return nil, fmt.Errorf("provider limits require bounded exact provenance coordinates")
 			}
 		}
-		if e.InputCeiling <= 0 || e.CombinedOutputCeiling < 0 || e.IssuedAt.IsZero() || e.IssuedAt.After(now) || !e.ExpiresAt.After(now) || !e.ExpiresAt.After(e.IssuedAt) {
-			return nil, fmt.Errorf("provider limit evidence is incomplete or expired")
+		if e.InputCeiling <= 0 || e.CombinedOutputCeiling < 0 || e.IssuedAt.IsZero() || e.IssuedAt.After(now) || !e.ExpiresAt.After(e.IssuedAt) {
+			return nil, fmt.Errorf("provider limit evidence has invalid ceilings or validity interval")
+		}
+		if (e.CombinedTokenBounds || e.OverrunFallback != nil) && (e.Provider != modelapi.ProviderBusinessAICode || e.CombinedOutputCeiling == 0) {
+			return nil, fmt.Errorf("combined token bounds and overrun fallback require Business AI Code text limits")
+		}
+		if f := e.OverrunFallback; f != nil {
+			if f.InputCeiling < e.InputCeiling || f.CombinedOutputCeiling < e.CombinedOutputCeiling || f.SourceRef == "" || f.SourceRef == e.SourceRef || strings.TrimSpace(f.SourceRef) != f.SourceRef || len(f.SourceRef) > 4096 || strings.ContainsAny(f.SourceRef, "\x00\r\n") {
+				return nil, fmt.Errorf("overrun fallback requires independent provenance and full provider ceilings at least as large as the primary limits")
+			}
+			frozen := *f
+			e.OverrunFallback = &frozen
 		}
 		key := quotaCoordinate(e.TenantID, e.BindingID)
 		if _, ok := a.entries[key]; ok {
@@ -159,7 +179,19 @@ func (a *declaredProviderLimits) Bounds(ctx context.Context, r api.QuotaBoundsRe
 	} else {
 		native = map[string]int64{"uncached_input_tokens": e.InputCeiling, "cached_tokens": e.InputCeiling, "output_tokens": r.RequestedOutput, "thought_tokens": r.RequestedOutput}
 	}
-	return api.QuotaBoundsProof{NativeBounds: native, EvidenceRef: e.ID + ":" + quotaDigest(e), ExpiresAt: e.ExpiresAt, ConfigurationDigest: r.Target.ConfigurationDigest, ModelVersion: e.ModelVersion}, nil
+	proof := api.QuotaBoundsProof{CombinedTokenBounds: e.CombinedTokenBounds, NativeBounds: native, EvidenceRef: e.ID + ":" + quotaDigest(e), ExpiresAt: e.ExpiresAt, ConfigurationDigest: r.Target.ConfigurationDigest, ModelVersion: e.ModelVersion}
+	if f := e.OverrunFallback; f != nil {
+		proof.FallbackInput, proof.FallbackOutput = f.InputCeiling, f.CombinedOutputCeiling
+	}
+	return proof, nil
+}
+
+// Check the static part of the proof during simulation. Admission and
+// dispatch still validate the actual request and resolved billing target.
+func (a *declaredProviderLimits) CoversBinding(b api.QuotaBinding, at time.Time) bool {
+	e, ok := a.entries[quotaCoordinate(b.TenantID, b.ID)]
+	return ok && !at.Before(e.IssuedAt) && at.Before(e.ExpiresAt) && e.Model == b.Model && e.ModelVersion == b.ModelVersion && e.Provider == b.Provider &&
+		(b.BillingAccount == "" || b.BillingAccount == e.BillingAccount) && (b.Region == "" || b.Region == e.Region) && e.CombinedOutputCeiling > 0
 }
 
 type configuredActorMembership struct{ actors map[string]quotaplex.Subject }
@@ -313,8 +345,13 @@ type quotaWorker struct {
 	unknown *quotaplex.UnknownExposure
 	// completedAt is when unknown was published (guarded by unknownMu).
 	completedAt time.Time
+	// Only the recovery loop writes these. Suppress identical warnings, never scans.
+	lastWarning string
+	warnedAt    time.Time
 }
 type quotaRuntime struct {
+	limits         *declaredProviderLimits
+	limitWarnings  map[string]string
 	mu             sync.Mutex
 	host           *api.QuotaHost
 	workers        []quotaWorker
@@ -426,7 +463,7 @@ func configureQuota(ctx context.Context, cfg *config.Config, store registry.Stor
 			return nil, err
 		}
 	}
-	runtime := &quotaRuntime{host: host, interval: interval, administration: spec.Administration, warnAfter: warnAfter}
+	runtime := &quotaRuntime{host: host, limits: limits, interval: interval, administration: spec.Administration, warnAfter: warnAfter}
 	engines := host.Engines()
 	names := make([]string, 0, len(engines))
 	for tenant := range engines {
@@ -528,7 +565,35 @@ func (m *quotaRuntime) run(ctx context.Context, done chan struct{}) {
 		}
 	}
 }
+
+// A wall-clock boundary invalidates one attestation, never its manifest.
+// This runs on the first recovery pass and across expiry on long-lived replicas.
+func (m *quotaRuntime) warnLimitExpiry() {
+	if m.limits == nil {
+		return
+	}
+	now := m.now()
+	for key, e := range m.limits.entries {
+		state := "expires soon"
+		if !now.Before(e.ExpiresAt) {
+			state = "expired"
+		} else if e.ExpiresAt.Sub(now) > 7*24*time.Hour {
+			continue
+		}
+		if m.limitWarnings[key] == state {
+			continue
+		}
+		if m.limitWarnings == nil {
+			m.limitWarnings = make(map[string]string)
+		}
+		m.limitWarnings[key] = state
+		log.Warn().Str("tenant", e.TenantID).Str("binding", e.BindingID).Time("expires_at", e.ExpiresAt.UTC()).
+			Str("action", "Verify and renew provider_limits in a new policy revision.").Msg("provider limit evidence " + state)
+	}
+}
+
 func (m *quotaRuntime) pass(ctx context.Context) {
+	m.warnLimitExpiry()
 	for i := range m.workers {
 		w := &m.workers[i]
 		operations := []func(context.Context, quotaplex.RecoveryPage) (quotaplex.RecoveryReport, error){w.recovery.RunOnce, w.recovery.RecoverAttempts, w.recovery.ReconcileLoans, w.recovery.ReconcileOrganizationAllocations}
@@ -574,8 +639,8 @@ func (m *quotaRuntime) pass(ctx context.Context) {
 // observeUnknown accumulates one attempts page into the tenant's scan. When
 // the scan completes it becomes the tenant's published summary and, if the
 // oldest unknown attempt is older than warnAfter (or its age or some records
-// cannot be read), one warning is logged. A scan with a failed page is not
-// published: its figures could be understated, and the previous ones stay.
+// cannot be read), warn on changes and at least hourly while it persists.
+// Do not publish incomplete scans. They could understate the exposure.
 func (m *quotaRuntime) observeUnknown(w *quotaWorker, report quotaplex.RecoveryReport, err error) {
 	if err != nil || report.Unknown == nil {
 		w.broken = true
@@ -603,6 +668,18 @@ func (m *quotaRuntime) observeUnknown(w *quotaWorker, report quotaplex.RecoveryR
 	w.unknown, w.completedAt = scan, m.now()
 	m.unknownMu.Unlock()
 	age, known := scan.OldestAge()
+	if (scan.Attempts > 0 && (!known || age > m.warnAfter)) || scan.Unreadable > 0 {
+		snapshot := *scan
+		snapshot.AsOf = time.Time{}
+		signature := quotaDigest(snapshot)
+		now := m.now()
+		if signature == w.lastWarning && !now.Before(w.warnedAt) && now.Sub(w.warnedAt) < time.Hour {
+			return
+		}
+		w.lastWarning, w.warnedAt = signature, now
+	} else {
+		w.lastWarning = ""
+	}
 	switch {
 	case scan.Attempts > 0 && (!known || age > m.warnAfter):
 		oldest := "unknown"

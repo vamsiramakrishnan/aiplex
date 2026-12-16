@@ -637,15 +637,24 @@ func classifyBudgetTierCategory(ctx context.Context, store resources.Store, tena
 	for _, prov := range b.Members.Providers {
 		signals = append(signals, classifyProviderTierCategory(prov))
 	}
-	if len(signals) == 0 {
-		for _, m := range b.Members.Models {
-			signals = append(signals, classifyModelTierCategory(m))
-		}
-		for _, pfx := range b.Members.ModelPrefixes {
-			signals = append(signals, classifyModelTierCategory(pfx))
-		}
+	source := reconcileTierSignals(signals)
+	// The same pool endpoint can serve Google and partner models. Explicit
+	// model selectors refine its display category without changing billing.
+	if len(b.Members.Models)+len(b.Members.ModelPrefixes) == 0 || (len(signals) != 0 && source != TierCategory1PPool) {
+		return source
 	}
-	return reconcileTierSignals(signals)
+	signals = signals[:0]
+	for _, m := range b.Members.Models {
+		signals = append(signals, classifyModelTierCategory(m))
+	}
+	for _, pfx := range b.Members.ModelPrefixes {
+		signals = append(signals, classifyModelTierCategory(pfx))
+	}
+	models := reconcileTierSignals(signals)
+	if source == TierCategory1PPool && models == TierCategory1PPAYG {
+		return TierCategory1PPool
+	}
+	return models
 }
 
 func classifySurfaceIDTier(ctx context.Context, store resources.Store, tenant, surfaceID string) string {

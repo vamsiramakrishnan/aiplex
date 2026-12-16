@@ -245,7 +245,7 @@ A configured maximum does not establish that a provider enforces it. Check the
 actual native model contract before activation; tokenizer estimates are not
 substitutes for a conservative exposure bound.
 
-The profiles reserve a conservative input ceiling for each input subset and the
+By default, profiles reserve the input ceiling for each input subset and the
 explicit requested output cap for each applicable output subset. They recheck
 the evidence at dispatch and quarantine contradictory observed exposure. They
 do not estimate exact input tokens from prompt bytes.
@@ -297,6 +297,42 @@ Protocol headers that are forwarded are pinned into the invocation configuration
 along with the provider configuration; changing them cannot reuse an admitted
 idempotency key. A request-count profile makes no token-billing promise and can
 forward supported native fields without acquiring a stricter profile implicitly.
+
+## Combined token bounds for Business AI Code
+
+A gateway binding with `gemini-text` or `gemini-agentic-text` can reserve one
+input ceiling and one output ceiling across its four billable token meters.
+Set `"combined_token_bounds": true` on the matching `provider_limits` entry
+for each generate or stream binding **only after verifying both guarantees**
+for the exact model version, account and region.
+
+- The provider caps uncached plus cached input at `input_ceiling`.
+- The provider caps candidate plus thought tokens at the request's
+  `maxOutputTokens`, which must fit `combined_output_ceiling`.
+
+Keep the flag off if the source only documents a maximum response length
+or if reasoning can exceed the requested cap. Reducing the attested input
+ceiling to a typical prompt size would invalidate the guarantee. Check prices
+for the entire allowed context range and use explicit zero rates for free
+meters. This mode provides no evidence about separate cache-write fees.
+
+For each money meter, AIPlex multiplies each ceiling by the higher of its
+two rates. It adds independent charges, applies any net discount and rounds
+up once per amount. Aggregate token budgets hold each ceiling once.
+Individual meters retain their full limits. Settlement still uses every
+actual counter at its original price.
+
+For example, consider illustrative rates of 3 and 0.15 micro-USD for fresh
+and cached input, and 15 micro-USD each for answers and thoughts.
+
+| Input ceiling | Requested output | Default hold | Combined hold |
+| ---: | ---: | ---: | ---: |
+| 1,048,576 | 65,536 | USD 5.269095 | USD 4.128768 |
+
+A call with 10,047 fresh input tokens, no cache hits, two answer tokens and
+23 thought tokens settles at USD 0.030516 in either mode. Parallel calls
+each reserve a full hold. The example uses offline test prices. Verify the
+provider contract separately before enabling this mode in production.
 
 ## Thinking levels and effort controls under fail-closed bounds
 

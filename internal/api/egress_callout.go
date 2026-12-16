@@ -1453,7 +1453,7 @@ func (h *EgressCalloutHandler) admitEgressQuotaDemand(
 		return egresscallout.QuotaReservation{}, err
 	}
 	if !dec.Allowed {
-		return h.egressQuotaDeniedResult(ctx, tenantQuota, id.TenantID, attemptID, dec, budgetSet, budgetIDs), nil
+		return h.egressQuotaDeniedResult(ctx, id.TenantID, attemptID, dec, budgetSet, budgetIDs), nil
 	}
 
 	// Claim before the proxy can forward a protected request. Recovery may
@@ -1549,14 +1549,13 @@ func buildEgressQuotaDemand(
 
 func (h *EgressCalloutHandler) egressQuotaDeniedResult(
 	ctx context.Context,
-	tenantQuota quotaTenant,
 	tenantID string,
 	attemptID string,
 	dec quotaplex.Decision,
 	budgetSet budgetDraws,
 	budgetIDs []string,
 ) egresscallout.QuotaReservation {
-	statusErr := h.Connected.Quota.budgetAdmissionError(ctx, tenantQuota, tenantID, &quotaplex.AdmissionDenied{Decision: dec}, budgetSet)
+	statusErr := h.Connected.Quota.budgetAdmissionError(ctx, tenantID, &quotaplex.AdmissionDenied{Decision: dec}, budgetSet)
 	var se *execution.StatusError
 	code := "QUOTA_EXCEEDED"
 	msg := "egress request denied by quota control"

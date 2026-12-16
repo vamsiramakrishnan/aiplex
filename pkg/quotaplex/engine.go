@@ -403,6 +403,13 @@ func (e *Engine) Admit(ctx context.Context, demand Demand) (Decision, error) {
 	return result, nil
 }
 
+type admissionDenial struct {
+	reason     string
+	budgetID   string
+	retryAfter time.Duration
+	shortfall  BudgetShortfall
+}
+
 func (e *Engine) admitTx(tx Tx, demand Demand, fingerprint string, resolveNow time.Time, prePlan Plan, preErr error, hasPrePlan bool, result *Decision) error {
 	var existing attemptRecord
 	if err := tx.Get(attemptKind, demand.AttemptID, &existing); err == nil {
@@ -415,18 +422,19 @@ func (e *Engine) admitTx(tx Tx, demand Demand, fingerprint string, resolveNow ti
 		return err
 	}
 	decision := Decision{TenantID: demand.Context.TenantID, AttemptID: demand.AttemptID, Policy: e.policy.Reference(), State: "denied"}
-	persistDenial := func(reason, budget string, retry time.Duration) error {
-		decision.Reason, decision.RetryAfter, decision.BudgetID = reason, retry, budget
+	persistDenial := func(d admissionDenial) error {
+		decision.Reason, decision.RetryAfter = d.reason, d.retryAfter
+		decision.BudgetID, decision.Shortfall = d.budgetID, d.shortfall
 		*result = decision
 		return tx.Create(attemptKind, demand.AttemptID, attemptRecord{Fingerprint: fingerprint, Demand: demand, Decision: decision})
 	}
 	var head PolicyRef
 	if err := tx.Get(policyHeadKind, "active", &head); errors.Is(err, ErrNotFound) {
-		return persistDenial(ReasonPolicyInactive, "", 0)
+		return persistDenial(admissionDenial{reason: ReasonPolicyInactive})
 	} else if err != nil {
 		return err
 	} else if head != e.policy.Reference() {
-		return persistDenial(ReasonPolicyInactive, "", 0)
+		return persistDenial(admissionDenial{reason: ReasonPolicyInactive})
 	}
 	now := e.clock().UTC()
 	if !validAccountingTime(now) {
@@ -436,7 +444,7 @@ func (e *Engine) admitTx(tx Tx, demand Demand, fingerprint string, resolveNow ti
 	if err != nil {
 		var denied *ResolveError
 		if errors.As(err, &denied) {
-			return persistDenial(denied.Code, denied.BudgetID, 0)
+			return persistDenial(admissionDenial{reason: denied.Code, budgetID: denied.BudgetID})
 		}
 		return err
 	}
@@ -466,7 +474,7 @@ func (e *Engine) admitResolveInTx(tx Tx, demand Demand, resolveNow, now time.Tim
 	return admittedDemand, plan, err
 }
 
-func (e *Engine) admitControls(tx Tx, demand Demand, fingerprint string, plan Plan, decision Decision, now time.Time, result *Decision, persistDenial func(string, string, time.Duration) error) error {
+func (e *Engine) admitControls(tx Tx, demand Demand, fingerprint string, plan Plan, decision Decision, now time.Time, result *Decision, persistDenial func(admissionDenial) error) error {
 	if err := admitPrefetch(tx, demand, plan); err != nil {
 		return err
 	}
@@ -478,26 +486,26 @@ func (e *Engine) admitControls(tx Tx, demand Demand, fingerprint string, plan Pl
 			return err
 		}
 	}
-	budgets, changes, deniedReason, deniedBudget, deniedRetry, err := admitBudgets(tx, plan, now)
+	budgets, changes, denied, err := admitBudgets(tx, plan, now)
 	if err != nil {
 		return err
 	}
-	if deniedReason != "" {
-		return persistDenial(deniedReason, deniedBudget, deniedRetry)
+	if denied.reason != "" {
+		return persistDenial(denied)
 	}
 	rates, rateRetry, rateAllowed, err := admitRates(tx, plan, now)
 	if err != nil {
 		return err
 	}
 	if !rateAllowed {
-		return persistDenial(ReasonRateExhausted, "", rateRetry)
+		return persistDenial(admissionDenial{reason: ReasonRateExhausted, retryAfter: rateRetry})
 	}
 	concurrency, permitOwners, concAllowed, err := admitConcurrency(tx, demand, &plan, parentHeld)
 	if err != nil {
 		return err
 	}
 	if !concAllowed {
-		return persistDenial(ReasonConcurrencyExhausted, "", 0)
+		return persistDenial(admissionDenial{reason: ReasonConcurrencyExhausted})
 	}
 	return e.commitAdmitMutations(tx, demand, fingerprint, plan, decision, now, budgets, rates, concurrency, permitOwners, changes, result)
 }
@@ -520,35 +528,33 @@ func admitPrefetch(tx Tx, demand Demand, plan Plan) error {
 	return tx.Prefetch(keys)
 }
 
-func admitBudgets(tx Tx, plan Plan, now time.Time) (map[string]budgetRecord, []budgetMutation, string, string, time.Duration, error) {
+func admitBudgets(tx Tx, plan Plan, now time.Time) (map[string]budgetRecord, []budgetMutation, admissionDenial, error) {
 	budgets := make(map[string]budgetRecord, len(plan.Budgets))
 	changes := make([]budgetMutation, 0, len(plan.Budgets))
-	exhausted := false
-	worstBudgetID := ""
-	var worstRetry time.Duration
+	var worst admissionDenial
 	for _, limit := range plan.Budgets {
 		state, err := loadBudget(tx, limit)
 		if err != nil {
-			return nil, nil, "", "", 0, err
+			return nil, nil, admissionDenial{}, err
 		}
 		if limit.isRolling() {
 			if err := pruneRolling(&state, limit, now); err != nil {
-				return nil, nil, "", "", 0, err
+				return nil, nil, admissionDenial{}, err
 			}
 		}
 		if state.Credited > 0 {
 			if err := checkBudgetLoanExpiry(tx, limit, now); err != nil {
 				var denied *ResolveError
 				if errors.As(err, &denied) {
-					return nil, nil, denied.Code, "", 0, nil
+					return nil, nil, admissionDenial{reason: denied.Code}, nil
 				}
-				return nil, nil, "", "", 0, err
+				return nil, nil, admissionDenial{}, err
 			}
 		}
 		if limit.UnknownCost {
 			state.UnknownCost, err = checkedAdd(state.UnknownCost, 1)
 			if err != nil {
-				return nil, nil, "", "", 0, err
+				return nil, nil, admissionDenial{}, err
 			}
 			state.Limit = limit.Limit
 			state.LimitPolicy = plan.Policy
@@ -557,33 +563,36 @@ func admitBudgets(tx Tx, plan Plan, now time.Time) (map[string]budgetRecord, []b
 		}
 		available, err := budgetAvailable(state, limit.Limit)
 		if err != nil {
-			return nil, nil, "", "", 0, err
+			return nil, nil, admissionDenial{}, err
 		}
 		if available < limit.Demand {
 			retry := positiveDuration(limit.Window.End.Sub(now))
 			if limit.isRolling() {
 				retry = rollingRetryAfter(state, limit, available, now)
 			}
-			if !exhausted || retry > worstRetry {
-				exhausted = true
-				worstBudgetID = limit.BudgetID
-				worstRetry = retry
+			if worst.reason == "" || retry > worst.retryAfter {
+				// Keep the amounts and reset from the same transaction and
+				// window. A later balance read can observe a settlement or reset.
+				worst = admissionDenial{reason: ReasonBudgetExhausted, budgetID: limit.BudgetID, retryAfter: retry}
+				if limit.BudgetID != "" {
+					worst.shortfall = BudgetShortfall{WindowID: limit.WindowID, Available: available, Reservation: limit.Demand}
+				}
 			}
 			continue
 		}
 		state.Held, err = checkedAdd(state.Held, limit.Demand)
 		if err != nil {
-			return nil, nil, "", "", 0, err
+			return nil, nil, admissionDenial{}, err
 		}
 		state.Limit = limit.Limit
 		state.LimitPolicy = plan.Policy
 		budgets[limit.Key] = state
 		changes = append(changes, budgetMutation{Key: limit.Key, MeterID: limit.MeterID, Held: limit.Demand})
 	}
-	if exhausted {
-		return nil, nil, ReasonBudgetExhausted, worstBudgetID, worstRetry, nil
+	if worst.reason != "" {
+		return nil, nil, worst, nil
 	}
-	return budgets, changes, "", "", 0, nil
+	return budgets, changes, admissionDenial{}, nil
 }
 
 func admitRates(tx Tx, plan Plan, now time.Time) (map[string]rateRecord, time.Duration, bool, error) {

@@ -409,9 +409,12 @@ func (b Budget) ValidateMemberSelection() error {
 	return nil
 }
 
+// ValidID reports whether id is a canonical budget identifier.
+func ValidID(id string) bool { return idPattern.MatchString(id) }
+
 // Validate checks one specification on its own.
 func (b Budget) Validate() error {
-	if !idPattern.MatchString(b.ID) {
+	if !ValidID(b.ID) {
 		return fieldErr("id", "id must match [A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 	}
 	if b.DisplayName != "" && !text(b.DisplayName, 128) {

@@ -223,6 +223,10 @@ type Demand struct {
 	Target              Target                   `json:"target"`
 	FundingAccountID    string                   `json:"funding_account_id,omitempty"`
 	Bounds              Vector                   `json:"bounds"` // trusted maximum raw exposure, excluding computed money
+	// TokenBoundGroups maps disjoint token meters to a shared ceiling.
+	// Each member's bound is also the maximum sum for its entire group.
+	// Only the trusted host may assert these constraints on a versioned target.
+	TokenBoundGroups map[string]string `json:"token_bound_groups,omitempty"`
 	// Budgets are tenant budgets the host resolved from verified facts (see
 	// BudgetDraw). The demand draws from every one of them in the same
 	// admission transaction as the policy's own controls.
@@ -242,10 +246,11 @@ type BudgetLimit struct {
 	Period     *Period `json:"period,omitempty"`
 	Limit      int64   `json:"limit"`
 	Demand     int64   `json:"demand"`
-	// BudgetID, MeterIDs, MeteringBasis, UnknownCost and Thresholds are set for
+	// BudgetID, WindowID, MeterIDs, MeteringBasis, UnknownCost and Thresholds are set for
 	// a tenant budget draw (BudgetDraw). MeterIDs are summed; a flagged limit
 	// holds and consumes nothing and only counts the request as unknown cost.
 	BudgetID      string   `json:"budget_id,omitempty"`
+	WindowID      string   `json:"window_id,omitempty"`
 	MeterIDs      []string `json:"meter_ids,omitempty"`
 	MeteringBasis string   `json:"metering_basis,omitempty"`
 	UnknownCost   bool     `json:"unknown_cost,omitempty"`
@@ -298,6 +303,15 @@ type Plan struct {
 	DiscountDen       int64              `json:"discount_den,omitempty"`
 }
 
+// BudgetShortfall captures the exact comparison that denied a tenant draw.
+// Amounts use the draw's unit and scale. The zero value means no snapshot,
+// including on replay of a denial recorded before this field was introduced.
+type BudgetShortfall struct {
+	WindowID    string `json:"window_id,omitempty"`
+	Available   int64  `json:"available"`
+	Reservation int64  `json:"reservation"`
+}
+
 type Decision struct {
 	TenantID   string        `json:"tenant_id"`
 	AttemptID  string        `json:"attempt_id"`
@@ -309,7 +323,8 @@ type Decision struct {
 	RetryAfter time.Duration `json:"retry_after,omitempty"`
 	Overrun    bool          `json:"overrun,omitempty"`
 	// BudgetID names the tenant budget (BudgetDraw) that caused a denial.
-	BudgetID string `json:"budget_id,omitempty"`
+	BudgetID  string          `json:"budget_id,omitempty"`
+	Shortfall BudgetShortfall `json:"shortfall,omitzero"`
 }
 
 type DispatchClaim struct {

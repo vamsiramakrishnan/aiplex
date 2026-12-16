@@ -57,6 +57,9 @@ type RouteRule struct {
 	// verified tenant. Other routes act on deployment-wide state and are
 	// refused to identities bound to a different tenant.
 	TenantScoped bool
+	// AllowBudgetAdjuster adds a grant-checked alternative to the base
+	// admin/operator class for explicitly named budget routes only.
+	AllowBudgetAdjuster bool
 }
 
 func (r RouteRule) matches(method, pattern string) bool {
@@ -162,6 +165,9 @@ func RoutePolicy(router chi.Routes, cfg RoutePolicyConfig) func(http.Handler) ht
 				allowed = []models.IAMRole{models.RoleAdmin}
 			default:
 				allowed = []models.IAMRole{models.RoleAdmin, models.RoleDeployer}
+			}
+			if rule.AllowBudgetAdjuster {
+				allowed = append(allowed, models.RoleBudgetAdjuster)
 			}
 			if identity.ActorID != "" || !HasRole(access, allowed...) {
 				Error(w, r, http.StatusForbidden, "ROLE_REQUIRED", "insufficient role; required one of: "+formatRoles(allowed))

@@ -90,6 +90,34 @@ describe('Role bindings tab', () => {
     expect('scopes' in sent).toBe(false)
   })
 
+  it('requires issuer and pool pins and exact grants for budget adjusters', async () => {
+    access = { ...access, platform: posture(false) }
+    vi.mocked(api.createRoleBinding).mockResolvedValue({ ...ops, role: 'budget_adjuster' })
+    show(); await screen.findByText('ops')
+    fireEvent.click(screen.getByText('Add role binding'))
+    fireEvent.change(screen.getByLabelText('Group'), { target: { value: 'portal' } })
+    fireEvent.change(screen.getByLabelText('Role'), { target: { value: 'budget_adjuster' } })
+    expect(screen.queryByText(/Use the role's default scopes/)).not.toBeInTheDocument()
+    const submit = screen.getByText('Create role binding')
+    const addGrant = (value: string) => {
+      fireEvent.change(screen.getByLabelText('Add custom scope'), { target: { value } })
+      fireEvent.click(screen.getByText('Add scope'))
+    }
+    expect(submit).toBeDisabled()
+    addGrant('aiplex:budget:adjust:acme:weekly')
+    expect(submit).toBeDisabled()
+    fireEvent.change(screen.getByLabelText('Provider (issuer)'), { target: { value: 'https://idp.example' } })
+    fireEvent.change(screen.getByLabelText('Pool ID'), { target: { value: 'people' } })
+    addGrant('aiplex:budget:adjust:acme:*')
+    expect(submit).toBeDisabled()
+    fireEvent.click(screen.getByLabelText(/aiplex:budget:adjust:acme:\*/))
+    expect(submit).toBeEnabled()
+    fireEvent.click(submit)
+    await waitFor(() => expect(api.createRoleBinding).toHaveBeenCalledWith(expect.objectContaining({
+      role: 'budget_adjuster', scopes: ['aiplex:budget:adjust:acme:weekly'], pool_id: 'people', provider: 'https://idp.example',
+    })))
+  })
+
   it('creates with an explicit empty list when told to grant none', async () => {
     vi.mocked(api.createRoleBinding).mockResolvedValue(ops)
     show(); await screen.findByText('ops')

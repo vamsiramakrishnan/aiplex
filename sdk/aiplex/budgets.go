@@ -81,7 +81,7 @@ func (c *Client) ListBudgets(ctx context.Context) ([]BudgetRecord, error) {
 	return out, nil
 }
 
-// GetBudget returns one budget including its current Revision (operators only).
+// GetBudget returns one budget including its current Revision (operators or a named budget adjuster).
 func (c *Client) GetBudget(ctx context.Context, id string) (*BudgetRecord, error) {
 	path, err := budgetPath(id)
 	if err != nil {

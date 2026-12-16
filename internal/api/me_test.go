@@ -782,3 +782,28 @@ func TestMeTopUpRequestRollingBudgetExpiryUsesDuration(t *testing.T) {
 			wantStart.Format(time.RFC3339), wantEnd.Format(time.RFC3339))
 	}
 }
+
+func TestMeBudgetBAICTierUsesModelFilters(t *testing.T) {
+	store := resources.NewMemoryStore()
+	putSurfaceRecord(t, store, "tenant", ModelConnection{Surface: modelapi.Surface{ID: "baic", Protocol: modelapi.ProtocolBusinessAICode, BusinessAICode: &modelapi.BusinessAICodeConfig{UserTier: "gcp-ge-plus-tier"}}})
+	baic := []string{modelapi.ProviderBusinessAICode}
+	for _, tc := range []struct {
+		name    string
+		members budgets.Members
+		want    string
+	}{
+		{"claude", budgets.Members{Providers: baic, ModelPrefixes: []string{"claude-"}}, TierCategory3PPAYG},
+		{"surface", budgets.Members{Surfaces: []string{"baic"}, Models: []string{"claude-sonnet-5-5"}}, TierCategory3PPAYG},
+		{"gemini", budgets.Members{Providers: baic, ModelPrefixes: []string{"gemini-"}}, TierCategory1PPool},
+		{"mixed", budgets.Members{Providers: baic, ModelPrefixes: []string{"claude-", "gemini-4-neon"}}, TierCategoryUnknown},
+		{"unrecognized", budgets.Members{Providers: baic, Models: []string{"pilot-model"}}, TierCategoryUnknown},
+		{"unknown surface", budgets.Members{Surfaces: []string{"missing"}, Providers: baic, ModelPrefixes: []string{"claude-"}}, TierCategoryUnknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := budgets.Budget{Partition: budgets.PartitionPerPrincipal, Members: tc.members}
+			if got := classifyBudgetTierCategory(t.Context(), store, "tenant", b); got != tc.want {
+				t.Errorf("tier=%q, want %q", got, tc.want)
+			}
+		})
+	}
+}

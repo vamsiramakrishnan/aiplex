@@ -42,9 +42,10 @@ func TestControlPlaneContractMatchesMountedRoutesAndPolicy(t *testing.T) {
 				continue
 			}
 			var operation struct {
-				ID           string `json:"operationId"`
-				Access       string `json:"x-aiplex-access"`
-				TenantScoped *bool  `json:"x-aiplex-tenant-scoped"`
+				ID                  string `json:"operationId"`
+				Access              string `json:"x-aiplex-access"`
+				TenantScoped        *bool  `json:"x-aiplex-tenant-scoped"`
+				AllowBudgetAdjuster bool   `json:"x-aiplex-budget-adjuster"`
 			}
 			if err := json.Unmarshal(rawOperation, &operation); err != nil {
 				t.Fatal(err)
@@ -78,6 +79,9 @@ func TestControlPlaneContractMatchesMountedRoutesAndPolicy(t *testing.T) {
 					t.Fatalf("operation relies on implicit fallback authorization: %s %s", method, path)
 				}
 				actual := policy.Lookup(method, pattern)
+				if actual.AllowBudgetAdjuster != operation.AllowBudgetAdjuster {
+					t.Fatalf("contract budget_adjuster=%v, mounted policy=%+v", operation.AllowBudgetAdjuster, actual)
+				}
 				if operation.TenantScoped == nil || actual.Access.String() != operation.Access || actual.TenantScoped != *operation.TenantScoped {
 					t.Fatalf("contract access=%q tenant=%v, mounted policy=%+v", operation.Access, operation.TenantScoped, actual)
 				}

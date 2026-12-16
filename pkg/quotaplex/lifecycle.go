@@ -301,7 +301,7 @@ func settleTx(tx Tx, settlement Settlement, eventDigest, settlementDigest, revie
 			return err
 		}
 	}
-	overrun := settlementHasOverrun(record.Plan, actual, changes)
+	overrun := settlementHasOverrun(record.Plan, actual, changes) || exceedsTokenGroups(record.Demand, actual)
 	record.Decision.State, record.Decision.Reason, record.Decision.Overrun = "settled", ReasonSettled, overrun
 	if overrun {
 		record.Decision.Reason = ReasonSettledOverrun
@@ -378,7 +378,7 @@ func computeSettlementActual(record attemptRecord, settlement Settlement) (actua
 	if len(record.Plan.Prices) == 0 && !planHasMoneyBudget(record.Plan) {
 		return actual, nil, nil
 	}
-	money, gross, err := priceUsageGrossAndNet(actual, record.Plan.Prices, record.Plan.Meters, record.Plan.DiscountNum, record.Plan.DiscountDen)
+	money, gross, err := priceUsageGrossAndNet(actual, record.Plan.Prices, record.Plan.Meters, record.Plan.DiscountNum, record.Plan.DiscountDen, nil)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -396,6 +396,19 @@ func computeSettlementActual(record attemptRecord, settlement Settlement) (actua
 		return nil, nil, err
 	}
 	return actual, gross, nil
+}
+
+// A group can exceed its attestation while every individual meter and
+// even the rounded total cost remain within the reservation.
+func exceedsTokenGroups(d Demand, actual Vector) bool {
+	used := make(map[string]int64)
+	for meter, group := range d.TokenBoundGroups {
+		if actual[meter] > d.Bounds[meter]-used[group] {
+			return true
+		}
+		used[group] += actual[meter]
+	}
+	return false
 }
 
 func settlementHasOverrun(plan Plan, actual Vector, changes []budgetMutation) bool {

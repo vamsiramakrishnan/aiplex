@@ -546,7 +546,11 @@ func quotaGeminiTextGenerationConfig(genRaw json.RawMessage) (int64, error) {
 	return output, nil
 }
 
-func (h *QuotaHost) nativeBounds(ctx context.Context, binding QuotaBinding, target quotaplex.Target, in QuotaInvocation, now time.Time) (map[string]int64, *QuotaBoundsProof, error) {
+func (h *QuotaHost) nativeBounds(ctx context.Context, binding QuotaBinding, target quotaplex.Target, in QuotaInvocation, now time.Time, fallback bool) (map[string]int64, *QuotaBoundsProof, error) {
+	baicText := binding.Provider == modelapi.ProviderBusinessAICode && (binding.Profile == quotaProfileGemini || binding.Profile == quotaProfileGeminiAgentic)
+	if fallback && !baicText {
+		return nil, nil, quotaStatus(503, "QUOTA_BOUNDS_UNAVAILABLE", "independent full provider limits are unavailable")
+	}
 	counts := map[string]int64{"requests": 1}
 	if in.Plane == "mcplex" {
 		counts["tool_calls"] = 1
@@ -662,6 +666,21 @@ func (h *QuotaHost) nativeBounds(ctx context.Context, binding QuotaBinding, targ
 			return nil, nil, quotaStatus(503, "QUOTA_BOUNDS_UNAVAILABLE", "provider exposure proof omits a conservative token bound")
 		}
 		copyBounds[native] = ceiling
+	}
+	if fallback || proof.FallbackInput != 0 || proof.FallbackOutput != 0 {
+		if !baicText || proof.FallbackInput < ceiling || proof.FallbackOutput < output {
+			return nil, nil, quotaStatus(503, "QUOTA_BOUNDS_UNAVAILABLE", "independent full provider limits are unavailable")
+		}
+		if fallback {
+			// The provider has already exceeded a request-specific limit. Do
+			// not depend on that cap, or on the primary proof's pricing groups.
+			for _, native := range inputs {
+				copyBounds[native] = proof.FallbackInput
+			}
+			output = proof.FallbackOutput
+			proof.FallbackInput, proof.FallbackOutput = 0, 0
+			proof.CombinedTokenBounds = false
+		}
 	}
 	for _, native := range quotaProfileOutputCounters(binding.Profile) {
 		copyBounds[native] = output

@@ -708,6 +708,19 @@ func ValidateDemand(demand Demand) error {
 	if len(demand.Bounds) == 0 || len(demand.Bounds) > 64 {
 		return fmt.Errorf("bounded meter exposure required")
 	}
+	if len(demand.TokenBoundGroups) > 0 {
+		if !demand.RequireModelVersion || len(demand.TokenBoundGroups) > len(demand.Bounds) {
+			return fmt.Errorf("shared token bounds require a pinned model and bounded meters")
+		}
+		ceilings := make(map[string]int64)
+		for meter, group := range demand.TokenBoundGroups {
+			ceiling := demand.Bounds[meter]
+			if ceiling <= 0 || policyText(group, false) != nil || (ceilings[group] != 0 && ceilings[group] != ceiling) {
+				return fmt.Errorf("shared token bounds require an equal positive ceiling for each group member")
+			}
+			ceilings[group] = ceiling
+		}
+	}
 	if err := validateDraws(demand.Budgets); err != nil {
 		return err
 	}
@@ -813,6 +826,12 @@ func (c *CompiledPolicy) resolveValidated(demand Demand, now time.Time) (Plan, e
 	}
 	if err := c.checkBoundsMeters(demand.Bounds); err != nil {
 		return Plan{}, err
+	}
+	for id := range demand.TokenBoundGroups {
+		m := c.policy.Meters[id]
+		if m.Unit != "tokens" || !m.Billable {
+			return Plan{}, policyDenied(ReasonUnsupportedMeter, "shared token bounds require billable token meters")
+		}
 	}
 	plan := Plan{
 		Policy:      c.ref,
@@ -935,7 +954,7 @@ func (c *CompiledPolicy) resolvePriceBook(demand Demand, payerID string, plan *P
 			plan.DiscountDen = 10000
 		}
 	}
-	netMoney, grossMoney, err := priceUsageGrossAndNet(demand.Bounds, selected.Prices, c.policy.Meters, plan.DiscountNum, plan.DiscountDen)
+	netMoney, grossMoney, err := priceUsageGrossAndNet(demand.Bounds, selected.Prices, c.policy.Meters, plan.DiscountNum, plan.DiscountDen, demand.TokenBoundGroups)
 	if err != nil {
 		// A known price larger than the ledger can represent must never use
 		// the opt-in exception for missing prices.

@@ -1044,6 +1044,9 @@ func TestQuotaBudgetExhaustedProtocolNativeNonRetryable429(t *testing.T) {
 			if rec.Header().Get("Retry-After") == "" {
 				t.Fatalf("expected Retry-After header, got %v", rec.Header())
 			}
+			if rec.Header().Get("X-Aiplex-Reservation") != "1 requests" || rec.Header().Get("X-Aiplex-Remaining") != "0 requests" {
+				t.Fatalf("budget denial lost admission amounts: %v", rec.Header())
+			}
 			if got := rec.Header().Get(errorcode.Header); got != "QUOTA_BUDGET_EXHAUSTED" {
 				t.Fatalf("%s=%q, want QUOTA_BUDGET_EXHAUSTED", errorcode.Header, got)
 			}

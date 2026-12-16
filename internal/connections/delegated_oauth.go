@@ -12,8 +12,10 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
+	"time"
 	"unicode/utf8"
 
+	"github.com/rs/zerolog/log"
 	"github.com/vamsiramakrishnan/aiplex/internal/secrets"
 	"github.com/vamsiramakrishnan/aiplex/pkg/identityplex"
 	"google.golang.org/grpc/codes"
@@ -226,7 +228,7 @@ func (r *Runtime) delegatedOAuthToken(ctx context.Context, tenant, ref string, i
 	token, err := r.OAuthBroker.AccessToken(ctx, tenant, principalID, profile)
 	if err != nil {
 		if errors.Is(err, identityplex.ErrDelegatedOAuthRequired) {
-			return "", newDelegatedOAuthRequiredError(tenant, ref, profile, "delegated OAuth authorization required")
+			return "", newDelegatedOAuthRequiredError(tenant, ref, profile, identityplex.DelegatedOAuthReason(err))
 		}
 		return "", fmt.Errorf("delegated OAuth token acquisition failed: %w", err)
 	}
@@ -256,7 +258,8 @@ func (delegatedOAuthSessionEnvelope) GoString() string {
 	return "delegatedOAuthSessionEnvelope(redacted)"
 }
 
-type secretVersionDestroyer interface {
+type sessionVersionStore interface {
+	SecretVersionStore
 	DestroyVersion(context.Context, string) error
 }
 
@@ -264,7 +267,7 @@ type secretVersionDestroyer interface {
 // to identityplex.SessionSecretStore using tenant-scoped secret IDs prefixed
 // with SecretIDPrefix and explicit tenant+key binding verification.
 type SecretManagerSessionStore struct {
-	Manager SecretVersionStore
+	Manager sessionVersionStore
 }
 
 // String redacts store internals.
@@ -378,14 +381,42 @@ func (s SecretManagerSessionStore) Put(ctx context.Context, tenant, key string, 
 	if err != nil {
 		return fmt.Errorf("encode delegated OAuth session envelope")
 	}
-	if _, err := s.Manager.PutVersion(ctx, delegatedOAuthSecretID(tenant, key), payload); err != nil {
+	return s.replace(ctx, delegatedOAuthSecretID(tenant, key), payload)
+}
+
+// Derive the predecessor only after the append commits. Two replicas writing
+// N and N+1 each retire exactly one older version, even if they finish in
+// reverse order. No caller can select a different secret or a mutable alias.
+func (s SecretManagerSessionStore) replace(ctx context.Context, secretID string, payload []byte) error {
+	committed, err := s.Manager.PutVersion(ctx, secretID, payload)
+	if err != nil {
 		return fmt.Errorf("delegated OAuth session write failed")
+	}
+	return s.retirePrevious(ctx, secretID, committed)
+}
+
+func (s SecretManagerSessionStore) retirePrevious(ctx context.Context, secretID, committed string) error {
+	previous, err := secrets.PreviousVersion(secretID, committed)
+	if err != nil {
+		return fmt.Errorf("invalid delegated OAuth session version")
+	}
+	if previous == "" {
+		return nil
+	}
+	// A client disconnect after the write cannot cancel cleanup. Surface
+	// permission failures and unconfirmed FailedPrecondition responses.
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := s.Manager.DestroyVersion(cleanup, previous); err != nil && status.Code(err) != codes.NotFound {
+		log.Error().Str("event", "oauth_session_cleanup_failed").Str("grpc_code", status.Code(err).String()).
+			Msg("delegated OAuth session committed but previous version cleanup failed")
+		return fmt.Errorf("delegated OAuth session committed but previous version cleanup failed")
 	}
 	return nil
 }
 
 // Delete writes a tombstone version for (tenant, key) so latest never resolves
-// to prior credentials and destroys the superseded version when supported.
+// to prior credentials. Repeated deletion retries cleanup without a new write.
 func (s SecretManagerSessionStore) Delete(ctx context.Context, tenant, key string) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -408,8 +439,11 @@ func (s SecretManagerSessionStore) Delete(ctx context.Context, tenant, key strin
 		return fmt.Errorf("delegated OAuth session storage unavailable")
 	}
 	env, decodeErr := decodeDelegatedSessionEnvelope(raw, tenant, key)
-	if decodeErr == nil && env.Deleted {
-		return nil
+	if decodeErr != nil {
+		return decodeErr
+	}
+	if env.Deleted {
+		return s.retirePrevious(ctx, secretID, versionName)
 	}
 	tombstone, err := json.Marshal(delegatedOAuthSessionEnvelope{
 		Version:  "v1",
@@ -420,13 +454,5 @@ func (s SecretManagerSessionStore) Delete(ctx context.Context, tenant, key strin
 	if err != nil {
 		return fmt.Errorf("encode delegated OAuth session tombstone")
 	}
-	if _, err := s.Manager.PutVersion(ctx, secretID, tombstone); err != nil {
-		return fmt.Errorf("delegated OAuth session delete failed")
-	}
-	if destroyer, ok := s.Manager.(secretVersionDestroyer); ok && versionName != "" {
-		if derr := destroyer.DestroyVersion(ctx, versionName); derr != nil && status.Code(derr) != codes.NotFound && status.Code(derr) != codes.FailedPrecondition {
-			return fmt.Errorf("delegated OAuth session version destroy failed")
-		}
-	}
-	return nil
+	return s.replace(ctx, secretID, tombstone)
 }

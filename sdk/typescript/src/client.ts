@@ -1392,7 +1392,7 @@ export class AiplexClient {
   }
 
   /**
-   * Gets one budget definition with its current revision (operators only).
+   * Gets one budget definition with its current revision (operators or a named budget adjuster).
    * Members read counters with {@link AiplexClient.getBudgetStatus}.
    */
   public async getBudget(id: string): Promise<BudgetRecord> {

@@ -615,6 +615,12 @@ func (v *WIFValidator) resolveBindings(identity *models.WIFIdentity, bindings []
 		if !groupSet[binding.Group] || (binding.Provider != "" && binding.Provider != identity.Provider) || (binding.PoolID != "" && binding.PoolID != identity.PoolID) {
 			continue
 		}
+		if binding.Role == models.RoleBudgetAdjuster {
+			if identity.ActorID != "" || ValidateBudgetAdjuster(binding) != nil {
+				continue
+			}
+			access.BudgetAdjustmentScopes = append(access.BudgetAdjustmentScopes, binding.Scopes...)
+		}
 		roleSet[binding.Role] = true
 		access.MatchedBindings = append(access.MatchedBindings, binding.ID)
 

@@ -192,6 +192,9 @@ type BulkAdjustmentRowResult struct {
 
 // BulkAdjustmentRun records an idempotent bulk adjustment operation persisted under KindBulkAdjustmentRun.
 type BulkAdjustmentRun struct {
+	// Pending pins the payload before row writes. It can never be replayed
+	// as a completed receipt, including after an interrupted batch.
+	Pending        bool                      `json:"pending,omitempty"`
 	ID             string                    `json:"id"`
 	TenantID       string                    `json:"tenant_id,omitempty"`
 	IdempotencyKey string                    `json:"idempotency_key"`
@@ -579,6 +582,9 @@ func (r BulkAdjustmentRun) Validate() error {
 	}
 	if !validAdjustmentTime(r.CreatedAt) {
 		return fieldErr("created_at", "created_at must be a valid non-zero timestamp")
+	}
+	if r.Pending && (r.Total <= 0 || r.DryRun || r.Applied != 0 || r.Failed != 0 || len(r.Results) != 0) {
+		return fieldErr("pending", "a pending run has inputs but no results")
 	}
 	if r.Total < 0 || r.Applied < 0 || r.Failed < 0 || r.Applied+r.Failed > r.Total {
 		return fieldErr("total", "bulk adjustment counts are invalid")

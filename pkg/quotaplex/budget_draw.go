@@ -390,21 +390,9 @@ func drawDenied(code, message, budget string) error {
 	return &ResolveError{Code: code, Message: message, BudgetID: budget}
 }
 
-func priceUsageGrossAndNet(usage Vector, prices []UnitPrice, meters map[string]Meter, discountNum, discountDen int64) (net, gross Vector, err error) {
-	if discountDen == 0 {
-		if discountNum != 0 {
-			return nil, nil, fmt.Errorf("discount multiplier denominator must be positive")
-		}
-		if len(prices) == 1 {
-			if n, g, ok, err := tryPriceSingleFast(usage, prices[0], meters, 0, 0); ok {
-				return n, g, err
-			}
-		}
-		priced, err := PriceUsage(usage, prices, meters)
-		if err != nil {
-			return nil, nil, err
-		}
-		return priced, priced, nil
+func priceUsageGrossAndNet(usage Vector, prices []UnitPrice, meters map[string]Meter, discountNum, discountDen int64, groups map[string]string) (net, gross Vector, err error) {
+	if discountDen == 0 && discountNum != 0 {
+		return nil, nil, fmt.Errorf("discount multiplier denominator must be positive")
 	}
 	if discountDen < 0 || discountNum < 0 || discountNum > discountDen {
 		return nil, nil, fmt.Errorf("discount multiplier must satisfy 0 <= num <= den and den > 0")
@@ -414,27 +402,22 @@ func priceUsageGrossAndNet(usage Vector, prices []UnitPrice, meters map[string]M
 			return n, g, err
 		}
 	}
-	totals, err := priceUsageRats(usage, prices, meters)
+	totals, err := priceUsageRats(usage, prices, meters, groups)
 	if err != nil {
 		return nil, nil, err
 	}
-	mult := new(big.Rat).SetFrac64(discountNum, discountDen)
-	grossOut := make(Vector, len(totals))
-	netOut := make(Vector, len(totals))
-	for moneyID, total := range totals {
-		gVal, err := ceilRatToInt64(moneyID, total)
-		if err != nil {
-			return nil, nil, err
-		}
-		grossOut[moneyID] = gVal
-		netRat := new(big.Rat).Mul(total, mult)
-		nVal, err := ceilRatToInt64(moneyID, netRat)
-		if err != nil {
-			return nil, nil, err
-		}
-		netOut[moneyID] = nVal
+	gross, err = roundMoney(totals, nil)
+	if err != nil {
+		return nil, nil, err
 	}
-	return netOut, grossOut, nil
+	if discountDen == 0 {
+		return gross, gross, nil
+	}
+	net, err = roundMoney(totals, new(big.Rat).SetFrac64(discountNum, discountDen))
+	if err != nil {
+		return nil, nil, err
+	}
+	return net, gross, nil
 }
 
 func tryPriceSingleFast(usage Vector, p UnitPrice, meters map[string]Meter, discountNum, discountDen int64) (net, gross Vector, handled bool, err error) {
@@ -504,14 +487,14 @@ func divCeil128ToInt64(hi, lo, den uint64) (int64, bool) {
 // resolveDraws turns the demand's budget draws into budget limits.
 func (c *CompiledPolicy) resolveDraws(demand Demand, plan *Plan, selected *PriceBook, grossMoney Vector, now time.Time) error {
 	for _, d := range demand.Budgets {
-		if err := c.resolveSingleDraw(d, demand.Bounds, plan, selected, grossMoney, now); err != nil {
+		if err := c.resolveSingleDraw(d, demand, plan, selected, grossMoney, now); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (c *CompiledPolicy) resolveSingleDraw(d BudgetDraw, rawBounds Vector, plan *Plan, selected *PriceBook, grossMoney Vector, now time.Time) error {
+func (c *CompiledPolicy) resolveSingleDraw(d BudgetDraw, demand Demand, plan *Plan, selected *PriceBook, grossMoney Vector, now time.Time) error {
 	policy := c.policy
 	window, err := d.Period.Resolve(now)
 	if err != nil {
@@ -533,6 +516,7 @@ func (c *CompiledPolicy) resolveSingleDraw(d BudgetDraw, rawBounds Vector, plan 
 		Period:        rollingPeriod,
 		Limit:         d.Limit,
 		BudgetID:      d.ID,
+		WindowID:      d.WindowID,
 		MeteringBasis: d.MeteringBasis,
 		Thresholds:    append([]int(nil), d.Thresholds...),
 	}
@@ -543,7 +527,7 @@ func (c *CompiledPolicy) resolveSingleDraw(d BudgetDraw, rawBounds Vector, plan 
 			return drawDenied(ReasonUnsupportedMeter, "the quota policy has no money meter for this currency and scale", d.ID)
 		}
 		limit.MeterID = identity
-		if !allCostMetersPriced(selected, ids, rawBounds, policy.Meters) {
+		if !allCostMetersPriced(selected, ids, demand.Bounds, policy.Meters) {
 			if d.OnUnknownCost == UnknownCostAllowAndFlag {
 				limit.UnknownCost = true
 				plan.Budgets = append(plan.Budgets, limit)
@@ -560,7 +544,16 @@ func (c *CompiledPolicy) resolveSingleDraw(d BudgetDraw, rawBounds Vector, plan 
 		sourceBounds = grossMoney
 	}
 	var demandSum int64
+	counted := make(map[string]bool)
 	for _, id := range ids {
+		// A token draw holds each shared ceiling once. Preserve all IDs so
+		// settlement still charges every actual subset.
+		if group, shared := demand.TokenBoundGroups[id]; shared {
+			if counted[group] {
+				continue
+			}
+			counted[group] = true
+		}
 		if demandSum, err = checkedAdd(demandSum, sourceBounds[id]); err != nil {
 			return drawDenied(ReasonQuantityOverflow, "budget exposure overflows", d.ID)
 		}

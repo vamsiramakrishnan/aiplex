@@ -224,12 +224,69 @@ expired or mismatched evidence blocks the protected token path.
 These bounds can reserve substantially more than the eventual observed usage;
 they are an exposure guarantee, not an estimate of typical request cost.
 
-The actual response must establish the configured model version and terminal
-usage. Model-version drift/missing proof or an observed exposure overrun durably
-quarantines the binding generation. Known evidence is retained; the system does
-not price a different model using the pinned old model's rates. Repeated calls
-remain blocked for that generation. A new deployment revision can establish a
-new verified binding, but does not correct or release an old attempt automatically.
+Business AI Code gateway operators can opt into
+[combined token bounds](model-metering-profiles.md#combined-token-bounds-for-business-ai-code)
+when the provider enforces both shared ceilings. This changes the reservation
+and preserves the price of every actual token.
+
+### Renew evidence without interrupting other bindings
+
+The worker warns once per replica on entering the seven days before expiry
+and again at expiry. Filter on `provider limit evidence expires soon` or
+`provider limit evidence expired` and group by `tenant`, `binding` and
+`expires_at`. The first pass checks already expired entries. A restart loads
+a well-formed expired attestation into the same immutable manifest. Only calls
+depending on that evidence fail with `503 QUOTA_BOUNDS_UNAVAILABLE`.
+Malformed intervals, future issue times, duplicate bindings and missing
+provenance still reject the deployment.
+
+Verify the new evidence, increment the policy revision and set
+`expected_digest` to the active policy digest. Roll out the same configuration
+to every replica. For Business AI Code, run `aiplex access-points simulate`
+with `--expect-baic-version` to check both generate and stream pins and their
+declared limits. Simulation cannot verify that the upstream enforces the limits.
+
+### Respond to an overrun
+
+By default, an exposure violation quarantines that binding generation. The
+gateway still records complete, trusted usage at the pinned version. Missing
+usage stays unresolved. A version mismatch always stops new dispatches and
+keeps the original evidence for review. A new policy revision can restore
+service after verification. It cannot settle outstanding attempts.
+
+Business AI Code text bindings can continue after an overrun if the operator
+has **independent evidence** for a second, full provider ceiling. For example,
+the provider might guarantee an absolute model output limit even if its
+implementation of the smaller per-request cap changes. Add this optional
+object to the corresponding `provider_limits` entry only after checking the
+full input and combined output maxima. These numbers are illustrative.
+
+```json
+{
+  "overrun_fallback": {
+    "input_ceiling": 1048576,
+    "combined_output_ceiling": 65536,
+    "source_ref": "verified-model-contract/absolute-limits-v2"
+  }
+}
+```
+
+The fallback uses the same target and validity interval, requires a distinct
+source reference and cannot reduce either ceiling. Never lower the primary
+ceiling to make the fallback look larger. Both sets of limits need evidence.
+
+| Observation | Next dispatch on the same binding |
+| --- | --- |
+| All counters fit the original proof | Apply the usual reservation. |
+| A primary limit fails and usage still fits the independent limits | Log `using_full_provider_limits`. Reserve the full fallback input for each input subset and the full fallback output for each output subset, even when the request asks for less. Disable combined pricing for this binding generation. |
+| No fallback, the fallback also fails, or the model version changes | Log `quarantined` and refuse with `503 QUOTA_CONFIGURATION_INACTIVE`. |
+
+Both transitions are durable across replicas. An admitted call must pass the
+same check again before dispatch. A partial stream can tighten the restriction
+immediately. Later observations can never relax it. Alert on `quota binding
+exposure changed`, reconcile the affected attempts, then install verified
+evidence under a fresh policy revision. Expiry of a timer cannot restore a
+disproven bound.
 
 ## Identity, funding and retries
 

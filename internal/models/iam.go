@@ -7,11 +7,12 @@ import "time"
 type IAMRole string
 
 const (
-	RoleAdmin        IAMRole = "admin"
-	RoleDeployer     IAMRole = "deployer"
-	RoleViewer       IAMRole = "viewer"
-	RoleFinOpsViewer IAMRole = "finops_viewer"
-	RoleAgent        IAMRole = "agent" // for machine identities (WIF workload)
+	RoleAdmin          IAMRole = "admin"
+	RoleDeployer       IAMRole = "deployer"
+	RoleViewer         IAMRole = "viewer"
+	RoleFinOpsViewer   IAMRole = "finops_viewer"
+	RoleBudgetAdjuster IAMRole = "budget_adjuster"
+	RoleAgent          IAMRole = "agent" // for machine identities (WIF workload)
 )
 
 // RoleBinding maps an external identity group (from WIF) to an AIPlex role
@@ -134,6 +135,8 @@ type IdentityEvidence struct {
 // ResolvedAccess is the result of resolving a WIF identity against role bindings.
 // It contains the effective AIPlex roles and merged Dimension B scopes.
 type ResolvedAccess struct {
+	// Only verified, pinned budget_adjuster bindings contribute these grants.
+	BudgetAdjustmentScopes []string         `json:"-"`
 	ConfigurationRevision  int64            `json:"configuration_revision,omitempty"`
 	Identity               WIFIdentity      `json:"identity"`
 	Roles                  []IAMRole        `json:"roles"`
@@ -178,7 +181,8 @@ var DefaultRoleScopes = map[IAMRole][]string{
 		// Viewers can list/read but not execute — enforced at API level.
 		// No tool/task/model execution scopes granted.
 	},
-	RoleFinOpsViewer: {
+	RoleBudgetAdjuster: {}, // Requires explicit, tenant-qualified budget grants.
+	RoleFinOpsViewer:   {
 		// FinOps viewers read redacted/aggregated spend and usage analytics — enforced at API level.
 		// No tool/task/model execution scopes granted.
 	},

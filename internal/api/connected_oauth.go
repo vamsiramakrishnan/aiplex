@@ -76,7 +76,7 @@ func (s *delegatedOAuthState) record(tenant, identityRef string, err error) {
 		s.err = &connections.DelegatedOAuthRequiredError{
 			TenantID:    tenant,
 			IdentityRef: identityRef,
-			Reason:      "delegated OAuth authorization required",
+			Reason:      identityplex.DelegatedOAuthReason(err),
 		}
 		s.mu.Unlock()
 	}
@@ -210,8 +210,8 @@ func delegatedOAuthDetails(oauthErr *connections.DelegatedOAuthRequiredError) (m
 	return details, authorizePath
 }
 
-func writeDelegatedOAuthHeaders(w http.ResponseWriter, r *http.Request, oauthErr *connections.DelegatedOAuthRequiredError, authorizePath string) {
-	wwwAuth := `Bearer realm="aiplex", error="delegated_oauth_required", error_description="delegated OAuth authorization required"`
+func writeDelegatedOAuthHeaders(w http.ResponseWriter, r *http.Request, oauthErr *connections.DelegatedOAuthRequiredError, authorizePath, description string) {
+	wwwAuth := `Bearer realm="aiplex", error="delegated_oauth_required", error_description="` + sanitizeHeaderQuoted(description) + `"`
 	if oauthErr.OAuthProfileRef != "" {
 		wwwAuth += fmt.Sprintf(`, oauth_profile_ref="%s", authorize_path="%s"`,
 			sanitizeHeaderQuoted(oauthErr.OAuthProfileRef),
@@ -232,16 +232,27 @@ func writeDelegatedOAuthRequired(w http.ResponseWriter, r *http.Request, err err
 	}
 	if !hasTyped {
 		oauthErr = &connections.DelegatedOAuthRequiredError{
-			Reason: "delegated OAuth authorization required",
+			Reason: identityplex.DelegatedOAuthReason(err),
 		}
 	}
 
 	details, authorizePath := delegatedOAuthDetails(oauthErr)
-	writeDelegatedOAuthHeaders(w, r, oauthErr, authorizePath)
-
+	// Access points render only the message in the client's native wire
+	// format, so keep the recovery action in both the message and challenge.
 	msg := "delegated OAuth authorization required"
+	switch oauthErr.Reason {
+	case identityplex.OAuthReasonSessionPolicy:
+		msg = "Your organization's session policy requires you to sign in again (invalid_rapt)"
+	case identityplex.OAuthReasonInvalidGrant:
+		msg = "The provider rejected the delegated OAuth grant (invalid_grant). Sign in again"
+	}
+	writeDelegatedOAuthHeaders(w, r, oauthErr, authorizePath, msg)
 	if oauthErr.OAuthProfileRef != "" {
-		msg = fmt.Sprintf("delegated OAuth authorization required for profile %q; authorize via POST %s", oauthErr.OAuthProfileRef, authorizePath)
+		command := "aiplex identity authorize " + oauthErr.OAuthProfileRef
+		if len(oauthErr.RedirectURIs) > 1 {
+			command += " --redirect-uri <registered-uri>"
+		}
+		msg = fmt.Sprintf("%s for profile %q. Run %s or POST %s", msg, oauthErr.OAuthProfileRef, command, authorizePath)
 	}
 	var reqID, traceID string
 	if r != nil {

@@ -29,9 +29,9 @@ const BudgetKind = budgets.Kind
 
 const budgetMaxBody = 64 << 10
 
-// MountBudgets mounts /api/v1/budgets. Operators (admin or deployer) read the
-// saved resource; writes and previews are admin only; any verified caller may
-// read the status of a budget it is a direct member of.
+// MountBudgets mounts /api/v1/budgets. Operators read definitions and
+// admins maintain them. Adjusters can read named definitions and maintain
+// adjustments. Direct members can read their own budget status.
 func (h *ConnectedHandler) MountBudgets(r chi.Router) {
 	h.AttachBudgets()
 	h.AttachBudgetAdjustments()
@@ -106,12 +106,34 @@ func (h *ConnectedHandler) budgetList(w http.ResponseWriter, r *http.Request) {
 	JSON(w, http.StatusOK, records)
 }
 
-func (h *ConnectedHandler) budgetGet(w http.ResponseWriter, r *http.Request) {
-	if !h.isOperator(r) {
-		Error(w, r, http.StatusForbidden, "FORBIDDEN", "reading a budget's definition requires the admin or deployer role; members read /budgets/{id}/status")
-		return
+// budgetAdjustmentTenant gates access before any lookup. The target must
+// come from the mounted route. Override groups can span several budgets and
+// therefore retain the original operator/admin checks.
+func (h *ConnectedHandler) budgetAdjustmentTenant(w http.ResponseWriter, r *http.Request, kind, id string) (string, bool) {
+	read := r.Method == http.MethodGet || r.Method == http.MethodHead
+	if h.isAdmin(r) || (read && h.isOperator(r)) {
+		return h.tenant(w, r)
 	}
-	tenant, ok := h.tenant(w, r)
+	access, identity := GetWIFAccess(r.Context()), GetWIFIdentity(r.Context())
+	if access == nil || identity == nil {
+		Error(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "verified role context required")
+		return "", false
+	}
+	if kind == budgets.AdjustmentTargetBudget && identity.ActorID == "" {
+		tenant, ok := h.tenant(w, r)
+		if !ok {
+			return "", false
+		}
+		if auth.CanAdjustBudget(access, tenant, id) {
+			return tenant, true
+		}
+	}
+	Error(w, r, http.StatusForbidden, "FORBIDDEN", "insufficient access to this budget")
+	return "", false
+}
+
+func (h *ConnectedHandler) budgetGet(w http.ResponseWriter, r *http.Request) {
+	tenant, ok := h.budgetAdjustmentTenant(w, r, budgets.AdjustmentTargetBudget, idParam(r))
 	if !ok {
 		return
 	}

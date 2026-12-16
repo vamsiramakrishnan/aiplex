@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/vamsiramakrishnan/aiplex/internal/auth"
 	"github.com/vamsiramakrishnan/aiplex/pkg/accesspolicy"
@@ -220,6 +221,11 @@ func (h *QuotaHost) checkBAICVersion(r *http.Request, tenant string, s modelapi.
 			return "Check model_version for " + id + ". Pin the provider's modelVersion independently of the experience name."
 		case h.assertBindingActive(r.Context(), tenant, b.ID) != nil:
 			return "Quota binding inactive or quarantined for " + id + ". Check policy activation and reconcile outstanding attempts."
+		}
+		if limits, ok := h.bounds.(interface {
+			CoversBinding(QuotaBinding, time.Time) bool
+		}); ok && quotaStrictProfile(b.Profile) && !limits.CoversBinding(b, h.clock().UTC()) {
+			return "Missing, expired or mismatched provider_limits for " + id + ". Verify the model limits and activate a new policy revision."
 		}
 	}
 	return ""

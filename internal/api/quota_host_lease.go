@@ -31,6 +31,12 @@ func quotaUsagePolicy(binding QuotaBinding, proof *QuotaBoundsProof) accounting.
 		ValidateTerminal:    func(native map[string]int64) error { return quotaValidateNativeUsage(binding, native) },
 		ExceedsNativeBounds: func(native map[string]int64) bool { return quotaExceedsNativeBounds(binding, proof, native) },
 	}
+	if proof != nil && proof.FallbackInput > 0 && proof.FallbackOutput > 0 {
+		full := QuotaBoundsProof{NativeBounds: map[string]int64{"uncached_input_tokens": proof.FallbackInput, "output_tokens": proof.FallbackOutput}}
+		policy.WithinFallback = func(native map[string]int64) bool {
+			return native["requests"] <= 1 && native["server_tool_calls"] == 0 && native["cache_write_tokens"] == 0 && !quotaExceedsNativeBounds(binding, &full, native)
+		}
+	}
 	switch binding.Profile {
 	case quotaProfileRequests:
 		policy.Mode = accounting.RequestCount

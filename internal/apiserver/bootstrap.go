@@ -9,6 +9,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/vamsiramakrishnan/aiplex/internal/auth"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 )
 
@@ -55,6 +56,10 @@ func bootstrapRoleBindings(ctx context.Context, store roleBindingWriter, path st
 		seen[b.ID] = true
 		switch b.Role {
 		case models.RoleAdmin, models.RoleDeployer, models.RoleViewer, models.RoleAgent, models.RoleFinOpsViewer:
+		case models.RoleBudgetAdjuster:
+			if err := auth.ValidateBudgetAdjuster(b); err != nil {
+				return fmt.Errorf("bootstrap binding %s: %w", b.ID, err)
+			}
 		default:
 			return fmt.Errorf("invalid bootstrap role %q", b.Role)
 		}

@@ -68,6 +68,12 @@ func TestDrawTokensSumMetersAndDenyNamesBudget(t *testing.T) {
 	if bal.Held != 0 || bal.Consumed != 55 || bal.Available != 45 || len(bal.Crossed) != 1 || bal.Crossed[0].Percent != 50 {
 		t.Fatalf("settlement/threshold: %+v", bal)
 	}
+	// The same denial replays the original shortfall even though the live
+	// balance changed after settlement of the first request.
+	replay := engineAdmit(t, e, d2)
+	if replay != dec || replay.Shortfall != (BudgetShortfall{Available: 40, Reservation: 50}) {
+		t.Fatalf("denial replay lost admission snapshot: %+v vs %+v", replay, dec)
+	}
 }
 
 func TestDrawRequestsAndAbortReleases(t *testing.T) {

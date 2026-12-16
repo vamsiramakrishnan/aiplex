@@ -171,6 +171,10 @@ func buildAlerting(resourceStore resources.Store, tenant api.TenantResolver, sm 
 }
 
 func configureDelegatedOAuth(cfg *config.Config, resourceStore resources.Store, sm *secrets.Manager, connectedH *api.ConnectedHandler) (*identityplex.OAuthBroker, error) {
+	sessionManager, err := sm.WithVersionPolicy(cfg.OAuthSessionLocation, cfg.OAuthSessionKMSKey)
+	if err != nil {
+		return nil, fmt.Errorf("delegated OAuth session storage policy: %w", err)
+	}
 	var oauthSecrets identityplex.SecretResolver
 	switch {
 	case sm != nil:
@@ -180,7 +184,7 @@ func configureDelegatedOAuth(cfg *config.Config, resourceStore resources.Store, 
 	}
 	var oauthBroker *identityplex.OAuthBroker
 	if sm != nil || cfg.DevelopmentMode {
-		sessionStore, sErr := connections.NewDelegatedOAuthSessionStore(sm, cfg.DevelopmentMode)
+		sessionStore, sErr := connections.NewDelegatedOAuthSessionStore(sessionManager, cfg.DevelopmentMode)
 		if sErr != nil {
 			return nil, fmt.Errorf("delegated OAuth session store configuration failed: %w", sErr)
 		}

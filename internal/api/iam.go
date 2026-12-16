@@ -322,6 +322,7 @@ func (h *IAMHandler) ListRoles(w http.ResponseWriter, r *http.Request) {
 		{Role: models.RoleViewer, DefaultScopes: models.DefaultRoleScopes[models.RoleViewer]},
 		{Role: models.RoleFinOpsViewer, DefaultScopes: models.DefaultRoleScopes[models.RoleFinOpsViewer]},
 		{Role: models.RoleAgent, DefaultScopes: models.DefaultRoleScopes[models.RoleAgent]},
+		{Role: models.RoleBudgetAdjuster, DefaultScopes: models.DefaultRoleScopes[models.RoleBudgetAdjuster]},
 	}
 	JSON(w, http.StatusOK, roles)
 }
@@ -357,8 +358,12 @@ func validateIAMRoleBinding(binding *models.RoleBinding) error {
 	}
 	switch binding.Role {
 	case models.RoleAdmin, models.RoleDeployer, models.RoleViewer, models.RoleFinOpsViewer, models.RoleAgent:
+	case models.RoleBudgetAdjuster:
+		if err := auth.ValidateBudgetAdjuster(*binding); err != nil {
+			return err
+		}
 	default:
-		return fmt.Errorf("invalid role; expected admin, deployer, viewer, finops_viewer or agent")
+		return fmt.Errorf("invalid role; expected admin, deployer, viewer, finops_viewer, budget_adjuster or agent")
 	}
 	if len(binding.Provider) > 2048 || len(binding.PoolID) > 512 || strings.ContainsAny(binding.Provider+binding.PoolID, "\x00\r\n") {
 		return fmt.Errorf("invalid identity source restriction")

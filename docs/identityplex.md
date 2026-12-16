@@ -74,10 +74,20 @@ Validation enforces presets `google-workspace` (auto-populating Google OAuth end
 1. **Authorization initiation (`POST /api/v1/identity/oauth-profiles/{id}/authorize`).** Authenticated callers (`RouteAuthenticated`) request an authorization URL (`Referrer-Policy: no-referrer`). The server generates a fresh PKCE S256 code verifier (retained exclusively server-side, never returned to the client) and records a cryptographic state nonce in `ResourcePendingStateStore` (backed by `resources.Store` under kind `identity-oauth-pending-state` and platform tenant `_platform`, keyed by SHA-256 `PendingStateResourceID` digest so raw state tokens are never stored as resource IDs, CAS `Put(..., 0)` + single-use revision-checked `Delete` with constant-time digest check; default TTL 10m, FIFO bounded at 4096 entries; falls back to process-local `PendingStateStore` only when no store is wired) bound to `(state, tenant, principal, profile_id)`.
 2. **Callback exchange (`POST /api/v1/identity/oauth-profiles/{id}/callback`).** Consumes the pending state once (`subtle.ConstantTimeCompare` on state and exact tenant/principal/profile verification; replay fails closed), validates the redirect URI against the profile's allowlist, exchanges the authorization code directly with the provider's `token_endpoint` without following HTTP redirects (response body capped at 1 MiB), and stores a `SealedSessionEnvelope` (v1) keyed by `SessionStoreKey` (SHA-256 over `tenant + principal + profile_id`) in Secret Manager (`aiplex-oauth-session-<sha256>`, `SecretManagerSessionStore`).
 3. **Status and revocation (`GET /api/v1/identity/oauth-profiles/{id}/status`, `DELETE /api/v1/identity/oauth-profiles/{id}/session`).** Callers inspect whether an active delegated session exists or revoke it; revocation calls the provider's RFC 7009 `revocation_endpoint` (when configured) and deletes/tombstones the sealed session envelope (`Deleted: true`, destroying superseded Secret Manager versions).
-4. **Outbound forwarding (`WithDelegatedPrincipal`).** `outboundTokenContextWithTenant` (`internal/api/connected.go`) attaches the verified `(tenant, principal)` context regardless of whether the caller authenticated with a bearer JWT, Google Cloud IAP assertion, or another supported mechanism. At dispatch, `Runtime.Token` singleflight-refreshes tokens within `DefaultRefreshLead` (60s) of expiry and removes the stored session on `invalid_grant` / `400` / `401`.
-5. **Fail-closed `401 DELEGATED_OAUTH_REQUIRED`.** When a managed call needs a `delegated-oauth` session that is missing, expired, or revoked, AIPlex refuses dispatch with HTTP `401`, `Code: "DELEGATED_OAUTH_REQUIRED"`, `Cache-Control: no-store`, `X-Aiplex-Error-Code: DELEGATED_OAUTH_REQUIRED` (on access-point calls), a `WWW-Authenticate: Bearer` challenge containing `oauth_profile_ref` and `authorize_path`, and structured `details` (`authorize_path`, `callback_path`, `status_path`, `login_method`, etc.)—with zero tokens or secrets leaked.
+4. **Outbound forwarding.** `outboundTokenContextWithTenant` attaches the verified tenant and principal, including when the caller used a Google Cloud IAP assertion. `Runtime.Token` starts a refresh within 60 seconds of expiry. The broker serializes refresh, consent writes and revocation per session within one process.
+5. **Consent challenge.** A missing, expired or rejected grant stops dispatch. AIPlex returns `401 DELEGATED_OAUTH_REQUIRED`, `Cache-Control: no-store` and a `WWW-Authenticate: Bearer` challenge with the profile and authorization path. Access points also set `X-Aiplex-Error-Code: DELEGATED_OAUTH_REQUIRED` and include recovery instructions in the client's native error message.
 
-This design lets an organization authenticate users via Google Workspace or IAP, authorize access using `google-cloud-identity` groups (`discussion_forum`, `security`, `dynamic`), and forward per-user OAuth access tokens to Google Workspace MCP tools or connectors—without requiring WIF STS or sacrificing Workspace connectors.
+### Recover a delegated session
+
+| Refresh result | What AIPlex does | What to do |
+| --- | --- | --- |
+| HTTP 400 or 401 with `error=invalid_grant` and `error_subtype=invalid_rapt` | Retires the rejected session. The challenge identifies administrator session policy and the API sets `details.reason` to `invalid_rapt`. | Sign in again. Check the [Google Cloud session control policy](https://developers.google.com/identity/protocols/oauth2#expiration) if this recurs. |
+| HTTP 400 or 401 with another explicit `invalid_grant` | Retires the rejected session and reports `details.reason=invalid_grant`. | Authorize the profile again. |
+| `invalid_client`, an unreadable or ambiguous reply, a timeout, HTTP 429 or a provider outage | Keeps the saved grant and fails the call. The model gateway returns 503 without a consent challenge. | Check the OAuth client configuration and provider health before retrying. |
+
+For profile `google-ws`, run `aiplex identity authorize google-ws`. API clients can POST the registered `redirect_uri` to the challenge's `authorize_path` and open the returned authorization URL. The first rejected refresh carries the cause. Later requests see a missing session until the user authorizes again. AIPlex omits provider descriptions and unknown error subtypes from the challenge.
+
+Each successful refresh persists the new access token and expiry, including when the refresh token stays the same. AIPlex rechecks the stored session after the provider responds so it can discard an obsolete refresh result if it sees a newer session or revocation. This check cannot make a Secret Manager read and write atomic across replicas. A cleanup failure stops the current call. See [session storage settings](gcp-permissions.md#delegated-oauth-session-storage) and [version cleanup and offboarding](gcp-permissions.md#version-cleanup-and-offboarding).
 
 ## CLI workflows
 
@@ -96,7 +106,7 @@ aiplex identity oauth-profiles delete google-ws --expected-revision 2 --yes
 
 # Authorize, check, and revoke your own delegated OAuth session
 aiplex identity authorize google-ws
-aiplex identity authorize google-ws --redirect-uri http://127.0.0.1:0/callback --timeout 5m
+aiplex identity authorize google-ws --redirect-uri http://127.0.0.1:9123/callback --timeout 5m
 aiplex identity authorize google-ws --no-browser --code "$CODE" --state "$STATE"
 aiplex identity status google-ws
 aiplex identity revoke google-ws
@@ -110,7 +120,7 @@ aiplex identity user-providers verify --provider okta --token-file token.txt
 aiplex identity user-providers invalidate-membership --provider okta --subject alice@example.com
 ```
 
-`aiplex identity authorize <profile-id>` starts a loopback listener (`127.0.0.1:0/callback` by default unless `--no-listen` or manual `--code` + `--state` is used), opens the returned authorization URL (unless `--no-browser`), verifies the state matches, and posts the authorization code to `/api/v1/identity/oauth-profiles/<profile-id>/callback`.
+`aiplex identity authorize <profile-id>` uses the profile's single registered redirect URI. If the profile defines multiple redirects, choose one with `--redirect-uri`. For a registered loopback address the CLI can listen for the callback, verify the state, then POST the code to `/api/v1/identity/oauth-profiles/<profile-id>/callback`. Use `--no-browser` to print the authorization URL or `--no-listen` to complete the callback manually.
 
 ### `aiplex login` PKCE discovery flow
 

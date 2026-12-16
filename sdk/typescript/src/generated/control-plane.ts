@@ -12970,6 +12970,19 @@ export interface operations {
             };
         };
         responses: {
+            /** @description Top-up saved or already present. */
+            200: {
+                headers: {
+                    /** @description Quoted resource revision. */
+                    ETag?: string;
+                    /** @description An identical replay returns unchanged. */
+                    "X-Aiplex-Top-Up-Status"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetAdjustmentRecord"];
+                };
+            };
             /** @description Success */
             201: {
                 headers: {
@@ -12979,6 +12992,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BudgetAdjustmentRecord"];
+                };
+            };
+            /** @description A conflicting entry ID (TOP_UP_CONFLICT), a removed grant (TOP_UP_RETIRED), or a revision conflict. Read the current adjustment before retrying. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
                 };
             };
             /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
@@ -13335,6 +13357,19 @@ export interface operations {
             };
         };
         responses: {
+            /** @description Top-up saved or already present. */
+            200: {
+                headers: {
+                    /** @description Quoted resource revision. */
+                    ETag?: string;
+                    /** @description An identical replay returns unchanged. */
+                    "X-Aiplex-Top-Up-Status"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetAdjustmentRecord"];
+                };
+            };
             /** @description Success */
             201: {
                 headers: {
@@ -13344,6 +13379,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BudgetAdjustmentRecord"];
+                };
+            };
+            /** @description A conflicting entry ID (TOP_UP_CONFLICT), a removed grant (TOP_UP_RETIRED), or a revision conflict. Read the current adjustment before retrying. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
                 };
             };
             /** @description Structured refusal; no success should be inferred from an unavailable dependency. */

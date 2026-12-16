@@ -468,7 +468,7 @@ Examples:
 
 Available Commands:
   list        List adjustments for a budget or override group
-  set         Create or replace an adjustment for a principal or actor
+  set         Update one limit override or replace the full adjustment from a file
   delete      Delete an adjustment for a principal or actor
 
 Flags:
@@ -535,7 +535,11 @@ Exit codes:
 #### `aiplex budgets adjustments set`
 
 ```text
-Create or replace an adjustment for a principal or actor
+Use --override-limit to set one override while preserving top-ups and other
+selectors. The write uses the revision read from the server or the pinned
+--expected-revision. Use -f only to replace the entire adjustment, including
+its top-ups. A zero base limit still allows matching top-ups. To stop all
+calls, set zero on a dedicated request budget without grants.
 
 Usage:
   aiplex budgets adjustments set [budget-id] [flags]
@@ -553,7 +557,7 @@ Flags:
   -h, --help                     help for set
       --model string             Optional model selector for inline --override-limit
       --override-group string    Target override group instead of a single budget
-      --override-limit string    Limit override amount for an inline override_limit entry
+      --override-limit string    Update the matching override and preserve all other entries
       --reason string            Optional audit reason for inline --override-limit
       --scope-key string         Partition scope key (e.g. principal:<id>, actor:<id>, or <id>)
       --unit string              Unit for inline --override-limit: cost, tokens, or requests
@@ -633,7 +637,7 @@ Examples:
 Flags:
       --amount string           Positive top-up amount in the budget's unit
       --currency string         Optional ISO currency check for cost budgets
-      --entry-id string         Optional unique top-up entry ID (auto-generated if omitted)
+      --entry-id string         Stable ID for safe retries of this grant (auto-generated if omitted)
       --expires-at string       Top-up RFC3339 expiration timestamp
       --expires-in string       Top-up lifetime duration (e.g. 24h, 30m)
   -h, --help                    help for top-up

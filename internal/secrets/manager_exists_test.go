@@ -44,12 +44,21 @@ func (s *existsWireServer) GetSecret(ctx context.Context, request *pb.GetSecretR
 
 func existsFixture(t *testing.T, code codes.Code, cancelDuringRPC bool) (*Manager, *existsWireServer) {
 	t.Helper()
-	listener := bufconn.Listen(1 << 20)
-	server := grpc.NewServer()
 	backend := &existsWireServer{code: code}
 	if cancelDuringRPC {
 		backend.entered = make(chan struct{})
 	}
+	manager := wireManager(t, backend)
+	// Exercise each original status directly rather than masking unavailable
+	// behind the SDK's ordinary retries until the test deadline expires.
+	manager.client.CallOptions.GetSecret = []gax.CallOption{gax.WithRetry(func() gax.Retryer { return nil })}
+	return manager, backend
+}
+
+func wireManager(t *testing.T, backend pb.SecretManagerServiceServer) *Manager {
+	t.Helper()
+	listener := bufconn.Listen(1 << 20)
+	server := grpc.NewServer()
 	pb.RegisterSecretManagerServiceServer(server, backend)
 	go func() { _ = server.Serve(listener) }()
 	t.Cleanup(server.Stop)
@@ -63,10 +72,7 @@ func existsFixture(t *testing.T, code codes.Code, cancelDuringRPC bool) (*Manage
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = client.Close() })
-	// Exercise each original status directly rather than masking unavailable
-	// behind the SDK's ordinary retries until the test deadline expires.
-	client.CallOptions.GetSecret = []gax.CallOption{gax.WithRetry(func() gax.Retryer { return nil })}
-	return &Manager{client: client, projectID: "fixture-project"}, backend
+	return &Manager{client: client, projectID: "fixture-project"}
 }
 
 func TestExistsRealSDKDistinguishesAbsenceFromLookupFailure(t *testing.T) {
