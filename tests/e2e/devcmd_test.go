@@ -30,7 +30,7 @@ func TestDevCommandRealProviderKeyHandling(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	env := append(cleanEnv(), "HOME="+home, "TMPDIR="+tmp, "E2E_PROVIDER_KEY="+secret, "AIPLEX_API_BIN="+apiBin)
+	env := append(devEnv(), "HOME="+home, "TMPDIR="+tmp, "E2E_PROVIDER_KEY="+secret)
 
 	// Refusals that need no server.
 	for _, args := range [][]string{

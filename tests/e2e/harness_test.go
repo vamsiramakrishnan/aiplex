@@ -222,6 +222,17 @@ func (e *env) mustCLI(args ...string) result {
 	return r
 }
 
+// devEnv runs the packaged CLI exactly as a user would. AIPLEX_API_BIN
+// names a standalone server that takes no subcommand. Only separate builds
+// (including race and version-skew runs) should set that override.
+func devEnv() []string {
+	env := cleanEnv()
+	if apiBin != cliBin {
+		env = append(env, "AIPLEX_API_BIN="+apiBin)
+	}
+	return env
+}
+
 func cleanEnv() []string {
 	var out []string
 	for _, kv := range os.Environ() {
