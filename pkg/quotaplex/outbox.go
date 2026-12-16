@@ -421,6 +421,12 @@ func terminalBackoff(attempt uint64) time.Duration {
 // exposure or authorize another provider dispatch. A crash after settlement and
 // before work acknowledgement safely retries the same idempotent settlement.
 func (e *Engine) ProcessTerminal(ctx context.Context, tenant, eventID string) (UsageAcknowledgement, error) {
+	return e.processTerminal(ctx, tenant, eventID, "")
+}
+
+// A live receipt must match the exact evidence already accepted by the
+// outbox. Background workers process the authoritative record directly.
+func (e *Engine) processTerminal(ctx context.Context, tenant, eventID, expectedDigest string) (UsageAcknowledgement, error) {
 	if err := e.checkTenant(tenant); err != nil {
 		return UsageAcknowledgement{}, err
 	}
@@ -436,13 +442,33 @@ func (e *Engine) ProcessTerminal(ctx context.Context, tenant, eventID string) (U
 		return UsageAcknowledgement{}, err
 	}
 	owner := hex.EncodeToString(nonce[:])
-	var payload TerminalEvidence
-	var acquired terminalWorkRecord
-	var modelErr error
+	claim, err := e.acquireTerminal(ctx, tenant, eventID, expectedDigest, owner, now)
+	if err != nil {
+		return UsageAcknowledgement{}, err
+	}
+	if claim.work.Ack.Status == UsageSettled {
+		return claim.work.Ack, nil
+	}
+	var decision Decision
+	settleErr := claim.modelErr
+	if settleErr == nil {
+		decision, settleErr = e.Settle(ctx, claim.settlement)
+	}
+	return e.finishTerminal(ctx, tenant, eventID, claim.work, decision, settleErr)
+}
+
+type terminalClaim struct {
+	work       terminalWorkRecord
+	settlement Settlement
+	modelErr   error
+}
+
+// Model drift is a settlement failure, not a lease failure. Acquire the job
+// so the normal retry path records the reason and backs off.
+func (e *Engine) acquireTerminal(ctx context.Context, tenant, eventID, expectedDigest, owner string, now time.Time) (terminalClaim, error) {
+	var claim terminalClaim
 	err := e.store.Update(ctx, tenant, func(tx Tx) error {
-		payload = TerminalEvidence{}
-		acquired = terminalWorkRecord{}
-		modelErr = nil
+		claim = terminalClaim{}
 		if err := tx.Prefetch([]Key{{Kind: terminalEvidenceKind, ID: eventID}, {Kind: terminalWorkKind, ID: eventID}, {Kind: terminalPendingKind, ID: eventID}}); err != nil {
 			return err
 		}
@@ -457,8 +483,11 @@ func (e *Engine) ProcessTerminal(ctx context.Context, tenant, eventID string) (U
 		if err := validateTerminalRecords(eventID, evidence, work); err != nil {
 			return err
 		}
+		if expectedDigest != "" && expectedDigest != evidence.Digest {
+			return ErrConflict
+		}
 		if work.Ack.Status == UsageSettled {
-			acquired = work
+			claim.work = work
 			return nil
 		}
 		var pending terminalAttemptRecord
@@ -475,9 +504,9 @@ func (e *Engine) ProcessTerminal(ctx context.Context, tenant, eventID string) (U
 		if err := validateEvidenceAttempt(evidence.Evidence, attempt); err != nil {
 			return err
 		}
-		modelErr = terminalModelError(evidence.Evidence, attempt)
+		claim.modelErr = terminalModelError(evidence.Evidence, attempt)
 		if (work.Ack.Status == UsageProcessing && now.Before(work.LeaseUntil)) || now.Before(work.Ack.NextAttemptAt) {
-			acquired = work
+			claim.work = work
 			return ErrRecoveryDeferred
 		}
 		if work.Generation == ^uint64(0) || work.Ack.Attempts == ^uint64(0) {
@@ -490,22 +519,15 @@ func (e *Engine) ProcessTerminal(ctx context.Context, tenant, eventID string) (U
 		if err := tx.Put(terminalWorkKind, eventID, work); err != nil {
 			return err
 		}
-		payload, acquired = evidence.Evidence, work
+		claim.settlement, claim.work = evidence.Evidence.Settlement, work
 		return nil
 	})
-	if err != nil {
-		return UsageAcknowledgement{}, err
-	}
-	if acquired.Ack.Status == UsageSettled {
-		return acquired.Ack, nil
-	}
-	var decision Decision
-	var settleErr error
-	if modelErr != nil {
-		settleErr = modelErr
-	} else {
-		decision, settleErr = e.Settle(ctx, payload.Settlement)
-	}
+	return claim, err
+}
+
+// A worker can acknowledge only the generation it acquired. Losing that
+// race cannot undo a settlement that has already committed.
+func (e *Engine) finishTerminal(ctx context.Context, tenant, eventID string, acquired terminalWorkRecord, decision Decision, settleErr error) (UsageAcknowledgement, error) {
 	finished := e.clock().UTC()
 	if !validAccountingTime(finished) {
 		return acquired.Ack, fmt.Errorf("valid quota clock required")
@@ -527,7 +549,7 @@ func (e *Engine) ProcessTerminal(ctx context.Context, tenant, eventID string) (U
 			result = work.Ack
 			return nil
 		}
-		if work.LeaseOwner != owner || work.Generation != acquired.Generation {
+		if work.LeaseOwner != acquired.LeaseOwner || work.Generation != acquired.Generation {
 			return ErrRecoveryLeaseLost
 		}
 		work.LeaseOwner, work.LeaseUntil = "", time.Time{}

@@ -525,10 +525,8 @@ func (h *QuotaHost) prepare(ctx context.Context, r *http.Request, in QuotaInvoca
 		return nil, quotaStatus(503, "QUOTA_TARGET_UNAVAILABLE", "resolved quota target disagrees with binding")
 	}
 	target.Plane, target.ResourceID, target.Operation = in.Plane, in.ResourceID, in.OperationID
-	for _, pair := range [][2]string{{binding.BillingAccount, target.BillingAccount}, {binding.Region, target.Region}} {
-		if pair[0] != "" && pair[0] != pair[1] {
-			return nil, quotaStatus(503, "QUOTA_TARGET_UNAVAILABLE", "resolved provider authority disagrees with binding")
-		}
+	if !binding.matchesBillingTarget(target) {
+		return nil, quotaStatus(503, "QUOTA_TARGET_UNAVAILABLE", "resolved provider authority disagrees with binding")
 	}
 	target.PoolID, target.ModelVersion = binding.PoolID, binding.ModelVersion
 	accessPoint := accessPointCallFrom(r.Context())
@@ -997,4 +995,9 @@ func (h *QuotaHost) allowsAnthropicCacheControl(tenant string, surface modelapi.
 		return valid && len(writes) > 0
 	}
 	return true
+}
+
+func (b QuotaBinding) matchesBillingTarget(target quotaplex.Target) bool {
+	return (b.BillingAccount == "" || b.BillingAccount == target.BillingAccount) &&
+		(b.Region == "" || b.Region == target.Region)
 }

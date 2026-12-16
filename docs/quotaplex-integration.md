@@ -240,11 +240,20 @@ depending on that evidence fail with `503 QUOTA_BOUNDS_UNAVAILABLE`.
 Malformed intervals, future issue times, duplicate bindings and missing
 provenance still reject the deployment.
 
-Verify the new evidence, increment the policy revision and set
-`expected_digest` to the active policy digest. Roll out the same configuration
-to every replica. For Business AI Code, run `aiplex access-points simulate`
+**Upgrading a shared deployment from v1.5.0.** First deploy the new binary
+with the original quota file unchanged, even if an attestation has expired.
+The API verifies the previous deployment-wide digest before saving each
+tenant's own digest. This preserves active generations and quarantines.
+Wait for this rollout to finish before changing evidence.
+
+To renew limits, verify the evidence, increment the affected tenant's policy
+revision and set its `expected_digest` to its active policy digest. Leave
+other tenants' revisions unchanged. Roll out the same configuration to every
+replica. A replica serving a stale policy fails its readiness check.
+For Business AI Code, run `aiplex access-points simulate`
 with `--expect-baic-version` to check both generate and stream pins and their
-declared limits. Simulation cannot verify that the upstream enforces the limits.
+declared limits against the saved connection's billing project and region.
+Simulation cannot verify that the upstream enforces the limits.
 
 ### Respond to an overrun
 

@@ -93,8 +93,9 @@ type providerOverrunFallback struct {
 }
 
 type declaredProviderLimits struct {
-	entries map[string]providerLimitEvidence
-	digest  string
+	entries       map[string]providerLimitEvidence
+	digest        string
+	tenantDigests map[string]string
 }
 
 func quotaDigest(value any) string {
@@ -120,7 +121,8 @@ func newDeclaredProviderLimits(entries []providerLimitEvidence, now time.Time) (
 	sort.Slice(copy, func(i, j int) bool {
 		return quotaCoordinate(copy[i].TenantID, copy[i].BindingID) < quotaCoordinate(copy[j].TenantID, copy[j].BindingID)
 	})
-	a := &declaredProviderLimits{entries: map[string]providerLimitEvidence{}, digest: quotaDigest(copy)}
+	a := &declaredProviderLimits{entries: map[string]providerLimitEvidence{}, digest: quotaDigest(copy), tenantDigests: map[string]string{}}
+	byTenant := map[string][]providerLimitEvidence{}
 	for _, e := range copy {
 		for _, v := range []string{e.ID, e.TenantID, e.BindingID, e.Provider, e.Model, e.ModelVersion, e.SourceRef} {
 			if strings.TrimSpace(v) == "" || strings.TrimSpace(v) != v || len(v) > 4096 || strings.ContainsAny(v, "\x00\r\n") {
@@ -159,18 +161,37 @@ func newDeclaredProviderLimits(entries []providerLimitEvidence, now time.Time) (
 			return nil, fmt.Errorf("duplicate provider limit binding")
 		}
 		a.entries[key] = e
+		byTenant[e.TenantID] = append(byTenant[e.TenantID], e)
+	}
+	for tenant, ordered := range byTenant {
+		a.tenantDigests[tenant] = quotaDigest(ordered)
 	}
 	return a, nil
 }
 
+// Keep the original sorted manifest for exact verification of pre-upgrade
+// heads. A renewal pins only the affected tenant's evidence going forward.
 func (a *declaredProviderLimits) ConfigurationDigest() string { return a.digest }
+func (a *declaredProviderLimits) TenantConfigurationDigest(tenant string) string {
+	if d, ok := a.tenantDigests[tenant]; ok {
+		return d
+	}
+	return quotaDigest([]providerLimitEvidence(nil))
+}
+
+func (e providerLimitEvidence) coversTarget(model string, target quotaplex.Target, at time.Time) bool {
+	return !at.Before(e.IssuedAt) && at.Before(e.ExpiresAt) && model == e.Model &&
+		target.Provider == e.Provider && target.ModelVersion == e.ModelVersion &&
+		target.BillingAccount == e.BillingAccount && target.Region == e.Region
+}
+
 func (a *declaredProviderLimits) Bounds(ctx context.Context, r api.QuotaBoundsRequest) (api.QuotaBoundsProof, error) {
 	if err := ctx.Err(); err != nil {
 		return api.QuotaBoundsProof{}, err
 	}
 	e, ok := a.entries[quotaCoordinate(r.TenantID, r.BindingID)]
 	outputCovered := (e.CombinedOutputCeiling == 0 && r.RequestedOutput == 0) || (e.CombinedOutputCeiling > 0 && r.RequestedOutput > 0 && r.RequestedOutput <= e.CombinedOutputCeiling)
-	if !ok || r.At.Before(e.IssuedAt) || !r.At.Before(e.ExpiresAt) || r.Model != e.Model || r.Target.Provider != e.Provider || r.Target.ModelVersion != e.ModelVersion || r.Target.BillingAccount != e.BillingAccount || r.Target.Region != e.Region || !outputCovered {
+	if !ok || !e.coversTarget(r.Model, r.Target, r.At) || !outputCovered {
 		return api.QuotaBoundsProof{}, fmt.Errorf("current provider-enforced limit evidence does not cover this target")
 	}
 	var native map[string]int64
@@ -186,12 +207,12 @@ func (a *declaredProviderLimits) Bounds(ctx context.Context, r api.QuotaBoundsRe
 	return proof, nil
 }
 
-// Check the static part of the proof during simulation. Admission and
-// dispatch still validate the actual request and resolved billing target.
+// Simulation supplies a binding with the saved connection's resolved billing
+// target. Admission and dispatch still validate the actual request.
 func (a *declaredProviderLimits) CoversBinding(b api.QuotaBinding, at time.Time) bool {
 	e, ok := a.entries[quotaCoordinate(b.TenantID, b.ID)]
-	return ok && !at.Before(e.IssuedAt) && at.Before(e.ExpiresAt) && e.Model == b.Model && e.ModelVersion == b.ModelVersion && e.Provider == b.Provider &&
-		(b.BillingAccount == "" || b.BillingAccount == e.BillingAccount) && (b.Region == "" || b.Region == e.Region) && e.CombinedOutputCeiling > 0
+	target := quotaplex.Target{Provider: b.Provider, ModelVersion: b.ModelVersion, BillingAccount: b.BillingAccount, Region: b.Region}
+	return ok && e.coversTarget(b.Model, target, at) && e.CombinedOutputCeiling > 0
 }
 
 type configuredActorMembership struct{ actors map[string]quotaplex.Subject }
