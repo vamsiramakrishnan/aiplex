@@ -97,7 +97,7 @@ func TestConfigCheckSourcesAndStoredCredentialIsolation(t *testing.T) {
 	if resolveTarget().Token != "" {
 		t.Fatal("stored bearer selected after switching deployment")
 	}
-	if _, err := tokenHelperContext(); err == nil {
+	if _, err := tokenHelperContext(resolveTargetOpts(false)); err == nil {
 		t.Fatal("generated a token helper for a different deployment")
 	}
 	f := storedTokenFetcher{targetBaseURL: server.URL + "/beta"}

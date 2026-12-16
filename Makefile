@@ -159,7 +159,7 @@ certify: ## Run enterprise scenarios against a prebuilt unified BINARY
 cross-client: ## Use CLI and both SDKs against one local mock stack
 	python3 -B tools/qualification/cross_client.py --binary "$${BINARY:-bin/aiplex}" --typescript
 
-behavior: ## Verify required histories for sessions, grants, recovery and spend
+behavior: ## Verify required behavior across all runtime packages on Linux
 	python3 -B tools/qualification/behavior.py
 
 mutate: behavior ## Check that targeted regressions trip the intended assertions

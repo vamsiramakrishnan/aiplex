@@ -210,5 +210,10 @@ can see holds belonging to other scheduler principals.
 
 An administrator can submit `aiplex sandboxes reconcile -f receipt.json --yes`
 and re-read the lease. Keep the provider's evidence with the incident.
+If the reply is lost, retry the same operation with the same lease ID, generation
+and complete receipt. An exact match returns the stored decision without
+changing capacity or usage, even if the receiving replica’s clock lags behind
+the reservation. A new receipt must still pass the generation and time checks.
+
 An unknown outcome keeps capacity reserved. Omitted measurements mean
 unknown usage. Compute limits do not establish actual provider charges.

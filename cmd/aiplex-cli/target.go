@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"os"
 	"strings"
 	"time"
@@ -42,6 +43,28 @@ func targetURL(ctx *cliconfig.Context, name string) (string, string) {
 	default:
 		return defaultAPIURL, "default"
 	}
+}
+
+// onboardingConfig distinguishes a fresh workstation from an invalid saved
+// selection. Never silently diagnose or configure localhost for a broken
+// profile. Validate the endpoint before any credential refresh can run.
+func onboardingConfig() (*cliconfig.Config, error) {
+	cfg, err := cliconfig.Load()
+	if err != nil {
+		return nil, usageError("cannot read CLI settings", "Run aiplex config check.")
+	}
+	ctx, _ := cfg.Current()
+	if cfg.CurrentContext != "" && ctx == nil {
+		return nil, usageError(fmt.Sprintf("The current context %q is not defined in config.json", cfg.CurrentContext), "Select an existing context with aiplex config use-context <name>.")
+	}
+	url, source := targetURL(ctx, cfg.CurrentContext)
+	if ctx != nil && source == "default" {
+		return nil, usageError("the selected context has no API URL", "Set its URL with aiplex config set-context <name> --url <url>.")
+	}
+	if !validAPIBase(url) {
+		return nil, usageError("invalid API URL", apiBaseHint, "Inspect the selected source with: aiplex config check")
+	}
+	return cfg, nil
 }
 
 func resolveTarget() target { return resolveTargetOpts(true) }

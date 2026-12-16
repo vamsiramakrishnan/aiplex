@@ -63,13 +63,16 @@ func executeDoctor(cmd *cobra.Command, clientOnly bool) error {
 	}
 
 	var counts doctorCounts
-	target := resolveTargetOpts(false).URL
-	if !validAPIBase(target) {
-		return usageError("invalid API URL", apiBaseHint, "Inspect the selected source with: aiplex config check")
+	selected, err := onboardingConfig()
+	if err != nil {
+		fmt.Printf("  [FAIL] %s\n", err)
+		return err
 	}
-	local := isLoopbackURL(target)
+	current, _ := selected.Current()
+	base, _ := targetURL(current, selected.CurrentContext)
+	local := isLoopbackURL(base)
 
-	cfg := doctorCheckConfig(cmd, target, local, clientOnly, &counts)
+	cfg := doctorCheckConfig(cmd, selected, base, local, clientOnly, &counts)
 	if clientOnly {
 		fmt.Println("[2-4/7] Tools, GCP project, Kubernetes: skipped (--client)")
 	} else if local {
@@ -79,7 +82,10 @@ func executeDoctor(cmd *cobra.Command, clientOnly bool) error {
 	} else {
 		doctorCheckCloud(ctx, cfg, &counts)
 	}
-	if err := doctorCheckAPI(ctx, target, local, clientOnly, &counts); err != nil {
+	// Keep the API and context from the initial check. A credential read
+	// failure was reported above; an anonymous probe can still be useful.
+	t, _ := resolveConfigTarget(selected, true)
+	if err := doctorCheckAPI(ctx, t, local, clientOnly, &counts); err != nil {
 		return err
 	}
 	if clientOnly {
@@ -91,7 +97,7 @@ func executeDoctor(cmd *cobra.Command, clientOnly bool) error {
 	return doctorPrintSummary(local, clientOnly, counts)
 }
 
-func doctorCheckConfig(cmd *cobra.Command, target string, local, clientOnly bool, counts *doctorCounts) *cliconfig.Config {
+func doctorCheckConfig(cmd *cobra.Command, cfg *cliconfig.Config, target string, local, clientOnly bool, counts *doctorCounts) *cliconfig.Config {
 	tokenSource := ""
 	switch {
 	case token != "":
@@ -101,11 +107,7 @@ func doctorCheckConfig(cmd *cobra.Command, target string, local, clientOnly bool
 	}
 
 	fmt.Println("[1/7] CLI Configuration")
-	cfg, err := cliconfig.Load()
 	switch {
-	case err != nil:
-		fmt.Println("  [FAIL] Cannot load config — run: aiplex init")
-		counts.issues++
 	case cfg.CurrentContext == "" && (apiURL != "" || os.Getenv("AIPLEX_URL") != ""):
 		fmt.Printf("  [pass] API URL from flag/environment: %s\n", target)
 	case cfg.CurrentContext == "" && local:
@@ -113,9 +115,6 @@ func doctorCheckConfig(cmd *cobra.Command, target string, local, clientOnly bool
 		counts.warnings++
 	case cfg.CurrentContext == "":
 		fmt.Println("  [FAIL] No active context — run: aiplex dev (local) or aiplex init (cloud)")
-		counts.issues++
-	case cfg.Contexts[cfg.CurrentContext] == nil:
-		fmt.Printf("  [FAIL] The current context %q is not defined in config.json — run: aiplex config use-context <name> (aiplex config show lists them)\n", cfg.CurrentContext)
 		counts.issues++
 	default:
 		ctx := cfg.Contexts[cfg.CurrentContext]
@@ -252,8 +251,9 @@ func doctorCheckCloud(ctx context.Context, cfg *cliconfig.Config, counts *doctor
 	fmt.Println()
 }
 
-func doctorCheckAPI(ctx context.Context, target string, local, clientOnly bool, counts *doctorCounts) error {
+func doctorCheckAPI(ctx context.Context, selected target, local, clientOnly bool, counts *doctorCounts) error {
 	fmt.Println("[5/7] API Server")
+	target := selected.URL
 	result := runHealthCheck(newHealthHTTPClient(), strings.TrimRight(target, "/")+"/healthz", "", false, false)
 	switch {
 	case result.healthy:
@@ -273,7 +273,7 @@ func doctorCheckAPI(ctx context.Context, target string, local, clientOnly bool, 
 		counts.issues++
 	}
 
-	c := withoutRedirects(newClient())
+	c := withoutRedirects(clientForTarget(selected))
 	identity, err := c.GetIdentity(ctx)
 	var apiErr *aiplex.Error
 	switch {

@@ -120,13 +120,13 @@ func (w *delegatedOAuthResponseWriter) Write(p []byte) (int, error) {
 	return w.ResponseWriter.Write(p)
 }
 
-func (w *delegatedOAuthResponseWriter) Flush() {
+func (w *delegatedOAuthResponseWriter) Flush() { _ = w.FlushError() }
+
+func (w *delegatedOAuthResponseWriter) FlushError() error {
 	if w.intercepted {
-		return
+		return nil
 	}
-	if f, ok := w.ResponseWriter.(http.Flusher); ok {
-		f.Flush()
-	}
+	return http.NewResponseController(w.ResponseWriter).Flush()
 }
 
 func (w *delegatedOAuthResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {

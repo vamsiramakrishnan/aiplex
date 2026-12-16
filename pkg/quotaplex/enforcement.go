@@ -199,7 +199,8 @@ func (b *BoundProvider) ProcessTerminal(ctx context.Context, evidence TerminalEv
 	evidence.RequireModelVersion = evidence.RequireModelVersion || b.demand.RequireModelVersion
 	s := &evidence.Settlement
 	s.Usage = CloneVector(s.Usage)
-	ack, err := b.engine.processTerminal(ctx, b.claim.TenantID, s.EventID, quotaHash(evidence))
+	expected := terminalExpectation{attemptID: b.claim.AttemptID, digest: quotaHash(evidence)}
+	ack, err := b.engine.processTerminal(ctx, b.claim.TenantID, s.EventID, &expected)
 	if err != nil {
 		return err
 	}

@@ -15,17 +15,17 @@ A patch may correct behaviour that allowed an unauthorised request, accepted inv
 
 The compatibility boundary excludes internal Go packages, database tables, generated source layout, experimental flags, management routes absent from the published contract and provider-specific behaviour. Follow each SDK's package version for source compatibility. Anvil remains independently versioned. In 1.0 the importer targets one bundle per endpoint and selected read operations.
 
-## Upgrade from 0.9.0
+## Upgrade from 1.5.0
 
-Use the same steps when upgrading from an earlier 1.x release.
+Use the same rollout order for earlier 1.x releases and review each intervening release's upgrade notes. Keep new quota policy fields, the `budget_adjuster` role and keyed grant writers disabled until every API replica and policy writer has upgraded. A v1.5.0 writer cannot enforce durable revocation of a removed grant. Existing [top-ups](budgets.md) have no historical claim after removal.
 
 1. Record the running version, namespace, chart profile and current Helm revision. Save the exact previous chart and your deployment values securely. Back up the database and verify restore in a separate environment. A Helm rollback does not undo SQL changes, external writes or role bindings.
 2. Keep the same profile. Use the [portable package](kubernetes.md) for an existing portable release. Keep a full-chart deployment on the full chart. Check ownership and namespace changes before applying either one.
-3. Deploy the API first. For the portable example, verify the 1.2.1 archive as shown in the install guide. Supply the complete reviewed values including the existing identity, PostgreSQL Secret reference, gateway and workload settings.
+3. Deploy the API first. For the portable example, verify the 1.6.0 archive as shown in the install guide. Supply the complete reviewed values including the existing identity, PostgreSQL Secret reference, gateway and workload settings.
 
 ```bash
 helm history aiplex -n aiplex-system
-helm upgrade aiplex ./aiplex-1.2.1.tgz -n aiplex-system \
+helm upgrade aiplex ./aiplex-1.6.0.tgz -n aiplex-system \
   --reset-values --values team.yaml --atomic --wait --timeout 5m
 kubectl -n aiplex-system rollout status deployment/aiplex-api
 ```
@@ -36,7 +36,7 @@ kubectl -n aiplex-system rollout status deployment/aiplex-api
 
 For [SandboxPlex storage and delegation](sandboxplex.md#upgrade-and-roll-back-sandboxplex), upgrade all API replicas, policy writers and schedulers to compatible versions before enabling the new fields. Drain outstanding reservations before switching storage modes. Before reverting to an API older than 1.2, settle all storage holds and generation-pinned children, then remove the storage limit. Older replicas cannot update a tenant's reservations while these features are in use. A 1.1 writer talking to a 1.2 API can still erase the cap by reapplying an incomplete policy at the current revision.
 
-For rollback, inspect `helm history` again. Set `PREVIOUS_REVISION` to the recorded working revision. Confirm its data compatibility and operator group first. An old bootstrap setting can restore a retired grant.
+For rollback, pause writes and drain reservations that depend on new policy fields before reverting. Preserve the full adjustment namespace, including grant claims. Keep grant writes paused on an older server that cannot enforce the claims. Inspect `helm history` again. Set `PREVIOUS_REVISION` to the recorded working revision. Confirm its data compatibility and operator group first. An old bootstrap setting can restore a retired grant.
 
 ```bash
 helm rollback aiplex "${PREVIOUS_REVISION:?choose the recorded revision}" \
@@ -47,13 +47,17 @@ Repeat the identity, route and ledger checks. If data restoration is necessary, 
 
 ## Reproduce the release checks
 
-Use a full checkout containing the [v0.9.0 commit](https://github.com/vamsiramakrishnan/aiplex/commit/8bda9049e5dbf530cbaa654378b303397f46d8fb). The compatibility test verifies the SHA-256 of that OpenAPI artifact before comparing contracts. The mixed-version suite builds both generations from source. It tests sign-in and client setup, Anvil discovery, denial without fallback, and a shared budget across a model, tool and agent.
+Use Go, Bash, Python 3 and a full checkout. The compatibility test verifies the SHA-256 of the [v0.9.0 OpenAPI artifact](https://github.com/vamsiramakrishnan/aiplex/commit/8bda9049e5dbf530cbaa654378b303397f46d8fb) before comparing contracts. The mixed-version suite builds the [v1.5.0 release](https://github.com/vamsiramakrishnan/aiplex/commit/2865e7e0892e9d378a42bb5de3b24282cb3415c6) and the working tree. It resolves Go dependencies first, then runs offline with loopback providers. A missing, duplicate or skipped test fails the run.
 
 ```bash
 go test -tags=v1compat -count=1 ./tools/v1compat
 bash tools/qualification/version-skew.sh
 make resilience
 ```
+
+Both mixed pairs exercise identity and client setup, streaming on four wires, Anvil discovery, shared model/tool/agent spend, provider failure and recovery, group isolation and restart. Run `bash tools/qualification/version-skew.sh v0.9.0` separately for the original four mixed-version checks.
+
+The v1.5.0 journey starts with a saved Codex configuration and a three-request budget. It upgrades either the CLI or API first, then both, rolls back both and upgrades again. Each run keeps one issuer, CLI home, endpoint and SQLite database. The first three streams must settle once each. Rollback and re-upgrade must refuse the next requests without provider calls. The original request must remain verifiable and the current CLI must undo the original setup. This covers settled work under shared features. It does not certify concurrent API versions writing the same database, in-flight migrations or downgrade after enabling v1.6.0-only features.
 
 For the following checks use Go, Helm 3, Python with PyYAML and a disposable Linux runner. The two cluster scripts also need Docker, kind, kubectl and access to their public dependencies. The mesh check uses OpenSSL and curl. Each script creates and removes its own cluster with an isolated kubeconfig.
 

@@ -437,9 +437,6 @@ func (h *ConnectedHandler) fleetRolloutPut(w http.ResponseWriter, r *http.Reques
 		fleetFieldErr(w, r, "INVALID_SPEC", err)
 		return
 	}
-	if expected == 0 && ro.ContentPolicy != nil && h.fleetRejectContentPolicy(w, r, tenant, ro.ContentPolicy) {
-		return
-	}
 	if expected > 0 {
 		h.fleetRolloutUpdate(w, r, tenant, ro, expected)
 		return
@@ -611,10 +608,8 @@ func (h *ConnectedHandler) fleetVerifyClaims(ctx context.Context, tenant string,
 	return nil, nil
 }
 
-// fleetReleaseClaims releases, best effort, every claim that names ro, a
-// rollout that never activated: a claim it took from a rollout that still
-// exists goes back to that rollout, and any other is deleted. The writes are
-// revision-checked, so a claim taken in between is left alone.
+// fleetReleaseClaims cleans up a deleted rollout's claims, best effort.
+// Only a rollout deleted during preparation returns its claims to prior owners.
 func (h *ConnectedHandler) fleetReleaseClaims(ctx context.Context, tenant string, ro fleet.Rollout) {
 	for _, c := range fleetClaimRefs(ro) {
 		rec, err := h.Store.Get(ctx, tenant, fleet.KindClaim, fleet.ClaimID(c.ring, c.os))
@@ -625,8 +620,18 @@ func (h *ConnectedHandler) fleetReleaseClaims(ctx context.Context, tenant string
 		if cs.Rollout != ro.ID {
 			continue
 		}
-		if cs.Previous != "" && cs.Previous != ro.ID {
-			if _, err := h.Store.Get(ctx, tenant, fleet.KindRollout, cs.Previous); err == nil {
+		// The ID can be reused as soon as the rollout is deleted. Check for a
+		// replacement AFTER reading the claim. A later create must rewrite the
+		// claim before activating, so its write and our CAS cannot both win.
+		if _, err := h.Store.Get(ctx, tenant, fleet.KindRollout, ro.ID); !errors.Is(err, resources.ErrNotFound) {
+			continue
+		}
+		if ro.Status.State == fleet.StatePreparing && cs.Previous != "" && cs.Previous != ro.ID {
+			_, err := h.Store.Get(ctx, tenant, fleet.KindRollout, cs.Previous)
+			if err != nil && !errors.Is(err, resources.ErrNotFound) {
+				continue // An unavailable owner is not proof that its claim can be deleted.
+			}
+			if err == nil {
 				spec, _ := json.Marshal(fleetClaimSpec{Rollout: cs.Previous})
 				if _, putErr := h.Store.Put(ctx, resources.Record{TenantID: tenant, Kind: fleet.KindClaim, ID: rec.ID, Spec: spec}, rec.Revision); putErr != nil {
 					bestEffortStoreWrite(ctx, "fleet_restore_claim", putErr)
@@ -652,14 +657,34 @@ func (h *ConnectedHandler) fleetRingsOpen(ctx context.Context, tenant string, ro
 	return "", true, nil
 }
 
-// fleetFinishedCreate reports whether rec is a rollout of this spec that a
-// create already finished and nothing has touched since.
-func fleetFinishedCreate(ro fleet.Rollout) bool {
-	st := ro.Status
-	if st == nil || st.State != fleet.StateActive || st.Stage != 0 || len(st.Decisions) != 2 {
-		return false
+// fleetPendingCreate returns an identical preparing rollout or answers the
+// request. Use the same replay rules on initial lookup and after a lost CAS.
+func fleetPendingCreate(w http.ResponseWriter, r *http.Request, requested fleet.Rollout, rec resources.Record) (fleet.Rollout, bool) {
+	found, err := fleetDecodeRollout(rec)
+	if err != nil || found.Status == nil {
+		Error(w, r, http.StatusServiceUnavailable, "FLEET_UNAVAILABLE", "fleet resources are unavailable")
+		return fleet.Rollout{}, false
 	}
-	return st.Decisions[1].Action == fleet.ActionActivate
+	st := found.Status
+	message := "a rollout with this ID and a different spec exists"
+	if fleet.SameSpec(requested, found) {
+		if st.State == fleet.StatePreparing {
+			return found, true
+		}
+		// An edit can leave the decision log unchanged. Only replay the
+		// activation revision itself, including after an ID was reused.
+		if st.State == fleet.StateActive && st.Stage == 0 && len(st.Decisions) == 2 {
+			activation := st.Decisions[1]
+			if activation.Action == fleet.ActionActivate && activation.FromRevision+1 == rec.Revision {
+				fleetETag(w, rec.Revision)
+				JSON(w, http.StatusOK, rec)
+				return fleet.Rollout{}, false
+			}
+		}
+		message = "the rollout already exists and has moved on"
+	}
+	fleetErr(w, r, http.StatusConflict, "FLEET_ROLLOUT_EXISTS", message, map[string]any{"state": string(st.State)})
+	return fleet.Rollout{}, false
 }
 
 // fleetRolloutCreate persists the rollout as preparing, takes each ring and OS
@@ -668,6 +693,22 @@ func fleetFinishedCreate(ro fleet.Rollout) bool {
 // failure resumes the same rollout; a different body is refused.
 func (h *ConnectedHandler) fleetRolloutCreate(w http.ResponseWriter, r *http.Request, tenant string, ro fleet.Rollout) {
 	ctx := r.Context()
+	// A lost activation reply only needs a read. Mutable prerequisites
+	// still apply to every fresh create and every unfinished activation.
+	existing, err := h.Store.Get(ctx, tenant, fleet.KindRollout, ro.ID)
+	fresh := errors.Is(err, resources.ErrNotFound)
+	if err != nil && !fresh {
+		fleetStoreErr(w, r, err)
+		return
+	}
+	if !fresh {
+		if _, pending := fleetPendingCreate(w, r, ro, existing); !pending {
+			return
+		}
+	}
+	if ro.ContentPolicy != nil && h.fleetRejectContentPolicy(w, r, tenant, ro.ContentPolicy) {
+		return
+	}
 	for i, ring := range ro.Rings {
 		st, err := h.fleetRingStatus(ctx, tenant, ring)
 		if err != nil {
@@ -696,7 +737,7 @@ func (h *ConnectedHandler) fleetRolloutCreate(w http.ResponseWriter, r *http.Req
 	// writes anything. A resume goes on to step 1, which abandons its
 	// preparing record on overlap. Acquisition checks again in either case,
 	// since another create may race.
-	if _, err := h.Store.Get(ctx, tenant, fleet.KindRollout, ro.ID); errors.Is(err, resources.ErrNotFound) {
+	if fresh {
 		if lost, err := h.fleetClaimsFree(ctx, tenant, ro); err != nil {
 			fleetStoreErr(w, r, err)
 			return
@@ -704,9 +745,6 @@ func (h *ConnectedHandler) fleetRolloutCreate(w http.ResponseWriter, r *http.Req
 			fleetOverlapErr(w, r, *lost)
 			return
 		}
-	} else if err != nil {
-		fleetStoreErr(w, r, err)
-		return
 	}
 
 	principal, actor := h.fleetPrincipal(r)
@@ -738,33 +776,11 @@ func (h *ConnectedHandler) fleetRolloutCreate(w http.ResponseWriter, r *http.Req
 			fleetStoreErr(w, r, err)
 			return
 		}
-		found, err := fleetDecodeRollout(existing)
-		if err != nil {
-			Error(w, r, http.StatusServiceUnavailable, "FLEET_UNAVAILABLE", "fleet resources are unavailable")
+		found, pending := fleetPendingCreate(w, r, ro, existing)
+		if !pending {
 			return
 		}
-		state := ""
-		if found.Status != nil {
-			state = string(found.Status.State)
-		}
-		exists := func(msg string) {
-			fleetErr(w, r, http.StatusConflict, "FLEET_ROLLOUT_EXISTS", msg, map[string]any{"state": state})
-		}
-		if !fleet.SameSpec(found, ro) {
-			exists("a rollout with this ID and a different spec exists")
-			return
-		}
-		switch {
-		case found.Status != nil && found.Status.State == fleet.StatePreparing:
-			cur, prepared, saved = existing, found, true
-		case fleetFinishedCreate(found):
-			fleetETag(w, existing.Revision)
-			JSON(w, http.StatusOK, existing)
-			return
-		default:
-			exists("the rollout already exists and has moved on")
-			return
-		}
+		cur, prepared, saved = existing, found, true
 	}
 	if !saved {
 		fleetInterruptedErr(w, r, ro.ID)
@@ -783,7 +799,7 @@ func (h *ConnectedHandler) fleetRolloutCreate(w http.ResponseWriter, r *http.Req
 			}
 			return false
 		}
-		h.fleetReleaseClaims(ctx, tenant, ro)
+		h.fleetReleaseClaims(ctx, tenant, prepared)
 		return true
 	}
 
@@ -859,17 +875,9 @@ func (h *ConnectedHandler) fleetResolveCreate(w http.ResponseWriter, r *http.Req
 		fleetStoreErr(w, r, err)
 		return
 	}
-	found, err := fleetDecodeRollout(rec)
-	if err != nil {
-		Error(w, r, http.StatusServiceUnavailable, "FLEET_UNAVAILABLE", "fleet resources are unavailable")
-		return
+	if _, pending := fleetPendingCreate(w, r, ro, rec); pending {
+		fleetInterruptedErr(w, r, ro.ID)
 	}
-	if fleet.SameSpec(found, ro) && found.Status != nil && found.Status.State.Activated() {
-		fleetETag(w, rec.Revision)
-		JSON(w, http.StatusOK, rec)
-		return
-	}
-	fleetInterruptedErr(w, r, ro.ID)
 }
 
 // fleetClaimStale reports whether the rollout named by a claim no longer owns
@@ -931,24 +939,7 @@ func (h *ConnectedHandler) fleetRolloutDelete(w http.ResponseWriter, r *http.Req
 		fleetStoreErr(w, r, err)
 		return
 	}
-	if ro.Status.State == fleet.StatePreparing {
-		// It never activated: claims it took go back to their rollout.
-		h.fleetReleaseClaims(ctx, tenant, ro)
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
-	for _, ring := range ro.Rings {
-		for _, b := range ro.Bundles {
-			c, err := h.Store.Get(ctx, tenant, fleet.KindClaim, fleet.ClaimID(ring, b.OS))
-			if err != nil {
-				continue
-			}
-			var cs fleetClaimSpec
-			if json.Unmarshal(c.Spec, &cs) == nil && cs.Rollout == ro.ID {
-				bestEffortStoreWrite(ctx, "fleet_cleanup_claim", h.Store.Delete(ctx, tenant, fleet.KindClaim, c.ID, c.Revision))
-			}
-		}
-	}
+	h.fleetReleaseClaims(ctx, tenant, ro)
 	w.WriteHeader(http.StatusNoContent)
 }
 

@@ -42,8 +42,17 @@ var routeModels = []string{"m", "m-b", "m-fault-s503", "m-fault-s503-n1", "m-fau
 
 func newRouteFixture(t *testing.T) *routeFixture {
 	t.Helper()
+	return newRouteFixtureWithPrimary(t, nil)
+}
+
+func newRouteFixtureWithPrimary(t *testing.T, wrap func(http.Handler) http.Handler) *routeFixture {
+	t.Helper()
 	f := &routeFixture{t: t, a: &devstack.MockModels{}, b: &devstack.MockModels{Name: "b"}}
-	sa, sb := httptest.NewServer(f.a), httptest.NewServer(f.b)
+	var primary http.Handler = f.a
+	if wrap != nil {
+		primary = wrap(primary)
+	}
+	sa, sb := httptest.NewServer(primary), httptest.NewServer(f.b)
 	t.Cleanup(sa.Close)
 	t.Cleanup(sb.Close)
 	f.aURL = sa.URL

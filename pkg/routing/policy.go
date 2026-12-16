@@ -201,10 +201,14 @@ const (
 	OutcomeDeadline       = "deadline_exceeded"
 	OutcomeBackendMissing = "backend_unavailable"
 	OutcomeCacheHit       = "cache_hit"
+
+	// A response may have been committed. Neither outcome permits replay.
+	OutcomeClientDisconnected = "client_disconnected" // caller left while dispatching or receiving the answer
+	OutcomeStreamAborted      = "stream_aborted"      // upstream stream read failed after a successful response head
 )
 
 // Outcomes lists every class (the metric label set).
-var Outcomes = []string{OutcomeOK, OutcomeConnectError, OutcomeTransportError, OutcomeRateLimited, OutcomeOverloaded, OutcomeUnavailable, OutcomeServerError, OutcomeBadGateway, OutcomeGatewayTimeout, OutcomeRequestTimeout, OutcomeUpstreamError, OutcomeCapacity, OutcomeQuotaDenied, OutcomeNotGranted, OutcomeBreakerOpen, OutcomeRefused, OutcomeBodyMismatch, OutcomeDeadline, OutcomeBackendMissing, OutcomeCacheHit}
+var Outcomes = []string{OutcomeOK, OutcomeClientDisconnected, OutcomeConnectError, OutcomeTransportError, OutcomeStreamAborted, OutcomeRateLimited, OutcomeOverloaded, OutcomeUnavailable, OutcomeServerError, OutcomeBadGateway, OutcomeGatewayTimeout, OutcomeRequestTimeout, OutcomeUpstreamError, OutcomeCapacity, OutcomeQuotaDenied, OutcomeNotGranted, OutcomeBreakerOpen, OutcomeRefused, OutcomeBodyMismatch, OutcomeDeadline, OutcomeBackendMissing, OutcomeCacheHit}
 
 // retryable lists the classes that may be configured in retry.on.
 var retryable = []string{OutcomeConnectError, OutcomeRateLimited, OutcomeOverloaded, OutcomeUnavailable, OutcomeServerError, OutcomeBadGateway, OutcomeGatewayTimeout, OutcomeRequestTimeout}
@@ -219,7 +223,7 @@ var (
 )
 
 // breakerFailure lists the classes that count against a backend's breaker.
-var breakerFailure = []string{OutcomeConnectError, OutcomeTransportError, OutcomeRateLimited, OutcomeOverloaded, OutcomeUnavailable, OutcomeServerError, OutcomeBadGateway, OutcomeGatewayTimeout, OutcomeRequestTimeout}
+var breakerFailure = []string{OutcomeConnectError, OutcomeTransportError, OutcomeStreamAborted, OutcomeRateLimited, OutcomeOverloaded, OutcomeUnavailable, OutcomeServerError, OutcomeBadGateway, OutcomeGatewayTimeout, OutcomeRequestTimeout}
 
 func member(v string, set []string) bool {
 	for _, s := range set {

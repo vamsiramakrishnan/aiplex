@@ -7,7 +7,10 @@ provider throughput reservation. Qualify the exact deployment/profile combinatio
 before enabling hard limits.
 
 Run `make behavior` to verify the [behavior contracts](behavior-contracts.md)
-for delegated sessions and spend, including lost replies and concurrent edits.
+across runtime packages on Linux. Run `make mutate` to check that deliberate
+regressions fail the designated assertions. Use
+`bash tools/qualification/version-skew.sh` for the persistent v1.5.0 upgrade
+and rollback journey. Its mixed-version checks use the original feature set.
 
 ## Enterprise acceptance
 
@@ -19,6 +22,7 @@ proxy settings, and disables Go downloads. It does not need cloud credentials.
 
 | Local evidence | What must hold |
 | --- | --- |
+| Client journeys | Connect and undo client settings, exercise the installed CLI with a model, a tool and a delegated agent, inspect the resulting usage, and preserve saved edits after a restart. |
 | Signed identities | The API verifies locally issued identities. Alice and Bob share engineering. Carol uses sales. Claim overrides in request headers have no effect. A peer or the same subject in a second tenant cannot retrieve Alice's record. Missing membership refuses dispatch. |
 | Group budget and restart | Two requests spend the two engineering slots. Sales still has one of two available. An exhausted caller gets 429 before and after API replacement. The provider journal stays at three calls. SQLite retains record IDs, attempt IDs, the budget window and balances. |
 | Routing | A final quota denial stops by default. A separate explicit policy permits spillover from the included pool to a metered surface. The provider failure drill checks recovery and actual upstream attempts. |

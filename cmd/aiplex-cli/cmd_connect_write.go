@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -212,7 +213,7 @@ func runConnectWrite(cmd *cobra.Command, ap, client string, f *connectWriteFlags
 		return err
 	}
 	cwd, _ := os.Getwd()
-	api, err := connectAPI(readOnly, ap != "")
+	api, selected, err := connectAPI(readOnly, ap != "")
 	if err != nil {
 		return err
 	}
@@ -236,7 +237,7 @@ func runConnectWrite(cmd *cobra.Command, ap, client string, f *connectWriteFlags
 	if c.AccessPointID != ap {
 		return newCLIError(exitError, "access point configuration did not match the requested ID", "Check the selected API with aiplex config check.")
 	}
-	opts, err := f.planOptions(cmd, c, api.BaseURL, client, home, cwd)
+	opts, err := f.planOptions(cmd, c, selected, client, home, cwd)
 	if err != nil {
 		return err
 	}
@@ -250,7 +251,7 @@ func runConnectWrite(cmd *cobra.Command, ap, client string, f *connectWriteFlags
 	return applyConnectPlan(cmd, ap, client, root, plan, f)
 }
 
-func (f *connectWriteFlags) planOptions(cmd *cobra.Command, c *aiplex.AccessPointConnect, baseURL, client, home, cwd string) (harness.Options, error) {
+func (f *connectWriteFlags) planOptions(cmd *cobra.Command, c *aiplex.AccessPointConnect, selected target, client, home, cwd string) (harness.Options, error) {
 	opts := harness.Options{
 		Home:              home,
 		Cwd:               cwd,
@@ -268,11 +269,11 @@ func (f *connectWriteFlags) planOptions(cmd *cobra.Command, c *aiplex.AccessPoin
 		opts.Scope = "project"
 	}
 	if strings.EqualFold(strings.TrimSpace(f.telemetry), harness.TelemetryAIPlex) {
-		opts.Telemetry, opts.TelemetryAIPlex = aiplexOTLPURL(c, baseURL), true
+		opts.Telemetry, opts.TelemetryAIPlex = aiplexOTLPURL(c, selected.URL), true
 	}
 	useTokenHelper := f.tokenHelper || strings.EqualFold(strings.TrimSpace(f.auth), "token-proxy")
 	if useTokenHelper && (client != "branchyard" || cmd.Flags().Changed("context") || os.Getenv("AIPLEX_CONTEXT") != "") {
-		name, err := tokenHelperContext()
+		name, err := tokenHelperContext(selected)
 		if err != nil {
 			return harness.Options{}, err
 		}
@@ -332,8 +333,7 @@ func applyConnectPlan(cmd *cobra.Command, ap, client, root string, plan *harness
 // helper runs later, from the client, so it cannot see this command's flags or
 // environment: it is told the context explicitly. That only works when the
 // context has a stored token.
-func tokenHelperContext() (string, error) {
-	t := resolveTargetOpts(false)
+func tokenHelperContext(t target) (string, error) {
 	hint := "Create and sign in to a context first: aiplex config set-context NAME --url URL, then aiplex login --context NAME. Or drop --token-helper and export the token in the shell that starts the client."
 	if t.Context == "" {
 		return "", usageError("--token-helper needs a stored context, and none is selected; your credentials come only from the environment or flags", hint)
@@ -356,7 +356,7 @@ func runConnectUndo(cmd *cobra.Command, client string, f *connectWriteFlags) err
 	if machineOutput() {
 		return usageError("--undo prints a diff; -o json and -o yaml are not supported with it")
 	}
-	for _, name := range []string{"scope", "model", "token-helper", "with-telemetry", "telemetry-protocol"} {
+	for _, name := range []string{"scope", "model", "token-helper", "with-telemetry", "telemetry-protocol", "auth", "audience", "with-skills"} {
 		if cmd.Flags().Changed(name) {
 			return usageError("--"+name+" only applies with --write, not --undo", "Drop --"+name+", or replace --undo with --write")
 		}
@@ -384,6 +384,9 @@ func runConnectUndo(cmd *cobra.Command, client string, f *connectWriteFlags) err
 		}
 	}
 	dir, m, err := harness.LatestBackupForTarget(root, client, targetPath)
+	if errors.Is(err, harness.ErrInvalidBackup) {
+		return newCLIError(exitError, "connect --undo: "+err.Error())
+	}
 	if err != nil {
 		return newCLIError(exitNotFound, err.Error())
 	}

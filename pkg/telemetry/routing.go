@@ -37,7 +37,7 @@ func newRoutingInstruments(m metric.Meter, counter func(name, unit, description 
 }
 
 // routingOutcomes is the label set of outcome classes (pkg/routing).
-var routingOutcomes = []string{"ok", "connect_error", "transport_error", "rate_limited", "overloaded", "unavailable", "server_error", "bad_gateway", "gateway_timeout", "request_timeout", "upstream_error", "capacity_refused", "quota_denied", "not_granted", "breaker_open", "refused", "body_mismatch", "deadline_exceeded", "backend_unavailable", "cache_hit"}
+var routingOutcomes = []string{"ok", "connect_error", "transport_error", "stream_aborted", "client_disconnected", "rate_limited", "overloaded", "unavailable", "server_error", "bad_gateway", "gateway_timeout", "request_timeout", "upstream_error", "capacity_refused", "quota_denied", "not_granted", "breaker_open", "refused", "body_mismatch", "deadline_exceeded", "backend_unavailable", "cache_hit"}
 
 func outcomeLabel(v string) attribute.KeyValue {
 	return attribute.String(AttrRoutingOutcome, boundedLabel(v, routingOutcomes...))

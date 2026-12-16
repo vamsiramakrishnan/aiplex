@@ -111,6 +111,26 @@ CASES = (
         test_package="internal/apiserver",
     ),
     Mutation(
+        "restore-corrupt-backup", "internal/harness/apply.go",
+        "if sum(orig) != f.SHA256Before {", "if false {",
+        "TestConnectCorruptBackupCannotReplaceClientSettings", "bad backup accepted for restore",
+    ),
+    Mutation(
+        "drop-retry-milliseconds", "internal/api/access_point_routing.go",
+        '"Retry-After", "Retry-After-Ms", "X-Should-Retry"', '"Retry-After", "X-Should-Retry"',
+        "TestRoutedModelOversizedOverloadPreservesRetryHint", "expected bounded error preserving provider delay",
+    ),
+    Mutation(
+        "accept-stale-resolver", "pkg/quotaplex/outbox.go",
+        "readTerminalAttempt(tx, s, resolver)", "readTerminalAttempt(tx, s, nil)",
+        "TestRecoveryResolverTakeoverFencesStaleEvidence", "stale result became durable",
+    ),
+    Mutation(
+        "ignore-stream-flush", "pkg/modelapi/bridge/stream.go",
+        "return flushWriter(w)", "return nil",
+        "TestBridgeStopsAfterFailedDelivery", "bridge lost first delivery failure",
+    ),
+    Mutation(
         "renamed-sandbox-unit", "pkg/sandboxplex/types.go",
         'json:"storage_mib,omitempty"', 'json:"storage_bytes,omitempty"',
         "TestSandboxSchedulerContract",

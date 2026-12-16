@@ -160,10 +160,9 @@ func sum(b []byte) string {
 // was prepared. Check the whole plan before starting, then each file immediately
 // before replacement. The rename is atomic; the plan is not a filesystem lock.
 func validatePreview(changes []Change) error {
+	// A file listed as unchanged can drift while the user reviews the
+	// other files. It is a precondition of the whole operation too.
 	for _, c := range changes {
-		if !c.Changed() {
-			continue
-		}
 		current, existed, mode, err := readFile(c.Path)
 		if err != nil {
 			return fmt.Errorf("check %s before writing: %w", c.Path, err)
@@ -191,7 +190,7 @@ func Apply(root, client, accessPoint string, changes []Change, now time.Time) (s
 	if len(todo) == 0 {
 		return "", nil
 	}
-	if err := validatePreview(todo); err != nil {
+	if err := validatePreview(changes); err != nil {
 		return "", err
 	}
 	if err := os.MkdirAll(root, 0o700); err != nil {
@@ -278,6 +277,45 @@ func manifestMatchesTarget(m *Manifest, wantTarget string) bool {
 	return true
 }
 
+// ErrInvalidBackup prevents undo from silently falling back to an older
+// revision when the newest manifest cannot be interpreted.
+var ErrInvalidBackup = errors.New("cannot verify connect backup")
+
+// A missing "existed" flag decodes as false. Never turn a damaged
+// restore record into an instruction to remove the current file.
+func (m *Manifest) complete() bool {
+	if m.Version != 1 || m.Client == "" || len(m.Files) == 0 {
+		return false
+	}
+	for _, f := range m.Files {
+		if f.Path == "" || len(f.SHA256After) != sha256.Size*2 ||
+			f.Existed != (f.Backup != "") || f.Existed != (f.SHA256Before != "") {
+			return false
+		}
+	}
+	return true
+}
+
+func readBackupManifest(dir, client string) (*Manifest, error) {
+	b, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		// A write interrupted before publishing its manifest has not
+		// changed any targets.
+		return nil, nil
+	}
+	var m Manifest
+	if err == nil && json.Unmarshal(b, &m) == nil && m.complete() {
+		return &m, nil
+	}
+	// Directories use <timestamp>-<client> with an optional collision
+	// suffix. A damaged manifest need not block another client's undo.
+	_, owner, ok := strings.Cut(filepath.Base(dir), "-")
+	if client != "" && ok && owner != client && !strings.HasPrefix(owner, client+"-") {
+		return nil, nil
+	}
+	return nil, fmt.Errorf("%w in %s; inspect manifest.json before restoring", ErrInvalidBackup, dir)
+}
+
 // LatestBackup finds the newest backup set that has not been undone, for one
 // client (or any client when client is empty).
 func LatestBackup(root, client string) (string, *Manifest, error) {
@@ -308,21 +346,20 @@ func LatestBackupForTarget(root, client, targetPath string) (string, *Manifest, 
 	sort.Sort(sort.Reverse(sort.StringSlice(names)))
 	for _, n := range names {
 		dir := filepath.Join(root, n)
-		b, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
+		m, err := readBackupManifest(dir, client)
 		if err != nil {
-			continue
+			return "", nil, err
 		}
-		var m Manifest
-		if json.Unmarshal(b, &m) != nil || m.Undone {
+		if m == nil || m.Undone {
 			continue
 		}
 		if client != "" && m.Client != client {
 			continue
 		}
-		if wantTarget != "" && !manifestMatchesTarget(&m, wantTarget) {
+		if wantTarget != "" && !manifestMatchesTarget(m, wantTarget) {
 			continue
 		}
-		return dir, &m, nil
+		return dir, m, nil
 	}
 	if targetPath != "" {
 		return "", nil, fmt.Errorf("no connect backup to undo for %s under %s", targetPath, root)
@@ -352,6 +389,9 @@ func PlanUndo(dir string, m *Manifest) ([]Change, error) {
 			orig, err := os.ReadFile(filepath.Join(dir, f.Backup))
 			if err != nil {
 				return nil, fmt.Errorf("read backup of %s: %w", f.Path, err)
+			}
+			if sum(orig) != f.SHA256Before {
+				return nil, fmt.Errorf("backup checksum mismatch for %s in %s; inspect the backup before restoring", f.Path, dir)
 			}
 			c.After = orig
 			c.Mode = os.FileMode(f.Mode)
@@ -385,6 +425,15 @@ func ApplyUndo(dir string, m *Manifest, changes []Change) error {
 			return fmt.Errorf("restore %s: %w", c.Path, err)
 		}
 	}
+	// Leave recovery available if any target drifted or publication failed.
+	if err := VerifyFiles(changes); err != nil {
+		return fmt.Errorf("verify restored files: %w", err)
+	}
+	done := *m
+	done.Undone = true
+	if err := writeManifest(dir, &done); err != nil {
+		return err
+	}
 	m.Undone = true
-	return writeManifest(dir, m)
+	return nil
 }

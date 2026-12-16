@@ -33,7 +33,11 @@ var (
 
 // newClient builds an SDK client for the resolved target (see target.go).
 func newClient() *aiplex.Client {
-	t := resolveTarget()
+	return clientForTarget(resolveTarget())
+}
+
+// Multi-step commands use one target even if the saved context changes.
+func clientForTarget(t target) *aiplex.Client {
 	debugf("API %s (from %s), token from %s", t.URL, t.URLSource, orNone(t.TokenSource))
 	c := aiplex.NewClient(t.URL)
 	if t.Token != "" {
@@ -120,6 +124,9 @@ fail with QUOTA_BUDGET_EXHAUSTED while the team still has quota.
 				return usageError(fmt.Sprintf("--output %q is not a format", output), "Use one of: table, wide, json, yaml")
 			}
 			applyColorPolicy()
+			// Each invocation starts from the saved selection, including
+			// successive commands in a process that embeds the CLI.
+			cliconfig.SetContextOverride("")
 			name := contextFlag
 			if name == "" && cmd.Flags().Lookup("context") == cmd.Root().PersistentFlags().Lookup("context") {
 				name = os.Getenv("AIPLEX_CONTEXT")

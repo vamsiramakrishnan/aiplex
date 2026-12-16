@@ -105,13 +105,13 @@ func (w *dispatchRequestIDWriter) Write(p []byte) (int, error) {
 	return w.ResponseWriter.Write(p)
 }
 
-func (w *dispatchRequestIDWriter) Flush() {
+func (w *dispatchRequestIDWriter) Flush() { _ = w.FlushError() }
+
+func (w *dispatchRequestIDWriter) FlushError() error {
 	if !w.wroteHeader {
 		w.syncHeaders()
 	}
-	if fl, ok := w.ResponseWriter.(http.Flusher); ok {
-		fl.Flush()
-	}
+	return http.NewResponseController(w.ResponseWriter).Flush()
 }
 
 func (w *dispatchRequestIDWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {

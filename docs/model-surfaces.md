@@ -286,8 +286,22 @@ back. Background Interactions cancellation can still incur consumed-token cost.
 
 Observers receive upstream-reported counters only. Input/output/thought/cache
 counters stay separate; missing usage is unknown rather than an invented zero.
-Native SSE frames are preserved exactly. A disconnected stream without terminal
-usage does not manufacture a completion or refund.
+Native SSE frames are preserved exactly. The stream reader bounds each frame
+together with any withheld tail. A short write or reported flush failure stops
+the relay before another upstream read. A disconnect before completion cannot
+create final usage or a refund. If the provider evidence was already acknowledged,
+a later delivery failure leaves that acknowledgement intact.
+
+The gateway checks the provider's event sequence before publishing final usage.
+Chat Completions requires `[DONE]`. Messages requires an ordered `message_start`,
+a final `message_delta` with output usage and `message_stop`. Bedrock ConverseStream
+requires `messageStop` with a stop reason before its single usage metadata event.
+This ordering follows the local fixtures and remains unverified against live AWS.
+Image streams must complete exactly the requested number of images.
+Error events, malformed frames
+and data after a closing sentinel invalidate terminal evidence. Advisory SSE
+relays preserve native bytes. Under an execution lease, the gateway withholds
+the final frames until a clean end and durable acknowledgement.
 
 `Cumulative=true` marks stateful resource/session snapshots. Repeated retrieval
 of the same interaction is not additional spend. An accounting consumer must

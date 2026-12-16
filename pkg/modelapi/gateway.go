@@ -120,6 +120,10 @@ type Options struct {
 	// and headers, or the transport error and whether the request provably
 	// never left). A routing layer uses it to classify an attempt.
 	ObserveDispatch func(context.Context, DispatchOutcome)
+	// ObserveStreamReadError signals a non-EOF body read failure on a
+	// successful provider event stream. It does not change the bytes or
+	// report missing usage, downstream write errors or local refusals.
+	ObserveStreamReadError func()
 	// Cache is the exact-match response cache seam (dispatch.go). Nil
 	// disables caching.
 	Cache ResponseCache

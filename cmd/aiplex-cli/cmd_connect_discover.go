@@ -63,22 +63,19 @@ func (d connectDiscovery) oneAP() (string, error) {
 
 // A dry run, check or discovery must not refresh a stored credential or
 // initialize a fresh home. Use one target snapshot across both API reads.
-func connectAPI(readOnly, explicitAP bool) (*aiplex.Client, error) {
-	cfg, err := cliconfig.Load()
+func connectAPI(readOnly, explicitAP bool) (*aiplex.Client, target, error) {
+	cfg, err := onboardingConfig()
 	if err != nil {
-		return nil, usageError("cannot read CLI settings", "Run aiplex config check.")
+		return nil, target{}, err
 	}
 	t, err := resolveConfigTarget(cfg, !readOnly)
 	if err != nil {
-		return nil, usageError("cannot read CLI credentials", "Run aiplex config check.")
+		return nil, target{}, usageError("cannot read CLI credentials", "Run aiplex config check.")
 	}
 	if t.URLSource == "default" && !explicitAP {
-		return nil, nil
+		return nil, t, nil
 	}
-	if !validAPIBase(t.URL) {
-		return nil, usageError("invalid API URL", apiBaseHint)
-	}
-	return aiplex.NewClient(t.URL, aiplex.WithToken(t.Token)), nil
+	return clientForTarget(t), t, nil
 }
 
 func localClients(scope string) ([]harness.Detection, error) {
@@ -97,7 +94,7 @@ func discoverConnect(cmd *cobra.Command, scope string) error {
 		return err
 	}
 	d := connectDiscovery{Clients: clients}
-	api, err := connectAPI(true, false)
+	api, _, err := connectAPI(true, false)
 	if err != nil {
 		return err
 	}

@@ -397,13 +397,13 @@ func (w *nativeErrorWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	return hijacker.Hijack()
 }
 
-func (w *nativeErrorWriter) Flush() {
+func (w *nativeErrorWriter) Flush() { _ = w.FlushError() }
+
+func (w *nativeErrorWriter) FlushError() error {
 	if w.buffering {
-		return
+		return nil
 	}
-	if f, ok := w.ResponseWriter.(http.Flusher); ok {
-		f.Flush()
-	}
+	return http.NewResponseController(w.ResponseWriter).Flush()
 }
 
 // aiplexError recognises an error this server produced, as opposed to a

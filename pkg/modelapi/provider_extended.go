@@ -638,8 +638,17 @@ type flushWriter struct{ w http.ResponseWriter }
 
 func (f flushWriter) Write(p []byte) (int, error) {
 	n, err := f.w.Write(p)
-	if flusher, ok := f.w.(http.Flusher); ok {
-		flusher.Flush()
+	if err != nil {
+		return n, err
+	}
+	if n != len(p) {
+		return n, io.ErrShortWrite
+	}
+	// ResponseController prefers FlushError and follows Unwrap. Writers
+	// without streaming support can still accept a complete write.
+	err = http.NewResponseController(f.w).Flush()
+	if errors.Is(err, http.ErrNotSupported) {
+		err = nil
 	}
 	return n, err
 }

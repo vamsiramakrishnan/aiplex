@@ -116,11 +116,12 @@ func TestMain(m *testing.M) {
 
 // env is one running stack plus an isolated CLI home.
 type env struct {
-	t     *testing.T
-	stack *devstack.Stack
-	home  string
-	log   *syncBuffer
-	api   devstack.API
+	t       *testing.T
+	stack   *devstack.Stack
+	home    string
+	cliPath string // May change during an upgrade without changing HOME or other stacks.
+	log     *syncBuffer
+	api     devstack.API
 }
 
 type syncBuffer struct {
@@ -155,7 +156,7 @@ func start(t *testing.T, opts ...stackOption) *env {
 	if err != nil {
 		t.Fatalf("start stack: %v\n--- API log ---\n%s", err, log.String())
 	}
-	e := &env{t: t, stack: s, home: t.TempDir(), log: log, api: devstack.API{URL: s.APIURL, Token: s.Token}}
+	e := &env{t: t, stack: s, home: t.TempDir(), cliPath: cliBin, log: log, api: devstack.API{URL: s.APIURL, Token: s.Token}}
 	t.Cleanup(func() {
 		s.Stop()
 		if t.Failed() || os.Getenv("E2E_KEEP_LOGS") == "1" {
@@ -188,7 +189,7 @@ func (e *env) cliEnv(extra []string, args ...string) result {
 	e.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, cliBin, args...)
+	cmd := exec.CommandContext(ctx, e.cliPath, args...)
 	cmd.Env = append(cleanEnv(), "HOME="+e.home, "NO_COLOR=1", "TERM=dumb")
 	cmd.Env = append(cmd.Env, extra...)
 	var out, errb bytes.Buffer

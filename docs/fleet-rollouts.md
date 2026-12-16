@@ -159,15 +159,17 @@ A preparing rollout still covers its rings, so another rollout over them is refu
 | Situation | Result |
 | --- | --- |
 | The earlier create stopped part way (a crash or a store failure left a `preparing` rollout holding some claims) | The same body resumes it: `200` with the active rollout. |
-| The create already finished and nothing has touched the rollout | `200` with the same revision. |
+| The create already finished and nothing has touched the rollout | `200` with the same activation revision, even if a ring has since retired. The retry reads the stored decision. A new create or a resume of a preparing rollout still checks the rings, access point and any named policy. |
 | Two identical creates at the same moment | Both get `200` with the same final revision. |
-| The ID exists with a different spec, or the same spec after the rollout moved on (paused, promoted, completed and so on) | `409 FLEET_ROLLOUT_EXISTS` (`details.state`). |
+| The ID exists with a different spec, or the rollout has been edited, paused, promoted or otherwise changed since activation | `409 FLEET_ROLLOUT_EXISTS` (`details.state`). |
 | Another rollout holds a claim the resume needs | The preparing rollout is deleted first and its claims are released, then `409 FLEET_ROLLOUT_OVERLAP`. A claim it had taken from a completed or rolled-back rollout goes back to that rollout, so that rollout's devices resolve it again. |
 | A ring is retired or deleted while the create runs | The same abandon, then `409 FLEET_RING_RETIRED`. |
 | A claim is lost twice during verification, or the preparing record disappeared or changed at activation | `409 FLEET_ROLLOUT_INTERRUPTED` (`details.rollout`). The preparing rollout stays. Repeat the same create. |
 | The store is unavailable | `503 FLEET_UNAVAILABLE`. The preparing rollout stays. Repeat the create. |
 
 **What a crash leaves.** A crash after the first claim leaves a `preparing` rollout that holds the claims it took, and it reserves those rings until the same create is repeated or an administrator deletes the preparing rollout. Nothing sweeps it. Delete it with `DELETE /api/v1/fleet/rollouts/{id}` and the current `If-Match`: only `preparing`, completed and rolled-back rollouts can be deleted. Deleting a preparing rollout releases its claims, and gives a claim it took from a completed or rolled-back rollout back to that rollout. Deleting a completed or rolled-back rollout deletes its claims. An active, paused or rolling-back rollout is refused with `409 FLEET_ROLLOUT_ACTIVE`.
+
+If an administrator reuses a deleted rollout ID, the new rollout and its claims receive higher revisions. Cleanup reads each claim, checks that the rollout ID is still absent and uses the claim revision for the write. A delayed delete cannot remove claims acquired by the replacement.
 
 The guarantees come from single-record writes. Activation is one revision-checked write that happens only after every claim has been verified, so a rollout targets rings only once it is active. The claims themselves are separate records, and the store has no multi-record transaction.
 

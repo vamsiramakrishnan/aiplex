@@ -130,14 +130,21 @@ Unknown fields are refused at every level.
 
 ## Safety rules
 
-An attempt's outcome is classified when the gateway writes its status, before
-any byte of that attempt reaches the caller. A failure that may be retried or
-fall over is **held back** (its status, headers and body are buffered, up to
-1 MiB) and never forwarded. A success, or a terminal failure that ends the
-exchange, commits through `routeWriter` and streams through. **Zero retry or
-failover can happen after the first response byte (or committed response head)
-is written to the caller**: a stream that breaks after its first byte is never
-repeated on the same backend or failed over to another backend.
+The gateway decides whether an attempt may be replayed when it writes its
+status, before any byte of that attempt reaches the caller. For a retryable
+failure it **holds back** the status, headers and up to 1 MiB of body until
+it knows which attempt will answer. For a success or terminal failure,
+`routeWriter` commits the response and begins forwarding it. **Committing
+the response head rules out all retries and failover**, even if the stream
+breaks before the first body byte.
+
+The breaker uses the delivery outcome when the attempt ends. If a provider
+drops a stream after HTTP 200, the current caller keeps the partial answer
+and the next caller may use a different backend. A short write or failed
+flush stops delivery immediately. A caller disconnect leaves the failure
+count unchanged and releases a half-open probe. When a stream ends cleanly
+without terminal usage, the ledger still reports incomplete usage. Only
+a read error establishes a transport failure.
 
 | Outcome class | What it is | Same-backend retry | Next backend | Breaker |
 | --- | --- | --- | --- | --- |
@@ -150,6 +157,8 @@ repeated on the same backend or failed over to another backend.
 | `gateway_timeout` | Upstream 504. | Opt-in | Opt-in | Failure |
 | `request_timeout` | Upstream 408. | Opt-in | Opt-in | Failure |
 | `transport_error` | The request was sent (or may have been), then the connection failed before a response was read. | Never | Never | Failure |
+| `stream_aborted` | A provider event stream failed during a body read after a successful response head. | Never | Never | Failure |
+| `client_disconnected` | The caller canceled an in-flight request, reached its own deadline or stopped accepting the answer. | Never | Never | No effect |
 | `upstream_error` | Any other upstream status (400, 401, 403, 404, 422, ...). | Never | Never | No effect |
 | `capacity_refused` | AIPlex's [capacity gate](model-providers.md#capacity-policy) refused the backend (`CAPACITY_COOLDOWN`, `CAPACITY_SHED`). The provider was not called. | Never | Default | No effect |
 | `quota_denied` | QuotaPlex refused admission (`QUOTA_*`, 429 or 403). The provider was not called. | Never | Only with `on_quota_denied: next_backend` | No effect |
@@ -198,7 +207,9 @@ leave the retry inside the deadline, means "do not retry here": AIPlex moves to
 the next backend at once, or ends the exchange. The hint is recorded on the
 attempt (`retry_after_ms`). AIPlex caps the recorded hint at 24 hours,
 including numeric overflow. A value above that ceiling always rules out a
-same-backend retry.
+same-backend retry. If a held error exceeds 1 MiB, the gateway replaces its
+body with a bounded error and preserves both `Retry-After` and
+`Retry-After-Ms` when present.
 
 ### Idempotency and double billing
 

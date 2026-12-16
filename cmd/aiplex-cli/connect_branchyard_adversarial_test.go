@@ -54,6 +54,9 @@ func TestRepro_ConnectUndoWithFileFlag_SilentlyClobbersDifferentBackupFile(t *te
 
 	// 4. Write-only / connect-only flags must be rejected with usage error (exit 2) when --undo is passed.
 	for _, badArgs := range [][]string{
+		{"connect", "--undo", "--client", "branchyard", "--auth", "key"},
+		{"connect", "--undo", "--client", "branchyard", "--audience", "dev"},
+		{"connect", "--undo", "--client", "branchyard", "--with-skills"},
 		{"connect", "--undo", "--client", "claude-code", "--model", "m"},
 		{"connect", "--undo", "--client", "claude-code", "--token-helper"},
 		{"connect", "--undo", "--client", "claude-code", "--with-telemetry", "aiplex"},

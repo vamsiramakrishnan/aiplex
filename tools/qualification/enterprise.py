@@ -23,6 +23,15 @@ STACK = (
     "TestEnterpriseQualificationScaleAndBulkOverrides",
     "TestResilienceProviderRecovery",
     "TestRoutingQuotaDenialIsFinalByDefault",
+    "TestConnectWriteCodex",
+    "TestConnectTokenHelperUsesTheSelectedContext",
+    "TestDevTryJoinsOneLocalCallToItsLedgerRecord",
+    "TestSharedRequestBudgetAcrossModelToolAndAgent",
+    "TestManagedDelegationSharesDeveloperBudget",
+    "TestMCPConnectionsCallThroughGatewayAndPolicyDenial",
+    "TestPersistentRestartPreservesSeededResourceEdits",
+    "TestUsageLedgerPricesSummaryUnknownVersusZero",
+    "TestFleetRolloutEvidenceEndToEnd",
 )
 
 
@@ -83,7 +92,7 @@ def exercise_stack(env, runs):
     for _ in range(runs):
         try:
             passed = go_suite("./tests/e2e",
-                              "^Test(EnterpriseQualification|ResilienceProviderRecovery$|RoutingQuotaDenialIsFinalByDefault$)",
+                              "^(" + "|".join(STACK) + ")$",
                               STACK, env, "-tags=e2e")
             outcomes.append("pass")
         except (ValueError, subprocess.SubprocessError) as exc:

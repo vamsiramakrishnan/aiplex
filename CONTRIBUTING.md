@@ -1,9 +1,12 @@
 # Contributing to AIPlex
 
 Start a behavior change with the user outcome and the failure sequence that
-could violate it. For delegated sessions and budgets, update the
-[behavior contracts](docs/behavior-contracts.md) and their executable checks
-before changing the implementation. Run `make behavior` locally.
+could violate it. Update the [behavior contracts](docs/behavior-contracts.md)
+and the required tests in `tools/qualification/behavior.py` before changing
+the implementation. Reproduce the failure at the boundary that owns the
+decision. Capture the caller's result and the final durable state. New runtime
+packages must join this inventory. Run `make behavior` on Linux and include
+the affected customer journey in the PR.
 
 Keep changes focused and include tests. For public interface changes, check the [v1 compatibility policy](docs/compatibility.md) before regenerating contracts.
 
