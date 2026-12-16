@@ -133,6 +133,7 @@ Release versions are kept in lockstep across component manifests and verified by
 | --- | --- | --- |
 | `deploy/helm/aiplex/Chart.yaml` | `version`, `appVersion` | Both must equal `X.Y.Z` |
 | `console/package.json` | `version` | Must equal `X.Y.Z` |
+| `docs/kubernetes.md` | `version` in the chart download example | Must equal `X.Y.Z` |
 | `authz/Cargo.toml` | `[package].version` | Must equal `X.Y.Z` (update `authz/Cargo.lock` if needed) |
 | `CHANGELOG.md` | `## [X.Y.Z] - YYYY-MM-DD` | Dated heading required before tagging |
 

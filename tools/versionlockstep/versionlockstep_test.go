@@ -19,6 +19,17 @@ func TestVersionLockstep(t *testing.T) {
 	if err != nil {
 		t.Fatalf("version lockstep failed: %v", err)
 	}
+	// The quickstart downloads a release asset. An older chart can silently
+	// ignore verifier settings even when all component versions agree.
+	guide, err := os.ReadFile(filepath.Join(repoRoot, "docs", "kubernetes.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, shell, ok := strings.Cut(string(guide), "```bash\n")
+	install, _, closed := strings.Cut(shell, "\n```")
+	if !ok || !closed || !strings.Contains("\n"+install+"\n", "\nversion="+ver+"\n") {
+		t.Fatalf("set version=%s in the docs/kubernetes.md chart download example", ver)
+	}
 	t.Logf("version lockstep verified: %s", ver)
 }
 
