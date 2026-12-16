@@ -254,6 +254,10 @@ See [usage ledger](usage-ledger.md#limits).
 
 ## WebSocket sessions
 
+[AIPlex Voice](voice.md) uses the Vertex `live.connect` route through a team access point.
+The Gemini Live observer accounts for JSON in both text and binary messages.
+It preserves the frame type and payload on the wire.
+
 Five session operations are implemented as WebSocket relays:
 
 | Operation ID | Native path | Provider | Client protocol | Default metering (`session`) | Token metering (`token`) |

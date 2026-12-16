@@ -4,6 +4,15 @@ The [v1 compatibility policy](compatibility.md) defines the supported control-pl
 
 For the meaning of the module names used below (LLMPlex, MCPlex and so on), see [naming and glossary](naming.md).
 
+## Voice
+
+[AIPlex Voice](voice.md) runs locally with an authenticated Vertex Live
+access point. Chromium checks use a synthetic microphone. The enterprise
+test drives the CLI and API through two sessions, then verifies that quota
+exhaustion blocks a third provider connection. The provider is simulated.
+Validate regional model availability, physical devices and real billing
+separately. Native Antigravity microphone routing is outside this path.
+
 ## SandboxPlex and Branchyard
 
 [SandboxPlex](sandboxplex.md) manages compute reservations for a trusted

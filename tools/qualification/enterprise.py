@@ -16,6 +16,7 @@ SQL = ("TestSQLiteResilience", "TestSQLiteResilienceCancelBehindWriter",
        "TestSQLiteResiliencePanicReturnsConnection", "TestSQLiteResilienceWriterReservation",
        "TestSQLiteQuotaReplay")
 STACK = (
+    "TestVoiceLiveSessionThroughAccessPoint",
     "TestEnterpriseQualificationDelegatedOAuthIsolationAndRefresh",
     "TestEnterpriseQualificationGroupIsolationAndRestart",
     "TestEnterpriseQualificationBAICPoolSpilloverSelfServiceTopUpAndFinOps",

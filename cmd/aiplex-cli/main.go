@@ -77,7 +77,7 @@ var groupOf = map[string]string{
 	"dev": "start", "login": "start", "auth": "start", "logout": "start", "whoami": "start", "config": "start", "ctx": "start",
 	"doctor": "start", "health": "start", "init": "start", "quickstart": "start", "version": "start",
 	"access-points": "access", "policies": "access", "approvals": "access", "connect": "harnesses", "clients": "harnesses", "mdm": "harnesses", "fleet": "harnesses", "who": "access",
-	"llm": "models",
+	"llm": "models", "voice": "models",
 	"mcp": "tools", "tools": "tools", "tool-auth": "tools", "skills": "tools",
 	"agents": "agents", "a2a": "agents", "identity": "access", "iam": "access", "tenants": "access", "org": "operate",
 	"sandboxes": "usage", "requests": "usage", "inspection": "operate", "usage": "usage", "quota": "usage", "hooks": "usage", "budgets": "usage", "me": "usage", "top-ups": "usage",
@@ -180,7 +180,7 @@ fail with QUOTA_BUDGET_EXHAUSTED while the team still has quota.
 	cobra.EnableCommandSorting = false
 	root.AddCommand(
 		devCmd(), loginCmd(), logoutCmd(), authCmd(), whoamiCmd(), configCmd(), ctxCmd(), doctorCmd(), healthCmd(),
-		versionCmd(), initCmd(), quickstartCmd(),
+		versionCmd(), initCmd(), quickstartCmd(), voiceCmd(),
 		accessPointsCmd(), policiesCmd(), approvalsCmd(), connectCmd(), mdmCmd(), fleetCmd(), whoCmd(),
 		mcpCmd(), toolsCmd(), toolAuthCmd(),
 		agentsCmd(), identityCmd(), iamCmd(), tenantsCmd(), orgCmd(),

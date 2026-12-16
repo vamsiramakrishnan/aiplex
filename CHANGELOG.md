@@ -1,8 +1,19 @@
 # Changelog
 
-AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for the [supported interfaces](https://github.com/vamsiramakrishnan/aiplex/blob/v1.6.0/docs/compatibility.md). This log follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for the [supported interfaces](https://github.com/vamsiramakrishnan/aiplex/blob/v1.6.1/docs/compatibility.md). This log follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
+
+## [1.6.1] - 2026-12-17
+
+### Added
+
+- [Dictate a prompt or talk to Gemini Live](https://github.com/vamsiramakrishnan/aiplex/blob/v1.6.1/docs/voice.md) through a team access point with `aiplex voice talk --model "$VOICE_MODEL"`. Review your words before copying them into Antigravity. Add `--mode live` for spoken replies or `--print` to return one reviewed prompt to a script.
+- Both modes use a separate, potentially billable Vertex Live session. Antigravity Hub's built-in microphone and Business AI Code entitlements are unchanged.
+
+### Fixed
+
+- Count Gemini Live usage and track session ownership when JSON arrives in binary WebSocket messages. Upgrade the gateway before distributing the voice CLI. Existing ledger entries are unchanged.
 
 ## [1.6.0] - 2026-12-17
 
@@ -645,7 +656,8 @@ An existing deployment needs steps before the Helm upgrade: the secret, Firestor
 - The API reference states the role each route needs and the code it returns, corrected from a running API: 43 read routes were documented as open to any verified identity and are operator-only, and the 403 code is `ROLE_REQUIRED`. `tools/apidoc-authz-check.py` repeats the check.
 - `docs/naming.md` defines the vocabulary (plex, caller, surface, wire, connection) and `docs/project-status.md` holds the inventory of what is implemented and validated; the README carries the summary.
 
-[Unreleased]: https://github.com/vamsiramakrishnan/aiplex/compare/v1.6.0...HEAD
+[Unreleased]: https://github.com/vamsiramakrishnan/aiplex/compare/v1.6.1...HEAD
+[1.6.1]: https://github.com/vamsiramakrishnan/aiplex/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v1.3.1...v1.4.0
