@@ -16,13 +16,13 @@ import (
 // Pause the first writer between claiming the payload and changing rows.
 // Different principals share no revision and would otherwise both commit.
 type pausedBulkWriter struct {
-	resources.Store
+	*resources.MemoryStore
 	started chan struct{}
 	resume  chan struct{}
 }
 
 func (s *pausedBulkWriter) Put(ctx context.Context, r resources.Record, expected uint64) (resources.Record, error) {
-	rec, err := s.Store.Put(ctx, r, expected)
+	rec, err := s.MemoryStore.Put(ctx, r, expected)
 	if r.Kind == budgets.KindBulkAdjustmentRun && expected == 0 && err == nil {
 		close(s.started)
 		select {
@@ -37,7 +37,7 @@ func (s *pausedBulkWriter) Put(ctx context.Context, r resources.Record, expected
 func TestBulkAdjustmentFencesInFlightRetriesBeforeMutatingRows(t *testing.T) {
 	b, _ := budgetAdjustmentFixture(t)
 	createSeatCostBudget(t, b, "class")
-	store := &pausedBulkWriter{Store: b.h.Store, started: make(chan struct{}), resume: make(chan struct{})}
+	store := &pausedBulkWriter{MemoryStore: b.h.Store.(*resources.MemoryStore), started: make(chan struct{}), resume: make(chan struct{})}
 	b.h.Store = store
 	const path = "/api/v1/budgets/class/adjustments:bulk"
 	const original = `{"idempotency_key":"batch","unit":"cost","mode":"top_up","expires_in_seconds":3600,"items":[{"principal_id":"alice","amount":"6"}]}`
@@ -71,7 +71,7 @@ func TestBulkAdjustmentFencesInFlightRetriesBeforeMutatingRows(t *testing.T) {
 		t.Fatal(replay.Code, replay.Body.String())
 	}
 	after, err := store.List(t.Context(), "tenant", budgets.KindAdjustment)
-	if err != nil || len(after) != 1 || after[0].Revision != 1 {
+	if err != nil || len(after) != 2 || after[0].Revision != 1 || after[1].Revision != 1 || !strings.HasPrefix(after[1].ID, "grant:") {
 		t.Fatal("grant applied multiple times", err, len(after))
 	}
 	if _, err = store.Get(t.Context(), "tenant", budgets.KindAdjustment, budgets.AdjustmentResourceID("budget", "class", "principal:bob")); !errors.Is(err, resources.ErrNotFound) {

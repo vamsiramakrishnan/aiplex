@@ -3,11 +3,11 @@ import { describeApiError } from '../api/errors'
 import { useAccess, ADMIN_REASON, OPERATOR_REASON } from '../hooks/useAccess'
 import { LoadError, Notice, Page, PageHeader } from './ui'
 
-export type Need = 'admin' | 'operator'
+export type Need = 'admin' | 'operator' | 'budgets'
 
 export const isForbidden = (error: unknown): boolean => (error as { status?: unknown } | null)?.status === 403
 
-const roleText = (need: Need) => (need === 'admin' ? 'the admin role' : 'the admin or deployer role')
+const roleText = (need: Need) => (need === 'admin' ? 'the admin role' : need === 'budgets' ? 'an operator role or a named budget adjustment grant' : 'the admin or deployer role')
 
 /** The state shown when the caller's roles do not allow a screen or action. Never a spinner, never a raw error. */
 export function ForbiddenNotice({ need = 'admin', what }: { need?: Need; what?: string }) {
@@ -31,7 +31,7 @@ export function ForbiddenNotice({ need = 'admin', what }: { need?: Need; what?: 
 /** Route guard: renders its children only for callers with the role. */
 export function RequireRole({ need, what, children }: { need: Need; what?: string; children: ReactNode }) {
   const access = useAccess()
-  const allowed = need === 'admin' ? access.isAdmin : access.isOperator
+  const allowed = need === 'admin' ? access.isAdmin : access.isOperator || (need === 'budgets' && access.adjustmentBudgetIds.length > 0)
   return allowed ? <>{children}</> : <ForbiddenNotice need={need} what={what} />
 }
 

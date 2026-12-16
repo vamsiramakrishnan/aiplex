@@ -150,7 +150,7 @@ With the field set, a managed tool call (the `mcplex` plane, through an access p
 * **Settlement.** A completed call settles at its priced usage. A call whose outcome is unknown (a truncated response, a stream without a final message, a timeout or a connection reset after the request was sent, a client disconnect) keeps its reservation as held exposure: it is never released as zero, and it keeps counting against the budget until recovery or reconciliation.
 * **Mixed spend.** Model and tool calls draw from the same counter, so `spent`, `reserved` and `remaining` in `status` include both.
 
-Both tool routes return the budget refusal code in `X-Aiplex-Error-Code` and supply `Retry-After` for an exhausted budget. The connection’s invoke route returns the HTTP status and a plain-text message. The access point returns HTTP 200 with a JSON-RPC error for the original request ID. For exhaustion, clients see `error.code = -32003`, `error.data.http_status = 429` and `error.data.reason = "quota_budget_exhausted"`.
+Both tool routes return the budget refusal code in `X-Aiplex-Error-Code`, set `X-Should-Retry: false` and include `Retry-After` when a delay is known. The connection’s invoke route returns the HTTP status and a plain-text message. The access point returns HTTP 200 with a JSON-RPC error for the original request ID. For exhaustion, clients see `error.code = -32003`, `error.data.http_status = 429`, `error.data.reason = "quota_budget_exhausted"` and `error.data.automatic_retry = false`. Direct members can also read `budget_id`, `remaining` and `reservation` in `error.data` when available.
 
 Deployment actions run on the `mcplex` plane too (operation `tools/call:anvil.<phase>:…`), but they are not tool calls for this field. The deployment path marks its admissions as deployment actions, and a cost budget never draws from one or refuses one, whatever the price book says, even when the same member's tool calls have exhausted it. A `requests` budget still counts deployment actions, as it counts every call.
 
@@ -209,7 +209,8 @@ the gateway returns HTTP 429 with `QUOTA_BUDGET_EXHAUSTED`, `X-Should-Retry: fal
 and a `Retry-After` delay where available. A refusal does not charge the budget.
 
 * Direct members see the budget name and ID. A positive balance can still be too small. For example, `budget "Model spend" (models) has 5.239054 USD remaining, below this call's maximum reservation of 5.270000 USD`.
-* The model gateway returns both amounts in `X-Aiplex-Remaining` and `X-Aiplex-Reservation`. Each value is an exact decimal, one space and the currency or unit. Both come from the admission transaction. If several windows refuse the call, the window with the longest retry delay supplies both values. Older decisions without this snapshot omit the headers on replay.
+* The model gateway and both tool routes return both amounts in `X-Aiplex-Remaining` and `X-Aiplex-Reservation`. Each value is an exact decimal, one space and the currency or unit. Both come from the admission transaction. If several windows refuse the call, the window with the longest retry delay supplies both values. Older decisions without this snapshot omit the headers on replay.
+* On HTTP 429 the Go, Python and TypeScript SDKs use the local `X-Aiplex-Error-Code: QUOTA_BUDGET_EXHAUSTED` marker to recognize provider-native aliases such as `insufficient_quota`. Error details include `automatic_retry: false` and any available `budget_id`, `remaining`, `reservation` and `self_service_topup_url`. Use the delay to recheck the balance before attempting another call. A provider can also return `insufficient_quota` on its own, so the alias alone cannot identify a local refusal.
 * A caller who reaches a budget only through a child learns the child's name. AIPlex withholds the parent ID, name and amounts.
 * A `budget.exhausted` alert includes the remaining amount and reservation in its summary when funds remain. Only a fully used or overdrawn allowance reports 100% on that alert.
 * **HTTP `429` self-service top-up deep-links (`self_service_topup_url`).** When configured via tenant spec `self_service_topup_url` (validated `http://` or `https://` URL up to 512 UTF-8 bytes without userinfo, control characters, whitespace, or backslashes) or `AIPLEX_SELF_SERVICE_TOPUP_URL` (falling back to `<AIPLEX_PUBLIC_URL>/me/budgets`), direct `QUOTA_BUDGET_EXHAUSTED` refusals attach a `?request_topup=1&budget_id=<id>` deep-link in `X-Aiplex-Top-Up-URL`, `Link: <url>; rel="quota-topup"`, `X-Aiplex-Budget-ID`, and protocol-native JSON error payloads (`self_service_topup_url` on OpenAI and Anthropic error objects; `google.rpc.ErrorInfo.metadata.self_service_topup_url` on Google GenAI, Business AI Code, Cloud Code PA, and Vertex responses), across both Access Point Gateway and Envoy `ext_proc` paths. Indirect ancestor refusals keep `X-Aiplex-Top-Up-URL` and `Link` without `budget_id` or `X-Aiplex-Budget-ID` so hidden ancestor budget IDs remain undisclosed.
@@ -331,6 +332,18 @@ The built-in stores support this transaction. Custom stores must implement
 replayed while present. They have no historical marker. Keep all replicas on
 the new version before relying on removal protection. Bulk operations have
 their own idempotency rules below.
+
+The same claim protects new grants introduced through full replacements
+and bulk writes. Retain the saved terms and attribution verbatim or remove
+the grant. A new credit needs a new ID. A single top-up POST rejects a blank
+or null `entry_id`. Omitting it generates a fresh ID. Use an explicit approval
+ID to retry across browser reloads. At the 64-entry limit, a new single
+top-up can replace one expired grant that has a durable claim. Active grants,
+overrides and unmarked entries stay intact.
+
+In override-group batches, each new credit needs two writes. A transaction
+of 250 writes therefore holds at most 125 single-credit rows. A replacement
+may create several claims. The receipt counts logical rows and actual chunks.
 
 ### Bulk adjustments (`adjustments:bulk`)
 

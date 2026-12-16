@@ -862,12 +862,35 @@ func (c *budgetAdjustmentsController) put(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	rec, err := c.h.Store.Put(r.Context(), resources.Record{
+	var prior budgets.Adjustment
+	current, err := c.h.Store.Get(r.Context(), tenant, budgets.KindAdjustment, adjID)
+	switch {
+	case errors.Is(err, resources.ErrNotFound) && expected == 0:
+		// A create still has to claim any newly supplied grant IDs.
+	case errors.Is(err, resources.ErrNotFound) || err == nil && current.Revision != expected:
+		budgetStoreError(w, r, resources.ErrConflict)
+		return
+	case err != nil:
+		budgetStoreError(w, r, err)
+		return
+	default:
+		prior, err = budgets.DecodeAdjustment(current.ID, current.Spec)
+		if err != nil || prior.Validate() != nil {
+			Error(w, r, http.StatusConflict, "BUDGETS_INVALID", "stored adjustment specification is invalid")
+			return
+		}
+	}
+	if err := c.validateGrantTransition(r.Context(), tenant, prior, adj); err != nil {
+		writeGrantTransitionError(w, r, err)
+		return
+	}
+	markers := newGrantMarkerIDs(prior, adj)
+	rec, err := c.saveWithGrantMarkers(r.Context(), resources.Record{
 		TenantID: tenant,
 		Kind:     budgets.KindAdjustment,
 		ID:       adjID,
 		Spec:     spec,
-	}, expected)
+	}, expected, markers...)
 	if err != nil {
 		budgetStoreError(w, r, err)
 		return
@@ -1029,10 +1052,13 @@ func (c *budgetAdjustmentsController) topUp(w http.ResponseWriter, r *http.Reque
 		Error(w, r, http.StatusBadRequest, "INVALID_SPEC", err.Error())
 		return
 	}
-	var req topUpRequest
+	var input struct {
+		topUpRequest
+		EntryID json.RawMessage `json:"entry_id"`
+	}
 	dec := json.NewDecoder(bytes.NewReader(trimmed))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&req); err != nil {
+	if err := dec.Decode(&input); err != nil {
 		budgetFieldError(w, r, err)
 		return
 	}
@@ -1041,14 +1067,21 @@ func (c *budgetAdjustmentsController) topUp(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	req := input.topUpRequest
+	keyed := input.EntryID != nil
+	if keyed {
+		if err := json.Unmarshal(input.EntryID, &req.EntryID); err != nil || strings.TrimSpace(req.EntryID) == "" {
+			budgetFieldError(w, r, withField("entry_id", fmt.Errorf("supply a non-empty entry_id or omit it to generate one")))
+			return
+		}
+		req.EntryID = strings.TrimSpace(req.EntryID)
+	}
 	normScope, err := normalizeBudgetScopeKey(target.refBudget, req.ScopeKey)
 	if err != nil {
 		budgetFieldError(w, r, withField("scope_key", err))
 		return
 	}
 
-	req.EntryID = strings.TrimSpace(req.EntryID)
-	keyed := req.EntryID != ""
 	if !keyed {
 		var b [8]byte
 		if _, rerr := rand.Read(b[:]); rerr != nil {
@@ -1069,10 +1102,9 @@ func (c *budgetAdjustmentsController) topUp(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	adjID := budgets.AdjustmentResourceID(targetKind, targetID, normScope)
-	var markerID string
+	var markers []string
 	if keyed {
-		digest := sha256.Sum256([]byte(adjID + "\x00" + entry.ID))
-		markerID = "grant:" + hex.EncodeToString(digest[:])
+		markers = []string{grantMarkerID(adjID, entry.ID)}
 	}
 	used := false
 	const maxCASRetries = 8
@@ -1124,12 +1156,34 @@ func (c *budgetAdjustmentsController) topUp(w http.ResponseWriter, r *http.Reque
 			}
 		}
 		if used {
-			Error(w, r, http.StatusConflict, "TOP_UP_RETIRED", "this entry_id was granted and subsequently removed. Use a new entry_id for a new grant")
+			writeGrantTransitionError(w, r, errTopUpRetired)
 			return
+		}
+		// At capacity or after expiry a retired key must still be recognized,
+		// even when a new write would fail validation before reaching the CAS.
+		if keyed && (len(adj.Entries) == budgets.MaxAdjustmentEntries || !entry.ExpiresAt.After(now)) {
+			used, err = c.hasGrantMarker(r.Context(), tenant, markers[0])
+			if err != nil {
+				budgetStoreError(w, r, err)
+				return
+			}
+			if used {
+				if attempt+1 == maxCASRetries {
+					budgetStoreError(w, r, resources.ErrConflict)
+					return
+				}
+				continue
+			}
 		}
 		if !entry.ExpiresAt.After(now) {
 			budgetFieldError(w, r, withField("expires_at", fmt.Errorf("expires_at must be in the future")))
 			return
+		}
+		if len(adj.Entries) == budgets.MaxAdjustmentEntries {
+			if err := c.retireExpiredGrant(r.Context(), tenant, &adj, now); err != nil {
+				budgetStoreError(w, r, err)
+				return
+			}
 		}
 		adj.Entries = append(adj.Entries, entry)
 		if err := target.validateAdjustment(adj); err != nil {
@@ -1141,12 +1195,12 @@ func (c *budgetAdjustmentsController) topUp(w http.ResponseWriter, r *http.Reque
 			Error(w, r, http.StatusBadRequest, "INVALID_SPEC", merr.Error())
 			return
 		}
-		saved, perr := c.saveTopUp(r.Context(), resources.Record{
+		saved, perr := c.saveWithGrantMarkers(r.Context(), resources.Record{
 			TenantID: tenant,
 			Kind:     budgets.KindAdjustment,
 			ID:       adjID,
 			Spec:     spec,
-		}, expectedRev, markerID)
+		}, expectedRev, markers...)
 		if perr == nil {
 			c.cache.NoteLocalWrite(tenant, saved.ID)
 			w.Header().Set("ETag", fmt.Sprintf("\"%d\"", saved.Revision))
@@ -1154,15 +1208,14 @@ func (c *budgetAdjustmentsController) topUp(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		if errors.Is(perr, resources.ErrConflict) && attempt+1 < maxCASRetries {
-			// Only conflicts need a marker read. Re-read the adjustment next
+			// Check the marker after a conflict. Re-read the adjustment next
 			// so a racing grant is distinguished from a removed grant.
 			if keyed {
-				_, err := c.h.Store.Get(r.Context(), tenant, budgets.KindAdjustment, markerID)
-				if err != nil && !errors.Is(err, resources.ErrNotFound) {
+				used, err = c.hasGrantMarker(r.Context(), tenant, markers[0])
+				if err != nil {
 					budgetStoreError(w, r, err)
 					return
 				}
-				used = err == nil
 			}
 			if used || !hasIfMatch {
 				continue
@@ -1173,27 +1226,124 @@ func (c *budgetAdjustmentsController) topUp(w http.ResponseWriter, r *http.Reque
 	}
 }
 
+var (
+	errTopUpConflict = errors.New("a keyed top-up cannot be edited. Remove it and use a new entry_id for a new grant")
+	errTopUpRetired  = errors.New("this entry_id was granted and subsequently removed. Use a new entry_id for a new grant")
+)
+
+func grantMarkerID(adjID, entryID string) string {
+	digest := sha256.Sum256([]byte(adjID + "\x00" + entryID))
+	return "grant:" + hex.EncodeToString(digest[:])
+}
+
+func (c *budgetAdjustmentsController) hasGrantMarker(ctx context.Context, tenant, markerID string) (bool, error) {
+	_, err := c.h.Store.Get(ctx, tenant, budgets.KindAdjustment, markerID)
+	if errors.Is(err, resources.ErrNotFound) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// Allow a keyed grant to be retained verbatim or removed. Replacements
+// must not alter its terms, rewrite its attribution or restore it later.
+// Only additions and edits need a marker read. Override-only edits do not.
+func (c *budgetAdjustmentsController) validateGrantTransition(ctx context.Context, tenant string, before, after budgets.Adjustment) error {
+	prior := make(map[string]budgets.AdjustmentEntry, len(before.Entries))
+	for _, e := range before.Entries {
+		prior[e.ID] = e
+	}
+	for _, e := range after.Entries {
+		old, exists := prior[e.ID]
+		if e.Mode != budgets.AdjustmentModeTopUp && old.Mode != budgets.AdjustmentModeTopUp {
+			continue
+		}
+		if exists && topUpMatches(old, e, true) && old.GrantedBy == e.GrantedBy && old.CreatedAt.Equal(e.CreatedAt) {
+			continue
+		}
+		used, err := c.hasGrantMarker(ctx, tenant, grantMarkerID(after.ID, e.ID))
+		if err != nil {
+			return err
+		}
+		if used {
+			if exists {
+				return errTopUpConflict
+			}
+			return errTopUpRetired
+		}
+	}
+	return nil
+}
+
+func writeGrantTransitionError(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, errTopUpConflict):
+		Error(w, r, http.StatusConflict, "TOP_UP_CONFLICT", errTopUpConflict.Error())
+	case errors.Is(err, errTopUpRetired):
+		Error(w, r, http.StatusConflict, "TOP_UP_RETIRED", errTopUpRetired.Error())
+	default:
+		budgetStoreError(w, r, err)
+	}
+}
+
+// Rotate only a grant whose marker will keep preventing delayed delivery.
+// Removing it and adding its successor share one adjustment revision.
+func (c *budgetAdjustmentsController) retireExpiredGrant(ctx context.Context, tenant string, adj *budgets.Adjustment, now time.Time) error {
+	for i, e := range adj.Entries {
+		if e.Mode != budgets.AdjustmentModeTopUp || e.ExpiresAt == nil || e.ExpiresAt.After(now) {
+			continue
+		}
+		used, err := c.hasGrantMarker(ctx, tenant, grantMarkerID(adj.ID, e.ID))
+		if err != nil {
+			return err
+		}
+		if used {
+			adj.Entries = slices.Delete(adj.Entries, i, i+1)
+			break
+		}
+	}
+	return nil
+}
+
+// Claim newly introduced grant IDs in the same transaction as the replacement.
+func newGrantMarkerIDs(before, after budgets.Adjustment) []string {
+	var markers []string
+	for _, entry := range after.Entries {
+		if entry.Mode == budgets.AdjustmentModeTopUp && !slices.ContainsFunc(before.Entries, func(e budgets.AdjustmentEntry) bool {
+			return e.ID == entry.ID && e.Mode == budgets.AdjustmentModeTopUp
+		}) {
+			markers = append(markers, grantMarkerID(after.ID, entry.ID))
+		}
+	}
+	return markers
+}
+
+func grantWriteOps(record resources.Record, expected uint64, markerIDs ...string) []resources.BatchOp {
+	ops := []resources.BatchOp{{Record: record, Expected: expected}}
+	for _, id := range markerIDs {
+		marker := resources.Record{TenantID: record.TenantID, Kind: record.Kind, ID: id, Spec: json.RawMessage(`{}`)}
+		ops = append(ops, resources.BatchOp{Record: marker})
+	}
+	return ops
+}
+
 // Keep a minimal, create-only marker for each caller-supplied grant ID.
 // The store's atomic batch spans one tenant and kind. The reserved grant:
 // prefix cannot match a budget: or override_group: lookup, list or delete.
 // A replacement or deletion must never let a delayed webhook regrant funds.
-func (c *budgetAdjustmentsController) saveTopUp(ctx context.Context, record resources.Record, expected uint64, markerID string) (resources.Record, error) {
-	if markerID == "" {
+func (c *budgetAdjustmentsController) saveWithGrantMarkers(ctx context.Context, record resources.Record, expected uint64, markerIDs ...string) (resources.Record, error) {
+	if len(markerIDs) == 0 {
 		return c.h.Store.Put(ctx, record, expected)
 	}
 	batch, ok := c.h.Store.(resources.BatchStore)
 	if !ok {
 		return resources.Record{}, fmt.Errorf("keyed top-ups require atomic batch support")
 	}
-	marker := resources.Record{TenantID: record.TenantID, Kind: record.Kind, ID: markerID, Spec: json.RawMessage(`{}`)}
-	saved, err := batch.ApplyBatch(ctx, record.TenantID, record.Kind, []resources.BatchOp{
-		{Record: record, Expected: expected},
-		{Record: marker},
-	})
+	ops := grantWriteOps(record, expected, markerIDs...)
+	saved, err := batch.ApplyBatch(ctx, record.TenantID, record.Kind, ops)
 	if err != nil {
 		return resources.Record{}, err
 	}
-	if len(saved) != 2 || saved[0].ID != record.ID {
+	if len(saved) != len(ops) || saved[0].ID != record.ID {
 		return resources.Record{}, fmt.Errorf("invalid top-up commit result")
 	}
 	return saved[0], nil

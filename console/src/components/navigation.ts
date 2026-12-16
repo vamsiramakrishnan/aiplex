@@ -30,8 +30,12 @@ export function useNavigation() {
   const access = useAccess()
   const items = resolveNav(enabled)
   const shown = items.filter((item) => visibleTo(item, access))
+  const hiddenForRole = items.length - shown.length
+  if (!access.isOperator && access.adjustmentBudgetIds.length && enabled.some(m => m.name === 'quotaplex')) {
+    shown.push({ to: '/quotaplex/budgets', label: 'Budget adjustments', group: 'Modules', purpose: 'QuotaPlex top-ups and limit overrides' })
+  }
   const groups = NAV_GROUPS.map((label) => ({ label, items: shown.filter((item) => item.group === label) }))
     .filter((group) => group.items.length > 0)
   const openable = groups.flatMap((group) => group.items.filter((item) => openableBy(item, access)))
-  return { groups, openable, hiddenForRole: items.length - shown.length, access }
+  return { groups, openable, hiddenForRole, access }
 }

@@ -169,7 +169,7 @@ func (c *budgetAdjustmentsController) bulkAdjustBudget(w http.ResponseWriter, r 
 		budgetFieldError(w, r, withField("expires_at", fmt.Errorf("expires_at must be in the future")))
 		return
 	}
-	existingByID, err := c.loadExistingAdjustmentsMap(r.Context(), tenant, budgetID)
+	existingByID, err := c.loadExistingAdjustmentsMap(r.Context(), tenant, budgets.AdjustmentTargetBudget, budgetID)
 	if err != nil {
 		budgetStoreError(w, r, err)
 		return
@@ -177,6 +177,22 @@ func (c *budgetAdjustmentsController) bulkAdjustBudget(w http.ResponseWriter, r 
 
 	rows := c.stageBulkRows(tenant, budgetID, target, hdr, req.Items)
 	if req.DryRun {
+		if hdr.mode == budgets.AdjustmentModeTopUp {
+			for i, row := range rows {
+				if !row.parsedSuccess {
+					continue
+				}
+				used, err := c.hasGrantMarker(r.Context(), tenant, grantMarkerID(row.adjID, row.entryID))
+				if err != nil {
+					budgetStoreError(w, r, err)
+					return
+				}
+				if used {
+					rows[i].parsedSuccess = false
+					rows[i].rowError = "entry_id already granted"
+				}
+			}
+		}
 		resp := evaluateBulkDryRun(budgetID, hdr, rows, existingByID)
 		JSON(w, http.StatusOK, resp)
 		return
@@ -203,6 +219,7 @@ func (c *budgetAdjustmentsController) bulkAdjustBudget(w http.ResponseWriter, r 
 	}
 	resp, err := c.applyBulkRows(r.Context(), tenant, budgetID, hdr, rows, existingByID, claim.Revision)
 	if err != nil {
+		c.cache.Invalidate(tenant) // an earlier chunk may have committed
 		budgetStoreError(w, r, err)
 		return
 	}
@@ -295,7 +312,8 @@ func (c *budgetAdjustmentsController) bulkGroup(w http.ResponseWriter, r *http.R
 }
 
 type preparedBulkReplace struct {
-	record resources.Record
+	adjustment budgets.Adjustment
+	record     resources.Record
 }
 
 type preparedBulkTopUp struct {
@@ -522,6 +540,7 @@ func (c *budgetAdjustmentsController) prepareBulkReplaceItem(w http.ResponseWrit
 		return preparedBulkReplace{}, false
 	}
 	return preparedBulkReplace{
+		adjustment: adj,
 		record: resources.Record{
 			TenantID: tenant,
 			Kind:     budgets.KindAdjustment,
@@ -599,21 +618,35 @@ func prepareBulkDeleteItem(w http.ResponseWriter, r *http.Request, itemPrefix, a
 }
 
 func (c *budgetAdjustmentsController) applyBulkReplace(w http.ResponseWriter, r *http.Request, tenant string, replaces []preparedBulkReplace, receipt *BulkBudgetAdjustmentsReceipt) bool {
-	ops := make([]resources.BatchOp, len(replaces))
-	for i, p := range replaces {
-		ops[i] = resources.BatchOp{Record: p.record, Unconditional: true}
+	existing, err := c.loadExistingAdjustmentsMap(r.Context(), tenant, receipt.TargetKind, receipt.TargetID)
+	if err != nil {
+		budgetStoreError(w, r, err)
+		return false
 	}
-	chunks, cerr := splitBatchOps(tenant, budgets.KindAdjustment, ops)
-	if cerr != nil {
-		budgetFieldError(w, r, cerr)
+	writes := make([][]resources.BatchOp, len(replaces))
+	for i, row := range replaces {
+		ops, err := c.replaceGrantOps(r.Context(), tenant, row, existing[row.record.ID])
+		if err != nil {
+			writeGrantTransitionError(w, r, err)
+			return false
+		}
+		if _, ok := c.h.Store.(resources.BatchStore); !ok && len(ops) > 1 {
+			budgetStoreError(w, r, fmt.Errorf("keyed top-ups require atomic batch support"))
+			return false
+		}
+		writes[i] = ops
+	}
+	chunks, err := packGrantRows(writes)
+	if err != nil {
+		budgetFieldError(w, r, err)
 		return false
 	}
 	for _, chunk := range chunks {
-		if _, perr := resources.ApplyChunkedBatch(r.Context(), c.h.Store, tenant, budgets.KindAdjustment, chunk); perr != nil {
-			budgetStoreError(w, r, perr)
+		if _, err = resources.ApplyChunkedBatch(r.Context(), c.h.Store, tenant, budgets.KindAdjustment, chunk.ops); err != nil {
+			budgetStoreError(w, r, err)
 			return false
 		}
-		receipt.Applied += len(chunk)
+		receipt.Applied += chunk.rows
 		receipt.Chunks++
 	}
 	return true
@@ -655,7 +688,16 @@ func (c *budgetAdjustmentsController) attemptBulkTopUpChunk(w http.ResponseWrite
 		receipt.SkippedIdempotent += chunkSkipped
 		return nil, true, false
 	}
-	subChunks, serr := splitBatchOps(tenant, budgets.KindAdjustment, chunkOps)
+	batch, ok := c.h.Store.(resources.BatchStore)
+	if !ok {
+		budgetStoreError(w, r, fmt.Errorf("keyed top-ups require atomic batch support"))
+		return nil, false, true
+	}
+	writes := make([][]resources.BatchOp, len(chunkOps))
+	for i, op := range chunkOps {
+		writes[i] = grantWriteOps(op.Record, op.Expected, grantMarkerID(op.Record.ID, pendingWriteItems[i].entry.ID))
+	}
+	subChunks, serr := packGrantRows(writes)
 	if serr != nil {
 		budgetFieldError(w, r, serr)
 		return nil, false, true
@@ -663,16 +705,16 @@ func (c *budgetAdjustmentsController) attemptBulkTopUpChunk(w http.ResponseWrite
 	receipt.SkippedIdempotent += chunkSkipped
 	offset := 0
 	for _, sub := range subChunks {
-		if _, perr := resources.ApplyChunkedBatch(r.Context(), c.h.Store, tenant, budgets.KindAdjustment, sub); perr != nil {
+		if _, perr := batch.ApplyBatch(r.Context(), tenant, budgets.KindAdjustment, sub.ops); perr != nil {
 			if errors.Is(perr, resources.ErrConflict) {
 				return pendingWriteItems[offset:], false, false
 			}
 			budgetStoreError(w, r, perr)
 			return nil, false, true
 		}
-		receipt.Applied += len(sub)
+		receipt.Applied += sub.rows
 		receipt.Chunks++
-		offset += len(sub)
+		offset += sub.rows
 	}
 	return nil, true, false
 }
@@ -736,6 +778,13 @@ func (c *budgetAdjustmentsController) buildOneBulkTopUpOp(w http.ResponseWriter,
 		adj = decoded
 	}
 
+	if used, err := c.hasGrantMarker(r.Context(), tenant, grantMarkerID(item.adjID, item.entry.ID)); err != nil || used {
+		if err == nil {
+			err = errTopUpRetired
+		}
+		writeGrantTransitionError(w, r, err)
+		return resources.BatchOp{}, false, true
+	}
 	adj.Entries = append(adj.Entries, item.entry)
 	if verr := adj.Validate(); verr != nil {
 		budgetFieldError(w, r, verr)
@@ -1018,8 +1067,8 @@ func canonicalBulkRequestHash(budgetID string, req BulkAdjustmentRequest, curren
 	return hex.EncodeToString(sum[:]), nil
 }
 
-func (c *budgetAdjustmentsController) loadExistingAdjustmentsMap(ctx context.Context, tenant, budgetID string) (map[string]resources.Record, error) {
-	prefix := fmt.Sprintf("%s:%s/", budgets.AdjustmentTargetBudget, budgetID)
+func (c *budgetAdjustmentsController) loadExistingAdjustmentsMap(ctx context.Context, tenant, targetKind, targetID string) (map[string]resources.Record, error) {
+	prefix := fmt.Sprintf("%s:%s/", targetKind, targetID)
 	out := make(map[string]resources.Record)
 	if paged, ok := c.h.Store.(resources.PagedStore); ok {
 		cursor := ""
@@ -1344,7 +1393,13 @@ func (c *budgetAdjustmentsController) applyBulkRows(ctx context.Context, tenant,
 		}
 		batchIndices, batchItems := buildBatchRound(tenant, budgetID, rows, existing, round, results, &failed)
 		if len(batchItems) > 0 {
-			putRes, err := c.execBatchPut(ctx, batchItems)
+			var putRes []resources.BatchPutResult
+			var err error
+			if hdr.mode == budgets.AdjustmentModeTopUp {
+				putRes, err = c.execGrantBatch(ctx, tenant, batchItems, batchIndices, rows)
+			} else {
+				putRes, err = c.execBatchPut(ctx, batchItems)
+			}
 			if err != nil {
 				return BulkAdjustmentResponse{}, err
 			}

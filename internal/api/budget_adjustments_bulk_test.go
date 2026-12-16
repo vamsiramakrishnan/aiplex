@@ -624,7 +624,7 @@ func TestBulkBudgetAdjustmentTopUpIdempotencyAndConflict(t *testing.T) {
 		t.Fatalf("missing batch_id and entry_id status = %d %s, want 400", w.Code, w.Body.String())
 	}
 
-	// Commit first chunk of 250 items using batch_id="grant-nov" + expires_in_seconds.
+	// Commit 250 items in two transactions (one adjustment and one claim per row) using batch_id="grant-nov" + expires_in_seconds.
 	items300 := make([]BulkBudgetAdjustmentItem, 300)
 	for i := 0; i < 300; i++ {
 		items300[i] = BulkBudgetAdjustmentItem{
@@ -647,7 +647,7 @@ func TestBulkBudgetAdjustmentTopUpIdempotencyAndConflict(t *testing.T) {
 	if err := json.Unmarshal(w1.Body.Bytes(), &r1); err != nil {
 		t.Fatal(err)
 	}
-	if r1.Applied != 250 || r1.Chunks != 1 || r1.SkippedIdempotent != 0 {
+	if r1.Applied != 250 || r1.Chunks != 2 || r1.SkippedIdempotent != 0 {
 		t.Fatalf("unexpected r1 = %+v", r1)
 	}
 

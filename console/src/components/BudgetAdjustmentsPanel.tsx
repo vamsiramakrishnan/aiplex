@@ -46,6 +46,7 @@ interface Props {
   currency?: string
   partition?: string
   windowIds?: string[]
+  stale?: boolean
 }
 
 export default function BudgetAdjustmentsPanel({
@@ -55,12 +56,17 @@ export default function BudgetAdjustmentsPanel({
   currency,
   partition,
   windowIds = [],
+  stale = false,
 }: Props) {
   const access = useAccess()
   const toast = useToast()
   const queryClient = useQueryClient()
 
-  const defaultPrefix = partition === 'per_actor' ? 'actor:' : 'principal:'
+  const canWrite = access.isAdmin || (targetKind === 'budget' && access.adjustmentBudgetIds.includes(targetId))
+  const example = partition === 'per_actor' ? 'actor:alice'
+    : partition === 'per_principal_model' ? 'principal-model:alice/provider/model'
+    : partition === 'per_principal_project' ? 'principal-project:alice/project' : 'principal:alice'
+  const prefix = example.slice(0, example.indexOf(':') + 1)
   const [scopeKey, setScopeKey] = useState('')
   const [mode, setMode] = useState<AdjustmentMode>('top_up')
   const [entryId, setEntryId] = useState('')
@@ -69,55 +75,96 @@ export default function BudgetAdjustmentsPanel({
   const [model, setModel] = useState('')
   const [expiresAt, setExpiresAt] = useState('')
   const [reason, setReason] = useState('')
-  const [confirmVoid, setConfirmVoid] = useState<{ rec: BudgetAdjustmentRecord & { spec: NonNullable<BudgetAdjustmentRecord['spec']> }; entryId?: string } | null>(null)
+  type Change = { rec: BudgetAdjustmentRecord & { spec: NonNullable<BudgetAdjustmentRecord['spec']> }; entryId: string; amount?: string }
+  const [change, setChange] = useState<Change | null>(null)
   const [conflictError, setConflictError] = useState<unknown>(null)
 
-  const queryKey = ['budget-adjustments', targetKind, targetId]
+  const queryKey = ['budget-adjustments', access.tenantId, targetKind, targetId]
   const list = useQuery({
     queryKey,
-    queryFn: () =>
-      targetKind === 'budget'
-        ? listBudgetAdjustments(targetId)
-        : listOverrideGroupAdjustments(targetId),
+    queryFn: async () => {
+      const rows = await (targetKind === 'budget' ? listBudgetAdjustments(targetId) : listOverrideGroupAdjustments(targetId))
+      if (access.tenantId && rows.some(r => r.tenant_id && r.tenant_id !== access.tenantId)) {
+        throw new Error('Unexpected tenant in budget adjustments')
+      }
+      return rows
+    },
     retry: false,
+    staleTime: 0,
   })
 
-  const reload = () => {
-    setConflictError(null)
+  const records = list.data ?? []
+  const blocked = !canWrite ? ADMIN_REASON
+    : stale || !list.isSuccess || list.isFetching || conflictError ? 'Load the latest budget and adjustments before making changes.'
+    : undefined
+  const validChange = change && records.includes(change.rec)
+
+  const reload = async () => {
+    setChange(null)
+    const result = await list.refetch()
+    if (result.isSuccess) {
+      setConflictError(null)
+      submit.reset()
+      changeMutation.reset()
+    }
+  }
+
+  const refresh = () => {
     void queryClient.invalidateQueries({ queryKey })
+    void queryClient.invalidateQueries({ queryKey: targetKind === 'budget' ? ['budget-status', targetId] : ['budget-status'] })
+  }
+
+  const onError = (err: unknown) => {
+    if (isRevisionConflict(err) || isRevisionRequired(err)) setConflictError(err)
   }
 
   const submit = useMutation({
     mutationFn: async () => {
       const cleanScope = scopeKey.trim()
-      if (!cleanScope.startsWith('principal:') && !cleanScope.startsWith('actor:')) {
-        throw new Error(`Scope key must start with "principal:" or "actor:" (for example ${defaultPrefix}alice).`)
+      if (!cleanScope.startsWith(prefix) || !cleanScope.slice(prefix.length).trim()) {
+        throw new Error(`Use a scope key for this partition, for example ${example}.`)
       }
       const cleanAmount = amount.trim()
       if (!/^\d+(?:\.\d+)?$/.test(cleanAmount)) {
         throw new Error('Amount must be an exact non-negative decimal string (for example 25.00 or 5000).')
       }
-      const existing = (list.data ?? []).find((r) => r.spec.scope_key === cleanScope)
+      const existing = records.find((r) => r.spec.scope_key === cleanScope)
       const expiresIso = expiresAt.trim() ? new Date(expiresAt).toISOString() : undefined
+      if (expiresIso && Date.parse(expiresIso) <= Date.now() && (mode === 'override_limit' || !entryId.trim())) {
+        throw new Error('Choose a future expiration.')
+      }
 
       if (mode === 'top_up') {
+        if (!expiresIso) throw new Error('Choose a future expiration for the top-up.')
+        if (!/[1-9]/.test(cleanAmount)) throw new Error('A top-up must be positive.')
+        // Keep the generated key visible through an ambiguous failure. Retrying
+        // the same grant uses the server's keyed append, even after a lost reply.
+        const grantId = entryId.trim() || `tu-${crypto.randomUUID()}`
+        setEntryId(grantId)
         const req = {
           scope_key: cleanScope,
           amount: cleanAmount,
           unit,
           ...(unit === 'cost' && currency ? { currency } : {}),
-          ...(entryId.trim() ? { entry_id: entryId.trim() } : {}),
+          entry_id: grantId,
           ...(windowId.trim() ? { window_id: windowId.trim() } : {}),
           ...(model.trim() ? { model: model.trim() } : {}),
-          ...(expiresIso ? { expires_at: expiresIso } : {}),
+          expires_at: expiresIso,
           ...(reason.trim() ? { reason: reason.trim() } : {}),
         }
         return targetKind === 'budget'
-          ? createBudgetTopUp(targetId, req, existing?.revision)
-          : createOverrideGroupTopUp(targetId, req, existing?.revision)
+          ? createBudgetTopUp(targetId, req)
+          : createOverrideGroupTopUp(targetId, req)
       }
 
-      const generatedId = entryId.trim() || `override-${Date.now()}`
+      const generatedId = entryId.trim() || `override-${crypto.randomUUID()}`
+      const baseEntries = existing?.spec.entries ?? []
+      if (baseEntries.some(e => e.id === generatedId)) throw new Error('Entry ID already in use. Change the amount from the existing override row or choose a new ID.')
+      if (baseEntries.some(e => e.mode === 'override_limit' && !e.window_start &&
+        (e.window_id ?? '') === windowId.trim() && (e.model ?? '') === model.trim() &&
+        (!e.expires_at || Date.parse(e.expires_at) > Date.now()))) {
+        throw new Error('An active override already targets this window and model. Change its amount in the table.')
+      }
       const adjId = existing?.id ?? await canonicalAdjustmentId(targetKind, targetId, cleanScope)
       const entry: AdjustmentEntry = {
         id: generatedId,
@@ -130,15 +177,15 @@ export default function BudgetAdjustmentsPanel({
         ...(expiresIso ? { expires_at: expiresIso } : {}),
         ...(reason.trim() ? { reason: reason.trim() } : {}),
       }
-      const baseEntries = existing?.spec.entries ?? []
-      const nextEntries = [...baseEntries.filter((e) => e.id !== generatedId), entry]
       const adjustment = {
-        id: adjId,
-        target_kind: targetKind,
-        target_id: targetId,
-        scope_key: cleanScope,
-        ...(cleanScope.startsWith('principal:') ? { principal_id: cleanScope.slice('principal:'.length) } : {}),
-        entries: nextEntries,
+        ...(existing?.spec ?? {
+          id: adjId,
+          target_kind: targetKind,
+          target_id: targetId,
+          scope_key: cleanScope,
+          ...(cleanScope.startsWith('principal:') ? { principal_id: cleanScope.slice('principal:'.length) } : {}),
+        }),
+        entries: [...baseEntries, entry],
       }
       const revision = existing ? existing.revision : 0
       return targetKind === 'budget'
@@ -151,63 +198,51 @@ export default function BudgetAdjustmentsPanel({
       setAmount('')
       setEntryId('')
       setReason('')
-      void queryClient.invalidateQueries({ queryKey })
-      void queryClient.invalidateQueries({ queryKey: ['budget-status', targetId] })
+      refresh()
     },
-    onError: (err) => {
-      if (isRevisionConflict(err) || isRevisionRequired(err)) {
-        setConflictError(err)
-      }
-    },
+    onError,
   })
 
-  const voidMutation = useMutation({
-    mutationFn: async (target: { rec: BudgetAdjustmentRecord & { spec: NonNullable<BudgetAdjustmentRecord['spec']> }; entryId?: string }) => {
-      const { rec, entryId: removeEntryId } = target
-      if (removeEntryId && rec.spec.entries.length > 1) {
-        const updated = {
-          ...rec.spec,
-          entries: rec.spec.entries.filter((e) => e.id !== removeEntryId),
-        }
+  // Operate on the revision the user actually reviewed. Never move a
+  // confirmation to a newer row just because its entry ID still matches.
+  const changeMutation = useMutation({
+    mutationFn: async ({ rec, entryId, amount }: Change) => {
+      if (amount !== undefined || rec.spec.entries.length > 1) {
+        const entries = amount === undefined
+          ? rec.spec.entries.filter(e => e.id !== entryId)
+          : rec.spec.entries.map(e => e.id === entryId ? { ...e, amount: amount.trim() } : e)
+        const updated = { ...rec.spec, entries }
         return targetKind === 'budget'
           ? putBudgetAdjustment(targetId, updated, rec.revision)
           : putOverrideGroupAdjustment(targetId, updated, rec.revision)
       }
-      if (targetKind === 'budget') {
-        await deleteBudgetAdjustment(targetId, rec.id, rec.revision)
-      } else {
-        await deleteOverrideGroupAdjustment(targetId, rec.id, rec.revision)
-      }
+      if (targetKind === 'budget') await deleteBudgetAdjustment(targetId, rec.id, rec.revision)
+      else await deleteOverrideGroupAdjustment(targetId, rec.id, rec.revision)
       return null
     },
-    onSuccess: () => {
-      toast.success('Voided adjustment entry.')
-      setConfirmVoid(null)
-      setConflictError(null)
-      void queryClient.invalidateQueries({ queryKey })
-      void queryClient.invalidateQueries({ queryKey: ['budget-status', targetId] })
+    onSuccess: (_, { amount }) => {
+      toast.success(amount === undefined ? 'Voided adjustment entry.' : 'Updated limit override.')
+      setChange(null)
+      refresh()
     },
-    onError: (err) => {
-      if (isRevisionConflict(err) || isRevisionRequired(err)) {
-        setConflictError(err)
-      }
-    },
+    onError,
   })
 
-  const records = list.data ?? []
-  const mutationErr = submit.error ?? voidMutation.error
+  const busy = submit.isPending || changeMutation.isPending
+  const mutationErr = submit.error ?? changeMutation.error
 
   return (
     <Section
       level={3}
       title={targetKind === 'budget' ? `Adjustments and top-ups (${targetId})` : `Override group adjustments (${targetId})`}
       description="Grant expiring top-ups or per-caller limit overrides using exact decimal strings. Optimistic concurrency uses If-Match revisions."
-      actions={<ReloadButton onClick={reload} fetching={list.isFetching} label="Reload adjustments" />}
+      actions={<ReloadButton onClick={reload} fetching={list.isFetching || busy} label="Reload adjustments" />}
     >
       {conflictError != null && (
         <RevisionConflictNotice
           error={conflictError}
           onReload={reload}
+          loading={list.isFetching}
           resource={`${targetKind === 'budget' ? 'budget' : 'override group'} ${targetId} adjustments`}
         />
       )}
@@ -223,7 +258,8 @@ export default function BudgetAdjustmentsPanel({
         <EmptyState>No adjustments or top-ups recorded for this {targetKind === 'budget' ? 'budget' : 'override group'}.</EmptyState>
       )}
 
-      {records.length > 0 && (
+      {list.isSuccess && change && !validChange && <Notice tone="warning" role="alert">This adjustment changed. Review the new entries before continuing.</Notice>}
+      {list.isSuccess && records.length > 0 && (
         <Table caption="Budget adjustments">
           <thead>
             <tr>
@@ -241,7 +277,7 @@ export default function BudgetAdjustmentsPanel({
             {records.map((rec) =>
               rec.spec.entries.map((entry) => {
                 const voidKey = `${rec.id}:${entry.id}`
-                const isConfirming = confirmVoid?.rec.id === rec.id && confirmVoid.entryId === entry.id
+                const isConfirming = change?.rec === rec && change.entryId === entry.id
                 return (
                   <Fragment key={voidKey}>
                     <tr>
@@ -259,35 +295,43 @@ export default function BudgetAdjustmentsPanel({
                       <Td>{entry.expires_at ? <Time value={entry.expires_at} /> : 'no expiry'}</Td>
                       <Td numeric>{rec.revision}</Td>
                       <Td>
-                        <Button
-                          size="sm"
-                          variant="danger"
-                          disabledReason={access.isAdmin ? undefined : ADMIN_REASON}
+                        {entry.mode === 'override_limit' && canWrite && (
+                          <Button size="sm" disabled={busy} disabledReason={blocked} aria-label={`Change amount for ${entry.id}`}
+                            onClick={() => {
+                              submit.reset()
+                              changeMutation.reset()
+                              setChange({ rec, entryId: entry.id, amount: entry.amount })
+                            }}>Change amount</Button>
+                        )}
+                        <Button size="sm" variant="danger" disabled={busy} disabledReason={blocked}
                           aria-label={`Void entry ${entry.id}`}
                           onClick={() => {
-                            voidMutation.reset()
-                            setConfirmVoid({ rec, entryId: entry.id })
-                          }}
-                        >
-                          Void
-                        </Button>
+                            submit.reset()
+                            changeMutation.reset()
+                            setChange({ rec, entryId: entry.id })
+                          }}>Void</Button>
                       </Td>
                     </tr>
                     {isConfirming && (
                       <ConfirmAction
                         colSpan={8}
                         message={
-                          rec.spec.entries.length > 1
+                          change.amount !== undefined
+                            ? <>Change <strong>{entry.id}</strong> for {rec.spec.scope_key} at revision {rec.revision} to{' '}
+                              <input aria-label="New override amount" className={inputClass} disabled={busy} value={change.amount}
+                                onChange={e => setChange({ ...change, amount: e.target.value })} /> {entry.currency || entry.unit}</>
+                            : rec.spec.entries.length > 1
                             ? <>Remove entry <strong>{entry.id}</strong> from {rec.spec.scope_key} at revision {rec.revision}?</>
                             : <>Delete adjustment record for <strong>{rec.spec.scope_key}</strong> (last entry <strong>{entry.id}</strong>) at revision {rec.revision}?</>
                         }
-                        confirmLabel="Confirm void"
-                        pendingLabel="Voiding…"
-                        pending={voidMutation.isPending}
-                        onConfirm={() => voidMutation.mutate({ rec, entryId: entry.id })}
+                        confirmLabel={change.amount === undefined ? 'Confirm void' : 'Save amount'}
+                        pendingLabel="Saving…"
+                        pending={changeMutation.isPending}
+                        disabledReason={blocked ?? (change.amount !== undefined && !/^\d+(?:\.\d+)?$/.test(change.amount.trim()) ? 'Enter an exact non-negative amount.' : undefined)}
+                        onConfirm={() => changeMutation.mutate(change)}
                         onCancel={() => {
-                          voidMutation.reset()
-                          setConfirmVoid(null)
+                          changeMutation.reset()
+                          setChange(null)
                         }}
                       />
                     )}
@@ -299,18 +343,20 @@ export default function BudgetAdjustmentsPanel({
         </Table>
       )}
 
-      {access.isAdmin && (
+      {canWrite && (
         <Panel className="mt-4 space-y-4">
           <form
             aria-label={`Add adjustment for ${targetId}`}
             className="space-y-4"
             onSubmit={(e: FormEvent) => {
               e.preventDefault()
+              if (blocked || busy || validChange) return
+              changeMutation.reset()
               submit.mutate()
             }}
           >
-            <div className="grid gap-3 sm:grid-cols-3">
-              <Field label="Scope key" hint={`Prefix with principal: or actor: (default ${defaultPrefix})`}>
+            <fieldset disabled={busy} className="grid gap-3 sm:grid-cols-3">
+              <Field label="Scope key" hint={`Use a canonical scope key such as ${example}.`}>
                 {(c) => (
                   <input
                     {...c}
@@ -318,7 +364,7 @@ export default function BudgetAdjustmentsPanel({
                     required
                     value={scopeKey}
                     onChange={(e) => setScopeKey(e.target.value)}
-                    placeholder={`${defaultPrefix}alice@example.com`}
+                    placeholder={example}
                   />
                 )}
               </Field>
@@ -342,7 +388,7 @@ export default function BudgetAdjustmentsPanel({
                   />
                 )}
               </Field>
-              <Field label="Entry ID (optional)">
+              <Field label="Entry ID (optional)" hint="An ID is generated if blank. Reuse it to retry the same top-up.">
                 {(c) => (
                   <input
                     {...c}
@@ -382,11 +428,12 @@ export default function BudgetAdjustmentsPanel({
                   />
                 )}
               </Field>
-              <Field label="Expires at (optional)">
+              <Field label={mode === 'top_up' ? 'Expires at' : 'Expires at (optional)'} hint="Local time">
                 {(c) => (
                   <input
                     {...c}
                     type="datetime-local"
+                    required={mode === 'top_up'}
                     className={inputClass}
                     value={expiresAt}
                     onChange={(e) => setExpiresAt(e.target.value)}
@@ -404,13 +451,13 @@ export default function BudgetAdjustmentsPanel({
                   />
                 )}
               </Field>
-            </div>
-            {mutationErr && !isRevisionConflict(mutationErr) && !isRevisionRequired(mutationErr) && (
+            </fieldset>
+            {mutationErr != null && !isRevisionConflict(mutationErr) && !isRevisionRequired(mutationErr) && (
               <Notice tone="denied" role="alert">
                 Could not save adjustment: {describeApiError(mutationErr).summary}
               </Notice>
             )}
-            <Button type="submit" variant="primary" disabled={submit.isPending || !!conflictError}>
+            <Button type="submit" variant="primary" disabled={busy || !!validChange} disabledReason={blocked}>
               {submit.isPending ? 'Saving…' : mode === 'top_up' ? 'Grant top-up' : 'Save limit override'}
             </Button>
           </form>

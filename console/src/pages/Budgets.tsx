@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useAccess } from '../hooks/useAccess'
 import { describeApiError } from '../api/errors'
 import {
-  PLANES, deleteBudget, errorStatus, getBudgetStatus, invalidField, isQuotaplexRequired, isRevisionConflict, isRevisionRequired, listBudgets, previewBudgets, putBudget,
+  PLANES, deleteBudget, errorStatus, getBudget, getBudgetStatus, invalidField, isQuotaplexRequired, isRevisionConflict, isRevisionRequired, listBudgets, previewBudgets, putBudget,
   type BudgetPreview, type BudgetPreviewRequest, type BudgetRecord, type BudgetSpec, type BudgetStatus, type GroupRef,
 } from '../api/budgets'
 import BudgetAdjustmentsPanel from '../components/BudgetAdjustmentsPanel'
@@ -169,7 +169,56 @@ const nameOf = (r: BudgetRecord) => (str(r.spec.display_name) || r.id)
 
 // ── the tab ──
 
-/** Budgets: team and project limits above per-caller quota. Everyone with an operator role reads; only admins write. */
+// A scoped adjuster has no tenant-wide list, status or override-group access.
+// Read each selected definition directly. A failed read must never fall back
+// to a guessed unit, the preceding target or a cached, revoked grant.
+export function NamedBudgetAdjustments({ ids, tenantId }: { ids: string[]; tenantId?: string }) {
+  const [selection, setSelection] = useState('')
+  const id = ids.includes(selection) ? selection : ids[0]
+  const budget = useQuery({
+    queryKey: ['adjustment-budget', tenantId, id],
+    queryFn: () => getBudget(id, tenantId),
+    enabled: !!id,
+    staleTime: 0,
+    retry: false,
+  })
+  if (!id) return <Notice tone="denied">No assigned budget in this tenant.</Notice>
+  return <>
+    <Field label="Assigned budget">{c =>
+      <select {...c} className={selectClass} value={id} onChange={e => setSelection(e.target.value)}>
+        {ids.map(value => <option key={value} value={value}>{value}</option>)}
+      </select>}
+    </Field>
+    {budget.isPending && <Loading label="Loading budget…" />}
+    {budget.isError && <LoadError what={`budget ${id}`} error={msg(budget.error)} onRetry={() => void budget.refetch()} />}
+    {budget.isSuccess && <TargetAdjustments key={id} record={budget.data} stale={budget.isFetching} />}
+  </>
+}
+
+function TargetAdjustments({ record, group, stale }: { record: BudgetRecord; group?: string; stale: boolean }) {
+  const { spec } = record
+  const partition = str(spec.partition)
+  if (!partition || !['per_principal', 'per_actor', 'per_principal_model', 'per_principal_project'].includes(partition)) {
+    return <p className="text-xs text-muted">Per-caller adjustments and top-ups require a partitioned budget.</p>
+  }
+  const windows = specWindowsOf(spec)
+  const limit = windows.length ? windows[0]?.limit : spec.limit
+  if (!limit?.unit || (limit.unit === 'cost' && !limit.currency)) {
+    return <Notice tone="denied" role="alert">Cannot verify the unit or currency for adjustments.</Notice>
+  }
+  return <BudgetAdjustmentsPanel
+    key={`${group ?? record.id}@${record.revision}`}
+    targetKind={group ? 'override_group' : 'budget'}
+    targetId={group ?? record.id}
+    unit={limit.unit}
+    currency={limit.currency}
+    partition={partition}
+    windowIds={windows.map(w => w.id).filter((id): id is string => !!id)}
+    stale={stale}
+  />
+}
+
+/** Operators read budget definitions. Only administrators may change them. */
 export default function Budgets() {
   const access = useAccess()
   const cache = useQueryClient()
@@ -185,6 +234,8 @@ export default function Budgets() {
   const sorted = rows ? [...rows].sort((a, b) => a.id.localeCompare(b.id)) : undefined
   const detail = selected && sorted ? sorted.find((r) => r.id === selected) : undefined
   const overrideGroups = sorted ? [...new Set(sorted.map((r) => str(r.spec.override_group)).filter((g): g is string => !!g))].sort() : []
+  const activeGroup = overrideGroups.includes(overrideGroup) ? overrideGroup : overrideGroups[0]
+  const refBudget = activeGroup && sorted?.find(r => r.spec.override_group === activeGroup)
   const adminReason = access.reason('admin')
   const addReason = adminReason ?? (off ? QUOTAPLEX_OFF : undefined) ?? (form ? 'The budget form is already open.' : undefined)
   return <>
@@ -210,7 +261,7 @@ export default function Budgets() {
         adminReason={adminReason} onToggle={() => setSelected(selected === r.id ? null : r.id)} onEdit={() => setForm({ mode: 'edit', record: r })} onChanged={refresh} onReload={reload} />)}</tbody>
     </Table>}
     </Section>
-    {detail && <Detail key={detail.id} record={detail} />}
+    {detail && !off && <Detail key={detail.id} record={detail} stale={loadFailed || list.isFetching} />}
     {overrideGroups.length > 0 && !off && (
       <Section
         title="Override group adjustments"
@@ -219,27 +270,13 @@ export default function Budgets() {
         <div className="mb-4 max-w-sm">
           <Field label="Override group">
             {(c) => (
-              <select {...c} className={selectClass} value={overrideGroup || overrideGroups[0]} onChange={(e) => setOverrideGroup(e.target.value)}>
+              <select {...c} className={selectClass} value={activeGroup} onChange={(e) => setOverrideGroup(e.target.value)}>
                 {overrideGroups.map((g) => <option key={g} value={g}>{g}</option>)}
               </select>
             )}
           </Field>
         </div>
-        {(() => {
-          const activeGroup = overrideGroup || overrideGroups[0]
-          const refBudget = sorted?.find((r) => str(r.spec.override_group) === activeGroup)
-          return (
-            <BudgetAdjustmentsPanel
-              key={activeGroup}
-              targetKind="override_group"
-              targetId={activeGroup}
-              unit={str(refBudget?.spec.limit?.unit) ?? specWindowsOf(refBudget?.spec ?? ({} as BudgetSpec))[0]?.limit?.unit ?? 'cost'}
-              currency={str(refBudget?.spec.limit?.currency) ?? specWindowsOf(refBudget?.spec ?? ({} as BudgetSpec))[0]?.limit?.currency}
-              partition={str(refBudget?.spec.partition)}
-              windowIds={specWindowsOf(refBudget?.spec ?? ({} as BudgetSpec)).map((w) => w.id).filter((id): id is string => !!id)}
-            />
-          )
-        })()}
+        {refBudget && <TargetAdjustments record={refBudget} group={activeGroup} stale={loadFailed || list.isFetching} />}
       </Section>
     )}
   </>
@@ -327,7 +364,7 @@ function Row({ record: r, stale, adminReason, editing, open, onToggle, onEdit, o
 
 // ── detail ──
 
-function Detail({ record: r }: { record: BudgetRecord }) {
+function Detail({ record: r, stale }: { record: BudgetRecord; stale: boolean }) {
   const q = useStatus(r.id)
   const s = q.data
   const specWins = specWindowsOf(r.spec)
@@ -345,7 +382,6 @@ function Detail({ record: r }: { record: BudgetRecord }) {
   const onUnknown = unit === 'cost' ? (str(r.spec.on_unknown_cost) ?? 'deny (default)') : 'not applicable'
   const partition = str(r.spec.partition)
   const overrideGroup = str(r.spec.override_group)
-  const isPartitioned = partition === 'per_principal' || partition === 'per_actor'
 
   return <Section title={`Budget ${r.id}`}>
     <Panel><DescriptionList items={[
@@ -432,18 +468,7 @@ function Detail({ record: r }: { record: BudgetRecord }) {
       </Section>
       {notes && notes.length > 0 && <ul className="list-disc pl-5 text-sm">{notes.map((n) => <li key={n}>{n}</li>)}</ul>}
     </>}
-    {isPartitioned ? (
-      <BudgetAdjustmentsPanel
-        targetKind="budget"
-        targetId={r.id}
-        unit={unit ?? 'cost'}
-        currency={currency}
-        partition={partition}
-        windowIds={specWins.map((sw) => sw.id).filter((id): id is string => !!id)}
-      />
-    ) : (
-      <p className="text-xs text-muted">Per-caller adjustments and top-ups require a partitioned budget (per_principal or per_actor).</p>
-    )}
+    <TargetAdjustments record={r} stale={stale} />
   </Section>
 }
 

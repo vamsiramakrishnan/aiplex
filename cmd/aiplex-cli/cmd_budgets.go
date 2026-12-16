@@ -2266,8 +2266,8 @@ func budgetsTopUpCmd() *cobra.Command {
 			if header.Get("X-Aiplex-Top-Up-Status") == "unchanged" {
 				message = "Top-up unchanged"
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "%s on %s (revision %d)\n", message, saved.ID, saved.Revision)
-			return nil
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s on %s (revision %d)\n", message, saved.ID, saved.Revision)
+			return err
 		},
 	}
 	cmd.Flags().StringVar(&overrideGroup, "override-group", "", "Target override group instead of a single budget")
