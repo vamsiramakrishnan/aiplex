@@ -1,0 +1,14 @@
+[Unit]
+Description=AIPlex local process verification
+
+[Socket]
+ListenSequentialPacket=/run/aiplex-broker.sock
+SocketUser=root
+SocketGroup=aiplex-clients
+SocketMode=0660
+Accept=yes
+MaxConnections=32
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

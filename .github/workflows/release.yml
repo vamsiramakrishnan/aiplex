@@ -126,6 +126,7 @@ jobs:
           archive=$(ls dist/aiplex_*_linux_amd64.tar.gz)
           test -s "$archive"
           test -s dist/checksums.txt
+          bash tools/check-broker-archives.sh dist amd64 arm64
           ver=$(basename "$archive" | sed 's/^aiplex_//; s/_linux_amd64\.tar\.gz$//')
           work=$(mktemp -d)
           trap 'HOME="$work/home" "$work/install/aiplex" dev stop >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
@@ -180,6 +181,7 @@ jobs:
         with:
           subject-path: |
             dist/aiplex_*.tar.gz
+            dist/aiplex-broker_*.tar.gz
             dist/aiplex_*.zip
             dist/aiplex_*.deb
             dist/aiplex_*.rpm

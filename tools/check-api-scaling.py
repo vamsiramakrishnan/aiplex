@@ -49,7 +49,43 @@ def check_availability(chart):
     assert chart["Service"]["spec"]["ports"][0]["appProtocol"] == "http"
 
 
+def check_baic_verifier():
+    ref = "api.baicProcessVerifier"
+    variable = "AIPLEX_BAIC_PROCESS_VERIFIER_FILE"
+    pins = {ref + ".name": "aiplex-baic-v1", ref + ".key": "pins.json"}
+    gke = {"api.storage.backend": "firestore", "global.projectId": "fleet"}
+    assert variable not in environment(render({}))
+    for storage in (gke, POSTGRES):
+        chart = render({**storage, **pins})
+        assert PDB not in chart and HPA not in chart
+        assert environment(chart)[variable] == "/etc/aiplex/baic/verifier.json"
+        pod = chart["Deployment"]["spec"]["template"]["spec"]
+        assert {"name": "aiplex-baic", "configMap": {
+            "name": "aiplex-baic-v1", "optional": False,
+            "items": [{"key": "pins.json", "path": "verifier.json"}],
+        }} in pod["volumes"]
+        assert {"name": "aiplex-baic", "mountPath": "/etc/aiplex/baic",
+                "readOnly": True} in pod["containers"][0]["volumeMounts"]
+    check_availability(render({**gke, **pins, "api.autoscaling.enabled": "true"}))
+    render({**gke, ref: "false"}, ref)
+    render({**gke, ref + ".name": "pins"}, ref)
+    render({**gke, ref + ".key": "pins.json"}, ref)
+    for attr, value in [("name", "../bad"), ("key", ""), ("key", "..data"),
+                        ("key", "bad/name"), ("optional", "true")]:
+        render({**gke, **pins, f"{ref}.{attr}": value}, ref)
+    for backend in ("auto", "memory", "sqlite"):
+        render({**pins, "api.storage.backend": backend}, "api.storage.backend")
+    for key in (variable, "AIPLEX_STORAGE_BACKEND", "GCP_PROJECT"):
+        render({**gke, **pins, "api.env." + key: "override"}, key)
+    volume = {**gke, **pins, "api.extraVolumes[0].configMap.name": "other"}
+    render({**volume, "api.extraVolumes[0].name": "aiplex-baic"}, "reserved for process verification")
+    for path in ("/etc/aiplex", "/etc/aiplex/baic", "/etc/aiplex/baic/verifier.json"):
+        render({**volume, "api.extraVolumes[0].name": "other", "api.extraVolumeMounts[0].name": "other",
+                "api.extraVolumeMounts[0].mountPath": path}, "must not overlap /etc/aiplex/baic")
+
+
 def main():
+    check_baic_verifier()
     default = render({})
     assert HPA not in default and PDB not in default
     assert default["Deployment"]["spec"]["replicas"] == 2

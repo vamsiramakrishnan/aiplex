@@ -689,3 +689,37 @@ func TestEgressProxyRejectsUnsafeIdentityService(t *testing.T) {
 		})
 	}
 }
+
+func TestEgressProxyDownstreamMTLS(t *testing.T) {
+	cfg := &EgressProxy{ExtProcUpstream: "https://processor.example:9443"}
+	defaults, _, _ := decodeBootstrap(t, Request{EgressProxy: cfg})
+	if defaults.StaticResources.Listeners[0].FilterChains[0].TransportSocket != nil {
+		t.Fatal("unexpected downstream TLS on an existing deployment")
+	}
+	cfg.DownstreamMTLS = true
+	if _, err := Render(Request{Mode: ModeDockerSidecar, EgressProxy: cfg}); err == nil {
+		t.Fatal("accepted a compose deployment without certificate mounts")
+	}
+	bootstrap, _, _ := decodeBootstrap(t, Request{EgressProxy: cfg})
+	listener := bootstrap.StaticResources.Listeners[0]
+	if len(listener.FilterChains) != 1 || listener.DefaultFilterChain != nil {
+		t.Fatal("unexpected alternate listener path")
+	}
+	socket := listener.FilterChains[0].TransportSocket
+	var tls tlsv3.DownstreamTlsContext
+	if err := socket.GetTypedConfig().UnmarshalTo(&tls); err != nil {
+		t.Fatal(err)
+	}
+	if err := tls.ValidateAll(); err != nil {
+		t.Fatal(err)
+	}
+	ctx := tls.GetCommonTlsContext()
+	certs := ctx.GetTlsCertificates()
+	if socket.GetName() != "envoy.transport_sockets.tls" || !tls.GetRequireClientCertificate().GetValue() ||
+		ctx.GetValidationContext().GetTrustedCa().GetFilename() != "/etc/envoy/mtls/ca.crt" ||
+		ctx.GetTlsParams().GetTlsMinimumProtocolVersion() != tlsv3.TlsParameters_TLSv1_2 ||
+		len(certs) != 1 || certs[0].GetCertificateChain().GetFilename() != "/etc/envoy/mtls/tls.crt" ||
+		certs[0].GetPrivateKey().GetFilename() != "/etc/envoy/mtls/tls.key" {
+		t.Fatal("incomplete downstream TLS policy")
+	}
+}

@@ -1,0 +1,9 @@
+{
+  "issuer": "https://enroll.example.com",
+  "audience": "production-baic",
+  "tenant_id": "engineering",
+  "principal_id": "<verified AIPlex user principal>",
+  "device_id": "<Fleet spec.id>",
+  "fleet_enrollment_id": "<Fleet spec.enrollment_id>",
+  "public_key": "<device P-256 public key as base64 DER SPKI>"
+}

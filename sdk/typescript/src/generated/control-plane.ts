@@ -5327,6 +5327,7 @@ export interface components {
                 response_mode?: string;
             };
             egress_proxy?: null | {
+                downstream_mtls?: boolean;
                 ext_proc_upstream: string;
                 ext_authz_upstream?: string;
                 timeout_ms?: number;

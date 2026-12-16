@@ -1,0 +1,12 @@
+{
+  "issuer": "https://enroll.example.com",
+  "audience": "production-baic",
+  "enrollment_keys": {
+    "regional-7": "<issuer P-256 public key as base64 DER SPKI>"
+  },
+  "require_fleet_enrollment": true,
+  "revoked_devices": [],
+  "replay_store": "nonce",
+  "antigravity_signer": "<verified package signer>",
+  "antigravity_builds": ["<lowercase executable SHA-256>"]
+}

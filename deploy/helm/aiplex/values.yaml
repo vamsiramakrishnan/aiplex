@@ -40,6 +40,10 @@ api:
   # Configure a pinned identity source before deployment. The API deliberately
   # refuses to start without issuer/audience/JWKS (or a provider config file).
   env: {}
+  # Optional Business AI Code process verification. Set both fields to
+  # project one public pin file from an existing, versioned ConfigMap.
+  # Requires shared PostgreSQL or Firestore. See docs/kubernetes.md.
+  baicProcessVerifier: {}  # e.g. {name: aiplex-baic-v1, key: verifier.json}
   # Mount operator-provisioned files referenced by api.env. Sources are limited
   # to ConfigMap/Secret references; the chart never embeds their contents.
   extraVolumes: []

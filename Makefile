@@ -59,6 +59,16 @@ install-cli: build-cli ## Install CLI to $GOPATH/bin
 
 # ─── Test ───────────────────────────────────────────────
 
+.PHONY: build-broker qualify-broker
+build-broker: ## Build the Linux endpoint broker and Cloud KMS enrollment tool
+	$(GO) build $(GOFLAGS) -o bin/aiplex-broker ./cmd/aiplex-broker
+	$(GO) build $(GOFLAGS) -o bin/aiplex-broker-enroll ./cmd/aiplex-broker-enroll
+
+qualify-broker: ## Run local broker, GCP signer and replay tests on Linux
+	$(GO) test -count=1 ./cmd/aiplex-broker ./cmd/aiplex-broker-enroll ./pkg/processproof/...
+	$(GO) test -count=1 ./internal/api ./pkg/resources ./internal/registry ./internal/registry/sqlstore -run 'BAIC.*(Process|Device|Managed)|Nonce'
+	$(GO) test -count=1 ./pkg/envoylite ./cmd/aiplex-cli -run 'EgressProxy'
+
 test: ## Run all tests
 	$(GO) test ./... -v -count=1
 

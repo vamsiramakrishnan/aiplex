@@ -28,11 +28,49 @@ overrides, IAP, identity headers and other metadata namespaces in this mode.
 The normal Google token hosts bypass both checks. Other unlisted hosts get
 HTTP 403. Inventory the client's other destinations before routing traffic here.
 
-The generated listener accepts HTTP behind your trusted TLS terminator.
+By default the generated listener accepts HTTP behind your trusted TLS terminator.
 Restrict it to the inspecting proxy and prevent direct egress around it.
 Both gRPC upstreams require HTTPS except on loopback. Restrict processor access
 to the trusted Envoy instance. Protect its connection to the AIPlex API and
 require user authentication on that API.
+
+## Connect a managed broker directly
+
+For the [Linux broker pilot](endpoint-broker.md), run a dedicated standalone
+Envoy listener behind a private TCP load balancer. The broker authenticates
+the listener at `verified-ingress.example.com`, and Envoy selects its route
+using the provider Host. Keep the TLS connection intact through the load
+balancer. The following command matches the [example broker policy](../examples/process-broker/broker.json).
+
+```sh
+aiplex envoylite render --mode standalone \
+  --name egress-west --access-point ide --listen-port 8443 \
+  --egress-proxy-downstream-mtls \
+  --egress-proxy-ext-authz-upstream https://identity.corp.example:8443 \
+  --egress-proxy-ext-proc-upstream https://processor.corp.example:9443 \
+  --egress-proxy-governed-hosts businessaicode.googleapis.com \
+  --out-dir ./verified-egress
+```
+
+Forward the example origin's TCP port 443 to 8443. In JSON, set
+`egress_proxy.downstream_mtls` to true. Mount these PEM files read-only,
+for example from a Kubernetes Secret volume in the Envoy pod.
+
+| Path under `/etc/envoy/mtls/` | Purpose |
+| --- | --- |
+| `tls.crt` | Server certificate chain for the origin hostname, trusted by the broker |
+| `tls.key` | Matching server private key, accessible only to Envoy |
+| `ca.crt` | Dedicated CA for broker transport client certificates |
+
+Envoy requires a client certificate on the only filter chain, including
+auth hosts. Any valid client certificate trusted by this CA can reach the
+HTTP layer. Restrict issuance accordingly. Use separate trust for device
+proofs and verify the bearer identity independently. Set the processor's
+proxy ID to `egress-west` and access point to `ide`. Restart Envoy after
+rotating these static mounts. Before admitting traffic, verify that a
+missing client certificate, an untrusted certificate and plaintext all
+fail at the listener. A valid TLS session without a process assertion
+must still fail at the API when enforcement is enabled.
 
 ## Implement the identity check
 

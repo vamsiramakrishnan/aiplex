@@ -292,3 +292,15 @@ resource "google_firestore_field" "usage_feedback_events_ttl" {
 
   ttl_config {}
 }
+
+# Per-assertion replay claims use opaque, scattered document IDs. Expiry
+# needs a TTL policy but no sequential index on this write-heavy collection.
+resource "google_firestore_field" "nonce_ttl" {
+  project    = var.project_id
+  database   = google_firestore_database.aiplex.name
+  collection = "aiplex_nonces"
+  field      = "expires_at"
+
+  ttl_config {}
+  index_config {}
+}

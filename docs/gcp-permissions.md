@@ -10,6 +10,10 @@ on Google's documentation and checked by unit tests with a fake Google API.
 None of it has been run against a real Google Cloud project. Treat a first
 deployment as a test.
 
+## Optional device enrollment
+
+For the [Linux endpoint broker](endpoint-broker.md), grant only the enrollment job `roles/cloudkms.signer` on a dedicated asymmetric CryptoKey. Run it with a separate workload identity. The API verifies public pins offline. The broker and the API need no signing grant. See [Cloud KMS setup](../cmd/aiplex-broker-enroll/README.md) and [Firestore retention](process-replay.md). The standard deployer does not provision the issuer.
+
 ## Check before you deploy
 
 ```bash

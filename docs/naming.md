@@ -14,6 +14,8 @@ AIPlex groups its capabilities into modules. Start with the thing you want to us
 | Skills | **SkillsPlex** | Publish, share, fork, pull and govern content-addressed skill bundles with earned trust tiers, plus list deployed skill servers and invocation history. | `aiplex skills` | `/api/v1/skills` |
 | Budgets and limits | **QuotaPlex** | Admit a supported managed call against its limits and settle it from usage evidence. | `aiplex budgets`, `aiplex quota` | `/api/v1/budgets`, `/api/v1/quota` |
 
+The [endpoint broker](endpoint-broker.md) runs on a managed Linux workstation. It checks the calling process and forwards one request. IdentityPlex verifies caller identity and QuotaPlex enforces the budget separately.
+
 Run `aiplex modules list` to check which modules your API enables, and
 `aiplex modules capabilities` for current operational availability. A **module**
 is an independently registered capability with a lifecycle and published

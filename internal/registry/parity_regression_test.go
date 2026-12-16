@@ -23,6 +23,7 @@ import (
 
 type parityWireServer struct {
 	*queryWireServer
+	directCommits int
 }
 
 func (s *parityWireServer) BatchGetDocuments(r *pb.BatchGetDocumentsRequest, stream pb.Firestore_BatchGetDocumentsServer) error {
@@ -51,6 +52,14 @@ func (s *parityWireServer) Commit(ctx context.Context, r *pb.CommitRequest) (*pb
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.directCommits++
+	if s.commitFailure != codes.OK {
+		return nil, status.Error(s.commitFailure, "fixture commit denied")
+	}
+	if s.abortCommits > 0 {
+		s.abortCommits--
+		return nil, status.Error(codes.Aborted, "fixture contention")
+	}
 	now := timestamppb.Now()
 	resp := &pb.CommitResponse{CommitTime: now}
 	for _, write := range r.Writes {

@@ -115,6 +115,7 @@ func TestEnvoyLiteRenderEgressProxyTrustedIdentity(t *testing.T) {
 	cmd.SetArgs([]string{
 		"--egress-proxy-ext-proc-upstream", "http://127.0.0.1:9443",
 		"--egress-proxy-ext-authz-upstream", "http://127.0.0.1:8443",
+		"--egress-proxy-downstream-mtls",
 		"--egress-proxy-governed-hosts", "businessaicode.googleapis.com",
 		"--out-dir", outDir,
 	})
@@ -125,7 +126,7 @@ func TestEnvoyLiteRenderEgressProxyTrustedIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"cluster_name: aiplex_egress_ext_authz", "port_value: 8443", "exact: authorization"} {
+	for _, want := range []string{"cluster_name: aiplex_egress_ext_authz", "port_value: 8443", "exact: authorization", "require_client_certificate: true"} {
 		if !strings.Contains(string(cfg), want) {
 			t.Fatalf("missing %q in trusted identity bootstrap", want)
 		}
@@ -134,6 +135,7 @@ func TestEnvoyLiteRenderEgressProxyTrustedIdentity(t *testing.T) {
 
 func TestEnvoyLiteEgressProxyFlagValidationErrors(t *testing.T) {
 	cases := map[string][]string{
+		"mTLS without processor": {"--egress-proxy-downstream-mtls"},
 		"identity service without processor": {
 			"--egress-proxy-ext-authz-upstream", "https://identity.example",
 		},

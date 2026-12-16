@@ -83,6 +83,7 @@ func defaultEgressMetadataNamespaces() []string {
 // that routes outbound AI calls through an operator-managed gRPC ext_proc
 // service while allowing auth/token hosts to pass without payload inspection.
 type EgressProxy struct {
+	DownstreamMTLS           bool              `json:"downstream_mtls,omitempty"`
 	ExtProcUpstream          string            `json:"ext_proc_upstream"`
 	ExtAuthzUpstream         string            `json:"ext_authz_upstream,omitempty"`
 	TimeoutMS                int               `json:"timeout_ms,omitempty"`
@@ -98,6 +99,9 @@ type EgressProxy struct {
 func (c EgressProxy) normalized(req Request) (EgressProxy, error) {
 	if err := validateEgressModeAndUpstream(req, c.ExtProcUpstream); err != nil {
 		return c, err
+	}
+	if c.DownstreamMTLS && req.Mode != ModeStandalone {
+		return c, fmt.Errorf("egress_proxy.downstream_mtls requires standalone mode and mounted certificates")
 	}
 	if err := applyEgressNumericDefaults(&c); err != nil {
 		return c, err
@@ -414,6 +418,24 @@ func renderEgressProxyBootstrap(req Request) string {
 	writeAccessLogConfig(&b)
 	writeEgressVirtualHosts(&b, req, cfg)
 	writeEgressHTTPFilters(&b, req, cfg)
+	if cfg.DownstreamMTLS {
+		// The only filter chain requires an authenticated client. No raw
+		// downstream socket remains if a certificate or CA is missing.
+		b.WriteString(`          transport_socket:
+            name: envoy.transport_sockets.tls
+            typed_config:
+              "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.DownstreamTlsContext
+              require_client_certificate: true
+              common_tls_context:
+                tls_params:
+                  tls_minimum_protocol_version: TLSv1_2
+                tls_certificates:
+                  - certificate_chain: {filename: /etc/envoy/mtls/tls.crt}
+                    private_key: {filename: /etc/envoy/mtls/tls.key}
+                validation_context:
+                  trusted_ca: {filename: /etc/envoy/mtls/ca.crt}
+`)
+	}
 	writeEgressClusters(&b, req, cfg)
 	return b.String()
 }
@@ -666,6 +688,9 @@ func buildEgressProxyNotes(req Request) []string {
 		"Configured exempt_auth_hosts bypass ext_proc and jwt_authn with zero payload inspection so OAuth/STS token exchanges pass untouched.",
 		"Credential headers (authorization, x-api-key, x-goog-api-key, cookie, set-cookie) are never forwarded to ext_proc, and internal identity headers plus X-Goog-Iap-Jwt-Assertion are stripped before upstream dispatch.",
 		"No secrets or tokens are embedded in generated Envoy or Compose manifests; mount TLS certificates and runtime tokens from your secret store.",
+	}
+	if req.EgressProxy.DownstreamMTLS {
+		notes = append(notes, "Mount tls.crt, tls.key and a dedicated client CA ca.crt read-only under /etc/envoy/mtls. This listener requires a client certificate on every connection. Verify user identity independently.")
 	}
 	if req.EgressProxy.ExtAuthzUpstream != "" {
 		notes = append(notes, "Governed Business AI Code requests disclose Authorization to the configured gRPC ext_authz identity service. It must verify the caller and return AIPlex credentials only in dynamic metadata. Exempt auth hosts skip this check.")

@@ -67,6 +67,8 @@ ls "$WORK/goreleaser-dist"/aiplex_*_linux_amd64.deb \
    "$WORK/goreleaser-dist"/aiplex_*_linux_amd64.rpm \
    "$WORK/goreleaser-dist"/aiplex_*_linux_amd64.apk >/dev/null || fail "snapshot missing native Linux packages"
 
+bash "$ROOT/tools/check-broker-archives.sh" "$WORK/goreleaser-dist" amd64 arm64
+
 SNAP_VER="$(basename "$SNAP_ARCHIVE" | sed "s/^aiplex_//; s/_${OS}_${ARCH}\.tar\.gz$//")"
 python3 "$ROOT/tools/homebrew_formula.py" \
     --version "$SNAP_VER" \
