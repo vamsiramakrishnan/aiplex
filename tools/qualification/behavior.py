@@ -1,19 +1,27 @@
 """Run the required evidence for each user outcome in docs/behavior-contracts.md."""
 
+import argparse
 from collections import defaultdict
 import json
+import os
+import re
 import subprocess
 import sys
 
+import enterprise
 from enterprise import ROOT, local_env, verify
+import mutate
 
 
 # Each outcome needs a witness at the boundary where the decision is made.
 # Group by package at execution time so the gateway builds only once.
 CONTRACTS = {
     "voice.native": {
-        "pkg/mdm": ("TestHubVoiceSettings", "TestHubVoiceRedaction"),
-        "cmd/aiplex-cli": ("TestDoctorNativeVoiceOffline", "TestMDMExportPreservesActivationStepsAndRoutingBoundary"),
+        "pkg/mdm": ("TestHubVoiceSettings", "TestHubVoiceRedaction", "TestHubEnterpriseEnrollment"),
+        "cmd/aiplex-cli": (
+            "TestDoctorNativeVoiceOffline", "TestMDMExportPreservesActivationStepsAndRoutingBoundary",
+            "TestMDMHubEnterprisePolicy",
+        ),
         "pkg/clientplex": ("TestCloudCodePAProtocolAndAntigravityDelegatedOAuth",),
         "internal/harness": ("TestAntigravityWriteReportsMCPOnlyBeforeAnyDiff",),
     },
@@ -32,6 +40,10 @@ CONTRACTS = {
             "TestOAuthCancelledWaiterPreservesRotation", "TestOAuthInteractiveLoginWinsLateRefresh",
             "TestOAuthRevokeWinsLateRotation", "TestOAuthDisconnectedClientRetainsRotatedGrant",
             "TestOAuthConcurrentSessionPolicyChallenge",
+            "TestOAuthStableGrantAvoidsVersionChurn", "TestOAuthLocalAccessRespectsRevocationAcrossBrokers",
+            "TestOAuthLocalAccessPersistsGrantChanges", "TestOAuthLocalAccessInvalidation",
+            "TestOAuthLocalAccessBounds", "TestOAuthLocalAccessClockChanges",
+            "TestOAuthLocalAccessConcurrentReplacement",
         ),
     },
     "session.storage": {
@@ -49,7 +61,7 @@ CONTRACTS = {
         "pkg/identityplex": ("TestOAuthRefreshUsesGuardedReadOnlyBeforeExchange",),
         "internal/connections": (
             "TestOAuthVaultBlocksRefreshUntilCleanupRecovers",
-            "TestOAuthVaultRefreshChecksOnlyBoundSessions",
+            "TestOAuthVaultRefreshChecksOnlyBoundSessions", "TestOAuthVaultReturnsImmutableGeneration",
             "TestOAuthVaultRepeatedSignOutAcceptsScheduledPredecessor",
         ),
         "internal/secrets": (
@@ -128,7 +140,10 @@ CONTRACTS = {
         ),
     },
     "spend.settle": {
-        "pkg/quotaplex": ("FuzzQuotaSettlementHistory", "TestBoundReceiptRequiresExactOutboxEvidence"),
+        "pkg/quotaplex": (
+            "FuzzQuotaSettlementHistory", "TestBoundReceiptRequiresExactOutboxEvidence",
+            "TestLifecycleActualOverrunIsDebtRatherThanDiscardedUsage",
+        ),
         "pkg/accounting": ("TestTerminalReceiptUsesDurablePricingDecision",),
         "internal/api": ("TestQuotaHostUnknownWorkRetainsExposureAndBlocksNextDispatch",),
     },
@@ -165,6 +180,9 @@ CONTRACTS = {
         "pkg/identitydiscover": ("TestDiscoverGoogleIAPAndOIDC",),
     },
     "onboarding.files": {
+        "cmd/aiplex-cli": (
+            "TestIntegrationManifestsParse", "TestInstructionCommandsExist", "TestMDMExportBrowserPolicyFlags",
+        ),
         "internal/harness": (
             "TestConnectInterruptedUndoAndRetry", "TestConnectCorruptBackupCannotReplaceClientSettings",
             "TestConnectPreflightIncludesUnchangedFiles", "TestConnectV150BackupUpgrade",
@@ -180,6 +198,7 @@ CONTRACTS = {
         "pkg/clientplex": ("TestClaudeGatewayServerUsesADCAndSecretReferences",),
     },
     "onboarding.team": {
+        "cmd/aiplex-cli": ("TestConsoleProxyForwardsAPIButNotAccessPoints", "TestConsoleProxyForwardsOnlyTheAgentCard"),
         "internal/orgconfig": (
             "TestStarterYAMLValidatesAndRendersMultiTenantBranchyard",
             "TestValidateRejectsCrossTenantCollisionsAndInvalidFields",
@@ -189,6 +208,7 @@ CONTRACTS = {
         ),
         "internal/gcpsetup": (
             "TestDeployGrantsNoBroadRoles", "TestDeployGuardDetectsViolations",
+            "TestEveryTerraformResourceTypeHasRequirements", "TestDeployerRoleFileIsCurrent",
         ),
         "internal/config": ("TestDevelopmentRequiresLoopbackBind",),
     },
@@ -303,10 +323,11 @@ CONTRACTS = {
         ),
     },
     "catalog.publish": {
+        "internal/api": ("TestAccessPointMCPSkillsResourceReadLedgerAndQuota",),
         "pkg/agentplex": ("TestAgentPlexDelegateConnectionAuthzTransitiveCyclesAndFork",),
         "pkg/skillsplex": (
             "TestServiceLifecycleImmutabilitySharingForkAndLargeBundle",
-            "TestConcurrentPublishVersionRaceSafety",
+            "TestConcurrentPublishVersionRaceSafety", "TestSkillBundleDigestContractVectorsV1",
         ),
         "pkg/sharing": ("TestAuthorizeFailClosedDelegationGuardPinsAndTrust",),
         "pkg/marketplace": (
@@ -328,6 +349,20 @@ CONTRACTS = {
             "TestUnsignedPostureSubmissionStaysUnverified", "TestCrossTenantIsolationAndVisibilityFilters",
         ),
         "internal/api": ("TestRunsList_HasUnknownEffectsFilter",),
+    },
+    "request.ownership": {
+        "internal/api": ("TestA2AGatewayOwnershipBeforeDispatch", "TestRequiredAccessPointPreservesAdmittedWebSocketSession"),
+        "pkg/modelapi": (
+            "TestStatefulResourcesAndHistoryArePrincipalScoped", "TestResponsesWebSocketAuthorizesEachResponseCreate",
+            "TestWebSocketAdaptersBoundCompletedResponseMaps", "TestHostAdmissionRecheckedAfterWebSocketCredentialsWithoutQuota",
+        ),
+    },
+    "batch.settlement": {
+        "internal/api": ("TestManagedMessageBatchWaitsForConfirmedSettlement", "TestBatchRejectionsFollowTheNotProcessedRule"),
+        "pkg/modelapi": (
+            "TestOpenAIBatchMalformedFileBlocksSettlementUntilCorrected", "TestBatchRejectsConflictingUsage",
+            "TestAnthropicMessageBatchSettlesOnceFromCompleteResults", "TestGeminiBatchRequiresFailureEvidence",
+        ),
     },
     "routing.retry": {
         "internal/api": (
@@ -356,6 +391,8 @@ CONTRACTS = {
     },
     "stream.completion": {
         "pkg/modelapi": (
+            "TestSSEFrameStorageBounds", "TestSSEFieldOwnership", "TestSSEDecodedPayloadContracts",
+            "TestSSEReaderBoundsFramesTogetherWithRetainedTerminalTail",
             "TestStreamTerminalEvidence", "TestBedrockStreamTerminalEvidence",
             "TestMediaStreamTerminalEvidence", "TestSpeechOptionalSentinelPreserved",
         ),
@@ -439,11 +476,17 @@ CONTRACTS = {
         "internal/apiserver": ("TestSandboxSchedulerContract",),
     },
     "quota.capacity": {
+        "internal/api": ("TestQuotaHostAdmissionSnapshotIsolation",),
+        "internal/apiserver": ("TestQuotaScheduledFlowPrecedenceAndOverlap",),
+        "internal/registry/sqlstore": ("TestSQLQuotaAdmissionIsolation", "TestSQLQuotaAlternatingContentionYieldsToDatabase"),
         "pkg/budgets": (
             "TestScopeKeyUsesVerifiedModel", "TestCounterScopeValidationDrawsAndTreeConsistency",
         ),
         "pkg/quotaplex": (
             "TestEngineAdmissionChecksAreAtomicAndRatesAreNotRefunded",
+            "TestBoundAdmissionControllerRejectsCrossTenantDecision",
+            "TestBudgetDrawSharedCounterAcrossTierUpgradeAndPrincipalIsolation",
+            "TestDrawTokensSumMetersAndDenyNamesBudget",
             "TestRateRetryWaitsForEveryMatchingBucket",
             "TestCalendarPeriodsPreserveCivilBoundariesAcrossDST",
             "TestLoanExpiryAndLateAbortCannotReviveExpiredCredit",
@@ -470,6 +513,10 @@ CONTRACTS = {
         ),
     },
     "recovery.configuration": {
+        "cmd/aiplex-cli": (
+            "TestYAMLExportPreservesJSONTypesAndOrder", "TestApplyRetainsFullWidthYAMLRevision",
+            "TestListWatchStopsOnCancellation",
+        ),
         "internal/registry": (
             "TestConfigurationDependencyGenerationRejectsValidationRaces",
             "TestConfigurationConcurrentCASHasOneWinner",
@@ -488,6 +535,8 @@ CONTRACTS = {
             "TestReadinessRequiredDependenciesPropagateWithoutDisablingOptionalConsumers",
         ),
         "internal/apiserver": (
+            "TestDrainOnShutdownRefusesNewAdmissionsAndFinishesInFlightCall",
+            "TestDrainTimeoutExitsNonZeroAndLogsOpenAttempts",
             "TestExternalModuleStartupAndReadiness",
             "TestQuotaStartupLifecycleOwnsWorkerBeyondStartupDeadline",
         ),
@@ -559,44 +608,160 @@ CONTRACTS = {
 }
 
 
-# These packages contain an entry point, generated SQL or wire types. Exercise
-# them through the consumer that makes the decision, not a schema-only test.
+# Each wrapper is covered at the boundary that actually makes the decision.
+# Mapping a whole consumer package to a wrapper would overstate coverage.
 CONSUMERS = {
-    "cmd/aiplex-api": "internal/apiserver",
-    "pkg/sandboxplex": "internal/sandboxplex",
-    "internal/registry/sqlstore/internal/postgresqueries": "internal/registry/sqlstore",
-    "internal/registry/sqlstore/internal/sqlitequeries": "internal/registry/sqlstore",
+    "cmd/aiplex-api": ("recovery.modules", "internal/apiserver"),
+    "console": ("onboarding.team", "cmd/aiplex-cli"),
+    "pkg/sandboxplex": ("sandbox.release", "internal/apiserver"),
+    "internal/registry/sqlstore/internal/postgresqueries": ("quota.capacity", "internal/registry/sqlstore"),
+    "internal/registry/sqlstore/internal/sqlitequeries": ("recovery.settlement", "internal/registry/sqlstore"),
+}
+
+# References to independent checks. Validating their presence does not run them.
+# A missing CI job is an explicit gap with an action for the deployment owner.
+BOUNDARIES = {
+    "console": ("budget.grant", "console", "console/src/__tests__/budgetAdjustments.test.tsx"),
+    "cmd/aiplex-cli/voice": ("voice.session", "sdk-contracts", "tools/voice/audio.test.mjs"),
+    "pkg/mdm": ("voice.native", "workstation-enrollment", "pkg/mdm/voice_test.go"),
+    "internal/cliconfig": ("onboarding.context", "workstation-enrollment", "internal/cliconfig/config_test.go"),
+    "authz": ("policy.decision", "authz", "authz/tests/scope_vectors.rs"),
+    "policies": ("policy.decision", "opa", "policies/aiplex_authz_test.rego"),
+    "schemas": ("recovery.configuration", "contracts", "schemas/check.py"),
+    "contracts/skill-bundle-digest": ("catalog.publish", "test", "pkg/skillsplex/contract_vectors_test.go"),
+    "formal/stateright": ("quota.capacity", "stateright", "formal/stateright/src/linearizability.rs"),
+    "sdk/python": ("budget.refusal", "sdk-contracts", "sdk/python/tests/test_error_fixture.py"),
+    "sdk/typescript": ("budget.refusal", "sdk-contracts", "sdk/typescript/test/errors.test.ts"),
+    "sdk/aiplex": ("budget.refusal", "test", "sdk/aiplex/error_fixture_test.go"),
+    "schemas/control-plane": ("budget.refusal", "sdk-contracts", "tools/qualification/cross_client.py"),
+    "integrations/claude-code": ("onboarding.files", "test", "cmd/aiplex-cli/integrations_test.go"),
+    "integrations/gemini-cli": ("onboarding.files", "test", "cmd/aiplex-cli/integrations_test.go"),
+    "integrations/chrome-enterprise": ("fleet.rollout", None, "Run policy_bridge.test.mjs and verify a managed browser."),
+    "deploy/helm": ("deployment.apply", "helm", "tools/qualification/kind-api.sh"),
+    "deploy/terraform": ("onboarding.team", "test", "internal/gcpsetup/terraform_test.go"),
+    "deploy/iam": ("onboarding.team", "test", "internal/gcpsetup/terraform_test.go"),
+    "deploy/k8s": ("recovery.modules", "test", "tests/deploy_drain_test.go"),
+    "deploy/observability": ("observability.signals", "test", "tests/prometheus_rules_test.go"),
+    "deploy/ory": ("identity.federation", None, "Verify sign-in and revocation with the deployed issuer."),
+    "deploy/cloudbuild": ("deployment.apply", None, "Verify the actual build and its published image digest."),
+    "deploy/ci-tools": ("deployment.apply", None, "Verify the runner image before using it in a build."),
+    "docs-site": ("onboarding.context", "docs-site", "docs-site/scripts/gen-cli-reference.mjs"),
+    "install.sh": ("onboarding.files", "release-config", "tools/test_packaging.py"),
+    "setup.sh": ("onboarding.team", None, "Check setup on a fresh workstation."),
+    "docker-compose.yml": ("onboarding.team", None, "Verify the selected services can start and recover."),
+    "internal/registry/sqlstore": ("quota.capacity", "sql-contracts", "internal/registry/sqlstore/quota_contention_test.go"),
+    "internal/registry": ("recovery.settlement", "firestore", "internal/registry/quota_emulator_integration_test.go"),
+    "pkg/envoylite": ("edge.forward", "envoy-ingress", "pkg/envoylite/proxy_integration_test.go"),
+    "deploy/helm/aiplex": ("edge.forward", "istio", "tools/qualification/istio/check.sh"),
+    "tests/e2e": ("recovery.configuration", "sdk-contracts", "tools/qualification/version-skew.sh"),
 }
 
 
 def production_packages():
-    for directory in ("cmd", "internal", "pkg", "sdk/aiplex"):
-        for path in (ROOT / directory).rglob("*.go"):
-            relative = path.relative_to(ROOT)
-            if not path.name.endswith("_test.go") and "testdata" not in relative.parts \
-                    and relative.parts[:2] != ("internal", "testutil"):
-                yield relative.parent.as_posix()
+    # Inspect source, including build-tagged files, without Go or network access.
+    # Do not assume a newly introduced runtime package lives under pkg/.
+    excluded = {"tests", "tools", "examples", "brand", "docs", "docs-site", "bin", "build", "dist",
+                "internal/testutil", "authz/target", "console/dist", "console/build", "formal/stateright/target"}
+    for directory, children, files in os.walk(ROOT):
+        relative = os.path.relpath(directory, ROOT).replace(os.sep, "/")
+        prefix = "" if relative == "." else relative + "/"
+        children[:] = [d for d in children if not d.startswith((".", "_"))
+                       and d not in {"node_modules", "testdata", "vendor"} and prefix + d not in excluded]
+        if any(f.endswith(".go") and not f.endswith("_test.go") for f in files):
+            yield relative
 
 
-def plan():
+def requirements(docs):
+    section = docs.partition("## Product requirements\n")[2].split("\n## ", 1)[0]
+    result, owners = {}, {}
+    for line in section.splitlines():
+        if not line.startswith("| `"):
+            continue
+        key, outcome, failure, refs = (value.strip() for value in line.strip("|").split("|"))
+        key = key.strip("`")
+        ids = [value.strip().strip("`") for value in refs.split(",")]
+        if not all((key, outcome, failure)) or key in result:
+            raise ValueError(f"empty or duplicate requirement {key}")
+        for name in ids:
+            if name not in CONTRACTS or name in owners:
+                raise ValueError(f"unknown or duplicate contract {name} in requirement {key}")
+            owners[name] = key
+        result[key] = {"outcome": outcome, "failure": failure, "contracts": ids}
+    if missing := sorted(CONTRACTS.keys() - owners.keys()):
+        raise ValueError(f"contracts without a product requirement: {missing}")
+    return result
+
+
+def boundary_checks():
+    workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8").partition("\njobs:\n")[2]
+    jobs = set(re.findall(r"^  ([a-z0-9-]+):$", workflow, re.MULTILINE))
+    for area in ("sdk", "deploy", "integrations", "contracts", "formal"):
+        for path in (ROOT / area).iterdir():
+            if path.is_dir() and not path.name.startswith((".", "_")) and path.relative_to(ROOT).as_posix() not in BOUNDARIES:
+                raise ValueError(f"unmapped boundary {area}/{path.name}")
+    result = {}
+    for area, (contract, job, proof) in BOUNDARIES.items():
+        if contract not in CONTRACTS or not (ROOT / area).exists() or not proof:
+            raise ValueError(f"invalid boundary mapping for {area}")
+        if job and (job not in jobs or not (ROOT / proof).is_file()):
+            raise ValueError(f"missing CI job or witness for {area}: {job} {proof}")
+        result[area] = {"contract": contract, "ci_job": job, "witness" if job else "unverified": proof}
+    return result
+
+
+def trace(packages):
     docs = (ROOT / "docs/behavior-contracts.md").read_text(encoding="utf-8")
-    documented = [line.split("`")[1] for line in docs.splitlines() if line.startswith("### `")]
-    if sorted(documented) != sorted(CONTRACTS):
+    titles = re.findall(r"^### `([^`]+)` (.+)$", docs, re.MULTILINE)
+    if sorted(name for name, _ in titles) != sorted(CONTRACTS):
         raise ValueError("each documented contract must have exactly one evidence group")
+    goals = requirements(docs)
+    production = set(production_packages())
+    if stale := sorted(CONSUMERS.keys() - production):
+        raise ValueError(f"stale consumer mappings: {stale}")
+    for package, (name, consumer) in CONSUMERS.items():
+        if consumer not in CONTRACTS.get(name, {}):
+            raise ValueError(f"{package}: missing witness in {consumer} for {name}")
+    required = production - CONSUMERS.keys()
+    if required != packages.keys():
+        raise ValueError(f"uncovered packages {sorted(required - packages.keys())}, "
+                         f"stale packages {sorted(packages.keys() - required)}")
+    faults = {}
+    for case in mutate.CASES:
+        outcomes = packages.get(case.package, {}).get(case.test)
+        if not outcomes or case.name in faults:
+            raise ValueError(f"mutation {case.name} needs a unique contract witness: {case.package}.{case.test}")
+        faults[case.name] = {"contracts": outcomes, "package": case.package, "test": case.test}
+    if not enterprise.JOURNEYS or tuple(enterprise.JOURNEYS) != enterprise.STACK:
+        raise ValueError("release runner and journey inventory disagree")
+    for test, contracts in enterprise.JOURNEYS.items():
+        if not contracts or set(contracts) - CONTRACTS.keys() or len(set(contracts)) != len(contracts):
+            raise ValueError(f"missing or invalid contract for release journey {test}")
+    for key, goal in goals.items():
+        labels = set(goal["contracts"])
+        goal["journeys"] = [test for test, ids in enterprise.JOURNEYS.items() if labels.intersection(ids)]
+        goal["mutations"] = [case for case, fault in faults.items() if labels.intersection(fault["contracts"])]
+        if not goal["journeys"] or not goal["mutations"]:
+            raise ValueError(f"{key}: each product requirement needs a release journey and a targeted mutation")
+    return {
+        "evidence": "plan-only", "requirements": goals,
+        "contracts": {name: {"title": title, "tests": CONTRACTS[name]} for name, title in titles},
+        "consumers": {p: {"contract": name, "tested_in": pkg} for p, (name, pkg) in CONSUMERS.items()},
+        "mutations": faults, "release_journeys": enterprise.JOURNEYS, "boundaries": boundary_checks(),
+    }
+
+
+def plan(*, report=False):
     packages = defaultdict(dict)
     for outcome, checks in CONTRACTS.items():
         if not checks:
-            raise ValueError(f"{outcome} has no evidence")
+            raise ValueError(f"documented contract {outcome} has no evidence")
         for package, tests in checks.items():
             if not tests or len(set(tests)) != len(tests):
                 raise ValueError(f"{outcome}: empty or duplicate checks for {package}")
             for test in tests:
                 packages[package].setdefault(test, []).append(outcome)
-    required = {CONSUMERS.get(p, p) for p in production_packages()}
-    if required != packages.keys():
-        raise ValueError(f"uncovered packages {sorted(required - packages.keys())}, "
-                         f"stale packages {sorted(packages.keys() - required)}")
-    return packages
+    mapping = trace(packages)
+    return mapping if report else packages
 
 
 def verify_packages(events, packages):
@@ -624,7 +789,17 @@ def verify_packages(events, packages):
 
 
 def main():
-    packages = plan()
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--trace", action="store_true", help="print the validated requirement and evidence plan as JSON without running tests")
+    args = parser.parse_args()
+    try:
+        if args.trace:
+            print(json.dumps(plan(report=True), indent=2))
+            return 0
+        packages = plan()
+    except (OSError, ValueError) as exc:
+        print(f"Invalid behavior plan: {exc}", file=sys.stderr)
+        return 1
     names = sorted({test for tests in packages.values() for test in tests})
     selector = "^(" + "|".join(names) + ")$"
     # One build graph lets Go share dependencies and schedule independent tests.

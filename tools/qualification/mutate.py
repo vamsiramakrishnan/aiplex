@@ -144,6 +144,17 @@ CASES = (
         "fresh head hid historical versions",
     ),
     Mutation(
+        "accept-expired-membership", "pkg/contracts/context.go",
+        "!s.ExpiresAt.After(now)", "s.ExpiresAt.Before(now)",
+        "TestMembershipBindingAndExpiry", "invalid snapshot accepted",
+    ),
+    Mutation(
+        "ignore-single-cleanup-error", "internal/deploy/engine.go",
+        "if err := errors.Join(cleanupErrors...); err != nil {",
+        "if err := errors.Join(cleanupErrors...); err != nil && len(cleanupErrors) > 1 {",
+        "TestFailedCleanupDoesNotReportTermination", "failed deletion reported success",
+    ),
+    Mutation(
         "renamed-sandbox-unit", "pkg/sandboxplex/types.go",
         'json:"storage_mib,omitempty"', 'json:"storage_bytes,omitempty"',
         "TestSandboxSchedulerContract",

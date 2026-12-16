@@ -2,10 +2,17 @@
 # Keep fixtures and assertions at HEAD while changing the real API and CLI.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-case ${1:-v1.5.0} in
+if (( $# == 0 )); then
+    for release in v1.6.0 v1.5.0; do
+        bash tools/qualification/version-skew.sh "$release"
+    done
+    exit 0
+fi
+case $1 in
+    v1.6.0) baseline=bd74d1d587b2e1e94cd29d5454a4f11b3e9d34e5 ;;
     v1.5.0) baseline=2865e7e0892e9d378a42bb5de3b24282cb3415c6 ;;
     v0.9.0) baseline=8bda9049e5dbf530cbaa654378b303397f46d8fb ;;
-    *) echo 'usage: version-skew.sh [v1.5.0|v0.9.0]' >&2; exit 2 ;;
+    *) echo 'usage: version-skew.sh [v1.6.0|v1.5.0|v0.9.0]' >&2; exit 2 ;;
 esac
 previous=$(mktemp -d)
 trap 'rm -rf "$previous"' EXIT
@@ -19,7 +26,7 @@ for source in . "$previous"; do
 done
 
 # Reject skipped, missing and duplicate tests using the enterprise runner.
-python3 - "$previous" "${1:-v1.5.0}" <<'PY'
+python3 - "$previous" "$1" <<'PY'
 from pathlib import Path
 import subprocess
 import sys
@@ -36,7 +43,7 @@ suite = (
     "TestRoutingQuotaDenialIsFinalByDefault",
     "TestAnvilThroughAccessPoint",
 )
-if version == "v1.5.0":
+if version in ("v1.5.0", "v1.6.0"):
     suite += (
         "TestConnectWriteCodex",
         "TestResilienceProviderRecovery",
