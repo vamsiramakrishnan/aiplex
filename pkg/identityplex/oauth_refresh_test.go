@@ -75,12 +75,17 @@ func TestOAuthBrokerRefreshFailures(t *testing.T) {
 
 func seedExpiredOAuth(t *testing.T, store SessionSecretStore, srv *httptest.Server) (*OAuthBroker, OAuthProfile, string, []byte) {
 	t.Helper()
-	b, err := NewOAuthBroker(OAuthBrokerConfig{HTTP: srv.Client(), Sessions: store})
+	return seedExpiredOAuthWithClient(t, store, srv.Client(), srv.URL)
+}
+
+func seedExpiredOAuthWithClient(t *testing.T, store SessionSecretStore, client *http.Client, endpoint string) (*OAuthBroker, OAuthProfile, string, []byte) {
+	t.Helper()
+	b, err := NewOAuthBroker(OAuthBrokerConfig{HTTP: client, Sessions: store})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(b.Close)
-	p := OAuthProfile{ID: "ws", Preset: OAuthPresetGoogleWorkspace, TokenEndpoint: srv.URL, ClientID: "client", RedirectURIs: []string{"http://localhost:8080/cb"}, PKCERequired: true}
+	p := OAuthProfile{ID: "ws", Preset: OAuthPresetGoogleWorkspace, TokenEndpoint: endpoint, ClientID: "client", RedirectURIs: []string{"http://localhost:8080/cb"}, PKCERequired: true}
 	raw, err := MarshalSealedSession(OAuthSession{
 		TenantID: "t", PrincipalID: "alice", ProfileID: p.ID, Issuer: GoogleWorkspaceIssuer,
 		AccessToken: "expired", RefreshToken: "refresh", UpdatedAt: time.Unix(100, 0), ExpiresAt: time.Unix(200, 0),

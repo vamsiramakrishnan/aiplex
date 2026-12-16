@@ -27,6 +27,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/endpointpolicy"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/toolcredential"
+	"golang.org/x/sync/singleflight"
 )
 
 const (
@@ -966,6 +967,7 @@ type OAuthBroker struct {
 	refreshLead   time.Duration
 	allowLoopback bool
 
+	refreshes singleflight.Group
 	locksMu   sync.Mutex
 	locks     map[string]*keyedMutex
 	clientsMu sync.Mutex
@@ -1046,8 +1048,8 @@ func (b *OAuthBroker) now() time.Time {
 	return time.Now().UTC()
 }
 
-// Serialize commits, revocations and refreshes for one session in this broker.
-// Release the map lock before waiting on a potentially slow provider call.
+// Serialize session mutations in one broker. A refresh must never hold this
+// lock across the provider round trip, which can outlast a new login.
 func (b *OAuthBroker) lockSession(key string) func() {
 	b.locksMu.Lock()
 	kl := b.locks[key]
@@ -1275,48 +1277,58 @@ func (b *OAuthBroker) AccessToken(ctx context.Context, tenant, principalID strin
 	if err != nil {
 		return "", err
 	}
-	storeKey := SessionStoreKey(tenant, principalID, norm.ID)
-	sess, exists, err := b.loadSession(ctx, tenant, principalID, norm)
-	if err != nil {
-		return "", err
+	sess, refresh, err := b.sessionForAccess(ctx, tenant, principalID, norm)
+	if err != nil || !refresh {
+		return sess.AccessToken, err
 	}
-	if !exists {
-		return "", ErrDelegatedOAuthRequired
+
+	// Share failures as well as successes. A new grant or profile revision
+	// must never join a refresh for a different credential configuration.
+	storeKey := SessionStoreKey(tenant, principalID, norm.ID)
+	config, _ := json.Marshal(norm)
+	flight := fmt.Sprintf("%s:%x:%d", storeKey, sha256.Sum256(config), sess.UpdatedAt.UnixNano())
+	result := b.refreshes.DoChan(flight, func() (any, error) {
+		// The initiating caller can time out after the provider rotates the
+		// grant. Bound this work independently of every caller's deadline.
+		shared, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		return b.refreshAccessToken(shared, tenant, principalID, storeKey, norm)
+	})
+	select {
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case r := <-result:
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		if r.Err != nil {
+			return "", r.Err
+		}
+		return r.Val.(string), nil
+	}
+}
+
+// sessionForAccess returns a usable session, one requiring refresh, or an
+// error with no credentials. A non-refreshable token stays usable until expiry.
+func (b *OAuthBroker) sessionForAccess(ctx context.Context, tenant, principalID string, profile OAuthProfile) (OAuthSession, bool, error) {
+	sess, exists, err := b.loadSession(ctx, tenant, principalID, profile)
+	if err != nil {
+		return OAuthSession{}, false, err
 	}
 	now := b.now()
-	if now.Add(b.refreshLead).Before(sess.ExpiresAt) && sess.AccessToken != "" {
-		return sess.AccessToken, nil
+	if !exists || (sess.RefreshToken == "" && !now.Before(sess.ExpiresAt)) {
+		return OAuthSession{}, false, ErrDelegatedOAuthRequired
 	}
-	if sess.RefreshToken == "" {
-		if now.Before(sess.ExpiresAt) && sess.AccessToken != "" {
-			return sess.AccessToken, nil
-		}
-		return "", ErrDelegatedOAuthRequired
-	}
+	return sess, sess.RefreshToken != "" && !now.Add(b.refreshLead).Before(sess.ExpiresAt), nil
+}
 
-	unlock := b.lockSession(storeKey)
-	defer unlock()
-
-	// Re-check after acquiring the per-session mutex so concurrent callers reuse
-	// the refreshed session without duplicating token endpoint requests.
-	sess, exists, err = b.loadSession(ctx, tenant, principalID, norm)
-	if err != nil {
-		return "", err
+func (b *OAuthBroker) refreshAccessToken(ctx context.Context, tenant, principalID, storeKey string, norm OAuthProfile) (string, error) {
+	// A previous refresh may have completed between the fast read and
+	// joining the flight.
+	sess, refresh, err := b.sessionForAccess(ctx, tenant, principalID, norm)
+	if err != nil || !refresh {
+		return sess.AccessToken, err
 	}
-	if !exists {
-		return "", ErrDelegatedOAuthRequired
-	}
-	now = b.now()
-	if now.Add(b.refreshLead).Before(sess.ExpiresAt) && sess.AccessToken != "" {
-		return sess.AccessToken, nil
-	}
-	if sess.RefreshToken == "" {
-		if now.Before(sess.ExpiresAt) && sess.AccessToken != "" {
-			return sess.AccessToken, nil
-		}
-		return "", ErrDelegatedOAuthRequired
-	}
-
 	form := url.Values{
 		"grant_type":    {"refresh_token"},
 		"refresh_token": {sess.RefreshToken},
@@ -1330,11 +1342,11 @@ func (b *OAuthBroker) AccessToken(ctx context.Context, tenant, principalID strin
 		return "", err
 	}
 
-	// Account for the time spent rereading and persisting the session.
-	now = b.now()
-	// A refresh can rotate the grant. Finish committing the outcome even if
-	// the caller disconnected. Recheck for another replica's consent, refresh
-	// or revocation before mutating the session. This read is not a store CAS.
+	// Recheck after the provider responds. A login or revocation can finish
+	// while the refresh is in flight. This is not a cross-replica store CAS.
+	now := b.now()
+	unlock := b.lockSession(storeKey)
+	defer unlock()
 	commitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
 	current, exists, err := b.loadSession(commitCtx, tenant, principalID, norm)
@@ -1345,9 +1357,6 @@ func (b *OAuthBroker) AccessToken(ctx context.Context, tenant, principalID strin
 		return "", ErrDelegatedOAuthRequired
 	}
 	if !current.UpdatedAt.Equal(sess.UpdatedAt) || current.RefreshToken != sess.RefreshToken || current.AccessToken != sess.AccessToken {
-		if err := ctx.Err(); err != nil {
-			return "", err
-		}
 		if b.now().Before(current.ExpiresAt) {
 			return current.AccessToken, nil
 		}
@@ -1379,9 +1388,6 @@ func (b *OAuthBroker) AccessToken(ctx context.Context, tenant, principalID strin
 	}
 	if err := b.sessions.Put(commitCtx, tenant, storeKey, sealed); err != nil {
 		return "", fmt.Errorf("failed to persist refreshed OAuth session")
-	}
-	if err := ctx.Err(); err != nil {
-		return "", err
 	}
 	if !b.now().Before(sess.ExpiresAt) {
 		return "", fmt.Errorf("refreshed OAuth access token expired before dispatch")
@@ -1584,6 +1590,11 @@ func (b *OAuthBroker) postTokenForm(ctx context.Context, endpoint string, form u
 		}
 	}
 
+	token, err := parseOAuthTokenResponse(body)
+	return token, resp.StatusCode, "", err
+}
+
+func parseOAuthTokenResponse(body []byte) (parsedTokenResponse, error) {
 	var wire struct {
 		AccessToken  string `json:"access_token"`
 		RefreshToken string `json:"refresh_token"`
@@ -1594,22 +1605,22 @@ func (b *OAuthBroker) postTokenForm(ctx context.Context, endpoint string, form u
 	}
 	dec := json.NewDecoder(bytes.NewReader(body))
 	if err := dec.Decode(&wire); err != nil || dec.Decode(new(any)) != io.EOF {
-		return parsedTokenResponse{}, resp.StatusCode, "", fmt.Errorf("OAuth token response was malformed")
+		return parsedTokenResponse{}, fmt.Errorf("OAuth token response was malformed")
 	}
 	if !strings.EqualFold(wire.TokenType, "Bearer") {
-		return parsedTokenResponse{}, resp.StatusCode, "", fmt.Errorf("OAuth token endpoint did not return a Bearer token")
+		return parsedTokenResponse{}, fmt.Errorf("OAuth token endpoint did not return a Bearer token")
 	}
 	if wire.AccessToken == "" || len(wire.AccessToken) > 65536 || strings.ContainsAny(wire.AccessToken, "\x00\r\n") {
-		return parsedTokenResponse{}, resp.StatusCode, "", fmt.Errorf("OAuth token response missing usable access_token")
+		return parsedTokenResponse{}, fmt.Errorf("OAuth token response missing usable access_token")
 	}
 	if len(wire.RefreshToken) > 65536 || strings.ContainsAny(wire.RefreshToken, "\x00\r\n") {
-		return parsedTokenResponse{}, resp.StatusCode, "", fmt.Errorf("OAuth token response contained invalid refresh_token")
+		return parsedTokenResponse{}, fmt.Errorf("OAuth token response contained invalid refresh_token")
 	}
 	if len(wire.IDToken) > 65536 || strings.ContainsAny(wire.IDToken, "\x00\r\n") {
-		return parsedTokenResponse{}, resp.StatusCode, "", fmt.Errorf("OAuth token response contained invalid id_token")
+		return parsedTokenResponse{}, fmt.Errorf("OAuth token response contained invalid id_token")
 	}
 	if wire.ExpiresIn < 1 || wire.ExpiresIn > maxOAuthExpiresIn {
-		return parsedTokenResponse{}, resp.StatusCode, "", fmt.Errorf("OAuth token response contained invalid expires_in")
+		return parsedTokenResponse{}, fmt.Errorf("OAuth token response contained invalid expires_in")
 	}
 	var scopes []string
 	if wire.Scope != "" {
@@ -1617,7 +1628,7 @@ func (b *OAuthBroker) postTokenForm(ctx context.Context, endpoint string, form u
 		seen := make(map[string]bool, len(fields))
 		for _, f := range fields {
 			if !boundedPrintable(f, 256) || strings.ContainsAny(f, " \"\\") {
-				return parsedTokenResponse{}, resp.StatusCode, "", fmt.Errorf("OAuth token response contained invalid scope")
+				return parsedTokenResponse{}, fmt.Errorf("OAuth token response contained invalid scope")
 			}
 			if !seen[f] {
 				seen[f] = true
@@ -1631,7 +1642,7 @@ func (b *OAuthBroker) postTokenForm(ctx context.Context, endpoint string, form u
 		idToken:      wire.IDToken,
 		expiresIn:    wire.ExpiresIn,
 		scopes:       scopes,
-	}, resp.StatusCode, "", nil
+	}, nil
 }
 
 func (b *OAuthBroker) postRevocation(ctx context.Context, tenant string, profile OAuthProfile, token string) error {
