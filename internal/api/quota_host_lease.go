@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"maps"
 	"time"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/accounting"
@@ -16,9 +17,7 @@ func quotaUsagePolicy(binding QuotaBinding, proof *QuotaBoundsProof) accounting.
 	if proof != nil {
 		copy := *proof
 		copy.NativeBounds = make(map[string]int64, len(proof.NativeBounds))
-		for counter, bound := range proof.NativeBounds {
-			copy.NativeBounds[counter] = bound
-		}
+		maps.Copy(copy.NativeBounds, proof.NativeBounds)
 		proof = &copy
 	}
 	policy := accounting.UsagePolicy{

@@ -349,7 +349,7 @@ func (h *QuotaHost) resolveBudgets(ctx context.Context, tenantID string, tenant 
 		return out, quotaStatus(409, "QUOTA_BUDGET_AMBIGUOUS", err.Error())
 	}
 	out.Skipped = append(out.Skipped, skipped...)
-	meters := tenant.policy.Policy().Meters
+	meters := tenant.controls.Meters
 	adjSrc := h.budgetAdjustments()
 	if tenant.baic.Mode != "" && facts.Provider == modelapi.ProviderBusinessAICode {
 		if cache, ok := adjSrc.(*AdjustmentCache); ok {

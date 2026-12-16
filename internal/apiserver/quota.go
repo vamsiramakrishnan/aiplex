@@ -92,8 +92,12 @@ type providerOverrunFallback struct {
 	SourceRef             string `json:"source_ref"`
 }
 
+// Local indexes compare the exact coordinates. The durable manifest still
+// uses the original digest ordering to preserve configuration pins on upgrade.
+type quotaTenantKey struct{ tenant, id string }
+
 type declaredProviderLimits struct {
-	entries       map[string]providerLimitEvidence
+	entries       map[quotaTenantKey]providerLimitEvidence
 	digest        string
 	tenantDigests map[string]string
 }
@@ -121,7 +125,7 @@ func newDeclaredProviderLimits(entries []providerLimitEvidence, now time.Time) (
 	sort.Slice(copy, func(i, j int) bool {
 		return quotaCoordinate(copy[i].TenantID, copy[i].BindingID) < quotaCoordinate(copy[j].TenantID, copy[j].BindingID)
 	})
-	a := &declaredProviderLimits{entries: map[string]providerLimitEvidence{}, digest: quotaDigest(copy), tenantDigests: map[string]string{}}
+	a := &declaredProviderLimits{entries: map[quotaTenantKey]providerLimitEvidence{}, digest: quotaDigest(copy), tenantDigests: map[string]string{}}
 	byTenant := map[string][]providerLimitEvidence{}
 	for _, e := range copy {
 		for _, v := range []string{e.ID, e.TenantID, e.BindingID, e.Provider, e.Model, e.ModelVersion, e.SourceRef} {
@@ -156,7 +160,7 @@ func newDeclaredProviderLimits(entries []providerLimitEvidence, now time.Time) (
 			frozen := *f
 			e.OverrunFallback = &frozen
 		}
-		key := quotaCoordinate(e.TenantID, e.BindingID)
+		key := quotaTenantKey{e.TenantID, e.BindingID}
 		if _, ok := a.entries[key]; ok {
 			return nil, fmt.Errorf("duplicate provider limit binding")
 		}
@@ -189,7 +193,7 @@ func (a *declaredProviderLimits) Bounds(ctx context.Context, r api.QuotaBoundsRe
 	if err := ctx.Err(); err != nil {
 		return api.QuotaBoundsProof{}, err
 	}
-	e, ok := a.entries[quotaCoordinate(r.TenantID, r.BindingID)]
+	e, ok := a.entries[quotaTenantKey{r.TenantID, r.BindingID}]
 	outputCovered := (e.CombinedOutputCeiling == 0 && r.RequestedOutput == 0) || (e.CombinedOutputCeiling > 0 && r.RequestedOutput > 0 && r.RequestedOutput <= e.CombinedOutputCeiling)
 	if !ok || !e.coversTarget(r.Model, r.Target, r.At) || !outputCovered {
 		return api.QuotaBoundsProof{}, fmt.Errorf("current provider-enforced limit evidence does not cover this target")
@@ -210,32 +214,33 @@ func (a *declaredProviderLimits) Bounds(ctx context.Context, r api.QuotaBoundsRe
 // Simulation supplies a binding with the saved connection's resolved billing
 // target. Admission and dispatch still validate the actual request.
 func (a *declaredProviderLimits) CoversBinding(b api.QuotaBinding, at time.Time) bool {
-	e, ok := a.entries[quotaCoordinate(b.TenantID, b.ID)]
+	e, ok := a.entries[quotaTenantKey{b.TenantID, b.ID}]
 	target := quotaplex.Target{Provider: b.Provider, ModelVersion: b.ModelVersion, BillingAccount: b.BillingAccount, Region: b.Region}
 	return ok && e.coversTarget(b.Model, target, at) && e.CombinedOutputCeiling > 0
 }
 
-type configuredActorMembership struct{ actors map[string]quotaplex.Subject }
+type configuredActorMembership struct {
+	actors map[quotaTenantKey]quotaplex.Subject
+}
 
 func newConfiguredActorMembership(subjects []quotaplex.Subject, now time.Time) (*configuredActorMembership, error) {
 	if len(subjects) > 1024 {
 		return nil, fmt.Errorf("too many configured actor snapshots")
 	}
-	a := &configuredActorMembership{actors: map[string]quotaplex.Subject{}}
+	a := &configuredActorMembership{actors: map[quotaTenantKey]quotaplex.Subject{}}
 	for _, s := range subjects {
 		m := s.Membership
 		if s.Kind != "agent" || s.ID != m.SubjectID || quotaplex.ValidateStoreCoordinate(m.TenantID, "actor", s.ID) != nil || quotaplex.ValidateStoreCoordinate(m.TenantID, m.Ref.ID, m.Ref.Version) != nil || m.IssuedAt.IsZero() || m.IssuedAt.After(now) || !m.ExpiresAt.After(now) || !m.ExpiresAt.After(m.IssuedAt) || m.Groups == nil || len(m.Groups) > 1024 {
 			return nil, fmt.Errorf("independent actor membership evidence is invalid or expired")
 		}
-		seen := map[string]bool{}
+		seen := make(map[quotaplex.GroupRef]bool, len(m.Groups))
 		for _, g := range m.Groups {
-			key := quotaDigest(g)
-			if quotaplex.ValidateStoreCoordinate(m.TenantID, g.Source, g.ID) != nil || seen[key] {
+			if quotaplex.ValidateStoreCoordinate(m.TenantID, g.Source, g.ID) != nil || seen[g] {
 				return nil, fmt.Errorf("actor groups require unique source-qualified identities")
 			}
-			seen[key] = true
+			seen[g] = true
 		}
-		key := quotaCoordinate(m.TenantID, s.ID)
+		key := quotaTenantKey{m.TenantID, s.ID}
 		if _, exists := a.actors[key]; exists {
 			return nil, fmt.Errorf("duplicate actor membership snapshot")
 		}
@@ -248,7 +253,7 @@ func (a *configuredActorMembership) ResolveActor(ctx context.Context, tenant, id
 	if err := ctx.Err(); err != nil {
 		return quotaplex.Subject{}, err
 	}
-	s, ok := a.actors[quotaCoordinate(tenant, id)]
+	s, ok := a.actors[quotaTenantKey{tenant, id}]
 	if !ok || s.Membership.IssuedAt.After(now) || !s.Membership.ExpiresAt.After(now) {
 		return quotaplex.Subject{}, fmt.Errorf("independent actor membership unavailable")
 	}
@@ -372,7 +377,7 @@ type quotaWorker struct {
 }
 type quotaRuntime struct {
 	limits         *declaredProviderLimits
-	limitWarnings  map[string]string
+	limitWarnings  map[quotaTenantKey]string
 	mu             sync.Mutex
 	host           *api.QuotaHost
 	workers        []quotaWorker
@@ -605,7 +610,7 @@ func (m *quotaRuntime) warnLimitExpiry() {
 			continue
 		}
 		if m.limitWarnings == nil {
-			m.limitWarnings = make(map[string]string)
+			m.limitWarnings = make(map[quotaTenantKey]string)
 		}
 		m.limitWarnings[key] = state
 		log.Warn().Str("tenant", e.TenantID).Str("binding", e.BindingID).Time("expires_at", e.ExpiresAt.UTC()).

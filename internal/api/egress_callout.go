@@ -1330,10 +1330,9 @@ func (h *EgressCalloutHandler) resolveEgressQuotaBudgets(
 	}
 	qTarget.ConfigurationDigest = configDigest
 
-	policy := tenantQuota.policy.Policy()
 	if apObj != nil && apObj.QoS != nil {
 		call := &accessPointCall{ID: apID, CallerKind: id.CallerKind, ClientID: id.ClientID, QoS: true}
-		if err := call.applyQuotaTarget(policy, &qTarget); err != nil {
+		if err := call.applyQuotaTarget(*tenantQuota.controls, &qTarget); err != nil {
 			return quotaplex.Subject{}, nil, nil, quotaplex.Target{}, budgetDraws{}, nil, err
 		}
 	}
@@ -1415,7 +1414,7 @@ func (h *EgressCalloutHandler) admitEgressQuotaDemand(
 	budgetSet budgetDraws,
 	tokenBounds quotaplex.Vector,
 ) (egresscallout.QuotaReservation, error) {
-	policy := tenantQuota.policy.Policy()
+	policy := *tenantQuota.controls
 	budgetIDs := uniqueBudgetIDs(budgetSet.Draws)
 	reqMeter, hasReqMeter, ambiguousReqMeter := meterOfUnit(policy.Meters, "requests", "requests")
 	if ambiguousReqMeter {

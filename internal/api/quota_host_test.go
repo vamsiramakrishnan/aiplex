@@ -25,7 +25,7 @@ func (v quotaHostTestVerifier) Verify(context.Context, string) (map[string]any, 
 	return v.claims, nil
 }
 
-func quotaHostTestIdentity(t *testing.T, now time.Time, mutate func(map[string]any)) *models.WIFIdentity {
+func quotaHostTestIdentity(t testing.TB, now time.Time, mutate func(map[string]any)) *models.WIFIdentity {
 	t.Helper()
 	claims := map[string]any{"iss": "https://quota-identity.test", "sub": "immutable-human", "iat": json.Number(strconv.FormatInt(now.Add(-time.Minute).Unix(), 10)), "exp": json.Number(strconv.FormatInt(now.Add(time.Hour).Unix(), 10)), "groups": []any{"engineering"}}
 	if mutate != nil {

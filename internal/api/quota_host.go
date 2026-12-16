@@ -138,11 +138,15 @@ type quotaTenant struct {
 	baic   BAICSpendPolicy
 	engine *quotaplex.Engine
 	policy *quotaplex.CompiledPolicy
+	// controls contains only the immutable admission metadata for this policy
+	// generation. Never expose its maps or slices to callers. Live policy,
+	// membership and budget checks still run at admission and dispatch.
+	controls *quotaplex.Policy
 }
 
 type QuotaHost struct {
 	tenants              map[string]quotaTenant
-	bindings             map[string]QuotaBinding
+	bindings             map[quotaBindingCoordinate]QuotaBinding
 	clock                func() time.Time
 	actor                QuotaActorResolver
 	membership           QuotaMembershipResolver

@@ -1,6 +1,7 @@
 package apiserver
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -77,19 +78,23 @@ type quotaSchedulingDeployment struct {
 	Routes         []quotaSchedulingRoute    `json:"routes"`
 	PollInterval   time.Duration             `json:"poll_interval,omitempty"`
 }
+
+type scheduleTarget struct{ resource, operation, accessPoint string }
+
 type configuredSchedule struct {
 	mu         sync.Mutex
 	deployment quotaSchedulingDeployment
+	flows      map[scheduleTarget]map[string]string // payer to flow, empty payer is the wildcard
 	scheduler  *quotaplex.AtomicScheduler
 	policy     *quotaplex.CompiledPolicy
 }
 type quotaScheduledAdmission struct {
 	manifest []quotaSchedulingDeployment
-	entries  map[string]*configuredSchedule
+	entries  map[quotaTenantKey]*configuredSchedule
 	digest   string
 }
 
-func schedulerCoordinate(tenant, pool string) string { return quotaCoordinate(tenant, pool) }
+func schedulerCoordinate(tenant, pool string) quotaTenantKey { return quotaTenantKey{tenant, pool} }
 func newQuotaScheduledAdmission(manifest []quotaSchedulingDeployment) (*quotaScheduledAdmission, error) {
 	if len(manifest) > 128 {
 		return nil, fmt.Errorf("too many configured scheduler pools")
@@ -103,7 +108,7 @@ func newQuotaScheduledAdmission(manifest []quotaSchedulingDeployment) (*quotaSch
 		return nil, err
 	}
 	manifest = frozen
-	a := &quotaScheduledAdmission{manifest: manifest, entries: map[string]*configuredSchedule{}, digest: quotaDigest(manifest)}
+	a := &quotaScheduledAdmission{manifest: manifest, entries: map[quotaTenantKey]*configuredSchedule{}, digest: quotaDigest(manifest)}
 	for _, m := range manifest {
 		tenant, pool := m.Config.Capacity.TenantID, m.Config.Capacity.PoolID
 		key := schedulerCoordinate(tenant, pool)
@@ -116,26 +121,22 @@ func newQuotaScheduledAdmission(manifest []quotaSchedulingDeployment) (*quotaSch
 		if m.PollInterval < time.Millisecond || m.PollInterval > time.Second {
 			return nil, fmt.Errorf("scheduler polling interval must be 1ms..1s")
 		}
-		seen := map[string]bool{}
-		for i, route := range m.Routes {
-			for j := 0; j < i; j++ {
-				previous := m.Routes[j]
-				if previous.ResourceID == route.ResourceID && previous.OperationID == route.OperationID && previous.AccessPointID == route.AccessPointID && (previous.PayerID == "" || route.PayerID == "" || previous.PayerID == route.PayerID) {
-					return nil, fmt.Errorf("overlapping scheduler payer routes")
-				}
-			}
-		}
+		flows := make(map[scheduleTarget]map[string]string)
 		for _, route := range m.Routes {
-			if quotaplex.ValidateStoreCoordinate(tenant, route.ResourceID, route.OperationID) != nil || m.Config.Queue.Weights[route.FlowID] == 0 || len(route.AccessPointID) > 128 {
+			if quotaplex.ValidateStoreCoordinate(tenant, route.ResourceID, route.OperationID) != nil || route.FlowID == "" || m.Config.Queue.Weights[route.FlowID] == 0 || len(route.AccessPointID) > 128 {
 				return nil, fmt.Errorf("exact scheduler route and configured flow required")
 			}
-			rkey := quotaDigest([]string{route.ResourceID, route.OperationID, route.PayerID, route.AccessPointID})
-			if seen[rkey] {
-				return nil, fmt.Errorf("ambiguous scheduler route")
+			target := scheduleTarget{route.ResourceID, route.OperationID, route.AccessPointID}
+			byPayer := flows[target]
+			if byPayer == nil {
+				byPayer = make(map[string]string)
+				flows[target] = byPayer
+			} else if route.PayerID == "" || byPayer[""] != "" || byPayer[route.PayerID] != "" {
+				return nil, fmt.Errorf("overlapping scheduler payer routes")
 			}
-			seen[rkey] = true
+			byPayer[route.PayerID] = route.FlowID
 		}
-		a.entries[key] = &configuredSchedule{deployment: m}
+		a.entries[key] = &configuredSchedule{deployment: m, flows: flows}
 	}
 	return a, nil
 }
@@ -151,7 +152,12 @@ func (a *quotaScheduledAdmission) initialize(ctx context.Context, engines map[st
 	}
 	for _, entry := range a.entries {
 		routes := append([]quotaSchedulingRoute(nil), entry.deployment.Routes...)
-		sort.Slice(routes, func(i, j int) bool { return quotaDigest(routes[i]) < quotaDigest(routes[j]) })
+		// Keep the existing flow authority digest, hashing each route once.
+		order := make(map[quotaSchedulingRoute]string, len(routes))
+		for _, route := range routes {
+			order[route] = quotaDigest(route)
+		}
+		sort.Slice(routes, func(i, j int) bool { return order[routes[i]] < order[routes[j]] })
 		flowDigest := quotaDigest(routes)
 		if configured := entry.deployment.Config.FlowAuthorityDigest; configured != "" && configured != flowDigest {
 			return fmt.Errorf("scheduler flow authority disagrees with configured routing")
@@ -187,27 +193,17 @@ func (a *quotaScheduledAdmission) Recheck(ctx context.Context, e *quotaplex.Engi
 }
 
 func (entry *configuredSchedule) resolveFlow(d quotaplex.Demand, payer string) (string, error) {
-	flow := ""
-	narrowed := false
-	for _, route := range entry.deployment.Routes {
-		if route.ResourceID == d.Target.ResourceID && route.OperationID == d.Target.Operation && (route.PayerID == "" || route.PayerID == payer) && (route.AccessPointID == "" || route.AccessPointID == d.Target.AccessPointID) {
-			specific := route.AccessPointID != ""
-			if narrowed && !specific {
-				continue
-			}
-			if specific && !narrowed {
-				flow, narrowed = "", true
-			}
-			if flow != "" {
-				return "", fmt.Errorf("scheduler route overlaps for selected payer")
-			}
-			flow = route.FlowID
+	// A narrower route shadows a general one only for a matching payer.
+	for _, accessPoint := range [...]string{d.Target.AccessPointID, ""} {
+		flows := entry.flows[scheduleTarget{d.Target.ResourceID, d.Target.Operation, accessPoint}]
+		if flow := cmp.Or(flows[payer], flows[""]); flow != "" {
+			return flow, nil
+		}
+		if accessPoint == "" {
+			break
 		}
 	}
-	if flow == "" {
-		return "", fmt.Errorf("scheduled target has no authorized flow")
-	}
-	return flow, nil
+	return "", fmt.Errorf("scheduled target has no authorized flow")
 }
 
 // cancelUnfinished also covers a lost admission acknowledgement. A confirmed
