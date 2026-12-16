@@ -17,11 +17,22 @@ The compatibility boundary excludes internal Go packages, database tables, gener
 
 ## Upgrade from 1.6.0
 
-Deploy 1.6.1 on each gateway before rolling out [voice](voice.md). Earlier
+Deploy 1.7.0 on each gateway before rolling out [voice](voice.md). Earlier
 gateways can miss usage in binary Gemini Live messages. Historical records
 remain unchanged. There is no schema migration. Existing clients can keep
 using their routes. Stop new voice sessions and drain open ones before
 rolling the gateway back.
+
+Keep existing Hub gateway enrollments. [Native business sign-in](voice.md)
+is a separate administrator decision for an approved cohort. A project
+pin does not place requests on an AIPlex route.
+
+Upgrade every writer before [auditing delegated sessions](gcp-permissions.md#reconcile-older-delegated-sessions).
+Start with the read-only inventory. Existing grants need no migration.
+Replicas can refresh independently after restart. Watch OAuth exchange
+rates, metadata calls and cleanup failures. A downgrade resumes writing
+unchanged access-token refreshes. It cannot undo a version retirement
+or remove a tool secret's expiration.
 
 ## Upgrade from 1.5.0
 
@@ -29,11 +40,11 @@ Use the same rollout order for earlier 1.x releases and review each intervening 
 
 1. Record the running version, namespace, chart profile and current Helm revision. Save the exact previous chart and your deployment values securely. Back up the database and verify restore in a separate environment. A Helm rollback does not undo SQL changes, external writes or role bindings.
 2. Keep the same profile. Use the [portable package](kubernetes.md) for an existing portable release. Keep a full-chart deployment on the full chart. Check ownership and namespace changes before applying either one.
-3. Deploy the API first. For the portable example, verify the 1.6.1 archive as shown in the install guide. Supply the complete reviewed values including the existing identity, PostgreSQL Secret reference, gateway and workload settings.
+3. Deploy the API first. For the portable example, verify the 1.7.0 archive as shown in the install guide. Supply the complete reviewed values including the existing identity, PostgreSQL Secret reference, gateway and workload settings.
 
 ```bash
 helm history aiplex -n aiplex-system
-helm upgrade aiplex ./aiplex-1.6.1.tgz -n aiplex-system \
+helm upgrade aiplex ./aiplex-1.7.0.tgz -n aiplex-system \
   --reset-values --values team.yaml --atomic --wait --timeout 5m
 kubectl -n aiplex-system rollout status deployment/aiplex-api
 ```
@@ -55,7 +66,7 @@ Repeat the identity, route and ledger checks. If data restoration is necessary, 
 
 ## Reproduce the release checks
 
-Use Go, Bash, Python 3 and a full checkout. The compatibility test verifies the SHA-256 of the [v0.9.0 OpenAPI artifact](https://github.com/vamsiramakrishnan/aiplex/commit/8bda9049e5dbf530cbaa654378b303397f46d8fb) before comparing contracts. The mixed-version suite builds the [v1.5.0 release](https://github.com/vamsiramakrishnan/aiplex/commit/2865e7e0892e9d378a42bb5de3b24282cb3415c6) and the working tree. It resolves Go dependencies first, then runs offline with loopback providers. A missing, duplicate or skipped test fails the run.
+Use Go, Bash, Python 3 and a full checkout. The compatibility test verifies the SHA-256 of the [v0.9.0 OpenAPI artifact](https://github.com/vamsiramakrishnan/aiplex/commit/8bda9049e5dbf530cbaa654378b303397f46d8fb) before comparing contracts. The mixed-version suite builds [v1.6.0](https://github.com/vamsiramakrishnan/aiplex/commit/bd74d1d587b2e1e94cd29d5454a4f11b3e9d34e5), the [v1.5.0 release](https://github.com/vamsiramakrishnan/aiplex/commit/2865e7e0892e9d378a42bb5de3b24282cb3415c6) and the working tree. It resolves Go dependencies first, then runs offline with loopback providers. A missing, duplicate or skipped test fails the run.
 
 ```bash
 go test -tags=v1compat -count=1 ./tools/v1compat
@@ -65,7 +76,7 @@ make resilience
 
 Both mixed pairs exercise identity and client setup, streaming on four wires, Anvil discovery, shared model/tool/agent spend, provider failure and recovery, group isolation and restart. Run `bash tools/qualification/version-skew.sh v0.9.0` separately for the original four mixed-version checks.
 
-The v1.5.0 journey starts with a saved Codex configuration and a three-request budget. It upgrades either the CLI or API first, then both, rolls back both and upgrades again. Each run keeps one issuer, CLI home, endpoint and SQLite database. The first three streams must settle once each. Rollback and re-upgrade must refuse the next requests without provider calls. The original request must remain verifiable and the current CLI must undo the original setup. This covers settled work under shared features. It does not certify concurrent API versions writing the same database, in-flight migrations or downgrade after enabling v1.6.0-only features.
+Each v1.x journey starts with a saved Codex configuration and a three-request budget. It upgrades either the CLI or API first, then both, rolls back both and upgrades again. Each run keeps one issuer, CLI home, endpoint and SQLite database. The first three streams must settle once each. Rollback and re-upgrade must refuse the next requests without provider calls. The original request must remain verifiable and the current CLI must undo the original setup. This covers settled work under shared features. It does not certify concurrent API versions writing the same database, in-flight migrations or downgrade after enabling features absent from the older release.
 
 For the following checks use Go, Helm 3, Python with PyYAML and a disposable Linux runner. The two cluster scripts also need Docker, kind, kubectl and access to their public dependencies. The mesh check uses OpenSSL and curl. Each script creates and removes its own cluster with an isolated kubeconfig.
 
