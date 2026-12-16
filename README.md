@@ -82,6 +82,15 @@ The first command discovers clients and visible access points. The preview shows
 
 Use `aiplex connect --undo --client codex` to restore the previous settings. [Connect Claude Code, Codex, Gemini CLI, Antigravity or Branchyard][docs-connect].
 
+### Speak a prompt for Antigravity
+
+Check native Hub settings offline with `aiplex doctor --voice`. Enterprise
+Gateway disables native voice and dictation. For the separate voice page,
+run `aiplex voice talk --model "$VOICE_MODEL"` with your team's Vertex Live
+resource. Review the transcript and paste it into Antigravity. Use `--mode live`
+for spoken replies. [Configure the access point and voice budget](docs/voice.md).
+Both modes use a separate, potentially billable Gemini Live session.
+
 ### Decide what happens when Antigravity runs out of credits
 
 [Stop generation or cap paid usage](docs/business-ai-code-spend.md). Keep native Google sign-in behind an enforced proxy, or give a managed route a separate budget for Vertex. [Verify the sending app](docs/endpoint-broker.md) on managed Linux laptops with a cooperating client. Stock Antigravity can use spend limits independently.

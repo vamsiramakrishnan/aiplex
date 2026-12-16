@@ -264,6 +264,12 @@ func TestCloudCodePAProtocolAndAntigravityDelegatedOAuth(t *testing.T) {
 				t.Fatalf("expected cloudcode-pa.googleapis.com service endpoint for %s: %+v", profileID, p.Services)
 			}
 			warnings := strings.Join(p.Warnings, "\n")
+			if profileID == "antigravity" && p.Artifacts[0].Target != "~/.gemini/config/config.json" {
+				t.Fatal("gateway settings must target the Hub settings file")
+			}
+			if !strings.Contains(warnings, "aiplex doctor --voice") {
+				t.Fatal("delegated OAuth must preserve the native voice warning")
+			}
 			if !strings.Contains(warnings, "aiplex identity connect <profile>") || !strings.Contains(warnings, "without requiring WIF") {
 				t.Fatalf("expected delegated-oauth guidance without WIF in warnings:\n%s", warnings)
 			}

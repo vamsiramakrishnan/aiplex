@@ -10,6 +10,7 @@ description: Every aiplex command, generated from the CLI's own help output.
 | --- | --- |
 | [`aiplex agents`](./agents.md) | Manage OAuth agent registrations (not shared, deployed or connected agents) |
 | [`aiplex a2a`](./a2a.md) | Invoke connected agents, discover A2A agents and inspect delegations |
+| [`aiplex voice`](./voice.md) | Dictate a prompt or talk to Gemini Live through an access point |
 | [`aiplex llm`](./llm.md) | Connect model providers (surfaces), and inspect routes, batches and capacity |
 | [`aiplex mcp`](./mcp.md) | Connect MCP servers, list their tools and call them through the gateway |
 | [`aiplex tools`](./tools.md) | Set a tool connection's credential type and which tools it allows |
@@ -119,6 +120,7 @@ Agents:
   a2a           Invoke connected agents, discover A2A agents and inspect delegations
 
 Models:
+  voice         Dictate a prompt or talk to Gemini Live through an access point
   llm           Connect model providers (surfaces), and inspect routes, batches and capacity
 
 Tools:

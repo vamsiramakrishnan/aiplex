@@ -143,7 +143,7 @@ type wsGate interface {
 	// client decides a client message before relay: forward it, or answer
 	// the client with reply and drop it; an error closes the session.
 	client(ctx context.Context, payload []byte, kind int) (reply []byte, forward bool, err error)
-	// server runs on an upstream text message before it reaches the client;
+	// server runs on an upstream JSON message before it reaches the client;
 	// settlement is acknowledged first. reply (with an error) is sent to the
 	// client before the session closes.
 	server(ctx context.Context, payload []byte) (reply []byte, err error)

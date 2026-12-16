@@ -15,17 +15,25 @@ A patch may correct behaviour that allowed an unauthorised request, accepted inv
 
 The compatibility boundary excludes internal Go packages, database tables, generated source layout, experimental flags, management routes absent from the published contract and provider-specific behaviour. Follow each SDK's package version for source compatibility. Anvil remains independently versioned. In 1.0 the importer targets one bundle per endpoint and selected read operations.
 
+## Upgrade from 1.6.0
+
+Deploy 1.6.1 on each gateway before rolling out [voice](voice.md). Earlier
+gateways can miss usage in binary Gemini Live messages. Historical records
+remain unchanged. There is no schema migration. Existing clients can keep
+using their routes. Stop new voice sessions and drain open ones before
+rolling the gateway back.
+
 ## Upgrade from 1.5.0
 
 Use the same rollout order for earlier 1.x releases and review each intervening release's upgrade notes. Keep new quota policy fields, the `budget_adjuster` role and keyed grant writers disabled until every API replica and policy writer has upgraded. A v1.5.0 writer cannot enforce durable revocation of a removed grant. Existing [top-ups](budgets.md) have no historical claim after removal.
 
 1. Record the running version, namespace, chart profile and current Helm revision. Save the exact previous chart and your deployment values securely. Back up the database and verify restore in a separate environment. A Helm rollback does not undo SQL changes, external writes or role bindings.
 2. Keep the same profile. Use the [portable package](kubernetes.md) for an existing portable release. Keep a full-chart deployment on the full chart. Check ownership and namespace changes before applying either one.
-3. Deploy the API first. For the portable example, verify the 1.6.0 archive as shown in the install guide. Supply the complete reviewed values including the existing identity, PostgreSQL Secret reference, gateway and workload settings.
+3. Deploy the API first. For the portable example, verify the 1.6.1 archive as shown in the install guide. Supply the complete reviewed values including the existing identity, PostgreSQL Secret reference, gateway and workload settings.
 
 ```bash
 helm history aiplex -n aiplex-system
-helm upgrade aiplex ./aiplex-1.6.0.tgz -n aiplex-system \
+helm upgrade aiplex ./aiplex-1.6.1.tgz -n aiplex-system \
   --reset-values --values team.yaml --atomic --wait --timeout 5m
 kubectl -n aiplex-system rollout status deployment/aiplex-api
 ```

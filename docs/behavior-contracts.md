@@ -118,6 +118,41 @@ that can prove completion after a lost reply.
 
 ## Developer and provider workflows
 
+### `voice.native` Disclose native voice restrictions before rollout
+
+A developer needs spoken interaction with an existing Antigravity conversation.
+A gateway plan must disclose the loss of native dictation and voice even when
+the gateway itself uses delegated OAuth. The same warning must reach the
+client plan, enrollment bundle and connection instructions.
+
+[Inspect Hub settings](voice.md) before login without relying on a working
+AIPlex context. A gateway conflict is actionable. A missing conflict, an
+enterprise pin, a successful text call or a separate Gemini Live session
+cannot establish native speech support. Keep settings values private.
+Qualify text, dictation and live conversation independently.
+
+### `voice.session` Keep a spoken prompt under the caller's control
+
+A developer opens a [voice page](voice.md) and starts dictation. Only the
+selected access point can admit the session. A second tab cannot open another
+stream while the first is active. A refusal ends the attempt without a direct
+provider retry. Audio starts flowing only after the provider accepts setup.
+Cancelling while the gateway handshake is pending must stop the upgrade
+before setup can request admission. Disconnecting closes the upstream
+session without replaying recorded speech.
+
+The last caption can arrive after the last turn. Finish drains late captions
+within a deadline. A resumed microphone or a second utterance during
+continuous dictation cannot reuse the previous turn's completion. Separate
+the speaker's transcript from model audio, replies and tool requests. Only
+explicit review and return of a finished prompt can write it to stdout,
+once. Never put audio or transcripts in a usage record.
+
+Record the same usage for text and binary Gemini Live JSON messages. Later
+activity without a fresh snapshot leaves a lower bound. In the enterprise
+journey, two sessions consume a two-request budget. The third must stop
+before the gateway opens a provider connection.
+
 ### `budget.refusal` Tell the developer what prevented admission
 
 The deciding transaction supplies remaining balance, required reservation and

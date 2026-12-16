@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/cliconfig"
+	"github.com/vamsiramakrishnan/aiplex/pkg/harnessfragment"
 )
 
 const (
@@ -408,6 +409,7 @@ func Render(req Request) (Bundle, error) {
 	}
 	if seen[ClientAntigravity] || seen[ClientAntigravityACP] {
 		bundle.Warnings = append(bundle.Warnings,
+			harnessfragment.AntigravityGatewayVoiceWarning,
 			"Antigravity Enterprise Gateway replaces normal Google sign-in. Google's documented centralized-service-account deployment uses PAYG, not included seat quota. A custom AIPlex Business AI Code upstream does not prove seat entitlement or billing preservation; live qualification is required.",
 			"Antigravity App >=2.15.0, agy CLI >=1.2.15 and ACP >=1.3.0 are the documented gateway minimums. ACP supports GenAI only. App/IDE loading and live BAIC model turns have not been qualified by this exporter.")
 		if req.ModelDiscovery == ModelDiscoveryDynamic {

@@ -11,6 +11,21 @@ from enterprise import ROOT, local_env, verify
 # Each outcome needs a witness at the boundary where the decision is made.
 # Group by package at execution time so the gateway builds only once.
 CONTRACTS = {
+    "voice.native": {
+        "pkg/mdm": ("TestHubVoiceSettings", "TestHubVoiceRedaction"),
+        "cmd/aiplex-cli": ("TestDoctorNativeVoiceOffline", "TestMDMExportPreservesActivationStepsAndRoutingBoundary"),
+        "pkg/clientplex": ("TestCloudCodePAProtocolAndAntigravityDelegatedOAuth",),
+        "internal/harness": ("TestAntigravityWriteReportsMCPOnlyBeforeAnyDiff",),
+    },
+    "voice.session": {
+        "cmd/aiplex-cli": (
+            "TestVoicePinnedModel", "TestVoicePrivatePage", "TestVoicePromptRequiresReview",
+            "TestVoiceTurnOrdering", "TestVoiceDisconnectStopsUpstream", "TestVoiceRefusal",
+            "TestVoiceContinuousDictation", "TestVoiceCancelDuringGatewayUpgrade",
+            "TestVoiceSetupAndAudio", "TestVoiceReplyEvents", "TestVoiceReplyRefusesInvalidFrames",
+        ),
+        "pkg/modelapi": ("TestGeminiLiveFrameAccounting", "TestRealtimeBinaryMessagesRemainOpaque"),
+    },
     "session.refresh": {
         "pkg/identityplex": (
             "TestOAuthBrokerRefreshFailures", "TestOAuthConcurrentFailureAndRecovery",

@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>AIPlex Voice</title>
+  <link rel="stylesheet" href="./voice.css">
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <header>
+    <h1>
+      <!-- The horizontal lockup from brand/logo/aiplex-lockup-horizontal.svg -->
+      <svg viewBox="0 0 141 32" width="106" height="24" role="img" aria-label="AIPlex">
+        <path d="M2 6h4l10 10M2 26h4l10-10M2 16h14M24 16h6" fill="none" stroke="currentColor" stroke-width="4"/>
+        <rect class="gate" x="14" y="10" width="12" height="12"/>
+        <path transform="translate(40 4)" fill="currentColor" d="M0 24 7.5 0 12.5 0 20 24 15.81 24 13.81 17.6 6.19 17.6 4.19 24ZM10 5.41 7.32 14 12.68 14ZM21.5 0 33.5 0 33.5 3.5 29.5 3.5 29.5 20.5 33.5 20.5 33.5 24 21.5 24 21.5 20.5 25.5 20.5 25.5 3.5 21.5 3.5ZM37.1 0H41.1V24H37.1ZM41.1 0H46.6A7.5 7.5 0 0 1 46.6 15H41.1V11.25H46.6A3.75 3.75 0 0 0 46.6 3.75H41.1ZM56.5 -1.5H60.5V24H56.5ZM79.01 20.98A8.9 8.9 0 1 1 80.71 13.65L76.79 14.48A4.9 4.9 0 1 0 75.86 18.52ZM66.6 13.65H80.71V17.15H66.6ZM82.7 7 87.49 7 98.7 24 93.91 24ZM93.91 7 98.7 7 87.49 24 82.7 24Z"/>
+      </svg>
+      <span>Voice</span>
+    </h1>
+    <dl>
+      <div><dt>Access point</dt><dd id="point">—</dd></div>
+      <div><dt>Model</dt><dd id="model">—</dd></div>
+    </dl>
+  </header>
+  <main>
+    <fieldset id="modes" aria-label="Voice mode">
+      <label><input type="radio" name="mode" value="dictate" checked><span>Dictate</span></label>
+      <label><input type="radio" name="mode" value="live"><span>Conversation</span></label>
+    </fieldset>
+    <p id="hint">Speak, review your prompt and paste it into Antigravity.</p>
+    <div class="monitor" aria-hidden="true">
+      <canvas id="wave" width="1200" height="200"></canvas>
+      <svg viewBox="0 0 32 32" width="38" height="38" class="icon">
+        <rect x="11" y="3" width="10" height="17" rx="5"/>
+        <path d="M7 15a9 9 0 0 0 18 0M16 24v5M12 29h8"/>
+      </svg>
+    </div>
+    <div class="readout">
+      <span id="status" role="status">Microphone off</span>
+      <time id="elapsed" role="timer" aria-label="Session duration">00:00</time>
+    </div>
+    <div class="controls">
+      <button id="start" class="primary" disabled>Start</button>
+      <button id="mute" hidden>Mute</button>
+      <button id="finish" class="primary" hidden>Finish</button>
+      <button id="cancel" hidden>Cancel</button>
+    </div>
+    <noscript>Enable JavaScript, then open the link from the AIPlex CLI.</noscript>
+    <p id="error" role="alert" hidden></p>
+    <p class="disclosure">Both modes send audio to Gemini Live through AIPlex and may incur charges.</p>
+
+    <section id="conversation" hidden>
+      <h2>Gemini replies</h2>
+      <div id="replies" role="log" aria-label="Gemini replies" tabindex="0" dir="auto"></div>
+    </section>
+    <section>
+      <div class="row">
+        <h2><label for="prompt">Your prompt</label></h2>
+        <button class="link" id="clear" hidden>Clear</button>
+        <div id="confirm" hidden>
+          <button id="keep" class="link">Keep</button>
+          <button id="discard" class="link">Clear all text</button>
+        </div>
+      </div>
+      <textarea id="prompt" dir="auto" rows="5" autocomplete="off" spellcheck="false"
+        placeholder="Your words appear here. You can also type a prompt."></textarea>
+      <div class="row actions">
+        <p id="note" role="status">Only the text you paste reaches Antigravity.</p>
+        <div class="handoff">
+          <button id="copy" disabled>
+            <svg width="16" height="16" viewBox="0 0 20 20" class="icon" aria-hidden="true">
+              <rect x="7" y="7" width="10" height="11" rx="1.5"/><path d="M13 4V3a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h1"/>
+            </svg>Copy for Antigravity
+          </button>
+          <button id="return" aria-describedby="note" hidden disabled>Return prompt</button>
+        </div>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

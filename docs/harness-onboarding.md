@@ -174,6 +174,12 @@ remain a reviewed, separately applied plan; ACP has no `--write` adapter.
 
 ### Antigravity Enterprise Gateway mode
 
+Before choosing this route, run `aiplex doctor --voice` on the workstation.
+Enterprise Gateway disables native dictation and live conversation. See
+[the three native voice checks](voice.md) if Hub speech is required.
+The [Hub user gateway file](https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools/connect-enterprise-gateway)
+is `~/.gemini/config/config.json`. MCP and ACP have separate files.
+
 The [documented enterprise gateway](https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools/deploy-enterprise-gateway)
 replaces normal Google sign-in. Google's centralized-service-account deployment
 uses PAYG rather than included seat quota. An AIPlex BAIC upstream is a separate

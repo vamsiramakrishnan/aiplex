@@ -121,9 +121,9 @@ type wsEffects struct {
 
 // wsAdapter is a session protocol's observer. Calls are serialized.
 type wsAdapter interface {
-	// clientMessage validates one client text message before it is relayed.
+	// clientMessage validates one client message before it is relayed.
 	clientMessage(ctx context.Context, payload []byte, kind int) error
-	// serverMessage observes one upstream text message before it is relayed.
+	// serverMessage observes one upstream JSON message before it is relayed.
 	serverMessage(ctx context.Context, payload []byte) (wsEffects, error)
 	// end returns the final session usage when final evidence exists,
 	// otherwise nil and the bound label for what was observed.
@@ -264,13 +264,16 @@ func (g *Gateway) pumpWebSocket(ctx context.Context, client, upstream *websocket
 		}
 	}()
 	go func() {
+		// Gemini Live also delivers JSON envelopes as binary messages.
+		// Observe both forms but relay the original opcode and bytes.
+		_, live := adapter.(*liveAdapter)
 		for {
 			kind, payload, err := upstream.ReadMessage()
 			if err != nil {
 				ends <- closeEnd(err, true)
 				return
 			}
-			if kind == websocket.TextMessage {
+			if kind == websocket.TextMessage || (live && kind == websocket.BinaryMessage) {
 				mu.Lock()
 				effects, err := adapter.serverMessage(ctx, payload)
 				if err == nil {

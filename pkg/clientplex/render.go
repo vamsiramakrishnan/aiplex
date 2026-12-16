@@ -63,7 +63,7 @@ func renderAntigravity(p *Plan, r Registration, d Destination) {
 	gateway := map[string]any{"enabled": true, "url": d.Endpoint, "wireProtocol": protocol}
 	// Omit a plaintext key: AGY_LLM_GATEWAY_API_KEY is populated separately from
 	// the opaque credential_ref by the organization's credential distribution.
-	target := "~/.antigravity/settings.json"
+	target := "~/" + fragment.AntigravityUserConfig
 	if r.Managed || r.ProfileID == "antigravity-acp" {
 		target = "Antigravity admin_settings.json (MDM)"
 	}
@@ -93,6 +93,7 @@ func renderAntigravity(p *Plan, r Registration, d Destination) {
 	}
 	p.PreserveHeaders = []string{"User-Agent", "X-Goog-Api-Client"}
 	p.Warnings = append(p.Warnings,
+		fragment.AntigravityGatewayVoiceWarning,
 		"Antigravity Enterprise Gateway replaces normal Google Account sign-in; the gateway credential is not the developer's Google sign-in token. Google's documented centralized-service-account deployment uses PAYG, not included seat quota. A custom AIPlex Business AI Code upstream does not establish seat entitlement or billing preservation; qualify those with the provider and account before relying on them.",
 		"Gateway must preserve attribution headers, optionally inject trusted X-Goog-User-Project, and flush SSE. Only configured control and telemetry operations are served; this is not a wildcard proxy for every native Google client request.",
 		"Antigravity web does not support enterprise gateway routing; ACP supports only the genai protocol. Login, license, catalog, update, tool and subprocess traffic are outside this plan's model-route verification.",
