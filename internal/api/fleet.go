@@ -620,10 +620,20 @@ func (h *ConnectedHandler) fleetReleaseClaims(ctx context.Context, tenant string
 		if cs.Rollout != ro.ID {
 			continue
 		}
-		// The ID can be reused as soon as the rollout is deleted. Check for a
-		// replacement AFTER reading the claim. A later create must rewrite the
-		// claim before activating, so its write and our CAS cannot both win.
-		if _, err := h.Store.Get(ctx, tenant, fleet.KindRollout, ro.ID); !errors.Is(err, resources.ErrNotFound) {
+		// Read the replacement after the claim. A later create must rewrite
+		// this claim before activation and therefore races our revision check.
+		current, err := h.Store.Get(ctx, tenant, fleet.KindRollout, ro.ID)
+		if err == nil {
+			replacement, err := fleetDecodeRollout(current)
+			if err != nil || replacement.Status == nil || replacement.Validate() != nil {
+				continue
+			}
+			// A reused ID may cover fewer rings or operating systems.
+			// Preparing rollouts already own their full declared coverage.
+			if _, _, covered := fleet.ExpectedDigest(replacement, c.ring, c.os); covered {
+				continue
+			}
+		} else if !errors.Is(err, resources.ErrNotFound) {
 			continue
 		}
 		if ro.Status.State == fleet.StatePreparing && cs.Previous != "" && cs.Previous != ro.ID {

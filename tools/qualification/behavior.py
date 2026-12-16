@@ -288,7 +288,7 @@ CONTRACTS = {
     },
     "routing.retry": {
         "internal/api": (
-            "TestRoutedModelNeverRetriesServerErrorsByDefault",
+            "TestRoutedModelCache", "TestRoutedModelNeverRetriesServerErrorsByDefault",
             "TestRoutedModelNeverRetriesAfterFirstStreamedByte",
             "TestRoutedModelOversizedOverloadPreservesRetryHint",
             "TestRoutedModelSkipsBackendsTheCallerIsNotGranted", "TestRoutedModelHonoursRetryAfterCap",
@@ -326,6 +326,10 @@ CONTRACTS = {
         ),
     },
     "stream.disconnect": {
+        "internal/api": (
+            "TestBridgeTerminalDeliveryFailurePreservesUsage",
+            "TestBridgeAbortedStreamWithDoneWithholdsTranslation",
+        ),
         "pkg/modelapi": ("TestStreamBackpressureAndDisconnect",),
         "pkg/execution": (
             "TestRunCleanupPreservesClaimBoundaryAfterCancellation",
@@ -376,6 +380,7 @@ CONTRACTS = {
             "TestDeriveDeviceStates", "TestRollbackGateEmptyRingsNotMet",
         ),
         "internal/api": (
+            "TestFleetRecreateDuringClaimCleanupWithFewerRings",
             "TestFleetRecreateDuringClaimCleanup", "TestFleetConcurrentResumeObservesPause",
             "TestFleetCreateRetryStopsAtLaterRevision",
             "TestFleetLostActivationReplyAfterRingRetirement",

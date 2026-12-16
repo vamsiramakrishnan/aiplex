@@ -24,14 +24,12 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
-	"github.com/rs/zerolog/log"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/pkg/contracts"
 	"github.com/vamsiramakrishnan/aiplex/pkg/errorcode"
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 	"github.com/vamsiramakrishnan/aiplex/pkg/hooks"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
-	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi/bridge"
 	"github.com/vamsiramakrishnan/aiplex/pkg/routing"
 	"github.com/vamsiramakrishnan/aiplex/pkg/telemetry"
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
@@ -841,18 +839,7 @@ func (h *ConnectedHandler) runRouteAttempt(
 	// protocol, exactly as for a single-backend model.
 	native := &nativeErrorWriter{ResponseWriter: w, protocol: x.in.protocol, call: call}
 	rw := &routeWriter{w: native, attempt: attempt, header: http.Header{}}
-	var outW http.ResponseWriter = rw
-	var brw *bridge.ResponseWriter
-	if b, ok := newBridgeResponseWriterForBridge(rw, attemptIn.bridge, attemptIn); ok {
-		outW = b
-		brw = b
-	}
-	h.ClientGateway(outW, inner)
-	if brw != nil {
-		if finishErr := brw.Finish(); finishErr != nil {
-			log.Warn().Err(finishErr).Str("request_id", GetRequestID(r.Context())).Msg("bridge response finish failed")
-		}
-	}
+	h.ClientGateway(rw, inner)
 	if !rw.decided {
 		// The handler returned without a status: an empty 200.
 		rw.WriteHeader(http.StatusOK)

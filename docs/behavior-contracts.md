@@ -256,7 +256,7 @@ and keep other tenants' evidence private.
 ### `routing.retry` Make every additional provider attempt deliberate
 
 Recheck admission after acquiring credentials and before serving a cache hit.
-Skip ineligible backends. Default retries require evidence that work did not
+An eligible cache hit makes zero provider attempts. Skip ineligible backends. Default retries require evidence that work did not
 execute. Honour the configured delay cap. A bounded replacement for an
 oversized provider error preserves retry timing in seconds or milliseconds.
 The first committed response byte permanently closes the fallback window.
@@ -285,6 +285,11 @@ While the caller blocks, bound upstream reads. A failed write or flush ends
 delivery, even when the next upstream read would return EOF. Finish the
 lease once. Release a provably undispatched reservation. Preserve unresolved
 provider work after dispatch and let recovery use the original claim.
+
+Include the last translated event in the delivery result. If the provider
+finished but the client never received that event, keep the verified usage
+and record a client disconnect. If the provider connection broke after a
+stop marker, suppress the translated completion and retain only partial evidence.
 
 ### `edge.forward` Preserve the decision across the proxy
 

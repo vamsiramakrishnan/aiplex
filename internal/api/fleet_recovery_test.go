@@ -26,6 +26,64 @@ func (s fleetDelayedCleanup) Delete(ctx context.Context, tenant, kind, id string
 	return err
 }
 
+func (f *fleetFx) recreateDuringClaimCleanup(id string, revision uint64, body map[string]any) fleetResp {
+	f.t.Helper()
+	original := f.h.Store
+	delayed := fleetDelayedCleanup{original, make(chan struct{}), make(chan struct{})}
+	f.h.Store = delayed
+	defer func() { f.h.Store = original }()
+	done := make(chan fleetResp, 1)
+	go func() {
+		r, _ := f.doErr("ta-admin", "DELETE", "/rollouts/"+id, nil, rev(revision))
+		done <- r
+	}()
+	select {
+	case <-delayed.deleted:
+	case r := <-done:
+		f.t.Fatalf("rollout delete failed: %d %s", r.status, r.body)
+	}
+	recreated, err := f.doErr("ta-admin", "PUT", "/rollouts/"+id, body, "")
+	close(delayed.resume)
+	f.want(<-done, 204, "")
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return recreated
+}
+
+// A replacement can reuse only a subset of the original rings. Even before
+// activation it owns that subset, while the other claims must go back.
+func TestFleetRecreateDuringClaimCleanupWithFewerRings(t *testing.T) {
+	f := newFleetFx(t)
+	f.seedLifecycle()
+	f.want(f.do("ta-admin", "PUT", "/rollouts/r1", rolloutBody("r1", "canary"), ""), 200, "")
+	f.setRolloutState("r1", fleet.StateRolledBack)
+	device := f.enroll("ta-admin", 1, "canary")
+
+	// Interrupt each incarnation of r2 after acquisition, before activation.
+	hs := f.hook()
+	hs.beforePut = func(rec resources.Record, expected uint64) error {
+		if rec.Kind == fleet.KindRollout && rec.ID == "r2" && expected != 0 {
+			return errors.New("activation unavailable")
+		}
+		return nil
+	}
+	f.want(f.do("ta-admin", "PUT", "/rollouts/r2", rolloutBody("r2", "canary", "early"), ""), 503, "FLEET_UNAVAILABLE")
+	if got := f.claimOwner("ta", "canary"); got != "r2" {
+		t.Fatalf("setup: canary owner %q", got)
+	}
+	replacement := rolloutBody("r2", "early")
+	f.want(f.recreateDuringClaimCleanup("r2", 1, replacement), 503, "FLEET_UNAVAILABLE")
+	if got := f.claimOwner("ta", "early"); got != "r2" {
+		t.Fatalf("preparing replacement lost early: owner %q", got)
+	}
+	if got := f.deviceRollout(device); got != "r1" {
+		t.Fatalf("canary resolved %q, want restored r1 (claim owner %q)", got, f.claimOwner("ta", "canary"))
+	}
+	hs.beforePut = nil
+	f.want(f.do("ta-admin", "PUT", "/rollouts/r2", replacement, ""), 200, "")
+}
+
 func TestFleetRecreateDuringClaimCleanup(t *testing.T) {
 	for _, state := range []fleet.RolloutState{fleet.StatePreparing, fleet.StateCompleted} {
 		t.Run(string(state), func(t *testing.T) {
@@ -38,24 +96,7 @@ func TestFleetRecreateDuringClaimCleanup(t *testing.T) {
 			}
 			current, _ := f.rolloutRecord("r1")
 			device := f.enroll("ta-admin", 1, "canary")
-			delayed := fleetDelayedCleanup{f.store, make(chan struct{}), make(chan struct{})}
-			f.h.Store = delayed
-			done := make(chan fleetResp, 1)
-			go func() {
-				r, _ := f.doErr("ta-admin", "DELETE", "/rollouts/r1", nil, rev(current.Revision))
-				done <- r
-			}()
-			select {
-			case <-delayed.deleted:
-			case r := <-done:
-				t.Fatalf("rollout delete failed: %d %s", r.status, r.body)
-			}
-			recreated, err := f.doErr("ta-admin", "PUT", "/rollouts/r1", body, "")
-			close(delayed.resume)
-			f.want(<-done, 204, "")
-			if err != nil {
-				t.Fatal(err)
-			}
+			recreated := f.recreateDuringClaimCleanup("r1", current.Revision, body)
 			f.want(recreated, 200, "")
 			if got := f.deviceRollout(device); got != "r1" {
 				t.Fatalf("device lost the replacement rollout after delayed cleanup: got %q", got)

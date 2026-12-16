@@ -169,7 +169,7 @@ A preparing rollout still covers its rings, so another rollout over them is refu
 
 **What a crash leaves.** A crash after the first claim leaves a `preparing` rollout that holds the claims it took, and it reserves those rings until the same create is repeated or an administrator deletes the preparing rollout. Nothing sweeps it. Delete it with `DELETE /api/v1/fleet/rollouts/{id}` and the current `If-Match`: only `preparing`, completed and rolled-back rollouts can be deleted. Deleting a preparing rollout releases its claims, and gives a claim it took from a completed or rolled-back rollout back to that rollout. Deleting a completed or rolled-back rollout deletes its claims. An active, paused or rolling-back rollout is refused with `409 FLEET_ROLLOUT_ACTIVE`.
 
-If an administrator reuses a deleted rollout ID, the new rollout and its claims receive higher revisions. Cleanup reads each claim, checks that the rollout ID is still absent and uses the claim revision for the write. A delayed delete cannot remove claims acquired by the replacement.
+If an administrator reuses a deleted rollout ID, the new rollout and its claims receive higher revisions. Cleanup reads each claim and checks whether a replacement still covers that ring and operating system. It preserves the replacement's targets, including during preparation, and uses the observed claim revision to release or restore targets the replacement dropped.
 
 The guarantees come from single-record writes. Activation is one revision-checked write that happens only after every claim has been verified, so a rollout targets rings only once it is active. The claims themselves are separate records, and the store has no multi-record transaction.
 
