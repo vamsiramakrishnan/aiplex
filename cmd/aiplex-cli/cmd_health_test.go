@@ -7,6 +7,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+
+	"github.com/vamsiramakrishnan/aiplex/internal/cliconfig"
 )
 
 const healthTestToken = "tok-health-secret"
@@ -76,9 +78,14 @@ func healthEnv(t *testing.T, url, bearer string) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("AIPLEX_URL", url)
 	t.Setenv("AIPLEX_TOKEN", bearer)
-	oldURL, oldToken := apiURL, token
-	apiURL, token = "", ""
-	t.Cleanup(func() { apiURL, token = oldURL, oldToken })
+	t.Setenv("AIPLEX_CONTEXT", "")
+	oldURL, oldToken, oldContext, oldOverride := apiURL, token, contextFlag, cliconfig.ContextOverride()
+	apiURL, token, contextFlag = "", "", ""
+	cliconfig.SetContextOverride("")
+	t.Cleanup(func() {
+		apiURL, token, contextFlag = oldURL, oldToken, oldContext
+		cliconfig.SetContextOverride(oldOverride)
+	})
 }
 
 func runHealth(t *testing.T, verbose bool) (string, error) {
