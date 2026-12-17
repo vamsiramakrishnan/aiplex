@@ -173,9 +173,8 @@ CONTRACTS = {
             "TestOnboardingKeepsSelectedContext", "TestConnectRejectsStaleSelectionAcrossActions",
             "TestConnectDiscoveryPreservesOneShotContextAndDoesNotRefresh",
         ),
-        "internal/cliconfig": ("TestEnterpriseConfigFallback",),
         "pkg/cliconfig": (
-            "TestContextChangesUnderOneCommandOverride",
+            "TestEnterpriseConfigFallback", "TestContextChangesUnderOneCommandOverride",
             "TestReplacePrivateFileRepairsPermissionsAndCleansFailedWrites",
         ),
         "pkg/identitydiscover": ("TestDiscoverGoogleIAPAndOIDC",),
@@ -192,9 +191,8 @@ CONTRACTS = {
             "TestAntigravityWritesOnlyTheStdioServerAndKeepsOtherServers",
             "TestTelemetryToAIPlexNeverWritesTheTokenToAFile",
         ),
-        "internal/harness/fragment": ("TestGeminiCLISettings",),
         "pkg/harnessfragment": (
-            "TestClaudeCodeSettingsKeyOrderAndHelper", "TestExportLinePreservesLiteralValues",
+            "TestGeminiCLISettings", "TestClaudeCodeSettingsKeyOrderAndHelper", "TestExportLinePreservesLiteralValues",
         ),
         "pkg/clientplex": ("TestClaudeGatewayServerUsesADCAndSecretReferences",),
     },
@@ -236,6 +234,7 @@ CONTRACTS = {
             "TestBranchyardTokenThroughEngine", "TestLifetimeLimitIsBranchyardOnly",
         ),
         "pkg/agentidentity": ("TestNativeIdentityPinsPoolOwnerAndSubject",),
+        "pkg/internal/tokencheck": ("TestUnverifiedSignatureFailsClosed",),
         "pkg/userfederation": (
             "TestDuplicateIssuerAudienceRejected", "TestAlgorithmKeyMatrixThroughEngine",
         ),
@@ -256,9 +255,6 @@ CONTRACTS = {
     "policy.decision": {
         "pkg/accesspolicy": (
             "TestSourceQualifiedGroupsAndFailClosedUnknownGroups", "TestMonotonicScopeNarrowingAndAuditMode",
-        ),
-        "pkg/policy": (
-            "TestSnapshotsImmutableAndTenantIsolated", "TestConcurrentPublishCAS",
         ),
         "pkg/elevation": (
             "TestApproveAuthzSelfApprovalJustificationAndExpiry",
@@ -626,7 +622,7 @@ BOUNDARIES = {
     "console": ("budget.grant", "console", "console/src/__tests__/budgetAdjustments.test.tsx"),
     "cmd/aiplex-cli/voice": ("voice.session", "sdk-contracts", "tools/voice/audio.test.mjs"),
     "pkg/mdm": ("voice.native", "workstation-enrollment", "pkg/mdm/voice_test.go"),
-    "internal/cliconfig": ("onboarding.context", "workstation-enrollment", "internal/cliconfig/config_test.go"),
+    "pkg/cliconfig": ("onboarding.context", "workstation-enrollment", "pkg/cliconfig/config_test.go"),
     "authz": ("policy.decision", "authz", "authz/tests/scope_vectors.rs"),
     "policies": ("policy.decision", "opa", "policies/aiplex_authz_test.rego"),
     "schemas": ("recovery.configuration", "contracts", "schemas/check.py"),

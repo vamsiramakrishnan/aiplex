@@ -5,7 +5,7 @@ on:
     paths:
       - 'console/**'
       - 'cmd/aiplex-cli/**'
-      - 'internal/cliconfig/**'
+      - 'pkg/cliconfig/**'
       - 'internal/harness/**'
       - 'internal/api/**'
       - 'internal/apiserver/**'

@@ -82,12 +82,6 @@ type A2AGatewayHandler struct {
 	deps A2AGatewayDeps
 }
 
-// NewA2AGatewayHandlerWithDeps constructs an A2AGatewayHandler directly from
-// explicit narrow dependencies (primarily for modular wiring and unit tests).
-func NewA2AGatewayHandlerWithDeps(deps A2AGatewayDeps) *A2AGatewayHandler {
-	return &A2AGatewayHandler{deps: deps}
-}
-
 // NewA2AGatewayHandler constructs a standalone A2AGatewayHandler adapting
 // ConnectedHandler's admission, policy, trust, ledger, and execution primitives
 // via narrow callbacks without expanding ConnectedHandler's method surface.
@@ -155,13 +149,6 @@ func NewA2AGatewayHandler(connected *ConnectedHandler, tasks a2aprotocol.TaskOwn
 		},
 	}
 	return &A2AGatewayHandler{deps: deps}
-}
-
-// SetAlerts sets or replaces the content-free operational alert sink.
-func (h *A2AGatewayHandler) SetAlerts(sink alerts.EventSink) {
-	if h != nil {
-		h.deps.Alerts = sink
-	}
 }
 
 // MountAP registers A2A discovery and JSON-RPC endpoints inside an /ap/{apid}
