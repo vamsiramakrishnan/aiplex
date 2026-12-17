@@ -236,6 +236,7 @@ CONTRACTS = {
             "TestBranchyardTokenThroughEngine", "TestLifetimeLimitIsBranchyardOnly",
         ),
         "pkg/agentidentity": ("TestNativeIdentityPinsPoolOwnerAndSubject",),
+        "pkg/internal/tokencheck": ("TestUnverifiedSignatureFailsClosed",),
         "pkg/userfederation": (
             "TestDuplicateIssuerAudienceRejected", "TestAlgorithmKeyMatrixThroughEngine",
         ),
