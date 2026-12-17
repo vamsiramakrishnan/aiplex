@@ -249,29 +249,111 @@ key access, replica placement and availability against the target project.
 
 ### Version cleanup and offboarding
 
-Each successful authorization, refresh or tombstone append displaces one
-version. For a committed version `N > 1`, AIPlex destroys only `N-1` on
+For native [business sign-in and mandatory egress](egress-identity.md),
+AIPlex requires no stored delegated grant. For delegated OAuth, plan for
+one current version per session, including sign-out markers. Every access
+still reads the authoritative grant. A refresh that changes only the access
+token and its lifetime stays in [bounded broker memory](identityplex.md).
+An eviction or restart can cause another provider exchange. A new consent,
+changed grant or sign-out is persisted. No historical versions disappear
+automatically on upgrade.
+
+Each successful append after the first displaces one version. For a committed version `N > 1`, AIPlex destroys only `N-1` on
 that secret, using the configured project and the exact
 [version number](https://docs.cloud.google.com/secret-manager/docs/reference/rest/v1/projects.secrets.versions).
 A failed append never starts cleanup. If cleanup fails after commit,
 the new version remains in place and the request returns an error.
-Alert on the log event `oauth_session_cleanup_failed`. A repeated session
-deletion retries cleanup of the tombstone's predecessor. Inspect historical
-versions after upgrading, after a failed cleanup or after a writer crash.
+Alert on `oauth_session_cleanup_failed`. On the next refresh the gateway
+checks the immediately preceding version, using the existing
+`secretmanager.versions.get` permission. If necessary it confirms the
+successor and retires the old version conditionally. An unresolved cleanup
+pauses that exchange before the provider can rotate the grant again.
+Existing access tokens can still be read. Consent and sign-out remain
+available. Retrying sign-out preserves the existing deletion marker.
 
-1. Pause writes for the affected sessions across all replicas. Use an
-   operator identity to inspect version **metadata only** for each known
-   `aiplex-oauth-session-<sha256>` secret. The API requires no list permission.
-2. Compare the version history with the last successful write. Preserve the
-   highest committed version, including any tombstone. Allow time for
-   [eventual consistency](https://docs.cloud.google.com/secret-manager/docs/reference/consistency)
-   on listings and `latest`. Stop if the history is ambiguous.
-3. After operator review, retire only confirmed superseded versions using
-   their explicit numeric IDs. Verify the states before restoring traffic.
-4. For offboarding, stop new sign-ins and dispatch, revoke the upstream
-   grant and remove access in the identity provider. An authorized operator
-   can then retire the entire session secret in line with retention policy.
-   Secret cleanup alone cannot invalidate an upstream grant.
+**Budget for both API quotas and storage.** Ordinary reads gain no new
+request. A refresh after version one normally adds one metadata read.
+With a location or key policy, every session lookup already checks version
+metadata. Compare sustained demand with the project's separate
+[metadata, access and write quotas](https://docs.cloud.google.com/secret-manager/quotas).
+Include the operator job and spread enrollment and refresh peaks.
+[Enabled and disabled versions](https://cloud.google.com/secret-manager/pricing)
+accrue storage charges per location. A scheduled destruction remains billable
+until it finishes. A high version number alone says nothing about this cost.
+
+#### Reconcile older delegated sessions
+
+Upgrade all writers. Check the API's version metadata and destroy permissions
+in staging. Existing versions keep their states on upgrade. Old releases,
+inactive sessions, interrupted commits and overlapping writes can leave extra
+versions beyond the immediate predecessor. Use one operator per project
+with Application Default Credentials. Keep list permissions off the API.
+
+| Task | Operator permissions |
+| --- | --- |
+| Audit | `secretmanager.secrets.list` on the project and `secretmanager.versions.list` and `secretmanager.versions.get` on the delegated session namespace |
+| Apply | Audit permissions plus `secretmanager.versions.destroy` on that same namespace |
+
+Reserve `aiplex-oauth-session-` followed by 64 lowercase hexadecimal digits
+exclusively for this session store. The command covers **every tenant** in
+the specified project and treats matching names as owned. Confirm ownership
+before granting write access. Keep shared client registrations, pinned
+versions and unrelated workloads outside this namespace. The operator
+requires no payload access. Counts contain no names, token data or identities.
+
+```sh
+aiplex identity reconcile-sessions --project example-project -o json
+```
+
+Run audit first. Compare two settled reports. Check `complete` and `failed`
+before using totals. `active` includes `pending`. Each healthy session has
+one current version, including a sign-out marker. Investigate excess beyond
+pending destruction. A pass with no current version, inconsistent history,
+scheduled destruction overdue by more than the one-hour grace or any failed
+operation exits nonzero. An incomplete pass can have made progress on other
+sessions.
+
+`failures` splits `failed` by kind. `list` and `read` mean a Secret Manager
+request failed; check permissions and quotas. `ambiguous` means the metadata
+was readable but did not prove one safe history; follow the steps for
+ambiguous histories below. `unexpected_name` counts replies that named
+another secret, project or an unparseable version. `destroy` counts destroy
+requests that failed or were not confirmed. `other` covers the rest, such as
+the request budget running past the deadline. A failure that stops the whole
+pass, such as a failed project listing, appears only in the error. The error
+names the kind and, for a failed request, its gRPC code. It never includes
+provider messages, secret names or values.
+
+After review, request at most 25 irreversible retirement attempts across
+the project. Re-audit after [propagation](https://docs.cloud.google.com/secret-manager/docs/reference/consistency).
+
+```sh
+aiplex identity reconcile-sessions --project example-project --apply --max-destroy 25 -o json
+```
+
+Each pass reads all pages for a session before changing it. It protects
+the newest listed version and requires an enabled head that agrees with
+`latest` before cleanup. Only older numeric versions with a visible successor
+at least one hour old qualify. Each request includes the observed version
+ETag. Scheduled versions are left alone. The attempt limit includes failures
+and lost responses. Rerunning starts from current metadata. `eligible` is the
+pre-write count. `skipped` includes recent replacements and, in apply mode,
+work beyond the cap. `destroyed` and `scheduled` count confirmed changes.
+
+The CLI paces page fetches, checks and writes at four per second before SDK
+retries. That rate was chosen without a recorded measurement against Secret
+Manager quotas or latency. Schedule [an optional audit](kubernetes.md#schedule-a-delegated-session-audit-on-gke)
+outside traffic peaks. Stop the job and revoke its destroy permission to
+return to read-only operation. Restoring older binaries cannot restore
+destroyed data or remove expiration times set on new tool secrets.
+
+For ambiguous histories, pause writers across replicas. Compare settled
+metadata with the last confirmed commit. Preserve current versions and
+tombstones. Do not retire anything until the discrepancy is resolved.
+For offboarding, stop sign-ins and dispatch, revoke the upstream grant and
+remove identity provider access. An authorized operator can then retire
+the whole session secret under the retention policy. Deleting a local
+secret alone cannot invalidate an upstream grant.
 
 Secret Manager has no cross-replica compare-and-swap for session appends.
 Serializing refreshes in one process does not serialize competing writers

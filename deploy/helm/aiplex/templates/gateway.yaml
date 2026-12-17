@@ -620,6 +620,57 @@ spec:
       maxRequestBytes: 65536
 {{- end }}
 ---
+{{- $eg := .Values.gateway.envoy | default dict }}
+{{- $client := $eg.client | default dict }}
+# Client-side hardening for the shared listener. Identity headers are set by
+# ext_authz from a verified token; strip client-supplied copies before any
+# filter runs, or a caller could spoof them and pick its own rate-limit bucket.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: ClientTrafficPolicy
+metadata:
+  name: aiplex-client-traffic
+  namespace: {{ $ns }}
+  labels:
+    {{- include "aiplex.labels" . | nindent 4 }}
+spec:
+  targetRefs:
+  - group: gateway.networking.k8s.io
+    kind: Gateway
+    name: aiplex-gateway
+  headers:
+    withUnderscoresAction: RejectRequest
+    earlyRequestHeaders:
+      remove:
+      - x-jwt-sub
+      - x-aiplex-caller-kind
+      - x-aiplex-tenant
+      - x-aiplex-auth-source
+      - x-aiplex-principal
+      - x-aiplex-groups
+  path:
+    escapedSlashesAction: RejectRequest
+    disableMergeSlashes: false
+  timeout:
+    http:
+      # Time to receive the whole request (8 MiB model bodies included).
+      requestReceivedTimeout: {{ $client.requestReceivedTimeout | default "60s" | quote }}
+      idleTimeout: {{ $client.idleTimeout | default "3600s" | quote }}
+  {{- with $client.connectionLimit }}
+  connection:
+    connectionLimit:
+      value: {{ . }}
+  {{- end }}
+  {{- with $client.http2 }}
+  http2:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with $client.trustedForwardedHops }}
+  clientIPDetection:
+    xForwardedFor:
+      numTrustedHops: {{ . }}
+  {{- end }}
+---
+{{- $backend := $eg.backend | default dict }}
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: BackendTrafficPolicy
 metadata:
@@ -632,23 +683,42 @@ spec:
   - group: gateway.networking.k8s.io
     kind: Gateway
     name: aiplex-gateway
+  {{- with $eg.rateLimitRules }}
   rateLimit:
     type: Global
     global:
       rules:
-      - clientSelectors:
-        - headers:
-          - name: x-jwt-sub
-            type: Distinct
-        limit:
-          requests: 200
-          unit: Minute
-      - clientSelectors:
-        - headers:
-          - name: x-jwt-sub
-            type: Distinct
-        limit:
-          requests: 5000
-          unit: Hour
+        {{- toYaml . | nindent 8 }}
+  {{- end }}
+  timeout:
+    http:
+      # Envoy's route default is 15s. Model, MCP and A2A streams run longer;
+      # match the GKE path's 1h backend timeout.
+      requestTimeout: {{ $backend.requestTimeout | default "3600s" | quote }}
+    tcp:
+      connectTimeout: {{ $backend.connectTimeout | default "5s" | quote }}
+  loadBalancer:
+    # Streams have very different lengths; least-request beats round-robin.
+    type: LeastRequest
+  {{- with $backend.circuitBreaker }}
+  circuitBreaker:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  # Retry only failures where the request never reached a backend. Model and
+  # tool calls are metered POSTs; replaying a 5xx could call a provider twice.
+  retry:
+    numRetries: {{ $backend.connectRetries | default 2 }}
+    retryOn:
+      triggers: [connect-failure, refused-stream]
+    perRetry:
+      backOff:
+        baseInterval: 50ms
+        maxInterval: 500ms
+  healthCheck:
+    passive:
+      consecutiveGatewayErrors: 5
+      interval: 10s
+      baseEjectionTime: 30s
+      maxEjectionPercent: 50
 {{- end }}
 {{- end }}

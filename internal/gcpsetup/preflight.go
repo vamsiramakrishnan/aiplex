@@ -303,13 +303,6 @@ func problem(perm Permission, s State, resource, reason string) PermissionResult
 		Role: narrowestRole[perm.Name], Unverified: perm.Unverified, Reason: reason}
 }
 
-// NarrowestRole returns the narrowest predefined role holding perm, or "".
-func NarrowestRole(perm string) string { return narrowestRole[perm] }
-
-// RoleSize returns the number of permissions in a predefined role from
-// Google's reference, or 0 when unknown.
-func RoleSize(role string) int { return roleSize[role] }
-
 // MissingRoles groups the missing permissions of a report by the role that
 // would grant them, per resource. The map key is the resource
 // ("projects/P", "organizations/O", "gs://B").

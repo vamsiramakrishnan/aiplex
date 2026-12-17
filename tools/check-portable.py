@@ -11,6 +11,52 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def check_session_reconciliation(render, identity):
+    image = "registry.example.com/aiplex:tested"
+
+    def check(*, project="example-project", error=None, **settings):
+        options = dict(enabled=True, image=image, serviceAccountName="session-operator")
+        options.update(settings)
+        objects = render("--set", identity, "--set-string", "global.projectId=" + project,
+                         "--set-json", "sessionReconciliation=" + json.dumps(options), error=error)
+        if error:
+            return
+        assert sorted(i["kind"] for i in objects) == ["CronJob", "Deployment", "PodDisruptionBudget", "Service", "ServiceAccount"]
+        spec, = [i["spec"] for i in objects if i["kind"] == "CronJob"]
+        assert spec["concurrencyPolicy"] == "Forbid" and spec["timeZone"] == "Etc/UTC"
+        assert spec["schedule"] == settings.get("schedule", "17 2 * * *")
+        job = spec["jobTemplate"]["spec"]
+        pod = job["template"]["spec"]
+        assert job["backoffLimit"] == 0 and pod["restartPolicy"] == "Never"
+        assert pod["serviceAccountName"] == "session-operator" and not pod["automountServiceAccountToken"]
+        cli, = pod["containers"]
+        # No credentials reach the job: the only volume is a scratch emptyDir at /tmp.
+        assert [v["name"] for v in pod.get("volumes", []) if set(v) != {"name", "emptyDir"}] == []
+        assert [m["mountPath"] for m in cli.get("volumeMounts", [])] in ([], ["/tmp"])
+        assert "env" not in cli and "envFrom" not in cli
+        assert cli["image"] == image and cli["command"] == ["/aiplex"]
+        args = ["identity", "reconcile-sessions", "--project", project, "-o", "json"]
+        if settings.get("apply"):
+            args.extend(["--apply", "--max-destroy", str(settings["maxDestroy"])])
+        assert cli["args"] == args
+
+    check()
+    check(apply=True, maxDestroy=1, schedule="30 3 * * *")
+    check(apply=True, maxDestroy=10000)
+    for project in ("", "my-gcp-project", "--apply"):
+        check(project=project, error="global.projectId")
+    for name in ("", "default", "aiplex-api"):
+        check(serviceAccountName=name, error="sessionReconciliation.serviceAccountName")
+    check(image="", error="sessionReconciliation.image")
+    check(schedule=" ", error="sessionReconciliation.schedule")
+    check(enabled="false", error="sessionReconciliation.enabled")
+    check(apply="false", maxDestroy=1, error="sessionReconciliation.apply")
+    check(maxDestroy=1, error="sessionReconciliation.maxDestroy")
+    check(apply=True, error="sessionReconciliation.maxDestroy")
+    for limit in (-1, 0, 1.5, 10001, "1", True):
+        check(apply=True, maxDestroy=limit, error="sessionReconciliation.maxDestroy")
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         subprocess.run(["bash", ROOT / "tools/render-chart.sh", "--package", tmp], check=True)
@@ -32,6 +78,9 @@ def main():
         identity = "api.env.JWT_ISSUER=https://id.example,api.env.JWT_AUDIENCE=api,api.env.JWT_JWKS_URL=https://id.example/keys"
         plain = render("--set", identity)
         assert sorted(i["kind"] for i in plain) == ["Deployment", "PodDisruptionBudget", "Service", "ServiceAccount"]
+        # Delete the new map at merge time to model an older chart's reused values.
+        assert render("--set", identity, "--set", "sessionReconciliation=null") == plain
+        check_session_reconciliation(render, identity)
         gke = render("--set", identity, "--set", "global.projectId=fleet,api.storage.backend=firestore",
                      "--set", "api.baicProcessVerifier.name=aiplex-baic-v1,api.baicProcessVerifier.key=verifier.json")
         pod = next(i["spec"]["template"]["spec"] for i in gke if i["kind"] == "Deployment")

@@ -329,7 +329,9 @@ func TestManagedMessageBatchWaitsForConfirmedSettlement(t *testing.T) {
 	// The asynchronous create recorder also reads the tenant engine. Drain it
 	// before swapping the fixture, just as m.ledger() does before recovery.
 	m.handler.Ledger.Flush()
-	m.host.tenants["tenant"] = quotaTenant{engine: blocked, policy: normal.policy}
+	paused := normal
+	paused.engine = blocked
+	m.host.tenants["tenant"] = paused
 	got := m.call(t, "GET", path, "", "", nil)
 	last := bytes.LastIndexByte(bytes.TrimSpace(full), '\n')
 	if last < 0 || !bytes.Equal(got.Body.Bytes(), full[:last+1]) {

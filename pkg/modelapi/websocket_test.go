@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 	"github.com/vamsiramakrishnan/aiplex/pkg/providerlimits"
 )
 
@@ -27,6 +28,11 @@ type wsScript struct {
 }
 
 func (s *wsScript) server(t *testing.T) *httptest.Server {
+	return s.serverWithKind(t, websocket.TextMessage)
+}
+
+func (s *wsScript) serverWithKind(t *testing.T, kind int) *httptest.Server {
+	t.Helper()
 	upgrader := websocket.Upgrader{}
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
@@ -43,7 +49,7 @@ func (s *wsScript) server(t *testing.T) *httptest.Server {
 			}
 		}
 		for _, m := range s.messages {
-			if conn.WriteMessage(websocket.TextMessage, []byte(m)) != nil {
+			if conn.WriteMessage(kind, []byte(m)) != nil {
 				return
 			}
 		}
@@ -58,8 +64,9 @@ func (s *wsScript) server(t *testing.T) *httptest.Server {
 				s.mu.Unlock()
 			}
 		}
+		// The gateway answers the close and closes its side; reading until
+		// then needs no deadline.
 		_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second))
-		_ = conn.SetReadDeadline(time.Now().Add(time.Second))
 		for {
 			if _, _, err := conn.ReadMessage(); err != nil {
 				return
@@ -75,8 +82,10 @@ func dialGateway(t *testing.T, g *Gateway, path string, header http.Header) (*we
 	return websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(gateway.URL, "http")+path, header)
 }
 
+// drain reads until the gateway closes the connection. It has no deadline:
+// every caller expects a close, and a missing one fails at the test binary's
+// -timeout with every goroutine's stack rather than at a guessed bound.
 func drain(conn *websocket.Conn) error {
-	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
 	for {
 		if _, _, err := conn.ReadMessage(); err != nil {
 			return err
@@ -86,8 +95,12 @@ func drain(conn *websocket.Conn) error {
 
 var observedMu sync.Mutex
 
-func realtimeGateway(t *testing.T, origin string, observed *[]UsageObservation, limits *[]providerlimits.Limits) *Gateway {
+// realtimeGateway records observations and limits. ended is closed after the
+// session-end observation (terminal or bounded) has been recorded.
+func realtimeGateway(t *testing.T, origin string, observed *[]UsageObservation, limits *[]providerlimits.Limits) (*Gateway, <-chan struct{}) {
 	t.Helper()
+	ended := make(chan struct{})
+	var once sync.Once
 	s := callRealtime.surface(origin)
 	opts := options(t, origin, newOwnership())
 	opts.TokenSource = nil
@@ -96,6 +109,9 @@ func realtimeGateway(t *testing.T, origin string, observed *[]UsageObservation, 
 		observedMu.Lock()
 		defer observedMu.Unlock()
 		*observed = append(*observed, value)
+		if value.Terminal || value.Bound != "" {
+			once.Do(func() { close(ended) })
+		}
 	}
 	opts.ObserveLimits = func(_ context.Context, _ Owner, value providerlimits.Limits) {
 		observedMu.Lock()
@@ -106,31 +122,7 @@ func realtimeGateway(t *testing.T, origin string, observed *[]UsageObservation, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	return g
-}
-
-func waitUntilWS(t testing.TB, timeout time.Duration, desc string, cond func() bool) {
-	t.Helper()
-	if cond() {
-		return
-	}
-	ticker := time.NewTicker(10 * time.Millisecond)
-	defer ticker.Stop()
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
-	for {
-		select {
-		case <-ticker.C:
-			if cond() {
-				return
-			}
-		case <-timer.C:
-			if cond() {
-				return
-			}
-			t.Fatalf("timed out waiting for %s", desc)
-		}
-	}
+	return g, ended
 }
 
 func TestRealtimeRelayCredentialsModelPinLimitsAndTranscription(t *testing.T) {
@@ -143,7 +135,7 @@ func TestRealtimeRelayCredentialsModelPinLimitsAndTranscription(t *testing.T) {
 	defer up.Close()
 	var observed []UsageObservation
 	var limits []providerlimits.Limits
-	g := realtimeGateway(t, up.URL, &observed, &limits)
+	g, ended := realtimeGateway(t, up.URL, &observed, &limits)
 	if _, response, err := dialGateway(t, g, "/v1/realtime?model=other-model", nil); err == nil || response.StatusCode != http.StatusForbidden {
 		t.Fatal("unlisted Realtime model admitted", err)
 	}
@@ -165,11 +157,7 @@ func TestRealtimeRelayCredentialsModelPinLimitsAndTranscription(t *testing.T) {
 		t.Fatal("model switch not refused", err)
 	}
 	// Wait for the relay's session-end observation before reading shared state.
-	waitUntilWS(t, 2*time.Second, "session end", func() bool {
-		observedMu.Lock()
-		defer observedMu.Unlock()
-		return len(observed) > 0 && (observed[len(observed)-1].Terminal || observed[len(observed)-1].Bound != "")
-	})
+	<-ended
 	observedMu.Lock()
 	defer observedMu.Unlock()
 	script.mu.Lock()
@@ -254,6 +242,103 @@ func TestResponsesWebSocketAuthorizesEachResponseCreate(t *testing.T) {
 	}
 }
 
+// The provider can deliver Live JSON as either text or binary. Both must
+// preserve the wire message, bind the handle and charge the same two windows.
+func TestGeminiLiveFrameAccounting(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		kind int
+	}{{"text", websocket.TextMessage}, {"binary", websocket.BinaryMessage}} {
+		t.Run(tc.name, func(t *testing.T) {
+			script := &wsScript{readFirst: true, messages: []string{
+				`{"setupComplete":{}}`,
+				`{"sessionResumptionUpdate":{"newHandle":"voice"}}`,
+				`{"usageMetadata":{"promptTokenCount":500,"responseTokenCount":20,"totalTokenCount":520}}`,
+				`{"serverContent":{"turnComplete":true},"usageMetadata":{"promptTokenCount":506,"responseTokenCount":23,"totalTokenCount":529}}`,
+			}}
+			up := script.serverWithKind(t, tc.kind)
+			defer up.Close()
+			ownership := newOwnership()
+			opts := options(t, up.URL, ownership)
+			var windows []*collectingLease
+			opts.Execution = ExecutionPreparerFunc(func(context.Context, ExecutionRequest) (execution.Lease, error) {
+				lease := &collectingLease{profile: "live-allowance"}
+				windows = append(windows, lease)
+				return lease, nil
+			})
+			finished := make(chan UsageObservation, 1)
+			opts.Observe = func(_ context.Context, _ Owner, value UsageObservation) {
+				if value.Terminal || value.Bound != "" {
+					finished <- value
+				}
+			}
+			s := surface(t, up.URL, "live.connect")
+			s.WebSocket = &WebSocketSessions{Metering: SessionMeteringToken, TokenAllowance: MinTokenAllowance}
+			g, err := NewGateway(s, opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			conn, _, err := dialGateway(t, g, callLive.path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			if err = conn.WriteMessage(websocket.TextMessage, []byte(callLive.body)); err != nil {
+				t.Fatal(err)
+			}
+			for i, want := range script.messages {
+				kind, got, err := conn.ReadMessage()
+				if err != nil || kind != tc.kind || string(got) != want {
+					t.Fatalf("message %d changed: kind=%d payload=%s err=%v", i, kind, got, err)
+				}
+			}
+			if err = drain(conn); !websocket.IsCloseError(err, websocket.CloseNormalClosure) {
+				t.Fatalf("unexpected close: %v", err)
+			}
+			if final := <-finished; !final.Terminal || final.Counters["total_tokens"] != 529 {
+				t.Errorf("session usage: %+v", final)
+			}
+			if err := ownership.Check(context.Background(), Owner{"tenant", "alice", "native"}, Resource{"live-session", "voice"}); err != nil {
+				t.Errorf("resumption handle was not bound: %v", err)
+			}
+			if len(windows) != 2 {
+				t.Fatalf("got %d allowance windows, want 2", len(windows))
+			}
+			for i, want := range []int64{520, 9} {
+				totals := windows[i].terminalObservations()
+				if !windows[i].isSettled() || len(totals) != 1 || totals[0].Counters["total_tokens"] != want {
+					t.Errorf("window %d should settle %d tokens, got %+v", i, want, totals)
+				}
+			}
+		})
+	}
+}
+
+func TestRealtimeBinaryMessagesRemainOpaque(t *testing.T) {
+	const message = `{"type":"rate_limits.updated","rate_limits":[{"name":"requests","limit":100,"remaining":99,"reset_seconds":1.5}]}`
+	up := (&wsScript{messages: []string{message}}).serverWithKind(t, websocket.BinaryMessage)
+	defer up.Close()
+	var observed []UsageObservation
+	var limits []providerlimits.Limits
+	g, _ := realtimeGateway(t, up.URL, &observed, &limits)
+	conn, _, err := dialGateway(t, g, "/v1/realtime?model=fixture-model-c", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	kind, got, err := conn.ReadMessage()
+	if err != nil || kind != websocket.BinaryMessage || string(got) != message {
+		t.Fatalf("binary message changed: kind=%d payload=%s err=%v", kind, got, err)
+	}
+	observedMu.Lock()
+	defer observedMu.Unlock()
+	for _, l := range limits {
+		if l.Requests != nil {
+			t.Fatalf("interpreted binary payload as a Realtime event: %+v", l)
+		}
+	}
+}
+
 // Live: a resumed session's usage is ambiguous; activity after the last
 // snapshot leaves it a lower bound; a regressing snapshot is ambiguous.
 func TestLiveSessionUsageLabels(t *testing.T) {
@@ -277,12 +362,15 @@ func TestLiveSessionUsageLabels(t *testing.T) {
 			ownership := newOwnership()
 			_ = ownership.Bind(context.Background(), Owner{"tenant", "alice", "native"}, Resource{"live-session", "h1"})
 			opts := options(t, up.URL, ownership)
-			var mu sync.Mutex
-			var observed []UsageObservation
+			ended := make(chan UsageObservation, 1)
 			opts.Observe = func(_ context.Context, _ Owner, value UsageObservation) {
-				mu.Lock()
-				defer mu.Unlock()
-				observed = append(observed, value)
+				if value.Terminal || value.Bound != "" {
+					select {
+					case ended <- value:
+					default:
+						t.Errorf("second session-end observation %+v", value)
+					}
+				}
 			}
 			g, err := NewGateway(surface(t, up.URL, "live.connect"), opts)
 			if err != nil {
@@ -294,20 +382,7 @@ func TestLiveSessionUsageLabels(t *testing.T) {
 			}
 			_ = conn.WriteMessage(websocket.TextMessage, []byte(test.setup))
 			_ = drain(conn)
-			var last UsageObservation
-			waitUntilWS(t, 2*time.Second, "session end", func() bool {
-				mu.Lock()
-				defer mu.Unlock()
-				if len(observed) == 0 {
-					return false
-				}
-				cur := observed[len(observed)-1]
-				if cur.Terminal || cur.Bound != "" {
-					last = cur
-					return true
-				}
-				return false
-			})
+			last := <-ended
 			if last.Bound != test.want || last.Terminal != (test.want == "") {
 				t.Fatalf("want bound %q, got %+v", test.want, last)
 			}

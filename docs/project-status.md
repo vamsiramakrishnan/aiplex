@@ -4,6 +4,21 @@ The [v1 compatibility policy](compatibility.md) defines the supported control-pl
 
 For the meaning of the module names used below (LLMPlex, MCPlex and so on), see [naming and glossary](naming.md).
 
+## Voice
+
+`aiplex mdm hub-enterprise` renders a [business sign-in policy](voice.md).
+Tests cover administrator settings, conflicts with existing policy and
+detection of gateway overrides. No managed-device trace establishes the
+speech destination, enterprise entitlement or quota coverage. Direct
+business sign-in alone leaves AIPlex outside the request path.
+
+[AIPlex Voice](voice.md) runs locally with an authenticated Vertex Live
+access point. Chromium checks use a synthetic microphone. The enterprise
+test drives the CLI and API through two sessions, then verifies that quota
+exhaustion blocks a third provider connection. The provider is simulated.
+Validate regional model availability, physical devices and real billing
+separately. Native Antigravity microphone routing is outside this path.
+
 ## SandboxPlex and Branchyard
 
 [SandboxPlex](sandboxplex.md) manages compute reservations for a trusted
@@ -33,6 +48,8 @@ before changing storage modes.
 ## Kubernetes and Anvil
 
 - The [portable Kubernetes chart](kubernetes.md) runs the API in one namespace with external identity and shared storage. CI checks a Helm upgrade and rollback on PostgreSQL, operator handover, and HTTPS ingress using Gateway API and Istio. Production load, issuer reachability and managed database failover require deployment-specific tests.
+- The [high-availability path](high-availability.md) (`values-ha.yaml`) renders zone-spread, autoscaled API and OPA replicas, refuses multi-replica per-pod storage, sizes the database pool against the replica maximum, and hardens the optional Envoy Gateway policies. CI renders every overlay; the Envoy Gateway resources were validated against the v1.4.1 CRD schemas. None of it has been load-tested on a live multi-zone cluster.
+- The OPA ext_authz policy could not verify any token before 16 December 2026 (an unsupported `decode_verify` constraint); Rego tests now verify real signatures. See the [quality audit](quality-audit-2026-12-16.md).
 - The [Anvil importer](anvil-mcp.md) selects read tools from the generated SDK manifest. Two local payments dry runs exercised the generated Python and TypeScript SDKs, AIPlex authorisation and quota, and the real Anvil server with one bundle. Production OIDC and payment execution were outside this test.
 
 ## Verify a change before deployment
@@ -187,6 +204,27 @@ A named Fleet rehearsal needs the qualified hook, phase, AIPlex policy revision 
 
 A2APlex can invoke a bounded tree of digest-pinned shared agents under one admitted access point. Local mounted API tests cover lineage, partial completion, replay refusal and a USD ceiling across two mock model calls. Concurrent QuotaPlex tests cover root and tenant holds. Separate worker credentials and live provider billing require additional qualification. See [pinned child agents](a2a-skills-audit.md#invoke-pinned-child-agents).
 
+## OAuth secret lifecycle
+
+[Delegated sessions](gcp-permissions.md#version-cleanup-and-offboarding)
+check outstanding cleanup before another provider refresh. In a local
+test with an in-memory fake secret store and a mock provider, one missed
+cleanup left two active versions. The next 100 refresh attempts made no
+provider exchanges or appends. Restoring cleanup returned the session to one
+active version. A separate test against an in-process fake Secret Manager
+service started with 101 versions and retired 25 then 75. The next pass made
+no changes. Neither result has been measured against Secret Manager. The
+reconciliation pace of four requests per second (`rate.NewLimiter(4, 1)`)
+was chosen without a recorded basis and has not been measured against
+Secret Manager quotas or latency.
+
+[Tool authorization](mcp-runtime-authorization.md#api-lifecycle) sets absolute
+expiry when creating new verifier and grant secrets. Existing tool secrets
+retain their prior settings. Verify project permissions, provider expiration,
+delayed destruction, capacity and billing in staging before rollout. The
+optional [Helm job](kubernetes.md#schedule-a-delegated-session-audit-on-gke)
+uses a separate operator identity and defaults to read-only when enabled.
+
 ## Enterprise capabilities status (8 December 2026)
 
 | Capability area | Hermetic / unit / `-race` / contract evidence | Not run live (no live or customer qualification) |
@@ -194,7 +232,7 @@ A2APlex can invoke a bounded tree of digest-pinned shared agents under one admit
 | IdentityPlex, discovery, `delegated-oauth`, Cloud Identity | Tested with durable `ResourcePendingStateStore` (SHA-256 `PendingStateResourceID` + CAS delete), in-memory fallback, `-race` API & CLI suites (`pkg/identityplex/`, `internal/api/identityplex_test.go`, `internal/apiserver/enterprise_wiring_test.go`, `cmd/aiplex-cli/cmd_identity_test.go`, `cmd_login_test.go`), and mock OAuth/OIDC/Directory servers for `GET /.well-known/aiplex-auth`, `OAuthProfile` CRUD/CAS, PKCE S256 authorize/callback/revoke, multi-label `google-cloud-identity` CEL filters, and `gcp-sa-impersonation`. | Live Google Workspace OIDC login, live `cloudidentity.googleapis.com` transitive queries, live GCP IAM `gcp-sa-impersonation` / Secret Manager `SealedSessionEnvelope` persistence, live multi-replica deployments, and live Workspace connector calls using delegated OAuth tokens. |
 | QuotaPlex `counter_scope` & O(1) `budget-adjustment` | Tested hermetically for SHA-256 `budget-adjustment` lookups (`override_limit` specificity ties, expiring `top_up`), `counter_scope: "override_group"` continuity across tier switches, cache invalidation, and `aiplex budgets adjustments` / `top-up` CLI flows (`pkg/budgets/`, `internal/api/budget_adjustments.go`). | Managed Firestore execution/scale testing for adjustments and `counter_scope` (only the emulator was run for base budgets), and reconciliation against live vendor billing. |
 | Thinking / effort bounds, `cloudcode-pa`, FIM `/v1/completions`, symmetric bridges & `prefix_hash` affinity | Tested under `-race` with mock upstreams (`internal/api/thinking_effort_bounds_test.go`, `internal/api/llmplex_bridges_integration_test.go`, `internal/api/wave2a_cohesion_test.go`, `pkg/modelapi/bridge/bridge_test.go`, `pkg/routing/`) for `thinkingLevel`/`thinkingBudget`, Anthropic `adaptive`/`output_config.effort`, OpenAI `reasoning_effort`/`reasoning`, Bedrock Converse `additionalModelRequestFields`, `v1internal` Cloud Code PA, FIM `/v1/completions`, all four symmetric cross-protocol bridges (`genai-to-anthropic`, `openai-chat-to-anthropic`, `anthropic-to-openai-chat`, `anthropic-to-genai`), mixed-protocol `backends[].bridge` failover, and `routing.affinity.mode = "prefix_hash"` HRW ordering with zero prompt retention. | Live Google Cloud `cloudcode-pa.googleapis.com`, live OpenAI `/v1/completions` / Chat Completions or reasoning billing, live Anthropic adaptive/effort billing, live Gemini/Vertex AI, live Bedrock Converse `output_config` billing, and real-world vendor prompt-cache hit-ratio benchmarks. |
-| Egress callouts, `antigravity-web`, browser CORS, Chrome/Edge MDM | Tested hermetically (`pkg/egresscallout/`, `internal/api/egress_callout_test.go`, `internal/apiserver/enterprise_wiring_test.go`, `pkg/envoylite/envoylite_test.go`, `pkg/mdm/browser_test.go`, `cmd/aiplex-cli/cmd_token_proxy_cors_test.go`) for durable CAS `ResourceReservationStore` `/api/v1/egress/evaluate`+`/settle` (`source=egress_callout`), EnvoyLite `--allow-egress-callout`/`--browser-origins` (validated with protobuf types), `AccessPoint.browser_policy` CORS, `token-proxy --cors-origin` CSRF guards, and Linux/macOS/Windows Chrome/Edge MDM policy generation. | Live Secure Web Proxy (SWP) or production Envoy `ext_proc` egress-callout fleet, Chrome Web Store publishing or enrolled Chrome/Edge fleet testing of `integrations/chrome-enterprise/`, live hosted `antigravity.google` traffic, and any customer or Flipkart deployment sign-off or production qualification. |
+| Egress callouts, `antigravity-web`, browser CORS, Chrome/Edge MDM | Tested hermetically (`pkg/egresscallout/`, `internal/api/egress_callout_test.go`, `internal/apiserver/enterprise_wiring_test.go`, `pkg/envoylite/envoylite_test.go`, `pkg/mdm/browser_test.go`, `cmd/aiplex-cli/cmd_token_proxy_cors_test.go`) for durable CAS `ResourceReservationStore` `/api/v1/egress/evaluate`+`/settle` (`source=egress_callout`), EnvoyLite `--allow-egress-callout`/`--browser-origins` (validated with protobuf types), `AccessPoint.browser_policy` CORS, `token-proxy --cors-origin` CSRF guards, and Linux/macOS/Windows Chrome/Edge MDM policy generation. | Live Secure Web Proxy (SWP) or production Envoy `ext_proc` egress-callout fleet, Chrome Web Store publishing or enrolled Chrome/Edge fleet testing of `integrations/chrome-enterprise/`, live hosted `antigravity.google` traffic, and production deployment qualification. |
 | MCPlex `schema_pin`, `ResourceSessionStore`, and governed primitives | Verified in hermetic `-race` unit and mounted API tests (`pkg/toolexec/`, `internal/api/wave2a_cohesion_test.go`, `internal/apiserver/enterprise_wiring_test.go`) for SHA-256 `schema_pin` (`enforce` -> `502 TOOL_SCHEMA_DRIFT`, `audit` warning + `tool.schema_drift` alert), 16-goroutine CAS `ResourceSessionStore` cross-tenant/cross-actor rejection (`403 SESSION_FORBIDDEN`), `DELETE` revocation, stateless backward compatibility when unconfigured, and scoped/metered `resources/*` & `prompts/*` execution on `/mcp/{connection}`. | Live third-party remote MCP servers publishing resources/prompts under production multi-replica database load. |
 | A2APlex open protocol gateway (`/.well-known/agent.json`, `/a2a/{agent}`, `ResourceTaskStore`) | Verified hermetically against mock A2A servers and loopbacks (`pkg/a2aprotocol/`, `pkg/cloudagents/`, `internal/api/a2a_protocol_test.go`, `internal/api/wave2a_cohesion_test.go`, `internal/apiserver/enterprise_wiring_test.go`) for caller-filtered secret-free `AgentCard` assembly, strict JSON-RPC 2.0 (`tasks/send`, `tasks/sendSubscribe`, `tasks/get`, `tasks/cancel`), `ProviderA2A` (`"a2a"`) execution, CAS `ResourceTaskStore` anti-hijack (`403 TASK_FORBIDDEN`) before dispatch, and bounded terminal-validated SSE streams. | Live third-party A2A agent endpoints, Google Gemini Enterprise / Vertex Reasoning Engine live runs, and multi-replica PostgreSQL failover tests. |
 | Marketplace catalog, authoritative analytics & live `DeduplicatingSink` alerts | Verified in hermetic `-race` unit, API, CLI, and MCP tests (`pkg/marketplace/`, `internal/api/marketplace_test.go`, `internal/api/wave2a_cohesion_test.go`, `cmd/aiplex-cli/cmd_marketplace.go`, `internal/mcpserve/`, `pkg/alerts/`, `internal/api/alerts_bridge.go`) for fail-closed sharing/policy gating, secret-free sanitization, operator-only `include_unadmitted`, exact decimal cost totals (`unknown != zero` fidelity), `managed`/`egress_callout` vs advisory `reported` split, version deltas, `aiplex marketplace list|analytics`, `search_marketplace`/`marketplace_analytics` MCP tools, and deduplicated content-free alert webhook emission (`policy.denial`, `budget.threshold.*`, `budget.exhausted`, `quota.unknown_exposure`, `trust.quarantined`, `tool.schema_drift`). | Live customer multi-tenant telemetry datasets at production ledger volumes and live external alerting/SIEM webhook receivers. |
@@ -223,4 +261,4 @@ A2APlex can invoke a bounded tree of digest-pinned shared agents under one admit
 
 See [consumer cohesion](consumer-cohesion-2026-12-04.md) for the per-item resolution matrix.
 
-This repository claims **no** live qualification, fleet sign-off, or customer/Flipkart approval for the capabilities above until operator acceptance tests run against real cloud, IdP, proxy, and enrolled endpoint environments. Note specifically that live Google Cloud Vertex AI, Business AI Code, BigQuery streaming `insertAll`, Cloud Identity live directory APIs, and production Envoy forward proxy clusters have NOT been executed against live cloud accounts in this environment.
+Live qualification, fleet sign-off and customer approval require acceptance tests in the target cloud, identity provider, proxy and enrolled endpoint environments. This test run did not exercise Vertex AI, Business AI Code, BigQuery streaming `insertAll`, Cloud Identity directory APIs or production Envoy forward proxy clusters against live accounts.

@@ -4,6 +4,10 @@ Use the portable package for a **new** API deployment on Kubernetes 1.30 or late
 
 **Existing installations** should keep the full chart and their existing namespace choices. Switching a full installation to the portable package can remove resources, including namespaces managed by older charts. The full chart now marks chart-created namespaces for retention on uninstall. Check ownership before reinstalling. Merge overrides with current defaults rather than reusing stale values.
 
+For more than one API replica, zone spread, autoscaling and the Envoy Gateway
+and ext_proc settings that go with them, follow
+[high availability and concurrency](high-availability.md).
+
 ## Install privately
 
 1. Prepare the `aiplex-system` namespace, an existing PostgreSQL database and a Secret named `aiplex-postgres` in that namespace. Its `url` key holds the database connection string. Use your secret manager. Override `api.storage.databaseUrlSecret` to reuse another name or key.
@@ -22,7 +26,7 @@ api:
 3. Download the chart and verify its checksum. Helm waits for the API readiness probe. Use your intended Kubernetes context.
 
 ```bash
-version=1.6.0
+version=1.8.0
 base="https://github.com/vamsiramakrishnan/aiplex/releases/download/v$version"
 chart="aiplex-$version.tgz"
 curl -fsSLO "$base/$chart" &&
@@ -39,6 +43,20 @@ In another shell, check `curl -fsS http://127.0.0.1:8080/readyz`. For management
 `api.bootstrapAdminGroup` creates a deployment-managed binding named `aiplex-bootstrap-admin` pinned to the JWT issuer and workforce pool. It is optional when you already have an operator. Each API startup reapplies the binding. To retire it, establish another administrator, remove the value, wait for rollout and delete the saved binding with `aiplex iam role-bindings delete aiplex-bootstrap-admin`. For several issuers use [mounted configuration](helm-identity-config.md) and [explicit role bindings](authorization.md).
 
 To build the same package from a checkout, run `bash tools/render-chart.sh --package .` with Helm 3, Python 3 and PyYAML. The package omits the optional Ory dependencies. The source chart retains its original GKE defaults.
+
+**Pin the image by digest.** Every image value (`api`, `console`, `authz`, `opa`, `otel`) takes `repository`, `tag` and `digest`. With `digest` set, the reference is `repository@sha256:...` and the tag is ignored, so a moved tag cannot change what runs:
+
+```yaml
+api:
+  image:
+    digest: sha256:<the release image digest>
+```
+
+The chart refuses a digest that is not `sha256:` and 64 lowercase hex characters. The OPA and OpenTelemetry collector images ship pinned by digest.
+
+**Values are schema-checked.** The chart carries `values.schema.json`. Helm refuses an unknown key in a section the chart owns, so a typo such as `api.replcas` fails the install instead of being ignored. The Ory subchart sections, `global` and Kubernetes pass-through maps (`env`, `resources`, `nodeSelector`, `tolerations`, `affinity`, annotations) stay open.
+
+**Overload.** Each API replica runs at most `api.concurrency.maxInFlight` requests (default 512) and queues up to `maxQueued` (256) for at most `queueTimeout` (2s); beyond that it answers `503 SERVER_OVERLOADED` with `Retry-After`. Probes are exempt. See [load shedding](high-availability.md#load-shedding) before you change them.
 
 ## Require an approved Antigravity process on GKE
 
@@ -60,6 +78,25 @@ The chart mounts that key read-only at `/etc/aiplex/baic/verifier.json` and sets
 **Activate and rotate.** Pause protected traffic during first activation. Change the ConfigMap name for each revision to trigger a rollout. For planned rotation, deploy overlapping public keys to every replica before switching the issuer. Retire old pins after the old enrollments and proofs expire. Wait for rollout completion and test a valid request plus a missing proof on each replica before reopening traffic. The latter must fail before reservation or provider dispatch.
 
 **Roll back safely.** Keep the route closed if a rollout stalls or Helm restores a revision without enforcement. Restore the last working image and verifier reference that still trust only approved keys. Keep one replay mode across replicas. Pause issuance and drain outstanding proofs plus the clock-skew window before changing replay mode in either direction.
+
+## Schedule a delegated session audit on GKE
+
+The optional CronJob audits delegated OAuth session versions across the entire Secret Manager project. Use a chart and unified CLI image that support `aiplex identity reconcile-sessions`. Pre-create a dedicated service account in `aiplex-system` with Workload Identity and [operator permissions](gcp-permissions.md) for metadata reads. The chart adds no credentials or IAM grants. Verify `global.projectId` before enabling the job because the API also uses this setting.
+
+```yaml
+global:
+  projectId: example-project
+sessionReconciliation:
+  enabled: true
+  image: registry.example.com/aiplex:reviewed-tag
+  serviceAccountName: session-operator
+```
+
+Replace the image with a pinned build of the unified CLI. By default the job runs at 02:17 UTC and emits JSON counts without modifying versions. Check failed jobs, incomplete scans and skipped versions. Keep one scheduler per project. Kubernetes prevents overlapping runs of the same CronJob and the job has no automatic retries.
+
+Because overlapping runs are forbidden, a run without a deadline could block every later run. Kubernetes stops a run after `activeDeadlineSeconds` (default 1800) and skips a run that cannot start within `startingDeadlineSeconds` (default 300, at least 10) of its schedule. Raise the active deadline if a large project's audit needs longer; at four requests per second, 1800 seconds covers about 7,200 requests. The pod runs as UID 65532 with a read-only root filesystem, no capabilities, the `RuntimeDefault` seccomp profile and a 64 MiB `/tmp`. `resources` (default requests 50m CPU and 64Mi memory, limit 256Mi memory), `podSecurityContext` and `securityContext` are merged over the chart defaults, so override a key rather than removing it.
+
+After reviewing the audit, grant destruction permission only to the operator and set both `apply: true` and an integer `maxDestroy` from 1 to 10000 under `sessionReconciliation`. The limit caps destruction requests per invocation. Treat them as irreversible. Remove both settings and revoke that permission to resume audits.
 
 ## Attach an existing Gateway and Istio
 

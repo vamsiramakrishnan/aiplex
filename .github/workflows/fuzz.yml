@@ -48,6 +48,8 @@ jobs:
             target: FuzzSettlementReplay
           - package: ./pkg/quotaplex
             target: FuzzQuotaPriceParity
+          - package: ./pkg/quotaplex
+            target: FuzzQuotaSettlementHistory
           - package: ./pkg/modelapi
             target: FuzzBatchUsageParity
           - package: ./pkg/modelapi
@@ -58,12 +60,36 @@ jobs:
             target: FuzzSimulationEvidence
           - package: ./pkg/fleet
             target: FuzzFleetRemediation
+          - package: ./pkg/egresscallout
+            target: FuzzSSEUsageChunking
+          - package: ./pkg/modelapi
+            target: FuzzSSEFrameReader
+          - package: ./pkg/modelapi
+            target: FuzzLiveServerMessage
+          - package: ./internal/auth
+            target: FuzzJWKSVerify
+          - package: ./pkg/retry
+            target: FuzzParseRetryAfter
+          - package: ./pkg/sse
+            target: FuzzDecoderChunking
+          - package: ./pkg/modelapi/bridge
+            target: FuzzOpenAIAnthropicRequestRoundTrip
+          - package: ./pkg/egresscallout/extproc
+            target: FuzzExtProcProcessSequences
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
           cache: true
+      # Keep the generated corpus between nightly runs so coverage accumulates
+      # instead of restarting from the seeds each time.
+      - name: Restore fuzz corpus
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/go-build/fuzz
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: fuzz-corpus-${{ matrix.target }}-
       - name: Run fuzz target
         env:
           FUZZ_TIME: ${{ inputs.fuzztime || '60s' }}
@@ -76,5 +102,49 @@ jobs:
         with:
           name: fuzz-corpus-${{ matrix.target }}
           path: '**/testdata/fuzz/**'
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # cargo-fuzz (libFuzzer) targets for the Rust ext_authz service. Their
+  # sources are in authz/fuzz/fuzz_targets; they need a nightly toolchain.
+  authz-fuzz:
+    name: Fuzz authz ${{ matrix.fuzz_target }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        fuzz_target: [check_authorization, jwt_verify, traceparent]
+    defaults:
+      run:
+        working-directory: authz
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: nightly
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: authz/fuzz
+      - name: Install the pinned cargo-fuzz
+        run: cargo install --locked cargo-fuzz --version 0.13.2
+      - name: Restore fuzz corpus
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: authz/fuzz/corpus/${{ matrix.fuzz_target }}
+          key: authz-fuzz-corpus-${{ matrix.fuzz_target }}-${{ github.run_id }}
+          restore-keys: authz-fuzz-corpus-${{ matrix.fuzz_target }}-
+      - name: Run fuzz target
+        env:
+          TARGET: ${{ matrix.fuzz_target }}
+          FUZZ_TIME: ${{ inputs.fuzztime || '60s' }}
+        # libFuzzer takes seconds: "60s" becomes 60.
+        run: cargo +nightly fuzz run "$TARGET" -- -max_total_time="${FUZZ_TIME%s}"
+      - name: Upload crashing inputs
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: authz-fuzz-artifacts-${{ matrix.fuzz_target }}
+          path: authz/fuzz/artifacts/**
           if-no-files-found: ignore
           retention-days: 14

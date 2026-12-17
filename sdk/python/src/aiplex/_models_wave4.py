@@ -2925,6 +2925,7 @@ class EnvoyLiteRequest(_WireModel):
     browser_origins: list[str] = _list_field()
     external_processing: dict[str, Any] | None = None
     egress_proxy: dict[str, Any] | None = None
+    limits: dict[str, Any] | None = None
     raw: dict[str, Any] = _raw_field()
     _FIELDS = {
         "name": ("name", "str"),
@@ -2946,6 +2947,7 @@ class EnvoyLiteRequest(_WireModel):
         "browser_origins": ("browser_origins", "strs"),
         "external_processing": ("external_processing", "dict"),
         "egress_proxy": ("egress_proxy", "dict"),
+        "limits": ("limits", "dict"),
     }
 
 

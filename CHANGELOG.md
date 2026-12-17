@@ -1,8 +1,60 @@
 # Changelog
 
-AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for the [supported interfaces](https://github.com/vamsiramakrishnan/aiplex/blob/v1.6.0/docs/compatibility.md). This log follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for the [supported interfaces](https://github.com/vamsiramakrishnan/aiplex/blob/v1.8.0/docs/compatibility.md). This log follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
+
+## [1.8.0] - 2026-12-17
+
+Version 1.7.0 was prepared but never tagged; its changes ship in this release.
+
+### Added
+
+- Shed load past a process-wide in-flight limit (512 in flight, 256 queued for at most 2 s by default, set under `api.concurrency`). Overloaded requests get 503 with `Retry-After` and `SERVER_OVERLOADED`; health, readiness and metrics are exempt. New in-flight, queue and shed metrics. Not load-tested.
+- Deploy a [high-availability path](https://github.com/vamsiramakrishnan/aiplex/blob/v1.8.0/docs/high-availability.md) with `values-ha.yaml`: optional OPA, `aiplex-authz` and collector autoscaling with disruption budgets, gateway traffic policies, image digests and a `values.schema.json` that rejects typos.
+- Bound the session reconciliation CronJob with deadlines, resources and a non-root, read-only pod security context.
+- Check every pull request with `govulncheck`, `gosec`, `cargo-deny`, `actionlint`, `hadolint`, kubeconform, `oasdiff` and Schemathesis, and run fuzzing, mutation, load and fault-injection jobs nightly. A `Required checks passed` job aggregates CI.
+
+- Render a managed business sign-in pilot with `aiplex mdm hub-enterprise`. Direct sign-in alone provides no AIPlex quota enforcement. Use approved egress for supported model calls. Native speech routing still needs device evidence.
+- Map product requirements to behavioral contracts, customer journeys, mutation checks and independently tested components with `python3 -B tools/qualification/behavior.py --trace`. Test persistent upgrades from both 1.5.0 and 1.6.0.
+- Audit historical delegated versions with `aiplex identity reconcile-sessions --project example-project`. Use a separate operator identity. Destruction requires an explicit apply flag and a cap. Scheduled reconciliation is off by default.
+
+- Run `aiplex doctor --voice` before enrolling Antigravity Hub users. The offline report flags gateway configurations that disable native speech. It never claims microphone, entitlement or native routing verification.
+- [Dictate a prompt or talk to Gemini Live](https://github.com/vamsiramakrishnan/aiplex/blob/v1.8.0/docs/voice.md) through a team access point with `aiplex voice talk --model "$VOICE_MODEL"`. Review your words before copying them into Antigravity. Add `--mode live` for spoken replies or `--print` to return one reviewed prompt to a script.
+- Both modes use a separate, potentially billable Vertex Live session. Antigravity Hub's built-in microphone and Business AI Code entitlements are unchanged.
+
+### Changed
+
+- Build with Go 1.26.12 and update `x/net`, `otel`, grpc and pgx; `govulncheck` reports no reachable vulnerabilities.
+- Verify gateway JWTs with `golang-jwt` and `go-jose`. Keys with private material, RSA keys over 4096 bits, low-order Ed25519 keys and mismatched certificates are now refused.
+- Generate EnvoyLite ingress and egress bootstraps from typed Envoy protos, validated before writing. Pin Envoy to v1.40.2 by digest. Add an overload manager, header and HTTP/2 limits, 1 MiB connection buffers and configurable ext_proc keepalive.
+- Share one retry, `Retry-After` and SSE implementation across the gateway, SDK and tools. Quota admission retries now use full jitter with the same mean.
+- Send WebSocket pings every 15 s and close a peer silent for 45 s on voice and every gateway session relay. A silent client's session settles as a lower bound.
+- Publish `amount_decimal` and `gross_amount_decimal` on cost objects in the OpenAPI document, matching what the API already returned.
+
+- Keep short-lived access-token renewals in bounded broker memory when the authoritative grant is unchanged. Persist rotations before use. Replicas can refresh independently.
+- Reuse quota policy projections, index scheduled routes and share frame parsing across streaming modes. Coordinate overlapping PostgreSQL budget admissions before acquiring connections. Keep database enforcement across replicas.
+
+### Fixed
+
+- Refuse an ext_proc request body that does not end the stream; it was previously passed without inspection when trailers were skipped.
+- Treat a lone carriage return as a line end in MCP streams, so a request hidden inside an SSE comment is rejected.
+- Keep the injected bearer token when a client sends `Connection: Authorization` to the token proxy, which no longer adds `X-Forwarded-*` headers.
+- Verify gateway JWTs in the OPA scope policy with the `cert` constraint.
+- Give each API replica its own `service.instance.id`, so replicas no longer write the same metric series.
+- Return directory errors from the membership cache instead of a generic "unavailable", and share one directory read between concurrent misses.
+
+- Pause refresh on unresolved predecessor cleanup, expire new temporary tool secrets and release terminal enrollment state. Existing secret retention needs a separate audit.
+- Preserve exact integer revisions through CLI YAML output and apply. Reuse cancellable watch loops and standard map sorting.
+
+- Point user-level Antigravity gateway plans at `~/.gemini/config/config.json`. Review any older plan before applying it. Existing user files are untouched.
+- Count Gemini Live usage and track session ownership when JSON arrives in binary WebSocket messages. Upgrade the gateway before distributing the voice CLI. Existing ledger entries are unchanged.
+
+### Upgrade
+
+- Helm: `opa.image` and `otel.image` are now maps (`repository`, `tag`, `digest`), and `values.schema.json` rejects unknown keys in the sections the chart owns. Check your values with `helm template` before upgrading.
+- Clients that receive 503 `SERVER_OVERLOADED` should honour `Retry-After`. Raise `api.concurrency` if your measured load needs it.
+- Go importers: `pkg/policy` is removed.
 
 ## [1.6.0] - 2026-12-17
 
@@ -645,7 +697,8 @@ An existing deployment needs steps before the Helm upgrade: the secret, Firestor
 - The API reference states the role each route needs and the code it returns, corrected from a running API: 43 read routes were documented as open to any verified identity and are operator-only, and the 403 code is `ROLE_REQUIRED`. `tools/apidoc-authz-check.py` repeats the check.
 - `docs/naming.md` defines the vocabulary (plex, caller, surface, wire, connection) and `docs/project-status.md` holds the inventory of what is implemented and validated; the README carries the summary.
 
-[Unreleased]: https://github.com/vamsiramakrishnan/aiplex/compare/v1.6.0...HEAD
+[Unreleased]: https://github.com/vamsiramakrishnan/aiplex/compare/v1.8.0...HEAD
+[1.8.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v1.6.0...v1.8.0
 [1.6.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v1.3.1...v1.4.0

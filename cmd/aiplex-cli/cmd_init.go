@@ -12,8 +12,8 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/spf13/cobra"
 
-	"github.com/vamsiramakrishnan/aiplex/internal/cliconfig"
 	"github.com/vamsiramakrishnan/aiplex/internal/gcpsetup"
+	"github.com/vamsiramakrishnan/aiplex/pkg/cliconfig"
 )
 
 func initCmd() *cobra.Command {

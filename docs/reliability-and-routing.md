@@ -211,6 +211,14 @@ same-backend retry. If a held error exceeds 1 MiB, the gateway replaces its
 body with a bounded error and preserves both `Retry-After` and
 `Retry-After-Ms` when present.
 
+One parser reads these headers everywhere in AIPlex (`pkg/retry`): routing, the
+provider-limit observations, the egress proxy's client and the Go SDK. It
+accepts delay-seconds (fractions included) and HTTP-dates, caps the result at
+24 hours, and treats an empty, negative, NaN or unparseable value as absent,
+never as "retry now". Responses that AIPlex writes carry whole seconds, rounded
+up. The same package holds the backoff schedule above and the bounded retry
+loop used for tool transport retries.
+
 ### Idempotency and double billing
 
 Model generation is not idempotent for billing. A retried or failed-over request

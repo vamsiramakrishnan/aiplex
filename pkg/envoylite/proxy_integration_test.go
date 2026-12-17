@@ -180,8 +180,16 @@ func TestEnvoyProxyIntegration(t *testing.T) {
 		before := observed.snapshot()
 		code, _ := do(t, http.MethodPost, modelPath, `{"prompt":"unauthorized"}`, "Bearer rejected-fixture")
 		after := observed.snapshot()
-		if code != http.StatusForbidden || len(after.backendBodies) != len(before.backendBodies) || len(after.headerSamples) != len(before.headerSamples) {
+		if code != http.StatusForbidden || len(after.backendBodies) != len(before.backendBodies) || len(after.inspectedRequests) != len(before.inspectedRequests) {
 			t.Fatal("identity-denied request reached the processor or provider")
+		}
+		// Since Envoy 1.37 the ext_authz local reply also passes through
+		// ext_proc's response phase. The processor may see that reply's
+		// status, but never the denied request's headers or body.
+		for _, headers := range after.headerSamples[len(before.headerSamples):] {
+			if _, isRequest := headers[":method"]; isRequest || headers[":status"] != "403" {
+				t.Fatalf("identity-denied request headers reached the processor: %v", headers)
+			}
 		}
 	})
 
@@ -988,7 +996,11 @@ func runEgressExtProcPresetTest(t *testing.T, image string) {
 		// Only this in-package fixture may substitute loopback for the pinned hosts.
 		cfg.UpstreamOverrides = map[string]string{host: baic.URL, "sts.googleapis.com": stsUp.URL}
 		req.EgressProxy = &cfg
-		startDockerEnvoy(t, image, renderEgressProxyBootstrap(req), admin)
+		envoyYAML, err := renderEgressProxyBootstrap(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		startDockerEnvoy(t, image, envoyYAML, admin)
 		before := recClient.evalCount()
 		if code, _, _ := doViaEnvoy(port, "sts.googleapis.com", "/v1/token", `{}`, nil); code != 200 || bridge.calls.Load() != 0 {
 			t.Fatalf("token exchange reached identity service or failed with %d", code)

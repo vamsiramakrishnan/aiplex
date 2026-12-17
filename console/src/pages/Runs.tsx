@@ -236,7 +236,7 @@ function RunList({
         {runs.map(r => (
           <tr key={r.run_id} className={selected === r.run_id ? 'bg-surface' : ''}>
             <Td>
-              <Button variant="link" aria-pressed={selected === r.run_id} onClick={() => onSelect(r.run_id)} aria-label={`Run ${r.run_id}`} className="font-mono text-xs"><ShortId value={r.run_id} head={8} tail={4} /></Button>
+              <Button variant="link" aria-pressed={selected === r.run_id} onClick={() => onSelect(r.run_id)} className="font-mono text-xs"><span className="sr-only">Run</span>{' '}<ShortId value={r.run_id} head={8} tail={4} /></Button>
             </Td>
             <Td>
               <div className="font-medium">{r.agent_id || 'no agent'}</div>

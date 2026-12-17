@@ -108,6 +108,7 @@ func Parse(raw []byte) (*Catalog, error) {
 
 // LoadFile reads, validates, and indexes an external JSON price catalog snapshot.
 func LoadFile(path string) (*Catalog, error) {
+	// #nosec G703 -- catalogue path supplied by the operator
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("price catalogue file: %w", err)
@@ -140,6 +141,7 @@ var (
 // binary (verified against its recorded checksum).
 func Embedded() (*Catalog, error) {
 	if path := strings.TrimSpace(os.Getenv(EnvCatalogFile)); path != "" {
+		// #nosec G703 -- catalogue path supplied by the operator
 		info, err := os.Stat(path)
 		if err != nil {
 			return nil, fmt.Errorf("price catalogue file: %w", err)

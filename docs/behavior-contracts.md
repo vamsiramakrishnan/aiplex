@@ -13,6 +13,33 @@ binds each heading to required tests. A missing test, duplicate pass, skipped
 subtest or failed check fails qualification. CI also runs `make mutate` to
 verify that selected regressions trigger the intended assertions.
 
+## Product requirements
+
+A team can point different clients at one access point, keep provider keys
+off workstations, enforce shared limits and explain what happened. Only
+managed traffic carries these guarantees. Each row names a failure a caller
+can observe and the decisions that prevent it.
+
+| Requirement | Customer outcome | Failure to prevent | Primary contracts |
+| --- | --- | --- | --- |
+| `connect` | Use a team route with an existing client and undo the change. | An edited config or a working tool connection is mistaken for a governed model or voice session. | `onboarding.context`, `onboarding.files`, `onboarding.team`, `voice.native`, `fleet.rollout` |
+| `identity` | Carry the verified tenant, person and actor through every handoff. | A suspended user, unverified group or different device inherits access. | `tenant.lifecycle`, `identity.federation`, `identity.membership`, `edge.enrollment`, `agent.delegation`, `request.ownership` |
+| `credentials` | Keep credentials on the server and retire them when their work ends. | An outage revives a revoked grant or each refresh leaves another billable copy. | `session.refresh`, `session.storage`, `session.recovery`, `tools.lifetime` |
+| `authorize` | Use only approved tools, models, skills, memory and agents. | A new protocol, delegated call or changed artifact bypasses review. | `policy.decision`, `policy.content`, `tools.discovery`, `tools.dispatch`, `catalog.publish`, `workspace.evidence`, `edge.forward` |
+| `allocate` | Share capacity across workloads while preserving individual limits. | Concurrent admits overdraw a budget or a retried approval creates credit twice. | `budget.authority`, `budget.grant`, `budget.edit`, `budget.batch`, `budget.refusal`, `quota.capacity`, `sandbox.release` |
+| `deliver` | Finish a managed request or report its last known state. | Failover repeats a side effect, loses a stream or bills for a denied attempt. | `routing.retry`, `routing.health`, `stream.completion`, `stream.disconnect`, `voice.session` |
+| `settle` | Bound spend before dispatch and settle from durable evidence. | A timeout releases unproven exposure or an old worker charges a caller twice. | `spend.reserve`, `spend.settle`, `spend.overrun`, `spend.renew`, `batch.settlement`, `recovery.settlement` |
+| `explain` | Trace a decision, cost or missing measurement to its source. | An incomplete export, advisory signal or missing price looks authoritative. | `audit.export`, `usage.reconcile`, `observability.signals` |
+| `operate` | Upgrade, restart and roll back without losing approved state. | A stale edit, repeated deployment or incomplete shutdown changes active work. | `recovery.configuration`, `recovery.modules`, `deployment.apply`, `governance.apply` |
+
+Run `python3 -B tools/qualification/behavior.py --trace` to inspect the
+mapping from these requirements to named Go tests, release journeys,
+fault injections and separate checks. This prints the plan only. A
+contract has one primary requirement. Each requirement needs at least one
+release journey and one targeted mutation. They can exercise different
+decisions under the same requirement. Use the individual contract's
+witnesses to see exactly which decisions the tests cover.
+
 ## Design a change
 
 1. Write a concrete history before choosing a handler or schema. Identify the
@@ -25,6 +52,10 @@ verify that selected regressions trigger the intended assertions.
 4. Add the failing history to the evidence list. For interface changes, share
    a wire fixture across SDKs and exercise the restricted role in the Console.
    Include old records, activation order and rollback in the design.
+5. Generalize the decision. Keep organization names, project IDs, prices
+   and exceptions in configuration. Exercise two tenants with different
+   rules. For every durable write, name the owner, expiry or retention rule,
+   recovery after a lost reply and the maximum work of a single retry.
 
 ## Delegated sessions
 
@@ -41,13 +72,47 @@ configuration or ambiguous reply preserves the grant. Return a recoverable
 service error and let a subsequent independent request try again. Coordination
 within one broker cannot serialize two independent Secret Manager writers.
 
+When refreshing only an access token locally, verify the authoritative
+session on each use. Bind the result to the exact grant generation and
+profile. Revocation, a changed grant or an unreadable store prevents reuse.
+Persist a rotated grant, changed scopes or changed identity evidence before
+dispatch. Bound in-memory state and discard expired entries.
+
 ### `session.storage` Retire only a superseded version
 
 Check requested replica and key placement before sending a session payload.
-Verify the version returned by the store. Only a committed successor authorizes
-retiring the immediately preceding version of that same session. Never guess
-from a later read of `latest`. Retrying a failed deletion finishes cleanup
-behind the existing tombstone. Inventory older versions separately.
+Verify the version returned by the store. On append, retire only the
+immediate predecessor of the committed version in that session. Never guess
+a target from a read of `latest`. A repeated sign-out can finish cleanup
+behind an existing tombstone. Return the immutable generation with the
+bound grant from the same read. With a versioned store, an unchanged grant
+can refresh its access token without another durable write. Stores without
+this capability retain the durable refresh path.
+
+### `session.recovery` Recover after a commit loses its cleanup
+
+An append commits and the broker crashes. Ordinary access can still read
+the current grant. Before refreshing through Secret Manager, confirm or
+finish retirement of the previous version. If that fails, preserve the
+grant and return a retryable service error before the provider exchange.
+Sign-out remains possible. A pending destruction counts towards storage.
+A restart discards broker-local access tokens. Re-read the grant and finish
+any required cleanup before making another refresh exchange.
+
+An independent operator can inventory older versions without reading payloads.
+An audit changes nothing. An explicit bounded pass protects the current
+version, including a sign-out marker. Require unambiguous metadata, a
+confirmed newer version and an unchanged candidate ETag. Never spend a
+second write on the same uncertain response in one pass. Rerun from the
+provider history after a restart. Report partial failures.
+
+### `tools.lifetime` Expire disposable authorization secrets
+
+The caller might never complete sign-in. Give each new Secret Manager
+verifier and token generation an absolute expiration at creation. A refresh
+cannot extend the grant. Clean up terminal verifiers and preserve a grant
+whose write may have succeeded. Separate shared client registrations from
+these time-limited records.
 
 ## Operator workflows
 
@@ -94,6 +159,49 @@ batches use per-scope IDs and bounded transactions, without a batch receipt
 that can prove completion after a lost reply.
 
 ## Developer and provider workflows
+
+### `voice.native` Disclose native voice restrictions before rollout
+
+A developer needs spoken interaction with an existing Antigravity conversation.
+A gateway plan must disclose the loss of native dictation and voice even when
+the gateway itself uses delegated OAuth. The same warning must reach the
+client plan, enrollment bundle and connection instructions.
+
+Enterprise Hub enrollment requires a supported OS, project ID and explicit
+license location. Render the same enterprise-only settings for review and
+deployment. Reject incomplete input before writing. Preserve any previously
+reviewed file on conflict. Explain that the native path is outside AIPlex
+quota enforcement.
+
+[Inspect Hub settings](voice.md) before login without relying on a working
+AIPlex context. A gateway conflict is actionable. A missing conflict, an
+enterprise pin, a successful text call or a separate Gemini Live session
+cannot establish native speech support. Keep settings values private.
+Qualify text, dictation and live conversation independently.
+
+### `voice.session` Keep a spoken prompt under the caller's control
+
+A developer opens a [voice page](voice.md) and starts dictation. Only the
+selected access point can admit the session. A second tab cannot open another
+stream while the first is active. A refusal ends the attempt without a direct
+provider retry. Audio starts flowing only after the provider accepts setup.
+Cancelling while the gateway handshake is pending must stop the upgrade
+before setup can request admission. Disconnecting closes the upstream
+session without replaying recorded speech.
+
+The last caption can arrive after the last turn. Finish drains late captions
+within a deadline. A resumed microphone or a second utterance during
+continuous dictation cannot reuse the previous turn's completion. If a
+second utterance first appears after Finish, cancel the pending completion
+and wait for its own turn marker within the original deadline. Separate
+the speaker's transcript from model audio, replies and tool requests. Only
+explicit review and return of a finished prompt can write it to stdout,
+once. Never put audio or transcripts in a usage record.
+
+Record the same usage for text and binary Gemini Live JSON messages. Later
+activity without a fresh snapshot leaves a lower bound. In the enterprise
+journey, two sessions consume a two-request budget. The third must stop
+before the gateway opens a provider connection.
 
 ### `budget.refusal` Tell the developer what prevented admission
 
@@ -176,7 +284,9 @@ the entire set.
 Reject conflicting tenant assignments before applying the organisation plan.
 Generate scoped deployment grants. Keep the development server local. Reseeding
 a persistent stack preserves edits and reports an incompatible existing surface
-so the operator can reconcile it before retrying.
+so the operator can reconcile it before retrying. The embedded Console
+can proxy its own API calls. It must never turn an access point URL into
+a way to borrow the local developer's credentials.
 
 ## Identity, policy and collaboration
 
@@ -203,8 +313,7 @@ requires a fresh observation from the configured authority.
 
 ### `policy.decision` Apply an approval only to the reviewed operation
 
-Evaluate a tenant's immutable policy snapshot against source-qualified
-groups. Enforced restrictions narrow permissions. Audit mode preserves the
+Evaluate a tenant's access policy against source-qualified groups. Enforced restrictions narrow permissions. Audit mode preserves the
 decision it observes. Reject self-approval and expired grants. Bind elevation
 to the reviewed action and arguments, including across delegated steps.
 A failed expiry write cannot extend the grant.
@@ -253,6 +362,20 @@ and keep other tenants' evidence private.
 
 ## Delivering a model response
 
+### `request.ownership` Check the caller again for each operation
+
+Knowing a task, response or history ID never grants access. Check ownership
+before forwarding a request. A WebSocket upgrade cannot pre-authorize every
+subsequent operation. Check each new response against the caller and access
+point. Bound the state retained for completed responses.
+
+### `batch.settlement` Wait for complete batch results
+
+Accepting a job is separate from observing its billable results. Keep holds
+until each result has a supported outcome. Re-reading identical evidence
+cannot add a second charge. Conflicting counts or malformed files block
+settlement. A corrected result can complete the original attempt.
+
 ### `routing.retry` Make every additional provider attempt deliberate
 
 Recheck admission after acquiring credentials and before serving a cache hit.
@@ -277,7 +400,9 @@ and stop in order. Bedrock metadata alone cannot close a generation. A
 media completion belongs to its operation and must be counted once.
 Malformed or contradictory data cannot upgrade earlier partial counts to
 final usage. A controlled stream withholds the success tail on failure.
-An advisory relay may already have delivered bytes.
+An advisory relay may already have delivered bytes. Bound retained frame
+storage. Preserve native bytes and event IDs while sharing decoded events
+across readers. A reused buffer cannot change an earlier decision.
 
 ### `stream.disconnect` Stop reading when delivery fails
 
@@ -330,7 +455,13 @@ Apply every matching limit together. Preserve the shared counter across
 model aliases and the configured civil window across daylight saving time.
 Wait for every limiting rate bucket. A denial cannot spend scheduling credit.
 A late abort cannot revive an expired loan. Return shared concurrency only
-once when its last owner finishes.
+once when its last owner finishes. Use the same immutable policy generation
+to decide which access points and meters apply. A changed input or exported
+copy cannot change that decision. Reject stale generations before dispatch.
+Prefer the matching access point over an authorized payer route. Reject
+ambiguous wildcard overlap and uncovered operations. For SQL admission,
+wait for overlapping budget IDs before taking a connection. Other tenants and
+disjoint budgets can progress. Cancellation releases a waiter's claims.
 
 ### `recovery.settlement` Let only the current worker publish a result
 
@@ -347,20 +478,26 @@ dispatching or charging twice.
 Two editors of one revision get at most one winning write. Revalidate
 dependencies and use fresh state when the store retries a transaction.
 Keep tombstones and page cursors scoped to their tenant. Stop on repeated
-cursors or a cancelled traversal instead of duplicating rows.
+cursors or a cancelled traversal instead of duplicating rows. A cancelled
+watch stops issuing requests. Reading, exporting YAML and applying it again
+must preserve scalar types and the full revision, including above 2⁵³.
 
 ### `recovery.modules` Keep independent capabilities available
 
 An unavailable required dependency makes its consumers unready. Isolate slow
 modules from healthy independent ones. A startup deadline cannot stop the
 worker it started. If cleanup fails, keep the dependencies needed for retry.
+During shutdown, close admission before draining in-flight work. Surface
+a timeout and report unresolved attempts.
 
 ### `deployment.apply` Show what actually happened to infrastructure
 
 A preview has no applied state. Bind approval to the exact plan and journal
 the action before execution. An ambiguous external result requires
 reconciliation before another attempt. Preserve failure and cleanup inventory
-on cancellation. Never report success when persistence or cleanup failed.
+on cancellation. If a deletion fails, try the remaining resources. Later
+successes cannot erase the failure or mark the deployment terminated.
+Never report success when persistence or cleanup failed.
 
 ### `governance.apply` Keep external changes single-use
 
@@ -399,6 +536,9 @@ exercise what a caller actually observes.
 
 | Journey | Required outcome | Additional evidence |
 | --- | --- | --- |
+| A developer shares three requests across a model, a tool and an agent | Record usage once per plane for the same developer. Refuse a fourth request before it reaches the agent. | `quota.capacity`, `budget.refusal`, `usage.reconcile` and the shared model, tool and agent journey |
+| A grant rotates and the broker exits before cleanup | Preserve the current grant. Recover the missed retirement, or stop before a further exchange. Audit older versions without reading credentials. | `session.refresh`, `session.recovery` and the lost-cleanup mutations |
+| A spoken request is interrupted | Stop playback and upstream work. A second utterance needs fresh completion evidence. Refuse an exhausted session before opening a provider socket. | `voice.session`, `stream.disconnect`, `budget.refusal` and the voice journey |
 | An administrator loses a write response | Keep the grant ID, reload the committed tenant record and bind the next edit to the new revision. An incomplete body cannot appear as an empty list. | Console `budgetAdjustments.test.tsx` and `tenant_write_recovery.test.tsx` |
 | A run stream drops during a session switch | Continue polling an active run, merge events by sequence and discard all late results from the previous session. | Console `run_stream.test.tsx` and the browser journey suite |
 | A client reaches the budget boundary | Agree on refusal, retry and remaining balance across CLI, Go, Python and TypeScript. One admitted request reaches the provider. The refusal sends none. | Shared SDK error fixtures and `make cross-client` |
@@ -407,18 +547,28 @@ exercise what a caller actually observes.
 
 ## Scope of the evidence
 
-Run `make behavior` on Linux with a populated Go module cache. The runner
-checks every production Go package under `cmd`, `internal`, `pkg` and
-`sdk/aiplex`. Generated SQL, shared sandbox types and the API entry point
-are exercised through their consumers. A new package needs a decision and
-a test. Coverage here means a named history at the boundary. It does not
-prove every possible interleaving or every deployment.
+Run `make behavior` on Linux with a populated Go module cache to execute
+the selected Go witnesses. Generated SQL, shared sandbox types,
+the embedded Console and the API entry point are exercised through their
+consumers. Tests, fixtures, contributor tools and examples are outside the
+runtime package inventory. New packages need a contract and a witness.
+New directories directly under `sdk`, `deploy`, `integrations`, `contracts`
+or `formal` need a boundary entry with a CI job and witness file, or an
+explicit unverified check. Register other new surfaces during design review.
+
+The same check validates references to separate suites. It does not run
+the release journeys, mutations, foreign runtimes or infrastructure jobs.
+Check their own results. Packaging a client or proving an SDK refusal
+cannot prove production routing. Check external inventory entries such as
+Ory sign-in, Cloud Build and managed browser enrollment on the target
+deployment. Never promote a planned check to a passing result.
 
 Run `make certify BINARY="$PWD/bin/aiplex"` to exercise the release binary
 with loopback issuers, providers, client files, mixed workloads and restarts.
-Run `bash tools/qualification/version-skew.sh` with the v1.5.0 commit
-available locally to check both upgrade orders and rollback on the original
-database. Read [compatibility](compatibility.md) before activating new fields.
+With the v1.6.0 and v1.5.0 commits available locally, run
+`bash tools/qualification/version-skew.sh` for both baselines. To select one
+release, pass its tag as the argument. Check both upgrade orders and rollback
+on the original database. Read [compatibility](compatibility.md) before activating new fields.
 
 CI separately checks Console workflows, SDK wire fixtures, the Rust
 authorization service, SQL adapters and deployment manifests. For actual

@@ -9,7 +9,7 @@ backend qualification tests without becoming one unconditional CRUD interface.
 
 `sqlstore.Open` applies embedded, ordered migrations with
 [Goose Provider](https://pressly.github.io/goose/documentation/provider/) v3.27.0.
-This version preserves the repository's Go 1.25.0 minimum. Application binaries
+This version builds with the repository's Go 1.26.12 minimum. Application binaries
 contain the migration files; startup does not download a migration tool.
 
 The migration history is `aiplex_schema_versions`. Version 1 is an idempotent

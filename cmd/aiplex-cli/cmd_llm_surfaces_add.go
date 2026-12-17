@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -225,9 +226,7 @@ Then expose the models on an access point:
 					return usageError("--secret-ref takes a secret reference NAME (letters, digits, '-' or '_'), never a key")
 				}
 				providerBlock := map[string]any{}
-				for k, v := range preset.provider {
-					providerBlock[k] = v
-				}
+				maps.Copy(providerBlock, preset.provider)
 				if f.anthropicVersion != "" {
 					providerBlock["anthropic_version"] = strings.TrimSpace(f.anthropicVersion)
 				}
@@ -280,8 +279,7 @@ Then expose the models on an access point:
 			if err != nil {
 				return err
 			}
-			if llmxMachine() {
-				llmxPrint(llmxRecordJSON{saved.ID, saved.Revision, saved.Spec})
+			if spStructured(cmd, llmxRecordJSON{saved.ID, saved.Revision, saved.Spec}) {
 				return nil
 			}
 			// A write at a positive revision replaced the whole specification.

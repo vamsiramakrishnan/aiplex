@@ -49,6 +49,7 @@ import {
   Tabs,
   Td,
   Th,
+  Meter,
   Time,
   TimeRangeField,
   inputClass,
@@ -685,9 +686,7 @@ function BudgetMeterCard({ budget: b, onRequestTopUp }: { budget: MeBudget; onRe
 
       {ratio !== null ? (
         <div className="space-y-1">
-          <div className="h-2 w-full overflow-hidden rounded-md bg-surface" role="progressbar" aria-valuenow={Math.round(ratio)} aria-valuemin={0} aria-valuemax={100}>
-            <div className={b.over_limit ? 'h-full bg-fg' : 'h-full bg-brand-600'} style={{ width: `${ratio}%` }} />
-          </div>
+          <Meter label={`${b.display_name || b.id} consumed`} value={ratio} over={b.over_limit} />
           <p className="text-xs text-muted">{Math.round(ratio)}% consumed</p>
         </div>
       ) : (

@@ -4,11 +4,10 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strconv"
 	"strings"
-	"time"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
+	"github.com/vamsiramakrishnan/aiplex/pkg/retry"
 	"github.com/vamsiramakrishnan/aiplex/pkg/tenants"
 )
 
@@ -132,11 +131,7 @@ func writeExecutionAdmissionError(w http.ResponseWriter, r *http.Request, err er
 			}
 		}
 		if failure.RetryAfter > 0 {
-			seconds := failure.RetryAfter / time.Second
-			if failure.RetryAfter%time.Second != 0 {
-				seconds++
-			}
-			w.Header().Set("Retry-After", strconv.FormatInt(int64(seconds), 10))
+			w.Header().Set("Retry-After", retry.FormatRetryAfter(failure.RetryAfter))
 		}
 		Error(w, r, failure.Status, failure.Code, failure.Message)
 		return

@@ -54,7 +54,7 @@ The tool returns `hello`. Personal spend is now two requests. Run `aiplex dev st
 <summary>Other install methods (build from source, Docker container, .deb / .rpm / .apk packages)</summary>
 
 - **Install script** (macOS, Linux or Git Bash) — review [install.sh](install.sh) or download a [signed release](https://github.com/vamsiramakrishnan/aiplex/releases).
-- **From source** (requires Go 1.25+, Make, and Node.js 22+ for the embedded web Console):
+- **From source** (requires Go 1.26.12+, Make, and Node.js 22+ for the embedded web Console):
 
   ```bash
   git clone https://github.com/vamsiramakrishnan/aiplex.git
@@ -81,6 +81,18 @@ aiplex connect local --client codex --check
 The first command discovers clients and visible access points. The preview shows the diff. The write asks for confirmation and backs up your files. The last check compares those files with the intended settings. To check traffic, add `--request-id` with the value of the `X-Aiplex-Request-Id` response header.
 
 Use `aiplex connect --undo --client codex` to restore the previous settings. [Connect Claude Code, Codex, Gemini CLI, Antigravity or Branchyard][docs-connect].
+
+### Speak a prompt for Antigravity
+
+For Hub's built-in microphone, use [managed Gemini Enterprise sign-in](docs/voice.md)
+and confirm the route with `aiplex doctor --voice`. Add [approved enterprise
+egress](docs/egress-identity.md) for per-user control of covered Business AI Code
+calls. Speech coverage needs its own evidence.
+
+Enterprise Gateway disables native voice and dictation. If you need that
+route, `aiplex voice talk --model "$VOICE_MODEL"` opens a separate, billable
+Vertex Live session. Review the prompt before pasting it into Antigravity.
+Use `--mode live` for spoken replies.
 
 ### Decide what happens when Antigravity runs out of credits
 

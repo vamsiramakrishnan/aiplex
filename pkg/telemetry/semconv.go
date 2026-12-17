@@ -272,6 +272,29 @@ const (
 	MetricAccessPolicyDecisions = "aiplex.access_policy.decisions"
 )
 
+// API load shedding (AIPlex). The in-flight and queued gauges count
+// requests the process-wide concurrency limiter admitted or holds; operator
+// probes (/healthz, /readyz, /metrics) are exempt and never counted. Labels
+// are bounded enumerations.
+const (
+	MetricHTTPRequestsInFlight = "aiplex.http.requests_in_flight"
+	MetricHTTPRequestsQueued   = "aiplex.http.requests_queued"
+	MetricHTTPRequestsShed     = "aiplex.http.requests_shed"
+	MetricHTTPQueueWait        = "aiplex.http.queue_wait.duration"
+
+	AttrShedReason   = "reason"
+	AttrQueueOutcome = "outcome"
+
+	// Shed reasons.
+	ShedQueueFull    = "queue_full"
+	ShedQueueTimeout = "queue_timeout"
+
+	// Queue wait outcomes.
+	QueueAdmitted = "admitted"
+	QueueTimedOut = "timeout"
+	QueueCanceled = "canceled"
+)
+
 // Configuration environment variables AIPlex reads in addition to the
 // standard OTEL_* variables the SDK and exporters read themselves.
 const (

@@ -10,5 +10,6 @@ RUN apk add --no-cache ca-certificates
 COPY --from=builder /app/target/release/aiplex-authz /usr/local/bin/
 EXPOSE 9191
 ENV PORT=9191
-USER nobody
+# 65534 is nobody:nobody in Alpine; numeric so runAsNonRoot can verify it (the chart sets the same IDs).
+USER 65534:65534
 ENTRYPOINT ["aiplex-authz"]

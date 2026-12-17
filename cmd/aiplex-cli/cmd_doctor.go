@@ -16,13 +16,14 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/vamsiramakrishnan/aiplex/internal/cliconfig"
 	"github.com/vamsiramakrishnan/aiplex/internal/gcpsetup"
+	"github.com/vamsiramakrishnan/aiplex/pkg/cliconfig"
+	"github.com/vamsiramakrishnan/aiplex/pkg/mdm"
 	"github.com/vamsiramakrishnan/aiplex/sdk/aiplex"
 )
 
 func doctorCmd() *cobra.Command {
-	var clientOnly bool
+	var clientOnly, voice bool
 	cmd := &cobra.Command{
 		Use:   "doctor",
 		Short: "Diagnose common issues and suggest fixes",
@@ -37,13 +38,29 @@ func doctorCmd() *cobra.Command {
   - Common permission and networking issues
 
 Use --client on a workstation to check the CLI, API health and identity
-without cloud tooling or operator access. Use config check to work offline.`,
+without cloud tooling or operator access. Use config check to work offline.
+
+Use --voice to inspect Antigravity Hub gateway settings offline. This checks
+the administrator file, this process's environment and the user file. No
+microphone, sign-in or network access is needed. A successful command means
+the report was produced. Only a native pilot can verify voice access.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if voice {
+				report := mdm.InspectHubVoice()
+				if printStructured(cmd, report) {
+					return nil
+				}
+				_, err := fmt.Fprintf(cmd.OutOrStdout(), "Antigravity Hub · offline settings\nMode  %s (%s)\nEnterprise licence pinned  %t\nNative voice  %s\n%s\n",
+					report.Mode, report.Source, report.EnterprisePinned, report.NativeVoice, report.Next)
+				return err
+			}
 			return executeDoctor(cmd, clientOnly)
 		},
 	}
 	cmd.Flags().BoolVar(&clientOnly, "client", false, "Check only CLI settings, API health and identity")
+	cmd.Flags().BoolVar(&voice, "voice", false, "Inspect Antigravity Hub settings for native voice conflicts offline")
+	cmd.MarkFlagsMutuallyExclusive("client", "voice")
 	return cmd
 }
 

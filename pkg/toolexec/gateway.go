@@ -13,13 +13,13 @@ import (
 	"net/url"
 	"reflect"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/contracts"
 	"github.com/vamsiramakrishnan/aiplex/pkg/errorcode"
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
+	"github.com/vamsiramakrishnan/aiplex/pkg/retry"
 )
 
 type TokenSource interface {
@@ -842,11 +842,7 @@ func executionDispatchError(w http.ResponseWriter, err error, fallback string, w
 	if errors.As(err, &status) && status.Status >= 400 && status.Status <= 599 {
 		copySafeStatusHeaders(w.Header(), status.Headers)
 		if !wasConnected && status.RetryAfter > 0 && (status.Status == 429 || status.Status == 503) {
-			seconds := int64(status.RetryAfter / time.Second)
-			if status.RetryAfter%time.Second != 0 {
-				seconds++
-			}
-			w.Header().Set("Retry-After", strconv.FormatInt(seconds, 10))
+			w.Header().Set("Retry-After", retry.FormatRetryAfter(status.RetryAfter))
 		}
 		writeToolDispatchOutcomeError(w, status.Status, status.Code, status.Message, wasConnected)
 		return
@@ -859,11 +855,7 @@ func executionError(w http.ResponseWriter, err error, fallback string) {
 	if errors.As(err, &status) && status.Status >= 400 && status.Status <= 599 {
 		copySafeStatusHeaders(w.Header(), status.Headers)
 		if status.RetryAfter > 0 && (status.Status == 429 || status.Status == 503) {
-			seconds := int64(status.RetryAfter / time.Second)
-			if status.RetryAfter%time.Second != 0 {
-				seconds++
-			}
-			w.Header().Set("Retry-After", strconv.FormatInt(seconds, 10))
+			w.Header().Set("Retry-After", retry.FormatRetryAfter(status.RetryAfter))
 		}
 		errorcode.Set(w.Header(), status.Code)
 		http.Error(w, status.Message, status.Status)

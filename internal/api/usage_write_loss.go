@@ -12,16 +12,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 )
 
-var (
-	bestEffortStoreWriteFailures atomic.Int64
-	leaseFinishFailures          atomic.Int64
-)
-
-// BestEffortStoreWriteFailures returns the process-wide count of non-fatal
-// store writes that failed and were logged via bestEffortStoreWrite.
-func BestEffortStoreWriteFailures() int64 {
-	return bestEffortStoreWriteFailures.Load()
-}
+var leaseFinishFailures atomic.Int64
 
 // LeaseFinishFailures returns the process-wide count of quota lease
 // settlements that returned an error from finishLease.
@@ -78,13 +69,12 @@ func LogAndCountUsageWriteFailure(record usageledger.Record, err error) {
 		Msg("usage ledger write failed")
 }
 
-// bestEffortStoreWrite logs a non-fatal store write failure once and counts it
-// rather than discarding the error silently with a bare `_ =`.
+// bestEffortStoreWrite logs a non-fatal store write failure once rather than
+// discarding the error silently with a bare `_ =`.
 func bestEffortStoreWrite(ctx context.Context, op string, err error) {
 	if err == nil {
 		return
 	}
-	bestEffortStoreWriteFailures.Add(1)
 	ev := log.Warn().Err(err).Str("store_op", op)
 	if ctx != nil {
 		if rid := GetRequestID(ctx); rid != "" {

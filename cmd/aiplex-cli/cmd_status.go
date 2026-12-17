@@ -4,7 +4,8 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"sort"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -169,12 +170,7 @@ func mergeDashGroups(groups []usageledger.SummaryGroup) (usageledger.SummaryGrou
 			toolCalls += g.Requests
 		}
 	}
-	bases := make([]string, 0, len(byBasis))
-	for basis := range byBasis {
-		bases = append(bases, basis)
-	}
-	sort.Strings(bases)
-	for _, basis := range bases {
+	for _, basis := range slices.Sorted(maps.Keys(byBasis)) {
 		total.Cost = append(total.Cost, usageledger.SumCostTotals(byBasis[basis])...)
 	}
 	return total, toolCalls

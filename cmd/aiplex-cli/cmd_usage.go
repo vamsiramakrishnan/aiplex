@@ -2,8 +2,9 @@ package main
 
 import (
 	"fmt"
+	"maps"
 	"os"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -1311,11 +1312,7 @@ revision, so concurrent edits are never silently overwritten.`,
 }
 
 func usagePriceMeters(p usageledger.Price) string {
-	names := make([]string, 0, len(p.Meters))
-	for name := range p.Meters {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(p.Meters))
 	parts := make([]string, 0, len(names))
 	for _, name := range names {
 		rate := p.Meters[name]

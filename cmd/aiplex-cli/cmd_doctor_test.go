@@ -1,8 +1,12 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -281,5 +285,52 @@ func TestDoctorOperatorDiagnostics(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestDoctorNativeVoiceOffline(t *testing.T) {
+	var hits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer server.Close()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("AIPLEX_CONTEXT", "not-yet-enrolled")
+	t.Setenv("AIPLEX_URL", server.URL)
+	t.Setenv("AGY_LLM_GATEWAY_URL", server.URL+"/private-url")
+	t.Setenv("AGY_LLM_GATEWAY_API_KEY", "private-marker")
+	defer func() { output = "table" }()
+	root := newRootCmd()
+	var buf bytes.Buffer
+	root.SetOut(&buf)
+	root.SetErr(&buf)
+	root.SetArgs([]string{"doctor", "--voice", "-o", "json"})
+	if err := root.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	var report struct {
+		Native string `json:"native_voice"`
+		Source string `json:"source"`
+		Mode   string `json:"mode"`
+		Next   string `json:"next"`
+	}
+	if err := json.Unmarshal(buf.Bytes(), &report); err != nil {
+		t.Fatal(err)
+	}
+	if hits.Load() != 0 || strings.Contains(buf.String(), "private-") || strings.Contains(buf.String(), server.URL) {
+		t.Fatal("offline voice inventory contacted a service or disclosed settings")
+	}
+	if report.Next == "" || (report.Native != "unknown" && report.Native != "unsupported") {
+		t.Fatal("settings alone cannot verify native voice")
+	}
+	// An actual machine-wide policy takes precedence over the test shell.
+	if report.Source != "admin" && (report.Source != "environment" || report.Mode != "gateway" || report.Native != "unsupported") {
+		t.Fatal("missed the shell gateway")
+	}
+	if _, err := os.Stat(filepath.Join(home, ".aiplex")); !os.IsNotExist(err) {
+		t.Fatal("voice inventory should not initialize a CLI home")
 	}
 }

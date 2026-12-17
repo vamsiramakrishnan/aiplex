@@ -91,7 +91,7 @@ describe('Usage records with units', () => {
     expect(cell('img-model', 'Tokens in')).toBe('unknown')
     // Units, modality splits and the cache-write counter are in the drawer.
     const drawerFields = (recordId: string) => {
-      fireEvent.click(screen.getByRole('button', { name: `Open details for record ${recordId}` }))
+      fireEvent.click(screen.getByRole('button', { name: new RegExp(`^Open details for record ${recordId} from `) }))
       const drawer = screen.getByRole('dialog', { name: 'Usage record detail' })
       const fields = Object.fromEntries(within(drawer).getAllByRole('term').map((t) => [t.textContent, t.nextElementSibling?.textContent]))
       fireEvent.click(within(drawer).getByRole('button', { name: 'Close' }))
@@ -126,7 +126,7 @@ describe('Usage records with units', () => {
 
   it('opens a drawer with units, modality splits, image dimensions and explanatory notes', async () => {
     show()
-    fireEvent.click(await screen.findByRole('button', { name: 'Open details for record ul_voice' }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Open details for record ul_voice from / }))
     let drawer = screen.getByRole('dialog', { name: 'Usage record detail' })
     const fields = () => Object.fromEntries(within(drawer).getAllByRole('term').map((t) => [t.textContent, t.nextElementSibling?.textContent]))
     expect(fields()).toMatchObject({
@@ -135,11 +135,11 @@ describe('Usage records with units', () => {
     })
     expect(drawer).toHaveTextContent('Provider batch.')
     fireEvent.click(within(drawer).getByRole('button', { name: 'Close' }))
-    fireEvent.click(await screen.findByRole('button', { name: 'Open details for record ul_image' }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Open details for record ul_image from / }))
     drawer = screen.getByRole('dialog', { name: 'Usage record detail' })
     expect(fields()).toMatchObject({ 'Image size': '1024x1024', 'Image quality': 'high', 'Generated images (unit)': '2 images (1024x1024 high)', Batch: 'no' })
     fireEvent.click(within(drawer).getByRole('button', { name: 'Close' }))
-    fireEvent.click(await screen.findByRole('button', { name: 'Open details for record ul_shed' }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Open details for record ul_shed from / }))
     drawer = screen.getByRole('dialog', { name: 'Usage record detail' })
     expect(within(drawer).getByRole('note')).toHaveTextContent('capacity shed.')
   })
@@ -271,12 +271,12 @@ describe('Tool call response size and duration', () => {
     routes['GET /api/v1/usage/records'] = () => ({ body: { records: [tool, absent] } })
     show()
     const table = await within(region('Requests')).findByRole('table')
-    fireEvent.click(await screen.findByRole('button', { name: 'Open details for record ul_tool' }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Open details for record ul_tool from / }))
     let drawer = screen.getByRole('dialog', { name: 'Usage record detail' })
     const fields = () => Object.fromEntries(within(drawer).getAllByRole('term').map((t) => [t.textContent, t.nextElementSibling?.textContent]))
     expect(fields()).toMatchObject({ 'Tool response (unit)': '0 bytes', 'Tool duration (unit)': '90,000 ms' })
     fireEvent.click(within(drawer).getByRole('button', { name: 'Close' }))
-    fireEvent.click(await screen.findByRole('button', { name: 'Open details for record ul_plain' }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Open details for record ul_plain from / }))
     drawer = screen.getByRole('dialog', { name: 'Usage record detail' })
     expect(fields()).toMatchObject({ 'Tool response (unit)': 'unknown', 'Tool duration (unit)': 'unknown' })
   })

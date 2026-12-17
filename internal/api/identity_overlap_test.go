@@ -209,7 +209,7 @@ func TestIdentityOverlapRejectedAtWriteUnlessAcknowledged(t *testing.T) {
 }
 
 const (
-	apiEntraTID = "72f988bf-86f1-41af-91ab-2d7cd011db47"
+	apiEntraTID = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
 	apiOID      = "00000000-0000-0000-0000-0000000000a1"
 	apiGroup    = "aaaaaaaa-0000-0000-0000-000000000001"
 )

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -260,5 +261,66 @@ func TestCacheCannotTurnMissingGroupsIntoAuthoritativeEmptyView(t *testing.T) {
 		if s.Groups != nil || Validate(s, q, "directory", []string{"native-directory"}, now, 5*time.Minute) == nil {
 			t.Fatal("copy/cache synthesized complete empty membership from missing groups", s)
 		}
+	}
+}
+
+func TestCacheAuthorityPanicFailsClosedWithoutStickingTheKey(t *testing.T) {
+	now := time.Now().UTC()
+	q := fixtureQuery()
+	var calls atomic.Int32
+	source := &fixtureAuthority{resolve: func(context.Context, Query, time.Time) (Snapshot, error) {
+		if calls.Add(1) == 1 {
+			panic("authority bug")
+		}
+		return fixtureSnapshot(q, now), nil
+	}}
+	cache, _ := NewCache(source, time.Minute, 1)
+	if _, err := cache.Resolve(context.Background(), q, now); !errors.Is(err, ErrUnavailable) {
+		t.Fatal("panicking authority was not reported unavailable", err)
+	}
+	if _, err := cache.Resolve(context.Background(), q, now); err != nil {
+		t.Fatal("key stuck after a panicking read", err)
+	}
+}
+
+func TestCacheAbandonedWaitReleasesItsHold(t *testing.T) {
+	now := time.Now().UTC()
+	q := fixtureQuery()
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var calls atomic.Int32
+	source := &fixtureAuthority{resolve: func(context.Context, Query, time.Time) (Snapshot, error) {
+		if calls.Add(1) == 1 {
+			close(entered)
+			<-release
+		}
+		return fixtureSnapshot(q, now), nil
+	}}
+	cache, _ := NewCache(source, time.Minute, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	result := make(chan error, 1)
+	go func() { _, err := cache.Resolve(ctx, q, now); result <- err }()
+	<-entered
+	other := q
+	other.Role = "actor"
+	// Capacity 1: the running read still holds the only slot.
+	if _, err := cache.Resolve(context.Background(), other, now); !errors.Is(err, ErrUnavailable) {
+		t.Fatal("flight bound not enforced", err)
+	}
+	cancel()
+	if err := <-result; !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	close(release)
+	// Once the abandoned read finishes, the slot is free again.
+	for i := 0; ; i++ {
+		_, err := cache.Resolve(context.Background(), other, now)
+		if err == nil {
+			break
+		}
+		if i > 1_000_000 {
+			t.Fatal("hold leaked", err)
+		}
+		runtime.Gosched()
 	}
 }

@@ -4,10 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -311,12 +312,7 @@ func orgRenderBranchyardCmd() *cobra.Command {
 			}
 			files = append(files, setupPath)
 
-			tenantIDs := make([]string, 0, len(rendered.TenantTOMLs))
-			for id := range rendered.TenantTOMLs {
-				tenantIDs = append(tenantIDs, id)
-			}
-			sort.Strings(tenantIDs)
-			for _, id := range tenantIDs {
+			for _, id := range slices.Sorted(maps.Keys(rendered.TenantTOMLs)) {
 				dir := filepath.Join(outDir, "tenants", id)
 				if err := os.MkdirAll(dir, 0o755); err != nil {
 					return err

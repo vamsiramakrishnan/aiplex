@@ -15,6 +15,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/vamsiramakrishnan/aiplex/internal/connections"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
+	"github.com/vamsiramakrishnan/aiplex/internal/testutil/upstream"
 	"github.com/vamsiramakrishnan/aiplex/pkg/accesspolicy"
 	"github.com/vamsiramakrishnan/aiplex/pkg/elevation"
 	"github.com/vamsiramakrishnan/aiplex/pkg/endpointpolicy"
@@ -26,11 +27,9 @@ func TestElevationInterrogateAdversarialBoundaries(t *testing.T) {
 	store := resources.NewMemoryStore()
 	elevStore := elevation.NewStore(store, elevation.WithRequestTTL(5*time.Minute))
 
-	llmUp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"id":"chatcmpl-1","object":"chat.completion","model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`))
-	}))
-	defer llmUp.Close()
+	llm := &upstream.Fake{}
+	llm.Handle("/", upstream.Static(upstream.Reply{Body: []byte(`{"id":"chatcmpl-1","object":"chat.completion","model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`)}))
+	llmUp := upstream.Start(t, llm)
 
 	t.Setenv("ELEV_INTERROGATE_TOKEN", "test-tok")
 	rt, err := connections.New(connections.Config{

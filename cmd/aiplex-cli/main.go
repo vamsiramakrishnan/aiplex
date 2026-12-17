@@ -9,7 +9,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/vamsiramakrishnan/aiplex/internal/cliconfig"
+	"github.com/vamsiramakrishnan/aiplex/pkg/cliconfig"
 	"github.com/vamsiramakrishnan/aiplex/sdk/aiplex"
 )
 
@@ -77,7 +77,7 @@ var groupOf = map[string]string{
 	"dev": "start", "login": "start", "auth": "start", "logout": "start", "whoami": "start", "config": "start", "ctx": "start",
 	"doctor": "start", "health": "start", "init": "start", "quickstart": "start", "version": "start",
 	"access-points": "access", "policies": "access", "approvals": "access", "connect": "harnesses", "clients": "harnesses", "mdm": "harnesses", "fleet": "harnesses", "who": "access",
-	"llm": "models",
+	"llm": "models", "voice": "models",
 	"mcp": "tools", "tools": "tools", "tool-auth": "tools", "skills": "tools",
 	"agents": "agents", "a2a": "agents", "identity": "access", "iam": "access", "tenants": "access", "org": "operate",
 	"sandboxes": "usage", "requests": "usage", "inspection": "operate", "usage": "usage", "quota": "usage", "hooks": "usage", "budgets": "usage", "me": "usage", "top-ups": "usage",
@@ -127,6 +127,13 @@ fail with QUOTA_BUDGET_EXHAUSTED while the team still has quota.
 			// Each invocation starts from the saved selection, including
 			// successive commands in a process that embeds the CLI.
 			cliconfig.SetContextOverride("")
+			// The Hub report must also work on an unenrolled device with a
+			// stale AIPlex context. It has no AIPlex target to resolve.
+			if cmd.Name() == "doctor" {
+				if voice, _ := cmd.Flags().GetBool("voice"); voice {
+					return nil
+				}
+			}
 			name := contextFlag
 			if name == "" && cmd.Flags().Lookup("context") == cmd.Root().PersistentFlags().Lookup("context") {
 				name = os.Getenv("AIPLEX_CONTEXT")
@@ -180,7 +187,7 @@ fail with QUOTA_BUDGET_EXHAUSTED while the team still has quota.
 	cobra.EnableCommandSorting = false
 	root.AddCommand(
 		devCmd(), loginCmd(), logoutCmd(), authCmd(), whoamiCmd(), configCmd(), ctxCmd(), doctorCmd(), healthCmd(),
-		versionCmd(), initCmd(), quickstartCmd(),
+		versionCmd(), initCmd(), quickstartCmd(), voiceCmd(),
 		accessPointsCmd(), policiesCmd(), approvalsCmd(), connectCmd(), mdmCmd(), fleetCmd(), whoCmd(),
 		mcpCmd(), toolsCmd(), toolAuthCmd(),
 		agentsCmd(), identityCmd(), iamCmd(), tenantsCmd(), orgCmd(),

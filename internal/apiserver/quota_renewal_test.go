@@ -15,7 +15,7 @@ func TestProviderLimitTenantDigestsAreIsolatedAndCanonical(t *testing.T) {
 		}
 		return a
 	}
-	a, b := path2Limit(now), path2Limit(now)
+	a, b := sampleProviderLimit(now), sampleProviderLimit(now)
 	b.TenantID = "neighbor"
 	stream := b
 	stream.BindingID = "stream"

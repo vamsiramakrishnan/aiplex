@@ -7,7 +7,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 chart="$tmp/aiplex"
 mkdir "$chart"
-cp -R "$src/templates" "$src"/values*.yaml "$chart/"
+cp -R "$src/templates" "$src"/values*.yaml "$src/values.schema.json" "$chart/"
 python3 - "$src" "$chart" "${1:-}" <<'PY'
 import sys
 from pathlib import Path

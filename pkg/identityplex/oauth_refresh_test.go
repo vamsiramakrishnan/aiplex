@@ -8,9 +8,78 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
+
+type refreshReadProbe struct {
+	SessionSecretStore
+	reads, checks atomic.Int32
+	blocked       atomic.Bool
+}
+
+func (s *refreshReadProbe) Get(ctx context.Context, tenant, key string) ([]byte, error) {
+	s.reads.Add(1)
+	return s.SessionSecretStore.Get(ctx, tenant, key)
+}
+
+func (s *refreshReadProbe) GetForRefresh(ctx context.Context, tenant, key string) ([]byte, error) {
+	s.checks.Add(1)
+	if s.blocked.Load() {
+		return nil, errors.New("private-error")
+	}
+	return s.SessionSecretStore.Get(ctx, tenant, key)
+}
+
+func TestOAuthRefreshUsesGuardedReadOnlyBeforeExchange(t *testing.T) {
+	store := &refreshReadProbe{SessionSecretStore: NewMemorySessionSecretStore()}
+	var calls atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		// Once the provider issues a rotation, even a new cleanup outage
+		// must not prevent the ordinary commit-time read and grant save.
+		store.blocked.Store(true)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"access_token":"new","refresh_token":"rotated","expires_in":3600,"token_type":"Bearer"}`)
+	}))
+	defer srv.Close()
+	b, p, key, old := seedExpiredOAuth(t, store, srv)
+	ctx := t.Context()
+	store.blocked.Store(true)
+	token, err := b.AccessToken(ctx, "t", "alice", p)
+	if token != "" || err == nil || errors.Is(err, ErrDelegatedOAuthRequired) || strings.Contains(err.Error(), "private-error") {
+		t.Fatalf("expected a redacted service error without a consent challenge, got %v", err)
+	}
+	raw, err := store.SessionSecretStore.Get(ctx, "t", key)
+	if err != nil || !bytes.Equal(raw, old) || calls.Load() != 0 || store.reads.Load() != 1 || store.checks.Load() != 1 {
+		t.Fatal("blocked refresh reached provider, mutated the grant or performed extra reads")
+	}
+	store.blocked.Store(false)
+	if got, err := b.AccessToken(ctx, "t", "alice", p); err != nil || got != "new" {
+		t.Fatalf("retry failed: %v", err)
+	}
+	raw, err = store.SessionSecretStore.Get(ctx, "t", key)
+	sess, decodeErr := UnmarshalSealedSession(raw)
+	if err != nil || decodeErr != nil || sess.RefreshToken != "rotated" || store.reads.Load() != 3 {
+		t.Fatal("rotated grant was not saved or an extra read was added")
+	}
+	if got, err := b.AccessToken(ctx, "t", "alice", p); err != nil || got != "new" {
+		t.Fatalf("valid session unavailable: %v", err)
+	}
+	if st, err := b.Status(ctx, "t", "alice", p); err != nil || !st.Connected {
+		t.Fatalf("session status unavailable: %v", err)
+	}
+	if err := b.Revoke(ctx, "t", "alice", p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.AccessToken(ctx, "t", "alice", p); !errors.Is(err, ErrDelegatedOAuthRequired) {
+		t.Fatal("revocation was not effective")
+	}
+	if store.checks.Load() != 2 || calls.Load() != 1 {
+		t.Fatal("ordinary reads triggered cleanup or provider contact")
+	}
+}
 
 type failingOAuthDelete struct{ SessionSecretStore }
 

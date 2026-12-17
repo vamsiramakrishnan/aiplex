@@ -7,11 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/netip"
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -202,12 +204,7 @@ func printEntry(out io.Writer, e mcpregistry.Entry, prov mcpregistry.Provenance)
 			state = "not importable (the " + mcpregistry.Safe(r.Type, 20) + " transport is not supported; the gateway speaks stateless Streamable HTTP)"
 		}
 		fmt.Fprintf(out, "  Remote %d: %s %s  [%s]\n", i, mcpregistry.Safe(r.Type, 20), mcpregistry.Safe(r.URL, 200), state)
-		names := make([]string, 0, len(r.Variables))
-		for n := range r.Variables {
-			names = append(names, n)
-		}
-		sortStrings(names)
-		for _, n := range names {
+		for _, n := range slices.Sorted(maps.Keys(r.Variables)) {
 			in := r.Variables[n]
 			fmt.Fprintf(out, "      variable {%s}%s%s: %s\n", n, flagIf(in.IsRequired, " required"), flagIf(in.IsSecret, " secret"), mcpregistry.Safe(in.Description, 120))
 		}
@@ -229,14 +226,6 @@ func flagIf(on bool, text string) string {
 		return text
 	}
 	return ""
-}
-
-func sortStrings(s []string) {
-	for i := 1; i < len(s); i++ {
-		for j := i; j > 0 && s[j] < s[j-1]; j-- {
-			s[j], s[j-1] = s[j-1], s[j]
-		}
-	}
 }
 
 type importFlags struct {

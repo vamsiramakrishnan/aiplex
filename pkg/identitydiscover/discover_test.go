@@ -2,11 +2,10 @@ package identitydiscover
 
 import (
 	"context"
-	"encoding/json"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/vamsiramakrishnan/aiplex/internal/testutil/upstream"
 )
 
 func TestDiscoverGoogleIAPAndOIDC(t *testing.T) {
@@ -20,19 +19,9 @@ func TestDiscoverGoogleIAPAndOIDC(t *testing.T) {
 		t.Fatalf("unexpected iap result: %+v", iap)
 	}
 
-	var srv *httptest.Server
-	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/.well-known/openid-configuration" {
-			http.NotFound(w, r)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"issuer":                                srv.URL,
-			"jwks_uri":                              srv.URL + "/jwks.json",
-			"id_token_signing_alg_values_supported": []string{"RS256", "ES256"},
-		})
-	}))
-	defer srv.Close()
+	idp := upstream.NewOIDC("ES256")
+	idp.Discovery = map[string]any{"id_token_signing_alg_values_supported": []string{"RS256", "ES256"}}
+	srv := upstream.Start(t, idp)
 
 	// Blocked when allowDevLoopback=false.
 	if _, err := Discover(ctx, srv.URL, false); err == nil {

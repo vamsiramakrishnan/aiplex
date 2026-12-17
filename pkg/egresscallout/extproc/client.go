@@ -8,12 +8,12 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/egresscallout"
 	"github.com/vamsiramakrishnan/aiplex/pkg/errorcode"
+	"github.com/vamsiramakrishnan/aiplex/pkg/retry"
 )
 
 const (
@@ -257,10 +257,10 @@ func decodeAPIError(status int, hdr http.Header, raw []byte) *APIError {
 		Code:    sanitizeHeaderValue(hdr.Get(errorcode.Header), 64),
 		Message: "egress callout request failed",
 	}
-	if ra := strings.TrimSpace(hdr.Get("Retry-After")); ra != "" {
-		if secs, err := strconv.ParseInt(ra, 10, 64); err == nil && secs > 0 {
-			apiErr.RetryAfterSeconds = secs
-		}
+	// Delay-seconds or an HTTP-date, capped at a day; an invalid value is
+	// absent. Whole seconds, rounded up, are what the server re-emits.
+	if d, ok, _ := retry.ParseRetryAfter(hdr.Get("Retry-After"), time.Now(), retry.DefaultMaxRetryAfter); ok && d > 0 {
+		apiErr.RetryAfterSeconds = int64((d + time.Second - 1) / time.Second)
 	}
 	var parsed struct {
 		Code    string `json:"code"`

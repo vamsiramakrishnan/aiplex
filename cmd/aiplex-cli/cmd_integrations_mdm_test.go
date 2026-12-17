@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/vamsiramakrishnan/aiplex/internal/cliconfig"
+	"github.com/vamsiramakrishnan/aiplex/pkg/cliconfig"
 	"github.com/vamsiramakrishnan/aiplex/pkg/mdm"
 )
 
@@ -27,7 +27,7 @@ func TestMDMExportPreservesActivationStepsAndRoutingBoundary(t *testing.T) {
 	if err := cmd.Execute(); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"Required activation and verification", "not an IAP credential", "connecting MCP does not prove model routing", "aiplex-gemini"} {
+	for _, want := range []string{"Required activation and verification", "aiplex doctor --voice", "not an IAP credential", "connecting MCP does not prove model routing", "aiplex-gemini"} {
 		if !strings.Contains(output.String(), want) {
 			t.Errorf("MDM terminal output hides required step/boundary %q", want)
 		}
@@ -161,5 +161,57 @@ func TestMDMExportTokenProxyCanonicalCLIPath(t *testing.T) {
 				t.Fatalf("README missing canonical CLI activation check:\n%s", string(readme))
 			}
 		})
+	}
+}
+
+func TestMDMHubEnterprisePolicy(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "pilot")
+	var out, warnings bytes.Buffer
+	render := func(args ...string) error {
+		cmd := mdmCmd()
+		cmd.SetOut(&out)
+		cmd.SetErr(&warnings)
+		cmd.SetArgs(append([]string{"hub-enterprise", "--os", "macos", "--out-dir", dir}, args...))
+		return cmd.Execute()
+	}
+	if err := render("--project", "example-project"); err == nil {
+		t.Fatal("implicit licence location")
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatal("invalid input wrote files")
+	}
+	out.Reset()
+	warnings.Reset()
+	if err := render("--project", "example-project", "--location", "us"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(warnings.String(), "does not enforce AIPlex quotas") || !strings.Contains(warnings.String(), "doctor --voice") {
+		t.Fatal("missing governance or qualification boundary")
+	}
+	payload, err := os.ReadFile(filepath.Join(dir, "enrollment.json"))
+	if err != nil || !bytes.Equal(payload, out.Bytes()) {
+		t.Fatal("stdout must return the same enrollment as the file")
+	}
+	spec, err := mdm.DecodeEnrollment(bytes.NewReader(payload))
+	if err != nil || len(spec.Files) != 1 || spec.Files[0].Path != "/Library/Application Support/Antigravity/admin_settings.json" {
+		t.Fatalf("unexpected enrollment: %+v %v", spec, err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "admin_settings.json"))
+	if err != nil || string(raw) != spec.Files[0].Content {
+		t.Fatal("managed policy differs from enrollment")
+	}
+	var settings map[string]map[string]any
+	if err := json.Unmarshal(raw, &settings); err != nil {
+		t.Fatal(err)
+	}
+	pin := settings["authControls"]
+	if len(settings) != 1 || len(pin) != 4 || pin["disableConsumerLogin"] != true || pin["licenseType"] != "enterprise" || pin["gcpProjectId"] != "example-project" || pin["gcpLocation"] != "us" {
+		t.Fatal("expected only a complete enterprise pin")
+	}
+	if err := render("--project", "another-project", "--location", "eu"); err == nil {
+		t.Fatal("must not overwrite a reviewed policy")
+	}
+	if again, err := os.ReadFile(filepath.Join(dir, "admin_settings.json")); err != nil || !bytes.Equal(again, raw) {
+		t.Fatal("existing policy changed on conflict")
 	}
 }

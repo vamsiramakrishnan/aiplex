@@ -55,21 +55,33 @@ preset's list, so an EdDSA token is refused by an `oidc` binding even when the i
 publishes an Ed25519 key, and an RS256 token is refused by a `branchyard` binding. The
 catalog reports each preset's list in `algorithms`.
 
-Each algorithm is bound to one key type in the issuer's JWKS: RS256 to an RSA key of at
-least 2048 bits, ES256 to an EC key on P-256, ES384 to an EC key on P-384 and EdDSA to an
-OKP key on Ed25519. A token is checked only against the key its `kid` names, under the one
+Each algorithm is bound to one key type in the issuer's JWKS: RS256 to an RSA key of 2048
+to 4096 bits with an odd exponent, ES256 to an EC key on P-256, ES384 to an EC key on P-384
+and EdDSA to an OKP key on Ed25519. A token is checked only against the key its `kid` names, under the one
 algorithm that key's type allows, so a key set that mixes RSA, EC and OKP keys works. A token
 whose `alg` names a different algorithm than its key's type or curve is rejected, as are
 `none`, HS*, PS*, RS384, ES512 and any spelling of EdDSA other than exactly `EdDSA`
 (`Ed25519`, `EDDSA`, `eddsa`). EC signatures must be the raw `R||S` form of exactly 64 bytes
 (ES256) or 96 bytes (ES384), and EdDSA signatures exactly 64 bytes; DER-encoded signatures
-are rejected. A JWK whose `alg` contradicts its `kty` or `crv`, whose point is not on its
-named curve, or whose coordinates are not full length is not loaded, so a token naming its
-`kid` fails as an unknown key. For OKP keys that also covers a curve other than `Ed25519`
-(`Ed448`, `X25519`), an `x` that is not exactly 32 bytes of unpadded base64url, a `y`, and a
-private `d`: an OKP key that carries `d` is dropped from the set. RSA and EC keys that carry
-`d` are loaded as they always were (their private part is ignored). Two keys with the same
-`kid`, of any types, make the whole key set unusable.
+are rejected, and every token segment must be canonical unpadded base64url. A JWK whose
+`alg` contradicts its `kty` or `crv`, whose `use` is not `sig`, whose point is not on its
+named curve, whose coordinates are not full length, or whose `x5c` certificate does not parse
+or does not match the key is not loaded, so a token naming its `kid` fails as an unknown key.
+For OKP keys that also covers a curve other than `Ed25519` (`Ed448`, `X25519`), an `x` that is
+not exactly 32 bytes of unpadded base64url, a low-order point, and a `y`. A JWK that carries
+private or symmetric material (`d`, `p`, `q`, `k`) is dropped, whatever its type: a key set
+that publishes a private key is not trusted for that key. Two keys with the same `kid`, of
+any types, make the whole key set unusable.
+
+The API verifies signatures and the `iss`, `aud`, `exp` and `nbf` claims with
+[`golang-jwt`](https://github.com/golang-jwt/jwt) and decodes the key set with
+[`go-jose`](https://github.com/go-jose/go-jose); the binding of each algorithm to one key
+type, the key rules above and the claim rules below are AIPlex's own. The issuer must match
+exactly. `aud` is a string or a list of strings, one of which must be the audience; a list
+with a non-string member is refused. `sub` must not be blank. `exp` is required, and `exp`
+and `nbf` must be integers. There is no clock leeway, and `iat` is not checked. The header
+is checked before any key is fetched: a token without a `kid` is refused even when the key
+set holds one key.
 
 This is what the AIPlex API verifies. The gateway authorizer `aiplex-authz` (the Envoy
 `ext_authz` check on the gateway path) verifies RS256 only, so an ES256, ES384 or EdDSA

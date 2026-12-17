@@ -55,6 +55,7 @@ func startInterrogateTokenProxy(t *testing.T, upstreamURL string, extraArgs ...s
 }
 
 func TestInterrogate_TokenProxyCORSOriginsCSRFAndTraversal(t *testing.T) {
+	clearTargetFlags(t)
 	// 1. Invalid --cors-origin flags must fail startup.
 	badCORS := []string{
 		"*",

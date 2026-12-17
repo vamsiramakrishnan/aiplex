@@ -1,7 +1,6 @@
 import { useId, useRef } from 'react'
 import type { KeyboardEvent, ReactNode } from 'react'
 import { NavLink } from 'react-router-dom'
-import { tabLabel } from '../../api/counts'
 
 export interface TabItem<T extends string> { id: T; label: string; count?: number | null }
 
@@ -55,12 +54,15 @@ export function Tabs<T extends string>({ label, items, value, onChange, children
               aria-selected={selected}
               aria-controls={`${base}-panel`}
               tabIndex={selected ? 0 : -1}
-              aria-label={tabLabel(item.label, item.count)}
               onClick={() => choose(item.id, false)}
               className={tabClass(selected)}
             >
               {item.label}
-              {typeof item.count === 'number' && <span aria-hidden="true" className="rounded-md bg-surface px-1.5 text-xs tabular-nums text-muted">{item.count}</span>}
+              {/* The name comes from the content, "Models (3)", so it holds the visible label (WCAG 2.5.3). */}
+              {typeof item.count === 'number' && <>
+                <span aria-hidden="true" className="rounded-md bg-surface px-1.5 text-xs tabular-nums text-muted">{item.count}</span>
+                {' '}<span className="sr-only">({item.count})</span>
+              </>}
             </button>
           )
         })}

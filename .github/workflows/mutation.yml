@@ -1,0 +1,45 @@
+name: Nightly Mutation
+
+on:
+  schedule:
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+    inputs:
+      package:
+        description: 'Run only this package from tools/mutation-baseline.json (e.g. ./pkg/budgets); empty runs all'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  gremlins:
+    name: Go mutation score ratchet (gremlins)
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Install the pinned gremlins
+        run: go install github.com/go-gremlins/gremlins/cmd/gremlins@v0.9.1
+      - name: Mutate and compare with tools/mutation-baseline.json
+        env:
+          PACKAGE: ${{ inputs.package }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=(--out "$RUNNER_TEMP/mutation")
+          if [ -n "${PACKAGE:-}" ]; then args+=(--package "$PACKAGE"); fi
+          python3 -B tools/mutation-ratchet.py "${args[@]}"
+      - name: Upload gremlins reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: gremlins-reports
+          path: ${{ runner.temp }}/mutation/*.json
+          if-no-files-found: ignore
+          retention-days: 14

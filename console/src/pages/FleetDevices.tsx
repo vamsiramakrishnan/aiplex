@@ -84,7 +84,7 @@ function Row({ record: r, rings, stale, adminReason, open, onToggle, onChanged, 
   const why = adminReason ?? (knownRevision(r) ? (stale ? STALE : undefined) : UNKNOWN_REVISION)
   return <Fragment>
     <tr>
-      <Td mono><Button variant="link" aria-expanded={open} aria-label={`${open ? 'Hide' : 'Show'} details of ${r.id}`} onClick={onToggle}><ShortId value={r.id} head={8} tail={4} /></Button></Td>
+      <Td mono><Button variant="link" aria-expanded={open} onClick={onToggle}><span className="sr-only">{open ? 'Hide' : 'Show'} details of</span>{' '}<ShortId value={r.id} head={8} tail={4} /></Button></Td>
       <Td><ShortId value={r.spec.ring} head={6} tail={4} /></Td><Td className="hidden sm:table-cell">{osLabel(r.spec.os)}</Td>
       <Td className="hidden sm:table-cell"><Time value={r.spec.enrolled_at} /></Td>
       <Td numeric className="hidden sm:table-cell">{revisionText(r)}</Td>

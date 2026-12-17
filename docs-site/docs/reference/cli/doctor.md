@@ -20,6 +20,11 @@ Runs a comprehensive diagnostic of your AIPlex setup:
 Use --client on a workstation to check the CLI, API health and identity
 without cloud tooling or operator access. Use config check to work offline.
 
+Use --voice to inspect Antigravity Hub gateway settings offline. This checks
+the administrator file, this process's environment and the user file. No
+microphone, sign-in or network access is needed. A successful command means
+the report was produced. Only a native pilot can verify voice access.
+
 Usage:
   aiplex doctor [flags]
 
@@ -30,6 +35,7 @@ Examples:
 Flags:
       --client   Check only CLI settings, API health and identity
   -h, --help     help for doctor
+      --voice    Inspect Antigravity Hub settings for native voice conflicts offline
 
 Global Flags:
       --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)

@@ -267,6 +267,7 @@ func (g *Gateway) liveUpstreamHeaders(r *http.Request) (http.Header, error) {
 	}
 	headers.Del("Content-Type")
 	target := g.upstreamOrigin() + r.URL.EscapedPath()
+	// #nosec G704 -- the host is the operator-configured surface origin; the caller supplies only the escaped path
 	signing, err := http.NewRequestWithContext(r.Context(), http.MethodGet, target, nil)
 	if err != nil {
 		return nil, fmt.Errorf("invalid upstream request")
@@ -374,7 +375,8 @@ func (g *Gateway) validateLiveResumptionHandle(ctx context.Context, owner Owner,
 	return handle, nil
 }
 
-// liveAdapter observes Gemini Live server messages.
+// liveAdapter observes Gemini Live server messages, read through
+// LiveServerMessage (live_message.go), the decoder aiplex voice also uses.
 //
 // usageMetadata is its own top-level server message. The Developer API names
 // the output counter responseTokenCount; the Vertex v1 UsageMetadata names it
@@ -409,38 +411,28 @@ func (a *liveAdapter) clientMessage(context.Context, []byte, int) error {
 }
 
 func (a *liveAdapter) serverMessage(ctx context.Context, payload []byte) (wsEffects, error) {
-	var doc map[string]json.RawMessage
-	if json.Unmarshal(payload, &doc) != nil {
+	message, err := ParseLiveServerMessage(payload)
+	if err != nil {
 		return wsEffects{}, nil
 	}
 	effects := wsEffects{}
-	if raw := doc["sessionResumptionUpdate"]; raw != nil {
-		var update struct {
-			NewHandle string `json:"newHandle"`
+	handle, err := message.ResumptionHandle()
+	if err != nil {
+		return effects, fmt.Errorf("invalid session resumption update")
+	}
+	if handle != "" {
+		if len(handle) > 8192 || a.gateway.options.Ownership == nil {
+			return effects, fmt.Errorf("session ownership required")
 		}
-		if json.Unmarshal(raw, &update) != nil {
-			return effects, fmt.Errorf("invalid session resumption update")
-		}
-		if update.NewHandle != "" {
-			if len(update.NewHandle) > 8192 || a.gateway.options.Ownership == nil {
-				return effects, fmt.Errorf("session ownership required")
-			}
-			if e := a.gateway.options.Ownership.Bind(ctx, a.owner, Resource{"live-session", update.NewHandle}); e != nil {
-				return effects, e
-			}
+		if e := a.gateway.options.Ownership.Bind(ctx, a.owner, Resource{"live-session", handle}); e != nil {
+			return effects, e
 		}
 	}
-	for _, key := range []string{"serverContent", "toolCall", "outputTranscription", "inputTranscription"} {
-		if doc[key] != nil && a.last != nil {
-			a.stale = true
-		}
+	if message.HasModelActivity() && a.last != nil {
+		a.stale = true
 	}
-	raw := doc["usageMetadata"]
-	if raw == nil {
-		return effects, nil
-	}
-	counters, err := liveUsageCounters(raw)
-	if err != nil || len(counters) == 0 {
+	counters, present, err := message.Usage()
+	if !present || err != nil || len(counters) == 0 {
 		// Advisory telemetry: an unreadable snapshot is unknown, not fatal.
 		return effects, nil
 	}

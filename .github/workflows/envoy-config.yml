@@ -1,0 +1,65 @@
+name: Envoy configuration
+
+# Validates every EnvoyLite bootstrap variant with the Envoy binary the
+# Compose renderer pins (envoylite.EnvoyImage) and qualifies the per-stream
+# body buffer bounds. The forwarding qualification stays in ci.yml
+# (envoy-ingress); TestEnvoyImageIsPinnedEverywhere keeps both images equal.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "pkg/envoylite/**"
+      - ".github/workflows/envoy-config.yml"
+      - "go.mod"
+      - "go.sum"
+  pull_request:
+    paths:
+      - "pkg/envoylite/**"
+      - ".github/workflows/envoy-config.yml"
+      - "go.mod"
+      - "go.sum"
+  merge_group:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: envoy-config-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  envoy-validate:
+    name: Envoy validates every generated bootstrap
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      AIPLEX_TEST_ENVOY_IMAGE: envoyproxy/envoy:v1.40.2@sha256:8de97e654644827d62afdbf7e1d3dc9fee01a8690d410dd1c63a30dc6b6cecbb
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Pull the pinned Envoy image
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker pull "$AIPLEX_TEST_ENVOY_IMAGE"
+          docker run --rm "$AIPLEX_TEST_ENVOY_IMAGE" --version | tee "$RUNNER_TEMP/envoy-version.txt"
+      - name: Typed schema checks and image pin
+        run: go test -race ./pkg/envoylite -run '^(TestEveryVariant|TestTypedValidation|TestRenderBootstrapYAML|TestLimits|TestEnvoyImageIsPinnedEverywhere)' -count=1
+      - name: envoy --mode validate on every variant, and buffer bounds
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test -race -tags e2e ./pkg/envoylite -run '^(TestEnvoyValidatesEveryVariant|TestEnvoyBufferLimitsIntegration)$' -count=1 -timeout=10m -v | tee "$RUNNER_TEMP/envoy-validate.log"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: envoy-config-validation
+          path: |
+            ${{ runner.temp }}/envoy-version.txt
+            ${{ runner.temp }}/envoy-validate.log
+          retention-days: 7

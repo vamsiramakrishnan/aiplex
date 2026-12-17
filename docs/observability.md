@@ -313,6 +313,10 @@ trace ID is ever a metric attribute**, and exemplars are off.
 | `aiplex.hooks.decisions` | counter | `{decision}` | One per [request-hook](request-hooks.md) run, by `aiplex.hook.type` (`redact`, `size_limit`, `http`, `policy`), `aiplex.hook.phase` (`request`, `response`) and `aiplex.hook.decision` (`allow`, `deny`, `transform`, `error`, `skipped`). No policy, hook or rule identifier is a label. |
 | `aiplex.hooks.duration` | histogram | s | Duration of one hook run, with the same three attributes. |
 | `aiplex.tool_policy.decisions` | counter | `{decision}` | One per rule-set evaluation on a tool call (the connection's and the access point's are separate evaluations), by `aiplex.tool_policy.decision` (`allow`, `deny`, `error`). No rule, tool, principal or connection is a label. |
+| `aiplex.http.requests_in_flight` | up-down counter (Prometheus gauge `aiplex_http_requests_in_flight`) | `{request}` | Requests executing under the process-wide [concurrency limit](high-availability.md#load-shedding). Streams count while they run. Operator probes (`/healthz`, `/readyz`, `/metrics`) are not counted. No attributes. |
+| `aiplex.http.requests_queued` | up-down counter (`aiplex_http_requests_queued`) | `{request}` | Requests waiting for an in-flight slot. |
+| `aiplex.http.requests_shed` | counter (`aiplex_http_requests_shed_total`) | `{request}` | Requests refused with `503 SERVER_OVERLOADED`, by `reason` (`queue_full`, `queue_timeout`). |
+| `aiplex.http.queue_wait.duration` | histogram (`aiplex_http_queue_wait_duration_seconds`) | s | Wait for a slot, for requests that queued, by `outcome` (`admitted`, `timeout`, `canceled`). |
 
 `GET /metrics` serves one replica's view. Scrape every replica, or use OTLP
 metrics export (each replica pushes its own).
@@ -400,7 +404,11 @@ otel:
   protocol: http/protobuf
   propagateUpstream: true    # false strips traceparent from upstream requests
   collector: true            # run the chart's collector (Cloud Trace and Cloud Monitoring)
-  image: otel/opentelemetry-collector-contrib:0.164.0   # pinned
+  replicas: 1                # 2+ adds a disruption budget and spread (high-availability.md)
+  image:                     # pinned by digest; the tag is ignored when digest is set
+    repository: otel/opentelemetry-collector-contrib
+    tag: 0.164.0
+    digest: sha256:340c9ca6a36617084c6661bdc4f0fe92b7cda5a805d61673ec8db375fddc522b
 api:
   metricsTokenSecret:
     name: aiplex-metrics     # an existing Secret; the chart never holds the value

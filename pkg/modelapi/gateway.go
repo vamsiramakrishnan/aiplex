@@ -87,6 +87,10 @@ type Options struct {
 	AllowHTTPForTests bool
 	MaxBodyBytes      int64
 	MaxStreamDuration time.Duration
+	// WebSocketLiveness pings both sockets of a session relay and closes
+	// one whose peer stops answering (websocket_liveness.go). Zero fields
+	// use DefaultWebSocketLiveness.
+	WebSocketLiveness WebSocketLiveness
 	// Credential presents the upstream credential on provider surfaces
 	// (Surface.Provider != nil), which do not use TokenSource.
 	Credential Credential
@@ -395,6 +399,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	upstream.RawQuery = upstreamRawQuery
+	// #nosec G704 -- the host is the operator-configured surface origin; the caller supplies only the escaped path
 	request, e := http.NewRequestWithContext(r.Context(), r.Method, upstream.String(), bytes.NewReader(body))
 	if e != nil {
 		errorcode.Refuse(w, 400, "INVALID_REQUEST", "invalid upstream request")

@@ -12,13 +12,13 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 )
 
-func path2Limit(now time.Time) providerLimitEvidence {
+func sampleProviderLimit(now time.Time) providerLimitEvidence {
 	return providerLimitEvidence{ID: "attestation", TenantID: "tenant", BindingID: "generate", Provider: modelapi.ProviderBusinessAICode, Model: "experience", ModelVersion: "v1", BillingAccount: "private-account", Region: "global", InputCeiling: 100, CombinedOutputCeiling: 20, SourceRef: "private-source", IssuedAt: now.Add(-24 * time.Hour), ExpiresAt: now.Add(9 * 24 * time.Hour)}
 }
 
 func TestExpiredAttestationIsBindingLocalAtRestart(t *testing.T) {
 	now := time.Now().UTC()
-	good := path2Limit(now)
+	good := sampleProviderLimit(now)
 	expired := good
 	expired.BindingID = "stream"
 	expired.ExpiresAt = now
@@ -109,7 +109,7 @@ func TestUnchangedUnknownWarningIsThrottledWithoutHidingMovement(t *testing.T) {
 
 func TestProviderOverrunFallbackRequiresIndependentEvidence(t *testing.T) {
 	now := time.Now().UTC()
-	e := path2Limit(now)
+	e := sampleProviderLimit(now)
 	e.OverrunFallback = &providerOverrunFallback{InputCeiling: 125, CombinedOutputCeiling: 40, SourceRef: "full-limit"}
 	e.CombinedTokenBounds = true
 	a, err := newDeclaredProviderLimits([]providerLimitEvidence{e}, now)

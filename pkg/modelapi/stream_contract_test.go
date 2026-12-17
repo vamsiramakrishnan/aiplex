@@ -83,6 +83,54 @@ func TestStreamTerminalEvidence(t *testing.T) {
 	}
 }
 
+// A decoded map can hide duplicate keys or misleading nested fields. Validate
+// the raw event before settling and apply provider errors only at the root.
+func TestSSEDecodedPayloadContracts(t *testing.T) {
+	const final = "data: " + controlledResponse + "\n\n"
+	for _, tc := range []struct {
+		name, payload string
+		complete      bool
+	}{
+		{"nested error", `{"delta":{"error":true},"error":null}`, true},
+		{"escaped error key", `{"\u0065rror":{"code":502}}`, false},
+		{"escaped error type", `{"type":"err\u006fr"}`, false},
+		{"duplicate", `{"delta":"a","d\u0065lta":"b"}`, false},
+		{"conflicting envelope", `{"usage":{"input_tokens":3},"response":{"usage":{"input_tokens":4}}}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wire := final + "data: " + tc.payload + "\n\n"
+			for _, controlled := range []bool{true, false} {
+				g := &Gateway{}
+				terminal := 0
+				g.options.Observe = func(_ context.Context, _ Owner, usage UsageObservation) {
+					if usage.Terminal {
+						terminal++
+					}
+				}
+				w := httptest.NewRecorder()
+				r := httptest.NewRequest(http.MethodPost, "/", nil)
+				op := Operation{ID: "models.streamGenerateContent"}
+				want := wire
+				if controlled {
+					lease := &modelLease{}
+					g.copyControlledSSE(w, r, strings.NewReader(wire), Owner{}, op, &executionRun{ctx: r.Context(), lease: lease}, 200)
+					if lease.isSettled() != tc.complete || len(lease.results) != 1 {
+						t.Fatal("invalid terminal settlement")
+					}
+					if !tc.complete {
+						want = ""
+					}
+				} else {
+					g.copySSE(w, r, strings.NewReader(wire), Owner{}, op)
+				}
+				if w.Body.String() != want || (tc.complete && terminal != 1) || (!tc.complete && terminal != 0) {
+					t.Fatalf("controlled=%v: %d bytes, %d terminal observations", controlled, w.Body.Len(), terminal)
+				}
+			}
+		})
+	}
+}
+
 type interruptedStreamWriter struct {
 	*httptest.ResponseRecorder
 	short bool

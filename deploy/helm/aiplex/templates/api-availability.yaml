@@ -4,6 +4,22 @@
 {{- if or (not (kindIs "bool" $hpa.enabled)) (not (kindIs "bool" $availability.enabled)) }}
 {{- fail "api.autoscaling.enabled and api.availability.enabled must be booleans" }}
 {{- end }}
+{{- /* Any API with more than one replica must share state: resolve "auto" the way
+     the server does (internal/apiserver/server_storage.go) and refuse per-pod stores. */}}
+{{- if or $hpa.enabled (gt (int ($api.replicas | default 1)) 1) }}
+{{- $st := $api.storage | default dict }}
+{{- $source := ternary "api.env.AIPLEX_STORAGE_BACKEND" "api.storage.backend" (hasKey ($api.env | default dict) "AIPLEX_STORAGE_BACKEND") }}
+{{- $backend := lower (get ($api.env | default dict) "AIPLEX_STORAGE_BACKEND" | default ($st.backend | default "auto")) }}
+{{- if eq $backend "auto" }}
+{{- if (get ($st.databaseUrlSecret | default dict) "name" | default "" | trim) }}{{ $backend = "postgres" }}
+{{- else if ($st.sqlitePath | default "" | trim) }}{{ $backend = "sqlite" }}
+{{- else if (.Values.global.projectId | default "" | trim) }}{{ $backend = "firestore" }}
+{{- else }}{{ $backend = "memory" }}{{ end }}
+{{- end }}
+{{- if has $backend (list "memory" "sqlite") }}
+{{- fail (printf "more than one API replica needs shared state, but %s resolves to %s, so every pod would keep its own quota, reservations and replay state: use postgres or firestore, or set api.replicas to 1" $source $backend) }}
+{{- end }}
+{{- end }}
 {{- if or $hpa.enabled $availability.enabled $api.baicProcessVerifier }}
 {{- /* Each replica must share policy, reservations, settlements and replay state. */}}
 {{- $storage := $api.storage | default dict }}
@@ -36,6 +52,11 @@ metadata:
     {{- include "aiplex.labels" . | nindent 4 }}
 spec:
   maxUnavailable: 1
+  {{- with $availability.unhealthyPodEvictionPolicy }}
+  {{- if not (has . (list "IfHealthyBudget" "AlwaysAllow")) }}{{ fail "api.availability.unhealthyPodEvictionPolicy must be IfHealthyBudget or AlwaysAllow" }}{{ end }}
+  # AlwaysAllow lets node drains evict crash-looping pods instead of blocking on them.
+  unhealthyPodEvictionPolicy: {{ . }}
+  {{- end }}
   selector:
     matchLabels:
       app.kubernetes.io/name: aiplex-api
@@ -74,12 +95,27 @@ spec:
       target:
         type: Utilization
         averageUtilization: {{ $hpa.targetCPUUtilizationPercentage }}
+  {{- /* Model and tool calls are I/O bound: long streams hold connections while
+       CPU stays low. Add a concurrency metric (Pods or External) here. */}}
+  {{- with $hpa.extraMetrics }}
+  {{- if not (kindIs "slice" .) }}{{ fail "api.autoscaling.extraMetrics must be a list of autoscaling/v2 MetricSpec" }}{{ end }}
+  {{- toYaml . | nindent 2 }}
+  {{- end }}
+  {{- $behavior := $hpa.behavior | default dict }}
   behavior:
+    {{- with $behavior.scaleUp }}
+    scaleUp:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}
     scaleDown:
+      {{- if $behavior.scaleDown }}
+      {{- toYaml $behavior.scaleDown | nindent 6 }}
+      {{- else }}
       stabilizationWindowSeconds: 300
       policies:
       - type: Pods
         value: 1
         periodSeconds: 120
+      {{- end }}
 {{- end }}
 {{- end }}

@@ -15,24 +15,30 @@ SCALE = "TestQuotaPlexScale4kConcurrentPrincipalsSub5msP99"
 SQL = ("TestSQLiteResilience", "TestSQLiteResilienceCancelBehindWriter",
        "TestSQLiteResiliencePanicReturnsConnection", "TestSQLiteResilienceWriterReservation",
        "TestSQLiteQuotaReplay")
-STACK = (
-    "TestEnterpriseQualificationDelegatedOAuthIsolationAndRefresh",
-    "TestEnterpriseQualificationGroupIsolationAndRestart",
-    "TestEnterpriseQualificationBAICPoolSpilloverSelfServiceTopUpAndFinOps",
-    "TestEnterpriseQualificationExtProcAll6WiresAndDisconnectSafety",
-    "TestEnterpriseQualificationScaleAndBulkOverrides",
-    "TestResilienceProviderRecovery",
-    "TestRoutingQuotaDenialIsFinalByDefault",
-    "TestConnectWriteCodex",
-    "TestConnectTokenHelperUsesTheSelectedContext",
-    "TestDevTryJoinsOneLocalCallToItsLedgerRecord",
-    "TestSharedRequestBudgetAcrossModelToolAndAgent",
-    "TestManagedDelegationSharesDeveloperBudget",
-    "TestMCPConnectionsCallThroughGatewayAndPolicyDenial",
-    "TestPersistentRestartPreservesSeededResourceEdits",
-    "TestUsageLedgerPricesSummaryUnknownVersusZero",
-    "TestFleetRolloutEvidenceEndToEnd",
-)
+# Keep one inventory for the actual release runner and the traceability report.
+# These are the decisions each journey observes, not exhaustive test coverage.
+JOURNEYS = {
+    "TestVoiceLiveSessionThroughAccessPoint": ("voice.session", "budget.refusal"),
+    "TestEnterpriseQualificationDelegatedOAuthIsolationAndRefresh": ("identity.federation", "session.refresh"),
+    "TestEnterpriseQualificationGroupIsolationAndRestart": ("identity.membership", "quota.capacity"),
+    "TestEnterpriseQualificationBAICPoolSpilloverSelfServiceTopUpAndFinOps": (
+        "budget.grant", "budget.refusal", "usage.reconcile",
+    ),
+    "TestEnterpriseQualificationExtProcAll6WiresAndDisconnectSafety": ("edge.forward", "stream.disconnect"),
+    "TestEnterpriseQualificationScaleAndBulkOverrides": ("budget.batch", "quota.capacity"),
+    "TestResilienceProviderRecovery": ("routing.retry", "spend.settle", "budget.refusal", "usage.reconcile"),
+    "TestRoutingQuotaDenialIsFinalByDefault": ("routing.retry", "budget.refusal"),
+    "TestConnectWriteCodex": ("onboarding.files",),
+    "TestConnectTokenHelperUsesTheSelectedContext": ("onboarding.context", "onboarding.files"),
+    "TestDevTryJoinsOneLocalCallToItsLedgerRecord": ("onboarding.team", "usage.reconcile"),
+    "TestSharedRequestBudgetAcrossModelToolAndAgent": ("quota.capacity", "budget.refusal", "usage.reconcile"),
+    "TestManagedDelegationSharesDeveloperBudget": ("agent.delegation", "quota.capacity"),
+    "TestMCPConnectionsCallThroughGatewayAndPolicyDenial": ("tools.dispatch", "policy.decision"),
+    "TestPersistentRestartPreservesSeededResourceEdits": ("onboarding.team", "recovery.configuration"),
+    "TestUsageLedgerPricesSummaryUnknownVersusZero": ("usage.reconcile",),
+    "TestFleetRolloutEvidenceEndToEnd": ("fleet.rollout",),
+}
+STACK = tuple(JOURNEYS)
 
 
 def local_env():

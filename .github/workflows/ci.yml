@@ -39,7 +39,7 @@ jobs:
             exit 0
           }
           if changed="$(git diff --name-only "origin/$BASE_REF...HEAD")" && [ -n "$changed" ]; then
-            if printf '%s\n' "$changed" | grep -qE '^(pkg/mdm/|internal/cliconfig/|go\.(mod|sum)$|\.github/workflows/ci\.yml$)'; then
+            if grep -qE '^(pkg/mdm/|pkg/cliconfig/|go\.(mod|sum)$|\.github/workflows/ci\.yml$)' <<<"$changed"; then
               echo "workstation=true" >> "$GITHUB_OUTPUT"
             else
               echo "workstation=false" >> "$GITHUB_OUTPUT"
@@ -65,7 +65,7 @@ jobs:
           go-version-file: go.mod
           cache: true
       - name: Exercise native managed-file and configuration behavior
-        run: go test ./pkg/mdm ./internal/cliconfig -count=1
+        run: go test ./pkg/mdm ./pkg/cliconfig -count=1 -shuffle=on
 
   sql-contracts:
     name: SQL migrations and generated queries
@@ -101,7 +101,7 @@ jobs:
             gocacheprog-${{ runner.os }}-sql-contracts-${{ hashFiles('go.sum') }}-
             gocacheprog-${{ runner.os }}-test-${{ hashFiles('go.sum') }}-
             gocacheprog-${{ runner.os }}-race-
-      - name: Configure Go 1.25 GOCACHEPROG
+      - name: Configure GOCACHEPROG
         shell: bash
         run: |
           go build -o "$RUNNER_TEMP/gocacheprog" ./tools/gocacheprog
@@ -131,16 +131,16 @@ jobs:
       - name: Qualify PostgreSQL migrations, locks, projections and CAS
         env:
           AIPLEX_TEST_POSTGRES_DSN: postgres://aiplex_test:local-test-only@127.0.0.1:5432/aiplex_test?sslmode=disable
-        run: go test -race ./internal/registry/sqlstore -run '^TestPostgres' -count=1 -v
+        run: go test -race ./internal/registry/sqlstore -run '^(TestPostgres|TestPropertyStoresAreObservablyEquivalent)' -count=1 -shuffle=on -v
 
   envoy-ingress:
     name: Envoy ingress and inspection
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
-      # Match the Compose renderer. Resolve to a digest before running so this
-      # qualification records and uses one exact image throughout the job.
-      AIPLEX_TEST_ENVOY_IMAGE: envoyproxy/envoy:v1.34-latest
+      # envoylite.EnvoyImage, the image the Compose renderer pins; a test
+      # keeps this reference equal to it.
+      AIPLEX_TEST_ENVOY_IMAGE: envoyproxy/envoy:v1.40.2@sha256:8de97e654644827d62afdbf7e1d3dc9fee01a8690d410dd1c63a30dc6b6cecbb
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
@@ -156,7 +156,7 @@ jobs:
             gocacheprog-${{ runner.os }}-envoy-ingress-${{ hashFiles('go.sum') }}-
             gocacheprog-${{ runner.os }}-test-${{ hashFiles('go.sum') }}-
             gocacheprog-${{ runner.os }}-race-
-      - name: Configure Go 1.25 GOCACHEPROG
+      - name: Configure GOCACHEPROG
         shell: bash
         run: |
           go build -o "$RUNNER_TEMP/gocacheprog" ./tools/gocacheprog
@@ -212,6 +212,8 @@ jobs:
         run: |
           go test -tags=v1compat -count=1 ./tools/v1compat
           bash tools/qualification/version-skew.sh
+      - name: Verify microphone capture and playback
+        run: node --test tools/voice/audio.test.mjs
       - name: Verify TypeScript contract and SDK
         run: |
           npm --prefix sdk/typescript ci
@@ -232,9 +234,13 @@ jobs:
   test:
     name: Test & Build
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # The pull request merge commit and its first parent (the base), for
+          # the patch coverage gate.
+          fetch-depth: 2
 
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
@@ -250,7 +256,7 @@ jobs:
             gocacheprog-${{ runner.os }}-test-${{ hashFiles('go.sum') }}-
             gocacheprog-${{ runner.os }}-race-
 
-      - name: Configure Go 1.25 GOCACHEPROG
+      - name: Configure GOCACHEPROG
         shell: bash
         run: |
           go build -o "$RUNNER_TEMP/gocacheprog" ./tools/gocacheprog
@@ -272,9 +278,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          pkgs="$(go list ./... | grep -Ev '/(internal/registry/sqlstore|internal/api)$')"
-          test -n "$pkgs"
-          go test -race -count=1 $pkgs
+          pkg_list="$(go list ./... | grep -Ev '/(internal/registry/sqlstore|internal/api)$')"
+          test -n "$pkg_list"
+          mapfile -t pkgs <<<"$pkg_list"
+          go test -race -count=1 -shuffle=on -covermode=atomic -coverprofile="$RUNNER_TEMP/cover.out" "${pkgs[@]}"
+
+      - name: Patch coverage of changed Go lines (pull requests)
+        if: github.event_name == 'pull_request'
+        run: python3 -B tools/patch-coverage.py --profile "$RUNNER_TEMP/cover.out" --base HEAD^1 --measured-elsewhere internal/registry/sqlstore --measured-elsewhere internal/api
 
       - name: Fleet file readable by one user (as root, two local accounts)
         shell: bash
@@ -307,14 +318,14 @@ jobs:
             gocacheprog-${{ runner.os }}-test-${{ hashFiles('go.sum') }}-
             gocacheprog-${{ runner.os }}-race-
 
-      - name: Configure Go 1.25 GOCACHEPROG
+      - name: Configure GOCACHEPROG
         shell: bash
         run: |
           go build -o "$RUNNER_TEMP/gocacheprog" ./tools/gocacheprog
           echo "GOCACHEPROG=$RUNNER_TEMP/gocacheprog -dir $RUNNER_TEMP/gocacheprog-store" >> "$GITHUB_ENV"
 
       - name: Go test (-race, sqlstore & api)
-        run: go test -race -count=1 -v ./internal/registry/sqlstore ./internal/api
+        run: go test -race -count=1 -shuffle=on -v ./internal/registry/sqlstore ./internal/api
 
   e2e-race:
     name: End-to-end (race)
@@ -338,7 +349,7 @@ jobs:
             gocacheprog-${{ runner.os }}-test-${{ hashFiles('go.sum') }}-
             gocacheprog-${{ runner.os }}-race-
 
-      - name: Configure Go 1.25 GOCACHEPROG
+      - name: Configure GOCACHEPROG
         shell: bash
         run: |
           go build -o "$RUNNER_TEMP/gocacheprog" ./tools/gocacheprog
@@ -555,7 +566,7 @@ jobs:
             gocacheprog-${{ runner.os }}-firestore-${{ hashFiles('go.sum') }}-
             gocacheprog-${{ runner.os }}-test-${{ hashFiles('go.sum') }}-
             gocacheprog-${{ runner.os }}-race-
-      - name: Configure Go 1.25 GOCACHEPROG
+      - name: Configure GOCACHEPROG
         shell: bash
         run: |
           go build -o "$RUNNER_TEMP/gocacheprog" ./tools/gocacheprog
@@ -650,6 +661,9 @@ jobs:
           export PATH="$RUNNER_TEMP/chart/bin:$PATH"
           echo "$RUNNER_TEMP/chart/bin" >> "$GITHUB_PATH"
           python3 tools/check-api-scaling.py
+          # helm lint skips rendering without chart dependencies; this renders
+          # every overlay and the HA path offline.
+          python3 tools/check-chart-overlays.py
           python3 tools/check-mesh.py
           python3 tools/check-anvil.py
           python3 tools/check-portable.py
@@ -731,6 +745,8 @@ jobs:
           command -v opa >/dev/null
           opa version
           opa test policies/ -v
+      - name: Rego operator mutation (every mutant killed or allowlisted as equivalent)
+        run: python3 -B tools/mutate-rego.py --opa "$RUNNER_TEMP/opa-bin/opa"
 
   stateright:
     name: Formal verification (Stateright)
@@ -783,8 +799,17 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      - name: Check every fuzz target is scheduled nightly
+        run: python3 -B tools/check-fuzz-matrix.py
       - name: Analyze tenant, accounting and sandbox contracts
         run: python3 -B tools/analyze.py --extended --github --report-dir "$RUNNER_TEMP/review"
+      # SARIF for viewers and later code scanning; the repo pins no
+      # upload-sarif action, so it travels in the analysis artifact.
+      - name: plexlint SARIF
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/review"
+          bash tools/plexlint/check.sh -sarif "$RUNNER_TEMP/review/plexlint.sarif" || test -s "$RUNNER_TEMP/review/plexlint.sarif"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
@@ -807,3 +832,46 @@ jobs:
         with:
           version: v2.15.0
           args: --enable=gocyclo,funlen,errcheck --new-from-rev=origin/${{ github.base_ref }}
+
+  # Branch protection requires only this check. It needs every other job in
+  # this file (the Security workflow checks that the list stays complete) and
+  # fails if any of them failed or was cancelled. Skipped is fine: jobs are
+  # skipped on purpose by "Detect changed surfaces" and by event filters.
+  required:
+    name: Required checks passed
+    if: always()
+    needs:
+      - changes
+      - workstation-enrollment
+      - sql-contracts
+      - envoy-ingress
+      - sdk-contracts
+      - test
+      - test-heavy
+      - e2e-race
+      - demo-and-examples
+      - console
+      - docs-site
+      - release-config
+      - firestore
+      - helm
+      - istio
+      - authz
+      - opa
+      - stateright
+      - contracts
+      - lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fail if any required job failed or was cancelled
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Job results: $RESULTS"
+          for result in $RESULTS; do
+            case "$result" in
+              success|skipped) ;;
+              *) echo "::error::A required job finished with result '$result'"; exit 1 ;;
+            esac
+          done

@@ -182,7 +182,7 @@ describe('usage page with reported records', () => {
     await within(requests).findAllByText('claude-sonnet-4-5')
     expect(within(requests).getByText('reported · claude-code')).toBeInTheDocument()
     expect(within(requests).queryByText('managed')).toBeNull()  // managed is the default and carries no badge
-    fireEvent.click(within(requests).getByRole('button', { name: 'Open details for record ul_reported' }))
+    fireEvent.click(within(requests).getByRole('button', { name: /^Open details for record ul_reported from / }))
     const drawer = await screen.findByRole('dialog', { name: 'Usage record detail' })
     const link = await within(drawer).findByRole('link', { name: 'Open in trace viewer' })
     expect(link).toHaveAttribute('href', `https://traces.example/t/${TRACE}`)
@@ -198,7 +198,7 @@ describe('usage page with reported records', () => {
     delete routes['GET /api/v1/usage/records/ul_reported']
     show()
     const requests = await screen.findByRole('region', { name: 'Requests' })
-    fireEvent.click(await within(requests).findByRole('button', { name: 'Open details for record ul_reported' }))
+    fireEvent.click(await within(requests).findByRole('button', { name: /^Open details for record ul_reported from / }))
     const drawer = await screen.findByRole('dialog', { name: 'Usage record detail' })
     expect(within(drawer).queryByRole('link', { name: 'Open in trace viewer' })).toBeNull()
     expect(within(drawer).getByText(TRACE)).toBeInTheDocument()

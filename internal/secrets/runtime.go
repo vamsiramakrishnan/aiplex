@@ -35,7 +35,7 @@ func (m *Manager) DestroyVersion(ctx context.Context, name string) error {
 	}
 	if status.Code(e) == codes.FailedPrecondition {
 		current, readErr := m.client.GetSecretVersion(ctx, &secretmanagerpb.GetSecretVersionRequest{Name: name})
-		if readErr == nil && current.State == secretmanagerpb.SecretVersion_DESTROYED {
+		if readErr == nil && m.matchesVersion(name, current) && retired(current) {
 			return nil
 		}
 	}
@@ -71,13 +71,19 @@ func (m *Manager) returnedVersion(secretID, name string) (string, error) {
 	if !ok || secret != secretID || m.projectID == "" {
 		return "", fmt.Errorf("invalid secret version response")
 	}
-	if project != m.projectID {
-		number, err := strconv.ParseUint(project, 10, 64)
-		if err != nil || number == 0 || strconv.FormatUint(number, 10) != project || strings.Trim(m.projectID, "0123456789") == "" {
-			return "", fmt.Errorf("unexpected secret version project")
-		}
+	if !m.matchesProject(project) {
+		return "", fmt.Errorf("unexpected secret version project")
 	}
 	return fmt.Sprintf("projects/%s/secrets/%s/versions/%d", m.projectID, secretID, version), nil
+}
+
+// Only normalize a project number returned by a project-scoped SDK operation.
+func (m *Manager) matchesProject(project string) bool {
+	if project == m.projectID {
+		return project != ""
+	}
+	number, err := strconv.ParseUint(project, 10, 64)
+	return err == nil && number > 0 && strconv.FormatUint(number, 10) == project && strings.Trim(m.projectID, "0123456789") != ""
 }
 
 // PreviousVersion identifies the version displaced by a successful append.

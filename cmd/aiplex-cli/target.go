@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/vamsiramakrishnan/aiplex/internal/cliconfig"
+	"github.com/vamsiramakrishnan/aiplex/pkg/cliconfig"
 )
 
 // target is where a command talks to and as whom. Every command resolves it

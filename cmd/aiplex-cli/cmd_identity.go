@@ -49,6 +49,7 @@ Examples:
 		identityAuthorizeCmd(),
 		identityStatusCmd(),
 		identityRevokeCmd(),
+		identityReconcileSessionsCmd(),
 	)
 	return cmd
 }

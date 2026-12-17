@@ -1,12 +1,16 @@
 package egresscallout
 
-import "bytes"
+import (
+	"bytes"
+
+	"github.com/vamsiramakrishnan/aiplex/pkg/sse"
+)
 
 const (
 	// DefaultMaxSSELineBytes bounds a single SSE line before discarding the event.
-	DefaultMaxSSELineBytes = 256 << 10
+	DefaultMaxSSELineBytes = sse.DefaultMaxLineBytes
 	// DefaultMaxSSEEventBytes bounds a single SSE event data payload before discarding the event.
-	DefaultMaxSSEEventBytes = 512 << 10
+	DefaultMaxSSEEventBytes = sse.DefaultMaxEventBytes
 )
 
 // SSEAccumulatorOption configures an SSEUsageAccumulator.
@@ -33,20 +37,15 @@ func WithMaxSSEEventBytes(limit int) SSEAccumulatorOption {
 }
 
 // SSEUsageAccumulator incrementally parses SSE streams for usage metadata in
-// bounded O(1) memory across arbitrary chunk boundaries.
+// bounded O(1) memory across arbitrary chunk boundaries. Framing is the
+// shared WHATWG decoder (pkg/sse); this type keeps only the usage reduction.
 type SSEUsageAccumulator struct {
 	wireFormat        string
 	maxLineBytes      int
 	maxEventBytes     int
-	lineBuf           []byte
-	eventBuf          []byte
-	hasData           bool
-	skipLine          bool
-	skipEvent         bool
+	decoder           *sse.Decoder
 	sawOversizedEvent bool
 	invalidBAICFrame  bool
-	sawFirstLine      bool
-	prevCR            bool
 	finished          bool
 	merged            *ObservedUsage
 }
@@ -64,6 +63,16 @@ func NewSSEUsageAccumulator(wireFormat string, opts ...SSEAccumulatorOption) *SS
 			opt(acc)
 		}
 	}
+	// An oversized line or event is discarded and poisons the usage; the
+	// stream itself keeps flowing. A final event without its blank line still
+	// counts once the proxy has seen the end of the stream.
+	acc.decoder = sse.NewDecoder(sse.Options{
+		MaxLineBytes:       acc.maxLineBytes,
+		MaxEventBytes:      acc.maxEventBytes,
+		SkipOversized:      true,
+		Oversize:           acc.markOversized,
+		DispatchIncomplete: true,
+	}, acc.event)
 	return acc
 }
 
@@ -79,35 +88,8 @@ func (a *SSEUsageAccumulator) Feed(chunk []byte) {
 	if a == nil || a.finished || len(chunk) == 0 {
 		return
 	}
-	i := 0
-	if a.prevCR {
-		a.prevCR = false
-		if chunk[0] == '\n' {
-			i = 1
-		}
-	}
-	for i < len(chunk) {
-		rel := bytes.IndexAny(chunk[i:], "\r\n")
-		if rel < 0 {
-			a.appendLineBytes(chunk[i:])
-			return
-		}
-		if rel > 0 {
-			a.appendLineBytes(chunk[i : i+rel])
-		}
-		sep := chunk[i+rel]
-		a.endLine()
-		i += rel + 1
-		if sep == '\r' {
-			if i < len(chunk) {
-				if chunk[i] == '\n' {
-					i++
-				}
-			} else {
-				a.prevCR = true
-			}
-		}
-	}
+	// Oversized input is skipped, never an error, and event never fails.
+	_ = a.decoder.Feed(chunk)
 }
 
 // Finish concludes SSE accumulation. When endOfStream is false, buffered
@@ -122,14 +104,7 @@ func (a *SSEUsageAccumulator) Finish(endOfStream bool) (*ObservedUsage, bool) {
 	}
 	if !a.finished {
 		a.finished = true
-		if len(a.lineBuf) > 0 || a.skipLine {
-			a.endLine()
-		}
-		if a.hasData || a.skipEvent {
-			a.flushEvent()
-		}
-		a.lineBuf = nil
-		a.eventBuf = nil
+		_ = a.decoder.Close()
 	}
 	if a.merged.validateWire(a.wireFormat) != nil {
 		return &ObservedUsage{UsageUnknown: true}, false
@@ -142,88 +117,22 @@ func (a *SSEUsageAccumulator) Finish(endOfStream bool) (*ObservedUsage, bool) {
 	return out, true
 }
 
-func (a *SSEUsageAccumulator) appendLineBytes(b []byte) {
-	if a.skipLine || len(b) == 0 {
-		return
-	}
-	if len(a.lineBuf)+len(b) > a.maxLineBytes {
-		a.skipLine = true
-		a.lineBuf = a.lineBuf[:0]
-		a.markOversized()
-		return
-	}
-	a.lineBuf = append(a.lineBuf, b...)
-}
-
-func (a *SSEUsageAccumulator) endLine() {
-	wasSkipped := a.skipLine
-	a.skipLine = false
-	line := a.lineBuf
-	a.lineBuf = a.lineBuf[:0]
-	if wasSkipped {
-		return
-	}
-	if !a.sawFirstLine {
-		a.sawFirstLine = true
-		line = bytes.TrimPrefix(line, []byte{0xef, 0xbb, 0xbf})
-	}
-	if len(line) == 0 {
-		a.flushEvent()
-		return
-	}
-	if a.skipEvent || !bytes.HasPrefix(line, []byte("data:")) {
-		return
-	}
-	a.appendEventData(line[len("data:"):])
-}
-
-func (a *SSEUsageAccumulator) appendEventData(val []byte) {
-	if len(val) > 0 && val[0] == ' ' {
-		val = val[1:]
-	}
-	needed := len(val)
-	if a.hasData {
-		needed++
-	}
-	if len(a.eventBuf)+needed > a.maxEventBytes {
-		a.markOversized()
-		return
-	}
-	if a.hasData {
-		a.eventBuf = append(a.eventBuf, '\n')
-	}
-	a.eventBuf = append(a.eventBuf, val...)
-	a.hasData = true
-}
-
 func (a *SSEUsageAccumulator) markOversized() {
 	a.merged = nil
 	a.sawOversizedEvent = true
 	a.invalidBAICFrame = isBAICWire(a.wireFormat)
-	a.skipEvent = true
-	a.hasData = false
-	a.eventBuf = a.eventBuf[:0]
 }
 
-func (a *SSEUsageAccumulator) flushEvent() {
-	skip := a.skipEvent
-	hasData := a.hasData
-	a.skipEvent = false
-	a.hasData = false
-	if skip || !hasData {
-		a.eventBuf = a.eventBuf[:0]
-		return
-	}
-	payload := bytes.TrimSpace(a.eventBuf)
-	a.eventBuf = a.eventBuf[:0]
+func (a *SSEUsageAccumulator) event(ev sse.Event) error {
+	payload := bytes.TrimSpace(ev.Data)
 	if len(payload) == 0 || bytes.Equal(payload, []byte("[DONE]")) {
-		return
+		return nil
 	}
 	u, valid := parseUsageFrame(a.wireFormat, payload)
 	if !valid {
 		a.invalidBAICFrame = isBAICWire(a.wireFormat)
 		a.merged = nil
-		return
+		return nil
 	}
 	// BAIC reports cumulative snapshots. Only a prompt-only prefix can
 	// supply a missing input count. Never carry a discount or total forward.
@@ -241,6 +150,7 @@ func (a *SSEUsageAccumulator) flushEvent() {
 		}
 	}
 	a.merged = mergeLatestSSEUsage(a.merged, u)
+	return nil
 }
 
 func (a *SSEUsageAccumulator) incompleteUsage() *ObservedUsage {

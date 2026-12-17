@@ -111,7 +111,7 @@ func TestVersionSkewPersistentUpgrade(t *testing.T) {
 				}
 			}
 
-			check("v1.5.0", 200)
+			check("previous release", 200)
 			if order == "API-first" {
 				switchAPI(cliBin)
 				check("current API and previous CLI", 200)
@@ -124,14 +124,14 @@ func TestVersionSkewPersistentUpgrade(t *testing.T) {
 			check("both current", 200)
 			e.cliPath = previous
 			switchAPI(previous)
-			check("rollback to v1.5.0", 429)
+			check("rollback to previous release", 429)
 			e.cliPath = cliBin
 			switchAPI(cliBin)
 			check("upgrade again", 429)
 			assertNoTokenAnywhere(t, e)
 			e.mustCLI("connect", "--undo", "--client", "codex", "--yes")
 			if _, err := os.Stat(config); !os.IsNotExist(err) {
-				t.Fatal("current CLI could not undo v1.5.0 setup")
+				t.Fatal("current CLI could not undo setup from previous release")
 			}
 		})
 	}

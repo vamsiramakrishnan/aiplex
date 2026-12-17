@@ -39,6 +39,7 @@ func (u *spooledUpload) Close() {
 	}
 	name := u.file.Name()
 	_ = u.file.Close()
+	// #nosec G703 -- removes the temporary file this process created
 	_ = os.Remove(name)
 	u.file = nil
 }

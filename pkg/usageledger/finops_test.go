@@ -405,6 +405,10 @@ func TestBigQuerySinkNonBlockingDropWhenQueueFull(t *testing.T) {
 		BatchSize:        1,
 		FlushInterval:    5 * time.Millisecond,
 		RequestTimeout:   2 * time.Second,
+		// Without a token source the sink looks up Application Default
+		// Credentials, which probes the GCE metadata server over the network
+		// and leaves its keep-alive connection behind.
+		TokenSource: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "tok"}),
 	})
 	if err != nil {
 		t.Fatalf("NewBigQuerySink: %v", err)
@@ -456,6 +460,10 @@ func TestBigQuerySinkMalformedOrTruncated2xxFailsClosed(t *testing.T) {
 		BatchSize:        10,
 		FlushInterval:    5 * time.Millisecond,
 		RequestTimeout:   2 * time.Second,
+		// Without a token source the sink looks up Application Default
+		// Credentials, which probes the GCE metadata server over the network
+		// and leaves its keep-alive connection behind.
+		TokenSource: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "tok"}),
 	})
 	if err != nil {
 		t.Fatalf("NewBigQuerySink: %v", err)

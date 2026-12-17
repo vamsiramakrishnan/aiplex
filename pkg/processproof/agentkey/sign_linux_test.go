@@ -61,7 +61,7 @@ func TestAgentSignsOnceWithEnrolledKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pub.X = new(big.Int) // Pinning must not retain the caller's key.
+	pub = ecdsa.PublicKey{} // Pinning must not retain the caller's key.
 	input := []byte("eyJhbGciOiJFUzI1NiJ9.e30")
 	der, err := viaAgent(t, ring, key, input)
 	h := sha256.Sum256(input)

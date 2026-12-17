@@ -263,6 +263,13 @@ type sessionVersionStore interface {
 	DestroyVersion(context.Context, string) error
 }
 
+type sessionPredecessorRepairer interface {
+	EnsurePredecessorRetired(ctx context.Context, secretID, committed string) error
+}
+
+var _ sessionPredecessorRepairer = (*secrets.Manager)(nil)
+var _ identityplex.VersionedSessionSecretStore = (*SecretManagerSessionStore)(nil)
+
 // SecretManagerSessionStore adapts SecretVersionStore (typically *secrets.Manager)
 // to identityplex.SessionSecretStore using tenant-scoped secret IDs prefixed
 // with SecretIDPrefix and explicit tenant+key binding verification.
@@ -304,7 +311,7 @@ func isNilSecretVersionStore(m SecretVersionStore) bool {
 func delegatedOAuthSecretID(tenant, key string) string {
 	b, _ := json.Marshal([2]string{tenant, key})
 	sum := sha256.Sum256(b)
-	return SecretIDPrefix + "oauth-session-" + hex.EncodeToString(sum[:])
+	return secrets.SessionPrefix + hex.EncodeToString(sum[:])
 }
 
 func decodeDelegatedSessionEnvelope(raw []byte, tenant, key string) (delegatedOAuthSessionEnvelope, error) {
@@ -329,33 +336,55 @@ func decodeDelegatedSessionEnvelope(raw []byte, tenant, key string) (delegatedOA
 // Get loads sealed session bytes for (tenant, key), failing closed on backend
 // errors and returning identityplex.ErrSessionNotFound on absence or deletion.
 func (s SecretManagerSessionStore) Get(ctx context.Context, tenant, key string) ([]byte, error) {
+	sealed, _, err := s.GetSessionVersion(ctx, tenant, key, false)
+	return sealed, err
+}
+
+// GetForRefresh repairs only the predecessor of the version just read.
+// Ordinary token use and post-exchange persistence never wait on this check.
+func (s SecretManagerSessionStore) GetForRefresh(ctx context.Context, tenant, key string) ([]byte, error) {
+	sealed, _, err := s.GetSessionVersion(ctx, tenant, key, true)
+	return sealed, err
+}
+
+// GetSessionVersion binds short-lived access tokens to the same immutable
+// generation as the authoritative grant, even after identical re-consent.
+func (s SecretManagerSessionStore) GetSessionVersion(ctx context.Context, tenant, key string, forRefresh bool) ([]byte, string, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if isNilSecretVersionStore(s.Manager) {
-		return nil, fmt.Errorf("delegated OAuth session storage is not configured")
+		return nil, "", fmt.Errorf("delegated OAuth session storage is not configured")
 	}
 	if !validDelegatedPrincipalPart(tenant) || !validDelegatedPrincipalPart(key) {
-		return nil, fmt.Errorf("tenant and session key are required")
+		return nil, "", fmt.Errorf("tenant and session key are required")
 	}
-	raw, _, err := s.Manager.GetLatestVersion(ctx, delegatedOAuthSecretID(tenant, key))
+	secretID := delegatedOAuthSecretID(tenant, key)
+	raw, version, err := s.Manager.GetLatestVersion(ctx, secretID)
 	if err != nil {
 		if status.Code(err) == codes.NotFound || errors.Is(err, identityplex.ErrSessionNotFound) {
-			return nil, identityplex.ErrSessionNotFound
+			return nil, "", identityplex.ErrSessionNotFound
 		}
-		return nil, fmt.Errorf("delegated OAuth session storage unavailable")
+		return nil, "", fmt.Errorf("delegated OAuth session storage unavailable")
 	}
 	env, err := decodeDelegatedSessionEnvelope(raw, tenant, key)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if env.Deleted || len(env.Sealed) == 0 {
-		return nil, identityplex.ErrSessionNotFound
+		return nil, "", identityplex.ErrSessionNotFound
 	}
-	return append([]byte(nil), env.Sealed...), nil
+	if repair, ok := s.Manager.(sessionPredecessorRepairer); forRefresh && ok {
+		if err := repair.EnsurePredecessorRetired(ctx, secretID, version); err != nil {
+			log.Error().Str("event", "oauth_session_cleanup_failed").Str("phase", "before_refresh").
+				Msg("delegated OAuth refresh paused until previous version cleanup succeeds")
+			return nil, "", identityplex.ErrSessionRefreshUnavailable
+		}
+	}
+	return env.Sealed, version, nil
 }
 
 // Put stores sealed session bytes for (tenant, key) as a tenant-bound version.
@@ -415,6 +444,23 @@ func (s SecretManagerSessionStore) retirePrevious(ctx context.Context, secretID,
 	return nil
 }
 
+// A previous sign-out may already have scheduled delayed destruction.
+// Reconcile it from metadata before issuing another destroy request.
+func (s SecretManagerSessionStore) retryTombstoneCleanup(ctx context.Context, secretID, committed string) error {
+	repair, ok := s.Manager.(sessionPredecessorRepairer)
+	if !ok {
+		return s.retirePrevious(ctx, secretID, committed)
+	}
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := repair.EnsurePredecessorRetired(cleanup, secretID, committed); err != nil {
+		log.Error().Str("event", "oauth_session_cleanup_failed").Str("phase", "retry_sign_out").
+			Msg("delegated OAuth session revoked but previous version cleanup failed")
+		return fmt.Errorf("delegated OAuth session revoked but previous version cleanup failed")
+	}
+	return nil
+}
+
 // Delete writes a tombstone version for (tenant, key) so latest never resolves
 // to prior credentials. Repeated deletion retries cleanup without a new write.
 func (s SecretManagerSessionStore) Delete(ctx context.Context, tenant, key string) error {
@@ -443,7 +489,7 @@ func (s SecretManagerSessionStore) Delete(ctx context.Context, tenant, key strin
 		return decodeErr
 	}
 	if env.Deleted {
-		return s.retirePrevious(ctx, secretID, versionName)
+		return s.retryTombstoneCleanup(ctx, secretID, versionName)
 	}
 	tombstone, err := json.Marshal(delegatedOAuthSessionEnvelope{
 		Version:  "v1",

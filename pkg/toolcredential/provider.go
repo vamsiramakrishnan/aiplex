@@ -13,6 +13,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/hashicorp/golang-lru/v2/simplelru"
+	"golang.org/x/sync/singleflight"
 )
 
 // SecretResolver resolves an opaque reference in the tenant's namespace at
@@ -84,12 +87,6 @@ type entry struct {
 	refreshAt  time.Time
 }
 
-type flight struct {
-	done       chan struct{}
-	credential Credential
-	err        error
-}
-
 type Provider struct {
 	client   *http.Client
 	policy   URLPolicy
@@ -100,9 +97,12 @@ type Provider struct {
 	max      int
 	timeout  time.Duration
 
-	mu      sync.Mutex
-	cache   map[string]entry
-	flights map[string]*flight
+	// mu guards cache. Each entry carries its own refresh time; beyond max
+	// entries, expired ones go first, then the least recently used.
+	mu    sync.Mutex
+	cache *simplelru.LRU[string, entry]
+	// flights coalesces concurrent acquisitions of one credential.
+	flights singleflight.Group
 }
 
 type unconfiguredIDTokens struct{}
@@ -152,7 +152,11 @@ func NewProvider(c Config) (*Provider, error) {
 	if !present(secrets) {
 		secrets = nil
 	}
-	return &Provider{client: &client, policy: c.Policy, secrets: secrets, idTokens: c.IDTokens, clock: c.Clock, skew: c.RefreshSkew, max: c.MaxEntries, timeout: c.RequestTimeout, cache: map[string]entry{}, flights: map[string]*flight{}}, nil
+	cache, err := simplelru.NewLRU[string, entry](c.MaxEntries, nil)
+	if err != nil {
+		return nil, fmt.Errorf("invalid tool credential provider bounds")
+	}
+	return &Provider{client: &client, policy: c.Policy, secrets: secrets, idTokens: c.IDTokens, clock: c.Clock, skew: c.RefreshSkew, max: c.MaxEntries, timeout: c.RequestTimeout, cache: cache}, nil
 }
 
 // CheckSecret reports whether ref exists when the resolver can prove it.
@@ -280,8 +284,8 @@ func (p *Provider) Invalidate(auth Auth, t Target, rejected Credential) {
 	key := cacheKey(auth, t)
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if current, ok := p.cache[key]; ok && current.credential.value == rejected.value {
-		delete(p.cache, key)
+	if current, ok := p.cache.Peek(key); ok && current.credential.value == rejected.value {
+		p.cache.Remove(key)
 	}
 }
 
@@ -316,70 +320,72 @@ func (p *Provider) secret(ctx context.Context, tenant, ref string) (string, erro
 func (p *Provider) cached(ctx context.Context, auth Auth, t Target, origin string) (Credential, error) {
 	key := cacheKey(auth, t)
 	p.mu.Lock()
-	if current, ok := p.cache[key]; ok {
+	if current, ok := p.cache.Get(key); ok {
 		if p.clock().Before(current.refreshAt) {
 			p.mu.Unlock()
 			return current.credential, nil
 		}
-		delete(p.cache, key)
+		p.cache.Remove(key)
 	}
-	if running, ok := p.flights[key]; ok {
-		p.mu.Unlock()
-		select {
-		case <-running.done:
-			return running.credential, running.err
-		case <-ctx.Done():
-			return Credential{}, fail("credential_acquisition_cancelled")
-		}
-	}
-	current := &flight{done: make(chan struct{})}
-	p.flights[key] = current
 	p.mu.Unlock()
+	ch := p.flights.DoChan(key, func() (any, error) {
+		return p.acquire(ctx, key, auth, t, origin)
+	})
+	select {
+	case res := <-ch:
+		credential, _ := res.Val.(Credential)
+		return credential, res.Err
+	case <-ctx.Done():
+		return Credential{}, fail("credential_acquisition_cancelled")
+	}
+}
 
+// acquire fetches one credential for every caller waiting on key and caches
+// it until its refresh time.
+// A panic in a resolver is reported to every waiting caller as unavailable
+// instead of crashing the process from the shared acquisition goroutine.
+func (p *Provider) acquire(ctx context.Context, key string, auth Auth, t Target, origin string) (credential Credential, err error) {
+	defer func() {
+		if recover() != nil {
+			credential, err = Credential{}, fail("provider_unavailable")
+		}
+	}()
 	// The shared acquisition is detached from one caller's cancellation so
 	// that waiting dispatches are not failed by it; it is still bounded.
 	fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), p.timeout)
 	credential, lifetime, err := p.fetch(fetchCtx, auth, t, origin)
 	cancel()
-
-	p.mu.Lock()
-	delete(p.flights, key)
-	if err == nil {
-		issued := p.clock()
-		skew := p.skew
-		if lifetime/2 < skew {
-			skew = lifetime / 2
-		}
-		refreshAt := issued.Add(lifetime - skew)
-		if auth.Type == TokenExchange && !t.SubjectExpiresAt.IsZero() && t.SubjectExpiresAt.Before(refreshAt) {
-			refreshAt = t.SubjectExpiresAt
-		}
-		if lifetime > 0 && refreshAt.After(issued) {
-			p.evictLocked()
-			p.cache[key] = entry{credential: credential, refreshAt: refreshAt}
-		}
+	if err != nil {
+		return credential, err
 	}
-	current.credential, current.err = credential, err
-	close(current.done)
-	p.mu.Unlock()
-	return credential, err
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	issued := p.clock()
+	skew := p.skew
+	if lifetime/2 < skew {
+		skew = lifetime / 2
+	}
+	refreshAt := issued.Add(lifetime - skew)
+	if auth.Type == TokenExchange && !t.SubjectExpiresAt.IsZero() && t.SubjectExpiresAt.Before(refreshAt) {
+		refreshAt = t.SubjectExpiresAt
+	}
+	if lifetime > 0 && refreshAt.After(issued) {
+		p.evictExpiredLocked(issued)
+		p.cache.Add(key, entry{credential: credential, refreshAt: refreshAt})
+	}
+	return credential, nil
 }
 
-func (p *Provider) evictLocked() {
-	if len(p.cache) < p.max {
+// evictExpiredLocked drops expired entries when the cache is full, so Add
+// evicts a live entry (the least recently used) only when none has expired.
+func (p *Provider) evictExpiredLocked(now time.Time) {
+	if p.cache.Len() < p.max {
 		return
 	}
-	now := p.clock()
-	for key, value := range p.cache {
-		if !now.Before(value.refreshAt) {
-			delete(p.cache, key)
+	for _, key := range p.cache.Keys() {
+		if value, ok := p.cache.Peek(key); ok && !now.Before(value.refreshAt) {
+			p.cache.Remove(key)
 		}
-	}
-	for key := range p.cache {
-		if len(p.cache) < p.max {
-			return
-		}
-		delete(p.cache, key)
 	}
 }
 

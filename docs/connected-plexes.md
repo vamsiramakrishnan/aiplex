@@ -69,7 +69,8 @@ Azure DefaultAzureCredential (`azure-default`), Azure Entra WIF assertion
 exchange (`azure-wif`), and explicit host bearer environment references
 (`bearer-env`). Per-caller STS adapters (`subject_token_source: "inbound_jwt"`)
 receive the caller's verified bearer token only after inbound verification, key
-their bounded in-memory caches (`<= 1024` entries) by tenant, identity profile,
+their bounded in-memory caches (`<= 1024` entries; when full, expired tokens
+are dropped first, then the least recently used) by tenant, identity profile,
 canonical principal ID and `sha256(subject_token)`, and clamp cached lifetime
 to `min(upstream_exp, caller_exp)`. Inbound opaque or federated STS tokens can
 also be verified via RFC 7662 introspection (`introspect_url` +

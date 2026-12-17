@@ -71,7 +71,7 @@ Configuration refers to a token and never contains one. The model-side credentia
 - Claude Code settings files cannot reference an environment variable, and its model credential comes from `ANTHROPIC_AUTH_TOKEN` or `apiKeyHelper`. Without `--token-helper`, the command prints the remaining step (`export ANTHROPIC_AUTH_TOKEN="$AIPLEX_TOKEN"`) instead of writing a value.
 - `--token-helper` writes `apiKeyHelper: "aiplex --context NAME auth print-token"` for Claude Code, `[model_providers.aiplex.auth]` with `command = "aiplex"`, `args = ["--context", "NAME", "auth", "print-token"]` for Codex, and `auth = "token-proxy"` with `token_proxy = { access_point = "<id>" }` (omitting `[secrets]`) for Branchyard. For Claude Code and Codex, NAME is the context in effect for the `connect` command (`--context`, `AIPLEX_CONTEXT` or the current context): the client runs the helper later, where it would otherwise resolve the default context and return the wrong token. The name is shell-quoted in the single-string form. Because the helper reads a stored token, `--token-helper` on Claude Code and Codex is refused when the context in effect has none (credentials from `--token`, `AIPLEX_TOKEN` or `AIPLEX_URL` only): create and sign in to a context first with `aiplex config set-context NAME --url URL` and `aiplex login --context NAME`. Re-running with the same context is a no-op; a different context is a visible diff. `aiplex --context NAME auth print-token` prints that context's token (flag, `AIPLEX_TOKEN`, or the stored token, refreshed) and exits 3 if there is none. `aiplex` must be on the client's `PATH`; the shell quoting is for POSIX shells.
 
-Gemini CLI and Antigravity have no file-based credential helper setting. For static or short-lived environment tokens, `aiplex connect` prints `export GOOGLE_GEMINI_BASE_URL=<genai base URL>` and `export GEMINI_API_KEY="$AIPLEX_TOKEN"` (Gemini CLI). For rotating OIDC / WIF tokens, run the loopback-only token proxy (`aiplex auth token-proxy <access-point> --listen 127.0.0.1:0`), which confines paths strictly to `/ap/<access-point>/` and `/otlp/v1/`, strips placeholder client API keys (`x-goog-api-key`, `x-api-key`, `api-key`), and injects the current, periodically refreshed `Authorization: Bearer` token from the CLI's signed-in context without installing a local TLS CA. Antigravity log events (`antigravity.*`) sent to `/otlp/v1/logs` are also mapped into `source=reported` usage records.
+Gemini CLI and Antigravity have no file-based credential helper setting. For static or short-lived environment tokens, `aiplex connect` prints `export GOOGLE_GEMINI_BASE_URL=<genai base URL>` and `export GEMINI_API_KEY="$AIPLEX_TOKEN"` (Gemini CLI). For rotating OIDC / WIF tokens, run the loopback-only token proxy (`aiplex auth token-proxy <access-point> --listen 127.0.0.1:0`), which confines paths strictly to `/ap/<access-point>/` and `/otlp/v1/`, strips placeholder client API keys (`x-goog-api-key`, `x-api-key`, `api-key`), cookies and forwarding headers (`X-Forwarded-*`, `Forwarded`), and injects the current, periodically refreshed `Authorization: Bearer` token from the CLI's signed-in context without installing a local TLS CA. A client's `Connection` header cannot remove the injected token. Antigravity log events (`antigravity.*`) sent to `/otlp/v1/logs` are also mapped into `source=reported` usage records.
 
 The command ends with a "Still to do by hand" list of exactly the parts a file cannot hold.
 
@@ -173,6 +173,12 @@ Antigravity changes **MCP only** and says so before the diff. Its model settings
 remain a reviewed, separately applied plan; ACP has no `--write` adapter.
 
 ### Antigravity Enterprise Gateway mode
+
+Before choosing this route, run `aiplex doctor --voice` on the workstation.
+Enterprise Gateway disables native dictation and live conversation. See
+[the three native voice checks](voice.md) if Hub speech is required.
+The [Hub user gateway file](https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools/connect-enterprise-gateway)
+is `~/.gemini/config/config.json`. MCP and ACP have separate files.
 
 The [documented enterprise gateway](https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools/deploy-enterprise-gateway)
 replaces normal Google sign-in. Google's centralized-service-account deployment

@@ -27,7 +27,10 @@ package modelapi
 //     its concurrency permit; it never retains exposure for a closed socket.
 //   - Duration: the session is bounded by the gateway's MaxStreamDuration
 //     (default 30 minutes, at most 24 hours); reaching it closes both sockets
-//     and the usage is labelled a lower bound.
+//     and the usage is labelled a lower bound. A peer on either socket that
+//     stops answering pings is cut off after Options.WebSocketLiveness
+//     PongWait (default 45 seconds; websocket_liveness.go), which ends the
+//     session the same way.
 //
 // Exposure bound: per session, one request against request budgets and rates,
 // and one concurrency permit for at most MaxStreamDuration. Tokens are NOT
@@ -121,9 +124,9 @@ type wsEffects struct {
 
 // wsAdapter is a session protocol's observer. Calls are serialized.
 type wsAdapter interface {
-	// clientMessage validates one client text message before it is relayed.
+	// clientMessage validates one client message before it is relayed.
 	clientMessage(ctx context.Context, payload []byte, kind int) error
-	// serverMessage observes one upstream text message before it is relayed.
+	// serverMessage observes one upstream JSON message before it is relayed.
 	serverMessage(ctx context.Context, payload []byte) (wsEffects, error)
 	// end returns the final session usage when final evidence exists,
 	// otherwise nil and the bound label for what was observed.
@@ -206,6 +209,12 @@ func (g *Gateway) pumpWebSocket(ctx context.Context, client, upstream *websocket
 		case <-done:
 		}
 	}()
+	// A half-open peer on either side would otherwise keep the session, its
+	// admission and its upstream open until MaxStreamDuration.
+	clientBeat := g.options.WebSocketLiveness.Start(client)
+	defer clientBeat.Stop()
+	upstreamBeat := g.options.WebSocketLiveness.Start(upstream)
+	defer upstreamBeat.Stop()
 	ends := make(chan wsEnd, 2)
 	emit := func(value UsageObservation) error {
 		value.OperationID = op.ID
@@ -234,6 +243,7 @@ func (g *Gateway) pumpWebSocket(ctx context.Context, client, upstream *websocket
 				ends <- closeEnd(err, false)
 				return
 			}
+			clientBeat.Alive()
 			mu.Lock()
 			err = adapter.clientMessage(ctx, payload, kind)
 			var reply []byte
@@ -264,13 +274,17 @@ func (g *Gateway) pumpWebSocket(ctx context.Context, client, upstream *websocket
 		}
 	}()
 	go func() {
+		// Gemini Live also delivers JSON envelopes as binary messages.
+		// Observe both forms but relay the original opcode and bytes.
+		_, live := adapter.(*liveAdapter)
 		for {
 			kind, payload, err := upstream.ReadMessage()
 			if err != nil {
 				ends <- closeEnd(err, true)
 				return
 			}
-			if kind == websocket.TextMessage {
+			upstreamBeat.Alive()
+			if kind == websocket.TextMessage || (live && kind == websocket.BinaryMessage) {
 				mu.Lock()
 				effects, err := adapter.serverMessage(ctx, payload)
 				if err == nil {
@@ -380,6 +394,7 @@ func (g *Gateway) serveProviderWebSocket(w http.ResponseWriter, r *http.Request,
 	if encoded := upstreamQuery.Encode(); encoded != "" {
 		httpsURL += "?" + encoded
 	}
+	// #nosec G704 -- the host is the operator-configured surface origin; the caller supplies only the escaped path
 	signing, e := http.NewRequestWithContext(r.Context(), http.MethodGet, httpsURL, nil)
 	if e != nil {
 		errorcode.Refuse(w, http.StatusBadRequest, "INVALID_REQUEST", "invalid upstream request")

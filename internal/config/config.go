@@ -36,6 +36,12 @@ const (
 	DefaultDrainTimeout        time.Duration = 25 * time.Second
 	DefaultMaxHeaderBytes      int           = 64 << 10
 	MaxAllowedHeaderBytes      int           = 16 << 20
+	DefaultMaxInFlight         int           = 512
+	DefaultMaxQueued           int           = 256
+	DefaultQueueTimeout        time.Duration = 2 * time.Second
+	MaxAllowedInFlight         int           = 1 << 20
+	MaxAllowedQueued           int           = 1 << 20
+	MaxAllowedQueueTimeout     time.Duration = 60 * time.Second
 	DefaultUsageRetention      time.Duration = 90 * 24 * time.Hour
 )
 
@@ -66,6 +72,18 @@ type Config struct {
 	IdleTimeout       time.Duration `env:"AIPLEX_IDLE_TIMEOUT,default=90s"`
 	DrainTimeout      time.Duration `env:"AIPLEX_DRAIN_TIMEOUT,default=25s"`
 	MaxHeaderBytes    int           `env:"AIPLEX_MAX_HEADER_BYTES,default=65536"`
+
+	// Process-wide load shedding: at most MaxInFlight requests execute at
+	// once, at most MaxQueued wait for a slot, each for at most QueueTimeout.
+	MaxInFlight  int           `env:"AIPLEX_MAX_IN_FLIGHT,default=512"`
+	MaxQueued    int           `env:"AIPLEX_MAX_QUEUED,default=256"`
+	QueueTimeout time.Duration `env:"AIPLEX_QUEUE_TIMEOUT,default=2s"`
+
+	// PostgreSQL pool per replica (see sqlstore.PoolConfig).
+	DBMaxOpenConns    int           `env:"AIPLEX_DB_MAX_OPEN_CONNS,default=25"`
+	DBMaxIdleConns    int           `env:"AIPLEX_DB_MAX_IDLE_CONNS,default=10"`
+	DBConnMaxLifetime time.Duration `env:"AIPLEX_DB_CONN_MAX_LIFETIME,default=30m"`
+	DBConnMaxIdleTime time.Duration `env:"AIPLEX_DB_CONN_MAX_IDLE_TIME,default=5m"`
 
 	// Request body limits & caller rate limit
 	MaxControlBodyBytes     int64 `env:"AIPLEX_MAX_CONTROL_BODY_BYTES,default=1048576"`
@@ -263,6 +281,33 @@ func (c *Config) EffectiveDrainTimeout() time.Duration {
 		return c.DrainTimeout
 	}
 	return DefaultDrainTimeout
+}
+
+// EffectiveMaxInFlight returns the process-wide in-flight request limit,
+// falling back to DefaultMaxInFlight.
+func (c *Config) EffectiveMaxInFlight() int {
+	if c != nil && c.MaxInFlight > 0 {
+		return min(c.MaxInFlight, MaxAllowedInFlight)
+	}
+	return DefaultMaxInFlight
+}
+
+// EffectiveMaxQueued returns how many requests may wait for an in-flight
+// slot, falling back to DefaultMaxQueued.
+func (c *Config) EffectiveMaxQueued() int {
+	if c != nil && c.MaxQueued > 0 {
+		return min(c.MaxQueued, MaxAllowedQueued)
+	}
+	return DefaultMaxQueued
+}
+
+// EffectiveQueueTimeout returns how long a request may wait for an in-flight
+// slot, falling back to DefaultQueueTimeout.
+func (c *Config) EffectiveQueueTimeout() time.Duration {
+	if c != nil && c.QueueTimeout > 0 {
+		return min(c.QueueTimeout, MaxAllowedQueueTimeout)
+	}
+	return DefaultQueueTimeout
 }
 
 // EffectiveMaxHeaderBytes returns the HTTP MaxHeaderBytes, falling back to DefaultMaxHeaderBytes.
@@ -476,6 +521,15 @@ func Load(ctx context.Context) (*Config, error) {
 	}
 	if cfg.UsageRetention <= 0 {
 		return nil, fmt.Errorf("AIPLEX_USAGE_RETENTION must be positive")
+	}
+	if cfg.MaxInFlight < 1 || cfg.MaxInFlight > MaxAllowedInFlight {
+		return nil, fmt.Errorf("AIPLEX_MAX_IN_FLIGHT must be between 1 and %d", MaxAllowedInFlight)
+	}
+	if cfg.MaxQueued < 1 || cfg.MaxQueued > MaxAllowedQueued {
+		return nil, fmt.Errorf("AIPLEX_MAX_QUEUED must be between 1 and %d", MaxAllowedQueued)
+	}
+	if cfg.QueueTimeout <= 0 || cfg.QueueTimeout > MaxAllowedQueueTimeout {
+		return nil, fmt.Errorf("AIPLEX_QUEUE_TIMEOUT must be positive and at most %s", MaxAllowedQueueTimeout)
 	}
 	if _, set := os.LookupEnv("AIPLEX_CALLER_RATE_LIMIT_RPM"); !set {
 		if cfg.DevelopmentMode {

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"reflect"
 	"sort"
@@ -39,19 +40,20 @@ func quotaDigest(value any) (string, error) {
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:]), nil
 }
-func quotaBindingKey(tenant, plane, resource, operation, model string) string {
-	digest, _ := quotaDigest([]string{tenant, plane, resource, operation, model})
-	return digest
+
+// Only durable identities and configuration pins need a digest. Local
+// lookups compare all five exact coordinates directly.
+type quotaBindingCoordinate struct{ tenant, plane, resource, operation, model string }
+
+func quotaBindingKey(tenant, plane, resource, operation, model string) quotaBindingCoordinate {
+	return quotaBindingCoordinate{tenant, plane, resource, operation, model}
 }
+
 func quotaCloneBinding(in QuotaBinding) QuotaBinding {
-	meters := map[string]string{}
-	for key, value := range in.Meters {
-		meters[key] = value
-	}
-	limits := map[string]int64{}
-	for key, value := range in.Limits {
-		limits[key] = value
-	}
+	meters := make(map[string]string, len(in.Meters))
+	limits := make(map[string]int64, len(in.Limits))
+	maps.Copy(meters, in.Meters)
+	maps.Copy(limits, in.Limits)
 	in.Meters, in.Limits = meters, limits
 	return in
 }
@@ -96,7 +98,7 @@ func NewQuotaHost(ctx context.Context, cfg QuotaHostConfig, store quotaplex.Stor
 	if cfg.MaxMembershipAge < time.Second || cfg.MaxMembershipAge > 24*time.Hour {
 		return nil, fmt.Errorf("quota membership age must be between one second and 24 hours")
 	}
-	h := &QuotaHost{tenants: map[string]quotaTenant{}, bindings: map[string]QuotaBinding{}, clock: clock, actor: actor, bounds: bounds, maxMembershipAge: cfg.MaxMembershipAge, store: store, configurationDigests: map[string]string{}}
+	h := &QuotaHost{tenants: map[string]quotaTenant{}, bindings: make(map[quotaBindingCoordinate]QuotaBinding, len(cfg.Bindings)), clock: clock, actor: actor, bounds: bounds, maxMembershipAge: cfg.MaxMembershipAge, store: store, configurationDigests: map[string]string{}}
 	for _, option := range options {
 		if option == nil {
 			return nil, fmt.Errorf("quota host option is nil")
@@ -105,6 +107,9 @@ func NewQuotaHost(ctx context.Context, cfg QuotaHostConfig, store quotaplex.Stor
 			return nil, err
 		}
 	}
+	// Policy() deep-copies the whole policy. Take one owned snapshot per
+	// tenant for binding validation and retain only the runtime controls.
+	policies := make(map[string]quotaplex.Policy, len(cfg.Tenants))
 	for _, tenant := range cfg.Tenants {
 		if cfg.Organization != nil {
 			if tenant.Policy.Organization != nil {
@@ -135,7 +140,12 @@ func NewQuotaHost(ctx context.Context, cfg QuotaHostConfig, store quotaplex.Stor
 				return nil, err
 			}
 		}
-		h.tenants[id] = quotaTenant{engine: engine, policy: compiled, baic: baic}
+		policies[id] = policy
+		controls := &quotaplex.Policy{
+			Meters: policy.Meters, Budgets: policy.Budgets, Rates: policy.Rates,
+			Concurrency: policy.Concurrency, Organization: policy.Organization,
+		}
+		h.tenants[id] = quotaTenant{engine: engine, policy: compiled, controls: controls, baic: baic}
 	}
 	seenIDs := map[string]bool{}
 	for _, input := range cfg.Bindings {
@@ -163,7 +173,7 @@ func NewQuotaHost(ctx context.Context, cfg QuotaHostConfig, store quotaplex.Stor
 			return nil, fmt.Errorf("duplicate quota binding identity")
 		}
 		seenIDs[idKey] = true
-		tenant, ok := h.tenants[binding.TenantID]
+		policy, ok := policies[binding.TenantID]
 		if !ok {
 			return nil, fmt.Errorf("quota binding references an unconfigured tenant")
 		}
@@ -182,7 +192,6 @@ func NewQuotaHost(ctx context.Context, cfg QuotaHostConfig, store quotaplex.Stor
 		if len(binding.Meters) == 0 || len(binding.Meters) > 12 || binding.Meters["requests"] == "" {
 			return nil, fmt.Errorf("quota binding requires a request meter and bounded mappings")
 		}
-		policy := tenant.policy.Policy()
 		if quotaExtendedProfile(binding.Profile) {
 			if err := validateExtendedBinding(binding, policy); err != nil {
 				return nil, err
@@ -450,7 +459,7 @@ func (h *QuotaHost) prepare(ctx context.Context, r *http.Request, in QuotaInvoca
 		binding, ok = h.bindings[quotaBindingKey(in.Context.TenantID, in.Plane, in.ResourceID, in.OperationID, "")]
 	}
 	if !ok && in.Plane == "skillsplex" && (in.OperationID == "skills/bundle" || in.OperationID == "skills/mcp_read") && in.Model == "" {
-		if reqMeter, hasMeter, _ := meterOfUnit(tenant.policy.Policy().Meters, "requests", "requests"); hasMeter {
+		if reqMeter, hasMeter, _ := meterOfUnit(tenant.controls.Meters, "requests", "requests"); hasMeter {
 			binding = QuotaBinding{
 				ID:          "skillsplex:" + in.ResourceID + ":" + in.OperationID,
 				TenantID:    in.Context.TenantID,
@@ -465,7 +474,7 @@ func (h *QuotaHost) prepare(ctx context.Context, r *http.Request, in QuotaInvoca
 		}
 	}
 	if !ok && in.Plane == "a2aplex" && in.OperationID == "invoke" && in.Target.Provider == "aiplex-agent" {
-		if reqMeter, hasMeter, _ := meterOfUnit(tenant.policy.Policy().Meters, "requests", "requests"); hasMeter {
+		if reqMeter, hasMeter, _ := meterOfUnit(tenant.controls.Meters, "requests", "requests"); hasMeter {
 			binding = QuotaBinding{
 				ID:          "a2aplex:shared:" + in.ResourceID + ":" + in.OperationID,
 				TenantID:    in.Context.TenantID,
@@ -530,7 +539,7 @@ func (h *QuotaHost) prepare(ctx context.Context, r *http.Request, in QuotaInvoca
 	}
 	target.PoolID, target.ModelVersion = binding.PoolID, binding.ModelVersion
 	accessPoint := accessPointCallFrom(r.Context())
-	if err := accessPoint.applyQuotaTarget(tenant.policy.Policy(), &target); err != nil {
+	if err := accessPoint.applyQuotaTarget(*tenant.controls, &target); err != nil {
 		return nil, err
 	}
 	project := ""
@@ -621,7 +630,7 @@ func (h *QuotaHost) prepare(ctx context.Context, r *http.Request, in QuotaInvoca
 			filteredParents = append(filteredParents, pid)
 		}
 	}
-	delegationDraws, err := delegationFrom(r.Context()).costDraws(in, tenant.policy.Policy().Meters)
+	delegationDraws, err := delegationFrom(r.Context()).costDraws(in, tenant.controls.Meters)
 	if err != nil {
 		return nil, err
 	}

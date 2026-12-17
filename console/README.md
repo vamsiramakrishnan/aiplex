@@ -43,21 +43,29 @@ A 403 that still happens renders as "You need the admin role for this", never a 
 
 ## Browser checks (`console/e2e`)
 
-Plain Node scripts that drive the built Console in Chromium against a real local API, using the pre-installed
-Playwright library (`require('playwright')`; nothing is added to `package.json`). Each check is a regression test for
-a defect that was fixed.
+Node scripts and two Playwright test projects that drive the built Console in Chromium against a real local API.
+Both use the Playwright version pinned in `package.json` (`@playwright/test`, `playwright-core` and
+`@axe-core/playwright`, exact versions, in the lockfile). After `npm ci`, install its browser once with
+`npx playwright install --with-deps chromium`; set `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` to use another local
+Chromium with the scripts. Each check is a regression test for a defect that was fixed.
 
 ```
 make build                                   # bin/aiplex, bin/aiplex-api (repository root)
 cd console && npm ci && npm run build        # console/built
 QUOTA_TARIFF=1 e2e/run.sh start /tmp/console-e2e            # local API + seeded data + Console on :19090; prints the harness file
-node e2e/setup.mjs --harness /tmp/console-e2e/harness.json                # copied commands against the CLI
-node e2e/flows.mjs --harness /tmp/console-e2e/harness.json                # all flows
-node e2e/flows.mjs --harness /tmp/console-e2e/harness.json --only usage,no-role
-node e2e/crawl.mjs --harness /tmp/console-e2e/harness.json --depth 3      # role-aware depth-3 crawler
-e2e/screens-all.sh /tmp/console-e2e/harness.json                          # screenshots + accessibility scan
+export AIPLEX_E2E_HARNESS=/tmp/console-e2e/harness.json AIPLEX_E2E_EDGES_DIR=$PWD/e2e/out/edges
+e2e/visual.sh $AIPLEX_E2E_HARNESS                          # visual baselines (Linux container, see below)
+node e2e/setup.mjs --harness $AIPLEX_E2E_HARNESS            # copied commands against the CLI
+npx playwright test --project smoke                         # PR smoke: critical journeys + axe
+node e2e/crawl.mjs --harness $AIPLEX_E2E_HARNESS --depth 3  # role-aware depth-3 crawler, graph and axe
+node e2e/flows.mjs --harness $AIPLEX_E2E_HARNESS            # all flows
+node e2e/flows.mjs --harness $AIPLEX_E2E_HARNESS --only usage,no-role
+node e2e/coverage.mjs                                       # edge coverage and its ratchet
+e2e/screens-all.sh $AIPLEX_E2E_HARNESS                      # screenshots + accessibility scan
 e2e/run.sh stop /tmp/console-e2e
 ```
+
+`npx playwright test --project smoke` starts and stops its own stack when `AIPLEX_E2E_HARNESS` is not set.
 
 * `run.sh` starts `tools/consolee2e` (the same stack as `aiplex dev`, plus a no-role caller `bob` and a deployer
   `dana`, three model surfaces, five access points, an agent identity binding and a user identity provider),
@@ -68,14 +76,63 @@ e2e/run.sh stop /tmp/console-e2e
 * `flows.mjs` sections: `sessions`, `navigation`, `overview`, `permissions`, `marketplace`, `cross-plex`, `access-points`, `usage`, `llmplex`, `connect`, `identity`, `mcplex`, `no-role`, `deployer`,
   `dashboard`, `keyboard-and-login`. Values on screen are compared with `aiplex usage records|summary -o json`.
 * `crawl.mjs` walks enabled, non-destructive controls up to depth 3 across `admin`, `deployer`, and `norole` callers
-  and fails on console/page/network/HTTP >=400 errors or rendered `NaN`/`undefined`/`$0.00` text.
+  and fails on console/page/network/HTTP >=400 errors or rendered `NaN`/`undefined`/`$0.00` text. It writes the
+  event-flow graph to `e2e/out/graph.json` and runs axe on every screen state it reaches (`e2e/out/axe-report.json`).
+* `pw/smoke.spec.mjs` (project `smoke`): sign-in, navigation to an access point and its connect wizard, a usage record,
+  the command palette, a no-role caller's denied states, and the dark theme at phone width, with axe on each screen.
+* `pw/visual.spec.mjs` (project `visual`): visual baselines, see below.
 * `screens.mjs` captures each route at 1440 and 390 px, light and dark, into `console/e2e/shots/<caller>/` and runs
   `a11yScan` (labels, names, landmarks, one `main`, contrast of every text node, horizontal overflow).
 * `dump.mjs` and `api.mjs` are debugging aids (print a screen's controls; call the API as a caller).
 
-Pull requests touching the Console, setup CLI or harness run setup and selected flows. Scheduled and manual
-runs also check all routes, both themes, all roles, signed-out login, the crawler and all flows. CI uses
-Playwright 1.62.1 and Chromium. Set `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` to select a local browser.
+### Event-flow graph and edge coverage
+
+`graph.mjs` defines the graph. A node is a screen state: the route with identifiers replaced by `:id` and query values
+dropped, plus the selected in-page tab and the open modal dialog (`/access-points/:id [dialog:Connect a client to …]`).
+An action is the control used, by kind and accessible name, with row-specific names folded into one family and digits
+replaced by `#` (`button:Open details for record …`, `tab:Models (#)`, `link→/access-points/:id`). An edge is a source
+node and an action; its destinations are recorded beside it.
+
+The crawler discovers edges. Every other browser check (the scripts through `lib.mjs` `newSession`, the Playwright
+projects through `pw/fixtures.mjs`) records the edges it exercises when `AIPLEX_E2E_EDGES_DIR` is set: a page script
+reads the node and action on each click, with the same functions the crawler uses. `coverage.mjs` reports edges
+discovered, edges exercised, the uncovered list and the edges exercised outside the crawl, writes
+`e2e/out/coverage.json` and enforces a ratchet: the number of discovered edges that no check exercises must not exceed
+`e2e/baselines/edge-coverage.json`. A new screen whose edges are not exercised fails it; add a journey to
+`flows.mjs` or `pw/smoke.spec.mjs`. When coverage improves, run `node e2e/coverage.mjs --update-baseline` and commit
+the baseline. Edges outside the crawler's depth and action budget, and actions it never takes (writes, sign-out), are
+not in the graph, so the percentage is coverage of what the crawler can reach, not of the whole Console.
+
+### Accessibility (axe)
+
+`axe.mjs` runs axe-core with the WCAG 2.0, 2.1 and 2.2 A and AA rules. A `serious` or `critical` violation fails the
+crawl and the smoke project unless `e2e/baselines/axe.json` lists its rule for that screen with a reason. The list is
+a ratchet and is empty: fix the component (in `src/components/ui` when the pattern is shared) instead of adding to it.
+
+### Visual baselines
+
+`pw/visual.spec.mjs` compares overview, access points, an access point, usage and platform in the light and dark
+themes at 1440 × 900, with animations and the caret off and fonts loaded. Timestamps, generated principal
+identifiers and the callers table (ordered by those identifiers) are masked; `pw/visual.css` gives a timestamp one
+width so its text length cannot move the layout. The baselines in `e2e/pw/__screenshots__/*-linux.png` are rendered
+by `e2e/visual.sh` inside the pinned Playwright container (`mcr.microsoft.com/playwright`, the tag matching
+`@playwright/test`, pinned by digest), so fonts and rendering are the same on every Linux machine; the project is
+skipped on other platforms. It needs Docker. After an intended visual change, regenerate and review the images:
+
+```
+e2e/visual.sh /tmp/console-e2e/harness.json --update-snapshots
+```
+
+Run it on a freshly started stack, before other checks change the seeded data. When `@playwright/test` is upgraded,
+update the image tag and digest in `visual.sh` (it refuses to run when they differ) and regenerate the baselines.
+
+### In CI
+
+`.github/workflows/nightly-e2e.yml`, job "Console E2E & depth-3 crawler". Every pull request that touches the
+Console, the setup CLI or the harness runs the visual baselines, setup and simulated traffic, the smoke project and
+selected flows. Scheduled and manual runs also check all routes, both themes, all roles, signed-out login, the crawler
+(graph and axe), all flows and edge coverage. Graph, coverage, axe report and Playwright reports are uploaded as the
+`console-e2e-reports` artifact, and the coverage summary is printed in the job summary.
 
 A check failure exits non-zero. Set `AIPLEX_BIN` to use a different `aiplex` binary (default `bin/aiplex`).
 

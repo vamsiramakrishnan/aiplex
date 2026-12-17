@@ -25,7 +25,7 @@ import (
 )
 
 const (
-	entraTenant = "72f988bf-86f1-41af-91ab-2d7cd011db47"
+	entraTenant = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
 	entraClient = "11112222-bbbb-3333-cccc-4444dddd5555"
 	userOID     = "6e7b768e-07e2-4810-8459-485f84f8f204"
 	groupA      = "aaaaaaaa-0000-0000-0000-000000000001"

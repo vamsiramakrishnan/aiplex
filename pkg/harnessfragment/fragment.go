@@ -8,6 +8,14 @@ import (
 	"strings"
 )
 
+// AntigravityUserConfig is relative to the home directory. The App reads
+// gateway settings here. The MCP and ACP settings live in separate files.
+// https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools/connect-enterprise-gateway
+const AntigravityUserConfig = ".gemini/config/config.json"
+
+// AntigravityGatewayVoiceWarning is shared by all gateway onboarding paths.
+const AntigravityGatewayVoiceWarning = "Enterprise Gateway disables native voice and dictation in Antigravity Hub. Run aiplex doctor --voice on the workstation before rollout."
+
 // Environment variable names that Gemini CLI reads. Its settings file has no
 // key for the base URL or the API key, so these are the only way to set them.
 const (

@@ -9,14 +9,66 @@ before enabling hard limits.
 Run `make behavior` to verify the [behavior contracts](behavior-contracts.md)
 across runtime packages on Linux. Run `make mutate` to check that deliberate
 regressions fail the designated assertions. Use
-`bash tools/qualification/version-skew.sh` for the persistent v1.5.0 upgrade
-and rollback journey. Its mixed-version checks use the original feature set.
+`bash tools/qualification/version-skew.sh` for persistent upgrade and rollback
+journeys from both v1.6.0 and v1.5.0. Its mixed-version checks use the original feature set.
+
+## Measure gateway work
+
+Measure admission independently from the provider. A successful lookup still
+needs a current policy decision. A faster parser must preserve every byte of
+the stream and the same settlement decision after a disconnect.
+
+```bash
+GOMAXPROCS=2 go test -run '^$' -bench '^(BenchmarkQuotaScheduledFlow|BenchmarkQuotaHostPrepareReplay)$' -benchmem -count=3 -benchtime=500ms ./internal/api ./internal/apiserver
+GOMAXPROCS=2 go test -run '^$' -bench '^(BenchmarkSSEFraming|BenchmarkSSEGateway)$' -benchmem -count=5 -benchtime=400ms ./pkg/modelapi
+```
+
+These are local medians on Linux amd64 with Go 1.26.12. The comparison
+uses identical benchmark inputs on the integrated voice and session cleanup
+branches before and after the gateway changes. Each stream has 256 deltas.
+The figures measure heap allocation per operation. They cannot predict
+service latency, provider throughput or production replica count.
+
+| Operation | Bytes before | Bytes after | Allocations before | Allocations after |
+| --- | ---: | ---: | ---: | ---: |
+| Prepare a replay with 64 accounts | 110,481 | 33,343 | 1,169 | 225 |
+| Select a scheduled flow among 1,024 routes | 216 | 0 | 5 | 0 |
+| Frame one stream | 123,009 | 33,040 | 771 | 4 |
+| Chat stream with enforced controls | 2,142,946 | 1,519,175 | 51,001 | 40,133 |
+| Gemini stream with enforced controls | 2,129,833 | 1,525,403 | 47,239 | 37,448 |
+
+The gateway retains one private control projection per tenant and one
+route index per scheduler pool. Stream scratch storage belongs to a reader.
+Use the upstream duration and observed concurrency to measure total memory
+with representative frame sizes, slow readers and cancellations.
+
+For PostgreSQL, set `AIPLEX_TEST_POSTGRES_DSN` to a **disposable local**
+database. The test creates and drops a fresh schema. Two pools compete for
+one shared budget. Check admitted requests per second and exhausted retries
+together. Returning an error quickly can make time per attempt misleading.
+
+```bash
+GOMAXPROCS=2 go test ./internal/registry/sqlstore -run '^TestPostgresQuotaSharedBudget$' -bench '^BenchmarkPostgresSharedQuotaAdmission$' -benchmem -benchtime=400x -count=3
+```
+
+In six paired 400-attempt runs on local PostgreSQL 17.12 with eight workers,
+1,169 of 2,400 baseline attempts exhausted serialization retries. The
+revised runs had zero such failures. Median allocations fell from 1,042
+to 421 per attempt. Median wall time per attempt increased from 3.49 to
+5.54 ms as more callers waited and committed. Repeat with the deployment's
+own mix of budgets and contention.
+
+Overlapping admissions wait locally before opening a transaction. A waiter
+holds no other permits while blocked. Repeated multi-key contention falls
+back to the database. PostgreSQL remains authoritative across all replicas.
+Serializable retries can still exhaust. Measure queue time, p95 and p99,
+cancellations, pool saturation and the hottest shared budget before rollout.
 
 ## Enterprise acceptance
 
 Start with `bash tools/qualify_enterprise_agy.sh --plan` to list the cases without
 starting any services. Run `go mod download` once to populate the module cache.
-Then run `make qualify` on an idle machine with Go 1.25+ and Python 3.10+.
+Then run `make qualify` on an idle machine with Go 1.26.12+ and Python 3.10+.
 This command always selects local mode, ignores inherited provider, target and
 proxy settings, and disables Go downloads. It does not need cloud credentials.
 

@@ -89,18 +89,6 @@ func WithQuotaAdmissionController(controller QuotaAdmissionController) QuotaHost
 	}
 }
 
-// WithBudgetAdjustments configures the per-principal / per-actor adjustment
-// source on the QuotaHost.
-func WithBudgetAdjustments(src AdjustmentSource) QuotaHostOption {
-	return func(h *QuotaHost) error {
-		if !quotaInterfacePresent(src) {
-			return fmt.Errorf("budget adjustment source required")
-		}
-		h.adjustments = src
-		return nil
-	}
-}
-
 type QuotaBoundsRequest struct {
 	TenantID        string
 	BindingID       string
@@ -138,11 +126,15 @@ type quotaTenant struct {
 	baic   BAICSpendPolicy
 	engine *quotaplex.Engine
 	policy *quotaplex.CompiledPolicy
+	// controls contains only the immutable admission metadata for this policy
+	// generation. Never expose its maps or slices to callers. Live policy,
+	// membership and budget checks still run at admission and dispatch.
+	controls *quotaplex.Policy
 }
 
 type QuotaHost struct {
 	tenants              map[string]quotaTenant
-	bindings             map[string]QuotaBinding
+	bindings             map[quotaBindingCoordinate]QuotaBinding
 	clock                func() time.Time
 	actor                QuotaActorResolver
 	membership           QuotaMembershipResolver

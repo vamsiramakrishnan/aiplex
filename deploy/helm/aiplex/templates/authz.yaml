@@ -18,6 +18,8 @@ the sidecar from a mounted file. The chart never holds the value.
 {{- if and .Values.authz.reportDenials (not $secret.name) }}
 {{- fail "authz.reportDenials needs denialIngest.tokenSecret.name (a Secret the API and the sidecar share), or set authz.reportDenials: false" }}
 {{- end }}
+{{- $plan := include "aiplex.componentReplicas" (dict "replicas" .Values.authz.replicas "autoscaling" .Values.authz.autoscaling "field" "authz") }}
+{{- $multi := or (eq $plan "autoscaled") (gt (int $plan) 1) }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -28,7 +30,17 @@ metadata:
     app.kubernetes.io/name: aiplex-authz
     app.kubernetes.io/component: authz
 spec:
-  replicas: {{ .Values.authz.replicas }}
+  {{- if ne $plan "autoscaled" }}
+  replicas: {{ $plan }}
+  {{- end }}
+  {{- if $multi }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      # The gateway's ext_authz fails closed while no authz pod is ready.
+      maxUnavailable: 0
+      maxSurge: 1
+  {{- end }}
   selector:
     matchLabels:
       app.kubernetes.io/name: aiplex-authz
@@ -40,6 +52,9 @@ spec:
       # Verifies tokens against the public JWKS and calls the API; it never
       # talks to the Kubernetes API.
       automountServiceAccountToken: false
+      {{- if $multi }}
+      {{- include "aiplex.softSpread" (dict "name" "aiplex-authz") | nindent 6 }}
+      {{- end }}
       securityContext:
         runAsNonRoot: true
         runAsUser: 65534
@@ -48,7 +63,7 @@ spec:
           type: RuntimeDefault
       containers:
       - name: aiplex-authz
-        image: {{ .Values.authz.image.repository | default (printf "%s/aiplex-authz" .Values.global.registry) }}:{{ .Values.authz.image.tag | default .Chart.AppVersion }}
+        image: {{ include "aiplex.imageRef" (dict "image" .Values.authz.image "repository" (printf "%s/aiplex-authz" .Values.global.registry) "tag" .Chart.AppVersion "field" "authz.image") | quote }}
         securityContext:
           allowPrivilegeEscalation: false
           readOnlyRootFilesystem: true
@@ -126,4 +141,12 @@ spec:
   - name: http
     port: 9191
     targetPort: http
+{{- if $multi }}
+---
+{{ include "aiplex.componentPDB" (dict "root" . "name" "aiplex-authz") }}
+{{- end }}
+{{- if eq $plan "autoscaled" }}
+---
+{{ include "aiplex.componentHPA" (dict "root" . "name" "aiplex-authz" "container" "aiplex-authz" "field" "authz.autoscaling" "autoscaling" .Values.authz.autoscaling "resources" .Values.authz.resources) }}
+{{- end }}
 {{- end }}

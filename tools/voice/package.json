@@ -1,0 +1,21 @@
+{
+  "name": "aiplex-voice-checks",
+  "private": true,
+  "type": "module",
+  "description": "Lint, type check and tests for the aiplex voice page (cmd/aiplex-cli/voice).",
+  "scripts": {
+    "test": "node --test audio.test.mjs",
+    "lint": "cd ../.. && tools/voice/node_modules/.bin/eslint -c tools/voice/eslint.config.js --max-warnings=0 cmd/aiplex-cli/voice tools/voice",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "eslint": "10.17.0",
+    "eslint-plugin-regexp": "3.3.3",
+    "globals": "17.15.0",
+    "typescript": "5.9.3"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

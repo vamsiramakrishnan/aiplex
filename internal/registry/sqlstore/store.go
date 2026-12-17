@@ -35,6 +35,7 @@ type Store struct {
 	db            *sql.DB
 	dialect       Dialect
 	nonceAttempts atomic.Uint64
+	admissions    quotaAdmissions
 }
 
 var (
@@ -43,9 +44,57 @@ var (
 	_ registry.VersionedConfigurationStore = (*Store)(nil)
 )
 
+// PoolConfig sizes the PostgreSQL connection pool of one API replica. Every
+// replica opens its own pool, so MaxOpenConns × replicas (the HPA maximum, not
+// the current count) must stay below the server's connection limit.
+type PoolConfig struct {
+	MaxOpenConns    int
+	MaxIdleConns    int
+	ConnMaxLifetime time.Duration
+	ConnMaxIdleTime time.Duration
+}
+
+// DefaultPoolConfig is the pool used when the deployment sets nothing.
+func DefaultPoolConfig() PoolConfig {
+	return PoolConfig{MaxOpenConns: 25, MaxIdleConns: 10, ConnMaxLifetime: 30 * time.Minute, ConnMaxIdleTime: 5 * time.Minute}
+}
+
+// Validate rejects pools that cannot serve requests or that keep more idle
+// connections than they may open.
+func (p PoolConfig) Validate() error {
+	switch {
+	case p.MaxOpenConns < 1:
+		return fmt.Errorf("database pool: max open connections must be at least 1")
+	case p.MaxIdleConns < 0 || p.MaxIdleConns > p.MaxOpenConns:
+		return fmt.Errorf("database pool: max idle connections must be between 0 and max open connections")
+	case p.ConnMaxLifetime < 0 || p.ConnMaxIdleTime < 0:
+		return fmt.Errorf("database pool: connection lifetimes must not be negative")
+	}
+	return nil
+}
+
+// Option configures Open.
+type Option func(*openOptions)
+
+type openOptions struct{ pool PoolConfig }
+
+// WithPool sets the PostgreSQL pool. SQLite always uses one connection.
+func WithPool(p PoolConfig) Option { return func(o *openOptions) { o.pool = p } }
+
 // Open connects to SQLite or PostgreSQL, configures connection pooling and
 // durability settings, and applies ordered schema migrations under a startup lock.
-func Open(ctx context.Context, dialect Dialect, dsn string) (*Store, error) {
+func Open(ctx context.Context, dialect Dialect, dsn string, opts ...Option) (*Store, error) {
+	options := openOptions{pool: DefaultPoolConfig()}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&options)
+		}
+	}
+	if dialect == DialectPostgres {
+		if err := options.pool.Validate(); err != nil {
+			return nil, err
+		}
+	}
 	if dsn == "" {
 		return nil, fmt.Errorf("sqlstore %s requires a non-empty DSN or path", dialect)
 	}
@@ -76,9 +125,12 @@ func Open(ctx context.Context, dialect Dialect, dsn string) (*Store, error) {
 		db.SetMaxOpenConns(1)
 		db.SetMaxIdleConns(1)
 	} else {
-		db.SetMaxOpenConns(25)
-		db.SetMaxIdleConns(10)
-		db.SetConnMaxLifetime(30 * time.Minute)
+		db.SetMaxOpenConns(options.pool.MaxOpenConns)
+		db.SetMaxIdleConns(options.pool.MaxIdleConns)
+		db.SetConnMaxLifetime(options.pool.ConnMaxLifetime)
+		// Return idle connections after a burst so scaled-out replicas do not
+		// pin server connections they no longer use.
+		db.SetConnMaxIdleTime(options.pool.ConnMaxIdleTime)
 	}
 
 	pingCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -192,11 +244,14 @@ func RebindForDialect(dialect Dialect, query string) string {
 }
 
 func (s *Store) withWriteTx(ctx context.Context, serializable bool, fn func(*sql.Tx) error) error {
+	return s.writeTxAttempts(ctx, serializable, 5, nil, fn)
+}
+
+func (s *Store) writeTxAttempts(ctx context.Context, serializable bool, maxAttempts int, wait func(context.Context, int) error, fn func(*sql.Tx) error) error {
 	opts := &sql.TxOptions{}
 	if serializable && s.dialect == DialectPostgres {
 		opts.Isolation = sql.LevelSerializable
 	}
-	const maxAttempts = 5
 	for attempt := 1; ; attempt++ {
 		tx, err := s.db.BeginTx(ctx, opts)
 		if err != nil {
@@ -205,6 +260,11 @@ func (s *Store) withWriteTx(ctx context.Context, serializable bool, fn func(*sql
 		err = runWriteTx(tx, fn)
 		if attempt == maxAttempts || s.dialect != DialectPostgres || !isRetryablePGError(err) {
 			return err
+		}
+		if wait != nil {
+			if err := wait(ctx, attempt); err != nil {
+				return err
+			}
 		}
 	}
 }

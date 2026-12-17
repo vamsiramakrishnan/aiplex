@@ -11,7 +11,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/vamsiramakrishnan/aiplex/internal/auth"
-	"github.com/vamsiramakrishnan/aiplex/internal/cliconfig"
+	"github.com/vamsiramakrishnan/aiplex/pkg/cliconfig"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
@@ -385,6 +385,7 @@ var (
 // registered: a new command that takes an id is one row here, or one entry in
 // cannotCompleteIDs (completion_ids_test.go) saying why it cannot.
 var completionTable = map[string][]idSource{
+	"voice":                     {srcAccessPoints},
 	"access-points get":         {srcAccessPoints},
 	"access-points delete":      {srcAccessPoints},
 	"access-points quota-plan":  {srcAccessPoints},

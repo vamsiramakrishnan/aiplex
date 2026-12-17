@@ -18,8 +18,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/vamsiramakrishnan/aiplex/internal/cliconfig"
 	"github.com/vamsiramakrishnan/aiplex/internal/testutil/wait"
+	"github.com/vamsiramakrishnan/aiplex/pkg/cliconfig"
 )
 
 type lockedBuffer struct {
@@ -40,6 +40,7 @@ func (l *lockedBuffer) String() string {
 }
 
 func TestTokenProxyValidation(t *testing.T) {
+	clearTargetFlags(t)
 	for _, bad := range []string{"0.0.0.0:8080", "192.168.1.10:8080"} {
 		cmd := authTokenProxyCmd()
 		cmd.SetArgs([]string{"local", "--listen", bad})
@@ -90,6 +91,7 @@ func TestTokenProxyForwardingAndAuthInjection(t *testing.T) {
 	defer upstream.Close()
 
 	// Set API URL environment variable BEFORE starting the proxy.
+	clearTargetFlags(t)
 	t.Setenv("AIPLEX_URL", upstream.URL)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -178,6 +180,7 @@ func TestTokenProxyForwardingAndAuthInjection(t *testing.T) {
 }
 
 func TestTokenProxySecurityHardening(t *testing.T) {
+	clearTargetFlags(t)
 	// F-04: Reject non-loopback HTTP, unsupported schemes, userinfo, query/fragment, and zone IDs.
 	for _, badTarget := range []string{
 		"http://203.0.113.10:8080",
@@ -349,6 +352,7 @@ func TestTokenProxyDefaultListenAddress(t *testing.T) {
 }
 
 func TestTokenProxyDynamicOIDCRefreshSingleflightAndPersistence(t *testing.T) {
+	clearTargetFlags(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
@@ -734,4 +738,58 @@ func TestTokenProxyDynamicOAuthFallbackRefresh(t *testing.T) {
 	if entry == nil || entry.AccessToken != freshTok || entry.RefreshToken != "rt-sticky" {
 		t.Fatalf("persisted fallback entry = %+v, want freshTok and preserved rt-sticky", entry)
 	}
+}
+
+// TestTokenReverseProxyConnectionHeaderCannotDropToken checks that the
+// injected bearer token survives a caller's Connection header naming
+// Authorization, and that caller credentials and forwarding headers do not
+// reach the upstream.
+func TestTokenReverseProxyConnectionHeaderCannotDropToken(t *testing.T) {
+	seen := make(chan http.Header, 1)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen <- r.Header.Clone()
+	}))
+	defer upstream.Close()
+	target, err := url.Parse(upstream.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := newTokenReverseProxy(target, nil)
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxy.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), proxyTokenCtxKey{}, "minted-token")))
+	}))
+	defer front.Close()
+
+	req, err := http.NewRequest(http.MethodGet, front.URL+"/v1/models", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Connection", "Authorization")
+	req.Header.Set("Authorization", "Bearer placeholder")
+	req.Header.Set("Cookie", "session=browser")
+	req.Header.Set("X-Forwarded-For", "203.0.113.7")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	got := <-seen
+	if auth := got.Get("Authorization"); auth != "Bearer minted-token" {
+		t.Fatalf("upstream Authorization = %q, want the minted token", auth)
+	}
+	for _, name := range []string{"Cookie", "X-Forwarded-For", "Forwarded"} {
+		if v := got.Get(name); v != "" {
+			t.Fatalf("upstream received %s = %q", name, v)
+		}
+	}
+}
+
+// clearTargetFlags clears the --url and --token globals for one test. They
+// outrank AIPLEX_URL and AIPLEX_TOKEN, and an earlier test in a shuffled run
+// can leave them pointing at a closed server.
+func clearTargetFlags(t *testing.T) {
+	t.Helper()
+	oldURL, oldToken := apiURL, token
+	apiURL, token = "", ""
+	t.Cleanup(func() { apiURL, token = oldURL, oldToken })
 }

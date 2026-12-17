@@ -456,7 +456,7 @@ await section('no-role', async () => {
     report.ok(`no-role ${route}: no raw 403 or JSON on the page`, !/ROLE_REQUIRED|insufficient role|\{"code"|HTTP 403|Request failed/.test(text), text.slice(0, 120))
     const requests403 = s.problems.filter((p) => p.kind === 'http' && /-> 403/.test(p.text))
     report.ok(`no-role ${route}: makes no request the server refuses`, requests403.length === 0, requests403.map((p) => p.text).join(' | '))
-    if (!['/overview', '/marketplace', '/usage', '/access-points', '/access-points/local', '/no-such-page'].includes(route)) report.ok(`no-role ${route}: says which role is needed`, /You need the admin( or deployer)? role|not found|Access denied|Page not found/.test(text + (await page.locator('[role=alert]').allTextContents()).join(' ')), text.slice(0, 120))
+    if (!['/overview', '/marketplace', '/usage', '/access-points', '/access-points/local', '/no-such-page'].includes(route)) report.ok(`no-role ${route}: says which role is needed`, /You need (the admin( or deployer)? role|an operator role)|not found|Access denied|Page not found/.test(text + (await page.locator('[role=alert]').allTextContents()).join(' ')), text.slice(0, 120))
   }
   await page.goto(base + '/overview')
   await settle(page)
@@ -891,7 +891,7 @@ await section('enterprise', async () => {
     report.ok('the personal breakdown matches the CLI request count and tokens',
       [own.requests, own.tokens.input_tokens, own.tokens.output_tokens].every((n, i) => cells[i + 1] === n.toLocaleString('en-US')))
     await page.goto(usageURL(bob.requestId))
-    await page.getByRole('button', { name: 'Open details for record ' + bob.record.id, exact: true }).click()
+    await page.getByRole('button', { name: 'Open details for record ' + bob.record.id + ' from ' }).click()
     const drawer = page.getByRole('dialog', { name: 'Usage record detail' })
     await drawer.waitFor()
     const detail = await fields(drawer)

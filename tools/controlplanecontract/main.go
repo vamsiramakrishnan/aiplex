@@ -283,6 +283,9 @@ func buildSchemas(root string, filters []string) (object, error) {
 		reflect.TypeFor[*modelapi.ModelCapabilities](): modelCapabilitiesSchema(),
 		reflect.TypeFor[modelapi.ModelCapabilities]():  modelCapabilitiesSchema(),
 	}}
+	if err := addDerivedDecimalSchemas(typeOpts); err != nil {
+		return nil, err
+	}
 	schemas := object{}
 	for name, typ := range types {
 		schema, err := jsonschema.ForType(typ, typeOpts)
@@ -635,4 +638,20 @@ func usageFilters(root string) ([]string, error) {
 	}
 	sort.Strings(found)
 	return found, nil
+}
+
+// addDerivedDecimalSchemas describes the cost types whose MarshalJSON adds
+// amount_decimal and gross_amount_decimal. Reflection sees only the struct
+// fields, so without this the published schema would reject real responses.
+func addDerivedDecimalSchemas(opts *jsonschema.ForOptions) error {
+	for _, typ := range []reflect.Type{reflect.TypeFor[usageledger.Cost](), reflect.TypeFor[usageledger.CostTotal]()} {
+		schema, err := jsonschema.ForType(typ, opts)
+		if err != nil {
+			return fmt.Errorf("%s: %w", typ, err)
+		}
+		schema.Properties["amount_decimal"] = &jsonschema.Schema{Type: "string", Description: "amount as an exact decimal at scale (derived; amount and scale are authoritative)."}
+		schema.Properties["gross_amount_decimal"] = &jsonschema.Schema{Type: "string", Description: "gross_amount as an exact decimal at scale (derived)."}
+		opts.TypeSchemas[typ] = schema
+	}
+	return nil
 }

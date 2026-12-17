@@ -67,8 +67,17 @@ func TestEgressProxyBootstrapDefaultsAndProtobufValidation(t *testing.T) {
 	if len(hcm.UpgradeConfigs) != 0 {
 		t.Fatal("EgressProxy must not enable WebSocket upgrades")
 	}
-	if got := bootstrap.StaticResources.Listeners[0].GetPerConnectionBufferLimitBytes().GetValue(); got != 8<<20 {
-		t.Fatalf("per_connection_buffer_limit_bytes = %d, want %d", got, 8<<20)
+	if got := bootstrap.StaticResources.Listeners[0].GetPerConnectionBufferLimitBytes().GetValue(); got != 1<<20 {
+		t.Fatalf("per_connection_buffer_limit_bytes = %d, want %d", got, 1<<20)
+	}
+	for _, vh := range hcm.GetRouteConfig().GetVirtualHosts() {
+		want := uint64(0)
+		if strings.HasPrefix(vh.GetName(), "governed_") {
+			want = 8 << 20
+		}
+		if got := vh.GetRequestBodyBufferLimit().GetValue(); got != want {
+			t.Fatalf("%s request_body_buffer_limit = %d, want %d", vh.GetName(), got, want)
+		}
 	}
 	if got := hcm.GetStreamIdleTimeout().AsDuration().Seconds(); got != 1800 {
 		t.Fatalf("stream_idle_timeout = %v, want 1800s", got)

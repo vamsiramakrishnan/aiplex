@@ -9,10 +9,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"regexp"
 	"strconv"
 	"time"
 	"unicode/utf8"
+
+	"github.com/vamsiramakrishnan/aiplex/pkg/sse"
 )
 
 const (
@@ -209,9 +212,12 @@ func ValidateTaskStreamContext(ctx context.Context, r io.Reader, opts StreamOpti
 		eventCount int
 		seenID     string
 		terminal   bool
-		pendingRaw []byte
-		normBuf    []byte
 	)
+	// The total byte budget bounds every line and event too.
+	bound := int(min(opts.MaxBytes, int64(math.MaxInt32)))
+	decoder := sse.NewDecoder(sse.Options{MaxLineBytes: bound, MaxEventBytes: bound, Field: checkA2ASSEField}, func(ev sse.Event) error {
+		return validateA2ASSEEvent(ev, wantID, &seenID, &terminal, &eventCount, opts.MaxEvents)
+	})
 
 	for {
 		if nowFn().Sub(start) > opts.MaxDuration {
@@ -241,20 +247,18 @@ func ValidateTaskStreamContext(ctx context.Context, r io.Reader, opts StreamOpti
 				if totalBytes > opts.MaxBytes {
 					return fmt.Errorf("%w: read %d bytes (limit %d)", ErrStreamBytesExceeded, totalBytes, opts.MaxBytes)
 				}
-				pendingRaw = append(pendingRaw, rc.data...)
-			}
-			atEOF := errors.Is(rc.err, io.EOF)
-			var err error
-			pendingRaw, normBuf, err = drainSSEFrames(pendingRaw, normBuf, atEOF, wantID, &seenID, &terminal, &eventCount, opts.MaxEvents)
-			if err != nil {
-				return err
+				if err := decoder.Feed(rc.data); err != nil {
+					return err
+				}
 			}
 			if rc.err != nil {
-				if !atEOF {
+				if !errors.Is(rc.err, io.EOF) {
 					return rc.err
 				}
-				if len(pendingRaw) > 0 || len(bytes.Trim(normBuf, "\n")) > 0 {
+				if err := decoder.Close(); errors.Is(err, sse.ErrIncomplete) {
 					return fmt.Errorf("%w: incomplete SSE frame", ErrStreamInvalid)
+				} else if err != nil {
+					return err
 				}
 				if eventCount == 0 || !terminal {
 					return fmt.Errorf("%w: SSE stream ended without a terminal event", ErrStreamInvalid)
@@ -308,163 +312,135 @@ func startSSEChunkReader(ctx context.Context, r io.Reader, maxBytes int64) <-cha
 	return chunks
 }
 
-func drainSSEFrames(pendingRaw, normBuf []byte, atEOF bool, wantID string, seenID *string, terminal *bool, eventCount *int, maxEvents int) ([]byte, []byte, error) {
-	if len(pendingRaw) > 0 {
-		splitAt := len(pendingRaw)
-		if !atEOF && pendingRaw[splitAt-1] == '\r' {
-			splitAt--
+// checkA2ASSEField refuses fields an A2A stream does not use.
+func checkA2ASSEField(name, value []byte) error {
+	switch string(name) {
+	case "data", "event":
+	case "id":
+		if bytes.IndexByte(value, 0) >= 0 {
+			return fmt.Errorf("%w: invalid SSE id field", ErrStreamInvalid)
 		}
-		if splitAt > 0 {
-			normalized := bytes.ReplaceAll(pendingRaw[:splitAt], []byte("\r\n"), []byte("\n"))
-			normBuf = append(normBuf, normalized...)
-			if splitAt < len(pendingRaw) {
-				pendingRaw = append([]byte(nil), pendingRaw[splitAt:]...)
-			} else {
-				pendingRaw = nil
-			}
+	case "retry":
+		if bytes.IndexByte(value, 0) >= 0 {
+			return fmt.Errorf("%w: invalid SSE retry field", ErrStreamInvalid)
 		}
+	default:
+		return fmt.Errorf("%w: unsupported SSE field %q", ErrStreamInvalid, string(name))
 	}
-
-	for {
-		idx := bytes.Index(normBuf, []byte("\n\n"))
-		if idx < 0 {
-			break
-		}
-		frame := normBuf[:idx]
-		normBuf = normBuf[idx+2:]
-		if len(frame) == 0 {
-			continue
-		}
-		hasData, err := validateA2ASSEFrame(frame, wantID, seenID, terminal, eventCount, maxEvents)
-		if err != nil {
-			return pendingRaw, normBuf, err
-		}
-		_ = hasData
-	}
-	return pendingRaw, normBuf, nil
+	return nil
 }
 
-func validateA2ASSEFrame(frame []byte, wantID string, seenID *string, terminal *bool, eventCount *int, maxEvents int) (bool, error) {
-	var data []byte
-	event := ""
-	for _, line := range bytes.Split(frame, []byte("\n")) {
-		if len(line) == 0 || line[0] == ':' {
-			continue
-		}
-		key, value, hasColon := bytes.Cut(line, []byte(":"))
-		if !hasColon {
-			value = nil
-		}
-		value = bytes.TrimPrefix(value, []byte(" "))
-		switch string(key) {
-		case "data":
-			if len(data) > 0 {
-				data = append(data, '\n')
-			}
-			data = append(data, value...)
-		case "event":
-			event = string(value)
-		case "id":
-			if bytes.ContainsAny(value, "\x00\r\n") {
-				return false, fmt.Errorf("%w: invalid SSE id field", ErrStreamInvalid)
-			}
-		case "retry":
-			if bytes.ContainsAny(value, "\x00\r\n") {
-				return false, fmt.Errorf("%w: invalid SSE retry field", ErrStreamInvalid)
-			}
-		default:
-			return false, fmt.Errorf("%w: unsupported SSE field %q", ErrStreamInvalid, string(key))
-		}
-	}
-	if len(data) == 0 {
-		return false, nil
+// validateA2ASSEEvent checks one dispatched event. An event with empty data
+// is not counted.
+func validateA2ASSEEvent(ev sse.Event, wantID string, seenID *string, terminal *bool, eventCount *int, maxEvents int) error {
+	if len(ev.Data) == 0 {
+		return nil
 	}
 	*eventCount++
 	if *eventCount > maxEvents {
-		return false, fmt.Errorf("%w: received %d events (limit %d)", ErrStreamEventsExceeded, *eventCount, maxEvents)
+		return fmt.Errorf("%w: received %d events (limit %d)", ErrStreamEventsExceeded, *eventCount, maxEvents)
 	}
 	if *terminal {
-		return false, fmt.Errorf("%w: event received after terminal response", ErrStreamInvalid)
+		return fmt.Errorf("%w: event received after terminal response", ErrStreamInvalid)
 	}
-	if event != "" && event != "message" {
-		return false, fmt.Errorf("%w: unsupported SSE event type %q", ErrStreamInvalid, event)
+	if ev.Type != "" && ev.Type != "message" {
+		return fmt.Errorf("%w: unsupported SSE event type %q", ErrStreamInvalid, ev.Type)
 	}
-	isTerminal, err := validateA2ASSEEvent(data, wantID, seenID)
+	isTerminal, err := validateA2ASSEData(ev.Data, wantID, seenID)
 	if err != nil {
-		return false, err
+		return err
 	}
 	if isTerminal {
 		*terminal = true
 	}
-	return true, nil
+	return nil
 }
 
-func validateA2ASSEEvent(data []byte, wantID string, seenID *string) (bool, error) {
-	if err := validateStrictJSON(data); err != nil {
-		return false, fmt.Errorf("%w: invalid JSON payload: %v", ErrStreamInvalid, err)
-	}
-	var msg map[string]json.RawMessage
-	if err := json.Unmarshal(data, &msg); err != nil {
-		return false, fmt.Errorf("%w: invalid JSON object", ErrStreamInvalid)
-	}
-	for k := range msg {
-		switch k {
-		case "jsonrpc", "id", "result", "error":
-		default:
-			return false, fmt.Errorf("%w: unexpected JSON-RPC response member %q", ErrStreamInvalid, k)
-		}
-	}
-	rawVer, ok := msg["jsonrpc"]
-	if !ok {
-		return false, fmt.Errorf("%w: missing jsonrpc field", ErrStreamInvalid)
-	}
-	var ver string
-	if json.Unmarshal(rawVer, &ver) != nil || ver != "2.0" {
-		return false, fmt.Errorf("%w: jsonrpc must be \"2.0\"", ErrStreamInvalid)
-	}
-	rawID, ok := msg["id"]
-	if !ok {
-		return false, fmt.Errorf("%w: missing JSON-RPC id", ErrStreamInvalid)
-	}
-	gotID, err := rpcID(rawID)
+func validateA2ASSEData(data []byte, wantID string, seenID *string) (bool, error) {
+	msg, err := validateA2ASSEEnvelope(data, wantID, seenID)
 	if err != nil {
-		return false, fmt.Errorf("%w: %v", ErrStreamInvalid, err)
+		return false, err
 	}
-	if wantID != "" && gotID != wantID {
-		return false, fmt.Errorf("%w: response id mismatch", ErrStreamInvalid)
-	}
-	if *seenID != "" && gotID != *seenID {
-		return false, fmt.Errorf("%w: inconsistent response id within stream", ErrStreamInvalid)
-	}
-	*seenID = gotID
-
 	rawResult, hasResult := msg["result"]
 	rawError, hasError := msg["error"]
 	if hasResult == hasError {
 		return false, fmt.Errorf("%w: response must contain exactly one of result or error", ErrStreamInvalid)
 	}
 	if hasError {
-		trimmedErr := bytes.TrimSpace(rawError)
-		if len(trimmedErr) == 0 || trimmedErr[0] != '{' {
-			return false, fmt.Errorf("%w: JSON-RPC error must be an object", ErrStreamInvalid)
-		}
-		var errObj map[string]json.RawMessage
-		if json.Unmarshal(trimmedErr, &errObj) != nil {
-			return false, fmt.Errorf("%w: invalid JSON-RPC error", ErrStreamInvalid)
-		}
-		rawCode, hasCode := errObj["code"]
-		rawMsg, hasMsg := errObj["message"]
-		if !hasCode || !hasMsg {
-			return false, fmt.Errorf("%w: JSON-RPC error requires code and message", ErrStreamInvalid)
-		}
-		var codeVal int64
-		var msgVal string
-		if json.Unmarshal(rawCode, &codeVal) != nil || json.Unmarshal(rawMsg, &msgVal) != nil {
-			return false, fmt.Errorf("%w: invalid JSON-RPC error code or message", ErrStreamInvalid)
-		}
-		return true, nil
+		return true, validateA2ASSEError(rawError)
 	}
+	return a2aSSEResultIsTerminal(rawResult)
+}
 
+// validateA2ASSEEnvelope checks the JSON-RPC members, version and id of one
+// stream event and records the id the stream is bound to.
+func validateA2ASSEEnvelope(data []byte, wantID string, seenID *string) (map[string]json.RawMessage, error) {
+	if err := validateStrictJSON(data); err != nil {
+		return nil, fmt.Errorf("%w: invalid JSON payload: %v", ErrStreamInvalid, err)
+	}
+	var msg map[string]json.RawMessage
+	if err := json.Unmarshal(data, &msg); err != nil {
+		return nil, fmt.Errorf("%w: invalid JSON object", ErrStreamInvalid)
+	}
+	for k := range msg {
+		switch k {
+		case "jsonrpc", "id", "result", "error":
+		default:
+			return nil, fmt.Errorf("%w: unexpected JSON-RPC response member %q", ErrStreamInvalid, k)
+		}
+	}
+	rawVer, ok := msg["jsonrpc"]
+	if !ok {
+		return nil, fmt.Errorf("%w: missing jsonrpc field", ErrStreamInvalid)
+	}
+	var ver string
+	if json.Unmarshal(rawVer, &ver) != nil || ver != "2.0" {
+		return nil, fmt.Errorf("%w: jsonrpc must be \"2.0\"", ErrStreamInvalid)
+	}
+	rawID, ok := msg["id"]
+	if !ok {
+		return nil, fmt.Errorf("%w: missing JSON-RPC id", ErrStreamInvalid)
+	}
+	gotID, err := rpcID(rawID)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrStreamInvalid, err)
+	}
+	if wantID != "" && gotID != wantID {
+		return nil, fmt.Errorf("%w: response id mismatch", ErrStreamInvalid)
+	}
+	if *seenID != "" && gotID != *seenID {
+		return nil, fmt.Errorf("%w: inconsistent response id within stream", ErrStreamInvalid)
+	}
+	*seenID = gotID
+	return msg, nil
+}
+
+// validateA2ASSEError checks that a JSON-RPC error carries a code and message.
+func validateA2ASSEError(rawError json.RawMessage) error {
+	trimmedErr := bytes.TrimSpace(rawError)
+	if len(trimmedErr) == 0 || trimmedErr[0] != '{' {
+		return fmt.Errorf("%w: JSON-RPC error must be an object", ErrStreamInvalid)
+	}
+	var errObj map[string]json.RawMessage
+	if json.Unmarshal(trimmedErr, &errObj) != nil {
+		return fmt.Errorf("%w: invalid JSON-RPC error", ErrStreamInvalid)
+	}
+	rawCode, hasCode := errObj["code"]
+	rawMsg, hasMsg := errObj["message"]
+	if !hasCode || !hasMsg {
+		return fmt.Errorf("%w: JSON-RPC error requires code and message", ErrStreamInvalid)
+	}
+	var codeVal int64
+	var msgVal string
+	if json.Unmarshal(rawCode, &codeVal) != nil || json.Unmarshal(rawMsg, &msgVal) != nil {
+		return fmt.Errorf("%w: invalid JSON-RPC error code or message", ErrStreamInvalid)
+	}
+	return nil
+}
+
+// a2aSSEResultIsTerminal reports whether a result ends the stream: an explicit
+// final flag wins; without one, a terminal task state ends it.
+func a2aSSEResultIsTerminal(rawResult json.RawMessage) (bool, error) {
 	trimmedResult := bytes.TrimSpace(rawResult)
 	if len(trimmedResult) == 0 || trimmedResult[0] != '{' {
 		return false, fmt.Errorf("%w: result must be a JSON object", ErrStreamInvalid)
@@ -486,26 +462,30 @@ func validateA2ASSEEvent(data []byte, wantID string, seenID *string) (bool, erro
 		}
 	}
 
-	if rawStatus, ok := resMap["status"]; ok {
-		trimmedStatus := bytes.TrimSpace(rawStatus)
-		if len(trimmedStatus) == 0 || trimmedStatus[0] != '{' {
-			return false, fmt.Errorf("%w: result.status must be an object", ErrStreamInvalid)
-		}
-		var statusMap map[string]json.RawMessage
-		if json.Unmarshal(trimmedStatus, &statusMap) != nil {
-			return false, fmt.Errorf("%w: invalid result.status object", ErrStreamInvalid)
-		}
-		if rawState, ok := statusMap["state"]; ok {
-			var state string
-			if json.Unmarshal(rawState, &state) != nil {
-				return false, fmt.Errorf("%w: result.status.state must be a string", ErrStreamInvalid)
-			}
-			if explicitFinal == nil {
-				switch state {
-				case "completed", "failed", "canceled", "rejected":
-					return true, nil
-				}
-			}
+	rawStatus, ok := resMap["status"]
+	if !ok {
+		return false, nil
+	}
+	trimmedStatus := bytes.TrimSpace(rawStatus)
+	if len(trimmedStatus) == 0 || trimmedStatus[0] != '{' {
+		return false, fmt.Errorf("%w: result.status must be an object", ErrStreamInvalid)
+	}
+	var statusMap map[string]json.RawMessage
+	if json.Unmarshal(trimmedStatus, &statusMap) != nil {
+		return false, fmt.Errorf("%w: invalid result.status object", ErrStreamInvalid)
+	}
+	rawState, ok := statusMap["state"]
+	if !ok {
+		return false, nil
+	}
+	var state string
+	if json.Unmarshal(rawState, &state) != nil {
+		return false, fmt.Errorf("%w: result.status.state must be a string", ErrStreamInvalid)
+	}
+	if explicitFinal == nil {
+		switch state {
+		case "completed", "failed", "canceled", "rejected":
+			return true, nil
 		}
 	}
 	return false, nil

@@ -24,7 +24,6 @@ import (
 	"maps"
 	"slices"
 	"sort"
-	"strings"
 )
 
 // Level is the resource level a permission is checked (and granted) at.
@@ -454,6 +453,3 @@ func DeployerRolePermissions() []string {
 	}
 	return slices.Sorted(maps.Keys(set))
 }
-
-// ShortAPI trims ".googleapis.com".
-func ShortAPI(api string) string { return strings.TrimSuffix(api, ".googleapis.com") }

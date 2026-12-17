@@ -98,6 +98,7 @@ func startTestTokenProxy(t *testing.T, targetURL string, extraArgs ...string) (s
 }
 
 func TestTokenProxyCORSOriginValidation(t *testing.T) {
+	clearTargetFlags(t)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
