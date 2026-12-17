@@ -5341,6 +5341,12 @@ export interface components {
                 identity_header?: string;
                 metadata_namespaces?: null | string[];
             };
+            limits?: null | {
+                /** Format: int64 */
+                max_heap_bytes?: number;
+                /** Format: int64 */
+                max_downstream_connections?: number;
+            };
         };
         /** ExecutionEvent */
         ExecutionEvent: {

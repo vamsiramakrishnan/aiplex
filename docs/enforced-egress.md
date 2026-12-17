@@ -324,7 +324,22 @@ The processor must understand the selected wire, reject unsupported encodings,
 and enforce its template from trusted configuration.
 
 `buffer` holds the complete response. It changes time to first token and is not
-compatible with a promise of immediate SSE delivery. The alternative,
+compatible with a promise of immediate SSE delivery. The hold is bounded per
+stream by `--ext-proc-max-body-bytes` (the virtual host's
+`request_body_buffer_limit`), not by the 1 MiB connection buffers: a larger
+request gets `413` before dispatch and a larger response gets `500` without
+releasing its bytes. Each in-flight request can therefore hold up to
+`max_body_bytes` for its request and again for its response; size the
+`limits.max_heap_bytes` overload bound and the container memory for that.
+
+This mode stays `BUFFERED` on purpose. The processor here is an operator's
+content inspector, not AIPlex usage settlement: usage for these requests is
+recorded by the AIPlex API behind Envoy, so nothing depends on the processor
+seeing the stream. A `STREAMED` response would release each chunk after the
+processor saw only that chunk, so a refusal could no longer withhold content
+already sent, which breaks the contract that a refused response releases no
+provider bytes. The egress preset below streams responses because its
+processor settles usage and does not withhold content. The alternative,
 `passthrough_uninspected`, explicitly omits response-body inspection. Neither
 choice claims real-time streaming redaction. Envoy Gateway mode refuses this
 configuration rather than emitting a SecurityPolicy that drops the processor.
@@ -335,7 +350,9 @@ disable that body copy because the API handles resource authorization. Align the
 edge buffer, application limits, and scanner limits instead of assuming that
 raising one limit raises the others.
 
-For protocol details see the [Envoy external processor contract](https://www.envoyproxy.io/docs/envoy/v1.34.2/api-v3/extensions/filters/http/ext_proc/v3/ext_proc.proto).
+For protocol details see the [Envoy external processor contract](https://www.envoyproxy.io/docs/envoy/v1.40.2/api-v3/extensions/filters/http/ext_proc/v3/ext_proc.proto).
+Resource limits shared by every generated bootstrap are listed in
+[EnvoyLite resource limits](integrations-iap-wif-envoylite-mdm.md#generated-configuration-and-resource-limits).
 
 ### Third-party APIs and tool traffic
 
@@ -385,7 +402,7 @@ aiplex envoylite render \
 ```
 
 * **Preset constraints and defaults:** `EgressProxy` is supported in `--mode standalone` (`envoy.yaml`) and `--mode docker-compose` (`envoy.yaml` plus `docker-compose.envoylite.yaml` containing the `aiplex-egress-extproc` service). It is rejected in `--mode envoy-gateway`, mutually exclusive with `--ext-proc-upstream`, and defaults `--authz-mode` to `none` (refusing HTTP `ext_authz` because identity is read from verified dynamic metadata such as `jwt_authn` IAP or gRPC `ext_authz`). `ext_proc_upstream` requires `https://` unless pointing at loopback (`127.0.0.1`, `localhost`, or `[::1]`).
-* **Exact `aiplex envoylite render` flags and `EgressProxy` fields:** [`--egress-proxy-downstream-mtls`](egress-identity.md#connect-a-managed-broker-directly) (`downstream_mtls`, standalone mode, default off), [`--egress-proxy-ext-authz-upstream`](egress-identity.md) (`ext_authz_upstream`, optional trusted gRPC service for explicitly selected BAIC hosts), `--egress-proxy-ext-proc-upstream` (`ext_proc_upstream`), `--egress-proxy-timeout-ms` (`timeout_ms`, `1..30000`, default `5000`), `--egress-proxy-max-request-body-bytes` (`max_request_body_bytes`, `1024..67108864`, default `8388608` / 8 MiB), `--egress-proxy-stream-idle-timeout-seconds` (`stream_idle_timeout_seconds`, `60..86400`, default `1800`), `--egress-proxy-exempt-auth-hosts` (`exempt_auth_hosts`), `--egress-proxy-governed-hosts` (`governed_hosts`), and `--egress-proxy-identity-header` (`identity_header`). In JSON/YAML `envoylite.Request`, `egress_proxy` also supports `upstream_overrides` and `metadata_namespaces`.
+* **Exact `aiplex envoylite render` flags and `EgressProxy` fields:** [`--egress-proxy-downstream-mtls`](egress-identity.md#connect-a-managed-broker-directly) (`downstream_mtls`, standalone mode, default off), [`--egress-proxy-ext-authz-upstream`](egress-identity.md) (`ext_authz_upstream`, optional trusted gRPC service for explicitly selected BAIC hosts), `--egress-proxy-ext-proc-upstream` (`ext_proc_upstream`), `--egress-proxy-timeout-ms` (`timeout_ms`, `1..30000`, default `5000`), `--egress-proxy-max-request-body-bytes` (`max_request_body_bytes`, `1024..67108864`, default `8388608` / 8 MiB; the per-request `request_body_buffer_limit` on governed hosts, while listener and cluster connection buffers stay at 1 MiB), `--egress-proxy-stream-idle-timeout-seconds` (`stream_idle_timeout_seconds`, `60..86400`, default `1800`), `--egress-proxy-exempt-auth-hosts` (`exempt_auth_hosts`), `--egress-proxy-governed-hosts` (`governed_hosts`), and `--egress-proxy-identity-header` (`identity_header`). In JSON/YAML `envoylite.Request`, `egress_proxy` also supports `upstream_overrides` and `metadata_namespaces`.
 * **Auth host bypass & fail-closed host allowlist:** By default, token/OAuth hosts (`sts.googleapis.com`, `oauth2.googleapis.com`, `accounts.google.com`, `iamcredentials.googleapis.com`) bypass both `jwt_authn` and `ext_proc` so client token exchanges are never body-inspected. Default governed model hosts are `businessaicode.googleapis.com`, `cloudcode-pa.googleapis.com`, `generativelanguage.googleapis.com`, `aiplatform.googleapis.com`, `api.anthropic.com`, and `api.openai.com`. Overlap between `exempt_auth_hosts` and `governed_hosts` is rejected at render time, and any unlisted destination host hits a catch-all virtual host returning `403`.
 * **`aiplex-egress-extproc` flags, env vars, and health probes:**
 
