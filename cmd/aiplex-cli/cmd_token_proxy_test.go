@@ -735,3 +735,47 @@ func TestTokenProxyDynamicOAuthFallbackRefresh(t *testing.T) {
 		t.Fatalf("persisted fallback entry = %+v, want freshTok and preserved rt-sticky", entry)
 	}
 }
+
+// TestTokenReverseProxyConnectionHeaderCannotDropToken checks that the
+// injected bearer token survives a caller's Connection header naming
+// Authorization, and that caller credentials and forwarding headers do not
+// reach the upstream.
+func TestTokenReverseProxyConnectionHeaderCannotDropToken(t *testing.T) {
+	seen := make(chan http.Header, 1)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen <- r.Header.Clone()
+	}))
+	defer upstream.Close()
+	target, err := url.Parse(upstream.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := newTokenReverseProxy(target, nil)
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxy.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), proxyTokenCtxKey{}, "minted-token")))
+	}))
+	defer front.Close()
+
+	req, err := http.NewRequest(http.MethodGet, front.URL+"/v1/models", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Connection", "Authorization")
+	req.Header.Set("Authorization", "Bearer placeholder")
+	req.Header.Set("Cookie", "session=browser")
+	req.Header.Set("X-Forwarded-For", "203.0.113.7")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	got := <-seen
+	if auth := got.Get("Authorization"); auth != "Bearer minted-token" {
+		t.Fatalf("upstream Authorization = %q, want the minted token", auth)
+	}
+	for _, name := range []string{"Cookie", "X-Forwarded-For", "Forwarded"} {
+		if v := got.Get(name); v != "" {
+			t.Fatalf("upstream received %s = %q", name, v)
+		}
+	}
+}
