@@ -736,6 +736,8 @@ jobs:
           command -v opa >/dev/null
           opa version
           opa test policies/ -v
+      - name: Rego operator mutation (every mutant killed or allowlisted as equivalent)
+        run: python3 -B tools/mutate-rego.py --opa "$RUNNER_TEMP/opa-bin/opa"
 
   stateright:
     name: Formal verification (Stateright)
