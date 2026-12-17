@@ -40,6 +40,11 @@ func TestEnvoyImageIsPinnedEverywhere(t *testing.T) {
 		if strings.Contains(filepath.Base(file), "quality-audit-") {
 			continue
 		}
+		// docs-site/docs/library is generated from docs/ at build time and
+		// ignored by git; a stale local build must not fail the test.
+		if filepath.Base(filepath.Dir(file)) == "library" {
+			continue
+		}
 		data, err := os.ReadFile(file)
 		if err != nil {
 			t.Fatal(err)

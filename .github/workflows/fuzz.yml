@@ -68,6 +68,10 @@ jobs:
             target: FuzzLiveServerMessage
           - package: ./internal/auth
             target: FuzzJWKSVerify
+          - package: ./pkg/retry
+            target: FuzzParseRetryAfter
+          - package: ./pkg/sse
+            target: FuzzDecoderChunking
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
