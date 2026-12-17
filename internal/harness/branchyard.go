@@ -1080,83 +1080,103 @@ func (m *byMerge) mergeSecrets() error {
 // mergeBackends replaces or appends each AIPlex backend unless the file
 // already has it exactly as it would be written.
 func (m *byMerge) mergeBackends() error {
-	t := m.t
-	// backends
-	for _, b := range t.backends {
+	for _, b := range m.t.backends {
 		cur, has := m.userBackends[b.name]
 		if user := asMap(cur); has && user != nil {
-			if b.tokenHelper {
-				if tp := asMap(user["token_proxy"]); tp != nil && tp["access_point"] == b.accessPoint {
-					if b.helperContext == "" {
-						if ctx, ok := tp["context"].(string); ok && validTokenProxyContext(ctx) {
-							b.helperContext = ctx
-						}
-					}
-					if b.helperBinary == "" {
-						if bin, ok := tp["binary"].(string); ok && validTokenProxyBinary(bin) {
-							b.helperBinary = bin
-						}
-					}
-				}
-			}
-			right := true
-			for k, v := range b.fields() {
-				right = right && reflect.DeepEqual(user[k], v)
-			}
-			_, hasKeyCmd := user["key_command"]
-			_, hasAudience := user["audience"]
-			compat, compatStr := user["compat"].(string)
-			compatOK := user["compat"] == nil || (compatStr && (compat == "" || compat == "none"))
-			right = right && !hasKeyCmd && compatOK
-			switch {
-			case b.turnToken:
-				_, hasKey := user["key"]
-				_, hasTP := user["token_proxy"]
-				right = right && !hasKey && !hasTP
-			case b.tokenHelper:
-				_, hasKey := user["key"]
-				right = right && !hasKey && !hasAudience
-			default:
-				_, hasAuth := user["auth"]
-				_, hasTP := user["token_proxy"]
-				right = right && !hasAuth && !hasTP && !hasAudience
-			}
-			if right { // already as it would be written: keep it, comments and extra keys too
+			adoptTokenHelper(&b, user)
+			if backendAsWritten(b, user) { // already as it would be written: keep it, comments and extra keys too
 				continue
 			}
 		}
 		m.writtenBackends[b.name] = b
-		hk := -1
-		var subHeaders []int
-		for k, h := range m.hs {
-			if !h.array && samePath(h.path, []string{"models", "backends", b.name}) {
-				hk = k
-			} else if len(h.path) > 3 && samePath(h.path[:3], []string{"models", "backends", b.name}) {
-				subHeaders = append(subHeaders, k)
-			}
+		if err := m.writeBackend(b, has); err != nil {
+			return err
 		}
-		switch {
-		case has && hk >= 0:
-			start, end := span(m.lines, m.hs, hk)
-			m.edits = append(m.edits, lineEdit{start, end, m.ins(b.text())})
-			for _, subK := range subHeaders {
-				subStart, subEnd := span(m.lines, m.hs, subK)
-				m.edits = append(m.edits, lineEdit{subStart, subEnd, nil})
-			}
-			m.res.notes = append(m.res.notes, fmt.Sprintf("replaced your [models.backends.%s] with the AIPlex values; see the diff", b.name))
-		case has && len(subHeaders) > 0:
-			start, end := span(m.lines, m.hs, subHeaders[0])
-			m.edits = append(m.edits, lineEdit{start, end, m.ins(b.text())})
-			for _, subK := range subHeaders[1:] {
-				subStart, subEnd := span(m.lines, m.hs, subK)
-				m.edits = append(m.edits, lineEdit{subStart, subEnd, nil})
-			}
-			m.res.notes = append(m.res.notes, fmt.Sprintf("replaced your [models.backends.%s] with the AIPlex values; see the diff", b.name))
-		case has:
-			return fmt.Errorf("backend %q is defined in a form this command cannot edit (an inline table or dotted keys); write it as a [models.backends.%s] table or remove it, nothing was changed", b.name, b.name)
-		default:
-			m.appended = append(m.appended, b.text())
+	}
+	return nil
+}
+
+// adoptTokenHelper keeps a valid token proxy context and binary the user
+// already set for the same access point.
+func adoptTokenHelper(b *byBackend, user map[string]any) {
+	if !b.tokenHelper {
+		return
+	}
+	tp := asMap(user["token_proxy"])
+	if tp == nil || tp["access_point"] != b.accessPoint {
+		return
+	}
+	if b.helperContext == "" {
+		if ctx, ok := tp["context"].(string); ok && validTokenProxyContext(ctx) {
+			b.helperContext = ctx
 		}
+	}
+	if b.helperBinary == "" {
+		if bin, ok := tp["binary"].(string); ok && validTokenProxyBinary(bin) {
+			b.helperBinary = bin
+		}
+	}
+}
+
+// backendAsWritten reports whether the user's backend table already holds
+// exactly what this command would write, and no key that would override it.
+func backendAsWritten(b byBackend, user map[string]any) bool {
+	for k, v := range b.fields() {
+		if !reflect.DeepEqual(user[k], v) {
+			return false
+		}
+	}
+	_, hasKeyCmd := user["key_command"]
+	_, hasAudience := user["audience"]
+	compat, compatStr := user["compat"].(string)
+	compatOK := user["compat"] == nil || (compatStr && (compat == "" || compat == "none"))
+	if hasKeyCmd || !compatOK {
+		return false
+	}
+	_, hasKey := user["key"]
+	_, hasTP := user["token_proxy"]
+	_, hasAuth := user["auth"]
+	switch {
+	case b.turnToken:
+		return !hasKey && !hasTP
+	case b.tokenHelper:
+		return !hasKey && !hasAudience
+	default:
+		return !hasAuth && !hasTP && !hasAudience
+	}
+}
+
+// writeBackend replaces the user's [models.backends.<name>] table and its
+// sub-tables, or appends the backend when the file has none.
+func (m *byMerge) writeBackend(b byBackend, has bool) error {
+	path := []string{"models", "backends", b.name}
+	hk := -1
+	var subHeaders []int
+	for k, h := range m.hs {
+		if !h.array && samePath(h.path, path) {
+			hk = k
+		} else if len(h.path) > 3 && samePath(h.path[:3], path) {
+			subHeaders = append(subHeaders, k)
+		}
+	}
+	// The table to replace is the backend's own header, or else its first sub-table.
+	replace, drop := hk, subHeaders
+	if hk < 0 && len(subHeaders) > 0 {
+		replace, drop = subHeaders[0], subHeaders[1:]
+	}
+	switch {
+	case has && replace >= 0:
+		start, end := span(m.lines, m.hs, replace)
+		m.edits = append(m.edits, lineEdit{start, end, m.ins(b.text())})
+		for _, subK := range drop {
+			subStart, subEnd := span(m.lines, m.hs, subK)
+			m.edits = append(m.edits, lineEdit{subStart, subEnd, nil})
+		}
+		m.res.notes = append(m.res.notes, fmt.Sprintf("replaced your [models.backends.%s] with the AIPlex values; see the diff", b.name))
+	case has:
+		return fmt.Errorf("backend %q is defined in a form this command cannot edit (an inline table or dotted keys); write it as a [models.backends.%s] table or remove it, nothing was changed", b.name, b.name)
+	default:
+		m.appended = append(m.appended, b.text())
 	}
 	return nil
 }
