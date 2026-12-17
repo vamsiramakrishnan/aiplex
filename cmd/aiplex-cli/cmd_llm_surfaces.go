@@ -7,9 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"os"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -25,27 +26,6 @@ import (
 // the llmx prefix so they cannot collide with other files in package main.
 
 const llmxUnknown = "unknown"
-
-// llmxPrint writes v as JSON, or as YAML with the JSON field names.
-func llmxPrint(v any) {
-	if output != "yaml" {
-		printJSON(v)
-		return
-	}
-	raw, err := json.Marshal(v)
-	if err != nil {
-		printJSON(v)
-		return
-	}
-	var generic any
-	if json.Unmarshal(raw, &generic) != nil {
-		printJSON(v)
-		return
-	}
-	printYAML(generic)
-}
-
-func llmxMachine() bool { return output == "json" || output == "yaml" }
 
 // llmxOperationCatalog returns the server's operations for a provider ("" is
 // a Google Cloud surface).
@@ -121,17 +101,8 @@ func llmxExpandOperationIDs(generic map[string]any, catalog llmxOperationCatalog
 			}
 			return fmt.Errorf("operation %q is not in the google catalog; valid IDs: %s", id, strings.Join(valid, ", "))
 		}
-		raw, err := json.Marshal(resolved)
-		if err != nil {
-			return err
-		}
-		var object map[string]any
-		if err := json.Unmarshal(raw, &object); err != nil {
-			return err
-		}
-		ops[i] = object
+		ops[i] = resolved
 	}
-	surface["operations"] = ops
 	return nil
 }
 
@@ -413,12 +384,11 @@ func llmxSurfacesListCmd() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("list surfaces: %w", err)
 			}
-			if llmxMachine() {
+			if machineOutput() {
 				if records == nil {
 					records = []aiplex.ModelSurfaceRecord{}
 				}
-				llmxPrint(llmxRecordsJSON(records))
-				return nil
+				return writeRecord(os.Stdout, llmxRecordsJSON(records))
 			}
 			if len(records) == 0 {
 				fmt.Println("No model surfaces. Connect a provider with: aiplex llm surfaces add <id> --provider openai --models gpt-4o-mini --secret-ref <name>")
@@ -453,9 +423,8 @@ func llmxSurfacesGetCmd() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("get surface: %w", err)
 			}
-			if output == "yaml" || output == "json" {
-				llmxPrint(llmxRecordJSON{r.ID, r.Revision, r.Spec})
-				return nil
+			if machineOutput() {
+				return writeRecord(os.Stdout, llmxRecordJSON{r.ID, r.Revision, r.Spec})
 			}
 			llmxRenderSurface(cmd.OutOrStdout(), r.ID, r.Revision, r.Spec)
 			return nil
@@ -481,18 +450,10 @@ func llmxRenderSurface(out io.Writer, id string, revision uint64, c aiplex.Model
 	fmt.Fprintf(out, "  Origin:      %s\n", usageDash(s.Origin))
 	fmt.Fprintf(out, "  Models:      %s\n", usageDash(strings.Join(s.Models, ", ")))
 	if len(s.ModelLabels) > 0 {
-		mNames := make([]string, 0, len(s.ModelLabels))
-		for m := range s.ModelLabels {
-			mNames = append(mNames, m)
-		}
-		sort.Strings(mNames)
+		mNames := slices.Sorted(maps.Keys(s.ModelLabels))
 		var labelParts []string
 		for _, m := range mNames {
-			keys := make([]string, 0, len(s.ModelLabels[m]))
-			for k := range s.ModelLabels[m] {
-				keys = append(keys, k)
-			}
-			sort.Strings(keys)
+			keys := slices.Sorted(maps.Keys(s.ModelLabels[m]))
 			var pairs []string
 			for _, k := range keys {
 				pairs = append(pairs, k+"="+s.ModelLabels[m][k])
@@ -505,11 +466,7 @@ func llmxRenderSurface(out io.Writer, id string, revision uint64, c aiplex.Model
 		_, _ = fmt.Fprintf(out, "  Prompt cache: %s\n", s.PromptCacheInjection)
 	}
 	if len(s.ModelCapabilities) > 0 {
-		mNames := make([]string, 0, len(s.ModelCapabilities))
-		for m := range s.ModelCapabilities {
-			mNames = append(mNames, m)
-		}
-		sort.Strings(mNames)
+		mNames := slices.Sorted(maps.Keys(s.ModelCapabilities))
 		_, _ = fmt.Fprintf(out, "  Capabilities: %s\n", strings.Join(mNames, ", "))
 	}
 	ops := make([]string, 0, len(s.Operations))
@@ -589,9 +546,8 @@ CLI fills each one in from the server's catalog (aiplex llm providers <id>).
 			if err != nil {
 				return err
 			}
-			if llmxMachine() {
-				llmxPrint(llmxRecordJSON{saved.ID, saved.Revision, saved.Spec})
-				return nil
+			if machineOutput() {
+				return writeRecord(os.Stdout, llmxRecordJSON{saved.ID, saved.Revision, saved.Spec})
 			}
 			fmt.Printf("Applied model surface %s (revision %d).\n", saved.ID, saved.Revision)
 			return nil
@@ -745,13 +701,11 @@ this catalog does. With a provider id, lists that provider's operations.
 				}
 				descriptors = append(descriptors, *d)
 			}
-			if llmxMachine() {
+			if machineOutput() {
 				if len(args) == 1 {
-					llmxPrint(descriptors[0])
-				} else {
-					llmxPrint(descriptors)
+					return writeRecord(os.Stdout, descriptors[0])
 				}
-				return nil
+				return writeRecord(os.Stdout, descriptors)
 			}
 			if len(args) == 1 {
 				d := descriptors[0]
@@ -850,9 +804,8 @@ replica. Values the provider did not report are shown as "unknown".`,
 			if err != nil {
 				return fmt.Errorf("surface capacity: %w", err)
 			}
-			if llmxMachine() {
-				llmxPrint(cap)
-				return nil
+			if machineOutput() {
+				return writeRecord(os.Stdout, cap)
 			}
 			for _, line := range llmxCapacityLines(cap) {
 				fmt.Println(line)
@@ -967,9 +920,8 @@ AIPlex; its usage stays unknown until then.`,
 			if batches == nil {
 				batches = []aiplex.ModelBatch{}
 			}
-			if llmxMachine() {
-				llmxPrint(aiplex.ModelBatchPage{Batches: batches, NextCursor: pstate.NextCursor})
-				return nil
+			if machineOutput() {
+				return writeRecord(os.Stdout, aiplex.ModelBatchPage{Batches: batches, NextCursor: pstate.NextCursor})
 			}
 			if len(batches) == 0 && pstate.NextCursor != "" {
 				fmt.Println("No batches matched in the page scanned so far; more pages exist.")

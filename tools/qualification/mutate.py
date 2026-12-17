@@ -131,6 +131,12 @@ CASES = (
         "TestBridgeStopsAfterFailedDelivery", "bridge lost first delivery failure",
     ),
     Mutation(
+        "reuse-prior-dictation-turn", "cmd/aiplex-cli/voice_session.go",
+        'event.Type == "input" && s.capturedAfterTurn',
+        'event.Type == "input" && !s.finishing && s.capturedAfterTurn',
+        "TestVoiceSecondTranscriptAfterFinish", "previous turn still authorized Finish after new input",
+    ),
+    Mutation(
         "forget-oauth-cleanup", "internal/connections/delegated_oauth.go",
         "repair.EnsurePredecessorRetired(ctx, secretID, version); err != nil {",
         "repair.EnsurePredecessorRetired(ctx, secretID, version); err != nil && !forRefresh {",
@@ -142,6 +148,17 @@ CASES = (
         "if gap && displaced.After(s.cutoff)", "if !gap && displaced.After(s.cutoff)",
         "TestSessionReconcileFrequentRefreshCannotMaskBacklog",
         "fresh head hid historical versions",
+    ),
+    Mutation(
+        "accept-expired-membership", "pkg/contracts/context.go",
+        "!s.ExpiresAt.After(now)", "s.ExpiresAt.Before(now)",
+        "TestMembershipBindingAndExpiry", "invalid snapshot accepted",
+    ),
+    Mutation(
+        "ignore-single-cleanup-error", "internal/deploy/engine.go",
+        "if err := errors.Join(cleanupErrors...); err != nil {",
+        "if err := errors.Join(cleanupErrors...); err != nil && len(cleanupErrors) > 1 {",
+        "TestFailedCleanupDoesNotReportTermination", "failed deletion reported success",
     ),
     Mutation(
         "renamed-sandbox-unit", "pkg/sandboxplex/types.go",

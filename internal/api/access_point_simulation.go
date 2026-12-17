@@ -231,7 +231,7 @@ func (h *QuotaHost) checkBAICVersion(r *http.Request, tenant string, conn ModelC
 		b.BillingAccount, b.Region = target.BillingAccount, target.Region
 		if limits, ok := h.bounds.(interface {
 			CoversBinding(QuotaBinding, time.Time) bool
-		}); ok && quotaStrictProfile(b.Profile) && !limits.CoversBinding(b, h.clock().UTC()) {
+		}); ok && quotaStrictProfile(b.Profile) && !limits.CoversBinding(quotaCloneBinding(b), h.clock().UTC()) {
 			return "Missing, expired or mismatched provider_limits for " + id + ". Verify the model limits and activate a new policy revision."
 		}
 	}

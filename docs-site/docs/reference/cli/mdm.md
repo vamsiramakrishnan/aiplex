@@ -19,11 +19,12 @@ Examples:
   aiplex mdm export --target jamf --os macos --access-point eng --base-url https://ai.example.com
 
 Available Commands:
-  verify-user Check this developer's effective CLI endpoint against enrollment
-  export      Export a zero-secret MDM fleet bundle
-  plan        Preview system file changes and conflicting existing policy
-  apply       Apply an approved system-file enrollment
-  verify      Verify system files against an approved enrollment
+  verify-user    Check this developer's effective CLI endpoint against enrollment
+  export         Export a zero-secret MDM fleet bundle
+  hub-enterprise Render business sign-in policy for an approved Antigravity Hub cohort
+  plan           Preview system file changes and conflicting existing policy
+  apply          Apply an approved system-file enrollment
+  verify         Verify system files against an approved enrollment
 
 Flags:
   -h, --help   help for mdm
@@ -122,6 +123,42 @@ Flags:
       --telemetry                           Point client OTel export at AIPlex /otlp (default true)
       --token-proxy                         Include launchd/systemd/Task Scheduler token-proxy daemon (default true)
       --token-proxy-addr string             Loopback listen address for aiplex auth token-proxy (default "127.0.0.1:8787")
+
+Global Flags:
+      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug            Show debug output, including raw API errors
+      --no-color         Disable colour (also: NO_COLOR=1)
+  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string     Bearer token (env: AIPLEX_TOKEN)
+      --url string       AIPlex API URL (env: AIPLEX_URL)
+
+Exit codes:
+  0  success
+  1  error (including server errors)
+  2  invalid input: bad flags or arguments, or a specification the server rejected
+  3  not signed in, token rejected, or not permitted
+  4  not found
+  5  conflict: the resource changed since it was read, or already exists
+  6  the API could not be reached
+```
+
+### `aiplex mdm hub-enterprise`
+
+```text
+Pin Hub to a Gemini Enterprise project, location and licence. Writes no device settings. Existing gateway policies remain in effect. Direct sign-in alone provides no AIPlex quota enforcement. Confirm approved egress coverage and run aiplex doctor --voice on each pilot device.
+
+Usage:
+  aiplex mdm hub-enterprise [flags]
+
+Examples:
+  aiplex mdm hub-enterprise --os macos --project example-project --location global --out-dir pilot
+
+Flags:
+  -h, --help              help for hub-enterprise
+      --location string   Enterprise licence location (global, us or eu)
+      --os string         Target OS (macos, windows or linux)
+      --out-dir string    New directory for administrator review of admin_settings.json and enrollment.json
+      --project string    Google Cloud project ID for enterprise licence lookup
 
 Global Flags:
       --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)

@@ -3,9 +3,10 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math/big"
 	"regexp"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -405,11 +406,7 @@ func renderRunsBudgets(cmd *cobra.Command, events []aiplex.ExecutionEvent) {
 }
 
 func formatRunChargeTotals(totals map[string]*runChargeTotal) string {
-	currencies := make([]string, 0, len(totals))
-	for c := range totals {
-		currencies = append(currencies, c)
-	}
-	sort.Strings(currencies)
+	currencies := slices.Sorted(maps.Keys(totals))
 	parts := make([]string, 0, len(currencies))
 	for _, c := range currencies {
 		t := totals[c]

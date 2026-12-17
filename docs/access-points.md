@@ -536,9 +536,11 @@ Rules that the code enforces:
   gateway dials. For Gemini Live the native gateway requires the `setup` message's model to
   name the same model as the query, after model normalization. When `name` differs from
   `native_model`, `setup.model` must therefore be the native name.
-- Metering is the session model in [model providers](model-providers.md#websocket-sessions):
-  one request-count admission and one concurrency permit per session. Token usage is
-  advisory and is not limited by quota.
+- [Session metering](model-providers.md#websocket-sessions) admits one request and
+  holds a concurrency permit per session by default. Token counts are advisory
+  in this mode. With token metering configured, Gemini Live uses allowance
+  windows and Realtime admits each response. See [voice setup](voice.md) for
+  microphone input, playback and a session budget.
 
 **Responses WebSocket mode is not routed through access points.** The `openai-responses`
 wire has only `POST /v1/responses`, and no access-point route is registered for the

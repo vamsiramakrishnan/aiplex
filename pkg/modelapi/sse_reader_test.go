@@ -1,6 +1,7 @@
 package modelapi
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -12,6 +13,50 @@ import (
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 )
+
+func TestSSEFrameStorageBounds(t *testing.T) {
+	const small = "data: hello\n\n"
+	large := "data: " + strings.Repeat("x", sseReaderBuffer*3) + "\n\n"
+	input := newSSEFrameReader(strings.NewReader(small+small+large+small), len(large))
+	ctx := context.Background()
+	first, err := input.Next(ctx, 0)
+	if err != nil || string(first) != small {
+		t.Fatal("first event", err)
+	}
+	second, err := input.Next(ctx, 0)
+	if err != nil || string(second) != small || &first[0] != &second[0] {
+		t.Fatal("ordinary frame storage was not reused")
+	}
+	for _, want := range []string{large, small} {
+		raw, err := input.Next(ctx, 0)
+		if err != nil || string(raw) != want || cap(input.scratch) > sseReaderBuffer {
+			t.Fatalf("frame length %d, retained capacity %d, error %v", len(raw), cap(input.scratch), err)
+		}
+	}
+}
+
+func TestSSEFieldOwnership(t *testing.T) {
+	const first = ": ping\r\nid: first\r\nevent: start\r\ndata: one\r\n\r\n"
+	const second = ": ping\r\nid: other\r\nevent: final\r\ndata: two\r\n\r\n"
+	input := newSSEFrameReader(strings.NewReader(first+second), 1024)
+	raw, err := input.Next(t.Context(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, id, event := sseFields(raw)
+	if string(data) != "one" || &data[0] != &raw[bytes.Index(raw, data)] || cap(data) != len(data) {
+		t.Fatal("single-line data must be a capacity-limited slice of the frame")
+	}
+	if _, err := input.Next(t.Context(), 0); err != nil || id != "first" || event != "start" {
+		t.Fatal("retained event metadata changed on the next read")
+	}
+	const multi = "data: lo\r\n: comment\r\ndata:  ng\r\ndata:\r\ndata:last\r\n\r\n"
+	frame := []byte(multi)
+	data, _, _ = sseFields(frame)
+	if string(data) != "lo\n ng\n\nlast" || string(frame) != multi {
+		t.Fatal("multiline decode changed native bytes or line joining")
+	}
+}
 
 func TestSSEReaderPreservesFramesAcrossReadBoundaries(t *testing.T) {
 	first := ": heartbeat\r\nid: event-1\r\ndata: first\r\ndata: second\r\n\r\n"

@@ -306,6 +306,11 @@ func TestSimulationBAICRequiresExplicitAliasAndBothActiveVersionPins(t *testing.
 	authority = limits
 	activate(generate, stream)
 	check("eligible", "base", "")
+	for _, binding := range f.h.Quota.bindings {
+		if binding.Meters["requests"] != "requests" || len(binding.Limits) != 0 {
+			t.Fatal("provider-limit preview mutated an active binding", binding.ID)
+		}
+	}
 }
 
 type preflightLimits struct {
@@ -314,6 +319,9 @@ type preflightLimits struct {
 }
 
 func (a preflightLimits) CoversBinding(b QuotaBinding, _ time.Time) bool {
+	// An embedding may adapt its copy. Neither mutation may reach dispatch.
+	delete(b.Meters, "requests")
+	b.Limits["requests"] = 100
 	if b.OperationID == modelapi.BusinessAICodeGenerateOperation {
 		return b.BillingAccount == "billing-override" && b.Region == a.region
 	}

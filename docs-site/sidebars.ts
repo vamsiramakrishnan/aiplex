@@ -32,6 +32,7 @@ const sidebars: SidebarsConfig = {
       link: {type: 'doc', id: 'guides/index'},
       items: [
         {type: 'doc', id: 'guides/access-points', label: 'Create a team access point'},
+        L('voice', 'Dictate or talk to Gemini Live'),
         {type: 'doc', id: 'guides/llmplex', label: 'Connect models & failover routing'},
         {type: 'doc', id: 'guides/mcplex', label: 'Connect MCP tools & pin schemas'},
         {type: 'doc', id: 'guides/skillsplex', label: 'Share skills & browse Marketplace'},

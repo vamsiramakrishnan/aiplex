@@ -5,8 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
-	"sort"
+	"slices"
 	"strconv"
 	"time"
 
@@ -158,12 +159,7 @@ func renderBudgetReplay(w io.Writer, report budgetReplayReport) error {
 	if report.FirstStart != nil {
 		_, _ = fmt.Fprintf(out, "Observed starts from %s to %s.\n", report.FirstStart.Format(time.RFC3339Nano), report.LastStart.Format(time.RFC3339Nano))
 	}
-	reasons := make([]string, 0, len(report.Excluded))
-	for reason := range report.Excluded {
-		reasons = append(reasons, reason)
-	}
-	sort.Strings(reasons)
-	for _, reason := range reasons {
+	for _, reason := range slices.Sorted(maps.Keys(report.Excluded)) {
 		_, _ = fmt.Fprintf(out, "  Excluded %d · %s\n", report.Excluded[reason], reason)
 	}
 	table := newTable(keyCol("SCENARIO"), col("ALLOWED"), col("NO MATCH"), col("REFUSED"))

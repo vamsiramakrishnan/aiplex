@@ -51,7 +51,45 @@ func (g *Gateway) anthropicWire(op Operation) bool {
 	return anthropicMessagesOperation(op) || (g.surface.Publisher == "anthropic" && anthropicOperation(op)) || bedrockInvoke(op)
 }
 
+// nativePayload shares a decoded object between the SSE error check and the
+// provider reducer. Keep the original bytes for strict duplicate/depth checks,
+// non-object protocols and byte-preserving relay. Never cache across frames.
+type nativePayload struct {
+	data      []byte
+	root      map[string]json.RawMessage
+	eventType string
+}
+
+func (p *nativePayload) decodeRoot() error {
+	if p.root != nil {
+		return nil
+	}
+	var root map[string]json.RawMessage
+	if err := json.Unmarshal(p.data, &root); err != nil {
+		return err
+	}
+	p.root = root
+	p.eventType = nativeString(root["type"])
+	return nil
+}
+
+// Optional metadata is routinely absent on deltas. Avoid asking the JSON
+// decoder to construct a syntax error for every missing field.
+func nativeString(raw json.RawMessage) string {
+	if raw == nil {
+		return ""
+	}
+	var s string
+	_ = json.Unmarshal(raw, &s)
+	return s
+}
+
 func (g *Gateway) inspectJSON(ctx context.Context, owner Owner, op Operation, data []byte, terminal, includeUsage bool) (jsonObservation, error) {
+	return g.inspectPayload(ctx, owner, op, nativePayload{data: data}, terminal, includeUsage)
+}
+
+func (g *Gateway) inspectPayload(ctx context.Context, owner Owner, op Operation, payload nativePayload, terminal, includeUsage bool) (jsonObservation, error) {
+	data := payload.data
 	if isBusinessAICodeStatelessNoUsage(op) || isCloudCodePAStatelessNoUsage(op) {
 		return jsonObservation{}, nil
 	}
@@ -77,51 +115,70 @@ func (g *Gateway) inspectJSON(ctx context.Context, owner Owner, op Operation, da
 		return g.inspectGeminiArray(ctx, owner, op, data, terminal, includeUsage)
 	}
 	var result jsonObservation
-	var root map[string]json.RawMessage
-	if err := json.Unmarshal(data, &root); err != nil {
+	if err := payload.decodeRoot(); err != nil {
 		if op.Action == Create {
 			return result, fmt.Errorf("invalid resource creation response")
 		}
 		return result, nil
 	}
+	object, envelope, err := payload.responseObject(&result, includeUsage)
+	if err != nil {
+		return result, err
+	}
+	if err := g.inspectResource(ctx, owner, op, object, &result, terminal, includeUsage); err != nil || !includeUsage {
+		return result, err
+	}
+	return g.inspectUsage(op, payload, object, envelope, result, terminal)
+}
+
+// Only wrapped responses carry a separate envelope. Preserve it for conflict
+// checks without decoding identical usage blocks twice on ordinary deltas.
+func (payload nativePayload) responseObject(result *jsonObservation, includeUsage bool) (object, envelope map[string]json.RawMessage, err error) {
+	root := payload.root
 	if includeUsage {
 		if raw := root["modelVersion"]; raw != nil {
 			if json.Unmarshal(raw, &result.modelVersion) != nil {
-				return result, fmt.Errorf("invalid native model version")
+				return nil, nil, fmt.Errorf("invalid native model version")
 			}
 		}
 	}
-	_ = json.Unmarshal(root["type"], &result.eventType)
-	object := root
+	result.eventType = payload.eventType
+	object = root
 	for _, key := range []string{"interaction", "response", "message"} {
 		if raw := root[key]; raw != nil {
-			// Keep envelope usage intact for the conflict check below.
-			object = maps.Clone(object)
+			if envelope == nil {
+				envelope = root
+				object = maps.Clone(object)
+			}
 			if err := json.Unmarshal(raw, &object); err != nil || object == nil {
-				return result, fmt.Errorf("invalid native response object")
+				return nil, nil, fmt.Errorf("invalid native response object")
 			}
 		}
 	}
 	if includeUsage && result.modelVersion == "" {
 		if raw := object["modelVersion"]; raw != nil {
 			if json.Unmarshal(raw, &result.modelVersion) != nil {
-				return result, fmt.Errorf("invalid native model version")
+				return nil, nil, fmt.Errorf("invalid native model version")
 			}
 		}
 	}
 	if includeUsage && result.modelVersion == "" {
 		if raw := object["model"]; raw != nil {
 			if json.Unmarshal(raw, &result.modelVersion) != nil {
-				return result, fmt.Errorf("invalid native model identity")
+				return nil, nil, fmt.Errorf("invalid native model identity")
 			}
 		}
 	}
+	return object, envelope, nil
+}
+
+func (g *Gateway) inspectResource(ctx context.Context, owner Owner, op Operation, object map[string]json.RawMessage, result *jsonObservation, terminal, includeUsage bool) error {
 	id := ""
 	for _, key := range []string{"id", "name", "responseId"} {
 		if raw := object[key]; raw != nil {
 			if json.Unmarshal(raw, &id) != nil {
 				if includeUsage || op.Action == Create {
-					return result, fmt.Errorf("invalid native resource identity")
+					return fmt.Errorf("invalid native resource identity")
 				}
 				continue
 			}
@@ -133,16 +190,16 @@ func (g *Gateway) inspectJSON(ctx context.Context, owner Owner, op Operation, da
 	if id != "" && op.ResourceKind != "" {
 		normalized, err := g.resourceID(op.ResourceKind, id)
 		if err != nil {
-			return result, err
+			return err
 		}
 		id = normalized
 		if op.Action == Create {
 			if err = g.options.Ownership.Bind(ctx, owner, Resource{op.ResourceKind, id}); err != nil {
-				return result, err
+				return err
 			}
 		}
 	} else if op.Action == Create && terminal {
-		return result, fmt.Errorf("creation response omitted resource identity")
+		return fmt.Errorf("creation response omitted resource identity")
 	}
 	if id != "" {
 		kind := op.ResourceKind
@@ -151,20 +208,22 @@ func (g *Gateway) inspectJSON(ctx context.Context, owner Owner, op Operation, da
 		}
 		result.resource = Resource{kind, id}
 	}
-	if !includeUsage {
-		return result, nil
-	}
-	usage, gemini, err := readNativeUsage(object, root)
+	return nil
+}
+
+func (g *Gateway) inspectUsage(op Operation, payload nativePayload, object, envelope map[string]json.RawMessage, result jsonObservation, terminal bool) (jsonObservation, error) {
+	root := payload.root
+	usage, gemini, err := readNativeUsage(object, envelope)
 	if err != nil {
 		return result, err
 	}
 	result.gemini = gemini
-	result.nativeTerminal = nativeTerminal(root, object)
+	result.nativeTerminal = payload.nativeTerminal(object)
 	rawCandidates := root["candidates"]
 	if rawCandidates == nil {
 		rawCandidates = object["candidates"]
 	}
-	if !result.nativeTerminal && (op.ID == CloudCodePACompleteCodeOperation || op.ID == CloudCodePAGenerateCodeOperation) && rawCandidates == nil && result.gemini && !hasTopLevelSSEError(data) {
+	if !result.nativeTerminal && (op.ID == CloudCodePACompleteCodeOperation || op.ID == CloudCodePAGenerateCodeOperation) && rawCandidates == nil && result.gemini && !payload.hasTopLevelSSEError() {
 		result.nativeTerminal = true
 	}
 	if rawCandidates != nil {
@@ -193,26 +252,45 @@ func (g *Gateway) inspectJSON(ctx context.Context, owner Owner, op Operation, da
 		return result, nil
 	}
 	counters := map[string]int64{}
-	mappings := map[string]string{
-		"input_tokens": "input_tokens", "total_input_tokens": "input_tokens", "totalInputTokens": "input_tokens", "promptTokenCount": "input_tokens", "prompt_tokens": "input_tokens",
-		"output_tokens": "output_tokens", "total_output_tokens": "output_tokens", "totalOutputTokens": "output_tokens", "candidatesTokenCount": "output_tokens", "completion_tokens": "output_tokens",
-		"cache_read_input_tokens": "cached_tokens", "cache_creation_input_tokens": "cache_write_tokens",
-		"total_thought_tokens": "thought_tokens", "totalThoughtTokens": "thought_tokens", "thoughtsTokenCount": "thought_tokens",
-		"total_cached_tokens": "cached_tokens", "totalCachedTokens": "cached_tokens", "cachedContentTokenCount": "cached_tokens",
-		"total_tokens": "total_tokens", "totalTokens": "total_tokens", "totalTokenCount": "total_tokens", "total_tool_use_tokens": "tool_use_tokens", "totalToolUseTokens": "tool_use_tokens", "toolUsePromptTokenCount": "tool_use_tokens",
+	if err := g.readNativeCounters(op, usage, counters); err != nil {
+		return result, err
 	}
-	for native, target := range mappings {
+	g.applyNativeComposition(op, object, usage, rawCandidates, counters, result)
+	if len(counters) == 0 {
+		return result, nil
+	}
+	if root["event_type"] != nil || root["type"] != nil {
+		terminal = result.nativeTerminal
+	}
+	result.usage = &UsageObservation{Source: "upstream", SurfaceID: g.surface.ID, OperationID: op.ID, ResourceID: result.resource.ID, Terminal: terminal, Counters: counters, Cumulative: cumulativeUsage(op) || g.anthropicWire(op), ModelVersion: result.modelVersion}
+	if tier := serviceTier(object, usage); tier != "" {
+		result.usage.Dimensions = map[string]string{DimensionServiceTier: tier}
+	}
+	return result, nil
+}
+
+var nativeTokenNames = map[string]string{
+	"input_tokens": "input_tokens", "total_input_tokens": "input_tokens", "totalInputTokens": "input_tokens", "promptTokenCount": "input_tokens", "prompt_tokens": "input_tokens",
+	"output_tokens": "output_tokens", "total_output_tokens": "output_tokens", "totalOutputTokens": "output_tokens", "candidatesTokenCount": "output_tokens", "completion_tokens": "output_tokens",
+	"cache_read_input_tokens": "cached_tokens", "cache_creation_input_tokens": "cache_write_tokens",
+	"total_thought_tokens": "thought_tokens", "totalThoughtTokens": "thought_tokens", "thoughtsTokenCount": "thought_tokens",
+	"total_cached_tokens": "cached_tokens", "totalCachedTokens": "cached_tokens", "cachedContentTokenCount": "cached_tokens",
+	"total_tokens": "total_tokens", "totalTokens": "total_tokens", "totalTokenCount": "total_tokens", "total_tool_use_tokens": "tool_use_tokens", "totalToolUseTokens": "tool_use_tokens", "toolUsePromptTokenCount": "tool_use_tokens",
+}
+
+func (g *Gateway) readNativeCounters(op Operation, usage map[string]json.RawMessage, counters map[string]int64) error {
+	for native, target := range nativeTokenNames {
 		if err := readTokenCounter(counters, target, usage[native]); err != nil {
-			return result, err
+			return err
 		}
 	}
 	if err := readTokenDetails(usage, counters, g.anthropicWire(op)); err != nil {
-		return result, err
+		return err
 	}
 	if raw := usage["server_tool_use"]; raw != nil {
 		var calls map[string]json.RawMessage
 		if json.Unmarshal(raw, &calls) != nil {
-			return result, fmt.Errorf("invalid native server-tool usage")
+			return fmt.Errorf("invalid native server-tool usage")
 		}
 		// Server-tool requests are billed per request, not per token. Each
 		// documented counter is kept as ledger telemetry under its own name;
@@ -224,7 +302,7 @@ func (g *Gateway) inspectJSON(ctx context.Context, owner Owner, op Operation, da
 			}
 			var n int64
 			if json.Unmarshal(quantity, &n) != nil || n < 0 {
-				return result, fmt.Errorf("invalid native server-tool quantity")
+				return fmt.Errorf("invalid native server-tool quantity")
 			}
 			if meter, valid := serverToolCounter(strings.TrimSuffix(key, "_requests")); valid {
 				counters[meter] = n
@@ -241,6 +319,10 @@ func (g *Gateway) inspectJSON(ctx context.Context, owner Owner, op Operation, da
 			counters[key] = n
 		}
 	}
+	return nil
+}
+
+func (g *Gateway) applyNativeComposition(op Operation, object, usage map[string]json.RawMessage, rawCandidates json.RawMessage, counters map[string]int64, result jsonObservation) {
 	// Provider-side tool requests the response reports (OpenAI built-in tool
 	// output items, Gemini grounding queries): per-call quantities, never
 	// tokens. Anthropic's server_tool_use is read above.
@@ -271,17 +353,6 @@ func (g *Gateway) inspectJSON(ctx context.Context, owner Owner, op Operation, da
 	if (op.ID == "compat.chat-completions" || op.ID == compatCompletionsOperation) && g.surface.Provider != nil && g.surface.Provider.UsageSemantics == UsageSemanticsDeepSeek {
 		deepseekCacheCounters(usage, counters)
 	}
-	if len(counters) == 0 {
-		return result, nil
-	}
-	if root["event_type"] != nil || root["type"] != nil {
-		terminal = result.nativeTerminal
-	}
-	result.usage = &UsageObservation{Source: "upstream", SurfaceID: g.surface.ID, OperationID: op.ID, ResourceID: id, Terminal: terminal, Counters: counters, Cumulative: cumulativeUsage(op) || g.anthropicWire(op), ModelVersion: result.modelVersion}
-	if tier := serviceTier(object, usage); tier != "" {
-		result.usage.Dimensions = map[string]string{DimensionServiceTier: tier}
-	}
-	return result, nil
 }
 
 // deepseekCacheCounters settles the cache split of a usage object on a surface
@@ -547,9 +618,8 @@ func embeddingPredictUsage(result *jsonObservation, surfaceID string, op Operati
 	return nil
 }
 
-func nativeTerminal(root, object map[string]json.RawMessage) bool {
-	var nativeType string
-	_ = json.Unmarshal(root["type"], &nativeType)
+func (p nativePayload) nativeTerminal(object map[string]json.RawMessage) bool {
+	root, nativeType := p.root, p.eventType
 	if nativeType == "message_delta" {
 		var delta map[string]json.RawMessage
 		var reason string
@@ -567,21 +637,15 @@ func nativeTerminal(root, object map[string]json.RawMessage) bool {
 		}
 	}
 
-	for _, key := range []string{"event_type", "type"} {
-		var value string
-		if json.Unmarshal(root[key], &value) == nil {
-			switch value {
-			case "interaction.completed", "interaction.cancelled", "interaction.failed", "response.completed", "response.cancelled", "response.failed", "response.incomplete":
-				return true
-			}
-		}
-	}
-	var status string
-	if json.Unmarshal(object["status"], &status) == nil {
-		switch status {
-		case "completed", "cancelled", "failed", "incomplete":
+	for _, value := range []string{nativeString(root["event_type"]), nativeType} {
+		switch value {
+		case "interaction.completed", "interaction.cancelled", "interaction.failed", "response.completed", "response.cancelled", "response.failed", "response.incomplete":
 			return true
 		}
+	}
+	switch nativeString(object["status"]) {
+	case "completed", "cancelled", "failed", "incomplete":
+		return true
 	}
 	rawCandidates := root["candidates"]
 	if rawCandidates == nil {
@@ -616,16 +680,11 @@ func nativeTerminal(root, object map[string]json.RawMessage) bool {
 	return false
 }
 
-func hasTopLevelSSEError(data []byte) bool {
-	var root map[string]json.RawMessage
-	if err := json.Unmarshal(data, &root); err != nil || root == nil {
-		return false
-	}
-	var event string
-	if json.Unmarshal(root["type"], &event) == nil && event == "error" {
+func (p nativePayload) hasTopLevelSSEError() bool {
+	if p.eventType == "error" {
 		return true
 	}
-	raw, exists := root["error"]
+	raw, exists := p.root["error"]
 	if !exists {
 		return false
 	}
@@ -705,24 +764,24 @@ func (g *Gateway) copySSE(w http.ResponseWriter, r *http.Request, reader io.Read
 
 func (g *Gateway) observeSSEFrame(ctx context.Context, owner Owner, op Operation, event []byte, progress *sseProgress, seenError *bool, pendingTerminal **UsageObservation) error {
 	data, eventID, eventName := sseFields(event)
-	hasPayload, err := progress.frame(data, eventName)
+	payload, err := progress.frame(data, eventName)
 	if err != nil {
 		*seenError = true
 	}
-	if !hasPayload {
+	if len(payload.data) == 0 {
 		return nil
 	}
 	if g.options.Observe == nil {
-		_, err := g.inspectJSON(ctx, owner, op, data, false, false)
+		_, err := g.inspectPayload(ctx, owner, op, payload, false, false)
 		return err
 	}
 	if validateJSON(data) != nil {
 		*seenError = true
 	}
-	result, err := g.inspectJSON(ctx, owner, op, data, false, true)
+	result, err := g.inspectPayload(ctx, owner, op, payload, false, true)
 	if err != nil {
 		*seenError = true
-		_, err = g.inspectJSON(ctx, owner, op, data, false, false)
+		_, err = g.inspectPayload(ctx, owner, op, payload, false, false)
 		return err
 	}
 	if progress.observe(result) != nil {

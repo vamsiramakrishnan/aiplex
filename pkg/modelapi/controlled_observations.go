@@ -62,13 +62,13 @@ func observeVersionMetadata(run *executionRun, value jsonObservation) error {
 	return run.observe(UsageObservation{Source: "upstream", ModelVersion: value.modelVersion, Counters: map[string]int64{}, Cumulative: true})
 }
 
-func (g *Gateway) inspectControlled(owner Owner, op Operation, data []byte, run *executionRun, metadataFirst bool) (jsonObservation, error) {
-	if err := validateJSON(data); err != nil {
+func (g *Gateway) inspectControlled(owner Owner, op Operation, payload nativePayload, run *executionRun, metadataFirst bool) (jsonObservation, error) {
+	if err := validateJSON(payload.data); err != nil {
 		return jsonObservation{}, err
 	}
 	ctx, cancel := executionContext(run.ctx)
 	defer cancel()
-	value, err := g.inspectJSON(ctx, owner, op, data, false, true)
+	value, err := g.inspectPayload(ctx, owner, op, payload, false, true)
 	if metadataFirst {
 		value.deferredVersion = err == nil && value.nativeTerminal && value.usage != nil
 		if value.deferredVersion {
@@ -93,7 +93,7 @@ func (g *Gateway) inspectControlled(owner Owner, op Operation, data []byte, run 
 }
 
 func (g *Gateway) observeControlledJSON(owner Owner, op Operation, data []byte, run *executionRun) (bool, error) {
-	value, err := g.inspectControlled(owner, op, data, run, false)
+	value, err := g.inspectControlled(owner, op, nativePayload{data: data}, run, false)
 	if err != nil {
 		if observeErr := observeVersionMetadata(run, value); observeErr != nil {
 			return false, observeErr
@@ -128,26 +128,6 @@ func (g *Gateway) observeControlledJSON(owner Owner, op Operation, data []byte, 
 	}
 	g.emitLegacy(run.ctx, owner, value.usage)
 	return value.usage.Terminal, nil
-}
-
-func sseFields(frame []byte) (data []byte, eventID, event string) {
-	for _, line := range bytes.Split(frame, []byte("\n")) {
-		line = bytes.TrimSuffix(line, []byte("\r"))
-		if bytes.HasPrefix(line, []byte("event:")) {
-			event = string(bytes.TrimPrefix(bytes.TrimPrefix(line, []byte("event:")), []byte(" ")))
-		}
-		if bytes.HasPrefix(line, []byte("id:")) {
-			eventID = string(bytes.TrimPrefix(bytes.TrimPrefix(line, []byte("id:")), []byte(" ")))
-		}
-		if bytes.HasPrefix(line, []byte("data:")) {
-			part := bytes.TrimPrefix(bytes.TrimPrefix(line, []byte("data:")), []byte(" "))
-			if len(data) > 0 {
-				data = append(data, '\n')
-			}
-			data = append(data, part...)
-		}
-	}
-	return
 }
 
 // copyControlledSSE forwards ordinary frames immediately. The bounded native
@@ -191,14 +171,14 @@ func (g *Gateway) copyControlledSSE(w http.ResponseWriter, r *http.Request, read
 		raw, readErr := input.Next(r.Context(), tail.Len())
 		if readErr == nil {
 			data, id, event := sseFields(raw)
-			hasPayload, err := progress.frame(data, event)
+			payload, err := progress.frame(data, event)
 			if err != nil {
 				emitPartial()
 				finish(execution.Result{Err: err})
 				return
 			}
-			if hasPayload {
-				value, err := g.inspectControlled(owner, op, data, run, true)
+			if len(payload.data) > 0 {
+				value, err := g.inspectControlled(owner, op, payload, run, true)
 				if value.deferredVersion && value.modelVersion != "" {
 					deferredVersion = value.modelVersion
 				} else if value.modelVersion != "" {

@@ -212,6 +212,8 @@ jobs:
         run: |
           go test -tags=v1compat -count=1 ./tools/v1compat
           bash tools/qualification/version-skew.sh
+      - name: Verify microphone capture and playback
+        run: node --test tools/voice/audio.test.mjs
       - name: Verify TypeScript contract and SDK
         run: |
           npm --prefix sdk/typescript ci

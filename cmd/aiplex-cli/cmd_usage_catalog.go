@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"maps"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 
@@ -191,11 +193,7 @@ is flagged. Providers: ` + strings.Join(pricecatalog.ProviderNames(), ", ") + `.
 					ids[e.ID()] = true
 				}
 			}
-			ordered := make([]string, 0, len(ids))
-			for id := range ids {
-				ordered = append(ordered, id)
-			}
-			sort.Strings(ordered)
+			ordered := slices.Sorted(maps.Keys(ids))
 			var all []pricecatalog.Disagreement
 			for _, id := range ordered {
 				all = append(all, disagreementsOf(set.entries(id))...)

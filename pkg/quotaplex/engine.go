@@ -389,14 +389,25 @@ func (e *Engine) Admit(ctx context.Context, demand Demand) (Decision, error) {
 		prePlan, preErr = e.policy.resolveValidated(demand, resolveNow)
 	}
 	var result Decision
-	err = e.store.Update(ctx, demand.Context.TenantID, func(tx Tx) error {
+	update := func(tx Tx) error {
 		var dec Decision
 		if err := e.admitTx(tx, demand, fingerprint, resolveNow, prePlan, preErr, hasPrePlan, &dec); err != nil {
 			return err
 		}
 		result = dec
 		return nil
-	})
+	}
+	// Budget keys are contention hints only. The callback rechecks the policy,
+	// clock and actual plan after waiting, including on transaction retries.
+	if store, ok := e.store.(admissionStore); ok && preErr == nil && len(prePlan.Budgets) > 0 {
+		keys := make([]string, len(prePlan.Budgets))
+		for i, limit := range prePlan.Budgets {
+			keys[i] = limit.Key
+		}
+		err = store.UpdateAdmission(ctx, e.tenant, keys, update)
+	} else {
+		err = e.store.Update(ctx, e.tenant, update)
+	}
 	if err != nil {
 		return Decision{}, err
 	}

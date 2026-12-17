@@ -44,7 +44,7 @@ func TestAntigravityWriteReportsMCPOnlyBeforeAnyDiff(t *testing.T) {
 		t.Fatal("MCP-only scope is not visible before confirming the write")
 	}
 	remaining := strings.Join(p.Remaining, "\n")
-	for _, want := range []string{"replaces normal Google sign-in", "does not supply an IAP credential", "MCP entry", "managed AIPlex usage"} {
+	for _, want := range []string{"replaces normal Google sign-in", "aiplex doctor --voice", "does not supply an IAP credential", "MCP entry", "managed AIPlex usage"} {
 		if !strings.Contains(remaining, want) {
 			t.Errorf("missing follow-up %q", want)
 		}

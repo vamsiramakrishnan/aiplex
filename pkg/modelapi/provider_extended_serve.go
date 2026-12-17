@@ -203,23 +203,21 @@ func (x *extendedExchange) serveMediaSSE() {
 		raw, readErr := input.Next(x.r.Context(), tail.Len())
 		if readErr == nil {
 			data, _, eventName := sseFields(raw)
-			hasPayload, err := progress.frame(data, eventName)
+			payload, err := progress.frame(data, eventName)
 			if err != nil {
 				fail(err)
 				return
 			}
-			if hasPayload && x.spec.kind != kindSpeech {
+			if len(payload.data) > 0 && x.spec.kind != kindSpeech {
 				if progress.final {
 					fail(errors.New("media data followed completion"))
 					return
 				}
-				var event map[string]json.RawMessage
-				if json.Unmarshal(data, &event) != nil {
+				if payload.decodeRoot() != nil {
 					fail(errors.New("invalid media event"))
 					return
 				}
-				var kind string
-				_ = json.Unmarshal(event["type"], &kind)
+				event, kind := payload.root, payload.eventType
 				switch {
 				case kind == "transcript.text.done":
 					if x.spec.format != FormatOpenAITranscription {

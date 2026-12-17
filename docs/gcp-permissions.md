@@ -249,8 +249,16 @@ key access, replica placement and availability against the target project.
 
 ### Version cleanup and offboarding
 
-Each successful authorization, refresh or tombstone append displaces one
-version. For a committed version `N > 1`, AIPlex destroys only `N-1` on
+For native [business sign-in and mandatory egress](egress-identity.md),
+AIPlex requires no stored delegated grant. For delegated OAuth, plan for
+one current version per session, including sign-out markers. Every access
+still reads the authoritative grant. A refresh that changes only the access
+token and its lifetime stays in [bounded broker memory](identityplex.md).
+An eviction or restart can cause another provider exchange. A new consent,
+changed grant or sign-out is persisted. No historical versions disappear
+automatically on upgrade.
+
+Each successful append after the first displaces one version. For a committed version `N > 1`, AIPlex destroys only `N-1` on
 that secret, using the configured project and the exact
 [version number](https://docs.cloud.google.com/secret-manager/docs/reference/rest/v1/projects.secrets.versions).
 A failed append never starts cleanup. If cleanup fails after commit,

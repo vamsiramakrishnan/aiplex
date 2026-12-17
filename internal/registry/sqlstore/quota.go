@@ -25,7 +25,7 @@ func (a *quotaAdapter) Update(ctx context.Context, tenant string, fn func(quotap
 	if fn == nil {
 		return fmt.Errorf("quota update callback required")
 	}
-	return a.s.withWriteTx(ctx, true, func(tx *sql.Tx) error {
+	return a.s.writeTxAttempts(ctx, true, 8, waitQuotaRetry, func(tx *sql.Tx) error {
 		qtx := newSQLQuotaTx(ctx, a.s, tx, tenant, false)
 		defer func() { qtx.closed = true }()
 		if err := fn(qtx); err != nil {

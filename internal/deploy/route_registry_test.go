@@ -215,25 +215,46 @@ func TestEngineCleanupSurvivesDisabledModuleAndMissingTemplate(t *testing.T) {
 	}
 }
 
-type failingCleanupK8s struct{ routeCountingK8s }
+type failingCleanupK8s struct {
+	routeCountingK8s
+	attempts int
+	failAll  bool
+}
 
-func (*failingCleanupK8s) Delete(context.Context, string, string, string, string) error {
-	return errors.New("cluster unavailable")
+func (k *failingCleanupK8s) Delete(context.Context, string, string, string, string) error {
+	k.attempts++
+	if k.failAll || k.attempts == 1 {
+		return errors.New("cluster unavailable")
+	}
+	k.deleted++
+	return nil
 }
 
 func TestFailedCleanupDoesNotReportTermination(t *testing.T) {
+	// A later successful deletion cannot erase an earlier failure.
+	for _, failAll := range []bool{false, true} {
+		checkFailedCleanup(t, failAll)
+	}
+}
+
+func checkFailedCleanup(t *testing.T, failAll bool) {
+	t.Helper()
 	ctx := context.Background()
 	store := registry.NewMemoryStore()
 	if err := store.PutTemplate(ctx, &models.Template{ID: "model", Plane: models.PlaneLLMPlex, ModelID: "model"}); err != nil {
 		t.Fatal(err)
 	}
-	engine := deploy.NewEngineWithK8s(store, &failingCleanupK8s{}, "test.local", "gateway")
+	k8s := &failingCleanupK8s{failAll: failAll}
+	engine := deploy.NewEngineWithK8s(store, k8s, "test.local", "gateway")
 	inst, err := engine.Deploy(ctx, models.PlaneLLMPlex, "model", nil, "owner", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := engine.Undeploy(ctx, inst.ID, "owner"); err == nil {
 		t.Fatal("failed deletion reported success")
+	}
+	if k8s.attempts != len(inst.Resources) || (!failAll && k8s.deleted == 0) {
+		t.Fatalf("partial cleanup lost work: attempted %d of %d, deleted %d", k8s.attempts, len(inst.Resources), k8s.deleted)
 	}
 	got, err := store.GetInstance(ctx, inst.ID)
 	if err != nil || got.Status == models.StatusTerminated {

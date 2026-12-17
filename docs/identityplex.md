@@ -89,7 +89,15 @@ Validation enforces presets `google-workspace` (auto-populating Google OAuth end
 
 For profile `google-ws`, run `aiplex identity authorize google-ws`. API clients can POST the registered `redirect_uri` to the challenge's `authorize_path` and open the returned authorization URL. Requests sharing the rejected refresh receive the same cause. Later requests see a missing session until the user authorizes again. AIPlex omits provider descriptions and unknown error subtypes from the challenge.
 
-Each successful refresh persists the new access token and expiry, including when the refresh token stays the same. Interactive consent and revocation can complete while the provider handles a refresh. The broker serializes writes per session and rechecks the stored grant after the provider responds. It discards an obsolete refresh result when it sees a newer session or revocation. This check cannot make a Secret Manager read and write atomic across replicas.
+### Access-token lifetime and durable grants
+
+Secret Manager stores the initial grant. When refresh changes only the access token and expiry, the broker keeps that token locally and creates no secret version. Changes to the refresh token, ID token or granted scopes require a durable write before forwarding. Stores that do not implement `VersionedSessionSecretStore` persist every refresh.
+
+Every ordinary token request still makes one authoritative session read. The broker verifies the tenant, principal, profile and issuer. It reuses a local access token only when the immutable version, full sealed session and normalized profile still match. An unreadable session stops dispatch. Sign-out and a new authorization invalidate the old token, even when the new session contains identical bytes.
+
+Each broker keeps up to 4,096 access tokens and 8 MiB of token data, evicting the least recently used entries first. The local cache excludes refresh tokens, ID tokens and sealed sessions. Status reports the local expiry when available. Another replica, a restarted broker or a broker that evicted a token can perform its own provider refresh if the stored access token is near expiry. Allow for that provider traffic when sizing replicas.
+
+Interactive consent and revocation can complete while the provider handles a refresh. The broker serializes writes per session and rechecks the stored grant after the provider responds. It discards an obsolete refresh result when it sees a newer session or revocation. This check cannot make a Secret Manager read and write atomic across replicas.
 
 Before a provider exchange, the broker uses the version from its existing session read to check only the immediate predecessor in Secret Manager. This limits accumulation during sequential refresh retries. Ordinary token reads, interactive consent, initial revocation and persistence of an already rotated grant skip this check. Repeating sign-out checks the predecessor of the existing tombstone and accepts scheduled destruction without writing another version. Older versions left by previous releases or concurrent writes need separate cleanup. See [session storage settings](gcp-permissions.md#delegated-oauth-session-storage) and [version cleanup and offboarding](gcp-permissions.md#version-cleanup-and-offboarding).
 

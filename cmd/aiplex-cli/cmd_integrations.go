@@ -28,7 +28,7 @@ Kandji, Microsoft Intune, FleetDM/osquery, or raw OS system policy files)
 for coding harnesses and the loopback aiplex auth token-proxy daemon.`,
 		Example: `  aiplex mdm export --target jamf --os macos --access-point eng --base-url https://ai.example.com`,
 	}
-	cmd.AddCommand(mdmVerifyUserCmd(), mdmExportCmd(), mdmEnrollmentCmd("plan", "Preview system file changes and conflicting existing policy"), mdmEnrollmentCmd("apply", "Apply an approved system-file enrollment"), mdmEnrollmentCmd("verify", "Verify system files against an approved enrollment"))
+	cmd.AddCommand(mdmVerifyUserCmd(), mdmExportCmd(), mdmHubEnterpriseCmd(), mdmEnrollmentCmd("plan", "Preview system file changes and conflicting existing policy"), mdmEnrollmentCmd("apply", "Apply an approved system-file enrollment"), mdmEnrollmentCmd("verify", "Verify system files against an approved enrollment"))
 	return cmd
 }
 
