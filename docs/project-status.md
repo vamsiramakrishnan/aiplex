@@ -208,11 +208,15 @@ A2APlex can invoke a bounded tree of digest-pinned shared agents under one admit
 
 [Delegated sessions](gcp-permissions.md#version-cleanup-and-offboarding)
 check outstanding cleanup before another provider refresh. In a local
-provider test one missed cleanup left two active versions. The next 100
-refresh attempts made no provider exchanges or appends. Restoring cleanup
-returned the session to one active version. A separate in-process Secret
-Manager test started with 101 versions and retired 25 then 75. The next
-pass made no changes.
+test with an in-memory fake secret store and a mock provider, one missed
+cleanup left two active versions. The next 100 refresh attempts made no
+provider exchanges or appends. Restoring cleanup returned the session to one
+active version. A separate test against an in-process fake Secret Manager
+service started with 101 versions and retired 25 then 75. The next pass made
+no changes. Neither result has been measured against Secret Manager. The
+reconciliation pace of four requests per second (`rate.NewLimiter(4, 1)`)
+was chosen without a recorded basis and has not been measured against
+Secret Manager quotas or latency.
 
 [Tool authorization](mcp-runtime-authorization.md#api-lifecycle) sets absolute
 expiry when creating new verifier and grant secrets. Existing tool secrets
