@@ -48,6 +48,8 @@ jobs:
             target: FuzzSettlementReplay
           - package: ./pkg/quotaplex
             target: FuzzQuotaPriceParity
+          - package: ./pkg/quotaplex
+            target: FuzzQuotaSettlementHistory
           - package: ./pkg/modelapi
             target: FuzzBatchUsageParity
           - package: ./pkg/modelapi
@@ -58,12 +60,24 @@ jobs:
             target: FuzzSimulationEvidence
           - package: ./pkg/fleet
             target: FuzzFleetRemediation
+          - package: ./pkg/egresscallout
+            target: FuzzSSEUsageChunking
+          - package: ./pkg/modelapi
+            target: FuzzSSEFrameReader
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
           cache: true
+      # Keep the generated corpus between nightly runs so coverage accumulates
+      # instead of restarting from the seeds each time.
+      - name: Restore fuzz corpus
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/go-build/fuzz
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: fuzz-corpus-${{ matrix.target }}-
       - name: Run fuzz target
         env:
           FUZZ_TIME: ${{ inputs.fuzztime || '60s' }}
