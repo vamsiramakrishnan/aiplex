@@ -58,6 +58,8 @@ type Request struct {
 	// inspects governed outbound AI provider calls via ext_proc while
 	// bypassing auth/token endpoints without payload inspection.
 	EgressProxy *EgressProxy `json:"egress_proxy,omitempty"`
+	// Limits bounds proxy memory and connections; zero values take defaults.
+	Limits *Limits `json:"limits,omitempty"`
 }
 
 // Artifact is one generated configuration file.
@@ -212,6 +214,11 @@ func normalizeUpstreamsAndAuth(req *Request) (upHost string, upPort int, upTLS b
 }
 
 func normalizeRequestPolicies(req *Request) error {
+	limits, err := req.Limits.normalized()
+	if err != nil {
+		return err
+	}
+	req.Limits = &limits
 	if req.RequireAccessPoint && req.Mode == ModeEnvoyGateway {
 		return fmt.Errorf("require_access_point needs standalone or docker-compose mode; configure restricted HTTPRoutes and AIPLEX_REQUIRE_ACCESS_POINT for Envoy Gateway")
 	}

@@ -3,21 +3,26 @@ package envoylite
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
 	bootstrapv3 "github.com/envoyproxy/go-control-plane/envoy/config/bootstrap/v3"
 	clusterv3 "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
+	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	_ "github.com/envoyproxy/go-control-plane/envoy/extensions/access_loggers/stream/v3"
 	_ "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/cors/v3"
 	_ "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/ext_authz/v3"
 	_ "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/ext_proc/v3"
 	_ "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/jwt_authn/v3"
 	_ "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/router/v3"
-	_ "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/http_connection_manager/v3"
+	hcmv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/http_connection_manager/v3"
+	downstreamconnsv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/resource_monitors/downstream_connections/v3"
+	fixedheapv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/resource_monitors/fixed_heap/v3"
 	_ "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/tls/v3"
-	_ "github.com/envoyproxy/go-control-plane/envoy/extensions/upstreams/http/v3"
+	upstreamshttpv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/upstreams/http/v3"
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/types/known/anypb"
 	"gopkg.in/yaml.v3"
 )
 
@@ -189,5 +194,153 @@ func TestRenderBootstrapYAMLRefusesInvalidConfig(t *testing.T) {
 	unresolved.StaticResources.Clusters[0].TransportSocket.GetTypedConfig().TypeUrl = ""
 	if _, err := renderBootstrapYAML("# unresolved", unresolved); err == nil {
 		t.Fatal("unresolved typed config rendered")
+	}
+}
+
+// TestEveryVariantCarriesResourceLimits checks the hardening every generated
+// bootstrap must carry, on the typed decode of the emitted YAML.
+func TestEveryVariantCarriesResourceLimits(t *testing.T) {
+	for _, v := range configVariants() {
+		t.Run(v.name, func(t *testing.T) {
+			bundle, err := Render(v.req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b := mustDecodeTypedBootstrap(t, bundle.Artifacts[0].Content)
+			assertOverloadManager(t, b, defaultMaxHeapBytes, defaultMaxDownstreamConnections)
+			listener := b.StaticResources.Listeners[0]
+			if got := listener.GetPerConnectionBufferLimitBytes().GetValue(); got != connectionBufferBytes {
+				t.Fatalf("listener per_connection_buffer_limit_bytes = %d", got)
+			}
+			hcm := &hcmv3.HttpConnectionManager{}
+			if err := listener.FilterChains[0].Filters[0].GetTypedConfig().UnmarshalTo(hcm); err != nil {
+				t.Fatal(err)
+			}
+			assertDownstreamLimits(t, hcm)
+			for _, vh := range hcm.GetRouteConfig().GetVirtualHosts() {
+				buffered := slices.ContainsFunc(hcm.HttpFilters, func(f *hcmv3.HttpFilter) bool { return f.Name == filterExtProc }) &&
+					!(vh.Name == "deny_unknown_egress" || strings.HasPrefix(vh.Name, "exempt_"))
+				limit := vh.GetRequestBodyBufferLimit().GetValue()
+				if buffered != (limit != 0) {
+					t.Fatalf("%s: ext_proc buffering=%v but request_body_buffer_limit=%d", vh.Name, buffered, limit)
+				}
+				if limit != 0 && limit < 1024 {
+					t.Fatalf("%s: implausible body bound %d", vh.Name, limit)
+				}
+				if p := vh.GetRetryPolicy(); vh.Name != "deny_unknown_egress" && (p.GetRetryOn() != safeRetryOn || p.GetNumRetries().GetValue() != 1) {
+					t.Fatalf("%s: retry policy %v may resend a delivered request", vh.Name, p)
+				}
+				for _, r := range vh.Routes {
+					if r.GetRoute().GetRetryPolicy() != nil {
+						t.Fatalf("%s: route-level retry policy overrides the safe policy", vh.Name)
+					}
+				}
+			}
+			for _, c := range b.StaticResources.Clusters {
+				assertUpstreamLimits(t, c)
+			}
+		})
+	}
+}
+
+func assertOverloadManager(t *testing.T, b *bootstrapv3.Bootstrap, heap uint64, conns int64) {
+	t.Helper()
+	om := b.GetOverloadManager()
+	monitors := map[string]*anypb.Any{}
+	for _, m := range om.GetResourceMonitors() {
+		monitors[m.Name] = m.GetTypedConfig()
+	}
+	var fixed fixedheapv3.FixedHeapConfig
+	if err := monitors["envoy.resource_monitors.fixed_heap"].UnmarshalTo(&fixed); err != nil || fixed.MaxHeapSizeBytes != heap {
+		t.Fatalf("fixed_heap monitor = %v (%v), want %d", &fixed, err, heap)
+	}
+	var dc downstreamconnsv3.DownstreamConnectionsConfig
+	if err := monitors["envoy.resource_monitors.global_downstream_max_connections"].UnmarshalTo(&dc); err != nil || dc.MaxActiveDownstreamConnections != conns {
+		t.Fatalf("downstream connections monitor = %v (%v), want %d", &dc, err, conns)
+	}
+	actions := map[string]float64{}
+	for _, a := range om.GetActions() {
+		if len(a.Triggers) != 1 || a.Triggers[0].Name != "envoy.resource_monitors.fixed_heap" {
+			t.Fatalf("action %s has unexpected triggers", a.Name)
+		}
+		actions[a.Name] = a.Triggers[0].GetThreshold().GetValue()
+	}
+	if actions["envoy.overload_actions.shrink_heap"] != shrinkHeapThreshold || actions["envoy.overload_actions.stop_accepting_requests"] != stopAcceptingRequestsThreshold {
+		t.Fatalf("overload actions = %v", actions)
+	}
+}
+
+func assertDownstreamLimits(t *testing.T, hcm *hcmv3.HttpConnectionManager) {
+	t.Helper()
+	common := hcm.GetCommonHttpProtocolOptions()
+	h2 := hcm.GetHttp2ProtocolOptions()
+	if hcm.GetMaxRequestHeadersKb().GetValue() != maxRequestHeadersKB ||
+		hcm.GetRequestHeadersTimeout().AsDuration().Seconds() != requestHeadersTimeoutSecs ||
+		common.GetHeadersWithUnderscoresAction() != corev3.HttpProtocolOptions_REJECT_REQUEST ||
+		common.GetIdleTimeout().AsDuration().Seconds() != connectionIdleTimeoutSecs ||
+		h2.GetMaxConcurrentStreams().GetValue() != http2MaxConcurrentStreams ||
+		h2.GetInitialStreamWindowSize().GetValue() != http2InitialStreamWindow ||
+		h2.GetInitialConnectionWindowSize().GetValue() != http2InitialConnectionWindow {
+		t.Fatalf("downstream protocol limits missing: headers_kb=%v common=%v h2=%v", hcm.GetMaxRequestHeadersKb(), common, h2)
+	}
+	if !hcm.GetNormalizePath().GetValue() || !hcm.GetMergeSlashes() || hcm.GetPathWithEscapedSlashesAction() != hcmv3.HttpConnectionManager_REJECT_REQUEST {
+		t.Fatal("path normalization missing")
+	}
+	if idle := hcm.GetStreamIdleTimeout().AsDuration().Seconds(); idle < 60 {
+		t.Fatalf("stream_idle_timeout %vs would cut long model streams", idle)
+	}
+}
+
+func assertUpstreamLimits(t *testing.T, c *clusterv3.Cluster) {
+	t.Helper()
+	if c.GetPerConnectionBufferLimitBytes().GetValue() != connectionBufferBytes {
+		t.Fatalf("%s per_connection_buffer_limit_bytes = %v", c.Name, c.GetPerConnectionBufferLimitBytes())
+	}
+	od := c.GetOutlierDetection()
+	if od.GetConsecutiveGatewayFailure().GetValue() == 0 || od.GetEnforcingConsecutiveGatewayFailure().GetValue() != 100 ||
+		od.GetEnforcingConsecutive_5Xx().GetValue() != 0 || od.GetMaxEjectionPercent().GetValue() > 50 || od.GetMaxEjectionPercent() == nil {
+		t.Fatalf("%s outlier detection = %v", c.Name, od)
+	}
+	if th := c.GetCircuitBreakers().GetThresholds(); len(th) != 1 || th[0].GetMaxConnections().GetValue() == 0 || th[0].GetMaxPendingRequests().GetValue() == 0 || th[0].GetMaxRequests().GetValue() == 0 {
+		t.Fatalf("%s circuit breakers = %v", c.Name, th)
+	}
+	opts, ok := c.TypedExtensionProtocolOptions[http2OptionsKey]
+	if !ok {
+		return
+	}
+	var http upstreamshttpv3.HttpProtocolOptions
+	if err := opts.UnmarshalTo(&http); err != nil {
+		t.Fatal(err)
+	}
+	h2 := http.GetExplicitHttpConfig().GetHttp2ProtocolOptions()
+	if h2.GetMaxConcurrentStreams().GetValue() != http2MaxConcurrentStreams || h2.GetInitialStreamWindowSize().GetValue() != http2InitialStreamWindow ||
+		h2.GetInitialConnectionWindowSize().GetValue() != http2InitialConnectionWindow || h2.GetConnectionKeepalive().GetInterval().AsDuration().Seconds() != grpcKeepaliveIntervalSecs {
+		t.Fatalf("%s upstream HTTP/2 limits = %v", c.Name, h2)
+	}
+}
+
+func TestLimitsAreConfigurableAndBounded(t *testing.T) {
+	for _, req := range []Request{
+		{Limits: &Limits{MaxHeapBytes: 512 << 20, MaxDownstreamConnections: 2000}},
+		{Limits: &Limits{MaxHeapBytes: 512 << 20, MaxDownstreamConnections: 2000}, EgressProxy: &EgressProxy{ExtProcUpstream: "http://127.0.0.1:9090"}},
+	} {
+		bundle, err := Render(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertOverloadManager(t, mustDecodeTypedBootstrap(t, bundle.Artifacts[0].Content), 512<<20, 2000)
+	}
+	for name, l := range map[string]Limits{
+		"heap too small":       {MaxHeapBytes: 1 << 20},
+		"heap too large":       {MaxHeapBytes: 1 << 40},
+		"negative connections": {MaxDownstreamConnections: -1},
+		"too many connections": {MaxDownstreamConnections: 1 << 30},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := l
+			if _, err := Render(Request{Limits: &l}); err == nil || !strings.Contains(err.Error(), "limits.") {
+				t.Fatalf("accepted %+v: %v", l, err)
+			}
+		})
 	}
 }

@@ -154,7 +154,10 @@ func TestExternalProcessingFailClosedAndCredentialIsolation(t *testing.T) {
 			if processor.ProcessingMode.ResponseBodyMode != wantBody {
 				t.Fatal("response coverage differs from explicit policy")
 			}
-			if bootstrap.StaticResources.Listeners[0].GetPerConnectionBufferLimitBytes().GetValue() != 8<<20 {
+			// The body bound is per stream on the virtual host; connection
+			// buffers stay at 1 MiB instead of the body limit.
+			if hcm.GetRouteConfig().VirtualHosts[0].GetRequestBodyBufferLimit().GetValue() != 8<<20 ||
+				bootstrap.StaticResources.Listeners[0].GetPerConnectionBufferLimitBytes().GetValue() != 1<<20 {
 				t.Fatal("missing inspection buffer bound")
 			}
 			for _, c := range bootstrap.StaticResources.Clusters {

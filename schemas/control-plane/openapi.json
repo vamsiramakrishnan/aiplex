@@ -12042,6 +12042,23 @@
               "ext_proc_upstream"
             ],
             "additionalProperties": false
+          },
+          "limits": {
+            "type": [
+              "null",
+              "object"
+            ],
+            "properties": {
+              "max_heap_bytes": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "max_downstream_connections": {
+                "type": "integer",
+                "format": "int64"
+              }
+            },
+            "additionalProperties": false
           }
         },
         "title": "EnvoyLiteRequest",

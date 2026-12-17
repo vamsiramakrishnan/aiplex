@@ -85,6 +85,46 @@ inspection. WebSocket upgrades are disabled with a processor. Envoy Gateway mode
 refuses these enforcement options rather than omitting their behavior. See the
 [processor configuration and qualification contract](enforced-egress.md#external-processing-at-envoy).
 
+### Generated configuration and resource limits
+
+The Envoy bootstrap is built from Envoy's typed protobuf messages
+(`github.com/envoyproxy/go-control-plane`) and rendered to YAML only after the
+whole tree passes Envoy's validation rules, including inside typed extension
+configs, and contains no deprecated field. Render returns an error instead of
+an invalid bootstrap. Fail-closed and inspection settings that equal the proto
+default (`failure_mode_allow: false`, the ext_proc `processing_mode`) are still
+written out so a reviewer sees them.
+
+Every generated bootstrap (ingress and egress) carries these limits:
+
+| Setting | Value |
+| --- | --- |
+| Overload manager | `fixed_heap` monitor (`limits.max_heap_bytes`, default 1 GiB; `67108864..274877906944`); `shrink_heap` at 90 % and `stop_accepting_requests` at 95 % of it, refreshed every 250 ms. Set the heap to about 85 % of the container memory limit |
+| Downstream connections | `global_downstream_max_connections` monitor (`limits.max_downstream_connections`, default 10000; `1..1000000`) |
+| Connection buffers | `per_connection_buffer_limit_bytes: 1048576` (1 MiB) on the listener and every cluster |
+| Whole-body inspection bound | `request_body_buffer_limit` on the virtual hosts whose ext_proc filter buffers bodies: `max_body_bytes` (ingress) or `max_request_body_bytes` (governed egress hosts). It bounds each buffered request, and in `buffer` response mode each buffered response, independently of the 1 MiB connection buffers |
+| Downstream HTTP | `max_request_headers_kb: 60`, `request_headers_timeout: 10s`, `common_http_protocol_options.idle_timeout: 3600s`, `headers_with_underscores_action: REJECT_REQUEST`, `normalize_path`, `merge_slashes`, `path_with_escaped_slashes_action: REJECT_REQUEST` |
+| Downstream HTTP/2 | `max_concurrent_streams: 100`, `initial_stream_window_size: 65536`, `initial_connection_window_size: 1048576` |
+| Stream idle timeout | 1800 s on ingress (was 300 s; a long non-streamed reasoning call can be silent for minutes) and the egress `stream_idle_timeout_seconds` (default 1800 s) |
+| Upstream gRPC (ext_proc, ext_authz) | The same HTTP/2 limits plus `connection_keepalive` every 30 s with a 10 s timeout (at or above the bridge's 10 s `--keepalive-min-time`) |
+| Upstream clusters | Circuit breakers (1024 connections, 1024 pending, 2048 requests); outlier detection after 5 consecutive gateway failures (502/503/504 and connection errors), not for other 5xx answers, at most 50 % of hosts ejected, 30 s base ejection |
+| Retries | At most one, and only on `connect-failure,refused-stream,reset-before-request`: failures where the upstream cannot have received the request, so a metered POST is never sent twice |
+
+The `limits` object is part of `envoylite.Request` (API and SDKs); the CLI
+renders the defaults. Limits on what these values mean in practice:
+
+- Envoy enforces the body bound at flow-control chunk granularity, so a body a
+  few KiB over the limit can still be buffered and inspected. A body well over
+  it gets `413` (request, never sent to the provider) or `500` (response, never
+  released). `TestEnvoyBufferLimitsIntegration` checks a 3 MiB request and
+  response through a 4 MiB bound and refusals 1 MiB over it against Envoy.
+- The clusters are single-endpoint `LOGICAL_DNS` clusters. Ejecting the only
+  host would exceed the 50 % cap (`always_eject_one_host` is off), so Envoy
+  never ejects it and outlier detection changes nothing in the generated
+  topology; it takes effect only where the operator adds endpoints.
+- The overload thresholds are Envoy's guidance, not a measurement of this
+  workload. No load test of these limits has been recorded.
+
 ```bash
 aiplex envoylite render \
   --mode docker-compose \
@@ -133,8 +173,9 @@ For Antigravity clients (`antigravity` / `antigravity-acp`), `--model-discovery 
   outage. The job retains the image identity and test log as an artifact.
 - **Not validated against live external services**: live Google Cloud IAP load balancer, live Jamf Pro / Kandji / Intune / FleetDM enrollment, live AWS/Azure/GCP WIF exchanges, live Antigravity client Tier 1 vs. Tier 3 `/v1beta/models` precedence against an external desktop client build, or a production Envoy/processor deployment.
 
-Generated Envoy bootstraps are decoded and validated against official Envoy v3
-protobuf types in regression tests. This checks configuration structure and
+Generated Envoy bootstraps are validated against official Envoy v3 protobuf
+types when they are rendered, and every configuration variant is decoded again
+from its YAML in regression tests (`pkg/envoylite/config_validation_test.go`). This checks configuration structure and
 enforcement choices; it does not replace traffic qualification against the exact
 Envoy image, processor and managed client used in production.
 

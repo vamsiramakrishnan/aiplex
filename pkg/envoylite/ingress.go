@@ -27,18 +27,17 @@ const (
 
 func renderEnvoyBootstrap(req Request, upHost string, upPort int, upTLS bool, authzHost string, authzPort int, authzTLS bool) (string, error) {
 	listener := &listenerv3.Listener{
-		Name:    "aiplex_edge",
-		Address: socketAddress("0.0.0.0", req.ListenPort),
+		Name:                          "aiplex_edge",
+		Address:                       socketAddress("0.0.0.0", req.ListenPort),
+		PerConnectionBufferLimitBytes: wrapperspb.UInt32(connectionBufferBytes),
 		FilterChains: []*listenerv3.FilterChain{{Filters: []*listenerv3.Filter{{
 			Name:       filterHCM,
 			ConfigType: &listenerv3.Filter_TypedConfig{TypedConfig: typedConfig(ingressHCM(req))},
 		}}}},
 	}
-	if req.ExternalProcessing != nil {
-		listener.PerConnectionBufferLimitBytes = wrapperspb.UInt32(uint32(req.ExternalProcessing.MaxBodyBytes))
-	}
 	b := &bootstrapv3.Bootstrap{
-		Admin: &bootstrapv3.Admin{Address: socketAddress("127.0.0.1", req.AdminPort)},
+		Admin:           &bootstrapv3.Admin{Address: socketAddress("127.0.0.1", req.AdminPort)},
+		OverloadManager: overloadManager(req.Limits),
 		StaticResources: &bootstrapv3.Bootstrap_StaticResources{
 			Listeners: []*listenerv3.Listener{listener},
 			Clusters:  ingressClusters(req, upHost, upPort, upTLS, authzHost, authzPort, authzTLS),
@@ -54,7 +53,7 @@ func ingressHCM(req Request) *hcmv3.HttpConnectionManager {
 		NormalizePath:                wrapperspb.Bool(true),
 		MergeSlashes:                 true,
 		PathWithEscapedSlashesAction: hcmv3.HttpConnectionManager_REJECT_REQUEST,
-		StreamIdleTimeout:            seconds(300),
+		StreamIdleTimeout:            seconds(defaultIngressStreamIdleSeconds),
 		AccessLog:                    accessLog(),
 		RouteSpecifier: &hcmv3.HttpConnectionManager_RouteConfig{RouteConfig: &routev3.RouteConfiguration{
 			Name:         "aiplex_routes",
@@ -62,6 +61,7 @@ func ingressHCM(req Request) *hcmv3.HttpConnectionManager {
 		}},
 		HttpFilters: ingressHTTPFilters(req),
 	}
+	hardenHCM(hcm)
 	if req.ExternalProcessing == nil {
 		hcm.UpgradeConfigs = []*hcmv3.HttpConnectionManager_UpgradeConfig{{UpgradeType: "websocket"}}
 	}
@@ -77,6 +77,15 @@ func edgeVirtualHost(req Request) *routev3.VirtualHost {
 			Header:       &corev3.HeaderValue{Key: "X-Accel-Buffering", Value: "no"},
 			AppendAction: corev3.HeaderValueOption_OVERWRITE_IF_EXISTS_OR_ADD,
 		}},
+		RetryPolicy: safeRetryPolicy(),
+	}
+	if req.ExternalProcessing != nil {
+		// ext_proc BUFFERED holds the whole request (and, in buffer response
+		// mode, the whole response) per stream. This bound replaces the
+		// connection buffer limit for those streams: larger bodies get 413
+		// (request) or 500 (response) instead of reaching the provider or
+		// caller uninspected.
+		vh.RequestBodyBufferLimit = bodyBufferLimit(req.ExternalProcessing.MaxBodyBytes)
 	}
 	if len(req.BrowserOrigins) > 0 {
 		vh.TypedPerFilterConfig = map[string]*anypb.Any{filterCORS: corsPolicy(req.BrowserOrigins)}

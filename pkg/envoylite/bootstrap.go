@@ -173,15 +173,17 @@ func requireIAP() *jwtauthnv3.RequirementRule_Requires {
 // clusters speak HTTP/2.
 func upstreamCluster(name, host string, port int, tls, grpc bool) *clusterv3.Cluster {
 	c := &clusterv3.Cluster{
-		Name:                 name,
-		ClusterDiscoveryType: &clusterv3.Cluster_Type{Type: clusterv3.Cluster_LOGICAL_DNS},
-		ConnectTimeout:       seconds(5),
-		LbPolicy:             clusterv3.Cluster_ROUND_ROBIN,
+		Name:                          name,
+		ClusterDiscoveryType:          &clusterv3.Cluster_Type{Type: clusterv3.Cluster_LOGICAL_DNS},
+		ConnectTimeout:                seconds(5),
+		PerConnectionBufferLimitBytes: wrapperspb.UInt32(connectionBufferBytes),
+		LbPolicy:                      clusterv3.Cluster_ROUND_ROBIN,
 		CircuitBreakers: &clusterv3.CircuitBreakers{Thresholds: []*clusterv3.CircuitBreakers_Thresholds{{
 			MaxConnections:     wrapperspb.UInt32(1024),
 			MaxPendingRequests: wrapperspb.UInt32(1024),
 			MaxRequests:        wrapperspb.UInt32(2048),
 		}}},
+		OutlierDetection: outlierDetection(),
 		LoadAssignment: &endpointv3.ClusterLoadAssignment{
 			ClusterName: name,
 			Endpoints: []*endpointv3.LocalityLbEndpoints{{LbEndpoints: []*endpointv3.LbEndpoint{{
@@ -208,7 +210,7 @@ func upstreamCluster(name, host string, port int, tls, grpc bool) *clusterv3.Clu
 	if grpc {
 		c.TypedExtensionProtocolOptions = map[string]*anypb.Any{http2OptionsKey: typedConfig(&upstreamshttpv3.HttpProtocolOptions{
 			UpstreamProtocolOptions: &upstreamshttpv3.HttpProtocolOptions_ExplicitHttpConfig_{ExplicitHttpConfig: &upstreamshttpv3.HttpProtocolOptions_ExplicitHttpConfig{
-				ProtocolConfig: &upstreamshttpv3.HttpProtocolOptions_ExplicitHttpConfig_Http2ProtocolOptions{Http2ProtocolOptions: &corev3.Http2ProtocolOptions{}},
+				ProtocolConfig: &upstreamshttpv3.HttpProtocolOptions_ExplicitHttpConfig_Http2ProtocolOptions{Http2ProtocolOptions: upstreamHTTP2Options()},
 			}},
 		})}
 	}

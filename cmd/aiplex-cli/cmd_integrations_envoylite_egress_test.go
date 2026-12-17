@@ -38,7 +38,7 @@ func TestEnvoyLiteRenderEgressProxyFlagsAndCompose(t *testing.T) {
 	for _, want := range []string{
 		"aiplex_egress_ext_proc",
 		"message_timeout: 2.500s",
-		"per_connection_buffer_limit_bytes: 4194304",
+		"request_body_buffer_limit: 4194304",
 		"stream_idle_timeout: 900s",
 		`exact: "x-aiplex-caller-id"`,
 		"egress_api_openai_com",

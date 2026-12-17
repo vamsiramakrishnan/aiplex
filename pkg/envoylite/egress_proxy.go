@@ -431,12 +431,13 @@ func renderEgressProxyBootstrap(req Request) (string, error) {
 		chain.TransportSocket = &corev3.TransportSocket{Name: transportTLS, ConfigType: &corev3.TransportSocket_TypedConfig{TypedConfig: typedConfig(downstreamMTLS())}}
 	}
 	b := &bootstrapv3.Bootstrap{
-		Admin: &bootstrapv3.Admin{Address: socketAddress("127.0.0.1", req.AdminPort)},
+		Admin:           &bootstrapv3.Admin{Address: socketAddress("127.0.0.1", req.AdminPort)},
+		OverloadManager: overloadManager(req.Limits),
 		StaticResources: &bootstrapv3.Bootstrap_StaticResources{
 			Listeners: []*listenerv3.Listener{{
 				Name:                          "aiplex_egress",
 				Address:                       socketAddress("0.0.0.0", req.ListenPort),
-				PerConnectionBufferLimitBytes: wrapperspb.UInt32(uint32(cfg.MaxRequestBodyBytes)),
+				PerConnectionBufferLimitBytes: wrapperspb.UInt32(connectionBufferBytes),
 				FilterChains:                  []*listenerv3.FilterChain{chain},
 			}},
 			Clusters: egressClusters(req, cfg),
@@ -470,7 +471,7 @@ func egressHCM(req Request, cfg EgressProxy) *hcmv3.HttpConnectionManager {
 		vhosts = append(vhosts, governedEgressVirtualHost(cfg, host))
 	}
 	vhosts = append(vhosts, egressCatchAllVirtualHost(cfg))
-	return &hcmv3.HttpConnectionManager{
+	hcm := &hcmv3.HttpConnectionManager{
 		StatPrefix:                   "aiplex_egress",
 		UseRemoteAddress:             wrapperspb.Bool(true),
 		NormalizePath:                wrapperspb.Bool(true),
@@ -484,6 +485,8 @@ func egressHCM(req Request, cfg EgressProxy) *hcmv3.HttpConnectionManager {
 		}},
 		HttpFilters: egressHTTPFilters(req, cfg),
 	}
+	hardenHCM(hcm)
+	return hcm
 }
 
 func exemptAuthVirtualHost(req Request, host string) *routev3.VirtualHost {
@@ -498,6 +501,7 @@ func exemptAuthVirtualHost(req Request, host string) *routev3.VirtualHost {
 		Name:                   "exempt_" + egressVHostSuffix(host),
 		Domains:                []string{host, host + ":*"},
 		RequestHeadersToRemove: egressHeaderStripList(""),
+		RetryPolicy:            safeRetryPolicy(),
 		Routes: []*routev3.Route{{
 			Match:                prefixMatch("/"),
 			Action:               clusterRoute(egressClusterName(host), seconds(30)),
@@ -513,6 +517,9 @@ func governedEgressVirtualHost(cfg EgressProxy, host string) *routev3.VirtualHos
 		Name:                   "governed_" + egressVHostSuffix(host),
 		Domains:                []string{host, host + ":*"},
 		RequestHeadersToRemove: egressHeaderStripList(cfg.IdentityHeader),
+		// ext_proc buffers the whole request; responses stream.
+		RequestBodyBufferLimit: bodyBufferLimit(cfg.MaxRequestBodyBytes),
+		RetryPolicy:            safeRetryPolicy(),
 		ResponseHeadersToAdd: []*corev3.HeaderValueOption{{
 			Header:       &corev3.HeaderValue{Key: "X-Accel-Buffering", Value: "no"},
 			AppendAction: corev3.HeaderValueOption_OVERWRITE_IF_EXISTS_OR_ADD,
