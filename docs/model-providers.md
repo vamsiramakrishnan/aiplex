@@ -274,6 +274,14 @@ Developer API spelled `models/{model}`); an optional `?model=` selector must nam
 model. For Responses WebSocket mode, it is chosen per `response.create` event, and
 the connect request must not carry `model`.
 
+The relay pings the client and the upstream every 15 seconds. A peer that sends no
+message and answers no ping for 45 seconds is disconnected, which ends the session like
+any other abnormal close: both sockets close and the usage is labelled a lower bound.
+This stops a half-open connection (a sleeping laptop, a dropped NAT entry) from holding
+the session's admission until the duration bound. Hosts embedding `pkg/modelapi` can
+change the intervals with `Options.WebSocketLiveness`. The intervals have not been
+qualified against live provider endpoints.
+
 ### The `websocket` block
 
 The block is part of the `surface` object of the model-surface spec.

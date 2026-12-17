@@ -20,6 +20,7 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/spf13/cobra"
+	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 )
 
 //go:embed voice/index.html voice/*.js voice/voice.css
@@ -101,6 +102,9 @@ type voicePage struct {
 	returned                          chan string // nil unless --print
 	mu                                sync.Mutex
 	busy, reviewable                  bool
+	// Heartbeats for the browser and gateway sockets. Zero fields use
+	// modelapi.DefaultWebSocketLiveness; tests shorten them.
+	browserLiveness, upstreamLiveness modelapi.WebSocketLiveness
 }
 
 func launchVoice(ctx context.Context, cmd *cobra.Command, t target, point, model, resource, mode string, noOpen, printPrompt bool) error {
@@ -129,7 +133,7 @@ func launchVoice(ctx context.Context, cmd *cobra.Command, t target, point, model
 		linkOut = cmd.ErrOrStderr()
 	}
 	link := "http://" + page.host + "/#" + fragment.Encode()
-	server := &http.Server{Handler: page, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second,
+	server := &http.Server{Handler: page, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: voiceServerRead, IdleTimeout: 30 * time.Second,
 		BaseContext: func(net.Listener) context.Context { return ctx },
 	}
 	stopped := make(chan error, 1)
@@ -186,19 +190,23 @@ func (p *voicePage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-		path := r.URL.Path
-		switch path {
+		var data []byte
+		var err error
+		switch r.URL.Path {
 		case "/":
-			path = "/index.html"
+			// The page carries the relay's limits (voice_limits.go).
+			data, err = voiceIndex()
 			h.Set("Content-Type", "text/html; charset=utf-8")
 		case "/voice.css":
 			h.Set("Content-Type", "text/css; charset=utf-8")
 		default:
 			h.Set("Content-Type", "text/javascript; charset=utf-8")
 		}
-		data, err := voiceAssets.ReadFile("voice" + path)
+		if data == nil && err == nil {
+			data, err = voiceAssets.ReadFile("voice" + r.URL.Path)
+		}
 		if err != nil {
-			http.NotFound(w, r)
+			http.Error(w, "voice page unavailable", http.StatusInternalServerError)
 			return
 		}
 		_, _ = w.Write(data)
@@ -212,7 +220,7 @@ func (p *voicePage) returnPrompt(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
-	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
+	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, voicePromptBytes))
 	if err != nil || !utf8.Valid(b) || strings.TrimSpace(string(b)) == "" || strings.ContainsRune(string(b), 0) {
 		w.WriteHeader(http.StatusBadRequest)
 		return

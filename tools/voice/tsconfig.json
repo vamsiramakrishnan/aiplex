@@ -1,0 +1,23 @@
+{
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noFallthroughCasesInSwitch": true,
+    "target": "ES2023",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "types": [],
+    "skipLibCheck": true
+  },
+  "files": [
+    "../../cmd/aiplex-cli/voice/app.js",
+    "../../cmd/aiplex-cli/voice/audio.js",
+    "../../cmd/aiplex-cli/voice/worklet.js",
+    "audioworklet.d.ts"
+  ]
+}

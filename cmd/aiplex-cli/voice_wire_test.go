@@ -77,7 +77,9 @@ func TestVoiceReplyRefusesInvalidFrames(t *testing.T) {
 	const prefix = `{"serverContent":{"turnComplete":true,"inputTranscription":{"text":"partial"},"modelTurn":{"parts":[`
 	const suffix = `]}}}`
 	for _, frame := range []string{
-		`{`, `{}`, `null`, `{"setupComplete":null}`, `{"setupComplete":"private"}`,
+		``, ` `, `{`, `{}`, `null`, `[]`, `"setupComplete"`,
+		`{"usageMetadata":1}`, `{"usageMetadata":[]}`, `{"usageMetadata":{},"setupComplete":[]}`,
+		`{"SetupComplete":{}}`, `{"setupComplete":{},"SetupComplete":{}}`, `{"setupComplete":null}`, `{"setupComplete":"private"}`,
 		`{"setupComplete":{},"serverContent":{}}`,
 		`{"setupComplete":{},"setupComplete":{}}`,
 		`{"error":{"message":"private"}}`,
@@ -98,6 +100,15 @@ func TestVoiceReplyRefusesInvalidFrames(t *testing.T) {
 		got, err := parseVoiceReply([]byte(frame), "live")
 		if err != errVoiceReply || len(got) != 0 {
 			t.Errorf("expected refusal with no content for %.80s, got %+v, %v", frame, got, err)
+		}
+	}
+}
+
+// The relay must refuse, not panic on, a message too short to index.
+func TestVoiceReplyEmptyInput(t *testing.T) {
+	for _, data := range [][]byte{nil, {}, []byte(" ")} {
+		if got, err := parseVoiceReply(data, "live"); err != errVoiceReply || got != nil {
+			t.Fatalf("%q: %+v %v", data, got, err)
 		}
 	}
 }

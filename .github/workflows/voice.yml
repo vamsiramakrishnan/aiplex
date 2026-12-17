@@ -1,0 +1,43 @@
+name: Voice page
+
+# Tests, lints and type checks the aiplex voice page (cmd/aiplex-cli/voice).
+# The Go side of voice runs in CI's Go test job.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "cmd/aiplex-cli/voice/**"
+      - "tools/voice/**"
+      - "Makefile"
+      - ".github/workflows/voice.yml"
+  pull_request:
+    paths:
+      - "cmd/aiplex-cli/voice/**"
+      - "tools/voice/**"
+      - "Makefile"
+      - ".github/workflows/voice.yml"
+  merge_group:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: voice-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  voice:
+    name: Voice page checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: tools/voice/package-lock.json
+
+      - run: make voice-test

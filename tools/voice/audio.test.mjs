@@ -1,7 +1,18 @@
 // Run with node --test tools/voice/audio.test.mjs. No device or network required.
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { appendCaption, createAudio } from '../../cmd/aiplex-cli/voice/audio.js'
+import { appendCaption, createAudio, parseLimits } from '../../cmd/aiplex-cli/voice/audio.js'
+
+// The page receives its limits from the CLI (cmd/aiplex-cli/voice_limits.go,
+// checked by TestVoicePageLimits). These are the same values, for the test.
+const limits = {
+  connectMs: 25000, finishMs: 12000, returnMs: 13000, promptBytes: 65536, sendBacklogBytes: 32000,
+  captureRate: 16000, captureFrameBytes: 1024, captureBacklog: 32, replyRate: 24000,
+  playbackSeconds: 20, playbackBuffers: 512,
+}
+const captureOptions = {
+  processorOptions: { frameBytes: limits.captureFrameBytes, backlog: limits.captureBacklog },
+}
 
 let Capture
 globalThis.AudioWorkletProcessor = class {
@@ -15,7 +26,7 @@ globalThis.registerProcessor = (name, processor) => {
 await import('../../cmd/aiplex-cli/voice/worklet.js')
 
 test('capture spans arbitrary render quanta and clamps to signed little-endian PCM16', () => {
-  const recorder = new Capture()
+  const recorder = new Capture(captureOptions)
   recorder.process([[Float32Array.of(-2, 2, -0.5, 0.5)]])
   recorder.process([[new Float32Array(509)]])
   const [{ pcm, level }] = recorder.messages
@@ -26,7 +37,7 @@ test('capture spans arbitrary render quanta and clamps to signed little-endian P
 })
 
 test('a stalled consumer ends capture with bounded queued audio', () => {
-  const recorder = new Capture()
+  const recorder = new Capture(captureOptions)
   const packet = [[new Float32Array(512)]]
   for (let i = 0; i < 32; i++) assert.equal(recorder.process(packet), true)
   assert.equal(recorder.process(packet), false)
@@ -38,7 +49,7 @@ function device() {
   const track = { enabled: true, stops: 0, stop() { this.stops++ } }
   const stream = { getTracks: () => [track], getAudioTracks: () => [track] }
   const contexts = [], playback = [], received = [], errors = []
-  const recorder = new Capture()
+  const recorder = new Capture(captureOptions)
   const port = { postMessage: data => recorder.port.onmessage({ data }), close() {} }
   globalThis.window = globalThis
   navigator.mediaDevices = { getUserMedia: async () => stream }
@@ -73,7 +84,7 @@ function device() {
   }
   return {
     open: signal => createAudio({
-      signal, onChunk: chunk => received.push(chunk), onLevel() {}, onError: () => errors.push(true),
+      limits, signal, onChunk: chunk => received.push(chunk), onLevel() {}, onError: () => errors.push(true),
     }),
     deliver: () => recorder.messages.splice(0).forEach(data => port.onmessage({ data })),
     track, stream, recorder, playback, contexts, received, errors,
@@ -152,4 +163,27 @@ test('caption deltas preserve split words, late punctuation and new turns', () =
     ['?', true], ['Proceed', true], [' carefully.', true],
   ]) text = appendCaption(text, delta, boundary)
   assert.equal(text, 'Check the patch?\nProceed carefully.')
+})
+
+test('the page refuses to start without complete, positive limits from the CLI', () => {
+  assert.deepEqual(parseLimits(JSON.stringify(limits)), limits)
+  for (const content of [null, undefined, '', '{', 'null', '[]', '{}']) {
+    assert.equal(parseLimits(content), null)
+  }
+  for (const name of Object.keys(limits)) {
+    for (const value of [0, -1, 1.5, '1', null]) {
+      assert.equal(parseLimits(JSON.stringify({ ...limits, [name]: value })), null, `${name}=${value}`)
+    }
+    const missing = { ...limits }
+    delete missing[name]
+    assert.equal(parseLimits(JSON.stringify(missing)), null, `missing ${name}`)
+  }
+})
+
+test('the worklet takes its packet size and backlog from the limits', () => {
+  const recorder = new Capture({ processorOptions: { frameBytes: 8, backlog: 1 } })
+  assert.equal(recorder.process([[new Float32Array(4)]]), true)
+  assert.equal(recorder.messages[0].pcm.byteLength, 8)
+  assert.equal(recorder.process([[new Float32Array(4)]]), false)
+  assert.equal(recorder.messages.at(-1), 'overflow')
 })
