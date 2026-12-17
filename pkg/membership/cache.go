@@ -103,8 +103,10 @@ func (c *Cache) Resolve(ctx context.Context, q Query, now time.Time) (Snapshot, 
 		c.releaseLocked(key)
 		result, _ := res.Val.(flightResult)
 		err := res.Err
-		// An invalidation after the read began fences its result.
-		if c.generation[key] != result.generation || result.snapshot.IssuedAt.Before(c.notBefore[key]) {
+		// An invalidation after the read began fences its result. An
+		// authority error is kept as is: it is already a failure, and its
+		// reason helps operators.
+		if err == nil && (c.generation[key] != result.generation || result.snapshot.IssuedAt.Before(c.notBefore[key])) {
 			err = ErrUnavailable
 		}
 		snapshot := Clone(result.snapshot)
@@ -133,6 +135,14 @@ func (c *Cache) read(ctx context.Context, key string, q Query, now time.Time) (r
 	c.mu.Lock()
 	c.holds[key]++ // the read's own hold; a caller's hold already counts the key
 	generation := c.generation[key]
+	// A caller that missed the cache just before an earlier read stored its
+	// result starts a new flight; it is answered from that entry instead of
+	// asking the authority again.
+	if e, ok := c.entries[key]; ok && now.Before(e.until) && now.Before(e.snapshot.ExpiresAt) && !e.snapshot.IssuedAt.Before(c.notBefore[key]) {
+		c.releaseLocked(key)
+		c.mu.Unlock()
+		return flightResult{snapshot: Clone(e.snapshot), generation: generation}, nil
+	}
 	c.mu.Unlock()
 	defer func() {
 		if recover() != nil {
