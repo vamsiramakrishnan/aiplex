@@ -78,3 +78,6 @@ console/e2e/shots/
 # Python
 __pycache__/
 *.py[cod]
+
+# Schemathesis run state (tools/contracts/schemathesis.sh)
+.schemathesis/

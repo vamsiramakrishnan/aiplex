@@ -87,6 +87,47 @@ observers are verified against. `Handle` overrides a route, `"/"` is a
 catch-all that sees paths exactly as sent, and `Replay`/`Recorder` serve and
 record `testdata/*.json` cassettes. `aiplex dev` serves the same MCP fake.
 
+### Contract and load tests
+
+`.github/workflows/contracts.yml` checks `schemas/control-plane/openapi.json`.
+On pull requests, oasdiff v1.46.0 fails on ERR-level breaking changes against
+the base branch. Schemathesis 4.36.2 then sends generated requests to
+`aiplex dev` and checks for 5xx answers and for statuses and bodies that the
+document does not describe. Mismatches already known are listed in
+`tools/contracts/schemathesis-baseline.json`; a new one fails the job. To run
+it locally:
+
+```bash
+python3 -m venv .venv && .venv/bin/pip install schemathesis==4.36.2
+make build-api build-cli
+AIPLEX_CALLER_RATE_LIMIT_RPM=0 tools/dev-up.sh bin /tmp/aiplex-st 18080
+(source /tmp/aiplex-st/dev.env &&   # sets HOME too, hence the subshell
+  PATH="$PWD/.venv/bin:$PATH" ST_MAX_TIME=300 tools/contracts/schemathesis.sh /tmp/aiplex-st/reports)
+kill -INT "$(cat /tmp/aiplex-st/dev.pid)"
+```
+
+Fix a new mismatch in the code or the generator (`tools/controlplanecontract`);
+record it with `ST_BASELINE_UPDATE=1` only when it is understood and tracked,
+and remove fixed entries the same way.
+
+`.github/workflows/load.yml` runs nightly. `tools/loadtest/run.sh` puts the
+upstream fakes behind toxiproxy, drives a model call and a tool call through
+an access point with vegeta at a fixed arrival rate, and compares error rate
+and p99 with `tools/loadtest/thresholds.json`. Its fault profiles require
+answers under latency and bandwidth limits and, under `reset_peer` and
+`limit_data`, a well-formed error whose usage record is unknown, not zero.
+The thresholds catch regressions on shared runners; they are not performance
+claims. On pull requests that touch benchmarked packages the same workflow
+compares benchmarks on the head and the base with benchstat, without
+blocking.
+
+```bash
+go install github.com/tsenart/vegeta/v12@v12.13.0
+go install github.com/Shopify/toxiproxy/v2/cmd/server@v2.12.0
+make build-api build-cli && go build -o bin/loadtest ./tools/loadtest
+VEGETA="$(go env GOPATH)/bin/vegeta" TOXIPROXY="$(go env GOPATH)/bin/server" tools/loadtest/run.sh bin /tmp/aiplex-load
+```
+
 ### Find a regression
 
 | Command | Scope |

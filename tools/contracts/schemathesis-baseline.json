@@ -1,0 +1,222 @@
+{
+  "format_version": 1,
+  "schemathesis_version": "4.36.2",
+  "entries": [
+    {
+      "id": "47ca90",
+      "operation": "GET /api/v1/a2a/delegations",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "type",
+      "first_seen": "2026-12-17",
+      "last_seen": "2026-12-17"
+    },
+    {
+      "id": "a30ea2",
+      "operation": "GET /api/v1/dashboard/denials",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "type",
+      "first_seen": "2026-12-17",
+      "last_seen": "2026-12-17"
+    },
+    {
+      "id": "adecaa",
+      "operation": "GET /api/v1/dashboard/stats",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "properties/daily_cost/items/additionalProperties",
+      "first_seen": "2026-12-17",
+      "last_seen": "2026-12-17"
+    },
+    {
+      "id": "f26252",
+      "operation": "GET /api/v1/marketplace/analytics",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "properties/rows/items/properties/cost/items/additionalProperties",
+      "first_seen": "2026-12-17",
+      "last_seen": "2026-12-17"
+    },
+    {
+      "id": "4cf1e9",
+      "operation": "GET /api/v1/mcp/connections/{id}",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "additionalProperties",
+      "first_seen": "2026-12-17",
+      "last_seen": "2026-12-17"
+    },
+    {
+      "id": "4965e6",
+      "operation": "GET /api/v1/me/usage",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "properties/by_billing_tier/items/properties/cost/items/additionalProperties",
+      "first_seen": "2026-12-17",
+      "last_seen": "2026-12-17"
+    },
+    {
+      "id": "9d9e44",
+      "operation": "GET /api/v1/me/usage",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "properties/by_model/items/properties/cost/items/additionalProperties",
+      "first_seen": "2026-12-17",
+      "last_seen": "2026-12-17"
+    },
+    {
+      "id": "b23457",
+      "operation": "GET /api/v1/me/usage",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "properties/by_window/items/properties/cost/items/additionalProperties",
+      "first_seen": "2026-12-17",
+      "last_seen": "2026-12-17"
+    },
+    {
+      "id": "ac6c5e",
+      "operation": "GET /api/v1/me/usage",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "properties/by_workflow_loop/items/properties/cost/items/additionalProperties",
+      "first_seen": "2026-12-17",
+      "last_seen": "2026-12-17"
+    },
+    {
+      "id": "3a999c",
+      "operation": "GET /api/v1/me/usage",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "properties/totals/properties/cost/items/additionalProperties",
+      "first_seen": "2026-12-17",
+      "last_seen": "2026-12-17"
+    },
+    {
+      "id": "5ce40b",
+      "operation": "GET /api/v1/overview/access-points/{id}",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "properties/callers/properties/users/items/properties/usage/properties/cost/items/additionalProperties",
+      "first_seen": "2026-12-17",
+      "last_seen": "2026-12-17"
+    },
+    {
+      "id": "a9699e",
+      "operation": "GET /api/v1/overview/access-points/{id}",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "properties/usage/properties/by_caller_kind/items/properties/usage/properties/cost/items/additionalProperties",
+      "first_seen": "2026-12-17",
+      "last_seen": "2026-12-17"
+    },
+    {
+      "id": "d6c564",
+      "operation": "GET /api/v1/overview/access-points/{id}",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "properties/usage/properties/by_model/items/properties/usage/properties/cost/items/additionalProperties",
+      "first_seen": "2026-12-17",
+      "last_seen": "2026-12-17"
+    },
+    {
+      "id": "10369e",
+      "operation": "GET /api/v1/overview/access-points/{id}",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "properties/usage/properties/total/properties/cost/items/additionalProperties",
+      "first_seen": "2026-12-17",
+      "last_seen": "2026-12-17"
+    },
+    {
+      "id": "9b3609",
+      "operation": "GET /api/v1/overview/subjects",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "properties/subjects/items/properties/usage/properties/cost/items/additionalProperties",
+      "first_seen": "2026-12-17",
+      "last_seen": "2026-12-17"
+    },
+    {
+      "id": "1c4ff9",
+      "operation": "GET /api/v1/tenants",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "properties/tenants/items/properties/usage_24h/properties/cost_totals/items/additionalProperties",
+      "first_seen": "2026-12-17",
+      "last_seen": "2026-12-17"
+    },
+    {
+      "id": "b004d8",
+      "operation": "GET /api/v1/tenants/{id}",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "properties/usage_24h/properties/cost_totals/items/additionalProperties",
+      "first_seen": "2026-12-17",
+      "last_seen": "2026-12-17"
+    },
+    {
+      "id": "9b62f0",
+      "operation": "GET /api/v1/tenants/{id}/summary",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "properties/tenant/properties/usage_24h/properties/cost_totals/items/additionalProperties",
+      "first_seen": "2026-12-17",
+      "last_seen": "2026-12-17"
+    },
+    {
+      "id": "c34ed3",
+      "operation": "GET /api/v1/usage/records",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "properties/records/items/properties/cost/additionalProperties",
+      "first_seen": "2026-12-17",
+      "last_seen": "2026-12-17"
+    },
+    {
+      "id": "062ae0",
+      "operation": "GET /api/v1/usage/records",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "properties/records/items/properties/cost/required",
+      "first_seen": "2026-12-17",
+      "last_seen": "2026-12-17"
+    },
+    {
+      "id": "f976c5",
+      "operation": "GET /api/v1/usage/records/{id}",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "properties/cost/required",
+      "first_seen": "2026-12-17",
+      "last_seen": "2026-12-17"
+    },
+    {
+      "id": "719c0c",
+      "operation": "GET /api/v1/usage/summary",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "properties/groups/items/properties/cost/items/additionalProperties",
+      "first_seen": "2026-12-17",
+      "last_seen": "2026-12-17"
+    },
+    {
+      "id": "531a6b",
+      "operation": "POST /api/v1/access-points/{id}/simulate",
+      "check": "not_a_server_error",
+      "failure": "ServerError",
+      "signature": "503",
+      "first_seen": "2026-12-17",
+      "last_seen": "2026-12-17"
+    },
+    {
+      "id": "a744a4",
+      "operation": "POST /api/v1/usage/productivity",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "properties/cost/required",
+      "first_seen": "2026-12-17",
+      "last_seen": "2026-12-17"
+    }
+  ]
+}
