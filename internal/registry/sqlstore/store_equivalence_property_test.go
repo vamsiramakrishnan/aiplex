@@ -2,7 +2,9 @@ package sqlstore
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -387,7 +389,13 @@ func postgresCheckSchema(rt *rapid.T) (string, func()) {
 		rt.Fatalf("open admin connection: %v", err)
 	}
 	db.SetMaxOpenConns(1)
-	schema := fmt.Sprintf("aiplex_prop_%d", time.Now().UnixNano())
+	suffix := make([]byte, 8)
+	if _, err := rand.Read(suffix); err != nil {
+		_ = db.Close()
+		rt.Fatalf("schema name: %v", err)
+	}
+	// A random name keeps concurrent checks and packages on one server apart.
+	schema := "aiplex_prop_" + hex.EncodeToString(suffix)
 	if _, err := db.Exec(`CREATE SCHEMA ` + schema); err != nil {
 		_ = db.Close()
 		rt.Fatalf("create schema: %v", err)
