@@ -1,6 +1,15 @@
 // Exercise read-only journeys on the seeded loopback Console, one role at a time.
-// node e2e/crawl.mjs --harness harness.json [--depth 3] [--max-actions 80]
+// node e2e/crawl.mjs --harness harness.json [--depth 3] [--max-actions 80] [--out e2e/out] [--axe off]
+//
+// Writes the event-flow graph it discovers (screen -> action -> screen, see
+// graph.mjs) to <out>/graph.json and the axe-core results for every screen
+// state it reaches to <out>/axe-report.json. Serious and critical axe
+// violations fail unless e2e/baselines/axe.json allows them.
+import fs from 'node:fs'
+import path from 'node:path'
 import { launchBrowser, unexpectedProblems, parseArgs, loadHarness, newSession, settle, Report } from './lib.mjs'
+import { axeScan, describeViolation, loadAxeBaseline } from './axe.mjs'
+import { edgeKey } from './graph.mjs'
 
 const args = parseArgs()
 const h = loadHarness(args.harness ?? 'harness.json')
@@ -9,6 +18,9 @@ const maxDepth = Number(args.depth ?? 3)
 const maxActions = Number(args['max-actions'] ?? 80)
 if (![maxDepth, maxActions].every(n => Number.isSafeInteger(n) && n > 0)) throw Error('Depth and action budget must be positive integers')
 if (!['127.0.0.1', 'localhost', '[::1]'].includes(new URL(base).hostname)) throw Error('Run the crawler on a loopback Console')
+const out = args.out ?? 'e2e/out'
+const runAxe = args.axe !== 'off'
+const axeBaseline = loadAxeBaseline()
 
 const common = ['/overview', '/usage', '/access-points', '/marketplace', '/memory', '/approvals', '/me']
 const operator = [
@@ -24,7 +36,27 @@ const seeds = {
 const consolePaths = new Set([...seeds.admin, '/me/budgets', '/deploy', '/fleet/devices', '/fleet/rings'])
 const report = new Report()
 // Keep room in the nightly job for builds, browser installation and the scripted flows.
-const deadline = Date.now() + 9 * 60_000
+const deadline = Date.now() + 12 * 60_000
+const started = Date.now()
+
+// The event-flow graph: nodes are screen states, edges are (source node, action) with their destinations.
+const nodes = new Map()
+const edges = new Map()
+const offered = new Map()
+const axeResults = []
+const axeScanned = new Set()
+const addNode = (role, state) => {
+  const node = nodes.get(state.node) ?? { id: state.node, title: state.title ?? null, roles: new Set() }
+  node.roles.add(role)
+  nodes.set(state.node, node)
+}
+const addEdge = (role, from, action, to) => {
+  const key = edgeKey({ from, action })
+  const edge = edges.get(key) ?? { from, action, to: new Set(), roles: new Set() }
+  edge.to.add(to)
+  edge.roles.add(role)
+  edges.set(key, edge)
+}
 const pathOf = url => url.pathname + url.search + url.hash
 const routeOf = page => pathOf(new URL(page.url()))
 
@@ -35,6 +67,7 @@ const forbidden = /\b(?:delete|remove|revoke|purge|reset|confirm|sign out|logout
 
 async function scan(page) {
   return page.evaluate(() => {
+    const kit = window.__aiplexGraph
     const main = document.querySelector('main')
     const dialog = document.querySelector('[role="dialog"][aria-modal="true"]')
     const root = dialog ?? main
@@ -45,11 +78,11 @@ async function scan(page) {
       if (el.matches(':disabled, [download], [target="_blank"]')) continue
       if (el.tagName === 'BUTTON' && el.type !== 'button') continue
       const kind = el.matches('a') ? 'link' : el.matches('summary') ? 'summary' : el.matches('[role=tab]') ? 'tab' : 'button'
-      const label = (el.getAttribute('aria-label') || el.innerText || '').replace(/\s+/g, ' ').trim()
+      const label = kit.accessibleName(el)
       if (!label) continue
       const href = kind === 'link' ? el.href : ''
       const key = href || kind + ':' + label
-      controls.push({ kind, label, href, key, rawHref: el.getAttribute('href'), active: el.matches('[aria-selected=true], [aria-expanded=true]') })
+      controls.push({ kind, label, href, key, action: kit.actionOf(el), rawHref: el.getAttribute('href'), active: el.matches('[aria-selected=true], [aria-expanded=true]') })
     }
     const fields = Object.fromEntries([...root.querySelectorAll('dt')].map(dt => [dt.innerText, dt.nextElementSibling?.innerText]))
     return {
@@ -57,6 +90,7 @@ async function scan(page) {
       denied: Boolean(main.querySelector('[role=alert][aria-label="Access denied"]')),
       unknownCost: fields['Cost basis'] === 'unknown' && fields.Cost !== 'unknown',
       dialog: Boolean(dialog),
+      node: kit.nodeOf(),
     }
   })
 }
@@ -102,6 +136,16 @@ async function inspect(s, role, name) {
     'heading=' + (state.title || 'none') + ' denied=' + state.denied)
   const invalid = /\bNaN\b|\bundefined\b|\[object Object\]|\bInvalid Date\b/.exec(state.text)
   report.ok(name + ' renders valid values', !invalid && !state.unknownCost, invalid?.[0] ?? 'unknown record cost rendered as a value')
+  addNode(role, state)
+  // axe once per role and screen state; replays reach the same states again.
+  if (runAxe && !axeScanned.has(role + ' ' + state.node)) {
+    axeScanned.add(role + ' ' + state.node)
+    const found = await axeScan(s.page, state.node, axeBaseline)
+    for (const v of found) {
+      axeResults.push({ role, ...v })
+      if (!v.allowed) report.ok(role + ' ' + state.node + ' has no serious or critical axe violations', false, describeViolation(v))
+    }
+  }
   return state
 }
 
@@ -142,8 +186,9 @@ async function crawl(role, s) {
   // Each path starts at a reproducible URL. Replay every parent interaction
   // after a fresh navigation, even when the URL alone did not change.
   function discover(seed, trail, state, previous = []) {
-    if (trail.length + 1 >= maxDepth) return
     const fresh = safeControls(state).filter(item => !previous.some(old => old.key === item.key))
+    for (const item of fresh) offered.set(edgeKey({ from: state.node, action: item.action }), { from: state.node, action: item.action })
+    if (trail.length + 1 >= maxDepth) return
     const children = []
     for (const item of fresh) {
       if (item.href) {
@@ -166,7 +211,7 @@ async function crawl(role, s) {
     queue.push({ seed, trail: [], priority: -1 })
   }
   while (queue.length && attempted++ < maxActions) {
-    if (Date.now() >= deadline) throw Error('Console crawl exceeded nine minutes during ' + role)
+    if (Date.now() >= deadline) throw Error('Console crawl exceeded twelve minutes during ' + role)
     const { seed, trail } = queue.shift()
     const name = role + ' ' + [seed, ...trail.map(c => c.label)].join(' → ')
     const failures = report.failures.length
@@ -182,6 +227,7 @@ async function crawl(role, s) {
         await click(page, before, item)
         if (item.href) await page.waitForURL(item.href, { timeout: 4000 })
         state = await inspect(s, role, name)
+        addEdge(role, before.node, item.action, state.node)
         if (item.href && page.url() !== item.href) throw Error('Unexpected link destination ' + routeOf(page))
         if (from === routeOf(page) && before.dialog === state.dialog && before.text === state.text && item.kind !== 'tab' && item.kind !== 'summary') {
           throw Error('No visible change after clicking ' + item.label)
@@ -203,10 +249,28 @@ async function crawl(role, s) {
 const browser = await launchBrowser()
 try {
   for (const [role, token] of [['admin', h.admin_token], ['deployer', h.deployer_token], ['norole', h.norole_token]]) {
-    const s = await newSession(browser, base, token)
+    // The crawler discovers edges; it does not count as exercising them.
+    const s = await newSession(browser, base, token, { record: false })
     try { await crawl(role, s) } finally { await s.context.close() }
   }
 } finally {
   await browser.close()
 }
+
+const byKey = (a, b) => (a.from + a.action < b.from + b.action ? -1 : 1)
+const graph = {
+  kind: 'console-event-flow-graph',
+  depth: maxDepth,
+  max_actions: maxActions,
+  nodes: [...nodes.values()].map(n => ({ id: n.id, title: n.title, roles: [...n.roles].sort() })).sort((a, b) => (a.id < b.id ? -1 : 1)),
+  edges: [...edges.values()].map(e => ({ from: e.from, action: e.action, to: [...e.to].sort(), roles: [...e.roles].sort() })).sort(byKey),
+  // Safe controls the crawler saw but did not use within its depth and action budget.
+  frontier: [...offered.entries()].filter(([key]) => !edges.has(key)).map(([, e]) => e).sort(byKey),
+}
+fs.mkdirSync(out, { recursive: true })
+fs.writeFileSync(path.join(out, 'graph.json'), JSON.stringify(graph, null, 1) + '\n')
+fs.writeFileSync(path.join(out, 'axe-report.json'), JSON.stringify({ tags: 'wcag2a, wcag2aa, wcag21a, wcag21aa, wcag22aa', impacts: 'serious, critical', scanned: axeScanned.size, violations: axeResults }, null, 1) + '\n')
+report.note('graph: ' + graph.nodes.length + ' nodes, ' + graph.edges.length + ' edges, ' + graph.frontier.length + ' controls left unexplored')
+if (runAxe) report.note('axe: ' + axeScanned.size + ' screen states scanned, ' + axeResults.filter(v => !v.allowed).length + ' failing and ' + axeResults.filter(v => v.allowed).length + ' baselined serious or critical violations')
+report.note('crawl took ' + Math.round((Date.now() - started) / 1000) + ' s')
 report.finish()

@@ -224,7 +224,7 @@ export default function SkillsPlex() {
                       <Td numeric>{typeof sk.trust?.wilson_lower_bound === 'number' ? sk.trust.wilson_lower_bound.toFixed(3) : UNKNOWN}</Td>
                       <Td>
                         <Button size="sm" aria-label={`Inspect trust for ${sk.id}`} onClick={() => setSelectedShared(sk)}>
-                          Trust & quarantine
+                          Inspect trust
                         </Button>
                       </Td>
                     </tr>

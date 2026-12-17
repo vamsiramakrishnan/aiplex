@@ -57,14 +57,14 @@ describe('Usage page: access point and caller kind', () => {
 
   it('shows provider limits in the record drawer only when the record has them', async () => {
     show()
-    fireEvent.click(await screen.findByRole('button', { name: 'Open details for record ul_limits' }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Open details for record ul_limits from / }))
     let drawer = screen.getByRole('dialog', { name: 'Usage record detail' })
     const limits = within(drawer).getByRole('region', { name: 'Provider limits' })
     expect(limits).toHaveTextContent('rate_limited')
     expect(limits).toHaveTextContent('1500')
     expect(drawer).toHaveTextContent('ide-team')
     fireEvent.keyDown(window, { key: 'Escape' })
-    fireEvent.click(await screen.findByRole('button', { name: 'Open details for record ul_plain' }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Open details for record ul_plain from / }))
     drawer = screen.getByRole('dialog', { name: 'Usage record detail' })
     expect(within(drawer).queryByRole('region', { name: 'Provider limits' })).toBeNull()
   })
@@ -72,7 +72,7 @@ describe('Usage page: access point and caller kind', () => {
   it('never shows a bounded count bare, and explains each bound in the table and drawer', async () => {
     show()
     const table = await screen.findByRole('table', { name: 'Usage records, newest first' })
-    const row = (id: string) => within(table).getByRole('button', { name: `Open details for record ${id}` }).closest('tr')!
+    const row = (id: string) => within(table).getByRole('button', { name: new RegExp(`^Open details for record ${id} from `) }).closest('tr')!
     expect(row('ul_lower')).toHaveTextContent('≥ 120 (lower bound)')
     expect(row('ul_lower')).toHaveTextContent('≥ 30 (lower bound)')
     expect(row('ul_lower')).toHaveTextContent('(from bounded usage)')
@@ -100,7 +100,7 @@ describe('Usage page: access point and caller kind', () => {
   it('labels WebSocket session operations as sessions and not other rows', async () => {
     show()
     const table = await screen.findByRole('table', { name: 'Usage records, newest first' })
-    const row = (id: string) => within(table).getByRole('button', { name: `Open details for record ${id}` }).closest('tr')!
+    const row = (id: string) => within(table).getByRole('button', { name: new RegExp(`^Open details for record ${id} from `) }).closest('tr')!
     expect(within(row('ul_lower')).getByText('session')).toBeInTheDocument()
     expect(within(row('ul_amb')).getByText('session')).toBeInTheDocument()
     expect(within(row('ul_exact')).queryByText('session')).toBeNull()

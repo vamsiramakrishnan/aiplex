@@ -71,7 +71,7 @@ style it inline in the page.
 | `Panel` | A bordered box for a form or summary; `padding` `md` (default), `lg` (sign-in) or `none` |
 | `Button` | `variant` `primary`, `secondary` (default), `danger`, `ghost`, `link`, `ink` (on the dark navigation bar) or `bare` (inherits text colour, as a toast's Dismiss); `size` `md` or `sm`; `disabledReason` |
 | `LinkButton` | A router link that looks like a `Button` |
-| `Tabs` | In-page views: ARIA tabs with arrow-key movement; `count` is shown only once known |
+| `Tabs` | In-page views: ARIA tabs with arrow-key movement; `count` is shown only once known, and the name reads "Models (3)" |
 | `TabNav` | Sibling routes shown as tabs (links with `aria-current`) |
 | `Table`, `Th`, `Td` | Tables: muted header row on `bg-surface`, dividers, numeric cells right-aligned, cells of a row on one text baseline; `Th rowHeader` for a row's header cell. `Td mono` is an identifier and does not wrap; `Td mono wrap` breaks at any character |
 | `EmptyState` | One sentence that says what is missing and what to do, with at most one action |
@@ -80,6 +80,7 @@ style it inline in the page.
 | `Field`, `FieldError` | Label, control, hint and error, wired with `id` and `aria-describedby`. The error is `role="alert"`, so it is announced when it appears; pass `announceError={false}` when the caller validates while the user types |
 | `inputClass`, `selectClass`, `textareaClass`, `checkboxClass`, `radioClass` | The control styles `Field` children use |
 | `Stat` | A metric: label, `value` (or `lines`, a list of figures such as one cost per currency), one line of detail |
+| `Meter` | A share of a limit as a bar (`role="progressbar"`): `label` names it ("Team budget consumed"), `value` 0–100, `over` past the limit. Not drawn when the value is unknown |
 | `ModuleName`, `ModuleDot` | A module's dot and label from `moduleMeta`; the one way to name a module in a list or row |
 | `DescriptionList` | Term and value pairs |
 | `Badge` | A neutral tag that never wraps. Status words use `StatusBadge` |
@@ -90,10 +91,10 @@ style it inline in the page.
 | `ReloadButton` | Reloads what a section lists: secondary, "Reloading…" and disabled while `fetching`. Put it in the section's `actions` |
 | `FilterBar`, `TimeRangeField` | Filters above a list: a `Panel` form holding a grid of `Field`s, with optional Apply and Reset. `TimeRangeField` is the time-range select built from `TIME_PRESETS`; `presets` picks a subset |
 | `Time`, `formatTime` (`lib/format.ts`) | Every timestamp: local date and time, ISO UTC in `title`, "unknown" when missing or unparseable. No local date helpers |
-| `TextLink` | The one inline link: `to` for a Console route, `href` for an external address; `tone="inherit"` inside a `Notice` |
+| `TextLink` | The one inline link, underlined: `to` for a Console route, `href` for an external address; `tone="inherit"` inside a `Notice` |
 | `Steps` | A wizard's step list with `aria-current="step"`: `steps`, `current` |
 | `SearchField` | The one search box: label, `type="search"`, above the list it filters; hide it when the list is empty |
-| `ListboxOption` | A row of a listbox (command palette); the selected row has a brand bar, not only a tint |
+| `ListboxOption` | A row of a listbox (command palette); the selected row has a brand bar, not only a tint. Its children are the name; `detail` is visible text that describes it (`aria-hidden`, `aria-describedby`) |
 
 Rules that follow:
 
@@ -159,3 +160,19 @@ Rules that follow:
 Every screen now passes every check, so each check's PENDING list is empty. A new violation fails the test; fix the
 file rather than adding it to a list. The rules a test cannot see (one way per pattern, honest copy, focus order,
 390 px and dark mode) are checked in review, with `console/e2e/screens.mjs` for overflow and contrast.
+
+In the browser (`console/README.md`, "Browser checks"):
+
+- axe-core runs on every screen state the crawler reaches and on every screen of the PR smoke project. A `serious` or
+  `critical` violation fails. Fix it in the primitive when the pattern is shared; `e2e/baselines/axe.json` (empty) is
+  only for a violation that cannot be fixed, with its reason.
+- An accessible name holds the visible label (WCAG 2.5.3). Do not give a control an `aria-label` that differs from
+  its text: add the missing words as `sr-only` text (`<span className="sr-only">Details for</span>{' '}`) and keep
+  extra visible text that is not part of the name (a purpose, a count) `aria-hidden`, referenced by
+  `aria-describedby` when it describes the control. `Tabs` and `ListboxOption` (`detail`) do this for you.
+- A link inside text is underlined at rest (`TextLink`): colour alone does not mark it.
+- A progress bar has a name: use `Meter`.
+- Visual baselines (overview, access points, an access point, usage, platform; light and dark) catch unintended
+  changes to the frame and the primitives. Regenerate them with `e2e/visual.sh <harness> --update-snapshots` after an
+  intended change, and review the images in the diff.
+- New screens need journeys: the edge-coverage ratchet fails when the crawler finds controls that no check uses.

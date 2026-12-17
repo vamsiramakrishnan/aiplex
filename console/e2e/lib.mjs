@@ -1,11 +1,10 @@
-// Shared helpers for the Console browser checks (plain Node + the pre-installed
-// Playwright; no test runner). See console/README.md, "Browser checks".
+// Shared helpers for the Console browser checks (plain Node scripts and the
+// Playwright test projects, both on the Playwright version pinned in
+// package.json). See console/README.md, "Browser checks".
 import fs from 'node:fs'
 import path from 'node:path'
-import { createRequire } from 'node:module'
-
-const require = createRequire(import.meta.url)
-const { chromium } = require('playwright')
+import { chromium } from '@playwright/test'
+import { installGraphKit, recordEdges } from './graph.mjs'
 
 export function launchBrowser() {
   return chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined })
@@ -44,9 +43,17 @@ export class Report {
   }
 }
 
-/** A browser context signed in as the given token (null: signed out). */
-export async function newSession(browser, base, token, { width = 1440, height = 900, dark = false } = {}) {
+const scriptName = path.basename(process.argv[1] ?? 'e2e', '.mjs')
+
+/**
+ * A browser context signed in as the given token (null: signed out). Its pages
+ * carry the event-flow graph kit; unless `record` is false, the edges they
+ * exercise are recorded when AIPLEX_E2E_EDGES_DIR is set (see graph.mjs).
+ */
+export async function newSession(browser, base, token, { width = 1440, height = 900, dark = false, record = true, source = scriptName } = {}) {
   const context = await browser.newContext({ viewport: { width, height }, colorScheme: dark ? 'dark' : 'light', permissions: ['clipboard-read', 'clipboard-write'] })
+  await installGraphKit(context)
+  if (record) await recordEdges(context, source)
   await context.addInitScript(([t, d]) => {
     try {
       if (t) localStorage.setItem('aiplex_token', t)

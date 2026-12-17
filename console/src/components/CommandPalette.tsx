@@ -142,19 +142,16 @@ export default function CommandPalette() {
                   </p>
                   {items.map((cmd) => {
                     const idx = filtered.indexOf(cmd)
-                    const purposeId = cmd.purpose ? `${resultId}-${idx}-purpose` : undefined
                     return (
                       <ListboxOption
                         key={cmd.id}
                         id={`${resultId}-opt-${idx}`}
                         selected={idx === current}
-                        label={cmd.label}
-                        describedBy={purposeId}
+                        detail={cmd.purpose}
                         onSelect={() => run(cmd)}
                         onHover={() => setSelected(idx)}
                       >
-                        <span>{cmd.label}</span>
-                        {cmd.purpose && <span id={purposeId} className="max-w-48 text-right text-xs text-muted">{cmd.purpose}</span>}
+                        {cmd.label}
                       </ListboxOption>
                     )
                   })}

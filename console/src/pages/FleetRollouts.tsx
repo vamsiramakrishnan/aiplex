@@ -60,7 +60,7 @@ function Row({ record: r, stale, adminReason, open, onToggle, onChanged, onReloa
   const state = r.spec.status?.state
   return <Fragment>
     <tr>
-      <Td><Button variant="link" aria-expanded={open} aria-label={`${open ? 'Hide' : 'Show'} details of ${r.id}`} onClick={onToggle}><ShortId value={r.id} head={9} /></Button>
+      <Td><Button variant="link" aria-expanded={open} onClick={onToggle}><span className="sr-only">{open ? 'Hide' : 'Show'} details of</span>{' '}<ShortId value={r.id} head={9} /></Button>
         {nameOf(r) !== r.id && <div className="break-all text-xs text-muted">{nameOf(r)}</div>}</Td>
       <Td>{state ? <StatusBadge domain="fleet" status={state} /> : <StatusBadge domain="fleet" status="unknown" />}</Td>
       <Td className="hidden sm:table-cell">{stageText(r.spec)}</Td>

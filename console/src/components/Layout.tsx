@@ -159,7 +159,6 @@ export default function Layout() {
                       ) : (
                         <NavLink
                           to={item.to}
-                          aria-label={item.label}
                           aria-describedby={purposeId}
                           onClick={() => setOpen(false)}
                           className={({ isActive }) => `${navItem} transition-colors ${isActive ? 'bg-ink-raised font-medium text-ink-fg' : 'text-ink-muted hover:bg-ink-raised hover:text-ink-fg'}`}
@@ -168,7 +167,8 @@ export default function Layout() {
                             {module && <ModuleDot module={module} />}
                             {item.label}
                           </span>
-                          {purposeId && <span id={purposeId} className="text-xs font-normal text-ink-muted">{item.purpose}</span>}
+                          {/* The purpose is the link's description, not part of its name, so the name is the label alone. */}
+                          {purposeId && <span id={purposeId} aria-hidden="true" className="text-xs font-normal text-ink-muted">{item.purpose}</span>}
                         </NavLink>
                       )}
                     </li>

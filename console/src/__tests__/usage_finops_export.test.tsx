@@ -263,7 +263,7 @@ describe('Usage FinOps dimensions, finops_viewer access, and CSV export', () => 
     // Opening the modal traps focus, so check the filter controls first.
     const recordsTable = await screen.findByRole('table', { name: 'Usage records, newest first' })
     expect(within(recordsTable).getByText('egress callout')).toBeInTheDocument()
-    fireEvent.click(within(recordsTable).getByRole('button', { name: 'Open details for record ul_egress_1' }))
+    fireEvent.click(within(recordsTable).getByRole('button', { name: /^Open details for record ul_egress_1 from / }))
     const drawer = await screen.findByRole('dialog', { name: 'Usage record detail' })
     expect(drawer).toHaveTextContent('3p_payg')
     expect(drawer).toHaveTextContent('outer_loop')

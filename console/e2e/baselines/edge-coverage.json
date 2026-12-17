@@ -1,0 +1,32 @@
+{
+ "comment": "Discovered Console event-flow edges that no browser check exercises (source node --action-->). coverage.mjs fails when there are more than these; regenerate with --update-baseline after adding coverage, never to accept new uncovered edges.",
+ "uncovered": [
+  "/a2aplex [tab:Deployed agents (#)] --link:Deploy A#A agent-->",
+  "/a2aplex [tab:Deployed agents (#)] --tab:Delegations-->",
+  "/a2aplex [tab:Deployed agents (#)] --tab:Deployment templates (#)-->",
+  "/a2aplex [tab:Shared agents] --button:Inspect …-->",
+  "/access-points --link:Create access point-->",
+  "/deploy?plane [tab:Wizard] --tab:JSON manifest-->",
+  "/identity/agents [tab:Agent federation] --tab:OAuth profiles-->",
+  "/identity/agents [tab:Agent federation] --tab:User providers-->",
+  "/identity/oauth-profiles [tab:OAuth profiles] --tab:Agent federation-->",
+  "/identity/oauth-profiles [tab:OAuth profiles] --tab:User providers-->",
+  "/integrations [tab:Google IAP] --tab:MDM fleet-->",
+  "/llmplex [tab:Models (#)] --link:Deploy LLM instance-->",
+  "/marketplace [tab:Catalog] --button:Inspect …-->",
+  "/mcplex [tab:Instances (#)] --link:Deploy MCP server-->",
+  "/overview --link→/access-points/:id-->",
+  "/overview [tab:Users] --button:Show FinOps breakdown-->",
+  "/overview [tab:Users] --link:Import prices-->",
+  "/overview [tab:Users] --link→/access-points/:id-->",
+  "/quotaplex/budgets --button:Show details of …-->",
+  "/skillsplex [tab:Deployed servers (#)] --link:Deploy skill server-->",
+  "/skillsplex [tab:Deployed servers (#)] --tab:Deployment templates (#)-->",
+  "/skillsplex [tab:Deployed servers (#)] --tab:Invocations-->",
+  "/skillsplex [tab:Deployment templates (#)] --link:Deploy Code Review-->",
+  "/skillsplex [tab:Deployment templates (#)] --link:Deploy Research-->",
+  "/skillsplex [tab:Deployment templates (#)] --link:Deploy Writing-->",
+  "/skillsplex [tab:Shared skills] --button:Inspect …-->",
+  "/usage [dialog:Usage record detail] --summary:Raw record-->"
+ ]
+}
