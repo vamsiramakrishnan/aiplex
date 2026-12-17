@@ -40,6 +40,7 @@ func (l *lockedBuffer) String() string {
 }
 
 func TestTokenProxyValidation(t *testing.T) {
+	clearTargetFlags(t)
 	for _, bad := range []string{"0.0.0.0:8080", "192.168.1.10:8080"} {
 		cmd := authTokenProxyCmd()
 		cmd.SetArgs([]string{"local", "--listen", bad})
@@ -90,6 +91,7 @@ func TestTokenProxyForwardingAndAuthInjection(t *testing.T) {
 	defer upstream.Close()
 
 	// Set API URL environment variable BEFORE starting the proxy.
+	clearTargetFlags(t)
 	t.Setenv("AIPLEX_URL", upstream.URL)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -178,6 +180,7 @@ func TestTokenProxyForwardingAndAuthInjection(t *testing.T) {
 }
 
 func TestTokenProxySecurityHardening(t *testing.T) {
+	clearTargetFlags(t)
 	// F-04: Reject non-loopback HTTP, unsupported schemes, userinfo, query/fragment, and zone IDs.
 	for _, badTarget := range []string{
 		"http://203.0.113.10:8080",
@@ -349,6 +352,7 @@ func TestTokenProxyDefaultListenAddress(t *testing.T) {
 }
 
 func TestTokenProxyDynamicOIDCRefreshSingleflightAndPersistence(t *testing.T) {
+	clearTargetFlags(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
@@ -778,4 +782,14 @@ func TestTokenReverseProxyConnectionHeaderCannotDropToken(t *testing.T) {
 			t.Fatalf("upstream received %s = %q", name, v)
 		}
 	}
+}
+
+// clearTargetFlags clears the --url and --token globals for one test. They
+// outrank AIPLEX_URL and AIPLEX_TOKEN, and an earlier test in a shuffled run
+// can leave them pointing at a closed server.
+func clearTargetFlags(t *testing.T) {
+	t.Helper()
+	oldURL, oldToken := apiURL, token
+	apiURL, token = "", ""
+	t.Cleanup(func() { apiURL, token = oldURL, oldToken })
 }
