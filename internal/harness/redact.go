@@ -9,7 +9,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/vamsiramakrishnan/aiplex/internal/harness/fragment"
+	"github.com/vamsiramakrishnan/aiplex/pkg/harnessfragment"
 )
 
 // The diff AIPlex shows before writing, and when undoing, is computed over
@@ -177,9 +177,9 @@ func scrubString(v string) string {
 // key was sensitive.
 func redactTree(key string, v any, inherit bool) any {
 	switch t := v.(type) {
-	case *fragment.Object:
+	case *harnessfragment.Object:
 		class := keyClass(key)
-		out := fragment.NewObject()
+		out := harnessfragment.NewObject()
 		for _, k := range t.Keys() {
 			child, _ := t.Get(k)
 			out.Set(k, redactTree(k, child, inherit || class == 2))
@@ -209,11 +209,11 @@ func redactTree(key string, v any, inherit bool) any {
 
 // redactJSON renders a parsed JSON document redacted, in canonical form.
 func redactJSON(data []byte) (string, bool) {
-	o, err := fragment.ParseObject(data)
+	o, err := harnessfragment.ParseObject(data)
 	if err != nil {
 		return "", false
 	}
-	return string(redactTree("", o, false).(*fragment.Object).Marshal()), true
+	return string(redactTree("", o, false).(*harnessfragment.Object).Marshal()), true
 }
 
 // collectSecrets gathers every string in a parsed TOML tree that rule 1 or 2

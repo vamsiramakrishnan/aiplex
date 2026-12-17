@@ -191,9 +191,8 @@ CONTRACTS = {
             "TestAntigravityWritesOnlyTheStdioServerAndKeepsOtherServers",
             "TestTelemetryToAIPlexNeverWritesTheTokenToAFile",
         ),
-        "internal/harness/fragment": ("TestGeminiCLISettings",),
         "pkg/harnessfragment": (
-            "TestClaudeCodeSettingsKeyOrderAndHelper", "TestExportLinePreservesLiteralValues",
+            "TestGeminiCLISettings", "TestClaudeCodeSettingsKeyOrderAndHelper", "TestExportLinePreservesLiteralValues",
         ),
         "pkg/clientplex": ("TestClaudeGatewayServerUsesADCAndSecretReferences",),
     },

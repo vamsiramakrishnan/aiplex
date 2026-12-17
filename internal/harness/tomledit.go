@@ -7,7 +7,7 @@ import (
 	"strings"
 
 	"github.com/pelletier/go-toml/v2"
-	"github.com/vamsiramakrishnan/aiplex/internal/harness/fragment"
+	"github.com/vamsiramakrishnan/aiplex/pkg/harnessfragment"
 )
 
 // TOML libraries drop comments and reorder keys when they rewrite a file, so
@@ -148,7 +148,7 @@ func deletePath(m map[string]any, path []string) {
 
 // tomlString quotes s as a TOML basic string.
 func tomlString(s string) string {
-	return fragment.TOMLString(s)
+	return harnessfragment.TOMLString(s)
 }
 
 var bareKey = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)

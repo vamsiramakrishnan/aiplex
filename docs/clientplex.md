@@ -150,7 +150,7 @@ CI should use provider credentials directly.
 ## Shared configuration for connect
 
 The Claude Code (Anthropic Messages gateway), Gemini CLI and Codex Responses
-gateway fragments are rendered by `internal/harness/fragment`, the same code
+gateway fragments are rendered by `pkg/harnessfragment`, the same code
 `aiplex connect --write` uses to edit those files. Claude Code and Gemini CLI
 tests compare the fragment bytes. Codex tests compare parsed provider and
 authentication settings because the writer preserves existing comments and
