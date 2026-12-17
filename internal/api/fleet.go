@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	mrand "math/rand/v2"
 	"net/http"
 	"time"
 
@@ -18,6 +17,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/agentfederation"
 	"github.com/vamsiramakrishnan/aiplex/pkg/fleet"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
+	"github.com/vamsiramakrishnan/aiplex/pkg/retry"
 	"github.com/vamsiramakrishnan/aiplex/pkg/telemetry"
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 )
@@ -30,6 +30,10 @@ const (
 	fleetLedgerLimit  = 50
 	fleetDevelopmentP = "development"
 )
+
+// fleetIngestBackoff spreads colliding receipts for one device with full
+// jitter: a uniform wait in [0, 500µs·2^attempt).
+var fleetIngestBackoff = retry.Backoff{Base: 500 * time.Microsecond, Max: 500 * time.Microsecond << (fleetIngestTries - 1)}
 
 // fleetScanLimit bounds the records a status or decision walk reads per kind.
 // A walk that reaches it fails closed. It is a variable only so a test can
@@ -1679,10 +1683,8 @@ func (h *ConnectedHandler) fleetReceipt(w http.ResponseWriter, r *http.Request) 
 		if errors.Is(err, resources.ErrConflict) {
 			// Back off with jitter so colliding receipts for one device
 			// spread out instead of retrying in lockstep.
-			select {
-			case <-ctx.Done():
-			case <-time.After(time.Duration(mrand.Int64N(int64(500*time.Microsecond)<<attempt)) + time.Microsecond):
-			}
+			// A cancelled wait falls through; the next store call reports it.
+			_ = retry.Sleep(ctx, fleetIngestBackoff.Delay(attempt+1)+time.Microsecond)
 			continue
 		}
 		if err != nil {
