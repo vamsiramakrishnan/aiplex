@@ -8,6 +8,9 @@ ARG GCLOUD_VERSION=592.0.0
 ARG OPA_VERSION=v1.23.0
 ARG OPA_SHA256=5a3fe2aee94c370a5cdf59acca2101e2a48ae17d2cf911d45f0af6cdd3fe4e6a
 
+# The checksum check below pipes into sha256sum; fail the layer if any stage fails.
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates \
         curl \
