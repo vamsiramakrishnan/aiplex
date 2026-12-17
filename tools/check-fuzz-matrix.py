@@ -17,7 +17,10 @@ SKIP = {"node_modules", "vendor", ".git", "testdata"}
 def declared():
     found = set()
     for path in ROOT.rglob("*_test.go"):
-        if SKIP & set(path.relative_to(ROOT).parts):
+        parts = path.relative_to(ROOT).parts
+        # Hidden directories hold tool state such as .claude/worktrees, which
+        # Go ignores as well; they are not part of the module.
+        if SKIP & set(parts) or any(part.startswith((".", "_")) for part in parts[:-1]):
             continue
         for name in FUZZ.findall(path.read_text(encoding="utf-8")):
             found.add(("./" + str(path.parent.relative_to(ROOT)), name))
