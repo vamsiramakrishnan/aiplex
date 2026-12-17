@@ -26,7 +26,7 @@ api:
 3. Download the chart and verify its checksum. Helm waits for the API readiness probe. Use your intended Kubernetes context.
 
 ```bash
-version=1.7.0
+version=1.8.0
 base="https://github.com/vamsiramakrishnan/aiplex/releases/download/v$version"
 chart="aiplex-$version.tgz"
 curl -fsSLO "$base/$chart" &&
