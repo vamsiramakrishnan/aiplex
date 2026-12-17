@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/vamsiramakrishnan/aiplex/pkg/retry"
 )
 
 // Codes of the refusals that concern a revision. The Python and TypeScript SDKs
@@ -285,38 +287,16 @@ func redactSensitiveValue(v any) any {
 	}
 }
 
-const maxRetryAfter = 24 * time.Hour
+const maxRetryAfter = retry.DefaultMaxRetryAfter
 
-// parseRetryAfter stays self-contained in the public SDK so sdk/aiplex remains
-// free of server-side package imports (the server uses pkg/routing.RetryAfter).
+// parseRetryAfter reads Retry-After with the server's parser: delay-seconds
+// (fractions accepted) or an HTTP-date, capped at maxRetryAfter. An invalid
+// value is absent, never a zero wait.
 func parseRetryAfter(value string) (time.Duration, bool) {
 	return parseRetryAfterAt(value, time.Now())
 }
 
 func parseRetryAfterAt(value string, now time.Time) (time.Duration, bool) {
-	value = strings.TrimSpace(value)
-	if value == "" {
-		return 0, false
-	}
-	const maxSeconds = int64(maxRetryAfter / time.Second)
-	if secs, err := strconv.ParseInt(value, 10, 64); err == nil || errors.Is(err, strconv.ErrRange) {
-		if secs < 0 {
-			return 0, false
-		}
-		if secs > maxSeconds {
-			return maxRetryAfter, true
-		}
-		return time.Duration(secs) * time.Second, true
-	}
-	if when, err := http.ParseTime(value); err == nil {
-		d := when.Sub(now)
-		if d < 0 {
-			d = 0
-		}
-		if d > maxRetryAfter {
-			d = maxRetryAfter
-		}
-		return d, true
-	}
-	return 0, false
+	d, ok, _ := retry.ParseRetryAfter(value, now, maxRetryAfter)
+	return d, ok
 }

@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/vamsiramakrishnan/aiplex/pkg/sse"
 )
 
 type anthropicCacheCreation struct {
@@ -88,7 +90,6 @@ type anthropicMessageResp struct {
 const (
 	maxSSELineBytes       = 4 << 20
 	maxSSEEventBytes      = 16 << 20
-	maxSSEDataLines       = 65536
 	maxToolInputBytes     = 4 << 20
 	maxUnaryResponseBytes = 16 << 20
 )
@@ -108,10 +109,7 @@ type StreamTranslator struct {
 	w          io.Writer
 	bridgeName string
 	handler    streamHandler
-	lineBuf    bytes.Buffer
-	eventType  string
-	dataLines  [][]byte
-	dataBytes  int
+	decoder    *sse.Decoder
 	finished   bool
 	failure    error
 }
@@ -126,11 +124,7 @@ func NewStreamTranslator(w io.Writer, bridgeName, clientModel string) (*StreamTr
 	if !ok {
 		return nil, fmt.Errorf("unsupported bridge %q", bridgeName)
 	}
-	return &StreamTranslator{
-		w:          w,
-		bridgeName: bridgeName,
-		handler:    a.newStream(w, clientModel, time.Now().Unix()),
-	}, nil
+	return newStreamTranslator(w, bridgeName, a.newStream(w, clientModel, time.Now().Unix())), nil
 }
 
 func newStreamTranslatorWithCreated(w io.Writer, bridgeName, clientModel string, created int64) (*StreamTranslator, error) {
@@ -141,11 +135,33 @@ func newStreamTranslatorWithCreated(w io.Writer, bridgeName, clientModel string,
 	if !ok {
 		return nil, fmt.Errorf("unsupported bridge %q", bridgeName)
 	}
-	return &StreamTranslator{
-		w:          w,
-		bridgeName: bridgeName,
-		handler:    a.newStream(w, clientModel, created),
-	}, nil
+	return newStreamTranslator(w, bridgeName, a.newStream(w, clientModel, created)), nil
+}
+
+// newStreamTranslator frames upstream bytes with the shared WHATWG decoder
+// (CR, LF or CRLF line endings, bounded lines and events). A final event
+// without its blank line is still translated when the stream finishes.
+func newStreamTranslator(w io.Writer, bridgeName string, handler streamHandler) *StreamTranslator {
+	st := &StreamTranslator{w: w, bridgeName: bridgeName, handler: handler}
+	st.decoder = sse.NewDecoder(sse.Options{
+		MaxLineBytes:       maxSSELineBytes,
+		MaxEventBytes:      maxSSEEventBytes,
+		DispatchIncomplete: true,
+	}, func(ev sse.Event) error {
+		// Handlers may keep the data; the decoder reuses its buffer.
+		return st.handler.consumeEvent(ev.Type, bytes.Clone(ev.Data))
+	})
+	return st
+}
+
+func sseBoundError(err error) error {
+	switch {
+	case errors.Is(err, sse.ErrLineTooLong):
+		return fmt.Errorf("SSE line exceeds maximum size (%d bytes)", maxSSELineBytes)
+	case errors.Is(err, sse.ErrEventTooLarge):
+		return fmt.Errorf("SSE event payload exceeds maximum size (%d bytes)", maxSSEEventBytes)
+	}
+	return err
 }
 
 // Write consumes an arbitrary slice of upstream SSE bytes, translating any
@@ -192,17 +208,8 @@ func (st *StreamTranslator) Finish() error {
 }
 
 func (st *StreamTranslator) finishLocked() error {
-	if st.lineBuf.Len() > 0 {
-		line := st.lineBuf.Bytes()
-		st.lineBuf.Reset()
-		if _, err := st.processLineLocked(line); err != nil {
-			return err
-		}
-	}
-	if len(st.dataLines) > 0 || st.eventType != "" {
-		if err := st.dispatchEventLocked(); err != nil {
-			return err
-		}
+	if err := sseBoundError(st.decoder.Close()); err != nil {
+		return err
 	}
 	if err := st.handler.finish(); err != nil {
 		return err
@@ -216,66 +223,7 @@ func (st *StreamTranslator) Close() error {
 }
 
 func (st *StreamTranslator) consumeBytesLocked(p []byte) error {
-	for _, b := range p {
-		if b != '\n' {
-			if st.lineBuf.Len() >= maxSSELineBytes {
-				return fmt.Errorf("SSE line exceeds maximum size (%d bytes)", maxSSELineBytes)
-			}
-			st.lineBuf.WriteByte(b)
-			continue
-		}
-		line := st.lineBuf.Bytes()
-		st.lineBuf.Reset()
-		dispatch, err := st.processLineLocked(line)
-		if err != nil {
-			return err
-		}
-		if dispatch {
-			if err := st.dispatchEventLocked(); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func (st *StreamTranslator) processLineLocked(raw []byte) (bool, error) {
-	line := bytes.TrimSuffix(raw, []byte("\r"))
-	if len(line) == 0 {
-		return len(st.dataLines) > 0 || st.eventType != "", nil
-	}
-	if line[0] == ':' {
-		return false, nil
-	}
-	field, val, found := bytes.Cut(line, []byte(":"))
-	if !found {
-		return false, nil
-	}
-	val = bytes.TrimPrefix(val, []byte(" "))
-	switch string(field) {
-	case "event":
-		if len(val) > maxSSELineBytes {
-			return false, fmt.Errorf("SSE event name exceeds maximum size")
-		}
-		st.eventType = string(val)
-	case "data":
-		if len(st.dataLines) >= maxSSEDataLines || st.dataBytes+len(val) > maxSSEEventBytes {
-			return false, fmt.Errorf("SSE event payload exceeds maximum size (%d bytes)", maxSSEEventBytes)
-		}
-		cp := append([]byte(nil), val...)
-		st.dataLines = append(st.dataLines, cp)
-		st.dataBytes += len(cp)
-	}
-	return false, nil
-}
-
-func (st *StreamTranslator) dispatchEventLocked() error {
-	eventName := st.eventType
-	data := bytes.Join(st.dataLines, []byte("\n"))
-	st.eventType = ""
-	st.dataLines = nil
-	st.dataBytes = 0
-	return st.handler.consumeEvent(eventName, data)
+	return sseBoundError(st.decoder.Feed(p))
 }
 
 // ResponseWriter wraps an http.ResponseWriter to translate upstream target-wire
@@ -497,25 +445,11 @@ func copyHeaders(dst, src http.Header, includeLength bool) {
 	}
 }
 
+// writeSSEEvent writes one frame in a single Write (data split into one data
+// line per line) and flushes it. An event name with CR or LF is refused.
 func writeSSEEvent(w io.Writer, eventName string, data []byte) error {
-	var frame bytes.Buffer
-	if eventName != "" {
-		frame.WriteString("event: ")
-		frame.WriteString(eventName)
-		frame.WriteByte('\n')
-	}
-	normalized := bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
-	normalized = bytes.ReplaceAll(normalized, []byte("\r"), []byte("\n"))
-	for _, line := range bytes.Split(normalized, []byte("\n")) {
-		frame.WriteString("data: ")
-		frame.Write(line)
-		frame.WriteByte('\n')
-	}
-	frame.WriteByte('\n')
-	if n, err := w.Write(frame.Bytes()); err != nil {
+	if err := sse.WriteEvent(w, sse.Event{Type: eventName, Data: data}); err != nil {
 		return err
-	} else if n != frame.Len() {
-		return io.ErrShortWrite
 	}
 	return flushWriter(w)
 }

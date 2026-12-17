@@ -244,7 +244,7 @@ export default function A2APlex() {
                         <Td numeric>{typeof ag.trust?.wilson_lower_bound === 'number' ? ag.trust.wilson_lower_bound.toFixed(3) : UNKNOWN}</Td>
                         <Td>
                           <Button size="sm" aria-label={`Inspect trust for ${ag.id}`} onClick={() => setSelectedShared(ag)}>
-                            Trust & quarantine
+                            Inspect trust
                           </Button>
                         </Td>
                       </tr>

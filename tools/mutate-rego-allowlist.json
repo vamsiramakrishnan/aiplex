@@ -1,0 +1,26 @@
+[
+  {
+    "id": "drop-line|verified_token := result if|jwks != \"\"|<deleted>",
+    "reason": "decode_verify with an empty \"cert\" fails to parse the key set and errors, so verified_token stays undefined either way."
+  },
+  {
+    "id": "drop-line|verified_token := result if|\"time\": time.now_ns(),|<deleted>",
+    "reason": "decode_verify checks exp and nbf against the evaluation time when no \"time\" constraint is given, which is what time.now_ns() supplies."
+  },
+  {
+    "id": "drop-line|body := parsed if|raw != \"\"|<deleted>",
+    "reason": "json.unmarshal(\"\") is a builtin error, so body stays undefined for an empty body either way."
+  },
+  {
+    "id": "drop-line|allow if|count(segments) >= 2|<deleted>",
+    "reason": "With fewer than two segments segments[1] is undefined, so the next line already fails the rule."
+  },
+  {
+    "id": "drop-line|allow if|segments[0] != \"\"|<deleted>",
+    "reason": "An empty first segment after /ap/ needs \"//\" in the path, which has_path_traversal rejects earlier in the rule."
+  },
+  {
+    "id": "drop-line|allow if|segments[0] != \"\"|<deleted>#2",
+    "reason": "An empty run id after /api/v1/runs/ needs \"//\" in the path, which has_path_traversal rejects earlier in the rule."
+  }
+]

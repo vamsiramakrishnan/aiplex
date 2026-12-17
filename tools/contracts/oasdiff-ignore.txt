@@ -1,0 +1,48 @@
+# Changes `oasdiff breaking` reports that are reviewed and accepted.
+# Each line is "METHOD PATH description" as oasdiff prints it.
+#
+# Cost objects (usageledger.Cost and CostTotal): the server has always sent
+# amount_decimal and gross_amount_decimal (MarshalJSON adds them), but the
+# generated schema came from the struct fields only and so omitted them with
+# additionalProperties: false. Publishing them corrects the document to match
+# what the API already returns; no response changes. Found by Schemathesis.
+GET /api/v1/budgets/{id}/status added the optional property `top_spenders/items/cost/items/amount_decimal` to the response with the `200` status
+GET /api/v1/budgets/{id}/status added the optional property `top_spenders/items/cost/items/gross_amount_decimal` to the response with the `200` status
+GET /api/v1/dashboard/stats added the optional property `daily_cost/items/amount_decimal` to the response with the `200` status
+GET /api/v1/dashboard/stats added the optional property `daily_cost/items/gross_amount_decimal` to the response with the `200` status
+GET /api/v1/marketplace/analytics added the optional property `rows/items/activations/managed_cost/items/amount_decimal` to the response with the `200` status
+GET /api/v1/marketplace/analytics added the optional property `rows/items/activations/managed_cost/items/gross_amount_decimal` to the response with the `200` status
+GET /api/v1/marketplace/analytics added the optional property `rows/items/cost/items/amount_decimal` to the response with the `200` status
+GET /api/v1/marketplace/analytics added the optional property `rows/items/cost/items/gross_amount_decimal` to the response with the `200` status
+GET /api/v1/me/usage added the optional property `by_billing_tier/items/cost/items/amount_decimal` to the response with the `200` status
+GET /api/v1/me/usage added the optional property `by_billing_tier/items/cost/items/gross_amount_decimal` to the response with the `200` status
+GET /api/v1/me/usage added the optional property `by_model/items/cost/items/amount_decimal` to the response with the `200` status
+GET /api/v1/me/usage added the optional property `by_model/items/cost/items/gross_amount_decimal` to the response with the `200` status
+GET /api/v1/me/usage added the optional property `by_window/items/cost/items/amount_decimal` to the response with the `200` status
+GET /api/v1/me/usage added the optional property `by_window/items/cost/items/gross_amount_decimal` to the response with the `200` status
+GET /api/v1/me/usage added the optional property `by_workflow_loop/items/cost/items/amount_decimal` to the response with the `200` status
+GET /api/v1/me/usage added the optional property `by_workflow_loop/items/cost/items/gross_amount_decimal` to the response with the `200` status
+GET /api/v1/me/usage added the optional property `totals/cost/items/amount_decimal` to the response with the `200` status
+GET /api/v1/me/usage added the optional property `totals/cost/items/gross_amount_decimal` to the response with the `200` status
+GET /api/v1/runs added the optional property `runs/items/budget_charged/amount_decimal` to the response with the `200` status
+GET /api/v1/runs added the optional property `runs/items/budget_charged/gross_amount_decimal` to the response with the `200` status
+GET /api/v1/runs/{run_id} added the optional property `budget_charged/amount_decimal` to the response with the `200` status
+GET /api/v1/runs/{run_id} added the optional property `budget_charged/gross_amount_decimal` to the response with the `200` status
+GET /api/v1/tenant added the optional property `tenant/usage_24h/cost_totals/items/amount_decimal` to the response with the `200` status
+GET /api/v1/tenant added the optional property `tenant/usage_24h/cost_totals/items/gross_amount_decimal` to the response with the `200` status
+GET /api/v1/tenants added the optional property `tenants/items/usage_24h/cost_totals/items/amount_decimal` to the response with the `200` status
+GET /api/v1/tenants added the optional property `tenants/items/usage_24h/cost_totals/items/gross_amount_decimal` to the response with the `200` status
+GET /api/v1/tenants/{id} added the optional property `usage_24h/cost_totals/items/amount_decimal` to the response with the `200` status
+GET /api/v1/tenants/{id} added the optional property `usage_24h/cost_totals/items/gross_amount_decimal` to the response with the `200` status
+GET /api/v1/tenants/{id}/summary added the optional property `tenant/usage_24h/cost_totals/items/amount_decimal` to the response with the `200` status
+GET /api/v1/tenants/{id}/summary added the optional property `tenant/usage_24h/cost_totals/items/gross_amount_decimal` to the response with the `200` status
+GET /api/v1/usage/records added the optional property `records/items/cost/amount_decimal` to the response with the `200` status
+GET /api/v1/usage/records added the optional property `records/items/cost/gross_amount_decimal` to the response with the `200` status
+GET /api/v1/usage/records/{id} added the optional property `cost/amount_decimal` to the response with the `200` status
+GET /api/v1/usage/records/{id} added the optional property `cost/gross_amount_decimal` to the response with the `200` status
+GET /api/v1/usage/summary added the optional property `groups/items/cost/items/amount_decimal` to the response with the `200` status
+GET /api/v1/usage/summary added the optional property `groups/items/cost/items/gross_amount_decimal` to the response with the `200` status
+POST /api/v1/usage/productivity added the optional property `cost/amount_decimal` to the response with the `201` status
+POST /api/v1/usage/productivity added the optional property `cost/gross_amount_decimal` to the response with the `201` status
+PUT /api/v1/tenants/{id} added the optional property `usage_24h/cost_totals/items/amount_decimal` to the response with the `200` status
+PUT /api/v1/tenants/{id} added the optional property `usage_24h/cost_totals/items/gross_amount_decimal` to the response with the `200` status

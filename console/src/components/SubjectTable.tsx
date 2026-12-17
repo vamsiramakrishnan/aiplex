@@ -51,7 +51,7 @@ export default function SubjectTable({ rows, caption, empty, columns, onOpen, de
             <tr key={`${row.kind}:${row.id}`}>
               <Td>
                 <div className="font-medium">{onOpen
-                  ? <Button variant="link" aria-label={`Details for ${row.id}`} data-details-for={row.id} onClick={() => onOpen(row)}>{labelled ? <span title={row.id}>{row.label}</span> : <ShortId value={row.id} />}</Button>
+                  ? <Button variant="link" data-details-for={row.id} onClick={() => onOpen(row)}><span className="sr-only">Details for</span>{' '}{labelled ? <span title={row.id}>{row.label}</span> : <ShortId value={row.id} />}</Button>
                   : labelled ? <span title={row.id}>{row.label}</span> : <ShortId value={row.id} />}</div>
                 {(!hideKind || labelled) && <div className="text-xs text-muted">{!hideKind && KIND_LABEL[row.kind]}{labelled && <>{!hideKind && ' · '}<span className="whitespace-nowrap"><ShortId value={row.id} /></span></>}</div>}
               </Td>

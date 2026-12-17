@@ -26,6 +26,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/sharing"
+	"github.com/vamsiramakrishnan/aiplex/pkg/sse"
 	"github.com/vamsiramakrishnan/aiplex/pkg/telemetry"
 	"github.com/vamsiramakrishnan/aiplex/pkg/toolpolicy"
 	"github.com/vamsiramakrishnan/aiplex/pkg/trust"
@@ -80,12 +81,6 @@ type A2AGatewayDeps struct {
 // agent invocation on /ap/{apid}/.well-known/agent.json and /ap/{apid}/a2a/{agent}.
 type A2AGatewayHandler struct {
 	deps A2AGatewayDeps
-}
-
-// NewA2AGatewayHandlerWithDeps constructs an A2AGatewayHandler directly from
-// explicit narrow dependencies (primarily for modular wiring and unit tests).
-func NewA2AGatewayHandlerWithDeps(deps A2AGatewayDeps) *A2AGatewayHandler {
-	return &A2AGatewayHandler{deps: deps}
 }
 
 // NewA2AGatewayHandler constructs a standalone A2AGatewayHandler adapting
@@ -155,13 +150,6 @@ func NewA2AGatewayHandler(connected *ConnectedHandler, tasks a2aprotocol.TaskOwn
 		},
 	}
 	return &A2AGatewayHandler{deps: deps}
-}
-
-// SetAlerts sets or replaces the content-free operational alert sink.
-func (h *A2AGatewayHandler) SetAlerts(sink alerts.EventSink) {
-	if h != nil {
-		h.deps.Alerts = sink
-	}
 }
 
 // MountAP registers A2A discovery and JSON-RPC endpoints inside an /ap/{apid}
@@ -824,8 +812,11 @@ func (h *A2AGatewayHandler) handleSharedAgentA2A(
 		Error(w, r, http.StatusInternalServerError, "A2A_ENCODE_ERROR", "failed to encode A2A response")
 		return
 	}
-	ssePayload := append([]byte("data: "), frameJSON...)
-	ssePayload = append(ssePayload, '\n', '\n')
+	ssePayload, err := sse.AppendEvent(nil, sse.Event{Data: frameJSON})
+	if err != nil {
+		Error(w, r, http.StatusInternalServerError, "A2A_ENCODE_ERROR", "failed to encode A2A response")
+		return
+	}
 	if streamErr := a2aprotocol.ValidateTaskStreamContext(r.Context(), bytes.NewReader(ssePayload), a2aprotocol.StreamOptions{
 		MaxBytes:    h.maxStreamBytes(),
 		MaxEvents:   h.maxStreamEvents(),

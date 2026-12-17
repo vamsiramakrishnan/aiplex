@@ -167,13 +167,6 @@ func NewMarketplaceHandler(connected *ConnectedHandler, ledger usageledger.Store
 	return &MarketplaceHandler{deps: deps}
 }
 
-// SetAlerts sets or replaces the content-free alert sink.
-func (h *MarketplaceHandler) SetAlerts(sink alerts.EventSink) {
-	if h != nil {
-		h.deps.Alerts = sink
-	}
-}
-
 // MountAPI mounts marketplace discovery and analytics routes on the /api/v1 router.
 func (h *MarketplaceHandler) MountAPI(r chi.Router) {
 	if h == nil || r == nil {

@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
@@ -18,6 +17,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
+	"github.com/vamsiramakrishnan/aiplex/pkg/retry"
 	"github.com/vamsiramakrishnan/aiplex/pkg/sharing"
 	"github.com/vamsiramakrishnan/aiplex/pkg/skillsplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/telemetry"
@@ -1533,11 +1533,7 @@ func writeQuotaFailure(w http.ResponseWriter, r *http.Request, err error) {
 			}
 		}
 		if failure.RetryAfter > 0 {
-			seconds := failure.RetryAfter / time.Second
-			if failure.RetryAfter%time.Second != 0 {
-				seconds++
-			}
-			w.Header().Set("Retry-After", strconv.FormatInt(int64(seconds), 10))
+			w.Header().Set("Retry-After", retry.FormatRetryAfter(failure.RetryAfter))
 		}
 		Error(w, r, failure.Status, failure.Code, failure.Message)
 		return

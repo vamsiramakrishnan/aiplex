@@ -19,11 +19,16 @@ A request passes these checks in order:
 3. **Handler checks.** Handlers apply finer checks: an action grant, ownership of the record, or
    admission to an access point. The route class is the first gate, not the only one.
 
-The API's JWKS verifier caches signing keys for one hour by default. A slow key refresh does not
-block verification with a still-valid cached key. Once the cache expires, requests require a
-successful refresh; expired keys are never used as a fallback. Unknown-key probes against a fresh
-cache and failed refreshes are limited to one refresh per minute. A shorter configured cache TTL
-can refresh on expiry after a successful fetch without weakening the failure backoff.
+The API's JWKS verifier (`internal/auth/jwks.go`) caches signing keys for one hour by default
+(configurable from one second to 24 hours). A slow key refresh does not block verification with
+a still-valid cached key. Once the cache expires, requests require a successful refresh; expired
+keys are never used as a fallback. Unknown-key probes against a fresh cache and failed refreshes
+are limited to one refresh per minute. A shorter configured cache TTL can refresh on expiry after
+a successful fetch without weakening the failure backoff. Concurrent requests that need a refresh
+share one fetch; a request that gives up stops waiting at its own deadline without cancelling
+the fetch for the others. The fetch never follows redirects, times out after at most ten seconds
+(five by default), accepts only HTTP 200 and reads at most 1 MiB. The key rules, algorithms and
+claim checks are in [agent identity federation](agent-identity-federation.md#presets).
 
 ## Policy classes
 

@@ -1,0 +1,4 @@
+{
+  "comment": "Serious and critical axe-core violations the Console cannot fix yet. Each entry names the rule, the screen (a node key from e2e/graph.mjs, a route, or * for every screen) and why. Remove an entry when its cause is fixed; never add one for a violation a component change can fix.",
+  "allowed": []
+}

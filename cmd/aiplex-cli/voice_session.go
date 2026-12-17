@@ -8,12 +8,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
-)
-
-const (
-	voiceWriteTimeout    = 4 * time.Second
-	voiceFinishTimeout   = 9 * time.Second
-	voiceTranscriptGrace = 900 * time.Millisecond
+	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 )
 
 // Keep only one reader per peer. The caller owns both writers and the
@@ -24,7 +19,10 @@ type voiceFrame struct {
 	err  error
 }
 
-func readVoiceFrames(ctx context.Context, c *websocket.Conn, limit int64, onDisconnect context.CancelFunc) <-chan voiceFrame {
+// The heartbeat must be started before the reader. Every message read
+// extends the peer's rolling read deadline; a peer that sends nothing and
+// answers no ping fails the read once the deadline passes.
+func readVoiceFrames(ctx context.Context, c *websocket.Conn, beat *modelapi.Heartbeat, limit int64, onDisconnect context.CancelFunc) <-chan voiceFrame {
 	out := make(chan voiceFrame)
 	c.SetReadLimit(limit)
 	go func() {
@@ -33,6 +31,9 @@ func readVoiceFrames(ctx context.Context, c *websocket.Conn, limit int64, onDisc
 			if err != nil && onDisconnect != nil {
 				onDisconnect()
 				return
+			}
+			if err == nil {
+				beat.Alive()
 			}
 			select {
 			case <-ctx.Done():
@@ -96,7 +97,7 @@ func voiceProblem(status int, err error) string {
 func (p *voicePage) dialVoice(ctx context.Context) (*websocket.Conn, *http.Response, error) {
 	var stop func() bool
 	dialer := websocket.Dialer{
-		HandshakeTimeout: 10 * time.Second,
+		HandshakeTimeout: voiceDialTimeout,
 		NetDialContext: func(dialCtx context.Context, network, addr string) (net.Conn, error) {
 			c, err := new(net.Dialer).DialContext(dialCtx, network, addr)
 			if err == nil {
@@ -113,12 +114,16 @@ func (p *voicePage) dialVoice(ctx context.Context) (*websocket.Conn, *http.Respo
 }
 
 func (p *voicePage) relay(parent context.Context, client *websocket.Conn, mode string) (completed bool) {
-	ctx, cancel := context.WithTimeout(parent, 20*time.Minute)
+	ctx, cancel := context.WithTimeout(parent, voiceSessionTimeout)
 	defer cancel()
 	fail := func(reason string) bool { _ = voiceMessage(client, "error", reason); return false }
 	// An upgraded browser request is hijacked. Only a reader observes
-	// cancellation while the gateway handshake is pending.
-	mic := readVoiceFrames(ctx, client, 8192, cancel)
+	// cancellation while the gateway handshake is pending. A browser that
+	// stops answering pings (a sleeping laptop) ends the session as a
+	// disconnect does.
+	browserBeat := p.browserLiveness.Start(client)
+	defer browserBeat.Stop()
+	mic := readVoiceFrames(ctx, client, browserBeat, voiceMicFrameBytes, cancel)
 	upstream, response, err := p.dialVoice(ctx)
 	if err != nil {
 		var status int
@@ -144,8 +149,12 @@ func (p *voicePage) relay(parent context.Context, client *websocket.Conn, mode s
 		return fail(voiceProblem(0, err))
 	}
 
-	provider := readVoiceFrames(ctx, upstream, 2<<20, nil)
-	deadline := time.NewTimer(12 * time.Second)
+	// A gateway that stops answering pings fails the provider read, which
+	// ends the session before the idle timer would.
+	upstreamBeat := p.upstreamLiveness.Start(upstream)
+	defer upstreamBeat.Stop()
+	provider := readVoiceFrames(ctx, upstream, upstreamBeat, voiceReplyBytes, nil)
+	deadline := time.NewTimer(voiceSetupTimeout)
 	defer deadline.Stop()
 	state := voiceSession{deadline: deadline}
 	for {
@@ -225,7 +234,7 @@ func (s *voiceSession) microphone(f voiceFrame, upstream *websocket.Conn) string
 		if err := sendVoice(upstream, websocket.TextMessage, voicePCM(f.data)); err != nil {
 			return voiceProblem(0, err)
 		}
-		s.deadline.Reset(2 * time.Minute)
+		s.deadline.Reset(voiceIdleTimeout)
 		return ""
 	}
 	if f.kind != websocket.TextMessage || (string(f.data) != "pause" && string(f.data) != "finish") {
@@ -266,7 +275,7 @@ func (s *voiceSession) observe(event voiceEvent) string {
 			return "Gemini Live sent data before setup."
 		}
 		s.ready = true
-		s.deadline.Reset(2 * time.Minute)
+		s.deadline.Reset(voiceIdleTimeout)
 		return ""
 	}
 	switch event.Type {
@@ -285,7 +294,7 @@ func (s *voiceSession) observe(event voiceEvent) string {
 			s.turnEnded = false
 		}
 		s.captionBytes += len(event.Text)
-		if s.captionBytes > 256<<10 {
+		if s.captionBytes > voiceTranscriptBytes {
 			return "Transcript limit reached. Copy your text before starting again."
 		}
 	}

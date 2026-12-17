@@ -48,6 +48,8 @@ before changing storage modes.
 ## Kubernetes and Anvil
 
 - The [portable Kubernetes chart](kubernetes.md) runs the API in one namespace with external identity and shared storage. CI checks a Helm upgrade and rollback on PostgreSQL, operator handover, and HTTPS ingress using Gateway API and Istio. Production load, issuer reachability and managed database failover require deployment-specific tests.
+- The [high-availability path](high-availability.md) (`values-ha.yaml`) renders zone-spread, autoscaled API and OPA replicas, refuses multi-replica per-pod storage, sizes the database pool against the replica maximum, and hardens the optional Envoy Gateway policies. CI renders every overlay; the Envoy Gateway resources were validated against the v1.4.1 CRD schemas. None of it has been load-tested on a live multi-zone cluster.
+- The OPA ext_authz policy could not verify any token before 16 December 2026 (an unsupported `decode_verify` constraint); Rego tests now verify real signatures. See the [quality audit](quality-audit-2026-12-16.md).
 - The [Anvil importer](anvil-mcp.md) selects read tools from the generated SDK manifest. Two local payments dry runs exercised the generated Python and TypeScript SDKs, AIPlex authorisation and quota, and the real Anvil server with one bundle. Production OIDC and payment execution were outside this test.
 
 ## Verify a change before deployment
@@ -206,11 +208,15 @@ A2APlex can invoke a bounded tree of digest-pinned shared agents under one admit
 
 [Delegated sessions](gcp-permissions.md#version-cleanup-and-offboarding)
 check outstanding cleanup before another provider refresh. In a local
-provider test one missed cleanup left two active versions. The next 100
-refresh attempts made no provider exchanges or appends. Restoring cleanup
-returned the session to one active version. A separate in-process Secret
-Manager test started with 101 versions and retired 25 then 75. The next
-pass made no changes.
+test with an in-memory fake secret store and a mock provider, one missed
+cleanup left two active versions. The next 100 refresh attempts made no
+provider exchanges or appends. Restoring cleanup returned the session to one
+active version. A separate test against an in-process fake Secret Manager
+service started with 101 versions and retired 25 then 75. The next pass made
+no changes. Neither result has been measured against Secret Manager. The
+reconciliation pace of four requests per second (`rate.NewLimiter(4, 1)`)
+was chosen without a recorded basis and has not been measured against
+Secret Manager quotas or latency.
 
 [Tool authorization](mcp-runtime-authorization.md#api-lifecycle) sets absolute
 expiry when creating new verifier and grant secrets. Existing tool secrets

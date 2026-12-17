@@ -12,6 +12,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/vamsiramakrishnan/aiplex/internal/connections"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
+	"github.com/vamsiramakrishnan/aiplex/internal/testutil/upstream"
 	"github.com/vamsiramakrishnan/aiplex/pkg/accesspolicy"
 	"github.com/vamsiramakrishnan/aiplex/pkg/alerts"
 	"github.com/vamsiramakrishnan/aiplex/pkg/clientplex"
@@ -40,20 +41,18 @@ func TestJITStepUpApprovalLifecycleModelsAndTools(t *testing.T) {
 	alertSink := &elevationAlertSink{}
 
 	// Upstream mock LLM + mock MCP servers.
-	llmUp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"id":"chatcmpl-1","object":"chat.completion","model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":3,"total_tokens":8}}`))
-	}))
-	defer llmUp.Close()
+	llm := &upstream.Fake{}
+	llm.Handle("/", upstream.Static(upstream.Reply{Body: []byte(`{"id":"chatcmpl-1","object":"chat.completion","model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":3,"total_tokens":8}}`)}))
+	llmUp := upstream.Start(t, llm)
 
-	mcpUp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
+	mcp := &upstream.Fake{}
+	mcp.Handle("/", func(_ *http.Request, body []byte) upstream.Reply {
 		var req map[string]any
-		_ = json.NewDecoder(r.Body).Decode(&req)
+		_ = json.Unmarshal(body, &req)
 		resp, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": req["id"], "result": map[string]any{"content": []map[string]any{{"type": "text", "text": "transferred"}}}})
-		_, _ = w.Write(resp)
-	}))
-	defer mcpUp.Close()
+		return upstream.Reply{Body: resp}
+	})
+	mcpUp := upstream.Start(t, mcp)
 
 	t.Setenv("ELEV_TEST_HOST_CREDENTIAL", "test-upstream-token")
 	rt, err := connections.New(connections.Config{

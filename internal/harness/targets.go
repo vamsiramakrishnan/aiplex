@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/vamsiramakrishnan/aiplex/internal/harness/fragment"
+	"github.com/vamsiramakrishnan/aiplex/pkg/harnessfragment"
 	"github.com/vamsiramakrishnan/aiplex/sdk/aiplex"
 )
 
@@ -106,7 +106,7 @@ func (o Options) helperArgv() []string {
 }
 
 // helper is the helper as one shell command line, quoted for a POSIX shell.
-func (o Options) helper() string { return fragment.ShellCommand(o.helperArgv()) }
+func (o Options) helper() string { return harnessfragment.ShellCommand(o.helperArgv()) }
 
 func (o Options) validate() error {
 	if o.Home == "" {
@@ -178,12 +178,12 @@ func tokenStep(client, accessPointID string) string {
 }
 
 // editJSON merges into a JSON file with fn and returns the Change.
-func editJSON(path string, fn func(root *fragment.Object) error) (Change, error) {
+func editJSON(path string, fn func(root *harnessfragment.Object) error) (Change, error) {
 	data, existed, mode, err := readFile(path)
 	if err != nil {
 		return Change{}, err
 	}
-	root, err := fragment.ParseObject(data)
+	root, err := harnessfragment.ParseObject(data)
 	if err != nil {
 		return Change{}, fmt.Errorf("%s is not valid JSON (%v); fix or move it, nothing was changed", path, err)
 	}
@@ -193,11 +193,11 @@ func editJSON(path string, fn func(root *fragment.Object) error) (Change, error)
 	return Change{Path: path, Before: data, Existed: existed, After: root.Marshal(), Mode: mode}, nil
 }
 
-func mcpHTTPEntry(mcpURL string) *fragment.Object {
-	return fragment.Obj("type", "http", "url", mcpURL, "headers", fragment.Obj("Authorization", "Bearer ${"+TokenEnv+"}"))
+func mcpHTTPEntry(mcpURL string) *harnessfragment.Object {
+	return harnessfragment.Obj("type", "http", "url", mcpURL, "headers", harnessfragment.Obj("Authorization", "Bearer ${"+TokenEnv+"}"))
 }
 
-func setClaudeTelemetryEnv(env *fragment.Object, o Options, p *Plan) {
+func setClaudeTelemetryEnv(env *harnessfragment.Object, o Options, p *Plan) {
 	proto := "http/protobuf"
 	if o.effectiveOTLPProtocol(o.Telemetry) == "grpc" {
 		proto = "grpc"
@@ -261,7 +261,7 @@ func appendClaudeCodeSummary(c *aiplex.AccessPointConnect, o Options, base strin
 		return
 	}
 	p.Remaining = append(p.Remaining,
-		"Claude Code reads the model credential from ANTHROPIC_AUTH_TOKEN, and settings files cannot reference an environment variable, so set it in the shell instead of a file: "+fragment.CopyLine(fragment.ClaudeCodeTokenEnv, TokenEnv)+"  (or rerun with --token-helper)",
+		"Claude Code reads the model credential from ANTHROPIC_AUTH_TOKEN, and settings files cannot reference an environment variable, so set it in the shell instead of a file: "+harnessfragment.CopyLine(harnessfragment.ClaudeCodeTokenEnv, TokenEnv)+"  (or rerun with --token-helper)",
 		tokenStep("claude", c.AccessPointID))
 }
 
@@ -301,7 +301,7 @@ func PlanClaudeCode(c *aiplex.AccessPointConnect, o Options) (*Plan, error) {
 	settingsPath, mcpPath := claudeCodePaths(o, claudeConfigDir)
 
 	if base != "" || o.Telemetry != "" {
-		ch, err := editJSON(settingsPath, func(root *fragment.Object) error {
+		ch, err := editJSON(settingsPath, func(root *harnessfragment.Object) error {
 			env, err := root.Child("env")
 			if err != nil {
 				return err
@@ -313,13 +313,13 @@ func PlanClaudeCode(c *aiplex.AccessPointConnect, o Options) (*Plan, error) {
 					// whose credentials differ (401 "conflicting credentials").
 					p.Notes = append(p.Notes, "this settings file sets ANTHROPIC_API_KEY, which Claude Code would send to the access point as x-api-key beside your AIPlex token: the access point refuses that (conflicting credentials) and your provider key would reach AIPlex. AIPlex does not remove keys; delete it from env in this file, or use a separate Claude Code settings scope for AIPlex")
 				}
-				fragment.SetClaudeCodeEnv(env, base, model)
+				harnessfragment.SetClaudeCodeEnv(env, base, model)
 			}
 			if o.Telemetry != "" {
 				setClaudeTelemetryEnv(env, o, p)
 			}
 			if o.TokenHelper && base != "" {
-				fragment.SetClaudeCodeHelper(root, o.helper())
+				harnessfragment.SetClaudeCodeHelper(root, o.helper())
 			}
 			return nil
 		})
@@ -330,7 +330,7 @@ func PlanClaudeCode(c *aiplex.AccessPointConnect, o Options) (*Plan, error) {
 	}
 
 	if c.MCPURL != "" {
-		ch, err := editJSON(mcpPath, func(root *fragment.Object) error {
+		ch, err := editJSON(mcpPath, func(root *harnessfragment.Object) error {
 			servers, err := root.Child("mcpServers")
 			if err != nil {
 				return err
@@ -366,7 +366,7 @@ func PlanGeminiCLI(c *aiplex.AccessPointConnect, o Options) (*Plan, error) {
 		return nil, err
 	}
 	if o.TokenHelper {
-		return nil, fmt.Errorf("Gemini CLI has no credential helper setting, so --token-helper is not available for gemini-cli; for short-lived WIF tokens, run `aiplex auth token-proxy %s --listen %s` and set %s=http://%s/ap/%s", c.AccessPointID, DefaultTokenProxyAddr, fragment.GeminiBaseURLEnv, DefaultTokenProxyAddr, c.AccessPointID)
+		return nil, fmt.Errorf("Gemini CLI has no credential helper setting, so --token-helper is not available for gemini-cli; for short-lived WIF tokens, run `aiplex auth token-proxy %s --listen %s` and set %s=http://%s/ap/%s", c.AccessPointID, DefaultTokenProxyAddr, harnessfragment.GeminiBaseURLEnv, DefaultTokenProxyAddr, c.AccessPointID)
 	}
 	p := &Plan{Client: "gemini-cli"}
 	genaiBase := c.BaseURLs["genai"]
@@ -376,8 +376,8 @@ func PlanGeminiCLI(c *aiplex.AccessPointConnect, o Options) (*Plan, error) {
 	if genaiBase != "" {
 		p.Preamble = append(p.Preamble, "Gemini model routing remains pending until the printed environment is applied to the client process. This selects API-key authentication; it does not preserve normal Google OAuth / Code Assist sign-in.")
 		p.Remaining = append(p.Remaining,
-			fragment.ExportLine(fragment.GeminiBaseURLEnv, genaiBase)+"   # Gemini CLI has no settings-file key for the base URL",
-			fragment.CopyLine(fragment.GeminiKeyEnv, TokenEnv)+"   # sent as the API key; "+TokenEnv+" must hold your access token")
+			harnessfragment.ExportLine(harnessfragment.GeminiBaseURLEnv, genaiBase)+"   # Gemini CLI has no settings-file key for the base URL",
+			harnessfragment.CopyLine(harnessfragment.GeminiKeyEnv, TokenEnv)+"   # sent as the API key; "+TokenEnv+" must hold your access token")
 		if note := sep2640SkillsNote(c, ""); note != "" {
 			p.Notes = append(p.Notes, note)
 		}
@@ -394,9 +394,9 @@ func PlanGeminiCLI(c *aiplex.AccessPointConnect, o Options) (*Plan, error) {
 		return p, nil
 	}
 	path := geminiPath(o)
-	ch, err := editJSON(path, func(root *fragment.Object) error {
+	ch, err := editJSON(path, func(root *harnessfragment.Object) error {
 		if genaiBase != "" {
-			if err := fragment.SetGeminiCLIModel(root, model); err != nil {
+			if err := harnessfragment.SetGeminiCLIModel(root, model); err != nil {
 				return err
 			}
 		}
@@ -405,7 +405,7 @@ func PlanGeminiCLI(c *aiplex.AccessPointConnect, o Options) (*Plan, error) {
 			if err != nil {
 				return err
 			}
-			servers.Set(serverName(c), fragment.Obj("httpUrl", c.MCPURL, "headers", fragment.Obj("Authorization", "Bearer ${"+TokenEnv+"}")))
+			servers.Set(serverName(c), harnessfragment.Obj("httpUrl", c.MCPURL, "headers", harnessfragment.Obj("Authorization", "Bearer ${"+TokenEnv+"}")))
 		}
 		if o.Telemetry != "" {
 			t, err := root.Child("telemetry")
@@ -456,12 +456,12 @@ func PlanAntigravity(c *aiplex.AccessPointConnect, o Options) (*Plan, error) {
 		return nil, fmt.Errorf("--token-helper and --with-telemetry do not apply to antigravity: only its MCP server list is written; for short-lived WIF tokens on model traffic, run `aiplex auth token-proxy %s --listen %s`", c.AccessPointID, DefaultTokenProxyAddr)
 	}
 	path := antigravityPath(o)
-	ch, err := editJSON(path, func(root *fragment.Object) error {
+	ch, err := editJSON(path, func(root *harnessfragment.Object) error {
 		servers, err := root.Child("mcpServers")
 		if err != nil {
 			return err
 		}
-		servers.Set("aiplex", fragment.Obj("command", "aiplex", "args", []any{"mcp", "serve"}))
+		servers.Set("aiplex", harnessfragment.Obj("command", "aiplex", "args", []any{"mcp", "serve"}))
 		return nil
 	})
 	if err != nil {
@@ -481,7 +481,7 @@ func PlanAntigravity(c *aiplex.AccessPointConnect, o Options) (*Plan, error) {
 	}
 	if u != "" {
 		p.Remaining = append(p.Remaining, "model traffic: Antigravity's gateway and model settings are not written (see `aiplex connect "+c.AccessPointID+" --client antigravity` for the print-only fragment; for short-lived WIF tokens, run `aiplex auth token-proxy "+c.AccessPointID+" --listen "+DefaultTokenProxyAddr+"` and set gateway.url to http://"+DefaultTokenProxyAddr+"/ap/"+c.AccessPointID+")")
-		p.Remaining = append(p.Remaining, fragment.AntigravityGatewayVoiceWarning)
+		p.Remaining = append(p.Remaining, harnessfragment.AntigravityGatewayVoiceWarning)
 		p.Remaining = append(p.Remaining, "Choose the authentication path explicitly: Enterprise Gateway replaces normal Google sign-in. To retain Google sign-in, use a separately qualified corporate proxy/trust and egress policy; no native BAIC endpoint override is configured here. A gateway key or token proxy also does not supply an IAP credential.")
 	} else if c.SkillsURL != "" {
 		p.Notes = append(p.Notes, "this access point exposes skills/MCP only and has no Google GenAI or Business AI Code model endpoint")
@@ -567,14 +567,14 @@ func PlanCodex(c *aiplex.AccessPointConnect, o Options) (*Plan, error) {
 		if model == "" {
 			return nil, fmt.Errorf("access point %s offers no model on the OpenAI Responses API, which Codex requires; pass --model to choose one anyway", c.AccessPointID)
 		}
-		config := fragment.CodexGateway{Model: model, Name: "AIPlex access point " + c.AccessPointID, BaseURL: base}
+		config := harnessfragment.CodexGateway{Model: model, Name: "AIPlex access point " + c.AccessPointID, BaseURL: base}
 		if o.TokenHelper {
 			fields := o.helperArgv()
-			config.Helper = &fragment.CodexTokenHelper{Command: fields[0], Args: fields[1:]}
+			config.Helper = &harnessfragment.CodexTokenHelper{Command: fields[0], Args: fields[1:]}
 		} else {
 			config.CredentialEnv = TokenEnv
 		}
-		modelFragment, err := fragment.RenderCodexGateway(config)
+		modelFragment, err := harnessfragment.RenderCodexGateway(config)
 		if err != nil {
 			return nil, err
 		}

@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/vamsiramakrishnan/aiplex/internal/harness/fragment"
 	"github.com/vamsiramakrishnan/aiplex/pkg/a2aprotocol"
 	"github.com/vamsiramakrishnan/aiplex/pkg/egresscallout"
+	"github.com/vamsiramakrishnan/aiplex/pkg/harnessfragment"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/toolexec"
 )
@@ -40,9 +40,9 @@ func TestStrictJSONValidatorsRejectEightMiBNestedArrays(t *testing.T) {
 				t.Fatalf("modelapi.ValidateJSON accepted %s", namePayload.name)
 			}
 		})
-		t.Run("fragment.ParseObject/"+namePayload.name, func(t *testing.T) {
-			if _, err := fragment.ParseObject(namePayload.payload); err == nil {
-				t.Fatalf("fragment.ParseObject accepted %s", namePayload.name)
+		t.Run("harnessfragment.ParseObject/"+namePayload.name, func(t *testing.T) {
+			if _, err := harnessfragment.ParseObject(namePayload.payload); err == nil {
+				t.Fatalf("harnessfragment.ParseObject accepted %s", namePayload.name)
 			}
 		})
 		t.Run("a2aprotocol.ParseRequest/"+namePayload.name, func(t *testing.T) {

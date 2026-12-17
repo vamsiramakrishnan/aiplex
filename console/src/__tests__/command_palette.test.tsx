@@ -37,11 +37,11 @@ function show() {
   </MemoryRouter>)
   fireEvent.keyDown(document, { key: 'k', ctrlKey: true })
 }
-const paletteLabels = () => within(screen.getByLabelText('Command').closest('div')!.parentElement!).queryAllByRole('option').map((b) => b.getAttribute('aria-label'))
+const paletteLabels = () => within(screen.getByLabelText('Command').closest('div')!.parentElement!).queryAllByRole('option').map((b) => b.firstChild!.textContent)
 const mainNav = () => within(screen.getByRole('navigation', { name: 'Main' }))
 const navLinks = () => mainNav().queryAllByRole('link')
 // Entries the navigation lets this role open: a link that is not marked disabled.
-const openableInNav = () => navLinks().filter((l) => l.getAttribute('aria-disabled') !== 'true').map((l) => l.getAttribute('aria-label'))
+const openableInNav = () => navLinks().filter((l) => l.getAttribute('aria-disabled') !== 'true').map((l) => l.firstChild!.textContent)
 const blockedInNav = () => navLinks().filter((l) => l.getAttribute('aria-disabled') === 'true').map((l) => l.firstChild!.textContent)
 
 beforeEach(() => { modules = [llm] })
@@ -136,7 +136,7 @@ describe('Command palette', () => {
     modules = [...consoleModules].reverse()
     show()
     const group = within(mainNav().getByRole('group', { name: 'Modules' }))
-    expect(group.getAllByRole('link').map((link) => link.getAttribute('aria-label'))).toEqual([
+    expect(group.getAllByRole('link').map((link) => link.firstChild!.textContent)).toEqual([
       'A2APlex', 'LLMPlex', 'MCPlex', 'ClientPlex', 'SkillsPlex', 'QuotaPlex', 'InspectionPlex',
     ])
   })

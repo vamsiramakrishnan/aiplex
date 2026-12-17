@@ -1,0 +1,895 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "AIPlex Helm chart values",
+  "description": "Strict where the chart owns a section: an unknown key is an error, so a typo fails at install instead of being ignored. Subchart sections (hydra, kratos), global and Kubernetes pass-through maps are permissive. Range checks with a dedicated message stay in the templates.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "global": {
+      "type": "object",
+      "properties": {
+        "domain": {
+          "type": "string"
+        },
+        "projectId": {
+          "type": "string"
+        },
+        "trustDomain": {
+          "type": "string"
+        },
+        "registry": {
+          "type": "string"
+        }
+      },
+      "description": "Shared with the Ory subcharts, so other keys are allowed."
+    },
+    "sessionReconciliation": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "description": "Boolean. Type and value are checked by the template, which gives the precise error."
+        },
+        "image": {
+          "type": "string"
+        },
+        "serviceAccountName": {
+          "type": "string"
+        },
+        "schedule": {
+          "type": "string"
+        },
+        "apply": {
+          "description": "Boolean. Type and value are checked by the template, which gives the precise error."
+        },
+        "maxDestroy": {
+          "description": "Integer from 1 to 10000, with apply only. Type and value are checked by the template, which gives the precise error."
+        },
+        "startingDeadlineSeconds": {
+          "type": "integer"
+        },
+        "activeDeadlineSeconds": {
+          "type": "integer"
+        },
+        "backoffLimit": {
+          "type": "integer"
+        },
+        "resources": {
+          "type": "object",
+          "description": "Free-form Kubernetes map, passed through."
+        },
+        "podSecurityContext": {
+          "type": "object",
+          "description": "Free-form Kubernetes map, passed through."
+        },
+        "securityContext": {
+          "type": "object",
+          "description": "Free-form Kubernetes map, passed through."
+        }
+      },
+      "additionalProperties": false
+    },
+    "api": {
+      "type": "object",
+      "properties": {
+        "replicas": {
+          "type": "integer"
+        },
+        "bootstrapAdminGroup": {
+          "type": "string"
+        },
+        "autoscaling": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "minReplicas": {
+              "type": "integer"
+            },
+            "maxReplicas": {
+              "type": "integer"
+            },
+            "targetCPUUtilizationPercentage": {
+              "type": "integer"
+            },
+            "behavior": {
+              "type": "object",
+              "description": "autoscaling/v2 HorizontalPodAutoscalerBehavior."
+            },
+            "extraMetrics": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              },
+              "description": "autoscaling/v2 MetricSpec entries."
+            }
+          },
+          "additionalProperties": false
+        },
+        "availability": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "zoneSpread": {
+              "type": "string"
+            },
+            "minZones": {
+              "type": "integer"
+            },
+            "matchLabelKeys": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "unhealthyPodEvictionPolicy": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "rollout": {
+          "type": "object",
+          "properties": {
+            "maxSurge": {
+              "type": [
+                "integer",
+                "string"
+              ]
+            },
+            "minReadySeconds": {
+              "type": "integer"
+            },
+            "revisionHistoryLimit": {
+              "type": "integer"
+            }
+          },
+          "additionalProperties": false
+        },
+        "priorityClassName": {
+          "type": "string"
+        },
+        "nodeSelector": {
+          "type": "object",
+          "description": "Free-form Kubernetes map, passed through."
+        },
+        "tolerations": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "affinity": {
+          "type": "object",
+          "description": "Free-form Kubernetes map, passed through."
+        },
+        "podAnnotations": {
+          "type": "object",
+          "description": "Free-form Kubernetes map, passed through."
+        },
+        "goMemLimit": {
+          "type": "string"
+        },
+        "probes": {
+          "type": "object",
+          "properties": {
+            "startup": {
+              "type": "object",
+              "description": "Free-form Kubernetes map, passed through."
+            },
+            "liveness": {
+              "type": "object",
+              "description": "Free-form Kubernetes map, passed through."
+            },
+            "readiness": {
+              "type": "object",
+              "description": "Free-form Kubernetes map, passed through."
+            }
+          },
+          "additionalProperties": false
+        },
+        "image": {
+          "type": "object",
+          "properties": {
+            "repository": {
+              "type": "string"
+            },
+            "tag": {
+              "type": "string"
+            },
+            "digest": {
+              "type": "string",
+              "pattern": "^(sha256:[a-f0-9]{64})?$",
+              "description": "sha256:<64 lowercase hex>. When set the image is repository@digest and the tag is ignored."
+            }
+          },
+          "additionalProperties": false,
+          "description": "Defaults to global.registry/aiplex-api at the chart appVersion."
+        },
+        "concurrency": {
+          "type": "object",
+          "properties": {
+            "maxInFlight": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1048576
+            },
+            "maxQueued": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1048576
+            },
+            "queueTimeout": {
+              "type": "string",
+              "pattern": "^[0-9]{1,5}(ms|s|m)$"
+            }
+          },
+          "additionalProperties": false,
+          "description": "Process-wide load shedding (AIPLEX_MAX_IN_FLIGHT, AIPLEX_MAX_QUEUED, AIPLEX_QUEUE_TIMEOUT)."
+        },
+        "resources": {
+          "type": "object",
+          "description": "Free-form Kubernetes map, passed through."
+        },
+        "drainTimeout": {
+          "type": "string"
+        },
+        "preStopSeconds": {
+          "type": "integer"
+        },
+        "terminationGracePeriodSeconds": {
+          "type": "integer"
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": {
+            "type": [
+              "string",
+              "number",
+              "boolean"
+            ]
+          },
+          "description": "Extra environment variables for the API container."
+        },
+        "baicProcessVerifier": {
+          "description": "ConfigMap reference with exactly name and key. Type and value are checked by the template, which gives the precise error."
+        },
+        "extraVolumes": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "extraVolumeMounts": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "automountServiceAccountToken": {
+          "description": "Boolean. Type and value are checked by the template, which gives the precise error."
+        },
+        "rbac": {
+          "type": "object",
+          "properties": {
+            "create": {
+              "type": "boolean"
+            },
+            "namespaces": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "metricsTokenSecret": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "key": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "description": "Reference to an existing Kubernetes Secret key; the chart never holds the value."
+        },
+        "authHookTokenSecret": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "key": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "description": "Reference to an existing Kubernetes Secret key; the chart never holds the value."
+        },
+        "storage": {
+          "type": "object",
+          "properties": {
+            "backend": {
+              "type": "string"
+            },
+            "sqlitePath": {
+              "type": "string"
+            },
+            "databaseUrlSecret": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "key": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false,
+              "description": "Reference to an existing Kubernetes Secret key; the chart never holds the value."
+            },
+            "pool": {
+              "type": "object",
+              "properties": {
+                "maxOpenConns": {
+                  "type": "integer"
+                },
+                "maxIdleConns": {
+                  "type": "integer"
+                },
+                "connMaxLifetime": {
+                  "type": "string"
+                },
+                "connMaxIdleTime": {
+                  "type": "string"
+                },
+                "serverMaxConnections": {
+                  "type": "integer"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        "requireAccessPoint": {
+          "type": "boolean"
+        },
+        "requireRegisteredTenant": {
+          "type": "boolean"
+        },
+        "iap": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "required": {
+              "type": "boolean"
+            },
+            "audience": {
+              "type": "string"
+            },
+            "accessLevels": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "anvil": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "origin": {
+          "type": "string"
+        },
+        "audience": {
+          "type": "string"
+        },
+        "privateCIDRs": {
+          "description": "List of CIDRs. Type and value are checked by the template, which gives the precise error."
+        }
+      },
+      "additionalProperties": false
+    },
+    "denialIngest": {
+      "type": "object",
+      "properties": {
+        "tokenSecret": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "key": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "description": "Reference to an existing Kubernetes Secret key; the chart never holds the value."
+        }
+      },
+      "additionalProperties": false
+    },
+    "authz": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "replicas": {
+          "type": "integer"
+        },
+        "autoscaling": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "minReplicas": {
+              "type": "integer"
+            },
+            "maxReplicas": {
+              "type": "integer"
+            },
+            "targetCPUUtilizationPercentage": {
+              "type": "integer"
+            },
+            "behavior": {
+              "type": "object",
+              "description": "autoscaling/v2 HorizontalPodAutoscalerBehavior."
+            }
+          },
+          "additionalProperties": false
+        },
+        "image": {
+          "type": "object",
+          "properties": {
+            "repository": {
+              "type": "string"
+            },
+            "tag": {
+              "type": "string"
+            },
+            "digest": {
+              "type": "string",
+              "pattern": "^(sha256:[a-f0-9]{64})?$",
+              "description": "sha256:<64 lowercase hex>. When set the image is repository@digest and the tag is ignored."
+            }
+          },
+          "additionalProperties": false,
+          "description": "Defaults to global.registry/aiplex-authz at the chart appVersion."
+        },
+        "jwt": {
+          "type": "object",
+          "properties": {
+            "issuer": {
+              "type": "string"
+            },
+            "audience": {
+              "type": "string"
+            },
+            "jwksUrl": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "reportDenials": {
+          "type": "boolean"
+        },
+        "resources": {
+          "type": "object",
+          "description": "Free-form Kubernetes map, passed through."
+        }
+      },
+      "additionalProperties": false
+    },
+    "console": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "replicas": {
+          "type": "integer"
+        },
+        "image": {
+          "type": "object",
+          "properties": {
+            "repository": {
+              "type": "string"
+            },
+            "tag": {
+              "type": "string"
+            },
+            "digest": {
+              "type": "string",
+              "pattern": "^(sha256:[a-f0-9]{64})?$",
+              "description": "sha256:<64 lowercase hex>. When set the image is repository@digest and the tag is ignored."
+            }
+          },
+          "additionalProperties": false,
+          "description": "Defaults to global.registry/aiplex-console at the chart appVersion."
+        },
+        "resources": {
+          "type": "object",
+          "description": "Free-form Kubernetes map, passed through."
+        }
+      },
+      "additionalProperties": false
+    },
+    "gateway": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "description": "Boolean. Type and value are checked by the template, which gives the precise error."
+        },
+        "className": {
+          "type": "string"
+        },
+        "addressName": {
+          "type": "string"
+        },
+        "certMap": {
+          "type": "string"
+        },
+        "cloudArmorPolicy": {
+          "type": "string"
+        },
+        "hostnames": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "envoyGatewayPolicies": {
+          "type": "boolean"
+        },
+        "envoy": {
+          "type": "object",
+          "properties": {
+            "rateLimitRules": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            },
+            "client": {
+              "type": "object",
+              "properties": {
+                "requestReceivedTimeout": {
+                  "type": "string"
+                },
+                "idleTimeout": {
+                  "type": "string"
+                },
+                "connectionLimit": {
+                  "type": "integer"
+                },
+                "http2": {
+                  "type": "object",
+                  "description": "Free-form Kubernetes map, passed through."
+                },
+                "trustedForwardedHops": {
+                  "type": "integer"
+                }
+              },
+              "additionalProperties": false
+            },
+            "backend": {
+              "type": "object",
+              "properties": {
+                "requestTimeout": {
+                  "type": "string"
+                },
+                "connectTimeout": {
+                  "type": "string"
+                },
+                "connectRetries": {
+                  "type": "integer"
+                },
+                "circuitBreaker": {
+                  "type": "object",
+                  "description": "Free-form Kubernetes map, passed through."
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        "existing": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "description": "Boolean. Type and value are checked by the template, which gives the precise error."
+            },
+            "name": {
+              "type": "string"
+            },
+            "namespace": {
+              "type": "string"
+            },
+            "sectionName": {
+              "type": "string"
+            },
+            "hostname": {
+              "type": "string"
+            },
+            "serviceAccount": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "opa": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "replicas": {
+          "type": "integer"
+        },
+        "autoscaling": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "minReplicas": {
+              "type": "integer"
+            },
+            "maxReplicas": {
+              "type": "integer"
+            },
+            "targetCPUUtilizationPercentage": {
+              "type": "integer"
+            },
+            "behavior": {
+              "type": "object",
+              "description": "autoscaling/v2 HorizontalPodAutoscalerBehavior."
+            }
+          },
+          "additionalProperties": false
+        },
+        "image": {
+          "type": "object",
+          "properties": {
+            "repository": {
+              "type": "string"
+            },
+            "tag": {
+              "type": "string"
+            },
+            "digest": {
+              "type": "string",
+              "pattern": "^(sha256:[a-f0-9]{64})?$",
+              "description": "sha256:<64 lowercase hex>. When set the image is repository@digest and the tag is ignored."
+            }
+          },
+          "additionalProperties": false,
+          "description": "Pinned by digest by default."
+        },
+        "jwt": {
+          "type": "object",
+          "properties": {
+            "issuer": {
+              "type": "string"
+            },
+            "audience": {
+              "type": "string"
+            },
+            "jwks": {
+              "description": "The JWKS JSON document as a string. Type and value are checked by the template, which gives the precise error."
+            }
+          },
+          "additionalProperties": false
+        },
+        "priorityClassName": {
+          "type": "string"
+        },
+        "resources": {
+          "type": "object",
+          "description": "Free-form Kubernetes map, passed through."
+        }
+      },
+      "additionalProperties": false
+    },
+    "otel": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "endpoint": {
+          "type": "string"
+        },
+        "protocol": {
+          "type": "string",
+          "enum": [
+            "http/protobuf",
+            "grpc"
+          ]
+        },
+        "propagateUpstream": {
+          "type": "boolean"
+        },
+        "collector": {
+          "type": "boolean"
+        },
+        "replicas": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "image": {
+          "type": "object",
+          "properties": {
+            "repository": {
+              "type": "string"
+            },
+            "tag": {
+              "type": "string"
+            },
+            "digest": {
+              "type": "string",
+              "pattern": "^(sha256:[a-f0-9]{64})?$",
+              "description": "sha256:<64 lowercase hex>. When set the image is repository@digest and the tag is ignored."
+            }
+          },
+          "additionalProperties": false,
+          "description": "Pinned by digest by default."
+        },
+        "resources": {
+          "type": "object",
+          "description": "Free-form Kubernetes map, passed through."
+        }
+      },
+      "additionalProperties": false
+    },
+    "alloydbProxy": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "replicas": {
+          "type": "integer"
+        },
+        "instanceUri": {
+          "type": "string"
+        },
+        "resources": {
+          "type": "object",
+          "description": "Free-form Kubernetes map, passed through."
+        }
+      },
+      "additionalProperties": false
+    },
+    "namespaces": {
+      "type": "object",
+      "properties": {
+        "systemOnly": {
+          "description": "Boolean. Type and value are checked by the template, which gives the precise error."
+        },
+        "create": {
+          "description": "Boolean. Type and value are checked by the template, which gives the precise error."
+        }
+      },
+      "additionalProperties": false
+    },
+    "mesh": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "description": "Boolean. Type and value are checked by the template, which gives the precise error."
+        },
+        "strictMtls": {
+          "description": "Boolean. Type and value are checked by the template, which gives the precise error."
+        },
+        "revision": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "hydra": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      },
+      "description": "Ory Hydra subchart values (validated by the subchart)."
+    },
+    "kratos": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      },
+      "description": "Ory Kratos subchart values (validated by the subchart)."
+    },
+    "usage": {
+      "type": "object",
+      "properties": {
+        "traceUrlTemplate": {
+          "type": "string"
+        },
+        "feedbackComments": {
+          "type": "boolean"
+        },
+        "tagKeysAllowed": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "tagMaxValues": {
+          "type": [
+            "integer",
+            "number",
+            "string"
+          ]
+        },
+        "otlp": {
+          "type": "object",
+          "properties": {
+            "maxRecordsPerRequest": {
+              "type": [
+                "integer",
+                "number",
+                "string"
+              ]
+            },
+            "maxBodyBytes": {
+              "type": [
+                "integer",
+                "number",
+                "string"
+              ]
+            },
+            "requestsPerSecond": {
+              "type": [
+                "integer",
+                "number",
+                "string"
+              ]
+            },
+            "recordsPerSecond": {
+              "type": [
+                "integer",
+                "number",
+                "string"
+              ]
+            },
+            "forward": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

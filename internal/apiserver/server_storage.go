@@ -28,13 +28,27 @@ type serverStorage struct {
 	projectID string
 }
 
-func openSQLStorage(ctx context.Context, dialect sqlstore.Dialect, dsn string, s *server) (registry.Store, resources.Store, audit.Store, error) {
-	sq, err := sqlstore.Open(ctx, dialect, dsn)
+func openSQLStorage(ctx context.Context, dialect sqlstore.Dialect, dsn string, pool sqlstore.PoolConfig, s *server) (registry.Store, resources.Store, audit.Store, error) {
+	sq, err := sqlstore.Open(ctx, dialect, dsn, sqlstore.WithPool(pool))
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("%s store init failed: %w", dialect, err)
 	}
 	s.closers = append(s.closers, func() { _ = sq.Close() })
 	return sq, sq.ModuleResources(), sq.AuditStore(), nil
+}
+
+// databasePool reads the per-replica PostgreSQL pool. SQLite ignores it.
+func databasePool(cfg *config.Config) sqlstore.PoolConfig {
+	if cfg == nil || cfg.DBMaxOpenConns == 0 {
+		// Configs built in code rather than from the environment.
+		return sqlstore.DefaultPoolConfig()
+	}
+	return sqlstore.PoolConfig{
+		MaxOpenConns:    cfg.DBMaxOpenConns,
+		MaxIdleConns:    cfg.DBMaxIdleConns,
+		ConnMaxLifetime: cfg.DBConnMaxLifetime,
+		ConnMaxIdleTime: cfg.DBConnMaxIdleTime,
+	}
 }
 
 func applyTestStoreOptions(src registry.Store, res resources.Store, aud audit.Store) (resources.Store, audit.Store, string) {
@@ -86,7 +100,7 @@ func openServerStorage(ctx context.Context, cfg *config.Config, opts serverOptio
 		if strings.TrimSpace(cfg.DatabaseURL) == "" {
 			return serverStorage{}, fmt.Errorf("AIPLEX_STORAGE_BACKEND=postgres requires AIPLEX_DATABASE_URL")
 		}
-		st.store, st.resources, st.audit, err = openSQLStorage(ctx, sqlstore.DialectPostgres, cfg.DatabaseURL, s)
+		st.store, st.resources, st.audit, err = openSQLStorage(ctx, sqlstore.DialectPostgres, cfg.DatabaseURL, databasePool(cfg), s)
 		if err != nil {
 			return serverStorage{}, err
 		}
@@ -97,7 +111,7 @@ func openServerStorage(ctx context.Context, cfg *config.Config, opts serverOptio
 		if sqlitePath == "" {
 			return serverStorage{}, fmt.Errorf("AIPLEX_STORAGE_BACKEND=sqlite requires AIPLEX_SQLITE_PATH")
 		}
-		st.store, st.resources, st.audit, err = openSQLStorage(ctx, sqlstore.DialectSQLite, sqlitePath, s)
+		st.store, st.resources, st.audit, err = openSQLStorage(ctx, sqlstore.DialectSQLite, sqlitePath, databasePool(cfg), s)
 		if err != nil {
 			return serverStorage{}, err
 		}

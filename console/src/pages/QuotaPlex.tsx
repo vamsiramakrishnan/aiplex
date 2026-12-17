@@ -189,7 +189,7 @@ export default function QuotaPlex() {
         {page.records.length === 0 ? <EmptyState>{!page.done ? 'No records on this page; choose Next to see more.' : afters.length > 1 ? 'No more records.' : 'No records of this kind.'}</EmptyState> : <Table caption="Quota records">
           <thead><tr><Th>Record</Th>{SPECS[kind]?.columns.map(c => <Th key={c.label} align={isNumeric(c) ? 'right' : undefined}>{c.label}</Th>)}</tr></thead>
           <tbody>{page.records.map(record => <tr key={record.id}>
-            <Td mono><Button variant="link" aria-label={`Show details of ${record.id}`} title={record.id} onClick={() => { setOpened({ kind, id: record.id, value: record.value }); if (kind === 'reconciliations') void run(() => inspectPlan(record.id)) }}><ShortId value={record.id} /></Button></Td>
+            <Td mono><Button variant="link" title={record.id} onClick={() => { setOpened({ kind, id: record.id, value: record.value }); if (kind === 'reconciliations') void run(() => inspectPlan(record.id)) }}><span className="sr-only">Show details of</span>{' '}<ShortId value={record.id} /></Button></Td>
             {SPECS[kind]?.columns.map(c => <Td key={c.label} numeric={isNumeric(c)}>{renderField(record.value, c, meters)}</Td>)}
           </tr>)}</tbody>
         </Table>}

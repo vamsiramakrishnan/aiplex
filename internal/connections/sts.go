@@ -19,6 +19,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+	"github.com/hashicorp/golang-lru/v2/simplelru"
 )
 
 const (
@@ -77,15 +78,16 @@ type cachedTokenEntry[V any] struct {
 	value             V
 	expiresAt         time.Time
 	upstreamExpiresAt time.Time
-	seq               uint64
 }
 
+// boundedTokenCache keeps tokens until their own expiry (minus the refresh
+// lead for upstream expiry). Beyond maxSize, expired entries go first, then
+// the least recently used.
 type boundedTokenCache[V any] struct {
 	mu          sync.Mutex
 	maxSize     int
 	refreshLead time.Duration
-	seq         uint64
-	entries     map[string]cachedTokenEntry[V]
+	entries     *simplelru.LRU[string, cachedTokenEntry[V]]
 }
 
 func newBoundedTokenCache[V any](maxSize int) *boundedTokenCache[V] {
@@ -99,10 +101,14 @@ func newBoundedTokenCacheWithLead[V any](maxSize int, refreshLead time.Duration)
 	if refreshLead <= 0 {
 		refreshLead = tokenRefreshLead
 	}
+	entries, err := simplelru.NewLRU[string, cachedTokenEntry[V]](maxSize, nil)
+	if err != nil {
+		panic(err) // maxSize is positive
+	}
 	return &boundedTokenCache[V]{
 		maxSize:     maxSize,
 		refreshLead: refreshLead,
-		entries:     make(map[string]cachedTokenEntry[V]),
+		entries:     entries,
 	}
 }
 
@@ -124,12 +130,12 @@ func (c *boundedTokenCache[V]) get(key string, now time.Time) (V, bool) {
 	var zero V
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	e, ok := c.entries[key]
+	e, ok := c.entries.Get(key)
 	if !ok {
 		return zero, false
 	}
 	if !c.isValid(e, now) {
-		delete(c.entries, key)
+		c.entries.Remove(key)
 		return zero, false
 	}
 	return e.value, true
@@ -138,42 +144,24 @@ func (c *boundedTokenCache[V]) get(key string, now time.Time) (V, bool) {
 func (c *boundedTokenCache[V]) put(key string, value V, expiresAt, upstreamExpiresAt, now time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if _, exists := c.entries[key]; !exists && len(c.entries) >= c.maxSize {
-		for k, e := range c.entries {
-			if !c.isValid(e, now) {
-				delete(c.entries, k)
+	if !c.entries.Contains(key) && c.entries.Len() >= c.maxSize {
+		for _, k := range c.entries.Keys() {
+			if e, ok := c.entries.Peek(k); ok && !c.isValid(e, now) {
+				c.entries.Remove(k)
 			}
-		}
-		for len(c.entries) >= max(c.maxSize, 1) {
-			var oldestKey string
-			var oldestSeq uint64
-			first := true
-			for k, e := range c.entries {
-				if first || e.seq < oldestSeq {
-					oldestKey = k
-					oldestSeq = e.seq
-					first = false
-				}
-			}
-			if oldestKey == "" {
-				break
-			}
-			delete(c.entries, oldestKey)
 		}
 	}
-	c.seq++
-	c.entries[key] = cachedTokenEntry[V]{
+	c.entries.Add(key, cachedTokenEntry[V]{
 		value:             value,
 		expiresAt:         expiresAt,
 		upstreamExpiresAt: upstreamExpiresAt,
-		seq:               c.seq,
-	}
+	})
 }
 
 func (c *boundedTokenCache[V]) len() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return len(c.entries)
+	return c.entries.Len()
 }
 
 func tokenCacheKey(parts ...string) string {
@@ -282,12 +270,14 @@ func resolveSubjectToken(ctx context.Context, id Identity, now time.Time) (princ
 		if override := strings.TrimSpace(os.Getenv("AIPLEX_GCP_METADATA_URL")); override != "" {
 			metaURL = strings.TrimRight(override, "/") + "/computeMetadata/v1/instance/service-accounts/default/identity?format=full&audience=" + url.QueryEscape(aud)
 		}
+		// #nosec G704 -- fixed GCE metadata URL or the operator's AIPLEX_GCP_METADATA_URL; the audience is query-escaped
 		req, rerr := http.NewRequestWithContext(ctx, http.MethodGet, metaURL, nil)
 		if rerr != nil {
 			return "", "", time.Time{}, rerr
 		}
 		req.Header.Set("Metadata-Flavor", "Google")
 		httpClient := &http.Client{Timeout: 5 * time.Second}
+		// #nosec G704 -- fixed GCE metadata URL or the operator's AIPLEX_GCP_METADATA_URL; the audience is query-escaped
 		resp, rerr := httpClient.Do(req)
 		if rerr != nil {
 			return "", "", time.Time{}, fmt.Errorf("fetch gcp metadata id token: %w", rerr)

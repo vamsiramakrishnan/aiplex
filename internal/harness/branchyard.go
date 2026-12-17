@@ -798,6 +798,58 @@ func plainBackendNotes(userBackends map[string]any, hs []header, userRoutes []an
 // The result is parsed and compared with the original plus the intended
 // entries, so no other change can get through.
 func mergeBranchyard(before string, t *byTables) (*merged, error) {
+	m, err := newByMerge(before, t)
+	if err != nil {
+		return nil, err
+	}
+	if err := m.refuseMixedRoutes(); err != nil {
+		return nil, err
+	}
+	m.matchRoutes()
+	for _, phase := range []func() error{m.mergeSecrets, m.mergeBackends, m.mergeTelemetry, m.mergeSkills} {
+		if err := phase(); err != nil {
+			return nil, err
+		}
+	}
+	m.mergeRoutes()
+	after := m.apply()
+	if err := m.verify(after); err != nil {
+		return nil, err
+	}
+	res := m.res
+	sort.Strings(res.notes)
+	// After the sort: these are in the file's order, not alphabetical.
+	res.notes = append(res.notes, plainBackendNotes(m.userBackends, m.hs, m.userRoutes, m.isAIPlex)...)
+	res.text = after
+	return res, nil
+}
+
+// byMerge is the state of one mergeBranchyard: the parsed original, its
+// lines and table headers, and the edits and appended tables collected by
+// each phase.
+type byMerge struct {
+	before       string
+	t            *byTables
+	orig         map[string]any
+	models       map[string]any
+	userBackends map[string]any
+	userRoutes   []any
+	eol          string
+	lines        []string
+	hs           []header
+	routeHeaders []int // index into hs of each [[models.routes]], in order
+
+	edits           []lineEdit
+	appended        []string
+	res             *merged
+	replaced        map[int]byRoute // user route index -> ours
+	satisfied       map[int]bool    // index into t.routes
+	writtenBackends map[string]byBackend
+	wroteTelemetry  bool
+	wroteSkills     bool
+}
+
+func newByMerge(before string, t *byTables) (*byMerge, error) {
 	orig, err := parseTOML(before)
 	if err != nil {
 		return nil, fmt.Errorf("the existing file is not valid TOML (%v); fix it first, nothing was changed", err)
@@ -806,91 +858,114 @@ func mergeBranchyard(before string, t *byTables) (*merged, error) {
 	if orig["models"] != nil && models == nil {
 		return nil, fmt.Errorf("`models` is not a table; fix it first, nothing was changed")
 	}
-	userBackends := asMap(models["backends"])
-	userRoutes, _ := models["routes"].([]any)
-	eol := "\n"
+	m := &byMerge{before: before, t: t, orig: orig, models: models, eol: "\n",
+		res: &merged{secretRef: TokenEnv, shownRef: TokenEnv}, replaced: map[int]byRoute{}, satisfied: map[int]bool{},
+		writtenBackends: map[string]byBackend{}}
+	m.userBackends = asMap(models["backends"])
+	m.userRoutes, _ = models["routes"].([]any)
 	if i := strings.Index(before, "\n"); i > 0 && before[i-1] == '\r' {
-		eol = "\r\n"
+		m.eol = "\r\n"
 	}
-	lines := strings.Split(before, "\n")
-	hs := headers(lines)
-	// text lines to insert, in the file's line ending
-	ins := func(text string) []string {
-		l := strings.Split(strings.TrimRight(text, "\n"), "\n")
-		if eol == "\r\n" {
-			for i := range l {
-				l[i] += "\r"
-			}
-		}
-		return l
-	}
-
-	var routeHeaders []int // index into hs of each [[models.routes]], in order
-	for k, h := range hs {
+	m.lines = strings.Split(before, "\n")
+	m.hs = headers(m.lines)
+	for k, h := range m.hs {
 		if h.array && samePath(h.path, []string{"models", "routes"}) {
-			routeHeaders = append(routeHeaders, k)
+			m.routeHeaders = append(m.routeHeaders, k)
 		}
 	}
+	return m, nil
+}
 
-	isAIPlex := func(name string) bool {
-		if _, ours := t.backend(name); ours {
-			return true
+// ins splits text into lines to insert, in the file's line ending.
+func (m *byMerge) ins(text string) []string {
+	l := strings.Split(strings.TrimRight(text, "\n"), "\n")
+	if m.eol == "\r\n" {
+		for i := range l {
+			l[i] += "\r"
 		}
-		return asMap(userBackends[name])["control_plane"] == byControlPlane
 	}
-	apiOf := func(name string) string {
-		if b, ours := t.backend(name); ours {
-			return b.api
-		}
-		s, _ := asMap(userBackends[name])["api"].(string)
-		if s == "business_ai_code" {
-			return byWireBusinessAICode
-		}
-		return s
-	}
-	routeName := func(i int) string {
-		what := fmt.Sprintf("models.routes[%d]", i)
-		if i < len(routeHeaders) {
-			what += fmt.Sprintf(" at line %d", hs[routeHeaders[i]].line+1)
-		}
-		return what
-	}
-	namesOf := func(r map[string]any) []string {
-		return append(strs(r["backends"]), strs(r["fallbacks"])...)
-	}
+	return l
+}
 
-	var edits []lineEdit
-	res := &merged{secretRef: TokenEnv, shownRef: TokenEnv}
-	replaced := map[int]byRoute{} // user route index -> ours
+func (m *byMerge) isAIPlex(name string) bool {
+	if _, ours := m.t.backend(name); ours {
+		return true
+	}
+	return asMap(m.userBackends[name])["control_plane"] == byControlPlane
+}
 
-	for i, ur := range userRoutes {
+func (m *byMerge) apiOf(name string) string {
+	if b, ours := m.t.backend(name); ours {
+		return b.api
+	}
+	s, _ := asMap(m.userBackends[name])["api"].(string)
+	if s == "business_ai_code" {
+		return byWireBusinessAICode
+	}
+	return s
+}
+
+func (m *byMerge) routeName(i int) string {
+	what := fmt.Sprintf("models.routes[%d]", i)
+	if i < len(m.routeHeaders) {
+		what += fmt.Sprintf(" at line %d", m.hs[m.routeHeaders[i]].line+1)
+	}
+	return what
+}
+
+func namesOf(r map[string]any) []string {
+	return append(strs(r["backends"]), strs(r["fallbacks"])...)
+}
+
+// headerIndex returns the index into hs of the last table header at path, or -1.
+func (m *byMerge) headerIndex(path ...string) int {
+	found := -1
+	for k, h := range m.hs {
+		if !h.array && samePath(h.path, path) {
+			found = k
+		}
+	}
+	return found
+}
+
+// refuseMixedRoutes refuses a user route that mixes AIPlex and plain
+// backends, and a plain route that would take a model routed to AIPlex.
+func (m *byMerge) refuseMixedRoutes() error {
+	t := m.t
+	for i, ur := range m.userRoutes {
 		r := asMap(ur)
 		model, _ := r["model"].(string)
 		names := namesOf(r)
 		var air, plain []string
 		for _, n := range names {
-			if isAIPlex(n) {
+			if m.isAIPlex(n) {
 				air = append(air, n)
 			} else {
 				plain = append(plain, n)
 			}
 		}
 		if len(air) > 0 && len(plain) > 0 {
-			return nil, fmt.Errorf("%s (model %q) names an AIPlex backend (%s) and a backend that is not one (%s). Branchyard refuses such a route, because an outage or a refusal of AIPlex would be bypassed by the direct provider. Remove or rename that route (or give the plain backend a route of its own), then run this again. Nothing was changed",
-				routeName(i), model, strings.Join(air, ", "), strings.Join(plain, ", "))
+			return fmt.Errorf("%s (model %q) names an AIPlex backend (%s) and a backend that is not one (%s). Branchyard refuses such a route, because an outage or a refusal of AIPlex would be bypassed by the direct provider. Remove or rename that route (or give the plain backend a route of its own), then run this again. Nothing was changed",
+				m.routeName(i), model, strings.Join(air, ", "), strings.Join(plain, ", "))
 		}
 		if len(plain) > 0 {
 			for _, ours := range t.routes {
 				if globMatch(model, ours.model) {
-					return nil, fmt.Errorf("%s (model %q, backends = %s) names a backend that is not an AIPlex backend and matches %q, which this would route to AIPlex. A route that names an AIPlex backend may not be mixed with a plain one, and Branchyard takes the first route that matches, so this route would send %q straight to its provider; the new routes are added after it. Two ways forward: move that route below the new ones by hand, or run `aiplex connect %s --client branchyard` without --write and paste the printed tables above it. Nothing was changed",
-						routeName(i), model, quoteList(strs(r["backends"])), ours.model, ours.model, t.accessPoint)
+					return fmt.Errorf("%s (model %q, backends = %s) names a backend that is not an AIPlex backend and matches %q, which this would route to AIPlex. A route that names an AIPlex backend may not be mixed with a plain one, and Branchyard takes the first route that matches, so this route would send %q straight to its provider; the new routes are added after it. Two ways forward: move that route below the new ones by hand, or run `aiplex connect %s --client branchyard` without --write and paste the printed tables above it. Nothing was changed",
+						m.routeName(i), model, quoteList(strs(r["backends"])), ours.model, ours.model, t.accessPoint)
 				}
 			}
 		}
 	}
-	satisfied := map[int]bool{} // index into t.routes
+	return nil
+}
+
+// matchRoutes finds the new routes the file already satisfies, the user
+// routes to replace in place, and the new routes an earlier route shadows.
+func (m *byMerge) matchRoutes() {
+	t := m.t
 	for j, ours := range t.routes {
-		for i, ur := range userRoutes {
+		for i, ur := range m.userRoutes {
 			r := asMap(ur)
 			if r["model"] != ours.model {
 				continue
@@ -899,23 +974,23 @@ func mergeBranchyard(before string, t *byTables) (*merged, error) {
 			includesOurs, same := false, len(names) > 0
 			for _, n := range names {
 				includesOurs = includesOurs || n == ours.backend
-				same = same && isAIPlex(n) && compatibleAIPlexAPI(apiOf(n), ours.api)
+				same = same && m.isAIPlex(n) && compatibleAIPlexAPI(m.apiOf(n), ours.api)
 			}
 			// A route that names our backend is right whatever else it
 			// carries (other AIPlex backends as failover, weights, a rate
 			// limit, comments). A mix with a plain backend was refused above.
 			if includesOurs {
-				satisfied[j] = true
+				m.satisfied[j] = true
 				break
 			}
 			if !same {
 				continue
 			}
-			satisfied[j] = true
+			m.satisfied[j] = true
 			{
-				if _, done := replaced[i]; !done && i < len(routeHeaders) {
-					replaced[i] = ours
-					res.notes = append(res.notes, fmt.Sprintf("replaced your %s (model %q) with the AIPlex route; see the diff", routeName(i), ours.model))
+				if _, done := m.replaced[i]; !done && i < len(m.routeHeaders) {
+					m.replaced[i] = ours
+					m.res.notes = append(m.res.notes, fmt.Sprintf("replaced your %s (model %q) with the AIPlex route; see the diff", m.routeName(i), ours.model))
 				}
 			}
 			break
@@ -924,169 +999,197 @@ func mergeBranchyard(before string, t *byTables) (*merged, error) {
 	// A new route that an earlier AIPlex route already takes the model for is
 	// never used. That cannot bypass AIPlex, so it is a note, not a refusal.
 	for j, ours := range t.routes {
-		if satisfied[j] {
+		if m.satisfied[j] {
 			continue
 		}
-		for i, ur := range userRoutes {
+		for i, ur := range m.userRoutes {
 			r := asMap(ur)
-			if _, gone := replaced[i]; gone {
+			if _, gone := m.replaced[i]; gone {
 				continue
 			}
-			m, _ := r["model"].(string)
+			pattern, _ := r["model"].(string)
 			routeIsAIPlex := false
 			for _, n := range namesOf(r) {
-				if isAIPlex(n) {
+				if m.isAIPlex(n) {
 					routeIsAIPlex = true
 					break
 				}
 			}
 			matched := false
 			if routeIsAIPlex {
-				matched = anySpellingMatch(m, ours.model)
+				matched = anySpellingMatch(pattern, ours.model)
 			} else {
-				matched = globMatch(m, ours.model)
+				matched = globMatch(pattern, ours.model)
 			}
 			if !matched {
 				continue
 			}
 			applies := r["backend_model"] != nil
 			for _, n := range namesOf(r) {
-				bAPI := apiOf(n)
-				applies = applies || bAPI == ours.api || (ours.api == byWireGenAI && bAPI == byWireBusinessAICode && isAIPlex(n))
+				bAPI := m.apiOf(n)
+				applies = applies || bAPI == ours.api || (ours.api == byWireGenAI && bAPI == byWireBusinessAICode && m.isAIPlex(n))
 			}
 			if applies {
-				res.notes = append(res.notes, fmt.Sprintf("the new route for %q (to %s) will not take effect: your %s (model %q) comes first and matches it; move the new route above it", ours.model, ours.backend, routeName(i), r["model"]))
+				m.res.notes = append(m.res.notes, fmt.Sprintf("the new route for %q (to %s) will not take effect: your %s (model %q) comes first and matches it; move the new route above it", ours.model, ours.backend, m.routeName(i), r["model"]))
 				break
 			}
 		}
 	}
+}
 
+// mergeSecrets adds the [secrets] reference when a backend needs one, and
+// keeps a reference the file already has.
+func (m *byMerge) mergeSecrets() error {
+	t := m.t
 	// [secrets] (omitted when tokenHelper or turnToken is enabled)
-	var appended []string
 	if t.needsSecret() {
-		secrets := asMap(orig["secrets"])
-		if orig["secrets"] != nil && secrets == nil {
-			return nil, fmt.Errorf("`secrets` is not a table; fix it first, nothing was changed")
+		secrets := asMap(m.orig["secrets"])
+		if m.orig["secrets"] != nil && secrets == nil {
+			return fmt.Errorf("`secrets` is not a table; fix it first, nothing was changed")
 		}
-		secretsHeader := -1
-		for k, h := range hs {
-			if !h.array && samePath(h.path, []string{"secrets"}) {
-				secretsHeader = k
-			}
-		}
+		secretsHeader := m.headerIndex("secrets")
 		cur, has := secrets[bySecretName]
 		switch {
 		case has:
 			ref, _ := cur.(string)
 			if !validSecretRef(ref) {
 				// The value is never printed: it may be a token pasted by mistake.
-				return nil, fmt.Errorf("[secrets] %s holds neither a variable name nor an @path, which is all Branchyard reads there. If it is a token, remove it from the file now (it is stored in clear) and replace it with the name of a variable or an @path to a file that holds it. Nothing was changed", bySecretName)
+				return fmt.Errorf("[secrets] %s holds neither a variable name nor an @path, which is all Branchyard reads there. If it is a token, remove it from the file now (it is stored in clear) and replace it with the name of a variable or an @path to a file that holds it. Nothing was changed", bySecretName)
 			}
 			// The person's own reference stays exactly as it is.
-			res.secretRef = ref
+			m.res.secretRef = ref
 			if safeToPrintRef(ref) {
-				res.shownRef = ref
+				m.res.shownRef = ref
 				if ref != TokenEnv {
-					res.preamble = append(res.preamble, fmt.Sprintf("your [secrets] already has %s = %s; it is kept as it is and the AIPlex backends use it, so it must name where your AIPlex token is", bySecretName, tomlString(ref)))
+					m.res.preamble = append(m.res.preamble, fmt.Sprintf("your [secrets] already has %s = %s; it is kept as it is and the AIPlex backends use it, so it must name where your AIPlex token is", bySecretName, tomlString(ref)))
 				}
 			} else {
-				res.preamble = append(res.preamble, "your [secrets] already has an aiplex entry; it is kept as it is and the AIPlex backends use it (its value is not shown, because a value shaped like a variable name could be a token pasted by mistake)")
+				m.res.preamble = append(m.res.preamble, "your [secrets] already has an aiplex entry; it is kept as it is and the AIPlex backends use it (its value is not shown, because a value shaped like a variable name could be a token pasted by mistake)")
 			}
 		case secretsHeader >= 0:
-			edits = append(edits, lineEdit{hs[secretsHeader].line + 1, hs[secretsHeader].line + 1, ins(bySecretName + " = " + tomlString(TokenEnv))})
-		case orig["secrets"] != nil:
-			return nil, fmt.Errorf("`secrets` is defined in a form this command cannot extend (an inline table or dotted keys); write it as a [secrets] table, nothing was changed")
+			m.edits = append(m.edits, lineEdit{m.hs[secretsHeader].line + 1, m.hs[secretsHeader].line + 1, m.ins(bySecretName + " = " + tomlString(TokenEnv))})
+		case m.orig["secrets"] != nil:
+			return fmt.Errorf("`secrets` is defined in a form this command cannot extend (an inline table or dotted keys); write it as a [secrets] table, nothing was changed")
 		default:
-			appended = append(appended, bySecretsText)
+			m.appended = append(m.appended, bySecretsText)
 		}
 	}
+	return nil
+}
 
-	// backends
-	writtenBackends := map[string]byBackend{}
-	for _, b := range t.backends {
-		cur, has := userBackends[b.name]
-		if m := asMap(cur); has && m != nil {
-			if b.tokenHelper {
-				if tp := asMap(m["token_proxy"]); tp != nil && tp["access_point"] == b.accessPoint {
-					if b.helperContext == "" {
-						if ctx, ok := tp["context"].(string); ok && validTokenProxyContext(ctx) {
-							b.helperContext = ctx
-						}
-					}
-					if b.helperBinary == "" {
-						if bin, ok := tp["binary"].(string); ok && validTokenProxyBinary(bin) {
-							b.helperBinary = bin
-						}
-					}
-				}
-			}
-			right := true
-			for k, v := range b.fields() {
-				right = right && reflect.DeepEqual(m[k], v)
-			}
-			_, hasKeyCmd := m["key_command"]
-			_, hasAudience := m["audience"]
-			compat, compatStr := m["compat"].(string)
-			compatOK := m["compat"] == nil || (compatStr && (compat == "" || compat == "none"))
-			right = right && !hasKeyCmd && compatOK
-			switch {
-			case b.turnToken:
-				_, hasKey := m["key"]
-				_, hasTP := m["token_proxy"]
-				right = right && !hasKey && !hasTP
-			case b.tokenHelper:
-				_, hasKey := m["key"]
-				right = right && !hasKey && !hasAudience
-			default:
-				_, hasAuth := m["auth"]
-				_, hasTP := m["token_proxy"]
-				right = right && !hasAuth && !hasTP && !hasAudience
-			}
-			if right { // already as it would be written: keep it, comments and extra keys too
+// mergeBackends replaces or appends each AIPlex backend unless the file
+// already has it exactly as it would be written.
+func (m *byMerge) mergeBackends() error {
+	for _, b := range m.t.backends {
+		cur, has := m.userBackends[b.name]
+		if user := asMap(cur); has && user != nil {
+			adoptTokenHelper(&b, user)
+			if backendAsWritten(b, user) { // already as it would be written: keep it, comments and extra keys too
 				continue
 			}
 		}
-		writtenBackends[b.name] = b
-		hk := -1
-		var subHeaders []int
-		for k, h := range hs {
-			if !h.array && samePath(h.path, []string{"models", "backends", b.name}) {
-				hk = k
-			} else if len(h.path) > 3 && samePath(h.path[:3], []string{"models", "backends", b.name}) {
-				subHeaders = append(subHeaders, k)
-			}
-		}
-		switch {
-		case has && hk >= 0:
-			start, end := span(lines, hs, hk)
-			edits = append(edits, lineEdit{start, end, ins(b.text())})
-			for _, subK := range subHeaders {
-				subStart, subEnd := span(lines, hs, subK)
-				edits = append(edits, lineEdit{subStart, subEnd, nil})
-			}
-			res.notes = append(res.notes, fmt.Sprintf("replaced your [models.backends.%s] with the AIPlex values; see the diff", b.name))
-		case has && len(subHeaders) > 0:
-			start, end := span(lines, hs, subHeaders[0])
-			edits = append(edits, lineEdit{start, end, ins(b.text())})
-			for _, subK := range subHeaders[1:] {
-				subStart, subEnd := span(lines, hs, subK)
-				edits = append(edits, lineEdit{subStart, subEnd, nil})
-			}
-			res.notes = append(res.notes, fmt.Sprintf("replaced your [models.backends.%s] with the AIPlex values; see the diff", b.name))
-		case has:
-			return nil, fmt.Errorf("backend %q is defined in a form this command cannot edit (an inline table or dotted keys); write it as a [models.backends.%s] table or remove it, nothing was changed", b.name, b.name)
-		default:
-			appended = append(appended, b.text())
+		m.writtenBackends[b.name] = b
+		if err := m.writeBackend(b, has); err != nil {
+			return err
 		}
 	}
+	return nil
+}
 
+// adoptTokenHelper keeps a valid token proxy context and binary the user
+// already set for the same access point.
+func adoptTokenHelper(b *byBackend, user map[string]any) {
+	if !b.tokenHelper {
+		return
+	}
+	tp := asMap(user["token_proxy"])
+	if tp == nil || tp["access_point"] != b.accessPoint {
+		return
+	}
+	if b.helperContext == "" {
+		if ctx, ok := tp["context"].(string); ok && validTokenProxyContext(ctx) {
+			b.helperContext = ctx
+		}
+	}
+	if b.helperBinary == "" {
+		if bin, ok := tp["binary"].(string); ok && validTokenProxyBinary(bin) {
+			b.helperBinary = bin
+		}
+	}
+}
+
+// backendAsWritten reports whether the user's backend table already holds
+// exactly what this command would write, and no key that would override it.
+func backendAsWritten(b byBackend, user map[string]any) bool {
+	for k, v := range b.fields() {
+		if !reflect.DeepEqual(user[k], v) {
+			return false
+		}
+	}
+	_, hasKeyCmd := user["key_command"]
+	_, hasAudience := user["audience"]
+	compat, compatStr := user["compat"].(string)
+	compatOK := user["compat"] == nil || (compatStr && (compat == "" || compat == "none"))
+	if hasKeyCmd || !compatOK {
+		return false
+	}
+	_, hasKey := user["key"]
+	_, hasTP := user["token_proxy"]
+	_, hasAuth := user["auth"]
+	switch {
+	case b.turnToken:
+		return !hasKey && !hasTP
+	case b.tokenHelper:
+		return !hasKey && !hasAudience
+	default:
+		return !hasAuth && !hasTP && !hasAudience
+	}
+}
+
+// writeBackend replaces the user's [models.backends.<name>] table and its
+// sub-tables, or appends the backend when the file has none.
+func (m *byMerge) writeBackend(b byBackend, has bool) error {
+	path := []string{"models", "backends", b.name}
+	hk := -1
+	var subHeaders []int
+	for k, h := range m.hs {
+		if !h.array && samePath(h.path, path) {
+			hk = k
+		} else if len(h.path) > 3 && samePath(h.path[:3], path) {
+			subHeaders = append(subHeaders, k)
+		}
+	}
+	// The table to replace is the backend's own header, or else its first sub-table.
+	replace, drop := hk, subHeaders
+	if hk < 0 && len(subHeaders) > 0 {
+		replace, drop = subHeaders[0], subHeaders[1:]
+	}
+	switch {
+	case has && replace >= 0:
+		start, end := span(m.lines, m.hs, replace)
+		m.edits = append(m.edits, lineEdit{start, end, m.ins(b.text())})
+		for _, subK := range drop {
+			subStart, subEnd := span(m.lines, m.hs, subK)
+			m.edits = append(m.edits, lineEdit{subStart, subEnd, nil})
+		}
+		m.res.notes = append(m.res.notes, fmt.Sprintf("replaced your [models.backends.%s] with the AIPlex values; see the diff", b.name))
+	case has:
+		return fmt.Errorf("backend %q is defined in a form this command cannot edit (an inline table or dotted keys); write it as a [models.backends.%s] table or remove it, nothing was changed", b.name, b.name)
+	default:
+		m.appended = append(m.appended, b.text())
+	}
+	return nil
+}
+
+// mergeTelemetry writes [models.telemetry] when --with-telemetry aiplex is enabled.
+func (m *byMerge) mergeTelemetry() error {
+	t := m.t
 	// [models.telemetry] (when --with-telemetry aiplex is enabled)
-	wroteTelemetry := false
 	if t.telemetryBackend != "" {
-		curTel, hasTel := models["telemetry"]
+		curTel, hasTel := m.models["telemetry"]
 		userTelemetry := asMap(curTel)
 		if hasTel && userTelemetry == nil {
-			return nil, fmt.Errorf("`models.telemetry` is not a table; fix it first, nothing was changed")
+			return fmt.Errorf("`models.telemetry` is not a table; fix it first, nothing was changed")
 		}
 		telRight := false
 		if hasTel && userTelemetry != nil {
@@ -1096,118 +1199,126 @@ func mergeBranchyard(before string, t *byTables) (*merged, error) {
 			}
 		}
 		if !telRight {
-			wroteTelemetry = true
-			thk := -1
-			for k, h := range hs {
-				if !h.array && samePath(h.path, []string{"models", "telemetry"}) {
-					thk = k
-				}
-			}
+			m.wroteTelemetry = true
+			thk := m.headerIndex("models", "telemetry")
 			switch {
 			case hasTel && thk >= 0:
-				start, end := span(lines, hs, thk)
-				edits = append(edits, lineEdit{start, end, ins(t.telemetryText())})
-				res.notes = append(res.notes, "replaced your [models.telemetry] with the AIPlex values; see the diff")
+				start, end := span(m.lines, m.hs, thk)
+				m.edits = append(m.edits, lineEdit{start, end, m.ins(t.telemetryText())})
+				m.res.notes = append(m.res.notes, "replaced your [models.telemetry] with the AIPlex values; see the diff")
 			case hasTel:
-				return nil, fmt.Errorf("`models.telemetry` is defined in a form this command cannot edit (an inline table or dotted keys); write it as a [models.telemetry] table or remove it, nothing was changed")
+				return fmt.Errorf("`models.telemetry` is defined in a form this command cannot edit (an inline table or dotted keys); write it as a [models.telemetry] table or remove it, nothing was changed")
 			default:
-				appended = append(appended, t.telemetryText())
+				m.appended = append(m.appended, t.telemetryText())
 			}
 		}
 	}
+	return nil
+}
 
+// mergeSkills writes the [skills] backend when --with-skills is enabled.
+func (m *byMerge) mergeSkills() error {
+	t := m.t
 	// [skills] (when --with-skills is enabled)
-	wroteSkills := false
 	if t.skillsBackend != "" {
-		userSkills := asMap(orig["skills"])
-		if orig["skills"] != nil && userSkills == nil {
-			return nil, fmt.Errorf("`skills` is not a table; fix it first, nothing was changed")
+		userSkills := asMap(m.orig["skills"])
+		if m.orig["skills"] != nil && userSkills == nil {
+			return fmt.Errorf("`skills` is not a table; fix it first, nothing was changed")
 		}
 		curBackend, hasSkillsBackend := userSkills["backend"]
 		if !hasSkillsBackend || curBackend != t.skillsBackend {
-			wroteSkills = true
-			shk := -1
-			for k, h := range hs {
-				if !h.array && samePath(h.path, []string{"skills"}) {
-					shk = k
-				}
-			}
+			m.wroteSkills = true
+			shk := m.headerIndex("skills")
 			switch {
 			case !hasSkillsBackend && shk >= 0:
-				edits = append(edits, lineEdit{hs[shk].line + 1, hs[shk].line + 1, ins("backend = " + tomlString(t.skillsBackend))})
+				m.edits = append(m.edits, lineEdit{m.hs[shk].line + 1, m.hs[shk].line + 1, m.ins("backend = " + tomlString(t.skillsBackend))})
 			case hasSkillsBackend && shk >= 0:
-				start, end := span(lines, hs, shk)
+				start, end := span(m.lines, m.hs, shk)
 				replacedLine := false
 				for ln := start + 1; ln < end; ln++ {
-					trimmed := strings.TrimSpace(lines[ln])
+					trimmed := strings.TrimSpace(m.lines[ln])
 					if strings.HasPrefix(trimmed, "backend") && strings.Contains(trimmed, "=") {
-						edits = append(edits, lineEdit{ln, ln + 1, ins("backend = " + tomlString(t.skillsBackend))})
+						m.edits = append(m.edits, lineEdit{ln, ln + 1, m.ins("backend = " + tomlString(t.skillsBackend))})
 						replacedLine = true
-						res.notes = append(res.notes, fmt.Sprintf("updated [skills] backend to %q; see the diff", t.skillsBackend))
+						m.res.notes = append(m.res.notes, fmt.Sprintf("updated [skills] backend to %q; see the diff", t.skillsBackend))
 						break
 					}
 				}
 				if !replacedLine {
-					return nil, fmt.Errorf("`skills.backend` is defined in a form this command cannot edit; set it under [skills], nothing was changed")
+					return fmt.Errorf("`skills.backend` is defined in a form this command cannot edit; set it under [skills], nothing was changed")
 				}
-			case orig["skills"] != nil:
-				return nil, fmt.Errorf("`skills` is defined in a form this command cannot extend (an inline table or dotted keys); write it as a [skills] table, nothing was changed")
+			case m.orig["skills"] != nil:
+				return fmt.Errorf("`skills` is defined in a form this command cannot extend (an inline table or dotted keys); write it as a [skills] table, nothing was changed")
 			default:
-				appended = append(appended, t.skillsText())
+				m.appended = append(m.appended, t.skillsText())
 			}
 		}
 	}
+	return nil
+}
 
+// mergeRoutes replaces the matched user routes and appends the new ones.
+func (m *byMerge) mergeRoutes() {
+	t := m.t
 	// routes
-	for i, ours := range replaced {
-		start, end := span(lines, hs, routeHeaders[i])
-		edits = append(edits, lineEdit{start, end, ins(ours.text())})
+	for i, ours := range m.replaced {
+		start, end := span(m.lines, m.hs, m.routeHeaders[i])
+		m.edits = append(m.edits, lineEdit{start, end, m.ins(ours.text())})
 	}
 	for j, r := range t.routes {
-		if !satisfied[j] {
-			appended = append(appended, r.text())
+		if !m.satisfied[j] {
+			m.appended = append(m.appended, r.text())
 		}
 	}
+}
 
+// apply applies the edits and appends the new tables, returning the text.
+func (m *byMerge) apply() string {
 	// Apply from the bottom up. At the same line a replacement goes before an
 	// insertion, so the inserted line ends up above the replaced table.
-	sort.SliceStable(edits, func(a, b int) bool {
-		if edits[a].start != edits[b].start {
-			return edits[a].start > edits[b].start
+	sort.SliceStable(m.edits, func(a, b int) bool {
+		if m.edits[a].start != m.edits[b].start {
+			return m.edits[a].start > m.edits[b].start
 		}
-		return edits[a].end > edits[a].start && edits[b].end == edits[b].start
+		return m.edits[a].end > m.edits[a].start && m.edits[b].end == m.edits[b].start
 	})
-	for _, e := range edits {
-		if e.end == len(lines) && len(e.text) > 0 && eol == "\r\n" {
+	for _, e := range m.edits {
+		if e.end == len(m.lines) && len(e.text) > 0 && m.eol == "\r\n" {
 			// The file has no final newline: do not give the last line a lone CR.
 			e.text = append([]string{}, e.text...)
 			e.text[len(e.text)-1] = strings.TrimSuffix(e.text[len(e.text)-1], "\r")
 		}
-		lines = append(lines[:e.start:e.start], append(append([]string{}, e.text...), lines[e.end:]...)...)
+		m.lines = append(m.lines[:e.start:e.start], append(append([]string{}, e.text...), m.lines[e.end:]...)...)
 	}
-	after := strings.Join(lines, "\n")
-	if len(appended) > 0 {
+	after := strings.Join(m.lines, "\n")
+	if len(m.appended) > 0 {
 		if after != "" && !strings.HasSuffix(after, "\n") {
-			after += eol
+			after += m.eol
 		}
 		if strings.TrimSpace(after) != "" {
-			after += eol
+			after += m.eol
 		}
-		after += strings.ReplaceAll(strings.Join(appended, "\n"), "\n", eol)
+		after += strings.ReplaceAll(strings.Join(m.appended, "\n"), "\n", m.eol)
 	}
+	return after
+}
 
+// verify parses the result and compares it with the original plus the
+// intended entries, so no other change can get through.
+func (m *byMerge) verify(after string) error {
+	t := m.t
 	got, err := parseTOML(after)
 	if err != nil {
-		return nil, fmt.Errorf("the merged file would not be valid TOML (%v). It probably defines [models], its backends or its routes in a form this command cannot extend (an inline table, dotted keys that define an entry written here, or an inline `routes = [...]` array); write them as tables or add the tables by hand (`aiplex connect <access-point> --client branchyard` prints them). Nothing was changed", err)
+		return fmt.Errorf("the merged file would not be valid TOML (%v). It probably defines [models], its backends or its routes in a form this command cannot extend (an inline table, dotted keys that define an entry written here, or an inline `routes = [...]` array); write them as tables or add the tables by hand (`aiplex connect <access-point> --client branchyard` prints them). Nothing was changed", err)
 	}
-	want, _ := parseTOML(before)
+	want, _ := parseTOML(m.before)
 	if t.needsSecret() {
 		ws := asMap(want["secrets"])
 		if ws == nil {
 			ws = map[string]any{}
 			want["secrets"] = ws
 		}
-		ws[bySecretName] = res.secretRef
+		ws[bySecretName] = m.res.secretRef
 	}
 	wm := asMap(want["models"])
 	if wm == nil {
@@ -1220,14 +1331,14 @@ func mergeBranchyard(before string, t *byTables) (*merged, error) {
 		wm["backends"] = wb
 	}
 	for _, b := range t.backends {
-		if wbSpec, wrote := writtenBackends[b.name]; wrote {
+		if wbSpec, wrote := m.writtenBackends[b.name]; wrote {
 			wb[b.name] = wbSpec.fields()
 		}
 	}
-	if wroteTelemetry {
+	if m.wroteTelemetry {
 		wm["telemetry"] = t.telemetryFields()
 	}
-	if wroteSkills {
+	if m.wroteSkills {
 		wsk := asMap(want["skills"])
 		if wsk == nil {
 			wsk = map[string]any{}
@@ -1236,11 +1347,11 @@ func mergeBranchyard(before string, t *byTables) (*merged, error) {
 		wsk["backend"] = t.skillsBackend
 	}
 	wr, _ := wm["routes"].([]any)
-	for i, ours := range replaced {
+	for i, ours := range m.replaced {
 		wr[i] = ours.fields()
 	}
 	for j, r := range t.routes {
-		if !satisfied[j] {
+		if !m.satisfied[j] {
 			wr = append(wr, r.fields())
 		}
 	}
@@ -1248,11 +1359,7 @@ func mergeBranchyard(before string, t *byTables) (*merged, error) {
 		wm["routes"] = wr
 	}
 	if !reflect.DeepEqual(want, got) {
-		return nil, fmt.Errorf("refusing to write: the merge would change settings other than the AIPlex tables (the file probably has a layout this command cannot edit safely); add the tables by hand. Nothing was changed")
+		return fmt.Errorf("refusing to write: the merge would change settings other than the AIPlex tables (the file probably has a layout this command cannot edit safely); add the tables by hand. Nothing was changed")
 	}
-	sort.Strings(res.notes)
-	// After the sort: these are in the file's order, not alphabetical.
-	res.notes = append(res.notes, plainBackendNotes(userBackends, hs, userRoutes, isAIPlex)...)
-	res.text = after
-	return res, nil
+	return nil
 }

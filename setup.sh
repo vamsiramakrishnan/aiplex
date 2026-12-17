@@ -9,7 +9,7 @@
 #   ./setup.sh                                    # interactive cloud setup
 #   ./setup.sh --project example-project      # non-interactive cloud setup
 #
-# --local needs only Go 1.25+ (from your PATH or mise) and installs no cloud
+# --local needs only Go 1.26.12+ (from your PATH or mise) and installs no cloud
 # tools; it builds aiplex and aiplex-api and tells you to run `aiplex dev`.
 #
 # What it does:

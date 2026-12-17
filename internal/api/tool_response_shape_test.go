@@ -2,28 +2,25 @@ package api
 
 import (
 	"context"
-	"io"
-	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/vamsiramakrishnan/aiplex/internal/testutil/upstream"
 )
 
 func TestToolRequestShapeCannotAcknowledgeResponse(t *testing.T) {
 	for _, stream := range []bool{false, true} {
 		t.Run(map[bool]string{false: "JSON", true: "SSE"}[stream], func(t *testing.T) {
 			const ambiguous = `{"jsonrpc":"2.0","id":"rpc","method":"tools/call","params":{"name":"other"},"result":{"content":[]}}`
-			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				if stream {
-					w.Header().Set("Content-Type", "text/event-stream")
-					io.WriteString(w, "data: "+ambiguous+"\n\n")
-				} else {
-					io.WriteString(w, ambiguous)
-				}
-			}))
-			defer upstream.Close()
+			reply := upstream.Reply{Body: []byte(ambiguous)}
+			if stream {
+				reply = upstream.SSE(ambiguous)
+			}
+			fake := &upstream.Fake{}
+			fake.Handle("/", upstream.Static(reply))
+			server := upstream.Start(t, fake)
 			t.Setenv("COHESION_HOST_CREDENTIAL", "operator-token")
-			h, quota, request := protectedToolFixture(t, upstream.URL+"/mcp")
+			h, quota, request := protectedToolFixture(t, server.URL+"/mcp")
 			if stream {
 				managedToolStreamMode(t, h)
 			}

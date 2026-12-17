@@ -18,10 +18,46 @@ import (
 // ownership and retention rules.
 const SessionPrefix = IDPrefix + "oauth-session-"
 
-var (
-	sessionID         = regexp.MustCompile("^" + SessionPrefix + "[0-9a-f]{64}$")
-	errSessionHistory = errors.New("could not verify delegated session history")
-)
+var sessionID = regexp.MustCompile("^" + SessionPrefix + "[0-9a-f]{64}$")
+
+// DefaultSessionGrace is the default destroy grace. Reconciliation retires a
+// displaced version only after its successor is at least this old, and treats
+// a scheduled destruction overdue by more than this as an ambiguous history.
+const DefaultSessionGrace = time.Hour
+
+// SessionClock sets the time source and destroy grace used by session
+// reconciliation and tool session expiry.
+type SessionClock struct {
+	// Now returns the current time. Nil means time.Now.
+	Now func() time.Time
+	// Grace is the destroy grace. Zero means DefaultSessionGrace.
+	Grace time.Duration
+}
+
+// WithSessionClock returns a view that uses c. The original manager owns the
+// shared client and remains unchanged.
+func (m *Manager) WithSessionClock(c SessionClock) (*Manager, error) {
+	if m == nil || c.Grace < 0 {
+		return nil, fmt.Errorf("session clock requires a manager and a non-negative grace")
+	}
+	view := *m
+	view.clock = c
+	return &view, nil
+}
+
+func (m *Manager) now() time.Time {
+	if m.clock.Now != nil {
+		return m.clock.Now()
+	}
+	return time.Now()
+}
+
+func (m *Manager) grace() time.Duration {
+	if m.clock.Grace > 0 {
+		return m.clock.Grace
+	}
+	return DefaultSessionGrace
+}
 
 func pending(v *pb.SecretVersion) bool {
 	return v.GetState() == pb.SecretVersion_DISABLED && v.GetScheduledDestroyTime().IsValid()
@@ -43,15 +79,21 @@ func (m *Manager) matchesVersion(expected string, v *pb.SecretVersion) bool {
 // additional request on ordinary, unexpired access is required.
 func (m *Manager) EnsurePredecessorRetired(ctx context.Context, id, committed string) error {
 	if m == nil || m.client == nil || !sessionID.MatchString(id) || !m.exactSecretVersion(committed) {
-		return errSessionHistory
+		return sessionError(SessionInvalidRequest)
 	}
 	prev, err := PreviousVersion(id, committed)
-	if err != nil || prev == "" {
-		return err
+	if err != nil {
+		return sessionError(SessionInvalidRequest)
+	}
+	if prev == "" {
+		return nil
 	}
 	old, err := m.client.GetSecretVersion(ctx, &pb.GetSecretVersionRequest{Name: prev})
-	if err != nil || !m.matchesVersion(prev, old) {
-		return errSessionHistory
+	if err != nil {
+		return sessionRPCError(SessionReadFailed, err)
+	}
+	if !m.matchesVersion(prev, old) {
+		return sessionError(SessionUnexpectedName)
 	}
 	if retired(old) {
 		return nil
@@ -59,8 +101,14 @@ func (m *Manager) EnsurePredecessorRetired(ctx context.Context, id, committed st
 	// Only the repair path needs this extra read. Check that the successor
 	// still exists after observing the predecessor, then fence the mutation.
 	head, err := m.client.GetSecretVersion(ctx, &pb.GetSecretVersionRequest{Name: committed})
-	if err != nil || !m.matchesVersion(committed, head) || !superseded(old, head) {
-		return errSessionHistory
+	if err != nil {
+		return sessionRPCError(SessionReadFailed, err)
+	}
+	if !m.matchesVersion(committed, head) {
+		return sessionError(SessionUnexpectedName)
+	}
+	if !superseded(old, head) {
+		return sessionError(SessionAmbiguousHistory)
 	}
 	_, err = m.retireObserved(ctx, prev, old.Etag)
 	return err
@@ -76,13 +124,16 @@ func superseded(old, head *pb.SecretVersion) bool {
 
 func (m *Manager) retireObserved(ctx context.Context, name, etag string) (*pb.SecretVersion, error) {
 	if etag == "" || !m.exactSecretVersion(name) {
-		return nil, errSessionHistory
+		return nil, sessionError(SessionInvalidRequest)
 	}
+	// A lost reply or concurrent cleanup is resolved from metadata on the
+	// next pass. Never retry an unconditional destroy here.
 	v, err := m.client.DestroySecretVersion(ctx, &pb.DestroySecretVersionRequest{Name: name, Etag: etag})
-	if err != nil || !m.matchesVersion(name, v) || !retired(v) {
-		// A lost reply or concurrent cleanup is resolved from metadata on
-		// the next pass. Never retry an unconditional destroy here.
-		return nil, errSessionHistory
+	if err != nil {
+		return nil, sessionRPCError(SessionDestroyFailed, err)
+	}
+	if !m.matchesVersion(name, v) || !retired(v) {
+		return nil, sessionError(SessionDestroyFailed)
 	}
 	return v, nil
 }
@@ -100,71 +151,108 @@ type SessionReport struct {
 	Skipped   int  `json:"skipped" yaml:"skipped"`
 	Failed    int  `json:"failed" yaml:"failed"`
 	Complete  bool `json:"complete" yaml:"complete"`
+	// Failures breaks Failed down by SessionErrorKind.
+	Failures SessionFailures `json:"failures" yaml:"failures"`
 }
+
+// sessionRequestRate paces every page fetch, check and write in one pass.
+// The rate was chosen without a recorded measurement against Secret Manager
+// quotas or latency.
+const sessionRequestRate = 4
 
 // ReconcileSessions inventories the reserved namespace using the operator's
 // metadata permissions. Zero is a read-only audit. Bound attempts, including
 // ambiguous writes, and share a conservative request budget across all pages.
+// Errors are *SessionError values, or the error of the context or of the
+// request budget waiting on it.
 func (m *Manager) ReconcileSessions(ctx context.Context, maxDestroy int) (SessionReport, error) {
-	return m.reconcile(ctx, maxDestroy, rate.NewLimiter(4, 1))
+	return m.reconcile(ctx, maxDestroy, rate.NewLimiter(sessionRequestRate, 1))
+}
+
+// pager is the part of a generated Secret Manager iterator that paged uses.
+type pager[T any] interface {
+	PageInfo() *iterator.PageInfo
+	Next() (T, error)
+}
+
+// paged visits every item of it. Before any request for a page, including the
+// first, it waits on limit, so all pages share one request budget. fetched
+// reports whether a response has arrived: generated iterators expose that only
+// as their Response field. A page with no token after a response ends the
+// listing without another request. A failed request becomes a
+// SessionListFailed error; errors from limit and visit are returned as is.
+func paged[T any](ctx context.Context, it pager[T], fetched func() bool, limit *rate.Limiter, visit func(T) error) error {
+	for {
+		if it.PageInfo().Remaining() == 0 {
+			if fetched() && it.PageInfo().Token == "" {
+				return nil
+			}
+			if err := limit.Wait(ctx); err != nil {
+				return err
+			}
+		}
+		item, err := it.Next()
+		if errors.Is(err, iterator.Done) {
+			return nil
+		}
+		if err != nil {
+			return sessionRPCError(SessionListFailed, err)
+		}
+		if err := visit(item); err != nil {
+			return err
+		}
+	}
 }
 
 func (m *Manager) reconcile(ctx context.Context, maxDestroy int, limit *rate.Limiter) (SessionReport, error) {
 	var report SessionReport
 	if m == nil || m.client == nil || m.projectID == "" || maxDestroy < 0 || maxDestroy > 10000 {
-		return report, errSessionHistory
+		return report, sessionError(SessionInvalidRequest)
 	}
-	scan := sessionScan{SessionReport: &report, limit: limit, apply: maxDestroy > 0, remaining: maxDestroy, cutoff: time.Now().Add(-time.Hour)}
+	scan := sessionScan{SessionReport: &report, limit: limit, apply: maxDestroy > 0, remaining: maxDestroy, cutoff: m.now().Add(-m.grace())}
 	it := m.client.ListSecrets(ctx, &pb.ListSecretsRequest{
 		Parent: "projects/" + m.projectID, Filter: "name:" + SessionPrefix, PageSize: 100,
 	})
 	seen := make(map[string]struct{})
-	for {
-		if it.PageInfo().Remaining() == 0 {
-			if it.Response != nil && it.PageInfo().Token == "" {
-				break
-			}
-			if err := limit.Wait(ctx); err != nil {
-				return report, err
-			}
-		}
-		secret, err := it.Next()
-		if err == iterator.Done {
-			break
-		}
-		if err != nil {
-			return report, errSessionHistory
-		}
+	err := paged(ctx, it, func() bool { return it.Response != nil }, limit, func(secret *pb.Secret) error {
 		// Google's name filter is substring-based. Revalidate the full ID
 		// and use the configured project, never the listing as a target.
 		parts := strings.Split(secret.GetName(), "/")
 		if len(parts) != 4 || parts[0] != "projects" || parts[2] != "secrets" {
-			return report, errSessionHistory
+			return sessionError(SessionUnexpectedName)
 		}
 		id := parts[3]
 		if !sessionID.MatchString(id) {
-			continue
+			return nil
 		}
-		if !m.matchesProject(parts[1]) || !secret.GetCreateTime().IsValid() {
-			return report, errSessionHistory
+		if !m.matchesProject(parts[1]) {
+			return sessionError(SessionUnexpectedName)
+		}
+		if !secret.GetCreateTime().IsValid() {
+			return sessionError(SessionAmbiguousHistory)
 		}
 		// Concurrent changes can repeat an entry at a page boundary. Never
 		// issue two mutations for an uncertain response in a single pass.
 		if _, duplicate := seen[id]; duplicate {
-			return report, errSessionHistory
+			return sessionError(SessionAmbiguousHistory)
 		}
 		seen[id] = struct{}{}
 		report.Sessions++
 		if err := scan.session(ctx, m, id, secret.CreateTime.AsTime()); err != nil {
 			report.Failed++
+			report.Failures.add(err)
 			if ctx.Err() != nil {
-				return report, ctx.Err()
+				return ctx.Err()
 			}
 		}
+		return nil
+	})
+	if err != nil {
+		return report, err
 	}
 	report.Complete = report.Failed == 0
 	if !report.Complete {
-		return report, errSessionHistory
+		return report, sessionError(SessionIncomplete)
 	}
 	return report, nil
 }
@@ -187,32 +275,18 @@ func (s *sessionScan) session(ctx context.Context, m *Manager, id string, create
 		Parent: parent, Filter: "state:(ENABLED OR DISABLED)", PageSize: 100,
 	})
 	var h sessionHistory
-	for {
-		if it.PageInfo().Remaining() == 0 {
-			if it.Response != nil && it.PageInfo().Token == "" {
-				break
-			}
-			if err := s.limit.Wait(ctx); err != nil {
-				return err
-			}
-		}
-		version, err := it.Next()
-		if err == iterator.Done {
-			break
-		}
-		if err != nil {
-			return errSessionHistory
-		}
+	err := paged(ctx, it, func() bool { return it.Response != nil }, s.limit, func(version *pb.SecretVersion) error {
 		name, err := m.returnedVersion(id, version.GetName())
 		if err != nil {
-			return errSessionHistory
+			return sessionError(SessionUnexpectedName)
 		}
-		if err := h.observe(ctx, m, s, name, version, created); err != nil {
-			return err
-		}
+		return h.observe(ctx, m, s, name, version, created)
+	})
+	if err != nil {
+		return err
 	}
 	if h.head == nil {
-		return errSessionHistory
+		return sessionError(SessionAmbiguousHistory)
 	}
 	if h.eligible == 0 {
 		return nil
@@ -223,10 +297,15 @@ func (s *sessionScan) session(ctx context.Context, m *Manager, id string, create
 		return err
 	}
 	live, err := m.client.GetSecretVersion(ctx, &pb.GetSecretVersionRequest{Name: parent + "/versions/latest"})
-	if err != nil || !m.matchesVersion(h.headName, live) || live.GetState() != pb.SecretVersion_ENABLED ||
+	if err != nil {
+		return sessionRPCError(SessionReadFailed, err)
+	}
+	// latest resolving to another version is a changed head, not a
+	// malformed reply: the version number is all that differs.
+	if !m.matchesVersion(h.headName, live) || live.GetState() != pb.SecretVersion_ENABLED ||
 		live.GetEtag() != h.head.Etag || live.ScheduledDestroyTime != nil || !live.GetCreateTime().IsValid() ||
 		!live.CreateTime.AsTime().Equal(h.head.CreateTime.AsTime()) {
-		return errSessionHistory
+		return sessionError(SessionAmbiguousHistory)
 	}
 	s.Eligible += h.eligible
 	if s.apply {
@@ -260,9 +339,14 @@ type sessionHistory struct {
 }
 
 func (h *sessionHistory) observe(ctx context.Context, m *Manager, s *sessionScan, name string, v *pb.SecretVersion, created time.Time) error {
-	_, _, number, _ := splitVersion(name) // validated by returnedVersion
+	// returnedVersion produced name, so this holds unless that invariant
+	// breaks. Never act on a zero version number.
+	project, secret, number, ok := splitVersion(name)
+	if !ok {
+		return sessionError(SessionUnexpectedName)
+	}
 	if (h.previous != 0 && number >= h.previous) || !v.GetCreateTime().IsValid() || v.CreateTime.AsTime().Before(created) {
-		return errSessionHistory
+		return sessionError(SessionAmbiguousHistory)
 	}
 	gap := h.previous > number+1
 	h.previous = number
@@ -270,13 +354,13 @@ func (h *sessionHistory) observe(ctx context.Context, m *Manager, s *sessionScan
 		return nil
 	}
 	if v.State != pb.SecretVersion_ENABLED && v.State != pb.SecretVersion_DISABLED {
-		return errSessionHistory
+		return sessionError(SessionAmbiguousHistory)
 	}
 	s.Active++
 	if pending(v) {
 		s.Pending++
 		if v.ScheduledDestroyTime.AsTime().Before(s.cutoff) {
-			return errSessionHistory
+			return sessionError(SessionAmbiguousHistory)
 		}
 	}
 	// Use the next visible successor's age for grace. The old version
@@ -285,19 +369,19 @@ func (h *sessionHistory) observe(ctx context.Context, m *Manager, s *sessionScan
 	h.newer = v.CreateTime.AsTime()
 	if h.head == nil {
 		if v.State != pb.SecretVersion_ENABLED || v.ScheduledDestroyTime != nil || v.Etag == "" {
-			return errSessionHistory
+			return sessionError(SessionAmbiguousHistory)
 		}
 		h.head, h.headName = v, name
 		return nil
 	}
 	if !h.newer.Before(displaced) {
-		return errSessionHistory
+		return sessionError(SessionAmbiguousHistory)
 	}
 	if pending(v) {
 		return nil
 	}
 	if !superseded(v, h.head) {
-		return errSessionHistory
+		return sessionError(SessionAmbiguousHistory)
 	}
 	if gap && displaced.After(s.cutoff) && h.newer.Before(s.cutoff) {
 		// A frequently refreshed slot may never have an hour-old head.
@@ -306,12 +390,17 @@ func (h *sessionHistory) observe(ctx context.Context, m *Manager, s *sessionScan
 		if err := s.limit.Wait(ctx); err != nil {
 			return err
 		}
-		project, id, _, _ := splitVersion(name)
-		next := fmt.Sprintf("projects/%s/secrets/%s/versions/%d", project, id, number+1)
+		next := fmt.Sprintf("projects/%s/secrets/%s/versions/%d", project, secret, number+1)
 		proof, err := m.client.GetSecretVersion(ctx, &pb.GetSecretVersionRequest{Name: next})
-		if err != nil || !m.matchesVersion(next, proof) || !proof.GetCreateTime().IsValid() ||
+		if err != nil {
+			return sessionRPCError(SessionReadFailed, err)
+		}
+		if !m.matchesVersion(next, proof) {
+			return sessionError(SessionUnexpectedName)
+		}
+		if !proof.GetCreateTime().IsValid() ||
 			!proof.CreateTime.AsTime().After(h.newer) || !proof.CreateTime.AsTime().Before(displaced) {
-			return errSessionHistory
+			return sessionError(SessionAmbiguousHistory)
 		}
 		displaced = proof.CreateTime.AsTime()
 	}

@@ -309,8 +309,20 @@ Run audit first. Compare two settled reports. Check `complete` and `failed`
 before using totals. `active` includes `pending`. Each healthy session has
 one current version, including a sign-out marker. Investigate excess beyond
 pending destruction. A pass with no current version, inconsistent history,
-overdue scheduled destruction by more than an hour or any failed operation
-exits nonzero. An incomplete pass can have made progress on other sessions.
+scheduled destruction overdue by more than the one-hour grace or any failed
+operation exits nonzero. An incomplete pass can have made progress on other
+sessions.
+
+`failures` splits `failed` by kind. `list` and `read` mean a Secret Manager
+request failed; check permissions and quotas. `ambiguous` means the metadata
+was readable but did not prove one safe history; follow the steps for
+ambiguous histories below. `unexpected_name` counts replies that named
+another secret, project or an unparseable version. `destroy` counts destroy
+requests that failed or were not confirmed. `other` covers the rest, such as
+the request budget running past the deadline. A failure that stops the whole
+pass, such as a failed project listing, appears only in the error. The error
+names the kind and, for a failed request, its gRPC code. It never includes
+provider messages, secret names or values.
 
 After review, request at most 25 irreversible retirement attempts across
 the project. Re-audit after [propagation](https://docs.cloud.google.com/secret-manager/docs/reference/consistency).
@@ -329,7 +341,8 @@ pre-write count. `skipped` includes recent replacements and, in apply mode,
 work beyond the cap. `destroyed` and `scheduled` count confirmed changes.
 
 The CLI paces page fetches, checks and writes at four per second before SDK
-retries. Schedule [an optional audit](kubernetes.md#schedule-a-delegated-session-audit-on-gke)
+retries. That rate was chosen without a recorded measurement against Secret
+Manager quotas or latency. Schedule [an optional audit](kubernetes.md#schedule-a-delegated-session-audit-on-gke)
 outside traffic peaks. Stop the job and revoke its destroy permission to
 return to read-only operation. Restoring older binaries cannot restore
 destroyed data or remove expiration times set on new tool secrets.

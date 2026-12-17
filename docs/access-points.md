@@ -823,6 +823,7 @@ connection: `TestWebSocketUpgradeCarriesTheRequestIDs`).
 | --- | --- | --- | --- |
 | Server | A panic | 500 | `INTERNAL` |
 | Server | Draining after `SIGTERM` (new metered admissions refused with `Retry-After` and retryable error) | 503 | `SERVER_DRAINING` |
+| Server | Over the process-wide concurrency limit: the wait queue is full or the wait timed out (`Retry-After`, retryable error; see [high availability](high-availability.md#load-shedding)) | 503 | `SERVER_OVERLOADED` |
 | Provider-key headers | A credential in the URL query, or conflicting credentials (wire-shaped body) | 401 | `UNAUTHENTICATED` |
 | Identity | Identity policy unavailable | 503 | `IDENTITY_UNAVAILABLE` |
 | Development mode | A proxied request, non-loopback `Host`, or disallowed `Origin` with no identity | 403 | `PROXIED_DEVELOPMENT_REQUEST`, `DEV_HOST_REFUSED`, `DEV_ORIGIN_REFUSED` |
@@ -893,5 +894,6 @@ answer that is finally delivered, with that answer's header or none.
   `javascript:`/`vbscript:`/userinfo), A2A `AgentCard` parsing caps at `256 KiB` / `64`
   skills, A2A JSON-RPC requests cap at `8 MiB` / JSON depth `64`, A2A task ownership caps
   at `16384` records (`24h` default TTL), and `tasks/sendSubscribe` SSE streams cap at
-  `8 MiB`, `4096` events, and `5m`. All MCP/A2A/bridged-routing tests ran against hermetic
+  `8 MiB`, `4096` events, and `5m` (parsed with the shared WHATWG decoder in `pkg/sse`,
+  so a lone CR ends a line as it does for clients). All MCP/A2A/bridged-routing tests ran against hermetic
   mocks in CI; live third-party MCP/A2A servers and vendor endpoints were not executed.

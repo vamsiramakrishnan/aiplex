@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 
+	lru "github.com/hashicorp/golang-lru/v2"
+
 	"github.com/vamsiramakrishnan/aiplex/pkg/agentfederation"
 	"github.com/vamsiramakrishnan/aiplex/pkg/agentidentity"
 	"github.com/vamsiramakrishnan/aiplex/pkg/endpointpolicy"
@@ -67,16 +69,24 @@ func FederationPoolID(tenant string) string { return "agent-federation/" + tenan
 // addresses) and redirects are never followed.
 type JWKSKeyResolver struct {
 	network endpointpolicy.Config
-	mu      sync.Mutex
-	cache   map[string]*JWKSVerifier
+	mu      sync.Mutex // held while a verifier is built, so each trust gets one
+	cache   *lru.Cache[string, *JWKSVerifier]
 }
+
+// maxResolvedVerifiers bounds the verifiers a resolver keeps; the least
+// recently used one is dropped first, with its cached key set.
+const maxResolvedVerifiers = 256
 
 // NewJWKSKeyResolver takes the operator's outbound network settings
 // (private CIDRs, loopback opt-in, TLS roots); AllowedOrigins is replaced by
 // each binding's JWKS origin.
 func NewJWKSKeyResolver(network endpointpolicy.Config) *JWKSKeyResolver {
 	network.AllowedOrigins = nil
-	return &JWKSKeyResolver{network: network, cache: map[string]*JWKSVerifier{}}
+	cache, err := lru.New[string, *JWKSVerifier](maxResolvedVerifiers)
+	if err != nil {
+		panic(err) // only for a size below one
+	}
+	return &JWKSKeyResolver{network: network, cache: cache}
 }
 
 // ForBinding resolves the verifier for an agent binding. It accepts only the
@@ -102,7 +112,7 @@ func (k *JWKSKeyResolver) forTrust(issuer, audience, jwksURL string, algorithms 
 	cacheKey := issuer + "\x00" + audience + "\x00" + jwksURL + "\x00" + strings.Join(algorithms, ",")
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	if v := k.cache[cacheKey]; v != nil {
+	if v, ok := k.cache.Get(cacheKey); ok {
 		return v, nil
 	}
 	u, err := url.Parse(jwksURL)
@@ -119,10 +129,7 @@ func (k *JWKSKeyResolver) forTrust(issuer, audience, jwksURL string, algorithms 
 	if err != nil {
 		return nil, err
 	}
-	if len(k.cache) >= 256 {
-		k.cache = map[string]*JWKSVerifier{}
-	}
-	k.cache[cacheKey] = verifier
+	k.cache.Add(cacheKey, verifier)
 	return verifier, nil
 }
 

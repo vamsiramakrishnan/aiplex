@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/vamsiramakrishnan/aiplex/internal/harness/fragment"
 	"github.com/vamsiramakrishnan/aiplex/pkg/a2aprotocol"
+	"github.com/vamsiramakrishnan/aiplex/pkg/harnessfragment"
 	"github.com/vamsiramakrishnan/aiplex/pkg/hooks"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/toolexec"
@@ -44,7 +44,7 @@ func FuzzStrictJSONDifferential(f *testing.F) {
 		hErr := hooks.ValidateStrictJSON(body)
 		tErr := toolexec.ValidateStrictJSON(body)
 		aErr := a2aprotocol.ValidateStrictJSON(body)
-		_, fErr := fragment.ParseObject(body)
+		_, fErr := harnessfragment.ParseObject(body)
 		_ = mErr
 		_ = hErr
 		_ = tErr

@@ -5,7 +5,7 @@ on:
     paths:
       - 'console/**'
       - 'cmd/aiplex-cli/**'
-      - 'internal/cliconfig/**'
+      - 'pkg/cliconfig/**'
       - 'internal/harness/**'
       - 'internal/api/**'
       - 'internal/apiserver/**'
@@ -31,7 +31,12 @@ jobs:
   e2e:
     name: Console E2E & depth-3 crawler
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 50
+    env:
+      QUOTA_TARIFF: "1"
+      E2E_WORK: /tmp/aiplex-e2e
+      # Every browser check records the event-flow edges it exercises here (console/e2e/graph.mjs).
+      AIPLEX_E2E_EDGES_DIR: ${{ github.workspace }}/console/e2e/out/edges
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -51,31 +56,65 @@ jobs:
           make build
           cd console && npm ci && npm run build
 
-      - name: Install Playwright Chromium in isolated runner directory
-        run: |
-          mkdir -p /tmp/pw-runner
-          npm install --prefix /tmp/pw-runner --no-save playwright@1.62.1
-          /tmp/pw-runner/node_modules/.bin/playwright install chromium --with-deps
+      # The Playwright version is pinned in console/package.json and its lockfile.
+      - name: Install Chromium for the pinned Playwright
+        working-directory: console
+        run: npx playwright install --with-deps chromium
 
-      - name: Verify setup, navigation, editing and role boundaries
-        env:
-          QUOTA_TARIFF: "1"
-          NODE_PATH: /tmp/pw-runner/node_modules
+      - name: Start the seeded local stack
         run: |
           set -euo pipefail
-          trap 'console/e2e/run.sh stop /tmp/aiplex-e2e || true' EXIT
-          HARNESS=$(console/e2e/run.sh start /tmp/aiplex-e2e)
-          node console/e2e/setup.mjs --harness "$HARNESS"
-          node console/e2e/simulate.mjs --harness "$HARNESS"
+          harness=$(console/e2e/run.sh start "$E2E_WORK" | tail -n1)
+          echo "AIPLEX_E2E_HARNESS=$harness" >> "$GITHUB_ENV"
+
+      # First, on the freshly seeded data. Linux only: the baselines are
+      # rendered in the pinned Playwright container (console/e2e/visual.sh).
+      - name: Visual baselines (light and dark)
+        run: console/e2e/visual.sh "$AIPLEX_E2E_HARNESS"
+
+      - name: Verify setup and simulated traffic
+        run: |
+          node console/e2e/setup.mjs --harness "$AIPLEX_E2E_HARNESS"
+          node console/e2e/simulate.mjs --harness "$AIPLEX_E2E_HARNESS"
+
+      - name: Smoke journeys with axe
+        working-directory: console
+        env:
+          CI: "1"
+        run: npx playwright test --project smoke
+
+      - name: Verify navigation, editing and role boundaries
+        run: |
+          set -euo pipefail
           if [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
-            node console/e2e/flows.mjs --harness "$HARNESS" --only navigation,access-points,connect,deployer,sessions,keyboard-and-login,enterprise
+            node console/e2e/flows.mjs --harness "$AIPLEX_E2E_HARNESS" --only navigation,access-points,connect,deployer,sessions,keyboard-and-login,enterprise
           else
-            console/e2e/screens-all.sh "$HARNESS"
-            node console/e2e/crawl.mjs --harness "$HARNESS" --depth 3
-            node console/e2e/flows.mjs --harness "$HARNESS"
+            console/e2e/screens-all.sh "$AIPLEX_E2E_HARNESS"
+            # Depth-3 crawl: writes the event-flow graph and runs axe on every screen state it reaches.
+            node console/e2e/crawl.mjs --harness "$AIPLEX_E2E_HARNESS" --depth 3 --out console/e2e/out
+            node console/e2e/flows.mjs --harness "$AIPLEX_E2E_HARNESS"
           fi
           # This journey creates a test rollout. Keep other checks independent of it.
-          node console/e2e/fleet-drift.mjs --harness "$HARNESS"
+          node console/e2e/fleet-drift.mjs --harness "$AIPLEX_E2E_HARNESS"
+
+      # Discovered edges that no browser check exercises must not grow
+      # (console/e2e/baselines/edge-coverage.json). Needs the full crawl and all flows.
+      - name: Event-flow edge coverage
+        if: github.event_name != 'pull_request'
+        run: node console/e2e/coverage.mjs --graph console/e2e/out/graph.json --exercised console/e2e/out/edges
+
+      - name: Stop the local stack
+        if: always()
+        run: console/e2e/run.sh stop "$E2E_WORK" || true
+
+      - name: Upload graph, coverage, axe and Playwright reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: console-e2e-reports
+          path: console/e2e/out/
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Upload E2E logs on failure
         if: failure()

@@ -220,3 +220,25 @@ remain uncertain after an interrupted session.
   audio. A gateway or provider can end it sooner. Finish waits up to nine
   seconds for the final turn and a quiet interval for late captions. Review
   the ending before using it.
+- **Connection lost** — the CLI pings the page and the gateway every 15
+  seconds. If either sends nothing and answers no ping for 45 seconds (a
+  sleeping laptop, a dropped network), the CLI ends the session and closes
+  the gateway connection, so the session stops counting against your
+  limits. The gateway applies the same check to the CLI.
+
+### Limits
+
+The CLI defines every timeout and size the page uses and renders them into
+the page. The page has no copies of its own; without them it does not
+start a session. The page's timers wait three seconds longer than the
+CLI's, so the CLI's specific message arrives first.
+
+| Limit | CLI | Page |
+| --- | --- | --- |
+| Start: gateway handshake, then Live setup | 10 s, then 12 s | 25 s |
+| Finish: final turn and late captions | 9 s | 12 s |
+| Return prompt (`--print`) | 64 KiB, 10 s request read | 13 s |
+| Microphone silence | 2 minutes | — |
+| Session | 20 minutes | — |
+| Unsent audio before the page stops | — | 1 s (32,000 bytes) |
+| Reply audio queued for the speaker | — | 20 s or 512 buffers |

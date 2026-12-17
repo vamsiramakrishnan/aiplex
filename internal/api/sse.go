@@ -3,11 +3,11 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"time"
 
 	"github.com/vamsiramakrishnan/aiplex/internal/registry"
+	"github.com/vamsiramakrishnan/aiplex/pkg/sse"
 )
 
 // jsonMarshal kept as a tiny wrapper so the SSE helper above doesn't
@@ -84,13 +84,13 @@ func (h *SSEHandler) streamRun(w http.ResponseWriter, flusher http.Flusher, r *h
 	// have to poll once on connect.
 	if events, err := h.store.ListExecutionEvents(ctx, runID, 0, 1000); err == nil {
 		for _, ev := range events {
-			fmt.Fprintf(w, "event: run_event\ndata: %s\n\n", mustJSON(ev))
+			writeSSEJSON(w, "run_event", ev)
 			if ev.Seq >= fromSeq {
 				fromSeq = ev.Seq + 1
 			}
 		}
 		if run, err := h.store.GetExecutionRun(ctx, runID); err == nil {
-			fmt.Fprintf(w, "event: run_summary\ndata: %s\n\n", mustJSON(run))
+			writeSSEJSON(w, "run_summary", run)
 		}
 		flusher.Flush()
 	}
@@ -110,7 +110,7 @@ func (h *SSEHandler) streamRun(w http.ResponseWriter, flusher http.Flusher, r *h
 				continue
 			}
 			for _, ev := range events {
-				fmt.Fprintf(w, "event: run_event\ndata: %s\n\n", mustJSON(ev))
+				writeSSEJSON(w, "run_event", ev)
 				if ev.Seq >= fromSeq {
 					fromSeq = ev.Seq + 1
 				}
@@ -120,11 +120,17 @@ func (h *SSEHandler) streamRun(w http.ResponseWriter, flusher http.Flusher, r *h
 			}
 		case <-summaryTick.C:
 			if run, err := h.store.GetExecutionRun(ctx, runID); err == nil {
-				fmt.Fprintf(w, "event: run_summary\ndata: %s\n\n", mustJSON(run))
+				writeSSEJSON(w, "run_summary", run)
 				flusher.Flush()
 			}
 		}
 	}
+}
+
+// writeSSEJSON writes v as one named event. A write error is left to the
+// request context: the client has gone and the next poll ends the stream.
+func writeSSEJSON(w http.ResponseWriter, event string, v any) {
+	_ = sse.WriteEvent(w, sse.Event{Type: event, Data: []byte(mustJSON(v))})
 }
 
 func mustJSON(v any) string {
@@ -178,6 +184,6 @@ func (h *SSEHandler) statsPayload(ctx context.Context, now time.Time) map[string
 }
 
 func (h *SSEHandler) sendStats(w http.ResponseWriter, flusher http.Flusher, r *http.Request) {
-	fmt.Fprintf(w, "event: stats\ndata: %s\n\n", mustJSON(h.statsPayload(r.Context(), time.Now())))
+	writeSSEJSON(w, "stats", h.statsPayload(r.Context(), time.Now()))
 	flusher.Flush()
 }

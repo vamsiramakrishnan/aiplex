@@ -13,8 +13,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/vamsiramakrishnan/aiplex/internal/cliconfig"
 	"github.com/vamsiramakrishnan/aiplex/internal/devstack"
+	"github.com/vamsiramakrishnan/aiplex/pkg/cliconfig"
 )
 
 // devDetachedEnv marks the background `aiplex dev` started by --detach.
@@ -113,6 +113,7 @@ func runDevDetached(cmd *cobra.Command, o devOptions) error {
 		}
 		args = append(args, a)
 	}
+	// #nosec G702 -- re-executes this binary (os.Executable) with its own arguments
 	child := exec.Command(exe, args...)
 	child.Env = append(os.Environ(), devDetachedEnv+"=1")
 	child.Stdout, child.Stderr, child.Stdin = logFile, logFile, nil

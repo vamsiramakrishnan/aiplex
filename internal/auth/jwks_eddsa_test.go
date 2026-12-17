@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/vamsiramakrishnan/aiplex/internal/testutil/upstream"
 )
 
 // allAlgorithms is every algorithm the verifier knows, for verifiers that are
@@ -42,11 +44,9 @@ func ed25519Sign(key ed25519.PrivateKey) signer {
 
 func jwksServer(t *testing.T, keys []map[string]string) *httptest.Server {
 	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{"keys": keys})
-	}))
-	t.Cleanup(server.Close)
-	return server
+	fake := &upstream.Fake{}
+	fake.Handle("/", upstream.JSON(http.StatusOK, map[string]any{"keys": keys}))
+	return upstream.Start(t, fake)
 }
 
 func mustVerifier(t *testing.T, url string, algorithms []string) *JWKSVerifier {

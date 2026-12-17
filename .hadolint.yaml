@@ -1,0 +1,13 @@
+# hadolint configuration for every Dockerfile in the repository
+# (checked by the hadolint job in .github/workflows/security.yml).
+#
+# Every ignored rule carries its reason. Prefer fixing a finding over adding
+# a rule here.
+ignored:
+  # Pin versions in `apt-get install` / `apk add`. Each base image is pinned
+  # by digest and Dependabot moves that digest, so the distribution package
+  # set is already fixed by the base image's release. Pinning distribution
+  # package versions on top breaks the build whenever the mirror drops the
+  # old version, without adding reproducibility the digest does not give.
+  - DL3008
+  - DL3018

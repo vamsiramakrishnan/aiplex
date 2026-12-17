@@ -2,32 +2,26 @@ package toolexec
 
 import (
 	"context"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 
+	"github.com/vamsiramakrishnan/aiplex/internal/testutil/upstream"
 	"github.com/vamsiramakrishnan/aiplex/pkg/contracts"
 )
 
 // dropFirst closes the connection of the first request without answering
 // (a transport failure), then answers normally.
 func dropFirst(t *testing.T, calls *atomic.Int32) *httptest.Server {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.ReadAll(r.Body)
-		if calls.Add(1) == 1 {
-			conn, _, err := w.(http.Hijacker).Hijack()
-			if err == nil {
-				_ = conn.Close()
-			}
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, toolResult)
-	}))
-	t.Cleanup(server.Close)
-	return server
+	return dropFirstAnswering(t, calls, toolResult)
+}
+
+func dropFirstAnswering(t *testing.T, calls *atomic.Int32, body string) *httptest.Server {
+	fake := &upstream.Fake{Hook: func(*http.Request) { calls.Add(1) }}
+	fake.Handle("/", upstream.Static(upstream.Reply{Body: []byte(body)}))
+	fake.FailNext(upstream.Fault{Drop: true})
+	return upstream.Start(t, fake)
 }
 
 func TestToolCallRetriesTransportFailureOnlyForRepeatableTools(t *testing.T) {
@@ -54,17 +48,7 @@ func TestToolCallRetriesTransportFailureOnlyForRepeatableTools(t *testing.T) {
 
 func TestToolListRetriesTransportFailure(t *testing.T) {
 	var calls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.ReadAll(r.Body)
-		if calls.Add(1) == 1 {
-			conn, _, _ := w.(http.Hijacker).Hijack()
-			_ = conn.Close()
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"search","inputSchema":{"type":"object"}}]}}`)
-	}))
-	t.Cleanup(server.Close)
+	server := dropFirstAnswering(t, &calls, `{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"search","inputSchema":{"type":"object"}}]}}`)
 	opts := toolOptions(server, &recordingLease{})
 	opts.List = &ListOptions{Authorize: func(context.Context, contracts.RequestContext, Connection) error { return nil }, Visible: func(context.Context, contracts.RequestContext, ListedTool) bool { return true }}
 	opts.Retry = &TransportRetry{Attempts: 2}

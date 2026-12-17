@@ -54,8 +54,20 @@ func fixedB64(n *big.Int, size int) string {
 	return base64.RawURLEncoding.EncodeToString(buf)
 }
 
+// ecCoords returns a public key's affine coordinates from its uncompressed
+// point encoding (the X and Y fields are deprecated).
+func ecCoords(key *ecdsa.PublicKey) (x, y *big.Int) {
+	point, err := key.Bytes()
+	if err != nil {
+		panic(err)
+	}
+	size := (len(point) - 1) / 2
+	return new(big.Int).SetBytes(point[1 : 1+size]), new(big.Int).SetBytes(point[1+size:])
+}
+
 func ecJWK(kid, crv, alg string, key *ecdsa.PublicKey, size int) map[string]string {
-	j := map[string]string{"kty": "EC", "kid": kid, "use": "sig", "crv": crv, "x": fixedB64(key.X, size), "y": fixedB64(key.Y, size)}
+	x, y := ecCoords(key)
+	j := map[string]string{"kty": "EC", "kid": kid, "use": "sig", "crv": crv, "x": fixedB64(x, size), "y": fixedB64(y, size)}
 	if alg != "" {
 		j["alg"] = alg
 	}
@@ -74,7 +86,8 @@ func rsaJWK(kid, alg string, key *rsa.PublicKey) map[string]string {
 // keys the verifier must refuse to load.
 func matrixJWKS(k algorithmKeys) []map[string]string {
 	offCurve := ecJWK("p384-off-curve", "P-384", "ES384", &k.p384.PublicKey, 48)
-	y := new(big.Int).Add(k.p384.Y, big.NewInt(1))
+	_, y384 := ecCoords(&k.p384.PublicKey)
+	y := new(big.Int).Add(y384, big.NewInt(1))
 	offCurve["y"] = fixedB64(y, 48)
 	return []map[string]string{
 		rsaJWK("rsa", "RS256", &k.rsa.PublicKey),
@@ -210,7 +223,8 @@ func algorithmMatrix(k algorithmKeys) []algorithmCase {
 	es256 := ecdsaRaw(p256, crypto.SHA256, 32)
 	es384 := ecdsaRaw(p384, crypto.SHA384, 48)
 	rs256 := rsaPKCS1(rsaKey, crypto.SHA256)
-	coordinates := append(append([]byte{}, p384.X.Bytes()...), p384.Y.Bytes()...)
+	x384, y384 := ecCoords(&p384.PublicKey)
+	coordinates := append(append([]byte{}, x384.Bytes()...), y384.Bytes()...)
 	nOf384 := p384.Curve.Params().N
 	return []algorithmCase{
 		// Supported algorithm on the matching key.

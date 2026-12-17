@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/vamsiramakrishnan/aiplex/internal/cliconfig"
+	"github.com/vamsiramakrishnan/aiplex/pkg/cliconfig"
 )
 
 // The recorded expiry decides when the CLI refreshes a token, so it is the

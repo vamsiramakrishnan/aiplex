@@ -21,6 +21,7 @@ type Manager struct {
 	client        *secretmanager.Client
 	projectID     string
 	versionPolicy *versionPolicy
+	clock         SessionClock
 }
 
 // NewManager creates a Secret Manager client.

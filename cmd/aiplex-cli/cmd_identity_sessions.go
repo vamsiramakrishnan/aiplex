@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"os/signal"
 	"regexp"
@@ -9,6 +11,7 @@ import (
 	"syscall"
 
 	"github.com/spf13/cobra"
+	"google.golang.org/grpc/codes"
 
 	"github.com/vamsiramakrishnan/aiplex/internal/secrets"
 )
@@ -24,6 +27,35 @@ var reconcileSessions = func(ctx context.Context, project string, maxDestroy int
 	}
 	defer func() { _ = manager.Close() }()
 	return manager.ReconcileSessions(ctx, maxDestroy)
+}
+
+// failureReason names the failure kind and gRPC code only. Both come from
+// fixed enumerations, so no provider message or identifier can reach output.
+func failureReason(err error) string {
+	var se *secrets.SessionError
+	if !errors.As(err, &se) {
+		return ""
+	}
+	if se.Code != codes.OK {
+		return fmt.Sprintf(": %s (%s)", se.Kind, se.Code)
+	}
+	return ": " + se.Kind.String()
+}
+
+// failureRows breaks down failed sessions by kind, only when some failed.
+func failureRows(r secrets.SessionReport) [][]string {
+	if r.Failed == 0 {
+		return nil
+	}
+	f := r.Failures
+	return [][]string{
+		{"Failed: list", strconv.Itoa(f.List)},
+		{"Failed: read", strconv.Itoa(f.Read)},
+		{"Failed: unexpected name", strconv.Itoa(f.Name)},
+		{"Failed: ambiguous", strconv.Itoa(f.Ambiguous)},
+		{"Failed: destroy", strconv.Itoa(f.Destroy)},
+		{"Failed: other", strconv.Itoa(f.Other)},
+	}
 }
 
 func identityReconcileSessionsCmd() *cobra.Command {
@@ -68,7 +100,7 @@ even after a successful run, especially when the limit was reached.`,
 				Mode string `json:"mode"`
 				secrets.SessionReport
 			}{mode, report}) {
-				spTable(cmd.OutOrStdout(), []string{"MODE", mode}, [][]string{
+				spTable(cmd.OutOrStdout(), []string{"MODE", mode}, append([][]string{
 					{"Sessions", strconv.Itoa(report.Sessions)},
 					{"Active", strconv.Itoa(report.Active)},
 					{"Pending", strconv.Itoa(report.Pending)},
@@ -78,14 +110,14 @@ even after a successful run, especially when the limit was reached.`,
 					{"Skipped", strconv.Itoa(report.Skipped)},
 					{"Failed", strconv.Itoa(report.Failed)},
 					{"Complete", strconv.FormatBool(report.Complete)},
-				})
+				}, failureRows(report)...))
 			}
 			// Provider errors can contain identifiers. Don't unwrap them even in debug mode.
 			if ctx.Err() != nil {
 				return newCLIError(exitError, "session reconciliation interrupted", "Rerun the audit to verify what changed.")
 			}
 			if err != nil || !report.Complete || report.Failed > 0 {
-				return newCLIError(exitError, "session reconciliation did not finish successfully",
+				return newCLIError(exitError, "session reconciliation did not finish successfully"+failureReason(err),
 					"Check operator permissions and Secret Manager quotas, then rerun the audit before applying changes.")
 			}
 			return nil

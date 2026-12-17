@@ -15,6 +15,33 @@ sessionReconciliation:
   schedule: "17 2 * * *"  # UTC
   apply: false
   # maxDestroy: 25  # Required only with apply: true. Integer from 1 to 10000.
+  # Skip a run that cannot start this many seconds after its schedule (>= 10).
+  startingDeadlineSeconds: 300
+  # Stop a run after this many seconds. Under concurrencyPolicy: Forbid a hung
+  # run would otherwise block every later run. The job never retries.
+  activeDeadlineSeconds: 1800
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      memory: 256Mi
+  # Merged over these defaults: override a key rather than removing it.
+  # distroless/static:nonroot (Dockerfile.release-cli) runs as 65532.
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    runAsGroup: 65532
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    runAsNonRoot: true
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop: [ALL]
+    seccompProfile:
+      type: RuntimeDefault
 
 # ─── AIPlex API ───
 api:
@@ -28,12 +55,57 @@ api:
     minReplicas: 2
     maxReplicas: 10
     targetCPUUtilizationPercentage: 70
+    # Additional autoscaling/v2 MetricSpec entries, e.g. in-flight requests
+    # through prometheus-adapter. CPU lags for long, I/O-bound model streams.
+    extraMetrics: []
+    # Optional HPA behavior. scaleDown defaults to one pod per 2 minutes after
+    # a 5-minute window; scaleUp defaults to the Kubernetes policy.
+    behavior: {}
   # Enable PDB, topology spread and surge-only rollouts for fixed replica counts.
   availability:
     enabled: false
+    # Zone spread: ScheduleAnyway (soft) or DoNotSchedule (hard). Hard spread
+    # keeps a zone outage from taking more than its share of replicas.
+    zoneSpread: ScheduleAnyway
+    # With DoNotSchedule: the number of zones the scheduler must see.
+    minZones: 0
+    # e.g. [pod-template-hash] (Kubernetes 1.27+) to spread each rollout's pods.
+    matchLabelKeys: []
+    # AlwaysAllow (Kubernetes 1.27+) lets drains evict crash-looping pods.
+    unhealthyPodEvictionPolicy: ""
+  # Deployment rollout. maxSurge applies with availability or autoscaling.
+  rollout:
+    maxSurge: 1
+    minReadySeconds: 0
+    revisionHistoryLimit: 10
+  # Scheduling
+  priorityClassName: ""
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  podAnnotations: {}
+  # Go soft memory limit (GOMEMLIMIT), about 90% of resources.limits.memory,
+  # e.g. 460MiB for a 512Mi limit. Empty leaves the Go default (no limit).
+  goMemLimit: ""
+  # Probe overrides (full Kubernetes probe objects). Defaults: startup on
+  # /healthz for up to 120s, liveness on /healthz, readiness on /readyz.
+  probes: {}
   image:
     repository: ""  # defaults to global.registry/aiplex-api
     tag: ""         # defaults to the chart appVersion
+    # sha256:<64 hex>. When set the reference is repository@digest and the
+    # tag is ignored. Pin release images by digest in production.
+    digest: ""
+  # Process-wide load shedding (docs/high-availability.md#load-shedding). At
+  # most maxInFlight requests run at once per replica, streams included for
+  # their whole life; up to maxQueued wait at most queueTimeout, then get 503
+  # SERVER_OVERLOADED with Retry-After. /healthz, /readyz and /metrics are
+  # exempt. These are safe bounds, not measured capacities: size them from
+  # the memory limit and load-test.
+  concurrency:
+    maxInFlight: 512   # 1 to 1048576 (AIPLEX_MAX_IN_FLIGHT)
+    maxQueued: 256     # 1 to 1048576 (AIPLEX_MAX_QUEUED)
+    queueTimeout: 2s   # ms, s or m; more than 0 and at most 60s (AIPLEX_QUEUE_TIMEOUT)
   resources:
     requests:
       cpu: 200m
@@ -88,6 +160,16 @@ api:
     databaseUrlSecret:
       name: ""
       key: url
+    # PostgreSQL pool per replica. Each replica opens its own pool, so the
+    # database must accept maxOpenConns × the replica maximum (HPA
+    # maxReplicas) plus other clients. Set serverMaxConnections to the
+    # server's max_connections and the chart refuses a plan that exceeds 80%.
+    pool:
+      maxOpenConns: 25
+      maxIdleConns: 10
+      connMaxLifetime: 30m
+      connMaxIdleTime: 5m
+      serverMaxConnections: 0
   # Require internally admitted /ap/<id>/ routes for managed model/tool/agent execution.
   requireAccessPoint: false
   # Require an active directory entry for home as well as foreign tenants.
@@ -138,9 +220,19 @@ denialIngest:
 authz:
   enabled: false
   replicas: 2
+  # Optional HPA on the container's CPU (replaces replicas). With more than
+  # one replica (fixed or autoscaled) the chart adds a disruption budget,
+  # zone and host spread, and surge-only rollouts.
+  autoscaling:
+    enabled: false
+    minReplicas: 2
+    maxReplicas: 6
+    targetCPUUtilizationPercentage: 70
+    behavior: {}   # autoscaling/v2 behavior; scaleDown defaults to one pod per 2 minutes
   image:
     repository: ""   # defaults to global.registry/aiplex-authz
     tag: ""          # defaults to the chart appVersion
+    digest: ""       # sha256:<64 hex>; replaces the tag when set
   jwt:
     issuer: ""
     audience: ""
@@ -163,6 +255,7 @@ console:
   image:
     repository: ""  # defaults to global.registry/aiplex-console
     tag: ""         # defaults to the chart appVersion
+    digest: ""      # sha256:<64 hex>; replaces the tag when set
   resources:
     requests:
       cpu: 50m
@@ -188,6 +281,37 @@ gateway:
   # HTTPRoutes via OPA or aiplex-authz) and BackendTrafficPolicy rate limiting.
   # Only for clusters running Envoy Gateway; GKE Gateway ignores them.
   envoyGatewayPolicies: false
+  # Envoy Gateway traffic settings (used with envoyGatewayPolicies).
+  envoy:
+    # Global rate-limit rules (BackendTrafficPolicy rateLimit.global.rules).
+    # x-jwt-sub is set by ext_authz; client copies are stripped at the listener.
+    # Needs Envoy Gateway's rate-limit service. [] disables rate limiting.
+    rateLimitRules:
+    - clientSelectors:
+      - headers:
+        - name: x-jwt-sub
+          type: Distinct
+      limit:
+        requests: 200
+        unit: Minute
+    - clientSelectors:
+      - headers:
+        - name: x-jwt-sub
+          type: Distinct
+      limit:
+        requests: 5000
+        unit: Hour
+    client:
+      requestReceivedTimeout: 60s
+      idleTimeout: 3600s
+      connectionLimit: 0       # 0: unlimited per Envoy replica
+      http2: {}                # e.g. {maxConcurrentStreams: 100}
+      trustedForwardedHops: 0  # load balancers in front of Envoy that set X-Forwarded-For
+    backend:
+      requestTimeout: 3600s    # whole-stream budget for model/MCP/A2A calls
+      connectTimeout: 5s
+      connectRetries: 2        # only connect-failure and refused-stream
+      circuitBreaker: {}       # e.g. {maxConnections: 4096, maxPendingRequests: 1024, maxParallelRequests: 4096}
   # To share an existing HTTPS Gateway, set gateway.enabled to false and
   # existing.enabled to true. The listener must admit routes from aiplex-system.
   # Only /ap is published. Keep administration on a separate, private path.
@@ -203,8 +327,32 @@ gateway:
 opa:
   enabled: true
   replicas: 2
-  # Pinned; update deliberately (never :latest-envoy).
-  image: openpolicyagent/opa:1.23.0-envoy@sha256:b6eb5f80d5328728838cda58083b72a144fe8782ca6d6b7d55d7436987a53a9b
+  # Optional HPA on the OPA container's CPU (replaces replicas). OPA is in
+  # every gated request path and fails closed: the chart adds a disruption
+  # budget, spread and surge-only rollouts whenever more than one pod runs.
+  autoscaling:
+    enabled: false
+    minReplicas: 2
+    maxReplicas: 6
+    targetCPUUtilizationPercentage: 70
+    behavior: {}   # autoscaling/v2 behavior; scaleDown defaults to one pod per 2 minutes
+  # Pinned by digest; update deliberately (never :latest-envoy). The digest
+  # wins over the tag, which is kept for reading.
+  image:
+    repository: openpolicyagent/opa
+    tag: 1.23.0-envoy
+    digest: sha256:b6eb5f80d5328728838cda58083b72a144fe8782ca6d6b7d55d7436987a53a9b
+  # Token verification data for the policy (data.aiplex.*). Required when
+  # gateway.envoyGatewayPolicies puts OPA in the request path: the policy
+  # denies every request without an issuer and key set.
+  jwt:
+    issuer: ""
+    audience: aiplex-api
+    # The issuer's JWKS JSON document (public keys), e.g. the output of
+    # curl "$(curl -s $ISSUER/.well-known/openid-configuration | jq -r .jwks_uri)".
+    # Update it when the issuer rotates keys; the pods roll automatically.
+    jwks: ""
+  priorityClassName: ""
   resources:
     requests:
       cpu: 100m
@@ -230,9 +378,15 @@ otel:
   # Run the collector Deployment from this chart. Set false when endpoint
   # names a collector you run yourself.
   collector: true
+  # More than one replica adds a disruption budget, zone and host spread and
+  # surge-only rollouts. The pipelines are stateless, so replicas are safe.
   replicas: 1
-  # Pinned; update deliberately (never :latest).
-  image: otel/opentelemetry-collector-contrib:0.164.0
+  # Pinned by digest (the multi-arch index of 0.164.0); update deliberately
+  # (never :latest).
+  image:
+    repository: otel/opentelemetry-collector-contrib
+    tag: 0.164.0
+    digest: sha256:340c9ca6a36617084c6661bdc4f0fe92b7cda5a805d61673ec8db375fddc522b
   resources:
     requests:
       cpu: 100m

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -13,6 +12,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/contracts"
 	"github.com/vamsiramakrishnan/aiplex/pkg/errorcode"
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
+	"github.com/vamsiramakrishnan/aiplex/pkg/retry"
 )
 
 // ExecutionRequest contains an authorized, validated native request. Its body
@@ -107,11 +107,7 @@ func writeExecutionError(w http.ResponseWriter, err error) {
 	if errors.As(err, &status) && status.Status >= 400 && status.Status <= 599 {
 		copySafeStatusHeaders(w.Header(), status.Headers)
 		if status.RetryAfter > 0 {
-			seconds := int64(status.RetryAfter / time.Second)
-			if status.RetryAfter%time.Second != 0 {
-				seconds++
-			}
-			w.Header().Set("Retry-After", strconv.FormatInt(seconds, 10))
+			w.Header().Set("Retry-After", retry.FormatRetryAfter(status.RetryAfter))
 		}
 		errorcode.Set(w.Header(), status.Code)
 		http.Error(w, status.Code+": "+status.Message, status.Status)

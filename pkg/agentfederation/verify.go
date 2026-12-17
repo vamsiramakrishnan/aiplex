@@ -9,9 +9,10 @@ import (
 	"fmt"
 	"io"
 	"slices"
-	"sort"
 	"strings"
 	"time"
+
+	"github.com/vamsiramakrishnan/aiplex/pkg/internal/tokencheck"
 )
 
 // Check names, in evaluation order. They are part of the API contract.
@@ -27,21 +28,18 @@ const (
 	CheckBinding           = "binding"
 )
 
-type CheckStatus string
+// CheckStatus is the outcome of one check.
+type CheckStatus = tokencheck.Status
 
 const (
-	StatusPass    CheckStatus = "pass"
-	StatusFail    CheckStatus = "fail"
-	StatusSkipped CheckStatus = "skipped"
+	StatusPass    = tokencheck.StatusPass
+	StatusFail    = tokencheck.StatusFail
+	StatusSkipped = tokencheck.StatusSkipped
 )
 
 // Check is one verification step. Reasons never contain the token and only
 // echo issuer, subject and audience values, never arbitrary claim values.
-type Check struct {
-	Name   string      `json:"name"`
-	Status CheckStatus `json:"status"`
-	Reason string      `json:"reason"`
-}
+type Check = tokencheck.Check
 
 // BindingRef identifies the binding a token was evaluated against.
 type BindingRef struct {
@@ -93,9 +91,7 @@ func (r *Result) Failed() *Check {
 
 // SignatureVerifier verifies a JWS against pinned keys and returns its claims
 // without applying issuer, audience, subject or lifetime policy.
-type SignatureVerifier interface {
-	VerifySignature(context.Context, string) (map[string]any, error)
-}
+type SignatureVerifier = tokencheck.SignatureVerifier
 
 // KeyResolver returns the signature verifier for a binding's JWKS. It must
 // honour the operator's outbound endpoint policy.
@@ -180,7 +176,7 @@ func presetLifetimeProblem(presetID string, claims map[string]any, exp int64) st
 		return ""
 	}
 	limit := int64(preset.maxLifetime / time.Second)
-	iat, ok := numeric(claims["iat"])
+	iat, ok := tokencheck.Numeric(claims["iat"])
 	if _, present := claims["iat"]; !present || !ok {
 		return fmt.Sprintf("token has no numeric iat claim; preset %s requires one and allows a lifetime (exp - iat) of at most %d seconds", presetID, limit)
 	}
@@ -258,122 +254,34 @@ func parseToken(token string, algorithms []string) (parsedToken, string) {
 	return parsedToken{alg: header.Alg, typ: header.Typ, claims: claims}, ""
 }
 
-func stringClaim(claims map[string]any, name string) string {
-	s, _ := claims[name].(string)
-	return s
+// target is the binding as the shared checks see it.
+func (b *Binding) target() tokencheck.Target {
+	return tokencheck.Target{Noun: "binding", Label: b.ClientID + "/" + b.ID, Issuer: b.Issuer, Audience: b.Audience, JWKSURL: b.JWKSURL, RequiredClaims: b.RequiredClaims}
 }
 
-func audiences(raw any) []string {
-	switch v := raw.(type) {
-	case string:
-		return []string{v}
-	case []any:
-		out := []string{}
-		for _, item := range v {
-			if s, ok := item.(string); ok {
-				out = append(out, s)
-			}
-		}
-		return out
-	}
-	return nil
-}
-
-func numeric(raw any) (int64, bool) {
-	n, ok := raw.(json.Number)
-	if !ok {
-		return 0, false
-	}
-	if i, err := n.Int64(); err == nil {
-		return i, true
-	}
-	f, err := n.Float64()
-	if err != nil {
-		return 0, false
-	}
-	return int64(f), true
-}
-
-// clip bounds echoed identity values so a hostile token cannot inflate output.
-func clip(s string) string {
-	if len(s) > 256 {
-		return s[:256] + "…"
-	}
-	return s
-}
+// checkOrder is the evaluation order of the checks.
+var checkOrder = []string{CheckTokenShape, CheckIssuer, CheckSignature, CheckAudience, CheckLifetime, CheckSubject, CheckRequiredClaims, CheckProofOfPossession, CheckBinding}
 
 // Evaluate runs every check in order and never returns or logs the token.
 func (e *Engine) Evaluate(ctx context.Context, in Input) *Result {
-	now := time.Now()
-	if e.Now != nil {
-		now = e.Now()
-	}
-	skew := e.Skew
-	if skew == 0 {
-		skew = 30 * time.Second
-	}
+	ev := tokencheck.New(e.Now, e.Skew, checkOrder)
 	res := &Result{}
-	add := func(name string, status CheckStatus, reason string) {
-		res.Checks = append(res.Checks, Check{Name: name, Status: status, Reason: reason})
-	}
-	skipRest := func(from int, reason string) {
-		order := []string{CheckTokenShape, CheckIssuer, CheckSignature, CheckAudience, CheckLifetime, CheckSubject, CheckRequiredClaims, CheckProofOfPossession, CheckBinding}
-		for _, name := range order[from:] {
-			add(name, StatusSkipped, reason)
-		}
-	}
+	defer func() { res.Checks = ev.Checks }()
 
 	// 1. Token shape.
 	// The alg is checked below, once the binding is known, so that the hint
 	// names the algorithms that binding's preset accepts.
 	parsed, problem := parseToken(in.Token, nil)
 	if problem != "" {
-		add(CheckTokenShape, StatusFail, problem)
-		skipRest(1, "token could not be parsed")
+		ev.Add(CheckTokenShape, StatusFail, problem)
+		ev.SkipFrom(1, "token could not be parsed")
 		return res
 	}
-	claims := parsed.claims
-	issuer := stringClaim(claims, "iss")
-	res.Issuer, res.Audience = clip(issuer), audiences(claims["aud"])
-	for i := range res.Audience {
-		res.Audience[i] = clip(res.Audience[i])
-	}
-	if len(res.Audience) > 8 {
-		res.Audience = res.Audience[:8]
-	}
+	ev.Claims = parsed.claims
+	issuer := tokencheck.StringClaim(ev.Claims, "iss")
+	res.Issuer, res.Audience = tokencheck.Clip(issuer), tokencheck.EchoAudiences(ev.Claims["aud"])
 
-	// Select the binding: pinned, or by (issuer, subject claim).
-	var candidate *Binding
-	var reference *Binding
-	var selectionProblem string
-	if in.Pinned != nil {
-		candidate = in.Pinned
-	} else if in.Finder != nil && issuer != "" {
-		var matches []Binding
-		for _, claim := range subjectClaims {
-			value := stringClaim(claims, claim)
-			if value == "" {
-				continue
-			}
-			b, err := in.Finder.FindBySubject(ctx, issuer, claim, value)
-			if err == nil {
-				matches = append(matches, b)
-			} else if !errors.Is(err, ErrNotFound) {
-				selectionProblem = "binding store unavailable"
-			}
-		}
-		if len(matches) > 1 {
-			selectionProblem = fmt.Sprintf("token matches %d bindings (%s/%s and %s/%s); remove one so the subject is unambiguous", len(matches), matches[0].ClientID, matches[0].ID, matches[1].ClientID, matches[1].ID)
-		} else if len(matches) == 1 {
-			candidate = &matches[0]
-		}
-	}
-	reference = candidate
-	if reference == nil && in.Finder != nil && issuer != "" && selectionProblem == "" {
-		if same, err := in.Finder.ByIssuer(ctx, issuer); err == nil && len(same) > 0 {
-			reference = &same[0]
-		}
-	}
+	candidate, reference, selectionProblem := selectBinding(ctx, in, issuer, ev.Claims)
 	// 1 (continued). An alg no preset accepts fails the token shape check. The
 	// hint names what the binding's preset accepts; with no binding, the
 	// list every preset but branchyard accepts, so no binding that cannot
@@ -385,12 +293,12 @@ func (e *Engine) Evaluate(ctx context.Context, in Input) *Result {
 				accepted = algorithms
 			}
 		}
-		add(CheckTokenShape, StatusFail, unsupportedAlgorithm(parsed.alg, accepted))
-		skipRest(1, "token could not be parsed")
+		ev.Add(CheckTokenShape, StatusFail, unsupportedAlgorithm(parsed.alg, accepted))
+		ev.SkipFrom(1, "token could not be parsed")
 		res.Issuer, res.Audience = "", nil
 		return res
 	}
-	add(CheckTokenShape, StatusPass, "compact "+parsed.alg+" JWS with a key ID")
+	ev.Add(CheckTokenShape, StatusPass, tokencheck.TokenShapePassed(parsed.alg))
 	if candidate != nil {
 		res.Binding = &BindingRef{ClientID: candidate.ClientID, ID: candidate.ID, Preset: candidate.Preset}
 	}
@@ -398,182 +306,147 @@ func (e *Engine) Evaluate(ctx context.Context, in Input) *Result {
 	if reference != nil {
 		subjectClaim = reference.SubjectClaim
 	}
-	res.Subject = clip(stringClaim(claims, subjectClaim))
+	res.Subject = tokencheck.Clip(tokencheck.StringClaim(ev.Claims, subjectClaim))
 
 	// 2. Issuer.
-	switch {
-	case issuer == "":
-		add(CheckIssuer, StatusFail, "token has no iss claim")
-	case selectionProblem != "":
-		add(CheckIssuer, StatusFail, selectionProblem)
-	case reference == nil:
-		add(CheckIssuer, StatusFail, fmt.Sprintf("no agent identity binding in this tenant trusts issuer %q", clip(issuer)))
-	case reference.Issuer != issuer:
-		add(CheckIssuer, StatusFail, fmt.Sprintf("token issuer %q does not exactly match the binding issuer %q", clip(issuer), reference.Issuer))
-	default:
-		add(CheckIssuer, StatusPass, fmt.Sprintf("issuer %q matches binding %s/%s", reference.Issuer, reference.ClientID, reference.ID))
+	var target *tokencheck.Target
+	if reference != nil {
+		t := reference.target()
+		target = &t
 	}
+	ev.CheckIssuer(CheckIssuer, issuer, selectionProblem, "agent identity binding", target)
 	if reference == nil {
-		skipRest(2, "no binding to evaluate against")
+		ev.SkipFrom(2, "no binding to evaluate against")
 		return res
 	}
 
-	// 3. Signature.
-	unverified := ""
-	verifiedClaims := map[string]any(nil)
+	// 3. Signature. The preset's algorithms are also the verifier's
+	// allow-list (the key resolver builds it from the same preset); a
+	// mismatch is reported here first.
 	algorithms, knownPreset := PresetAlgorithms(reference.Preset)
-	if !knownPreset {
-		add(CheckSignature, StatusFail, fmt.Sprintf("binding preset %q is unknown, so no algorithm is accepted", clip(reference.Preset)))
-		unverified = " (claims not verified: signature check failed)"
-	} else if !slices.Contains(algorithms, parsed.alg) {
-		// The preset's algorithms are also the verifier's allow-list (the
-		// key resolver builds it from the same preset); this says so first.
-		add(CheckSignature, StatusFail, fmt.Sprintf("token is signed %s; preset %s accepts %s only", parsed.alg, reference.Preset, AlgorithmList(algorithms)))
-		unverified = " (claims not verified: signature check failed)"
-	} else if e.Keys == nil {
-		add(CheckSignature, StatusFail, "signing key resolution is not configured")
-		unverified = " (claims not verified: signature check failed)"
-	} else if verifier, err := e.Keys.ForBinding(ctx, *reference); err != nil {
-		add(CheckSignature, StatusFail, "signing keys unavailable for "+reference.JWKSURL+": "+err.Error())
-		unverified = " (claims not verified: signature check failed)"
-	} else if verified, err := verifier.VerifySignature(ctx, in.Token); err != nil {
-		add(CheckSignature, StatusFail, err.Error()+" (keys from "+reference.JWKSURL+")")
-		unverified = " (claims not verified: signature check failed)"
-	} else {
-		add(CheckSignature, StatusPass, "signature verified with a key from "+reference.JWKSURL)
-		verifiedClaims = verified
-		claims = verified
-	}
-
-	// 4. Audience.
-	auds := audiences(claims["aud"])
-	if slices.Contains(auds, reference.Audience) {
-		add(CheckAudience, StatusPass, fmt.Sprintf("audience includes %q", reference.Audience)+unverified)
-	} else if len(auds) == 0 {
-		add(CheckAudience, StatusFail, fmt.Sprintf("token has no aud claim; request it with audience %q", reference.Audience)+unverified)
-	} else {
-		shown := make([]string, 0, len(auds))
-		for i, a := range auds {
-			if i == 4 {
-				break
-			}
-			shown = append(shown, fmt.Sprintf("%q", clip(a)))
+	switch {
+	case !knownPreset:
+		ev.FailSignature(CheckSignature, fmt.Sprintf("binding preset %q is unknown, so no algorithm is accepted", tokencheck.Clip(reference.Preset)))
+	case !slices.Contains(algorithms, parsed.alg):
+		ev.FailSignature(CheckSignature, fmt.Sprintf("token is signed %s; preset %s accepts %s only", parsed.alg, reference.Preset, AlgorithmList(algorithms)))
+	default:
+		var resolve func(context.Context) (SignatureVerifier, error)
+		if e.Keys != nil {
+			resolve = func(ctx context.Context) (SignatureVerifier, error) { return e.Keys.ForBinding(ctx, *reference) }
 		}
-		add(CheckAudience, StatusFail, fmt.Sprintf("token audience [%s] does not include the binding audience %q", strings.Join(shown, ", "), reference.Audience)+unverified)
+		ev.CheckSignature(ctx, CheckSignature, in.Token, *target, resolve)
 	}
 
-	// 5. Lifetime.
-	lifetimeProblem, exp := LifetimeProblem(claims, now, skew)
-	if lifetimeProblem == "" {
-		lifetimeProblem = presetLifetimeProblem(reference.Preset, claims, exp)
-	}
-	if lifetimeProblem != "" {
-		add(CheckLifetime, StatusFail, lifetimeProblem+unverified)
-	} else {
-		add(CheckLifetime, StatusPass, "token is within its validity window, expires "+time.Unix(exp, 0).UTC().Format(time.RFC3339)+unverified)
-	}
+	// 4. Audience and 5. lifetime, with the preset's maximum lifetime.
+	ev.CheckAudience(CheckAudience, *target)
+	ev.CheckLifetime(CheckLifetime, func(claims map[string]any, exp int64) string {
+		return presetLifetimeProblem(reference.Preset, claims, exp)
+	})
 
 	// 6. Subject.
-	subject := stringClaim(claims, reference.SubjectClaim)
+	unverified := ev.Unverified()
+	subject := tokencheck.StringClaim(ev.Claims, reference.SubjectClaim)
 	switch {
 	case subject == "":
-		add(CheckSubject, StatusFail, fmt.Sprintf("token has no %s claim", reference.SubjectClaim)+unverified)
+		ev.Add(CheckSubject, StatusFail, fmt.Sprintf("token has no %s claim", reference.SubjectClaim)+unverified)
 	case candidate == nil:
-		add(CheckSubject, StatusFail, fmt.Sprintf("no binding for issuer %q pins %s %q (closest binding: %s/%s expects %q)", clip(issuer), reference.SubjectClaim, clip(subject), reference.ClientID, reference.ID, reference.Subject)+unverified)
+		ev.Add(CheckSubject, StatusFail, fmt.Sprintf("no binding for issuer %q pins %s %q (closest binding: %s/%s expects %q)", tokencheck.Clip(issuer), reference.SubjectClaim, tokencheck.Clip(subject), reference.ClientID, reference.ID, reference.Subject)+unverified)
 	case subject != reference.Subject:
-		add(CheckSubject, StatusFail, fmt.Sprintf("token %s %q does not exactly match the binding subject %q", reference.SubjectClaim, clip(subject), reference.Subject)+unverified)
+		ev.Add(CheckSubject, StatusFail, fmt.Sprintf("token %s %q does not exactly match the binding subject %q", reference.SubjectClaim, tokencheck.Clip(subject), reference.Subject)+unverified)
 	default:
-		add(CheckSubject, StatusPass, fmt.Sprintf("%s %q matches", reference.SubjectClaim, reference.Subject)+unverified)
+		ev.Add(CheckSubject, StatusPass, fmt.Sprintf("%s %q matches", reference.SubjectClaim, reference.Subject)+unverified)
 	}
 
 	// 7. Required claims. Values are never echoed.
-	if len(reference.RequiredClaims) == 0 {
-		add(CheckRequiredClaims, StatusPass, "binding requires no additional claims")
-	} else {
-		names := make([]string, 0, len(reference.RequiredClaims))
-		for name := range reference.RequiredClaims {
-			names = append(names, name)
-		}
-		sort.Strings(names)
-		var missing, mismatched []string
-		for _, name := range names {
-			raw, ok := claims[name]
-			if !ok {
-				missing = append(missing, name)
-				continue
-			}
-			value, isString := raw.(string)
-			if n, isNumber := raw.(json.Number); isNumber {
-				value, isString = n.String(), true
-			}
-			if !isString || value != reference.RequiredClaims[name] {
-				mismatched = append(mismatched, name)
-			}
-		}
-		switch {
-		case len(missing) > 0 || len(mismatched) > 0:
-			var parts []string
-			if len(missing) > 0 {
-				parts = append(parts, "missing: "+strings.Join(missing, ", "))
-			}
-			if len(mismatched) > 0 {
-				parts = append(parts, "value differs from the binding: "+strings.Join(mismatched, ", "))
-			}
-			add(CheckRequiredClaims, StatusFail, "required claims not satisfied ("+strings.Join(parts, "; ")+")"+unverified)
-		default:
-			add(CheckRequiredClaims, StatusPass, "required claims match: "+strings.Join(names, ", ")+unverified)
-		}
-	}
+	ev.CheckRequiredClaims(CheckRequiredClaims, *target)
 
 	// 8. Proof of possession.
-	if _, bound := claims["cnf"]; !bound {
-		add(CheckProofOfPossession, StatusPass, "bearer token (no cnf confirmation claim)")
+	if _, bound := ev.Claims["cnf"]; !bound {
+		ev.Add(CheckProofOfPossession, StatusPass, "bearer token (no cnf confirmation claim)")
 	} else if reference.Preset == PresetGCPAgentIdentity {
 		if in.Live {
-			add(CheckProofOfPossession, StatusPass, "certificate-bound token; the caller verifies the mTLS certificate binding")
+			ev.Add(CheckProofOfPossession, StatusPass, "certificate-bound token; the caller verifies the mTLS certificate binding")
 		} else {
-			add(CheckProofOfPossession, StatusPass, "certificate-bound token; live requests must present the bound client certificate over mTLS")
+			ev.Add(CheckProofOfPossession, StatusPass, "certificate-bound token; live requests must present the bound client certificate over mTLS")
 		}
 	} else {
-		add(CheckProofOfPossession, StatusFail, "token carries a cnf confirmation claim, which this preset cannot verify; request a bearer token")
+		ev.Add(CheckProofOfPossession, StatusFail, "token carries a cnf confirmation claim, which this preset cannot verify; request a bearer token")
 	}
 
 	// 9. Binding and agent.
-	switch {
-	case candidate == nil:
-		add(CheckBinding, StatusFail, "no agent identity binding matches this issuer and subject")
-	case candidate.Disabled:
-		add(CheckBinding, StatusFail, fmt.Sprintf("binding %s/%s is disabled", candidate.ClientID, candidate.ID))
-	case e.Agents == nil:
-		add(CheckBinding, StatusFail, "agent registry is not configured")
-	default:
-		agentCtx := ctx
-		if in.Tenant != "" {
-			agentCtx = WithTenant(ctx, in.Tenant)
-		}
-		agent, err := e.Agents(agentCtx, candidate.ClientID)
-		switch {
-		case errors.Is(err, ErrNotFound):
-			add(CheckBinding, StatusFail, fmt.Sprintf("binding %s/%s references agent %q, which is not registered", candidate.ClientID, candidate.ID, candidate.ClientID))
-		case err != nil:
-			add(CheckBinding, StatusFail, "agent registry unavailable")
-		case !agent.Active || agent.ActorSubject == "":
-			add(CheckBinding, StatusFail, fmt.Sprintf("agent %q is not active", candidate.ClientID))
-		default:
-			add(CheckBinding, StatusPass, fmt.Sprintf("authenticates as agent %q via binding %s", candidate.ClientID, candidate.ID))
-			res.ActorSubject = agent.ActorSubject
-		}
-	}
+	status, reason, actor := e.checkAgent(ctx, in, candidate)
+	ev.Add(CheckBinding, status, reason)
+	res.ActorSubject = actor
 
-	res.Valid = verifiedClaims != nil
-	for _, c := range res.Checks {
-		if c.Status != StatusPass {
-			res.Valid = false
-		}
-	}
+	res.Valid = ev.AllPassed()
 	if res.Valid {
-		res.claims = verifiedClaims
+		res.claims = ev.Verified
 		res.binding = candidate
 	}
 	return res
+}
+
+// selectBinding selects the binding: pinned, or by (issuer, subject claim).
+// candidate is the exact match; reference is the binding used to explain a
+// failure (the candidate, or another binding of the same issuer). A store
+// failure or more than one match is reported through problem so callers
+// fail closed.
+func selectBinding(ctx context.Context, in Input, issuer string, claims map[string]any) (candidate, reference *Binding, problem string) {
+	if in.Pinned != nil {
+		candidate = in.Pinned
+	} else if in.Finder != nil && issuer != "" {
+		var matches []Binding
+		for _, claim := range subjectClaims {
+			value := tokencheck.StringClaim(claims, claim)
+			if value == "" {
+				continue
+			}
+			b, err := in.Finder.FindBySubject(ctx, issuer, claim, value)
+			if err == nil {
+				matches = append(matches, b)
+			} else if !errors.Is(err, ErrNotFound) {
+				problem = "binding store unavailable"
+			}
+		}
+		if len(matches) > 1 {
+			problem = fmt.Sprintf("token matches %d bindings (%s/%s and %s/%s); remove one so the subject is unambiguous", len(matches), matches[0].ClientID, matches[0].ID, matches[1].ClientID, matches[1].ID)
+		} else if len(matches) == 1 {
+			candidate = &matches[0]
+		}
+	}
+	reference = candidate
+	if reference == nil && in.Finder != nil && issuer != "" && problem == "" {
+		if same, err := in.Finder.ByIssuer(ctx, issuer); err == nil && len(same) > 0 {
+			reference = &same[0]
+		}
+	}
+	return candidate, reference, problem
+}
+
+// checkAgent is the binding check: the candidate binding must be enabled and
+// name a registered, active agent. actor is the agent's actor subject when
+// the check passes.
+func (e *Engine) checkAgent(ctx context.Context, in Input, candidate *Binding) (status CheckStatus, reason, actor string) {
+	switch {
+	case candidate == nil:
+		return StatusFail, "no agent identity binding matches this issuer and subject", ""
+	case candidate.Disabled:
+		return StatusFail, fmt.Sprintf("binding %s/%s is disabled", candidate.ClientID, candidate.ID), ""
+	case e.Agents == nil:
+		return StatusFail, "agent registry is not configured", ""
+	}
+	agentCtx := ctx
+	if in.Tenant != "" {
+		agentCtx = WithTenant(ctx, in.Tenant)
+	}
+	agent, err := e.Agents(agentCtx, candidate.ClientID)
+	switch {
+	case errors.Is(err, ErrNotFound):
+		return StatusFail, fmt.Sprintf("binding %s/%s references agent %q, which is not registered", candidate.ClientID, candidate.ID, candidate.ClientID), ""
+	case err != nil:
+		return StatusFail, "agent registry unavailable", ""
+	case !agent.Active || agent.ActorSubject == "":
+		return StatusFail, fmt.Sprintf("agent %q is not active", candidate.ClientID), ""
+	}
+	return StatusPass, fmt.Sprintf("authenticates as agent %q via binding %s", candidate.ClientID, candidate.ID), agent.ActorSubject
 }

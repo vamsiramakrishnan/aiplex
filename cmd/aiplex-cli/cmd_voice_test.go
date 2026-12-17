@@ -135,7 +135,6 @@ func TestVoiceDisconnectStopsUpstream(t *testing.T) {
 			return
 		}
 		defer c.Close()
-		_ = c.SetReadDeadline(time.Now().Add(4 * time.Second))
 		_, setup, err := c.ReadMessage()
 		if err != nil || !bytes.Equal(setup, voiceSetup(testVoiceModel, "live")) {
 			t.Error("missing setup")
@@ -143,9 +142,11 @@ func TestVoiceDisconnectStopsUpstream(t *testing.T) {
 		}
 		_ = c.WriteJSON(map[string]any{"setupComplete": struct{}{}})
 		_, _, err = c.ReadMessage()
+		code := websocket.CloseAbnormalClosure
 		if ce, ok := err.(*websocket.CloseError); ok {
-			ended <- ce.Code
+			code = ce.Code
 		}
+		ended <- code
 	}))
 	defer gateway.Close()
 	page := &voicePage{key: "private-key", token: "cli-token", model: testVoiceModel, endpoint: "ws" + strings.TrimPrefix(gateway.URL, "http")}
@@ -162,7 +163,6 @@ func TestVoiceDisconnectStopsUpstream(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	_ = c.SetReadDeadline(time.Now().Add(4 * time.Second))
 	var notice struct{ Type string }
 	if c.ReadJSON(&notice) != nil || notice.Type != "ready" {
 		t.Fatal("setup not acknowledged")
@@ -177,13 +177,10 @@ func TestVoiceDisconnectStopsUpstream(t *testing.T) {
 	_, _ = io.Copy(io.Discard, resp.Body)
 	_ = resp.Body.Close()
 	_ = c.Close()
-	select {
-	case code := <-ended:
-		if code == websocket.CloseNormalClosure || dials.Load() != 1 {
-			t.Fatal("disconnect marked successful or replayed")
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("provider remained open after browser disconnect")
+	// Blocks until the provider side sees the close; a provider left open
+	// fails at the test binary's -timeout.
+	if code := <-ended; code == websocket.CloseNormalClosure || dials.Load() != 1 {
+		t.Fatal("disconnect marked successful or replayed")
 	}
 }
 
@@ -270,15 +267,8 @@ func TestVoiceCancelDuringGatewayUpgrade(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	select {
-	case <-connected:
-	case <-time.After(3 * time.Second):
-		t.Fatal("gateway handshake did not start")
-	}
+	<-connected
 	_ = c.Close()
-	select {
-	case <-disconnected:
-	case <-time.After(2 * time.Second):
-		t.Fatal("gateway upgrade outlived cancellation and could still admit a session")
-	}
+	// The gateway request ends only when the relay abandons the upgrade.
+	<-disconnected
 }

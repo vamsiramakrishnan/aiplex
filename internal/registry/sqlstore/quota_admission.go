@@ -2,7 +2,6 @@ package sqlstore
 
 import (
 	"context"
-	"math/rand/v2"
 	"slices"
 	"sync"
 	"time"
@@ -10,6 +9,7 @@ import (
 	"golang.org/x/sync/semaphore"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
+	"github.com/vamsiramakrishnan/aiplex/pkg/retry"
 )
 
 // Concurrent SERIALIZABLE snapshots of a shared budget can all do the work
@@ -132,16 +132,13 @@ func claimBudgetSlots(ctx context.Context, slots []*budgetSlot) (bool, error) {
 	}
 }
 
+// quotaRetryBackoff is full jitter over a window that doubles from 2ms to
+// 32ms: the mean wait per attempt (1, 2, 4, 8, 16ms) is the same as the
+// earlier [w/2, 3w/2) schedule, with a wider spread.
+var quotaRetryBackoff = retry.Backoff{Base: 2 * time.Millisecond, Max: 32 * time.Millisecond}
+
 // Other processes can still commit a competing update. Jitter retries only
 // after rollback releases the connection. Never retry ambiguous commits.
 func waitQuotaRetry(ctx context.Context, attempt int) error {
-	window := time.Millisecond << min(attempt-1, 4)
-	timer := time.NewTimer(window/2 + rand.N(window))
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
-	}
+	return retry.Sleep(ctx, quotaRetryBackoff.Delay(attempt))
 }

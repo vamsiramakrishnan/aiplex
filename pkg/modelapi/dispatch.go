@@ -33,6 +33,7 @@ type DispatchOutcome struct {
 func (g *Gateway) do(request *http.Request) (*http.Response, bool, error) {
 	traced, connected := execution.ConnectionTrace(request.Context())
 	request = request.WithContext(traced)
+	// #nosec G704 -- requests are built by this gateway for the operator-configured surface origin
 	response, err := g.client.Do(request)
 	notSent := err != nil && !connected()
 	if observe := g.options.ObserveDispatch; observe != nil {

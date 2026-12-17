@@ -30,7 +30,10 @@ def check_session_reconciliation(render, identity):
         assert job["backoffLimit"] == 0 and pod["restartPolicy"] == "Never"
         assert pod["serviceAccountName"] == "session-operator" and not pod["automountServiceAccountToken"]
         cli, = pod["containers"]
-        assert "volumes" not in pod and "env" not in cli and "envFrom" not in cli
+        # No credentials reach the job: the only volume is a scratch emptyDir at /tmp.
+        assert [v["name"] for v in pod.get("volumes", []) if set(v) != {"name", "emptyDir"}] == []
+        assert [m["mountPath"] for m in cli.get("volumeMounts", [])] in ([], ["/tmp"])
+        assert "env" not in cli and "envFrom" not in cli
         assert cli["image"] == image and cli["command"] == ["/aiplex"]
         args = ["identity", "reconcile-sessions", "--project", project, "-o", "json"]
         if settings.get("apply"):

@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/vamsiramakrishnan/aiplex/internal/cliconfig"
+	"github.com/vamsiramakrishnan/aiplex/pkg/cliconfig"
 )
 
 // Secrets the doctor tests store; none of them may appear in doctor's output.

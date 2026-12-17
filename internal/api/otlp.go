@@ -18,6 +18,7 @@ import (
 
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/pkg/otlpingest"
+	"github.com/vamsiramakrishnan/aiplex/pkg/retry"
 	"github.com/vamsiramakrishnan/aiplex/pkg/telemetry"
 	"github.com/vamsiramakrishnan/aiplex/pkg/tenants"
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
@@ -157,11 +158,7 @@ func (h *OTLPHandler) fail(w http.ResponseWriter, kind string, status int, code 
 	contentType, body := otlpingest.EncodeStatus(kind, code, message)
 	w.Header().Set("Content-Type", contentType)
 	if retryAfter > 0 {
-		secs := int((retryAfter + time.Second - 1) / time.Second)
-		if secs < 1 {
-			secs = 1
-		}
-		w.Header().Set("Retry-After", strconv.Itoa(secs))
+		w.Header().Set("Retry-After", retry.FormatRetryAfter(retryAfter))
 	}
 	w.WriteHeader(status)
 	_, _ = w.Write(body)

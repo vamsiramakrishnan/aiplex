@@ -2,7 +2,8 @@ import type { AnchorHTMLAttributes } from 'react'
 import { Link } from 'react-router-dom'
 import type { LinkProps } from 'react-router-dom'
 
-export const textLinkClass = 'text-brand-600 underline-offset-2 hover:underline'
+// Underlined at rest: colour alone does not tell a link from the text around it (WCAG 1.4.1, axe link-in-text-block).
+export const textLinkClass = 'text-brand-600 underline underline-offset-2 hover:decoration-2'
 /** For a link inside a Notice: the Notice's colour, underlined, so it reads in every tone. */
 const INHERIT_CLASS = 'font-medium underline underline-offset-2'
 

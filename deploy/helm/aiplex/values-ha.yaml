@@ -1,0 +1,113 @@
+# AIPlex — high-availability, high-concurrency overlay
+#
+# A tested starting point for enterprise production. Layer it after the base
+# values and your environment's values:
+#
+#   helm upgrade --install aiplex deploy/helm/aiplex \
+#     --values deploy/helm/aiplex/values.yaml \
+#     --values deploy/helm/aiplex/values-prod.yaml \
+#     --values deploy/helm/aiplex/values-ha.yaml \
+#     --values my-environment.yaml
+#
+# Requirements: shared storage (PostgreSQL or Firestore, set in your
+# environment's values), metrics.k8s.io, at least three zones, Kubernetes 1.30+.
+# docs/high-availability.md explains each setting and how to size it.
+
+api:
+  autoscaling:
+    enabled: true
+    # Three replicas keep one per zone; a zone loss leaves two thirds of capacity.
+    minReplicas: 3
+    maxReplicas: 12
+    targetCPUUtilizationPercentage: 60
+    behavior:
+      scaleUp:
+        stabilizationWindowSeconds: 0
+        selectPolicy: Max
+        policies:
+        - type: Percent
+          value: 100
+          periodSeconds: 30
+        - type: Pods
+          value: 3
+          periodSeconds: 30
+      scaleDown:
+        stabilizationWindowSeconds: 300
+        policies:
+        - type: Pods
+          value: 1
+          periodSeconds: 120
+    # Opt-in: also scale on in-flight requests per pod, which tracks long,
+    # I/O-bound streams that CPU misses. The HPA reads it from the custom
+    # metrics API, so it needs an adapter first: prometheus-adapter (or KEDA)
+    # over a Prometheus that scrapes /metrics, or on GKE the Custom Metrics
+    # Stackdriver Adapter with Managed Service for Prometheus. Without one the
+    # HPA cannot read the metric and stops scaling down. Keep the target below
+    # api.concurrency.maxInFlight so pods are added before any pod sheds.
+    # BEGIN in-flight autoscaling example (tools/check-chart-overlays.py renders it)
+    # extraMetrics:
+    # - type: Pods
+    #   pods:
+    #     metric:
+    #       name: aiplex_http_requests_in_flight
+    #     target:
+    #       type: AverageValue
+    #       averageValue: "300"
+    # END in-flight autoscaling example
+  # Per-replica load shedding (docs/high-availability.md#load-shedding). The
+  # chart defaults, stated here so they are tuned together with the requests
+  # and the autoscaling target above.
+  concurrency:
+    maxInFlight: 512
+    maxQueued: 256
+    queueTimeout: 2s
+  availability:
+    enabled: true
+    zoneSpread: DoNotSchedule
+    minZones: 3
+    matchLabelKeys: [pod-template-hash]
+    unhealthyPodEvictionPolicy: AlwaysAllow
+  rollout:
+    maxSurge: 25%
+    minReadySeconds: 10
+  resources:
+    requests:
+      cpu: "1"
+      memory: 1Gi
+    limits:
+      # Go 1.25 sizes GOMAXPROCS from the CPU limit; keep one to avoid
+      # oversubscribing the runtime on large nodes.
+      cpu: "2"
+      memory: 1Gi
+  goMemLimit: 920MiB
+  # Long model streams: give in-flight calls time to finish on rollout.
+  drainTimeout: "55s"
+  preStopSeconds: 10
+  terminationGracePeriodSeconds: 75
+
+opa:
+  # ext_authz is in every gated request path and fails closed: at least one
+  # per zone, scaled on CPU.
+  replicas: 3
+  autoscaling:
+    enabled: true
+    minReplicas: 3
+    maxReplicas: 9
+    targetCPUUtilizationPercentage: 60
+
+# Applies when authz.enabled (the optional Rust ext_authz).
+authz:
+  replicas: 3
+  autoscaling:
+    enabled: true
+    minReplicas: 3
+    maxReplicas: 9
+    targetCPUUtilizationPercentage: 60
+
+otel:
+  # The pipelines are stateless; two replicas with a disruption budget keep
+  # telemetry flowing through node drains and rollouts.
+  replicas: 2
+
+console:
+  replicas: 3

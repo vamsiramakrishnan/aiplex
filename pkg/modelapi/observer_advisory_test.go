@@ -2,10 +2,9 @@ package modelapi
 
 import (
 	"context"
-	"io"
-	"net/http"
-	"net/http/httptest"
 	"testing"
+
+	"github.com/vamsiramakrishnan/aiplex/internal/testutil/upstream"
 )
 
 // A legacy observer must not change what an uncontrolled gateway delivers:
@@ -13,11 +12,9 @@ import (
 // response that the gateway would deliver without an observer.
 func TestLegacyObserverIsAdvisoryForMalformedUsage(t *testing.T) {
 	const body = `{"candidates":[{"index":0}],"usageMetadata":{"promptTokenCount":"three"}}`
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, body)
-	}))
-	defer server.Close()
+	fake := &upstream.Fake{}
+	fake.Handle("/", upstream.Static(upstream.Reply{Body: []byte(body)}))
+	server := upstream.Start(t, fake)
 	path := "/v1/projects/test-project/locations/global/publishers/google/models/model-a:generateContent"
 	plain, _ := NewGateway(surface(t, server.URL, "models.generateContent"), options(t, server.URL, nil))
 	without := serve(t, plain, "POST", path, `{}`, "")

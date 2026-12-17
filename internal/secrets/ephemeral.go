@@ -13,16 +13,20 @@ import (
 
 var toolSessionID = regexp.MustCompile("^" + IDPrefix + "tool-session-[0-9a-f]{64}$")
 
+// toolSessionExpiryMargin is added to a tool session's deadline to set the
+// secret's expire_time. Secret Manager rejects an expiration less than 60
+// seconds ahead; the margin covers that minimum, RPC latency and a rotation
+// just before the deadline. It never extends the grant that the OAuth
+// runtime checks: the runtime enforces the deadline itself.
+const toolSessionExpiryMargin = 2 * time.Minute
+
 // CreateToolSessionVersion creates one disposable parent per verifier or token
 // generation. Never attach expiration to a shared parent or append on collision.
 func (m *Manager) CreateToolSessionVersion(ctx context.Context, id string, data []byte, expiresAt time.Time) (string, error) {
-	if m == nil || m.client == nil || !toolSessionID.MatchString(id) || !expiresAt.After(time.Now()) {
+	if m == nil || m.client == nil || !toolSessionID.MatchString(id) || !expiresAt.After(m.now()) {
 		return "", fmt.Errorf("new tool session secret and future deadline required")
 	}
-	// Secret Manager requires expiration at least 60 seconds in the future.
-	// Allow for RPC latency and a rotation just before the absolute deadline.
-	// This buffer never extends the grant checked by the OAuth runtime.
-	expiry := timestamppb.New(expiresAt.Add(2 * time.Minute).Truncate(time.Second))
+	expiry := timestamppb.New(expiresAt.Add(toolSessionExpiryMargin).Truncate(time.Second))
 	project := "projects/" + m.projectID
 	replication := m.versionPolicy.replication()
 	secret, err := m.client.CreateSecret(ctx, &pb.CreateSecretRequest{
