@@ -1,5 +1,6 @@
 // Package hygiene implements repository-wide static checks for test hygiene
-// (no new fixed time.Sleep calls in tests or swallowed store write errors) and
+// (no new fixed time.Sleep calls or wall-clock time.Now reads in tests, and no
+// swallowed store write errors) and
 // a shrinking allowlist of first-party non-test os/exec imports.
 package hygiene
 
@@ -19,10 +20,11 @@ import (
 )
 
 // Baseline records the upper-bound ratchet counts in tools/hygiene/baseline.json.
-// Counts may only fall; introducing a new sleep, swallowed store error, or
-// swallowed Finish error fails CI.
+// Counts may only fall; introducing a new sleep, wall-clock read in a test,
+// swallowed store error, or swallowed Finish error fails CI.
 type Baseline struct {
 	TestSleeps            int `json:"test_sleeps"`
+	TestTimeNows          int `json:"test_time_nows"`
 	SwallowedStoreErrors  int `json:"swallowed_store_errors"`
 	SwallowedFinishErrors int `json:"swallowed_finish_errors"`
 }
@@ -37,6 +39,7 @@ type Finding struct {
 // Report holds the findings from Scan.
 type Report struct {
 	TestSleeps            []Finding
+	TestTimeNows          []Finding
 	SwallowedStoreErrors  []Finding
 	SwallowedFinishErrors []Finding
 }
@@ -81,8 +84,8 @@ var storeWriteMethods = map[string]bool{
 	"UpsertExecutionRun":       true,
 }
 
-// Scan walks Go source files under repoRoot and counts time.Sleep calls in
-// *_test.go files and bare `_ = ...` discarded store write errors in non-test
+// Scan walks Go source files under repoRoot and counts time.Sleep calls and
+// time.Now references (calls or function values) in *_test.go files, and bare `_ = ...` discarded store write errors in non-test
 // Go files.
 func Scan(repoRoot string) (Report, error) {
 	var rep Report
@@ -122,6 +125,7 @@ func Scan(repoRoot string) (Report, error) {
 		return Report{}, err
 	}
 	sortFindings(rep.TestSleeps)
+	sortFindings(rep.TestTimeNows)
 	sortFindings(rep.SwallowedStoreErrors)
 	sortFindings(rep.SwallowedFinishErrors)
 	return rep, nil
@@ -133,6 +137,15 @@ func scanTestFile(fset *token.FileSet, file *ast.File, rel string, rep *Report) 
 		return
 	}
 	ast.Inspect(file, func(n ast.Node) bool {
+		// time.Now, called or passed as a clock, reads the wall clock; tests
+		// should inject a fixed or fake clock instead.
+		if sel, ok := n.(*ast.SelectorExpr); ok && sel.Sel.Name == "Now" {
+			if id, ok := sel.X.(*ast.Ident); ok && timeAliases[id.Name] {
+				pos := fset.Position(sel.Pos())
+				rep.TestTimeNows = append(rep.TestTimeNows, Finding{File: rel, Line: pos.Line, Detail: id.Name + ".Now"})
+			}
+			return true
+		}
 		call, ok := n.(*ast.CallExpr)
 		if !ok {
 			return true
@@ -287,6 +300,9 @@ func CheckBaseline(repoRoot, baselinePath string) (Report, Baseline, error) {
 	var errs []string
 	if len(rep.TestSleeps) > base.TestSleeps {
 		errs = append(errs, fmt.Sprintf("test_sleeps grew from baseline %d to %d (use internal/testutil/wait instead of time.Sleep)", base.TestSleeps, len(rep.TestSleeps)))
+	}
+	if len(rep.TestTimeNows) > base.TestTimeNows {
+		errs = append(errs, fmt.Sprintf("test_time_nows grew from baseline %d to %d (inject a fixed clock instead of time.Now in tests)", base.TestTimeNows, len(rep.TestTimeNows)))
 	}
 	if len(rep.SwallowedStoreErrors) > base.SwallowedStoreErrors {
 		errs = append(errs, fmt.Sprintf("swallowed_store_errors grew from baseline %d to %d", base.SwallowedStoreErrors, len(rep.SwallowedStoreErrors)))
