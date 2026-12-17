@@ -1,12 +1,21 @@
+// @ts-check
+
 // The capture AudioContext owns resampling. Packet boundaries are independent
 // of the audio device's render quantum. Never connect the mic to the speaker.
+// The packet size and backlog come from the CLI (voice_limits.go) through
+// audio.js as processorOptions.
 class VoiceCapture extends AudioWorkletProcessor {
-  constructor() {
+  /** @param {{ processorOptions: { frameBytes: number, backlog: number } }} options */
+  constructor({ processorOptions: { frameBytes, backlog } }) {
     super()
+    this.frameBytes = frameBytes
+    this.backlog = backlog
     this.muted = false
     this.epoch = 0
     this.pending = 0
-    this.reset()
+    this.frame = new DataView(new ArrayBuffer(frameBytes))
+    this.offset = 0
+    this.energy = 0
     this.port.onmessage = ({ data }) => {
       if (data === 'ack') {
         this.pending--
@@ -19,11 +28,15 @@ class VoiceCapture extends AudioWorkletProcessor {
   }
 
   reset() {
-    this.frame = new DataView(new ArrayBuffer(1024)) // 32 ms of mono PCM16
+    this.frame = new DataView(new ArrayBuffer(this.frameBytes))
     this.offset = 0
     this.energy = 0
   }
 
+  /**
+   * @param {Float32Array[][]} inputs
+   * @returns {boolean}
+   */
   process(inputs) {
     const samples = inputs[0]?.[0]
     if (this.muted || !samples) return true
@@ -34,8 +47,8 @@ class VoiceCapture extends AudioWorkletProcessor {
       this.offset += 2
       if (this.offset === this.frame.byteLength) {
         // A stalled tab must not buffer speech indefinitely or play it back
-        // into a later turn. End capture if a second of audio goes unread.
-        if (this.pending >= 32) {
+        // into a later turn. End capture if the backlog goes unread.
+        if (this.pending >= this.backlog) {
           this.port.postMessage('overflow')
           return false
         }

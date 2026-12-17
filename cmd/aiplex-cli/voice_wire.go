@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"mime"
+	"strconv"
 	"unicode/utf8"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
@@ -36,7 +37,7 @@ func voicePCM(pcm []byte) []byte {
 	// The only data supplied by the page is a PCM16LE sample buffer.
 	// encoding/json handles the Blob's base64 encoding.
 	data, _ := json.Marshal(map[string]any{"realtimeInput": map[string]any{
-		"audio": map[string]any{"mimeType": "audio/pcm;rate=16000", "data": pcm},
+		"audio": map[string]any{"mimeType": "audio/pcm;rate=" + strconv.Itoa(voiceCaptureRate), "data": pcm},
 	}})
 	return data
 }
@@ -47,84 +48,53 @@ type voiceEvent struct {
 	PCM  []byte
 }
 
-type voiceTranscription struct {
-	Text string `json:"text"`
-}
-
-type voiceServerContent struct {
-	Interrupted         bool               `json:"interrupted"`
-	TurnComplete        bool               `json:"turnComplete"`
-	TurnCompleteReason  string             `json:"turnCompleteReason"`
-	InteractionStatus   string             `json:"interactionStatus"`
-	InputTranscription  voiceTranscription `json:"inputTranscription"`
-	OutputTranscription voiceTranscription `json:"outputTranscription"`
-	ModelTurn           struct {
-		Parts []struct {
-			Thought      bool            `json:"thought"`
-			FunctionCall json.RawMessage `json:"functionCall"`
-			InlineData   *struct {
-				MIME string `json:"mimeType"`
-				Data string `json:"data"`
-			} `json:"inlineData"`
-		} `json:"parts"`
-	} `json:"modelTurn"`
-}
-
 // Never forward raw provider messages, errors, session handles or tool calls.
 var errVoiceReply = errors.New("unexpected Gemini Live response")
 
+// parseVoiceReply reads a provider message through the gateway's own Live
+// decoder (modelapi.LiveServerMessage), so the page and metering agree on
+// what each message is. The voice relay is stricter than metering: it
+// refuses any member it does not present.
 func parseVoiceReply(data []byte, mode string) ([]voiceEvent, error) {
-	if len(data) > 2<<20 || !utf8.Valid(data) || modelapi.ValidateJSON(data) != nil {
+	if len(data) > voiceReplyBytes || !utf8.Valid(data) || modelapi.ValidateJSON(data) != nil {
 		return nil, errVoiceReply
 	}
-	var frame map[string]json.RawMessage
-	if json.Unmarshal(data, &frame) != nil || len(frame) == 0 {
+	message, err := modelapi.ParseLiveServerMessage(data)
+	if err != nil {
 		return nil, errVoiceReply
 	}
 	// Vertex allows usage metadata alongside one message. Accounting
 	// remains on the gateway. Never infer a completed turn from a snapshot.
-	if usage, ok := frame["usageMetadata"]; ok {
-		if usage[0] != '{' {
-			return nil, errVoiceReply
-		}
-		delete(frame, "usageMetadata")
-		if len(frame) == 0 {
-			return nil, nil
-		}
-	}
-	if len(frame) != 1 {
+	usage := message.Has(modelapi.LiveUsageMetadata)
+	if usage && !message.IsObject(modelapi.LiveUsageMetadata) {
 		return nil, errVoiceReply
 	}
-	var content voiceServerContent
-	for kind, raw := range frame {
-		if raw[0] != '{' {
-			return nil, errVoiceReply
-		}
-		var target any
-		switch kind {
-		case "setupComplete":
-			return []voiceEvent{{Type: "ready"}}, nil
-		case "goAway":
-			return []voiceEvent{{Type: "goAway"}}, nil
-		case "voiceActivity", "sessionResumptionUpdate":
-			return nil, nil
-		case "serverContent":
-			target = &content
-		case "inputTranscription":
-			target = &content.InputTranscription
-		case "outputTranscription":
-			target = &content.OutputTranscription
-		default:
-			return nil, errVoiceReply
-		}
-		if json.Unmarshal(raw, target) != nil {
-			return nil, errVoiceReply
-		}
+	kinds := message.Kinds()
+	if len(kinds) == 0 && usage {
+		return nil, nil
 	}
-	return content.events(mode)
+	if len(kinds) != 1 || !message.IsObject(kinds[0]) {
+		return nil, errVoiceReply
+	}
+	switch kinds[0] {
+	case modelapi.LiveSetupComplete:
+		return []voiceEvent{{Type: "ready"}}, nil
+	case modelapi.LiveGoAway:
+		return []voiceEvent{{Type: "goAway"}}, nil
+	case modelapi.LiveVoiceActivity, modelapi.LiveSessionResumptionUpdate:
+		return nil, nil
+	case modelapi.LiveServerContentMember, modelapi.LiveInputTranscription, modelapi.LiveOutputTranscription:
+		content, err := message.Content()
+		if err != nil {
+			return nil, errVoiceReply
+		}
+		return voiceContentEvents(&content, mode)
+	default:
+		return nil, errVoiceReply
+	}
 }
 
-func (c *voiceServerContent) events(mode string) ([]voiceEvent, error) {
+func voiceContentEvents(c *modelapi.LiveServerContent, mode string) ([]voiceEvent, error) {
 	// A blocked or rejected response can include a terminal marker. Do
 	// not present that frame or its partial content as a successful turn.
 	switch c.TurnCompleteReason {
@@ -132,7 +102,7 @@ func (c *voiceServerContent) events(mode string) ([]voiceEvent, error) {
 	default:
 		return nil, errVoiceReply
 	}
-	if len(c.ModelTurn.Parts) > 64 || len(c.InputTranscription.Text) > 64<<10 || len(c.OutputTranscription.Text) > 64<<10 {
+	if len(c.ModelTurn.Parts) > 64 || len(c.InputTranscription.Text) > voiceCaptionBytes || len(c.OutputTranscription.Text) > voiceCaptionBytes {
 		return nil, errVoiceReply
 	}
 	var events []voiceEvent
@@ -157,8 +127,8 @@ func (c *voiceServerContent) events(mode string) ([]voiceEvent, error) {
 		if !play || part.Thought || blob == nil {
 			continue
 		}
-		media, params, err := mime.ParseMediaType(blob.MIME)
-		if err != nil || media != "audio/pcm" || params["rate"] != "24000" || (params["channels"] != "" && params["channels"] != "1") {
+		media, params, err := mime.ParseMediaType(blob.MIMEType)
+		if err != nil || media != "audio/pcm" || params["rate"] != strconv.Itoa(voiceReplyRate) || (params["channels"] != "" && params["channels"] != "1") {
 			return nil, errVoiceReply
 		}
 		pcm, err := base64.StdEncoding.Strict().DecodeString(blob.Data)
