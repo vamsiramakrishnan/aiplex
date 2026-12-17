@@ -12,7 +12,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/vamsiramakrishnan/aiplex/internal/cliconfig"
+	"github.com/vamsiramakrishnan/aiplex/pkg/cliconfig"
 )
 
 func runConfigCheck(t *testing.T, wantOK bool, flags ...string) configCheck {

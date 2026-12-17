@@ -18,8 +18,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/vamsiramakrishnan/aiplex/internal/cliconfig"
 	"github.com/vamsiramakrishnan/aiplex/internal/testutil/wait"
+	"github.com/vamsiramakrishnan/aiplex/pkg/cliconfig"
 )
 
 type lockedBuffer struct {

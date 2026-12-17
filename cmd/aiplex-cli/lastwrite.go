@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/vamsiramakrishnan/aiplex/internal/cliconfig"
+	"github.com/vamsiramakrishnan/aiplex/pkg/cliconfig"
 )
 
 // The "aiplex dev keeps state in memory" hint is only true, and only useful,
