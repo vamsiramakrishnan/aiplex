@@ -1,0 +1,169 @@
+name: Security
+
+# Vulnerability, supply-chain and manifest checks. Every tool is pinned. The
+# weekly run catches advisories published after the last change.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  merge_group:
+  schedule:
+    - cron: '17 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  govulncheck:
+    name: Go vulnerabilities (govulncheck)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Install govulncheck
+        run: go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+      - name: Report reachable vulnerabilities in the module and the standard library
+        run: govulncheck ./...
+
+  gosec:
+    name: Go security analysis (gosec, high severity and confidence)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Install gosec
+        run: go install github.com/securego/gosec/v2/cmd/gosec@v2.30.0
+      # Only high-severity, high-confidence findings fail the job. A false
+      # positive is suppressed in place with `#nosec <rule> -- <reason>`.
+      - name: Analyze the whole module
+        run: gosec -quiet -exclude-generated -severity high -confidence high ./...
+
+  actionlint:
+    name: Workflow lint (actionlint)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Install actionlint, a pinned shellcheck and PyYAML
+        run: |
+          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+          python3 -m venv "$RUNNER_TEMP/lint"
+          "$RUNNER_TEMP/lint/bin/pip" install shellcheck-py==0.12.0.1 PyYAML==6.0.3
+          echo "$RUNNER_TEMP/lint/bin" >> "$GITHUB_PATH"
+      # actionlint runs shellcheck on every run: script.
+      - name: Lint every workflow
+        run: |
+          shellcheck --version
+          actionlint
+      - name: Check that the required job in ci.yml needs every other job
+        shell: python
+        run: |
+          import sys, yaml
+          jobs = yaml.safe_load(open(".github/workflows/ci.yml"))["jobs"]
+          needs = set(jobs["required"]["needs"])
+          missing = sorted(set(jobs) - needs - {"required"})
+          if missing:
+              sys.exit(f"ci.yml: add {', '.join(missing)} to required.needs")
+          print(f"required needs all {len(needs)} other jobs")
+
+  hadolint:
+    name: Dockerfile lint (hadolint)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      # Ignored rules and their reasons are in .hadolint.yaml.
+      - name: Lint every Dockerfile
+        run: |
+          set -euo pipefail
+          mapfile -t dockerfiles < <(git ls-files 'Dockerfile*' '**/Dockerfile*')
+          test "${#dockerfiles[@]}" -gt 0
+          printf 'Linting %s\n' "${dockerfiles[@]}"
+          docker run --rm -v "$PWD:/src:ro" -w /src \
+            hadolint/hadolint@sha256:e34c5043282e5d76212d5aff8e0cf002fb9348d6ccf19bd487b4a4675a16ff6d \
+            hadolint --config .hadolint.yaml "${dockerfiles[@]}"
+
+  cargo-deny:
+    name: Rust dependencies (cargo-deny)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: authz
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - name: Restore cached cargo-deny
+        id: cargo-deny-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cargo/bin/cargo-deny
+          key: cargo-deny-0.22.3-${{ runner.os }}
+      - name: Install cargo-deny
+        if: steps.cargo-deny-cache.outputs.cache-hit != 'true'
+        run: cargo install --locked cargo-deny --version 0.22.3
+      # Policy: authz/deny.toml (advisories, licenses, bans, sources).
+      - name: Check advisories, licenses, bans and sources
+        run: cargo deny --locked check
+
+  kubeconform:
+    name: Rendered manifests (kubeconform)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4
+        with:
+          version: v3.17.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Install kubeconform and PyYAML
+        run: |
+          go install github.com/yannh/kubeconform/cmd/kubeconform@v0.8.0
+          python3 -m venv "$RUNNER_TEMP/chart"
+          "$RUNNER_TEMP/chart/bin/pip" install PyYAML==6.0.3
+          echo "$RUNNER_TEMP/chart/bin" >> "$GITHUB_PATH"
+      # Renders the base chart and every overlay, then validates strictly
+      # against pinned Kubernetes, Gateway API, Envoy Gateway, Istio and GKE
+      # schemas. No kind is skipped.
+      - name: Validate every rendered overlay
+        run: bash tools/kubeconform.sh
+
+  security-required:
+    name: Security checks passed
+    if: always()
+    needs: [govulncheck, gosec, actionlint, hadolint, cargo-deny, kubeconform]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fail if any security job failed or was cancelled
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Job results: $RESULTS"
+          for result in $RESULTS; do
+            case "$result" in
+              success|skipped) ;;
+              *) echo "::error::A security job finished with result '$result'"; exit 1 ;;
+            esac
+          done
