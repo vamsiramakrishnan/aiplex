@@ -87,6 +87,10 @@ type Options struct {
 	AllowHTTPForTests bool
 	MaxBodyBytes      int64
 	MaxStreamDuration time.Duration
+	// WebSocketLiveness pings both sockets of a session relay and closes
+	// one whose peer stops answering (websocket_liveness.go). Zero fields
+	// use DefaultWebSocketLiveness.
+	WebSocketLiveness WebSocketLiveness
 	// Credential presents the upstream credential on provider surfaces
 	// (Surface.Provider != nil), which do not use TokenSource.
 	Credential Credential
