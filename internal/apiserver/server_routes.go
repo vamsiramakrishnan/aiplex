@@ -42,6 +42,11 @@ func mountServerMiddleware(r chi.Router, cfg *config.Config, connectedH *api.Con
 	} else {
 		r.Use(api.CORS(corsOrigins...))
 	}
+	// Load shedding sits after request ID, tracing, logging and CORS (so a
+	// 503 is traced, logged and readable by a browser, and preflights never
+	// take a slot) and before authentication and body reads (so refusing is
+	// cheap). Operator probes are exempt.
+	r.Use(loadShedderFromConfig(cfg).middleware)
 	r.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			next.ServeHTTP(w, r.WithContext(api.WithTenantPolicy(r.Context(), connectedH.TenantPolicy)))

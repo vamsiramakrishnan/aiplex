@@ -44,6 +44,20 @@ In another shell, check `curl -fsS http://127.0.0.1:8080/readyz`. For management
 
 To build the same package from a checkout, run `bash tools/render-chart.sh --package .` with Helm 3, Python 3 and PyYAML. The package omits the optional Ory dependencies. The source chart retains its original GKE defaults.
 
+**Pin the image by digest.** Every image value (`api`, `console`, `authz`, `opa`, `otel`) takes `repository`, `tag` and `digest`. With `digest` set, the reference is `repository@sha256:...` and the tag is ignored, so a moved tag cannot change what runs:
+
+```yaml
+api:
+  image:
+    digest: sha256:<the release image digest>
+```
+
+The chart refuses a digest that is not `sha256:` and 64 lowercase hex characters. The OPA and OpenTelemetry collector images ship pinned by digest.
+
+**Values are schema-checked.** The chart carries `values.schema.json`. Helm refuses an unknown key in a section the chart owns, so a typo such as `api.replcas` fails the install instead of being ignored. The Ory subchart sections, `global` and Kubernetes pass-through maps (`env`, `resources`, `nodeSelector`, `tolerations`, `affinity`, annotations) stay open.
+
+**Overload.** Each API replica runs at most `api.concurrency.maxInFlight` requests (default 512) and queues up to `maxQueued` (256) for at most `queueTimeout` (2s); beyond that it answers `503 SERVER_OVERLOADED` with `Retry-After`. Probes are exempt. See [load shedding](high-availability.md#load-shedding) before you change them.
+
 ## Require an approved Antigravity process on GKE
 
 Enable this only when the [endpoint broker](endpoint-broker.md) and mandatory egress route are ready. It covers **every API replica** in the deployment. Keep ordinary quota enforcement independent. Use chart and API version 1.5.0 or later for this [verifier configuration](business-ai-code-process-verification.md). The v1.4.0 chart ignores this new values field. Check the rendered Deployment before sending traffic.

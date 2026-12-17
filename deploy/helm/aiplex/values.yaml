@@ -93,6 +93,19 @@ api:
   image:
     repository: ""  # defaults to global.registry/aiplex-api
     tag: ""         # defaults to the chart appVersion
+    # sha256:<64 hex>. When set the reference is repository@digest and the
+    # tag is ignored. Pin release images by digest in production.
+    digest: ""
+  # Process-wide load shedding (docs/high-availability.md#load-shedding). At
+  # most maxInFlight requests run at once per replica, streams included for
+  # their whole life; up to maxQueued wait at most queueTimeout, then get 503
+  # SERVER_OVERLOADED with Retry-After. /healthz, /readyz and /metrics are
+  # exempt. These are safe bounds, not measured capacities: size them from
+  # the memory limit and load-test.
+  concurrency:
+    maxInFlight: 512   # 1 to 1048576 (AIPLEX_MAX_IN_FLIGHT)
+    maxQueued: 256     # 1 to 1048576 (AIPLEX_MAX_QUEUED)
+    queueTimeout: 2s   # ms, s or m; more than 0 and at most 60s (AIPLEX_QUEUE_TIMEOUT)
   resources:
     requests:
       cpu: 200m
@@ -207,9 +220,19 @@ denialIngest:
 authz:
   enabled: false
   replicas: 2
+  # Optional HPA on the container's CPU (replaces replicas). With more than
+  # one replica (fixed or autoscaled) the chart adds a disruption budget,
+  # zone and host spread, and surge-only rollouts.
+  autoscaling:
+    enabled: false
+    minReplicas: 2
+    maxReplicas: 6
+    targetCPUUtilizationPercentage: 70
+    behavior: {}   # autoscaling/v2 behavior; scaleDown defaults to one pod per 2 minutes
   image:
     repository: ""   # defaults to global.registry/aiplex-authz
     tag: ""          # defaults to the chart appVersion
+    digest: ""       # sha256:<64 hex>; replaces the tag when set
   jwt:
     issuer: ""
     audience: ""
@@ -232,6 +255,7 @@ console:
   image:
     repository: ""  # defaults to global.registry/aiplex-console
     tag: ""         # defaults to the chart appVersion
+    digest: ""      # sha256:<64 hex>; replaces the tag when set
   resources:
     requests:
       cpu: 50m
@@ -303,8 +327,21 @@ gateway:
 opa:
   enabled: true
   replicas: 2
-  # Pinned; update deliberately (never :latest-envoy).
-  image: openpolicyagent/opa:1.23.0-envoy@sha256:b6eb5f80d5328728838cda58083b72a144fe8782ca6d6b7d55d7436987a53a9b
+  # Optional HPA on the OPA container's CPU (replaces replicas). OPA is in
+  # every gated request path and fails closed: the chart adds a disruption
+  # budget, spread and surge-only rollouts whenever more than one pod runs.
+  autoscaling:
+    enabled: false
+    minReplicas: 2
+    maxReplicas: 6
+    targetCPUUtilizationPercentage: 70
+    behavior: {}   # autoscaling/v2 behavior; scaleDown defaults to one pod per 2 minutes
+  # Pinned by digest; update deliberately (never :latest-envoy). The digest
+  # wins over the tag, which is kept for reading.
+  image:
+    repository: openpolicyagent/opa
+    tag: 1.23.0-envoy
+    digest: sha256:b6eb5f80d5328728838cda58083b72a144fe8782ca6d6b7d55d7436987a53a9b
   # Token verification data for the policy (data.aiplex.*). Required when
   # gateway.envoyGatewayPolicies puts OPA in the request path: the policy
   # denies every request without an issuer and key set.
@@ -341,9 +378,15 @@ otel:
   # Run the collector Deployment from this chart. Set false when endpoint
   # names a collector you run yourself.
   collector: true
+  # More than one replica adds a disruption budget, zone and host spread and
+  # surge-only rollouts. The pipelines are stateless, so replicas are safe.
   replicas: 1
-  # Pinned; update deliberately (never :latest).
-  image: otel/opentelemetry-collector-contrib:0.164.0
+  # Pinned by digest (the multi-arch index of 0.164.0); update deliberately
+  # (never :latest).
+  image:
+    repository: otel/opentelemetry-collector-contrib
+    tag: 0.164.0
+    digest: sha256:340c9ca6a36617084c6661bdc4f0fe92b7cda5a805d61673ec8db375fddc522b
   resources:
     requests:
       cpu: 100m
