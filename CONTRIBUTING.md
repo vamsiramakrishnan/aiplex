@@ -48,6 +48,45 @@ make examples-test              # every example in examples/, against `aiplex de
 
 `make e2e-race` builds the API with the race detector. Some tests (the Firestore emulator lane) skip unless `FIRESTORE_EMULATOR_HOST` is set; see [production qualification](docs/production-qualification.md) to run them.
 
+### Test sizes
+
+Every Go test is one of three sizes. Pick the smallest that can show the
+behaviour.
+
+| Size | May use | Runs in |
+| --- | --- | --- |
+| Small | Memory only: no network listener, no subprocess, no real time (inject a clock; `time.Sleep` in tests is ratcheted to zero) | `go test ./...` |
+| Medium | Loopback listeners only (`httptest`, `internal/testutil/upstream`), temporary files, an in-process API | `go test ./...` |
+| Large | Real binaries, subprocesses, containers or external services | `make e2e` (`-tags e2e`) |
+
+`go test ./tools/hygiene` enforces the checkable part: every test file under
+`tests/e2e` carries `//go:build e2e`, and a test file that imports `os/exec`
+(it starts a subprocess) must carry the `e2e` tag. The 18 untagged
+subprocess tests that existed when sizes were introduced are listed in
+`tools/hygiene/test_size_baseline.json`; the list may only shrink. Whether a
+test opens a listener or reads the wall clock is not checked
+mechanically; reviewers check it.
+
+### Upstream fakes
+
+Use `internal/testutil/upstream` instead of a new `httptest.NewServer`
+handler when a test needs a provider, identity provider or MCP server:
+
+```go
+fake := upstream.NewOpenAI()                // also NewAnthropic, NewGemini, NewOIDC("RS256"), (&upstream.MCP{}).Faulty()
+srv := upstream.Start(t, fake)              // closed when the test ends
+fake.FailNext(upstream.Fault{Status: 429})  // provider-shaped error, then normal answers
+fake.FailNext(upstream.Fault{DisconnectAfter: 2}) // cut a stream after two frames
+fake.Hook = func(r *http.Request) { <-release }   // hold an answer without sleeping
+last, _ := fake.Last()                      // captured method, path, headers and body
+```
+
+Default answers are the provider usage fixtures in
+`pkg/modelapi/testdata/usage-formats`, so fakes speak the shapes the usage
+observers are verified against. `Handle` overrides a route, `"/"` is a
+catch-all that sees paths exactly as sent, and `Replay`/`Recorder` serve and
+record `testdata/*.json` cassettes. `aiplex dev` serves the same MCP fake.
+
 ### Find a regression
 
 | Command | Scope |
