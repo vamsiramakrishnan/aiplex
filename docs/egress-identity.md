@@ -123,7 +123,7 @@ image on Linux. The identity fixture uses synthetic credentials and loopback
 upstreams.
 
 ```sh
-AIPLEX_TEST_ENVOY_IMAGE=envoyproxy/envoy:v1.34-latest \
+AIPLEX_TEST_ENVOY_IMAGE=envoyproxy/envoy:v1.40.2@sha256:8de97e654644827d62afdbf7e1d3dc9fee01a8690d410dd1c63a30dc6b6cecbb \
   go test ./pkg/envoylite -run '^TestEnvoyProxyIntegration$' -count=1
 ```
 

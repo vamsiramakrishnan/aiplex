@@ -21,6 +21,14 @@ const (
 	ModeEnvoyGateway  = "envoy-gateway"
 )
 
+// EnvoyImage is the exact Envoy release the generated Compose stacks run and
+// CI validates every generated bootstrap with: a release tag plus the digest
+// of its multi-architecture image index (linux/amd64 and linux/arm64), so a
+// re-tagged or replaced image cannot change what runs. Update the tag, digest,
+// the workflows that reference it and the docs together;
+// TestEnvoyImageIsPinnedEverywhere enforces that.
+const EnvoyImage = "envoyproxy/envoy:v1.40.2@sha256:8de97e654644827d62afdbf7e1d3dc9fee01a8690d410dd1c63a30dc6b6cecbb"
+
 var idRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 
 // Request configures an EnvoyLite deployment bundle.
@@ -480,7 +488,7 @@ func hasAlphabeticFinalLabel(host string) bool {
 func renderDockerCompose(req Request) string {
 	var b strings.Builder
 	b.WriteString("# AIPlex EnvoyLite single-VM / local stack (zero Kubernetes required)\n")
-	b.WriteString("services:\n  envoy:\n    image: envoyproxy/envoy:v1.34-latest\n    command: [\"-c\", \"/etc/envoy/envoy.yaml\", \"--service-cluster\", \"aiplex-edge\"]\n    ports:\n")
+	fmt.Fprintf(&b, "services:\n  envoy:\n    image: %s\n    command: [\"-c\", \"/etc/envoy/envoy.yaml\", \"--service-cluster\", \"aiplex-edge\"]\n    ports:\n", EnvoyImage)
 	fmt.Fprintf(&b, "      - \"%d:%d\"\n      - \"127.0.0.1:%d:%d\"\n", req.ListenPort, req.ListenPort, req.AdminPort, req.AdminPort)
 	b.WriteString("    volumes:\n      - ./envoy.yaml:/etc/envoy/envoy.yaml:ro\n    depends_on:\n      - aiplex-api\n")
 	if req.AuthzMode == "aiplex-authz" {

@@ -165,9 +165,13 @@ For Antigravity clients (`antigravity` / `antigravity-acp`), `--model-discovery 
 - **Validated hermetically (automated unit & integration tests)**:
   - Go tests (`go test -race`) covering `pkg/mdm`, `pkg/envoylite`, `pkg/identitydiscover`, `pkg/userfederation` (`google-iap`), `internal/auth` IAP opt-in + BeyondCorp access levels, `internal/api` MDM/EnvoyLite/OIDC/EnvoyAuthorize handlers, and `cmd/aiplex-cli` offline `mdm export` / `envoylite render`.
   - Rust `authz/` tests (`cargo test --locked`) covering ES256 P-256 verification, algorithm-confusion rejection, opt-in `X-Goog-Iap-Jwt-Assertion`, `/ap/<id>/...` paths, and `x-jwt-sub` header injection.
-- **Validated with actual Envoy and local fixtures**: the `envoy-ingress` CI job
-  runs the generated bootstrap in the renderer's Envoy image, pinned to its
-  resolved digest for the job. It checks a 128 KiB prompt, empty API authz body,
+- **Validated with actual Envoy and local fixtures**: Compose stacks run
+  `envoylite.EnvoyImage`, Envoy `v1.40.2` pinned by the digest of its
+  multi-architecture index; the CI workflows use the same reference and
+  `TestEnvoyImageIsPinnedEverywhere` keeps them equal. The `Envoy
+  configuration` workflow runs `envoy --mode validate` on every generated
+  variant (failing on deprecation warnings too) and the buffer-bound test.
+  The `envoy-ingress` CI job runs the generated bootstrap in that image. It checks a 128 KiB prompt, empty API authz body,
   original method/path handling, credential/query isolation, request and buffered
   response denial, AP-only routing, exact health exceptions, and processor
   outage. The job retains the image identity and test log as an artifact.

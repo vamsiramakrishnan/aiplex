@@ -658,7 +658,7 @@ func egressClusters(req Request, cfg EgressProxy) []*clusterv3.Cluster {
 func renderEgressDockerCompose(req Request) string {
 	var b strings.Builder
 	b.WriteString("# AIPlex EnvoyLite egress forward-proxy single-VM / local stack (zero Kubernetes required)\n")
-	b.WriteString("services:\n  envoy:\n    image: envoyproxy/envoy:v1.34-latest\n    command: [\"-c\", \"/etc/envoy/envoy.yaml\", \"--service-cluster\", \"aiplex-egress\"]\n    ports:\n")
+	_, _ = fmt.Fprintf(&b, "services:\n  envoy:\n    image: %s\n    command: [\"-c\", \"/etc/envoy/envoy.yaml\", \"--service-cluster\", \"aiplex-egress\"]\n    ports:\n", EnvoyImage)
 	_, _ = fmt.Fprintf(&b, "      - \"%d:%d\"\n      - \"127.0.0.1:%d:%d\"\n", req.ListenPort, req.ListenPort, req.AdminPort, req.AdminPort)
 	b.WriteString("    volumes:\n      - ./envoy.yaml:/etc/envoy/envoy.yaml:ro\n    depends_on:\n      - aiplex-egress-extproc\n")
 	writeComposeExtProcService(&b, req)
