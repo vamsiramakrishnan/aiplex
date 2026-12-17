@@ -619,3 +619,16 @@ func TestMemoryTaskStoreBoundsPurgeAndCrossTenantIsolation(t *testing.T) {
 		t.Fatalf("expected 1 entry after expired purge, got %d", store.Len())
 	}
 }
+
+// Streams are validated with the line endings a client uses: a lone CR ends
+// a line, so a data line cannot hide behind a comment on the same LF line.
+func TestValidateTaskStreamUsesClientLineEndings(t *testing.T) {
+	final := "data: {\"jsonrpc\":\"2.0\",\"id\":\"1\",\"result\":{\"id\":\"t1\",\"status\":{\"state\":\"completed\"},\"final\":true}}"
+	if err := ValidateTaskStream(&trickleReader{data: []byte(final + "\r\r"), step: 1}, 4096, 5, time.Second); err != nil {
+		t.Fatalf("CR-framed stream refused: %v", err)
+	}
+	hidden := ": c\rdata: {\"jsonrpc\":\"2.0\",\"id\":\"2\",\"result\":{}}\n\n" + final + "\n\n"
+	if err := ValidateTaskStream(strings.NewReader(hidden), 4096, 5, time.Second); !errors.Is(err, ErrStreamInvalid) {
+		t.Fatalf("data after a lone CR was not validated: %v", err)
+	}
+}
