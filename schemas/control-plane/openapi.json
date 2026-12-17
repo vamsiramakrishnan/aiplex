@@ -9721,6 +9721,14 @@
                       },
                       "gross_exact": {
                         "type": "string"
+                      },
+                      "amount_decimal": {
+                        "type": "string",
+                        "description": "amount as an exact decimal at scale (derived; amount and scale are authoritative)."
+                      },
+                      "gross_amount_decimal": {
+                        "type": "string",
+                        "description": "gross_amount as an exact decimal at scale (derived)."
                       }
                     },
                     "required": [
@@ -10999,6 +11007,14 @@
                         },
                         "gross_exact": {
                           "type": "string"
+                        },
+                        "amount_decimal": {
+                          "type": "string",
+                          "description": "amount as an exact decimal at scale (derived; amount and scale are authoritative)."
+                        },
+                        "gross_amount_decimal": {
+                          "type": "string",
+                          "description": "gross_amount as an exact decimal at scale (derived)."
                         }
                       },
                       "required": [
@@ -11113,6 +11129,14 @@
                 },
                 "gross_exact": {
                   "type": "string"
+                },
+                "amount_decimal": {
+                  "type": "string",
+                  "description": "amount as an exact decimal at scale (derived; amount and scale are authoritative)."
+                },
+                "gross_amount_decimal": {
+                  "type": "string",
+                  "description": "gross_amount as an exact decimal at scale (derived)."
                 }
               },
               "required": [
@@ -12249,6 +12273,14 @@
               },
               "discount_id": {
                 "type": "string"
+              },
+              "amount_decimal": {
+                "type": "string",
+                "description": "amount as an exact decimal at scale (derived; amount and scale are authoritative)."
+              },
+              "gross_amount_decimal": {
+                "type": "string",
+                "description": "gross_amount as an exact decimal at scale (derived)."
               }
             },
             "required": [
@@ -15729,6 +15761,14 @@
                       },
                       "gross_exact": {
                         "type": "string"
+                      },
+                      "amount_decimal": {
+                        "type": "string",
+                        "description": "amount as an exact decimal at scale (derived; amount and scale are authoritative)."
+                      },
+                      "gross_amount_decimal": {
+                        "type": "string",
+                        "description": "gross_amount as an exact decimal at scale (derived)."
                       }
                     },
                     "required": [
@@ -15876,6 +15916,14 @@
                           },
                           "gross_exact": {
                             "type": "string"
+                          },
+                          "amount_decimal": {
+                            "type": "string",
+                            "description": "amount as an exact decimal at scale (derived; amount and scale are authoritative)."
+                          },
+                          "gross_amount_decimal": {
+                            "type": "string",
+                            "description": "gross_amount as an exact decimal at scale (derived)."
                           }
                         },
                         "required": [
@@ -16628,6 +16676,14 @@
                       },
                       "gross_exact": {
                         "type": "string"
+                      },
+                      "amount_decimal": {
+                        "type": "string",
+                        "description": "amount as an exact decimal at scale (derived; amount and scale are authoritative)."
+                      },
+                      "gross_amount_decimal": {
+                        "type": "string",
+                        "description": "gross_amount as an exact decimal at scale (derived)."
                       }
                     },
                     "required": [
@@ -16949,6 +17005,14 @@
                       },
                       "gross_exact": {
                         "type": "string"
+                      },
+                      "amount_decimal": {
+                        "type": "string",
+                        "description": "amount as an exact decimal at scale (derived; amount and scale are authoritative)."
+                      },
+                      "gross_amount_decimal": {
+                        "type": "string",
+                        "description": "gross_amount as an exact decimal at scale (derived)."
                       }
                     },
                     "required": [
@@ -17270,6 +17334,14 @@
                       },
                       "gross_exact": {
                         "type": "string"
+                      },
+                      "amount_decimal": {
+                        "type": "string",
+                        "description": "amount as an exact decimal at scale (derived; amount and scale are authoritative)."
+                      },
+                      "gross_amount_decimal": {
+                        "type": "string",
+                        "description": "gross_amount as an exact decimal at scale (derived)."
                       }
                     },
                     "required": [
@@ -17591,6 +17663,14 @@
                       },
                       "gross_exact": {
                         "type": "string"
+                      },
+                      "amount_decimal": {
+                        "type": "string",
+                        "description": "amount as an exact decimal at scale (derived; amount and scale are authoritative)."
+                      },
+                      "gross_amount_decimal": {
+                        "type": "string",
+                        "description": "gross_amount as an exact decimal at scale (derived)."
                       }
                     },
                     "required": [
@@ -17907,6 +17987,14 @@
                     },
                     "gross_exact": {
                       "type": "string"
+                    },
+                    "amount_decimal": {
+                      "type": "string",
+                      "description": "amount as an exact decimal at scale (derived; amount and scale are authoritative)."
+                    },
+                    "gross_amount_decimal": {
+                      "type": "string",
+                      "description": "gross_amount as an exact decimal at scale (derived)."
                     }
                   },
                   "required": [
@@ -25988,6 +26076,14 @@
                     },
                     "discount_id": {
                       "type": "string"
+                    },
+                    "amount_decimal": {
+                      "type": "string",
+                      "description": "amount as an exact decimal at scale (derived; amount and scale are authoritative)."
+                    },
+                    "gross_amount_decimal": {
+                      "type": "string",
+                      "description": "gross_amount as an exact decimal at scale (derived)."
                     }
                   },
                   "required": [
@@ -28351,6 +28447,14 @@
                           },
                           "gross_exact": {
                             "type": "string"
+                          },
+                          "amount_decimal": {
+                            "type": "string",
+                            "description": "amount as an exact decimal at scale (derived; amount and scale are authoritative)."
+                          },
+                          "gross_amount_decimal": {
+                            "type": "string",
+                            "description": "gross_amount as an exact decimal at scale (derived)."
                           }
                         },
                         "required": [
@@ -28630,6 +28734,14 @@
                         },
                         "gross_exact": {
                           "type": "string"
+                        },
+                        "amount_decimal": {
+                          "type": "string",
+                          "description": "amount as an exact decimal at scale (derived; amount and scale are authoritative)."
+                        },
+                        "gross_amount_decimal": {
+                          "type": "string",
+                          "description": "gross_amount as an exact decimal at scale (derived)."
                         }
                       },
                       "required": [
@@ -28944,6 +29056,14 @@
                     },
                     "gross_exact": {
                       "type": "string"
+                    },
+                    "amount_decimal": {
+                      "type": "string",
+                      "description": "amount as an exact decimal at scale (derived; amount and scale are authoritative)."
+                    },
+                    "gross_amount_decimal": {
+                      "type": "string",
+                      "description": "gross_amount as an exact decimal at scale (derived)."
                     }
                   },
                   "required": [
@@ -30346,6 +30466,14 @@
           },
           "discount_id": {
             "type": "string"
+          },
+          "amount_decimal": {
+            "type": "string",
+            "description": "amount as an exact decimal at scale (derived; amount and scale are authoritative)."
+          },
+          "gross_amount_decimal": {
+            "type": "string",
+            "description": "gross_amount as an exact decimal at scale (derived)."
           }
         },
         "title": "UsageCost",
@@ -31081,6 +31209,14 @@
                     },
                     "discount_id": {
                       "type": "string"
+                    },
+                    "amount_decimal": {
+                      "type": "string",
+                      "description": "amount as an exact decimal at scale (derived; amount and scale are authoritative)."
+                    },
+                    "gross_amount_decimal": {
+                      "type": "string",
+                      "description": "gross_amount as an exact decimal at scale (derived)."
                     }
                   },
                   "required": [
@@ -32132,6 +32268,14 @@
               },
               "discount_id": {
                 "type": "string"
+              },
+              "amount_decimal": {
+                "type": "string",
+                "description": "amount as an exact decimal at scale (derived; amount and scale are authoritative)."
+              },
+              "gross_amount_decimal": {
+                "type": "string",
+                "description": "gross_amount as an exact decimal at scale (derived)."
               }
             },
             "required": [
@@ -33170,6 +33314,14 @@
               },
               "discount_id": {
                 "type": "string"
+              },
+              "amount_decimal": {
+                "type": "string",
+                "description": "amount as an exact decimal at scale (derived; amount and scale are authoritative)."
+              },
+              "gross_amount_decimal": {
+                "type": "string",
+                "description": "gross_amount as an exact decimal at scale (derived)."
               }
             },
             "required": [
@@ -34007,6 +34159,14 @@
                       },
                       "gross_exact": {
                         "type": "string"
+                      },
+                      "amount_decimal": {
+                        "type": "string",
+                        "description": "amount as an exact decimal at scale (derived; amount and scale are authoritative)."
+                      },
+                      "gross_amount_decimal": {
+                        "type": "string",
+                        "description": "gross_amount as an exact decimal at scale (derived)."
                       }
                     },
                     "required": [
