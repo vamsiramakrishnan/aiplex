@@ -153,6 +153,9 @@ data:
 {{- with ($jwt.jwks | default "" | trim) }}
 {{- if not (hasPrefix "{" .) }}{{ fail "opa.jwt.jwks must be the JWKS JSON document (the issuer's jwks_uri response)" }}{{ end }}
 {{- end }}
+{{- $plan := include "aiplex.componentReplicas" (dict "replicas" .Values.opa.replicas "autoscaling" .Values.opa.autoscaling "field" "opa") }}
+{{- $multi := or (eq $plan "autoscaled") (gt (int $plan) 1) }}
+{{- $image := include "aiplex.imageRef" (dict "image" .Values.opa.image "field" "opa.image") }}
 # Data the policy reads as data.aiplex.{issuer,audience,jwks}. Public key
 # material only. Rotate by updating opa.jwt.jwks; the checksum annotation
 # below rolls the pods so a new key set is loaded.
@@ -176,8 +179,10 @@ metadata:
     {{- include "aiplex.labels" . | nindent 4 }}
     app.kubernetes.io/name: opa-ext-authz
 spec:
-  replicas: {{ .Values.opa.replicas }}
-  {{- if gt (int .Values.opa.replicas) 1 }}
+  {{- if ne $plan "autoscaled" }}
+  replicas: {{ $plan }}
+  {{- end }}
+  {{- if $multi }}
   strategy:
     type: RollingUpdate
     rollingUpdate:
@@ -201,16 +206,8 @@ spec:
       {{- with .Values.opa.priorityClassName }}
       priorityClassName: {{ . | quote }}
       {{- end }}
-      {{- if gt (int .Values.opa.replicas) 1 }}
-      topologySpreadConstraints:
-      {{- range $key := list "topology.kubernetes.io/zone" "kubernetes.io/hostname" }}
-      - maxSkew: 1
-        topologyKey: {{ $key }}
-        whenUnsatisfiable: ScheduleAnyway
-        labelSelector:
-          matchLabels:
-            app.kubernetes.io/name: opa-ext-authz
-      {{- end }}
+      {{- if $multi }}
+      {{- include "aiplex.softSpread" (dict "name" "opa-ext-authz") | nindent 6 }}
       {{- end }}
       terminationGracePeriodSeconds: 30
       # OPA evaluates the mounted policy and never calls the Kubernetes API.
@@ -223,7 +220,7 @@ spec:
           type: RuntimeDefault
       containers:
       - name: opa
-        image: {{ .Values.opa.image }}
+        image: {{ $image | quote }}
         securityContext:
           allowPrivilegeEscalation: false
           readOnlyRootFilesystem: true
@@ -291,19 +288,12 @@ spec:
   - name: grpc
     port: 9191
     targetPort: grpc
-{{- if gt (int .Values.opa.replicas) 1 }}
+{{- if $multi }}
 ---
-apiVersion: policy/v1
-kind: PodDisruptionBudget
-metadata:
-  name: opa-ext-authz-pdb
-  namespace: {{ include "aiplex.namespace" . }}
-  labels:
-    {{- include "aiplex.labels" . | nindent 4 }}
-spec:
-  maxUnavailable: 1
-  selector:
-    matchLabels:
-      app.kubernetes.io/name: opa-ext-authz
+{{ include "aiplex.componentPDB" (dict "root" . "name" "opa-ext-authz") }}
+{{- end }}
+{{- if eq $plan "autoscaled" }}
+---
+{{ include "aiplex.componentHPA" (dict "root" . "name" "opa-ext-authz" "container" "opa" "field" "opa.autoscaling" "autoscaling" .Values.opa.autoscaling "resources" .Values.opa.resources) }}
 {{- end }}
 {{- end }}

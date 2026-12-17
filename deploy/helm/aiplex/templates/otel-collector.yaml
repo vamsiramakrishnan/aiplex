@@ -1,5 +1,13 @@
 {{- if and .Values.otel.enabled (ne .Values.otel.collector false) }}
 {{- $project := required "global.projectId is required for the OpenTelemetry collector's Google Cloud exporters" .Values.global.projectId }}
+{{- $replicas := .Values.otel.replicas | default 1 }}
+{{- if not (regexMatch "^[1-9][0-9]*$" (toString $replicas)) }}{{ fail "otel.replicas must be a positive integer" }}{{ end }}
+{{- $multi := gt (int $replicas) 1 }}
+{{- /* Several replicas are safe: every pipeline is stateless (no tail sampling,
+     span-to-metric or delta conversion) and each API pod sends its own
+     service.instance.id, so no two pods write one Cloud Monitoring series. A
+     pod exports metrics every 60s, longer than the 10s batch timeout, so its
+     points arrive in order whichever replica forwards them. */}}
 # OpenTelemetry collector: receives OTLP from aiplex-api and forwards traces to
 # Cloud Trace and metrics to Cloud Monitoring in global.projectId. It runs as
 # its own Kubernetes service account, mapped by Workload Identity to the
@@ -80,7 +88,14 @@ metadata:
     {{- include "aiplex.labels" . | nindent 4 }}
     app.kubernetes.io/name: otel-collector
 spec:
-  replicas: {{ .Values.otel.replicas | default 1 }}
+  replicas: {{ int $replicas }}
+  {{- if $multi }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  {{- end }}
   selector:
     matchLabels:
       app.kubernetes.io/name: otel-collector
@@ -91,6 +106,9 @@ spec:
     spec:
       serviceAccountName: otel-collector
       automountServiceAccountToken: false
+      {{- if $multi }}
+      {{- include "aiplex.softSpread" (dict "name" "otel-collector") | nindent 6 }}
+      {{- end }}
       securityContext:
         runAsNonRoot: true
         # opentelemetry-collector-contrib images run as uid 10001.
@@ -100,7 +118,7 @@ spec:
           type: RuntimeDefault
       containers:
       - name: otel-collector
-        image: {{ required "otel.image is required" .Values.otel.image | quote }}
+        image: {{ include "aiplex.imageRef" (dict "image" .Values.otel.image "field" "otel.image") | quote }}
         args: ["--config=/etc/otel/config.yaml"]
         securityContext:
           allowPrivilegeEscalation: false
@@ -154,4 +172,8 @@ spec:
   - name: otlp-http
     port: 4318
     targetPort: otlp-http
+{{- if $multi }}
+---
+{{ include "aiplex.componentPDB" (dict "root" . "name" "otel-collector") }}
+{{- end }}
 {{- end }}

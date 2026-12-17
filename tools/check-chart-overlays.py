@@ -91,7 +91,13 @@ def check_ha():
     assert env(api)["GOMEMLIMIT"] == "920MiB"
     assert env(api)["AIPLEX_DB_MAX_OPEN_CONNS"] == "25"
     opa = chart[("Deployment", "opa-ext-authz")]["spec"]
-    assert opa["replicas"] == 3 and opa["strategy"]["rollingUpdate"]["maxUnavailable"] == 0
+    # The HPA owns the replica count; one pod per zone at least.
+    assert "replicas" not in opa and opa["strategy"]["rollingUpdate"]["maxUnavailable"] == 0
+    assert chart[("HorizontalPodAutoscaler", "opa-ext-authz-hpa")]["spec"]["minReplicas"] == 3
+    assert ("PodDisruptionBudget", "opa-ext-authz-pdb") in chart
+    collector = chart[("Deployment", "otel-collector")]["spec"]
+    assert collector["replicas"] >= 2 and ("PodDisruptionBudget", "otel-collector-pdb") in chart
+    assert env(api)["AIPLEX_MAX_IN_FLIGHT"] == "512"
 
 
 def check_envoy_gateway():
@@ -147,12 +153,174 @@ def check_guards():
                      "global.projectId": "acme", "api.storage.pool.serverMaxConnections": 400})
 
 
+HA = ("values-prod.yaml", "values-ha.yaml")
+SHARED = {"api.storage.backend": "firestore", "global.projectId": "acme-prod"}
+AUTHZ = {"authz.enabled": "true", "authz.jwt.issuer": "https://issuer.test", "authz.jwt.audience": "aiplex-api",
+         "authz.jwt.jwksUrl": "https://issuer.test/keys", "authz.reportDenials": "false"}
+DIGEST = "sha256:" + "ab" * 32
+
+
+def check_concurrency():
+    _, api = container(render(), "aiplex-api")
+    assert {k: env(api)[k] for k in ("AIPLEX_MAX_IN_FLIGHT", "AIPLEX_MAX_QUEUED", "AIPLEX_QUEUE_TIMEOUT")} == {
+        "AIPLEX_MAX_IN_FLIGHT": "512", "AIPLEX_MAX_QUEUED": "256", "AIPLEX_QUEUE_TIMEOUT": "2s"}
+    names = [e["name"] for e in api["env"]]
+    assert len(names) == len(set(names)), "duplicate API environment variable"
+    # Each pod reports its own identity, so replicas never share a series.
+    assert env(api)["OTEL_RESOURCE_ATTRIBUTES"] == "service.instance.id=$(AIPLEX_POD_NAME)"
+    _, api = container(render(settings={"api.concurrency.maxInFlight": 64, "api.concurrency.maxQueued": 8,
+                                         "api.concurrency.queueTimeout": "500ms"}), "aiplex-api")
+    assert (env(api)["AIPLEX_MAX_IN_FLIGHT"], env(api)["AIPLEX_MAX_QUEUED"], env(api)["AIPLEX_QUEUE_TIMEOUT"]) == ("64", "8", "500ms")
+    for key, value in [("maxInFlight", 0), ("maxInFlight", 1048577), ("maxInFlight", "many"), ("maxQueued", 0),
+                       ("maxQueued", -1), ("queueTimeout", "0s"), ("queueTimeout", "61s"), ("queueTimeout", "2m"),
+                       ("queueTimeout", "2h"), ("queueTimeout", "soon")]:
+        render(values={"api": {"concurrency": {key: value}}}, error="api.concurrency." + key)
+    render(settings={"api.env.AIPLEX_MAX_IN_FLIGHT": "10"}, error="api.env.AIPLEX_MAX_IN_FLIGHT")
+
+
+def commented_example(path, name):
+    """The YAML between the BEGIN/END markers of a commented example."""
+    lines = (CHART / path).read_text().splitlines()
+    start = next(i for i, line in enumerate(lines) if f"BEGIN {name}" in line)
+    end = next(i for i, line in enumerate(lines) if f"END {name}" in line)
+    return yaml.safe_load("\n".join(line.split("# ", 1)[1] for line in lines[start + 1:end]))
+
+
+def check_in_flight_autoscaling():
+    example = commented_example("values-ha.yaml", "in-flight autoscaling example")
+    metric, = example["extraMetrics"]
+    assert metric["pods"]["metric"]["name"] == "aiplex_http_requests_in_flight"
+    # The example is opt-in: the shipped overlay scales on CPU only.
+    plain = render(HA, SHARED)[("HorizontalPodAutoscaler", "aiplex-api-hpa")]["spec"]
+    assert [m["type"] for m in plain["metrics"]] == ["ContainerResource"]
+    chart = render(HA, SHARED, values={"api": {"autoscaling": example}})
+    metrics = chart[("HorizontalPodAutoscaler", "aiplex-api-hpa")]["spec"]["metrics"]
+    assert [m["type"] for m in metrics] == ["ContainerResource", "Pods"]
+    assert metrics[1] == metric
+    target = int(metric["pods"]["target"]["averageValue"])
+    _, api = container(chart, "aiplex-api")
+    assert target < int(env(api)["AIPLEX_MAX_IN_FLIGHT"]), "scale out before a pod sheds"
+
+
+def check_component_scaling():
+    default = render()
+    for name in ("opa-ext-authz", "aiplex-authz", "otel-collector"):
+        assert ("HorizontalPodAutoscaler", f"{name}-hpa") not in default
+    assert ("PodDisruptionBudget", "otel-collector-pdb") not in default
+    assert default[("Deployment", "otel-collector")]["spec"]["replicas"] == 1
+    single = render(settings={"opa.replicas": 1})
+    assert ("PodDisruptionBudget", "opa-ext-authz-pdb") not in single
+    assert "strategy" not in single[("Deployment", "opa-ext-authz")]["spec"]
+
+    for name, prefix, container_name in [("opa-ext-authz", "opa", "opa"), ("aiplex-authz", "authz", "aiplex-authz")]:
+        base = {**AUTHZ, f"{prefix}.replicas": 1}
+        fixed = render(settings={**base, f"{prefix}.replicas": 3})
+        spec = fixed[("Deployment", name)]["spec"]
+        assert spec["replicas"] == 3 and spec["strategy"]["rollingUpdate"] == {"maxUnavailable": 0, "maxSurge": 1}
+        assert {t["topologyKey"] for t in spec["template"]["spec"]["topologySpreadConstraints"]} == {
+            "topology.kubernetes.io/zone", "kubernetes.io/hostname"}
+        assert fixed[("PodDisruptionBudget", f"{name}-pdb")]["spec"] == {
+            "maxUnavailable": 1, "selector": {"matchLabels": {"app.kubernetes.io/name": name}}}
+        scaled = render(settings={**base, f"{prefix}.autoscaling.enabled": "true", f"{prefix}.autoscaling.minReplicas": 2,
+                                  f"{prefix}.autoscaling.maxReplicas": 5, f"{prefix}.autoscaling.targetCPUUtilizationPercentage": 65})
+        assert "replicas" not in scaled[("Deployment", name)]["spec"]
+        assert ("PodDisruptionBudget", f"{name}-pdb") in scaled
+        hpa = scaled[("HorizontalPodAutoscaler", f"{name}-hpa")]["spec"]
+        assert hpa["scaleTargetRef"] == {"apiVersion": "apps/v1", "kind": "Deployment", "name": name}
+        assert (hpa["minReplicas"], hpa["maxReplicas"]) == (2, 5)
+        assert hpa["metrics"] == [{"type": "ContainerResource", "containerResource": {
+            "name": "cpu", "container": container_name, "target": {"type": "Utilization", "averageUtilization": 65}}}]
+        assert hpa["behavior"]["scaleDown"]["stabilizationWindowSeconds"] == 300
+        on = {**base, f"{prefix}.autoscaling.enabled": "true"}
+        for key, value, error in [
+            ("autoscaling.minReplicas", 1, "autoscaling.minReplicas must be an integer of at least 2"),
+            ("autoscaling.maxReplicas", 1, "autoscaling.maxReplicas must be an integer at least as large"),
+            ("autoscaling.targetCPUUtilizationPercentage", 0, "autoscaling.targetCPUUtilizationPercentage must be a positive integer"),
+            ("resources.requests.cpu", "0m", "autoscaling needs a positive CPU request"),
+        ]:
+            render(settings={**on, f"{prefix}.{key}": value}, error=f"{prefix}.{error}")
+
+    two = render(settings={"otel.replicas": 2})
+    collector = two[("Deployment", "otel-collector")]["spec"]
+    assert collector["replicas"] == 2 and collector["strategy"]["rollingUpdate"]["maxUnavailable"] == 0
+    assert len(collector["template"]["spec"]["topologySpreadConstraints"]) == 2
+    assert ("PodDisruptionBudget", "otel-collector-pdb") in two
+    render(settings={"otel.replicas": 0}, error="otel.replicas")
+
+    ha = render(HA, {**SHARED, **AUTHZ})
+    assert ha[("HorizontalPodAutoscaler", "aiplex-authz-hpa")]["spec"]["minReplicas"] == 3
+    assert ("PodDisruptionBudget", "aiplex-authz-pdb") in ha
+
+
+def check_image_digests():
+    default = render()
+    images = {name: container(default, name)[1]["image"] for name in
+              ("aiplex-api", "aiplex-console", "opa-ext-authz", "otel-collector")}
+    # Third-party images ship pinned by digest; the tag is not part of the reference.
+    assert images["opa-ext-authz"].startswith("openpolicyagent/opa@sha256:")
+    assert images["otel-collector"].startswith("otel/opentelemetry-collector-contrib@sha256:")
+    version = yaml.safe_load((CHART / "Chart.yaml").read_text())["appVersion"]
+    assert images["aiplex-api"] == f"us-central1-docker.pkg.dev/my-gcp-project/aiplex/aiplex-api:{version}"
+    settings = {**AUTHZ}
+    for prefix in ("api", "console", "authz", "opa", "otel"):
+        settings[f"{prefix}.image.digest"] = DIGEST
+        settings[f"{prefix}.image.tag"] = "ignored"
+    pinned = render(settings={**settings, "api.image.repository": "registry.test/aiplex-api"})
+    for name in ("aiplex-api", "aiplex-console", "aiplex-authz", "opa-ext-authz", "otel-collector"):
+        image = container(pinned, name)[1]["image"]
+        assert image.endswith("@" + DIGEST) and "ignored" not in image, image
+    assert container(pinned, "aiplex-api")[1]["image"] == "registry.test/aiplex-api@" + DIGEST
+    tagged = render(settings={"api.image.tag": "1.2.3", "otel.image.digest": "", "otel.image.tag": "0.1.0"})
+    assert container(tagged, "aiplex-api")[1]["image"].endswith("/aiplex-api:1.2.3")
+    assert container(tagged, "otel-collector")[1]["image"] == "otel/opentelemetry-collector-contrib:0.1.0"
+    for prefix in ("api", "console", "authz", "opa", "otel"):
+        for bad in ("sha256:abc", "sha512:" + "ab" * 64, "latest", DIGEST.upper().replace("SHA256", "sha256")):
+            render(settings={**AUTHZ, f"{prefix}.image.digest": bad}, error=f"{prefix}.image.digest")
+    render(settings={"api.image.repository": "registry.test/aiplex-api@" + DIGEST}, error="api.image.repository")
+    render(settings={"opa.image.digest": "", "opa.image.tag": ""}, error="opa.image.tag")
+
+
+def check_schema():
+    """values.schema.json rejects unknown keys where the chart owns the section."""
+    for settings, key in [
+        ({"api.replcas": 3}, "replcas"),
+        ({"opaa.enabled": "true"}, "opaa"),
+        ({"opa.autoscalling.enabled": "true"}, "autoscalling"),
+        ({"api.concurrency.maxInflight": 10}, "maxInflight"),
+        ({"otel.image.digets": DIGEST}, "digets"),
+        ({"api.storage.pool.maxOpenConnections": 5}, "maxOpenConnections"),
+        ({"sessionReconciliation.backofLimit": 1}, "backofLimit"),
+        ({"gateway.envoy.client.idleTimout": "1s"}, "idleTimout"),
+    ]:
+        render(settings=settings, error=f"Additional property {key} is not allowed")
+    for settings, key in [({"api.replicas": "two"}, "api.replicas"), ({"otel.protocol": "http"}, "otel.protocol"),
+                          ({"api.autoscaling.extraMetrics": "cpu"}, "api.autoscaling.extraMetrics")]:
+        render(settings=settings, error=key)
+    # Subchart sections, global and pass-through maps stay open.
+    render(settings={"hydra.anything.nested": "x", "global.imagePullSecrets[0]": "regcred",
+                     "api.nodeSelector.pool": "ai", "api.podAnnotations.a": "b", "api.env.CUSTOM": "1"})
+    # The session reconciliation keys the CronJob takes.
+    render(values={"sessionReconciliation": {
+        "startingDeadlineSeconds": 600, "activeDeadlineSeconds": 3600, "backoffLimit": 0,
+        "resources": {"requests": {"cpu": "50m"}}, "podSecurityContext": {"runAsNonRoot": True},
+        "securityContext": {"readOnlyRootFilesystem": True}}})
+    render(values={"sessionReconciliation": {"backoffLimit": "zero"}}, error="sessionReconciliation.backoffLimit")
+    # Every shipped overlay and example passes the schema.
+    for files in [("values-dev.yaml",), ("values-portable.yaml",), HA, ("values-portable.yaml", "../istio-anvil.yaml")]:
+        render(files, SHARED if files == HA else None)
+
+
 def main():
     check_defaults()
     check_overlays()
     check_ha()
     check_envoy_gateway()
     check_guards()
+    check_concurrency()
+    check_in_flight_autoscaling()
+    check_component_scaling()
+    check_image_digests()
+    check_schema()
     print("Chart overlay and high-availability checks passed.")
 
 

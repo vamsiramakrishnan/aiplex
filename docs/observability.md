@@ -404,7 +404,11 @@ otel:
   protocol: http/protobuf
   propagateUpstream: true    # false strips traceparent from upstream requests
   collector: true            # run the chart's collector (Cloud Trace and Cloud Monitoring)
-  image: otel/opentelemetry-collector-contrib:0.164.0   # pinned
+  replicas: 1                # 2+ adds a disruption budget and spread (high-availability.md)
+  image:                     # pinned by digest; the tag is ignored when digest is set
+    repository: otel/opentelemetry-collector-contrib
+    tag: 0.164.0
+    digest: sha256:340c9ca6a36617084c6661bdc4f0fe92b7cda5a805d61673ec8db375fddc522b
 api:
   metricsTokenSecret:
     name: aiplex-metrics     # an existing Secret; the chart never holds the value

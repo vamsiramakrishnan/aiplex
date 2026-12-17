@@ -37,6 +37,30 @@ api:
         - type: Pods
           value: 1
           periodSeconds: 120
+    # Opt-in: also scale on in-flight requests per pod, which tracks long,
+    # I/O-bound streams that CPU misses. The HPA reads it from the custom
+    # metrics API, so it needs an adapter first: prometheus-adapter (or KEDA)
+    # over a Prometheus that scrapes /metrics, or on GKE the Custom Metrics
+    # Stackdriver Adapter with Managed Service for Prometheus. Without one the
+    # HPA cannot read the metric and stops scaling down. Keep the target below
+    # api.concurrency.maxInFlight so pods are added before any pod sheds.
+    # BEGIN in-flight autoscaling example (tools/check-chart-overlays.py renders it)
+    # extraMetrics:
+    # - type: Pods
+    #   pods:
+    #     metric:
+    #       name: aiplex_http_requests_in_flight
+    #     target:
+    #       type: AverageValue
+    #       averageValue: "300"
+    # END in-flight autoscaling example
+  # Per-replica load shedding (docs/high-availability.md#load-shedding). The
+  # chart defaults, stated here so they are tuned together with the requests
+  # and the autoscaling target above.
+  concurrency:
+    maxInFlight: 512
+    maxQueued: 256
+    queueTimeout: 2s
   availability:
     enabled: true
     zoneSpread: DoNotSchedule
@@ -62,8 +86,28 @@ api:
   terminationGracePeriodSeconds: 75
 
 opa:
-  # ext_authz is in every gated request path; run one per zone.
+  # ext_authz is in every gated request path and fails closed: at least one
+  # per zone, scaled on CPU.
   replicas: 3
+  autoscaling:
+    enabled: true
+    minReplicas: 3
+    maxReplicas: 9
+    targetCPUUtilizationPercentage: 60
+
+# Applies when authz.enabled (the optional Rust ext_authz).
+authz:
+  replicas: 3
+  autoscaling:
+    enabled: true
+    minReplicas: 3
+    maxReplicas: 9
+    targetCPUUtilizationPercentage: 60
+
+otel:
+  # The pipelines are stateless; two replicas with a disruption budget keep
+  # telemetry flowing through node drains and rollouts.
+  replicas: 2
 
 console:
   replicas: 3

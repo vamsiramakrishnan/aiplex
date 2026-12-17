@@ -23,7 +23,8 @@ api:
     enabled: true
   goMemLimit: 920MiB
   image:
-    tag: ""  # Set to specific version, not latest
+    tag: ""     # Set to specific version, not latest
+    digest: ""  # Prefer the release digest (sha256:...); it replaces the tag
   resources:
     requests:
       cpu: 500m

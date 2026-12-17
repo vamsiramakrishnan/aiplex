@@ -42,6 +42,10 @@ The chart fails at render time instead of deploying something that breaks under 
 | `maxReplicas × pool.maxOpenConns` above 80% of `pool.serverMaxConnections` | Scale-out would exhaust database connections. The check applies only when you set `serverMaxConnections`. |
 | `gateway.envoyGatewayPolicies` with OPA but no `opa.jwt.issuer` and `opa.jwt.jwks` | The policy would deny every request. |
 | A malformed `goMemLimit`, `zoneSpread` or `unhealthyPodEvictionPolicy` | |
+| `api.concurrency` outside its range, or also set through `api.env` | See [load shedding](#load-shedding). |
+| OPA or `aiplex-authz` autoscaling with `minReplicas` below 2, `maxReplicas` below `minReplicas`, or no CPU request | Both fail closed, so one pod is an outage during a disruption. |
+| An image `digest` that is not `sha256:` and 64 lowercase hex characters | |
+| An unknown key in a section the chart owns, or a value of the wrong type | `values.schema.json`. A typo such as `api.replcas` would otherwise be ignored silently. |
 
 ## API replicas
 
@@ -130,7 +134,25 @@ OPA is in the path of every gated request, and it fails closed. The chart:
 
 - Supplies `data.aiplex.issuer`, `audience` and `jwks` from `opa.jwt` in a separate `opa-data` ConfigMap. Set `opa.jwt.jwks` to the issuer's JWKS document. The pods roll when it changes (`checksum/data`). Update it when the issuer rotates keys, because OPA does not fetch keys itself.
 - Gates readiness on `/health?plugins` (the ext_authz gRPC plugin is serving), on a diagnostic port separate from the loopback-only policy API.
-- With more than one replica, adds a disruption budget, zone and host spread, and surge-only rollouts. `values-ha.yaml` runs three replicas.
+- With more than one replica, or with `opa.autoscaling.enabled`, adds a disruption budget, zone and host spread, and surge-only rollouts.
+- Optionally autoscales on the OPA container's CPU (`opa.autoscaling`: `minReplicas`, `maxReplicas`, `targetCPUUtilizationPercentage`, `behavior`; off by default). Scale-down defaults to one pod every 2 minutes after a 5-minute window, like the API. `values-ha.yaml` turns it on with 3 to 9 replicas at 60% CPU.
+
+The optional Rust `aiplex-authz` gets the same treatment (`authz.autoscaling`, a disruption budget, spread and surge-only rollouts with more than one replica). It had no disruption budget before. `values-ha.yaml` turns its autoscaling on as well; it applies only with `authz.enabled`.
+
+## OpenTelemetry collector
+
+`otel.replicas` sets the in-chart collector's replica count. With more than one, the chart adds a disruption budget, zone and host spread, and surge-only rollouts. `values-ha.yaml` runs two.
+
+Several replicas are safe with the shipped configuration: the traces, metrics and logs pipelines are stateless (`memory_limiter`, `batch`, `resource`, then the Google Cloud exporter; no tail sampling, span-to-metric or delta conversion), so any replica can take any export. Two conditions keep metrics correct:
+
+- Each API pod exports `service.instance.id` set to its pod name (`OTEL_RESOURCE_ATTRIBUTES`, unless you set that variable in `api.env`). Without it every API replica would write the same Cloud Monitoring time series, whatever the collector count.
+- A pod pushes each metric series once per export interval (60s by default), longer than the collector's batch timeout (10s), so its points reach Cloud Monitoring in order whichever replica forwards them. If you shorten `OTEL_METRIC_EXPORT_INTERVAL` below the batch timeout, run one collector or add a load balancer that keeps each API pod on one collector.
+
+This has not been run against live Cloud Monitoring with several collectors.
+
+## Images by digest
+
+Each image value (`api.image`, `console.image`, `authz.image`, `opa.image`, `otel.image`) takes `repository`, `tag` and `digest`. One helper (`aiplex.imageRef` in `_helpers.tpl`) renders `repository@digest` when `digest` is set and ignores the tag, otherwise `repository:tag`. The OPA and collector images ship pinned by digest (`opa.image` and `otel.image` are now maps, not strings). Set the AIPlex images' digests from the release you deploy.
 
 Before this change the policy passed its key set under a `jwks` constraint that `io.jwt.decode_verify` does not accept, so OPA denied every token. `policies/aiplex_authz_test.rego` now signs real tokens and runs the unstubbed rule.
 
@@ -175,4 +197,5 @@ On the Envoy side, configure HTTP/2 `connection_keepalive` for the ext_proc clus
 
 - Load shedding is a fixed per-replica limit, not adaptive concurrency: it does not lower the limit when latency rises. The limits and the in-flight autoscaling example have not been load-tested.
 - The generated EnvoyLite configuration (`pkg/envoylite`) sets `per_connection_buffer_limit_bytes` to the full body limit (8 MiB per connection) and has no overload manager. See the [quality audit](quality-audit-2026-12-16.md).
-- No `values.schema.json`; validation is done by template `fail` calls.
+- `values.schema.json` checks types and unknown keys. Range checks that already had a precise template message (replica counts, pool sizes, booleans the templates check with their own message) stay in the templates.
+- The Console has no disruption budget or autoscaling.
