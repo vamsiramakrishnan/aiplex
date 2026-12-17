@@ -55,6 +55,7 @@ type ExecAllowlist struct {
 
 var skipDirs = map[string]bool{
 	".git":         true,
+	".claude":      true, // local agent worktrees are copies of the repository
 	"vendor":       true,
 	"node_modules": true,
 	"console":      true,
@@ -636,7 +637,7 @@ func CheckWorkflowActionPinning(repoRoot string) error {
 // (other than scratch or prior stage aliases) pins an @sha256:<64-hex> digest.
 func CheckDockerfileDigestPinning(repoRoot string) error {
 	var errs []string
-	ignoreDirs := map[string]bool{".git": true, "vendor": true, "node_modules": true, "target": true, "bin": true, "dist": true}
+	ignoreDirs := map[string]bool{".git": true, ".claude": true, "vendor": true, "node_modules": true, "target": true, "bin": true, "dist": true}
 	err := filepath.WalkDir(repoRoot, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
