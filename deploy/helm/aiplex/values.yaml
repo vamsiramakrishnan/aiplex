@@ -15,6 +15,33 @@ sessionReconciliation:
   schedule: "17 2 * * *"  # UTC
   apply: false
   # maxDestroy: 25  # Required only with apply: true. Integer from 1 to 10000.
+  # Skip a run that cannot start this many seconds after its schedule (>= 10).
+  startingDeadlineSeconds: 300
+  # Stop a run after this many seconds. Under concurrencyPolicy: Forbid a hung
+  # run would otherwise block every later run. The job never retries.
+  activeDeadlineSeconds: 1800
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      memory: 256Mi
+  # Merged over these defaults: override a key rather than removing it.
+  # distroless/static:nonroot (Dockerfile.release-cli) runs as 65532.
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    runAsGroup: 65532
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    runAsNonRoot: true
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop: [ALL]
+    seccompProfile:
+      type: RuntimeDefault
 
 # ─── AIPlex API ───
 api:

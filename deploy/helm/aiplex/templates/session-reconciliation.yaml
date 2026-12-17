@@ -1,5 +1,9 @@
 {{- /* --reuse-values can omit this entire section on upgrades from older charts. */ -}}
-{{- $defaults := dict "enabled" false "apply" false "schedule" "17 2 * * *" -}}
+{{- /* Keep these defaults in step with values.yaml. */ -}}
+{{- $defaults := dict "enabled" false "apply" false "schedule" "17 2 * * *" "startingDeadlineSeconds" 300 "activeDeadlineSeconds" 1800 -}}
+{{- $_ := set $defaults "resources" (dict "requests" (dict "cpu" "50m" "memory" "64Mi") "limits" (dict "memory" "256Mi")) -}}
+{{- $_ = set $defaults "podSecurityContext" (dict "runAsNonRoot" true "runAsUser" 65532 "runAsGroup" 65532 "seccompProfile" (dict "type" "RuntimeDefault")) -}}
+{{- $_ = set $defaults "securityContext" (dict "runAsNonRoot" true "allowPrivilegeEscalation" false "readOnlyRootFilesystem" true "capabilities" (dict "drop" (list "ALL")) "seccompProfile" (dict "type" "RuntimeDefault")) -}}
 {{- $job := mustMergeOverwrite $defaults (.Values.sessionReconciliation | default dict) -}}
 {{- if or (not (kindIs "bool" $job.enabled)) (not (kindIs "bool" $job.apply)) }}
 {{- fail "sessionReconciliation.enabled and sessionReconciliation.apply must be booleans" }}
@@ -17,6 +21,18 @@
 {{- end }}
 {{- if or (not (kindIs "string" $job.schedule)) (empty (trim $job.schedule)) }}
 {{- fail "sessionReconciliation.schedule is required" }}
+{{- end }}
+{{- /* Under concurrencyPolicy: Forbid a run without a deadline can block every later run. */ -}}
+{{- if or (typeIs "string" $job.startingDeadlineSeconds) (not (regexMatch "^[1-9][0-9]+$" (toString $job.startingDeadlineSeconds))) }}
+{{- fail "sessionReconciliation.startingDeadlineSeconds must be an integer of at least 10" }}
+{{- end }}
+{{- if or (typeIs "string" $job.activeDeadlineSeconds) (not (regexMatch "^[1-9][0-9]*$" (toString $job.activeDeadlineSeconds))) }}
+{{- fail "sessionReconciliation.activeDeadlineSeconds must be a positive integer" }}
+{{- end }}
+{{- range $key := list "resources" "podSecurityContext" "securityContext" }}
+{{- if not (kindIs "map" (get $job $key)) }}
+{{- fail (printf "sessionReconciliation.%s must be a map" $key) }}
+{{- end }}
 {{- end }}
 {{- if $job.apply }}
 {{- if or (typeIs "string" $job.maxDestroy) (not (regexMatch "^([1-9][0-9]{0,3}|10000)$" (toString $job.maxDestroy))) }}
@@ -36,14 +52,23 @@ spec:
   schedule: {{ $job.schedule | quote }}
   timeZone: Etc/UTC
   concurrencyPolicy: Forbid
+  startingDeadlineSeconds: {{ int64 $job.startingDeadlineSeconds }}
   jobTemplate:
     spec:
+      # No automatic retries: each --apply attempt spends its own destroy limit.
       backoffLimit: 0
+      activeDeadlineSeconds: {{ int64 $job.activeDeadlineSeconds }}
       template:
         spec:
           serviceAccountName: {{ $job.serviceAccountName | quote }}
           automountServiceAccountToken: false
           restartPolicy: Never
+          securityContext:
+            {{- toYaml $job.podSecurityContext | nindent 12 }}
+          volumes:
+            - name: tmp
+              emptyDir:
+                sizeLimit: 64Mi
           containers:
             - name: reconcile-sessions
               image: {{ $job.image | quote }}
@@ -60,12 +85,11 @@ spec:
                 - --max-destroy
                 - {{ $job.maxDestroy | quote }}
                 {{- end }}
+              resources:
+                {{- toYaml $job.resources | nindent 16 }}
               securityContext:
-                runAsNonRoot: true
-                allowPrivilegeEscalation: false
-                readOnlyRootFilesystem: true
-                capabilities:
-                  drop: [ALL]
-                seccompProfile:
-                  type: RuntimeDefault
+                {{- toYaml $job.securityContext | nindent 16 }}
+              volumeMounts:
+                - name: tmp
+                  mountPath: /tmp
 {{- end }}

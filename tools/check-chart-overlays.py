@@ -147,12 +147,56 @@ def check_guards():
                      "global.projectId": "acme", "api.storage.pool.serverMaxConnections": 400})
 
 
+def check_session_reconciliation():
+    # A hung --apply run under concurrencyPolicy: Forbid would block every later run.
+    assert not any(kind == "CronJob" for kind, _ in render())
+    enabled = {"global.projectId": "acme-prod", "sessionReconciliation.enabled": "true",
+               "sessionReconciliation.image": "registry.example.com/aiplex:reviewed",
+               "sessionReconciliation.serviceAccountName": "session-operator"}
+
+    def cronjob(settings=None, values=None):
+        cron = render(settings={**enabled, **(settings or {})}, values=values)[("CronJob", "aiplex-session-reconciliation")]["spec"]
+        job = cron["jobTemplate"]["spec"]
+        return cron, job, job["template"]["spec"]
+
+    cron, job, pod = cronjob()
+    assert cron["concurrencyPolicy"] == "Forbid" and cron["startingDeadlineSeconds"] == 300
+    assert job["activeDeadlineSeconds"] == 1800 and job["backoffLimit"] == 0
+    assert pod["securityContext"]["runAsNonRoot"] is True
+    assert pod["securityContext"]["seccompProfile"] == {"type": "RuntimeDefault"}
+    c = pod["containers"][0]
+    assert c["securityContext"]["readOnlyRootFilesystem"] is True
+    assert c["securityContext"]["allowPrivilegeEscalation"] is False
+    assert c["securityContext"]["capabilities"]["drop"] == ["ALL"]
+    assert c["resources"] == {"requests": {"cpu": "50m", "memory": "64Mi"}, "limits": {"memory": "256Mi"}}
+    tmp, = [m for m in c["volumeMounts"] if m["mountPath"] == "/tmp"]
+    assert "emptyDir" in {v["name"]: v for v in pod["volumes"]}[tmp["name"]]
+    # Overrides apply; an upgrade with --reuse-values that lacks the new keys keeps the safe defaults.
+    cron, job, _ = cronjob({"sessionReconciliation.activeDeadlineSeconds": 3600, "sessionReconciliation.startingDeadlineSeconds": 10})
+    assert job["activeDeadlineSeconds"] == 3600 and cron["startingDeadlineSeconds"] == 10
+    keys = ("startingDeadlineSeconds", "activeDeadlineSeconds", "resources", "podSecurityContext", "securityContext")
+    cron, job, pod = cronjob({f"sessionReconciliation.{key}": "null" for key in keys})
+    assert cron["startingDeadlineSeconds"] == 300 and job["activeDeadlineSeconds"] == 1800
+    assert pod["securityContext"]["seccompProfile"] == {"type": "RuntimeDefault"}
+    assert pod["containers"][0]["securityContext"]["readOnlyRootFilesystem"] is True
+    assert pod["containers"][0]["resources"]["limits"] == {"memory": "256Mi"}
+    for settings, error in [
+        ({"sessionReconciliation.startingDeadlineSeconds": 5}, "startingDeadlineSeconds must be an integer of at least 10"),
+        ({"sessionReconciliation.activeDeadlineSeconds": 0}, "activeDeadlineSeconds must be a positive integer"),
+        ({"sessionReconciliation.activeDeadlineSeconds": -60}, "activeDeadlineSeconds must be a positive integer"),
+        ({"sessionReconciliation.resources": "lots"}, "sessionReconciliation.resources must be a map"),
+    ]:
+        render(settings={**enabled, **settings}, error=error)
+    render(settings=enabled, values={"sessionReconciliation": {"activeDeadlineSeconds": "1800"}}, error="activeDeadlineSeconds")
+
+
 def main():
     check_defaults()
     check_overlays()
     check_ha()
     check_envoy_gateway()
     check_guards()
+    check_session_reconciliation()
     print("Chart overlay and high-availability checks passed.")
 
 

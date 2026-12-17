@@ -80,6 +80,8 @@ sessionReconciliation:
 
 Replace the image with a pinned build of the unified CLI. By default the job runs at 02:17 UTC and emits JSON counts without modifying versions. Check failed jobs, incomplete scans and skipped versions. Keep one scheduler per project. Kubernetes prevents overlapping runs of the same CronJob and the job has no automatic retries.
 
+Because overlapping runs are forbidden, a run without a deadline could block every later run. Kubernetes stops a run after `activeDeadlineSeconds` (default 1800) and skips a run that cannot start within `startingDeadlineSeconds` (default 300, at least 10) of its schedule. Raise the active deadline if a large project's audit needs longer; at four requests per second, 1800 seconds covers about 7,200 requests. The pod runs as UID 65532 with a read-only root filesystem, no capabilities, the `RuntimeDefault` seccomp profile and a 64 MiB `/tmp`. `resources` (default requests 50m CPU and 64Mi memory, limit 256Mi memory), `podSecurityContext` and `securityContext` are merged over the chart defaults, so override a key rather than removing it.
+
 After reviewing the audit, grant destruction permission only to the operator and set both `apply: true` and an integer `maxDestroy` from 1 to 10000 under `sessionReconciliation`. The limit caps destruction requests per invocation. Treat them as irreversible. Remove both settings and revoke that permission to resume audits.
 
 ## Attach an existing Gateway and Istio
