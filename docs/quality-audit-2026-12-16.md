@@ -26,7 +26,7 @@ This is not a security assessment or a production qualification. No live provide
 
 After the audit, this branch was rebased onto the v1.7.0 integration branch (PR #85), which contains PRs #83 and #84. Their findings were fixed here, together with most of the repository-wide findings. This section records what is fixed, what was deliberately not done, and what is still open. The sections after it keep the audit as it was written on 16 December.
 
-**Validation status.** Every item marked Fixed has tests or checks in the repository, and the full `go test ./...` suite passes. None of it has been run against live providers, Secret Manager, Cloud Monitoring, a cluster or a load test, unless a row says otherwise.
+**Validation status.** Every item marked Fixed has tests or checks in the repository. CI runs the full suite on every push. None of it has been run against live providers, Secret Manager, Cloud Monitoring, a cluster or a load test, unless a row says otherwise.
 
 ### PR #84 — session lifecycle
 
@@ -79,27 +79,59 @@ After the audit, this branch was rebased onto the v1.7.0 integration branch (PR 
 | Images referenced by tag; Compose pinned `v1.34-latest` | Fixed (`10648fa`, `fbde48c`) | `image.digest` for api, console, authz, OPA and the collector. The collector is pinned by digest by default. Envoy moved to `v1.40.2` pinned by digest (1.34 is out of support), and a test keeps every reference equal. The raw `deploy/k8s` collector manifest still uses a tag. |
 | No `values.schema.json` | Fixed (`10648fa`) | A draft-07 schema, strict where the chart owns the section. A typo such as `api.replcas` now fails to render. |
 
+### Toolchain and supply chain
+
+| Finding | Status | What changed |
+| --- | --- | --- |
+| Go 1.25; reachable `x/net` and `otel` vulnerabilities | Fixed (`bc0ce17`) | `go 1.26.12`, `x/net` 0.64.0 and `otel` 1.47.0. `govulncheck` reported 56 vulnerabilities on Go 1.25 (48 of them in the standard library); it now reports 0. `go-chi/chi` 5.1.0 has advisories in code we do not call; it is left for Dependabot. |
+| No SAST or vulnerability scanning | Fixed (`8a2e550`, `c7d3d2b`, `ed86e0e`, `f780223`, `c8424a2`) | New `security.yml`: `govulncheck`, `gosec` (high severity and confidence; 29 findings reviewed, all false positives, each annotated with its reason), `actionlint`, `hadolint` (the authz image now runs as a non-root user), `cargo-deny` (fixed four crate advisories and removed the unmaintained `chrono`) and kubeconform. kubeconform validates six renders, 242 resources, with no kinds skipped. |
+| No dependency update automation | Fixed (`42dabc6`) | Dependabot covers Go, npm, cargo, GitHub Actions, Docker and pip, weekly with grouped updates. |
+| Mutable Cloud Build tags | Fixed (`1432841`) | Images are tagged with `$COMMIT_SHA`, and later steps use `tag@digest`. |
+| No aggregate required check | Fixed (`49605cd`) | A `required` job needs every ci.yml job, and `actionlint` fails if a job is left out. Branch protection should require `Required checks passed` and `Security checks passed`. |
+| CodeQL | Not done | A repository administrator needs to enable default setup; its action is not pinned here. |
+
+### Testing
+
+| Practice | Status | What changed |
+| --- | --- | --- |
+| Fuzzing | Mostly fixed | 27 Go targets run nightly, and a check keeps the matrix complete. New targets cover Live messages, JWKS verification, `Retry-After`, the SSE decoder, the OpenAI → Anthropic → OpenAI request round trip and ext_proc message sequences (which found a bypass; see new findings). Three `cargo-fuzz` targets for `authz/` run nightly (`a5ca61a`). Not done: ClusterFuzzLite, because its action is not pinned here. |
+| Contract testing | Fixed (`d09fd0e`) | `oasdiff` fails a pull request on breaking API changes. Schemathesis runs against `aiplex dev`, with known failures kept in a baseline. It found five real mismatches between the spec and the implementation; they are listed below as open. |
+| Mutation testing | Partly fixed (`1afd94f`, `15b3b47`) | Rego mutation runs in CI: 91 mutants, all non-equivalent ones killed, 19 new Rego tests. `gremlins` runs nightly with a ratchet. Baselines are recorded for `pkg/accesspolicy` (56.2%) and `pkg/budgets` (76.8%). `internal/auth` and `pkg/quotaplex` have no baseline yet, and `cargo-mutants` for `authz/` is not finished. |
+| Property and model-based testing | Fixed (`f305ee6`, `32a37ae`) | `rapid` properties for access-policy narrowing, and a store-equivalence property over memory, SQLite and Postgres. The equivalence test found that the memory store ordered policy denials differently from SQL and Firestore; that is fixed. |
+| GUI testing | Fixed (`b9c7449`, `9048cdd`, `466d336`) | Playwright is pinned. The crawler records a screen → action → screen graph (72 nodes, 58 edges), and edge coverage (31 of 58) is ratcheted. axe found nine serious violation patterns; all are fixed in shared primitives. Visual baselines cover five screens in light and dark. An eight-journey smoke run with axe runs on every pull request. |
+| System-under-test harness | Fixed (`fb92576`, `651f6e5`) | `internal/testutil/upstream` provides shared fakes for OpenAI, Anthropic, Gemini, OIDC and MCP, with fault injection and record and replay. `devstack` and 11 test files use them. Test sizes are defined in CONTRIBUTING.md, and a ratchet enforces tags for large tests. |
+| Tricorder-style analysis | Fixed (`c97220f`) | `plexlint` runs as `go/analysis` analyzers with suggested fixes and SARIF output, and works under `go vet -vettool`. SARIF is kept as a CI artifact, because no upload action is pinned here. |
+| Flakiness and hermeticity | Fixed (`27ee3d4`, `0b34dbd`, `8cfc9a9`) | `goleak` runs in 16 concurrent packages, and CI runs tests with `-shuffle=on`. That exposed one order-dependent test, now fixed. A ratchet caps `time.Now` reads in tests (556). |
+| Coverage | Fixed (`0b34dbd`) | CI writes a coverage profile, and pull requests must cover 60% of changed Go lines. It has not yet run in GitHub Actions. |
+| Load, soak and chaos | Fixed (`962981d`) | Nightly `vegeta` load runs with thresholds, and four toxiproxy fault profiles. Under faults, usage is recorded as unknown, never zero. Benchmarks are compared with `benchstat` on pull requests, without blocking. Local numbers are in the workflow and are not a performance claim. |
+
 ### New findings while fixing
 
+- **ext_proc body bypass (security, fixed in `1b34284`).** A request body that arrived before end of stream got CONTINUE without being evaluated, which bypasses inspection when trailers are skipped. It is now refused with 400. Found by the new `FuzzExtProcProcessSequences`.
 - **MCP stream validation (security, fixed in `c129157`).** A server-initiated request hidden after a carriage return inside an SSE comment was accepted. The shared decoder treats a lone CR as a line end, as the specification requires. A regression test covers it.
+- **Token proxy dropped its bearer token (fixed in `28ef4ab`).** A client sending `Connection: Authorization` stripped the injected token. The proxy now uses `ReverseProxy.Rewrite`, and it no longer adds `X-Forwarded-*` headers.
 - **Every API replica wrote the same metric series (fixed in `10648fa`).** API pods sent no `service.instance.id`.
 - **Membership cache (fixed in `313c942`).** A caller that just missed the cache could start a second directory read. After an invalidation, the directory's own error was replaced by a generic "unavailable".
+- **Memory store ordering (fixed in `32a37ae`).** `ListPolicyDenials` ordered results differently from SQL and Firestore.
 - **Deprecated `ext_authz` field (fixed in `84e578a`).** The ingress used `http_service.authorization_request.allowed_headers`. It now uses `allowed_headers`.
 - **Policy helpers disagree (open).** `any_in` compares by strict CEL equality in `toolpolicy` but by string form in `accesspolicy`, so `1` equals `"1"` only in the latter. `tier_at_least` with an invalid tier is an error in one and `false` in the other.
+- **API responses that do not match the OpenAPI spec (open; recorded in the Schemathesis baseline):**
+  - Cost items carry `amount_decimal`, which the spec does not allow.
+  - A cost with basis `unknown` omits the required `scale`.
+  - Two list endpoints return a bare array when no cursor is given.
+  - `GET mcp/connections/{id}` returns extra properties.
+  - `simulate` returns 503 when quota is off in development mode.
 
-### Testing, supply chain and toolchain
+### Still open
 
-These are being completed on this branch and are still **open** at the time of this update. This section will be updated when they land.
-
-- Go 1.26 bump and the remaining `x/net` and `otel` vulnerabilities.
-- `govulncheck`, `actionlint`, `hadolint`, `gosec`, `cargo-deny`, kubeconform in CI, Dependabot, an aggregate required check, and immutable Cloud Build tags.
-- `gremlins` mutation testing with a ratcheted score, Rego mutation, `cargo-mutants`, `rapid` property tests, new fuzz targets, `goleak`, `-shuffle=on` and patch coverage.
-- A shared upstream-fake library, test-size labels, `plexlint` on `go/analysis` with SARIF output, `oasdiff`, Schemathesis, nightly load and fault injection.
-- Console accessibility checks, visual baselines, a screen-transition graph with edge coverage, and a PR smoke run.
-
-Done so far in this area: the four new fuzz targets above are scheduled nightly, and the fuzz-matrix and hygiene checks ignore local agent worktrees.
-
-CodeQL needs a repository administrator to enable default setup in the repository settings; its action is not pinned here.
+- The `toolpolicy` and `accesspolicy` migration, and the two policy-helper differences above.
+- The five spec mismatches above.
+- Mutation baselines for `internal/auth` and `pkg/quotaplex`, and `cargo-mutants` for `authz/`.
+- ClusterFuzzLite and CodeQL, which need actions or settings this repository does not have.
+- Splitting `executeSharedAgentInvocation` and `initCmd`, and the remaining unused exported API.
+- A clock injected into `JWKSVerifier` (`jwt.WithTimeFunc`), to remove its tests' wall-clock reads.
+- The raw `deploy/k8s` collector manifest still uses a tag, and `ci.yml` pulls `aiplex-ci-tools:latest`.
+- The new contract, load, Console and coverage workflows have only been run locally.
 
 ## Confirmed defects fixed in this change
 
@@ -234,7 +266,7 @@ The reviewers overreached in three places. The record:
 
 ## Roadmap
 
-As written on 16 December. Items 2, 3 and 4 are done; see [Follow-up status](#follow-up-status--17-december-2026) for the rest.
+As written on 16 December. Items 1 to 4, 6 and 7 are done, and most of 5; see [Follow-up status](#follow-up-status--17-december-2026) for the rest.
 
 1. Bump to Go 1.26 and patch `x/net` and `otel` (6 reachable HTTP/2 vulnerabilities). Then add `govulncheck` as a required check and turn on Dependabot.
 2. Add API load shedding and an in-flight gauge, then autoscale on it.
