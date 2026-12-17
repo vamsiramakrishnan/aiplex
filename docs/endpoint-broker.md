@@ -15,7 +15,7 @@ same release. The default installer does not activate a privileged service.
 
 ## Try it without a cloud account
 
-Use Linux 6.5 or newer, Go 1.25 and the source tree. These checks use temporary keys, child processes, local TLS servers, SQLite and simulated Google services.
+Use Linux 6.5 or newer, Go 1.26.12 or newer and the source tree. These checks use temporary keys, child processes, local TLS servers, SQLite and simulated Google services.
 
 ```sh
 make build-broker qualify-broker

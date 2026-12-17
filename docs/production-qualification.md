@@ -68,7 +68,7 @@ cancellations, pool saturation and the hottest shared budget before rollout.
 
 Start with `bash tools/qualify_enterprise_agy.sh --plan` to list the cases without
 starting any services. Run `go mod download` once to populate the module cache.
-Then run `make qualify` on an idle machine with Go 1.25+ and Python 3.10+.
+Then run `make qualify` on an idle machine with Go 1.26.12+ and Python 3.10+.
 This command always selects local mode, ignores inherited provider, target and
 proxy settings, and disables Go downloads. It does not need cloud credentials.
 

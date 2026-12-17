@@ -31,7 +31,7 @@ The code is the source of truth.
 
 ## Build and test
 
-Go 1.25+ is the only requirement for the common path (the version in `go.mod` wins).
+Go 1.26.12+ is the only requirement for the common path (the version in `go.mod` wins).
 
 ```bash
 make build                 # bin/aiplex and bin/aiplex-api

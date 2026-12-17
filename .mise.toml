@@ -5,7 +5,7 @@
 # Activate:      eval "$(mise activate bash)"  (add to ~/.bashrc)
 
 [tools]
-go       = "1.25"
+go       = "1.26"
 node     = "22"
 terraform = "1.12"
 helm     = "3.17"

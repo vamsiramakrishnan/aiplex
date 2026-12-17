@@ -24,7 +24,7 @@ By contributing you agree that your contribution is licensed under the [Apache L
 
 ## Build and run
 
-You need Go 1.25 or newer (the version in `go.mod` wins) and `curl`. Run `make deps` to see which other tools each workflow needs.
+You need Go 1.26.12 or newer (the version in `go.mod` wins) and `curl`. Run `make deps` to see which other tools each workflow needs.
 
 ```bash
 git clone https://github.com/vamsiramakrishnan/aiplex.git

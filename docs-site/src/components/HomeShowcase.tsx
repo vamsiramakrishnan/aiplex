@@ -55,7 +55,7 @@ const INSTALL_TABS = [
     label: 'Source',
     command:
       'git clone https://github.com/vamsiramakrishnan/aiplex.git\ncd aiplex && make console && make build\nexport PATH="$PWD/bin:$PATH"',
-    note: 'Build with Go 1.25+, Make and Node 22+.',
+    note: 'Build with Go 1.26.12+, Make and Node 22+.',
   },
 ] as const;
 

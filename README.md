@@ -54,7 +54,7 @@ The tool returns `hello`. Personal spend is now two requests. Run `aiplex dev st
 <summary>Other install methods (build from source, Docker container, .deb / .rpm / .apk packages)</summary>
 
 - **Install script** (macOS, Linux or Git Bash) — review [install.sh](install.sh) or download a [signed release](https://github.com/vamsiramakrishnan/aiplex/releases).
-- **From source** (requires Go 1.25+, Make, and Node.js 22+ for the embedded web Console):
+- **From source** (requires Go 1.26.12+, Make, and Node.js 22+ for the embedded web Console):
 
   ```bash
   git clone https://github.com/vamsiramakrishnan/aiplex.git
