@@ -6,12 +6,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/vamsiramakrishnan/aiplex/internal/connections"
+	"github.com/vamsiramakrishnan/aiplex/internal/testutil/upstream"
 	"github.com/vamsiramakrishnan/aiplex/pkg/endpointpolicy"
 )
 
@@ -31,12 +31,12 @@ func makeCompactJWTForTest(t *testing.T, alg string, exp time.Time) string {
 func TestSTSExchangeRejectsOverflowingAndOutOfRangeExpiresIn(t *testing.T) {
 	var rawExpiresIn atomic.Value
 	var stsCalls atomic.Int64
-	stsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	sts := &upstream.Fake{}
+	sts.Handle("/", func(*http.Request, []byte) upstream.Reply {
 		n := stsCalls.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprintf(w, `{"access_token":"sts-tok-%d","expires_in":%s}`, n, rawExpiresIn.Load().(string))
-	}))
-	defer stsSrv.Close()
+		return upstream.Reply{Body: fmt.Appendf(nil, `{"access_token":"sts-tok-%d","expires_in":%s}`, n, rawExpiresIn.Load().(string))}
+	})
+	stsSrv := upstream.Start(t, sts)
 
 	rt, err := connections.New(connections.Config{
 		Network: endpointpolicy.Config{

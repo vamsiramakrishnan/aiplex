@@ -1,0 +1,35 @@
+package sandbox
+
+import (
+	"context"
+
+	"github.com/vamsiramakrishnan/aiplex/internal/sandboxplex"
+	"github.com/vamsiramakrishnan/aiplex/sdk/aiplex"
+)
+
+func client(ctx context.Context, c *aiplex.Client, r aiplex.Request) error {
+	if _, err := c.ReserveSandbox(ctx, r); err != nil {
+		return err
+	} // want `SANDBOX001 handle the error from ReserveSandbox before assuming the sandbox decision succeeded`
+	defer c.CancelSandbox(ctx, r) // want `SANDBOX001`
+	renew := c.RenewSandbox
+	go renew(ctx, r)                      // want `SANDBOX001`
+	_, ignored := c.CancelSandbox(ctx, r) // want `SANDBOX001`
+	_ = ignored
+	if err := c.AdmitSandbox(ctx, r); err != nil {
+		return err
+	} // want `SANDBOX001`
+	_, err := c.ReserveSandbox(ctx, r)
+	return err
+}
+
+func service(s *sandboxplex.Service) error {
+	if _, err := s.Apply(); err != nil {
+		return err
+	} // want `SANDBOX001 handle the error from Apply`
+	if _, err := s.SetPolicy(); err != nil {
+		return err
+	} // want `SANDBOX001`
+	_, err := s.Apply()
+	return err
+}

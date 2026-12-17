@@ -5,11 +5,11 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/vamsiramakrishnan/aiplex/internal/testutil/upstream"
 	"github.com/vamsiramakrishnan/aiplex/sdk/aiplex"
 )
 
@@ -25,18 +25,20 @@ func TestServeShutdownCancelsActiveUpstream(t *testing.T) {
 	for _, ending := range []string{"server cancellation", "input EOF"} {
 		t.Run(ending, func(t *testing.T) {
 			entered, cancelled := make(chan struct{}), make(chan struct{})
-			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// The fake holds the request in its Hook until the client goes
+			// away, then answers nothing.
+			api := &upstream.Fake{Hook: func(r *http.Request) {
 				close(entered)
 				<-r.Context().Done()
 				close(cancelled)
-			}))
-			defer upstream.Close()
+			}}
+			server := upstream.Start(t, api)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			in, send := io.Pipe()
 			defer send.Close()
 			done := make(chan error, 1)
-			s := &Server{Client: aiplex.NewClient(upstream.URL), Version: "test"}
+			s := &Server{Client: aiplex.NewClient(server.URL), Version: "test"}
 			go func() { done <- s.Serve(ctx, in, io.Discard) }()
 			request := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"whoami","arguments":{},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}` + "\n"
 			if _, err := io.WriteString(send, request); err != nil {

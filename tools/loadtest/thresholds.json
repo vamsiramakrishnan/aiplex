@@ -1,0 +1,16 @@
+{
+  "note": "Regression limits for .github/workflows/load.yml, not performance claims. The API runs as `aiplex dev` (SQLite, loopback) against the in-process fake upstream behind toxiproxy, on a shared CI runner. Limits are set well above what was measured locally (see the workflow header) so only a real regression trips them.",
+  "attacks": {
+    "model": {"rate_per_second": 50, "duration": "30s", "max_error_rate": 0.001, "max_p99_ms": 500},
+    "tool": {"rate_per_second": 50, "duration": "30s", "max_error_rate": 0.001, "max_p99_ms": 500}
+  },
+  "faults": {
+    "requests": 5,
+    "profiles": [
+      {"name": "latency", "toxic": {"type": "latency", "attributes": {"latency": 300}}, "expect": "success", "min_p50_ms": 300},
+      {"name": "bandwidth", "toxic": {"type": "bandwidth", "attributes": {"rate": 1}}, "expect": "success", "min_p50_ms": 500},
+      {"name": "reset_peer", "toxic": {"type": "reset_peer", "attributes": {"timeout": 0}}, "expect": "error"},
+      {"name": "limit_data", "toxic": {"type": "limit_data", "attributes": {"bytes": 64}}, "expect": "error"}
+    ]
+  }
+}

@@ -48,6 +48,86 @@ make examples-test              # every example in examples/, against `aiplex de
 
 `make e2e-race` builds the API with the race detector. Some tests (the Firestore emulator lane) skip unless `FIRESTORE_EMULATOR_HOST` is set; see [production qualification](docs/production-qualification.md) to run them.
 
+### Test sizes
+
+Every Go test is one of three sizes. Pick the smallest that can show the
+behaviour.
+
+| Size | May use | Runs in |
+| --- | --- | --- |
+| Small | Memory only: no network listener, no subprocess, no real time (inject a clock; `time.Sleep` in tests is ratcheted to zero) | `go test ./...` |
+| Medium | Loopback listeners only (`httptest`, `internal/testutil/upstream`), temporary files, an in-process API | `go test ./...` |
+| Large | Real binaries, subprocesses, containers or external services | `make e2e` (`-tags e2e`) |
+
+`go test ./tools/hygiene` enforces the checkable part: every test file under
+`tests/e2e` carries `//go:build e2e`, and a test file that imports `os/exec`
+(it starts a subprocess) must carry the `e2e` tag. The 18 untagged
+subprocess tests that existed when sizes were introduced are listed in
+`tools/hygiene/test_size_baseline.json`; the list may only shrink. Whether a
+test opens a listener or reads the wall clock is not checked
+mechanically; reviewers check it.
+
+### Upstream fakes
+
+Use `internal/testutil/upstream` instead of a new `httptest.NewServer`
+handler when a test needs a provider, identity provider or MCP server:
+
+```go
+fake := upstream.NewOpenAI()                // also NewAnthropic, NewGemini, NewOIDC("RS256"), (&upstream.MCP{}).Faulty()
+srv := upstream.Start(t, fake)              // closed when the test ends
+fake.FailNext(upstream.Fault{Status: 429})  // provider-shaped error, then normal answers
+fake.FailNext(upstream.Fault{DisconnectAfter: 2}) // cut a stream after two frames
+fake.Hook = func(r *http.Request) { <-release }   // hold an answer without sleeping
+last, _ := fake.Last()                      // captured method, path, headers and body
+```
+
+Default answers are the provider usage fixtures in
+`pkg/modelapi/testdata/usage-formats`, so fakes speak the shapes the usage
+observers are verified against. `Handle` overrides a route, `"/"` is a
+catch-all that sees paths exactly as sent, and `Replay`/`Recorder` serve and
+record `testdata/*.json` cassettes. `aiplex dev` serves the same MCP fake.
+
+### Contract and load tests
+
+`.github/workflows/contracts.yml` checks `schemas/control-plane/openapi.json`.
+On pull requests, oasdiff v1.46.0 fails on ERR-level breaking changes against
+the base branch. Schemathesis 4.36.2 then sends generated requests to
+`aiplex dev` and checks for 5xx answers and for statuses and bodies that the
+document does not describe. Mismatches already known are listed in
+`tools/contracts/schemathesis-baseline.json`; a new one fails the job. To run
+it locally:
+
+```bash
+python3 -m venv .venv && .venv/bin/pip install schemathesis==4.36.2
+make build-api build-cli
+AIPLEX_CALLER_RATE_LIMIT_RPM=0 tools/dev-up.sh bin /tmp/aiplex-st 18080
+(source /tmp/aiplex-st/dev.env &&   # sets HOME too, hence the subshell
+  PATH="$PWD/.venv/bin:$PATH" ST_MAX_TIME=300 tools/contracts/schemathesis.sh /tmp/aiplex-st/reports)
+kill -INT "$(cat /tmp/aiplex-st/dev.pid)"
+```
+
+Fix a new mismatch in the code or the generator (`tools/controlplanecontract`);
+record it with `ST_BASELINE_UPDATE=1` only when it is understood and tracked,
+and remove fixed entries the same way.
+
+`.github/workflows/load.yml` runs nightly. `tools/loadtest/run.sh` puts the
+upstream fakes behind toxiproxy, drives a model call and a tool call through
+an access point with vegeta at a fixed arrival rate, and compares error rate
+and p99 with `tools/loadtest/thresholds.json`. Its fault profiles require
+answers under latency and bandwidth limits and, under `reset_peer` and
+`limit_data`, a well-formed error whose usage record is unknown, not zero.
+The thresholds catch regressions on shared runners; they are not performance
+claims. On pull requests that touch benchmarked packages the same workflow
+compares benchmarks on the head and the base with benchstat, without
+blocking.
+
+```bash
+go install github.com/tsenart/vegeta/v12@v12.13.0
+go install github.com/Shopify/toxiproxy/v2/cmd/server@v2.12.0
+make build-api build-cli && go build -o bin/loadtest ./tools/loadtest
+VEGETA="$(go env GOPATH)/bin/vegeta" TOXIPROXY="$(go env GOPATH)/bin/server" tools/loadtest/run.sh bin /tmp/aiplex-load
+```
+
 ### Find a regression
 
 | Command | Scope |
@@ -75,7 +155,22 @@ make examples-test              # every example in examples/, against `aiplex de
 
 `tools/plexlint/check.sh` reads compiler export data for production files at
 the module root and in subpackages in the current Go build. Pass a package
-argument to narrow diagnostics.
+argument to narrow diagnostics, and `-sarif out.sarif` first to also write
+SARIF 2.1.0 (CI attaches it to the `aiplex-analysis` artifact). Each rule is
+a `go/analysis` analyzer in `tools/plexlint/analyzers`, so the same rules run
+under vet and can apply their suggested fixes:
+
+```bash
+go build -o bin/plexlint ./tools/plexlint
+go vet -vettool="$PWD/bin/plexlint" ./...   # skips _test.go files, like check.sh
+bin/plexlint -fix ./pkg/quotaplex             # rewrite discarded errors as early returns
+```
+
+The fix for a discarded `QUOTA002`, `STORE001` or `SANDBOX001` error is
+offered only where the statement drops every result of one call and the
+enclosing function returns `error` last with literal zero values for the
+rest. `analysistest` cases for every rule live in
+`tools/plexlint/analyzers/testdata`.
 `TENANT001` detects HTTP inputs in tenant assignments, fields and arguments,
 including single-use local aliases. `QUOTA002` detects discarded quota lifecycle errors. `STORE001`
 covers selected durable writes and task ownership. `SANDBOX001` flags

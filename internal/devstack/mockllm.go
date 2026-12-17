@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/vamsiramakrishnan/aiplex/internal/testutil/upstream"
 )
 
 // MockModels is a small local model provider. One handler speaks three wire
@@ -149,24 +151,14 @@ func (m *MockModels) fault(w http.ResponseWriter, r *http.Request, model string)
 	}
 	switch {
 	case f.DropBefore:
-		if hj, ok := w.(http.Hijacker); ok {
-			if conn, _, err := hj.Hijack(); err == nil {
-				_ = conn.Close()
-			}
-		}
+		upstream.DropConnection(w)
 		return true
 	case f.DropAfter:
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(200)
 		_, _ = io.WriteString(w, "data: {\"id\":\"mock-partial\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"partial \"}}]}\n\n")
-		if flusher, ok := w.(http.Flusher); ok {
-			flusher.Flush()
-		}
-		if hj, ok := w.(http.Hijacker); ok {
-			if conn, _, err := hj.Hijack(); err == nil {
-				_ = conn.Close()
-			}
-		}
+		upstream.Flush(w)
+		upstream.DropConnection(w)
 		return true
 	}
 	if f.RetryAfter != "" {
@@ -242,11 +234,7 @@ func countTokens(s string) int {
 	return n
 }
 
-func writeJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
-}
+func writeJSON(w http.ResponseWriter, status int, v any) { upstream.WriteJSON(w, status, v) }
 
 func (m *MockModels) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(io.LimitReader(r.Body, 64<<20))
@@ -374,15 +362,12 @@ func (m *MockModels) openAIChat(w http.ResponseWriter, r *http.Request, body []b
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(200)
-	flusher, _ := w.(http.Flusher)
 	send := func(v any) bool {
 		b, _ := json.Marshal(v)
 		if _, err := fmt.Fprintf(w, "data: %s\n\n", b); err != nil {
 			return false
 		}
-		if flusher != nil {
-			flusher.Flush()
-		}
+		upstream.Flush(w)
 		return true
 	}
 	chunk := func(delta map[string]any, finish any) map[string]any {
@@ -414,9 +399,7 @@ func (m *MockModels) openAIChat(w http.ResponseWriter, r *http.Request, body []b
 		send(map[string]any{"id": id, "object": "chat.completion.chunk", "created": created, "model": req.Model, "choices": []any{}, "usage": usage})
 	}
 	_, _ = io.WriteString(w, "data: [DONE]\n\n")
-	if flusher != nil {
-		flusher.Flush()
-	}
+	upstream.Flush(w)
 }
 
 // ── OpenAI Responses ───────────────────────────────────────────────────
@@ -501,7 +484,6 @@ func (m *MockModels) openAIResponses(w http.ResponseWriter, r *http.Request, bod
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(200)
-	flusher, _ := w.(http.Flusher)
 	seq := 0
 	event := func(name string, v map[string]any) {
 		v["type"] = name
@@ -509,9 +491,7 @@ func (m *MockModels) openAIResponses(w http.ResponseWriter, r *http.Request, bod
 		seq++
 		b, _ := json.Marshal(v)
 		fmt.Fprintf(w, "event: %s\ndata: %s\n\n", name, b)
-		if flusher != nil {
-			flusher.Flush()
-		}
+		upstream.Flush(w)
 	}
 	event("response.created", map[string]any{"response": response("in_progress", []any{}, nil)})
 	event("response.in_progress", map[string]any{"response": response("in_progress", []any{}, nil)})
@@ -720,13 +700,10 @@ func (m *MockModels) anthropicMessages(w http.ResponseWriter, r *http.Request, b
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.WriteHeader(200)
-	flusher, _ := w.(http.Flusher)
 	event := func(name string, v any) {
 		b, _ := json.Marshal(v)
 		fmt.Fprintf(w, "event: %s\ndata: %s\n\n", name, b)
-		if flusher != nil {
-			flusher.Flush()
-		}
+		upstream.Flush(w)
 	}
 	event("message_start", map[string]any{"type": "message_start", "message": map[string]any{"id": id, "type": "message", "role": "assistant", "model": req.Model, "content": []any{}, "stop_reason": nil, "stop_sequence": nil,
 		"usage": map[string]any{"input_tokens": uncachedIn, "output_tokens": 1, "cache_creation_input_tokens": cacheWrite, "cache_read_input_tokens": cacheRead}}})
@@ -813,7 +790,6 @@ func (m *MockModels) gemini(w http.ResponseWriter, r *http.Request, body []byte)
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.WriteHeader(200)
-	flusher, _ := w.(http.Flusher)
 	words := strings.SplitAfter(reply, " ")
 	for i, word := range words {
 		finish := ""
@@ -827,8 +803,6 @@ func (m *MockModels) gemini(w http.ResponseWriter, r *http.Request, body []byte)
 		chunk["candidates"] = []any{candidate(word, finish)}
 		b, _ := json.Marshal(chunk)
 		fmt.Fprintf(w, "data: %s\r\n\r\n", b)
-		if flusher != nil {
-			flusher.Flush()
-		}
+		upstream.Flush(w)
 	}
 }

@@ -1,0 +1,76 @@
+{
+  "untagged_subprocess_tests": [
+    {
+      "path": "cmd/aiplex-cli/cmd_fleet_report_linux_test.go",
+      "reason": "existing when test sizes were introduced; tag e2e or remove the subprocess"
+    },
+    {
+      "path": "internal/api/access_point_multipart_strict_test.go",
+      "reason": "existing when test sizes were introduced; tag e2e or remove the subprocess"
+    },
+    {
+      "path": "internal/harness/fragment/fragment_test.go",
+      "reason": "existing when test sizes were introduced; tag e2e or remove the subprocess"
+    },
+    {
+      "path": "internal/registry/sqlstore/migrations_test.go",
+      "reason": "existing when test sizes were introduced; tag e2e or remove the subprocess"
+    },
+    {
+      "path": "internal/registry/sqlstore/quota_stateright_test.go",
+      "reason": "existing when test sizes were introduced; tag e2e or remove the subprocess"
+    },
+    {
+      "path": "pkg/envoylite/proxy_integration_test.go",
+      "reason": "existing when test sizes were introduced; tag e2e or remove the subprocess"
+    },
+    {
+      "path": "pkg/harnessfragment/fragment_test.go",
+      "reason": "existing when test sizes were introduced; tag e2e or remove the subprocess"
+    },
+    {
+      "path": "pkg/mdm/bootstrap_darwin_test.go",
+      "reason": "existing when test sizes were introduced; tag e2e or remove the subprocess"
+    },
+    {
+      "path": "pkg/mdm/bootstrap_windows_test.go",
+      "reason": "existing when test sizes were introduced; tag e2e or remove the subprocess"
+    },
+    {
+      "path": "pkg/mdm/onboarding_test.go",
+      "reason": "existing when test sizes were introduced; tag e2e or remove the subprocess"
+    },
+    {
+      "path": "pkg/mdm/readable_file_darwin_test.go",
+      "reason": "existing when test sizes were introduced; tag e2e or remove the subprocess"
+    },
+    {
+      "path": "pkg/mdm/readable_file_linux_test.go",
+      "reason": "existing when test sizes were introduced; tag e2e or remove the subprocess"
+    },
+    {
+      "path": "pkg/mdm/transition_test.go",
+      "reason": "existing when test sizes were introduced; tag e2e or remove the subprocess"
+    },
+    {
+      "path": "pkg/processproof/linuxpeer/peer_linux_test.go",
+      "reason": "existing when test sizes were introduced; tag e2e or remove the subprocess"
+    },
+    {
+      "path": "pkg/quotaplex/stateright_linearizability_test.go",
+      "reason": "existing when test sizes were introduced; tag e2e or remove the subprocess"
+    },
+    {
+      "path": "tools/hygiene/hygiene_test.go",
+      "reason": "existing when test sizes were introduced; tag e2e or remove the subprocess"
+    },
+    {
+      "path": "tools/qualification/bootstrap/bootstrap_test.go",
+      "reason": "existing when test sizes were introduced; tag e2e or remove the subprocess"
+    },
+    {
+      "path": "tools/v1compat/baseline_test.go",
+      "reason": "existing when test sizes were introduced; tag e2e or remove the subprocess"
+    }
+  ]
+}
