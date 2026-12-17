@@ -41,12 +41,6 @@ type ClientHandler struct {
 func NewClientHandler(store resources.Store, tenant func(*http.Request) (string, error), destinations clientplex.DestinationResolver) *ClientHandler {
 	return &ClientHandler{store: store, tenant: tenant, destinations: destinations, profiles: clientplex.NewBuiltinRegistry()}
 }
-func (h *ClientHandler) WithProfiles(profiles *clientplex.Registry) *ClientHandler {
-	if profiles != nil {
-		h.profiles = profiles
-	}
-	return h
-}
 
 func (h *ClientHandler) tenantID(w http.ResponseWriter, r *http.Request) (string, bool) {
 	if h.tenant == nil {

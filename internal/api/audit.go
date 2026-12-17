@@ -2,14 +2,12 @@ package api
 
 import (
 	"bufio"
-	"context"
 	"fmt"
 	"net"
 	"net/http"
 	"strings"
 	"time"
 
-	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 )
 
@@ -141,9 +139,4 @@ func classifyMutation(method, path string) (resource, action string) {
 		action = "delete"
 	}
 	return
-}
-
-// AuditContext returns a logger enriched with audit context.
-func AuditContext(ctx context.Context) zerolog.Logger {
-	return log.With().Str("request_id", GetRequestID(ctx)).Logger()
 }
