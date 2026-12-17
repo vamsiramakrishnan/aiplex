@@ -26,6 +26,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/sharing"
+	"github.com/vamsiramakrishnan/aiplex/pkg/sse"
 	"github.com/vamsiramakrishnan/aiplex/pkg/telemetry"
 	"github.com/vamsiramakrishnan/aiplex/pkg/toolpolicy"
 	"github.com/vamsiramakrishnan/aiplex/pkg/trust"
@@ -824,8 +825,11 @@ func (h *A2AGatewayHandler) handleSharedAgentA2A(
 		Error(w, r, http.StatusInternalServerError, "A2A_ENCODE_ERROR", "failed to encode A2A response")
 		return
 	}
-	ssePayload := append([]byte("data: "), frameJSON...)
-	ssePayload = append(ssePayload, '\n', '\n')
+	ssePayload, err := sse.AppendEvent(nil, sse.Event{Data: frameJSON})
+	if err != nil {
+		Error(w, r, http.StatusInternalServerError, "A2A_ENCODE_ERROR", "failed to encode A2A response")
+		return
+	}
 	if streamErr := a2aprotocol.ValidateTaskStreamContext(r.Context(), bytes.NewReader(ssePayload), a2aprotocol.StreamOptions{
 		MaxBytes:    h.maxStreamBytes(),
 		MaxEvents:   h.maxStreamEvents(),
