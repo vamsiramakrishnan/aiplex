@@ -236,3 +236,76 @@ test_known_deviations_still_deviate if {
     }
     count(stale_or_invalid) == 0
 }
+
+# ── Real signature verification (no verified_token stub) ──────────────────
+# Every test above stubs verified_token, so they cannot catch a broken
+# io.jwt.decode_verify call. These sign a token and run the real rule. An
+# HMAC key keeps the fixture self-contained; "cert" takes JWKS documents of
+# any key type, so the same constraint path verifies RS256 and ES256 keys.
+
+fixture_jwk := {"kty": "oct", "kid": "test", "alg": "HS256", "k": "c2lnbmluZy1rZXktZm9yLXBvbGljeS10ZXN0cy0zMmI"}
+
+fixture_jwks := json.marshal({"keys": [fixture_jwk]})
+
+signed(claims) := io.jwt.encode_sign({"alg": "HS256", "kid": "test", "typ": "JWT"}, claims, fixture_jwk)
+
+bearer_input(token, path, method) := {"attributes": {"request": {"http": {
+    "headers": {"authorization": concat(" ", ["Bearer", token])},
+    "path": path,
+    "method": method,
+}}}}
+
+valid_claims := {"iss": "https://issuer.test", "aud": "aiplex-api", "exp": 4102444800, "scope": "aiplex:runs:read"}
+
+test_real_signature_verifies if {
+    token := signed(valid_claims)
+    authz.verified_token[0] == true with input as bearer_input(token, "/api/v1/runs", "GET")
+        with data.aiplex.jwks as fixture_jwks
+        with data.aiplex.issuer as "https://issuer.test"
+        with data.aiplex.audience as "aiplex-api"
+    authz.allow with input as bearer_input(token, "/api/v1/runs", "GET")
+        with data.aiplex.jwks as fixture_jwks
+        with data.aiplex.issuer as "https://issuer.test"
+        with data.aiplex.audience as "aiplex-api"
+}
+
+test_real_signature_wrong_issuer_denied if {
+    token := signed(object.union(valid_claims, {"iss": "https://other.test"}))
+    not authz.allow with input as bearer_input(token, "/api/v1/runs", "GET")
+        with data.aiplex.jwks as fixture_jwks
+        with data.aiplex.issuer as "https://issuer.test"
+        with data.aiplex.audience as "aiplex-api"
+}
+
+test_real_signature_wrong_audience_denied if {
+    token := signed(object.union(valid_claims, {"aud": "someone-else"}))
+    not authz.allow with input as bearer_input(token, "/api/v1/runs", "GET")
+        with data.aiplex.jwks as fixture_jwks
+        with data.aiplex.issuer as "https://issuer.test"
+        with data.aiplex.audience as "aiplex-api"
+}
+
+test_real_signature_expired_denied if {
+    token := signed(object.union(valid_claims, {"exp": 1}))
+    not authz.allow with input as bearer_input(token, "/api/v1/runs", "GET")
+        with data.aiplex.jwks as fixture_jwks
+        with data.aiplex.issuer as "https://issuer.test"
+        with data.aiplex.audience as "aiplex-api"
+}
+
+test_real_signature_foreign_key_denied if {
+    other := {"kty": "oct", "kid": "test", "alg": "HS256", "k": "YW5vdGhlci1rZXktdGhhdC1tdXN0LW5vdC12ZXJpZnk"}
+    token := io.jwt.encode_sign({"alg": "HS256", "kid": "test", "typ": "JWT"}, valid_claims, other)
+    not authz.allow with input as bearer_input(token, "/api/v1/runs", "GET")
+        with data.aiplex.jwks as fixture_jwks
+        with data.aiplex.issuer as "https://issuer.test"
+        with data.aiplex.audience as "aiplex-api"
+}
+
+test_real_signature_missing_jwks_denied if {
+    token := signed(valid_claims)
+    not authz.allow with input as bearer_input(token, "/api/v1/runs", "GET")
+        with data.aiplex.jwks as ""
+        with data.aiplex.issuer as "https://issuer.test"
+        with data.aiplex.audience as "aiplex-api"
+}

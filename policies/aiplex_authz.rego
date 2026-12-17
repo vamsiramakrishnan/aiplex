@@ -12,7 +12,8 @@ bearer_token := raw if {
     raw != ""
 }
 
-# Verify signature, issuer, audience, and expiry against operator-supplied JWKS.
+# Verify signature, issuer, audience, and expiry against operator-supplied JWKS
+# (data.aiplex.jwks: the JWKS JSON document as a string).
 # Fails closed when data.aiplex.jwks or data.aiplex.issuer is unset.
 verified_token := result if {
     jwks := data.aiplex.jwks
@@ -22,7 +23,7 @@ verified_token := result if {
     result := io.jwt.decode_verify(
         bearer_token,
         {
-            "jwks": jwks,
+            "cert": jwks, # "cert" accepts a JWKS document; "jwks" is not a decode_verify constraint
             "iss": issuer,
             "aud": data.aiplex.audience,
             "time": time.now_ns(),

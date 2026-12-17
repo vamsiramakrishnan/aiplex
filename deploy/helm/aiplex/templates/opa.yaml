@@ -22,7 +22,8 @@ data:
         raw != ""
     }
 
-    # Verify signature, issuer, audience, and expiry against operator-supplied JWKS.
+    # Verify signature, issuer, audience, and expiry against operator-supplied JWKS
+    # (data.aiplex.jwks: the JWKS JSON document as a string).
     # Fails closed when data.aiplex.jwks or data.aiplex.issuer is unset.
     verified_token := result if {
         jwks := data.aiplex.jwks
@@ -32,7 +33,7 @@ data:
         result := io.jwt.decode_verify(
             bearer_token,
             {
-                "jwks": jwks,
+                "cert": jwks, # "cert" accepts a JWKS document; "jwks" is not a decode_verify constraint
                 "iss": issuer,
                 "aud": data.aiplex.audience,
                 "time": time.now_ns(),
@@ -144,6 +145,28 @@ data:
         sprintf("aiplex:runs:%s", [action]) in scopes
     }
 ---
+{{- $jwt := .Values.opa.jwt | default dict }}
+{{- if not (kindIs "string" ($jwt.jwks | default "")) }}{{ fail "opa.jwt.jwks must be a string holding the JWKS JSON document (quote it, or use --set-file)" }}{{ end }}
+{{- if and .Values.gateway.envoyGatewayPolicies (or (empty ($jwt.issuer | default "" | trim)) (empty ($jwt.jwks | default "" | trim))) }}
+{{- fail "opa.jwt.issuer and opa.jwt.jwks are required when OPA enforces gateway.envoyGatewayPolicies; without them every request is denied" }}
+{{- end }}
+{{- with ($jwt.jwks | default "" | trim) }}
+{{- if not (hasPrefix "{" .) }}{{ fail "opa.jwt.jwks must be the JWKS JSON document (the issuer's jwks_uri response)" }}{{ end }}
+{{- end }}
+# Data the policy reads as data.aiplex.{issuer,audience,jwks}. Public key
+# material only. Rotate by updating opa.jwt.jwks; the checksum annotation
+# below rolls the pods so a new key set is loaded.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: opa-data
+  namespace: {{ include "aiplex.namespace" . }}
+  labels:
+    {{- include "aiplex.labels" . | nindent 4 }}
+data:
+  {{- $data := dict "aiplex" (dict "issuer" ($jwt.issuer | default "") "audience" ($jwt.audience | default "aiplex-api") "jwks" ($jwt.jwks | default "" | trim)) | toJson }}
+  data.json: {{ $data | quote }}
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -154,14 +177,42 @@ metadata:
     app.kubernetes.io/name: opa-ext-authz
 spec:
   replicas: {{ .Values.opa.replicas }}
+  {{- if gt (int .Values.opa.replicas) 1 }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      # Every gated request fails closed while no OPA pod is ready.
+      maxUnavailable: 0
+      maxSurge: 1
+  {{- end }}
   selector:
     matchLabels:
       app.kubernetes.io/name: opa-ext-authz
   template:
     metadata:
+      annotations:
+        # OPA reads its files once at start; roll the pods when they change.
+        # The policy text changes only with the chart version.
+        checksum/data: {{ $data | sha256sum | quote }}
+        aiplex.io/policy-chart-version: {{ .Chart.Version | quote }}
       labels:
         app.kubernetes.io/name: opa-ext-authz
     spec:
+      {{- with .Values.opa.priorityClassName }}
+      priorityClassName: {{ . | quote }}
+      {{- end }}
+      {{- if gt (int .Values.opa.replicas) 1 }}
+      topologySpreadConstraints:
+      {{- range $key := list "topology.kubernetes.io/zone" "kubernetes.io/hostname" }}
+      - maxSkew: 1
+        topologyKey: {{ $key }}
+        whenUnsatisfiable: ScheduleAnyway
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/name: opa-ext-authz
+      {{- end }}
+      {{- end }}
+      terminationGracePeriodSeconds: 30
       # OPA evaluates the mounted policy and never calls the Kubernetes API.
       automountServiceAccountToken: false
       securityContext:
@@ -182,21 +233,51 @@ spec:
         - "run"
         - "--server"
         - "--addr=127.0.0.1:8181"
+        # Health endpoints only; the policy API stays on loopback.
+        - "--diagnostic-addr=0.0.0.0:8282"
         - "--set=plugins.envoy_ext_authz_grpc.addr=0.0.0.0:9191"
         - "--set=plugins.envoy_ext_authz_grpc.path=aiplex/authz/allow"
         - "/policies/aiplex_authz.rego"
+        - "/data/data.json"
         ports:
         - containerPort: 9191
           name: grpc
+        - containerPort: 8282
+          name: diagnostic
+        # /health?plugins is ready only once the ext_authz gRPC plugin serves.
+        readinessProbe:
+          httpGet:
+            path: /health?plugins
+            port: diagnostic
+          periodSeconds: 5
+          timeoutSeconds: 2
+          failureThreshold: 2
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: diagnostic
+          periodSeconds: 10
+          timeoutSeconds: 2
+          failureThreshold: 3
+        # Let Envoy and endpoint controllers stop routing here before SIGTERM.
+        lifecycle:
+          preStop:
+            sleep:
+              seconds: 5
         volumeMounts:
         - name: policy
           mountPath: /policies
+        - name: data
+          mountPath: /data
         resources:
           {{- toYaml .Values.opa.resources | nindent 10 }}
       volumes:
       - name: policy
         configMap:
           name: opa-policy
+      - name: data
+        configMap:
+          name: opa-data
 ---
 apiVersion: v1
 kind: Service
@@ -210,4 +291,19 @@ spec:
   - name: grpc
     port: 9191
     targetPort: grpc
+{{- if gt (int .Values.opa.replicas) 1 }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: opa-ext-authz-pdb
+  namespace: {{ include "aiplex.namespace" . }}
+  labels:
+    {{- include "aiplex.labels" . | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: opa-ext-authz
+{{- end }}
 {{- end }}
