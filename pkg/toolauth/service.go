@@ -15,6 +15,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hashicorp/golang-lru/v2/simplelru"
+
 	"github.com/vamsiramakrishnan/aiplex/pkg/endpointpolicy"
 )
 
@@ -38,7 +40,20 @@ type Service struct {
 	allowLoopback          bool
 	cacheTTL               time.Duration
 	mu                     sync.Mutex
-	cache                  map[string]metadataCacheEntry
+	// cache holds fetched client metadata documents, each with its own expiry
+	// (the configured TTL or a shorter max-age), evicting the least recently
+	// used beyond metadataCacheEntries. Guarded by mu.
+	cache *simplelru.LRU[string, metadataCacheEntry]
+}
+
+const metadataCacheEntries = 1024
+
+func newMetadataCache() *simplelru.LRU[string, metadataCacheEntry] {
+	c, err := simplelru.NewLRU[string, metadataCacheEntry](metadataCacheEntries, nil)
+	if err != nil {
+		panic(err) // metadataCacheEntries is a positive constant
+	}
+	return c
 }
 
 func NewService(cfg Config) (*Service, error) {
@@ -52,7 +67,7 @@ func NewService(cfg Config) (*Service, error) {
 	if cfg.MetadataCacheTTL < 0 || cfg.MetadataCacheTTL > time.Hour {
 		return nil, fmt.Errorf("metadata cache TTL must be between zero and one hour")
 	}
-	s := &Service{client: network.Client(), network: network, credentials: cfg.Credentials, registrationAuthorizer: cfg.RegistrationAuthorizer, preRegistered: map[CredentialKey]Registration{}, documents: map[string]ClientMetadata{}, allowLoopback: cfg.Network.AllowLoopback, cacheTTL: cfg.MetadataCacheTTL, cache: map[string]metadataCacheEntry{}, registrations: map[CredentialKey]*registrationGate{}}
+	s := &Service{client: network.Client(), network: network, credentials: cfg.Credentials, registrationAuthorizer: cfg.RegistrationAuthorizer, preRegistered: map[CredentialKey]Registration{}, documents: map[string]ClientMetadata{}, allowLoopback: cfg.Network.AllowLoopback, cacheTTL: cfg.MetadataCacheTTL, cache: newMetadataCache(), registrations: map[CredentialKey]*registrationGate{}}
 	for _, r := range cfg.PreRegistered {
 		if r.TenantID == "" || r.ProfileID == "" || r.ClientID == "" {
 			return nil, fmt.Errorf("pre-registration requires tenant, profile and client ID")
@@ -287,7 +302,7 @@ func (s *Service) FetchClientMetadata(ctx context.Context, clientID string) (Cli
 		return ClientMetadata{}, e
 	}
 	s.mu.Lock()
-	cached, ok := s.cache[clientID]
+	cached, ok := s.cache.Get(clientID)
 	s.mu.Unlock()
 	if ok && time.Now().Before(cached.expires) {
 		return cloneMetadata(cached.metadata), nil
@@ -320,15 +335,9 @@ func (s *Service) FetchClientMetadata(ctx context.Context, clientID string) (Cli
 		}
 	}
 	s.mu.Lock()
-	delete(s.cache, clientID)
+	s.cache.Remove(clientID)
 	if ttl > 0 {
-		if len(s.cache) >= 1024 {
-			for key := range s.cache {
-				delete(s.cache, key)
-				break
-			}
-		}
-		s.cache[clientID] = metadataCacheEntry{cloneMetadata(document), time.Now().Add(ttl)}
+		s.cache.Add(clientID, metadataCacheEntry{cloneMetadata(document), time.Now().Add(ttl)})
 	}
 	s.mu.Unlock()
 	return cloneMetadata(document), nil
