@@ -60,6 +60,19 @@ make examples-test              # every example in examples/, against `aiplex de
 | `make verify-histories` | Rust and Cargo required. Verify three freshly generated histories per store against Stateright. Checked-in traces stay unchanged. |
 | `make qualify`, `make certify BINARY=...`, `make cross-client BINARY=...` | [Enterprise acceptance](docs/production-qualification.md#enterprise-acceptance) with simulated providers. |
 
+### Test hygiene and test strength
+
+| Check | What it enforces |
+| --- | --- |
+| `-shuffle=on` | CI runs Go tests in random order. A test that passes only after another one is order-dependent: restore any process-wide state (flags, overrides, environment) in `t.Cleanup`. Reproduce a failure with the seed CI prints: `go test -shuffle=<seed> ./pkg/...`. |
+| `goleak` | Concurrent packages have a `leak_test.go` with `goleak.VerifyTestMain`. A goroutine still running after the tests fails the package; stop servers, close clients and drain workers in the test. |
+| `go test ./tools/hygiene` | Ratchets in `tools/hygiene/baseline.json`: no `time.Sleep` in tests, and the number of `time.Now` reads in tests may only fall. Inject a fixed clock instead. Lower the baseline when you remove some. |
+| Patch coverage | On pull requests, `tools/patch-coverage.py` requires 60% of the changed executable Go lines to run under the main test job and prints the uncovered ones. Locally: `go test -coverprofile=cover.out ./pkg/x && python3 -B tools/patch-coverage.py --profile cover.out --base origin/main --allow-unmeasured`. |
+| Property tests | `pgregory.net/rapid` properties state invariants over generated inputs: access-policy narrowing (`pkg/accesspolicy/narrowing_property_test.go`) and memory, SQLite and PostgreSQL store equivalence (`internal/registry/sqlstore/store_equivalence_property_test.go`; PostgreSQL with `AIPLEX_TEST_POSTGRES_DSN`). Run more cases with `-rapid.checks=10000`; a failure prints a replay command. |
+| Fuzzing | Every Go `Fuzz*` target must be in the `.github/workflows/fuzz.yml` matrix (`python3 -B tools/check-fuzz-matrix.py`). Run one with `go test -run='^$' -fuzz='^FuzzName$' -fuzztime=60s ./pkg/x`. The Rust targets are in `authz/fuzz`: `cd authz && cargo +nightly fuzz run check_authorization`. |
+| Rego mutation | `python3 -B tools/mutate-rego.py` mutates `policies/*.rego` and requires `opa test` to kill every mutant, except the equivalent ones listed with a reason in `tools/mutate-rego-allowlist.json`. CI runs it in the OPA job. |
+| Go mutation | `tools/mutation-ratchet.py` runs gremlins (v0.9.1) nightly on the packages in `tools/mutation-baseline.json` and fails when a package's efficacy (killed / (killed + lived)) drops more than the recorded tolerance. `--update` only raises baselines. |
+
 `tools/plexlint/check.sh` reads compiler export data for production files at
 the module root and in subpackages in the current Go build. Pass a package
 argument to narrow diagnostics.
