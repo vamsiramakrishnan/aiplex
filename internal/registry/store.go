@@ -597,12 +597,18 @@ const maxMemoryPolicyDenials = 5000
 func (m *MemoryStore) ListPolicyDenials(_ context.Context, limit int) ([]models.PolicyDenial, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	var out []models.PolicyDenial
-	for i := len(m.policyDenials) - 1; i >= 0; i-- {
-		out = append(out, m.policyDenials[i])
-		if limit > 0 && len(out) >= limit {
-			break
+	// Most recent first by timestamp, as the SQL (timestamp, then id,
+	// descending) and Firestore stores order them; arrival order differs when
+	// reporters' clocks or retries deliver denials out of order.
+	out := append([]models.PolicyDenial(nil), m.policyDenials...)
+	sort.SliceStable(out, func(i, j int) bool {
+		if !out[i].Timestamp.Equal(out[j].Timestamp) {
+			return out[i].Timestamp.After(out[j].Timestamp)
 		}
+		return out[i].ID > out[j].ID
+	})
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
 	}
 	return out, nil
 }

@@ -17,15 +17,20 @@ func TestBaselineRatchet(t *testing.T) {
 	repoRoot := filepath.Join("..", "..")
 	rep, base, err := CheckBaseline(repoRoot, "baseline.json")
 	if err != nil {
-		t.Fatalf("hygiene baseline exceeded: %v\n  test_sleeps (%d/%d): %+v\n  swallowed_store_errors (%d/%d): %+v\n  swallowed_finish_errors (%d/%d): %+v",
+		t.Fatalf("hygiene baseline exceeded: %v\n  test_sleeps (%d/%d): %+v\n  test_time_nows (%d/%d)\n  swallowed_store_errors (%d/%d): %+v\n  swallowed_finish_errors (%d/%d): %+v",
 			err,
 			len(rep.TestSleeps), base.TestSleeps, rep.TestSleeps,
+			len(rep.TestTimeNows), base.TestTimeNows,
 			len(rep.SwallowedStoreErrors), base.SwallowedStoreErrors, rep.SwallowedStoreErrors,
 			len(rep.SwallowedFinishErrors), base.SwallowedFinishErrors, rep.SwallowedFinishErrors,
 		)
 	}
-	t.Logf("hygiene counts within baseline: test_sleeps=%d/%d swallowed_store_errors=%d/%d swallowed_finish_errors=%d/%d",
+	if len(rep.TestTimeNows) < base.TestTimeNows {
+		t.Logf("test_time_nows fell to %d; lower test_time_nows in baseline.json to lock it in", len(rep.TestTimeNows))
+	}
+	t.Logf("hygiene counts within baseline: test_sleeps=%d/%d test_time_nows=%d/%d swallowed_store_errors=%d/%d swallowed_finish_errors=%d/%d",
 		len(rep.TestSleeps), base.TestSleeps,
+		len(rep.TestTimeNows), base.TestTimeNows,
 		len(rep.SwallowedStoreErrors), base.SwallowedStoreErrors,
 		len(rep.SwallowedFinishErrors), base.SwallowedFinishErrors,
 	)
@@ -122,6 +127,21 @@ func TestBaselineFailsOnPlantedSleepAndSwallowedStoreError(t *testing.T) {
 	}
 	if err := os.Remove(sleepFile); err != nil {
 		t.Fatal(err)
+	}
+
+	// Plant a wall-clock read in a test file, as a call and as a clock value -> must fail.
+	for _, body := range []string{"_ = time.Now()", "clock := time.Now; _ = clock"} {
+		nowFile := filepath.Join(dir, "now_test.go")
+		src := "package sample\nimport (\n\t\"testing\"\n\t\"time\"\n)\nfunc TestX(t *testing.T) { " + body + " }\n"
+		if err := os.WriteFile(nowFile, []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := CheckBaseline(dir, basePath); err == nil || !strings.Contains(err.Error(), "test_time_nows") {
+			t.Fatalf("expected planted %q to fail baseline, got %v", body, err)
+		}
+		if err := os.Remove(nowFile); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	// Plant a swallowed store write error -> must fail.

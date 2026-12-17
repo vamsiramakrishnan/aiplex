@@ -230,9 +230,16 @@ func (st *streamState) handleRequestBody(ctx context.Context, rb *extprocv3.Http
 	if st.exempt || st.evaluated {
 		return emptyRequestBodyResponse(nil), false, nil
 	}
-	// In streamed mode a CONTINUE here would release bytes before admission.
-	if st.requiresBAICCheck() && !rb.GetEndOfStream() {
-		return immediateProcessingResponse(st.buildImmediateError(http.StatusBadRequest, "INVALID_REQUEST", "Business AI Code token budgets require a buffered request without trailers")), true, nil
+	// A CONTINUE before end of stream would release the request upstream
+	// without admission: with request_body_mode BUFFERED, end_of_stream is
+	// false only when request trailers follow, and request_trailer_mode SKIP
+	// never delivers them, so evaluation would never run.
+	if !rb.GetEndOfStream() {
+		message := "request body must be buffered and end without trailers"
+		if st.requiresBAICCheck() {
+			message = "Business AI Code token budgets require a buffered request without trailers"
+		}
+		return immediateProcessingResponse(st.buildImmediateError(http.StatusBadRequest, "INVALID_REQUEST", message)), true, nil
 	}
 	chunk := rb.GetBody()
 	if len(st.reqBody)+len(chunk) > st.cfg.MaxRequestBodyBytes {
@@ -242,9 +249,6 @@ func (st *streamState) handleRequestBody(ctx context.Context, rb *extprocv3.Http
 	}
 	if len(chunk) > 0 {
 		st.reqBody = append(st.reqBody, chunk...)
-	}
-	if !rb.GetEndOfStream() {
-		return emptyRequestBodyResponse(nil), false, nil
 	}
 	common, imm := st.evaluateAndDecide(ctx)
 	if imm != nil {

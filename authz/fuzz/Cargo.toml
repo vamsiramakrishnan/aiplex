@@ -1,0 +1,43 @@
+[package]
+name = "aiplex-authz-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+serde_json = "1"
+tokio = { version = "1", features = ["rt"] }
+jsonwebtoken = "9"
+
+[dependencies.aiplex-authz]
+path = ".."
+
+# A separate workspace, so the authz crate's own build, clippy and tests
+# never need the nightly toolchain cargo-fuzz requires.
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "check_authorization"
+path = "fuzz_targets/check_authorization.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "jwt_verify"
+path = "fuzz_targets/jwt_verify.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "traceparent"
+path = "fuzz_targets/traceparent.rs"
+test = false
+doc = false
+bench = false

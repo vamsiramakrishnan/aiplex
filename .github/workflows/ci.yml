@@ -65,7 +65,7 @@ jobs:
           go-version-file: go.mod
           cache: true
       - name: Exercise native managed-file and configuration behavior
-        run: go test ./pkg/mdm ./pkg/cliconfig -count=1
+        run: go test ./pkg/mdm ./pkg/cliconfig -count=1 -shuffle=on
 
   sql-contracts:
     name: SQL migrations and generated queries
@@ -131,7 +131,7 @@ jobs:
       - name: Qualify PostgreSQL migrations, locks, projections and CAS
         env:
           AIPLEX_TEST_POSTGRES_DSN: postgres://aiplex_test:local-test-only@127.0.0.1:5432/aiplex_test?sslmode=disable
-        run: go test -race ./internal/registry/sqlstore -run '^TestPostgres' -count=1 -v
+        run: go test -race ./internal/registry/sqlstore -run '^(TestPostgres|TestPropertyStoresAreObservablyEquivalent)' -count=1 -shuffle=on -v
 
   envoy-ingress:
     name: Envoy ingress and inspection
@@ -234,9 +234,13 @@ jobs:
   test:
     name: Test & Build
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # The pull request merge commit and its first parent (the base), for
+          # the patch coverage gate.
+          fetch-depth: 2
 
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
@@ -277,7 +281,11 @@ jobs:
           pkg_list="$(go list ./... | grep -Ev '/(internal/registry/sqlstore|internal/api)$')"
           test -n "$pkg_list"
           mapfile -t pkgs <<<"$pkg_list"
-          go test -race -count=1 "${pkgs[@]}"
+          go test -race -count=1 -shuffle=on -covermode=atomic -coverprofile="$RUNNER_TEMP/cover.out" "${pkgs[@]}"
+
+      - name: Patch coverage of changed Go lines (pull requests)
+        if: github.event_name == 'pull_request'
+        run: python3 -B tools/patch-coverage.py --profile "$RUNNER_TEMP/cover.out" --base HEAD^1 --measured-elsewhere internal/registry/sqlstore --measured-elsewhere internal/api
 
       - name: Fleet file readable by one user (as root, two local accounts)
         shell: bash
@@ -317,7 +325,7 @@ jobs:
           echo "GOCACHEPROG=$RUNNER_TEMP/gocacheprog -dir $RUNNER_TEMP/gocacheprog-store" >> "$GITHUB_ENV"
 
       - name: Go test (-race, sqlstore & api)
-        run: go test -race -count=1 -v ./internal/registry/sqlstore ./internal/api
+        run: go test -race -count=1 -shuffle=on -v ./internal/registry/sqlstore ./internal/api
 
   e2e-race:
     name: End-to-end (race)
@@ -737,6 +745,8 @@ jobs:
           command -v opa >/dev/null
           opa version
           opa test policies/ -v
+      - name: Rego operator mutation (every mutant killed or allowlisted as equivalent)
+        run: python3 -B tools/mutate-rego.py --opa "$RUNNER_TEMP/opa-bin/opa"
 
   stateright:
     name: Formal verification (Stateright)

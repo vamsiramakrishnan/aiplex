@@ -1,0 +1,31 @@
+{
+  "gremlins_version": "v0.9.1",
+  "tolerance": 1.0,
+  "packages": {
+    "./pkg/accesspolicy": {
+      "efficacy": 56.19,
+      "exclude_files": {},
+      "killed": 436,
+      "lived": 340,
+      "minutes": 41.7
+    },
+    "./pkg/budgets": {
+      "efficacy": 76.78,
+      "exclude_files": {},
+      "killed": 678,
+      "lived": 205,
+      "minutes": 24.9
+    },
+    "./internal/auth": {
+      "efficacy": null,
+      "exclude_files": {}
+    },
+    "./pkg/quotaplex": {
+      "efficacy": null,
+      "exclude_files": {
+        "^(administration|organization|loans|lifecycle|outbox|recovery|scheduler|scheduler_atomic|memory_store|store|policy|budget_draw|budget_partition|module|model_proof|reasons|types)\\.go$": "The whole package has about 3,250 runnable mutants (about 2 hours with 2 workers). The nightly run covers the accounting core: engine.go, units.go, enforcement.go, concurrency.go, periods.go and reconciliation.go."
+      }
+    }
+  },
+  "note": "Baselines were recorded on a heavily shared 4-core machine with 2 workers on 2026-12-17; minutes are those runs. internal/auth and pkg/quotaplex have no baseline yet (efficacy null): the nightly job reports them, and the first --update run records one."
+}

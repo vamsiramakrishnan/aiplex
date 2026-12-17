@@ -309,3 +309,149 @@ test_real_signature_missing_jwks_denied if {
         with data.aiplex.issuer as "https://issuer.test"
         with data.aiplex.audience as "aiplex-api"
 }
+
+# ── Mutation-killing tests (tools/mutate-rego.py) ─────────────────────────
+# Each test below pins one guard that operator mutation showed no other test
+# exercised. Removing the guard named in the comment makes the test fail.
+
+stub_token(scope) := [true, {}, {"scope": scope}]
+
+body_input(path, method, headers, raw_body) := {"attributes": {"request": {"http": {
+    "headers": object.union({"authorization": "Bearer fake"}, headers),
+    "path": path,
+    "method": method,
+    "body": raw_body,
+}}}}
+
+# count(segments) >= 2: an access point with exactly one subpath segment.
+test_ap_single_subpath_segment_allowed if {
+    authz.allow with input as mk_input("", "/ap/team-ap/v1", "GET")
+        with authz.verified_token as stub_token("")
+}
+
+# verified_token[0] == true in the access-point rule.
+test_ap_without_verified_token_denied if {
+    not authz.allow with input as mk_unauth_input("/ap/team-ap/v1/chat/completions", "POST", "{}")
+    not authz.allow with input as mk_input("", "/ap/team-ap/v1/chat/completions", "POST")
+        with authz.verified_token as [false, {}, {}]
+}
+
+# startswith(path, "/ap/"): a relative path is not an access point.
+test_ap_rule_requires_ap_prefix if {
+    not authz.allow with input as mk_input("", "api/v1/budgets", "GET")
+        with authz.verified_token as stub_token("")
+}
+
+# body.method == "tools/call": a tool scope does not grant other MCP methods.
+test_tool_scope_only_grants_tools_call if {
+    not authz.allow with input as body_input("/api/v1/budgets", "POST", {},
+        "{\"method\":\"resources/read\",\"params\":{\"name\":\"search\"}}")
+        with authz.verified_token as stub_token("mcp:tools:search")
+}
+
+# body.method == "skills/invoke": a skill scope does not grant other methods.
+test_skill_scope_only_grants_skills_invoke if {
+    not authz.allow with input as body_input("/api/v1/budgets", "POST", {},
+        "{\"method\":\"skills/delete\",\"params\":{\"name\":\"summarize\"}}")
+        with authz.verified_token as stub_token("skill:invoke:summarize")
+}
+
+# startswith(path, "/a2a/"): an A2A scope only applies under /a2a/.
+test_a2a_scope_only_under_a2a if {
+    not authz.allow with input as body_input("/api/v1/budgets", "POST", {}, "{\"task_type\":\"review\"}")
+        with authz.verified_token as stub_token("a2a:task:review")
+}
+
+# startswith(path, "/llm/"): a model scope only applies under /llm/.
+test_llm_scope_only_under_llm if {
+    not authz.allow with input as body_input("/api/v1/budgets", "POST", {"x-model-id": "mock-gpt"}, "{}")
+        with authz.verified_token as stub_token("llm:model:mock-gpt")
+}
+
+# startswith(path, "/skills/"): skill_name only counts under /skills/.
+test_http_skill_scope_only_under_skills if {
+    not authz.allow with input as body_input("/api/v1/budgets", "POST", {}, "{\"skill_name\":\"summarize\"}")
+        with authz.verified_token as stub_token("skill:invoke:summarize")
+}
+
+# not has_path_traversal(path) in the discovery rule.
+test_discovery_path_traversal_denied if {
+    not authz.allow with input as mk_auth_body_input("/mcp/../api/v1/budgets", "POST", "{\"method\":\"tools/list\"}")
+        with authz.verified_token as stub_token("")
+}
+
+# startswith(path, "/api/v1/runs"): the read scope is limited to runs.
+test_runs_read_scope_only_for_runs if {
+    not authz.allow with input as mk_input("aiplex:runs:read", "/api/v1/budgets", "GET")
+        with authz.verified_token as stub_token("aiplex:runs:read")
+}
+
+# method == "POST": an action scope does not admit other methods.
+test_runs_action_requires_post if {
+    not authz.allow with input as mk_input("aiplex:runs:cancel", "/api/v1/runs/r-1/cancel", "GET")
+        with authz.verified_token as stub_token("aiplex:runs:cancel")
+}
+
+# startswith(path, "/api/v1/runs/"): a relative "{id}/{action}" path is denied.
+test_runs_action_requires_runs_prefix if {
+    not authz.allow with input as mk_input("aiplex:runs:cancel", "r-1/cancel", "POST")
+        with authz.verified_token as stub_token("aiplex:runs:cancel")
+}
+
+# not has_path_traversal(path) in the runs action rule.
+test_runs_action_path_traversal_denied if {
+    not authz.allow with input as mk_input("aiplex:runs:cancel", "/api/v1/runs/%2e%2e/cancel", "POST")
+        with authz.verified_token as stub_token("aiplex:runs:cancel")
+}
+
+# count(segments) == 2: the action must be the last path segment.
+test_runs_action_extra_segment_denied if {
+    not authz.allow with input as mk_input("aiplex:runs:cancel", "/api/v1/runs/r-1/cancel/extra", "POST")
+        with authz.verified_token as stub_token("aiplex:runs:cancel")
+}
+
+# action in {...}: a scope that happens to match is not an operator action.
+test_runs_action_must_be_known if {
+    not authz.allow with input as mk_input("aiplex:runs:read", "/api/v1/runs/r-1/read", "POST")
+        with authz.verified_token as stub_token("aiplex:runs:read")
+}
+
+# startswith(auth, "Bearer "): a bare token without the Bearer scheme is denied
+# even when its signature is valid.
+test_real_signature_without_bearer_scheme_denied if {
+    token := signed(valid_claims)
+    not authz.allow with input as {"attributes": {"request": {"http": {
+        "headers": {"authorization": token},
+        "path": "/api/v1/runs",
+        "method": "GET",
+    }}}}
+        with data.aiplex.jwks as fixture_jwks
+        with data.aiplex.issuer as "https://issuer.test"
+        with data.aiplex.audience as "aiplex-api"
+}
+
+# raw != "": "Bearer " with nothing after it yields no token at all.
+test_empty_bearer_token_undefined if {
+    not authz.bearer_token with input as {"attributes": {"request": {"http": {"headers": {"authorization": "Bearer "}}}}}
+}
+
+# issuer != "": an unset issuer fails closed instead of accepting any issuer
+# (decode_verify skips the iss check when the constraint is empty).
+test_real_signature_missing_issuer_denied if {
+    token := signed(valid_claims)
+    not authz.allow with input as bearer_input(token, "/api/v1/runs", "GET")
+        with data.aiplex.jwks as fixture_jwks
+        with data.aiplex.issuer as ""
+        with data.aiplex.audience as "aiplex-api"
+}
+
+# result[0] == true: a token that fails verification leaves verified_token
+# undefined rather than defined-but-false.
+test_unverified_token_is_undefined if {
+    other := {"kty": "oct", "kid": "test", "alg": "HS256", "k": "YW5vdGhlci1rZXktdGhhdC1tdXN0LW5vdC12ZXJpZnk"}
+    token := io.jwt.encode_sign({"alg": "HS256", "kid": "test", "typ": "JWT"}, valid_claims, other)
+    not authz.verified_token with input as bearer_input(token, "/api/v1/runs", "GET")
+        with data.aiplex.jwks as fixture_jwks
+        with data.aiplex.issuer as "https://issuer.test"
+        with data.aiplex.audience as "aiplex-api"
+}
