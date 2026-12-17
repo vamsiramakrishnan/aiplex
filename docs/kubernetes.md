@@ -4,6 +4,10 @@ Use the portable package for a **new** API deployment on Kubernetes 1.30 or late
 
 **Existing installations** should keep the full chart and their existing namespace choices. Switching a full installation to the portable package can remove resources, including namespaces managed by older charts. The full chart now marks chart-created namespaces for retention on uninstall. Check ownership before reinstalling. Merge overrides with current defaults rather than reusing stale values.
 
+For more than one API replica, zone spread, autoscaling and the Envoy Gateway
+and ext_proc settings that go with them, follow
+[high availability and concurrency](high-availability.md).
+
 ## Install privately
 
 1. Prepare the `aiplex-system` namespace, an existing PostgreSQL database and a Secret named `aiplex-postgres` in that namespace. Its `url` key holds the database connection string. Use your secret manager. Override `api.storage.databaseUrlSecret` to reuse another name or key.

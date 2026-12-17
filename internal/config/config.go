@@ -67,6 +67,12 @@ type Config struct {
 	DrainTimeout      time.Duration `env:"AIPLEX_DRAIN_TIMEOUT,default=25s"`
 	MaxHeaderBytes    int           `env:"AIPLEX_MAX_HEADER_BYTES,default=65536"`
 
+	// PostgreSQL pool per replica (see sqlstore.PoolConfig).
+	DBMaxOpenConns    int           `env:"AIPLEX_DB_MAX_OPEN_CONNS,default=25"`
+	DBMaxIdleConns    int           `env:"AIPLEX_DB_MAX_IDLE_CONNS,default=10"`
+	DBConnMaxLifetime time.Duration `env:"AIPLEX_DB_CONN_MAX_LIFETIME,default=30m"`
+	DBConnMaxIdleTime time.Duration `env:"AIPLEX_DB_CONN_MAX_IDLE_TIME,default=5m"`
+
 	// Request body limits & caller rate limit
 	MaxControlBodyBytes     int64 `env:"AIPLEX_MAX_CONTROL_BODY_BYTES,default=1048576"`
 	MaxModelBodyBytes       int64 `env:"AIPLEX_MAX_MODEL_BODY_BYTES,default=8388608"`

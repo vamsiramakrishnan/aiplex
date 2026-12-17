@@ -1,0 +1,69 @@
+# AIPlex — high-availability, high-concurrency overlay
+#
+# A tested starting point for enterprise production. Layer it after the base
+# values and your environment's values:
+#
+#   helm upgrade --install aiplex deploy/helm/aiplex \
+#     --values deploy/helm/aiplex/values.yaml \
+#     --values deploy/helm/aiplex/values-prod.yaml \
+#     --values deploy/helm/aiplex/values-ha.yaml \
+#     --values my-environment.yaml
+#
+# Requirements: shared storage (PostgreSQL or Firestore, set in your
+# environment's values), metrics.k8s.io, at least three zones, Kubernetes 1.30+.
+# docs/high-availability.md explains each setting and how to size it.
+
+api:
+  autoscaling:
+    enabled: true
+    # Three replicas keep one per zone; a zone loss leaves two thirds of capacity.
+    minReplicas: 3
+    maxReplicas: 12
+    targetCPUUtilizationPercentage: 60
+    behavior:
+      scaleUp:
+        stabilizationWindowSeconds: 0
+        selectPolicy: Max
+        policies:
+        - type: Percent
+          value: 100
+          periodSeconds: 30
+        - type: Pods
+          value: 3
+          periodSeconds: 30
+      scaleDown:
+        stabilizationWindowSeconds: 300
+        policies:
+        - type: Pods
+          value: 1
+          periodSeconds: 120
+  availability:
+    enabled: true
+    zoneSpread: DoNotSchedule
+    minZones: 3
+    matchLabelKeys: [pod-template-hash]
+    unhealthyPodEvictionPolicy: AlwaysAllow
+  rollout:
+    maxSurge: 25%
+    minReadySeconds: 10
+  resources:
+    requests:
+      cpu: "1"
+      memory: 1Gi
+    limits:
+      # Go 1.25 sizes GOMAXPROCS from the CPU limit; keep one to avoid
+      # oversubscribing the runtime on large nodes.
+      cpu: "2"
+      memory: 1Gi
+  goMemLimit: 920MiB
+  # Long model streams: give in-flight calls time to finish on rollout.
+  drainTimeout: "55s"
+  preStopSeconds: 10
+  terminationGracePeriodSeconds: 75
+
+opa:
+  # ext_authz is in every gated request path; run one per zone.
+  replicas: 3
+
+console:
+  replicas: 3

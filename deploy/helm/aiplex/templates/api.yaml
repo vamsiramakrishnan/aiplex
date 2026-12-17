@@ -82,20 +82,31 @@ spec:
   {{- if not $scale }}
   replicas: {{ .Values.api.replicas }}
   {{- end }}
+  {{- $rollout := .Values.api.rollout | default dict }}
+  {{- with $rollout.revisionHistoryLimit }}
+  revisionHistoryLimit: {{ . }}
+  {{- end }}
+  {{- with $rollout.minReadySeconds }}
+  # A new pod must stay ready this long before the rollout continues.
+  minReadySeconds: {{ . }}
+  {{- end }}
   {{- if $ha }}
   strategy:
     type: RollingUpdate
     rollingUpdate:
       maxUnavailable: 0
-      maxSurge: 1
+      maxSurge: {{ $rollout.maxSurge | default 1 }}
   {{- end }}
   selector:
     matchLabels:
       app.kubernetes.io/name: aiplex-api
   template:
     metadata:
-      {{- if or $anvil $bootstrap }}
+      {{- if or $anvil $bootstrap .Values.api.podAnnotations }}
       annotations:
+        {{- with .Values.api.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
         {{- if $bootstrap }}
         checksum/bootstrap: {{ include "aiplex.bootstrap" . | sha256sum | quote }}
         {{- end }}
@@ -107,12 +118,38 @@ spec:
         app.kubernetes.io/name: aiplex-api
     spec:
       serviceAccountName: aiplex-api
+      {{- with .Values.api.priorityClassName }}
+      priorityClassName: {{ . | quote }}
+      {{- end }}
+      {{- with .Values.api.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.api.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.api.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       {{- if $ha }}
+      {{- $avail := .Values.api.availability | default dict }}
+      {{- $zone := $avail.zoneSpread | default "ScheduleAnyway" }}
+      {{- if not (has $zone (list "ScheduleAnyway" "DoNotSchedule")) }}{{ fail "api.availability.zoneSpread must be ScheduleAnyway or DoNotSchedule" }}{{ end }}
       topologySpreadConstraints:
       {{- range $key := list "kubernetes.io/hostname" "topology.kubernetes.io/zone" }}
       - maxSkew: 1
         topologyKey: {{ $key }}
-        whenUnsatisfiable: ScheduleAnyway
+        whenUnsatisfiable: {{ ternary $zone "ScheduleAnyway" (eq $key "topology.kubernetes.io/zone") }}
+        {{- if and (eq $key "topology.kubernetes.io/zone") (eq $zone "DoNotSchedule") $avail.minZones }}
+        minDomains: {{ $avail.minZones }}
+        {{- end }}
+        {{- with $avail.matchLabelKeys }}
+        # Spread each ReplicaSet on its own so a rollout does not count old pods.
+        matchLabelKeys:
+          {{- toYaml . | nindent 10 }}
+        {{- end }}
         labelSelector:
           matchLabels:
             app.kubernetes.io/name: aiplex-api
@@ -120,7 +157,15 @@ spec:
       {{- end }}
       # At least drainTimeout + preStopSeconds plus margin so in-flight metered
       # attempts drain cleanly before kubelet sends SIGKILL.
-      terminationGracePeriodSeconds: {{ .Values.api.terminationGracePeriodSeconds | default 45 }}
+      {{- $grace := int (.Values.api.terminationGracePeriodSeconds | default 45) }}
+      {{- $drain := toString (.Values.api.drainTimeout | default "25s") }}
+      {{- if regexMatch "^[0-9]+[sm]$" $drain }}
+      {{- $drainSeconds := mul (int (trimSuffix "m" (trimSuffix "s" $drain))) (ternary 60 1 (hasSuffix "m" $drain)) }}
+      {{- if le $grace (add $drainSeconds (int (.Values.api.preStopSeconds | default 5))) }}
+      {{- fail (printf "api.terminationGracePeriodSeconds (%d) must exceed api.drainTimeout (%s) + api.preStopSeconds, or kubelet kills in-flight metered calls" $grace $drain) }}
+      {{- end }}
+      {{- end }}
+      terminationGracePeriodSeconds: {{ $grace }}
       # The deploy engine uses the default token. The Anvil projection has its own audience.
       automountServiceAccountToken: {{ $automount }}
       securityContext:
@@ -156,6 +201,14 @@ spec:
         {{- end }}
         - name: PORT
           value: "8080"
+        {{- with .Values.api.goMemLimit }}
+        {{- if not (regexMatch "^[0-9]+(B|KiB|MiB|GiB|TiB)?$" (toString .)) }}{{ fail "api.goMemLimit must be a Go memory limit such as 900MiB" }}{{ end }}
+        {{- if hasKey ($env) "GOMEMLIMIT" }}{{ fail "set api.goMemLimit or api.env.GOMEMLIMIT, not both" }}{{ end }}
+        # Soft heap limit below the container limit: the GC works harder
+        # instead of the kernel OOM-killing in-flight metered calls.
+        - name: GOMEMLIMIT
+          value: {{ . | quote }}
+        {{- end }}
         - name: AIPLEX_DRAIN_TIMEOUT
           value: {{ .Values.api.drainTimeout | default "25s" | quote }}
         {{- if $anvil }}
@@ -206,6 +259,26 @@ spec:
               name: {{ .databaseUrlSecret.name | quote }}
               key: {{ .databaseUrlSecret.key | default "url" | quote }}
         {{- end }}
+        {{- end }}
+        {{- with (.Values.api.storage | default dict).pool }}
+        {{- /* default would turn an explicit 0 into 25; 0 must be refused. */}}
+        {{- $open := ternary (int .maxOpenConns) 25 (hasKey . "maxOpenConns") }}
+        {{- if or (lt $open 1) (lt (int (.maxIdleConns | default 0)) 0) (gt (int (.maxIdleConns | default 0)) $open) }}{{ fail "api.storage.pool needs maxOpenConns >= 1 and 0 <= maxIdleConns <= maxOpenConns" }}{{ end }}
+        {{- with .serverMaxConnections }}
+        {{- $scale := $.Values.api.autoscaling | default dict }}
+        {{- $peak := int (ternary ($scale.maxReplicas | default 1) ($.Values.api.replicas | default 1) (eq $scale.enabled true)) }}
+        {{- if gt (mul $peak $open 10) (mul (int .) 8) }}
+        {{- fail (printf "api.storage.pool: %d replicas × %d connections exceeds 80%% of serverMaxConnections (%d); lower maxOpenConns, add a pooler, or raise the server limit" $peak $open (int .)) }}
+        {{- end }}
+        {{- end }}
+        - name: AIPLEX_DB_MAX_OPEN_CONNS
+          value: {{ $open | quote }}
+        - name: AIPLEX_DB_MAX_IDLE_CONNS
+          value: {{ .maxIdleConns | default 0 | quote }}
+        - name: AIPLEX_DB_CONN_MAX_LIFETIME
+          value: {{ .connMaxLifetime | default "30m" | quote }}
+        - name: AIPLEX_DB_CONN_MAX_IDLE_TIME
+          value: {{ .connMaxIdleTime | default "5m" | quote }}
         {{- end }}
         {{- if .Values.api.requireAccessPoint }}
         - name: AIPLEX_REQUIRE_ACCESS_POINT
@@ -352,18 +425,16 @@ spec:
           preStop:
             sleep:
               seconds: {{ .Values.api.preStopSeconds | default 5 }}
+        {{- $probes := .Values.api.probes | default dict }}
+        # The startup probe covers migrations and the first store ping, so the
+        # liveness probe never kills a pod that is still starting.
+        startupProbe:
+          {{- toYaml ($probes.startup | default (dict "httpGet" (dict "path" "/healthz" "port" "http") "periodSeconds" 2 "timeoutSeconds" 2 "failureThreshold" 60)) | nindent 10 }}
+        # Liveness checks the process only; dependency health belongs in readiness.
         livenessProbe:
-          httpGet:
-            path: /healthz
-            port: http
-          initialDelaySeconds: 5
-          periodSeconds: 10
+          {{- toYaml ($probes.liveness | default (dict "httpGet" (dict "path" "/healthz" "port" "http") "periodSeconds" 10 "timeoutSeconds" 2 "failureThreshold" 3)) | nindent 10 }}
         readinessProbe:
-          httpGet:
-            path: /readyz
-            port: http
-          initialDelaySeconds: 3
-          periodSeconds: 5
+          {{- toYaml ($probes.readiness | default (dict "httpGet" (dict "path" "/readyz" "port" "http") "periodSeconds" 5 "timeoutSeconds" 2 "failureThreshold" 2)) | nindent 10 }}
       volumes:
       - name: tmp
         emptyDir: {}

@@ -28,9 +28,41 @@ api:
     minReplicas: 2
     maxReplicas: 10
     targetCPUUtilizationPercentage: 70
+    # Additional autoscaling/v2 MetricSpec entries, e.g. in-flight requests
+    # through prometheus-adapter. CPU lags for long, I/O-bound model streams.
+    extraMetrics: []
+    # Optional HPA behavior. scaleDown defaults to one pod per 2 minutes after
+    # a 5-minute window; scaleUp defaults to the Kubernetes policy.
+    behavior: {}
   # Enable PDB, topology spread and surge-only rollouts for fixed replica counts.
   availability:
     enabled: false
+    # Zone spread: ScheduleAnyway (soft) or DoNotSchedule (hard). Hard spread
+    # keeps a zone outage from taking more than its share of replicas.
+    zoneSpread: ScheduleAnyway
+    # With DoNotSchedule: the number of zones the scheduler must see.
+    minZones: 0
+    # e.g. [pod-template-hash] (Kubernetes 1.27+) to spread each rollout's pods.
+    matchLabelKeys: []
+    # AlwaysAllow (Kubernetes 1.27+) lets drains evict crash-looping pods.
+    unhealthyPodEvictionPolicy: ""
+  # Deployment rollout. maxSurge applies with availability or autoscaling.
+  rollout:
+    maxSurge: 1
+    minReadySeconds: 0
+    revisionHistoryLimit: 10
+  # Scheduling
+  priorityClassName: ""
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  podAnnotations: {}
+  # Go soft memory limit (GOMEMLIMIT), about 90% of resources.limits.memory,
+  # e.g. 460MiB for a 512Mi limit. Empty leaves the Go default (no limit).
+  goMemLimit: ""
+  # Probe overrides (full Kubernetes probe objects). Defaults: startup on
+  # /healthz for up to 120s, liveness on /healthz, readiness on /readyz.
+  probes: {}
   image:
     repository: ""  # defaults to global.registry/aiplex-api
     tag: ""         # defaults to the chart appVersion
@@ -88,6 +120,16 @@ api:
     databaseUrlSecret:
       name: ""
       key: url
+    # PostgreSQL pool per replica. Each replica opens its own pool, so the
+    # database must accept maxOpenConns × the replica maximum (HPA
+    # maxReplicas) plus other clients. Set serverMaxConnections to the
+    # server's max_connections and the chart refuses a plan that exceeds 80%.
+    pool:
+      maxOpenConns: 25
+      maxIdleConns: 10
+      connMaxLifetime: 30m
+      connMaxIdleTime: 5m
+      serverMaxConnections: 0
   # Require internally admitted /ap/<id>/ routes for managed model/tool/agent execution.
   requireAccessPoint: false
   # Require an active directory entry for home as well as foreign tenants.
@@ -188,6 +230,37 @@ gateway:
   # HTTPRoutes via OPA or aiplex-authz) and BackendTrafficPolicy rate limiting.
   # Only for clusters running Envoy Gateway; GKE Gateway ignores them.
   envoyGatewayPolicies: false
+  # Envoy Gateway traffic settings (used with envoyGatewayPolicies).
+  envoy:
+    # Global rate-limit rules (BackendTrafficPolicy rateLimit.global.rules).
+    # x-jwt-sub is set by ext_authz; client copies are stripped at the listener.
+    # Needs Envoy Gateway's rate-limit service. [] disables rate limiting.
+    rateLimitRules:
+    - clientSelectors:
+      - headers:
+        - name: x-jwt-sub
+          type: Distinct
+      limit:
+        requests: 200
+        unit: Minute
+    - clientSelectors:
+      - headers:
+        - name: x-jwt-sub
+          type: Distinct
+      limit:
+        requests: 5000
+        unit: Hour
+    client:
+      requestReceivedTimeout: 60s
+      idleTimeout: 3600s
+      connectionLimit: 0       # 0: unlimited per Envoy replica
+      http2: {}                # e.g. {maxConcurrentStreams: 100}
+      trustedForwardedHops: 0  # load balancers in front of Envoy that set X-Forwarded-For
+    backend:
+      requestTimeout: 3600s    # whole-stream budget for model/MCP/A2A calls
+      connectTimeout: 5s
+      connectRetries: 2        # only connect-failure and refused-stream
+      circuitBreaker: {}       # e.g. {maxConnections: 4096, maxPendingRequests: 1024, maxParallelRequests: 4096}
   # To share an existing HTTPS Gateway, set gateway.enabled to false and
   # existing.enabled to true. The listener must admit routes from aiplex-system.
   # Only /ap is published. Keep administration on a separate, private path.
@@ -205,6 +278,17 @@ opa:
   replicas: 2
   # Pinned; update deliberately (never :latest-envoy).
   image: openpolicyagent/opa:1.23.0-envoy@sha256:b6eb5f80d5328728838cda58083b72a144fe8782ca6d6b7d55d7436987a53a9b
+  # Token verification data for the policy (data.aiplex.*). Required when
+  # gateway.envoyGatewayPolicies puts OPA in the request path: the policy
+  # denies every request without an issuer and key set.
+  jwt:
+    issuer: ""
+    audience: aiplex-api
+    # The issuer's JWKS JSON document (public keys), e.g. the output of
+    # curl "$(curl -s $ISSUER/.well-known/openid-configuration | jq -r .jwks_uri)".
+    # Update it when the issuer rotates keys; the pods roll automatically.
+    jwks: ""
+  priorityClassName: ""
   resources:
     requests:
       cpu: 100m

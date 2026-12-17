@@ -11,10 +11,14 @@ spec:
   trafficPolicy:
     connectionPool:
       tcp:
-        maxConnections: 100
+        # HTTP/1.1 holds one connection per in-flight stream; 100 capped each
+        # calling proxy at 100 concurrent model streams.
+        maxConnections: 4096
       http:
         h2UpgradePolicy: DEFAULT
-        maxRequestsPerConnection: 10
+        http1MaxPendingRequests: 1024
+        # 0: unlimited. 10 forced a reconnect every ten requests.
+        maxRequestsPerConnection: 0
         maxRetries: 3
     outlierDetection:
       consecutive5xxErrors: 5
@@ -60,11 +64,14 @@ spec:
         host: aiplex-api
         port:
           number: 8080
-    timeout: 30s
+    # No route timeout: model, MCP and A2A streams run for minutes. The API
+    # bounds each call itself; 30s cut long streams mid-response.
+    timeout: 0s
+    # Retry only when the request never reached the API. gateway-error and
+    # unavailable replayed metered POSTs that may already have called a provider.
     retries:
       attempts: 2
-      perTryTimeout: 10s
-      retryOn: gateway-error,connect-failure,refused-stream,unavailable
+      retryOn: connect-failure,refused-stream
 ---
 # ── VirtualService: OPA ext-authz — minimal timeout for policy checks ──
 apiVersion: networking.istio.io/v1beta1

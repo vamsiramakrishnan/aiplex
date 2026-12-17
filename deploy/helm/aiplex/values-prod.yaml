@@ -5,16 +5,23 @@
 #     --values deploy/helm/aiplex/values.yaml \
 #     --values deploy/helm/aiplex/values-prod.yaml
 
-global:
-  # Override these per deployment:
+# Keep "global:" commented until you set a child: an empty "global:" key is
+# null and erases the chart's globals.
+# global:
+#   (override these per deployment)
   # domain: aiplex.mycompany.com
   # projectId: my-prod-project
   # trustDomain: my-prod-project.svc.id.goog
   # registry: us-central1-docker.pkg.dev/my-prod-project/aiplex
 
-# HA: 3+ replicas, production resource limits
+# HA: 3+ replicas, production resource limits. Three replicas need shared
+# storage (api.storage); the chart refuses per-pod stores. Add values-ha.yaml
+# for zone spread, disruption budgets and autoscaling.
 api:
   replicas: 3
+  availability:
+    enabled: true
+  goMemLimit: 920MiB
   image:
     tag: ""  # Set to specific version, not latest
   resources:
