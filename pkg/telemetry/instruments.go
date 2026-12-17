@@ -46,6 +46,7 @@ type Instruments struct {
 	toolPolicy             toolPolicyInstruments
 	accessPolicy           accessPolicyInstruments
 	quota                  *quotaInstruments
+	loadShed               loadShedInstruments
 }
 
 func newInstruments(m metric.Meter) *Instruments {
@@ -97,6 +98,7 @@ func newInstruments(m metric.Meter) *Instruments {
 		toolPolicy:             newToolPolicyInstruments(counter),
 		accessPolicy:           newAccessPolicyInstruments(counter),
 		quota:                  &quotaInstruments{meter: m},
+		loadShed:               newLoadShedInstruments(m, histogram, counter),
 	}
 }
 
