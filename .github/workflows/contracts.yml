@@ -7,6 +7,8 @@ name: Contracts
 #   branch's and fails on ERR-level breaking changes (removed paths,
 #   operations, required fields, narrowed types). docs/compatibility.md says
 #   how an incompatible change to a covered interface is made instead.
+#   Reviewed exceptions, each with its reason, are in
+#   tools/contracts/oasdiff-ignore.txt.
 # - schemathesis: property-based requests against `aiplex dev`, checking that
 #   no operation answers 5xx and that statuses and bodies match the document.
 #   Known mismatches are listed in tools/contracts/schemathesis-baseline.json;
@@ -65,7 +67,8 @@ jobs:
             "$(go env GOPATH)/bin/oasdiff" changelog "$RUNNER_TEMP/base.json" "$spec" || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-          "$(go env GOPATH)/bin/oasdiff" breaking "$RUNNER_TEMP/base.json" "$spec" --fail-on ERR
+          "$(go env GOPATH)/bin/oasdiff" breaking "$RUNNER_TEMP/base.json" "$spec" --fail-on ERR \
+            --err-ignore tools/contracts/oasdiff-ignore.txt
 
   schemathesis:
     name: Schemathesis against aiplex dev

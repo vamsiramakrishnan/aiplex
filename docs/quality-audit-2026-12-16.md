@@ -115,8 +115,8 @@ After the audit, this branch was rebased onto the v1.7.0 integration branch (PR 
 - **Memory store ordering (fixed in `32a37ae`).** `ListPolicyDenials` ordered results differently from SQL and Firestore.
 - **Deprecated `ext_authz` field (fixed in `84e578a`).** The ingress used `http_service.authorization_request.allowed_headers`. It now uses `allowed_headers`.
 - **Policy helpers disagree (open).** `any_in` compares by strict CEL equality in `toolpolicy` but by string form in `accesspolicy`, so `1` equals `"1"` only in the latter. `tier_at_least` with an invalid tier is an error in one and `false` in the other.
-- **API responses that do not match the OpenAPI spec (open; recorded in the Schemathesis baseline):**
-  - Cost items carry `amount_decimal`, which the spec does not allow.
+- **API responses that do not match the OpenAPI spec (four open, recorded in the Schemathesis baseline):**
+  - Cost items carry `amount_decimal` and `gross_amount_decimal`, which the spec did not allow (fixed: the generator now publishes both derived fields, and `tools/contracts/oasdiff-ignore.txt` records why the `oasdiff` gate accepts them).
   - A cost with basis `unknown` omits the required `scale`.
   - Two list endpoints return a bare array when no cursor is given.
   - `GET mcp/connections/{id}` returns extra properties.
@@ -125,7 +125,7 @@ After the audit, this branch was rebased onto the v1.7.0 integration branch (PR 
 ### Still open
 
 - The `toolpolicy` and `accesspolicy` migration, and the two policy-helper differences above.
-- The five spec mismatches above.
+- The four remaining spec mismatches above.
 - Mutation baselines for `internal/auth` and `pkg/quotaplex`, and `cargo-mutants` for `authz/`.
 - ClusterFuzzLite and CodeQL, which need actions or settings this repository does not have.
 - Splitting `executeSharedAgentInvocation` and `initCmd`, and the remaining unused exported API.
