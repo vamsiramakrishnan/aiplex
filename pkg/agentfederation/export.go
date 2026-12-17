@@ -1,9 +1,10 @@
 package agentfederation
 
 import (
-	"fmt"
 	"slices"
 	"time"
+
+	"github.com/vamsiramakrishnan/aiplex/pkg/internal/tokencheck"
 )
 
 // The helpers below expose the token parsing and strict-value rules of the
@@ -19,13 +20,13 @@ func ParseCompactJWT(token string) (claims map[string]any, alg, problem string) 
 }
 
 // Audiences returns the string audiences of an aud claim (string or array).
-func Audiences(raw any) []string { return audiences(raw) }
+func Audiences(raw any) []string { return tokencheck.Audiences(raw) }
 
 // NumericDate reads a numeric date claim.
-func NumericDate(raw any) (int64, bool) { return numeric(raw) }
+func NumericDate(raw any) (int64, bool) { return tokencheck.Numeric(raw) }
 
 // Clip bounds echoed identity values.
-func Clip(s string) string { return clip(s) }
+func Clip(s string) string { return tokencheck.Clip(s) }
 
 // Contains reports whether values includes v.
 func Contains(values []string, v string) bool { return slices.Contains(values, v) }
@@ -55,28 +56,5 @@ func JSONString(s string) string { return jsonString(s) }
 // It returns a non-empty problem when the token is outside its validity window,
 // otherwise the expiry.
 func LifetimeProblem(claims map[string]any, now time.Time, skew time.Duration) (problem string, exp int64) {
-	exp, hasExp := numeric(claims["exp"])
-	switch {
-	case !hasExp:
-		return "token has no numeric exp claim", 0
-	case now.Unix() >= exp:
-		return fmt.Sprintf("token expired %s ago (exp %s)", now.Sub(time.Unix(exp, 0)).Round(time.Second), time.Unix(exp, 0).UTC().Format(time.RFC3339)), exp
-	}
-	if raw, ok := claims["nbf"]; ok {
-		nbf, valid := numeric(raw)
-		if !valid {
-			return "nbf claim is not a number", exp
-		} else if now.Add(skew).Unix() < nbf {
-			return fmt.Sprintf("token is not valid until %s", time.Unix(nbf, 0).UTC().Format(time.RFC3339)), exp
-		}
-	}
-	if raw, ok := claims["iat"]; ok {
-		iat, valid := numeric(raw)
-		if !valid {
-			return "iat claim is not a number", exp
-		} else if now.Add(skew).Unix() < iat {
-			return "token was issued in the future (check the workload's clock)", exp
-		}
-	}
-	return "", exp
+	return tokencheck.LifetimeProblem(claims, now, skew)
 }
