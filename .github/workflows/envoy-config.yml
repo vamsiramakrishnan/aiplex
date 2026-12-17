@@ -54,7 +54,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          go test -race ./pkg/envoylite -run '^(TestEnvoyValidatesEveryVariant|TestEnvoyBufferLimitsIntegration)$' -count=1 -timeout=10m -v | tee "$RUNNER_TEMP/envoy-validate.log"
+          go test -race -tags e2e ./pkg/envoylite -run '^(TestEnvoyValidatesEveryVariant|TestEnvoyBufferLimitsIntegration)$' -count=1 -timeout=10m -v | tee "$RUNNER_TEMP/envoy-validate.log"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:

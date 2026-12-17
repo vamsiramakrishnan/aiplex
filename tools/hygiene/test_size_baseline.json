@@ -9,10 +9,6 @@
       "reason": "existing when test sizes were introduced; tag e2e or remove the subprocess"
     },
     {
-      "path": "internal/harness/fragment/fragment_test.go",
-      "reason": "existing when test sizes were introduced; tag e2e or remove the subprocess"
-    },
-    {
       "path": "internal/registry/sqlstore/migrations_test.go",
       "reason": "existing when test sizes were introduced; tag e2e or remove the subprocess"
     },
