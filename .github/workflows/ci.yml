@@ -815,3 +815,46 @@ jobs:
         with:
           version: v2.15.0
           args: --enable=gocyclo,funlen,errcheck --new-from-rev=origin/${{ github.base_ref }}
+
+  # Branch protection requires only this check. It needs every other job in
+  # this file (the Security workflow checks that the list stays complete) and
+  # fails if any of them failed or was cancelled. Skipped is fine: jobs are
+  # skipped on purpose by "Detect changed surfaces" and by event filters.
+  required:
+    name: Required checks passed
+    if: always()
+    needs:
+      - changes
+      - workstation-enrollment
+      - sql-contracts
+      - envoy-ingress
+      - sdk-contracts
+      - test
+      - test-heavy
+      - e2e-race
+      - demo-and-examples
+      - console
+      - docs-site
+      - release-config
+      - firestore
+      - helm
+      - istio
+      - authz
+      - opa
+      - stateright
+      - contracts
+      - lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fail if any required job failed or was cancelled
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Job results: $RESULTS"
+          for result in $RESULTS; do
+            case "$result" in
+              success|skipped) ;;
+              *) echo "::error::A required job finished with result '$result'"; exit 1 ;;
+            esac
+          done
