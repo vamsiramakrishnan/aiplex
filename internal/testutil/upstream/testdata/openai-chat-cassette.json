@@ -1,0 +1,18 @@
+{
+  "exchanges": [
+    {
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "status": 429,
+      "header": {"Content-Type": "application/json", "Retry-After": "1"},
+      "body": "{\"error\":{\"message\":\"Rate limit reached\",\"type\":\"requests\",\"param\":null,\"code\":\"rate_limit_exceeded\"}}"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "status": 200,
+      "header": {"Content-Type": "application/json"},
+      "body": "{\"id\":\"chatcmpl-cassette\",\"object\":\"chat.completion\",\"created\":1700000001,\"model\":\"fixture-model-a\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"Replayed.\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":3,\"total_tokens\":15}}"
+    }
+  ]
+}

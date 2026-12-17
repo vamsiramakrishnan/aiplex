@@ -10,9 +10,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
 
+	"github.com/vamsiramakrishnan/aiplex/internal/testutil/upstream"
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 	"github.com/vamsiramakrishnan/aiplex/pkg/providerlimits"
 )
@@ -26,28 +26,24 @@ type capturedRequest struct {
 
 type providerUpstream struct {
 	*httptest.Server
-	mu       sync.Mutex
-	requests []capturedRequest
+	fake *upstream.Fake
 }
 
+// newProviderUpstream serves handler behind the shared upstream fake, which
+// captures every request for calls().
 func newProviderUpstream(t *testing.T, handler func(http.ResponseWriter, *http.Request)) *providerUpstream {
 	t.Helper()
-	u := &providerUpstream{}
-	u.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		u.mu.Lock()
-		u.requests = append(u.requests, capturedRequest{r.Method, r.URL.Path, r.URL.RawQuery, string(body), r.Header.Clone()})
-		u.mu.Unlock()
-		handler(w, r)
-	}))
-	t.Cleanup(u.Close)
-	return u
+	fake := &upstream.Fake{}
+	fake.HandleHTTP("/", http.HandlerFunc(handler))
+	return &providerUpstream{Server: upstream.Start(t, fake), fake: fake}
 }
 
 func (u *providerUpstream) calls() []capturedRequest {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	return append([]capturedRequest(nil), u.requests...)
+	var out []capturedRequest
+	for _, r := range u.fake.Requests() {
+		out = append(out, capturedRequest{r.Method, r.Path, r.RawQuery, string(r.Body), r.Header})
+	}
+	return out
 }
 
 func providerSurface(t *testing.T, origin string, p Provider, protocol string, models []string, ids ...string) Surface {
