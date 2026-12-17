@@ -2,9 +2,11 @@ package sqlstore
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"sort"
 	"testing"
@@ -40,11 +42,16 @@ func TestPropertyStoresAreObservablyEquivalent(t *testing.T) {
 			"sqlite": openSQLiteForProperty(rt),
 		}
 		if postgres {
-			s, err := Open(ctx, DialectPostgres, postgresTestDSN(t))
+			// One connection per check, closed when the check ends: rapid
+			// runs many checks, and an open pool per check exhausts the
+			// server's max_connections.
+			dsn, drop := postgresCheckSchema(rt)
+			defer drop()
+			s, err := Open(ctx, DialectPostgres, dsn, WithPool(PoolConfig{MaxOpenConns: 1, MaxIdleConns: 1}))
 			if err != nil {
 				rt.Fatalf("open postgres: %v", err)
 			}
-			rt.Cleanup(func() { _ = s.Close() })
+			defer func() { _ = s.Close() }()
 			stores["postgres"] = s
 		}
 		m := &equivalenceMachine{ctx: ctx, stores: stores, base: time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC)}
@@ -362,5 +369,34 @@ func (m *equivalenceMachine) actions() map[string]func(*rapid.T) {
 				return s.CountPolicyDenialsSince(m.ctx, since)
 			})
 		},
+	}
+}
+
+// postgresCheckSchema creates a fresh schema for one rapid check and returns
+// its DSN and a function that drops it and closes the admin connection.
+// postgresTestDSN keeps its connection until the whole test ends, which
+// exhausts max_connections across many checks.
+func postgresCheckSchema(rt *rapid.T) (string, func()) {
+	raw := os.Getenv("AIPLEX_TEST_POSTGRES_DSN")
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" {
+		rt.Fatalf("test DSN must be a postgres URL")
+	}
+	db, err := sql.Open("pgx", raw)
+	if err != nil {
+		rt.Fatalf("open admin connection: %v", err)
+	}
+	db.SetMaxOpenConns(1)
+	schema := fmt.Sprintf("aiplex_prop_%d", time.Now().UnixNano())
+	if _, err := db.Exec(`CREATE SCHEMA ` + schema); err != nil {
+		_ = db.Close()
+		rt.Fatalf("create schema: %v", err)
+	}
+	query := u.Query()
+	query.Set("search_path", schema)
+	u.RawQuery = query.Encode()
+	return u.String(), func() {
+		_, _ = db.Exec(`DROP SCHEMA ` + schema + ` CASCADE`)
+		_ = db.Close()
 	}
 }

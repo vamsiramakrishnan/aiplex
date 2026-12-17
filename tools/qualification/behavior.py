@@ -369,6 +369,7 @@ CONTRACTS = {
             "TestRoutedModelSkipsBackendsTheCallerIsNotGranted", "TestRoutedModelHonoursRetryAfterCap",
         ),
         "pkg/routing": ("TestDefaultsRetryOnlyNotExecutedSignals", "TestDeliveryFailuresNeverReplay"),
+        "pkg/retry": ("TestDoSingleAttemptByDefault", "TestDoPermanentStopsAndUnwraps", "TestParseRetryAfter"),
         "pkg/modelapi": (
             "TestHostAdmissionRecheckedAfterCredentialsAcrossHTTPTransports",
             "TestHostAdmissionRecheckedBeforeCachedDeliveryWithoutQuota",
@@ -408,6 +409,7 @@ CONTRACTS = {
             "TestBridgeAbortedStreamWithDoneWithholdsTranslation",
         ),
         "pkg/modelapi": ("TestStreamBackpressureAndDisconnect",),
+        "pkg/sse": ("TestDecoderIncompleteEnd", "TestDecoderCRLFSplitAcrossChunks", "TestDecoderBoundsFail"),
         "pkg/execution": (
             "TestRunCleanupPreservesClaimBoundaryAfterCancellation",
             "TestRunFailedTerminalAcknowledgementIsNotReplacedByCleanup",

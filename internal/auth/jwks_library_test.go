@@ -54,7 +54,11 @@ func TestJWKSRefusesHMACKeyedWithThePublicKey(t *testing.T) {
 func TestJWKSDropsKeysWithPrivateMaterial(t *testing.T) {
 	keys := newAlgorithmKeys(t)
 	ec := ecJWK("ec-private", "P-256", "ES256", &keys.p256.PublicKey, 32)
-	ec["d"] = fixedB64(keys.p256.D, 32)
+	ecD, err := keys.p256.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ec["d"] = base64.RawURLEncoding.EncodeToString(ecD)
 	rsaPriv := rsaJWK("rsa-private", "RS256", &keys.rsa.PublicKey)
 	rsaPriv["d"] = base64.RawURLEncoding.EncodeToString(keys.rsa.D.Bytes())
 	rsaPriv["p"] = base64.RawURLEncoding.EncodeToString(keys.rsa.Primes[0].Bytes())

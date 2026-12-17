@@ -133,7 +133,9 @@ func TestDecoderIncompleteEnd(t *testing.T) {
 		t.Fatalf("dispatch incomplete: %+v %v", g.events, g.closeErr)
 	}
 	d := NewDecoder(Options{}, func(Event) error { return nil })
-	if d.Close() != nil || d.Close() != nil {
+	// Close is idempotent: a second call reports the same completeness.
+	first, second := d.Close(), d.Close()
+	if first != nil || second != nil {
 		t.Fatal("empty stream is complete")
 	}
 	if !errors.Is(d.Feed([]byte("data: x\n\n")), ErrClosed) {
