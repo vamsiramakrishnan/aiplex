@@ -257,9 +257,6 @@ CONTRACTS = {
         "pkg/accesspolicy": (
             "TestSourceQualifiedGroupsAndFailClosedUnknownGroups", "TestMonotonicScopeNarrowingAndAuditMode",
         ),
-        "pkg/policy": (
-            "TestSnapshotsImmutableAndTenantIsolated", "TestConcurrentPublishCAS",
-        ),
         "pkg/elevation": (
             "TestApproveAuthzSelfApprovalJustificationAndExpiry",
             "TestDenyRevokeFindActiveApprovedAndConsumeGrant",

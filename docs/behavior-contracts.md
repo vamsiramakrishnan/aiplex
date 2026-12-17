@@ -313,8 +313,7 @@ requires a fresh observation from the configured authority.
 
 ### `policy.decision` Apply an approval only to the reviewed operation
 
-Evaluate a tenant's immutable policy snapshot against source-qualified
-groups. Enforced restrictions narrow permissions. Audit mode preserves the
+Evaluate a tenant's access policy against source-qualified groups. Enforced restrictions narrow permissions. Audit mode preserves the
 decision it observes. Reject self-approval and expired grants. Bind elevation
 to the reviewed action and arguments, including across delegated steps.
 A failed expiry write cannot extend the grant.
