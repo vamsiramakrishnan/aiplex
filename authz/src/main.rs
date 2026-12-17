@@ -500,7 +500,7 @@ mod tests {
     }
 
     fn bearer() -> String {
-        let claims = json!({"sub":"test-only", "exp":chrono::Utc::now().timestamp()+300});
+        let claims = json!({"sub":"test-only", "exp":jsonwebtoken::get_current_timestamp()+300});
         let token = encode(
             &Header::new(Algorithm::RS256),
             &claims,
@@ -560,7 +560,7 @@ mod tests {
             "sub": "accounts.google.com:777",
             "iss": "https://cloud.google.com/iap",
             "aud": "/projects/1/global/backendServices/2",
-            "exp": chrono::Utc::now().timestamp() + 300,
+            "exp": jsonwebtoken::get_current_timestamp() + 300,
         });
         let mut hdr = Header::new(Algorithm::ES256);
         hdr.kid = Some("iap-es256-1".into());
@@ -867,7 +867,7 @@ mod tests {
             "sub": "accounts.google.com:888",
             "iss": "https://cloud.google.com/iap",
             "aud": "/projects/1/global/backendServices/2",
-            "exp": chrono::Utc::now().timestamp() + 300,
+            "exp": jsonwebtoken::get_current_timestamp() + 300,
         });
         let mut hdr = Header::new(Algorithm::ES256);
         hdr.kid = Some("iap-es256-1".into());

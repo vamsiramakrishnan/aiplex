@@ -317,7 +317,7 @@ mod tests {
 
     fn claims() -> Value {
         json!({"sub":"immutable-user", "iss":"https://issuer.example", "aud":"aiplex",
-            "exp":chrono::Utc::now().timestamp()+300, "scope":"llm:model:gemini"})
+            "exp":jsonwebtoken::get_current_timestamp()+300, "scope":"llm:model:gemini"})
     }
 
     fn token(claims: &Value, kid: &str) -> String {
@@ -423,7 +423,7 @@ mod tests {
             "sub": "accounts.google.com:10987654321",
             "iss": "https://cloud.google.com/iap",
             "aud": "/projects/123456/global/backendServices/999",
-            "exp": chrono::Utc::now().timestamp() + 300,
+            "exp": jsonwebtoken::get_current_timestamp() + 300,
         });
         let mut header = Header::new(Algorithm::ES256);
         header.kid = Some("iap-es256-1".into());
