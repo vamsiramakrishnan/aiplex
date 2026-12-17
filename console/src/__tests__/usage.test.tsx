@@ -248,7 +248,7 @@ describe('Usage requests', () => {
 
   it('opens a drawer with every metadata field and closes on Escape', async () => {
     show()
-    fireEvent.click(await screen.findByRole('button', { name: 'Open details for record ul_known' }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Open details for record ul_known from / }))
     const drawer = screen.getByRole('dialog', { name: 'Usage record detail' })
     const fields = Object.fromEntries(within(drawer).getAllByRole('term').map((t) => [t.textContent, t.nextElementSibling?.textContent]))
     expect(fields).toMatchObject({
@@ -258,7 +258,7 @@ describe('Usage requests', () => {
     })
     fireEvent.keyDown(window, { key: 'Escape' })
     expect(screen.queryByRole('dialog')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Open details for record ul_denied' }))
+    fireEvent.click(screen.getByRole('button', { name: /^Open details for record ul_denied from / }))
     expect(screen.getByText(/Token counts are unknown, not zero/)).toBeInTheDocument()
     expect(within(screen.getByRole('dialog')).getByText('HTTP status').nextElementSibling).toHaveTextContent('403')
   })
@@ -329,7 +329,7 @@ describe('Record drawer feedback', () => {
   const open = async () => {
     routes['GET /api/v1/usage/config'] = () => ({ body: { feedback: true } })
     show()
-    fireEvent.click(await screen.findByRole('button', { name: 'Open details for record ul_known' }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Open details for record ul_known from / }))
     return within(screen.getByRole('dialog'))
   }
   it('says feedback is unavailable, not absent, when the detail fetch fails with 404', async () => {

@@ -5,7 +5,7 @@ import { MemoryRouter } from 'react-router-dom'
 import {
   PageHeader, Section, Button, Tabs, TabNav, Field, Table, Th, Td, EmptyState, Loading, LoadError, CodeBlock, inputClass,
   ConfirmAction, Pager, Time, TextLink, Steps, SearchField, ListboxOption, Panel, buttonClass,
-  Badge, StatusBadge, Code, Stat, ModuleName, ReloadButton, FilterBar, TimeRangeField, selectClass,
+  Badge, StatusBadge, Code, Stat, Meter, ModuleName, ReloadButton, FilterBar, TimeRangeField, selectClass,
 } from '../components/ui'
 import { formatTime } from '../lib/format'
 import ShortId from '../components/ShortId'
@@ -297,13 +297,35 @@ describe('Button ink and bare variants, Panel padding', () => {
 describe('ListboxOption', () => {
   it('is an option whose selection is exposed and marked by more than a tint', () => {
     const onSelect = vi.fn()
-    render(<div role="listbox" aria-label="Commands"><ListboxOption id="o1" selected label="Go" onSelect={onSelect}>Go</ListboxOption><ListboxOption id="o2" selected={false} onSelect={() => {}}>Other</ListboxOption></div>)
+    render(<div role="listbox" aria-label="Commands"><ListboxOption id="o1" selected detail="Start here" onSelect={onSelect}>Go</ListboxOption><ListboxOption id="o2" selected={false} onSelect={() => {}}>Other</ListboxOption></div>)
     const [a, b] = screen.getAllByRole('option')
     expect(a.getAttribute('aria-selected')).toBe('true')
     expect(b.getAttribute('aria-selected')).toBe('false')
     expect(a.className).toContain('border-brand-600')
     fireEvent.click(a)
     expect(onSelect).toHaveBeenCalled()
+  })
+  it('names the option by its content and describes it by its detail, with no aria-label', () => {
+    render(<div role="listbox" aria-label="Commands"><ListboxOption id="o1" selected detail="Models" onSelect={() => {}}>Go to LLMPlex</ListboxOption></div>)
+    const option = screen.getByRole('option', { name: 'Go to LLMPlex' })
+    expect(option).toHaveAccessibleDescription('Models')
+    expect(option.hasAttribute('aria-label')).toBe(false)
+  })
+})
+
+describe('Meter', () => {
+  it('is a named progress bar clamped to 0-100', () => {
+    render(<><Meter label="Team budget consumed" value={42.4} /><Meter label="Over budget consumed" value={130} over /></>)
+    const bar = screen.getByRole('progressbar', { name: 'Team budget consumed' })
+    expect(bar.getAttribute('aria-valuenow')).toBe('42')
+    expect(screen.getByRole('progressbar', { name: 'Over budget consumed' }).getAttribute('aria-valuenow')).toBe('100')
+  })
+})
+
+describe('TextLink', () => {
+  it('is underlined at rest, so colour is not the only cue', () => {
+    render(<MemoryRouter><p>See <TextLink to="/usage">usage</TextLink>.</p></MemoryRouter>)
+    expect(screen.getByRole('link', { name: 'usage' }).className).toMatch(/(^| )underline( |$)/)
   })
 })
 

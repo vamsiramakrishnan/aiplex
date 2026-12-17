@@ -11,6 +11,7 @@ import { tokenUnreportedNote } from '../components/UsageSummaryTable'
 import { UsageTruncationNotice } from '../components/UsageTruncationNotice'
 import { useFocusTrap } from '../hooks/useFocusTrap'
 import ShortId from '../components/ShortId'
+import { formatTime } from '../lib/format'
 import { Badge, Button, CodeBlock, FilterBar, TimeRangeField, CopyButton, DescriptionList, EmptyState, Field, Loading, Notice, Page, PageHeader, Pager, Panel, Section, Stat, StatusBadge, Table, TextLink, Td, Th, Time, checkboxClass, inputClass, selectClass } from '../components/ui'
 
 const muted = 'text-xs text-muted'
@@ -936,7 +937,7 @@ function RecordsSection({ filter }: { filter: api.UsageFilter }) {
       : <Table caption="Usage records, newest first">
         <thead><tr><Th>Time</Th><Th>Model / tool</Th><Th>Caller</Th><Th>Status</Th><Th align="right">Tokens in</Th><Th align="right">Tokens out</Th><Th align="right">Cost</Th><Th align="right">Latency</Th></tr></thead>
         <tbody>{page?.records.map((r) => <tr key={r.id}>
-          <Td className="whitespace-nowrap"><Button variant="link" aria-label={`Open details for record ${r.id}`} onClick={() => setSelected(r)}><Time value={r.started_at} /></Button></Td>
+          <Td className="whitespace-nowrap">{/* The name holds the visible time too, so a person who says what they see can open it (WCAG 2.5.3). */}<Button variant="link" aria-label={`Open details for record ${r.id} from ${formatTime(r.started_at)}`} onClick={() => setSelected(r)}><Time value={r.started_at} /></Button></Td>
           <Td>
             <div className="break-words">{target(r)}{api.isSessionRecord(r) && <span className="ml-1"><Badge title="WebSocket session: metered as one request; usage is advisory">session</Badge></span>}{r.batch && <span className="ml-1"><Badge title="Part of a provider batch job">batch</Badge></span>}{(r.source === 'reported' || r.source === 'egress_callout') && <span className="ml-1"><SourceBadge r={r} /></span>}</div>
             <div className={muted}>{r.plane}</div>

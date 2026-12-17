@@ -276,7 +276,7 @@ describe('subject tabs', () => {
 describe('subject detail', () => {
   const open = async () => {
     show()
-    fireEvent.click(await screen.findByRole('button', { name: 'Details for tutor-agent' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Details for Tutor' }))
     return screen.findByRole('complementary', { name: 'Details for tutor-agent' })
   }
 
@@ -337,7 +337,7 @@ describe('subject detail', () => {
   it('shows a detail error', async () => {
     vi.mocked(api.getSubject).mockRejectedValue(apiError('boom', 500))
     show()
-    fireEvent.click(await screen.findByRole('button', { name: 'Details for tutor-agent' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Details for Tutor' }))
     expect(await screen.findByText(/Could not load details: boom/)).toBeInTheDocument()
   })
 })
@@ -534,7 +534,7 @@ describe('connect wizard', () => {
 describe('opening a caller', () => {
   it('opens the details through the caller name, with no separate Details column', async () => {
     show()
-    const open = await screen.findByRole('button', { name: 'Details for tutor-agent' })
+    const open = await screen.findByRole('button', { name: 'Details for Tutor' })
     expect(open).toHaveTextContent('Tutor')
     expect(within(open.closest('table')!).queryByRole('columnheader', { name: 'Actions' })).toBeNull()
     fireEvent.click(open)

@@ -584,7 +584,7 @@ describe('Usage, Tenants, and Navigation policy integration', () => {
       </MemoryRouter>,
     )
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Open details for record ul_pol_1' }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Open details for record ul_pol_1 from / }))
     const drawer = screen.getByRole('dialog', { name: 'Usage record detail' })
     const fields = Object.fromEntries(within(drawer).getAllByRole('term').map((t) => [t.textContent, t.nextElementSibling?.textContent]))
     expect(fields).toMatchObject({
