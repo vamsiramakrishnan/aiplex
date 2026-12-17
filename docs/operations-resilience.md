@@ -7,7 +7,7 @@ and durable budget together.
 
 ## Reproduce the checks
 
-Run from the repository root with Go 1.25 or later and Make.
+Run from the repository root with Go 1.26.12 or later and Make.
 
 ```bash
 make resilience

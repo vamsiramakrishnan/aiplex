@@ -425,10 +425,12 @@ func (v *JWKSVerifier) refreshKeys(ctx context.Context) (map[string]signingKey, 
 }
 
 func (v *JWKSVerifier) fetchKeys(ctx context.Context) (map[string]signingKey, error) {
+	// #nosec G704 -- HTTPS (or loopback) endpoint checked by NewJWKSVerifier; federated issuers also go through the endpoint policy client
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, v.cfg.JWKSURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("create JWKS request: %w", err)
 	}
+	// #nosec G704 -- HTTPS (or loopback) endpoint checked by NewJWKSVerifier; federated issuers also go through the endpoint policy client
 	response, err := v.cfg.HTTPClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("fetch JWKS: %w", err)

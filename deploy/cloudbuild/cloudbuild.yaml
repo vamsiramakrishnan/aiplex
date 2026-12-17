@@ -5,7 +5,7 @@
 steps:
   # ─── 1. Run Go tests ───
   - id: test-api
-    name: golang:1.25-alpine
+    name: golang:1.26.12-alpine@sha256:d34389256c71ba781b9caf896befc399bc5327885fe91de8d3edf449a6c04b2c
     entrypoint: sh
     args:
       - -c
@@ -13,15 +13,20 @@ steps:
         cd /workspace
         go test ./... -v -count=1
 
+  # Images are tagged only with the full commit SHA and every later step uses
+  # the digest that push returned, so a re-pushed tag cannot change what is
+  # scanned, attested or deployed. No mutable `latest` tag is pushed; nothing
+  # in this repository consumes one.
+
   # ─── 2. Build AIPlex API image ───
   - id: build-api
     name: gcr.io/cloud-builders/docker
     args:
       - build
       - -t
-      - ${_REGISTRY}/aiplex-api:${SHORT_SHA}
-      - -t
-      - ${_REGISTRY}/aiplex-api:latest
+      - ${_REGISTRY}/aiplex-api:${COMMIT_SHA}
+      - --build-arg
+      - REVISION=${COMMIT_SHA}
       - -f
       - Dockerfile
       - .
@@ -33,23 +38,37 @@ steps:
     args:
       - build
       - -t
-      - ${_REGISTRY}/aiplex-console:${SHORT_SHA}
-      - -t
-      - ${_REGISTRY}/aiplex-console:latest
+      - ${_REGISTRY}/aiplex-console:${COMMIT_SHA}
       - -f
       - console/Dockerfile
       - .
     waitFor: ['-']  # Can run in parallel with API tests
 
-  # ─── 4. Push images to Artifact Registry ───
+  # ─── 4. Push images and record their digests ───
   - id: push-api
     name: gcr.io/cloud-builders/docker
-    args: [push, --all-tags, '${_REGISTRY}/aiplex-api']
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        set -euo pipefail
+        docker push ${_REGISTRY}/aiplex-api:${COMMIT_SHA}
+        ref=$(docker inspect --format='{{index .RepoDigests 0}}' ${_REGISTRY}/aiplex-api:${COMMIT_SHA})
+        echo "$${ref#*@}" > /workspace/aiplex-api.digest
+        grep -Eq '^sha256:[0-9a-f]{64}$' /workspace/aiplex-api.digest
     waitFor: [build-api]
 
   - id: push-console
     name: gcr.io/cloud-builders/docker
-    args: [push, --all-tags, '${_REGISTRY}/aiplex-console']
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        set -euo pipefail
+        docker push ${_REGISTRY}/aiplex-console:${COMMIT_SHA}
+        ref=$(docker inspect --format='{{index .RepoDigests 0}}' ${_REGISTRY}/aiplex-console:${COMMIT_SHA})
+        echo "$${ref#*@}" > /workspace/aiplex-console.digest
+        grep -Eq '^sha256:[0-9a-f]{64}$' /workspace/aiplex-console.digest
     waitFor: [build-console]
 
   # ─── 5. Vulnerability scanning ───
@@ -59,12 +78,14 @@ steps:
     args:
       - -c
       - |
+        set -euo pipefail
+        DIGEST=$(cat /workspace/aiplex-api.digest)
         gcloud artifacts docker images scan \
-          ${_REGISTRY}/aiplex-api:${SHORT_SHA} \
+          "${_REGISTRY}/aiplex-api@$${DIGEST}" \
           --remote \
           --format='value(response.scan)' > /workspace/scan-api.txt
         gcloud artifacts docker images list-vulnerabilities \
-          $(cat /workspace/scan-api.txt) \
+          "$(cat /workspace/scan-api.txt)" \
           --format='table(vulnerability.effectiveSeverity, vulnerability.cvssScore, vulnerability.packageIssue.affectedPackage, vulnerability.packageIssue.fixedPackage)' \
           --severity=CRITICAL,HIGH
     waitFor: [push-api]
@@ -76,10 +97,8 @@ steps:
     args:
       - -c
       - |
-        # Get the image digest
-        DIGEST=$(gcloud artifacts docker images describe \
-          ${_REGISTRY}/aiplex-api:${SHORT_SHA} \
-          --format='value(image_summary.digest)')
+        set -euo pipefail
+        DIGEST=$(cat /workspace/aiplex-api.digest)
 
         # Create attestation using the Binary Authorization attestor
         gcloud container binauthz attestations sign-and-create \
@@ -95,9 +114,8 @@ steps:
     args:
       - -c
       - |
-        DIGEST=$(gcloud artifacts docker images describe \
-          ${_REGISTRY}/aiplex-console:${SHORT_SHA} \
-          --format='value(image_summary.digest)')
+        set -euo pipefail
+        DIGEST=$(cat /workspace/aiplex-console.digest)
 
         gcloud container binauthz attestations sign-and-create \
           --project=${PROJECT_ID} \
@@ -107,12 +125,18 @@ steps:
     waitFor: [push-console]
 
   # ─── 7. Deploy via Helm ───
+  # The chart renders <repository>:<tag>; passing "<sha>@<digest>" as the tag
+  # makes the pod spec name the attested digest, which is what Binary
+  # Authorization verifies.
   - id: deploy
     name: gcr.io/cloud-builders/gke-deploy
     entrypoint: bash
     args:
       - -c
       - |
+        set -euo pipefail
+        API_DIGEST=$(cat /workspace/aiplex-api.digest)
+        CONSOLE_DIGEST=$(cat /workspace/aiplex-console.digest)
         gcloud container clusters get-credentials aiplex --region=${_REGION} --project=${PROJECT_ID}
 
         helm upgrade --install aiplex deploy/helm/aiplex \
@@ -121,8 +145,8 @@ steps:
           --set global.projectId=${PROJECT_ID} \
           --set global.domain=${_DOMAIN} \
           --set global.registry=${_REGISTRY} \
-          --set api.image.tag=${SHORT_SHA} \
-          --set console.image.tag=${SHORT_SHA} \
+          --set "api.image.tag=${COMMIT_SHA}@$${API_DIGEST}" \
+          --set "console.image.tag=${COMMIT_SHA}@$${CONSOLE_DIGEST}" \
           --wait \
           --timeout 5m
     waitFor: [sign-api, sign-console]
@@ -141,5 +165,5 @@ options:
   machineType: E2_HIGHCPU_8
 
 images:
-  - ${_REGISTRY}/aiplex-api:${SHORT_SHA}
-  - ${_REGISTRY}/aiplex-console:${SHORT_SHA}
+  - ${_REGISTRY}/aiplex-api:${COMMIT_SHA}
+  - ${_REGISTRY}/aiplex-console:${COMMIT_SHA}

@@ -394,6 +394,7 @@ func (g *Gateway) serveProviderWebSocket(w http.ResponseWriter, r *http.Request,
 	if encoded := upstreamQuery.Encode(); encoded != "" {
 		httpsURL += "?" + encoded
 	}
+	// #nosec G704 -- the host is the operator-configured surface origin; the caller supplies only the escaped path
 	signing, e := http.NewRequestWithContext(r.Context(), http.MethodGet, httpsURL, nil)
 	if e != nil {
 		errorcode.Refuse(w, http.StatusBadRequest, "INVALID_REQUEST", "invalid upstream request")

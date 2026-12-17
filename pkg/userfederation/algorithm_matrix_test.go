@@ -45,6 +45,17 @@ func pad(n *big.Int, size int) string {
 	return base64.RawURLEncoding.EncodeToString(b)
 }
 
+// ecCoords returns a public key's affine coordinates from its uncompressed
+// point encoding (the X and Y fields are deprecated).
+func ecCoords(key *ecdsa.PublicKey) (x, y *big.Int) {
+	point, err := key.Bytes()
+	if err != nil {
+		panic(err)
+	}
+	size := (len(point) - 1) / 2
+	return new(big.Int).SetBytes(point[1 : 1+size]), new(big.Int).SetBytes(point[1+size:])
+}
+
 type signFunc func(t *testing.T, input string) []byte
 
 func ecRaw(key *ecdsa.PrivateKey, hash crypto.Hash, size int) signFunc {
@@ -74,10 +85,12 @@ func TestAlgorithmKeyMatrixThroughEngine(t *testing.T) {
 		t.Fatal("key generation failed")
 	}
 	ec := func(kid, crv, alg string, k *ecdsa.PublicKey, size int) map[string]string {
-		return map[string]string{"kty": "EC", "kid": kid, "use": "sig", "crv": crv, "alg": alg, "x": pad(k.X, size), "y": pad(k.Y, size)}
+		x, y := ecCoords(k)
+		return map[string]string{"kty": "EC", "kid": kid, "use": "sig", "crv": crv, "alg": alg, "x": pad(x, size), "y": pad(y, size)}
 	}
 	offCurve := ec("off-curve", "P-384", "ES384", &p384.PublicKey, 48)
-	offCurve["y"] = pad(new(big.Int).Add(p384.Y, big.NewInt(1)), 48)
+	_, y384 := ecCoords(&p384.PublicKey)
+	offCurve["y"] = pad(new(big.Int).Add(y384, big.NewInt(1)), 48)
 	jwks := []map[string]string{
 		{"kty": "RSA", "kid": "rsa", "use": "sig", "alg": "RS256", "n": base64.RawURLEncoding.EncodeToString(rsaKey.N.Bytes()), "e": "AQAB"},
 		ec("p256", "P-256", "ES256", &p256.PublicKey, 32),

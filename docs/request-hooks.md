@@ -232,7 +232,7 @@ span outside the text is an error. Verify both against your deployment with
 ### model_armor
 
 `model_armor` calls Google Cloud Model Armor through its generated Go v1 REST
-client (`cloud.google.com/go/modelarmor` v1.0.0, compatible with Go 1.25). Google
+client (`cloud.google.com/go/modelarmor` v1.0.0). Google
 provides the detector; AIPlex makes the admission decision from the returned
 execution and match states. This adapter is **block-only**: a clean completed
 inspection allows the unchanged body, a match denies, and an inspection that

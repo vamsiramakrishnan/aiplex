@@ -763,9 +763,14 @@ func newTokenReverseProxy(parsedTarget *url.URL, rootCAs *x509.CertPool) *httput
 			RootCAs:    rootCAs,
 		}
 	}
+	// Rewrite (not the deprecated Director) runs after hop-by-hop headers are
+	// removed, so a caller's Connection header cannot strip the Authorization
+	// header set here. As with the Console proxy, no X-Forwarded-* headers are
+	// added or passed on.
 	return &httputil.ReverseProxy{
 		Transport: baseTransport,
-		Director: func(req *http.Request) {
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			req := pr.Out
 			req.URL.Scheme = parsedTarget.Scheme
 			req.URL.Host = parsedTarget.Host
 			req.Host = parsedTarget.Host

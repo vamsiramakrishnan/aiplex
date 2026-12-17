@@ -1,0 +1,78 @@
+# Dependency update automation. Every ecosystem is checked weekly; minor and
+# patch updates are grouped into one pull request per ecosystem and directory
+# so the pins do not go stale silently. Major updates arrive one per pull
+# request. Security updates are not grouped and are not limited by
+# open-pull-requests-limit.
+version: 2
+
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    groups:
+      go-minor-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: npm
+    directories:
+      - /console
+      - /docs-site
+      - /sdk/typescript
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    groups:
+      npm-minor-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: cargo
+    directories:
+      - /authz
+      - /formal/stateright
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 3
+    groups:
+      cargo-minor-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    groups:
+      actions-minor-patch:
+        update-types: [minor, patch]
+
+  # Base images are pinned by digest; Dependabot moves the tag and digest
+  # together.
+  - package-ecosystem: docker
+    directories:
+      - /
+      - /authz
+      - /console
+      - /deploy/ci-tools
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 3
+    groups:
+      docker-minor-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: pip
+    directory: /schemas
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 2
+    groups:
+      pip-minor-patch:
+        update-types: [minor, patch]

@@ -24,7 +24,7 @@ By contributing you agree that your contribution is licensed under the [Apache L
 
 ## Build and run
 
-You need Go 1.25 or newer (the version in `go.mod` wins) and `curl`. Run `make deps` to see which other tools each workflow needs.
+You need Go 1.26.12 or newer (the version in `go.mod` wins) and `curl`. Run `make deps` to see which other tools each workflow needs.
 
 ```bash
 git clone https://github.com/vamsiramakrishnan/aiplex.git
@@ -110,6 +110,21 @@ Feature documentation lives in `docs/*.md` and is the single source of truth; th
 ### Brand assets
 
 Files under `brand/` are generated or checked by scripts; read [brand/README.md](brand/README.md) first. `python3 brand/scripts/validate.py` must pass.
+
+### Security and supply-chain checks
+
+`.github/workflows/security.yml` runs on every pull request, on `main` and weekly. Each tool is pinned; the versions below are the ones the workflow installs.
+
+| Check | Run locally | Policy |
+| --- | --- | --- |
+| `govulncheck` | `go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...` | No reachable vulnerability in the module or the standard library. |
+| `gosec` | `go run github.com/securego/gosec/v2/cmd/gosec@v2.30.0 -exclude-generated -severity high -confidence high ./...` | High severity and high confidence only. Suppress a false positive in place with `// #nosec <rule> -- <reason>`. |
+| `actionlint` | `go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12` (with `shellcheck` on `PATH`) | Includes shellcheck on every `run:` script. |
+| `hadolint` | `docker run --rm -v "$PWD:/src:ro" -w /src hadolint/hadolint@sha256:e34c5043282e5d76212d5aff8e0cf002fb9348d6ccf19bd487b4a4675a16ff6d hadolint --config .hadolint.yaml Dockerfile` | Ignored rules and their reasons are in `.hadolint.yaml`. |
+| `cargo-deny` | `cd authz && cargo deny --locked check` (cargo-deny 0.22.3) | `authz/deny.toml`: RustSec advisories, allowed licenses, no wildcard versions, crates.io only. |
+| `kubeconform` | `bash tools/kubeconform.sh` (needs `helm` and kubeconform v0.8.0) | Renders the base chart and every overlay, then validates with `-strict` against pinned schemas. No kind is skipped. |
+
+In `ci.yml`, the `required` job needs every other job and fails if any failed or was cancelled, so branch protection can require that one check plus `Security checks passed`. Add a new CI job to its `needs` list; the Security workflow fails if one is missing. Dependabot (`.github/dependabot.yml`) proposes weekly, grouped minor and patch updates for Go, npm, Cargo, GitHub Actions, Docker base images and the schema checker's pip pin.
 
 ## Conventions
 

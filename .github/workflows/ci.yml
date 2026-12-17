@@ -39,7 +39,7 @@ jobs:
             exit 0
           }
           if changed="$(git diff --name-only "origin/$BASE_REF...HEAD")" && [ -n "$changed" ]; then
-            if printf '%s\n' "$changed" | grep -qE '^(pkg/mdm/|pkg/cliconfig/|go\.(mod|sum)$|\.github/workflows/ci\.yml$)'; then
+            if grep -qE '^(pkg/mdm/|pkg/cliconfig/|go\.(mod|sum)$|\.github/workflows/ci\.yml$)' <<<"$changed"; then
               echo "workstation=true" >> "$GITHUB_OUTPUT"
             else
               echo "workstation=false" >> "$GITHUB_OUTPUT"
@@ -101,7 +101,7 @@ jobs:
             gocacheprog-${{ runner.os }}-sql-contracts-${{ hashFiles('go.sum') }}-
             gocacheprog-${{ runner.os }}-test-${{ hashFiles('go.sum') }}-
             gocacheprog-${{ runner.os }}-race-
-      - name: Configure Go 1.25 GOCACHEPROG
+      - name: Configure GOCACHEPROG
         shell: bash
         run: |
           go build -o "$RUNNER_TEMP/gocacheprog" ./tools/gocacheprog
@@ -156,7 +156,7 @@ jobs:
             gocacheprog-${{ runner.os }}-envoy-ingress-${{ hashFiles('go.sum') }}-
             gocacheprog-${{ runner.os }}-test-${{ hashFiles('go.sum') }}-
             gocacheprog-${{ runner.os }}-race-
-      - name: Configure Go 1.25 GOCACHEPROG
+      - name: Configure GOCACHEPROG
         shell: bash
         run: |
           go build -o "$RUNNER_TEMP/gocacheprog" ./tools/gocacheprog
@@ -252,7 +252,7 @@ jobs:
             gocacheprog-${{ runner.os }}-test-${{ hashFiles('go.sum') }}-
             gocacheprog-${{ runner.os }}-race-
 
-      - name: Configure Go 1.25 GOCACHEPROG
+      - name: Configure GOCACHEPROG
         shell: bash
         run: |
           go build -o "$RUNNER_TEMP/gocacheprog" ./tools/gocacheprog
@@ -274,9 +274,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          pkgs="$(go list ./... | grep -Ev '/(internal/registry/sqlstore|internal/api)$')"
-          test -n "$pkgs"
-          go test -race -count=1 $pkgs
+          pkg_list="$(go list ./... | grep -Ev '/(internal/registry/sqlstore|internal/api)$')"
+          test -n "$pkg_list"
+          mapfile -t pkgs <<<"$pkg_list"
+          go test -race -count=1 "${pkgs[@]}"
 
       - name: Fleet file readable by one user (as root, two local accounts)
         shell: bash
@@ -309,7 +310,7 @@ jobs:
             gocacheprog-${{ runner.os }}-test-${{ hashFiles('go.sum') }}-
             gocacheprog-${{ runner.os }}-race-
 
-      - name: Configure Go 1.25 GOCACHEPROG
+      - name: Configure GOCACHEPROG
         shell: bash
         run: |
           go build -o "$RUNNER_TEMP/gocacheprog" ./tools/gocacheprog
@@ -340,7 +341,7 @@ jobs:
             gocacheprog-${{ runner.os }}-test-${{ hashFiles('go.sum') }}-
             gocacheprog-${{ runner.os }}-race-
 
-      - name: Configure Go 1.25 GOCACHEPROG
+      - name: Configure GOCACHEPROG
         shell: bash
         run: |
           go build -o "$RUNNER_TEMP/gocacheprog" ./tools/gocacheprog
@@ -557,7 +558,7 @@ jobs:
             gocacheprog-${{ runner.os }}-firestore-${{ hashFiles('go.sum') }}-
             gocacheprog-${{ runner.os }}-test-${{ hashFiles('go.sum') }}-
             gocacheprog-${{ runner.os }}-race-
-      - name: Configure Go 1.25 GOCACHEPROG
+      - name: Configure GOCACHEPROG
         shell: bash
         run: |
           go build -o "$RUNNER_TEMP/gocacheprog" ./tools/gocacheprog
@@ -814,3 +815,46 @@ jobs:
         with:
           version: v2.15.0
           args: --enable=gocyclo,funlen,errcheck --new-from-rev=origin/${{ github.base_ref }}
+
+  # Branch protection requires only this check. It needs every other job in
+  # this file (the Security workflow checks that the list stays complete) and
+  # fails if any of them failed or was cancelled. Skipped is fine: jobs are
+  # skipped on purpose by "Detect changed surfaces" and by event filters.
+  required:
+    name: Required checks passed
+    if: always()
+    needs:
+      - changes
+      - workstation-enrollment
+      - sql-contracts
+      - envoy-ingress
+      - sdk-contracts
+      - test
+      - test-heavy
+      - e2e-race
+      - demo-and-examples
+      - console
+      - docs-site
+      - release-config
+      - firestore
+      - helm
+      - istio
+      - authz
+      - opa
+      - stateright
+      - contracts
+      - lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fail if any required job failed or was cancelled
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Job results: $RESULTS"
+          for result in $RESULTS; do
+            case "$result" in
+              success|skipped) ;;
+              *) echo "::error::A required job finished with result '$result'"; exit 1 ;;
+            esac
+          done

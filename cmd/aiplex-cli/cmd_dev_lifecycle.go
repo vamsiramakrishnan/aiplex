@@ -113,6 +113,7 @@ func runDevDetached(cmd *cobra.Command, o devOptions) error {
 		}
 		args = append(args, a)
 	}
+	// #nosec G702 -- re-executes this binary (os.Executable) with its own arguments
 	child := exec.Command(exe, args...)
 	child.Env = append(os.Environ(), devDetachedEnv+"=1")
 	child.Stdout, child.Stderr, child.Stdin = logFile, logFile, nil

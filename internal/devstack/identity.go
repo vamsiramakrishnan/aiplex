@@ -40,7 +40,11 @@ func NewIssuer(issuer, audience string) (*Issuer, error) {
 	if err != nil {
 		return nil, err
 	}
-	sum := sha256.Sum256(append(key.PublicKey.X.Bytes(), key.PublicKey.Y.Bytes()...))
+	point, err := key.PublicKey.Bytes()
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(point[1:])
 	return &Issuer{key: key, kid: "dev-" + hex.EncodeToString(sum[:6]), issuer: issuer, audience: audience}, nil
 }
 
@@ -62,10 +66,15 @@ func pad32(n *big.Int) []byte {
 
 // JWKS returns the public key set document.
 func (i *Issuer) JWKS() []byte {
+	// The uncompressed P-256 point is 0x04 || X || Y, 32 bytes each.
+	point, err := i.key.PublicKey.Bytes()
+	if err != nil || len(point) != 65 {
+		return []byte(`{"keys":[]}`)
+	}
 	doc := map[string]any{"keys": []map[string]string{{
 		"kty": "EC", "crv": "P-256", "alg": "ES256", "use": "sig", "kid": i.kid,
-		"x": base64.RawURLEncoding.EncodeToString(pad32(i.key.PublicKey.X)),
-		"y": base64.RawURLEncoding.EncodeToString(pad32(i.key.PublicKey.Y)),
+		"x": base64.RawURLEncoding.EncodeToString(point[1:33]),
+		"y": base64.RawURLEncoding.EncodeToString(point[33:]),
 	}}}
 	out, _ := json.Marshal(doc)
 	return out

@@ -140,6 +140,7 @@ func buildAuditSigner(cfg *config.Config) (*receipts.Ed25519Signer, error) {
 	pemText := strings.TrimSpace(os.Getenv("AIPLEX_AUDIT_SIGNING_KEY_PEM"))
 	if pemText == "" {
 		if path := strings.TrimSpace(os.Getenv("AIPLEX_AUDIT_SIGNING_KEY_FILE")); path != "" {
+			// #nosec G703 -- key file path set by the operator in the environment
 			raw, err := os.ReadFile(path)
 			if err != nil {
 				return nil, fmt.Errorf("read AIPLEX_AUDIT_SIGNING_KEY_FILE: %w", err)
