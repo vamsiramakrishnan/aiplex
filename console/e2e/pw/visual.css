@@ -1,0 +1,11 @@
+/* Applied only while a visual baseline is captured (toHaveScreenshot stylePath).
+   A timestamp's text length changes with the clock ("1:05 AM", "12:28 AM") and
+   would move the columns around it; give it one width so the layout is stable.
+   The timestamps themselves are masked. */
+time {
+  display: inline-block;
+  width: 11.5em;
+  overflow: hidden;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
