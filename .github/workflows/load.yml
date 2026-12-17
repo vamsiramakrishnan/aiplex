@@ -1,0 +1,141 @@
+name: Load
+
+# Open-loop load, fault injection and benchmark comparison.
+#
+# load (nightly and on demand): tools/loadtest/run.sh starts `aiplex dev`, the
+# shared OpenAI and MCP fakes (internal/testutil/upstream) behind toxiproxy,
+# and drives a model call through an access point and a tool call with vegeta
+# at a fixed arrival rate. It fails when the error rate or p99 latency passes
+# tools/loadtest/thresholds.json, or when a toxiproxy profile (latency,
+# bandwidth, reset_peer, limit_data) does not end as expected: answers under
+# latency and bandwidth, and under reset_peer and limit_data a well-formed
+# error whose usage record says unknown (usage null, cost basis unknown),
+# never zero.
+#
+# Measured on a shared 4-vCPU Xeon @ 2.30GHz Linux container under heavy
+# unrelated load (load average ~26), 2026-12-17, 50 requests/s for 30 s each:
+# model p50 2.7 ms, p99 19.7 ms; tool p50 4.6 ms, p99 29.5 ms; no errors.
+# These are not performance claims: the limits in thresholds.json sit far
+# above them so that only regressions trip the job on a shared runner.
+#
+# benchmarks (pull requests touching benchmarked code, on demand): runs the
+# selected packages' benchmarks on the head and on the base, and puts the
+# benchstat comparison in the job summary. It never blocks a merge: shared
+# runners are noisy, so read it as a prompt to measure, not as a verdict.
+
+on:
+  schedule:
+    - cron: '17 4 * * *'
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'pkg/modelapi/**'
+      - 'pkg/quotaplex/**'
+      - 'pkg/fleet/**'
+      - 'internal/registry/sqlstore/**'
+      - 'internal/api/**'
+      - 'internal/apiserver/**'
+      - 'tools/loadtest/**'
+      - '.github/workflows/load.yml'
+
+permissions:
+  contents: read
+
+env:
+  VEGETA_VERSION: v12.13.0
+  TOXIPROXY_VERSION: v2.12.0
+  # golang.org/x/perf has no tags; this pseudo-version is the pin.
+  BENCHSTAT_VERSION: v0.0.0-20261209194708-331cfee220ce
+  BENCH_PACKAGES: ./pkg/modelapi ./pkg/quotaplex ./pkg/fleet ./internal/registry/sqlstore ./internal/api ./internal/apiserver
+
+jobs:
+  load:
+    name: Open-loop load and fault injection
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Install vegeta and toxiproxy
+        run: |
+          go install "github.com/tsenart/vegeta/v12@${VEGETA_VERSION}"
+          go install "github.com/Shopify/toxiproxy/v2/cmd/server@${TOXIPROXY_VERSION}"
+      - name: Build
+        run: |
+          make build-api build-cli
+          go build -o bin/loadtest ./tools/loadtest
+      - name: Load and faults
+        run: |
+          set -euo pipefail
+          status=0
+          VEGETA="$(go env GOPATH)/bin/vegeta" TOXIPROXY="$(go env GOPATH)/bin/server" \
+            tools/loadtest/run.sh bin "$RUNNER_TEMP/load" || status=$?
+          {
+            echo "### Load (thresholds: tools/loadtest/thresholds.json)"
+            cat "$RUNNER_TEMP/load/load.md" 2>/dev/null || echo "No load report."
+            echo
+            echo "### Fault injection"
+            cat "$RUNNER_TEMP/load/faults.md" 2>/dev/null || echo "No fault report."
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: load-results
+          path: ${{ runner.temp }}/load
+          retention-days: 14
+
+  benchmarks:
+    name: Benchmarks (head vs base, non-blocking)
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Install benchstat
+        # x/perf's go.mod names a newer Go than go.mod; GOTOOLCHAIN=auto
+        # fetches that toolchain, verified by the checksum database.
+        run: GOTOOLCHAIN=auto go install "golang.org/x/perf/cmd/benchstat@${BENCHSTAT_VERSION}"
+      - name: Benchmark the head
+        run: |
+          # shellcheck disable=SC2086
+          go test -run '^$' -bench . -count 6 $BENCH_PACKAGES | tee "$RUNNER_TEMP/head.txt"
+      - name: Benchmark the base
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          base="${BASE_SHA:-$(git rev-parse origin/main)}"
+          git worktree add --detach "$RUNNER_TEMP/base" "$base"
+          cd "$RUNNER_TEMP/base"
+          # A package or benchmark missing on the base only shortens the table.
+          # shellcheck disable=SC2086
+          go test -run '^$' -bench . -count 6 $BENCH_PACKAGES | tee "$RUNNER_TEMP/base.txt" || true
+      - name: Compare
+        run: |
+          {
+            echo "### Benchmarks: base vs head (6 runs each, shared runner; not a performance claim)"
+            echo '```'
+            "$(go env GOPATH)/bin/benchstat" base="$RUNNER_TEMP/base.txt" head="$RUNNER_TEMP/head.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: benchmarks
+          path: |
+            ${{ runner.temp }}/head.txt
+            ${{ runner.temp }}/base.txt
+          retention-days: 14
