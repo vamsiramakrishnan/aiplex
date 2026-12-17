@@ -210,6 +210,7 @@ func (v *STSIntrospectVerifier) Verify(ctx context.Context, tokenString string) 
 
 func (v *STSIntrospectVerifier) introspectToken(ctx context.Context, tokenString string) (map[string]any, error) {
 	form := url.Values{"token": {tokenString}}
+	// #nosec G704 -- endpoint checked by validateSTSIntrospectEndpoint when the verifier is built
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, v.cfg.EndpointURL, strings.NewReader(form.Encode()))
 	if err != nil {
 		return nil, fmt.Errorf("create STS introspection request")
@@ -220,6 +221,7 @@ func (v *STSIntrospectVerifier) introspectToken(ctx context.Context, tokenString
 		req.Header.Set("Authorization", v.cfg.ClientAuthHeader)
 	}
 
+	// #nosec G704 -- endpoint checked by validateSTSIntrospectEndpoint when the verifier is built
 	resp, err := v.client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("STS introspection request failed")

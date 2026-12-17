@@ -282,12 +282,14 @@ func resolveSubjectToken(ctx context.Context, id Identity, now time.Time) (princ
 		if override := strings.TrimSpace(os.Getenv("AIPLEX_GCP_METADATA_URL")); override != "" {
 			metaURL = strings.TrimRight(override, "/") + "/computeMetadata/v1/instance/service-accounts/default/identity?format=full&audience=" + url.QueryEscape(aud)
 		}
+		// #nosec G704 -- fixed GCE metadata URL or the operator's AIPLEX_GCP_METADATA_URL; the audience is query-escaped
 		req, rerr := http.NewRequestWithContext(ctx, http.MethodGet, metaURL, nil)
 		if rerr != nil {
 			return "", "", time.Time{}, rerr
 		}
 		req.Header.Set("Metadata-Flavor", "Google")
 		httpClient := &http.Client{Timeout: 5 * time.Second}
+		// #nosec G704 -- fixed GCE metadata URL or the operator's AIPLEX_GCP_METADATA_URL; the audience is query-escaped
 		resp, rerr := httpClient.Do(req)
 		if rerr != nil {
 			return "", "", time.Time{}, fmt.Errorf("fetch gcp metadata id token: %w", rerr)

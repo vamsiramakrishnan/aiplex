@@ -305,6 +305,7 @@ func (g *Gateway) serveProviderExtended(w http.ResponseWriter, r *http.Request, 
 	case spec.kind != kindMediaJSON && spec.kind != kindSpeech && spec.kind != kindBatchCreate && spec.kind != kindPredictLongRunning:
 		reader, length = http.NoBody, 0
 	}
+	// #nosec G704 -- the host is the operator-configured surface origin; the caller supplies only the escaped path
 	request, err := http.NewRequestWithContext(r.Context(), r.Method, upstream.String(), reader)
 	if err != nil {
 		errorcode.Refuse(w, http.StatusBadRequest, "INVALID_REQUEST", "invalid upstream request")

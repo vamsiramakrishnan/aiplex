@@ -267,6 +267,7 @@ func (g *Gateway) liveUpstreamHeaders(r *http.Request) (http.Header, error) {
 	}
 	headers.Del("Content-Type")
 	target := g.upstreamOrigin() + r.URL.EscapedPath()
+	// #nosec G704 -- the host is the operator-configured surface origin; the caller supplies only the escaped path
 	signing, err := http.NewRequestWithContext(r.Context(), http.MethodGet, target, nil)
 	if err != nil {
 		return nil, fmt.Errorf("invalid upstream request")

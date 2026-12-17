@@ -347,6 +347,7 @@ func findAPIBinaryQuiet() (string, bool) {
 }
 
 func requireExecutable(path string) (string, error) {
+	// #nosec G703 -- binary path supplied by the operator (flag or AIPLEX_API_BIN)
 	info, err := os.Stat(path)
 	if err != nil || info.IsDir() {
 		return "", fmt.Errorf("aiplex-api binary %q not found", path)

@@ -313,10 +313,12 @@ func (v *JWKSVerifier) key(ctx context.Context, kid string) (any, error) {
 	if err := v.beginRefresh(); err != nil {
 		return nil, err
 	}
+	// #nosec G704 -- HTTPS (or loopback) endpoint checked by NewJWKSVerifier; federated issuers also go through the endpoint policy client
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, v.cfg.JWKSURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("create JWKS request: %w", err)
 	}
+	// #nosec G704 -- HTTPS (or loopback) endpoint checked by NewJWKSVerifier; federated issuers also go through the endpoint policy client
 	response, err := v.cfg.HTTPClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("fetch JWKS: %w", err)

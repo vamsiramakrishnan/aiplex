@@ -125,6 +125,7 @@ func loadKubeconfigConn(path string) (*clusterConn, error) {
 		}
 		path = filepath.Join(home, ".kube", "config")
 	}
+	// #nosec G703 -- kubeconfig path from configuration, KUBECONFIG or the home directory
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("not in a cluster and cannot read kubeconfig: %w", err)

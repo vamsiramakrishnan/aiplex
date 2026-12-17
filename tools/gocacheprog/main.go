@@ -73,6 +73,7 @@ func newStore(dir, remoteURL, token string) (*store, error) {
 	if err != nil {
 		return nil, err
 	}
+	// #nosec G703 -- CI cache helper: paths under the configured cache directory, named by hex-encoded IDs
 	if err := os.MkdirAll(absDir, 0o755); err != nil {
 		return nil, err
 	}
@@ -117,6 +118,7 @@ func (s *store) get(actionID []byte) response {
 }
 
 func (s *store) getLocal(dataPath, metaPath string) (response, bool) {
+	// #nosec G703 -- CI cache helper: paths under the configured cache directory, named by hex-encoded IDs
 	rawMeta, err := os.ReadFile(metaPath)
 	if err != nil {
 		return response{}, false
@@ -125,6 +127,7 @@ func (s *store) getLocal(dataPath, metaPath string) (response, bool) {
 	if err := json.Unmarshal(rawMeta, &m); err != nil {
 		return response{}, false
 	}
+	// #nosec G703 -- CI cache helper: paths under the configured cache directory, named by hex-encoded IDs
 	info, err := os.Stat(dataPath)
 	if err != nil || !info.Mode().IsRegular() || info.Size() != m.Size {
 		return response{}, false
@@ -140,6 +143,7 @@ func (s *store) getLocal(dataPath, metaPath string) (response, bool) {
 
 func (s *store) getRemote(actionID []byte) (response, bool) {
 	key := hex.EncodeToString(actionID)
+	// #nosec G704 -- CI cache helper: remote URL from the operator's flag, key is hex-encoded
 	req, err := http.NewRequest(http.MethodGet, s.remoteURL+"/v1/go-cache/"+key, nil)
 	if err != nil {
 		return response{}, false
@@ -147,6 +151,7 @@ func (s *store) getRemote(actionID []byte) (response, bool) {
 	if s.token != "" {
 		req.Header.Set("Authorization", "Bearer "+s.token)
 	}
+	// #nosec G704 -- CI cache helper: remote URL from the operator's flag, key is hex-encoded
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
 		return response{}, false
@@ -211,6 +216,7 @@ func (s *store) putLocal(actionID, outputID, body []byte, ts time.Time) (string,
 	if err != nil {
 		return "", err
 	}
+	// #nosec G703 -- CI cache helper: paths under the configured cache directory, named by hex-encoded IDs
 	if err := os.MkdirAll(sub, 0o755); err != nil {
 		return "", err
 	}
@@ -233,6 +239,7 @@ func (s *store) putLocal(actionID, outputID, body []byte, ts time.Time) (string,
 
 func (s *store) putRemote(actionID, outputID, body []byte, ts time.Time) {
 	key := hex.EncodeToString(actionID)
+	// #nosec G704 -- CI cache helper: remote URL from the operator's flag, key is hex-encoded
 	req, err := http.NewRequest(http.MethodPut, s.remoteURL+"/v1/go-cache/"+key, bytes.NewReader(body))
 	if err != nil {
 		return
@@ -245,6 +252,7 @@ func (s *store) putRemote(actionID, outputID, body []byte, ts time.Time) {
 	if s.token != "" {
 		req.Header.Set("Authorization", "Bearer "+s.token)
 	}
+	// #nosec G704 -- CI cache helper: remote URL from the operator's flag, key is hex-encoded
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
 		return
@@ -269,6 +277,7 @@ func writeAtomic(dir, targetPath string, data []byte) error {
 	cleanup := true
 	defer func() {
 		if cleanup {
+			// #nosec G703 -- CI cache helper: paths under the configured cache directory, named by hex-encoded IDs
 			if rmErr := os.Remove(tmpName); rmErr != nil {
 				_ = rmErr
 			}
@@ -289,6 +298,7 @@ func writeAtomic(dir, targetPath string, data []byte) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
+	// #nosec G703 -- CI cache helper: paths under the configured cache directory, named by hex-encoded IDs
 	if err := os.Rename(tmpName, targetPath); err != nil {
 		return err
 	}
