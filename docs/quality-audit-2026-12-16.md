@@ -22,6 +22,85 @@ Every finding marked **Confirmed** was reproduced before it was written down. **
 
 This is not a security assessment or a production qualification. No live provider, cluster or database was used.
 
+## Follow-up status — 17 December 2026
+
+After the audit, this branch was rebased onto the v1.7.0 integration branch (PR #85), which contains PRs #83 and #84. Their findings were fixed here, together with most of the repository-wide findings. This section records what is fixed, what was deliberately not done, and what is still open. The sections after it keep the audit as it was written on 16 December.
+
+**Validation status.** Every item marked Fixed has tests or checks in the repository, and the full `go test ./...` suite passes. None of it has been run against live providers, Secret Manager, Cloud Monitoring, a cluster or a load test, unless a row says otherwise.
+
+### PR #84 — session lifecycle
+
+| Finding | Status | What changed |
+| --- | --- | --- |
+| Destroy grace uses `time.Now()` directly | Fixed (`36f1600`) | An injectable `SessionClock` with `Now` and `Grace` (default one hour). Tests pin the boundary 1 ns inside, exactly at and 1 ns outside the grace. |
+| Duplicated hand-rolled page loop | Fixed (`36f1600`) | One generic `paged` helper, with the same stop condition and wait before every page. |
+| One sentinel for about 25 causes | Fixed (`36f1600`) | A typed `SessionError` with seven kinds that carries only the gRPC code, never provider text or secret names. `errors.Is(err, errSessionHistory)` still holds. Reports count failures by kind. |
+| `splitVersion` result discarded | Fixed (`36f1600`) | Fails closed with an unexpected-name error. |
+| Magic `2 * time.Minute` | Fixed (`36f1600`) | The documented constant `toolSessionExpiryMargin`. |
+| CronJob without deadlines, resources or a pod security context | Fixed (`21312b5`) | Adds a starting deadline (300 s), an active deadline (1800 s), resources, a non-root pod security context with the RuntimeDefault seccomp profile, a read-only root filesystem with a `/tmp` emptyDir, and dropped capabilities. `backoffLimit` stays 0, because a retried `--apply` run would spend its destroy budget again. |
+| Unmeasured claims in project status | Fixed (`1c6b9ae`) | Labelled as measured against in-memory fakes only. The `rate.NewLimiter(4, 1)` pace is stated as chosen without a recorded basis. |
+
+### PR #83 — voice and Gemini Live
+
+| Finding | Status | What changed |
+| --- | --- | --- |
+| Release version bumps in a feature PR | No longer applies | The bumps now sit in the v1.7.0 release PR (#85). |
+| Browser code with no lint or type check | Fixed (`d6855f1`) | `// @ts-check` with JSDoc types. `make voice-test` runs the audio tests, ESLint and `tsc --noEmit`, pinned to the Console's versions; `.github/workflows/voice.yml` runs it. |
+| No read deadlines or ping/pong | Fixed (`f285114`, `1c59fb6`) | A shared WebSocket heartbeat in `pkg/modelapi` sends a ping every 15 s and closes a peer silent for 45 s. Both voice sockets use it, and so does every gateway session relay (Realtime, Responses, Live). A silent client's session settles as a lower bound. The intervals have not been checked against live Google or OpenAI endpoints. |
+| Second Gemini Live parser; unguarded `raw[0]` | Fixed (`d2b73f3`, `1c59fb6`) | Gateway metering and the voice CLI share one `LiveServerMessage` decoder, which rejects empty input and `null`. New fuzz target `FuzzLiveServerMessage`. |
+| Limits duplicated between Go and JS | Fixed (`1c59fb6`) | The Go constants reach the page in a `<meta>` element, so the `default-src 'none'` CSP is unchanged. A test checks that the page values equal the constants. |
+| Wall-clock bounds in WebSocket tests | Fixed (`494bc08`) | The tests wait on events instead. |
+
+### Hand-rolled code and bloat
+
+| Finding | Status | What changed |
+| --- | --- | --- |
+| EnvoyLite renders Envoy YAML by string concatenation | Fixed (`84e578a`, `c86a0e8`) | Every one of 27 configuration variants is decoded into go-control-plane protos with unknown fields rejected, and every nested typed config is validated. The ingress and egress bootstraps are now built from typed protos and checked before any YAML is written. A CI workflow runs `envoy --mode validate` on every variant. This found and fixed one deprecated `ext_authz` field. The Compose and Envoy Gateway manifests are not Envoy protos and remain templates (40 writes left, from about 170). |
+| Hand-written JWT/JWKS verification | Fixed (`c7c7cb3`, `77169f9`, `d1edb4b`) | Signatures and claims are checked by `golang-jwt/v5` with an algorithm allowlist, and keys are decoded with `go-jose/v4`. A key is used only when its type and curve allow exactly the token's algorithm. Concurrent refreshes share one fetch through `singleflight`. A contract test pinned the old behaviour before the switch. Stricter than before: keys carrying private material, RSA keys over 4096 bits, low-order Ed25519 keys and certificates that do not match their key are refused. New fuzz target `FuzzJWKSVerify`. `jwks.go` did not shrink (461 lines against 434): the limits it enforces still need code. |
+| Two OIDC discovery implementations | Not done | They try different discovery URLs, match the issuer differently and use different network-safety clients. A shared helper would need a switch for each difference. |
+| Two near-identical federation engines | Fixed (`a2a8d24`) | Both call one engine in `pkg/internal/tokencheck`. The public API and every reason string are unchanged. |
+| Preset table as Go literals | Not done, deliberately | Each preset needs a Go `derive` function, so moving presets to data would split them and trade compile-time checks for runtime decoding of security-relevant fields. |
+| About 12 bespoke TTL caches and 2 hand-rolled single-flights | Mostly fixed (`ecceed8`, `537ec24`, `313c942`) | Three hand-rolled flights now use `x/sync/singleflight`. Six caches moved onto `golang-lru`. Kept, with reasons in the commits: caches bounded by bytes, keyed by version, serving stale results under generation fences, or living for one request. `expirable.LRU` fit no site. The migration exposed two membership bugs, both fixed (`313c942`). |
+| At least 5 retry implementations and 2 `Retry-After` parsers | Mostly fixed (`9e2288f`) | `pkg/retry` holds the shared backoff, retry loop, parser and writer. Moved: routing, the SDK, ext_proc, toolexec, fleet, quota admission and six `Retry-After` writers. Kept: the quota outbox's persisted schedule, `providerlimits`' hash-derived jitter, the SQL write-transaction loop (it must never retry a commit whose outcome is unknown) and header pass-through. Quota admission now uses full jitter (0–2×, same mean). |
+| About 8 SSE parsers and writers | Mostly fixed (`c129157`, `a9694e9`, `8b16317`, `d8dc289`) | `pkg/sse` is one bounded WHATWG decoder and writer, used by egress usage, MCP streams, A2A, the bridge and the API's stream writers. New fuzz target `FuzzDecoderChunking`. Kept: the byte-exact relay reader in `modelapi` and the byte-preserving hook rewriters. |
+| 308 unreachable functions | Partly fixed (`d98490e`) | Unreachable `internal/` functions deleted: 308 → 294 without `-test`, 37 → 29 with it. Unused exported `pkg/` and `sdk/` API is public and was kept; the follow-up report lists it. |
+| `internal/cliconfig` shim; unused `pkg/policy` | Fixed (`19e5621`, `1dc7e50`) | Both deleted. A second shim, `internal/harness/fragment`, was found and deleted too (`496c0d9`). |
+| `pkg/toolpolicy` overlaps `pkg/accesspolicy` | Open; migration planned | Both define their own CEL helpers, and `any_in` and `tier_at_least` behave differently in each (see new findings). Plan: settle on toolpolicy's stricter behaviour, build its environment from `CELCoreFunctions`, alias the shared types, then migrate `tools.rules` with `aiplex policies migrate`. |
+| Very large functions | Partly fixed (`136e89f`, `7509a37`) | `mergeBranchyard` is split into named phases. `executeSharedAgentInvocation` is left: its child execution and settlement path is the least covered and holds dense shared state. `initCmd` is left: 4.6% coverage. |
+
+### Deployment
+
+| Finding | Status | What changed |
+| --- | --- | --- |
+| No API load shedding or in-flight metric | Fixed (`cc9a49d`, `10648fa`) | A process-wide limit (default 512 in flight, 256 queued for at most 2 s) returns 503 with `Retry-After` and `SERVER_OVERLOADED`. Health, readiness and metrics are exempt. New metrics: `aiplex_http_requests_in_flight`, `_queued`, `_shed_total{reason}` and queue wait. The chart sets the limits under `api.concurrency`. `values-ha.yaml` shows how to autoscale on in-flight requests (opt-in, needs a metrics adapter). Not load-tested. |
+| EnvoyLite connection buffers, no overload manager or protocol limits | Fixed (`edd9cd8`) | Listener and cluster buffers are 1 MiB, and the body limit applies only where bodies are buffered. Tested against Envoy 1.40.2: a 3 MiB body passes a 4 MiB limit, and a body over the limit gets 413 without reaching the provider. Envoy enforces the limit in chunks of about 16 KiB, as before. Also adds an overload manager, header limits, rejection of headers with underscores, HTTP/2 limits, keepalive, outlier detection and connect-only retries. |
+| Buffered gateway-mode ext_proc responses | Kept, now bounded | That processor is an operator's content inspector. With `STREAMED`, a refusal could not withhold chunks already sent. The limit and the reason are documented. |
+| OPA and `aiplex-authz` unscaled; one OTel collector | Fixed (`10648fa`) | Optional HPAs (minimum 2, since both fail closed), with disruption budgets, spread and surge-only rollouts. The collector gets the same past one replica. This also found and fixed missing `service.instance.id` on API pods, which made every replica write the same Cloud Monitoring series (not checked against live Cloud Monitoring). |
+| Images referenced by tag; Compose pinned `v1.34-latest` | Fixed (`10648fa`, `fbde48c`) | `image.digest` for api, console, authz, OPA and the collector. The collector is pinned by digest by default. Envoy moved to `v1.40.2` pinned by digest (1.34 is out of support), and a test keeps every reference equal. The raw `deploy/k8s` collector manifest still uses a tag. |
+| No `values.schema.json` | Fixed (`10648fa`) | A draft-07 schema, strict where the chart owns the section. A typo such as `api.replcas` now fails to render. |
+
+### New findings while fixing
+
+- **MCP stream validation (security, fixed in `c129157`).** A server-initiated request hidden after a carriage return inside an SSE comment was accepted. The shared decoder treats a lone CR as a line end, as the specification requires. A regression test covers it.
+- **Every API replica wrote the same metric series (fixed in `10648fa`).** API pods sent no `service.instance.id`.
+- **Membership cache (fixed in `313c942`).** A caller that just missed the cache could start a second directory read. After an invalidation, the directory's own error was replaced by a generic "unavailable".
+- **Deprecated `ext_authz` field (fixed in `84e578a`).** The ingress used `http_service.authorization_request.allowed_headers`. It now uses `allowed_headers`.
+- **Policy helpers disagree (open).** `any_in` compares by strict CEL equality in `toolpolicy` but by string form in `accesspolicy`, so `1` equals `"1"` only in the latter. `tier_at_least` with an invalid tier is an error in one and `false` in the other.
+
+### Testing, supply chain and toolchain
+
+These are being completed on this branch and are still **open** at the time of this update. This section will be updated when they land.
+
+- Go 1.26 bump and the remaining `x/net` and `otel` vulnerabilities.
+- `govulncheck`, `actionlint`, `hadolint`, `gosec`, `cargo-deny`, kubeconform in CI, Dependabot, an aggregate required check, and immutable Cloud Build tags.
+- `gremlins` mutation testing with a ratcheted score, Rego mutation, `cargo-mutants`, `rapid` property tests, new fuzz targets, `goleak`, `-shuffle=on` and patch coverage.
+- A shared upstream-fake library, test-size labels, `plexlint` on `go/analysis` with SARIF output, `oasdiff`, Schemathesis, nightly load and fault injection.
+- Console accessibility checks, visual baselines, a screen-transition graph with edge coverage, and a PR smoke run.
+
+Done so far in this area: the four new fuzz targets above are scheduled nightly, and the fuzz-matrix and hygiene checks ignore local agent worktrees.
+
+CodeQL needs a repository administrator to enable default setup in the repository settings; its action is not pinned here.
+
 ## Confirmed defects fixed in this change
 
 | # | Defect | Evidence | Fix |
@@ -136,7 +215,7 @@ Gaps:
 
 ## Deployment gaps still open
 
-These remain after this change (see [high availability](high-availability.md)):
+As written on 16 December; see [Follow-up status](#follow-up-status--17-december-2026) for what has since been fixed, and [high availability](high-availability.md):
 
 - **No API load shedding.** There is no process-wide in-flight limit or adaptive concurrency, and no in-flight metric to autoscale on.
 - **EnvoyLite connection buffers.** The generator sets `per_connection_buffer_limit_bytes` to the full body limit (8 MiB × every connection). It configures no overload manager, HTTP/2 limits, `max_request_headers_kb` or cluster outlier detection.
@@ -154,6 +233,8 @@ The reviewers overreached in three places. The record:
 - "The Envoy Gateway SecurityPolicy has a duplicated `extAuth`." It does not. The render is valid against the CRD schema.
 
 ## Roadmap
+
+As written on 16 December. Items 2, 3 and 4 are done; see [Follow-up status](#follow-up-status--17-december-2026) for the rest.
 
 1. Bump to Go 1.26 and patch `x/net` and `otel` (6 reachable HTTP/2 vulnerabilities). Then add `govulncheck` as a required check and turn on Dependabot.
 2. Add API load shedding and an in-flight gauge, then autoscale on it.
