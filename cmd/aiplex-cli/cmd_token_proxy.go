@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/vamsiramakrishnan/aiplex/internal/harness"
 	"github.com/vamsiramakrishnan/aiplex/pkg/cliconfig"
@@ -526,14 +527,14 @@ func commandTokenFetcher(tokenCommand string, tokenTimeout time.Duration) func(c
 }
 
 // proxyTokenCache holds the active bearer token and coordinates on-demand and
-// background refreshes through a singleflight mutex so concurrent requests
+// background refreshes through a singleflight group so concurrent requests
 // never stampede the token endpoint and failed refreshes fail closed.
 type proxyTokenCache struct {
 	mu              sync.Mutex
 	token           string
 	expiresAt       time.Time
 	refreshAt       time.Time
-	inflight        chan struct{}
+	refreshes       singleflight.Group // one fetch at a time; callers share its result
 	lastErr         error
 	fetch           func(ctx context.Context, forceRefresh bool) (string, time.Time, error)
 	refreshInterval time.Duration
@@ -606,31 +607,28 @@ func (c *proxyTokenCache) refresh(ctx context.Context) (string, time.Time, error
 }
 
 // refreshLocked must be called with c.mu held and always releases c.mu.
+// Concurrent callers share one fetch and its result; a caller whose context
+// ends stops waiting, and the fetch, bounded by tokenTimeout, still completes
+// for the others.
 func (c *proxyTokenCache) refreshLocked(ctx context.Context) (string, error) {
-	if c.inflight != nil {
-		ch := c.inflight
-		c.mu.Unlock()
-		select {
-		case <-ch:
-		case <-ctx.Done():
-			return "", ctx.Err()
-		}
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		now := c.clock()
-		if c.token != "" && (c.expiresAt.IsZero() || now.Before(c.expiresAt)) {
-			return c.token, nil
-		}
-		if c.lastErr != nil {
-			return "", c.lastErr
-		}
-		return "", errors.New("access token unavailable or expired")
-	}
-
-	ch := make(chan struct{})
-	c.inflight = ch
 	c.mu.Unlock()
+	ch := c.refreshes.DoChan("token", func() (any, error) {
+		return c.fetchAndStore()
+	})
+	select {
+	case res := <-ch:
+		if res.Err != nil {
+			return "", res.Err
+		}
+		return res.Val.(string), nil
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
 
+// fetchAndStore fetches a token and records the outcome. It runs once per
+// singleflight call.
+func (c *proxyTokenCache) fetchAndStore() (string, error) {
 	parentCtx := c.baseCtx
 	if parentCtx == nil {
 		parentCtx = context.Background()
@@ -674,8 +672,6 @@ func (c *proxyTokenCache) refreshLocked(ctx context.Context) (string, error) {
 			resultErr = err
 		}
 	}
-	c.inflight = nil
-	close(ch)
 	c.mu.Unlock()
 	return resultTok, resultErr
 }

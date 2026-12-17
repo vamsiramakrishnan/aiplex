@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/http"
 	"time"
+
+	"github.com/vamsiramakrishnan/aiplex/pkg/retry"
 )
 
 // TransportRetry retries an upstream tool request whose transport failed
@@ -32,47 +34,44 @@ func (t *TransportRetry) attempts() int {
 	return t.Attempts
 }
 
-func (g *Gateway) sendWithSession(ctx context.Context, method string, body []byte, retry bool, sessionID string) (Credential, *http.Response, error) {
-	tries := 1
-	if retry {
-		tries = g.options.Retry.attempts()
+func (g *Gateway) sendWithSession(ctx context.Context, method string, body []byte, retryTransport bool, sessionID string) (Credential, *http.Response, error) {
+	policy := retry.Policy{MaxAttempts: 1}
+	if retryTransport && g.options.Retry != nil {
+		// A fixed wait: Base and Max equal, no jitter.
+		wait := g.options.Retry.Backoff
+		policy = retry.Policy{MaxAttempts: g.options.Retry.attempts(), Backoff: retry.Backoff{Base: wait, Max: wait, Jitter: retry.NoJitter}}
 	}
-	var lastErr error
 	recheck := g.options.BeforeDispatch != nil
-	for i := 0; i < tries; i++ {
-		if i > 0 {
-			timer := time.NewTimer(g.options.Retry.Backoff)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return nil, nil, lastErr
-			case <-timer.C:
-			}
-		}
+	var credential Credential
+	var response *http.Response
+	err := retry.Do(ctx, policy, func(ctx context.Context, _ int) error {
 		if recheck {
 			if err := g.options.BeforeDispatch(ctx); err != nil {
-				return nil, nil, err
+				return retry.Permanent(err)
 			}
 		}
-		credential, upstream, err := g.upstreamRequestWithSession(ctx, method, body, sessionID)
+		cred, upstream, err := g.upstreamRequestWithSession(ctx, method, body, sessionID)
 		if err != nil {
-			return nil, nil, errCredential{err}
+			return retry.Permanent(errCredential{err})
 		}
 		if recheck {
 			if err := g.options.BeforeDispatch(ctx); err != nil {
-				return nil, nil, err
+				return retry.Permanent(err)
 			}
 		}
-		response, err := g.client.Do(upstream)
-		if err == nil {
-			return credential, response, nil
+		// Only a transport failure (no response read) reaches here as an
+		// error; an HTTP status is returned to the caller, never retried.
+		resp, err := g.client.Do(upstream)
+		if err != nil {
+			return err
 		}
-		lastErr = err
-		if ctx.Err() != nil {
-			break
-		}
+		credential, response = cred, resp
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
 	}
-	return nil, nil, lastErr
+	return credential, response, nil
 }
 
 // errCredential marks a credential failure (never retried).

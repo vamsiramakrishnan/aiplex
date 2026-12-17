@@ -3,8 +3,11 @@ package toolexec
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/vamsiramakrishnan/aiplex/pkg/sse"
 )
 
 // validateStreamResponse accepts a bounded, finite SSE response for one tools/call.
@@ -16,93 +19,82 @@ func validateStreamResponse(body []byte, wanted json.RawMessage) error {
 }
 
 // streamTerminal validates a finite SSE response and returns its terminal
-// JSON-RPC response message.
+// JSON-RPC response message. Framing is the shared WHATWG decoder, so the
+// stream is validated exactly as a conforming client will read it (a lone CR
+// ends a line). The body is already bounded by the response limit.
 func streamTerminal(body []byte, wanted json.RawMessage) ([]byte, error) {
+	if len(body) == 0 {
+		return nil, fmt.Errorf("missing tool stream")
+	}
 	var final []byte
-	err := func() error {
-		if len(body) == 0 {
-			return fmt.Errorf("missing tool stream")
+	terminal := false
+	decoder := sse.NewDecoder(sse.Options{
+		MaxLineBytes:  len(body),
+		MaxEventBytes: len(body),
+		Field: func(name, value []byte) error {
+			switch string(name) {
+			case "data", "event":
+			case "id":
+				if bytes.IndexByte(value, 0) >= 0 {
+					return fmt.Errorf("invalid SSE identifier")
+				}
+			case "retry": // A reconnect hint never authorizes replay.
+			default:
+				return fmt.Errorf("unsupported SSE field")
+			}
+			return nil
+		},
+	}, func(ev sse.Event) error {
+		data := ev.Data
+		if len(data) == 0 {
+			return nil
 		}
-		normalized := bytes.ReplaceAll(body, []byte("\r\n"), []byte("\n"))
-		if !bytes.HasSuffix(normalized, []byte("\n\n")) {
-			return fmt.Errorf("incomplete SSE frame")
+		if terminal {
+			return fmt.Errorf("native data after terminal tool response")
 		}
-		terminal := false
-		for _, frame := range bytes.Split(normalized, []byte("\n\n")) {
-			if len(frame) == 0 {
-				continue
-			}
-			var data []byte
-			event := ""
-			for _, line := range bytes.Split(frame, []byte("\n")) {
-				if len(line) == 0 || line[0] == ':' {
-					continue
-				}
-				key, value, has := bytes.Cut(line, []byte(":"))
-				if !has {
-					value = nil
-				}
-				value = bytes.TrimPrefix(value, []byte(" "))
-				switch string(key) {
-				case "data":
-					if len(data) > 0 {
-						data = append(data, '\n')
-					}
-					data = append(data, value...)
-				case "event":
-					event = string(value)
-				case "id":
-					if bytes.ContainsAny(value, "\x00\r\n") {
-						return fmt.Errorf("invalid SSE identifier")
-					}
-				case "retry": // A reconnect hint never authorizes replay.
-				default:
-					return fmt.Errorf("unsupported SSE field")
-				}
-			}
-			if len(data) == 0 {
-				continue
-			}
-			if terminal {
-				return fmt.Errorf("native data after terminal tool response")
-			}
-			if event != "" && event != "message" {
-				return fmt.Errorf("unsupported MCP SSE event")
-			}
-			if validateJSON(data) != nil {
-				return fmt.Errorf("invalid MCP SSE JSON")
-			}
-			var message map[string]json.RawMessage
-			if json.Unmarshal(data, &message) != nil {
-				return fmt.Errorf("invalid MCP SSE object")
-			}
-			if _, response := message["id"]; response {
-				if ValidateResponse(data, wanted) != nil {
-					return fmt.Errorf("tool SSE response does not match call")
-				}
-				terminal = true
-				final = append([]byte(nil), data...)
-				continue
-			}
-			var version, method string
-			_ = json.Unmarshal(message["jsonrpc"], &version)
-			_ = json.Unmarshal(message["method"], &method)
-			if version != "2.0" || (method != "notifications/progress" && method != "notifications/message") || !strings.HasPrefix(method, "notifications/") {
-				return fmt.Errorf("unsupported server notification")
-			}
-			for key := range message {
-				if key != "jsonrpc" && key != "method" && key != "params" {
-					return fmt.Errorf("invalid server notification")
-				}
-			}
+		if ev.Type != "" && ev.Type != "message" {
+			return fmt.Errorf("unsupported MCP SSE event")
 		}
-		if !terminal {
-			return fmt.Errorf("tool SSE stream has no terminal response")
+		if validateJSON(data) != nil {
+			return fmt.Errorf("invalid MCP SSE JSON")
+		}
+		var message map[string]json.RawMessage
+		if json.Unmarshal(data, &message) != nil {
+			return fmt.Errorf("invalid MCP SSE object")
+		}
+		if _, response := message["id"]; response {
+			if ValidateResponse(data, wanted) != nil {
+				return fmt.Errorf("tool SSE response does not match call")
+			}
+			terminal = true
+			final = append([]byte(nil), data...)
+			return nil
+		}
+		var version, method string
+		_ = json.Unmarshal(message["jsonrpc"], &version)
+		_ = json.Unmarshal(message["method"], &method)
+		if version != "2.0" || (method != "notifications/progress" && method != "notifications/message") || !strings.HasPrefix(method, "notifications/") {
+			return fmt.Errorf("unsupported server notification")
+		}
+		for key := range message {
+			if key != "jsonrpc" && key != "method" && key != "params" {
+				return fmt.Errorf("invalid server notification")
+			}
 		}
 		return nil
-	}()
+	})
+	err := decoder.Feed(body)
+	if err == nil {
+		err = decoder.Close()
+	}
+	if errors.Is(err, sse.ErrIncomplete) {
+		return nil, fmt.Errorf("incomplete SSE frame")
+	}
 	if err != nil {
 		return nil, err
+	}
+	if !terminal {
+		return nil, fmt.Errorf("tool SSE stream has no terminal response")
 	}
 	return final, nil
 }

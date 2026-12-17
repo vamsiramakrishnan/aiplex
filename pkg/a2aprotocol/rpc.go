@@ -9,10 +9,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"regexp"
 	"strconv"
 	"time"
 	"unicode/utf8"
+
+	"github.com/vamsiramakrishnan/aiplex/pkg/sse"
 )
 
 const (
@@ -209,9 +212,12 @@ func ValidateTaskStreamContext(ctx context.Context, r io.Reader, opts StreamOpti
 		eventCount int
 		seenID     string
 		terminal   bool
-		pendingRaw []byte
-		normBuf    []byte
 	)
+	// The total byte budget bounds every line and event too.
+	bound := int(min(opts.MaxBytes, int64(math.MaxInt32)))
+	decoder := sse.NewDecoder(sse.Options{MaxLineBytes: bound, MaxEventBytes: bound, Field: checkA2ASSEField}, func(ev sse.Event) error {
+		return validateA2ASSEEvent(ev, wantID, &seenID, &terminal, &eventCount, opts.MaxEvents)
+	})
 
 	for {
 		if nowFn().Sub(start) > opts.MaxDuration {
@@ -241,20 +247,18 @@ func ValidateTaskStreamContext(ctx context.Context, r io.Reader, opts StreamOpti
 				if totalBytes > opts.MaxBytes {
 					return fmt.Errorf("%w: read %d bytes (limit %d)", ErrStreamBytesExceeded, totalBytes, opts.MaxBytes)
 				}
-				pendingRaw = append(pendingRaw, rc.data...)
-			}
-			atEOF := errors.Is(rc.err, io.EOF)
-			var err error
-			pendingRaw, normBuf, err = drainSSEFrames(pendingRaw, normBuf, atEOF, wantID, &seenID, &terminal, &eventCount, opts.MaxEvents)
-			if err != nil {
-				return err
+				if err := decoder.Feed(rc.data); err != nil {
+					return err
+				}
 			}
 			if rc.err != nil {
-				if !atEOF {
+				if !errors.Is(rc.err, io.EOF) {
 					return rc.err
 				}
-				if len(pendingRaw) > 0 || len(bytes.Trim(normBuf, "\n")) > 0 {
+				if err := decoder.Close(); errors.Is(err, sse.ErrIncomplete) {
 					return fmt.Errorf("%w: incomplete SSE frame", ErrStreamInvalid)
+				} else if err != nil {
+					return err
 				}
 				if eventCount == 0 || !terminal {
 					return fmt.Errorf("%w: SSE stream ended without a terminal event", ErrStreamInvalid)
@@ -308,98 +312,51 @@ func startSSEChunkReader(ctx context.Context, r io.Reader, maxBytes int64) <-cha
 	return chunks
 }
 
-func drainSSEFrames(pendingRaw, normBuf []byte, atEOF bool, wantID string, seenID *string, terminal *bool, eventCount *int, maxEvents int) ([]byte, []byte, error) {
-	if len(pendingRaw) > 0 {
-		splitAt := len(pendingRaw)
-		if !atEOF && pendingRaw[splitAt-1] == '\r' {
-			splitAt--
+// checkA2ASSEField refuses fields an A2A stream does not use.
+func checkA2ASSEField(name, value []byte) error {
+	switch string(name) {
+	case "data", "event":
+	case "id":
+		if bytes.IndexByte(value, 0) >= 0 {
+			return fmt.Errorf("%w: invalid SSE id field", ErrStreamInvalid)
 		}
-		if splitAt > 0 {
-			normalized := bytes.ReplaceAll(pendingRaw[:splitAt], []byte("\r\n"), []byte("\n"))
-			normBuf = append(normBuf, normalized...)
-			if splitAt < len(pendingRaw) {
-				pendingRaw = append([]byte(nil), pendingRaw[splitAt:]...)
-			} else {
-				pendingRaw = nil
-			}
+	case "retry":
+		if bytes.IndexByte(value, 0) >= 0 {
+			return fmt.Errorf("%w: invalid SSE retry field", ErrStreamInvalid)
 		}
+	default:
+		return fmt.Errorf("%w: unsupported SSE field %q", ErrStreamInvalid, string(name))
 	}
-
-	for {
-		idx := bytes.Index(normBuf, []byte("\n\n"))
-		if idx < 0 {
-			break
-		}
-		frame := normBuf[:idx]
-		normBuf = normBuf[idx+2:]
-		if len(frame) == 0 {
-			continue
-		}
-		hasData, err := validateA2ASSEFrame(frame, wantID, seenID, terminal, eventCount, maxEvents)
-		if err != nil {
-			return pendingRaw, normBuf, err
-		}
-		_ = hasData
-	}
-	return pendingRaw, normBuf, nil
+	return nil
 }
 
-func validateA2ASSEFrame(frame []byte, wantID string, seenID *string, terminal *bool, eventCount *int, maxEvents int) (bool, error) {
-	var data []byte
-	event := ""
-	for _, line := range bytes.Split(frame, []byte("\n")) {
-		if len(line) == 0 || line[0] == ':' {
-			continue
-		}
-		key, value, hasColon := bytes.Cut(line, []byte(":"))
-		if !hasColon {
-			value = nil
-		}
-		value = bytes.TrimPrefix(value, []byte(" "))
-		switch string(key) {
-		case "data":
-			if len(data) > 0 {
-				data = append(data, '\n')
-			}
-			data = append(data, value...)
-		case "event":
-			event = string(value)
-		case "id":
-			if bytes.ContainsAny(value, "\x00\r\n") {
-				return false, fmt.Errorf("%w: invalid SSE id field", ErrStreamInvalid)
-			}
-		case "retry":
-			if bytes.ContainsAny(value, "\x00\r\n") {
-				return false, fmt.Errorf("%w: invalid SSE retry field", ErrStreamInvalid)
-			}
-		default:
-			return false, fmt.Errorf("%w: unsupported SSE field %q", ErrStreamInvalid, string(key))
-		}
-	}
-	if len(data) == 0 {
-		return false, nil
+// validateA2ASSEEvent checks one dispatched event. An event with empty data
+// is not counted.
+func validateA2ASSEEvent(ev sse.Event, wantID string, seenID *string, terminal *bool, eventCount *int, maxEvents int) error {
+	if len(ev.Data) == 0 {
+		return nil
 	}
 	*eventCount++
 	if *eventCount > maxEvents {
-		return false, fmt.Errorf("%w: received %d events (limit %d)", ErrStreamEventsExceeded, *eventCount, maxEvents)
+		return fmt.Errorf("%w: received %d events (limit %d)", ErrStreamEventsExceeded, *eventCount, maxEvents)
 	}
 	if *terminal {
-		return false, fmt.Errorf("%w: event received after terminal response", ErrStreamInvalid)
+		return fmt.Errorf("%w: event received after terminal response", ErrStreamInvalid)
 	}
-	if event != "" && event != "message" {
-		return false, fmt.Errorf("%w: unsupported SSE event type %q", ErrStreamInvalid, event)
+	if ev.Type != "" && ev.Type != "message" {
+		return fmt.Errorf("%w: unsupported SSE event type %q", ErrStreamInvalid, ev.Type)
 	}
-	isTerminal, err := validateA2ASSEEvent(data, wantID, seenID)
+	isTerminal, err := validateA2ASSEData(ev.Data, wantID, seenID)
 	if err != nil {
-		return false, err
+		return err
 	}
 	if isTerminal {
 		*terminal = true
 	}
-	return true, nil
+	return nil
 }
 
-func validateA2ASSEEvent(data []byte, wantID string, seenID *string) (bool, error) {
+func validateA2ASSEData(data []byte, wantID string, seenID *string) (bool, error) {
 	if err := validateStrictJSON(data); err != nil {
 		return false, fmt.Errorf("%w: invalid JSON payload: %v", ErrStreamInvalid, err)
 	}

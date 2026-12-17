@@ -78,3 +78,27 @@ func TestBeforeDispatchGrantFailureCannotClaimOrReachProvider(t *testing.T) {
 		t.Fatal("revoked grant crossed dispatch boundary", calls, lease.claims, lease.aborts)
 	}
 }
+
+// The stream is validated with the same line endings a client uses: a lone CR
+// ends a line, so a data line cannot hide behind a comment or an id field.
+func TestStreamTerminalUsesClientLineEndings(t *testing.T) {
+	id := []byte("1")
+	response := `{"jsonrpc":"2.0","id":1,"result":{}}`
+	if got, err := streamTerminal([]byte("data: "+response+"\r\r"), id); err != nil || string(got) != response {
+		t.Fatalf("CR-framed stream: %q %v", got, err)
+	}
+	hidden := `{"jsonrpc":"2.0","method":"sampling/createMessage"}`
+	for _, body := range []string{
+		": c\rdata: " + hidden + "\n\ndata: " + response + "\n\n",
+		"id: 1\rdata: " + hidden + "\n\ndata: " + response + "\n\n",
+	} {
+		if _, err := streamTerminal([]byte(body), id); err == nil {
+			t.Fatalf("data after a lone CR was not validated: %q", body)
+		}
+	}
+	for _, body := range []string{"data: " + response + "\n", "data: " + response + "\n\n: tail\n", "bogus: 1\ndata: " + response + "\n\n"} {
+		if _, err := streamTerminal([]byte(body), id); err == nil {
+			t.Fatalf("accepted %q", body)
+		}
+	}
+}

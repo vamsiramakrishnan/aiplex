@@ -2,7 +2,6 @@ package identityplex
 
 import (
 	"bytes"
-	"container/list"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -23,6 +22,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/hashicorp/golang-lru/v2/simplelru"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/endpointpolicy"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
@@ -459,8 +460,9 @@ type PendingStateStore struct {
 	ttl        time.Duration
 	maxEntries int
 	clock      func() time.Time
-	order      *list.List
-	entries    map[string]*list.Element
+	// entries holds states in the order they were stored (lookups use Peek);
+	// beyond maxEntries, expired states go first, then the oldest.
+	entries *simplelru.LRU[string, OAuthPendingState]
 }
 
 // NewPendingStateStore creates a bounded pending-state store. When ttl <= 0 it
@@ -479,21 +481,32 @@ func NewPendingStateStore(ttl time.Duration, maxEntries int, clock func() time.T
 		ttl:        ttl,
 		maxEntries: maxEntries,
 		clock:      clock,
-		order:      list.New(),
-		entries:    make(map[string]*list.Element),
 	}
 }
 
 func (s *PendingStateStore) purgeExpiredLocked(now time.Time) {
-	for el := s.order.Front(); el != nil; {
-		next := el.Next()
-		st := el.Value.(OAuthPendingState)
-		if !now.Before(st.ExpiresAt) {
-			s.order.Remove(el)
-			delete(s.entries, st.State)
+	for _, state := range s.entries.Keys() {
+		if st, ok := s.entries.Peek(state); ok && !now.Before(st.ExpiresAt) {
+			s.entries.Remove(state)
 		}
-		el = next
 	}
+}
+
+// initLocked builds the store's map on first use, so a zero-value store
+// works too.
+func (s *PendingStateStore) initLocked() bool {
+	if s.entries != nil {
+		return true
+	}
+	if s.maxEntries <= 0 {
+		s.maxEntries = MaxPendingStates
+	}
+	entries, err := simplelru.NewLRU[string, OAuthPendingState](s.maxEntries, nil)
+	if err != nil {
+		return false
+	}
+	s.entries = entries
+	return true
 }
 
 // Put stores a pending state entry, evicting expired entries first and oldest
@@ -511,28 +524,14 @@ func (s *PendingStateStore) Put(st OAuthPendingState) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.order == nil {
-		s.order = list.New()
-	}
-	if s.entries == nil {
-		s.entries = make(map[string]*list.Element)
+	if !s.initLocked() {
+		return fmt.Errorf("OAuth pending state store unavailable")
 	}
 	s.purgeExpiredLocked(now)
-	if existing, ok := s.entries[st.State]; ok {
-		s.order.Remove(existing)
-		delete(s.entries, st.State)
-	}
-	for len(s.entries) >= s.maxEntries {
-		oldest := s.order.Front()
-		if oldest == nil {
-			break
-		}
-		oldSt := oldest.Value.(OAuthPendingState)
-		s.order.Remove(oldest)
-		delete(s.entries, oldSt.State)
-	}
-	el := s.order.PushBack(st)
-	s.entries[st.State] = el
+	// Remove first so a re-stored state moves to the newest position; Add
+	// then evicts the oldest state if the store is still full.
+	s.entries.Remove(st.State)
+	s.entries.Add(st.State, st)
 	return nil
 }
 
@@ -545,14 +544,15 @@ func (s *PendingStateStore) Consume(state, tenantID, principalID, profileID stri
 	now := s.clock().UTC()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	el, ok := s.entries[state]
+	if s.entries == nil {
+		return OAuthPendingState{}, ErrInvalidOAuthState
+	}
+	st, ok := s.entries.Peek(state)
 	if !ok {
 		return OAuthPendingState{}, ErrInvalidOAuthState
 	}
-	st := el.Value.(OAuthPendingState)
 	if !now.Before(st.ExpiresAt) {
-		s.order.Remove(el)
-		delete(s.entries, state)
+		s.entries.Remove(state)
 		return OAuthPendingState{}, ErrInvalidOAuthState
 	}
 	if subtle.ConstantTimeCompare([]byte(st.State), []byte(state)) != 1 ||
@@ -561,8 +561,7 @@ func (s *PendingStateStore) Consume(state, tenantID, principalID, profileID stri
 		st.ProfileID != profileID {
 		return OAuthPendingState{}, ErrInvalidOAuthState
 	}
-	s.order.Remove(el)
-	delete(s.entries, state)
+	s.entries.Remove(state)
 	return st, nil
 }
 
@@ -570,7 +569,10 @@ func (s *PendingStateStore) Consume(state, tenantID, principalID, profileID stri
 func (s *PendingStateStore) Len() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return len(s.entries)
+	if s.entries == nil {
+		return 0
+	}
+	return s.entries.Len()
 }
 
 func (s *PendingStateStore) consumeUnbound(state string) (OAuthPendingState, error) {
@@ -580,21 +582,21 @@ func (s *PendingStateStore) consumeUnbound(state string) (OAuthPendingState, err
 	now := s.clock().UTC()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	el, ok := s.entries[state]
+	if s.entries == nil {
+		return OAuthPendingState{}, ErrInvalidOAuthState
+	}
+	st, ok := s.entries.Peek(state)
 	if !ok {
 		return OAuthPendingState{}, ErrInvalidOAuthState
 	}
-	st := el.Value.(OAuthPendingState)
 	if !now.Before(st.ExpiresAt) {
-		s.order.Remove(el)
-		delete(s.entries, state)
+		s.entries.Remove(state)
 		return OAuthPendingState{}, ErrInvalidOAuthState
 	}
 	if subtle.ConstantTimeCompare([]byte(st.State), []byte(state)) != 1 {
 		return OAuthPendingState{}, ErrInvalidOAuthState
 	}
-	s.order.Remove(el)
-	delete(s.entries, state)
+	s.entries.Remove(state)
 	return st, nil
 }
 

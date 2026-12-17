@@ -894,5 +894,6 @@ answer that is finally delivered, with that answer's header or none.
   `javascript:`/`vbscript:`/userinfo), A2A `AgentCard` parsing caps at `256 KiB` / `64`
   skills, A2A JSON-RPC requests cap at `8 MiB` / JSON depth `64`, A2A task ownership caps
   at `16384` records (`24h` default TTL), and `tasks/sendSubscribe` SSE streams cap at
-  `8 MiB`, `4096` events, and `5m`. All MCP/A2A/bridged-routing tests ran against hermetic
+  `8 MiB`, `4096` events, and `5m` (parsed with the shared WHATWG decoder in `pkg/sse`,
+  so a lone CR ends a line as it does for clients). All MCP/A2A/bridged-routing tests ran against hermetic
   mocks in CI; live third-party MCP/A2A servers and vendor endpoints were not executed.

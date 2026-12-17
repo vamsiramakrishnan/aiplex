@@ -6,7 +6,6 @@ package alerts
 
 import (
 	"bytes"
-	"container/list"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -26,6 +25,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/hashicorp/golang-lru/v2/simplelru"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/endpointpolicy"
 )
@@ -616,11 +617,6 @@ type dedupKey struct {
 	toolName     string
 }
 
-type dedupEntry struct {
-	key       dedupKey
-	expiresAt time.Time
-}
-
 // DeduplicatingSink wraps an EventSink and suppresses duplicate
 // (TenantID, Type, BudgetID, ResourceKind, ResourceID[, tool_name]) events
 // within window, using a bounded cache of at most MaxDedupeKeys (4096) keys.
@@ -630,9 +626,10 @@ type DeduplicatingSink struct {
 	maxEntries int
 	clock      func() time.Time
 
-	mu      sync.Mutex
-	order   *list.List
-	entries map[dedupKey]*list.Element
+	mu sync.Mutex
+	// keys maps each accepted key to the end of its window. Lookups use Peek,
+	// so the order stays the order of acceptance and the oldest is evicted.
+	keys *simplelru.LRU[dedupKey, time.Time]
 }
 
 // NewDeduplicatingSink creates a thread-safe deduplicating EventSink wrapping next.
@@ -649,8 +646,6 @@ func NewDeduplicatingSink(next EventSink, window time.Duration, clock ...func() 
 		window:     window,
 		maxEntries: MaxDedupeKeys,
 		clock:      clk,
-		order:      list.New(),
-		entries:    make(map[dedupKey]*list.Element),
 	}
 }
 
@@ -662,14 +657,10 @@ func (s *DeduplicatingSink) now() time.Time {
 }
 
 func (s *DeduplicatingSink) purgeExpiredLocked(now time.Time) {
-	for el := s.order.Front(); el != nil; {
-		next := el.Next()
-		entry := el.Value.(*dedupEntry)
-		if !now.Before(entry.expiresAt) {
-			s.order.Remove(el)
-			delete(s.entries, entry.key)
+	for _, key := range s.keys.Keys() {
+		if expiresAt, ok := s.keys.Peek(key); ok && !now.Before(expiresAt) {
+			s.keys.Remove(key)
 		}
-		el = next
 	}
 }
 
@@ -710,40 +701,27 @@ func (s *DeduplicatingSink) Enqueue(ev Event) bool {
 	if s.maxEntries <= 0 {
 		s.maxEntries = MaxDedupeKeys
 	}
-	if s.order == nil {
-		s.order = list.New()
-	}
-	if s.entries == nil {
-		s.entries = make(map[dedupKey]*list.Element)
-	}
-	if el, ok := s.entries[k]; ok {
-		entry := el.Value.(*dedupEntry)
-		if now.Before(entry.expiresAt) {
+	if s.keys == nil {
+		keys, err := simplelru.NewLRU[dedupKey, time.Time](s.maxEntries, nil)
+		if err != nil {
 			return false
 		}
-		s.order.Remove(el)
-		delete(s.entries, k)
+		s.keys = keys
+	}
+	if expiresAt, ok := s.keys.Peek(k); ok {
+		if now.Before(expiresAt) {
+			return false
+		}
+		s.keys.Remove(k)
 	}
 	if !s.next.Enqueue(ev) {
 		return false
 	}
-	if len(s.entries) >= s.maxEntries {
+	if s.keys.Len() >= s.maxEntries {
 		s.purgeExpiredLocked(now)
-		for len(s.entries) >= s.maxEntries {
-			oldest := s.order.Front()
-			if oldest == nil {
-				break
-			}
-			oldEntry := oldest.Value.(*dedupEntry)
-			s.order.Remove(oldest)
-			delete(s.entries, oldEntry.key)
-		}
 	}
-	el := s.order.PushBack(&dedupEntry{
-		key:       k,
-		expiresAt: now.Add(s.window),
-	})
-	s.entries[k] = el
+	// Add evicts the oldest accepted key when the cache is still full.
+	s.keys.Add(k, now.Add(s.window))
 	return true
 }
 
@@ -754,7 +732,10 @@ func (s *DeduplicatingSink) Len() int {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return len(s.entries)
+	if s.keys == nil {
+		return 0
+	}
+	return s.keys.Len()
 }
 
 const maxAlertCachedClients = 256

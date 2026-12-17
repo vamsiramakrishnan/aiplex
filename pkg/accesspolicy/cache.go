@@ -4,32 +4,25 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"sync"
+
+	lru "github.com/hashicorp/golang-lru/v2"
 )
 
 const compileCacheCapacity = 256
 
-var defaultCompileCache = newCompileCache(compileCacheCapacity)
+// defaultCompileCache holds compiled policies by content digest. Only
+// successful compilations are kept; the least recently used is evicted.
+var defaultCompileCache = mustCompileCache(compileCacheCapacity)
 
-type compileCache struct {
-	mu      sync.Mutex
-	cap     int
-	entries map[string]*CompiledPolicy
-	order   []string
+func mustCompileCache(capacity int) *lru.Cache[string, *CompiledPolicy] {
+	c, err := lru.New[string, *CompiledPolicy](capacity)
+	if err != nil {
+		panic(err) // capacity is a positive constant
+	}
+	return c
 }
 
-func newCompileCache(capacity int) *compileCache {
-	if capacity <= 0 {
-		capacity = compileCacheCapacity
-	}
-	return &compileCache{
-		cap:     capacity,
-		entries: make(map[string]*CompiledPolicy, capacity),
-		order:   make([]string, 0, capacity),
-	}
-}
-
-// CompileCached validates and compiles p, reusing a bounded 256-entry FIFO cache
+// CompileCached validates and compiles p, reusing a bounded 256-entry LRU cache
 // keyed by the SHA-256 digest of p's canonical JSON serialization.
 func CompileCached(p Policy) (*CompiledPolicy, error) {
 	raw, err := json.Marshal(p)
@@ -39,34 +32,16 @@ func CompileCached(p Policy) (*CompiledPolicy, error) {
 	sum := sha256.Sum256(raw)
 	key := hex.EncodeToString(sum[:])
 
-	if cp := defaultCompileCache.get(key); cp != nil {
+	if cp, ok := defaultCompileCache.Get(key); ok {
 		return cp, nil
 	}
 	cp, err := CompilePolicy(p)
 	if err != nil {
 		return nil, err
 	}
-	defaultCompileCache.put(key, cp)
+	// A concurrent compile of the same policy may have stored first; keep it.
+	if prior, ok, _ := defaultCompileCache.PeekOrAdd(key, cp); ok {
+		return prior, nil
+	}
 	return cp, nil
-}
-
-func (c *compileCache) get(key string) *CompiledPolicy {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.entries[key]
-}
-
-func (c *compileCache) put(key string, cp *CompiledPolicy) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if _, exists := c.entries[key]; exists {
-		return
-	}
-	for len(c.order) >= c.cap {
-		oldest := c.order[0]
-		c.order = c.order[1:]
-		delete(c.entries, oldest)
-	}
-	c.entries[key] = cp
-	c.order = append(c.order, key)
 }

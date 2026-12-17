@@ -17,6 +17,7 @@ import (
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
+	"github.com/vamsiramakrishnan/aiplex/pkg/retry"
 	"github.com/vamsiramakrishnan/aiplex/pkg/sharing"
 	"github.com/vamsiramakrishnan/aiplex/pkg/skillsplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/toolexec"
@@ -752,11 +753,7 @@ func writeMCPQuotaError(w http.ResponseWriter, id json.RawMessage, err error, at
 			data["elevation_id"] = elevID
 		}
 		if failure.RetryAfter > 0 {
-			seconds := int64(failure.RetryAfter.Seconds())
-			if failure.RetryAfter%1_000_000_000 != 0 {
-				seconds++
-			}
-			w.Header().Set("Retry-After", strconv.FormatInt(seconds, 10))
+			w.Header().Set("Retry-After", retry.FormatRetryAfter(failure.RetryAfter))
 		}
 		switch failure.Status {
 		case http.StatusTooManyRequests:

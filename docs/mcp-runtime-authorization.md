@@ -121,6 +121,10 @@ end with exactly the matching terminal JSON-RPC response. Native bytes are
 buffered and released after terminal accounting acknowledgement. A truncated
 stream, unmatched response, server-initiated RPC, session header or missing final
 response retains unknown exposure. There is no automatic GET reconnect or replay.
+The stream is parsed with the shared WHATWG decoder (`pkg/sse`), so it is
+validated with the line endings a client uses: a lone CR ends a line, and a data
+line cannot hide after a comment or an `id` field on the same CR-separated line.
+Fields other than `data`, `event`, `id` and `retry` are refused.
 
 Both profiles target operator-declared servers that support independent calls;
 they do not perform legacy protocol initialization or negotiate stateful sessions.
