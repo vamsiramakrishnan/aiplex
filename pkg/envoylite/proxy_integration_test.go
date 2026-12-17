@@ -180,8 +180,16 @@ func TestEnvoyProxyIntegration(t *testing.T) {
 		before := observed.snapshot()
 		code, _ := do(t, http.MethodPost, modelPath, `{"prompt":"unauthorized"}`, "Bearer rejected-fixture")
 		after := observed.snapshot()
-		if code != http.StatusForbidden || len(after.backendBodies) != len(before.backendBodies) || len(after.headerSamples) != len(before.headerSamples) {
+		if code != http.StatusForbidden || len(after.backendBodies) != len(before.backendBodies) || len(after.inspectedRequests) != len(before.inspectedRequests) {
 			t.Fatal("identity-denied request reached the processor or provider")
+		}
+		// Since Envoy 1.37 the ext_authz local reply also passes through
+		// ext_proc's response phase. The processor may see that reply's
+		// status, but never the denied request's headers or body.
+		for _, headers := range after.headerSamples[len(before.headerSamples):] {
+			if _, isRequest := headers[":method"]; isRequest || headers[":status"] != "403" {
+				t.Fatalf("identity-denied request headers reached the processor: %v", headers)
+			}
 		}
 	})
 

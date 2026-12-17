@@ -588,16 +588,20 @@ func writeExtAuthzFilter(b *strings.Builder, req Request) {
 	if req.AuthzMode == "aiplex-authz" {
 		b.WriteString("                      with_request_body:\n                        max_request_bytes: 65536\n                        allow_partial_message: false\n                        pack_as_bytes: true\n")
 	}
-	b.WriteString("                      http_service:\n                        server_uri:\n")
-	_, _ = fmt.Fprintf(b, "                          uri: %q\n                          cluster: aiplex_authz\n                          timeout: 2s\n", req.AuthzUpstream)
-	_, _ = fmt.Fprintf(b, "                        path_prefix: %q\n", pathPrefix)
-	b.WriteString("                        authorization_request:\n                          allowed_headers:\n                            patterns:\n                              - exact: authorization\n                              - exact: x-goog-iap-jwt-assertion\n                              - exact: traceparent\n                              - exact: x-request-id\n                              - exact: content-type\n")
+	// ExtAuthz.allowed_headers replaces the deprecated
+	// http_service.authorization_request.allowed_headers with the same HTTP
+	// semantics (Host, Method, Path, Content-Length and Authorization are
+	// always added for an HTTP authorization server).
+	b.WriteString("                      allowed_headers:\n                        patterns:\n                          - exact: authorization\n                          - exact: x-goog-iap-jwt-assertion\n                          - exact: traceparent\n                          - exact: x-request-id\n                          - exact: content-type\n")
 	if req.AuthzMode == "aiplex-api" {
 		// Native SDKs carry the AIPlex caller token in their own key
 		// header. The API applies the same path-bound normalization and
 		// ambiguity checks to the original authorization-request suffix.
-		b.WriteString("                              - exact: x-api-key\n                              - exact: x-goog-api-key\n                              - exact: api-key\n                              - exact: anthropic-version\n")
+		b.WriteString("                          - exact: x-api-key\n                          - exact: x-goog-api-key\n                          - exact: api-key\n                          - exact: anthropic-version\n")
 	}
+	b.WriteString("                      http_service:\n                        server_uri:\n")
+	_, _ = fmt.Fprintf(b, "                          uri: %q\n                          cluster: aiplex_authz\n                          timeout: 2s\n", req.AuthzUpstream)
+	_, _ = fmt.Fprintf(b, "                        path_prefix: %q\n", pathPrefix)
 	b.WriteString("                        authorization_response:\n                          allowed_upstream_headers:\n                            patterns:\n                              - exact: x-jwt-sub\n                              - exact: x-aiplex-caller-kind\n                              - exact: x-aiplex-tenant\n")
 }
 
