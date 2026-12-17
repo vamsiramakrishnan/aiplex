@@ -28,6 +28,7 @@ import (
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/health"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/grpc/keepalive"
 )
 
 var (
@@ -46,8 +47,82 @@ type daemonConfig struct {
 	StaticBearerEnv string
 	LogLevel        string
 	Bridge          extproc.Config
+	Transport       transportConfig
 
 	staticBearerToken string
+}
+
+// transportConfig holds the gRPC server settings that decide how the bridge
+// behaves behind a fleet of Envoy proxies. Envoy keeps long-lived HTTP/2
+// connections to an ext_proc cluster, so without a connection age new replicas
+// receive no streams after a scale-out, and without a permissive keepalive
+// enforcement policy Envoy's connection keepalive pings are answered with
+// GOAWAY (too_many_pings), dropping every stream on that connection.
+type transportConfig struct {
+	// MaxConcurrentStreams caps streams per HTTP/2 connection. 0 keeps the
+	// gRPC default (unbounded).
+	MaxConcurrentStreams int
+	// KeepaliveTime is how often the server pings an idle connection;
+	// KeepaliveTimeout is how long it waits for the ack before closing it.
+	KeepaliveTime    time.Duration
+	KeepaliveTimeout time.Duration
+	// KeepaliveMinTime is the shortest client ping interval the server
+	// tolerates. It must not exceed Envoy's connection_keepalive interval.
+	KeepaliveMinTime time.Duration
+	// MaxConnectionAge sends GOAWAY to a connection after this age so Envoy
+	// rebalances across replicas; MaxConnectionAgeGrace then lets in-flight
+	// streams (long model responses) finish. 0 disables either.
+	MaxConnectionAge      time.Duration
+	MaxConnectionAgeGrace time.Duration
+}
+
+func defaultTransportConfig() transportConfig {
+	return transportConfig{
+		KeepaliveTime:    30 * time.Second,
+		KeepaliveTimeout: 10 * time.Second,
+		KeepaliveMinTime: 10 * time.Second,
+	}
+}
+
+func (t transportConfig) validate() error {
+	if t.MaxConcurrentStreams < 0 {
+		return fmt.Errorf("max-concurrent-streams must not be negative")
+	}
+	for name, d := range map[string]time.Duration{
+		"keepalive-time":           t.KeepaliveTime,
+		"keepalive-timeout":        t.KeepaliveTimeout,
+		"keepalive-min-time":       t.KeepaliveMinTime,
+		"max-connection-age":       t.MaxConnectionAge,
+		"max-connection-age-grace": t.MaxConnectionAgeGrace,
+	} {
+		if d < 0 {
+			return fmt.Errorf("%s must not be negative", name)
+		}
+	}
+	if t.MaxConnectionAgeGrace > 0 && t.MaxConnectionAge == 0 {
+		return fmt.Errorf("max-connection-age-grace requires max-connection-age")
+	}
+	return nil
+}
+
+func (t transportConfig) serverOptions() []grpc.ServerOption {
+	params := keepalive.ServerParameters{
+		Time:                  t.KeepaliveTime,
+		Timeout:               t.KeepaliveTimeout,
+		MaxConnectionAge:      t.MaxConnectionAge,
+		MaxConnectionAgeGrace: t.MaxConnectionAgeGrace,
+	}
+	opts := []grpc.ServerOption{
+		grpc.KeepaliveParams(params),
+		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{
+			MinTime:             t.KeepaliveMinTime,
+			PermitWithoutStream: true,
+		}),
+	}
+	if t.MaxConcurrentStreams > 0 {
+		opts = append(opts, grpc.MaxConcurrentStreams(uint32(t.MaxConcurrentStreams)))
+	}
+	return opts
 }
 
 type runningEndpoints struct {
@@ -104,6 +179,7 @@ func defaultDaemonConfig() daemonConfig {
 		HealthAddr: ":9444",
 		LogLevel:   "info",
 		Bridge:     extproc.DefaultConfig(),
+		Transport:  defaultTransportConfig(),
 	}
 }
 
@@ -165,6 +241,20 @@ func applyEnvTypedDefaults(cfg *daemonConfig, lookupEnv func(string) (string, bo
 	if err := applyEnvDuration("AIPLEX_EGRESS_SETTLE_TIMEOUT", lookupEnv, &cfg.Bridge.SettleTimeout); err != nil {
 		return err
 	}
+	if err := applyEnvInt("AIPLEX_EGRESS_MAX_CONCURRENT_STREAMS", lookupEnv, &cfg.Transport.MaxConcurrentStreams); err != nil {
+		return err
+	}
+	for key, dst := range map[string]*time.Duration{
+		"AIPLEX_EGRESS_KEEPALIVE_TIME":           &cfg.Transport.KeepaliveTime,
+		"AIPLEX_EGRESS_KEEPALIVE_TIMEOUT":        &cfg.Transport.KeepaliveTimeout,
+		"AIPLEX_EGRESS_KEEPALIVE_MIN_TIME":       &cfg.Transport.KeepaliveMinTime,
+		"AIPLEX_EGRESS_MAX_CONNECTION_AGE":       &cfg.Transport.MaxConnectionAge,
+		"AIPLEX_EGRESS_MAX_CONNECTION_AGE_GRACE": &cfg.Transport.MaxConnectionAgeGrace,
+	} {
+		if err := applyEnvDuration(key, lookupEnv, dst); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -205,6 +295,12 @@ func parseFlags(cfg *daemonConfig, args []string, lookupEnv func(string) (string
 	fs.StringVar(&cfg.TLSKeyFile, "tls-key", cfg.TLSKeyFile, "optional TLS private key PEM path")
 	fs.StringVar(&cfg.StaticBearerEnv, "static-bearer-env", cfg.StaticBearerEnv, "environment variable name containing a static workload bearer token")
 	fs.StringVar(&cfg.LogLevel, "log-level", cfg.LogLevel, "log level (debug, info, warn, error)")
+	fs.IntVar(&cfg.Transport.MaxConcurrentStreams, "max-concurrent-streams", cfg.Transport.MaxConcurrentStreams, "max ext_proc streams per HTTP/2 connection (0: gRPC default)")
+	fs.DurationVar(&cfg.Transport.KeepaliveTime, "keepalive-time", cfg.Transport.KeepaliveTime, "server ping interval on idle connections")
+	fs.DurationVar(&cfg.Transport.KeepaliveTimeout, "keepalive-timeout", cfg.Transport.KeepaliveTimeout, "wait for a ping ack before closing the connection")
+	fs.DurationVar(&cfg.Transport.KeepaliveMinTime, "keepalive-min-time", cfg.Transport.KeepaliveMinTime, "shortest client ping interval tolerated (keep at or below Envoy's connection_keepalive interval)")
+	fs.DurationVar(&cfg.Transport.MaxConnectionAge, "max-connection-age", cfg.Transport.MaxConnectionAge, "send GOAWAY after this connection age so Envoy rebalances (0: never)")
+	fs.DurationVar(&cfg.Transport.MaxConnectionAgeGrace, "max-connection-age-grace", cfg.Transport.MaxConnectionAgeGrace, "time in-flight streams may continue after GOAWAY (0: unbounded)")
 
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -237,6 +333,9 @@ func finalizeDaemonConfig(cfg *daemonConfig, lookupEnv func(string) (string, boo
 	}
 	if (cfg.TLSCertFile == "") != (cfg.TLSKeyFile == "") {
 		return fmt.Errorf("tls-cert and tls-key must both be specified together")
+	}
+	if err := cfg.Transport.validate(); err != nil {
+		return err
 	}
 	if cfg.StaticBearerEnv != "" {
 		if !envVarNameRe.MatchString(cfg.StaticBearerEnv) {
@@ -351,7 +450,7 @@ func buildGRPCOptions(cfg daemonConfig) ([]grpc.ServerOption, error) {
 	if maxRecv <= 0 {
 		maxRecv = egresscallout.MaxBodyBytes + (256 << 10)
 	}
-	opts := []grpc.ServerOption{grpc.MaxRecvMsgSize(maxRecv)}
+	opts := append([]grpc.ServerOption{grpc.MaxRecvMsgSize(maxRecv)}, cfg.Transport.serverOptions()...)
 	if cfg.TLSCertFile != "" {
 		cert, err := tls.LoadX509KeyPair(cfg.TLSCertFile, cfg.TLSKeyFile)
 		if err != nil {
