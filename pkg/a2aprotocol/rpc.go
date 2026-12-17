@@ -357,71 +357,90 @@ func validateA2ASSEEvent(ev sse.Event, wantID string, seenID *string, terminal *
 }
 
 func validateA2ASSEData(data []byte, wantID string, seenID *string) (bool, error) {
-	if err := validateStrictJSON(data); err != nil {
-		return false, fmt.Errorf("%w: invalid JSON payload: %v", ErrStreamInvalid, err)
-	}
-	var msg map[string]json.RawMessage
-	if err := json.Unmarshal(data, &msg); err != nil {
-		return false, fmt.Errorf("%w: invalid JSON object", ErrStreamInvalid)
-	}
-	for k := range msg {
-		switch k {
-		case "jsonrpc", "id", "result", "error":
-		default:
-			return false, fmt.Errorf("%w: unexpected JSON-RPC response member %q", ErrStreamInvalid, k)
-		}
-	}
-	rawVer, ok := msg["jsonrpc"]
-	if !ok {
-		return false, fmt.Errorf("%w: missing jsonrpc field", ErrStreamInvalid)
-	}
-	var ver string
-	if json.Unmarshal(rawVer, &ver) != nil || ver != "2.0" {
-		return false, fmt.Errorf("%w: jsonrpc must be \"2.0\"", ErrStreamInvalid)
-	}
-	rawID, ok := msg["id"]
-	if !ok {
-		return false, fmt.Errorf("%w: missing JSON-RPC id", ErrStreamInvalid)
-	}
-	gotID, err := rpcID(rawID)
+	msg, err := validateA2ASSEEnvelope(data, wantID, seenID)
 	if err != nil {
-		return false, fmt.Errorf("%w: %v", ErrStreamInvalid, err)
+		return false, err
 	}
-	if wantID != "" && gotID != wantID {
-		return false, fmt.Errorf("%w: response id mismatch", ErrStreamInvalid)
-	}
-	if *seenID != "" && gotID != *seenID {
-		return false, fmt.Errorf("%w: inconsistent response id within stream", ErrStreamInvalid)
-	}
-	*seenID = gotID
-
 	rawResult, hasResult := msg["result"]
 	rawError, hasError := msg["error"]
 	if hasResult == hasError {
 		return false, fmt.Errorf("%w: response must contain exactly one of result or error", ErrStreamInvalid)
 	}
 	if hasError {
-		trimmedErr := bytes.TrimSpace(rawError)
-		if len(trimmedErr) == 0 || trimmedErr[0] != '{' {
-			return false, fmt.Errorf("%w: JSON-RPC error must be an object", ErrStreamInvalid)
-		}
-		var errObj map[string]json.RawMessage
-		if json.Unmarshal(trimmedErr, &errObj) != nil {
-			return false, fmt.Errorf("%w: invalid JSON-RPC error", ErrStreamInvalid)
-		}
-		rawCode, hasCode := errObj["code"]
-		rawMsg, hasMsg := errObj["message"]
-		if !hasCode || !hasMsg {
-			return false, fmt.Errorf("%w: JSON-RPC error requires code and message", ErrStreamInvalid)
-		}
-		var codeVal int64
-		var msgVal string
-		if json.Unmarshal(rawCode, &codeVal) != nil || json.Unmarshal(rawMsg, &msgVal) != nil {
-			return false, fmt.Errorf("%w: invalid JSON-RPC error code or message", ErrStreamInvalid)
-		}
-		return true, nil
+		return true, validateA2ASSEError(rawError)
 	}
+	return a2aSSEResultIsTerminal(rawResult)
+}
 
+// validateA2ASSEEnvelope checks the JSON-RPC members, version and id of one
+// stream event and records the id the stream is bound to.
+func validateA2ASSEEnvelope(data []byte, wantID string, seenID *string) (map[string]json.RawMessage, error) {
+	if err := validateStrictJSON(data); err != nil {
+		return nil, fmt.Errorf("%w: invalid JSON payload: %v", ErrStreamInvalid, err)
+	}
+	var msg map[string]json.RawMessage
+	if err := json.Unmarshal(data, &msg); err != nil {
+		return nil, fmt.Errorf("%w: invalid JSON object", ErrStreamInvalid)
+	}
+	for k := range msg {
+		switch k {
+		case "jsonrpc", "id", "result", "error":
+		default:
+			return nil, fmt.Errorf("%w: unexpected JSON-RPC response member %q", ErrStreamInvalid, k)
+		}
+	}
+	rawVer, ok := msg["jsonrpc"]
+	if !ok {
+		return nil, fmt.Errorf("%w: missing jsonrpc field", ErrStreamInvalid)
+	}
+	var ver string
+	if json.Unmarshal(rawVer, &ver) != nil || ver != "2.0" {
+		return nil, fmt.Errorf("%w: jsonrpc must be \"2.0\"", ErrStreamInvalid)
+	}
+	rawID, ok := msg["id"]
+	if !ok {
+		return nil, fmt.Errorf("%w: missing JSON-RPC id", ErrStreamInvalid)
+	}
+	gotID, err := rpcID(rawID)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrStreamInvalid, err)
+	}
+	if wantID != "" && gotID != wantID {
+		return nil, fmt.Errorf("%w: response id mismatch", ErrStreamInvalid)
+	}
+	if *seenID != "" && gotID != *seenID {
+		return nil, fmt.Errorf("%w: inconsistent response id within stream", ErrStreamInvalid)
+	}
+	*seenID = gotID
+	return msg, nil
+}
+
+// validateA2ASSEError checks that a JSON-RPC error carries a code and message.
+func validateA2ASSEError(rawError json.RawMessage) error {
+	trimmedErr := bytes.TrimSpace(rawError)
+	if len(trimmedErr) == 0 || trimmedErr[0] != '{' {
+		return fmt.Errorf("%w: JSON-RPC error must be an object", ErrStreamInvalid)
+	}
+	var errObj map[string]json.RawMessage
+	if json.Unmarshal(trimmedErr, &errObj) != nil {
+		return fmt.Errorf("%w: invalid JSON-RPC error", ErrStreamInvalid)
+	}
+	rawCode, hasCode := errObj["code"]
+	rawMsg, hasMsg := errObj["message"]
+	if !hasCode || !hasMsg {
+		return fmt.Errorf("%w: JSON-RPC error requires code and message", ErrStreamInvalid)
+	}
+	var codeVal int64
+	var msgVal string
+	if json.Unmarshal(rawCode, &codeVal) != nil || json.Unmarshal(rawMsg, &msgVal) != nil {
+		return fmt.Errorf("%w: invalid JSON-RPC error code or message", ErrStreamInvalid)
+	}
+	return nil
+}
+
+// a2aSSEResultIsTerminal reports whether a result ends the stream: an explicit
+// final flag wins; without one, a terminal task state ends it.
+func a2aSSEResultIsTerminal(rawResult json.RawMessage) (bool, error) {
 	trimmedResult := bytes.TrimSpace(rawResult)
 	if len(trimmedResult) == 0 || trimmedResult[0] != '{' {
 		return false, fmt.Errorf("%w: result must be a JSON object", ErrStreamInvalid)
@@ -443,26 +462,30 @@ func validateA2ASSEData(data []byte, wantID string, seenID *string) (bool, error
 		}
 	}
 
-	if rawStatus, ok := resMap["status"]; ok {
-		trimmedStatus := bytes.TrimSpace(rawStatus)
-		if len(trimmedStatus) == 0 || trimmedStatus[0] != '{' {
-			return false, fmt.Errorf("%w: result.status must be an object", ErrStreamInvalid)
-		}
-		var statusMap map[string]json.RawMessage
-		if json.Unmarshal(trimmedStatus, &statusMap) != nil {
-			return false, fmt.Errorf("%w: invalid result.status object", ErrStreamInvalid)
-		}
-		if rawState, ok := statusMap["state"]; ok {
-			var state string
-			if json.Unmarshal(rawState, &state) != nil {
-				return false, fmt.Errorf("%w: result.status.state must be a string", ErrStreamInvalid)
-			}
-			if explicitFinal == nil {
-				switch state {
-				case "completed", "failed", "canceled", "rejected":
-					return true, nil
-				}
-			}
+	rawStatus, ok := resMap["status"]
+	if !ok {
+		return false, nil
+	}
+	trimmedStatus := bytes.TrimSpace(rawStatus)
+	if len(trimmedStatus) == 0 || trimmedStatus[0] != '{' {
+		return false, fmt.Errorf("%w: result.status must be an object", ErrStreamInvalid)
+	}
+	var statusMap map[string]json.RawMessage
+	if json.Unmarshal(trimmedStatus, &statusMap) != nil {
+		return false, fmt.Errorf("%w: invalid result.status object", ErrStreamInvalid)
+	}
+	rawState, ok := statusMap["state"]
+	if !ok {
+		return false, nil
+	}
+	var state string
+	if json.Unmarshal(rawState, &state) != nil {
+		return false, fmt.Errorf("%w: result.status.state must be a string", ErrStreamInvalid)
+	}
+	if explicitFinal == nil {
+		switch state {
+		case "completed", "failed", "canceled", "rejected":
+			return true, nil
 		}
 	}
 	return false, nil

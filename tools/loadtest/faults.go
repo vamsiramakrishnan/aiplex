@@ -64,7 +64,7 @@ func (c *client) toxiproxyDo(method, path string, body any) error {
 	if err != nil {
 		return err
 	}
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 	if res.StatusCode >= 300 {
 		b, _ := io.ReadAll(res.Body)
 		return fmt.Errorf("toxiproxy %s %s: %d %s", method, path, res.StatusCode, b)
@@ -102,7 +102,7 @@ func (c *client) call(kind string) outcome {
 	if err != nil {
 		return outcome{kind: kind, err: err, latency: time.Since(start)}
 	}
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 	body, err := io.ReadAll(res.Body)
 	return outcome{kind: kind, status: res.StatusCode, latency: time.Since(start), requestID: res.Header.Get("X-Aiplex-Request-Id"), errorCode: res.Header.Get("X-Aiplex-Error-Code"), body: body, err: err}
 }
@@ -130,7 +130,7 @@ func (c *client) records(requestID string) ([]usageRecord, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 	var page struct {
 		Records []usageRecord `json:"records"`
 	}
@@ -267,8 +267,9 @@ func faults(args []string, out io.Writer) error {
 	}
 	c := &client{api: api.URL, token: api.Token, toxiproxy: strings.TrimRight(*toxiproxy, "/"), proxy: *proxy, http: &http.Client{Timeout: 120 * time.Second}}
 	var failures []string
-	fmt.Fprintln(out, "| Profile | Toxic | Expect | Model statuses | Tool statuses | Model p50 ms | Usage checked | Result |")
-	fmt.Fprintln(out, "| --- | --- | --- | --- | --- | --- | --- | --- |")
+	rw := &reportWriter{w: out}
+	rw.println("| Profile | Toxic | Expect | Model statuses | Tool statuses | Model p50 ms | Usage checked | Result |")
+	rw.println("| --- | --- | --- | --- | --- | --- | --- | --- |")
 	for _, p := range t.Faults.Profiles {
 		problems, row, err := c.profile(p, t.Faults.Requests)
 		if err != nil {
@@ -281,16 +282,16 @@ func faults(args []string, out io.Writer) error {
 				failures = append(failures, p.Name+": "+pr)
 			}
 		}
-		fmt.Fprintf(out, "%s %s |\n", row, result)
+		rw.printf("%s %s |\n", row, result)
 	}
 	if len(failures) > 0 {
-		fmt.Fprintln(out)
+		rw.println()
 		for _, f := range failures {
-			fmt.Fprintln(out, "- FAILED:", f)
+			rw.println("- FAILED:", f)
 		}
-		return fmt.Errorf("%d fault checks failed", len(failures))
+		return errors.Join(fmt.Errorf("%d fault checks failed", len(failures)), rw.err)
 	}
-	return nil
+	return rw.err
 }
 
 func (c *client) profile(p FaultProfile, n int) ([]string, string, error) {

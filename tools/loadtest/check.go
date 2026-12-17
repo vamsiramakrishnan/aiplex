@@ -85,8 +85,9 @@ func check(args []string, out io.Writer) error {
 		return errors.New("no NAME=REPORT arguments")
 	}
 	var failures []string
-	fmt.Fprintln(out, "| Attack | Rate | Requests | Error rate (max) | p50 ms | p99 ms (max) | Status codes |")
-	fmt.Fprintln(out, "| --- | --- | --- | --- | --- | --- | --- |")
+	rw := &reportWriter{w: out}
+	rw.println("| Attack | Rate | Requests | Error rate (max) | p50 ms | p99 ms (max) | Status codes |")
+	rw.println("| --- | --- | --- | --- | --- | --- | --- |")
 	for _, arg := range fs.Args() {
 		name, file, ok := strings.Cut(arg, "=")
 		attack, known := t.Attacks[name]
@@ -107,7 +108,7 @@ func check(args []string, out io.Writer) error {
 			codes = append(codes, fmt.Sprintf("%s: %d", code, n))
 		}
 		sort.Strings(codes)
-		fmt.Fprintf(out, "| %s | %d/s | %d | %.4f (%.4f) | %.1f | %.1f (%.0f) | %s |\n", name, attack.RatePerSecond, r.Requests,
+		rw.printf("| %s | %d/s | %d | %.4f (%.4f) | %.1f | %.1f (%.0f) | %s |\n", name, attack.RatePerSecond, r.Requests,
 			errorRate, attack.MaxErrorRate, ms(r.Latencies.P50), ms(r.Latencies.P99), attack.MaxP99Millis, strings.Join(codes, ", "))
 		switch {
 		case r.Requests == 0:
@@ -120,13 +121,13 @@ func check(args []string, out io.Writer) error {
 		}
 	}
 	if len(failures) > 0 {
-		fmt.Fprintln(out)
+		rw.println()
 		for _, f := range failures {
-			fmt.Fprintln(out, "- FAILED:", f)
+			rw.println("- FAILED:", f)
 		}
-		return errors.New(strings.Join(failures, "; "))
+		return errors.Join(errors.New(strings.Join(failures, "; ")), rw.err)
 	}
-	return nil
+	return rw.err
 }
 
 func firstErrors(errs []string) []string {
@@ -134,4 +135,23 @@ func firstErrors(errs []string) []string {
 		return errs[:3]
 	}
 	return errs
+}
+
+// reportWriter writes a report and keeps the first write error, so a report
+// that could not be written fails the run instead of passing silently.
+type reportWriter struct {
+	w   io.Writer
+	err error
+}
+
+func (r *reportWriter) printf(format string, a ...any) {
+	if r.err == nil {
+		_, r.err = fmt.Fprintf(r.w, format, a...)
+	}
+}
+
+func (r *reportWriter) println(a ...any) {
+	if r.err == nil {
+		_, r.err = fmt.Fprintln(r.w, a...)
+	}
 }
