@@ -57,7 +57,8 @@ func New(socketPath string, pub *ecdsa.PublicKey) (func(context.Context, []byte)
 }
 
 func pin(pub *ecdsa.PublicKey) (ssh.PublicKey, error) {
-	if pub == nil || pub.Curve != elliptic.P256() || pub.X == nil || pub.Y == nil {
+	// Bytes panics on nil coordinates, so they are checked first.
+	if pub == nil || pub.Curve != elliptic.P256() || pub.X == nil || pub.Y == nil { //nolint:staticcheck // SA1019: the deprecated fields are read only to reject nil.
 		return nil, errors.New("device agent requires a P-256 public key")
 	}
 	point, err := pub.Bytes()

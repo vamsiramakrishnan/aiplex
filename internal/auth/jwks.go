@@ -363,9 +363,9 @@ func (v *JWKSVerifier) key(ctx context.Context, kid string) (any, error) {
 			if xe != nil || ye != nil || len(x) != spec.size || len(y) != spec.size {
 				continue
 			}
-			pointX, pointY := new(big.Int).SetBytes(x), new(big.Int).SetBytes(y)
-			pub := &ecdsa.PublicKey{Curve: spec.curve, X: pointX, Y: pointY}
-			if _, err := pub.ECDH(); err != nil {
+			// ParseUncompressedPublicKey rejects points that are not on the curve.
+			pub, err := ecdsa.ParseUncompressedPublicKey(spec.curve, append(append([]byte{4}, x...), y...))
+			if err != nil {
 				continue
 			}
 			if _, duplicate := keys[j.KeyID]; duplicate {
