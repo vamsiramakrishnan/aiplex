@@ -87,7 +87,10 @@ The optional `membership.Cache` has bounded capacity, per-query read coalescing
 and a maximum five-minute TTL. It never rewrites `issued_at`, extends evidence
 expiry, caches directory errors or serves expired data on lookup failure.
 Snapshots are returned as owned copies. Tenant, role and immutable identity facts
-are part of each key.
+are part of each key. Coalescing uses `golang.org/x/sync/singleflight`; the
+number of queries with a read in flight, including reads whose callers gave up,
+is bounded by the same capacity, and a panic in the authority is reported to
+every waiting caller as unavailable.
 
 Trusted directory event consumers can call `Invalidate(query, notBefore)` to
 require an observation at or after a revocation boundary. Invalidation fences

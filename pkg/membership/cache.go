@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"sync"
 	"time"
+
+	"golang.org/x/sync/singleflight"
 )
 
 type cacheEntry struct {
@@ -12,10 +14,11 @@ type cacheEntry struct {
 	until    time.Time
 	used     uint64
 }
-type cacheFlight struct {
-	done       chan struct{}
+
+// flightResult is what one coalesced authority read hands to every caller
+// waiting on it: the snapshot and the invalidation generation it was read in.
+type flightResult struct {
 	snapshot   Snapshot
-	err        error
 	generation uint64
 }
 
@@ -24,13 +27,16 @@ type cacheFlight struct {
 // Directory event consumers can Invalidate with a minimum observation time;
 // in-flight results acquired before that invalidation cannot repopulate it.
 type Cache struct {
-	source     Authority
-	ttl        time.Duration
-	capacity   int
-	digest     string
-	mu         sync.Mutex
-	entries    map[string]cacheEntry
-	flights    map[string]*cacheFlight
+	source   Authority
+	ttl      time.Duration
+	capacity int
+	digest   string
+	mu       sync.Mutex
+	entries  map[string]cacheEntry
+	flights  singleflight.Group
+	// holds counts, per key, the callers waiting on a read plus the read
+	// itself. Its size is bounded by capacity, so abandoned reads still count.
+	holds      map[string]int
 	generation map[string]uint64
 	notBefore  map[string]time.Time
 	sequence   uint64
@@ -44,7 +50,7 @@ func NewCache(source Authority, ttl time.Duration, capacity int) (*Cache, error)
 		Source   string
 		TTL      time.Duration
 		Capacity int
-	}{source.ConfigurationDigest(), ttl, capacity}), entries: map[string]cacheEntry{}, flights: map[string]*cacheFlight{}, generation: map[string]uint64{}, notBefore: map[string]time.Time{}}, nil
+	}{source.ConfigurationDigest(), ttl, capacity}), entries: map[string]cacheEntry{}, holds: map[string]int{}, generation: map[string]uint64{}, notBefore: map[string]time.Time{}}, nil
 }
 func (c *Cache) ConfigurationDigest() string { return c.digest }
 func (c *Cache) Invalidate(q Query, notBefore time.Time) error {
@@ -82,35 +88,63 @@ func (c *Cache) Resolve(ctx context.Context, q Query, now time.Time) (Snapshot, 
 		c.mu.Unlock()
 		return Clone(e.snapshot), nil
 	}
-	if flight := c.flights[key]; flight != nil {
-		c.mu.Unlock()
-		select {
-		case <-flight.done:
-			c.mu.Lock()
-			err := flight.err
-			if c.generation[key] != flight.generation || flight.snapshot.IssuedAt.Before(c.notBefore[key]) {
-				err = ErrUnavailable
-			}
-			snapshot := Clone(flight.snapshot)
-			c.mu.Unlock()
-			if err != nil {
-				return Snapshot{}, err
-			}
-			return snapshot, nil
-		case <-ctx.Done():
-			return Snapshot{}, ctx.Err()
-		}
-	}
-	if len(c.flights) >= c.capacity {
+	if _, held := c.holds[key]; !held && len(c.holds) >= c.capacity {
 		c.mu.Unlock()
 		return Snapshot{}, ErrUnavailable
 	}
-	generation := c.generation[key]
-	flight := &cacheFlight{done: make(chan struct{}), generation: generation}
-	c.flights[key] = flight
+	c.holds[key]++
 	c.mu.Unlock()
+	// Concurrent callers for one query share a single authority read, made
+	// with the first caller's context and clock.
+	ch := c.flights.DoChan(key, func() (any, error) { return c.read(ctx, key, q, now) })
+	select {
+	case res := <-ch:
+		c.mu.Lock()
+		c.releaseLocked(key)
+		result, _ := res.Val.(flightResult)
+		err := res.Err
+		// An invalidation after the read began fences its result.
+		if c.generation[key] != result.generation || result.snapshot.IssuedAt.Before(c.notBefore[key]) {
+			err = ErrUnavailable
+		}
+		snapshot := Clone(result.snapshot)
+		c.mu.Unlock()
+		if err != nil {
+			return Snapshot{}, err
+		}
+		return snapshot, nil
+	case <-ctx.Done():
+		c.mu.Lock()
+		c.releaseLocked(key)
+		c.mu.Unlock()
+		return Snapshot{}, ctx.Err()
+	}
+}
+
+func (c *Cache) releaseLocked(key string) {
+	if c.holds[key]--; c.holds[key] <= 0 {
+		delete(c.holds, key)
+	}
+}
+
+// read is one coalesced authority read. A panic in the authority is reported
+// as unavailable to every waiting caller instead of crashing the process.
+func (c *Cache) read(ctx context.Context, key string, q Query, now time.Time) (result any, err error) {
+	c.mu.Lock()
+	c.holds[key]++ // the read's own hold; a caller's hold already counts the key
+	generation := c.generation[key]
+	c.mu.Unlock()
+	defer func() {
+		if recover() != nil {
+			result, err = flightResult{generation: generation}, ErrUnavailable
+		}
+		c.mu.Lock()
+		c.releaseLocked(key)
+		c.mu.Unlock()
+	}()
 	snapshot, err := c.source.Resolve(ctx, q, now)
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	// A fenced result is discarded; an authority error is kept as is (it is
 	// already a failure, and its reason helps operators).
 	if err == nil && (c.generation[key] != generation || snapshot.IssuedAt.Before(c.notBefore[key])) {
@@ -134,12 +168,5 @@ func (c *Cache) Resolve(ctx context.Context, q Query, now time.Time) (Snapshot, 
 		c.sequence++
 		c.entries[key] = cacheEntry{Clone(snapshot), until, c.sequence}
 	}
-	delete(c.flights, key)
-	flight.snapshot, flight.err = Clone(snapshot), err
-	close(flight.done)
-	c.mu.Unlock()
-	if err != nil {
-		return Snapshot{}, err
-	}
-	return Clone(snapshot), nil
+	return flightResult{snapshot: Clone(snapshot), generation: generation}, err
 }
