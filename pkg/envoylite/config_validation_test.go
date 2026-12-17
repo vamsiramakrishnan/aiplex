@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	bootstrapv3 "github.com/envoyproxy/go-control-plane/envoy/config/bootstrap/v3"
+	clusterv3 "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
 	_ "github.com/envoyproxy/go-control-plane/envoy/extensions/access_loggers/stream/v3"
 	_ "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/cors/v3"
 	_ "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/ext_authz/v3"
@@ -17,10 +18,6 @@ import (
 	_ "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/tls/v3"
 	_ "github.com/envoyproxy/go-control-plane/envoy/extensions/upstreams/http/v3"
 	"google.golang.org/protobuf/encoding/protojson"
-	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/reflect/protoreflect"
-	"google.golang.org/protobuf/types/descriptorpb"
-	"google.golang.org/protobuf/types/known/anypb"
 	"gopkg.in/yaml.v3"
 )
 
@@ -149,77 +146,10 @@ func decodeTypedBootstrap(content string) (*bootstrapv3.Bootstrap, error) {
 	if err := (protojson.UnmarshalOptions{}).Unmarshal(raw, bootstrap); err != nil {
 		return nil, fmt.Errorf("invalid Envoy bootstrap: %w", err)
 	}
-	if err := checkTypedMessage(bootstrap.ProtoReflect(), "bootstrap"); err != nil {
+	if err := validateTypedMessage(bootstrap.ProtoReflect(), "bootstrap"); err != nil {
 		return nil, err
 	}
 	return bootstrap, nil
-}
-
-// checkTypedMessage runs protoc-gen-validate rules on m, refuses deprecated
-// fields and enum values, and repeats both for every message nested in it,
-// unpacking google.protobuf.Any values through the global type registry.
-func checkTypedMessage(m protoreflect.Message, path string) error {
-	if validator, ok := m.Interface().(interface{ ValidateAll() error }); ok {
-		if err := validator.ValidateAll(); err != nil {
-			return fmt.Errorf("%s (%s): %w", path, m.Descriptor().FullName(), err)
-		}
-	}
-	var walkErr error
-	m.Range(func(fd protoreflect.FieldDescriptor, v protoreflect.Value) bool {
-		fieldPath := path + "." + string(fd.Name())
-		if opts, ok := fd.Options().(*descriptorpb.FieldOptions); ok && opts.GetDeprecated() {
-			walkErr = fmt.Errorf("%s uses deprecated field %s", fieldPath, fd.FullName())
-			return false
-		}
-		check := func(item protoreflect.Value, itemPath string) error {
-			switch fd.Kind() {
-			case protoreflect.EnumKind:
-				ev := fd.Enum().Values().ByNumber(item.Enum())
-				if ev == nil {
-					return fmt.Errorf("%s has unknown enum value %d", itemPath, item.Enum())
-				}
-				if opts, ok := ev.Options().(*descriptorpb.EnumValueOptions); ok && opts.GetDeprecated() {
-					return fmt.Errorf("%s uses deprecated enum value %s", itemPath, ev.FullName())
-				}
-			case protoreflect.MessageKind, protoreflect.GroupKind:
-				return checkNestedMessage(item.Message(), itemPath)
-			}
-			return nil
-		}
-		switch {
-		case fd.IsList():
-			list := v.List()
-			for i := 0; i < list.Len() && walkErr == nil; i++ {
-				walkErr = check(list.Get(i), fmt.Sprintf("%s[%d]", fieldPath, i))
-			}
-		case fd.IsMap():
-			v.Map().Range(func(k protoreflect.MapKey, item protoreflect.Value) bool {
-				if fd.MapValue().Kind() == protoreflect.MessageKind {
-					walkErr = checkNestedMessage(item.Message(), fmt.Sprintf("%s[%s]", fieldPath, k.String()))
-				}
-				return walkErr == nil
-			})
-		default:
-			walkErr = check(v, fieldPath)
-		}
-		return walkErr == nil
-	})
-	return walkErr
-}
-
-func checkNestedMessage(m protoreflect.Message, path string) error {
-	if m.Descriptor().FullName() != "google.protobuf.Any" {
-		return checkTypedMessage(m, path)
-	}
-	anyMsg, ok := m.Interface().(*anypb.Any)
-	if !ok {
-		return fmt.Errorf("%s: unexpected Any implementation %T", path, m.Interface())
-	}
-	inner, err := anyMsg.UnmarshalNew()
-	if err != nil {
-		return fmt.Errorf("%s: unresolved typed config %s: %w", path, anyMsg.GetTypeUrl(), err)
-	}
-	return checkTypedMessage(inner.ProtoReflect(), path+"<"+string(proto.MessageName(inner))+">")
 }
 
 func TestTypedValidationRejectsSchemaErrors(t *testing.T) {
@@ -242,5 +172,22 @@ func TestTypedValidationRejectsSchemaErrors(t *testing.T) {
 				t.Fatal("invalid bootstrap passed typed validation")
 			}
 		})
+	}
+}
+
+// Render never emits a bootstrap that fails typed validation.
+func TestRenderBootstrapYAMLRefusesInvalidConfig(t *testing.T) {
+	invalid := &bootstrapv3.Bootstrap{StaticResources: &bootstrapv3.Bootstrap_StaticResources{
+		Clusters: []*clusterv3.Cluster{upstreamCluster("", "api.example.com", 443, true, false)},
+	}}
+	if out, err := renderBootstrapYAML("# invalid", invalid); err == nil || out != "" {
+		t.Fatalf("invalid cluster rendered: %q", out)
+	}
+	unresolved := &bootstrapv3.Bootstrap{StaticResources: &bootstrapv3.Bootstrap_StaticResources{
+		Clusters: []*clusterv3.Cluster{upstreamCluster("c", "api.example.com", 443, true, false)},
+	}}
+	unresolved.StaticResources.Clusters[0].TransportSocket.GetTypedConfig().TypeUrl = ""
+	if _, err := renderBootstrapYAML("# unresolved", unresolved); err == nil {
+		t.Fatal("unresolved typed config rendered")
 	}
 }

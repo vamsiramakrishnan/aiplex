@@ -996,7 +996,11 @@ func runEgressExtProcPresetTest(t *testing.T, image string) {
 		// Only this in-package fixture may substitute loopback for the pinned hosts.
 		cfg.UpstreamOverrides = map[string]string{host: baic.URL, "sts.googleapis.com": stsUp.URL}
 		req.EgressProxy = &cfg
-		startDockerEnvoy(t, image, renderEgressProxyBootstrap(req), admin)
+		envoyYAML, err := renderEgressProxyBootstrap(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		startDockerEnvoy(t, image, envoyYAML, admin)
 		before := recClient.evalCount()
 		if code, _, _ := doViaEnvoy(port, "sts.googleapis.com", "/v1/token", `{}`, nil); code != 200 || bridge.calls.Load() != 0 {
 			t.Fatalf("token exchange reached identity service or failed with %d", code)

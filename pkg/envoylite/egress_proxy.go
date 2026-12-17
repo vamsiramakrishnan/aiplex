@@ -8,6 +8,22 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	bootstrapv3 "github.com/envoyproxy/go-control-plane/envoy/config/bootstrap/v3"
+	clusterv3 "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
+	mutationrulesv3 "github.com/envoyproxy/go-control-plane/envoy/config/common/mutation_rules/v3"
+	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
+	listenerv3 "github.com/envoyproxy/go-control-plane/envoy/config/listener/v3"
+	routev3 "github.com/envoyproxy/go-control-plane/envoy/config/route/v3"
+	authzv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/ext_authz/v3"
+	extprocv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/ext_proc/v3"
+	jwtauthnv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/jwt_authn/v3"
+	hcmv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/http_connection_manager/v3"
+	tlsv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/tls/v3"
+	matcherv3 "github.com/envoyproxy/go-control-plane/envoy/type/matcher/v3"
+	typev3 "github.com/envoyproxy/go-control-plane/envoy/type/v3"
+	"google.golang.org/protobuf/types/known/anypb"
+	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
 const (
@@ -403,231 +419,233 @@ func egressVHostSuffix(host string) string {
 	return strings.ReplaceAll(host, ".", "_")
 }
 
-func renderEgressProxyBootstrap(req Request) string {
+func renderEgressProxyBootstrap(req Request) (string, error) {
 	cfg := *req.EgressProxy
-	var b strings.Builder
-	_, _ = fmt.Fprintf(&b, "# AIPlex EnvoyLite egress forward-proxy bootstrap (%s)\n", req.Name)
-	_, _ = fmt.Fprintf(&b, "admin:\n  address:\n    socket_address:\n      address: 127.0.0.1\n      port_value: %d\n\n", req.AdminPort)
-	b.WriteString("static_resources:\n  listeners:\n    - name: aiplex_egress\n      address:\n        socket_address:\n          address: 0.0.0.0\n")
-	_, _ = fmt.Fprintf(&b, "          port_value: %d\n", req.ListenPort)
-	_, _ = fmt.Fprintf(&b, "      per_connection_buffer_limit_bytes: %d\n", cfg.MaxRequestBodyBytes)
-	b.WriteString("      filter_chains:\n        - filters:\n            - name: envoy.filters.network.http_connection_manager\n              typed_config:\n")
-	b.WriteString("                \"@type\": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager\n")
-	b.WriteString("                stat_prefix: aiplex_egress\n                use_remote_address: true\n                normalize_path: true\n                merge_slashes: true\n")
-	_, _ = fmt.Fprintf(&b, "                path_with_escaped_slashes_action: REJECT_REQUEST\n                stream_idle_timeout: %ds\n", cfg.StreamIdleTimeoutSeconds)
-	writeAccessLogConfig(&b)
-	writeEgressVirtualHosts(&b, req, cfg)
-	writeEgressHTTPFilters(&b, req, cfg)
+	chain := &listenerv3.FilterChain{Filters: []*listenerv3.Filter{{
+		Name:       filterHCM,
+		ConfigType: &listenerv3.Filter_TypedConfig{TypedConfig: typedConfig(egressHCM(req, cfg))},
+	}}}
 	if cfg.DownstreamMTLS {
 		// The only filter chain requires an authenticated client. No raw
 		// downstream socket remains if a certificate or CA is missing.
-		b.WriteString(`          transport_socket:
-            name: envoy.transport_sockets.tls
-            typed_config:
-              "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.DownstreamTlsContext
-              require_client_certificate: true
-              common_tls_context:
-                tls_params:
-                  tls_minimum_protocol_version: TLSv1_2
-                tls_certificates:
-                  - certificate_chain: {filename: /etc/envoy/mtls/tls.crt}
-                    private_key: {filename: /etc/envoy/mtls/tls.key}
-                validation_context:
-                  trusted_ca: {filename: /etc/envoy/mtls/ca.crt}
-`)
+		chain.TransportSocket = &corev3.TransportSocket{Name: transportTLS, ConfigType: &corev3.TransportSocket_TypedConfig{TypedConfig: typedConfig(downstreamMTLS())}}
 	}
-	writeEgressClusters(&b, req, cfg)
-	return b.String()
+	b := &bootstrapv3.Bootstrap{
+		Admin: &bootstrapv3.Admin{Address: socketAddress("127.0.0.1", req.AdminPort)},
+		StaticResources: &bootstrapv3.Bootstrap_StaticResources{
+			Listeners: []*listenerv3.Listener{{
+				Name:                          "aiplex_egress",
+				Address:                       socketAddress("0.0.0.0", req.ListenPort),
+				PerConnectionBufferLimitBytes: wrapperspb.UInt32(uint32(cfg.MaxRequestBodyBytes)),
+				FilterChains:                  []*listenerv3.FilterChain{chain},
+			}},
+			Clusters: egressClusters(req, cfg),
+		},
+	}
+	return renderBootstrapYAML(fmt.Sprintf("# AIPlex EnvoyLite egress forward-proxy bootstrap (%s)", req.Name), b)
 }
 
-func writeEgressVirtualHosts(b *strings.Builder, req Request, cfg EgressProxy) {
-	b.WriteString("                route_config:\n                  name: aiplex_egress_routes\n                  virtual_hosts:\n")
+func downstreamMTLS() *tlsv3.DownstreamTlsContext {
+	file := func(name string) *corev3.DataSource {
+		return &corev3.DataSource{Specifier: &corev3.DataSource_Filename{Filename: "/etc/envoy/mtls/" + name}}
+	}
+	return &tlsv3.DownstreamTlsContext{
+		RequireClientCertificate: wrapperspb.Bool(true),
+		CommonTlsContext: &tlsv3.CommonTlsContext{
+			TlsParams:       &tlsv3.TlsParameters{TlsMinimumProtocolVersion: tlsv3.TlsParameters_TLSv1_2},
+			TlsCertificates: []*tlsv3.TlsCertificate{{CertificateChain: file("tls.crt"), PrivateKey: file("tls.key")}},
+			ValidationContextType: &tlsv3.CommonTlsContext_ValidationContext{ValidationContext: &tlsv3.CertificateValidationContext{
+				TrustedCa: file("ca.crt"),
+			}},
+		},
+	}
+}
+
+func egressHCM(req Request, cfg EgressProxy) *hcmv3.HttpConnectionManager {
+	vhosts := make([]*routev3.VirtualHost, 0, len(cfg.ExemptAuthHosts)+len(cfg.GovernedHosts)+1)
 	for _, host := range cfg.ExemptAuthHosts {
-		writeExemptAuthVirtualHost(b, req, host)
+		vhosts = append(vhosts, exemptAuthVirtualHost(req, host))
 	}
 	for _, host := range cfg.GovernedHosts {
-		writeGovernedEgressVirtualHost(b, cfg, host)
+		vhosts = append(vhosts, governedEgressVirtualHost(cfg, host))
 	}
-	writeEgressCatchAllVirtualHost(b, cfg)
+	vhosts = append(vhosts, egressCatchAllVirtualHost(cfg))
+	return &hcmv3.HttpConnectionManager{
+		StatPrefix:                   "aiplex_egress",
+		UseRemoteAddress:             wrapperspb.Bool(true),
+		NormalizePath:                wrapperspb.Bool(true),
+		MergeSlashes:                 true,
+		PathWithEscapedSlashesAction: hcmv3.HttpConnectionManager_REJECT_REQUEST,
+		StreamIdleTimeout:            seconds(cfg.StreamIdleTimeoutSeconds),
+		AccessLog:                    accessLog(),
+		RouteSpecifier: &hcmv3.HttpConnectionManager_RouteConfig{RouteConfig: &routev3.RouteConfiguration{
+			Name:         "aiplex_egress_routes",
+			VirtualHosts: vhosts,
+		}},
+		HttpFilters: egressHTTPFilters(req, cfg),
+	}
 }
 
-func writeExemptAuthVirtualHost(b *strings.Builder, req Request, host string) {
-	_, _ = fmt.Fprintf(b, "                    - name: exempt_%s\n                      domains: [%q, %q]\n", egressVHostSuffix(host), host, host+":*")
-	writeEgressHeaderStripList(b, "")
-	b.WriteString("                      routes:\n")
-	_, _ = fmt.Fprintf(b, "                        - match: { prefix: \"/\" }\n                          route: { cluster: %s, timeout: 30s }\n", egressClusterName(host))
-	b.WriteString("                          typed_per_filter_config:\n")
-	writeDisabledProcessor(b)
+func exemptAuthVirtualHost(req Request, host string) *routev3.VirtualHost {
+	skip := map[string]*anypb.Any{filterExtProc: disabledProcessor()}
 	if req.EgressProxy.ExtAuthzUpstream != "" {
-		writeDisabledAuthz(b)
+		skip[filterExtAuthz] = disabledAuthz()
 	}
 	if req.EnableIAP {
-		b.WriteString("                            envoy.filters.http.jwt_authn:\n                              \"@type\": type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.PerRouteConfig\n                              disabled: true\n")
+		skip[filterJWTAuthn] = disabledJWT()
+	}
+	return &routev3.VirtualHost{
+		Name:                   "exempt_" + egressVHostSuffix(host),
+		Domains:                []string{host, host + ":*"},
+		RequestHeadersToRemove: egressHeaderStripList(""),
+		Routes: []*routev3.Route{{
+			Match:                prefixMatch("/"),
+			Action:               clusterRoute(egressClusterName(host), seconds(30)),
+			TypedPerFilterConfig: skip,
+		}},
 	}
 }
 
-func writeGovernedEgressVirtualHost(b *strings.Builder, cfg EgressProxy, host string) {
-	_, _ = fmt.Fprintf(b, "                    - name: governed_%s\n                      domains: [%q, %q]\n", egressVHostSuffix(host), host, host+":*")
-	writeEgressHeaderStripList(b, cfg.IdentityHeader)
-	b.WriteString("                      response_headers_to_add:\n                        - header:\n                            key: X-Accel-Buffering\n                            value: \"no\"\n                          append_action: OVERWRITE_IF_EXISTS_OR_ADD\n")
-	b.WriteString("                      routes:\n")
-	_, _ = fmt.Fprintf(b, "                        - match: { prefix: \"/\" }\n                          route: { cluster: %s, timeout: 0s, idle_timeout: %ds }\n", egressClusterName(host), cfg.StreamIdleTimeoutSeconds)
+func governedEgressVirtualHost(cfg EgressProxy, host string) *routev3.VirtualHost {
+	action := clusterRoute(egressClusterName(host), seconds(0))
+	action.Route.IdleTimeout = seconds(cfg.StreamIdleTimeoutSeconds)
+	return &routev3.VirtualHost{
+		Name:                   "governed_" + egressVHostSuffix(host),
+		Domains:                []string{host, host + ":*"},
+		RequestHeadersToRemove: egressHeaderStripList(cfg.IdentityHeader),
+		ResponseHeadersToAdd: []*corev3.HeaderValueOption{{
+			Header:       &corev3.HeaderValue{Key: "X-Accel-Buffering", Value: "no"},
+			AppendAction: corev3.HeaderValueOption_OVERWRITE_IF_EXISTS_OR_ADD,
+		}},
+		Routes: []*routev3.Route{{Match: prefixMatch("/"), Action: action}},
+	}
 }
 
-func writeEgressCatchAllVirtualHost(b *strings.Builder, cfg EgressProxy) {
-	b.WriteString("                    - name: deny_unknown_egress\n                      domains: [\"*\"]\n                      routes:\n")
-	b.WriteString("                        - match: { prefix: \"/\" }\n                          direct_response:\n                            status: 403\n                            body: { inline_string: \"Outbound host is not permitted by EnvoyLite egress policy\" }\n")
-	b.WriteString("                          typed_per_filter_config:\n")
-	writeDisabledProcessor(b)
+func egressCatchAllVirtualHost(cfg EgressProxy) *routev3.VirtualHost {
+	skip := map[string]*anypb.Any{filterExtProc: disabledProcessor()}
 	if cfg.ExtAuthzUpstream != "" {
-		writeDisabledAuthz(b)
+		skip[filterExtAuthz] = disabledAuthz()
+	}
+	return &routev3.VirtualHost{
+		Name:    "deny_unknown_egress",
+		Domains: []string{"*"},
+		Routes: []*routev3.Route{{
+			Match:                prefixMatch("/"),
+			Action:               directResponse(403, "Outbound host is not permitted by EnvoyLite egress policy"),
+			TypedPerFilterConfig: skip,
+		}},
 	}
 }
 
-func writeEgressHeaderStripList(b *strings.Builder, identityHeader string) {
-	b.WriteString("                      request_headers_to_remove:\n")
-	for _, hdr := range egressStrippedIdentityHeaders {
-		_, _ = fmt.Fprintf(b, "                        - %q\n", hdr)
+func egressHeaderStripList(identityHeader string) []string {
+	out := slices.Clone(egressStrippedIdentityHeaders)
+	if identityHeader != "" && !slices.Contains(out, identityHeader) {
+		out = append(out, identityHeader)
 	}
-	if identityHeader != "" && !slices.Contains(egressStrippedIdentityHeaders, identityHeader) {
-		_, _ = fmt.Fprintf(b, "                        - %q\n", identityHeader)
-	}
+	return out
 }
 
-func writeEgressHTTPFilters(b *strings.Builder, req Request, cfg EgressProxy) {
-	b.WriteString("                http_filters:\n")
+func egressHTTPFilters(req Request, cfg EgressProxy) []*hcmv3.HttpFilter {
+	var filters []*hcmv3.HttpFilter
 	if req.EnableIAP {
-		writeEgressJWTAuthnFilter(b, req, cfg)
+		filters = append(filters, httpFilter(filterJWTAuthn, egressJWTAuthn(req, cfg)))
 	}
 	if cfg.ExtAuthzUpstream != "" {
-		writeEgressExtAuthzFilter(b, cfg)
+		filters = append(filters, httpFilter(filterExtAuthz, egressExtAuthz(cfg)))
 	}
-	writeEgressExtProcFilter(b, cfg)
-	b.WriteString("                  - name: envoy.filters.http.router\n                    typed_config:\n                      \"@type\": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router\n\n")
+	filters = append(filters, httpFilter(filterExtProc, egressExtProc(cfg)))
+	return append(filters, routerFilter())
 }
 
-func writeEgressJWTAuthnFilter(b *strings.Builder, req Request, cfg EgressProxy) {
-	b.WriteString("                  - name: envoy.filters.http.jwt_authn\n                    typed_config:\n")
-	b.WriteString("                      \"@type\": type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.JwtAuthentication\n")
-	b.WriteString("                      providers:\n                        google_iap:\n                          issuer: \"https://cloud.google.com/iap\"\n")
-	_, _ = fmt.Fprintf(b, "                          audiences: [%q]\n", req.IAPAudience)
-	b.WriteString("                          from_headers:\n                            - name: X-Goog-Iap-Jwt-Assertion\n")
-	b.WriteString("                          forward: false\n                          payload_in_metadata: \"google_iap\"\n")
-	b.WriteString("                          remote_jwks:\n                            http_uri:\n                              uri: \"https://www.gstatic.com/iap/verify/public_key-jwk\"\n                              cluster: google_iap_jwks\n                              timeout: 5s\n                            cache_duration: 300s\n")
-	b.WriteString("                      rules:\n")
+func egressJWTAuthn(req Request, cfg EgressProxy) *jwtauthnv3.JwtAuthentication {
+	auth := &jwtauthnv3.JwtAuthentication{Providers: map[string]*jwtauthnv3.JwtProvider{iapProvider: {
+		Issuer:              iapIssuer,
+		Audiences:           []string{req.IAPAudience},
+		FromHeaders:         []*jwtauthnv3.JwtHeader{{Name: iapJWTHeader}},
+		Forward:             false,
+		PayloadInMetadata:   iapProvider,
+		JwksSourceSpecifier: iapRemoteJWKS(),
+	}}}
 	for _, host := range cfg.ExemptAuthHosts {
-		authorityRe := "^" + regexp.QuoteMeta(host) + "(:[0-9]+)?$"
-		_, _ = fmt.Fprintf(b, "                        - match:\n                            prefix: \"/\"\n                            headers:\n                              - name: :authority\n                                string_match: { safe_regex: { regex: %q } }\n", authorityRe)
+		match := prefixMatch("/")
+		match.Headers = []*routev3.HeaderMatcher{headerMatch(":authority", regexMatcher("^"+regexp.QuoteMeta(host)+"(:[0-9]+)?$"))}
+		auth.Rules = append(auth.Rules, &jwtauthnv3.RequirementRule{Match: match})
 	}
-	b.WriteString("                        - match: { prefix: \"/\" }\n                          requires: { provider_name: google_iap }\n")
+	auth.Rules = append(auth.Rules, &jwtauthnv3.RequirementRule{Match: prefixMatch("/"), RequirementType: requireIAP()})
+	return auth
 }
 
-func writeEgressExtAuthzFilter(b *strings.Builder, cfg EgressProxy) {
-	_, _ = fmt.Fprintf(b, `                  - name: envoy.filters.http.ext_authz
-                    typed_config:
-                      "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthz
-                      transport_api_version: V3
-                      failure_mode_allow: false
-                      validate_mutations: true
-                      status_on_error: { code: ServiceUnavailable }
-                      decoder_header_mutation_rules:
-                        disallow_all: true
-                        disallow_is_error: true
-                      allowed_headers:
-                        patterns:
-                          - exact: authorization
-                      grpc_service:
-                        envoy_grpc:
-                          cluster_name: aiplex_egress_ext_authz
-                        timeout: %d.%03ds
-`, cfg.TimeoutMS/1000, cfg.TimeoutMS%1000)
+func egressExtAuthz(cfg EgressProxy) *authzv3.ExtAuthz {
+	return &authzv3.ExtAuthz{
+		TransportApiVersion: corev3.ApiVersion_V3,
+		FailureModeAllow:    false,
+		ValidateMutations:   true,
+		StatusOnError:       &typev3.HttpStatus{Code: typev3.StatusCode_ServiceUnavailable},
+		DecoderHeaderMutationRules: &mutationrulesv3.HeaderMutationRules{
+			DisallowAll:     wrapperspb.Bool(true),
+			DisallowIsError: wrapperspb.Bool(true),
+		},
+		AllowedHeaders: exactList("authorization"),
+		Services:       &authzv3.ExtAuthz_GrpcService{GrpcService: envoyGRPC("aiplex_egress_ext_authz", millis(cfg.TimeoutMS))},
+	}
 }
 
-func writeEgressExtProcFilter(b *strings.Builder, cfg EgressProxy) {
-	b.WriteString("                  - name: envoy.filters.http.ext_proc\n                    typed_config:\n")
-	b.WriteString("                      \"@type\": type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExternalProcessor\n")
-	b.WriteString("                      grpc_service:\n                        envoy_grpc:\n                          cluster_name: aiplex_egress_ext_proc\n                        timeout: 0s\n")
-	_, _ = fmt.Fprintf(b, "                      message_timeout: %d.%03ds\n", cfg.TimeoutMS/1000, cfg.TimeoutMS%1000)
-	b.WriteString("                      failure_mode_allow: false\n                      observability_mode: false\n                      allow_mode_override: false\n                      disable_clear_route_cache: true\n")
-	b.WriteString("                      mutation_rules:\n                        disallow_system: true\n                        disallow_is_error: true\n")
+func egressExtProc(cfg EgressProxy) *extprocv3.ExternalProcessor {
+	rules := &mutationrulesv3.HeaderMutationRules{
+		DisallowSystem:  wrapperspb.Bool(true),
+		DisallowIsError: wrapperspb.Bool(true),
+	}
 	if cfg.ExtAuthzUpstream != "" {
-		b.WriteString("                        disallow_expression: { regex: \"^(authorization|proxy-authorization)$\" }\n")
+		rules.DisallowExpression = &matcherv3.RegexMatcher{Regex: "^(authorization|proxy-authorization)$"}
 	}
-	writeEgressMetadataOptions(b, cfg.MetadataNamespaces)
-	writeEgressForwardRules(b, cfg.IdentityHeader)
-	b.WriteString("                      processing_mode:\n                        request_header_mode: SEND\n                        request_body_mode: BUFFERED\n                        request_trailer_mode: SKIP\n                        response_header_mode: SEND\n                        response_body_mode: STREAMED\n                        response_trailer_mode: SKIP\n")
+	forwarded := slices.Clone(egressForwardedHeaders)
+	if cfg.IdentityHeader != "" && !slices.Contains(forwarded, cfg.IdentityHeader) {
+		forwarded = append(forwarded, cfg.IdentityHeader)
+	}
+	return &extprocv3.ExternalProcessor{
+		GrpcService:            envoyGRPC("aiplex_egress_ext_proc", seconds(0)),
+		MessageTimeout:         millis(cfg.TimeoutMS),
+		FailureModeAllow:       false,
+		ObservabilityMode:      false,
+		AllowModeOverride:      false,
+		DisableClearRouteCache: true,
+		MutationRules:          rules,
+		MetadataOptions: &extprocv3.MetadataOptions{
+			ForwardingNamespaces: &extprocv3.MetadataOptions_MetadataNamespaces{Untyped: slices.Clone(cfg.MetadataNamespaces)},
+			ReceivingNamespaces:  &extprocv3.MetadataOptions_MetadataNamespaces{Untyped: slices.Clone(cfg.MetadataNamespaces)},
+		},
+		ForwardRules: &extprocv3.HeaderForwardingRules{AllowedHeaders: exactList(forwarded...)},
+		ProcessingMode: &extprocv3.ProcessingMode{
+			RequestHeaderMode:   extprocv3.ProcessingMode_SEND,
+			RequestBodyMode:     extprocv3.ProcessingMode_BUFFERED,
+			RequestTrailerMode:  extprocv3.ProcessingMode_SKIP,
+			ResponseHeaderMode:  extprocv3.ProcessingMode_SEND,
+			ResponseBodyMode:    extprocv3.ProcessingMode_STREAMED,
+			ResponseTrailerMode: extprocv3.ProcessingMode_SKIP,
+		},
+	}
 }
 
-func writeEgressMetadataOptions(b *strings.Builder, namespaces []string) {
-	b.WriteString("                      metadata_options:\n                        forwarding_namespaces:\n                          untyped:\n")
-	for _, ns := range namespaces {
-		_, _ = fmt.Fprintf(b, "                            - %q\n", ns)
+func egressClusters(req Request, cfg EgressProxy) []*clusterv3.Cluster {
+	grpcCluster := func(name, origin string) *clusterv3.Cluster {
+		host, port, tls, _ := parseHostPort(origin)
+		return upstreamCluster(name, host, port, tls, true)
 	}
-	b.WriteString("                        receiving_namespaces:\n                          untyped:\n")
-	for _, ns := range namespaces {
-		_, _ = fmt.Fprintf(b, "                            - %q\n", ns)
-	}
-}
-
-func writeEgressForwardRules(b *strings.Builder, identityHeader string) {
-	b.WriteString("                      forward_rules:\n                        allowed_headers:\n                          patterns:\n")
-	for _, hdr := range egressForwardedHeaders {
-		_, _ = fmt.Fprintf(b, "                            - exact: %q\n", hdr)
-	}
-	if identityHeader != "" && !slices.Contains(egressForwardedHeaders, identityHeader) {
-		_, _ = fmt.Fprintf(b, "                            - exact: %q\n", identityHeader)
-	}
-}
-
-func writeEgressClusters(b *strings.Builder, req Request, cfg EgressProxy) {
-	b.WriteString("  clusters:\n")
-	writeEgressGRPCCluster(b, "aiplex_egress_ext_proc", cfg.ExtProcUpstream)
+	clusters := []*clusterv3.Cluster{grpcCluster("aiplex_egress_ext_proc", cfg.ExtProcUpstream)}
 	if cfg.ExtAuthzUpstream != "" {
-		writeEgressGRPCCluster(b, "aiplex_egress_ext_authz", cfg.ExtAuthzUpstream)
+		clusters = append(clusters, grpcCluster("aiplex_egress_ext_authz", cfg.ExtAuthzUpstream))
 	}
 	if req.EnableIAP {
-		writeEgressCluster(b, "google_iap_jwks", "www.gstatic.com", 443, true)
+		clusters = append(clusters, upstreamCluster(iapJWKSCluster, "www.gstatic.com", 443, true, false))
 	}
-	for _, host := range cfg.ExemptAuthHosts {
-		writeEgressHostCluster(b, cfg, host)
-	}
-	for _, host := range cfg.GovernedHosts {
-		writeEgressHostCluster(b, cfg, host)
-	}
-}
-
-func writeEgressGRPCCluster(b *strings.Builder, name, origin string) {
-	epHost, epPort, epTLS, _ := parseHostPort(origin)
-	writeEgressCluster(b, name, epHost, epPort, epTLS)
-	b.WriteString("      typed_extension_protocol_options:\n        envoy.extensions.upstreams.http.v3.HttpProtocolOptions:\n          \"@type\": type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions\n          explicit_http_config:\n            http2_protocol_options: {}\n")
-}
-
-func writeEgressHostCluster(b *strings.Builder, cfg EgressProxy, host string) {
-	targetHost, targetPort, targetTLS := host, 443, true
-	if override, ok := cfg.UpstreamOverrides[host]; ok {
-		targetHost, targetPort, targetTLS, _ = parseHostPort(override)
-	}
-	writeEgressCluster(b, egressClusterName(host), targetHost, targetPort, targetTLS)
-}
-
-func writeEgressCluster(b *strings.Builder, name, host string, port int, tls bool) {
-	_, _ = fmt.Fprintf(b, "    - name: %s\n      type: LOGICAL_DNS\n      connect_timeout: 5s\n      lb_policy: ROUND_ROBIN\n", name)
-	b.WriteString("      circuit_breakers:\n        thresholds:\n          - max_connections: 1024\n            max_pending_requests: 1024\n            max_requests: 2048\n")
-	_, _ = fmt.Fprintf(b, "      load_assignment:\n        cluster_name: %s\n        endpoints:\n          - lb_endpoints:\n              - endpoint:\n                  address:\n                    socket_address:\n", name)
-	_, _ = fmt.Fprintf(b, "                      address: %q\n                      port_value: %d\n", host, port)
-	if tls {
-		b.WriteString("      transport_socket:\n        name: envoy.transport_sockets.tls\n        typed_config:\n")
-		b.WriteString("          \"@type\": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext\n")
-		if net.ParseIP(host) == nil {
-			_, _ = fmt.Fprintf(b, "          sni: %q\n", host)
+	for _, host := range append(slices.Clone(cfg.ExemptAuthHosts), cfg.GovernedHosts...) {
+		targetHost, targetPort, targetTLS := host, 443, true
+		if override, ok := cfg.UpstreamOverrides[host]; ok {
+			targetHost, targetPort, targetTLS, _ = parseHostPort(override)
 		}
-		b.WriteString("          common_tls_context:\n            validation_context:\n              trusted_ca:\n                filename: /etc/ssl/certs/ca-certificates.crt\n              match_typed_subject_alt_names:\n")
-		sanType := "DNS"
-		if net.ParseIP(host) != nil {
-			sanType = "IP_ADDRESS"
-		}
-		_, _ = fmt.Fprintf(b, "                - san_type: %s\n                  matcher: { exact: %q }\n", sanType, host)
+		clusters = append(clusters, upstreamCluster(egressClusterName(host), targetHost, targetPort, targetTLS, false))
 	}
+	return clusters
 }
 
 func renderEgressDockerCompose(req Request) string {
