@@ -140,6 +140,15 @@ lint-console: ## Check React hooks, control flow and regex complexity
 
 lint: lint-go lint-console ## Run Go and Console linters
 
+.PHONY: voice-test
+tools/voice/node_modules/.package-lock.json: tools/voice/package-lock.json
+	npm --prefix tools/voice ci --no-audit --no-fund
+
+voice-test: tools/voice/node_modules/.package-lock.json ## Test, lint and type check the aiplex voice page (cmd/aiplex-cli/voice)
+	npm --prefix tools/voice test
+	npm --prefix tools/voice run lint
+	npm --prefix tools/voice run typecheck
+
 presubmit: lint ## Run lint, Go race tests, Console tests, qualification tools and mutation checks
 	$(GO) test -race -count=1 ./...
 	npm --prefix console test
