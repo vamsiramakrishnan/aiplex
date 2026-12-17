@@ -5,8 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
+
+	"google.golang.org/grpc/codes"
 
 	"github.com/vamsiramakrishnan/aiplex/internal/secrets"
 )
@@ -111,5 +114,36 @@ func TestReconcileSessionsCLIPassesCancellation(t *testing.T) {
 	cmd.SetArgs([]string{"reconcile-sessions", "--project", "example-project"})
 	if cmd.ExecuteContext(ctx) == nil {
 		t.Fatal("cancelled scan returned success")
+	}
+}
+
+func TestReconcileSessionsCLINamesFailureKindOnly(t *testing.T) {
+	for _, tc := range []struct {
+		err   error
+		want  string
+		table bool
+	}{
+		{&secrets.SessionError{Kind: secrets.SessionListFailed, Code: codes.PermissionDenied}, "list request failed (PermissionDenied)", false},
+		{&secrets.SessionError{Kind: secrets.SessionIncomplete}, "one or more sessions failed", true},
+		{fmt.Errorf("private-value: %w", &secrets.SessionError{Kind: secrets.SessionAmbiguousHistory}), "ambiguous history", false},
+	} {
+		stubReconcileSessions(t, func(context.Context, string, int) (secrets.SessionReport, error) {
+			return secrets.SessionReport{Sessions: 3, Failed: 2, Failures: secrets.SessionFailures{Read: 1, Ambiguous: 1}}, tc.err
+		})
+		out, stderr, code := gpRun(t, "identity", "reconcile-sessions", "--project", "example-project", "--debug")
+		if code != exitError || !strings.Contains(stderr, "did not finish successfully: "+tc.want) || strings.Contains(out+stderr, "private-value") {
+			t.Fatalf("code=%d out=%q err=%q", code, out, stderr)
+		}
+		if !strings.Contains(out, "Failed: read") || !strings.Contains(out, "Failed: ambiguous") {
+			t.Fatalf("failure kinds missing from table: %q", out)
+		}
+	}
+	stubReconcileSessions(t, func(context.Context, string, int) (secrets.SessionReport, error) {
+		return secrets.SessionReport{Sessions: 1, Failed: 1, Failures: secrets.SessionFailures{Destroy: 1}}, &secrets.SessionError{Kind: secrets.SessionIncomplete}
+	})
+	out, _, _ := gpRun(t, "identity", "reconcile-sessions", "--project", "example-project", "-o", "json")
+	var report secrets.SessionReport
+	if json.Unmarshal([]byte(out), &report) != nil || report.Failures.Destroy != 1 || !strings.Contains(out, `"destroy": 1`) {
+		t.Fatalf("json failures: %q", out)
 	}
 }

@@ -146,28 +146,34 @@ func TestSessionReconcileUpgradeAndRestart(t *testing.T) {
 	}
 }
 
+// ambiguousHistory returns ten versions with one named fault.
+func ambiguousHistory(fault string) *historyServer {
+	h := newHistory(10)
+	h.fault = fault
+	switch fault {
+	case "disabled":
+		h.history[9].State = pb.SecretVersion_DISABLED
+	case "unrelated":
+		h.history[0].Name = fixtureProject + "other/versions/1"
+	case "stamp":
+		h.history[0].CreateTime = timestamppb.New(h.created.Add(-time.Hour))
+	case "empty":
+		h.history = nil
+	case "order":
+		h.history[1], h.history[0] = h.history[0], h.history[1]
+	case "etag":
+		h.history[0].Etag = ""
+	case "overdue":
+		h.history[0].State = pb.SecretVersion_DISABLED
+		h.history[0].ScheduledDestroyTime = timestamppb.New(time.Now().Add(-2 * time.Hour))
+	}
+	return h
+}
+
 func TestSessionReconcileRejectsAmbiguousHistory(t *testing.T) {
 	for _, fault := range []string{"page", "alias", "disabled", "unrelated", "stamp", "empty", "order", "etag", "changed", "overdue"} {
 		t.Run(fault, func(t *testing.T) {
-			h := newHistory(10)
-			h.fault = fault
-			switch fault {
-			case "disabled":
-				h.history[9].State = pb.SecretVersion_DISABLED
-			case "unrelated":
-				h.history[0].Name = fixtureProject + "other/versions/1"
-			case "stamp":
-				h.history[0].CreateTime = timestamppb.New(h.created.Add(-time.Hour))
-			case "empty":
-				h.history = nil
-			case "order":
-				h.history[1], h.history[0] = h.history[0], h.history[1]
-			case "etag":
-				h.history[0].Etag = ""
-			case "overdue":
-				h.history[0].State = pb.SecretVersion_DISABLED
-				h.history[0].ScheduledDestroyTime = timestamppb.New(time.Now().Add(-2 * time.Hour))
-			}
+			h := ambiguousHistory(fault)
 			got, err := wireManager(t, h).reconcile(t.Context(), 10, rate.NewLimiter(rate.Inf, 1))
 			if err == nil || got.Complete || got.Failed != 1 || got.Destroyed != 0 || strings.Contains(err.Error(), "provider detail") {
 				t.Fatalf("unconfirmed history: %+v %v", got, err)

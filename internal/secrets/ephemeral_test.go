@@ -60,7 +60,7 @@ func TestEphemeralToolSessionVersion(t *testing.T) {
 			ref, err := m.CreateToolSessionVersion(ctx, id, []byte("fixture"), deadline)
 			req := service.created.Load()
 			if req.GetParent() != "projects/fixture-project" || req.GetSecretId() != id ||
-				!req.Secret.GetExpireTime().AsTime().Equal(deadline.Add(2*time.Minute).Truncate(time.Second)) ||
+				!req.Secret.GetExpireTime().AsTime().Equal(deadline.Add(toolSessionExpiryMargin).Truncate(time.Second)) ||
 				!proto.Equal(req.Secret.GetReplication(), m.versionPolicy.replication()) {
 				t.Fatal("missing absolute expiry or replication policy at creation")
 			}
