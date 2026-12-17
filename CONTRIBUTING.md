@@ -62,7 +62,22 @@ make examples-test              # every example in examples/, against `aiplex de
 
 `tools/plexlint/check.sh` reads compiler export data for production files at
 the module root and in subpackages in the current Go build. Pass a package
-argument to narrow diagnostics.
+argument to narrow diagnostics, and `-sarif out.sarif` first to also write
+SARIF 2.1.0 (CI attaches it to the `aiplex-analysis` artifact). Each rule is
+a `go/analysis` analyzer in `tools/plexlint/analyzers`, so the same rules run
+under vet and can apply their suggested fixes:
+
+```bash
+go build -o bin/plexlint ./tools/plexlint
+go vet -vettool="$PWD/bin/plexlint" ./...   # skips _test.go files, like check.sh
+bin/plexlint -fix ./pkg/quotaplex             # rewrite discarded errors as early returns
+```
+
+The fix for a discarded `QUOTA002`, `STORE001` or `SANDBOX001` error is
+offered only where the statement drops every result of one call and the
+enclosing function returns `error` last with literal zero values for the
+rest. `analysistest` cases for every rule live in
+`tools/plexlint/analyzers/testdata`.
 `TENANT001` detects HTTP inputs in tenant assignments, fields and arguments,
 including single-use local aliases. `QUOTA002` detects discarded quota lifecycle errors. `STORE001`
 covers selected durable writes and task ownership. `SANDBOX001` flags

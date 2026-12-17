@@ -1,0 +1,57 @@
+package quota
+
+import "github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
+
+type alias = quotaplex.Engine
+
+func single(q *alias) error {
+	if err := q.Abort(); err != nil {
+		return err
+	} // want `QUOTA002 handle the error from pkg/quotaplex.Abort before continuing`
+	if _, err := q.Settle(); err != nil {
+		return err
+	} // want `QUOTA002 handle the error from pkg/quotaplex.Settle`
+	if err := q.Abort(); err != nil {
+		return err
+	} // want `QUOTA002`
+	defer q.Abort() // want `QUOTA002`
+	go q.Abort()    // want `QUOTA002`
+	settle := q.Settle
+	n, _ := settle() // want `QUOTA002`
+	_ = n
+	if err := (*quotaplex.Engine).Abort(q); err != nil {
+		return err
+	} // want `QUOTA002`
+	_, _ = q.Complete()
+	_ = q.Unguarded()
+	_ = quotaplex.Admit()
+	if _, err := q.Settle(); err != nil {
+		return err
+	}
+	return q.Abort()
+}
+
+func values(q *quotaplex.Engine) (int, string, *alias, error) {
+	if err := q.Abort(); err != nil {
+		return 0, "", nil, err
+	} // want `QUOTA002`
+	return 0, "", nil, nil
+}
+
+type result struct{ n int }
+
+// A struct result has no literal zero value here, so no fix is offered.
+func noFix(q *quotaplex.Engine) (result, error) {
+	q.Abort() // want `QUOTA002`
+	return result{}, nil
+}
+
+func noError(q *quotaplex.Engine) {
+	q.Abort() // want `QUOTA002`
+	func() error {
+		if err := q.Abort(); err != nil {
+			return err
+		} // want `QUOTA002`
+		return nil
+	}()
+}
