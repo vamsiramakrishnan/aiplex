@@ -100,6 +100,7 @@ Examples:
 Flags:
       --ca-file string                 Custom PEM root CA bundle for TLS connections to the target AIPlex URL
       --cors-origin stringArray        Allowed exact browser Origin (repeatable, https or literal loopback http)
+      --default-tag stringArray        Correlation key=value for access-point requests without X-AIPlex-Tags (repeatable)
   -h, --help                           help for token-proxy
       --listen string                  Loopback listen address (host:port) (default "127.0.0.1:8787")
       --read-header-timeout duration   ReadHeaderTimeout on the loopback HTTP listener (default 10s)

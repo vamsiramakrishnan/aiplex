@@ -58,6 +58,40 @@ print(plan)
 
 The SDK sends `payments__payments_get_payment`. AIPlex removes the connection prefix and sends `payments_get_payment` to Anvil. A dry run still counts as a managed tool invocation. Check `aiplex usage records` for the caller, access point and tool. Anvil's internal requests require their own instrumentation.
 
+## Combine two connections in a Branchyard turn
+
+Give each account its own connector ID and its own single-bundle endpoint. A composite can expose both through one client. With identical operations, select the connector explicitly. The generated connector names must match the connection IDs on the access point.
+
+Before publishing a new SDK, check every required connection as the caller. A server can disappear from an otherwise successful aggregate list. If a check fails, keep the previous package and investigate the route or the grant. The service still checks permissions on every invocation.
+
+```bash
+aiplex mcp anvil payments --check finance --tools payments_get_payment
+aiplex mcp anvil archive --check finance --tools payments_get_payment
+```
+
+For a local, single-user test, use a separate token proxy for each turn. Set `CTX_SESSION_ID` to a short, non-sensitive session ID in the parent shell before launching [Branchyard](branchyard.md). Run the proxy in a trusted parent process.
+
+```bash
+aiplex auth token-proxy finance --listen 127.0.0.1:0 --default-tag "sj_run=$CTX_SESSION_ID"
+```
+
+Give the generated SDK the printed access-point URL with `/mcp` appended as `ANVIL_GATEWAY_URL` and set `ANVIL_GATEWAY_AUTH=proxy`. Keep the AIPlex token out of the child. Other processes that can reach this listener can use its credentials. Isolate the listener and stop it after the turn.
+
+```python
+from anvil_compose import Composite
+
+client = Composite()
+plans = {
+    name: client.call("payments.payments.get", {"payment_id": "pay_123"},
+                      connector=name, dry_run=True)
+    for name in ("payments", "archive")
+}
+```
+
+Use `aiplex usage records --tag "sj_run=$CTX_SESSION_ID"` to find the managed calls. The proxy only supplies defaults when access-point requests lack tags. Existing client tags take precedence. Tags are caller-controlled correlation data. Use the authenticated principal for policy and billing.
+
+Branchyard's native connector gateway has its own grants and effect ledger. Its traffic does not automatically traverse AIPlex. Use this route for reviewed reads. See the [four-repository check](https://github.com/vamsiramakrishnan/aiplex/tree/main/tools/qualification/anvil) for the complete local setup.
+
 ## Protocol and limits
 
 The optional `isolated-session` transport for MCP 2025-06-18 initialises a private upstream session, sends the initialised notification, performs one list or call and attempts bounded DELETE cleanup. It accepts JSON and finite SSE. It never automatically replays a tool call or shares upstream session IDs with clients. The operation deadline includes the handshake. Tool response bytes and duration measure the business operation. Existing stateless modes keep their behaviour.
