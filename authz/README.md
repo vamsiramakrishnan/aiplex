@@ -6,10 +6,12 @@ The service implements authorization only. It does not reserve quota or account 
 ## Authentication
 
 Production startup requires `JWT_ISSUER`, `JWT_AUDIENCE`, and `JWT_JWKS_URL`.
-The configured JWKS URL must use HTTPS; redirects are refused. Keys are fetched
-before the listener starts. Only RS256 signing keys are accepted. Each token must
-have a matching signature, issuer, audience, nonempty subject, and unexpired `exp`;
-`nbf` is enforced when present. Token-provided key URLs are never followed.
+The configured JWKS URL must use HTTPS. AIPlex refuses redirects and fetches
+keys before the listener starts. The bearer verifier accepts RS256, ES256 and
+ES384. The IAP verifier accepts only ES256. Both use the AWS-LC provider in
+`jsonwebtoken` and require a matching signature, issuer, audience, nonempty
+subject and unexpired `exp`. They enforce `nbf` when present and never follow
+token-provided key URLs.
 
 Keys are cached for five minutes. Refresh is serialized and attempted at most once
 per 30 seconds, including unknown-key requests. A newly rotated key may therefore
@@ -35,7 +37,9 @@ the trace id of the inbound `traceparent`) with `Authorization: Bearer` from the
 token file. It does not follow redirects, truncates fields to the API's limits
 and sends no tenant. See [policy denials](../docs/policy-denials.md).
 
-Development mode is never selected implicitly by missing configuration. Example:
+Loopback development mode skips signature checks and retains the 60-second
+expiry tolerance. Production uses zero leeway. Missing configuration never
+enables development mode. To request development mode explicitly, run
 
 ```sh
 AUTHZ_DEV_MODE=true AUTHZ_BIND=127.0.0.1 cargo run

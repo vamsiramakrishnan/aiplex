@@ -7,10 +7,12 @@ bin/
 dist/
 docs-site/
 console/node_modules/
+console/scripts/node_modules/
 console/e2e/
 console/built/*
 !console/built/.gitkeep
 sdk/typescript/node_modules/
+sdk/typescript/scripts/node_modules/
 sdk/python/.venv/
 authz/target/
 formal/

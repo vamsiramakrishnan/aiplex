@@ -20,7 +20,7 @@ use axum::{
     routing::{get, post},
     Router,
 };
-use jsonwebtoken::{decode, Algorithm, DecodingKey, Validation};
+use jsonwebtoken::Algorithm;
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
@@ -216,14 +216,14 @@ async fn verify_bearer_token(
     if let Some(verifier) = &state.verifier {
         verifier.verify(bearer_token).await
     } else {
-        // Explicit development mode is startup-restricted to a loopback listener.
-        let mut validation = Validation::new(Algorithm::RS256);
-        validation.insecure_disable_signature_validation();
-        validation.validate_aud = false;
-        validation.required_spec_claims.clear();
-        decode::<Claims>(bearer_token, &DecodingKey::from_secret(b""), &validation)
-            .map(|data| data.claims)
-            .map_err(|_| "invalid development JWT".to_string())
+        // Only explicit loopback development mode omits a verifier. Unverified
+        // decoding no longer runs the expiry check. Preserve its 60s leeway.
+        let data = jsonwebtoken::dangerous::insecure_decode::<Claims>(bearer_token)
+            .map_err(|_| "invalid development JWT".to_string())?;
+        if data.claims.exp < jsonwebtoken::get_current_timestamp().saturating_sub(60) {
+            return Err("invalid development JWT".to_string());
+        }
+        Ok(data.claims)
     }
 }
 
@@ -500,7 +500,11 @@ mod tests {
     }
 
     fn bearer() -> String {
-        let claims = json!({"sub":"test-only", "exp":jsonwebtoken::get_current_timestamp()+300});
+        bearer_with_expiry(jsonwebtoken::get_current_timestamp() + 300)
+    }
+
+    fn bearer_with_expiry(exp: u64) -> String {
+        let claims = json!({"sub":"test-only", "exp":exp});
         let token = encode(
             &Header::new(Algorithm::RS256),
             &claims,
@@ -509,6 +513,20 @@ mod tests {
         )
         .unwrap();
         format!("Bearer {token}")
+    }
+
+    #[tokio::test]
+    async fn loopback_development_still_requires_a_current_token() {
+        let state = development_state();
+        let now = jsonwebtoken::get_current_timestamp();
+        assert!(
+            verify_bearer_token(&state, Some(&bearer_with_expiry(now - 10)))
+                .await
+                .is_ok()
+        );
+        for invalid in [bearer_with_expiry(now - 120), "Bearer invalid".to_string()] {
+            assert!(verify_bearer_token(&state, Some(&invalid)).await.is_err());
+        }
     }
 
     #[tokio::test]

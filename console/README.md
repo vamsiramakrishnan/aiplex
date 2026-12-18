@@ -5,6 +5,10 @@ React + Vite + TypeScript + Tailwind + react-query. The Console is a thin client
 
 ## Build and test
 
+Use Node 24.15 or newer on the 24 LTS line, or Node 26 LTS.
+TypeScript 7 checks the application, while the private lint workspace under
+`scripts/` keeps the TypeScript 5.9 compiler API required by the ESLint parser.
+
 ```
 npm ci
 npx tsc --noEmit
@@ -144,7 +148,7 @@ The images in the README and on the documentation site are in `docs-site/static/
 make console-screenshots
 ```
 
-It builds `bin/aiplex` and `bin/aiplex-api` and the Console if needed, starts a fresh local stack (mock upstreams, QuotaPlex tariff on) in a temporary directory, seeds example data, captures every screen at 1440 by 900 pixels in the light theme, writes WebP and stops the stack. It needs Go and Node 22 and the Playwright browser that `console/e2e` already uses. Each run starts a new stack because seeding is not idempotent. The script is `e2e/docs-screens.mjs`; pass `SCREENSHOT_ARGS="--only llmplex"` to capture one section.
+It builds `bin/aiplex` and `bin/aiplex-api` and the Console if needed, starts a fresh local stack (mock upstreams, QuotaPlex tariff on) in a temporary directory, seeds example data, captures every screen at 1440 by 900 pixels in the light theme, writes WebP and stops the stack. It needs Go, the Node version listed above and the Playwright browser that `console/e2e` already uses. Each run starts a new stack because seeding is not idempotent. The script is `e2e/docs-screens.mjs`; pass `SCREENSHOT_ARGS="--only llmplex"` to capture one section.
 
 ## Design rules
 

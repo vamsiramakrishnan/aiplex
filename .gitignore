@@ -36,6 +36,7 @@ credentials.json
 
 # Node / Console
 console/node_modules/
+console/scripts/node_modules/
 console/build/
 console/dist/*
 console/built/*

@@ -1,8 +1,7 @@
 @import './brand/tokens.css';
 
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+@import 'tailwindcss' source(none);
+@config '../tailwind.config.js';
 
 /* Colours come from the brand tokens (src/brand/tokens.css): tailwind.config.js maps
    brand-*, status-*-fg/bg to them, and the theme code sets data-theme with the dark class. */
@@ -15,6 +14,8 @@ body {
 .dark body { background: var(--aiplex-color-bg); }
 
 @layer base {
+  /* Preserve the interactive affordance after the Tailwind 4 preflight reset. */
+  button:enabled, [role="button"]:not(:disabled) { cursor: pointer; }
   /* A table wider than its card scrolls inside the card, not the page. */
   div:has(> table) { overflow-x: auto; position: relative; }
   /* Borders without an explicit colour use the token border colour in both themes. */

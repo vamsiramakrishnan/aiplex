@@ -615,7 +615,7 @@ The summary and the environment filter define these limits:
 | Kubernetes, mesh, gateway | None. There is no Kubernetes deployment and no Envoy gateway. |
 | Models | The mock replies are deterministic and are not model output. Real output needs a real provider and key. |
 | Prices | Placeholder rates for the four mock models only. |
-| Console | Only if the binary was built with a Console. Otherwise build it with `make console && make build` (Node 22). |
+| Console | Only if the binary was built with a Console. Otherwise build it with `make console && make build` (Node 24.15+ on the 24 LTS line or Node 26 LTS). |
 
 ## Loopback only
 

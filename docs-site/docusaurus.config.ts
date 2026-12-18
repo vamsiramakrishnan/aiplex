@@ -45,6 +45,7 @@ const config: Config = {
 
   future: {
     v4: true,
+    faster: false, // Keep webpack when 3.10 opts v4 sites into Rspack.
   },
 
   url: DOCS_ORIGIN,
