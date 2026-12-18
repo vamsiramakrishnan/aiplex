@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/fleet"
+	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 )
 
@@ -290,5 +292,45 @@ func TestFleetConcurrentReceiptsOneDevice(t *testing.T) {
 	close(errs)
 	for e := range errs {
 		t.Error(e)
+	}
+	// Successful responses alone cannot show that no writer lost a receipt.
+	for i := range n {
+		body := f.filesReceipt(fmt.Sprintf("files-%04d", i), fleetDigest("a"))
+		got := f.want(f.do("ta-device1", "POST", "/receipts", body, ""), 200, "")
+		if !decodeResult(t, got).Replayed {
+			t.Fatalf("missing committed receipt %d", i)
+		}
+	}
+}
+
+func TestFleetReceiptContentionBound(t *testing.T) {
+	for _, conflicts := range []int{19, 20} {
+		t.Run(fmt.Sprintf("conflicts-%d", conflicts), func(t *testing.T) {
+			f := newFleetFx(t)
+			f.setup("canary", "early")
+			f.enroll("ta-admin", 1, "canary")
+			var attempts atomic.Int32
+			f.hook().beforePut = func(rec resources.Record, _ uint64) error {
+				if rec.Kind == fleet.KindEvidence {
+					if attempts.Add(1) <= int32(conflicts) {
+						return resources.ErrConflict
+					}
+				}
+				return nil
+			}
+			body := f.filesReceipt("files-0001", fleetDigest("a"))
+			got := f.do("ta-device1", "POST", "/receipts", body, "")
+			if attempts.Load() != 20 {
+				t.Fatalf("wanted 20 writes, got %d", attempts.Load())
+			}
+			if conflicts == 19 {
+				f.want(got, 200, "")
+			} else {
+				f.want(got, 503, "FLEET_EVIDENCE_BUSY")
+				if got.header.Get("Retry-After") != "1" {
+					t.Fatal("missing retry guidance")
+				}
+			}
+		})
 	}
 }

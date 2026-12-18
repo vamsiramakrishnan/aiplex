@@ -11,6 +11,10 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 - Run a [read-only MCP task](https://github.com/vamsiramakrishnan/aiplex/blob/v2.1.0/docs/mcp-task.md) with `aiplex mcp task TEAM`. Set aside calls and optional gross USD for a verifier that makes a fresh read. Each tool call still needs permission and enough quota under the caller’s ordinary limits.
 - Pin the reviewed expressions, limits and tool schemas for CI. Look up a run by key after a lost reply without repeating the calls. The receipt keeps the verdict separate from outstanding charges.
 
+### Fixed
+
+- A burst of 20 receipts for one device could return a premature `FLEET_EVIDENCE_BUSY` response. The gateway now retries revision conflicts up to 19 times within the same total backoff budget.
+
 ### Upgrade
 
 [Upgrade all API replicas](https://github.com/vamsiramakrishnan/aiplex/blob/v2.1.0/docs/compatibility.md#upgrade-from-200) before enabling tasks. Existing MCP clients, code mode and SDKs keep their current behavior.

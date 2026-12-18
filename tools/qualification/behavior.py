@@ -485,6 +485,7 @@ CONTRACTS = {
             "TestFleetCreateRetryStopsAtLaterRevision",
             "TestFleetLostActivationReplyAfterRingRetirement",
             "TestFleetDriftFollowsActualReceiptsAndRolloutDirection",
+            "TestFleetConcurrentReceiptsOneDevice", "TestFleetReceiptContentionBound",
         ),
     },
     "sandbox.release": {

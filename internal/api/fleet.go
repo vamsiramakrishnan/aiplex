@@ -26,14 +26,15 @@ const (
 	fleetMaxBody      = 64 << 10
 	fleetPageSize     = 1000
 	fleetMaxScanLimit = 50000
-	fleetIngestTries  = 8
+	fleetIngestTries  = 20
 	fleetLedgerLimit  = 50
 	fleetDevelopmentP = "development"
 )
 
-// fleetIngestBackoff spreads colliding receipts for one device with full
-// jitter: a uniform wait in [0, 500µs·2^attempt).
-var fleetIngestBackoff = retry.Backoff{Base: 500 * time.Microsecond, Max: 500 * time.Microsecond << (fleetIngestTries - 1)}
+// In a burst of 20 receipts for one device, each lost revision can mean
+// another writer finished. Allow the last writer 19 retries. Capping jitter
+// at 8ms keeps the total scheduled wait below 128ms, even on exhaustion.
+var fleetIngestBackoff = retry.Backoff{Base: 500 * time.Microsecond, Max: 8 * time.Millisecond}
 
 // fleetScanLimit bounds the records a status or decision walk reads per kind.
 // A walk that reaches it fails closed. It is a variable only so a test can
@@ -1681,10 +1682,13 @@ func (h *ConnectedHandler) fleetReceipt(w http.ResponseWriter, r *http.Request) 
 			}
 		}
 		if errors.Is(err, resources.ErrConflict) {
-			// Back off with jitter so colliding receipts for one device
-			// spread out instead of retrying in lockstep.
-			// A cancelled wait falls through; the next store call reports it.
-			_ = retry.Sleep(ctx, fleetIngestBackoff.Delay(attempt+1)+time.Microsecond)
+			if attempt+1 == fleetIngestTries {
+				break
+			}
+			if err := retry.Sleep(ctx, fleetIngestBackoff.Delay(attempt+1)); err != nil {
+				fleetStoreErr(w, r, err)
+				return
+			}
 			continue
 		}
 		if err != nil {
