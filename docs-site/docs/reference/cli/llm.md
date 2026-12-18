@@ -27,15 +27,15 @@ Available Commands:
   usage       List recorded model usage from the usage ledger
 
 Flags:
-  -h, --help   help for llm
+  -h, --help[=true|false]   help for llm
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Use "aiplex llm [command] --help" for more information about a command.
 
@@ -61,15 +61,15 @@ Examples:
   aiplex llm routes
 
 Flags:
-  -h, --help   help for routes
+  -h, --help[=true|false]   help for routes
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -97,16 +97,16 @@ Examples:
   aiplex llm providers bedrock
 
 Flags:
-      --configured   List the legacy provider route configuration instead of the catalog
-  -h, --help         help for providers
+      --configured[=true|false]   List the legacy provider route configuration instead of the catalog
+  -h, --help[=true|false]         help for providers
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -143,15 +143,15 @@ Available Commands:
   delete      Delete a surface (at its current revision unless --revision is given)
 
 Flags:
-  -h, --help   help for surfaces
+  -h, --help[=true|false]   help for surfaces
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Use "aiplex llm surfaces [command] --help" for more information about a command.
 
@@ -180,15 +180,15 @@ Examples:
   aiplex llm surfaces list
 
 Flags:
-  -h, --help   help for list
+  -h, --help[=true|false]   help for list
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -216,15 +216,15 @@ Examples:
   aiplex llm surfaces get openai-prod -o yaml > openai-prod.yaml
 
 Flags:
-  -h, --help   help for get
+  -h, --help[=true|false]   help for get
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -280,32 +280,32 @@ Examples:
   aiplex llm surfaces add openai --provider openai --models gpt-4o-mini --operations openai.v1.chat-completions --secret-ref openai-key --update
 
 Flags:
-      --anthropic-version string        Anthropic API version header override (for --provider anthropic, default 2023-06-01)
-      --default-tier string             Default billing tier capability label for surface models
-  -h, --help                            help for create
-      --identity-ref string             Cloud identity binding ID (required for google-businessaicode)
-      --input-token-limit int           Per-model input token limit capability
-      --location string                 Google Cloud location (for --provider google-businessaicode, default global)
-      --model-label strings             Per-model metadata label in model:key=value form (repeatable)
-      --models strings                  Model names callers may use (comma separated)
-      --operations strings              Operation IDs to allow instead of the defaults (see: aiplex llm providers <provider>)
-      --origin string                   Provider base URL (default: the provider's public API; required for openai-compatible)
-      --output-token-limit int          Per-model output token limit capability
-      --project string                  Google Cloud project ID (required for --provider google-businessaicode)
-      --prompt-cache-injection string   Prompt cache breakpoint injection mode: auto or off
-      --provider string                 Provider: openai, anthropic, gemini, google-businessaicode or openai-compatible
-      --secret-ref string               Secret REFERENCE name holding the provider API key (never the key)
-      --thinking-supported              Whether surface models support extended thinking
-      --update                          If the surface exists, replace its whole specification at the current revision (settings you omit are removed)
-      --user-tier string                Pinned Business AI Code entitlement user tier (for --provider google-businessaicode, default gcp-ge-standard-tier)
+      --anthropic-version string          Anthropic API version header override (for --provider anthropic, default 2023-06-01)
+      --default-tier string               Default billing tier capability label for surface models
+  -h, --help[=true|false]                 help for create
+      --identity-ref string               Cloud identity binding ID (required for google-businessaicode)
+      --input-token-limit int             Per-model input token limit capability
+      --location string                   Google Cloud location (for --provider google-businessaicode, default global)
+      --model-label strings               Per-model metadata label in model:key=value form (repeatable)
+      --models strings                    Model names callers may use (comma separated)
+      --operations strings                Operation IDs to allow instead of the defaults (see: aiplex llm providers <provider>)
+      --origin string                     Provider base URL (default: the provider's public API; required for openai-compatible)
+      --output-token-limit int            Per-model output token limit capability
+      --project string                    Google Cloud project ID (required for --provider google-businessaicode)
+      --prompt-cache-injection string     Prompt cache breakpoint injection mode: auto or off
+      --provider string                   Provider: openai, anthropic, gemini, google-businessaicode or openai-compatible
+      --secret-ref string                 Secret REFERENCE name holding the provider API key (never the key)
+      --thinking-supported[=true|false]   Whether surface models support extended thinking
+      --update[=true|false]               If the surface exists, replace its whole specification at the current revision (settings you omit are removed)
+      --user-tier string                  Pinned Business AI Code entitlement user tier (for --provider google-businessaicode, default gcp-ge-standard-tier)
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -338,17 +338,17 @@ Examples:
   aiplex llm surfaces apply -f openai-prod.yaml --revision 3
 
 Flags:
-  -f, --file string     Surface specification file (JSON or YAML)
-  -h, --help            help for apply
-      --revision uint   Require this current revision (0 requires that the surface does not exist)
+  -f, --file string         Surface specification file (JSON or YAML)
+  -h, --help[=true|false]   help for apply
+      --revision uint       Require this current revision (0 requires that the surface does not exist)
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -375,17 +375,17 @@ Examples:
   aiplex llm surfaces delete openai-prod --yes
 
 Flags:
-  -h, --help            help for delete
-      --revision uint   Expected revision
-  -y, --yes             Do not ask for confirmation (required when there is no terminal)
+  -h, --help[=true|false]   help for delete
+      --revision uint       Expected revision
+  -y, --yes[=true|false]    Do not ask for confirmation (required when there is no terminal)
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -412,15 +412,15 @@ Examples:
   aiplex llm capacity openai-prod
 
 Flags:
-  -h, --help   help for capacity
+  -h, --help[=true|false]   help for capacity
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -448,15 +448,15 @@ Available Commands:
   list        List batches (admin)
 
 Flags:
-  -h, --help   help for batches
+  -h, --help[=true|false]   help for batches
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Use "aiplex llm batches [command] --help" for more information about a command.
 
@@ -487,20 +487,20 @@ Examples:
   aiplex llm batches list --state open
 
 Flags:
-      --all              Follow every page
-      --cursor string    Continue from a next_cursor value
-  -h, --help             help for list
-      --limit int        Page size, 1 to 500 (default 100)
-      --state string     open or settled (default all)
-      --surface string   Only this surface
+      --all[=true|false]    Follow every page
+      --cursor string       Continue from a next_cursor value
+  -h, --help[=true|false]   help for list
+      --limit int           Page size, 1 to 500 (default 100)
+      --state string        open or settled (default all)
+      --surface string      Only this surface
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -527,18 +527,18 @@ Examples:
   aiplex llm costs --period week
 
 Flags:
-      --agent string    Filter by agent ID
-  -h, --help            help for costs
-      --model string    Filter by model ID
-  -p, --period string   Time period: day, week, month (default "day")
+      --agent string        Filter by agent ID
+  -h, --help[=true|false]   help for costs
+      --model string        Filter by model ID
+  -p, --period string       Time period: day, week, month (default "day")
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -564,20 +564,20 @@ Examples:
   aiplex llm usage --since 24h --limit 20
 
 Flags:
-      --agent string    Filter by agent ID
-      --cursor string   Continue from the next_cursor of a previous page
-  -h, --help            help for usage
-      --limit int       Maximum records (1–1000) (default 100)
-      --model string    Filter by model ID
-      --since string    Start of window: duration like 24h, 7d, or an RFC3339 time
+      --agent string        Filter by agent ID
+      --cursor string       Continue from the next_cursor of a previous page
+  -h, --help[=true|false]   help for usage
+      --limit int           Maximum records (1–1000) (default 100)
+      --model string        Filter by model ID
+      --since string        Start of window: duration like 24h, 7d, or an RFC3339 time
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success

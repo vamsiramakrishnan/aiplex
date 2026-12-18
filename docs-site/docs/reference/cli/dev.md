@@ -85,31 +85,31 @@ Available Commands:
   token       Mint a local token for another caller, to see role-based behaviour
 
 Flags:
-      --allow-origin strings   Extra upstream origin the local API may call, e.g. https://mcp.example.com (repeatable)
-      --api-bin string         Optional path to an external aiplex-api binary (default: built-in 'aiplex serve')
-      --api-key-env string     Name of the environment variable that holds the provider API key (not the key itself)
-      --console-port int       Console port on 127.0.0.1 (default 9090)
-      --context string         CLI context to create for the local API (default "local")
-  -d, --detach                 Run in the background; stop with: aiplex dev stop
-  -h, --help                   help for dev
-      --model string           Model to expose (defaults: mock mock-gpt, OpenAI gpt-4o-mini, Anthropic claude-haiku-4-5, Gemini gemini-3.1-flash-lite)
-      --no-console             Do not serve the Console
-      --no-default-origins     Do not pre-allow public OpenAI, Anthropic and Gemini API origins (only loopback and explicit --allow-origin values)
-      --no-tools               Do not start the built-in MCP server's tool connection
-      --open                   Open the Console in a browser
-      --otel string            Export OpenTelemetry traces and metrics (OTLP/HTTP) to this collector endpoint, e.g. http://127.0.0.1:4318
-      --persist                Persist local resources, usage ledger, quotas, and audit log in SQLite WAL (~/.aiplex/dev/aiplex.db)
-      --port int               API port on 127.0.0.1 (default 8080)
-      --provider string        Model provider: mock, openai, anthropic or gemini (default "mock")
-      --quota                  Turn QuotaPlex on for the mock surfaces and tools so budgets that count requests work (mock provider only; counters reset when the API restarts)
-      --quota-tariff           Enable QuotaPlex with mock USD prices per call across seeded mock model surfaces (0.001) and tool connections (0.002)
+      --allow-origin strings              Extra upstream origin the local API may call, e.g. https://mcp.example.com (repeatable)
+      --api-bin string                    Optional path to an external aiplex-api binary (default: built-in 'aiplex serve')
+      --api-key-env string                Name of the environment variable that holds the provider API key (not the key itself)
+      --console-port int                  Console port on 127.0.0.1 (default 9090)
+      --context string                    CLI context to create for the local API (default "local")
+  -d, --detach[=true|false]               Run in the background; stop with: aiplex dev stop
+  -h, --help[=true|false]                 help for dev
+      --model string                      Model to expose (defaults: mock mock-gpt, OpenAI gpt-4o-mini, Anthropic claude-haiku-4-5, Gemini gemini-3.1-flash-lite)
+      --no-console[=true|false]           Do not serve the Console
+      --no-default-origins[=true|false]   Do not pre-allow public OpenAI, Anthropic and Gemini API origins (only loopback and explicit --allow-origin values)
+      --no-tools[=true|false]             Do not start the built-in MCP server's tool connection
+      --open[=true|false]                 Open the Console in a browser
+      --otel string                       Export OpenTelemetry traces and metrics (OTLP/HTTP) to this collector endpoint, e.g. http://127.0.0.1:4318
+      --persist[=true|false]              Persist local resources, usage ledger, quotas, and audit log in SQLite WAL (~/.aiplex/dev/aiplex.db)
+      --port int                          API port on 127.0.0.1 (default 8080)
+      --provider string                   Model provider: mock, openai, anthropic or gemini (default "mock")
+      --quota[=true|false]                Turn QuotaPlex on for the mock surfaces and tools so budgets that count requests work (mock provider only; counters reset when the API restarts)
+      --quota-tariff[=true|false]         Enable QuotaPlex with mock USD prices per call across seeded mock model surfaces (0.001) and tool connections (0.002)
 
 Global Flags:
-      --debug           Show debug output, including raw API errors
-      --no-color        Disable colour (also: NO_COLOR=1)
-  -o, --output string   Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string    Bearer token (env: AIPLEX_TOKEN)
-      --url string      AIPlex API URL (env: AIPLEX_URL)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Use "aiplex dev [command] --help" for more information about a command.
 
@@ -137,15 +137,15 @@ Examples:
   aiplex dev stop
 
 Flags:
-  -h, --help   help for try
+  -h, --help[=true|false]   help for try
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -173,15 +173,15 @@ Examples:
   aiplex dev env --context local
 
 Flags:
-  -h, --help   help for env
+  -h, --help[=true|false]   help for env
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -206,15 +206,15 @@ Examples:
   aiplex dev status -o json
 
 Flags:
-  -h, --help   help for status
+  -h, --help[=true|false]   help for status
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -238,15 +238,15 @@ Examples:
   aiplex dev stop
 
 Flags:
-  -h, --help   help for stop
+  -h, --help[=true|false]   help for stop
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -319,20 +319,20 @@ Examples:
   aiplex dev token --issuer branchyard --tenant acme  # needs a branchyard binding
 
 Flags:
-      --groups string   Extra groups for the token, comma separated
-  -h, --help            help for token
-      --issuer string   Who signs the token: local, idp, workload, unconfigured, branchyard (default "local")
-      --role string     Role: none, deployer or admin (default "none")
-      --tenant string   Branchyard tenant of a --issuer branchyard token (its subject is branchyard:<tenant>)
-      --user string     Name of the caller to mint a token for (its email is <name>@localhost; <name>@idp.localhost with --issuer idp)
+      --groups string       Extra groups for the token, comma separated
+  -h, --help[=true|false]   help for token
+      --issuer string       Who signs the token: local, idp, workload, unconfigured, branchyard (default "local")
+      --role string         Role: none, deployer or admin (default "none")
+      --tenant string       Branchyard tenant of a --issuer branchyard token (its subject is branchyard:<tenant>)
+      --user string         Name of the caller to mint a token for (its email is <name>@localhost; <name>@idp.localhost with --issuer idp)
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success

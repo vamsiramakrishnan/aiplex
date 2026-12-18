@@ -33,15 +33,15 @@ Available Commands:
   quarantine        Quarantine a skill digest or clear an active quarantine (operators)
 
 Flags:
-  -h, --help   help for skills
+  -h, --help[=true|false]   help for skills
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Use "aiplex skills [command] --help" for more information about a command.
 
@@ -67,15 +67,15 @@ Examples:
   aiplex skills servers
 
 Flags:
-  -h, --help   help for servers
+  -h, --help[=true|false]   help for servers
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -107,22 +107,22 @@ Examples:
   aiplex skills record-invocation --agent tutor-agent --instance skills-abc --skill summarize --status failed --error 'upstream timeout'
 
 Flags:
-      --agent string      Agent ID (required)
-      --error string      Reported error text, for --status failed
-  -h, --help              help for record-invocation
-      --instance string   Skill server instance ID (required)
-  -s, --skill string      Skill name (required)
-      --status string     Reported outcome: success or failed (without it the API records unknown)
-      --trace string      W3C trace id (optional)
-  -u, --user string       User ID
+      --agent string        Agent ID (required)
+      --error string        Reported error text, for --status failed
+  -h, --help[=true|false]   help for record-invocation
+      --instance string     Skill server instance ID (required)
+  -s, --skill string        Skill name (required)
+      --status string       Reported outcome: success or failed (without it the API records unknown)
+      --trace string        W3C trace id (optional)
+  -u, --user string         User ID
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -148,18 +148,18 @@ Examples:
   aiplex skills invocations -o json
 
 Flags:
-      --agent string   Filter by agent ID
-  -h, --help           help for invocations
-      --limit int      Most invocations to return (1 to 1000) (default 100)
-  -s, --skill string   Filter by skill name
+      --agent string        Filter by agent ID
+  -h, --help[=true|false]   help for invocations
+      --limit int           Most invocations to return (1 to 1000) (default 100)
+  -s, --skill string        Filter by skill name
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -189,7 +189,7 @@ Flags:
       --dir string            Directory containing SKILL.md and bundle files
   -f, --file string           Skill manifest file (JSON or YAML)
       --grant stringArray     Share grant as <kind>:<subject>:<verbs> (repeatable)
-  -h, --help                  help for create
+  -h, --help[=true|false]     help for create
       --name string           Display or frontmatter name (defaults to <id>)
       --notes string          Release notes for the initial version
       --owner-group string    Owning workforce group
@@ -199,12 +199,12 @@ Flags:
       --visibility string     Visibility: private, shared or tenant
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -235,7 +235,7 @@ Examples:
 Flags:
       --access-point string      Discover skills through an access point (/ap/<id>/skills)
       --created-by-kind string   Filter by creator kind: user, agent or client
-  -h, --help                     help for list
+  -h, --help[=true|false]        help for list
       --min-trust-tier string    Minimum trust tier: unverified, emerging, trusted or verified
       --owner string             Filter by owner principal ID
       --owner-group string       Filter by owner group
@@ -244,12 +244,12 @@ Flags:
       --visibility string        Filter by visibility: private, shared or tenant
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -278,15 +278,15 @@ Examples:
 
 Flags:
       --access-point string   Inspect through an access point
-  -h, --help                  help for get
+  -h, --help[=true|false]     help for get
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -313,18 +313,18 @@ Examples:
 Flags:
       --access-point string   Pull through an access point (enforces trust & CEL rules)
       --digest string         Expected canonical sha256:... digest to verify
-      --force                 Replace an existing non-empty directory not created by 'aiplex skills pull'
-  -h, --help                  help for pull
+      --force[=true|false]    Replace an existing non-empty directory not created by 'aiplex skills pull'
+  -h, --help[=true|false]     help for pull
       --out string            Destination directory for verified bundle files (required)
       --version string        Immutable version to pull (default latest)
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -351,18 +351,18 @@ Flags:
       --access-point string   Publish through an access point
       --description string    Updated skill description
       --dir string            Directory containing SKILL.md and bundle files (required)
-  -h, --help                  help for publish
+  -h, --help[=true|false]     help for publish
       --notes string          Release notes for this version
       --revision uint         Expected current revision (If-Match)
       --version string        New immutable version label (required)
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -387,22 +387,22 @@ Examples:
   aiplex skills share go-review --visibility tenant --clear-grants
 
 Flags:
-      --access-point string      Update through an access point
-      --clear-grants             Remove all explicit grants
-      --grant stringArray        Replace grants with <kind>:<subject>:<verbs> (repeatable)
-  -h, --help                     help for share
-      --owner-group string       Set owning workforce group
-      --owner-principal string   Transfer owning principal ID (admins or current owner)
-      --revision uint            Expected revision (defaults to current revision)
-      --visibility string        Visibility: private, shared or tenant
+      --access-point string         Update through an access point
+      --clear-grants[=true|false]   Remove all explicit grants
+      --grant stringArray           Replace grants with <kind>:<subject>:<verbs> (repeatable)
+  -h, --help[=true|false]           help for share
+      --owner-group string          Set owning workforce group
+      --owner-principal string      Transfer owning principal ID (admins or current owner)
+      --revision uint               Expected revision (defaults to current revision)
+      --visibility string           Visibility: private, shared or tenant
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -428,7 +428,7 @@ Examples:
 Flags:
       --access-point string     Fork through an access point
       --description string      Description override for the forked skill
-  -h, --help                    help for fork
+  -h, --help[=true|false]       help for fork
       --name string             Name for the forked skill
       --owner-group string      Owning workforce group for the fork
       --source-version string   Source version to fork (default latest)
@@ -436,12 +436,12 @@ Flags:
       --visibility string       Visibility on the fork: private (default), shared or tenant
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -468,16 +468,16 @@ Examples:
 Flags:
       --access-point string   Inspect through an access point
       --digest string         Inspect trust for a specific sha256:... digest
-  -h, --help                  help for trust
+  -h, --help[=true|false]     help for trust
       --version string        Inspect trust for a specific version
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -502,19 +502,19 @@ Examples:
   aiplex skills attest go-review --version 1.0.0 --revoke
 
 Flags:
-      --digest string    Exact sha256:... digest to attest or revoke
-  -h, --help             help for attest
-      --notes string     Audit notes for the attestation
-      --revoke           Revoke an existing attestation
-      --version string   Skill version to attest or revoke (default latest)
+      --digest string         Exact sha256:... digest to attest or revoke
+  -h, --help[=true|false]     help for attest
+      --notes string          Audit notes for the attestation
+      --revoke[=true|false]   Revoke an existing attestation
+      --version string        Skill version to attest or revoke (default latest)
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -539,20 +539,20 @@ Examples:
   aiplex skills quarantine go-review --clear --reason 'Patched and verified'
 
 Flags:
-      --all-versions     Apply across all versions of the skill
-      --clear            Clear manual or automatic quarantine
-      --digest string    Exact sha256:... digest to quarantine or clear
-  -h, --help             help for quarantine
-      --reason string    Reason recorded on the quarantine entry
-      --version string   Skill version to quarantine or clear (default latest)
+      --all-versions[=true|false]   Apply across all versions of the skill
+      --clear[=true|false]          Clear manual or automatic quarantine
+      --digest string               Exact sha256:... digest to quarantine or clear
+  -h, --help[=true|false]           help for quarantine
+      --reason string               Reason recorded on the quarantine entry
+      --version string              Skill version to quarantine or clear (default latest)
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success

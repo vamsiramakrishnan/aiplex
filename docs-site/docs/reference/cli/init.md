@@ -32,20 +32,20 @@ Examples:
   aiplex init --project my-project --region us-central1 --dry-run
 
 Flags:
-      --domain string    Custom domain for HTTPS
-      --dry-run          Validate and show plan without writing files
-      --force            Overwrite existing context without asking
-  -h, --help             help for init
-      --project string   GCP project ID
-      --region string    GCP region
+      --domain string          Custom domain for HTTPS
+      --dry-run[=true|false]   Validate and show plan without writing files
+      --force[=true|false]     Overwrite existing context without asking
+  -h, --help[=true|false]      help for init
+      --project string         GCP project ID
+      --region string          GCP region
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success

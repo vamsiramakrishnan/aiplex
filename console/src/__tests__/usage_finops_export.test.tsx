@@ -182,6 +182,7 @@ describe('Usage FinOps dimensions, finops_viewer access, and CSV export', () => 
 
   afterEach(() => {
     cleanup()
+    vi.restoreAllMocks()
     vi.unstubAllGlobals()
   })
 
@@ -274,7 +275,10 @@ describe('Usage FinOps dimensions, finops_viewer access, and CSV export', () => 
     mockAccess = accessFrom(['finops_viewer'])
     mount(<Usage />)
     const panel = within(screen.getByRole('region', { name: 'FinOps export & attribution' }))
-    // jsdom cannot navigate to the download URL. Capture the requested file.
+    // Vitest cannot convert jsdom 31 Blobs to Node object URLs. Capture the
+    // download and its cleanup at the browser boundary.
+    const create = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:csv')
+    const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
     let filename = ''
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
       filename = this.download
@@ -291,6 +295,8 @@ describe('Usage FinOps dimensions, finops_viewer access, and CSV export', () => 
     expect(await panel.findByText(/roster_unconfigured/)).toBeInTheDocument()
     expect(panel.getByText(/Exported CSV \(truncated\)/)).toBeInTheDocument()
     expect(filename).toBe('aiplex-usage-export.csv')
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ type: 'text/csv;charset=utf-8' }))
+    expect(revoke).toHaveBeenCalledWith('blob:csv')
 
     // Load FinOps breakdown & contract discounts on demand
     fireEvent.click(panel.getByRole('button', { name: 'Load FinOps breakdown & discounts' }))

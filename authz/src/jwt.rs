@@ -373,6 +373,8 @@ mod tests {
             ("iss", json!("https://other")),
             ("aud", json!("other")),
             ("exp", json!(1)),
+            ("exp", json!(jsonwebtoken::get_current_timestamp() - 10)),
+            ("nbf", json!(jsonwebtoken::get_current_timestamp() + 300)),
             ("sub", json!("")),
         ] {
             let mut input = claims();
@@ -451,7 +453,7 @@ mod tests {
         let forged = encode(
             &Header::new(Algorithm::HS256),
             &claims(),
-            &EncodingKey::from_secret(b"public-key"),
+            &EncodingKey::from_secret(b"public-key").unwrap(),
         )
         .unwrap();
         assert!(verifier.verify(&forged).await.is_err());

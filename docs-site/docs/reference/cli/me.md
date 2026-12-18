@@ -27,15 +27,15 @@ Available Commands:
   top-up-requests List your self-service budget top-up requests
 
 Flags:
-  -h, --help   help for me
+  -h, --help[=true|false]   help for me
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Use "aiplex me [command] --help" for more information about a command.
 
@@ -62,15 +62,15 @@ Examples:
   aiplex me budgets -o json
 
 Flags:
-  -h, --help   help for budgets
+  -h, --help[=true|false]   help for budgets
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -95,24 +95,24 @@ Examples:
   aiplex me usage --billing-tier standard --workflow-loop coding --since 24h -o json
 
 Flags:
-      --billing-tier string    Filter by billing tier
-      --bucket string          Time bucket: hour or day
-  -h, --help                   help for usage
-      --merge-sources          Merge managed and reported sources (--merge-sources=false keeps them separate)
-      --model string           Filter by model ID
-      --provider string        Filter by provider ID
-      --since string           Start of window: duration like 24h, 7d, or an RFC3339 time
-      --source string          Filter by source: managed, reported or egress_callout
-      --until string           End of window (exclusive): duration ago like 1h, or an RFC3339 time
-      --workflow-loop string   Filter by workflow loop
+      --billing-tier string          Filter by billing tier
+      --bucket string                Time bucket: hour or day
+  -h, --help[=true|false]            help for usage
+      --merge-sources[=true|false]   Merge managed and reported sources (--merge-sources=false keeps them separate)
+      --model string                 Filter by model ID
+      --provider string              Filter by provider ID
+      --since string                 Start of window: duration like 24h, 7d, or an RFC3339 time
+      --source string                Filter by source: managed, reported or egress_callout
+      --until string                 End of window (exclusive): duration ago like 1h, or an RFC3339 time
+      --workflow-loop string         Filter by workflow loop
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -138,18 +138,18 @@ Examples:
 Flags:
       --amount string          Requested top-up amount (required)
       --budget string          Budget ID to request a top-up for (required)
-  -h, --help                   help for top-up-request
+  -h, --help[=true|false]      help for top-up-request
       --justification string   Reason for requesting additional headroom (required)
       --survey stringArray     Survey answer in key=value form (repeatable)
       --window string          Optional window ID for multi-window budgets
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -174,18 +174,18 @@ Examples:
   aiplex me top-up-requests --status pending --budget eng-seat
 
 Flags:
-      --budget string   Filter by budget ID
-  -h, --help            help for top-up-requests
-      --limit int       Maximum requests to return
-      --status string   Filter by status (pending, approved, rejected, expired, canceled)
+      --budget string       Filter by budget ID
+  -h, --help[=true|false]   help for top-up-requests
+      --limit int           Maximum requests to return
+      --status string       Filter by status (pending, approved, rejected, expired, canceled)
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success

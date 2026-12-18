@@ -3,6 +3,9 @@
   "private": true,
   "version": "2.0.0",
   "type": "module",
+  "workspaces": [
+    "scripts"
+  ],
   "scripts": {
     "dev": "vite",
     "sync:brand": "node scripts/sync-brand.mjs",
@@ -20,31 +23,31 @@
   },
   "dependencies": {
     "@aiplex/sdk": "file:../sdk/typescript",
-    "@tanstack/react-query": "^5.60.0",
-    "react": "^19.0.0",
-    "react-dom": "^19.0.0",
-    "react-router-dom": "^7.1.0"
+    "@tanstack/react-query": "^5.108.7",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-router-dom": "^7.18.7"
   },
   "devDependencies": {
     "@axe-core/playwright": "4.14.1",
-    "@playwright/test": "1.63.0",
-    "@testing-library/jest-dom": "^6.9.1",
-    "@testing-library/react": "^16.3.2",
-    "@testing-library/user-event": "^14.6.1",
-    "@types/react": "^19.0.0",
-    "@types/react-dom": "^19.0.0",
-    "@typescript-eslint/parser": "8.75.0",
+    "@playwright/test": "1.66.0",
+    "@tailwindcss/postcss": "^4.3.5",
+    "@testing-library/jest-dom": "^8.0.0",
+    "@testing-library/react": "^16.3.3",
+    "@testing-library/user-event": "^14.6.15",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^4.3.0",
-    "autoprefixer": "^10.4.20",
+    "autoprefixer": "^10.7.1",
     "eslint": "10.17.0",
     "eslint-plugin-react-hooks": "7.1.1",
     "eslint-plugin-regexp": "3.3.3",
-    "jsdom": "^29.0.1",
-    "playwright-core": "1.63.0",
-    "postcss": "^8.4.49",
-    "tailwindcss": "^3.4.17",
-    "typescript": "^5.7.0",
+    "jsdom": "^31.3.0",
+    "playwright-core": "1.66.0",
+    "postcss": "^8.5.35",
+    "tailwindcss": "^4.3.5",
+    "typescript": "7.0.2",
     "vite": "^6.0.0",
-    "vitest": "^4.1.2"
+    "vitest": "^5.1.2"
   }
 }

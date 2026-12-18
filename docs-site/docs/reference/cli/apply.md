@@ -79,17 +79,17 @@ Examples:
   aiplex apply -f aiplex.yaml
 
 Flags:
-      --dry-run       Show what would be created, updated, or left unchanged, and write nothing
-  -f, --file string   Path to manifest file (YAML or JSON)
-  -h, --help          help for apply
+      --dry-run[=true|false]   Show what would be created, updated, or left unchanged, and write nothing
+  -f, --file string            Path to manifest file (YAML or JSON)
+  -h, --help[=true|false]      help for apply
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success

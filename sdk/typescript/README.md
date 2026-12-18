@@ -103,6 +103,11 @@ child's generation on its own lifecycle calls. See the
 
 ## Tests
 
+The SDK builds and type-checks with TypeScript 7. The private `scripts`
+workspace uses TypeScript 5 because `openapi-typescript` needs its compiler
+API. A single `npm ci` in `sdk/typescript` installs both from the shared lockfile.
+Run `npm run check:contract` there to detect drift in the generated types.
+
 From the repository root:
 
 ```bash

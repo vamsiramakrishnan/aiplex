@@ -21,15 +21,15 @@ Available Commands:
   token-proxy Run a zero-MITM loopback-only WIF token-refresh reverse proxy
 
 Flags:
-  -h, --help   help for auth
+  -h, --help[=true|false]   help for auth
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Use "aiplex auth [command] --help" for more information about a command.
 
@@ -63,15 +63,15 @@ Examples:
   aiplex --context prod auth print-token
 
 Flags:
-  -h, --help   help for print-token
+  -h, --help[=true|false]   help for print-token
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -101,7 +101,7 @@ Flags:
       --ca-file string                 Custom PEM root CA bundle for TLS connections to the target AIPlex URL
       --cors-origin stringArray        Allowed exact browser Origin (repeatable, https or literal loopback http)
       --default-tag stringArray        Correlation key=value for access-point requests without X-AIPlex-Tags (repeatable)
-  -h, --help                           help for token-proxy
+  -h, --help[=true|false]              help for token-proxy
       --listen string                  Loopback listen address (host:port) (default "127.0.0.1:8787")
       --read-header-timeout duration   ReadHeaderTimeout on the loopback HTTP listener (default 10s)
       --refresh-interval duration      Token refresh interval (default 4m0s)
@@ -109,12 +109,12 @@ Flags:
       --token-timeout duration         Timeout for each token fetch (default 10s)
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success

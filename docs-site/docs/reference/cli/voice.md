@@ -24,20 +24,20 @@ Examples:
   aiplex voice team --model MODEL --setup-model projects/PROJECT/locations/REGION/publishers/google/models/MODEL --mode live
 
 Flags:
-  -h, --help                 help for voice
-      --mode string          Initial mode (dictate or live) (default "dictate")
-      --model string         Access point model name or full Vertex model resource
-      --no-open              Print a private local link instead of launching a browser
-      --print                Return one reviewed prompt on stdout and send the link to stderr
-      --setup-model string   Vertex model resource for setup when --model is a short name
+  -h, --help[=true|false]      help for voice
+      --mode string            Initial mode (dictate or live) (default "dictate")
+      --model string           Access point model name or full Vertex model resource
+      --no-open[=true|false]   Print a private local link instead of launching a browser
+      --print[=true|false]     Return one reviewed prompt on stdout and send the link to stderr
+      --setup-model string     Vertex model resource for setup when --model is a short name
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success

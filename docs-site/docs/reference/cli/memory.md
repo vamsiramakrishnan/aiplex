@@ -33,15 +33,15 @@ Available Commands:
   search      Search entries in a MemPlex namespace
 
 Flags:
-  -h, --help   help for memory
+  -h, --help[=true|false]   help for memory
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Use "aiplex memory [command] --help" for more information about a command.
 
@@ -80,15 +80,15 @@ Available Commands:
   delete      Delete a MemPlex namespace
 
 Flags:
-  -h, --help   help for namespaces
+  -h, --help[=true|false]   help for namespaces
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Use "aiplex memory namespaces [command] --help" for more information about a command.
 
@@ -118,7 +118,7 @@ Examples:
   aiplex memory namespaces list --visibility tenant -o json
 
 Flags:
-  -h, --help                     help for list
+  -h, --help[=true|false]        help for list
       --owner-group string       Filter by owner group
       --owner-principal string   Filter by owner principal ID
       --query string             Substring search across namespace ID, display name, and description
@@ -126,12 +126,12 @@ Flags:
       --visibility string        Filter by visibility: private, shared, or tenant
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -155,27 +155,27 @@ Examples:
   aiplex memory namespaces create team-notes --visibility tenant --display-name "Team Notes"
 
 Flags:
-      --default-ttl-seconds int   Default entry TTL in seconds
-      --description string        Namespace description
-      --display-name string       Human-readable display name
-      --enable-hooks              Run secret/PII redaction hooks before storing entries (default true)
-      --grant strings             Sharing grant in kind:subject=verb1,verb2 form, repeatable
-  -h, --help                      help for create
-      --max-entries int           Maximum entries quota
-      --max-ttl-seconds int       Maximum entry TTL in seconds
-      --max-value-bytes int       Maximum value/text size in bytes
-      --owner-group string        Owner group override
-      --owner-principal string    Owner principal override
-      --tag strings               Tag in key=value form, repeatable
-      --visibility string         Visibility: private, shared, or tenant (default "private")
+      --default-ttl-seconds int     Default entry TTL in seconds
+      --description string          Namespace description
+      --display-name string         Human-readable display name
+      --enable-hooks[=true|false]   Run secret/PII redaction hooks before storing entries (default true)
+      --grant strings               Sharing grant in kind:subject=verb1,verb2 form, repeatable
+  -h, --help[=true|false]           help for create
+      --max-entries int             Maximum entries quota
+      --max-ttl-seconds int         Maximum entry TTL in seconds
+      --max-value-bytes int         Maximum value/text size in bytes
+      --owner-group string          Owner group override
+      --owner-principal string      Owner principal override
+      --tag strings                 Tag in key=value form, repeatable
+      --visibility string           Visibility: private, shared, or tenant (default "private")
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -202,15 +202,15 @@ Examples:
   aiplex memory namespaces get team-notes
 
 Flags:
-  -h, --help   help for get
+  -h, --help[=true|false]   help for get
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -234,25 +234,25 @@ Examples:
   aiplex memory namespaces update team-notes --max-entries 500 --revision 1
 
 Flags:
-      --clear-tags                Remove all tags
-      --default-ttl-seconds int   Updated default TTL in seconds
-      --description string        Updated description
-      --display-name string       Updated display name
-      --enable-hooks              Enable pre-write secret/PII hooks (default true)
-  -h, --help                      help for update
-      --max-entries int           Updated maximum entries
-      --max-ttl-seconds int       Updated maximum TTL in seconds
-      --max-value-bytes int       Updated maximum value bytes
-      --revision uint             Expected current revision for optimistic concurrency
-      --tag strings               Replacement tag in key=value form, repeatable
+      --clear-tags[=true|false]     Remove all tags
+      --default-ttl-seconds int     Updated default TTL in seconds
+      --description string          Updated description
+      --display-name string         Updated display name
+      --enable-hooks[=true|false]   Enable pre-write secret/PII hooks (default true)
+  -h, --help[=true|false]           help for update
+      --max-entries int             Updated maximum entries
+      --max-ttl-seconds int         Updated maximum TTL in seconds
+      --max-value-bytes int         Updated maximum value bytes
+      --revision uint               Expected current revision for optimistic concurrency
+      --tag strings                 Replacement tag in key=value form, repeatable
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -277,19 +277,19 @@ Examples:
 
 Flags:
       --grant strings            Grant in kind:subject=verb1,verb2 form (e.g. group:eng=read,use)
-  -h, --help                     help for share
+  -h, --help[=true|false]        help for share
       --owner-group string       Updated owner group
       --owner-principal string   Updated owner principal ID
       --revision uint            Expected current revision
       --visibility string        Visibility: private, shared, or tenant (required)
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -316,17 +316,17 @@ Examples:
   aiplex memory namespaces delete team-notes --revision 1
 
 Flags:
-  -h, --help            help for delete
-      --revision uint   Expected current revision
-  -y, --yes             Do not ask for confirmation (required when there is no terminal)
+  -h, --help[=true|false]   help for delete
+      --revision uint       Expected current revision
+  -y, --yes[=true|false]    Do not ask for confirmation (required when there is no terminal)
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -361,15 +361,15 @@ Available Commands:
   delete      Delete a MemPlex entry
 
 Flags:
-  -h, --help   help for entries
+  -h, --help[=true|false]   help for entries
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Use "aiplex memory entries [command] --help" for more information about a command.
 
@@ -398,20 +398,20 @@ Examples:
   aiplex memory entries list team-notes --prefix runbook/
 
 Flags:
-      --cursor string   Pagination cursor
-  -h, --help            help for list
-      --limit int       Page size (1 to 1000)
-      --prefix string   Filter by key prefix
-      --tag string      Filter by tag presence or key=value
-      --tags strings    Filter by key=value tag pairs, repeatable
+      --cursor string       Pagination cursor
+  -h, --help[=true|false]   help for list
+      --limit int           Page size (1 to 1000)
+      --prefix string       Filter by key prefix
+      --tag string          Filter by tag presence or key=value
+      --tags strings        Filter by key=value tag pairs, repeatable
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -438,15 +438,15 @@ Examples:
   aiplex memory entries get team-notes runbook/deploy
 
 Flags:
-  -h, --help   help for get
+  -h, --help[=true|false]   help for get
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -471,7 +471,7 @@ Examples:
 
 Flags:
       --expires string      Explicit RFC3339 expiration timestamp
-  -h, --help                help for put
+  -h, --help[=true|false]   help for put
       --revision uint       Expected current entry revision
       --tag strings         Entry tag in key=value form, repeatable
       --text string         Plaintext memory content (subject to pre-write hooks)
@@ -479,12 +479,12 @@ Flags:
       --value-json string   Structured JSON value payload
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -511,17 +511,17 @@ Examples:
   aiplex memory entries delete team-notes runbook/deploy
 
 Flags:
-  -h, --help            help for delete
-      --revision uint   Expected current revision
-  -y, --yes             Do not ask for confirmation (required when there is no terminal)
+  -h, --help[=true|false]   help for delete
+      --revision uint       Expected current revision
+  -y, --yes[=true|false]    Do not ask for confirmation (required when there is no terminal)
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -545,20 +545,20 @@ Examples:
   aiplex memory search team-notes --query "canary" --limit 10
 
 Flags:
-  -h, --help            help for search
-      --limit int       Maximum results to return
-      --prefix string   Filter results by key prefix
-      --query string    Search query text
-      --tag string      Filter results by tag
-      --tags strings    Filter results by key=value tags
+  -h, --help[=true|false]   help for search
+      --limit int           Maximum results to return
+      --prefix string       Filter results by key prefix
+      --query string        Search query text
+      --tag string          Filter results by tag
+      --tags strings        Filter results by key=value tags
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success

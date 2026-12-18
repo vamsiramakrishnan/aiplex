@@ -57,6 +57,7 @@ const ap = (id: string): aps.AccessPointRecord => ({ id, revision: 1, spec: { id
 
 beforeEach(() => {
   vi.resetAllMocks()
+  vi.mocked(usageApi.usageSummary).mockResolvedValue({ group_by: [], groups: [], records_scanned: 0, truncated: false })
   // Only agents have rows, so the Overview opens on the Agents tab.
   vi.mocked(api.listSubjects).mockImplementation(async (kind) => (kind === 'agent' ? page() : page({ kind, subjects: [] })))
   vi.mocked(api.getSubject).mockResolvedValue(detail())
@@ -67,7 +68,6 @@ beforeEach(() => {
 })
 
 describe('client setup', () => {
-  const empty = { group_by: [], groups: [], records_scanned: 0, truncated: false }
   const record: usageApi.UsageRecord = {
     id: 'ul-1', request_id: 'req-9', tenant_id: 't', access_point_id: 'batch', source: 'managed', plane: 'llmplex',
     model_id: 'mock-gpt', status: 'denied', started_at: '2026-11-08T00:00:00Z', finished_at: '2026-11-08T00:00:01Z',
@@ -75,7 +75,6 @@ describe('client setup', () => {
   }
 
   it('starts with a covered access point on an empty ledger and opens the selected client dialog', async () => {
-    vi.mocked(usageApi.usageSummary).mockResolvedValue(empty)
     show()
     const setup = within(await screen.findByRole('region', { name: 'Client setup' }))
     const select = setup.getByRole('combobox', { name: 'Access point' })
@@ -92,7 +91,6 @@ describe('client setup', () => {
   })
 
   it('checks only managed traffic on demand, keeps denied status and clears the result when the selection changes', async () => {
-    vi.mocked(usageApi.usageSummary).mockResolvedValue(empty)
     vi.mocked(usageApi.listUsageRecords).mockResolvedValue({ records: [record] })
     show()
     const setup = within(await screen.findByRole('region', { name: 'Client setup' }))
@@ -110,7 +108,6 @@ describe('client setup', () => {
   })
 
   it('looks up a specific managed request, rejects mismatched results and clears stale evidence', async () => {
-    vi.mocked(usageApi.usageSummary).mockResolvedValue(empty)
     vi.mocked(usageApi.listUsageRecords).mockResolvedValue({ records: [record] })
     show()
     const setup = within(await screen.findByRole('region', { name: 'Client setup' }))
@@ -158,7 +155,6 @@ describe('client setup', () => {
     const session = vi.spyOn(access, 'useAccess').mockReturnValue(access.accessFrom(['admin'], [], { platform: posture }))
     try {
       vi.mocked(api.listAllOverviewAccessPoints).mockResolvedValue([listRow('batch', 'covered', ''), listRow('local', 'not_required', '')])
-      vi.mocked(usageApi.usageSummary).mockResolvedValue(empty)
       show()
       const setup = within(await screen.findByRole('region', { name: 'Client setup' }))
       expect(setup.getByLabelText('Access point')).toHaveValue('local')
@@ -178,7 +174,6 @@ describe('client setup', () => {
     try {
       vi.mocked(api.listAllOverviewAccessPoints).mockResolvedValue([])
       vi.mocked(aps.listAccessPoints).mockResolvedValue([])
-      vi.mocked(usageApi.usageSummary).mockResolvedValue(empty)
       show()
       const action = await screen.findByRole(role === 'admin' ? 'link' : 'button', { name: 'Create access point' })
       if (role === 'admin') expect(action).toHaveAttribute('href', '/access-points/new')
@@ -250,7 +245,10 @@ describe('subject tabs', () => {
     vi.mocked(api.listSubjects).mockImplementation(async (kind, _since, cursor) => kind !== 'agent' ? page({ kind, subjects: [] }) : cursor === 'abc' ? page({ subjects: [subject({ id: 'second', display_name: undefined })] }) : page({ next_cursor: 'abc' }))
     show()
     await screen.findByText('Tutor')
-    fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+    // Cached rows can appear while the page is still refreshing.
+    const next = screen.getByRole('button', { name: 'Next' })
+    await waitFor(() => expect(next).toBeEnabled())
+    fireEvent.click(next)
     expect(await screen.findByText('second')).toBeInTheDocument()
     expect(api.listSubjects).toHaveBeenLastCalledWith('agent', '24h', 'abc')
     fireEvent.click(screen.getByRole('button', { name: 'Previous' }))

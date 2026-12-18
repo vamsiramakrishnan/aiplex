@@ -30,15 +30,15 @@ Available Commands:
   settle      Settle an evaluated egress reservation and record usage
 
 Flags:
-  -h, --help   help for egress
+  -h, --help[=true|false]   help for egress
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Use "aiplex egress [command] --help" for more information about a command.
 
@@ -70,7 +70,7 @@ Flags:
       --body string           Request JSON body
       --body-file string      Read request JSON body from a file ('-' for stdin)
   -f, --file string           Full evaluate request (JSON or YAML; '-' for stdin) instead of flags
-  -h, --help                  help for evaluate
+  -h, --help[=true|false]     help for evaluate
       --host string           Destination host (e.g. api.openai.com)
       --method string         HTTP method (default "POST")
       --model string          Explicit model ID hint
@@ -79,12 +79,12 @@ Flags:
       --wire-format string    Wire format: openai, anthropic, genai, businessaicode, cloudcode-pa or antigravity-web
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -114,11 +114,11 @@ Examples:
   aiplex egress settle -f settle.json -o json
 
 Flags:
-      --aborted                        Mark the upstream exchange as aborted before completion
+      --aborted[=true|false]           Mark the upstream exchange as aborted before completion
       --cache-write-tokens int         Observed cache-write tokens (omitted means unknown)
       --cached-tokens int              Observed cached input tokens (omitted means unknown)
   -f, --file string                    Full settle request (JSON or YAML; '-' for stdin) instead of flags
-  -h, --help                           help for settle
+  -h, --help[=true|false]              help for settle
       --input-tokens int               Observed input tokens (omitted means unknown)
       --latency-ms int                 Observed upstream latency in milliseconds
       --output-tokens int              Observed output tokens (omitted means unknown)
@@ -129,15 +129,15 @@ Flags:
       --status int                     Upstream HTTP status code (100-599, or 0 with --aborted)
       --thought-tokens int             Observed reasoning/thought tokens (omitted means unknown)
       --total-tokens int               Observed total tokens (omitted means unknown)
-      --usage-unknown                  Explicitly flag observed usage as unknown
+      --usage-unknown[=true|false]     Explicitly flag observed usage as unknown
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success

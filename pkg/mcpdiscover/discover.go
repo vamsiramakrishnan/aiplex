@@ -7,7 +7,9 @@
 // package.
 //
 // The caller supplies the *http.Client, so redirect policy, timeouts and
-// transport settings stay the caller's decision. This package adds only what
+// transport settings stay the caller's decision. With no CheckRedirect, the
+// SDK allows method-preserving redirects within the origin, including an
+// HTTP to HTTPS upgrade on the same host. This package adds only what
 // the SDK has no option for: per-request headers (sent to the endpoint's own
 // origin only, never to a redirect target) and a cap on response bytes.
 package mcpdiscover
@@ -62,7 +64,7 @@ type Options struct {
 // ListTools connects to endpoint (initialize handshake, session handling,
 // JSON or SSE responses, all by the SDK), lists every page of tools and
 // closes the session. Pass an httpClient with the timeout and redirect policy
-// you need; nil means a client with no timeout and the default redirect policy.
+// you need; nil means a client with no timeout and the SDK's redirect policy.
 func ListTools(ctx context.Context, httpClient *http.Client, endpoint string, opts Options) ([]Tool, error) {
 	if strings.TrimSpace(endpoint) == "" {
 		return nil, errors.New("endpoint is empty")

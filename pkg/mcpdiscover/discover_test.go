@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -66,9 +67,11 @@ func TestListToolsPaginates(t *testing.T) {
 func TestListToolsSendsHeadersToOriginOnly(t *testing.T) {
 	var mu sync.Mutex
 	seen := 0
+	var visits atomic.Int32
 	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "" {
-			t.Errorf("credential leaked to a different origin")
+		visits.Add(1)
+		if r.Header.Get("Authorization") != "" || r.Header.Get("X-Extra") != "" {
+			t.Errorf("discovery headers leaked to a different origin")
 		}
 	}))
 	defer other.Close()
@@ -90,27 +93,37 @@ func TestListToolsSendsHeadersToOriginOnly(t *testing.T) {
 		t.Fatalf("headers seen on %d requests, want every request", seen)
 	}
 
-	// A redirect to another origin must not carry the headers.
+	// The SDK refuses cross-origin redirects by default. Even a caller that
+	// explicitly follows one must never forward discovery headers.
 	redir := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, other.URL, http.StatusTemporaryRedirect)
 	}))
 	defer redir.Close()
-	_, _ = ListTools(context.Background(), client(), redir.URL, Options{Headers: h})
+	if _, err := ListTools(context.Background(), client(), redir.URL, Options{Headers: h}); err == nil || visits.Load() != 0 {
+		t.Fatalf("cross-origin redirect: err = %v, target visits = %d", err, visits.Load())
+	}
+	c := client()
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return nil }
+	_, _ = ListTools(context.Background(), c, redir.URL, Options{Headers: h})
+	if visits.Load() == 0 {
+		t.Fatal("explicit redirect policy did not reach the target")
+	}
 }
 
-func TestListToolsRefusedRedirect(t *testing.T) {
-	target := serve(t, newServer(t, 0, 1), nil)
-	redir := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, target.URL, http.StatusTemporaryRedirect)
-	}))
-	defer redir.Close()
+func TestListToolsSameOriginRedirect(t *testing.T) {
+	redir := serve(t, newServer(t, 0, 1), func(next http.Handler) http.Handler {
+		mux := http.NewServeMux()
+		mux.Handle("/mcp", next)
+		mux.Handle("/", http.RedirectHandler("/mcp", http.StatusTemporaryRedirect))
+		return mux
+	})
 	c := client()
 	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	if _, err := ListTools(context.Background(), c, redir.URL, Options{}); err == nil {
 		t.Fatal("expected the redirect to be refused")
 	}
 	if _, err := ListTools(context.Background(), client(), redir.URL, Options{}); err != nil {
-		t.Fatalf("redirect allowed by default: %v", err)
+		t.Fatalf("same-origin redirect allowed by default: %v", err)
 	}
 }
 

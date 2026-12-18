@@ -32,15 +32,15 @@ Available Commands:
   sdk         Generate or watch one composable SDK for the caller's read tools
 
 Flags:
-  -h, --help   help for mcp
+  -h, --help[=true|false]   help for mcp
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Use "aiplex mcp [command] --help" for more information about a command.
 
@@ -80,15 +80,15 @@ Available Commands:
   rules       Policy rules on a connection's tool calls
 
 Flags:
-  -h, --help   help for connections
+  -h, --help[=true|false]   help for connections
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Use "aiplex mcp connections [command] --help" for more information about a command.
 
@@ -118,15 +118,15 @@ Examples:
   aiplex mcp connections list -o json
 
 Flags:
-  -h, --help   help for list
+  -h, --help[=true|false]   help for list
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -154,15 +154,15 @@ Examples:
   aiplex mcp connections get local-tools -o yaml
 
 Flags:
-  -h, --help   help for get
+  -h, --help[=true|false]   help for get
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -216,25 +216,25 @@ Flags:
       --deny strings                Tools policy: never these tools or prefixes ending in '*'
   -f, --file string                 Full tool-connection specification (JSON or YAML; '-' for stdin) instead of flags
       --header-name string          api-key: header (or query parameter) that carries the key (default "X-Api-Key")
-  -h, --help                        help for create
+  -h, --help[=true|false]           help for create
       --mode string                 Server transport: streamable-http, json or isolated-session (one MCP handshake per operation) (default "streamable-http")
-      --no-test                     Do not run tools/list through the gateway after writing
+      --no-test[=true|false]        Do not run tools/list through the gateway after writing
       --protocol-version string     MCP protocol version to send (default "2025-06-18")
-      --read-only                   Tools policy: only tools annotated readOnlyHint=true
+      --read-only[=true|false]      Tools policy: only tools annotated readOnlyHint=true
       --scope strings               oauth-client-credentials: scope to request (repeatable)
       --secret-ref string           Secret REFERENCE name holding the API key, bearer token or password (never the value)
       --token-endpoint string       oauth-client-credentials: token endpoint URL
       --tools strings               Tools callers may use (comma separated); default: discovered from the server
-      --update                      Replace the whole connection at its current revision if it exists; fields you omit are removed
+      --update[=true|false]         Replace the whole connection at its current revision if it exists; fields you omit are removed
       --url string                  MCP server URL (streamable HTTP endpoint, e.g. https://host/mcp)
       --username string             basic: username
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
 
 Exit codes:
   0  success
@@ -261,16 +261,16 @@ Examples:
   aiplex mcp connections delete docs --yes
 
 Flags:
-  -h, --help   help for delete
-  -y, --yes    Do not ask for confirmation (required when there is no terminal)
+  -h, --help[=true|false]   help for delete
+  -y, --yes[=true|false]    Do not ask for confirmation (required when there is no terminal)
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -298,16 +298,16 @@ Examples:
 
 Flags:
       --client-request-id string   Client correlation ID sent in X-Client-Request-Id and X-Request-Id (generated when omitted)
-  -h, --help                       help for test
+  -h, --help[=true|false]          help for test
       --timeout duration           Cancel the tools/list request after this duration (0 waits until the server answers or the context ends)
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -346,16 +346,16 @@ Flags:
       --args string                Tool arguments as a JSON object
       --args-file string           Read the tool arguments from a JSON or YAML file ('-' for stdin)
       --client-request-id string   Client correlation ID sent in X-Client-Request-Id and X-Request-Id (generated when omitted)
-  -h, --help                       help for call
+  -h, --help[=true|false]          help for call
       --timeout duration           Cancel the tools/call request after this duration (0 waits until the server answers or the context ends)
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -404,15 +404,15 @@ Available Commands:
   test        Dry-run the rules against a sample call (nothing is stored)
 
 Flags:
-  -h, --help   help for rules
+  -h, --help[=true|false]   help for rules
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Use "aiplex mcp connections rules [command] --help" for more information about a command.
 
@@ -442,15 +442,15 @@ Examples:
   aiplex mcp connections rules list search -o yaml
 
 Flags:
-  -h, --help   help for list
+  -h, --help[=true|false]   help for list
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -480,22 +480,22 @@ Examples:
   aiplex mcp connections rules add search --id no-force --effect deny --when "has(args.force) && args.force == true" --before eng-only
 
 Flags:
-      --before string        Insert before this rule id instead of appending
-      --description string   What the rule is for (operators only)
-      --effect string        deny or allow
-  -h, --help                 help for add
-      --id string            Rule id: lower-case letters, digits, '-' or '_'
-      --message string       Message shown to the caller when the rule refuses a call (safe to publish)
-      --replace              Replace a rule with the same id
-      --when string          CEL boolean expression
+      --before string          Insert before this rule id instead of appending
+      --description string     What the rule is for (operators only)
+      --effect string          deny or allow
+  -h, --help[=true|false]      help for add
+      --id string              Rule id: lower-case letters, digits, '-' or '_'
+      --message string         Message shown to the caller when the rule refuses a call (safe to publish)
+      --replace[=true|false]   Replace a rule with the same id
+      --when string            CEL boolean expression
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -522,16 +522,16 @@ Examples:
   aiplex mcp connections rules remove search no-etc --yes
 
 Flags:
-  -h, --help   help for remove
-  -y, --yes    Do not ask for confirmation (required when there is no terminal)
+  -h, --help[=true|false]   help for remove
+  -y, --yes[=true|false]    Do not ask for confirmation (required when there is no terminal)
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -558,17 +558,17 @@ Examples:
   aiplex mcp connections rules list search -o yaml > rules.yaml
 
 Flags:
-  -f, --file string   Rules as JSON or YAML ('-' for stdin)
-  -h, --help          help for set
-  -y, --yes           Do not ask for confirmation (required when there is no terminal)
+  -f, --file string         Rules as JSON or YAML ('-' for stdin)
+  -h, --help[=true|false]   help for set
+  -y, --yes[=true|false]    Do not ask for confirmation (required when there is no terminal)
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -602,28 +602,28 @@ Examples:
   aiplex mcp connections rules test search --tool read_file --args-file call.json --rules-file candidate.yaml
 
 Flags:
-      --access-point string   Also apply this access point's rules for the connection
-      --agent string          Caller agent id
-      --annotation strings    Simulated tool annotation, name=true|false (read_only, destructive, idempotent, open_world; repeatable)
-      --args string           Sample arguments, a JSON object
-      --args-file string      Sample arguments from a JSON or YAML file ('-' for stdin)
-      --client string         Caller client registration id
-      --group strings         Caller group (repeatable); sets caller.groups_known
-      --groups-unknown        The caller's group membership is unknown
-  -h, --help                  help for test
-      --kind string           Caller kind: user, agent or client
-      --principal string      Caller principal id
-      --rules-file string     Candidate rules (JSON or YAML) used instead of the saved ones
-      --time string           request.time as RFC 3339 (default: now)
-      --tool string           Tool name of the sample call
+      --access-point string           Also apply this access point's rules for the connection
+      --agent string                  Caller agent id
+      --annotation strings            Simulated tool annotation, name=true|false (read_only, destructive, idempotent, open_world; repeatable)
+      --args string                   Sample arguments, a JSON object
+      --args-file string              Sample arguments from a JSON or YAML file ('-' for stdin)
+      --client string                 Caller client registration id
+      --group strings                 Caller group (repeatable); sets caller.groups_known
+      --groups-unknown[=true|false]   The caller's group membership is unknown
+  -h, --help[=true|false]             help for test
+      --kind string                   Caller kind: user, agent or client
+      --principal string              Caller principal id
+      --rules-file string             Candidate rules (JSON or YAML) used instead of the saved ones
+      --time string                   request.time as RFC 3339 (default: now)
+      --tool string                   Tool name of the sample call
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -670,16 +670,16 @@ Available Commands:
   import      Create a tool connection from a registry server's remote endpoint
 
 Flags:
-  -h, --help              help for registry
-      --registry string   Registry base URL (default https://registry.modelcontextprotocol.io; or AIPLEX_MCP_REGISTRY)
+  -h, --help[=true|false]   help for registry
+      --registry string     Registry base URL (default https://registry.modelcontextprotocol.io; or AIPLEX_MCP_REGISTRY)
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Use "aiplex mcp registry [command] --help" for more information about a command.
 
@@ -708,18 +708,18 @@ Examples:
   aiplex mcp registry search '' --limit 5 -o json
 
 Flags:
-      --cursor string   Continue from a cursor printed by an earlier search
-  -h, --help            help for search
-      --limit int       Number of results (1 to 100) (default 20)
+      --cursor string       Continue from a cursor printed by an earlier search
+  -h, --help[=true|false]   help for search
+      --limit int           Number of results (1 to 100) (default 20)
 
 Global Flags:
-      --context string    Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug             Show debug output, including raw API errors
-      --no-color          Disable colour (also: NO_COLOR=1)
-  -o, --output string     Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --registry string   Registry base URL (default https://registry.modelcontextprotocol.io; or AIPLEX_MCP_REGISTRY)
-      --token string      Bearer token (env: AIPLEX_TOKEN)
-      --url string        AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --registry string         Registry base URL (default https://registry.modelcontextprotocol.io; or AIPLEX_MCP_REGISTRY)
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -747,16 +747,16 @@ Examples:
   aiplex mcp registry show ai.adside/adside@1.0.0 -o json
 
 Flags:
-  -h, --help   help for show
+  -h, --help[=true|false]   help for show
 
 Global Flags:
-      --context string    Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug             Show debug output, including raw API errors
-      --no-color          Disable colour (also: NO_COLOR=1)
-  -o, --output string     Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --registry string   Registry base URL (default https://registry.modelcontextprotocol.io; or AIPLEX_MCP_REGISTRY)
-      --token string      Bearer token (env: AIPLEX_TOKEN)
-      --url string        AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --registry string         Registry base URL (default https://registry.modelcontextprotocol.io; or AIPLEX_MCP_REGISTRY)
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -808,27 +808,27 @@ Examples:
   aiplex mcp registry import ai.biel/biel-ai --var project_slug=my-docs --probe
 
 Flags:
-      --allow-tools strings   Tools the connection may call (comma separated)
-      --auth string           auto (map the declared credential) or none (send no credential) (default "auto")
-      --dry-run               Show the proposed connection, origin and secrets; create nothing
-  -h, --help                  help for import
-      --id string             Connection id (default: derived from the server name)
-      --probe                 Discover the tools by sending tools/list to the server from this machine (no credential is sent)
-      --read-write            Do not restrict the connection to tools annotated readOnlyHint=true
-      --remote int            Which remote of the entry to import (index from 'registry show'; default: the first importable) (default -1)
-      --secret-ref string     Secret REFERENCE name for the credential (never the value); default: proposed
-      --update                Replace the connection if it exists
-      --var stringArray       URL template variable, name=value (repeatable)
-  -y, --yes                   Do not ask for confirmation (required when there is no terminal)
+      --allow-tools strings       Tools the connection may call (comma separated)
+      --auth string               auto (map the declared credential) or none (send no credential) (default "auto")
+      --dry-run[=true|false]      Show the proposed connection, origin and secrets; create nothing
+  -h, --help[=true|false]         help for import
+      --id string                 Connection id (default: derived from the server name)
+      --probe[=true|false]        Discover the tools by sending tools/list to the server from this machine (no credential is sent)
+      --read-write[=true|false]   Do not restrict the connection to tools annotated readOnlyHint=true
+      --remote int                Which remote of the entry to import (index from 'registry show'; default: the first importable) (default -1)
+      --secret-ref string         Secret REFERENCE name for the credential (never the value); default: proposed
+      --update[=true|false]       Replace the connection if it exists
+      --var stringArray           URL template variable, name=value (repeatable)
+  -y, --yes[=true|false]          Do not ask for confirmation (required when there is no terminal)
 
 Global Flags:
-      --context string    Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug             Show debug output, including raw API errors
-      --no-color          Disable colour (also: NO_COLOR=1)
-  -o, --output string     Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --registry string   Registry base URL (default https://registry.modelcontextprotocol.io; or AIPLEX_MCP_REGISTRY)
-      --token string      Bearer token (env: AIPLEX_TOKEN)
-      --url string        AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --registry string         Registry base URL (default https://registry.modelcontextprotocol.io; or AIPLEX_MCP_REGISTRY)
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -862,22 +862,22 @@ Examples:
   aiplex mcp anvil payments --check finance --tools payments_get_payment
 
 Flags:
-      --apply                 Create the selected connection in the current AIPlex context
+      --apply[=true|false]    Create the selected connection in the current AIPlex context
       --check string          Verify selected read tools through this access point in the current context
       --endpoint string       Single-bundle MCP endpoint ending in /mcp
-  -h, --help                  help for anvil
+  -h, --help[=true|false]     help for anvil
       --identity-ref string   Operator identity for Anvil, such as the chart's projected token (default "anvil")
       --manifest string       Local Anvil sdk/manifest.json
       --secret-ref string     Use this tenant bearer secret reference instead of an operator identity
       --tools strings         Exact MCP names to include, comma separated
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -944,15 +944,15 @@ Examples:
   aiplex --context prod mcp serve
 
 Flags:
-  -h, --help   help for serve
+  -h, --help[=true|false]   help for serve
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -987,18 +987,18 @@ Examples:
   codex mcp add finance -- aiplex mcp code finance
 
 Flags:
-      --eval string     Evaluate one CEL expression and exit
-  -h, --help            help for code
-      --max-calls int   Maximum managed calls per expression (1–32) (default 8)
-      --run string      Read a JSON program from a file or - for stdin
+      --eval string         Evaluate one CEL expression and exit
+  -h, --help[=true|false]   help for code
+      --max-calls int       Maximum managed calls per expression (1–32) (default 8)
+      --run string          Read a JSON program from a file or - for stdin
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -1031,19 +1031,19 @@ Examples:
   aiplex mcp sdk finance --out finance.ts --anvil /opt/anvil/bin/anvil
 
 Flags:
-      --anvil string        Trusted Anvil executable for TypeScript (default anvil on PATH)
-  -h, --help                help for sdk
-      --interval duration   Time between completed discovery attempts (default 30s)
-      --out string          Generate one .py or .ts file instead of printing the catalog
-      --watch               Refresh the generated SDK when discovery changes
+      --anvil string         Trusted Anvil executable for TypeScript (default anvil on PATH)
+  -h, --help[=true|false]    help for sdk
+      --interval duration    Time between completed discovery attempts (default 30s)
+      --out string           Generate one .py or .ts file instead of printing the catalog
+      --watch[=true|false]   Refresh the generated SDK when discovery changes
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success

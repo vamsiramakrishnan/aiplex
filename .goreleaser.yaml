@@ -180,6 +180,8 @@ sboms:
 
 # Keyless signing of checksums.txt with the GitHub OIDC token; the cosign
 # certificate (.pem) and signature (.sig) are attached to the release.
+# Cosign 3 defaults to a single bundle. Keep detached downloads and existing
+# image signatures compatible with Cosign 2 verifiers during the upgrade.
 signs:
   - id: checksums
     cmd: cosign
@@ -189,6 +191,8 @@ signs:
     output: true
     args:
       - sign-blob
+      - --new-bundle-format=false
+      - --use-signing-config=false
       - --output-certificate=${certificate}
       - --output-signature=${signature}
       - --yes
@@ -254,6 +258,8 @@ docker_signs:
     artifacts: all
     args:
       - sign
+      - --new-bundle-format=false
+      - --use-signing-config=false
       - --yes
       - "${artifact}@${digest}"
 

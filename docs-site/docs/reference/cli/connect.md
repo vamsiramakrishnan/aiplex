@@ -49,31 +49,31 @@ Examples:
 Flags:
       --audience string             With --client branchyard --auth turn-token: expected JWT audience bound in AIPlex agent federation
       --auth string                 With --client branchyard: backend auth mode ('key', 'token-proxy', or 'turn-token')
-      --check                       Compare the planned client files with disk and exit 5 on drift
+      --check[=true|false]          Compare the planned client files with disk and exit 5 on drift
       --client string               Client profile ID, gemini-cli, branchyard, or generic (default "generic")
-      --dry-run                     Preview the changes from --write or --undo without editing any files
+      --dry-run[=true|false]        Preview the changes from --write or --undo without editing any files
       --file string                 With --write and --client branchyard: the branchyard.toml to edit, created when missing (default: ./branchyard.toml, which must exist)
       --group string                Preview effective models and snippets for one verified group (operator preview; cannot combine with --write)
       --group-provider string       User identity provider ID the group and user members belong to (see: aiplex identity user-providers list); default: the identity provider you are signed in with
-  -h, --help                        help for connect
+  -h, --help[=true|false]           help for connect
       --model string                With --write: model to select, instead of the first one the access point offers on the client's API
       --request-id string           With --check, verify the model request identified by X-Aiplex-Request-Id in the usage ledger
       --scope string                Inspect or edit user or project files (default project for Branchyard, user otherwise) (default "user")
       --telemetry-protocol string   With --write and --with-telemetry: override OTLP protocol inference ('http' or 'grpc')
-      --token-helper                With --write: let the client fetch its token dynamically via credential helper / token-proxy (claude-code, codex, branchyard)
-      --undo                        Restore the most recent backup made by --write (for --client, or the latest of any)
-      --with-skills                 With --client branchyard: also configure [skills] backend pointing at the AIPlex access point
+      --token-helper[=true|false]   With --write: let the client fetch its token dynamically via credential helper / token-proxy (claude-code, codex, branchyard)
+      --undo[=true|false]           Restore the most recent backup made by --write (for --client, or the latest of any)
+      --with-skills[=true|false]    With --client branchyard: also configure [skills] backend pointing at the AIPlex access point
       --with-telemetry string       With --write: also point the client's own OpenTelemetry export at this OTLP endpoint, or 'aiplex' for this deployment's own receiver, which records the client's usage events as reported records (prompts stay redacted; the token is never written)
-      --write                       Merge the configuration into the client's own config file (shows a diff, backs up first)
-  -y, --yes                         Do not ask for confirmation (required without a terminal)
+      --write[=true|false]          Merge the configuration into the client's own config file (shows a diff, backs up first)
+  -y, --yes[=true|false]            Do not ask for confirmation (required without a terminal)
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success

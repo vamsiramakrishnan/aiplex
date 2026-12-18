@@ -32,15 +32,15 @@ Available Commands:
   destroy     Tear down all infrastructure (use with extreme caution)
 
 Flags:
-  -h, --help   help for platform
+  -h, --help[=true|false]   help for platform
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Use "aiplex platform [command] --help" for more information about a command.
 
@@ -89,20 +89,20 @@ Examples:
   aiplex platform preflight --print-bindings
 
 Flags:
-  -h, --help                  help for preflight
-      --organization string   Organization ID for workforce identity pools (default: organization_id in terraform.tfvars)
-      --print-bindings        Print gcloud commands granting the predefined roles each enabled feature needs, and exit
-      --print-role            Print the custom deployer role definition (YAML for gcloud iam roles create) and exit
-      --project string        GCP project ID (default: the current context's project, then gcloud's)
-      --tfvars string         terraform.tfvars that selects the features (default: deploy/terraform/terraform.tfvars)
+  -h, --help[=true|false]             help for preflight
+      --organization string           Organization ID for workforce identity pools (default: organization_id in terraform.tfvars)
+      --print-bindings[=true|false]   Print gcloud commands granting the predefined roles each enabled feature needs, and exit
+      --print-role[=true|false]       Print the custom deployer role definition (YAML for gcloud iam roles create) and exit
+      --project string                GCP project ID (default: the current context's project, then gcloud's)
+      --tfvars string                 terraform.tfvars that selects the features (default: deploy/terraform/terraform.tfvars)
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -140,20 +140,20 @@ Examples:
   aiplex platform apply --skip-infra --yes
 
 Flags:
-  -h, --help             help for apply
-      --skip-deploy      Skip Helm (only run Terraform)
-      --skip-infra       Skip Terraform (only run Helm)
-      --skip-preflight   Do not check permissions, APIs and billing before Terraform (prints a warning)
-  -f, --values string    Helm values file override
-  -y, --yes              Auto-approve Terraform changes
+  -h, --help[=true|false]             help for apply
+      --skip-deploy[=true|false]      Skip Helm (only run Terraform)
+      --skip-infra[=true|false]       Skip Terraform (only run Helm)
+      --skip-preflight[=true|false]   Do not check permissions, APIs and billing before Terraform (prints a warning)
+  -f, --values string                 Helm values file override
+  -y, --yes[=true|false]              Auto-approve Terraform changes
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -177,15 +177,15 @@ Examples:
   aiplex platform status
 
 Flags:
-  -h, --help   help for status
+  -h, --help[=true|false]   help for status
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -209,16 +209,16 @@ Examples:
   aiplex platform destroy --yes
 
 Flags:
-  -h, --help   help for destroy
-  -y, --yes    Skip confirmation prompt
+  -h, --help[=true|false]   help for destroy
+  -y, --yes[=true|false]    Skip confirmation prompt
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
