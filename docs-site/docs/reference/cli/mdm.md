@@ -27,15 +27,15 @@ Available Commands:
   verify         Verify system files against an approved enrollment
 
 Flags:
-  -h, --help   help for mdm
+  -h, --help[=true|false]   help for mdm
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Use "aiplex mdm [command] --help" for more information about a command.
 
@@ -61,16 +61,16 @@ Examples:
   aiplex mdm verify-user --bundle enrollment.json
 
 Flags:
-      --bundle string   Enrollment JSON from mdm export, or - for stdin
-  -h, --help            help for verify-user
+      --bundle string       Enrollment JSON from mdm export, or - for stdin
+  -h, --help[=true|false]   help for verify-user
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -95,42 +95,42 @@ Examples:
   aiplex mdm export --target intune --os windows --access-point eng --base-url https://ai.example.com --clients antigravity-web --allowed-workspace-domains corp.example.com --out-dir ./mdm-intune
 
 Flags:
-      --access-point string                 AIPlex access point ID (default "default")
-      --allowed-workspace-domains strings   Workspace domains permitted for hosted browser sign-in (Chrome/Edge AllowedDomainsForApps)
-      --base-url string                     AIPlex public HTTPS URL (defaults to current CLI context)
-      --block-unmanaged-antigravity-web     Disable guest/incognito profiles and restrict unmanaged antigravity.google browser access
-      --clients strings                     Clients to include (claude-code,codex,gemini-cli,antigravity,antigravity-acp,antigravity-web,chrome-enterprise,edge-enterprise,branchyard)
-      --context-name string                 Managed CLI context name (default "enterprise")
-      --default-model string                Optional default model ID
-      --disable-bypass-permissions          Lock out dangerous permission bypass modes (default true)
-      --egress-callout-url string           AIPlex egress callout base URL for companion extension managed storage
-      --extension-id string                 32-character Chrome/Edge companion extension ID to force-install
-      --extension-update-url string         HTTPS update URL for force-installed companion extension (requires --extension-id)
-      --flash-lite-model string             Optional Flash Lite tier model ID
-      --group string                        Project policy-allowed models for a verified caller group
-      --group-provider string               User identity provider ID the group and user members belong to (see: aiplex identity user-providers list); default: the identity provider you are signed in with
-  -h, --help                                help for export
-      --managed-only                        Enforce managed-only hooks, MCP servers, and permissions (default true)
-      --managed-origins strings             Exact canonical HTTPS/loopback origins allowed for browser companion extension runtime_allowed_hosts
-      --model-discovery string              Antigravity model discovery mode: static (emit models.list) or dynamic (omit models.list for /v1beta/models discovery)
-      --organization string                 Organization name placed in MDM profiles (default "AIPlex Enterprise")
-      --os string                           Target OS: macos, windows, or linux (default "macos")
-      --out-dir string                      Write rendered artifacts under this directory
-      --pinned-client-model strings         Lightweight/fast-tier models pinned by the client that must remain permitted by access policy
-      --previous string                     Previous enrollment.json to embed in installers and drift checks
-      --proxy-pac-url string                Corporate forward-proxy / SWP PAC URL for managed Chrome/Edge
-      --target string                       MDM platform: jamf, kandji, intune, fleet, or files (default "jamf")
-      --telemetry                           Point client OTel export at AIPlex /otlp (default true)
-      --token-proxy                         Include launchd/systemd/Task Scheduler token-proxy daemon (default true)
-      --token-proxy-addr string             Loopback listen address for aiplex auth token-proxy (default "127.0.0.1:8787")
+      --access-point string                            AIPlex access point ID (default "default")
+      --allowed-workspace-domains strings              Workspace domains permitted for hosted browser sign-in (Chrome/Edge AllowedDomainsForApps)
+      --base-url string                                AIPlex public HTTPS URL (defaults to current CLI context)
+      --block-unmanaged-antigravity-web[=true|false]   Disable guest/incognito profiles and restrict unmanaged antigravity.google browser access
+      --clients strings                                Clients to include (claude-code,codex,gemini-cli,antigravity,antigravity-acp,antigravity-web,chrome-enterprise,edge-enterprise,branchyard)
+      --context-name string                            Managed CLI context name (default "enterprise")
+      --default-model string                           Optional default model ID
+      --disable-bypass-permissions[=true|false]        Lock out dangerous permission bypass modes (default true)
+      --egress-callout-url string                      AIPlex egress callout base URL for companion extension managed storage
+      --extension-id string                            32-character Chrome/Edge companion extension ID to force-install
+      --extension-update-url string                    HTTPS update URL for force-installed companion extension (requires --extension-id)
+      --flash-lite-model string                        Optional Flash Lite tier model ID
+      --group string                                   Project policy-allowed models for a verified caller group
+      --group-provider string                          User identity provider ID the group and user members belong to (see: aiplex identity user-providers list); default: the identity provider you are signed in with
+  -h, --help[=true|false]                              help for export
+      --managed-only[=true|false]                      Enforce managed-only hooks, MCP servers, and permissions (default true)
+      --managed-origins strings                        Exact canonical HTTPS/loopback origins allowed for browser companion extension runtime_allowed_hosts
+      --model-discovery string                         Antigravity model discovery mode: static (emit models.list) or dynamic (omit models.list for /v1beta/models discovery)
+      --organization string                            Organization name placed in MDM profiles (default "AIPlex Enterprise")
+      --os string                                      Target OS: macos, windows, or linux (default "macos")
+      --out-dir string                                 Write rendered artifacts under this directory
+      --pinned-client-model strings                    Lightweight/fast-tier models pinned by the client that must remain permitted by access policy
+      --previous string                                Previous enrollment.json to embed in installers and drift checks
+      --proxy-pac-url string                           Corporate forward-proxy / SWP PAC URL for managed Chrome/Edge
+      --target string                                  MDM platform: jamf, kandji, intune, fleet, or files (default "jamf")
+      --telemetry[=true|false]                         Point client OTel export at AIPlex /otlp (default true)
+      --token-proxy[=true|false]                       Include launchd/systemd/Task Scheduler token-proxy daemon (default true)
+      --token-proxy-addr string                        Loopback listen address for aiplex auth token-proxy (default "127.0.0.1:8787")
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -154,19 +154,19 @@ Examples:
   aiplex mdm hub-enterprise --os macos --project example-project --location global --out-dir pilot
 
 Flags:
-  -h, --help              help for hub-enterprise
-      --location string   Enterprise licence location (global, us or eu)
-      --os string         Target OS (macos, windows or linux)
-      --out-dir string    New directory for administrator review of admin_settings.json and enrollment.json
-      --project string    Google Cloud project ID for enterprise licence lookup
+  -h, --help[=true|false]   help for hub-enterprise
+      --location string     Enterprise licence location (global, us or eu)
+      --os string           Target OS (macos, windows or linux)
+      --out-dir string      New directory for administrator review of admin_settings.json and enrollment.json
+      --project string      Google Cloud project ID for enterprise licence lookup
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -193,16 +193,16 @@ Flags:
       --bundle string                   Enrollment JSON from mdm export, or - for stdin
       --expect-digest string            Require the approved SHA-256 of the desired enrollment before inspecting or changing files
       --expect-previous-digest string   Pin the previous SHA-256 as well when checking a transition
-  -h, --help                            help for plan
+  -h, --help[=true|false]               help for plan
       --previous string                 Previously approved enrollment JSON for upgrades, removals or rollback
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -229,16 +229,16 @@ Flags:
       --bundle string                   Enrollment JSON from mdm export, or - for stdin
       --expect-digest string            Require the approved SHA-256 of the desired enrollment before inspecting or changing files
       --expect-previous-digest string   Pin the previous SHA-256 as well when checking a transition
-  -h, --help                            help for apply
+  -h, --help[=true|false]               help for apply
       --previous string                 Previously approved enrollment JSON for upgrades, removals or rollback
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -265,16 +265,16 @@ Flags:
       --bundle string                   Enrollment JSON from mdm export, or - for stdin
       --expect-digest string            Require the approved SHA-256 of the desired enrollment before inspecting or changing files
       --expect-previous-digest string   Pin the previous SHA-256 as well when checking a transition
-  -h, --help                            help for verify
+  -h, --help[=true|false]               help for verify
       --previous string                 Previously approved enrollment JSON for upgrades, removals or rollback
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success

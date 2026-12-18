@@ -51,15 +51,15 @@ Available Commands:
   replay      Simulate budget changes against a local usage ledger snapshot
 
 Flags:
-  -h, --help   help for budgets
+  -h, --help[=true|false]   help for budgets
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Use "aiplex budgets [command] --help" for more information about a command.
 
@@ -89,15 +89,15 @@ Examples:
   aiplex budgets list -o json
 
 Flags:
-  -h, --help   help for list
+  -h, --help[=true|false]   help for list
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -125,15 +125,15 @@ Examples:
   aiplex budgets get platform -o yaml > budget.yaml
 
 Flags:
-  -h, --help   help for get
+  -h, --help[=true|false]   help for get
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -186,47 +186,47 @@ Examples:
   aiplex budgets create entra-eng --unit tokens --amount 5000000 --window month --group eng --group-provider entra
 
 Flags:
-      --access-point strings     Member access point ID, repeatable
-      --agent strings            Agent principal ID from aiplex agents identity get, repeatable
-      --amount string            Limit as an exact decimal, such as 250.00 (cost) or 1000000 (tokens, requests)
-      --anchor string            RFC 3339 UTC timestamp ending in Z anchoring tumbling windows (for example 2026-03-10T06:00:00Z)
-      --client strings           Member client registration ID, repeatable
-      --currency string          Currency for a cost budget (for example USD); must match a money meter of the quota policy
-      --expected-revision uint   Revision the budget must be at (pinned, not read for you; a positive one needs --update, 0 requires that it does not exist)
-  -f, --file string              JSON or YAML specification or budget record, or - for stdin (instead of the flags)
-      --group strings            Member group name from your identity provider (or the one named by --group-provider), repeatable
-      --group-provider string    User identity provider ID the group and user members belong to (see: aiplex identity user-providers list); default: the identity provider you are signed in with
-  -h, --help                     help for create
-      --hours int                Window duration in hours for rolling (or tumbling) windows
-      --include-agent-calls      Cost and tokens budgets: also count agent-to-agent calls (a2aplex); --include-agent-calls=false turns it off
-      --include-tool-calls       Cost budgets: also count managed tool calls at their price (off by default: model calls only; deployment actions are never counted by it); --include-tool-calls=false turns it off
-      --metering-basis string    Cost budgets: net (default, after contract discounts) or gross spend
-      --minutes int              Window duration in minutes for rolling (or tumbling) windows
-      --model strings            Restrict matches to model ID, repeatable
-      --model-prefix strings     Restrict matches to models starting with a case-sensitive prefix, repeatable
-      --name string              Display name
-      --on-unknown-cost string   Cost budgets: deny (default) refuses a model with no price; allow_and_flag admits it and counts it as unknown cost
-      --override-group string    Override group ID for partitioned precedence competition
-      --parent string            Parent budget ID (a request also draws from every ancestor)
-      --partition string         Counter partition mode: shared (default), per_principal, per_actor, per_principal_model or per_principal_project
-      --precedence int           Precedence within override-group (higher wins)
-      --project strings          Member project label (set on an access point with its project field), repeatable
-      --provider strings         Restrict matches to provider ID, repeatable
-      --surface strings          Restrict matches to model-surface ID, repeatable
-      --threshold ints           Alert threshold in percent, repeatable (default 50, 80, 100)
-      --timezone string          IANA time zone of a calendar window (default UTC)
-      --unit string              What the budget caps: cost, tokens or requests
-      --update                   If the budget exists, replace its whole specification at the current revision (fields you omit are removed)
-      --user strings             Member user (subject at the identity provider, principal id, or name@localhost in aiplex dev), repeatable
-      --window string            month, week (starts Monday), day, rolling (with --hours or --minutes), or a tumbling window such as 6h
+      --access-point strings               Member access point ID, repeatable
+      --agent strings                      Agent principal ID from aiplex agents identity get, repeatable
+      --amount string                      Limit as an exact decimal, such as 250.00 (cost) or 1000000 (tokens, requests)
+      --anchor string                      RFC 3339 UTC timestamp ending in Z anchoring tumbling windows (for example 2026-03-10T06:00:00Z)
+      --client strings                     Member client registration ID, repeatable
+      --currency string                    Currency for a cost budget (for example USD); must match a money meter of the quota policy
+      --expected-revision uint             Revision the budget must be at (pinned, not read for you; a positive one needs --update, 0 requires that it does not exist)
+  -f, --file string                        JSON or YAML specification or budget record, or - for stdin (instead of the flags)
+      --group strings                      Member group name from your identity provider (or the one named by --group-provider), repeatable
+      --group-provider string              User identity provider ID the group and user members belong to (see: aiplex identity user-providers list); default: the identity provider you are signed in with
+  -h, --help[=true|false]                  help for create
+      --hours int                          Window duration in hours for rolling (or tumbling) windows
+      --include-agent-calls[=true|false]   Cost and tokens budgets: also count agent-to-agent calls (a2aplex); --include-agent-calls=false turns it off
+      --include-tool-calls[=true|false]    Cost budgets: also count managed tool calls at their price (off by default: model calls only; deployment actions are never counted by it); --include-tool-calls=false turns it off
+      --metering-basis string              Cost budgets: net (default, after contract discounts) or gross spend
+      --minutes int                        Window duration in minutes for rolling (or tumbling) windows
+      --model strings                      Restrict matches to model ID, repeatable
+      --model-prefix strings               Restrict matches to models starting with a case-sensitive prefix, repeatable
+      --name string                        Display name
+      --on-unknown-cost string             Cost budgets: deny (default) refuses a model with no price; allow_and_flag admits it and counts it as unknown cost
+      --override-group string              Override group ID for partitioned precedence competition
+      --parent string                      Parent budget ID (a request also draws from every ancestor)
+      --partition string                   Counter partition mode: shared (default), per_principal, per_actor, per_principal_model or per_principal_project
+      --precedence int                     Precedence within override-group (higher wins)
+      --project strings                    Member project label (set on an access point with its project field), repeatable
+      --provider strings                   Restrict matches to provider ID, repeatable
+      --surface strings                    Restrict matches to model-surface ID, repeatable
+      --threshold ints                     Alert threshold in percent, repeatable (default 50, 80, 100)
+      --timezone string                    IANA time zone of a calendar window (default UTC)
+      --unit string                        What the budget caps: cost, tokens or requests
+      --update[=true|false]                If the budget exists, replace its whole specification at the current revision (fields you omit are removed)
+      --user strings                       Member user (subject at the identity provider, principal id, or name@localhost in aiplex dev), repeatable
+      --window string                      month, week (starts Monday), day, rolling (with --hours or --minutes), or a tumbling window such as 6h
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -274,41 +274,41 @@ Examples:
   aiplex budgets update platform -f budget.yaml
 
 Flags:
-      --add stringArray          Add a member: KIND=VALUE (group, user, agent, client, access-point, project, provider, surface, model, model-prefix), repeatable
-      --amount string            Limit as an exact decimal, such as 250.00 (cost) or 1000000 (tokens, requests)
-      --anchor string            RFC 3339 UTC timestamp ending in Z anchoring tumbling windows (for example 2026-03-10T06:00:00Z)
-      --clear-anchor             Remove the tumbling window anchor (reverts to the default UTC midnight anchor)
-      --currency string          Currency for a cost budget (for example USD); must match a money meter of the quota policy
-      --expected-revision uint   With -f: revision the budget must be at (pinned, not read for you). Default: the revision of a record file, else the current one, read for you
-  -f, --file string              Replace the whole specification from a JSON or YAML file or budget record (fields it omits are removed), or - for stdin
-      --group-provider string    User identity provider ID the group and user members belong to (see: aiplex identity user-providers list); default: the identity provider you are signed in with
-  -h, --help                     help for update
-      --hours int                Window duration in hours for rolling (or tumbling) windows
-      --include-agent-calls      Cost and tokens budgets: also count agent-to-agent calls (a2aplex); --include-agent-calls=false turns it off
-      --include-tool-calls       Cost budgets: also count managed tool calls at their price (off by default: model calls only; deployment actions are never counted by it); --include-tool-calls=false turns it off
-      --metering-basis string    Cost budgets: net (default, after contract discounts) or gross spend
-      --minutes int              Window duration in minutes for rolling (or tumbling) windows
-      --model-prefix strings     Restrict matches to models starting with a case-sensitive prefix, repeatable
-      --name string              Display name
-      --on-unknown-cost string   Cost budgets: deny (default) refuses a model with no price; allow_and_flag admits it and counts it as unknown cost
-      --override-group string    Override group ID for partitioned precedence competition
-      --parent string            Parent budget ID (a request also draws from every ancestor)
-      --partition string         Counter partition mode: shared (default), per_principal, per_actor, per_principal_model or per_principal_project
-      --precedence int           Precedence within override-group (higher wins)
-      --remove stringArray       Remove a member: KIND=VALUE, repeatable
-      --surface strings          Restrict matches to model-surface ID, repeatable
-      --threshold ints           Alert threshold in percent, repeatable (default 50, 80, 100)
-      --timezone string          IANA time zone of a calendar window (default UTC)
-      --unit string              What the budget caps: cost, tokens or requests
-      --window string            month, week (starts Monday), day, rolling (with --hours or --minutes), or a tumbling window such as 6h
+      --add stringArray                    Add a member: KIND=VALUE (group, user, agent, client, access-point, project, provider, surface, model, model-prefix), repeatable
+      --amount string                      Limit as an exact decimal, such as 250.00 (cost) or 1000000 (tokens, requests)
+      --anchor string                      RFC 3339 UTC timestamp ending in Z anchoring tumbling windows (for example 2026-03-10T06:00:00Z)
+      --clear-anchor[=true|false]          Remove the tumbling window anchor (reverts to the default UTC midnight anchor)
+      --currency string                    Currency for a cost budget (for example USD); must match a money meter of the quota policy
+      --expected-revision uint             With -f: revision the budget must be at (pinned, not read for you). Default: the revision of a record file, else the current one, read for you
+  -f, --file string                        Replace the whole specification from a JSON or YAML file or budget record (fields it omits are removed), or - for stdin
+      --group-provider string              User identity provider ID the group and user members belong to (see: aiplex identity user-providers list); default: the identity provider you are signed in with
+  -h, --help[=true|false]                  help for update
+      --hours int                          Window duration in hours for rolling (or tumbling) windows
+      --include-agent-calls[=true|false]   Cost and tokens budgets: also count agent-to-agent calls (a2aplex); --include-agent-calls=false turns it off
+      --include-tool-calls[=true|false]    Cost budgets: also count managed tool calls at their price (off by default: model calls only; deployment actions are never counted by it); --include-tool-calls=false turns it off
+      --metering-basis string              Cost budgets: net (default, after contract discounts) or gross spend
+      --minutes int                        Window duration in minutes for rolling (or tumbling) windows
+      --model-prefix strings               Restrict matches to models starting with a case-sensitive prefix, repeatable
+      --name string                        Display name
+      --on-unknown-cost string             Cost budgets: deny (default) refuses a model with no price; allow_and_flag admits it and counts it as unknown cost
+      --override-group string              Override group ID for partitioned precedence competition
+      --parent string                      Parent budget ID (a request also draws from every ancestor)
+      --partition string                   Counter partition mode: shared (default), per_principal, per_actor, per_principal_model or per_principal_project
+      --precedence int                     Precedence within override-group (higher wins)
+      --remove stringArray                 Remove a member: KIND=VALUE, repeatable
+      --surface strings                    Restrict matches to model-surface ID, repeatable
+      --threshold ints                     Alert threshold in percent, repeatable (default 50, 80, 100)
+      --timezone string                    IANA time zone of a calendar window (default UTC)
+      --unit string                        What the budget caps: cost, tokens or requests
+      --window string                      month, week (starts Monday), day, rolling (with --hours or --minutes), or a tumbling window such as 6h
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -335,16 +335,16 @@ Examples:
   aiplex budgets delete platform --yes
 
 Flags:
-  -h, --help   help for delete
-  -y, --yes    Do not ask for confirmation (required when there is no terminal)
+  -h, --help[=true|false]   help for delete
+  -y, --yes[=true|false]    Do not ask for confirmation (required when there is no terminal)
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -372,16 +372,16 @@ Examples:
   aiplex budgets status platform -o json
 
 Flags:
-  -h, --help               help for status
-      --scope-key string   Partition scope key (e.g. principal-model:alice/google/gemini-2.5-pro); operators or members inspecting their own compound partition
+  -h, --help[=true|false]   help for status
+      --scope-key string    Partition scope key (e.g. principal-model:alice/google/gemini-2.5-pro); operators or members inspecting their own compound partition
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -423,7 +423,7 @@ Flags:
   -f, --file string             A draft budget (JSON or YAML) to validate and include; not saved
       --group strings           Caller's group name, repeatable
       --group-provider string   User identity provider ID the caller's --group and --user belong to (see: aiplex identity user-providers list); default: the identity provider you are signed in with
-  -h, --help                    help for preview
+  -h, --help[=true|false]       help for preview
       --model string            Target model ID
       --plane string            llmplex (default), mcplex or a2aplex
       --provider string         Target provider ID
@@ -431,12 +431,12 @@ Flags:
       --user string             Caller's user (principal id or name@localhost)
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -472,15 +472,15 @@ Available Commands:
   delete      Delete an adjustment for a principal or actor
 
 Flags:
-  -h, --help   help for adjustments
+  -h, --help[=true|false]   help for adjustments
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Use "aiplex budgets adjustments [command] --help" for more information about a command.
 
@@ -510,17 +510,17 @@ Examples:
   aiplex budgets adjustments list --override-group dev-pool --scope-key alice
 
 Flags:
-  -h, --help                    help for list
+  -h, --help[=true|false]       help for list
       --override-group string   Target override group instead of a single budget
       --scope-key string        Filter by partition scope key (e.g. principal:<id> or actor:<id>)
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -554,7 +554,7 @@ Flags:
       --expected-revision uint   Expected revision (If-Match). Default: file revision or current server revision
       --expires-at string        Optional RFC3339 expiry timestamp for inline --override-limit
   -f, --file string              Adjustment specification file (JSON or YAML; use '-' for stdin)
-  -h, --help                     help for set
+  -h, --help[=true|false]        help for set
       --model string             Optional model selector for inline --override-limit
       --override-group string    Target override group instead of a single budget
       --override-limit string    Update the matching override and preserve all other entries
@@ -564,12 +564,12 @@ Flags:
       --window-id string         Optional window ID selector for inline --override-limit
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -599,18 +599,18 @@ Examples:
 Flags:
       --adj-id string            Canonical adjustment resource ID to delete
       --expected-revision uint   Expected revision (If-Match)
-  -h, --help                     help for delete
+  -h, --help[=true|false]        help for delete
       --override-group string    Target override group instead of a single budget
       --scope-key string         Partition scope key (e.g. principal:<id> or actor:<id>)
-  -y, --yes                      Do not ask for confirmation (required when there is no terminal)
+  -y, --yes[=true|false]         Do not ask for confirmation (required when there is no terminal)
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -640,7 +640,7 @@ Flags:
       --entry-id string         Stable ID for safe retries of this grant (auto-generated if omitted)
       --expires-at string       Top-up RFC3339 expiration timestamp
       --expires-in string       Top-up lifetime duration (e.g. 24h, 30m)
-  -h, --help                    help for top-up
+  -h, --help[=true|false]       help for top-up
       --model string            Optional model selector
       --override-group string   Target override group instead of a single budget
       --reason string           Optional audit reason
@@ -650,12 +650,12 @@ Flags:
       --window-start string     Optional RFC3339 window start pin
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -684,11 +684,11 @@ Examples:
 
 Flags:
       --currency string          ISO currency code for cost adjustments (e.g. USD)
-      --dry-run                  Validate all rows without applying changes
+      --dry-run[=true|false]     Validate all rows without applying changes
       --expires-at string        RFC3339 expiration timestamp for top-ups
       --expires-in-seconds int   Top-up lifetime in seconds
   -f, --file string              JSON or YAML bulk adjustments file, or - for stdin
-  -h, --help                     help for bulk-adjust
+  -h, --help[=true|false]        help for bulk-adjust
       --idempotency-key string   Idempotency key (auto-generated if omitted)
       --mode string              Adjustment mode: top_up or override_limit
       --model string             Optional model selector
@@ -697,12 +697,12 @@ Flags:
       --window string            Target window ID for multi-window budgets
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -730,18 +730,18 @@ Examples:
   aiplex budgets replay --records ledger.json --budgets candidate.json --baseline baseline.json -o json
 
 Flags:
-      --baseline string   Baseline JSON array of budget specifications
-      --budgets string    Candidate JSON array of budget specifications
-  -h, --help              help for replay
-      --records string    Complete JSON output of usage records --all
+      --baseline string     Baseline JSON array of budget specifications
+      --budgets string      Candidate JSON array of budget specifications
+  -h, --help[=true|false]   help for replay
+      --records string      Complete JSON output of usage records --all
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success

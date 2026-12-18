@@ -35,15 +35,15 @@ Available Commands:
   validate-principal Check a workload or workforce identity principal string (admin)
 
 Flags:
-  -h, --help   help for iam
+  -h, --help[=true|false]   help for iam
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Use "aiplex iam [command] --help" for more information about a command.
 
@@ -70,15 +70,15 @@ Examples:
   aiplex iam roles -o json
 
 Flags:
-  -h, --help   help for roles
+  -h, --help[=true|false]   help for roles
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -113,15 +113,15 @@ Available Commands:
   delete      Delete a role binding (admin)
 
 Flags:
-  -h, --help   help for role-bindings
+  -h, --help[=true|false]   help for role-bindings
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Use "aiplex iam role-bindings [command] --help" for more information about a command.
 
@@ -151,16 +151,16 @@ Examples:
   aiplex iam role-bindings list --group platform-eng -o json
 
 Flags:
-      --group string   Only bindings for this group
-  -h, --help           help for list
+      --group string        Only bindings for this group
+  -h, --help[=true|false]   help for list
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -188,15 +188,15 @@ Examples:
   aiplex iam role-bindings get local-admin -o yaml > binding.yaml
 
 Flags:
-  -h, --help   help for get
+  -h, --help[=true|false]   help for get
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -244,16 +244,16 @@ Examples:
   aiplex iam role-bindings get platform-admins -o yaml | aiplex iam role-bindings apply -f -
 
 Flags:
-  -f, --file string   JSON or YAML file, or - for stdin
-  -h, --help          help for apply
+  -f, --file string         JSON or YAML file, or - for stdin
+  -h, --help[=true|false]   help for apply
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -280,16 +280,16 @@ Examples:
   aiplex iam role-bindings delete platform-admins --yes
 
 Flags:
-  -h, --help   help for delete
-  -y, --yes    Do not ask for confirmation (required when there is no terminal)
+  -h, --help[=true|false]   help for delete
+  -y, --yes[=true|false]    Do not ask for confirmation (required when there is no terminal)
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -314,15 +314,15 @@ Examples:
   aiplex iam validate-principal 'principalSet://iam.googleapis.com/locations/global/workforcePools/acme/*'
 
 Flags:
-  -h, --help   help for validate-principal
+  -h, --help[=true|false]   help for validate-principal
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success

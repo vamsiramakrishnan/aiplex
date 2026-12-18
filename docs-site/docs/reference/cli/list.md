@@ -27,15 +27,15 @@ Available Commands:
   denials     List policy denials
 
 Flags:
-  -h, --help   help for list
+  -h, --help[=true|false]   help for list
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Use "aiplex list [command] --help" for more information about a command.
 
@@ -64,18 +64,18 @@ Examples:
   aiplex list instances --plane mcplex
 
 Flags:
-  -h, --help             help for instances
-  -p, --plane string     Filter by plane
-      --sort-by string   Sort results by field (id, plane, status, owner)
-  -w, --watch            Watch for changes (refresh every 5s)
+  -h, --help[=true|false]    help for instances
+  -p, --plane string         Filter by plane
+      --sort-by string       Sort results by field (id, plane, status, owner)
+  -w, --watch[=true|false]   Watch for changes (refresh every 5s)
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -102,17 +102,17 @@ Examples:
   aiplex list agents
 
 Flags:
-  -h, --help             help for agents
-      --sort-by string   Sort results by field (client_id, name, status)
-  -w, --watch            Watch for changes (refresh every 5s)
+  -h, --help[=true|false]    help for agents
+      --sort-by string       Sort results by field (client_id, name, status)
+  -w, --watch[=true|false]   Watch for changes (refresh every 5s)
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -139,20 +139,20 @@ Examples:
   aiplex list delegations
 
 Flags:
-      --agent string     Only delegations where this agent is the caller or callee
-      --cursor string    Continue from the next_cursor of a previous page (pass --cursor '' for page 1 with a cursor)
-  -h, --help             help for delegations
-      --limit int        How many of the most recent to list (1-1000; the API's default is 50)
-      --sort-by string   Sort results by field (id, caller, callee, status, task)
-  -w, --watch            Watch for changes (refresh every 5s)
+      --agent string         Only delegations where this agent is the caller or callee
+      --cursor string        Continue from the next_cursor of a previous page (pass --cursor '' for page 1 with a cursor)
+  -h, --help[=true|false]    help for delegations
+      --limit int            How many of the most recent to list (1-1000; the API's default is 50)
+      --sort-by string       Sort results by field (id, caller, callee, status, task)
+  -w, --watch[=true|false]   Watch for changes (refresh every 5s)
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -183,19 +183,19 @@ Examples:
   aiplex list denials
 
 Flags:
-      --cursor string    Continue from the next_cursor of a previous page (pass --cursor '' for page 1 with a cursor)
-  -h, --help             help for denials
-      --limit int        How many of the most recent to list (1-1000; the API's default is 50)
-      --sort-by string   Sort results by field (id, plane, agent, action, time)
-  -w, --watch            Watch for changes (refresh every 5s)
+      --cursor string        Continue from the next_cursor of a previous page (pass --cursor '' for page 1 with a cursor)
+  -h, --help[=true|false]    help for denials
+      --limit int            How many of the most recent to list (1-1000; the API's default is 50)
+      --sort-by string       Sort results by field (id, plane, agent, action, time)
+  -w, --watch[=true|false]   Watch for changes (refresh every 5s)
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success

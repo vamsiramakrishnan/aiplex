@@ -17,20 +17,20 @@ Examples:
   aiplex upgrade --yes
 
 Flags:
-  -h, --help             help for upgrade
-      --skip-deploy      Skip Helm (only run Terraform)
-      --skip-infra       Skip Terraform (only run Helm)
-      --skip-preflight   Do not check permissions, APIs and billing before Terraform (prints a warning)
-  -f, --values string    Helm values file override
-  -y, --yes              Auto-approve Terraform changes
+  -h, --help[=true|false]             help for upgrade
+      --skip-deploy[=true|false]      Skip Helm (only run Terraform)
+      --skip-infra[=true|false]       Skip Terraform (only run Helm)
+      --skip-preflight[=true|false]   Do not check permissions, APIs and billing before Terraform (prints a warning)
+  -f, --values string                 Helm values file override
+  -y, --yes[=true|false]              Auto-approve Terraform changes
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success

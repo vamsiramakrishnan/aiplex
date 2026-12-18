@@ -29,15 +29,15 @@ Available Commands:
   analytics   Show usage, latency, cost and version deltas for skills, tools, agents and models
 
 Flags:
-  -h, --help   help for marketplace
+  -h, --help[=true|false]   help for marketplace
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Use "aiplex marketplace [command] --help" for more information about a command.
 
@@ -74,23 +74,23 @@ Examples:
   aiplex marketplace list --limit 20 --offset 20 -o json
 
 Flags:
-  -h, --help                    help for list
-      --include-unadmitted      Include quarantined or policy-unadmitted assets (operators only)
-      --limit int               Page size, 1 to 200 (default 50)
-      --min-trust-tier string   Minimum trust tier: unverified, emerging, trusted or verified
-      --offset int              Zero-based pagination offset
-      --plane string            Filter by plane: skill, tool, agent, model or memory
-      --query string            Substring match on ID, name, description or capabilities
-      --tag string              Filter by tag (key=value, key:value or tag key)
-      --visibility string       Filter by visibility: private, shared or tenant
+  -h, --help[=true|false]                 help for list
+      --include-unadmitted[=true|false]   Include quarantined or policy-unadmitted assets (operators only)
+      --limit int                         Page size, 1 to 200 (default 50)
+      --min-trust-tier string             Minimum trust tier: unverified, emerging, trusted or verified
+      --offset int                        Zero-based pagination offset
+      --plane string                      Filter by plane: skill, tool, agent, model or memory
+      --query string                      Substring match on ID, name, description or capabilities
+      --tag string                        Filter by tag (key=value, key:value or tag key)
+      --visibility string                 Filter by visibility: private, shared or tenant
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -123,21 +123,21 @@ Examples:
   aiplex marketplace analytics --since 24h --limit 50 -o json
 
 Flags:
-  -h, --help                 help for analytics
-      --include-reported     Include separate advisory client-reported counts
-      --limit int            Max rows to return, 1 to 200 (default 50)
-      --plane string         Filter by plane: skill, tool, agent, model or memory
-      --resource-id string   Filter by skill, tool connection, agent, model or memory namespace ID
-      --since string         Start of window: duration like 24h, 7d, or an RFC3339 time
-      --until string         End of window (exclusive): duration ago like 1h, or an RFC3339 time
+  -h, --help[=true|false]               help for analytics
+      --include-reported[=true|false]   Include separate advisory client-reported counts
+      --limit int                       Max rows to return, 1 to 200 (default 50)
+      --plane string                    Filter by plane: skill, tool, agent, model or memory
+      --resource-id string              Filter by skill, tool connection, agent, model or memory namespace ID
+      --since string                    Start of window: duration like 24h, 7d, or an RFC3339 time
+      --until string                    End of window (exclusive): duration ago like 1h, or an RFC3339 time
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success

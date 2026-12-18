@@ -22,15 +22,15 @@ Available Commands:
   set-auth    Set a tool connection's upstream auth and tool policy
 
 Flags:
-  -h, --help   help for tools
+  -h, --help[=true|false]   help for tools
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Use "aiplex tools [command] --help" for more information about a command.
 
@@ -57,15 +57,15 @@ Examples:
   aiplex tools auth-types -o json
 
 Flags:
-  -h, --help   help for auth-types
+  -h, --help[=true|false]   help for auth-types
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -110,15 +110,15 @@ Flags:
       --auth-name string              api_key: header or query parameter name
       --auth-prefix string            api_key: scheme before the key in a header, e.g. Token
       --auth-type string              Auth type (see 'aiplex tools auth-types')
-      --clear-auth                    Remove the auth block (restores the credential mode's default behaviour)
-      --clear-tools                   Remove the tools policy, including its policy rules
+      --clear-auth[=true|false]       Remove the auth block (restores the credential mode's default behaviour)
+      --clear-tools[=true|false]      Remove the tools policy, including its policy rules
       --client-auth-method string     client_secret_basic or client_secret_post
       --client-id string              OAuth client identifier
       --client-secret-ref string      Client secret REFERENCE name; never a secret value
       --deny strings                  Tool name or prefix ending in '*' that may never be called (repeatable)
-  -h, --help                          help for set-auth
+  -h, --help[=true|false]             help for set-auth
       --identity-ref string           google_id_token: operator identity profile (type gcp-adc)
-      --read-only                     Only call tools annotated readOnlyHint=true
+      --read-only[=true|false]        Only call tools annotated readOnlyHint=true
       --requested-token-type string   token_exchange: requested token type URN
       --resource string               RFC 8707 resource indicator URL
       --scope strings                 Requested OAuth scope (repeatable)
@@ -128,12 +128,12 @@ Flags:
       --username string               basic: username
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success

@@ -34,15 +34,15 @@ Available Commands:
   render-branchyard Render multi-tenant Branchyard server.json, per-tenant branchyard.toml and AIPlex federation bootstrap
 
 Flags:
-  -h, --help   help for org
+  -h, --help[=true|false]   help for org
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Use "aiplex org [command] --help" for more information about a command.
 
@@ -70,18 +70,18 @@ Examples:
 Flags:
       --aiplex-url string       Public AIPlex base URL (default "https://aiplex.example.com")
       --branchyard-url string   Public Branchyard server issuer URL (default "https://branchyard.example.com")
-      --force                   Overwrite an existing output file
-  -h, --help                    help for init
+      --force[=true|false]      Overwrite an existing output file
+  -h, --help[=true|false]       help for init
       --name string             Organization slug (default "acme")
       --out string              Output file path ('-' for stdout) (default "org.yaml")
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -105,16 +105,16 @@ Examples:
   aiplex org validate -f org.yaml
 
 Flags:
-  -f, --file string   Organization manifest YAML/JSON file
-  -h, --help          help for validate
+  -f, --file string         Organization manifest YAML/JSON file
+  -h, --help[=true|false]   help for validate
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -141,17 +141,17 @@ Examples:
   aiplex org apply -f org.yaml --dry-run
 
 Flags:
-      --dry-run       Print planned tenant changes without writing
-  -f, --file string   Organization manifest YAML/JSON file
-  -h, --help          help for apply
+      --dry-run[=true|false]   Print planned tenant changes without writing
+  -f, --file string            Organization manifest YAML/JSON file
+  -h, --help[=true|false]      help for apply
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -175,17 +175,17 @@ Examples:
   aiplex org render-branchyard -f org.yaml --out ./deploy/branchyard
 
 Flags:
-  -f, --file string   Organization manifest YAML/JSON file
-  -h, --help          help for render-branchyard
-      --out string    Directory to write rendered files (prints to stdout when omitted)
+  -f, --file string         Organization manifest YAML/JSON file
+  -h, --help[=true|false]   help for render-branchyard
+      --out string          Directory to write rendered files (prints to stdout when omitted)
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success

@@ -39,15 +39,15 @@ Available Commands:
   purge-cache Remove cached answers of an access point (admins)
 
 Flags:
-  -h, --help   help for access-points
+  -h, --help[=true|false]   help for access-points
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Use "aiplex access-points [command] --help" for more information about a command.
 
@@ -77,15 +77,15 @@ Examples:
   aiplex access-points list -o json
 
 Flags:
-  -h, --help   help for list
+  -h, --help[=true|false]   help for list
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -113,15 +113,15 @@ Examples:
   aiplex access-points get local -o yaml > ap.yaml
 
 Flags:
-  -h, --help   help for get
+  -h, --help[=true|false]   help for get
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -195,34 +195,34 @@ Examples:
   aiplex access-points create ha --backend gpt=openai:gpt-4o-mini --backend gpt=azure:gpt-4o-mini --retry gpt --cache gpt=10m
 
 Flags:
-      --allow-agents strings     Agent IDs admitted (comma separated)
-      --allow-clients strings    Registered client IDs required (comma separated)
-      --allow-groups strings     Groups admitted (comma separated)
-      --allow-users strings      Users admitted (subject, email or principal ID; comma separated)
-      --backend stringArray      Backend of a routed model: name=surface[:native-model] (repeatable, in priority order)
-      --cache stringArray        Exact-match response cache for a model: name=ttl[:principal|access_point] (repeatable)
-      --callers strings          Caller kinds admitted: user, agent, client (default [user,agent,client])
-      --default-tier string      Optional model default billing tier capability
-      --expected-revision uint   With --update: revision the access point must be at (pinned, not read for you; 0 requires that it does not exist)
-      --group-provider string    User identity provider ID the group and user members belong to (see: aiplex identity user-providers list); default: the identity provider you are signed in with
-  -h, --help                     help for create
-      --input-token-limit int    Optional model input token limit capability
-      --model stringArray        Model to expose: name=surface[:native-model] (repeatable)
-      --name string              Display name
-      --output-token-limit int   Optional model output token limit capability
-      --retry stringArray        Turn on same-backend retries (defaults) for a model name (repeatable)
-      --strategy stringArray     Routing strategy of a model: name=priority|weighted|lowest_cost (repeatable)
-      --thinking-supported       Optional model extended thinking capability
-      --tool stringArray         Tool connection to expose (repeatable)
-      --update                   If the access point exists, replace its whole specification at the current revision (fields you omit are removed)
+      --allow-agents strings              Agent IDs admitted (comma separated)
+      --allow-clients strings             Registered client IDs required (comma separated)
+      --allow-groups strings              Groups admitted (comma separated)
+      --allow-users strings               Users admitted (subject, email or principal ID; comma separated)
+      --backend stringArray               Backend of a routed model: name=surface[:native-model] (repeatable, in priority order)
+      --cache stringArray                 Exact-match response cache for a model: name=ttl[:principal|access_point] (repeatable)
+      --callers strings                   Caller kinds admitted: user, agent, client (default [user,agent,client])
+      --default-tier string               Optional model default billing tier capability
+      --expected-revision uint            With --update: revision the access point must be at (pinned, not read for you; 0 requires that it does not exist)
+      --group-provider string             User identity provider ID the group and user members belong to (see: aiplex identity user-providers list); default: the identity provider you are signed in with
+  -h, --help[=true|false]                 help for create
+      --input-token-limit int             Optional model input token limit capability
+      --model stringArray                 Model to expose: name=surface[:native-model] (repeatable)
+      --name string                       Display name
+      --output-token-limit int            Optional model output token limit capability
+      --retry stringArray                 Turn on same-backend retries (defaults) for a model name (repeatable)
+      --strategy stringArray              Routing strategy of a model: name=priority|weighted|lowest_cost (repeatable)
+      --thinking-supported[=true|false]   Optional model extended thinking capability
+      --tool stringArray                  Tool connection to expose (repeatable)
+      --update[=true|false]               If the access point exists, replace its whole specification at the current revision (fields you omit are removed)
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -263,15 +263,15 @@ Examples:
 Flags:
       --expected-revision uint   Revision the access point must be at (pinned; 0 requires that it does not exist). Default: the revision of a record file, else the current one, read for you
   -f, --file string              JSON or YAML file, or - for stdin
-  -h, --help                     help for apply
+  -h, --help[=true|false]        help for apply
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -298,16 +298,16 @@ Examples:
   aiplex access-points delete team --yes
 
 Flags:
-  -h, --help   help for delete
-  -y, --yes    Do not ask for confirmation (required when there is no terminal)
+  -h, --help[=true|false]   help for delete
+  -y, --yes[=true|false]    Do not ask for confirmation (required when there is no terminal)
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -331,15 +331,15 @@ Examples:
   aiplex access-points quota-plan ide
 
 Flags:
-  -h, --help   help for quota-plan
+  -h, --help[=true|false]   help for quota-plan
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -383,16 +383,16 @@ Flags:
       --expect string                Exit 1 unless the outcome matches eligible, blocked or uncertain
       --expect-baic-version string   Require every backend to match this Business AI Code modelVersion
       --expect-rule string           Require every backend to report this policy-id/rule-id with --expect blocked
-  -h, --help                         help for simulate
+  -h, --help[=true|false]            help for simulate
       --model string                 Model name on this access point (required)
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -423,15 +423,15 @@ Examples:
   aiplex access-points routing ha -o json
 
 Flags:
-  -h, --help   help for routing
+  -h, --help[=true|false]   help for routing
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -456,16 +456,16 @@ Examples:
   aiplex access-points purge-cache ha --model gpt
 
 Flags:
-  -h, --help           help for purge-cache
-      --model string   Only this model's cached answers
+  -h, --help[=true|false]   help for purge-cache
+      --model string        Only this model's cached answers
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success

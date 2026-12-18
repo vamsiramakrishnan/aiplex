@@ -22,15 +22,15 @@ Available Commands:
   render      Render EnvoyLite configuration artifacts
 
 Flags:
-  -h, --help   help for envoylite
+  -h, --help[=true|false]   help for envoylite
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Use "aiplex envoylite [command] --help" for more information about a command.
 
@@ -60,11 +60,11 @@ Examples:
 Flags:
       --access-point string                            Optional access point ID for route annotations
       --admin-port int                                 Envoy loopback admin port (default 9901)
-      --allow-egress-callout                           Expose /api/v1/egress/ alongside access points when --require-access-point is set (standalone and docker-compose modes)
+      --allow-egress-callout[=true|false]              Expose /api/v1/egress/ alongside access points when --require-access-point is set (standalone and docker-compose modes)
       --authz-mode string                              ext_authz target: aiplex-authz, aiplex-api, or none (default "aiplex-authz")
       --authz-upstream string                          Upstream ext_authz origin (defaults to API upstream for aiplex-api, localhost:9191 for Rust)
       --browser-origins strings                        Exact canonical browser origins permitted for CORS and OPTIONS preflight (HTTPS, or loopback HTTP)
-      --egress-proxy-downstream-mtls                   Require client certificates on the standalone egress listener (mount tls.crt, tls.key and ca.crt under /etc/envoy/mtls)
+      --egress-proxy-downstream-mtls[=true|false]      Require client certificates on the standalone egress listener (mount tls.crt, tls.key and ca.crt under /etc/envoy/mtls)
       --egress-proxy-exempt-auth-hosts strings         Auth/token DNS hostnames bypassing ext_proc payload inspection in forward-proxy egress mode
       --egress-proxy-ext-authz-upstream string         Trusted gRPC identity service receiving the Authorization header for explicitly governed Business AI Code hosts (HTTPS or loopback)
       --egress-proxy-ext-proc-upstream string          Operator-managed gRPC aiplex-egress-extproc HTTPS origin (HTTP allowed on loopback) for forward-proxy egress
@@ -77,26 +77,26 @@ Flags:
       --ext-proc-response-mode string                  Response inspection: buffer or explicit passthrough_uninspected (default "buffer")
       --ext-proc-timeout-ms int                        Deadline for each external processing decision (1..30000 ms) (default 2000)
       --ext-proc-upstream string                       Operator-managed gRPC ext_proc HTTPS origin (HTTP allowed on loopback); requires --require-access-point
-  -h, --help                                           help for render
-      --iap                                            Enable Google Cloud IAP JWT verification filter
+  -h, --help[=true|false]                              help for render
+      --iap[=true|false]                               Enable Google Cloud IAP JWT verification filter
       --iap-audience string                            Required Google Cloud IAP audience when --iap is set
       --listen-port int                                Envoy listener port (default 8080)
       --mode string                                    Output mode: standalone, docker-compose, or envoy-gateway (default "standalone")
       --name string                                    Deployment or Gateway name (default "aiplex-edge")
       --namespace string                               Kubernetes namespace (envoy-gateway mode) (default "aiplex-system")
-      --otlp                                           Enable Envoy OpenTelemetry tracing export
+      --otlp[=true|false]                              Enable Envoy OpenTelemetry tracing export
       --otlp-endpoint string                           OTLP gRPC collector address (default "http://otel-collector:4317")
       --out-dir string                                 Write rendered artifacts under this directory
-      --require-access-point                           Expose only access-point paths and exact health probes; also requires API-side enforcement
+      --require-access-point[=true|false]              Expose only access-point paths and exact health probes; also requires API-side enforcement
       --upstream string                                Upstream aiplex-api origin (defaults to localhost:8080, or aiplex-api:8080 in Compose)
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success

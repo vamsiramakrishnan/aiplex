@@ -40,15 +40,15 @@ Available Commands:
   migrate     Convert legacy connection or access-point tool/skill/agent rules into unified access policies
 
 Flags:
-  -h, --help   help for policies
+  -h, --help[=true|false]   help for policies
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Use "aiplex policies [command] --help" for more information about a command.
 
@@ -78,15 +78,15 @@ Examples:
   aiplex policies list -o json
 
 Flags:
-  -h, --help   help for list
+  -h, --help[=true|false]   help for list
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -114,15 +114,15 @@ Examples:
   aiplex policies get interns-no-opus -o yaml
 
 Flags:
-  -h, --help   help for get
+  -h, --help[=true|false]   help for get
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -147,17 +147,17 @@ Examples:
   aiplex policies apply interns-no-opus -f policy.json --revision 2
 
 Flags:
-  -f, --file string     Access policy specification (YAML or JSON)
-  -h, --help            help for apply
-      --revision uint   Expected current revision (default: read it for you)
+  -f, --file string         Access policy specification (YAML or JSON)
+  -h, --help[=true|false]   help for apply
+      --revision uint       Expected current revision (default: read it for you)
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -184,17 +184,17 @@ Examples:
   aiplex policies delete interns-no-opus --yes
 
 Flags:
-  -h, --help            help for delete
-      --revision uint   Expected current revision
-  -y, --yes             Do not ask for confirmation (required when there is no terminal)
+  -h, --help[=true|false]   help for delete
+      --revision uint       Expected current revision
+  -y, --yes[=true|false]    Do not ask for confirmation (required when there is no terminal)
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -220,12 +220,12 @@ Examples:
 
 Flags:
       --access-point string     Access point ID scope (new policy) or rule target filter
-      --any                     Match any caller
+      --any[=true|false]        Match any caller
       --description string      Optional operator description
       --expires string          Optional RFC3339 rule expiry timestamp
       --group strings           Group ID from your identity provider (or --group-provider), repeatable
       --group-provider string   User identity provider ID the group and user members belong to (see: aiplex identity user-providers list); default: the identity provider you are signed in with
-  -h, --help                    help for deny-model
+  -h, --help[=true|false]       help for deny-model
       --label strings           Model label filter in key=pattern form (e.g. tier=frontier), repeatable
       --message string          Optional denial message returned to blocked callers
       --mode string             Policy mode: enforce or audit (default "enforce")
@@ -240,12 +240,12 @@ Flags:
       --when string             Optional CEL boolean predicate
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -271,12 +271,12 @@ Examples:
 
 Flags:
       --access-point string     Access point ID scope (new policy) or rule target filter
-      --any                     Match any caller
+      --any[=true|false]        Match any caller
       --description string      Optional operator description
       --expires string          Optional RFC3339 rule expiry timestamp
       --group strings           Group ID from your identity provider (or --group-provider), repeatable
       --group-provider string   User identity provider ID the group and user members belong to (see: aiplex identity user-providers list); default: the identity provider you are signed in with
-  -h, --help                    help for allow-model
+  -h, --help[=true|false]       help for allow-model
       --label strings           Model label filter in key=pattern form (e.g. tier=frontier), repeatable
       --message string          Optional denial message returned to blocked callers
       --mode string             Policy mode: enforce or audit (default "enforce")
@@ -291,12 +291,12 @@ Flags:
       --when string             Optional CEL boolean predicate
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -330,7 +330,7 @@ Flags:
       --connection string         MCP tool connection ID (tool plane)
       --group strings             Verified caller group ID, repeatable
       --group-provider string     User identity provider ID the group and user members belong to (see: aiplex identity user-providers list); default: the identity provider you are signed in with
-  -h, --help                      help for explain
+  -h, --help[=true|false]         help for explain
       --label strings             Model labels as key=value, repeatable
       --memory-action string      Memory operation, e.g. memory.get, memory.put, memory.list, memory.search, or memory.delete (memory plane)
       --memory-key string         Memory entry key (memory plane)
@@ -347,12 +347,12 @@ Flags:
       --tool string               MCP tool name (tool plane)
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -378,19 +378,19 @@ Examples:
 
 Flags:
       --access-point string     Access point ID to project models from
-      --desktop                 For claude-gateway format: include desktop settings marker on emitted policies
+      --desktop[=true|false]    For claude-gateway format: include desktop settings marker on emitted policies
       --format string           Output format: summary, claude-gateway, or antigravity (default "summary")
       --group strings           Group ID to project, repeatable
       --group-provider string   User identity provider ID the group and user members belong to (see: aiplex identity user-providers list); default: the identity provider you are signed in with
-  -h, --help                    help for project
+  -h, --help[=true|false]       help for project
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -424,7 +424,7 @@ Flags:
   -f, --file string               Optional unsaved YAML/JSON policy file to evaluate instead of saved policy
       --group strings             Verified caller group ID, repeatable
       --group-provider string     User identity provider ID the group and user members belong to (see: aiplex identity user-providers list); default: the identity provider you are signed in with
-  -h, --help                      help for test
+  -h, --help[=true|false]         help for test
       --label strings             Model labels as key=value, repeatable
       --memory-action string      Memory operation, e.g. memory.get, memory.put, memory.list, memory.search, or memory.delete (memory plane)
       --memory-key string         Memory entry key (memory plane)
@@ -441,12 +441,12 @@ Flags:
       --tool string               MCP tool name (tool plane)
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -475,17 +475,17 @@ Examples:
 
 Flags:
       --access-point string   Migrate legacy tool/skill/agent rules from an access point ID
-      --apply                 Create or replace migrated access policies on the server (default prints dry-run output)
+      --apply[=true|false]    Create or replace migrated access policies on the server (default prints dry-run output)
       --connection string     Migrate legacy tool policy from a tool connection ID
-  -h, --help                  help for migrate
+  -h, --help[=true|false]     help for migrate
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success

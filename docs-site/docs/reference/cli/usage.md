@@ -42,15 +42,15 @@ Available Commands:
   config         Show the deployment's usage settings
 
 Flags:
-  -h, --help   help for usage
+  -h, --help[=true|false]   help for usage
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Use "aiplex usage [command] --help" for more information about a command.
 
@@ -84,7 +84,7 @@ Flags:
       --access-point string        Access point ID (access_point_id)
       --actor-origin string        Actor origin (actor_origin)
       --agent string               Delegated actor ID (actor_id): an agent acting for a principal. A workload calling as itself is a principal: use --user
-      --all                        Follow every page
+      --all[=true|false]           Follow every page
       --batch string[="true"]      Provider batch records only (true) or excluding them (false)
       --billing-tier string        Billing tier (billing_tier)
       --bound string               Usage bound: lower_bound, ambiguous, partial or none (usage_bound)
@@ -97,7 +97,7 @@ Flags:
       --digest string              Resource content digest (resource_digest, sha256:...)
       --error-class string         Error class (error_class)
       --harness string             Reported records from one harness: claude-code, codex or gemini-cli
-  -h, --help                       help for records
+  -h, --help[=true|false]          help for records
       --hook-decision string       Request-hook decision: allow, deny, transform, error, skipped or none (hook_decision)
       --limit int                  Page size, 1 to 1000 (default 100)
       --model string               Model ID (model_id)
@@ -121,12 +121,12 @@ Flags:
       --workflow-loop string       Workflow loop (workflow_loop)
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -153,15 +153,15 @@ Examples:
   aiplex usage get ul_0123456789abcdef
 
 Flags:
-  -h, --help   help for get
+  -h, --help[=true|false]   help for get
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -212,52 +212,52 @@ Examples:
   aiplex usage summary --source reported --by harness,model --since 7d
 
 Flags:
-      --access-point string        Access point ID (access_point_id)
-      --actor-origin string        Actor origin (actor_origin)
-      --agent string               Delegated actor ID (actor_id): an agent acting for a principal. A workload calling as itself is a principal: use --user
-      --batch string[="true"]      Provider batch records only (true) or excluding them (false)
-      --billing-tier string        Billing tier (billing_tier)
-      --bound string               Usage bound: lower_bound, ambiguous, partial or none (usage_bound)
-      --bucket string              Time bucket: hour or day
-      --budget string              Tenant budget ID: exchanges that drew from that budget
-      --by strings                 Group by (comma separated): plane,provider,resource-id,operation,model,tool,skill,digest,agent,user,client,access-point,caller-kind,budget,status,source,error-class,policy-id,policy-rule,bound,hook-decision,batch,harness,billing-tier,workflow-loop,actor-origin,tag:<key>
-      --caller-kind string         Caller kind: agent, user or client (caller_kind)
-      --client string              OAuth client ID, the token's authorized party (client_id)
-      --client-request-id string   The record of one call, by the caller's X-Client-Request-Id
-      --cost-basis string          Cost basis: settled, estimated, reported, cached or unknown (cost_basis)
-      --digest string              Resource content digest (resource_digest, sha256:...)
-      --error-class string         Error class (error_class)
-      --harness string             Reported records from one harness: claude-code, codex or gemini-cli
-  -h, --help                       help for summary
-      --hook-decision string       Request-hook decision: allow, deny, transform, error, skipped or none (hook_decision)
-      --merge-sources              Add managed and reported records together (may count a request twice)
-      --model string               Model ID (model_id)
-      --operation string           Operation (for example skills/bundle, tools/call or invoke)
-      --parent-request-id string   Child records triggered by one parent exchange (parent_request_id)
-      --plane string               Plane: llmplex, mcplex, a2aplex or skillsplex
-      --policy-id string           Access policy ID that decided or audited the call (policy_id)
-      --policy-rule string         Access policy rule ID (policy_rule)
-      --provider string            Provider
-      --request-id string          The record of one call, by AIPlex's request id (the X-Aiplex-Request-Id response header)
-      --resource-id string         Resource ID (resource_id)
-      --since string               Start of window: duration like 24h, 7d, or an RFC3339 time
-      --skill string               Skill ID or name (skill_name)
-      --source string              Source: managed, reported or egress_callout
-      --status string              Status: ok, error, denied or unknown
-      --tag stringArray            Records carrying a tag, key=value (repeatable)
-      --tool string                Tool name (tool_name)
-      --trace-id string            Records of one trace, by W3C trace id (32 hexadecimal characters)
-      --until string               End of window (exclusive): duration ago like 1h, or an RFC3339 time
-      --user string                Principal ID (principal_id): the person or workload the token verified
-      --workflow-loop string       Workflow loop (workflow_loop)
+      --access-point string          Access point ID (access_point_id)
+      --actor-origin string          Actor origin (actor_origin)
+      --agent string                 Delegated actor ID (actor_id): an agent acting for a principal. A workload calling as itself is a principal: use --user
+      --batch string[="true"]        Provider batch records only (true) or excluding them (false)
+      --billing-tier string          Billing tier (billing_tier)
+      --bound string                 Usage bound: lower_bound, ambiguous, partial or none (usage_bound)
+      --bucket string                Time bucket: hour or day
+      --budget string                Tenant budget ID: exchanges that drew from that budget
+      --by strings                   Group by (comma separated): plane,provider,resource-id,operation,model,tool,skill,digest,agent,user,client,access-point,caller-kind,budget,status,source,error-class,policy-id,policy-rule,bound,hook-decision,batch,harness,billing-tier,workflow-loop,actor-origin,tag:<key>
+      --caller-kind string           Caller kind: agent, user or client (caller_kind)
+      --client string                OAuth client ID, the token's authorized party (client_id)
+      --client-request-id string     The record of one call, by the caller's X-Client-Request-Id
+      --cost-basis string            Cost basis: settled, estimated, reported, cached or unknown (cost_basis)
+      --digest string                Resource content digest (resource_digest, sha256:...)
+      --error-class string           Error class (error_class)
+      --harness string               Reported records from one harness: claude-code, codex or gemini-cli
+  -h, --help[=true|false]            help for summary
+      --hook-decision string         Request-hook decision: allow, deny, transform, error, skipped or none (hook_decision)
+      --merge-sources[=true|false]   Add managed and reported records together (may count a request twice)
+      --model string                 Model ID (model_id)
+      --operation string             Operation (for example skills/bundle, tools/call or invoke)
+      --parent-request-id string     Child records triggered by one parent exchange (parent_request_id)
+      --plane string                 Plane: llmplex, mcplex, a2aplex or skillsplex
+      --policy-id string             Access policy ID that decided or audited the call (policy_id)
+      --policy-rule string           Access policy rule ID (policy_rule)
+      --provider string              Provider
+      --request-id string            The record of one call, by AIPlex's request id (the X-Aiplex-Request-Id response header)
+      --resource-id string           Resource ID (resource_id)
+      --since string                 Start of window: duration like 24h, 7d, or an RFC3339 time
+      --skill string                 Skill ID or name (skill_name)
+      --source string                Source: managed, reported or egress_callout
+      --status string                Status: ok, error, denied or unknown
+      --tag stringArray              Records carrying a tag, key=value (repeatable)
+      --tool string                  Tool name (tool_name)
+      --trace-id string              Records of one trace, by W3C trace id (32 hexadecimal characters)
+      --until string                 End of window (exclusive): duration ago like 1h, or an RFC3339 time
+      --user string                  Principal ID (principal_id): the person or workload the token verified
+      --workflow-loop string         Workflow loop (workflow_loop)
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -285,55 +285,55 @@ Examples:
   aiplex usage export --format csv --group eng --by user --include-zero-usage-seats --since 30d
 
 Flags:
-      --access-point string        Access point ID (access_point_id)
-      --actor-origin string        Actor origin (actor_origin)
-      --agent string               Delegated actor ID (actor_id): an agent acting for a principal. A workload calling as itself is a principal: use --user
-      --batch string[="true"]      Provider batch records only (true) or excluding them (false)
-      --billing-tier string        Billing tier (billing_tier)
-      --bound string               Usage bound: lower_bound, ambiguous, partial or none (usage_bound)
-      --bucket string              Time bucket for grouped export: hour or day
-      --budget string              Tenant budget ID: exchanges that drew from that budget
-      --by strings                 Group fields for grouped export (comma separated)
-      --caller-kind string         Caller kind: agent, user or client (caller_kind)
-      --client string              OAuth client ID, the token's authorized party (client_id)
-      --client-request-id string   The record of one call, by the caller's X-Client-Request-Id
-      --cost-basis string          Cost basis: settled, estimated, reported, cached or unknown (cost_basis)
-      --digest string              Resource content digest (resource_digest, sha256:...)
-      --error-class string         Error class (error_class)
-      --format string              Export format: csv or jsonl (default "csv")
-      --group string               Filter exported usage to callers in this verified group
-      --harness string             Reported records from one harness: claude-code, codex or gemini-cli
-  -h, --help                       help for export
-      --hook-decision string       Request-hook decision: allow, deny, transform, error, skipped or none (hook_decision)
-      --include-zero-usage-seats   Include active licensed seats with zero usage in the window
-      --merge-sources              Merge managed and reported sources
-      --model string               Model ID (model_id)
-      --operation string           Operation (for example skills/bundle, tools/call or invoke)
-      --parent-request-id string   Child records triggered by one parent exchange (parent_request_id)
-      --plane string               Plane: llmplex, mcplex, a2aplex or skillsplex
-      --policy-id string           Access policy ID that decided or audited the call (policy_id)
-      --policy-rule string         Access policy rule ID (policy_rule)
-      --provider string            Provider
-      --request-id string          The record of one call, by AIPlex's request id (the X-Aiplex-Request-Id response header)
-      --resource-id string         Resource ID (resource_id)
-      --since string               Start of window: duration like 24h, 7d, or an RFC3339 time
-      --skill string               Skill ID or name (skill_name)
-      --source string              Source: managed, reported or egress_callout
-      --status string              Status: ok, error, denied or unknown
-      --tag stringArray            Records carrying a tag, key=value (repeatable)
-      --tool string                Tool name (tool_name)
-      --trace-id string            Records of one trace, by W3C trace id (32 hexadecimal characters)
-      --until string               End of window (exclusive): duration ago like 1h, or an RFC3339 time
-      --user string                Principal ID (principal_id): the person or workload the token verified
-      --workflow-loop string       Workflow loop (workflow_loop)
+      --access-point string                     Access point ID (access_point_id)
+      --actor-origin string                     Actor origin (actor_origin)
+      --agent string                            Delegated actor ID (actor_id): an agent acting for a principal. A workload calling as itself is a principal: use --user
+      --batch string[="true"]                   Provider batch records only (true) or excluding them (false)
+      --billing-tier string                     Billing tier (billing_tier)
+      --bound string                            Usage bound: lower_bound, ambiguous, partial or none (usage_bound)
+      --bucket string                           Time bucket for grouped export: hour or day
+      --budget string                           Tenant budget ID: exchanges that drew from that budget
+      --by strings                              Group fields for grouped export (comma separated)
+      --caller-kind string                      Caller kind: agent, user or client (caller_kind)
+      --client string                           OAuth client ID, the token's authorized party (client_id)
+      --client-request-id string                The record of one call, by the caller's X-Client-Request-Id
+      --cost-basis string                       Cost basis: settled, estimated, reported, cached or unknown (cost_basis)
+      --digest string                           Resource content digest (resource_digest, sha256:...)
+      --error-class string                      Error class (error_class)
+      --format string                           Export format: csv or jsonl (default "csv")
+      --group string                            Filter exported usage to callers in this verified group
+      --harness string                          Reported records from one harness: claude-code, codex or gemini-cli
+  -h, --help[=true|false]                       help for export
+      --hook-decision string                    Request-hook decision: allow, deny, transform, error, skipped or none (hook_decision)
+      --include-zero-usage-seats[=true|false]   Include active licensed seats with zero usage in the window
+      --merge-sources[=true|false]              Merge managed and reported sources
+      --model string                            Model ID (model_id)
+      --operation string                        Operation (for example skills/bundle, tools/call or invoke)
+      --parent-request-id string                Child records triggered by one parent exchange (parent_request_id)
+      --plane string                            Plane: llmplex, mcplex, a2aplex or skillsplex
+      --policy-id string                        Access policy ID that decided or audited the call (policy_id)
+      --policy-rule string                      Access policy rule ID (policy_rule)
+      --provider string                         Provider
+      --request-id string                       The record of one call, by AIPlex's request id (the X-Aiplex-Request-Id response header)
+      --resource-id string                      Resource ID (resource_id)
+      --since string                            Start of window: duration like 24h, 7d, or an RFC3339 time
+      --skill string                            Skill ID or name (skill_name)
+      --source string                           Source: managed, reported or egress_callout
+      --status string                           Status: ok, error, denied or unknown
+      --tag stringArray                         Records carrying a tag, key=value (repeatable)
+      --tool string                             Tool name (tool_name)
+      --trace-id string                         Records of one trace, by W3C trace id (32 hexadecimal characters)
+      --until string                            End of window (exclusive): duration ago like 1h, or an RFC3339 time
+      --user string                             Principal ID (principal_id): the person or workload the token verified
+      --workflow-loop string                    Workflow loop (workflow_loop)
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -364,19 +364,19 @@ Examples:
   aiplex usage feedback ul_0123456789abcdef --history
 
 Flags:
-      --comment string   Free-text comment (only if the operator enabled comments)
-  -h, --help             help for feedback
-      --history          Show the feedback history instead of adding feedback
-      --label string     Short label, lowercase (for example helpful)
-      --score float      Score from -1 (worst) to 1 (best)
+      --comment string         Free-text comment (only if the operator enabled comments)
+  -h, --help[=true|false]      help for feedback
+      --history[=true|false]   Show the feedback history instead of adding feedback
+      --label string           Short label, lowercase (for example helpful)
+      --score float            Score from -1 (worst) to 1 (best)
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -412,15 +412,15 @@ Available Commands:
   backfill    Price records that were written before a price existed (admin)
 
 Flags:
-  -h, --help   help for prices
+  -h, --help[=true|false]   help for prices
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Use "aiplex usage prices [command] --help" for more information about a command.
 
@@ -450,15 +450,15 @@ Examples:
   aiplex usage prices list -o wide
 
 Flags:
-  -h, --help   help for list
+  -h, --help[=true|false]   help for list
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -486,15 +486,15 @@ Examples:
   aiplex usage prices get mock-gpt -o json
 
 Flags:
-  -h, --help   help for get
+  -h, --help[=true|false]   help for get
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -536,7 +536,7 @@ Flags:
       --cache-write-per-mtok string   Price per million cache-write tokens
       --currency string               Three-letter currency code (default "USD")
   -f, --file string                   Full price specification (JSON or YAML)
-  -h, --help                          help for set
+  -h, --help[=true|false]             help for set
       --input-per-mtok string         Price per million input tokens, e.g. 3 or 0.075
       --output-per-mtok string        Price per million output tokens
       --per-request string            Price per request
@@ -546,12 +546,12 @@ Flags:
       --scale uint8                   Decimal places costs are computed to (6 = millionths) (default 6)
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -578,17 +578,17 @@ Examples:
   aiplex usage prices delete gemini-flash --yes
 
 Flags:
-  -h, --help            help for delete
-      --revision uint   Expected revision
-  -y, --yes             Do not ask for confirmation (required when there is no terminal)
+  -h, --help[=true|false]   help for delete
+      --revision uint       Expected revision
+  -y, --yes[=true|false]    Do not ask for confirmation (required when there is no terminal)
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -631,15 +631,15 @@ Available Commands:
 
 Flags:
       --catalog-file string   Path to a custom JSON price catalogue snapshot (defaults to $AIPLEX_PRICE_CATALOG_FILE, then embedded snapshots)
-  -h, --help                  help for catalog
+  -h, --help[=true|false]     help for catalog
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Use "aiplex usage prices catalog [command] --help" for more information about a command.
 
@@ -671,18 +671,18 @@ Examples:
   aiplex usage prices catalog search "gemini flash" -o json
 
 Flags:
-  -h, --help              help for search
-      --limit int         Most rows to show (0 for all) (default 50)
-      --provider string   Only this catalogue provider
+  -h, --help[=true|false]   help for search
+      --limit int           Most rows to show (0 for all) (default 50)
+      --provider string     Only this catalogue provider
 
 Global Flags:
-      --catalog-file string   Path to a custom JSON price catalogue snapshot (defaults to $AIPLEX_PRICE_CATALOG_FILE, then embedded snapshots)
-      --context string        Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug                 Show debug output, including raw API errors
-      --no-color              Disable colour (also: NO_COLOR=1)
-  -o, --output string         Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string          Bearer token (env: AIPLEX_TOKEN)
-      --url string            AIPlex API URL (env: AIPLEX_URL)
+      --catalog-file string     Path to a custom JSON price catalogue snapshot (defaults to $AIPLEX_PRICE_CATALOG_FILE, then embedded snapshots)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -708,16 +708,16 @@ Examples:
   aiplex usage prices catalog show bedrock/anthropic.claude-sonnet-4-6 -o json
 
 Flags:
-  -h, --help   help for show
+  -h, --help[=true|false]   help for show
 
 Global Flags:
-      --catalog-file string   Path to a custom JSON price catalogue snapshot (defaults to $AIPLEX_PRICE_CATALOG_FILE, then embedded snapshots)
-      --context string        Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug                 Show debug output, including raw API errors
-      --no-color              Disable colour (also: NO_COLOR=1)
-  -o, --output string         Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string          Bearer token (env: AIPLEX_TOKEN)
-      --url string            AIPlex API URL (env: AIPLEX_URL)
+      --catalog-file string     Path to a custom JSON price catalogue snapshot (defaults to $AIPLEX_PRICE_CATALOG_FILE, then embedded snapshots)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -764,24 +764,24 @@ Examples:
   aiplex usage prices catalog import mistral/open-mistral-nemo --source models.dev --yes
 
 Flags:
-      --accept-partial                Import base rates even when the model has pricing a price cannot express
-      --all-for-access-point string   Import every model of this access point that the catalogue lists
-      --currency string               Currency (the catalogue is USD only) (default "USD")
-      --dry-run                       Show what would be written and write nothing
-  -h, --help                          help for import
-      --reasoning-included            Declare reasoning tokens as included in output tokens (free meter); only when the provider does
-      --replace                       Replace an existing price with the same id (never done without this flag)
-      --source string                 Catalogue source: litellm, models.dev (needed when the two disagree on a model) (default "litellm")
-  -y, --yes                           Do not ask for confirmation (required when there is no terminal)
+      --accept-partial[=true|false]       Import base rates even when the model has pricing a price cannot express
+      --all-for-access-point string       Import every model of this access point that the catalogue lists
+      --currency string                   Currency (the catalogue is USD only) (default "USD")
+      --dry-run[=true|false]              Show what would be written and write nothing
+  -h, --help[=true|false]                 help for import
+      --reasoning-included[=true|false]   Declare reasoning tokens as included in output tokens (free meter); only when the provider does
+      --replace[=true|false]              Replace an existing price with the same id (never done without this flag)
+      --source string                     Catalogue source: litellm, models.dev (needed when the two disagree on a model) (default "litellm")
+  -y, --yes[=true|false]                  Do not ask for confirmation (required when there is no terminal)
 
 Global Flags:
-      --catalog-file string   Path to a custom JSON price catalogue snapshot (defaults to $AIPLEX_PRICE_CATALOG_FILE, then embedded snapshots)
-      --context string        Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug                 Show debug output, including raw API errors
-      --no-color              Disable colour (also: NO_COLOR=1)
-  -o, --output string         Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string          Bearer token (env: AIPLEX_TOKEN)
-      --url string            AIPlex API URL (env: AIPLEX_URL)
+      --catalog-file string     Path to a custom JSON price catalogue snapshot (defaults to $AIPLEX_PRICE_CATALOG_FILE, then embedded snapshots)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -821,22 +821,22 @@ Examples:
   aiplex usage prices backfill --provider anthropic --until 2026-11-01T00:00:00Z --dry-run -o json
 
 Flags:
-      --cursor string     Resume from a previous backfill cursor
-      --dry-run           Report counts and totals and write nothing
-  -h, --help              help for backfill
-      --model string      Only this model ID (model_id)
-      --provider string   Only this provider
-      --since string      Start of window: duration like 24h, 7d, or an RFC3339 time
-      --until string      End of window (exclusive): duration ago like 1h, or an RFC3339 time
-  -y, --yes               Do not ask for confirmation (required when there is no terminal)
+      --cursor string          Resume from a previous backfill cursor
+      --dry-run[=true|false]   Report counts and totals and write nothing
+  -h, --help[=true|false]      help for backfill
+      --model string           Only this model ID (model_id)
+      --provider string        Only this provider
+      --since string           Start of window: duration like 24h, 7d, or an RFC3339 time
+      --until string           End of window (exclusive): duration ago like 1h, or an RFC3339 time
+  -y, --yes[=true|false]       Do not ask for confirmation (required when there is no terminal)
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -873,15 +873,15 @@ Available Commands:
   delete      Delete a contract discount
 
 Flags:
-  -h, --help   help for discounts
+  -h, --help[=true|false]   help for discounts
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Use "aiplex usage discounts [command] --help" for more information about a command.
 
@@ -911,15 +911,15 @@ Examples:
   aiplex usage discounts list -o json
 
 Flags:
-  -h, --help   help for list
+  -h, --help[=true|false]   help for list
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -947,15 +947,15 @@ Examples:
   aiplex usage discounts get ent-anthropic-2026 -o yaml
 
 Flags:
-  -h, --help   help for get
+  -h, --help[=true|false]   help for get
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -989,19 +989,19 @@ Flags:
       --effective-to string      Optional effective end time (RFC3339)
       --expected-revision uint   Expected revision for If-Match (0 requires creating a new discount)
   -f, --file string              Contract discount specification or record (JSON or YAML; '-' for stdin)
-  -h, --help                     help for apply
+  -h, --help[=true|false]        help for apply
       --model-prefix string      Model ID prefix filter
       --priority int             Tie-break priority (higher wins)
       --provider string          Provider filter (empty matches all providers)
       --surface string           Model surface ID filter
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -1030,16 +1030,16 @@ Examples:
 
 Flags:
       --expected-revision uint   Expected revision for If-Match
-  -h, --help                     help for delete
-  -y, --yes                      Do not ask for confirmation (required when there is no terminal)
+  -h, --help[=true|false]        help for delete
+  -y, --yes[=true|false]         Do not ask for confirmation (required when there is no terminal)
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -1078,15 +1078,15 @@ Available Commands:
   delete      Delete a licensed seat
 
 Flags:
-  -h, --help   help for licensed-seats
+  -h, --help[=true|false]   help for licensed-seats
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Use "aiplex usage licensed-seats [command] --help" for more information about a command.
 
@@ -1117,15 +1117,15 @@ Examples:
 
 Flags:
       --active string[="true"]   Filter by active state: true or false
-  -h, --help                     help for list
+  -h, --help[=true|false]        help for list
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -1153,15 +1153,15 @@ Examples:
   aiplex usage licensed-seats get seat-alice -o yaml
 
 Flags:
-  -h, --help   help for get
+  -h, --help[=true|false]   help for get
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -1189,22 +1189,22 @@ Examples:
   aiplex usage licensed-seats put -f seat.yaml
 
 Flags:
-      --active                   Whether the seat is active (--active=false to deactivate) (default true)
+      --active[=true|false]      Whether the seat is active (--active=false to deactivate) (default true)
       --display-name string      Display name
       --expected-revision uint   Expected revision for If-Match
   -f, --file string              Licensed seat specification or record (JSON or YAML; '-' for stdin)
       --group strings            Group memberships (comma separated or repeatable)
-  -h, --help                     help for put
+  -h, --help[=true|false]        help for put
       --license-tier string      License tier label
       --principal string         Principal ID for this licensed seat
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -1232,16 +1232,16 @@ Examples:
   aiplex usage licensed-seats bulk-put -f seats.json
 
 Flags:
-  -f, --file string   JSON or YAML bulk licensed seats file ({seats: [...]} or [...], or '-' for stdin)
-  -h, --help          help for sync
+  -f, --file string         JSON or YAML bulk licensed seats file ({seats: [...]} or [...], or '-' for stdin)
+  -h, --help[=true|false]   help for sync
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -1270,16 +1270,16 @@ Examples:
 
 Flags:
       --expected-revision uint   Expected revision for If-Match
-  -h, --help                     help for delete
-  -y, --yes                      Do not ask for confirmation (required when there is no terminal)
+  -h, --help[=true|false]        help for delete
+  -y, --yes[=true|false]         Do not ask for confirmation (required when there is no terminal)
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -1306,15 +1306,15 @@ Examples:
   aiplex usage config -o json
 
 Flags:
-  -h, --help   help for config
+  -h, --help[=true|false]   help for config
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success

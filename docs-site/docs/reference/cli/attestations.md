@@ -33,15 +33,15 @@ Available Commands:
   verify      Offline-verify a workspace attestation Ed25519 runner signature
 
 Flags:
-  -h, --help   help for attestations
+  -h, --help[=true|false]   help for attestations
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Use "aiplex attestations [command] --help" for more information about a command.
 
@@ -72,19 +72,19 @@ Examples:
 
 Flags:
       --actor-id string     Filter by actor ID
-  -h, --help                help for list
+  -h, --help[=true|false]   help for list
       --limit int           Maximum attestations to return (1 to 1000)
       --principal string    Filter by principal ID
       --request-id string   Filter by request ID
       --run-id string       Filter by run ID
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -111,15 +111,15 @@ Examples:
   aiplex attestations get att_0123456789abcdef01234567
 
 Flags:
-  -h, --help   help for get
+  -h, --help[=true|false]   help for get
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -144,38 +144,38 @@ Examples:
   aiplex attestations create --run-id run-1 --before-tree-hash sha256:... --runtime bwrap
 
 Flags:
-      --access-point string         Access point ID
-      --added-files int             Added file count
-      --after-tree-hash string      Workspace tree digest after execution (sha256:...)
-      --before-tree-hash string     Workspace tree digest before execution (sha256:...)
-      --canonical-uri string        Canonical capability URI
-      --changed-files int           Changed file count
-      --deleted-files int           Deleted file count
-      --diff-digest string          Patch/diff digest (sha256:...)
-  -f, --file string                 Read attestation JSON or YAML from file (or - for stdin)
-  -h, --help                        help for create
-      --id string                   Optional attestation ID (att_...)
-      --isolation-level string      Isolation level: kernel, container, microvm, none, or unknown
-      --modified-files int          Modified file count
-      --network-policy string       Network policy: deny_all, allowlist, unrestricted, or unknown
-      --parent-snapshot-id string   Parent workspace snapshot ID
-      --read-only-base              Whether the rootfs/base tree is mounted read-only
-      --request-id string           Request ID
-      --run-id string               Run ID
-      --runner-key-id string        Runner Ed25519 signing key ID
-      --runner-pubkey-pem string    Path to runner Ed25519 PKIX PEM public key
-      --runner-signature string     Base64 Ed25519 runner signature
-      --runtime string              Sandbox runtime: bwrap, container, microsandbox, direct, or unknown
-      --seccomp-enforced            Whether seccomp enforcement is active
-      --snapshot-id string          Workspace snapshot ID
+      --access-point string             Access point ID
+      --added-files int                 Added file count
+      --after-tree-hash string          Workspace tree digest after execution (sha256:...)
+      --before-tree-hash string         Workspace tree digest before execution (sha256:...)
+      --canonical-uri string            Canonical capability URI
+      --changed-files int               Changed file count
+      --deleted-files int               Deleted file count
+      --diff-digest string              Patch/diff digest (sha256:...)
+  -f, --file string                     Read attestation JSON or YAML from file (or - for stdin)
+  -h, --help[=true|false]               help for create
+      --id string                       Optional attestation ID (att_...)
+      --isolation-level string          Isolation level: kernel, container, microvm, none, or unknown
+      --modified-files int              Modified file count
+      --network-policy string           Network policy: deny_all, allowlist, unrestricted, or unknown
+      --parent-snapshot-id string       Parent workspace snapshot ID
+      --read-only-base[=true|false]     Whether the rootfs/base tree is mounted read-only
+      --request-id string               Request ID
+      --run-id string                   Run ID
+      --runner-key-id string            Runner Ed25519 signing key ID
+      --runner-pubkey-pem string        Path to runner Ed25519 PKIX PEM public key
+      --runner-signature string         Base64 Ed25519 runner signature
+      --runtime string                  Sandbox runtime: bwrap, container, microsandbox, direct, or unknown
+      --seccomp-enforced[=true|false]   Whether seccomp enforcement is active
+      --snapshot-id string              Workspace snapshot ID
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -202,17 +202,17 @@ Examples:
   aiplex attestations verify attestation.json --pubkey-pem runner.pub.pem
 
 Flags:
-  -h, --help                   help for verify
+  -h, --help[=true|false]      help for verify
       --pubkey-base64 string   Pinned base64-encoded 32-byte Ed25519 public key
       --pubkey-pem string      Path to pinned Ed25519 PKIX PEM public key
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success

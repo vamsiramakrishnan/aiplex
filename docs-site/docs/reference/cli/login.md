@@ -29,18 +29,18 @@ Examples:
   aiplex login --context prod
 
 Flags:
-      --context string    Context to login to (default: current)
-      --device            Use OAuth 2.0 Device Authorization Grant instead of PKCE discovery
-  -h, --help              help for login
-      --provider string   Identity provider ID from /.well-known/aiplex-auth
-      --token-stdin       Store a single raw token from a pipe or redirected file (up to 64 KiB)
+      --context string             Context to login to (default: current)
+      --device[=true|false]        Use OAuth 2.0 Device Authorization Grant instead of PKCE discovery
+  -h, --help[=true|false]          help for login
+      --provider string            Identity provider ID from /.well-known/aiplex-auth
+      --token-stdin[=true|false]   Store a single raw token from a pipe or redirected file (up to 64 KiB)
 
 Global Flags:
-      --debug           Show debug output, including raw API errors
-      --no-color        Disable colour (also: NO_COLOR=1)
-  -o, --output string   Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string    Bearer token (env: AIPLEX_TOKEN)
-      --url string      AIPlex API URL (env: AIPLEX_URL)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
