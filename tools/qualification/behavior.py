@@ -485,6 +485,7 @@ CONTRACTS = {
             "TestFleetCreateRetryStopsAtLaterRevision",
             "TestFleetLostActivationReplyAfterRingRetirement",
             "TestFleetDriftFollowsActualReceiptsAndRolloutDirection",
+            "TestFleetConcurrentReceiptsOneDevice", "TestFleetReceiptContentionBound",
         ),
     },
     "sandbox.release": {
@@ -494,6 +495,28 @@ CONTRACTS = {
             "TestPinnedReservationRacesParentRenewal",
         ),
         "internal/apiserver": ("TestSandboxSchedulerContract",),
+    },
+    "task.verification": {
+        "internal/mcpclient": ("TestTaskRefusalPreservesStatusAndRedactsProvider",),
+        "pkg/quotaplex": (
+            "TestTaskBudgetRequiresTwoFiniteAllowances", "TestTaskBudgetReservesVerificationAcrossEngines",
+            "TestTaskSnapshotTracksDecisionsAndDebt", "TestTaskSnapshotRejectsMismatchedRecords",
+        ),
+        "internal/registry/sqlstore": ("TestSQLiteTaskVerificationReserve",),
+        "pkg/mcpcode": (
+            "TestTaskContractPinsOnlyDependencies", "TestTaskChecksBothProgramsBeforeDispatch",
+            "TestTaskRequiresFreshEvidence", "TestTaskPhaseLimitsAndFailures", "TestTaskSpecMoney",
+        ),
+        "internal/api": (
+            "TestMCPTaskConcurrentReplayAndOwnerScope", "TestMCPTaskRequiresVerifiedPath",
+            "TestMCPTaskInterruptedOwnerCannotReopen", "TestMCPTaskDispatchUsesOneAdmissionPerRead",
+            "TestMCPTaskDispatchStopsBeforeUntrackedRead", "TestMCPTaskDispatchDoesNotRetryLostReply",
+            "TestMCPTaskDispatchRequiresCompleteResult", "TestMCPTaskChecksCredentialAgainBeforeVerification",
+        ),
+        "cmd/aiplex-cli": (
+            "TestMCPTaskInvalidInputStaysOffline", "TestMCPTaskReceiptAndExitStatus",
+            "TestMCPTaskNeverDowngradesOrReplays",
+        ),
     },
     "quota.capacity": {
         "internal/api": ("TestQuotaHostAdmissionSnapshotIsolation",),

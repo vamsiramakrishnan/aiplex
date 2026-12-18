@@ -1,8 +1,23 @@
 # Changelog
 
-AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for the [supported interfaces](https://github.com/vamsiramakrishnan/aiplex/blob/v2.0.0/docs/compatibility.md). This log follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for the [supported interfaces](https://github.com/vamsiramakrishnan/aiplex/blob/v2.1.0/docs/compatibility.md). This log follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
+
+## [2.1.0] - 2026-12-19
+
+### Added
+
+- Run a [read-only MCP task](https://github.com/vamsiramakrishnan/aiplex/blob/v2.1.0/docs/mcp-task.md) with `aiplex mcp task TEAM`. Set aside calls and optional gross USD for a verifier that makes a fresh read. Each tool call still needs permission and enough quota under the caller’s ordinary limits.
+- Pin the reviewed expressions, limits and tool schemas for CI. Look up a run by key after a lost reply without repeating the calls. The receipt keeps the verdict separate from outstanding charges.
+
+### Fixed
+
+- A burst of 20 receipts for one device could return a premature `FLEET_EVIDENCE_BUSY` response. The gateway now retries revision conflicts up to 19 times within the same total backoff budget.
+
+### Upgrade
+
+[Upgrade all API replicas](https://github.com/vamsiramakrishnan/aiplex/blob/v2.1.0/docs/compatibility.md#upgrade-from-200) before enabling tasks. Existing MCP clients, code mode and SDKs keep their current behavior.
 
 ## [2.0.0] - 2026-12-18
 
@@ -716,7 +731,8 @@ An existing deployment needs steps before the Helm upgrade: the secret, Firestor
 - The API reference states the role each route needs and the code it returns, corrected from a running API: 43 read routes were documented as open to any verified identity and are operator-only, and the 403 code is `ROLE_REQUIRED`. `tools/apidoc-authz-check.py` repeats the check.
 - `docs/naming.md` defines the vocabulary (plex, caller, surface, wire, connection) and `docs/project-status.md` holds the inventory of what is implemented and validated; the README carries the summary.
 
-[Unreleased]: https://github.com/vamsiramakrishnan/aiplex/compare/v2.0.0...HEAD
+[Unreleased]: https://github.com/vamsiramakrishnan/aiplex/compare/v2.1.0...HEAD
+[2.1.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v1.9.0...v2.0.0
 [1.9.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v1.8.0...v1.9.0
 [1.8.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v1.6.0...v1.8.0

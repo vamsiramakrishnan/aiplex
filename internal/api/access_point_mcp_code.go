@@ -42,7 +42,7 @@ func prepareCodeMode(r *http.Request, tenant string, call *accessPointCall, conn
 	switch msg.Method {
 	case "initialize", "ping", "notifications/initialized":
 		return len(revision) == 0
-	case "tools/list", "tools/call":
+	case "tools/list", "tools/call", taskPlanMethod, taskRunMethod, taskGetMethod:
 	default:
 		return false
 	}
@@ -58,6 +58,14 @@ func prepareCodeMode(r *http.Request, tenant string, call *accessPointCall, conn
 	}
 	sum := sha256.Sum256(data)
 	code := &mcpCodeMode{scope: hex.EncodeToString(sum[:])}
+	if msg.Method != "tools/list" && msg.Method != "tools/call" {
+		if len(revision) != 0 || len(r.Header.Values("MCP-Session-Id")) != 0 {
+			return false
+		}
+		code.revisions = make(map[string]string)
+		call.codeMode = code
+		return true
+	}
 	var params map[string]json.RawMessage
 	if json.Unmarshal(msg.Params, &params) != nil {
 		return false

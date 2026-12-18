@@ -4,6 +4,10 @@ Use one access point for all the read tools a caller can use. An agent can disco
 
 Upgrade all gateway replicas to AIPlex 2.0 first. An older gateway cannot supply the required catalog revisions. Existing MCP clients and `aiplex mcp serve` can continue as before.
 
+To run a reviewed check in CI, use an [MCP task](mcp-task.md). The API runs
+both expressions, protects part of the task budget for a fresh read and
+keeps a receipt you can look up after a disconnect.
+
 ## Try it locally
 
 Start in a fresh shell with no AIPlex environment overrides. The local fixture uses mock tools.

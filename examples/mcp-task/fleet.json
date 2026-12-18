@@ -1,0 +1,13 @@
+{
+  "input": {
+    "fleet": "engineering",
+    "inventory_revision": "r17",
+    "policy": "managed-egress-v4",
+    "window_start": "2026-12-18T10:00:00Z",
+    "window_end": "2026-12-18T11:00:00Z"
+  },
+  "source": "call('inventory__assigned', input).structuredContent",
+  "verify": "cel.bind(obs, call('traffic__observations', input.input).structuredContent, cel.bind(inv, input.value, obs.complete == true && inv.complete == true && inv.scope == input.input && obs.scope == input.input && inv.ids.size() > 0 && inv.ids.all(id, type(id) == string && id != '') && obs.records == inv.ids.map(id, {'id': id, 'identity_verified': true, 'routed': true, 'direct_blocked': true})))",
+  "max_calls": 2,
+  "verify_calls": 1
+}

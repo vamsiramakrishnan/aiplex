@@ -2,7 +2,7 @@
 
 AIPlex 1.0 establishes a compatibility policy for teams that upgrade servers and clients separately. Start with the [control-plane contract](control-plane-contract.md). The v1.0 baseline covers 183 operations on 142 paths and 218 named schemas. The [OpenAPI document](https://github.com/vamsiramakrishnan/aiplex/blob/v1.0.0/schemas/control-plane/openapi.json) identifies each covered method and operation.
 
-## What stays compatible from 1.x to 2.0
+## What stays compatible from 1.x to 2.1
 
 | Surface | Commitment | How to integrate |
 | --- | --- | --- |
@@ -15,6 +15,20 @@ A patch may correct behaviour that allowed an unauthorised request, accepted inv
 
 The compatibility boundary excludes internal Go packages, database tables, generated source layout, experimental flags, management routes absent from the published contract and provider-specific behaviour. Follow each SDK's package version for source compatibility. Anvil remains independently versioned. In 1.0 the importer targets one bundle per endpoint and selected read operations.
 
+## Upgrade from 2.0.0
+
+The [MCP task command](mcp-task.md) is opt-in. Existing MCP clients, SDKs and
+`aiplex mcp code` keep their current behavior. Upgrade all API replicas to
+2.1.0 before using the new CLI command. Enable QuotaPlex and check that the
+replicas share the same persistent store. For dollar limits, configure a
+positive USD tariff for every tool the task can call.
+
+Plan the task. Test a passing run and a failed check under separate run keys.
+Read the receipts using the same caller and access point. An older server
+cannot enforce the task limits. Never fall back to separate calls on a task
+error. Before rolling back, stop new tasks, wait for running ones to finish
+and investigate any unresolved attempts. Keep the quota records and receipts.
+
 ## Upgrade from 1.9.0
 
 Keep existing access-point URLs, saved contexts and MCP client registrations.
@@ -26,7 +40,7 @@ an allowed call and a denial in the usage records. Roll back the client
 configuration before reverting a binary that runs the new commands.
 
 The product version and Go module version are separate. The CLI, images and
-chart use `2.0.0`. Go SDK users can keep the existing
+chart use `2.1.0`. Go SDK users can keep the existing
 `github.com/vamsiramakrishnan/aiplex/sdk/aiplex` import and the
 `v1.9.0` module dependency. The repository has no `/v2` Go module.
 

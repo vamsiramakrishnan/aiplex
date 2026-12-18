@@ -150,6 +150,8 @@ const sidebars: SidebarsConfig = {
               label: 'Tools & MCP',
               collapsed: true,
               items: [
+                L('mcp-code', 'Compose reads and generate an SDK'),
+                L('mcp-task', 'Run a verified MCP task'),
                 L('tool-connection-auth', 'Tool connection auth'),
                 L('tool-policy-rules', 'Policy rules on tool calls'),
                 L('anvil-mcp', 'Connect an Anvil SDK'),

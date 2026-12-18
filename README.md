@@ -9,7 +9,9 @@ One control plane for managed and self-hosted AI. Give your team one URL for Ope
 
 Give engineering $500 a month, a developer 100 requests an hour and a CI agent 10 calls a minute. Model calls, tool calls and requests to other agents can draw from the same budget. Direct provider calls bypass AIPlex.
 
-**New in 2.0** · [Compose MCP reads](docs/mcp-code.md) across servers in one expression. Give an agent just `search` and `execute` with `aiplex mcp code TEAM`, or keep one Python or TypeScript client up to date with `aiplex mcp sdk TEAM --out team.py --watch`. Each read has its own policy decision and usage record.
+**New in 2.1** · [Run a verified MCP task](docs/mcp-task.md). Set a call or dollar budget, keep room for a second read to check the result, and retrieve the receipt after a disconnect.
+
+[Compose MCP reads](docs/mcp-code.md) across servers in one expression. Give an agent just `search` and `execute` with `aiplex mcp code TEAM`, or keep one Python or TypeScript client up to date with `aiplex mcp sdk TEAM --out team.py --watch`. Each read has its own policy decision and usage record.
 
 Running agents in sandboxes? [Reserve CPU, memory and scratch space](docs/sandboxplex.md) across runners. Your scheduler starts and stops the sandboxes.
 

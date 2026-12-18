@@ -635,6 +635,10 @@ func (h *QuotaHost) prepare(ctx context.Context, r *http.Request, in QuotaInvoca
 		return nil, err
 	}
 	budgetSet.Draws = append(budgetSet.Draws, delegationDraws...)
+	task := mcpTaskDispatchFrom(r.Context())
+	if task != nil {
+		budgetSet.Draws = append(budgetSet.Draws, task.draws...)
+	}
 	demand := quotaplex.Demand{Version: quotaplex.Version, Context: request, Principal: principal, Actor: actor, LogicalOperationID: logical, AttemptID: attempt, ParentAttemptIDs: filteredParents, PayloadDigest: payloadDigest, Target: target, FundingAccountID: requestedFunding, Bounds: bounds, RequireModelVersion: quotaStrictProfile(binding.Profile), Budgets: budgetSet.Draws}
 	if proof != nil && proof.CombinedTokenBounds {
 		if binding.Provider != modelapi.ProviderBusinessAICode || (binding.Profile != quotaProfileGemini && binding.Profile != quotaProfileGeminiAgentic) {
@@ -726,6 +730,13 @@ func (h *QuotaHost) prepare(ctx context.Context, r *http.Request, in QuotaInvoca
 	usagePolicy := quotaUsagePolicy(binding, proof)
 	if requiresPositiveCost(demand.Budgets) {
 		usagePolicy.UnpricedOnRejection = true
+	}
+	// Persist the association before quota admission, including denials. A
+	// lost acknowledgement must never leave a dispatched child untraceable.
+	if task != nil {
+		if err := task.record(ctx, demand); err != nil {
+			return nil, err
+		}
 	}
 	lease, err := accounting.Admit(ctx, accounting.Config{
 		Engine: tenant.engine, Demand: demand, Policy: usagePolicy,

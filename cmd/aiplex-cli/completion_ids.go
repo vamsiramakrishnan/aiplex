@@ -395,6 +395,7 @@ var completionTable = map[string][]idSource{
 	"auth token-proxy":          {srcAccessPoints},
 	"mcp code":                  {srcAccessPoints},
 	"mcp sdk":                   {srcAccessPoints},
+	"mcp task":                  {srcAccessPoints},
 	"connect":                   {srcAccessPoints},
 
 	"llm surfaces get":    {srcSurfaces},

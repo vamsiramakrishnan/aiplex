@@ -248,6 +248,10 @@ func (h *ConnectedHandler) NativeTool(w http.ResponseWriter, r *http.Request) {
 		readOnly, known := h.readOnlyHint(ctx, tenant, record, request.Name)
 		return known && readOnly
 	}}
+	if mcpTaskDispatchFrom(r.Context()) != nil {
+		// A task accounts for one send per admission, even after a lost reply.
+		opts.Retry = nil
+	}
 	// Discovery is internal to one authorization. Keep its list authorizer
 	// separate so it cannot relabel this call in the usage ledger.
 	discovery := opts

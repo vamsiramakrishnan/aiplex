@@ -1,0 +1,16 @@
+{
+  "input": {
+    "release_id": "427",
+    "tag": "v1.4.0",
+    "target": {
+      "repository": "example/widget",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "platform": "linux-amd64",
+      "artifact": "widget-linux-amd64.tar.gz"
+    }
+  },
+  "source": "call('releases__artifacts', {'repository': input.target.repository, 'tag': input.tag, 'platform': input.target.platform}).structuredContent",
+  "verify": "cel.bind(want, input.input, cel.bind(build, call('builds__receipt', want.target).structuredContent, cel.bind(tap, call('tap__resolve', {'repository': want.target.repository, 'platform': want.target.platform}).structuredContent, build.verified == true && build.target == want.target && want.target.repository != '' && want.target.platform != '' && want.target.artifact != '' && want.target.commit.size() in [40, 64] && want.tag != '' && want.release_id != '' && type(build.sha256) == string && build.sha256.size() == 64 && tap.target == want.target && tap.sha256 == build.sha256 && tap.tag == want.tag && tap.release_id == want.release_id && input.value.complete == true && input.value.records.size() == 1 && cel.bind(r, input.value.records[0], r.draft == false && r.release_id == want.release_id && r.tag == want.tag && r.target == want.target && r.sha256 == build.sha256))))",
+  "max_calls": 3,
+  "verify_calls": 2
+}
