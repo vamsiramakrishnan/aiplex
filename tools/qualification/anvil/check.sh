@@ -13,5 +13,16 @@ for file in "$ANVIL_ROOT/packages/cli/dist/bin-anvil.js" "$ANVIL_BUNDLE/air.json
     exit 1
   fi
 done
+tests='^TestAnvilPaymentsSDK$'
+if [[ $# == 1 && $1 == --companions ]]; then
+  for cmd in by fake-acp-agent ctx; do
+    command -v "$cmd" >/dev/null || { echo "Missing $cmd on PATH. See README.md." >&2; exit 1; }
+  done
+  export AIPLEX_COMPANION_TEST=1
+  tests='^Test(AnvilPaymentsSDK|CompanionTurn)$'
+elif [[ $# != 0 ]]; then
+  echo "Usage: $0 [--companions]" >&2
+  exit 2
+fi
 cd "$(dirname "$0")/../../.."
-exec go test -tags e2e,anvil ./tests/e2e -run '^TestAnvilPaymentsSDK$' -count=1 -v
+exec go test -tags e2e,anvil ./tests/e2e -run "$tests" -count=1 -v

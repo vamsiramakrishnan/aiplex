@@ -64,11 +64,13 @@ func TestTokenProxyForwardingAndAuthInjection(t *testing.T) {
 	var receivedAuth string
 	var receivedGoogKey string
 	var receivedHeaderKey string
+	var receivedTags string
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		headerMu.Lock()
 		receivedAuth = r.Header.Get("Authorization")
 		receivedGoogKey = r.Header.Get("X-Goog-Api-Key")
 		receivedHeaderKey = r.Header.Get("X-Api-Key")
+		receivedTags = r.Header.Get("X-AIPlex-Tags")
 		headerMu.Unlock()
 		if strings.HasSuffix(r.URL.Path, "/sse") {
 			w.Header().Set("Content-Type", "text/event-stream")
@@ -99,7 +101,7 @@ func TestTokenProxyForwardingAndAuthInjection(t *testing.T) {
 
 	cmd := authTokenProxyCmd()
 	cmd.SetContext(ctx)
-	cmd.SetArgs([]string{"local", "--listen", "127.0.0.1:0", "--token-command", "echo fresh-token-123", "--refresh-interval", "10s"})
+	cmd.SetArgs([]string{"local", "--listen", "127.0.0.1:0", "--token-command", "echo fresh-token-123", "--refresh-interval", "10s", "--default-tag", "sj_run=demo", "--default-tag", "by_branch=ledger"})
 
 	errCh := make(chan error, 1)
 	outBuf := &lockedBuffer{}
@@ -141,7 +143,7 @@ func TestTokenProxyForwardingAndAuthInjection(t *testing.T) {
 	}
 
 	headerMu.Lock()
-	gotAuth, gotGoog, gotAPIKey := receivedAuth, receivedGoogKey, receivedHeaderKey
+	gotAuth, gotGoog, gotAPIKey, tags := receivedAuth, receivedGoogKey, receivedHeaderKey, receivedTags
 	headerMu.Unlock()
 	if gotAuth != "Bearer fresh-token-123" {
 		t.Errorf("want Authorization: Bearer fresh-token-123, got %q", gotAuth)
@@ -150,6 +152,21 @@ func TestTokenProxyForwardingAndAuthInjection(t *testing.T) {
 		t.Errorf("dummy keys were not stripped: X-Goog-Api-Key=%q X-Api-Key=%q", gotGoog, gotAPIKey)
 	}
 
+	if tags != "by_branch=ledger,sj_run=demo" {
+		t.Errorf("untagged SDK request got %q", tags)
+	}
+	req.Header.Set("X-AIPlex-Tags", "by_branch=other,by_turn=2")
+	tagged, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tagged.Body.Close()
+	headerMu.Lock()
+	tags = receivedTags
+	headerMu.Unlock()
+	if tags != "by_branch=other,by_turn=2" {
+		t.Errorf("overwrote the client's own correlation tags: %q", tags)
+	}
 	baseRoot := strings.TrimSuffix(proxyURL, "/ap/local")
 	for _, blocked := range []string{"/other/path", "/ap/local2/chat", "/api/v1/iam/whoami"} {
 		badReq, _ := http.NewRequest("GET", baseRoot+blocked, nil)
@@ -171,6 +188,13 @@ func TestTokenProxyForwardingAndAuthInjection(t *testing.T) {
 	otlpResp.Body.Close()
 	if otlpResp.StatusCode != http.StatusOK {
 		t.Errorf("want 200 for /otlp/v1/logs, got %d", otlpResp.StatusCode)
+	}
+
+	headerMu.Lock()
+	tags = receivedTags
+	headerMu.Unlock()
+	if tags != "" {
+		t.Errorf("default tags leaked to telemetry: %q", tags)
 	}
 
 	cancel()
@@ -582,7 +606,7 @@ func TestTokenProxyDynamicOIDCRefreshSingleflightAndPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler := newTokenProxyHandler("local", map[string]bool{}, cache, newTokenReverseProxy(parsedTarget, nil))
+	handler := newTokenProxyHandler("local", map[string]bool{}, cache, newTokenReverseProxy(parsedTarget, nil, ""))
 	proxySrv := httptest.NewServer(handler)
 	defer proxySrv.Close()
 
@@ -754,7 +778,7 @@ func TestTokenReverseProxyConnectionHeaderCannotDropToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	proxy := newTokenReverseProxy(target, nil)
+	proxy := newTokenReverseProxy(target, nil, "")
 	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		proxy.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), proxyTokenCtxKey{}, "minted-token")))
 	}))
@@ -792,4 +816,20 @@ func clearTargetFlags(t *testing.T) {
 	oldURL, oldToken := apiURL, token
 	apiURL, token = "", ""
 	t.Cleanup(func() { apiURL, token = oldURL, oldToken })
+}
+
+func TestTokenProxyInvalidDefaultTagsFailBeforeLogin(t *testing.T) {
+	clearTargetFlags(t)
+	for _, flags := range [][]string{
+		{"--default-tag", "sj_run"},
+		{"--default-tag", "sj_run=first", "--default-tag", "sj_run=second"},
+		{"--default-tag", "sj_run=run,role=admin"},
+		{"--default-tag", "sj_run=" + strings.Repeat("a", 513)},
+	} {
+		cmd := authTokenProxyCmd()
+		cmd.SetArgs(append([]string{"local"}, flags...))
+		if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "--default-tag") {
+			t.Fatalf("expected invalid default tags, got %v", err)
+		}
+	}
 }

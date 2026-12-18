@@ -22,7 +22,7 @@ import (
 func execCLICapture(t *testing.T, stdin string, args ...string) (string, error) {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
-	root := newRootCmd()
+	root := newTestRootCmd(t)
 	var out bytes.Buffer
 	var errBuf bytes.Buffer
 	root.SetOut(&out)

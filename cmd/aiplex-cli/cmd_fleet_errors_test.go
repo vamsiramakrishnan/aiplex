@@ -109,15 +109,13 @@ func TestMDMVerifyUserOutputIsUnchanged(t *testing.T) {
 	}
 	enrollment, _ := localEnrollment(managed)
 	raw, _ := json.Marshal(enrollment)
-	out, err := runSP(t, string(raw), mdmVerifyUserCmd(), "--bundle", "-")
+	out, code := runFleet(t, string(raw), "mdm", "verify-user", "--bundle", "-")
 	want := "Enterprise context corp matches installed profile: true\nActive context and URL match: true (context corp)\n"
-	if err != nil || out != want {
-		t.Fatalf("%v\n%q\nwant %q", err, out, want)
+	if code != 0 || out != want {
+		t.Fatalf("exit %d\n%q\nwant %q", code, out, want)
 	}
-	output = "json"
-	out, err = runSP(t, string(raw), mdmVerifyUserCmd(), "--bundle", "-")
-	output = "table"
-	if err != nil || !strings.Contains(out, `"expected_context": "corp"`) || !strings.Contains(out, `"url_source": "context corp"`) {
-		t.Fatalf("%v\n%s", err, out)
+	out, code = runFleet(t, string(raw), "mdm", "verify-user", "--bundle", "-", "--output", "json")
+	if code != 0 || !strings.Contains(out, `"expected_context": "corp"`) || !strings.Contains(out, `"url_source": "context corp"`) {
+		t.Fatalf("exit %d\n%s", code, out)
 	}
 }

@@ -754,7 +754,7 @@ func newTokenProxyHandler(ap string, allowedCORSOrigins map[string]bool, cache *
 	})
 }
 
-func newTokenReverseProxy(parsedTarget *url.URL, rootCAs *x509.CertPool) *httputil.ReverseProxy {
+func newTokenReverseProxy(parsedTarget *url.URL, rootCAs *x509.CertPool, defaultTags string) *httputil.ReverseProxy {
 	baseTransport := http.DefaultTransport.(*http.Transport).Clone()
 	baseTransport.Proxy = nil
 	if rootCAs != nil {
@@ -783,6 +783,12 @@ func newTokenReverseProxy(parsedTarget *url.URL, rootCAs *x509.CertPool) *httput
 			req.Header.Del("Api-Key")
 			req.Header.Del("X-Goog-Iap-Jwt-Assertion")
 
+			// Clients such as generated SDKs cannot always supply their own
+			// correlation header. Leave native client and telemetry tags alone.
+			if defaultTags != "" && strings.HasPrefix(req.URL.Path, "/ap/") && req.Header.Get(aiplex.HeaderTags) == "" {
+				req.Header.Set(aiplex.HeaderTags, defaultTags)
+			}
+
 			if tok, ok := req.Context().Value(proxyTokenCtxKey{}).(string); ok && tok != "" {
 				req.Header.Set("Authorization", "Bearer "+tok)
 			}
@@ -810,6 +816,7 @@ type tokenProxyOpts struct {
 	tokenCommand      string
 	caFile            string
 	corsOrigins       []string
+	defaultTags       []string
 	refreshInterval   time.Duration
 	tokenTimeout      time.Duration
 	readHeaderTimeout time.Duration
@@ -819,6 +826,14 @@ type tokenProxyOpts struct {
 func runTokenProxy(cmd *cobra.Command, ap string, opts tokenProxyOpts) error {
 	if !accessPointSlugRe.MatchString(ap) {
 		return usageError(fmt.Sprintf("invalid access point ID %q: must be a safe slug", ap))
+	}
+	tags, err := parseKeyValueTags(opts.defaultTags)
+	if err != nil || len(tags) != len(opts.defaultTags) {
+		return usageError("--default-tag requires unique key=value pairs")
+	}
+	defaultTags, err := aiplex.FormatTags(tags)
+	if err != nil {
+		return usageError("--default-tag: " + err.Error())
 	}
 	allowedCORSOrigins := make(map[string]bool, len(opts.corsOrigins))
 	for _, rawOrigin := range opts.corsOrigins {
@@ -882,7 +897,7 @@ func runTokenProxy(cmd *cobra.Command, ap string, opts tokenProxyOpts) error {
 	}
 	defer func() { _ = listener.Close() }()
 
-	proxy := newTokenReverseProxy(parsedTarget, rootCAs)
+	proxy := newTokenReverseProxy(parsedTarget, rootCAs, defaultTags)
 	server := &http.Server{
 		Handler:           newTokenProxyHandler(ap, allowedCORSOrigins, cache, proxy),
 		ReadHeaderTimeout: opts.readHeaderTimeout,
@@ -932,6 +947,7 @@ Designed for harnesses (like Antigravity and Gemini CLI) that lack native creden
 	cmd.Flags().DurationVar(&opts.tokenTimeout, "token-timeout", 10*time.Second, "Timeout for each token fetch")
 	cmd.Flags().StringVar(&opts.caFile, "ca-file", "", "Custom PEM root CA bundle for TLS connections to the target AIPlex URL")
 	cmd.Flags().DurationVar(&opts.readHeaderTimeout, "read-header-timeout", 10*time.Second, "ReadHeaderTimeout on the loopback HTTP listener")
+	cmd.Flags().StringArrayVar(&opts.defaultTags, "default-tag", nil, "Correlation key=value for access-point requests without X-AIPlex-Tags (repeatable)")
 	cmd.Flags().StringArrayVar(&opts.corsOrigins, "cors-origin", nil, "Allowed exact browser Origin (repeatable, https or literal loopback http)")
 
 	return cmd

@@ -157,7 +157,8 @@ func (b *anvilBundle) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // The dev stack usually covers only seeded tools. Explicitly bind this one
-// to a request budget so that a session's protocol traffic cannot inflate it.
+// and the companion turn’s mock model to the same request budget. Protocol
+// traffic must never inflate that count.
 const anvilQuota = `{
   "version":"v1",
   "host":{
@@ -170,6 +171,12 @@ const anvilQuota = `{
     }}],
     "bindings":[{"id":"payment-read","tenant_id":"development","plane":"mcplex","resource_id":"payments",
       "operation_id":"tools/call:payments_get_payment","profile":"request-count","funding_account_id":"dev",
-      "provider":"mcp","meters":{"requests":"requests","tool_calls":"tool_calls"}}]
+      "provider":"mcp","meters":{"requests":"requests","tool_calls":"tool_calls"}},
+      {"id":"archive-read","tenant_id":"development","plane":"mcplex","resource_id":"archive",
+      "operation_id":"tools/call:payments_get_payment","profile":"request-count","funding_account_id":"dev",
+      "provider":"mcp","meters":{"requests":"requests","tool_calls":"tool_calls"}},
+      {"id":"mock-chat","tenant_id":"development","plane":"llmplex","resource_id":"local-models",
+      "operation_id":"compat.chat-completions","profile":"request-count","funding_account_id":"dev",
+      "provider":"openai-compatible","model":"mock-gpt","meters":{"requests":"requests"}}]
   }
 }`

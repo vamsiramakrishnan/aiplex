@@ -120,9 +120,7 @@ func (f *fleetServer) sent(method string) bool {
 // reportError prints it, and the exit code is returned with everything written.
 func runFleet(t *testing.T, stdin string, args ...string) (string, int) {
 	t.Helper()
-	oldURL, oldToken, oldOutput, oldContext := apiURL, token, output, contextFlag
-	t.Cleanup(func() { apiURL, token, output, contextFlag = oldURL, oldToken, oldOutput, oldContext })
-	root := newRootCmd()
+	root := newTestRootCmd(t)
 	var buf bytes.Buffer
 	root.SetOut(&buf)
 	root.SetErr(&buf)

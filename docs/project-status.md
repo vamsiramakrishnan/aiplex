@@ -51,6 +51,7 @@ before changing storage modes.
 - The [high-availability path](high-availability.md) (`values-ha.yaml`) renders zone-spread, autoscaled API and OPA replicas, refuses multi-replica per-pod storage, sizes the database pool against the replica maximum, and hardens the optional Envoy Gateway policies. CI renders every overlay; the Envoy Gateway resources were validated against the v1.4.1 CRD schemas. None of it has been load-tested on a live multi-zone cluster.
 - The OPA ext_authz policy could not verify any token before 16 December 2026 (an unsupported `decode_verify` constraint); Rego tests now verify real signatures. See the [quality audit](quality-audit-2026-12-16.md).
 - The [Anvil importer](anvil-mcp.md) selects read tools from the generated SDK manifest. Two local payments dry runs exercised the generated Python and TypeScript SDKs, AIPlex authorisation and quota, and the real Anvil server with one bundle. Production OIDC and payment execution were outside this test.
+- The local [companion test](anvil-mcp.md#combine-two-connections-in-a-branchyard-turn) runs a scripted Branchyard turn. Two identical payment bundles have separate connectors in one Anvil client. Straitjacket retrieves both plans. AIPlex records one mock model call and two tool dry runs against the same request budget, then refuses a second model call before dispatch. The test checks each required connector again after stopping one server. This route uses an explicit loopback token proxy for the SDK.
 
 ## Verify a change before deployment
 

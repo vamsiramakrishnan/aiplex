@@ -1,8 +1,15 @@
 # Changelog
 
-AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for the [supported interfaces](https://github.com/vamsiramakrishnan/aiplex/blob/v1.8.0/docs/compatibility.md). This log follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for the [supported interfaces](https://github.com/vamsiramakrishnan/aiplex/blob/v1.9.0/docs/compatibility.md). This log follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
+
+## [1.9.0] - 2026-12-18
+
+### Added
+
+- Attach default correlation tags to untagged access-point requests with `aiplex auth token-proxy --default-tag key=value`. Existing client tags take precedence.
+- Check a local Branchyard turn with a composed Anvil client and Straitjacket using `tools/qualification/anvil/check.sh --companions`. The check covers separate connector identities, a shared request budget, refusal before a second model dispatch and a connector outage.
 
 ## [1.8.0] - 2026-12-17
 
@@ -697,7 +704,8 @@ An existing deployment needs steps before the Helm upgrade: the secret, Firestor
 - The API reference states the role each route needs and the code it returns, corrected from a running API: 43 read routes were documented as open to any verified identity and are operator-only, and the 403 code is `ROLE_REQUIRED`. `tools/apidoc-authz-check.py` repeats the check.
 - `docs/naming.md` defines the vocabulary (plex, caller, surface, wire, connection) and `docs/project-status.md` holds the inventory of what is implemented and validated; the README carries the summary.
 
-[Unreleased]: https://github.com/vamsiramakrishnan/aiplex/compare/v1.8.0...HEAD
+[Unreleased]: https://github.com/vamsiramakrishnan/aiplex/compare/v1.9.0...HEAD
+[1.9.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v1.8.0...v1.9.0
 [1.8.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v1.6.0...v1.8.0
 [1.6.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v1.4.0...v1.5.0
