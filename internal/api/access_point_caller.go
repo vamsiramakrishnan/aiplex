@@ -163,6 +163,7 @@ func (ap AccessPoint) admits(identity *models.WIFIdentity, caller accessPointCal
 // accessPointCall travels in the request context from the access-point gate
 // to the managed handlers, quota host and usage ledger.
 type accessPointCall struct {
+	codeMode *mcpCodeMode
 	// admission is minted only by accessPointGate after verified caller and
 	// tenant admission. Attribution-only calls cannot authorize execution.
 	admission       *accessPointAdmission

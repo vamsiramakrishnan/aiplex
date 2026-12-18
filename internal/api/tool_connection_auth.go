@@ -222,6 +222,8 @@ func (h *ConnectedHandler) governToolExecution(r *http.Request, tenant string, r
 	for _, name := range connection.Execution.AllowedTools {
 		allowed[name] = true
 	}
+	call := accessPointCallFrom(r.Context())
+	codeMode := call != nil && call.codeMode != nil
 	scopeAuthorize := opts.Authorize
 	opts.Authorize = func(ctx context.Context, trusted contracts.RequestContext, c toolexec.Connection, request toolexec.Request) error {
 		if !policy.Permits(request.Name) {
@@ -233,6 +235,9 @@ func (h *ConnectedHandler) governToolExecution(r *http.Request, tenant string, r
 				return err
 			}
 			return denial("scope", "caller lacks the mcp:tools:"+request.Name+" grant")
+		}
+		if codeMode {
+			return h.checkCodeTool(ctx, tenant, record, request.Name)
 		}
 		if policy.ReadOnly {
 			readOnly, known, expired := h.readOnlyHintState(ctx, tenant, record, request.Name)
@@ -252,6 +257,9 @@ func (h *ConnectedHandler) governToolExecution(r *http.Request, tenant string, r
 	visible := func(scopes []string, tool toolexec.ListedTool) bool {
 		if !allowed[tool.Name] || !policy.Permits(tool.Name) || !scopeAllowed(scopes, "mcp:tools:"+tool.Name) {
 			return false
+		}
+		if codeMode {
+			return codeReadable(tool.ReadOnlyHint, tool.DestructiveHint)
 		}
 		return !policy.ReadOnly || (tool.ReadOnlyHint != nil && *tool.ReadOnlyHint)
 	}
@@ -278,6 +286,9 @@ func (h *ConnectedHandler) governToolExecution(r *http.Request, tenant string, r
 			return visible(listScopes, tool)
 		},
 		Observe: func(ctx context.Context, _ contracts.RequestContext, tools []toolexec.ListedTool) {
+			if codeMode && call.codeMode.revisions != nil {
+				call.codeMode.observe(tools, allowed)
+			}
 			if policy.ReadOnly && connection.Execution.Mode == toolexec.IsolatedSession {
 				h.mergeAnnotations(ctx, tenant, record, allowed, tools, true, "")
 			} else {

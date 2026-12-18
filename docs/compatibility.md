@@ -2,7 +2,7 @@
 
 AIPlex 1.0 establishes a compatibility policy for teams that upgrade servers and clients separately. Start with the [control-plane contract](control-plane-contract.md). The v1.0 baseline covers 183 operations on 142 paths and 218 named schemas. The [OpenAPI document](https://github.com/vamsiramakrishnan/aiplex/blob/v1.0.0/schemas/control-plane/openapi.json) identifies each covered method and operation.
 
-## What stays compatible in 1.x
+## What stays compatible from 1.x to 2.0
 
 | Surface | Commitment | How to integrate |
 | --- | --- | --- |
@@ -14,6 +14,21 @@ AIPlex 1.0 establishes a compatibility policy for teams that upgrade servers and
 A patch may correct behaviour that allowed an unauthorised request, accepted invalid input or reported the wrong amount. Review security and upgrade notes even when the wire shape stays the same. Incompatible changes to covered interfaces require a new major version or a parallel interface that leaves v1 available. Deprecations belong in the changelog with a replacement and a migration example.
 
 The compatibility boundary excludes internal Go packages, database tables, generated source layout, experimental flags, management routes absent from the published contract and provider-specific behaviour. Follow each SDK's package version for source compatibility. Anvil remains independently versioned. In 1.0 the importer targets one bundle per endpoint and selected read operations.
+
+## Upgrade from 1.9.0
+
+Keep existing access-point URLs, saved contexts and MCP client registrations.
+Upgrade every gateway replica before enabling [MCPlex code mode or SDK generation](mcp-code.md).
+A 1.x gateway cannot supply a complete, revision-bound catalog. Test a
+single access point with a known caller before enabling either for a team.
+Compare the visible tools with that caller's expected grants, then verify
+an allowed call and a denial in the usage records. Roll back the client
+configuration before reverting a binary that runs the new commands.
+
+The product version and Go module version are separate. The CLI, images and
+chart use `2.0.0`. Go SDK users can keep the existing
+`github.com/vamsiramakrishnan/aiplex/sdk/aiplex` import and the
+`v1.9.0` module dependency. The repository has no `/v2` Go module.
 
 ## Upgrade from 1.6.0
 

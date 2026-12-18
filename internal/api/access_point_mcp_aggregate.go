@@ -43,7 +43,8 @@ type aggregateTruncation struct {
 // any page is omitted entirely and its error is never relayed. Request-wide
 // authority failures terminate discovery and discard accumulated results.
 // Connections cut short by a bound keep everything fetched and are reported in
-// the second return value.
+// the second return value. Strict code mode refuses failed or truncated
+// discovery so an incomplete catalog cannot replace a previously valid SDK.
 func (h *ConnectedHandler) aggregateTools(r *http.Request, call *accessPointCall, ap AccessPoint, meta json.RawMessage) ([]json.RawMessage, []aggregateTruncation, map[string]json.RawMessage, error) {
 	ctx, cancel := context.WithTimeout(r.Context(), aggregateListTimeout)
 	defer cancel()
@@ -70,7 +71,7 @@ func (h *ConnectedHandler) aggregateTools(r *http.Request, call *accessPointCall
 			listed, _, _, err := h.managedList(r, call, tool.ConnectionRef, json.RawMessage(`"aiplex-aggregate"`), cursor, meta)
 			if err != nil {
 				var failure *execution.StatusError
-				if errors.As(err, &failure) {
+				if call.codeMode != nil || errors.As(err, &failure) {
 					return nil, nil, nil, err
 				}
 				if ctx.Err() != nil {
@@ -80,11 +81,18 @@ func (h *ConnectedHandler) aggregateTools(r *http.Request, call *accessPointCall
 				}
 				break
 			}
-			if rawMeta, ok := validMCPMeta(listed.Meta); ok && len(rawMeta) > 0 {
+			rawMeta, ok := validMCPMeta(listed.Meta)
+			if call.codeMode != nil && (!ok || call.codeMode.ambiguous || call.codeMode.revisions[tool.ConnectionRef] == "") {
+				return nil, nil, nil, errors.New("invalid code mode discovery")
+			}
+			if ok && len(rawMeta) > 0 {
 				var obj map[string]json.RawMessage
 				if json.Unmarshal(rawMeta, &obj) == nil {
 					for k, v := range obj {
-						if k == aggregateTruncationMeta {
+						if k == aggregateTruncationMeta && call.codeMode != nil {
+							return nil, nil, nil, errors.New("upstream catalog truncated")
+						}
+						if k == aggregateTruncationMeta || k == codeModeMeta {
 							continue
 						}
 						if connMeta == nil {
@@ -121,6 +129,9 @@ func (h *ConnectedHandler) aggregateTools(r *http.Request, call *accessPointCall
 		}
 		if failed {
 			continue
+		}
+		if call.codeMode != nil && len(gathered) == 0 {
+			delete(call.codeMode.revisions, tool.ConnectionRef)
 		}
 		tools = append(tools, gathered...)
 		for k, v := range connMeta {

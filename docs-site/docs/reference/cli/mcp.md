@@ -28,6 +28,8 @@ Available Commands:
   registry    Search the MCP Registry and import a remote server as a tool connection
   anvil       Preview or connect read tools from an Anvil SDK manifest
   serve       Run a read-only MCP server on stdio that lets a coding agent inspect AIPlex
+  code        Compose governed reads with search and execute over MCP or run a CEL expression
+  sdk         Generate or watch one composable SDK for the caller's read tools
 
 Flags:
   -h, --help   help for mcp
@@ -943,6 +945,97 @@ Examples:
 
 Flags:
   -h, --help   help for serve
+
+Global Flags:
+      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug            Show debug output, including raw API errors
+      --no-color         Disable colour (also: NO_COLOR=1)
+  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string     Bearer token (env: AIPLEX_TOKEN)
+      --url string       AIPlex API URL (env: AIPLEX_URL)
+
+Exit codes:
+  0  success
+  1  error (including server errors)
+  2  invalid input: bad flags or arguments, or a specification the server rejected
+  3  not signed in, token rejected, or not permitted
+  4  not found
+  5  conflict: the resource changed since it was read, or already exists
+  6  the API could not be reached
+```
+
+### `aiplex mcp code`
+
+```text
+With no flags, start a stdio MCP server exposing search and execute.
+Search returns read tools, their schemas and a catalog digest. Execute requires
+that digest. Call names are literal, fully qualified connection__tool names.
+Each call goes through the same access point with the caller's own grants and
+budget. Programs have no shell, filesystem or arbitrary network access.
+
+Use --eval for a single expression, or --run FILE for a JSON object with
+source, optional input and optional catalog. Use --run - for standard input.
+Both write one JSON result with value, calls and catalog. Programs stop at
+the first tool failure. Previously dispatched calls can still incur charges.
+
+Usage:
+  aiplex mcp code <access-point> [flags]
+
+Examples:
+  aiplex mcp code local --eval 'call("local-tools__echo", {"text":"hello"}).content[0].text'
+  aiplex mcp code finance --run report.json
+  codex mcp add finance -- aiplex mcp code finance
+
+Flags:
+      --eval string     Evaluate one CEL expression and exit
+  -h, --help            help for code
+      --max-calls int   Maximum managed calls per expression (1–32) (default 8)
+      --run string      Read a JSON program from a file or - for stdin
+
+Global Flags:
+      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug            Show debug output, including raw API errors
+      --no-color         Disable colour (also: NO_COLOR=1)
+  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string     Bearer token (env: AIPLEX_TOKEN)
+      --url string       AIPlex API URL (env: AIPLEX_URL)
+
+Exit codes:
+  0  success
+  1  error (including server errors)
+  2  invalid input: bad flags or arguments, or a specification the server rejected
+  3  not signed in, token rejected, or not permitted
+  4  not found
+  5  conflict: the resource changed since it was read, or already exists
+  6  the API could not be reached
+```
+
+### `aiplex mcp sdk`
+
+```text
+Print a caller-scoped JSON catalog, or write one Python (.py) or TypeScript
+(.ts) module with --out. Python generation is built in. TypeScript uses
+Anvil's connectors sdk command. Both clients pin the catalog and run through
+aiplex mcp code. A changed catalog requires a fresh client import.
+
+With --watch, poll the gateway and atomically replace the generated file
+after a complete change. Keep the previous file on incomplete discovery.
+Use a private output directory and a separate file per caller and access point.
+
+Usage:
+  aiplex mcp sdk <access-point> [flags]
+
+Examples:
+  aiplex mcp sdk local
+  aiplex mcp sdk local --out team.py --watch
+  aiplex mcp sdk finance --out finance.ts --anvil /opt/anvil/bin/anvil
+
+Flags:
+      --anvil string        Trusted Anvil executable for TypeScript (default anvil on PATH)
+  -h, --help                help for sdk
+      --interval duration   Time between completed discovery attempts (default 30s)
+      --out string          Generate one .py or .ts file instead of printing the catalog
+      --watch               Refresh the generated SDK when discovery changes
 
 Global Flags:
       --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)

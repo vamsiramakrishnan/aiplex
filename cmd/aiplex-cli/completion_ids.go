@@ -393,6 +393,8 @@ var completionTable = map[string][]idSource{
 	"access-points routing":     {srcAccessPoints},
 	"access-points simulate":    {srcAccessPoints},
 	"auth token-proxy":          {srcAccessPoints},
+	"mcp code":                  {srcAccessPoints},
+	"mcp sdk":                   {srcAccessPoints},
 	"connect":                   {srcAccessPoints},
 
 	"llm surfaces get":    {srcSurfaces},

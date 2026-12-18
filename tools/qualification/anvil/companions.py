@@ -24,7 +24,7 @@ def run(*args, **kwargs):
     return proc.stdout
 
 
-def turn(url, sdk, result):
+def turn(url, sdk, result, cli):
     """Runs inside the branch. Use only the local model gateway and token proxy."""
     require(not os.getenv("AIPLEX_TOKEN"), "AIPlex credential in agent environment")
     require(os.getenv("CTX_PRIVATE_LEDGERS_ALL") == "1", "missing private context ledgers")
@@ -56,11 +56,27 @@ def turn(url, sdk, result):
         require(error.code == "ambiguous_operation", "unexpected resolution failure")
     else:
         raise RuntimeError("composite silently chose between accounts")
-    plans = {}
-    for name in ("payments", "archive"):
-        plan = client.call("payments.payments.get", {"payment_id": "pay_123"}, connector=name, dry_run=True)
+    # Generate one client inside the branch, using only the loopback route.
+    # Execute both lookups as one expression, with separate gateway receipts.
+    os.environ["AIPLEX_URL"] = url.removesuffix("/ap/finance/mcp")
+    run(cli, "mcp", "sdk", "finance", "--out", "finance.py")
+    sys.path.insert(0, str(Path.cwd()))
+    import finance
+
+    require(sorted(finance.TOOLS) == ["archive__payments_get_payment", "payments__payments_get_payment"],
+            "incomplete caller catalog")
+    def execute(program):
+        reply = json.loads(run(cli, "mcp", "code", "finance", "--run", "-", input=json.dumps(program)))
+        require(reply["calls"] == 2, "expected two managed reads")
+        return reply
+
+    texts = finance.create_client(execute).execute(
+        '{"payments": call("payments__payments_get_payment", input).content[0].text, '
+        '"archive": call("archive__payments_get_payment", input).content[0].text}',
+        {"payment_id": "pay_123", "anvil_dry_run": True})
+    plans = {name: json.loads(text) for name, text in texts.items()}
+    for plan in plans.values():
         require(plan["method"] == "GET" and plan["url"].endswith("/payments/pay_123"), "bad SDK plan")
-        plans[name] = plan
     raw = json.dumps(plans, sort_keys=True)
     receipt = json.loads(run("ctx", "intake", "-", "--name", "payment-plan", "--json", input=raw))
     require(receipt["schema"] == "ctx.intake/v1", "bad context receipt")
@@ -134,7 +150,7 @@ def qualify(cli, bundle, anvil):
                     "token proxy did not start")
             gateway = line.removeprefix("Listening on ") + "/mcp"
             prompt = "SH " + shlex.join(["python3", str(Path(__file__).resolve()), "turn", gateway,
-                                         str(sdk / "python"), str(result)])
+                                         str(sdk / "python"), str(result), cli])
             run("by", "run", "--name", "invoice", "--harness", "gemini-cli", "--command", agent,
                 "--model-gateway", "--yes", "--", prompt)
         finally:
@@ -150,7 +166,13 @@ def qualify(cli, bundle, anvil):
     require(len(calls) == 2 and calls[1].get("error_code") == "QUOTA_BUDGET_EXHAUSTED",
             "unexpected Branchyard call sequence")
     records = json.loads(run(cli, "usage", "records", "--tag", "sj_run=" + session, "-o", "json"))["records"]
-    allowed = [r for r in records if r["status"] == "ok"]
+    # Generating the module and checking its pin each list both servers.
+    # These are audited metadata operations and must never spend the budget.
+    successful = [r for r in records if r["status"] == "ok"]
+    discovery = [r for r in successful if r["plane"] == "mcplex" and not r.get("tool_name")]
+    require(len(discovery) == 4 and all(not r.get("budget_ids") for r in discovery),
+            "discovery was missing or billed")
+    allowed = [r for r in successful if r not in discovery]
     require(len(allowed) == 3 and {r["plane"] for r in allowed} == {"llmplex", "mcplex"},
             "expected one model and two tools in the session")
     require(all(r["source"] == "managed" and r["principal_display"] == "developer@localhost"
@@ -168,7 +190,7 @@ def qualify(cli, bundle, anvil):
     print(json.dumps({"access_point": model["access_point_id"], "budget": "shared",
                       "allowed": len(allowed), "refused": calls[1]["error_code"],
                       "model_receipt_matched": True, "context_round_trip": True,
-                      "ambiguous_operation_rejected": True,
+                      "ambiguous_operation_rejected": True, "reads_per_program": 2, "unbilled_lists": len(discovery),
                       "connectors": sorted(r["resource_id"] for r in tools)}, sort_keys=True))
 
 

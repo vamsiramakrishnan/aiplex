@@ -1,8 +1,20 @@
 # Changelog
 
-AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for the [supported interfaces](https://github.com/vamsiramakrishnan/aiplex/blob/v1.9.0/docs/compatibility.md). This log follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for the [supported interfaces](https://github.com/vamsiramakrishnan/aiplex/blob/v2.0.0/docs/compatibility.md). This log follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
+
+## [2.0.0] - 2026-12-18
+
+### Added
+
+- Run `aiplex mcp code TEAM` as a stdio server exposing `search` and `execute`. Compose read-only MCP tools across connections with bounded CEL. Each call keeps its own policy, quota and usage record.
+- Run `aiplex mcp sdk TEAM --out team.py --watch` to keep one Python client current. Use `team.ts` with [Anvil connectors sdk](https://github.com/vamsiramakrishnan/anvil/pull/110) for typed TypeScript. Incomplete discovery leaves the last complete file intact. A stale catalog fails before the first tool dispatch.
+- Verify a Branchyard turn with two Anvil servers, one program and a shared model and tool budget. Straitjacket retrieves each preview by JSON pointer.
+
+### Upgrade
+
+Upgrade all gateway replicas before opting into the new commands. Existing access-point URLs and MCP clients continue to work. See the [local walkthrough](https://github.com/vamsiramakrishnan/aiplex/blob/v2.0.0/docs/mcp-code.md) and [upgrade notes](https://github.com/vamsiramakrishnan/aiplex/blob/v2.0.0/docs/compatibility.md#upgrade-from-190).
 
 ## [1.9.0] - 2026-12-18
 
@@ -704,7 +716,8 @@ An existing deployment needs steps before the Helm upgrade: the secret, Firestor
 - The API reference states the role each route needs and the code it returns, corrected from a running API: 43 read routes were documented as open to any verified identity and are operator-only, and the 403 code is `ROLE_REQUIRED`. `tools/apidoc-authz-check.py` repeats the check.
 - `docs/naming.md` defines the vocabulary (plex, caller, surface, wire, connection) and `docs/project-status.md` holds the inventory of what is implemented and validated; the README carries the summary.
 
-[Unreleased]: https://github.com/vamsiramakrishnan/aiplex/compare/v1.9.0...HEAD
+[Unreleased]: https://github.com/vamsiramakrishnan/aiplex/compare/v2.0.0...HEAD
+[2.0.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v1.9.0...v2.0.0
 [1.9.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v1.8.0...v1.9.0
 [1.8.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v1.6.0...v1.8.0
 [1.6.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v1.5.0...v1.6.0

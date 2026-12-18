@@ -36,7 +36,7 @@ callers may use. Expose it to callers by adding it to an access point:
 		Example: `  aiplex mcp connections list
   aiplex mcp connections add docs --url http://127.0.0.1:3000/mcp`,
 	}
-	cmd.AddCommand(mcpConnectionsCmd(), mcpRegistryCmd(), mcpAnvilCmd(), mcpServeCmd())
+	cmd.AddCommand(mcpConnectionsCmd(), mcpRegistryCmd(), mcpAnvilCmd(), mcpServeCmd(), mcpCodeCmd(), mcpSDKCmd())
 	return cmd
 }
 

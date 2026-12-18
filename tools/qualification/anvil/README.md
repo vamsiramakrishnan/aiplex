@@ -26,7 +26,7 @@ AIPlex imports only `payments_get_payment` from `sdk/manifest.json` and checks i
 
 ## Verify a Branchyard turn with Straitjacket
 
-Build the fixture above. Use a local Unix checkout with Git, Python 3.11 or newer, the Straitjacket `ctx` CLI, and Branchyard's `by` and `fake-acp-agent`. Install the CLIs from the revisions under test. With the four repositories side by side, start in AIPlex and run the following commands.
+Build the fixture above using [Anvil with connectors sdk](https://github.com/vamsiramakrishnan/anvil/tree/6d11fc2940a9b9fb0b3f252d6af3fb619582c2ea). Ensure `packages/cli/dist/bin-anvil.js` is executable. Use a local Unix checkout with Git, Python 3.11 or newer, the Straitjacket `ctx` CLI, and Branchyard's `by` and `fake-acp-agent`. Install the CLIs from the revisions under test. With the four repositories side by side, start in AIPlex and run the following commands.
 
 ```bash
 (cd ../branchyard && cargo build --locked --bin by --bin fake-acp-agent)
@@ -40,9 +40,9 @@ This runs the Python and TypeScript checks and an extra test with a scripted ACP
 
 1. Serve identical payments bundles as separate connections with different secrets. Verify each expected read tool through the same access point.
 2. Run `by tools publish` against a private tool store. Check the generated connector names and compose the two harness packages into one Python client. An old cache that reuses one connector's SDK for another must fail here.
-3. Run `by` with its model gateway. Reject an ambiguous operation, call the model once and preview one payment lookup per connector. Check that the child has no AIPlex token in its environment. The AIPlex loopback proxy adds the session tag to SDK calls.
+3. Run `by` with its model gateway. Reject an ambiguous operation, call the model once and generate the caller’s Python SDK and preview both payment lookups in one CEL program. Two discovery passes over two connectors must leave four unbilled list records. Check that the child has no AIPlex token in its environment. The AIPlex loopback proxy adds the session tag to SDK calls.
 4. Have Straitjacket save both plans. Read each by JSON pointer and compare it with the SDK result.
 5. Require the next model call to return HTTP 429 with a retry interval. Check the Branchyard refusal code, join the first model event to the ledger by request and call IDs and verify three successful managed records for the same principal and request budget. The mock model must see exactly one request.
-6. Stop the archive server. Discovery must still verify payments and reject the missing archived operation. A successful aggregate list alone cannot prove the catalog is complete.
+6. Stop the archive server. Discovery must still verify payments and reject the missing archived operation. Verify that strict SDK generation refuses to replace the last complete TypeScript module.
 
 This is an isolated development fixture. It exercises Branchyard's local model route and an explicit AIPlex route for SDK calls. Native Branchyard connector grants, delegated write approvals, container isolation, real model billing and enterprise identities need separate checks.
