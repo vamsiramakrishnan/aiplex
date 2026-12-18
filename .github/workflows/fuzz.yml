@@ -30,6 +30,8 @@ jobs:
             target: FuzzVertexMessagesTranslation
           - package: ./pkg/hooks
             target: FuzzRedactLimits
+          - package: ./pkg/mcpcode
+            target: FuzzProgramDispatch
           - package: ./pkg/toolexec
             target: FuzzToolResponseIdentity
           - package: ./pkg/toolexec

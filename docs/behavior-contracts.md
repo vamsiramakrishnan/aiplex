@@ -25,7 +25,7 @@ can observe and the decisions that prevent it.
 | `connect` | Use a team route with an existing client and undo the change. | An edited config or a working tool connection is mistaken for a governed model or voice session. | `onboarding.context`, `onboarding.files`, `onboarding.team`, `voice.native`, `fleet.rollout` |
 | `identity` | Carry the verified tenant, person and actor through every handoff. | A suspended user, unverified group or different device inherits access. | `tenant.lifecycle`, `identity.federation`, `identity.membership`, `edge.enrollment`, `agent.delegation`, `request.ownership` |
 | `credentials` | Keep credentials on the server and retire them when their work ends. | An outage revives a revoked grant or each refresh leaves another billable copy. | `session.refresh`, `session.storage`, `session.recovery`, `tools.lifetime` |
-| `authorize` | Use only approved tools, models, skills, memory and agents. | A new protocol, delegated call or changed artifact bypasses review. | `policy.decision`, `policy.content`, `tools.discovery`, `tools.dispatch`, `catalog.publish`, `workspace.evidence`, `edge.forward` |
+| `authorize` | Use only approved tools, models, skills, memory and agents. | A new protocol, delegated call or changed artifact bypasses review. | `policy.decision`, `policy.content`, `tools.discovery`, `tools.dispatch`, `tools.compose`, `catalog.publish`, `workspace.evidence`, `edge.forward` |
 | `allocate` | Share capacity across workloads while preserving individual limits. | Concurrent admits overdraw a budget or a retried approval creates credit twice. | `budget.authority`, `budget.grant`, `budget.edit`, `budget.batch`, `budget.refusal`, `quota.capacity`, `sandbox.release` |
 | `deliver` | Finish a managed request or report its last known state. | Failover repeats a side effect, loses a stream or bills for a denied attempt. | `routing.retry`, `routing.health`, `stream.completion`, `stream.disconnect`, `voice.session` |
 | `settle` | Bound spend before dispatch and settle from durable evidence. | A timeout releases unproven exposure or an old worker charges a caller twice. | `spend.reserve`, `spend.settle`, `spend.overrun`, `spend.renew`, `batch.settlement`, `recovery.settlement` |
@@ -345,6 +345,15 @@ Only one replica claims an OAuth callback. A rotated grant supersedes a late
 refresh. Recheck admission before credential acquisition and dispatch. Apply
 argument rules to the bytes that will be forwarded. A denied list or call
 retains its typed failure and sends no tool request.
+
+### `tools.compose` Keep every read bound to the selected catalog
+
+Generate one SDK for the caller's access point. A complete change replaces
+the module. An ambiguous or partial listing leaves the last good file intact.
+Reject a stale catalog before making a tool call. Compose only explicitly
+read-only operations within the program limits. Each call must pass the
+current policy and quota checks. Stop at the first failed dispatch and
+do not replay earlier calls. [Run locally](mcp-code.md).
 
 ### `catalog.publish` Make the reviewed version the one consumers get
 

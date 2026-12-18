@@ -319,6 +319,27 @@ CONTRACTS = {
             "TestGatewayBindsValidatedBytesAndAcknowledgesBeforeForwarding",
         ),
     },
+    "tools.compose": {
+        "cmd/aiplex-cli": (
+            "TestMCPCodePinsCallerAcrossDiscoveryAndExecution", "TestReadProgramRejectsAmbiguousInput",
+        ),
+        "internal/api": (
+            "TestMCPCodeModeGovernedCall", "TestMCPCodeModePinsIdentityAndConfiguration",
+            "TestMCPCodeModeRefusesPartialAggregate", "TestMCPCodeModeRechecksBeforeDispatch",
+            "TestMCPCodeModeRequiresBothTransports", "TestMCPCodeModeRejectsIncompleteUpstreamResults",
+        ),
+        "internal/mcpclient": ("TestCatalogConsistency", "TestRejectIncomplete", "TestNoRetriesOrDisclosure"),
+        "internal/mcpsdk": (
+            "TestPublishKeepsLastCompleteGeneration", "TestPublishRejectsForeignFiles",
+            "TestRenderIsDeterministic", "TestAliasesAreDistinctAndUnambiguous",
+        ),
+        "internal/mcpserve": ("TestCodeProtocol", "TestCodeBusyAndCancellation"),
+        "pkg/mcpcode": (
+            "TestProgramComposition", "TestProgramPreflight", "TestProgramCallLimit",
+            "TestProgramStopsAfterFailure", "TestProgramIntermediateGrowth",
+            "TestProgramCancelledDuringDispatch", "FuzzProgramDispatch",
+        ),
+    },
     "catalog.publish": {
         "internal/api": ("TestAccessPointMCPSkillsResourceReadLedgerAndQuota",),
         "pkg/agentplex": ("TestAgentPlexDelegateConnectionAuthzTransitiveCyclesAndFork",),

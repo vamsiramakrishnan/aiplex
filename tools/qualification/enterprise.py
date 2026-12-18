@@ -33,6 +33,7 @@ JOURNEYS = {
     "TestDevTryJoinsOneLocalCallToItsLedgerRecord": ("onboarding.team", "usage.reconcile"),
     "TestSharedRequestBudgetAcrossModelToolAndAgent": ("quota.capacity", "budget.refusal", "usage.reconcile"),
     "TestManagedDelegationSharesDeveloperBudget": ("agent.delegation", "quota.capacity"),
+    "TestMCPCodeAndSDKFollowAccessPoint": ("tools.compose", "tools.discovery", "tools.dispatch"),
     "TestMCPConnectionsCallThroughGatewayAndPolicyDenial": ("tools.dispatch", "policy.decision"),
     "TestPersistentRestartPreservesSeededResourceEdits": ("onboarding.team", "recovery.configuration"),
     "TestUsageLedgerPricesSummaryUnknownVersusZero": ("usage.reconcile",),
