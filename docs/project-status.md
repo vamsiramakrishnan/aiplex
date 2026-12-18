@@ -4,7 +4,9 @@ The [v1 compatibility policy](compatibility.md) defines the supported control-pl
 
 For the meaning of the module names used below (LLMPlex, MCPlex and so on), see [naming and glossary](naming.md).
 
-## MCPlex code mode and SDKs
+## MCPlex tasks, code mode and SDKs
+
+[Verified tasks](mcp-task.md) run read-only checks under the caller's permissions. Local tests cover concurrent retries, changed tool contracts, verification capacity, uncertain charges and receipt lookup across a SQLite restart. The task reserve applies within one task. A shared budget can still deny the verification call.
 
 [Code mode](mcp-code.md) runs locally against a v2 gateway. The binary test adds a second connection, waits for the Python SDK watcher, rejects a stale digest before dispatch and verifies that an argument denial still applies. A local Node.js check used the generated Anvil TypeScript module with two connections. Race tests cover the evaluator, stdio protocol and access-point checks. The fixtures use local servers. They establish no live enterprise grant or provider billing result.
 

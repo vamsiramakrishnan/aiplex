@@ -290,6 +290,12 @@ func (h *ConnectedHandler) AccessPointMCP(w http.ResponseWriter, r *http.Request
 		h.mcpInitialize(w, r, tenant, id, message.Params, ap, connection, rawSessionID)
 	case "ping":
 		writeRPCResult(w, http.StatusOK, id, map[string]any{})
+	case taskPlanMethod, taskRunMethod, taskGetMethod:
+		if call.codeMode == nil || !hasTools {
+			writeRPCError(w, http.StatusBadRequest, id, rpcInvalidParams, "INVALID_PARAMS", "tasks require aggregate code mode", nil)
+			return
+		}
+		h.mcpTask(w, r, tenant, call, ap, message)
 	case "tools/list":
 		if !hasTools && (connection != "" || !hasMemory) {
 			writeRPCError(w, http.StatusNotFound, id, rpcInvalidRequest, "MODULE_DISABLED", "tool endpoints are disabled", nil)

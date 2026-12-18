@@ -34,6 +34,12 @@ class Mutation:
 
 CASES = (
     Mutation(
+        "spend-verification-reserve", "pkg/quotaplex/task_budget.go",
+        "work.Limit -= b.VerifyReserve", "work.Limit -= 0",
+        "TestTaskBudgetReservesVerificationAcrossEngines",
+        "work spent protected verification capacity",
+    ),
+    Mutation(
         "expire-entire-deployment", "internal/apiserver/quota.go",
         "e.IssuedAt.After(now) || !e.ExpiresAt.After(e.IssuedAt)",
         "e.IssuedAt.After(now) || !e.ExpiresAt.After(now) || !e.ExpiresAt.After(e.IssuedAt)",

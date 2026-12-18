@@ -54,12 +54,16 @@ func Execute(ctx context.Context, source string, input any, tools []string, maxC
 	if err != nil {
 		return nil, err
 	}
-	out, _, err := program.ContextEval(ctx, map[string]any{"input": data})
+	return run.evaluate(program, data)
+}
+
+func (run *execution) evaluate(program cel.Program, data any) (any, error) {
+	out, _, err := program.ContextEval(run.ctx, map[string]any{"input": data})
 	switch {
 	case run.failed != nil:
 		return nil, run.failed
-	case ctx.Err() != nil:
-		return nil, ctx.Err()
+	case run.ctx.Err() != nil:
+		return nil, run.ctx.Err()
 	case err != nil:
 		// CEL diagnostics can include data from a response or from input.
 		var stopped interpreter.EvalCancelledError
@@ -72,12 +76,14 @@ func Execute(ctx context.Context, source string, input any, tools []string, maxC
 }
 
 type execution struct {
-	ctx       context.Context
-	cancel    context.CancelFunc
-	invoke    Invoke
-	remaining int
-	allowed   map[string]bool
-	failed    error
+	ctx        context.Context
+	cancel     context.CancelFunc
+	invoke     Invoke
+	remaining  int
+	allowed    map[string]bool
+	failed     error
+	referenced map[string]bool // optional dependency set collected during preflight
+	verifier   bool
 }
 
 func (run *execution) compile(source string) (cel.Program, error) {
@@ -105,6 +111,9 @@ func (run *execution) compile(source string) (cel.Program, error) {
 	if issues != nil && issues.Err() != nil {
 		issue := issues.Errors()[0]
 		return nil, fmt.Errorf("invalid CEL at line %d, column %d: check syntax, types and call(\"connection__tool\", {...})", issue.Location.Line(), issue.Location.Column()+1)
+	}
+	if kind := checked.OutputType().Kind(); run.verifier && kind != types.BoolKind && kind != types.DynKind {
+		return nil, errors.New("verification must return a boolean")
 	}
 	// Check every branch, including unused bindings and short-circuited code.
 	tree := checked.NativeRep()
@@ -165,6 +174,9 @@ func (run *execution) validate(tree *ast.AST, e ast.Expr) error {
 			}
 			if !run.allowed[name] {
 				return errors.New("tool is unavailable: search for its exact name in the current catalog")
+			}
+			if run.referenced != nil {
+				run.referenced[name] = true
 			}
 			if kind := tree.GetType(args[1].ID()).Kind(); kind != types.MapKind && kind != types.DynKind {
 				return errors.New("tool arguments must be an object")

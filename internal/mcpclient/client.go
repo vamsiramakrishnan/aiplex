@@ -51,10 +51,14 @@ type View struct {
 	endpoint, token string
 }
 
+func newView(base, ap, token string) *View {
+	return &View{endpoint: strings.TrimRight(base, "/") + "/ap/" + ap + "/mcp", token: token}
+}
+
 // Discover performs a fresh, strict tools/list. The CLI validates the base
 // URL and access point before resolving a credential.
 func Discover(ctx context.Context, base, ap, token string) (*View, error) {
-	v := &View{endpoint: strings.TrimRight(base, "/") + "/ap/" + ap + "/mcp", token: token}
+	v := newView(base, ap, token)
 	raw, err := v.rpc(ctx, "tools/list", map[string]any{"codeMode": 1}, "", maxCatalog)
 	if err != nil {
 		return nil, fmt.Errorf("discover read tools: %w", err)
@@ -89,12 +93,12 @@ func Discover(ctx context.Context, base, ap, token string) (*View, error) {
 			return nil, errCatalog
 		}
 		seen[entry.Name] = true
-		entry.InputSchema = canonicalSchema(entry.InputSchema)
+		entry.InputSchema = mcpcode.CanonicalSchema(entry.InputSchema)
 		if entry.InputSchema == nil {
 			return nil, errCatalog
 		}
 		if entry.OutputSchema != nil {
-			entry.OutputSchema = canonicalSchema(entry.OutputSchema)
+			entry.OutputSchema = mcpcode.CanonicalSchema(entry.OutputSchema)
 			if entry.OutputSchema == nil {
 				return nil, errCatalog
 			}
@@ -113,22 +117,6 @@ func Discover(ctx context.Context, base, ap, token string) (*View, error) {
 	}
 	v.Catalog.Catalog = hex.EncodeToString(h.Sum(nil))
 	return v, nil
-}
-
-// Encoding through a map makes schema key order immaterial without rounding
-// a numeric enum or identifier through float64.
-func canonicalSchema(raw json.RawMessage) json.RawMessage {
-	var obj map[string]any
-	d := json.NewDecoder(bytes.NewReader(raw))
-	d.UseNumber()
-	if d.Decode(&obj) != nil || obj == nil || obj["type"] != "object" {
-		return nil
-	}
-	data, err := json.Marshal(obj)
-	if err != nil {
-		return nil
-	}
-	return data
 }
 
 func (v *View) Run(ctx context.Context, program mcpcode.Program, maxCalls int) (mcpcode.Result, error) {
@@ -175,7 +163,7 @@ func (v *View) Run(ctx context.Context, program mcpcode.Program, maxCalls int) (
 
 // The extra RPC parameter is intentional. Even when a proxy removes custom
 // headers, a pre-v2 gateway rejects this request before dispatch.
-func (v *View) rpc(ctx context.Context, method string, params map[string]any, revision string, limit int64) (json.RawMessage, error) {
+func (v *View) rpc(ctx context.Context, method string, params any, revision string, limit int64) (json.RawMessage, error) {
 	id := rand.Text()
 	payload, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params})
 	if err != nil || toolexec.ValidateStrictJSON(payload) != nil {
@@ -195,7 +183,12 @@ func (v *View) rpc(ctx context.Context, method string, params map[string]any, re
 	if v.token != "" {
 		req.Header.Set("Authorization", "Bearer "+v.token)
 	}
-	resp, err := aiplex.NewNoRedirectHTTPClient(30 * time.Second).Do(req)
+	timeout := 30 * time.Second
+	if method == "aiplex/tasks/run" {
+		// One discovery and two independently bounded CEL evaluations.
+		timeout = 100 * time.Second
+	}
+	resp, err := aiplex.NewNoRedirectHTTPClient(timeout).Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -204,6 +197,9 @@ func (v *View) rpc(ctx context.Context, method string, params map[string]any, re
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if code := resp.Header.Get(errorcode.Header); errorcode.Valid(code) {
+		if strings.HasPrefix(method, "aiplex/tasks/") {
+			return nil, taskRefusal(resp.StatusCode, code)
+		}
 		switch code {
 		case "QUOTA_BUDGET_EXHAUSTED":
 			return nil, errors.New("QUOTA_BUDGET_EXHAUSTED: check aiplex me budgets")

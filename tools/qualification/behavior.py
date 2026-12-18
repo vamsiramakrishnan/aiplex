@@ -495,6 +495,28 @@ CONTRACTS = {
         ),
         "internal/apiserver": ("TestSandboxSchedulerContract",),
     },
+    "task.verification": {
+        "internal/mcpclient": ("TestTaskRefusalPreservesStatusAndRedactsProvider",),
+        "pkg/quotaplex": (
+            "TestTaskBudgetRequiresTwoFiniteAllowances", "TestTaskBudgetReservesVerificationAcrossEngines",
+            "TestTaskSnapshotTracksDecisionsAndDebt", "TestTaskSnapshotRejectsMismatchedRecords",
+        ),
+        "internal/registry/sqlstore": ("TestSQLiteTaskVerificationReserve",),
+        "pkg/mcpcode": (
+            "TestTaskContractPinsOnlyDependencies", "TestTaskChecksBothProgramsBeforeDispatch",
+            "TestTaskRequiresFreshEvidence", "TestTaskPhaseLimitsAndFailures", "TestTaskSpecMoney",
+        ),
+        "internal/api": (
+            "TestMCPTaskConcurrentReplayAndOwnerScope", "TestMCPTaskRequiresVerifiedPath",
+            "TestMCPTaskInterruptedOwnerCannotReopen", "TestMCPTaskDispatchUsesOneAdmissionPerRead",
+            "TestMCPTaskDispatchStopsBeforeUntrackedRead", "TestMCPTaskDispatchDoesNotRetryLostReply",
+            "TestMCPTaskDispatchRequiresCompleteResult",
+        ),
+        "cmd/aiplex-cli": (
+            "TestMCPTaskInvalidInputStaysOffline", "TestMCPTaskReceiptAndExitStatus",
+            "TestMCPTaskNeverDowngradesOrReplays",
+        ),
+    },
     "quota.capacity": {
         "internal/api": ("TestQuotaHostAdmissionSnapshotIsolation",),
         "internal/apiserver": ("TestQuotaScheduledFlowPrecedenceAndOverlap",),

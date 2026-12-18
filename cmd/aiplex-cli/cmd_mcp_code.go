@@ -146,15 +146,14 @@ func checkProgramSource(source string) error {
 	return nil
 }
 
-func readProgram(in io.Reader, path string) (mcpcode.Program, error) {
-	var p mcpcode.Program
+func readMCPFile(in io.Reader, path, kind string) ([]byte, error) {
 	if path == "" {
-		return p, usageError("--run requires a file path or - for standard input")
+		return nil, usageError("provide a file path or - for stdin")
 	}
 	if path != "-" {
 		f, err := os.Open(path)
 		if err != nil {
-			return p, fmt.Errorf("read program: %w", err)
+			return nil, fmt.Errorf("read %s: %w", kind, err)
 		}
 		defer func() { _ = f.Close() }()
 		in = f
@@ -162,7 +161,16 @@ func readProgram(in io.Reader, path string) (mcpcode.Program, error) {
 	const limit = 512 << 10
 	data, err := io.ReadAll(io.LimitReader(in, limit+1))
 	if err != nil || len(data) > limit || toolexec.ValidateStrictJSON(data) != nil {
-		return p, usageError("expected one JSON program up to 512 KiB")
+		return nil, usageError("expected one JSON " + kind + " up to 512 KiB")
+	}
+	return data, nil
+}
+
+func readProgram(in io.Reader, path string) (mcpcode.Program, error) {
+	var p mcpcode.Program
+	data, err := readMCPFile(in, path, "program")
+	if err != nil {
+		return p, err
 	}
 	// When a pin is present, a null, empty or misspelled pin must never
 	// downgrade a generated client to an unpinned execution.

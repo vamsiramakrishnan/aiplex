@@ -37,6 +37,7 @@ ledger are shared across modules.
 | **Managed path** | A request served by the AIPlex API: access points (`/ap/{id}/...`) and the managed endpoints under `/api/v1/...`. The caller is verified, admitted, optionally checked against quota, and the call is written to the usage ledger. |
 | **Gateway path** | A request routed by Envoy AI Gateway (`/llm/*`, `/mcp/*`, `/a2a/*`) and authorized by `aiplex-authz`. It is a separate path: the managed path does not admit or meter it. In these docs "the gateway" means Envoy unless a sentence says otherwise. |
 | **Managed exchange** | One request and its response on the managed path. It is the unit the usage ledger records. |
+| **[MCP task](mcp-task.md)** | A bounded, read-only program that the API runs in two phases. The first reads tools to produce a value. The second makes a fresh read and checks that value. A task budget protects part of the total for verification. Each call also draws against the caller's ordinary limits. |
 
 ### Who is calling
 

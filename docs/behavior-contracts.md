@@ -26,7 +26,7 @@ can observe and the decisions that prevent it.
 | `identity` | Carry the verified tenant, person and actor through every handoff. | A suspended user, unverified group or different device inherits access. | `tenant.lifecycle`, `identity.federation`, `identity.membership`, `edge.enrollment`, `agent.delegation`, `request.ownership` |
 | `credentials` | Keep credentials on the server and retire them when their work ends. | An outage revives a revoked grant or each refresh leaves another billable copy. | `session.refresh`, `session.storage`, `session.recovery`, `tools.lifetime` |
 | `authorize` | Use only approved tools, models, skills, memory and agents. | A new protocol, delegated call or changed artifact bypasses review. | `policy.decision`, `policy.content`, `tools.discovery`, `tools.dispatch`, `tools.compose`, `catalog.publish`, `workspace.evidence`, `edge.forward` |
-| `allocate` | Share capacity across workloads while preserving individual limits. | Concurrent admits overdraw a budget or a retried approval creates credit twice. | `budget.authority`, `budget.grant`, `budget.edit`, `budget.batch`, `budget.refusal`, `quota.capacity`, `sandbox.release` |
+| `allocate` | Share capacity across workloads while preserving individual limits. | Concurrent admits overdraw a budget or a retried approval creates credit twice. | `budget.authority`, `budget.grant`, `budget.edit`, `budget.batch`, `budget.refusal`, `quota.capacity`, `task.verification`, `sandbox.release` |
 | `deliver` | Finish a managed request or report its last known state. | Failover repeats a side effect, loses a stream or bills for a denied attempt. | `routing.retry`, `routing.health`, `stream.completion`, `stream.disconnect`, `voice.session` |
 | `settle` | Bound spend before dispatch and settle from durable evidence. | A timeout releases unproven exposure or an old worker charges a caller twice. | `spend.reserve`, `spend.settle`, `spend.overrun`, `spend.renew`, `batch.settlement`, `recovery.settlement` |
 | `explain` | Trace a decision, cost or missing measurement to its source. | An incomplete export, advisory signal or missing price looks authoritative. | `audit.export`, `usage.reconcile`, `observability.signals` |
@@ -457,6 +457,21 @@ receipt retains capacity across restart, including the last slot and MiB.
 Replaying the same committed receipt after a lost reply returns that decision
 even on a replica whose clock trails the reservation. A lagging clock cannot
 create a new decision before the reservation began.
+
+### `task.verification` Protect the final check and preserve the receipt
+
+For a [managed read task](mcp-task.md), bind the retry key to one verified
+caller, access point and program input. Concurrent retries can observe the
+same task. Only its creator can dispatch. Check both expressions and any
+reviewed dependency pin before the first call. Each phase must read live
+evidence through the gateway. A false verifier fails the task. Missing
+evidence leaves it incomplete.
+
+Check ordinary limits and the task total together. Work must also fit the
+total minus the verification reserve. The verifier draws once from the
+total and can still be refused by a shared limit. After an interrupted
+dispatch keep its hold until terminal evidence arrives. A restart or
+lost reply must never turn a receipt lookup into another execution.
 
 ### `quota.capacity` Keep shared limits consistent under contention
 

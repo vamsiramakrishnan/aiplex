@@ -30,6 +30,7 @@ Available Commands:
   serve       Run a read-only MCP server on stdio that lets a coding agent inspect AIPlex
   code        Compose governed reads with search and execute over MCP or run a CEL expression
   sdk         Generate or watch one composable SDK for the caller's read tools
+  task        Plan a read-only task, run it with a verification reserve or retrieve its receipt
 
 Flags:
   -h, --help[=true|false]   help for mcp
@@ -1036,6 +1037,54 @@ Flags:
       --interval duration    Time between completed discovery attempts (default 30s)
       --out string           Generate one .py or .ts file instead of printing the catalog
       --watch[=true|false]   Refresh the generated SDK when discovery changes
+
+Global Flags:
+      --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug[=true|false]      Show debug output, including raw API errors
+      --no-color[=true|false]   Disable colour (also: NO_COLOR=1)
+  -o, --output string           Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string            Bearer token (env: AIPLEX_TOKEN)
+      --url string              AIPlex API URL (env: AIPLEX_URL)
+
+Exit codes:
+  0  success
+  1  error (including server errors)
+  2  invalid input: bad flags or arguments, or a specification the server rejected
+  3  not signed in, token rejected, or not permitted
+  4  not found
+  5  conflict: the resource changed since it was read, or already exists
+  6  the API could not be reached
+```
+
+### `aiplex mcp task`
+
+```text
+Run two CEL expressions on the gateway. The task file specifies source,
+verify, max_calls and verify_calls. The verifier gets input.value from
+source and input.input from the original task. It must make a fresh read
+and return true for the task to pass. The verification reserve is part
+of the total limit. To cap gross USD, include max_usd and verify_usd as
+decimal strings. Ordinary budgets still apply.
+
+Use --plan to inspect the contract before running. Pin the returned
+contract in the task file to refuse a changed dependency. Use a distinct
+key for each intended run. After a lost reply, use --get with the same
+key. A run prints its receipt and exits nonzero unless verification passed.
+
+Usage:
+  aiplex mcp task <access-point> [flags]
+
+Examples:
+  aiplex mcp task local --plan check.json
+  aiplex mcp task local --run check.json --key build-42
+  aiplex mcp task local --get build-42
+
+Flags:
+      --get string          Read the receipt for a key without running the task
+  -h, --help[=true|false]   help for task
+      --key string          Idempotency key for --run
+      --plan string         Inspect a JSON task file or - for stdin without invoking tools
+      --run string          Run a JSON task file or - for stdin
 
 Global Flags:
       --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)
