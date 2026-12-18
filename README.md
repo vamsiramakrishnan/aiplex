@@ -9,6 +9,8 @@ One control plane for managed and self-hosted AI. Give your team one URL for Ope
 
 Give engineering $500 a month, a developer 100 requests an hour and a CI agent 10 calls a minute. Model calls, tool calls and requests to other agents can draw from the same budget. Direct provider calls bypass AIPlex.
 
+**New in 2.0** · [Compose MCP reads](docs/mcp-code.md) across servers in one expression. Give an agent just `search` and `execute` with `aiplex mcp code TEAM`, or keep one Python or TypeScript client up to date with `aiplex mcp sdk TEAM --out team.py --watch`. Each read has its own policy decision and usage record.
+
 Running agents in sandboxes? [Reserve CPU, memory and scratch space](docs/sandboxplex.md) across runners. Your scheduler starts and stops the sandboxes.
 
 ## Try it locally
@@ -164,7 +166,7 @@ On AIPlex 1.2.1 these three calls settled at USD 0.005 against a USD 25 daily bu
 
 ## Project status
 
-AIPlex 1.x preserves the [published control-plane contract](docs/compatibility.md). See the [upgrade and rollback guide](docs/compatibility.md#upgrade-from-090) before changing a deployment. The default checks use local providers, test databases and emulators. Before deploying to a cloud account or pushing an MDM change, check the [qualification record](docs/project-status.md) for that integration.
+AIPlex 2.0 preserves the [published control-plane contract](docs/compatibility.md). See the [upgrade and rollback guide](docs/compatibility.md#upgrade-from-190) before changing a deployment. The default checks use local providers, test databases and emulators. Before deploying to a cloud account or pushing an MDM change, check the [qualification record](docs/project-status.md) for that integration.
 
 ## Related projects
 

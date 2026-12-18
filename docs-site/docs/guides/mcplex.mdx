@@ -16,6 +16,12 @@ import TabItem from '@theme/TabItem';
 
 AIPlex puts remote Model Context Protocol (MCP) servers behind your team access point URL so downstream server credentials stay on the server, every tool call obeys argument-level CEL rules, and unexpected tool-schema mutations are caught before callers run them.
 
+## Use an existing access point
+
+With a 2.0 gateway, run `aiplex mcp code TEAM` as a stdio MCP server to give an agent two tools, `search` and `execute`. Agents can join results locally in CEL. Each read through the gateway still has its own policy check and quota decision.
+
+For application code, run `aiplex mcp sdk TEAM --out team.py --watch`. A complete change to your read tools refreshes one module. Reload it to pick up new connections. [Try code mode and the Python or TypeScript SDK](../library/mcp-code.md).
+
 ## Step 1: Add an MCP server
 
 <Tabs groupId="mcp-add">

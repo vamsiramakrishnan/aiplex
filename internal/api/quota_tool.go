@@ -113,6 +113,12 @@ func (h *ConnectedHandler) NativeTool(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer release()
+	call := accessPointCallFrom(r.Context())
+	codeMode := call != nil && call.codeMode != nil
+	if !codeMode && (len(r.Header.Values(codeModeHeader)) != 0 || len(r.Header.Values(codeRevisionHeader)) != 0) {
+		Error(w, r, http.StatusBadRequest, "INVALID_PARAMS", "code mode requires an aggregate access point")
+		return
+	}
 	id := idParam(r)
 	w, r, usage := h.beginUsage(w, r, tenant, usageledger.PlaneMCP, id)
 	defer usage.finish()
@@ -130,6 +136,10 @@ func (h *ConnectedHandler) NativeTool(w http.ResponseWriter, r *http.Request) {
 	configuration, err := h.toolConfiguration(r.Context(), tenant, record, connection)
 	if err != nil {
 		Error(w, r, 503, "TOOL_CONFIGURATION_UNAVAILABLE", "tool execution prerequisites are unavailable")
+		return
+	}
+	if codeMode && !call.codeMode.bind(call.Revision, configuration) {
+		Error(w, r, http.StatusConflict, "TOOL_CONFIGURATION_CHANGED", "code mode catalog changed; list tools again")
 		return
 	}
 	var rawBody []byte
@@ -166,6 +176,11 @@ func (h *ConnectedHandler) NativeTool(w http.ResponseWriter, r *http.Request) {
 	opts.BeforeDispatch = func(ctx context.Context) error {
 		if err := h.executionAdmission(r.WithContext(ctx), tenant); err != nil {
 			return err
+		}
+		if codeMode {
+			if err := h.recheckCodeTool(ctx, tenant, call, record, requestedTool); err != nil {
+				return err
+			}
 		}
 		// tools/list uses its own authorizer to require at least one visible
 		// tool. It still needs the host lifecycle/current-authority fence above,

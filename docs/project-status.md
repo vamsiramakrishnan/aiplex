@@ -4,6 +4,10 @@ The [v1 compatibility policy](compatibility.md) defines the supported control-pl
 
 For the meaning of the module names used below (LLMPlex, MCPlex and so on), see [naming and glossary](naming.md).
 
+## MCPlex code mode and SDKs
+
+[Code mode](mcp-code.md) runs locally against a v2 gateway. The binary test adds a second connection, waits for the Python SDK watcher, rejects a stale digest before dispatch and verifies that an argument denial still applies. A local Node.js check used the generated Anvil TypeScript module with two connections. Race tests cover the evaluator, stdio protocol and access-point checks. The fixtures use local servers. They establish no live enterprise grant or provider billing result.
+
 ## Voice
 
 `aiplex mdm hub-enterprise` renders a [business sign-in policy](voice.md).
@@ -51,7 +55,7 @@ before changing storage modes.
 - The [high-availability path](high-availability.md) (`values-ha.yaml`) renders zone-spread, autoscaled API and OPA replicas, refuses multi-replica per-pod storage, sizes the database pool against the replica maximum, and hardens the optional Envoy Gateway policies. CI renders every overlay; the Envoy Gateway resources were validated against the v1.4.1 CRD schemas. None of it has been load-tested on a live multi-zone cluster.
 - The OPA ext_authz policy could not verify any token before 16 December 2026 (an unsupported `decode_verify` constraint); Rego tests now verify real signatures. See the [quality audit](quality-audit-2026-12-16.md).
 - The [Anvil importer](anvil-mcp.md) selects read tools from the generated SDK manifest. Two local payments dry runs exercised the generated Python and TypeScript SDKs, AIPlex authorisation and quota, and the real Anvil server with one bundle. Production OIDC and payment execution were outside this test.
-- The local [companion test](anvil-mcp.md#combine-two-connections-in-a-branchyard-turn) runs a scripted Branchyard turn. Two identical payment bundles have separate connectors in one Anvil client. Straitjacket retrieves both plans. AIPlex records one mock model call and two tool dry runs against the same request budget, then refuses a second model call before dispatch. The test checks each required connector again after stopping one server. This route uses an explicit loopback token proxy for the SDK.
+- The local [companion test](anvil-mcp.md#combine-two-connections-in-a-branchyard-turn) runs a scripted Branchyard turn. Two identical payment bundles have separate connectors. A generated Python client previews both plans in one CEL expression. Straitjacket retrieves both plans. AIPlex records one mock model call and two tool dry runs against the same request budget, then refuses a second model call before dispatch. Four list operations remain outside the request budget. Stopping one server prevents the TypeScript SDK from being replaced with a partial catalog. This route uses an explicit loopback token proxy for the SDK.
 
 ## Verify a change before deployment
 

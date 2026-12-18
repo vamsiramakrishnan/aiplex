@@ -98,3 +98,9 @@ func streamTerminal(body []byte, wanted json.RawMessage) ([]byte, error) {
 	}
 	return final, nil
 }
+
+// StreamResponse extracts the validated terminal response of a bounded MCP
+// event stream. Callers must cap the body before reading it.
+func StreamResponse(body []byte, id json.RawMessage) ([]byte, error) {
+	return streamTerminal(body, id)
+}

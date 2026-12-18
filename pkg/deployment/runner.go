@@ -41,7 +41,13 @@ func (w *boundedOutput) Write(b []byte) (int, error) {
 	}
 	return n, nil
 }
-func (ExecRunner) Run(ctx context.Context, in Command) (ProcessResult, error) {
+func (r ExecRunner) Run(ctx context.Context, in Command) (ProcessResult, error) {
+	return r.RunWithInput(ctx, in, nil)
+}
+
+// RunWithInput feeds a document to the same bounded process over stdin.
+// The document never appears in command arguments or the environment.
+func (ExecRunner) RunWithInput(ctx context.Context, in Command, input []byte) (ProcessResult, error) {
 	call, cancel := context.WithCancel(ctx)
 	defer cancel()
 	budget := &outputBudget{remaining: in.OutputLimit, cancel: cancel}
@@ -53,6 +59,9 @@ func (ExecRunner) Run(ctx context.Context, in Command) (ProcessResult, error) {
 	command := exec.CommandContext(call, in.Executable, in.Args...)
 	command.Env = append([]string(nil), in.Env...)
 	command.Dir = in.Directory
+	if input != nil {
+		command.Stdin = bytes.NewReader(input)
+	}
 	command.Stdout = stdout
 	command.Stderr = stderr
 	command.WaitDelay = time.Second

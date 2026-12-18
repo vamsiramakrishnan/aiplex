@@ -168,6 +168,13 @@ func TestCompanionTurn(t *testing.T) {
 		t.Skip("run tools/qualification/anvil/check.sh --companions")
 	}
 	e := startPayments(t, true)
+	module := filepath.Join(t.TempDir(), "finance.ts")
+	generate := []string{"mcp", "sdk", "finance", "--out", module, "--anvil", filepath.Join(os.Getenv("ANVIL_ROOT"), "packages", "cli", "dist", "bin-anvil.js")}
+	e.mustCLI(generate...)
+	original, err := os.ReadFile(module)
+	if err != nil || !strings.Contains(string(original), "payments__payments_get_payment") || !strings.Contains(string(original), "archive__payments_get_payment") {
+		t.Fatal("expected a single TypeScript module for both Anvil fleets")
+	}
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "python3", filepath.Join(repoDir, "tools", "qualification", "anvil", "companions.py"), cliBin, e.bundle, filepath.Join(os.Getenv("ANVIL_ROOT"), "packages", "cli", "dist", "bin-anvil.js"))
@@ -188,10 +195,15 @@ func TestCompanionTurn(t *testing.T) {
 	// Aggregate discovery can be successful while a connection is absent.
 	// Check each expected connector before accepting a replacement SDK.
 	e.stopFleet["archive"]()
+	failed := e.cli(generate...)
+	current, err := os.ReadFile(module)
+	if failed.Code == 0 || err != nil || string(current) != string(original) || !strings.Contains(failed.Err, "incomplete MCPlex catalog") {
+		t.Fatalf("partial discovery should refuse to replace the SDK: %v %s", err, failed.Err)
+	}
 	e.mustCLI("mcp", "anvil", "payments", "--check", "finance", "--tools", "payments_get_payment")
 	missing := e.cli("mcp", "anvil", "archive", "--check", "finance", "--tools", "payments_get_payment")
 	if missing.Code == 0 || !strings.Contains(missing.Err, "archive__payments_get_payment") {
 		t.Fatal("expected the archive check to identify the missing tool")
 	}
-	t.Log("Stopped archive. The payments check passed and the archive check rejected the partial catalog.")
+	t.Log("Stopped archive. The SDK retained both connectors, the payments check passed and the archive check failed.")
 }

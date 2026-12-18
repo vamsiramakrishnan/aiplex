@@ -56,6 +56,13 @@ func (s *Server) protocolServer(lifetime context.Context) *mcp.Server {
 		},
 		Logger: slog.New(slog.NewTextHandler(logOutput, nil)),
 	})
+	bindProtocol(server, lifetime)
+	registerTools(server, s)
+	registerResources(server, s)
+	return server
+}
+
+func bindProtocol(server *mcp.Server, lifetime context.Context) {
 	// The SDK negotiates legacy handshakes. For explicit per-request metadata,
 	// retain AIPlex's narrower allowlist even for pre-sessionless version strings.
 	server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
@@ -86,9 +93,6 @@ func (s *Server) protocolServer(lifetime context.Context) *mcp.Server {
 			return next(ctx, method, req)
 		}
 	})
-	registerTools(server, s)
-	registerResources(server, s)
-	return server
 }
 
 func registerTools(server *mcp.Server, s *Server) {
@@ -120,11 +124,15 @@ func registerTools(server *mcp.Server, s *Server) {
 // Serve uses the SDK's bounded IO transport. A blocking input must implement
 // io.ReadCloser so closing the session can unblock it (stdin and pipes do).
 func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
+	return serveIO(ctx, s.protocolServer(ctx), in, out)
+}
+
+func serveIO(ctx context.Context, server *mcp.Server, in io.Reader, out io.Writer) error {
 	reader, ok := in.(io.ReadCloser)
 	if !ok {
 		reader = io.NopCloser(in)
 	}
-	return s.protocolServer(ctx).Run(ctx, &mcp.IOTransport{
+	return server.Run(ctx, &mcp.IOTransport{
 		Reader: &frameLimitReader{ReadCloser: reader, limit: MaxMessageBytes},
 		Writer: unclosedWriter{out}, MaxLineLength: MaxMessageBytes,
 	})

@@ -233,6 +233,10 @@ func (h *ConnectedHandler) AccessPointMCP(w http.ResponseWriter, r *http.Request
 	}
 	r = r.WithContext(withAlertSink(r.Context(), h.alertSink()))
 	hasTools := h.moduleEnabled("mcplex")
+	if !prepareCodeMode(r, tenant, call, connection, raw, &message) || (call.codeMode != nil && !hasTools) {
+		writeRPCError(w, http.StatusBadRequest, id, rpcInvalidParams, "INVALID_PARAMS", "code mode requires the aggregate tools endpoint and matching v1 request parameters", nil)
+		return
+	}
 	hasSkills := h.moduleEnabled("skillsplex")
 	hasMemory := h.MemPlex != nil && len(ap.MemoryNamespaces) > 0
 	if connection != "" {
@@ -786,7 +790,13 @@ func (h *ConnectedHandler) mcpToolsList(w http.ResponseWriter, r *http.Request, 
 		tool := ap.tool(connection)
 		out := listedEntries{Tools: []json.RawMessage{}, NextCursor: listed.NextCursor}
 		if upstreamMeta, ok := validMCPMeta(listed.Meta); ok && len(upstreamMeta) > 0 {
-			out.Meta = upstreamMeta
+			var metaFields map[string]json.RawMessage
+			if json.Unmarshal(upstreamMeta, &metaFields) == nil {
+				delete(metaFields, codeModeMeta)
+				if len(metaFields) > 0 {
+					out.Meta, _ = json.Marshal(metaFields)
+				}
+			}
 		}
 		for _, entry := range listed.Tools {
 			if kept, ok := renameTool(entry, "", *tool); ok {
@@ -814,6 +824,17 @@ func (h *ConnectedHandler) mcpToolsList(w http.ResponseWriter, r *http.Request, 
 			}
 			return
 		}
+	}
+	if code := call.codeMode; code != nil {
+		if len(truncated) != 0 || len(tools) > aggregateMaxTools {
+			writeRPCError(w, http.StatusServiceUnavailable, id, rpcInternalError, "TOOL_LISTING_UNAVAILABLE", "code mode requires a complete catalog", nil)
+			return
+		}
+		writeRPCResult(w, http.StatusOK, id, map[string]any{
+			"tools": tools,
+			"_meta": map[string]any{codeModeMeta: map[string]any{"version": 1, "scope": code.scope, "revisions": code.revisions}},
+		})
+		return
 	}
 	if memTools := h.memoryMCPTools(r.Context(), r, tenant, ap); len(memTools) > 0 {
 		tools = append(tools, memTools...)
@@ -859,6 +880,10 @@ func (h *ConnectedHandler) mcpToolsCall(w http.ResponseWriter, r *http.Request, 
 		before, after, found := strings.Cut(params.Name, toolNamespaceSeparator)
 		if !found || before == "" || after == "" {
 			writeRPCError(w, http.StatusOK, id, rpcInvalidParams, "INVALID_PARAMS", "unknown tool: aggregate tool names are {connection}__{tool}", nil)
+			return
+		}
+		if before == memoryMCPNamespace && call.codeMode != nil {
+			writeRPCError(w, http.StatusOK, id, rpcInvalidParams, "INVALID_PARAMS", "code mode supports connected tools only", nil)
 			return
 		}
 		if before == memoryMCPNamespace {

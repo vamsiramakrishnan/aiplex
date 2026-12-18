@@ -167,6 +167,11 @@ CASES = (
         "reserve child-attempt returned 400, want 403",
         test_package="internal/apiserver",
     ),
+    Mutation(
+        "accept-stale-catalog", "internal/mcpclient/client.go",
+        "program.Catalog != result.Catalog", "result.Catalog == \"\"",
+        "TestCatalogConsistency", "stale view reached dispatch",
+    ),
 )
 
 

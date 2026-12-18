@@ -62,7 +62,9 @@ The SDK sends `payments__payments_get_payment`. AIPlex removes the connection pr
 
 Give each account its own connector ID and its own single-bundle endpoint. A composite can expose both through one client. With identical operations, select the connector explicitly. The generated connector names must match the connection IDs on the access point.
 
-Before publishing a new SDK, check every required connection as the caller. A server can disappear from an otherwise successful aggregate list. If a check fails, keep the previous package and investigate the route or the grant. The service still checks permissions on every invocation.
+For read tools across any mix of Anvil and other MCP servers, [generate a single caller-scoped module](mcp-code.md). Run `aiplex mcp sdk finance --out finance.ts --watch` with Anvil on PATH, or choose `finance.py` for built-in generation. A failed list leaves the previous file intact. A complete list with a revoked grant can remove a method.
+
+For the bundle-specific composite below, before publishing a new SDK, check every required connection as the caller. A server can disappear from an otherwise successful aggregate list. If a check fails, keep the previous package and investigate the route or the grant. The service still checks permissions on every invocation.
 
 ```bash
 aiplex mcp anvil payments --check finance --tools payments_get_payment
