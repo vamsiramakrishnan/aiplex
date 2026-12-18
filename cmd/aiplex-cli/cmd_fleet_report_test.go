@@ -45,6 +45,7 @@ func fleetDeviceEnv(t *testing.T) string {
 	t.Setenv("HOME", dir)
 	t.Setenv("USERPROFILE", dir)
 	t.Setenv("AIPLEX_URL", "")
+	t.Setenv("AIPLEX_CONTEXT", "")
 	t.Setenv("AIPLEX_TOKEN", "")
 	t.Setenv("AIPLEX_ENTERPRISE_CONFIG", filepath.Join(dir, "enterprise.json"))
 	return dir
