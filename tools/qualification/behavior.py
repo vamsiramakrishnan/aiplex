@@ -510,7 +510,7 @@ CONTRACTS = {
             "TestMCPTaskConcurrentReplayAndOwnerScope", "TestMCPTaskRequiresVerifiedPath",
             "TestMCPTaskInterruptedOwnerCannotReopen", "TestMCPTaskDispatchUsesOneAdmissionPerRead",
             "TestMCPTaskDispatchStopsBeforeUntrackedRead", "TestMCPTaskDispatchDoesNotRetryLostReply",
-            "TestMCPTaskDispatchRequiresCompleteResult",
+            "TestMCPTaskDispatchRequiresCompleteResult", "TestMCPTaskChecksCredentialAgainBeforeVerification",
         ),
         "cmd/aiplex-cli": (
             "TestMCPTaskInvalidInputStaysOffline", "TestMCPTaskReceiptAndExitStatus",

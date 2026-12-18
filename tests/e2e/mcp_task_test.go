@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/vamsiramakrishnan/aiplex/internal/devstack"
 	"github.com/vamsiramakrishnan/aiplex/pkg/mcpcode"
@@ -23,9 +22,8 @@ func TestMCPTaskVerification(t *testing.T) {
 	e, _ := budgetEnv(t, func(o *devstack.Options) {
 		o.Env = append(o.Env, "AIPLEX_STORAGE_BACKEND=sqlite", "AIPLEX_SQLITE_PATH="+filepath.Join(t.TempDir(), "task.db"))
 	})
-	anchor := time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)
 	e.mustCLI("budgets", "create", "task-team", "--unit", "cost", "--currency", "USD",
-		"--amount", "0.010", "--window", "6h", "--anchor", anchor, "--access-point", "local", "--include-tool-calls")
+		"--amount", "0.010", "--window", "rolling", "--hours", "6", "--access-point", "local", "--include-tool-calls")
 
 	command := func(calls int, success bool, args ...string) result {
 		t.Helper()
@@ -101,9 +99,14 @@ func TestMCPTaskVerification(t *testing.T) {
 	// A different input needs a fresh key. Changing the verifier needs a
 	// fresh review. Neither refusal may reach the mock server.
 	wrong := task("13", verify, "0.004", pin)
-	contains(t, command(0, false, "--run", wrong, "--key", "ci-1").Err, "TASK_KEY_CONFLICT", "changed input reused a prior key")
+	conflict := command(0, false, "--run", wrong, "--key", "ci-1")
+	contains(t, conflict.Err, "different task", "changed input reused a prior key")
 	changed := task("12", strings.Replace(verify, "==", "!=", 1), "0.004", pin)
-	contains(t, command(0, false, "--run", changed, "--key", "stale").Err, "TASK_CONTRACT_CHANGED", "changed verifier accepted old contract")
+	stale := command(0, false, "--run", changed, "--key", "stale")
+	contains(t, stale.Err, "contract changed", "changed verifier accepted old contract")
+	if conflict.Code != 5 || stale.Code != 5 {
+		t.Fatalf("expected CLI conflict exit 5 for both refusals, got %d and %d", conflict.Code, stale.Code)
+	}
 
 	// A one-micro-USD shortfall must stop work before the first dispatch.
 	short := task("12", verify, "0.003999", "")

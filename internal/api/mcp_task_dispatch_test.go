@@ -19,7 +19,8 @@ import (
 func taskDispatchFixture(t *testing.T) (*apFixture, *atomic.Int32, *http.Request, *accessPointCall, AccessPoint, []quotaplex.BudgetDraw) {
 	t.Helper()
 	f, calls := codeFixture(t)
-	now := time.Now().UTC()
+	now := time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC)
+	f.h.authorizationClock = func() time.Time { return now }
 	f.as(quotaHostTestIdentity(t, now, nil), apAllScopes...)
 	f.h.ResolveAccess = func(context.Context, *models.WIFIdentity) (*models.ResolvedAccess, error) { return f.access, nil }
 	config := quotaHostTestConfig(now)

@@ -90,6 +90,22 @@ func TestMCPTaskRequiresVerifiedPath(t *testing.T) {
 	}
 }
 
+func TestMCPTaskChecksCredentialAgainBeforeVerification(t *testing.T) {
+	f, calls, _, _, _, _ := taskDispatchFixture(t)
+	issued := f.h.authorizationClock()
+	expires := f.identity.VerifiedEvidence.ExpiresAt
+	f.h.authorizationClock = func() time.Time {
+		if calls.Load() > 0 {
+			return expires
+		}
+		return issued
+	}
+	receipt := taskReceiptOf(t, mcpPost(f, codeEndpoint, taskTestRun, codeModeHeader, "v1"))
+	if calls.Load() != 1 || receipt.State != "incomplete" || receipt.Budgets[0].Settled != 1 {
+		t.Fatalf("expired evidence must stop verification and preserve the work charge: calls=%d receipt=%+v", calls.Load(), receipt)
+	}
+}
+
 func TestMCPTaskInterruptedOwnerCannotReopen(t *testing.T) {
 	ctx := t.Context()
 	now := time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC)

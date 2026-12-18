@@ -8,7 +8,7 @@ import (
 )
 
 func TestTaskBudgetRequiresTwoFiniteAllowances(t *testing.T) {
-	b := TaskBudget{ID: "t", Unit: DrawRequests, Period: drawPeriod(time.Now().UTC()), Limit: 5, VerifyReserve: 1}
+	b := TaskBudget{ID: "t", Unit: DrawRequests, Period: drawPeriod(time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC)), Limit: 5, VerifyReserve: 1}
 	for _, edit := range []func(*TaskBudget){
 		func(x *TaskBudget) { x.ID = "" },
 		func(x *TaskBudget) { x.Unit = DrawTokens },
