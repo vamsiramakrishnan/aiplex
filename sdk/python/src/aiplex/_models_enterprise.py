@@ -217,6 +217,8 @@ class MeBudgetWindow:
     over_limit: bool | None = None
     window_start: str | None = None
     window_end: str | None = None
+    unknown_held: str | None = None
+    unknown_attempts: int | None = None
     raw: dict[str, Any] = _raw_field()
 
     @classmethod
@@ -231,6 +233,8 @@ class MeBudgetWindow:
             over_limit=_opt_bool(d, "over_limit"),
             window_start=_opt_str(d, "window_start"),
             window_end=_opt_str(d, "window_end"),
+            unknown_held=_opt_str(d, "unknown_held"),
+            unknown_attempts=_opt_int(d, "unknown_attempts"),
             raw=copy.deepcopy(d),
         )
 
@@ -257,6 +261,8 @@ class MeBudget:
     window_id: str | None = None
     window_start: str | None = None
     window_end: str | None = None
+    unknown_held: str | None = None
+    unknown_attempts: int | None = None
     windows: list[MeBudgetWindow] = field(default_factory=list)
     active_top_ups: list[MeActiveTopUp] = field(default_factory=list)
     raw: dict[str, Any] = _raw_field()
@@ -298,6 +304,8 @@ class MeBudget:
             window_id=_opt_str(d, "window_id"),
             window_start=_opt_str(d, "window_start"),
             window_end=_opt_str(d, "window_end"),
+            unknown_held=_opt_str(d, "unknown_held"),
+            unknown_attempts=_opt_int(d, "unknown_attempts"),
             windows=windows,
             active_top_ups=top_ups,
             raw=copy.deepcopy(d),
