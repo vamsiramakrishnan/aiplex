@@ -10,10 +10,11 @@ import (
 
 // loadShedInstruments describe the API's process-wide concurrency limiter.
 type loadShedInstruments struct {
-	inFlight  metric.Int64UpDownCounter
-	queued    metric.Int64UpDownCounter
-	shed      metric.Int64Counter
-	queueWait metric.Float64Histogram
+	inFlight     metric.Int64UpDownCounter
+	laneInFlight metric.Int64UpDownCounter
+	queued       metric.Int64UpDownCounter
+	shed         metric.Int64Counter
+	queueWait    metric.Float64Histogram
 }
 
 // queueWaitBuckets cover an immediate admission up to the longest queue
@@ -30,10 +31,11 @@ func newLoadShedInstruments(m metric.Meter, histogram func(name, unit, descripti
 		return c
 	}
 	return loadShedInstruments{
-		inFlight:  upDown(MetricHTTPRequestsInFlight, "API requests executing now under the process-wide concurrency limit (AIPLEX_MAX_IN_FLIGHT). Long-lived streams count while they run; operator probes are not counted."),
-		queued:    upDown(MetricHTTPRequestsQueued, "API requests waiting for an in-flight slot (bounded by AIPLEX_MAX_QUEUED)."),
-		shed:      counter(MetricHTTPRequestsShed, "{request}", "API requests refused with 503 by the concurrency limiter, by reason (queue_full, queue_timeout)."),
-		queueWait: histogram(MetricHTTPQueueWait, "s", "Time a request waited for an in-flight slot, for requests that had to queue, by outcome (admitted, timeout, canceled).", queueWaitBuckets),
+		inFlight:     upDown(MetricHTTPRequestsInFlight, "API requests executing now under the process-wide concurrency limit (AIPLEX_MAX_IN_FLIGHT). Long-lived streams count while they run; operator probes are not counted."),
+		laneInFlight: upDown(MetricHTTPRequestsLaneInFlight, "API requests executing now per load-shedding lane (gateway or admin)."),
+		queued:       upDown(MetricHTTPRequestsQueued, "API requests waiting for an in-flight slot (bounded by AIPLEX_MAX_QUEUED)."),
+		shed:         counter(MetricHTTPRequestsShed, "{request}", "API requests refused with 503 by the concurrency limiter, by reason (queue_full, queue_timeout)."),
+		queueWait:    histogram(MetricHTTPQueueWait, "s", "Time a request waited for an in-flight slot, for requests that had to queue, by outcome (admitted, timeout, canceled).", queueWaitBuckets),
 	}
 }
 
@@ -44,6 +46,14 @@ func (in *Instruments) AddHTTPInFlight(ctx context.Context, delta int64) {
 		return
 	}
 	in.loadShed.inFlight.Add(ctx, delta)
+}
+
+// AddHTTPLaneInFlight moves the per-lane in-flight gauge by delta.
+func (in *Instruments) AddHTTPLaneInFlight(ctx context.Context, lane string, delta int64) {
+	if in == nil || in.loadShed.laneInFlight == nil {
+		return
+	}
+	in.loadShed.laneInFlight.Add(ctx, delta, metric.WithAttributes(attribute.String(AttrLoadShedLane, boundedLabel(lane, LaneGateway, LaneAdmin))))
 }
 
 // AddHTTPQueued moves the queued gauge by delta.

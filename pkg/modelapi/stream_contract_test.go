@@ -58,7 +58,7 @@ func TestStreamTerminalEvidence(t *testing.T) {
 					success := tc.output > 0
 					if controlled {
 						run := &executionRun{ctx: r.Context(), lease: lease}
-						g.copyControlledSSE(w, r, reader, Owner{}, op, run, 200)
+						_ = g.copyControlledSSE(w, r, reader, Owner{}, op, run, 200, nil)
 						if len(lease.results) != 1 || lease.isSettled() != success || (lease.results[0].Err == nil) != success || len(lease.terminalObservations()) != len(terminal) {
 							t.Errorf("invalid lease result %+v, terminal observations %d", lease.results, len(lease.terminalObservations()))
 						}
@@ -113,7 +113,7 @@ func TestSSEDecodedPayloadContracts(t *testing.T) {
 				want := wire
 				if controlled {
 					lease := &modelLease{}
-					g.copyControlledSSE(w, r, strings.NewReader(wire), Owner{}, op, &executionRun{ctx: r.Context(), lease: lease}, 200)
+					_ = g.copyControlledSSE(w, r, strings.NewReader(wire), Owner{}, op, &executionRun{ctx: r.Context(), lease: lease}, 200, nil)
 					if lease.isSettled() != tc.complete || len(lease.results) != 1 {
 						t.Fatal("invalid terminal settlement")
 					}
@@ -162,7 +162,7 @@ func TestStreamBackpressureAndDisconnect(t *testing.T) {
 		}}
 		r := httptest.NewRequest(http.MethodPost, "/", nil)
 		g := &Gateway{}
-		g.copyControlledSSE(w, r, io.MultiReader(strings.NewReader(first), rest), Owner{}, Operation{ID: "openai.v1.chat-completions"}, &executionRun{ctx: r.Context(), lease: lease}, 200)
+		_ = g.copyControlledSSE(w, r, io.MultiReader(strings.NewReader(first), rest), Owner{}, Operation{ID: "openai.v1.chat-completions"}, &executionRun{ctx: r.Context(), lease: lease}, 200, nil)
 		if w.Body.String() != first+openAIStream || !lease.isSettled() || len(lease.results) != 1 {
 			t.Fatalf("stream did not resume cleanly: %+v", lease.results)
 		}
@@ -181,7 +181,7 @@ func TestStreamBackpressureAndDisconnect(t *testing.T) {
 			op := Operation{ID: "openai.v1.chat-completions"}
 			if controlled {
 				lease := &modelLease{}
-				g.copyControlledSSE(w, r, reader, Owner{}, op, &executionRun{ctx: r.Context(), lease: lease}, 200)
+				_ = g.copyControlledSSE(w, r, reader, Owner{}, op, &executionRun{ctx: r.Context(), lease: lease}, 200, nil)
 				want := io.ErrClosedPipe
 				if short {
 					want = io.ErrShortWrite

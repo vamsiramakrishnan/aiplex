@@ -237,26 +237,36 @@ project and key coordinates against the values Secret Manager reports.
 The API checks their exact spelling.
 
 With either setting present, the API requires Secret Manager at startup.
-Before writing, it verifies the parent secret's replication policy. Before
-reading, it checks the version's replica and key metadata, then requests
-that exact version. Missing or incompatible metadata stops that operation.
-A policy change leaves existing versions in place. Before migration,
-quiesce writers, revoke existing sessions, and arrange reauthorization
-after the operator replaces incompatible session secrets. Keep old key
-versions enabled through migration. Verify a new session and a refresh in
-staging before rolling out. Tests use a local gRPC service. Validate IAM,
-key access, replica placement and availability against the target project.
+Before writing, it verifies the parent secret's replication policy. When
+reading, once a concrete Secret Manager version name (`projects/.../versions/<n>`)
+is verified against the configured location and KMS key, that immutable
+version's compliance is cached in memory per replica so steady-state reads use
+only `AccessSecretVersion` without consuming `GetSecretVersion` read-requests
+quota on every call. Missing or incompatible metadata fails closed: the API
+logs a warning naming the secret and the replication or KMS mismatch, and
+returns `401 DELEGATED_OAUTH_REQUIRED` with
+`details.reason = "session_storage_policy_mismatch"` and `authorize_path`. A
+policy change leaves existing versions in place; before migration, quiesce
+writers, delete or replace incompatible `aiplex-oauth-session-*` secrets, and
+have users re-consent. Keep old key versions enabled through migration. Verify
+a new session and a refresh in staging before rolling out. Tests use a local
+gRPC service; validate IAM, key access, replica placement and availability
+against the target project.
 
 ### Version cleanup and offboarding
 
 For native [business sign-in and mandatory egress](egress-identity.md),
 AIPlex requires no stored delegated grant. For delegated OAuth, plan for
-one current version per session, including sign-out markers. Every access
-still reads the authoritative grant. A refresh that changes only the access
-token and its lifetime stays in [bounded broker memory](identityplex.md).
-An eviction or restart can cause another provider exchange. A new consent,
-changed grant or sign-out is persisted. No historical versions disappear
-automatically on upgrade.
+one current version per session, including sign-out markers. Each replica
+caches verified delegated sessions for `AIPLEX_OAUTH_SESSION_CACHE_TTL`
+(default `30s`, max `5m`, `0` disables caching) and invalidates entries
+immediately on refresh, revocation, re-consent, or an upstream HTTP `401`. A
+refresh that changes only the access token, its lifetime, and/or the rotated
+`id_token` (for example under Google's `openid` scope) stays in
+[bounded broker memory](identityplex.md) without writing a new Secret Manager
+version. An eviction or restart can cause another provider exchange. A new
+consent, rotated `refresh_token`, scope change or sign-out is persisted. No
+historical versions disappear automatically on upgrade.
 
 Each successful append after the first displaces one version. For a committed version `N > 1`, AIPlex destroys only `N-1` on
 that secret, using the configured project and the exact

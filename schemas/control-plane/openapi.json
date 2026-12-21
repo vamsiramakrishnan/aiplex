@@ -7934,6 +7934,15 @@
             "items": {
               "type": "integer"
             }
+          },
+          "self_service_topup": {
+            "type": [
+              "null",
+              "boolean"
+            ]
+          },
+          "refusal_message": {
+            "type": "string"
           }
         },
         "title": "Budget",
@@ -9108,6 +9117,15 @@
                 "items": {
                   "type": "integer"
                 }
+              },
+              "self_service_topup": {
+                "type": [
+                  "null",
+                  "boolean"
+                ]
+              },
+              "refusal_message": {
+                "type": "string"
               }
             },
             "required": [
@@ -9431,6 +9449,15 @@
                 "items": {
                   "type": "integer"
                 }
+              },
+              "self_service_topup": {
+                "type": [
+                  "null",
+                  "boolean"
+                ]
+              },
+              "refusal_message": {
+                "type": "string"
               }
             },
             "required": [
@@ -11730,6 +11757,15 @@
             "type": "string"
           },
           "self_service_top_up_url": {
+            "type": "string"
+          },
+          "budget_id": {
+            "type": "string"
+          },
+          "remaining": {
+            "type": "string"
+          },
+          "reservation": {
             "type": "string"
           }
         },
@@ -16257,6 +16293,15 @@
                     "string"
                   ]
                 },
+                "unknown_held": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "unknown_attempts": {
+                  "type": "integer"
+                },
                 "remaining": {
                   "type": [
                     "null",
@@ -16309,6 +16354,15 @@
                           "null",
                           "string"
                         ]
+                      },
+                      "unknown_held": {
+                        "type": [
+                          "null",
+                          "string"
+                        ]
+                      },
+                      "unknown_attempts": {
+                        "type": "integer"
                       },
                       "remaining": {
                         "type": [

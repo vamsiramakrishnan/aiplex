@@ -59,9 +59,10 @@ type ToolConnection struct {
 }
 
 type ConnectedHandler struct {
-	ToolSessions  *toolauth.Runtime
-	Quota         *QuotaHost
-	ResolveAccess func(context.Context, *models.WIFIdentity) (*models.ResolvedAccess, error)
+	ToolSessions     *toolauth.Runtime
+	Quota            *QuotaHost
+	QuotaDiagnostics func(context.Context, string) ([]OperatorWarning, error)
+	ResolveAccess    func(context.Context, *models.WIFIdentity) (*models.ResolvedAccess, error)
 	// authorizationClock is independent of the quota accounting clock. Nil
 	// uses wall time; an internal frozen-clock fixture may set it before use.
 	authorizationClock   func() time.Time
@@ -115,6 +116,10 @@ type ConnectedHandler struct {
 	toolDiscoveries     sync.Map // toolDiscoveryKey -> *toolDiscovery; in-flight only
 	policyCacheMu       sync.RWMutex
 	policyCache         map[string]compiledPolicySnapshot
+	hookCacheMu         sync.RWMutex
+	hookCache           map[string]cachedHookPolicies
+	apValidationMu      sync.RWMutex
+	apValidationCache   map[apValidationKey]cachedAPValidation
 	// Tags resolves record tags (access point labels and the allowlisted
 	// X-AIPlex-Tags header). Nil allows no caller-supplied tags.
 	Tags *TagPolicy

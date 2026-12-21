@@ -1,6 +1,6 @@
 [package]
 name = "aiplex-authz"
-version = "2.1.0"
+version = "2.2.0"
 edition = "2021"
 publish = false
 description = "High-performance ext_authz service for AIPlex (replaces OPA on the data path)"

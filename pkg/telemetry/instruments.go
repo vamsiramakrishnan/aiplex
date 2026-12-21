@@ -35,6 +35,9 @@ type Instruments struct {
 	usageRecordWriteFailed metric.Int64Counter
 	quotaDenials           metric.Int64Counter
 	quotaLeaseFinishFailed metric.Int64Counter
+	quotaBindingExposure   metric.Int64Counter
+	quotaUnavailableErrors metric.Int64Counter
+	quotaAutoReconciled    metric.Int64Counter
 	upstreamErrors         metric.Int64Counter
 	otlpIngest             metric.Int64Counter
 	tagRejected            metric.Int64Counter
@@ -87,6 +90,9 @@ func newInstruments(m metric.Meter) *Instruments {
 		usageRecordWriteFailed: counter(MetricUsageRecordWriteFailed, "{record}", "Usage ledger records that failed to persist, by plane and bounded failure reason."),
 		quotaDenials:           counter(MetricQuotaDenials, "{exchange}", "Managed exchanges refused by quota admission."),
 		quotaLeaseFinishFailed: counter(MetricQuotaLeaseFinishFailed, "{lease}", "Quota lease settlements that failed to finish, by bounded plane label."),
+		quotaBindingExposure:   counter(MetricQuotaBindingExposureChanges, "{change}", "Quota binding exposure state transitions (quarantined or using_full_provider_limits), by state and reason."),
+		quotaUnavailableErrors: counter(MetricQuotaUnavailableErrors, "{error}", "Quota admission or claim store failures surfaced as 503 QUOTA_UNAVAILABLE, by bounded error category."),
+		quotaAutoReconciled:    counter(MetricQuotaAutoReconciled, "{attempt}", "Unknown quota attempts automatically reconciled after their configured grace window, by reason."),
 		upstreamErrors:         counter(MetricUpstreamErrors, "{exchange}", "Managed exchanges that ended in an error or incomplete (upstream errors passed through included), by error.type."),
 		otlpIngest:             counter(MetricOTLPIngest, "{record}", "Records, data points and spans received over OTLP from harnesses, by signal, harness and outcome (recorded, duplicate, rejected, dropped, forwarded)."),
 		tagRejected:            counter(MetricTagRejected, "{tag}", "Record tags not stored, by reason (not_allowed, invalid, overflow)."),
@@ -244,9 +250,57 @@ type QuotaExposure struct {
 }
 
 type quotaInstruments struct {
-	meter    metric.Meter
-	once     sync.Once
-	snapshot atomic.Pointer[func() (QuotaUnknown, bool)]
+	meter          metric.Meter
+	once           sync.Once
+	snapshot       atomic.Pointer[func() (QuotaUnknown, bool)]
+	healthOnce     sync.Once
+	healthSnapshot atomic.Pointer[func() (QuotaHealth, bool)]
+}
+
+// QuotaHealth is the operational health of QuotaPlex evidence and recovery
+// workers as of the latest pass.
+type QuotaHealth struct {
+	ExpiredProviderLimits   int64
+	ExpiringProviderLimits  int64
+	PendingRecoveryFailures int64
+}
+
+// RecordQuotaBindingExposureChange counts one quota binding exposure state
+// transition ("quarantined" or "using_full_provider_limits") with bounded labels.
+func (in *Instruments) RecordQuotaBindingExposureChange(ctx context.Context, state, reason string) {
+	if in == nil {
+		return
+	}
+	state = boundedLabel(state, "quarantined", "using_full_provider_limits")
+	reason = boundedLabel(reason, "primary_bound_exceeded", "exposure_bound_exceeded", "model_version_mismatch", "model_version_changed")
+	in.quotaBindingExposure.Add(ctx, 1, metric.WithAttributes(
+		attribute.String(AttrQuotaExposureState, state),
+		attribute.String(AttrQuotaReason, reason),
+	))
+}
+
+// RecordQuotaUnavailableError counts one quota admission/claim failure surfaced
+// as 503 QUOTA_UNAVAILABLE under a strictly bounded error category.
+func (in *Instruments) RecordQuotaUnavailableError(ctx context.Context, reason string) {
+	if in == nil {
+		return
+	}
+	reason = boundedLabel(reason, "serialization_conflict", "pool_timeout", "context_canceled", "deadline_exceeded", "store_error", "not_ready")
+	in.quotaUnavailableErrors.Add(ctx, 1, metric.WithAttributes(
+		attribute.String(AttrQuotaReason, reason),
+	))
+}
+
+// RecordQuotaAutoReconciled counts one unknown quota attempt automatically
+// reconciled after its configured grace window under a bounded reason label.
+func (in *Instruments) RecordQuotaAutoReconciled(ctx context.Context, reason string) {
+	if in == nil {
+		return
+	}
+	reason = boundedLabel(reason, "client_disconnected", "unknown_expired")
+	in.quotaAutoReconciled.Add(ctx, 1, metric.WithAttributes(
+		attribute.String(AttrQuotaReason, reason),
+	))
 }
 
 var quotaUnits = []string{"tokens", "requests", "calls", "milliseconds", "bytes", "rows", "money", "unknown"}
@@ -351,6 +405,41 @@ func (in *Instruments) ObserveQuotaUnknown(snapshot func() (QuotaUnknown, bool))
 			}
 			return nil
 		}, attempts, undated, unreadable, age, exposure, uncomputed, scanAge)
+	})
+}
+
+// ObserveQuotaHealth sets the source of the provider_limits expiry and recovery
+// failure gauges and registers them once per instrument set.
+func (in *Instruments) ObserveQuotaHealth(snapshot func() (QuotaHealth, bool)) {
+	if in == nil || in.quota == nil || in.quota.meter == nil || snapshot == nil {
+		return
+	}
+	q := in.quota
+	q.healthSnapshot.Store(&snapshot)
+	q.healthOnce.Do(func() {
+		m := q.meter
+		expired, err1 := m.Int64ObservableGauge(MetricQuotaProviderLimitExpired, metric.WithUnit("{binding}"), metric.WithDescription("Configured provider_limits attestations that have expired."))
+		expiring, err2 := m.Int64ObservableGauge(MetricQuotaProviderLimitExpiring, metric.WithUnit("{binding}"), metric.WithDescription("Configured provider_limits attestations expiring within 7 days."))
+		failures, err3 := m.Int64ObservableGauge(MetricQuotaRecoveryPendingFailures, metric.WithUnit("{failure}"), metric.WithDescription("Pending quota recovery failures observed during the latest recovery pass."))
+		for _, err := range []error{err1, err2, err3} {
+			if err != nil {
+				return
+			}
+		}
+		_, _ = m.RegisterCallback(func(_ context.Context, o metric.Observer) error {
+			source := q.healthSnapshot.Load()
+			if source == nil {
+				return nil
+			}
+			s, ok := (*source)()
+			if !ok {
+				return nil
+			}
+			o.ObserveInt64(expired, s.ExpiredProviderLimits)
+			o.ObserveInt64(expiring, s.ExpiringProviderLimits)
+			o.ObserveInt64(failures, s.PendingRecoveryFailures)
+			return nil
+		}, expired, expiring, failures)
 	})
 }
 

@@ -21,6 +21,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/internal/api"
 	"github.com/vamsiramakrishnan/aiplex/internal/config"
 	"github.com/vamsiramakrishnan/aiplex/internal/registry"
+	"github.com/vamsiramakrishnan/aiplex/pkg/alerts"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modules"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
@@ -39,6 +40,12 @@ type quotaDeploymentFile struct {
 	// UnknownWarnAfter is the age after which an attempt still in the
 	// unknown state is logged as a warning. Go duration, 1m to 720h.
 	UnknownWarnAfter string `json:"unknown_warn_after,omitempty"`
+	// ClientDisconnectSettleAfter optionally settles client-disconnected
+	// unknown attempts from observed usage after this grace window (1m to 720h).
+	ClientDisconnectSettleAfter string `json:"client_disconnect_settle_after,omitempty"`
+	// UnknownAutoExpireAfter optionally settles non-batch unknown attempts
+	// from observed usage after this grace window (1m to 720h).
+	UnknownAutoExpireAfter string `json:"unknown_auto_expire_after,omitempty"`
 }
 
 // defaultUnknownWarnAfter is the documented default of unknown_warn_after.
@@ -375,19 +382,36 @@ type quotaWorker struct {
 	lastWarning string
 	warnedAt    time.Time
 }
+type quotaFailureWarnKey struct {
+	tenant string
+	kind   int
+}
+
+type quotaFailureWarnState struct {
+	digest   string
+	warnedAt time.Time
+}
+
 type quotaRuntime struct {
-	limits         *declaredProviderLimits
-	limitWarnings  map[quotaTenantKey]string
-	mu             sync.Mutex
-	host           *api.QuotaHost
-	workers        []quotaWorker
-	interval       time.Duration
-	cancel         context.CancelFunc
-	done           chan struct{}
-	running        bool
-	administration api.QuotaAdminOptions
-	warnAfter      time.Duration
-	unknownMu      sync.Mutex
+	limits          *declaredProviderLimits
+	limitWarnings   map[quotaTenantKey]string
+	alertSink       alerts.EventSink
+	failureWarnings map[quotaFailureWarnKey]quotaFailureWarnState
+	healthMu        sync.Mutex
+	limitsEvaluated bool
+	expiredLimits   int64
+	expiringLimits  int64
+	pendingFailures map[quotaFailureWarnKey]int64
+	mu              sync.Mutex
+	host            *api.QuotaHost
+	workers         []quotaWorker
+	interval        time.Duration
+	cancel          context.CancelFunc
+	done            chan struct{}
+	running         bool
+	administration  api.QuotaAdminOptions
+	warnAfter       time.Duration
+	unknownMu       sync.Mutex
 	// clock is time.Now unless a test replaces it.
 	clock func() time.Time
 }
@@ -445,6 +469,20 @@ func configureQuota(ctx context.Context, cfg *config.Config, store registry.Stor
 			return nil, fmt.Errorf("quota unknown_warn_after must be between 1m and 720h")
 		}
 	}
+	disconnectAfter := cfg.QuotaClientDisconnectSettleAfter
+	if disconnectAfter == 0 && spec.ClientDisconnectSettleAfter != "" {
+		disconnectAfter, err = time.ParseDuration(spec.ClientDisconnectSettleAfter)
+		if err != nil || disconnectAfter < time.Minute || disconnectAfter > 720*time.Hour {
+			return nil, fmt.Errorf("quota client_disconnect_settle_after must be between 1m and 720h")
+		}
+	}
+	unknownExpireAfter := cfg.QuotaUnknownAutoExpireAfter
+	if unknownExpireAfter == 0 && spec.UnknownAutoExpireAfter != "" {
+		unknownExpireAfter, err = time.ParseDuration(spec.UnknownAutoExpireAfter)
+		if err != nil || unknownExpireAfter < time.Minute || unknownExpireAfter > 720*time.Hour {
+			return nil, fmt.Errorf("quota unknown_auto_expire_after must be between 1m and 720h")
+		}
+	}
 	var quotaStore quotaplex.Store
 	if durable, ok := store.(interface{ QuotaStore() quotaplex.Store }); ok {
 		quotaStore = durable.QuotaStore()
@@ -465,6 +503,9 @@ func configureQuota(ctx context.Context, cfg *config.Config, store registry.Stor
 		}
 	}
 	var options []api.QuotaHostOption
+	if h != nil && h.Alerts != nil {
+		options = append(options, api.WithQuotaAlertSink(h.Alerts))
+	}
 	membershipResolver, err := configuredMembership(spec.MembershipAuthority, h, spec.Host.Tenants)
 	if err != nil {
 		return nil, err
@@ -489,7 +530,11 @@ func configureQuota(ctx context.Context, cfg *config.Config, store registry.Stor
 			return nil, err
 		}
 	}
-	runtime := &quotaRuntime{host: host, limits: limits, interval: interval, administration: spec.Administration, warnAfter: warnAfter}
+	var sink alerts.EventSink
+	if h != nil {
+		sink = h.Alerts
+	}
+	runtime := &quotaRuntime{host: host, limits: limits, alertSink: sink, interval: interval, administration: spec.Administration, warnAfter: warnAfter}
 	engines := host.Engines()
 	names := make([]string, 0, len(engines))
 	for tenant := range engines {
@@ -501,11 +546,16 @@ func configureQuota(ctx context.Context, cfg *config.Config, store registry.Stor
 		if err != nil {
 			return nil, err
 		}
+		if disconnectAfter > 0 || unknownExpireAfter > 0 {
+			worker.SetAutoResolution(disconnectAfter, unknownExpireAfter, telemetry.Metrics().RecordQuotaAutoReconciled)
+		}
 		runtime.workers = append(runtime.workers, quotaWorker{tenant: tenant, recovery: worker})
 	}
 	h.Quota = host
+	h.QuotaDiagnostics = runtime.Diagnostics
 	h.AttachBudgets()
 	telemetry.Metrics().ObserveQuotaUnknown(runtime.unknownMetrics)
+	telemetry.Metrics().ObserveQuotaHealth(runtime.healthMetrics)
 	return runtime, nil
 }
 
@@ -599,11 +649,17 @@ func (m *quotaRuntime) warnLimitExpiry() {
 		return
 	}
 	now := m.now()
+	var expired, expiring int64
 	for key, e := range m.limits.entries {
 		state := "expires soon"
+		alertState := "expiring"
 		if !now.Before(e.ExpiresAt) {
 			state = "expired"
-		} else if e.ExpiresAt.Sub(now) > 7*24*time.Hour {
+			alertState = "expired"
+			expired++
+		} else if e.ExpiresAt.Sub(now) <= 7*24*time.Hour {
+			expiring++
+		} else {
 			continue
 		}
 		if m.limitWarnings[key] == state {
@@ -613,9 +669,233 @@ func (m *quotaRuntime) warnLimitExpiry() {
 			m.limitWarnings = make(map[quotaTenantKey]string)
 		}
 		m.limitWarnings[key] = state
+		api.EmitProviderLimitExpiryAlert(m.alertSink, e.TenantID, e.BindingID, alertState, e.ExpiresAt)
 		log.Warn().Str("tenant", e.TenantID).Str("binding", e.BindingID).Time("expires_at", e.ExpiresAt.UTC()).
 			Str("action", "Verify and renew provider_limits in a new policy revision.").Msg("provider limit evidence " + state)
 	}
+	m.healthMu.Lock()
+	m.limitsEvaluated = true
+	m.expiredLimits = expired
+	m.expiringLimits = expiring
+	m.healthMu.Unlock()
+}
+
+func (m *quotaRuntime) recordRecoveryFailures(tenant string, kind int, report quotaplex.RecoveryReport) {
+	key := quotaFailureWarnKey{tenant: tenant, kind: kind}
+	m.healthMu.Lock()
+	if m.pendingFailures == nil {
+		m.pendingFailures = make(map[quotaFailureWarnKey]int64)
+	}
+	if report.Failed <= 0 {
+		delete(m.pendingFailures, key)
+		m.healthMu.Unlock()
+		delete(m.failureWarnings, key)
+		return
+	}
+	m.pendingFailures[key] = int64(report.Failed)
+	m.healthMu.Unlock()
+
+	// RecoveryReport samples at most 16 failures. Only aggregate
+	// known codes. Never log an event ID or provider evidence.
+	versions := make(map[string]int)
+	for _, failure := range report.Failures {
+		switch failure.Code {
+		case "model_version_mismatch", "model_version_missing":
+			versions[failure.Code]++
+		}
+	}
+	digest := quotaDigest(struct {
+		Failed   int            `json:"failed"`
+		Versions map[string]int `json:"versions,omitempty"`
+	}{Failed: report.Failed, Versions: versions})
+	now := m.now()
+	if prev, ok := m.failureWarnings[key]; ok && prev.digest == digest && !now.Before(prev.warnedAt) && now.Sub(prev.warnedAt) < time.Hour {
+		return
+	}
+	if m.failureWarnings == nil {
+		m.failureWarnings = make(map[quotaFailureWarnKey]quotaFailureWarnState)
+	}
+	m.failureWarnings[key] = quotaFailureWarnState{digest: digest, warnedAt: now}
+	warn := log.Warn().Str("tenant", tenant).Int("kind", kind).Int("failed", report.Failed)
+	if len(versions) > 0 {
+		warn.Interface("sampled_version_failures", versions).
+			Str("action", "Run aiplex quota inventory terminal-work and compare model_version with provider evidence. Keep holds pending review and do not replay provider calls.")
+	}
+	warn.Msg("quota recovery has pending failures")
+}
+
+func (m *quotaRuntime) healthMetrics() (telemetry.QuotaHealth, bool) {
+	if m == nil {
+		return telemetry.QuotaHealth{}, false
+	}
+	now := m.now()
+	var expired, expiring int64
+	if m.limits != nil {
+		for _, e := range m.limits.entries {
+			if !now.Before(e.ExpiresAt) {
+				expired++
+			} else if e.ExpiresAt.Sub(now) <= 7*24*time.Hour {
+				expiring++
+			}
+		}
+	}
+	m.healthMu.Lock()
+	var pending int64
+	for _, n := range m.pendingFailures {
+		pending += n
+	}
+	m.healthMu.Unlock()
+	return telemetry.QuotaHealth{
+		ExpiredProviderLimits:   expired,
+		ExpiringProviderLimits:  expiring,
+		PendingRecoveryFailures: pending,
+	}, true
+}
+
+// Diagnostics returns tenant-scoped quota operational warnings for
+// GET /api/v1/overview/diagnostics and aiplex doctor.
+func (m *quotaRuntime) Diagnostics(ctx context.Context, tenant string) ([]api.OperatorWarning, error) {
+	if m == nil || tenant == "" {
+		return nil, nil
+	}
+	var out []api.OperatorWarning
+	out = append(out, m.providerLimitDiagnostics(tenant)...)
+	quarantineWarnings, err := m.quarantineDiagnostics(ctx, tenant)
+	if err != nil {
+		return nil, err
+	}
+	out = append(out, quarantineWarnings...)
+	out = append(out, m.unknownAndFailureDiagnostics(ctx, tenant)...)
+	return out, nil
+}
+
+func (m *quotaRuntime) providerLimitDiagnostics(tenant string) []api.OperatorWarning {
+	if m.limits == nil {
+		return nil
+	}
+	now := m.now()
+	var entries []providerLimitEvidence
+	for _, e := range m.limits.entries {
+		if e.TenantID == tenant {
+			entries = append(entries, e)
+		}
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].BindingID < entries[j].BindingID })
+	var out []api.OperatorWarning
+	for _, e := range entries {
+		exp := e.ExpiresAt.UTC().Format(time.RFC3339)
+		if !now.Before(e.ExpiresAt) {
+			out = append(out, api.OperatorWarning{
+				Code:        "QUOTA_PROVIDER_LIMIT_EXPIRED",
+				Severity:    "warning",
+				Message:     fmt.Sprintf("provider_limits attestation %q for binding %q expired at %s; quota admission for this binding fails closed until renewed.", e.ID, e.BindingID, exp),
+				Remediation: "Verify provider limits and activate renewed provider_limits in a new policy revision.",
+			})
+		} else if e.ExpiresAt.Sub(now) <= 7*24*time.Hour {
+			out = append(out, api.OperatorWarning{
+				Code:        "QUOTA_PROVIDER_LIMIT_EXPIRING",
+				Severity:    "warning",
+				Message:     fmt.Sprintf("provider_limits attestation %q for binding %q expires at %s.", e.ID, e.BindingID, exp),
+				Remediation: "Verify and renew provider_limits in a new policy revision before expiry.",
+			})
+		}
+	}
+	return out
+}
+
+func (m *quotaRuntime) quarantineDiagnostics(ctx context.Context, tenant string) ([]api.OperatorWarning, error) {
+	if m.host == nil {
+		return nil, nil
+	}
+	items, err := m.host.ListActiveQuarantines(ctx, tenant)
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].BindingID < items[j].BindingID })
+	out := make([]api.OperatorWarning, 0, len(items))
+	for _, q := range items {
+		if q.State == "using_full_provider_limits" {
+			out = append(out, api.OperatorWarning{
+				Code:        "QUOTA_BINDING_FALLBACK",
+				Severity:    "warning",
+				Message:     fmt.Sprintf("Quota binding %q fell back to full provider limits (%s) at %s; per-call reservations are larger until a new policy revision is activated.", q.BindingID, q.Reason, q.At.UTC().Format(time.RFC3339)),
+				Remediation: "Verify provider limits and activate updated provider_limits in a new policy revision.",
+			})
+			continue
+		}
+		detail := q.Reason
+		if q.ObservedModelVersion != "" {
+			detail = fmt.Sprintf("%s; observed model_version %q", q.Reason, q.ObservedModelVersion)
+		}
+		out = append(out, api.OperatorWarning{
+			Code:        "QUOTA_BINDING_QUARANTINED",
+			Severity:    "warning",
+			Message:     fmt.Sprintf("Quota binding %q is quarantined (%s) since %s; calls through this binding fail closed.", q.BindingID, detail, q.At.UTC().Format(time.RFC3339)),
+			Remediation: "Verify provider evidence and activate corrected provider_limits or model_version in a new policy revision.",
+		})
+	}
+	return out, nil
+}
+
+func (m *quotaRuntime) unknownAndFailureDiagnostics(ctx context.Context, tenant string) []api.OperatorWarning {
+	var out []api.OperatorWarning
+	var scan *quotaplex.UnknownExposure
+	m.unknownMu.Lock()
+	for i := range m.workers {
+		if m.workers[i].tenant == tenant && m.workers[i].unknown != nil {
+			cp := *m.workers[i].unknown
+			scan = &cp
+			break
+		}
+	}
+	m.unknownMu.Unlock()
+	if scan != nil {
+		age, known := scan.OldestAge()
+		if scan.Attempts > 0 && (!known || age > m.warnAfter) {
+			oldest := "unknown"
+			if known {
+				oldest = age.Round(time.Second).String()
+			}
+			out = append(out, api.OperatorWarning{
+				Code:        "QUOTA_UNKNOWN_ATTEMPTS_AGING",
+				Severity:    "warning",
+				Message:     fmt.Sprintf("%d quota attempt(s) remain in the unknown state holding budget (oldest age: %s, threshold: %s).", scan.Attempts, oldest, m.warnAfter),
+				Remediation: fmt.Sprintf("Run aiplex quota inventory attempts --older-than %s and reconcile resolved attempts.", m.warnAfter),
+			})
+		}
+	} else if m.host != nil {
+		if engine := m.host.Engines()[tenant]; engine != nil {
+			if page, err := engine.InventoryUnknown(ctx, tenant, m.warnAfter, "", 20); err == nil && len(page.Records) > 0 {
+				suffix := ""
+				if !page.Done {
+					suffix = "+"
+				}
+				out = append(out, api.OperatorWarning{
+					Code:        "QUOTA_UNKNOWN_ATTEMPTS_AGING",
+					Severity:    "warning",
+					Message:     fmt.Sprintf("%d%s quota attempt(s) in the unknown state exceed %s and continue holding budget.", len(page.Records), suffix, m.warnAfter),
+					Remediation: fmt.Sprintf("Run aiplex quota inventory attempts --older-than %s and reconcile resolved attempts.", m.warnAfter),
+				})
+			}
+		}
+	}
+	m.healthMu.Lock()
+	var pending int64
+	for key, count := range m.pendingFailures {
+		if key.tenant == tenant {
+			pending += count
+		}
+	}
+	m.healthMu.Unlock()
+	if pending > 0 {
+		out = append(out, api.OperatorWarning{
+			Code:        "QUOTA_RECOVERY_PENDING_FAILURES",
+			Severity:    "warning",
+			Message:     fmt.Sprintf("Quota recovery reported %d pending failure(s) for tenant %q.", pending, tenant),
+			Remediation: "Run aiplex quota inventory terminal-work to inspect stuck terminal settlements.",
+		})
+	}
+	return out
 }
 
 func (m *quotaRuntime) pass(ctx context.Context) {
@@ -638,23 +918,7 @@ func (m *quotaRuntime) pass(ctx context.Context) {
 			if kind == 1 {
 				m.observeUnknown(w, report, err)
 			}
-			if report.Failed > 0 {
-				warn := log.Warn().Str("tenant", w.tenant).Int("kind", kind).Int("failed", report.Failed)
-				// RecoveryReport samples at most 16 failures. Only aggregate
-				// known codes. Never log an event ID or provider evidence.
-				versions := make(map[string]int)
-				for _, failure := range report.Failures {
-					switch failure.Code {
-					case "model_version_mismatch", "model_version_missing":
-						versions[failure.Code]++
-					}
-				}
-				if len(versions) > 0 {
-					warn.Interface("sampled_version_failures", versions).
-						Str("action", "Run aiplex quota inventory terminal-work and compare model_version with provider evidence. Keep holds pending review and do not replay provider calls.")
-				}
-				warn.Msg("quota recovery has pending failures")
-			}
+			m.recordRecoveryFailures(w.tenant, kind, report)
 			if err != nil {
 				log.Error().Str("tenant", w.tenant).Int("kind", kind).Msg("quota recovery pass failed")
 			}

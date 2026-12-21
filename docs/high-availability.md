@@ -87,17 +87,27 @@ Set the target below `api.concurrency.maxInFlight`, so the autoscaler adds repli
 
 Each replica opens its own PostgreSQL pool (`api.storage.pool`, default 25 open and 10 idle, idle connections closed after 5m). Plan for `maxReplicas × maxOpenConns` plus every other client of the database. With `values-ha.yaml` that is `12 × 25 = 300`. Set `pool.serverMaxConnections` so the chart checks this for you, and lower `maxOpenConns` or put a pooler (PgBouncer, or the AlloyDB managed pooler) in front if it does not fit.
 
-### Per-replica limits
+### Per-caller rate limits
 
-The OTLP ingest limits and the in-process caller rate limits apply per replica. The effective limit is the configured value × the current replica count, and it changes as the autoscaler scales. Budgets and quota reservations are shared through the store and do not have this problem.
+The API applies per-caller RPM limits separately by route class (`internal/api/middleware.go`):
+
+- **Health/readiness/metrics probes (`/healthz`, `/readyz`, `/metrics`)** are always exempt.
+- **Gateway data-plane routes (`/ap/...`)** use `AIPLEX_CALLER_RATE_LIMIT_RPM` (default `200`).
+- **Control-plane/admin routes (`/api/v1/...`)** use `AIPLEX_ADMIN_RATE_LIMIT_RPM` (default `1200`, independent of the gateway bucket so operator CLI/Console workflows and `aiplex doctor` do not share or starve against `/ap` traffic).
+- **Backend (`AIPLEX_RATE_LIMIT_BACKEND`).** `memory` (default) enforces per-replica fixed windows (effective cluster limit is configured RPM × replica count). `store` enforces shared fixed-window counters across replicas in SQLite or PostgreSQL (`aiplex_rate_limits`), failing closed with `503 RATE_LIMIT_UNAVAILABLE` if the store check fails.
+
+OTLP ingest limits remain per replica. Budgets and quota reservations are always shared through the store.
 
 ## Load shedding
 
-Each API process runs at most `AIPLEX_MAX_IN_FLIGHT` requests at once (`internal/apiserver/loadshed.go`). A request beyond that waits in a FIFO queue of at most `AIPLEX_MAX_QUEUED` requests for at most `AIPLEX_QUEUE_TIMEOUT`. A request that finds the queue full, or whose wait times out, gets:
+Each API process runs at most `AIPLEX_MAX_IN_FLIGHT` gateway/general requests at once (`internal/apiserver/loadshed.go`), with a FIFO queue of at most `AIPLEX_MAX_QUEUED` requests waiting up to `AIPLEX_QUEUE_TIMEOUT`. Control-plane and admin routes (`/api/v1/...`) run on a **separate reserved priority lane** (`AIPLEX_ADMIN_MAX_IN_FLIGHT`, `AIPLEX_ADMIN_MAX_QUEUED`) so saturated `/ap` gateway traffic cannot starve emergency budget, policy, or diagnostic operations (`aiplex doctor`, Console, `/api/v1/budgets`).
+
+A request that finds its lane's queue full, or whose wait times out, gets:
 
 - HTTP `503` with `Retry-After` set to the queue timeout rounded up to whole seconds (`2` by default),
 - `X-Aiplex-Error-Code: SERVER_OVERLOADED`,
-- the API's error body: `{"code":"SERVER_OVERLOADED","message":"server is overloaded; retry the request","details":{"retryable":true,"reason":"queue_full"},"request_id":"...","trace_id":"..."}` (`reason` is `queue_full` or `queue_timeout`).
+- on `/ap/...` model gateway routes, a **protocol-native 503 error payload** matching the caller's protocol (Google/BAIC/Vertex `UNAVAILABLE` with `google.rpc.ErrorInfo` metadata `retryable=true`, OpenAI `server_error`, Anthropic `overloaded_error`, Bedrock `ServiceUnavailableException`),
+- on control-plane routes, the API's JSON error body: `{"code":"SERVER_OVERLOADED","message":"server is overloaded; retry the request","details":{"retryable":true,"reason":"queue_full"},"request_id":"...","trace_id":"..."}` (`reason` is `queue_full` or `queue_timeout`).
 
 A queued request whose caller disconnects leaves the queue at once; it is not counted as shed.
 
@@ -105,6 +115,8 @@ A queued request whose caller disconnects leaves the queue at once; it is not co
 | --- | --- | --- | --- |
 | `AIPLEX_MAX_IN_FLIGHT` | `api.concurrency.maxInFlight` | `512` | 1 to 1048576 |
 | `AIPLEX_MAX_QUEUED` | `api.concurrency.maxQueued` | `256` | 1 to 1048576 |
+| `AIPLEX_ADMIN_MAX_IN_FLIGHT` | `api.concurrency.adminMaxInFlight` | `64` | 1 to 1048576 |
+| `AIPLEX_ADMIN_MAX_QUEUED` | `api.concurrency.adminMaxQueued` | `32` | 1 to 1048576 |
 | `AIPLEX_QUEUE_TIMEOUT` | `api.concurrency.queueTimeout` | `2s` | more than 0, at most `60s` |
 
 The API refuses to start with a value outside these ranges, and the chart refuses to render one. The defaults are not measured capacities. They bound goroutines, open upstream connections and buffered request bodies per replica: the worst case for buffered bodies is about `maxInFlight` × the body limit (8 MiB for model requests by default). Size `maxInFlight` from the pod's memory limit and your traffic, then load-test.
@@ -112,8 +124,8 @@ The API refuses to start with a value outside these ranges, and the chart refuse
 What the limit covers:
 
 - **Exempt.** `/healthz`, `/readyz` and `/metrics` never queue and are never counted. A replica that sheds stays ready, so the load balancer does not move its load onto the others, and Prometheus can still scrape the metrics that show the shedding.
-- **Counted.** Every other request, from the moment it passes CORS until its handler returns. That includes the whole life of a long-lived stream: SSE, WebSocket sessions and streamed model responses. CORS preflights are answered before the limiter and are not counted.
-- **One limit, not a separate stream pool.** A streamed model call is a `POST` whose `stream` flag is in the body, so the middleware cannot tell it from a short call without reading the body first, and a header-based split would let a caller choose its pool. A stream also holds what the limit protects: a goroutine, an upstream connection and its buffers. So streams share the limit, and `maxInFlight` must cover your peak concurrent streams plus short calls. Watch `aiplex_http_requests_in_flight` against the limit.
+- **Counted (by lane).** Every other request, from the moment it passes CORS until its handler returns. `/api/v1/...` control-plane routes use the dedicated admin lane; `/ap/...` and all other routes use the main gateway lane, including the whole life of long-lived streams (SSE, WebSocket sessions and streamed model responses). CORS preflights are answered before the limiter and are not counted.
+- **One gateway limit, not a separate stream pool.** A streamed model call is a `POST` whose `stream` flag is in the body, so the middleware cannot tell it from a short call without reading the body first, and a header-based split would let a caller choose its pool. A stream also holds what the limit protects: a goroutine, an upstream connection and its buffers. So streams share the gateway lane, and `maxInFlight` must cover your peak concurrent streams plus short calls. Watch `aiplex_http_requests_in_flight` against the limit.
 - **Order.** The limiter runs after request IDs, tracing, logging and CORS, and before authentication, body limits and the per-caller rate limit. Refusing is cheap, but unauthenticated requests take a slot while they are being rejected. The per-caller rate limit and the gateway's rate limits handle fairness between callers.
 - **Draining.** Shedding is separate from the drain after `SIGTERM`: `/readyz` reports draining, never shedding.
 
@@ -122,6 +134,7 @@ Metrics (each replica's own view; see [observability](observability.md#metrics))
 | Prometheus name | Type | Labels |
 | --- | --- | --- |
 | `aiplex_http_requests_in_flight` | gauge | none |
+| `aiplex_http_requests_lane_in_flight` | gauge | `lane`: `gateway`, `admin` |
 | `aiplex_http_requests_queued` | gauge | none |
 | `aiplex_http_requests_shed_total` | counter | `reason`: `queue_full`, `queue_timeout` |
 | `aiplex_http_queue_wait_duration_seconds` | histogram | `outcome`: `admitted`, `timeout`, `canceled` |

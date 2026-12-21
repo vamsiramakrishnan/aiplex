@@ -37,6 +37,32 @@ func (h *ConnectedHandler) hookPolicies(ctx context.Context, tenant string) ([]h
 	if h.Store == nil {
 		return nil, errors.New("hook policy store unavailable")
 	}
+	if token, ok := h.kindStateToken(ctx, tenant, hooks.Kind); ok {
+		h.hookCacheMu.RLock()
+		entry, cached := h.hookCache[tenant]
+		h.hookCacheMu.RUnlock()
+		if cached && entry.token == token {
+			return append([]hooks.Policy(nil), entry.policies...), nil
+		}
+		out, err := h.loadHookPolicies(ctx, tenant)
+		if err != nil {
+			h.hookCacheMu.Lock()
+			delete(h.hookCache, tenant)
+			h.hookCacheMu.Unlock()
+			return nil, err
+		}
+		h.hookCacheMu.Lock()
+		if h.hookCache == nil {
+			h.hookCache = make(map[string]cachedHookPolicies)
+		}
+		h.hookCache[tenant] = cachedHookPolicies{token: token, policies: out}
+		h.hookCacheMu.Unlock()
+		return append([]hooks.Policy(nil), out...), nil
+	}
+	return h.loadHookPolicies(ctx, tenant)
+}
+
+func (h *ConnectedHandler) loadHookPolicies(ctx context.Context, tenant string) ([]hooks.Policy, error) {
 	records, err := h.Store.List(ctx, tenant, hooks.Kind)
 	if err != nil {
 		return nil, err

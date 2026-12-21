@@ -2,14 +2,26 @@ package modelapi
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
 
+	"github.com/vamsiramakrishnan/aiplex/pkg/errorcode"
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 )
+
+func writeControlledStreamError(w http.ResponseWriter, err error) {
+	var se *execution.StatusError
+	if errors.As(err, &se) && se != nil {
+		writeExecutionError(w, se)
+		return
+	}
+	errorcode.Refuse(w, http.StatusBadGateway, "UPSTREAM_RESPONSE_UNACKNOWLEDGED", "upstream response could not be acknowledged")
+}
 
 func geminiGeneration(op Operation) bool {
 	return strings.HasSuffix(op.ID, ".generateContent") || strings.HasSuffix(op.ID, ".streamGenerateContent") ||
@@ -59,7 +71,11 @@ func observeVersionMetadata(run *executionRun, value jsonObservation) error {
 	if value.modelVersion == "" {
 		return nil
 	}
-	return run.observe(UsageObservation{Source: "upstream", ModelVersion: value.modelVersion, Counters: map[string]int64{}, Cumulative: true})
+	counters := map[string]int64{}
+	if value.usage != nil && value.usage.Cumulative && len(value.usage.Counters) > 0 {
+		counters = value.usage.Counters
+	}
+	return run.observe(UsageObservation{Source: "upstream", ModelVersion: value.modelVersion, Counters: counters, Cumulative: true})
 }
 
 func (g *Gateway) inspectControlled(owner Owner, op Operation, payload nativePayload, run *executionRun, metadataFirst bool) (jsonObservation, error) {
@@ -130,10 +146,13 @@ func (g *Gateway) observeControlledJSON(owner Owner, op Operation, data []byte, 
 	return value.usage.Terminal, nil
 }
 
-// copyControlledSSE forwards ordinary frames immediately. The bounded native
-// final tail is held until clean protocol completion and acknowledged terminal
-// usage; this preserves TTFT without delivering a false settled completion.
-func (g *Gateway) copyControlledSSE(w http.ResponseWriter, r *http.Request, reader io.Reader, owner Owner, op Operation, run *executionRun, status int) {
+// copyControlledSSE forwards ordinary frames immediately after validating the
+// first frame before HTTP 200 headers are committed. If model-version drift or
+// a control error occurs before any bytes are written, the error is returned
+// without committing HTTP 200 so the caller can return a proper HTTP 502/503
+// status. If a control error occurs after bytes have already been flushed, a
+// protocol-native SSE error event is emitted before closing the stream.
+func (g *Gateway) copyControlledSSE(w http.ResponseWriter, r *http.Request, reader io.Reader, owner Owner, op Operation, run *executionRun, status int, commitHeaders func()) error {
 	input := newSSEFrameReader(reader, g.maxSSEFrameBytes())
 	progress := g.newSSEProgress(op)
 	anthropic := progress.messages
@@ -145,6 +164,13 @@ func (g *Gateway) copyControlledSSE(w http.ResponseWriter, r *http.Request, read
 	var anthropicLatest *UsageObservation
 	var cumulative execution.CumulativeUsage
 	deferredVersion := ""
+	headersCommitted := commitHeaders == nil
+	ensureHeaders := func() {
+		if !headersCommitted {
+			commitHeaders()
+			headersCommitted = true
+		}
+	}
 	emitPartial := func() {
 		if latest != nil {
 			latest.Terminal = false
@@ -153,7 +179,7 @@ func (g *Gateway) copyControlledSSE(w http.ResponseWriter, r *http.Request, read
 			}
 		}
 	}
-	finish := func(result execution.Result) {
+	finish := func(result execution.Result) error {
 		if !result.ResponseComplete {
 			result.Evidence.Protocol = execution.ProtocolIncomplete
 		}
@@ -165,8 +191,21 @@ func (g *Gateway) copyControlledSSE(w http.ResponseWriter, r *http.Request, read
 		}
 		result.StatusCode = status
 		_ = run.finish(result)
+		return result.Err
 	}
 	writer := flushWriter{w}
+	failStream := func(result execution.Result) error {
+		finalErr := finish(result)
+		if !headersCommitted {
+			return finalErr
+		}
+		if finalErr != nil && !errors.Is(finalErr, context.Canceled) && !errors.Is(finalErr, context.DeadlineExceeded) {
+			if evt := g.formatControlledSSEError(finalErr); len(evt) > 0 {
+				_, _ = writer.Write(evt)
+			}
+		}
+		return nil
+	}
 	for {
 		raw, readErr := input.Next(r.Context(), tail.Len())
 		if readErr == nil {
@@ -174,8 +213,7 @@ func (g *Gateway) copyControlledSSE(w http.ResponseWriter, r *http.Request, read
 			payload, err := progress.frame(data, event)
 			if err != nil {
 				emitPartial()
-				finish(execution.Result{Err: err})
-				return
+				return failStream(execution.Result{Err: err})
 			}
 			if len(payload.data) > 0 {
 				value, err := g.inspectControlled(owner, op, payload, run, true)
@@ -185,17 +223,21 @@ func (g *Gateway) copyControlledSSE(w http.ResponseWriter, r *http.Request, read
 					deferredVersion = ""
 				}
 				if err != nil {
-					finish(execution.Result{Err: err})
-					return
+					// Preserve any usage counters carried on the triggering frame
+					// so usage logs reflect provider-billed activity on drift.
+					if value.usage != nil {
+						value.usage.EventID = id
+						value.usage.Terminal = false
+						g.emitLegacy(run.ctx, owner, value.usage)
+					}
+					return failStream(execution.Result{Err: err})
 				}
 				if err := progress.observe(value); err != nil {
-					finish(execution.Result{Err: err})
-					return
+					return failStream(execution.Result{Err: err})
 				}
 				if value.modelVersion != "" {
 					if modelVersion != "" && modelVersion != value.modelVersion {
-						finish(execution.Result{Err: fmt.Errorf("native model version changed within stream")})
-						return
+						return failStream(execution.Result{Err: fmt.Errorf("native model version changed within stream")})
 					}
 					if !value.deferredVersion && deferredVersion == value.modelVersion {
 						deferredVersion = ""
@@ -206,8 +248,7 @@ func (g *Gateway) copyControlledSSE(w http.ResponseWriter, r *http.Request, read
 				// tail. Replacing latest must not erase higher observed usage.
 				if value.usage != nil && value.usage.Cumulative && validateCumulative {
 					if err := cumulative.Observe(value.usage.Counters); err != nil {
-						finish(execution.Result{Err: err})
-						return
+						return failStream(execution.Result{Err: err})
 					}
 				}
 				if anthropic && value.usage != nil {
@@ -245,8 +286,8 @@ func (g *Gateway) copyControlledSSE(w http.ResponseWriter, r *http.Request, read
 						latest = value.usage
 					} else {
 						if err = run.observe(*value.usage); err != nil {
-							finish(execution.Result{Err: err})
-							return
+							g.emitLegacy(run.ctx, owner, value.usage)
+							return failStream(execution.Result{Err: err})
 						}
 						g.emitLegacy(run.ctx, owner, value.usage)
 					}
@@ -259,36 +300,39 @@ func (g *Gateway) copyControlledSSE(w http.ResponseWriter, r *http.Request, read
 			if progress.final {
 				_, _ = tail.Write(outRaw)
 			} else {
+				ensureHeaders()
 				if _, err := writer.Write(outRaw); err != nil {
 					finish(execution.Result{Err: err})
-					return
+					return nil
 				}
 			}
 		}
 		if readErr != nil {
 			if !errors.Is(readErr, io.EOF) {
-				finish(execution.Result{Err: readErr})
-				return
+				return failStream(execution.Result{Err: readErr})
 			}
 			if r.Context().Err() != nil {
 				finish(execution.Result{Err: r.Context().Err()})
-				return
+				return nil
 			}
 			markerComplete := progress.complete()
 			if markerComplete && latest == nil {
 				// Counter-only policies can acknowledge a complete native response
 				// without token usage. Strict metering leases reject this result.
 				if err := run.finish(execution.Result{StatusCode: status, ResponseComplete: true}); err == nil {
+					ensureHeaders()
 					_, _ = writer.Write(tail.Bytes())
+					return nil
+				} else if !headersCommitted {
+					return err
 				}
-				return
+				return nil
 			}
 			terminal := markerComplete && latest != nil
 			if !terminal {
 				// A transport EOF alone does not close the provider protocol.
 				emitPartial()
-				finish(execution.Result{Err: errors.New("native terminal usage unavailable")})
-				return
+				return failStream(execution.Result{Err: errors.New("native terminal usage unavailable")})
 			}
 			latest.Terminal = true
 			if latest.ModelVersion == "" {
@@ -297,33 +341,110 @@ func (g *Gateway) copyControlledSSE(w http.ResponseWriter, r *http.Request, read
 			run.modelIdentity(latest)
 			{
 				if err := normalizeForRun(op, latest, run); err != nil {
-					finish(execution.Result{ResponseComplete: true, Err: err})
-					return
+					return failStream(execution.Result{ResponseComplete: true, Err: err})
 				}
 			}
 			if latest.Cumulative && validateCumulative {
 				if err := cumulative.Observe(latest.Counters); err != nil {
-					finish(execution.Result{ResponseComplete: true, Err: err})
-					return
+					return failStream(execution.Result{ResponseComplete: true, Err: err})
 				}
 			}
 			// A complete terminal observation carries the version and counters
 			// together, so a rejecting host can retain all trusted final facts.
 			deferredVersion = ""
 			if err := run.observe(*latest); err != nil {
-				finish(execution.Result{ResponseComplete: true, Err: err})
-				return
+				g.emitLegacy(run.ctx, owner, latest)
+				return failStream(execution.Result{ResponseComplete: true, Err: err})
 			}
 			if err := run.finish(execution.Result{StatusCode: status, ResponseComplete: true, Terminal: true}); err != nil {
-				return
+				if !headersCommitted {
+					return err
+				}
+				if evt := g.formatControlledSSEError(err); len(evt) > 0 {
+					_, _ = writer.Write(evt)
+				}
+				return nil
 			}
 			g.emitLegacy(run.ctx, owner, latest)
+			ensureHeaders()
 			_, _ = writer.Write(tail.Bytes())
-			return
+			return nil
 		}
 		if r.Context().Err() != nil {
 			finish(execution.Result{Err: r.Context().Err()})
-			return
+			return nil
 		}
 	}
+}
+
+func (g *Gateway) formatControlledSSEError(err error) []byte {
+	var se *execution.StatusError
+	if !errors.As(err, &se) || se == nil {
+		return nil
+	}
+	status := se.Status
+	if status == 0 {
+		status = http.StatusBadGateway
+	}
+	code := se.Code
+	if code == "" {
+		code = "UPSTREAM_RESPONSE_UNACKNOWLEDGED"
+	}
+	msg := se.Message
+	if msg == "" {
+		msg = "stream terminated by gateway control"
+	}
+	provider := ""
+	if g.surface.Provider != nil {
+		provider = g.surface.Provider.ID
+	}
+	if g.surface.BedrockMantle() || g.surface.hasOperation(AzureAnthropicMessagesOperation) {
+		provider = ProviderAnthropic
+	}
+	var payload any
+	switch provider {
+	case ProviderAnthropic:
+		payload = map[string]any{
+			"type": "error",
+			"error": map[string]any{
+				"type":    "api_error",
+				"code":    strings.ToLower(code),
+				"message": msg,
+			},
+		}
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			return nil
+		}
+		return append(append([]byte("event: error\ndata: "), raw...), '\n', '\n')
+	case ProviderGeminiDeveloper, ProviderBusinessAICode, ProviderCloudCodePA, "":
+		payload = map[string]any{
+			"error": map[string]any{
+				"code":    status,
+				"message": msg,
+				"status":  "UNAVAILABLE",
+				"details": []any{map[string]any{
+					"@type":  "type.googleapis.com/google.rpc.ErrorInfo",
+					"reason": code,
+					"domain": "aiplex",
+					"metadata": map[string]string{
+						"retryable": "false",
+					},
+				}},
+			},
+		}
+	default:
+		payload = map[string]any{
+			"error": map[string]any{
+				"message": msg,
+				"type":    "server_error",
+				"code":    strings.ToLower(code),
+			},
+		}
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return nil
+	}
+	return append(append([]byte("data: "), raw...), '\n', '\n')
 }

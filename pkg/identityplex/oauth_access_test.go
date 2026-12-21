@@ -185,7 +185,6 @@ func TestOAuthLocalAccessPersistsGrantChanges(t *testing.T) {
 		validate     func(OAuthSession) bool
 	}{
 		{"rotation", `,"refresh_token":"rotated"`, func(s OAuthSession) bool { return s.RefreshToken == "rotated" }},
-		{"identity", `,"id_token":"new-id"`, func(s OAuthSession) bool { return s.IDToken == "new-id" }},
 		{"scopes", `,"scope":"read"`, func(s OAuthSession) bool { return len(s.GrantedScopes) == 1 && s.GrantedScopes[0] == "read" }},
 	} {
 		t.Run(change.name, func(t *testing.T) {
@@ -205,6 +204,18 @@ func TestOAuthLocalAccessPersistsGrantChanges(t *testing.T) {
 			requireLocalAccess(t, b, p, 2)
 		})
 	}
+	t.Run("id_token_only_stays_local", func(t *testing.T) {
+		b, p, store, provider := newLocalRefreshBroker(t)
+		provider.extra = `,"id_token":"rotated-oidc-id-token"`
+		requireLocalAccess(t, b, p, 1)
+		if store.writes != 1 {
+			t.Fatalf("id_token-only refresh wrote %d versions, want 1 (initial seed only)", store.writes)
+		}
+		requireLocalAccess(t, b, p, 1)
+		if store.writes != 1 {
+			t.Fatalf("repeated access after id_token-only refresh wrote %d versions, want 1", store.writes)
+		}
+	})
 }
 
 func TestOAuthLocalAccessInvalidation(t *testing.T) {
@@ -401,4 +412,94 @@ func TestOAuthLocalAccessConcurrentReplacement(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestOAuthSessionReadCacheSkipsStorageAndInvalidates(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		store := &versionedOAuthTestStore{MemorySessionSecretStore: NewMemorySessionSecretStore()}
+		now := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+		seed := OAuthSession{
+			TenantID:      "t",
+			PrincipalID:   "alice",
+			ProfileID:     "google-baic",
+			Issuer:        "https://accounts.google.com",
+			GrantedScopes: []string{"openid", "email"},
+			AccessToken:   "tok-cached-1",
+			RefreshToken:  "refresh-1",
+			ExpiresAt:     now.Add(time.Hour),
+			UpdatedAt:     now,
+		}
+		raw, err := MarshalSealedSession(seed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		key := SessionStoreKey("t", "alice", "google-baic")
+		if err := store.Put(ctx, "t", key, raw); err != nil {
+			t.Fatal(err)
+		}
+		p := OAuthProfile{
+			ID:                    "google-baic",
+			Issuer:                "https://accounts.google.com",
+			AuthorizationEndpoint: "https://accounts.google.com/o/oauth2/v2/auth",
+			TokenEndpoint:         "https://oauth2.googleapis.com/token",
+			ClientID:              "client-1",
+			Scopes:                []string{"openid", "email"},
+			RedirectURIs:          []string{"https://app.example.com/cb"},
+			PKCERequired:          true,
+		}
+		b, err := NewOAuthBroker(OAuthBrokerConfig{
+			Sessions:        store,
+			SessionCacheTTL: 30 * time.Second,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer b.Close()
+
+		// First read hits storage; subsequent reads within TTL hit cache (0 extra reads).
+		tok, err := b.AccessToken(ctx, "t", "alice", p)
+		if err != nil || tok != "tok-cached-1" || store.reads != 1 {
+			t.Fatalf("first read: tok=%q err=%v reads=%d", tok, err, store.reads)
+		}
+		for range 5 {
+			tok, err = b.AccessToken(ctx, "t", "alice", p)
+			if err != nil || tok != "tok-cached-1" {
+				t.Fatalf("cached read: tok=%q err=%v", tok, err)
+			}
+		}
+		if store.reads != 1 {
+			t.Fatalf("cached reads hit storage: reads=%d, want 1", store.reads)
+		}
+
+		// EvictCachedAccessToken (e.g. upstream 401) forces a fresh storage read.
+		b.EvictCachedAccessToken("t", "alice", p.ID)
+		tok, err = b.AccessToken(ctx, "t", "alice", p)
+		if err != nil || tok != "tok-cached-1" || store.reads != 2 {
+			t.Fatalf("post-evict read: tok=%q err=%v reads=%d", tok, err, store.reads)
+		}
+
+		// Profile change immediately misses cache.
+		p2 := p
+		p2.ClientID = "client-2"
+		tok, err = b.AccessToken(ctx, "t", "alice", p2)
+		if err != nil || tok != "tok-cached-1" || store.reads != 3 {
+			t.Fatalf("profile-change read: tok=%q err=%v reads=%d", tok, err, store.reads)
+		}
+
+		// TTL expiry forces a fresh storage read.
+		<-time.After(31 * time.Second)
+		tok, err = b.AccessToken(ctx, "t", "alice", p)
+		if err != nil || tok != "tok-cached-1" || store.reads != 4 {
+			t.Fatalf("post-TTL read: tok=%q err=%v reads=%d", tok, err, store.reads)
+		}
+
+		// Local revoke immediately invalidates the cache.
+		if err := b.Revoke(ctx, "t", "alice", p); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := b.AccessToken(ctx, "t", "alice", p); got != "" || !errors.Is(err, ErrDelegatedOAuthRequired) {
+			t.Fatalf("post-revoke read returned tok=%q err=%v, want ErrDelegatedOAuthRequired", got, err)
+		}
+	})
 }

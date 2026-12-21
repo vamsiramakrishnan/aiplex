@@ -100,6 +100,9 @@ func (g *Gateway) handleUpstreamAuth(w http.ResponseWriter, r *http.Request, run
 			return true
 		}
 	}
+	if g.options.OnUpstreamAuthRejected != nil {
+		g.options.OnUpstreamAuthRejected(r.Context())
+	}
 	g.noteClass(r, ErrorClassUpstreamAuth)
 	operator := g.options.OperatorDetail != nil && g.options.OperatorDetail(r.Context())
 	g.writeUpstreamAuthError(w, operator)

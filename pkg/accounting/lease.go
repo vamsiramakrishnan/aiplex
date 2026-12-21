@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"sync"
 	"time"
 
@@ -401,11 +402,51 @@ func (l *Lease) finishUnresolvedLocked(bounded context.Context, result execution
 	if err == nil && info.Decision.State == "settled" {
 		return nil
 	}
-	err = l.engine.MarkUnknown(bounded, *l.claim, "terminal usage unavailable")
+	reason := l.unknownReasonLocked(result)
+	observed := l.observedPolicyVectorLocked()
+	err = l.engine.MarkUnknownWithObserved(bounded, *l.claim, reason, observed)
 	if err != nil {
 		return statusError(503, "QUOTA_UNKNOWN_UNACKNOWLEDGED", "uncertain execution could not be durably recorded")
 	}
 	return quotaplex.ErrTerminalEvidenceRequired
+}
+
+func (l *Lease) unknownReasonLocked(result execution.Result) string {
+	if l.modelVersion != "" && l.policy.ModelVersion != "" && l.modelVersion != l.policy.ModelVersion {
+		return "model_version_mismatch"
+	}
+	if isClientDisconnectErr(result.Err) {
+		return "client_disconnected"
+	}
+	return "terminal usage unavailable"
+}
+
+func isClientDisconnectErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	return errors.Is(err, context.Canceled) || errors.Is(err, io.ErrClosedPipe) || errors.Is(err, io.ErrShortWrite)
+}
+
+func (l *Lease) observedPolicyVectorLocked() quotaplex.Vector {
+	snap := l.counters.Snapshot()
+	if len(snap) == 0 && !l.consumptionObserved {
+		return nil
+	}
+	out := quotaplex.Vector{}
+	for counter, meter := range l.policy.Meters {
+		if counter == "requests" {
+			out[meter] = 1
+			continue
+		}
+		if v, ok := snap[counter]; ok && v >= 0 {
+			out[meter] = v
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func (l *Lease) Abort(ctx context.Context) error {

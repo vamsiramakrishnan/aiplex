@@ -128,6 +128,10 @@ type Options struct {
 	// successful provider event stream. It does not change the bytes or
 	// report missing usage, downstream write errors or local refusals.
 	ObserveStreamReadError func()
+	// OnUpstreamAuthRejected runs when the upstream provider rejects the
+	// gateway's presented credential (401/403), allowing token caches to evict
+	// the rejected credential before the next request.
+	OnUpstreamAuthRejected func(ctx context.Context)
 	// Cache is the exact-match response cache seam (dispatch.go). Nil
 	// disables caching.
 	Cache ResponseCache
@@ -444,16 +448,21 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	mediaType, _, _ := mime.ParseMediaType(response.Header.Get("Content-Type"))
 	jsonResponse := mediaType == "application/json" || strings.HasSuffix(mediaType, "+json")
 	if success && mediaType == "text/event-stream" {
-		copyResponseHeaders(w.Header(), response.Header)
-		if w.Header().Get("Cache-Control") == "" {
-			w.Header().Set("Cache-Control", "no-cache, no-transform")
+		commitSSE := func() {
+			copyResponseHeaders(w.Header(), response.Header)
+			if w.Header().Get("Cache-Control") == "" {
+				w.Header().Set("Cache-Control", "no-cache, no-transform")
+			}
+			w.Header().Set("X-Accel-Buffering", "no")
+			w.WriteHeader(response.StatusCode)
 		}
-		w.Header().Set("X-Accel-Buffering", "no")
-		w.WriteHeader(response.StatusCode)
 		if run != nil {
-			g.copyControlledSSE(w, r, response.Body, owner, op, run, response.StatusCode)
+			if err := g.copyControlledSSE(w, r, response.Body, owner, op, run, response.StatusCode, commitSSE); err != nil {
+				writeControlledStreamError(w, err)
+			}
 			return
 		}
+		commitSSE()
 		g.copySSE(w, r, response.Body, owner, op)
 		return
 	}
@@ -472,7 +481,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			terminal, err = g.observeControlledJSON(owner, op, data, run)
 			if err != nil {
 				_ = run.finish(execution.Result{StatusCode: response.StatusCode, ResponseComplete: true, Err: err})
-				errorcode.Refuse(w, http.StatusBadGateway, "UPSTREAM_RESPONSE_UNACKNOWLEDGED", "upstream response could not be acknowledged")
+				writeControlledStreamError(w, err)
 				return
 			}
 		}

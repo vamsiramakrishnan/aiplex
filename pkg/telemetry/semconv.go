@@ -234,15 +234,23 @@ const (
 	AttrQuotaScale            = "aiplex.quota.scale"
 	AttrQuotaExposureComplete = "aiplex.quota.exposure.complete"
 	AttrQuotaLeasePlane       = "aiplex.quota.plane"
+	AttrQuotaExposureState    = "aiplex.quota.exposure_state"
+	AttrQuotaReason           = "aiplex.quota.reason"
 
-	MetricQuotaUnknownAttempts   = "aiplex.quota.unknown.attempts"
-	MetricQuotaUnknownUndated    = "aiplex.quota.unknown.undated"
-	MetricQuotaUnknownUnreadable = "aiplex.quota.unknown.unreadable"
-	MetricQuotaUnknownOldestAge  = "aiplex.quota.unknown.oldest_age"
-	MetricQuotaUnknownExposure   = "aiplex.quota.unknown.exposure"
-	MetricQuotaUnknownUncomputed = "aiplex.quota.unknown.exposure_uncomputed"
-	MetricQuotaUnknownScanAge    = "aiplex.quota.unknown.scan_age"
-	MetricQuotaLeaseFinishFailed = "aiplex.quota.lease_finish_failed"
+	MetricQuotaUnknownAttempts         = "aiplex.quota.unknown.attempts"
+	MetricQuotaUnknownUndated          = "aiplex.quota.unknown.undated"
+	MetricQuotaUnknownUnreadable       = "aiplex.quota.unknown.unreadable"
+	MetricQuotaUnknownOldestAge        = "aiplex.quota.unknown.oldest_age"
+	MetricQuotaUnknownExposure         = "aiplex.quota.unknown.exposure"
+	MetricQuotaUnknownUncomputed       = "aiplex.quota.unknown.exposure_uncomputed"
+	MetricQuotaUnknownScanAge          = "aiplex.quota.unknown.scan_age"
+	MetricQuotaLeaseFinishFailed       = "aiplex.quota.lease_finish_failed"
+	MetricQuotaBindingExposureChanges  = "aiplex.quota.binding_exposure_changes"
+	MetricQuotaProviderLimitExpired    = "aiplex.quota.provider_limit.expired"
+	MetricQuotaProviderLimitExpiring   = "aiplex.quota.provider_limit.expiring_soon"
+	MetricQuotaRecoveryPendingFailures = "aiplex.quota.recovery.pending_failures"
+	MetricQuotaUnavailableErrors       = "aiplex.quota.unavailable_errors"
+	MetricQuotaAutoReconciled          = "aiplex.quota.auto_reconciled"
 )
 
 // Control-plane governance, proactive alerting, and IAP edge verification.
@@ -277,13 +285,19 @@ const (
 // probes (/healthz, /readyz, /metrics) are exempt and never counted. Labels
 // are bounded enumerations.
 const (
-	MetricHTTPRequestsInFlight = "aiplex.http.requests_in_flight"
-	MetricHTTPRequestsQueued   = "aiplex.http.requests_queued"
-	MetricHTTPRequestsShed     = "aiplex.http.requests_shed"
-	MetricHTTPQueueWait        = "aiplex.http.queue_wait.duration"
+	MetricHTTPRequestsInFlight     = "aiplex.http.requests_in_flight"
+	MetricHTTPRequestsLaneInFlight = "aiplex.http.lane.requests_in_flight"
+	MetricHTTPRequestsQueued       = "aiplex.http.requests_queued"
+	MetricHTTPRequestsShed         = "aiplex.http.requests_shed"
+	MetricHTTPQueueWait            = "aiplex.http.queue_wait.duration"
 
 	AttrShedReason   = "reason"
 	AttrQueueOutcome = "outcome"
+	AttrLoadShedLane = "lane"
+
+	// Load-shedding lanes.
+	LaneGateway = "gateway"
+	LaneAdmin   = "admin"
 
 	// Shed reasons.
 	ShedQueueFull    = "queue_full"

@@ -77,7 +77,9 @@ type attemptRecord struct {
 	AdmittedAt       time.Time     `json:"admitted_at"`
 	DispatchClaim    DispatchClaim `json:"dispatch_claim"`
 	DispatchAt       time.Time     `json:"dispatch_at"`
+	UnknownAt        time.Time     `json:"unknown_at,omitzero"`
 	UnknownReason    string        `json:"unknown_reason,omitempty"`
+	ObservedUsage    Vector        `json:"observed_usage,omitempty"`
 	SettlementDigest string        `json:"settlement_digest,omitempty"`
 	Unpriced         bool          `json:"unpriced,omitempty"`
 	Actual           Vector        `json:"actual,omitempty"`
@@ -159,7 +161,9 @@ type AttemptInfo struct {
 	AdmittedAt            time.Time        `json:"admitted_at"`
 	Claim                 DispatchClaim    `json:"claim"`
 	DispatchAt            time.Time        `json:"dispatch_at"`
+	UnknownAt             time.Time        `json:"unknown_at,omitzero"`
 	UnknownReason         string           `json:"unknown_reason,omitempty"`
+	ObservedUsage         Vector           `json:"observed_usage,omitempty"`
 	Unpriced              bool             `json:"unpriced,omitempty"`
 	Actual                Vector           `json:"actual,omitempty"`
 	GrossActual           Vector           `json:"gross_actual,omitempty"`
@@ -328,17 +332,29 @@ func (e *Engine) Ready(ctx context.Context) error {
 	if err := policyUsableAt(e.policy.policy, e.clock().UTC()); err != nil {
 		return err
 	}
-	ref := e.policy.Reference()
-	return e.store.View(ctx, e.tenant, func(tx Tx) error {
-		var head PolicyRef
-		if err := tx.Get(policyHeadKind, "active", &head); err != nil {
-			return err
-		}
-		if head != ref {
-			return fmt.Errorf("compiled policy is not active: %w", ErrConflict)
-		}
-		return nil
-	})
+	return e.store.View(ctx, e.tenant, e.CheckReadyTx)
+}
+
+// ReadyKey returns the store key inspected by CheckReadyTx so callers can
+// prefetch it alongside host-level state in a single read transaction.
+func (e *Engine) ReadyKey() Key {
+	return Key{Kind: policyHeadKind, ID: "active"}
+}
+
+// CheckReadyTx validates policy effectiveness and active head inside an
+// existing read transaction.
+func (e *Engine) CheckReadyTx(tx Tx) error {
+	if err := policyUsableAt(e.policy.policy, e.clock().UTC()); err != nil {
+		return err
+	}
+	var head PolicyRef
+	if err := tx.Get(policyHeadKind, "active", &head); err != nil {
+		return err
+	}
+	if head != e.policy.Reference() {
+		return fmt.Errorf("compiled policy is not active: %w", ErrConflict)
+	}
+	return nil
 }
 
 func policyUsableAt(policy Policy, now time.Time) error {
@@ -1052,7 +1068,7 @@ func (e *Engine) GetAttempt(ctx context.Context, tenant, attempt string) (Attemp
 	if err != nil {
 		return AttemptInfo{}, err
 	}
-	return AttemptInfo{Demand: record.Demand, Plan: record.Plan, Decision: record.Decision, AdmittedAt: record.AdmittedAt, Claim: record.DispatchClaim, DispatchAt: record.DispatchAt, UnknownReason: record.UnknownReason, Unpriced: record.Unpriced, Actual: record.Actual, GrossActual: CloneVector(record.GrossActual), ProviderResource: record.ProviderResource, ConcurrencyReferences: record.ConcurrencyReferences}, nil
+	return AttemptInfo{Demand: record.Demand, Plan: record.Plan, Decision: record.Decision, AdmittedAt: record.AdmittedAt, Claim: record.DispatchClaim, DispatchAt: record.DispatchAt, UnknownAt: record.UnknownAt, UnknownReason: record.UnknownReason, ObservedUsage: CloneVector(record.ObservedUsage), Unpriced: record.Unpriced, Actual: record.Actual, GrossActual: CloneVector(record.GrossActual), ProviderResource: record.ProviderResource, ConcurrencyReferences: record.ConcurrencyReferences}, nil
 }
 
 func (e *Engine) BudgetBalance(ctx context.Context, tenant, key string) (BudgetBalance, error) {

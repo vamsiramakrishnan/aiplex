@@ -197,14 +197,16 @@ type MeActiveTopUp struct {
 // MeBudgetWindow reports one window's effective counters for a multi-window budget.
 // Nil limit/spent/held/remaining values mean unknown and are omitted rather than zero.
 type MeBudgetWindow struct {
-	ID          string     `json:"id,omitempty"`
-	Limit       *string    `json:"limit,omitempty"`
-	Spent       *string    `json:"spent,omitempty"`
-	Held        *string    `json:"held,omitempty"`
-	Remaining   *string    `json:"remaining,omitempty"`
-	OverLimit   bool       `json:"over_limit,omitempty"`
-	WindowStart *time.Time `json:"window_start,omitempty"`
-	WindowEnd   *time.Time `json:"window_end,omitempty"`
+	ID              string     `json:"id,omitempty"`
+	Limit           *string    `json:"limit,omitempty"`
+	Spent           *string    `json:"spent,omitempty"`
+	Held            *string    `json:"held,omitempty"`
+	UnknownHeld     *string    `json:"unknown_held,omitempty"`
+	UnknownAttempts int        `json:"unknown_attempts,omitempty"`
+	Remaining       *string    `json:"remaining,omitempty"`
+	OverLimit       bool       `json:"over_limit,omitempty"`
+	WindowStart     *time.Time `json:"window_start,omitempty"`
+	WindowEnd       *time.Time `json:"window_end,omitempty"`
 }
 
 // MeBudget describes one effective direct budget visible to the authenticated principal.
@@ -221,6 +223,8 @@ type MeBudget struct {
 	Limit           *string          `json:"limit,omitempty"`
 	Spent           *string          `json:"spent,omitempty"`
 	Held            *string          `json:"held,omitempty"`
+	UnknownHeld     *string          `json:"unknown_held,omitempty"`
+	UnknownAttempts int              `json:"unknown_attempts,omitempty"`
 	Remaining       *string          `json:"remaining,omitempty"`
 	OverLimit       bool             `json:"over_limit,omitempty"`
 	WindowID        string           `json:"window_id,omitempty"`
@@ -287,9 +291,26 @@ func (h *MeHandler) GetBudgets(w http.ResponseWriter, r *http.Request) {
 	}
 	now := h.currentTime()
 	items := make([]MeBudget, 0, len(effective))
+	windowKeys := make([][]string, 0, len(effective))
+	scales := make([]uint8, 0, len(effective))
+	heldKeys := make(map[string]struct{})
 	for _, b := range effective {
-		item := h.buildMeBudgetItem(r.Context(), tenant, b, baseFact, now)
+		item, keys, scale := h.buildMeBudgetItem(r.Context(), tenant, b, baseFact, now)
 		items = append(items, item)
+		windowKeys = append(windowKeys, keys)
+		scales = append(scales, scale)
+		for _, k := range keys {
+			if k != "" {
+				heldKeys[k] = struct{}{}
+			}
+		}
+	}
+	if len(heldKeys) > 0 && h.connected != nil {
+		if engine := h.connected.budgetEngine(tenant); engine != nil {
+			if holds, _, uerr := engine.PrincipalUnknownExposure(r.Context(), tenant, identity.PrincipalID, heldKeys); uerr == nil && len(holds) > 0 {
+				applyMeBudgetUnknownHolds(items, effective, windowKeys, scales, holds)
+			}
+		}
 	}
 	resp := MeBudgetsResponse{
 		PrincipalID:      identity.PrincipalID,
@@ -408,7 +429,7 @@ func resolveDirectEffectiveBudgets(tree *budgets.Tree, facts []budgets.Facts) ([
 	return out, nil
 }
 
-func (h *MeHandler) buildMeBudgetItem(ctx context.Context, tenant string, b budgets.Budget, baseFact budgets.Facts, now time.Time) MeBudget {
+func (h *MeHandler) buildMeBudgetItem(ctx context.Context, tenant string, b budgets.Budget, baseFact budgets.Facts, now time.Time) (MeBudget, []string, uint8) {
 	ew := b.EffectiveWindows()
 	var winID string
 	if len(b.Windows) > 0 {
@@ -424,7 +445,7 @@ func (h *MeHandler) buildMeBudgetItem(ctx context.Context, tenant string, b budg
 		Currency:        b.EffectiveCurrency(),
 		Counters:        "unavailable",
 		WindowID:        winID,
-		CanRequestTopUp: b.IsPartitioned() && b.EffectivePartition() == budgets.PartitionPerPrincipal,
+		CanRequestTopUp: b.AllowsSelfServiceTopUp() && b.IsPartitioned() && b.EffectivePartition() == budgets.PartitionPerPrincipal,
 	}
 	scopeKey, scopeErr := b.ScopeKey(baseFact)
 	if scopeErr == nil {
@@ -439,7 +460,13 @@ func (h *MeHandler) buildMeBudgetItem(ctx context.Context, tenant string, b budg
 	if scopeErr == nil && h.connected != nil {
 		if bals, scale, err := h.budgetWindowBalances(ctx, tenant, b, scopeKey, now); err == nil && len(bals) > 0 {
 			populateMeBudgetCounters(&item, b, bals, scale)
-			return item
+			keys := make([]string, len(bals))
+			for i, bal := range bals {
+				if bal.Held > 0 {
+					keys[i] = bal.Key
+				}
+			}
+			return item, keys, scale
 		}
 	}
 	// Counters unavailable: keep spent/held/remaining nil (NEVER 0!), and try to
@@ -451,7 +478,31 @@ func (h *MeHandler) buildMeBudgetItem(ctx context.Context, tenant string, b budg
 			item.WindowEnd = &we
 		}
 	}
-	return item
+	return item, nil, 0
+}
+
+func applyMeBudgetUnknownHolds(items []MeBudget, defs []budgets.Budget, windowKeys [][]string, scales []uint8, holds map[string]quotaplex.UnknownBudgetHold) {
+	for i := range items {
+		keys := windowKeys[i]
+		if len(keys) == 0 {
+			continue
+		}
+		if h0, ok := holds[keys[0]]; ok && h0.Attempts > 0 {
+			amt := budgetAmount(defs[i], h0.Amount, scales[i])
+			items[i].UnknownHeld = &amt
+			items[i].UnknownAttempts = h0.Attempts
+		}
+		for wi := range items[i].Windows {
+			if wi >= len(keys) {
+				break
+			}
+			if hw, ok := holds[keys[wi]]; ok && hw.Attempts > 0 {
+				amt := budgetAmount(defs[i], hw.Amount, scales[i])
+				items[i].Windows[wi].UnknownHeld = &amt
+				items[i].Windows[wi].UnknownAttempts = hw.Attempts
+			}
+		}
+	}
 }
 
 func (h *MeHandler) budgetWindowBalances(ctx context.Context, tenant string, b budgets.Budget, scopeKey string, now time.Time) ([]quotaplex.DrawBalance, uint8, error) {
@@ -1133,6 +1184,10 @@ func (h *MeHandler) CreateTopUpRequest(w http.ResponseWriter, r *http.Request) {
 	}
 	b, ok := h.resolveDirectMemberBudget(w, r, tenant, identity, body.BudgetID)
 	if !ok {
+		return
+	}
+	if !b.AllowsSelfServiceTopUp() {
+		budgetFieldError(w, r, withField("budget_id", fmt.Errorf("budget %q does not allow self-service top-up requests", b.ID)))
 		return
 	}
 	if !b.IsPartitioned() || b.EffectivePartition() != budgets.PartitionPerPrincipal {

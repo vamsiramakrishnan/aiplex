@@ -145,11 +145,24 @@ func (e *Engine) RecordProviderResource(ctx context.Context, claim DispatchClaim
 // MarkUnknown retains every spending hold and concurrency permit. A timeout,
 // disconnect or expired local lease cannot prove provider work has stopped.
 func (e *Engine) MarkUnknown(ctx context.Context, claim DispatchClaim, reason string) error {
+	return e.MarkUnknownWithObserved(ctx, claim, reason, nil)
+}
+
+// MarkUnknownWithObserved marks an attempt unknown while retaining any
+// lower-bound meter observations captured before the stream ended.
+func (e *Engine) MarkUnknownWithObserved(ctx context.Context, claim DispatchClaim, reason string, observed Vector) error {
 	if err := e.checkTenant(claim.TenantID); err != nil {
 		return err
 	}
 	if reason == "" || len(reason) > 1024 {
 		return fmt.Errorf("bounded unknown-work reason required")
+	}
+	var cleanObserved Vector
+	if len(observed) > 0 {
+		if err := ValidateVector(observed); err != nil {
+			return err
+		}
+		cleanObserved = CloneVector(observed)
 	}
 	now := e.clock().UTC()
 	if !validAccountingTime(now) {
@@ -170,11 +183,15 @@ func (e *Engine) MarkUnknown(ctx context.Context, claim DispatchClaim, reason st
 			return ErrInvalidTransition
 		}
 		record.Decision.State = "unknown"
+		record.UnknownAt = now
 		record.UnknownReason = reason
+		if len(cleanObserved) > 0 {
+			record.ObservedUsage = cleanObserved
+		}
 		if err := tx.Put(attemptKind, claim.AttemptID, record); err != nil {
 			return err
 		}
-		return tx.Create(ledgerKind, quotaHash(claim.AttemptID, "unknown"), ledgerEntry{AttemptID: claim.AttemptID, Action: "unknown", At: now, Policy: record.Plan.Policy})
+		return tx.Create(ledgerKind, quotaHash(claim.AttemptID, "unknown"), ledgerEntry{AttemptID: claim.AttemptID, Action: "unknown", At: now, Policy: record.Plan.Policy, Usage: cleanObserved})
 	})
 }
 

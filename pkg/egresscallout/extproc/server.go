@@ -528,6 +528,13 @@ type headerPair struct {
 	value string
 }
 
+type quotaErrorMeta struct {
+	TopUpURL    string
+	BudgetID    string
+	Remaining   string
+	Reservation string
+}
+
 func (st *streamState) buildEvaluateDenyResponse(resp egresscallout.EvaluateResponse, err error) *extprocv3.ImmediateResponse {
 	if err != nil {
 		return st.buildEvaluateErrorResponse(err)
@@ -538,7 +545,12 @@ func (st *streamState) buildEvaluateDenyResponse(resp egresscallout.EvaluateResp
 			fallbackString(upperCode, "QUOTA_EXCEEDED"),
 			fallbackString(resp.Message, "egress request denied by quota control"),
 			resp.RetryAfterSeconds,
-			resp.SelfServiceTopUpURL,
+			quotaErrorMeta{
+				TopUpURL:    resp.SelfServiceTopUpURL,
+				BudgetID:    resp.BudgetID,
+				Remaining:   resp.Remaining,
+				Reservation: resp.Reservation,
+			},
 		)
 	}
 	if upperCode == "APPROVAL_REQUIRED" || resp.WWWAuthenticate != "" {
@@ -578,41 +590,53 @@ func (st *streamState) buildEvaluateErrorResponse(err error) *extprocv3.Immediat
 	case http.StatusRequestEntityTooLarge:
 		return st.buildImmediateError(http.StatusRequestEntityTooLarge, fallbackString(apiErr.Code, "REQUEST_TOO_LARGE"), fallbackString(apiErr.Message, "egress request too large"))
 	case http.StatusTooManyRequests:
-		return st.buildQuotaImmediateError(fallbackString(apiErr.Code, "QUOTA_EXCEEDED"), fallbackString(apiErr.Message, "egress quota exceeded"), apiErr.RetryAfterSeconds, "")
+		return st.buildQuotaImmediateError(fallbackString(apiErr.Code, "QUOTA_EXCEEDED"), fallbackString(apiErr.Message, "egress quota exceeded"), apiErr.RetryAfterSeconds, quotaErrorMeta{})
 	default:
 		return st.buildImmediateError(http.StatusServiceUnavailable, "EGRESS_CALLOUT_UNAVAILABLE", "egress callout service unavailable")
 	}
 }
 
-func (st *streamState) buildQuotaImmediateError(code, message string, retryAfterSeconds int64, topUpURL string) *extprocv3.ImmediateResponse {
+func (st *streamState) buildQuotaImmediateError(code, message string, retryAfterSeconds int64, qmeta quotaErrorMeta) *extprocv3.ImmediateResponse {
 	// A legacy quota cap is final on the wire, but does not identify a
 	// budget. Only an explicit budget refusal can offer a credit.
 	reason := normalizeAiplexErrorCode(code)
 	budgetDenied := reason == "QUOTA_BUDGET_EXHAUSTED"
 	final := budgetDenied || reason == "QUOTA_EXCEEDED"
-	var safeTopUp string
+	var safeMeta quotaErrorMeta
 	var extra []headerPair
 	if retryAfterSeconds > 0 {
 		extra = append(extra, headerPair{key: "retry-after", value: strconv.FormatInt(retryAfterSeconds, 10)})
 	}
 	if budgetDenied {
-		safeTopUp = sanitizeExtProcTopUpURL(topUpURL)
+		safeMeta.TopUpURL = sanitizeExtProcTopUpURL(qmeta.TopUpURL)
+		safeMeta.BudgetID = strings.TrimSpace(qmeta.BudgetID)
+		safeMeta.Remaining = strings.TrimSpace(qmeta.Remaining)
+		safeMeta.Reservation = strings.TrimSpace(qmeta.Reservation)
 	}
 	if final {
 		extra = append(extra, headerPair{key: "x-should-retry", value: "false"})
 	}
-	if safeTopUp != "" {
+	if safeMeta.BudgetID != "" {
+		extra = append(extra, headerPair{key: "x-aiplex-budget-id", value: safeMeta.BudgetID})
+	}
+	if safeMeta.Remaining != "" {
+		extra = append(extra, headerPair{key: "x-aiplex-remaining", value: safeMeta.Remaining})
+	}
+	if safeMeta.Reservation != "" {
+		extra = append(extra, headerPair{key: "x-aiplex-reservation", value: safeMeta.Reservation})
+	}
+	if safeMeta.TopUpURL != "" {
 		extra = append(extra,
-			headerPair{key: "x-aiplex-top-up-url", value: safeTopUp},
-			headerPair{key: "link", value: fmt.Sprintf(`<%s>; rel="quota-topup"`, safeTopUp)},
+			headerPair{key: "x-aiplex-top-up-url", value: safeMeta.TopUpURL},
+			headerPair{key: "link", value: fmt.Sprintf(`<%s>; rel="quota-topup"`, safeMeta.TopUpURL)},
 		)
 	}
-	return st.buildImmediateErrorWithQuotaFlag(
+	return st.buildImmediateErrorWithQuotaMeta(
 		http.StatusTooManyRequests,
 		code,
 		message,
 		final,
-		safeTopUp,
+		safeMeta,
 		extra...,
 	)
 }
@@ -650,12 +674,12 @@ func (st *streamState) buildImmediateError(statusCode int, code, message string,
 	if statusCode == http.StatusUnauthorized && len(extra) == 0 {
 		extra = append(extra, headerPair{key: "www-authenticate", value: "Bearer"})
 	}
-	return st.buildImmediateErrorWithQuotaFlag(statusCode, code, message, false, "", extra...)
+	return st.buildImmediateErrorWithQuotaMeta(statusCode, code, message, false, quotaErrorMeta{}, extra...)
 }
 
-func (st *streamState) buildImmediateErrorWithQuotaFlag(statusCode int, code, message string, quota bool, topUpURL string, extra ...headerPair) *extprocv3.ImmediateResponse {
+func (st *streamState) buildImmediateErrorWithQuotaMeta(statusCode int, code, message string, quota bool, qmeta quotaErrorMeta, extra ...headerPair) *extprocv3.ImmediateResponse {
 	normCode := normalizeAiplexErrorCode(code)
-	body := nativeErrorBody(st.wireFormat, statusCode, normCode, message, quota, topUpURL)
+	body := nativeErrorBodyWithMeta(st.wireFormat, statusCode, normCode, message, quota, qmeta)
 	hdrs := []*corev3.HeaderValueOption{
 		headerOption("content-type", "application/json"),
 		headerOption("cache-control", "no-store"),
@@ -711,9 +735,13 @@ func toEnvoyStatusCode(statusCode int) typev3.StatusCode {
 }
 
 func nativeErrorBody(wireFormat string, statusCode int, code, message string, quotaExhausted bool, topUpURL string) []byte {
+	return nativeErrorBodyWithMeta(wireFormat, statusCode, code, message, quotaExhausted, quotaErrorMeta{TopUpURL: topUpURL})
+}
+
+func nativeErrorBodyWithMeta(wireFormat string, statusCode int, code, message string, quotaExhausted bool, qmeta quotaErrorMeta) []byte {
 	safeTopUp := ""
 	if statusCode == http.StatusTooManyRequests {
-		safeTopUp = sanitizeExtProcTopUpURL(topUpURL)
+		safeTopUp = sanitizeExtProcTopUpURL(qmeta.TopUpURL)
 	}
 	var payload any
 	switch wireFormat {
@@ -739,6 +767,15 @@ func nativeErrorBody(wireFormat string, statusCode int, code, message string, qu
 		meta := map[string]any{}
 		if quotaExhausted {
 			meta["retryable"] = "false"
+			if qmeta.BudgetID != "" {
+				meta["budget_id"] = qmeta.BudgetID
+			}
+			if qmeta.Remaining != "" {
+				meta["remaining"] = qmeta.Remaining
+			}
+			if qmeta.Reservation != "" {
+				meta["reservation"] = qmeta.Reservation
+			}
 		}
 		if safeTopUp != "" {
 			meta["self_service_topup_url"] = safeTopUp

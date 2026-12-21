@@ -33,8 +33,8 @@ func TestControlledNativeCumulativeTailCannotRegress(t *testing.T) {
 				t.Fatal(err)
 			}
 			w := serve(t, g, "POST", test.path, `{"model":"model-a"}`, "")
-			if len(lease.terminalObservations()) != 0 || lease.aborts != 0 || w.Body.Len() != 0 || len(lease.results) != 1 || lease.results[0].Err == nil {
-				t.Fatal("contradictory native final tail settled or escaped", lease.results, w.Body.String())
+			if len(lease.terminalObservations()) != 0 || lease.aborts != 0 || w.Code != http.StatusBadGateway || strings.Contains(w.Body.String(), "model-v1") || len(lease.results) != 1 || lease.results[0].Err == nil {
+				t.Fatal("contradictory native final tail settled or escaped", w.Code, lease.results, w.Body.String())
 			}
 		})
 	}

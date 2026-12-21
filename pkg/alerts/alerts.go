@@ -45,6 +45,8 @@ const (
 	EventBudgetTopUpRequested = "budget.topup.requested"
 	EventBudgetTopUpDecided   = "budget.topup.decided"
 	EventUnknownExposure      = "quota.unknown_exposure"
+	EventQuotaBindingExposure = "quota.binding_exposure_changed"
+	EventProviderLimitExpiry  = "quota.provider_limit_expiry"
 	EventPolicyDenial         = "policy.denial"
 	EventTrustQuarantined     = "trust.quarantined"
 	EventToolSchemaDrift      = "tool.schema_drift"
@@ -68,6 +70,8 @@ var (
 		EventBudgetTopUpRequested: true,
 		EventBudgetTopUpDecided:   true,
 		EventUnknownExposure:      true,
+		EventQuotaBindingExposure: true,
+		EventProviderLimitExpiry:  true,
 		EventPolicyDenial:         true,
 		EventTrustQuarantined:     true,
 		EventToolSchemaDrift:      true,

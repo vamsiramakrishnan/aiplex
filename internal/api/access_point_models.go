@@ -20,6 +20,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/accesspolicy"
 	"github.com/vamsiramakrishnan/aiplex/pkg/clientplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/errorcode"
+	"github.com/vamsiramakrishnan/aiplex/pkg/identityplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi/bridge"
 	"github.com/vamsiramakrishnan/aiplex/pkg/routing"
@@ -192,8 +193,24 @@ func googleErrorStatus(status int) string {
 	return "FAILED_PRECONDITION"
 }
 
-// nativeErrorBodyWithTopUp renders one error in a wire protocol's own shape, attaching an optional self-service top-up link.
+// nativeErrorMeta carries optional machine-readable details rendered into a
+// protocol-native error body on /ap/* endpoints. Values are bounded strings so
+// they fit protobuf map<string,string> in google.rpc.ErrorInfo.metadata.
+type nativeErrorMeta struct {
+	TopUpURL   string
+	BudgetID   string
+	Remaining  string
+	Reservation string
+	Details    map[string]string
+}
+
 func nativeErrorBodyWithTopUp(protocol string, status int, code, message, topUpURL string) []byte {
+	return nativeErrorBodyWithMeta(protocol, status, code, message, nativeErrorMeta{TopUpURL: topUpURL})
+}
+
+// nativeErrorBodyWithMeta renders one error in a wire protocol's own shape,
+// attaching optional structured details and self-service top-up metadata.
+func nativeErrorBodyWithMeta(protocol string, status int, code, message string, meta nativeErrorMeta) []byte {
 	var value map[string]any
 	switch protocol {
 	case WireAnthropic:
@@ -212,29 +229,97 @@ func nativeErrorBodyWithTopUp(protocol string, status int, code, message, topUpU
 		}
 		value = map[string]any{"error": map[string]any{"message": message, "type": errType, "param": nil, "code": errCode}}
 	}
-	if hookCode(code) || policyCode(code) || quotaCode(code) || capacityCode(code) {
+	structured := hookCode(code) || policyCode(code) || quotaCode(code) || capacityCode(code) ||
+		delegatedOAuthCode(code) || trafficControlCode(code) ||
+		(strings.EqualFold(code, "CREDENTIAL_UNAVAILABLE") && len(meta.Details) > 0)
+	if structured {
 		// Refusals carry their stable code in each protocol's own place for a
 		// machine-readable reason.
 		switch protocol {
 		case WireAnthropic:
-			value["error"].(map[string]any)["code"] = strings.ToLower(code)
+			errMap := value["error"].(map[string]any)
+			errMap["code"] = strings.ToLower(code)
+			attachNativeDetailFields(errMap, meta.Details)
 		case WireGenAI, WireGeminiLive, WireBusinessAICode, WireCloudCodePA:
 			errorInfo := map[string]any{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": code, "domain": "aiplex"}
-			if nonRetryableQuotaExhaustion(status, code) {
-				errorInfo["metadata"] = map[string]any{"retryable": "false"}
+			infoMeta := buildGoogleErrorInfoMetadata(status, code, meta)
+			if len(infoMeta) > 0 {
+				errorInfo["metadata"] = infoMeta
 			}
 			value["error"].(map[string]any)["details"] = []any{errorInfo}
 		case WireBedrockConverse, WireBedrockInvoke:
-			if hookCode(code) || policyCode(code) || quotaCode(code) {
+			if hookCode(code) || policyCode(code) || quotaCode(code) || delegatedOAuthCode(code) || trafficControlCode(code) || len(meta.Details) > 0 {
 				value["code"] = strings.ToLower(code)
+				attachNativeDetailFields(value, meta.Details)
+			}
+		default:
+			if errMap, _ := value["error"].(map[string]any); errMap != nil {
+				attachNativeDetailFields(errMap, meta.Details)
 			}
 		}
 	}
 	if status == http.StatusTooManyRequests {
-		attachTopUpURL(value, protocol, code, topUpURL)
+		attachTopUpURL(value, protocol, code, meta.TopUpURL)
 	}
 	body, _ := json.Marshal(value)
 	return body
+}
+
+func buildGoogleErrorInfoMetadata(status int, code string, meta nativeErrorMeta) map[string]any {
+	out := map[string]any{}
+	if nonRetryableQuotaExhaustion(status, code) {
+		out["retryable"] = "false"
+		if meta.BudgetID != "" {
+			out["budget_id"] = meta.BudgetID
+		}
+		if meta.Remaining != "" {
+			out["remaining"] = meta.Remaining
+		}
+		if meta.Reservation != "" {
+			out["reservation"] = meta.Reservation
+		}
+	}
+	if delegatedOAuthCode(code) {
+		out["retryable"] = "false"
+	}
+	if trafficControlCode(code) {
+		out["retryable"] = "true"
+	}
+	for _, key := range []string{"reason", "oauth_profile_ref", "authorize_path", "status_path", "identity_ref", "reauth_cause"} {
+		if v := meta.Details[key]; v != "" {
+			out[key] = v
+		}
+	}
+	if delegatedOAuthCode(code) && meta.Details["reason"] == identityplex.OAuthReasonSessionPolicy {
+		out["reauth_cause"] = "session_policy"
+	}
+	return out
+}
+
+func attachNativeDetailFields(dst map[string]any, details map[string]string) {
+	for _, key := range []string{"reason", "oauth_profile_ref", "authorize_path"} {
+		if v := details[key]; v != "" {
+			dst[key] = v
+		}
+	}
+}
+
+func extractSafeNativeDetails(raw map[string]any) map[string]string {
+	if len(raw) == 0 {
+		return nil
+	}
+	out := map[string]string{}
+	for _, key := range []string{"reason", "oauth_profile_ref", "authorize_path", "status_path", "identity_ref", "reauth_cause"} {
+		if s, ok := raw[key].(string); ok {
+			if cleaned := boundedPrintable(s, 512); cleaned != "" {
+				out[key] = cleaned
+			}
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func attachTopUpURL(value map[string]any, protocol, code, topUpURL string) {
@@ -286,8 +371,67 @@ func quotaCode(code string) bool { return strings.HasPrefix(strings.ToUpper(code
 
 func capacityCode(code string) bool { return strings.HasPrefix(strings.ToUpper(code), "CAPACITY_") }
 
+func delegatedOAuthCode(code string) bool {
+	return strings.EqualFold(code, "DELEGATED_OAUTH_REQUIRED")
+}
+
+func trafficControlCode(code string) bool {
+	return strings.EqualFold(code, "SERVER_OVERLOADED") || strings.EqualFold(code, "RATE_LIMITED")
+}
+
 func nonRetryableQuotaExhaustion(status int, code string) bool {
 	return status == http.StatusTooManyRequests && strings.EqualFold(code, "QUOTA_BUDGET_EXHAUSTED")
+}
+
+// InferAccessPointWireProtocol infers the native wire error protocol from an
+// /ap/{apid}/... request path without inspecting the request body, so root
+// middleware (rate limiting, load shedding) can emit protocol-native errors.
+// Returns "" for non-model /ap paths or non-/ap routes.
+func InferAccessPointWireProtocol(path string) string {
+	if !strings.HasPrefix(path, "/ap/") {
+		return ""
+	}
+	rest := strings.TrimPrefix(path, "/ap/")
+	slash := strings.IndexByte(rest, '/')
+	if slash <= 0 || slash+1 >= len(rest) {
+		return ""
+	}
+	local := rest[slash:]
+	switch {
+	case strings.HasPrefix(local, "/v1internal:"):
+		return WireBusinessAICode
+	case strings.HasPrefix(local, "/v1beta/"), strings.HasPrefix(local, "/v1alpha/"),
+		strings.HasPrefix(local, "/v1/projects/"), strings.HasPrefix(local, "/v1/publishers/"),
+		strings.HasPrefix(local, "/ws/google.ai.generativelanguage."):
+		return WireGenAI
+	case strings.HasPrefix(local, "/v1/messages"):
+		return WireAnthropic
+	case strings.HasPrefix(local, "/model/") && (strings.HasSuffix(local, "/converse") || strings.HasSuffix(local, "/converse-stream")):
+		return WireBedrockConverse
+	case strings.HasPrefix(local, "/model/") && (strings.HasSuffix(local, "/invoke") || strings.HasSuffix(local, "/invoke-with-response-stream")):
+		return WireBedrockInvoke
+	case strings.HasPrefix(local, "/v1/chat/"), strings.HasPrefix(local, "/v1/responses"),
+		strings.HasPrefix(local, "/v1/embeddings"), strings.HasPrefix(local, "/v1/realtime"),
+		strings.HasPrefix(local, "/v1/batches"), strings.HasPrefix(local, "/v1/files"),
+		strings.HasPrefix(local, "/v1/models"), strings.HasPrefix(local, "/v1/images/"),
+		strings.HasPrefix(local, "/v1/audio/"), strings.HasPrefix(local, "/v1/moderations"):
+		return WireOpenAIChat
+	default:
+		return ""
+	}
+}
+
+// WriteNativeAccessPointError writes a protocol-native JSON error for an
+// /ap/{apid}/... model path when recognized, returning true. Callers fall back
+// to the standard AIPlex JSON error envelope when it returns false.
+func WriteNativeAccessPointError(w http.ResponseWriter, path string, status int, code, message string, details map[string]string) bool {
+	protocol := InferAccessPointWireProtocol(path)
+	if protocol == "" {
+		return false
+	}
+	errorcode.Set(w.Header(), code)
+	writeNativeErrorWithDetails(w, protocol, status, code, message, details)
+	return true
 }
 
 // writeNativeError renders one refusal in a wire protocol's own shape. It
@@ -295,6 +439,10 @@ func nonRetryableQuotaExhaustion(status int, code string) bool {
 // X-Aiplex-Error-Code (refuseNative), because only the producer knows the
 // refusal is AIPlex's own and not a provider's error.
 func writeNativeError(w http.ResponseWriter, protocol string, status int, code, message string) {
+	writeNativeErrorWithDetails(w, protocol, status, code, message, nil)
+}
+
+func writeNativeErrorWithDetails(w http.ResponseWriter, protocol string, status int, code, message string, details map[string]string) {
 	w.Header().Del("Content-Length")
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
@@ -311,9 +459,15 @@ func writeNativeError(w http.ResponseWriter, protocol string, status int, code, 
 		}
 		w.Header().Set("X-Amzn-ErrorType", errType)
 	}
-	topUpURL := w.Header().Get("X-Aiplex-Top-Up-URL")
+	meta := nativeErrorMeta{
+		TopUpURL:    w.Header().Get("X-Aiplex-Top-Up-URL"),
+		BudgetID:    w.Header().Get("X-Aiplex-Budget-ID"),
+		Remaining:   w.Header().Get("X-Aiplex-Remaining"),
+		Reservation: w.Header().Get("X-Aiplex-Reservation"),
+		Details:     details,
+	}
 	w.WriteHeader(status)
-	_, _ = w.Write(nativeErrorBodyWithTopUp(protocol, status, code, message, topUpURL))
+	_, _ = w.Write(nativeErrorBodyWithMeta(protocol, status, code, message, meta))
 }
 
 // refuseNative is writeNativeError for a refusal AIPlex produces itself: it
@@ -408,45 +562,58 @@ func (w *nativeErrorWriter) FlushError() error {
 // aiplexError recognises an error this server produced, as opposed to a
 // provider error body relayed from upstream.
 func aiplexError(contentType string, body []byte) (code, message string, ok bool) {
+	code, message, _, ok = aiplexErrorWithDetails(contentType, body)
+	return code, message, ok
+}
+
+func aiplexErrorWithDetails(contentType string, body []byte) (code, message string, details map[string]any, ok bool) {
 	media := strings.ToLower(strings.TrimSpace(strings.Split(contentType, ";")[0]))
 	if media == "text/plain" {
 		message = strings.TrimSpace(string(body))
 		if len(message) > 512 {
 			message = message[:512]
 		}
-		return "", message, true
+		return "", message, nil, true
 	}
 	if media != "application/json" {
-		return "", "", false
+		return "", "", nil, false
 	}
 	var probe map[string]json.RawMessage
 	if json.Unmarshal(body, &probe) != nil {
-		return "", "", false
+		return "", "", nil, false
 	}
 	if _, upstreamShape := probe["error"]; upstreamShape {
-		return "", "", false
+		return "", "", nil, false
 	}
 	if json.Unmarshal(probe["code"], &code) != nil || json.Unmarshal(probe["message"], &message) != nil || code == "" {
-		return "", "", false
+		return "", "", nil, false
 	}
 	for key, rawVal := range probe {
 		switch key {
-		case "code", "message", "request_id", "trace_id", "details":
+		case "code", "message", "request_id", "trace_id":
+		case "details":
+			var d map[string]any
+			if len(rawVal) > 0 && string(rawVal) != "null" {
+				if json.Unmarshal(rawVal, &d) != nil {
+					return "", "", nil, false
+				}
+				details = d
+			}
 		case "dispatch":
 			var s string
 			if json.Unmarshal(rawVal, &s) != nil || s == "" {
-				return "", "", false
+				return "", "", nil, false
 			}
 		case "may_still_be_running", "automatic_retry":
 			var b bool
 			if json.Unmarshal(rawVal, &b) != nil {
-				return "", "", false
+				return "", "", nil, false
 			}
 		default:
-			return "", "", false
+			return "", "", nil, false
 		}
 	}
-	return code, message, true
+	return code, message, details, true
 }
 
 func aiplexToolDispatchMeta(contentType string, body []byte) (dispatch string, mayStillBeRunning, automaticRetry *bool) {
@@ -468,8 +635,8 @@ func (w *nativeErrorWriter) finish() {
 	if !w.buffering || w.overflow {
 		return
 	}
-	if code, message, ok := aiplexError(w.Header().Get("Content-Type"), w.buf.Bytes()); ok {
-		if hdrCode := strings.TrimSpace(w.Header().Get("X-Aiplex-Error-Code")); code == "" && (policyCode(hdrCode) || quotaCode(hdrCode) || capacityCode(hdrCode)) {
+	if code, message, rawDetails, ok := aiplexErrorWithDetails(w.Header().Get("Content-Type"), w.buf.Bytes()); ok {
+		if hdrCode := strings.TrimSpace(w.Header().Get("X-Aiplex-Error-Code")); code == "" && (policyCode(hdrCode) || quotaCode(hdrCode) || capacityCode(hdrCode) || delegatedOAuthCode(hdrCode) || trafficControlCode(hdrCode)) {
 			code = hdrCode
 		}
 		if code == "" {
@@ -481,7 +648,7 @@ func (w *nativeErrorWriter) finish() {
 			// missing: say which, and how to add it.
 			code, message = "permission_denied", w.call.missingGrant
 		}
-		writeNativeError(w.ResponseWriter, w.protocol, w.status, code, message)
+		writeNativeErrorWithDetails(w.ResponseWriter, w.protocol, w.status, code, message, extractSafeNativeDetails(rawDetails))
 		return
 	}
 	w.ResponseWriter.WriteHeader(w.status)
@@ -649,7 +816,7 @@ func (h *ConnectedHandler) AccessPointModel(protocol string) http.HandlerFunc {
 		// The call travels with the request from here on, so every ledger record
 		// of it (a refusal before a backend is chosen included) takes its access
 		// point, caller kind and tags from the call, in beginUsage.
-		r = r.WithContext(withAccessPointCall(r.Context(), call))
+		r = r.WithContext(withRequestKindFingerprints(withAccessPointCall(r.Context(), call), h.Store, tenant))
 		if !h.moduleEnabled("llmplex") {
 			fail(w, r, http.StatusNotFound, "MODULE_DISABLED", "model endpoints are disabled")
 			return
@@ -669,7 +836,7 @@ func (h *ConnectedHandler) AccessPointModel(protocol string) http.HandlerFunc {
 			return
 		}
 		local, deployment, azure := accessPointAzureLocal(local)
-		maxBody := h.accessPointMaxModelBodyBytes(r.Context(), tenant, ap)
+		maxBody := h.accessPointMaxModelBodyBytesCached(r.Context(), tenant, ap)
 		data, err := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
 		if err != nil || int64(len(data)) > maxBody {
 			fail(w, r, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", formatBodyLimitMessage(maxBody))

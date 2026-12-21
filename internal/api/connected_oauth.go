@@ -56,8 +56,12 @@ func outboundTokenContextWithTenant(reqCtx context.Context, r *http.Request, ver
 }
 
 type delegatedOAuthState struct {
-	mu  sync.Mutex
-	err *connections.DelegatedOAuthRequiredError
+	mu             sync.Mutex
+	err            *connections.DelegatedOAuthRequiredError
+	policyMismatch bool
+	tenant         string
+	identityRef    string
+	profileRef     string
 }
 
 func (s *delegatedOAuthState) record(tenant, identityRef string, err error) {
@@ -79,6 +83,19 @@ func (s *delegatedOAuthState) record(tenant, identityRef string, err error) {
 			Reason:      identityplex.DelegatedOAuthReason(err),
 		}
 		s.mu.Unlock()
+		return
+	}
+	if errors.Is(err, identityplex.ErrSessionStoragePolicyMismatch) {
+		profileRef := strings.TrimPrefix(identityRef, "delegated-oauth:")
+		if profileRef == identityRef {
+			profileRef = ""
+		}
+		s.mu.Lock()
+		s.policyMismatch = true
+		s.tenant = tenant
+		s.identityRef = identityRef
+		s.profileRef = profileRef
+		s.mu.Unlock()
 	}
 }
 
@@ -89,6 +106,45 @@ func (s *delegatedOAuthState) get() *connections.DelegatedOAuthRequiredError {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.err
+}
+
+func (s *delegatedOAuthState) getPolicyMismatch() (string, string, bool) {
+	if s == nil {
+		return "", "", false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.identityRef, s.profileRef, s.policyMismatch
+}
+
+func (s *delegatedOAuthState) shouldIntercept() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.err != nil || s.policyMismatch
+}
+
+func writeSessionStoragePolicyMismatch(w http.ResponseWriter, r *http.Request, identityRef, profileRef string) {
+	details := map[string]any{
+		"reason": "session_storage_policy_mismatch",
+	}
+	if identityRef != "" {
+		details["identity_ref"] = identityRef
+	}
+	msg := "existing delegated OAuth session secret does not match the configured session location/KMS policy; delete the old session secret and re-authorize"
+	if profileRef != "" {
+		authorizePath := "/api/v1/identity/oauth-profiles/" + url.PathEscape(profileRef) + "/authorize"
+		details["oauth_profile_ref"] = profileRef
+		details["authorize_path"] = authorizePath
+		msg = fmt.Sprintf("existing delegated OAuth session secret for profile %q does not match the configured session location/KMS policy; delete the old session secret, then run aiplex identity authorize %s or POST %s", profileRef, profileRef, authorizePath)
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	if r != nil && accessPointRequest(r) {
+		errorcode.Set(w.Header(), "CREDENTIAL_UNAVAILABLE")
+	}
+	ErrorWithDetails(w, r, http.StatusServiceUnavailable, "CREDENTIAL_UNAVAILABLE", msg, details)
 }
 
 type delegatedOAuthResponseWriter struct {
@@ -102,7 +158,7 @@ func (w *delegatedOAuthResponseWriter) WriteHeader(status int) {
 	if w.wrote || w.intercepted {
 		return
 	}
-	if status == http.StatusServiceUnavailable && w.state.get() != nil {
+	if status == http.StatusServiceUnavailable && w.state.shouldIntercept() {
 		w.intercepted = true
 		return
 	}

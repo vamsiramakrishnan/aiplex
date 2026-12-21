@@ -498,7 +498,7 @@ func TestBulkAdjustCanonicalIdempotencyHashTimezoneAndWhitespace(t *testing.T) {
 		"mode": "top_up",
 		"unit": "cost",
 		"currency": "USD",
-		"expires_at": "2026-12-20T02:00:00+02:00",
+		"expires_at": "2099-12-20T02:00:00+02:00",
 		"reason": "  sprint burst  ",
 		"items": [
 			{"principal_id": " alice ", "amount": " 25.00 ", "entry_id": " ent-1 "}
@@ -514,7 +514,7 @@ func TestBulkAdjustCanonicalIdempotencyHashTimezoneAndWhitespace(t *testing.T) {
 		"mode": "top_up",
 		"unit": "cost",
 		"currency": "USD",
-		"expires_at": "2026-12-20T00:00:00Z",
+		"expires_at": "2099-12-20T00:00:00Z",
 		"expires_in_seconds": 0,
 		"reason": "sprint burst",
 		"items": [

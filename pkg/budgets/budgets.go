@@ -144,6 +144,25 @@ type Budget struct {
 	// Thresholds are percentages of the limit that are recorded as events when
 	// consumption crosses them. Default 50, 80, 100.
 	Thresholds []int `json:"thresholds,omitempty"`
+	// SelfServiceTopUp controls whether direct refusals for this budget
+	// advertise the self-service top-up URL and whether callers can submit
+	// self-service top-up requests for it. When omitted (nil), the default
+	// behavior applies; setting it to false suppresses top-up links (for
+	// example on emergency-block or switch budgets).
+	SelfServiceTopUp *bool `json:"self_service_topup,omitempty"`
+	// RefusalMessage is an optional operator-supplied message included on
+	// direct exhaustion refusals for this budget (never disclosed through
+	// indirect ancestor refusals).
+	RefusalMessage string `json:"refusal_message,omitempty"`
+}
+
+// AllowsSelfServiceTopUp reports whether self-service top-up links and
+// requests are allowed for this budget.
+func (b Budget) AllowsSelfServiceTopUp() bool {
+	if b.SelfServiceTopUp != nil {
+		return *b.SelfServiceTopUp
+	}
+	return true
 }
 
 // Limit is what the budget caps. Amount is an exact decimal string: an
@@ -419,6 +438,9 @@ func (b Budget) Validate() error {
 	}
 	if b.DisplayName != "" && !text(b.DisplayName, 128) {
 		return fieldErr("display_name", "display_name must be bounded printable text")
+	}
+	if b.RefusalMessage != "" && !text(b.RefusalMessage, 256) {
+		return fieldErr("refusal_message", "refusal_message must be bounded printable text")
 	}
 	if b.Parent != "" && (!idPattern.MatchString(b.Parent) || b.Parent == b.ID) {
 		return fieldErr("parent", "parent must be another budget id")

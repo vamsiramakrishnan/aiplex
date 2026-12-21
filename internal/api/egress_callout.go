@@ -282,6 +282,15 @@ func (h *EgressCalloutHandler) Evaluate(w http.ResponseWriter, r *http.Request) 
 	if resp.WWWAuthenticate != "" {
 		w.Header().Set("WWW-Authenticate", resp.WWWAuthenticate)
 	}
+	if resp.BudgetID != "" {
+		w.Header().Set("X-Aiplex-Budget-ID", resp.BudgetID)
+	}
+	if resp.Remaining != "" {
+		w.Header().Set("X-Aiplex-Remaining", resp.Remaining)
+	}
+	if resp.Reservation != "" {
+		w.Header().Set("X-Aiplex-Reservation", resp.Reservation)
+	}
 	if safeTopUp := sanitizeSelfServiceTopUpURL(resp.SelfServiceTopUpURL); safeTopUp != "" {
 		w.Header().Set("X-Aiplex-Top-Up-URL", safeTopUp)
 		w.Header().Set("Link", fmt.Sprintf(`<%s>; rel="quota-topup"`, safeTopUp))
@@ -1558,7 +1567,7 @@ func (h *EgressCalloutHandler) egressQuotaDeniedResult(
 	var se *execution.StatusError
 	code := "QUOTA_EXCEEDED"
 	msg := "egress request denied by quota control"
-	var topUpURL string
+	var topUpURL, budgetID, remaining, reservation string
 	if errors.As(statusErr, &se) && se != nil {
 		if se.Code != "" {
 			code = se.Code
@@ -1568,6 +1577,9 @@ func (h *EgressCalloutHandler) egressQuotaDeniedResult(
 		}
 		if se.Headers != nil {
 			topUpURL = sanitizeSelfServiceTopUpURL(se.Headers["X-Aiplex-Top-Up-URL"])
+			budgetID = strings.TrimSpace(se.Headers["X-Aiplex-Budget-ID"])
+			remaining = strings.TrimSpace(se.Headers["X-Aiplex-Remaining"])
+			reservation = strings.TrimSpace(se.Headers["X-Aiplex-Reservation"])
 		}
 	}
 	var retryAfterSec int64
@@ -1585,6 +1597,9 @@ func (h *EgressCalloutHandler) egressQuotaDeniedResult(
 		BudgetIDs:           budgetIDs,
 		RetryAfterSeconds:   retryAfterSec,
 		SelfServiceTopUpURL: topUpURL,
+		BudgetID:            budgetID,
+		Remaining:           remaining,
+		Reservation:         reservation,
 	}
 }
 

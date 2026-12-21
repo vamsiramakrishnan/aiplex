@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
+	"github.com/vamsiramakrishnan/aiplex/pkg/alerts"
 	"github.com/vamsiramakrishnan/aiplex/pkg/contracts"
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
@@ -89,6 +90,13 @@ func WithQuotaAdmissionController(controller QuotaAdmissionController) QuotaHost
 	}
 }
 
+func WithQuotaAlertSink(sink alerts.EventSink) QuotaHostOption {
+	return func(h *QuotaHost) error {
+		h.alertSink = sink
+		return nil
+	}
+}
+
 type QuotaBoundsRequest struct {
 	TenantID        string
 	BindingID       string
@@ -143,6 +151,7 @@ type QuotaHost struct {
 	maxMembershipAge     time.Duration
 	store                quotaplex.Store
 	configurationDigests map[string]string
+	alertSink            alerts.EventSink
 	// budgets resolves a tenant's budget tree; nil means no tenant budgets.
 	budgets BudgetSource
 	// adjustments resolves per-principal / per-actor budget overrides and top-ups.

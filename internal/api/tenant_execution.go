@@ -65,6 +65,22 @@ func (h *ConnectedHandler) prepareTenantExecution(r *http.Request, tenant string
 	return r.WithContext(context.WithValue(r.Context(), tenantExecutionKey{}, proof)), nil
 }
 
+type tenantRecheckMemoKey struct{}
+
+type tenantRecheckMemo struct {
+	handler *ConnectedHandler
+	tenant  string
+	done    bool
+	err     error
+}
+
+func withTenantRecheckMemo(ctx context.Context, h *ConnectedHandler, tenant string) context.Context {
+	if ctx == nil || h == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, tenantRecheckMemoKey{}, &tenantRecheckMemo{handler: h, tenant: tenant})
+}
+
 func (h *ConnectedHandler) recheckTenantExecution(r *http.Request, tenant string) error {
 	if h.TenantGate == nil {
 		return nil
@@ -82,22 +98,32 @@ func (h *ConnectedHandler) recheckTenantExecution(r *http.Request, tenant string
 	} else if identity.PrincipalID == "" || identity.PrincipalID != proof.principal || identity.ActorID != proof.actor {
 		return tenantExecutionError(&tenants.Error{Code: tenants.CodeRequired})
 	}
+	if m, ok := r.Context().Value(tenantRecheckMemoKey{}).(*tenantRecheckMemo); ok && m != nil && m.handler == h && m.tenant == tenant {
+		if m.done {
+			return m.err
+		}
+		m.err = tenantExecutionError(h.TenantGate.Recheck(r.Context(), tenant, proof.admission))
+		m.done = true
+		return m.err
+	}
 	return tenantExecutionError(h.TenantGate.Recheck(r.Context(), tenant, proof.admission))
 }
 
 // executionAdmission is checked independently of quota and route selection.
 // Each managed dispatch must retain its ingress tenant and current authority.
 func (h *ConnectedHandler) executionAdmission(r *http.Request, tenant string) error {
-	if err := h.recheckTenantExecution(r, tenant); err != nil {
+	checkCtx := withCurrentAccessMemo(withTenantRecheckMemo(r.Context(), h, tenant), h)
+	checked := r.WithContext(checkCtx)
+	if err := h.recheckTenantExecution(checked, tenant); err != nil {
 		return err
 	}
-	if err := h.recheckExecutionAccess(r.Context(), r); err != nil {
+	if err := h.recheckExecutionAccess(checkCtx, checked); err != nil {
 		return err
 	}
-	if err := h.accessPointExecutionAdmission(r, tenant); err != nil {
+	if err := h.accessPointExecutionAdmission(checked, tenant); err != nil {
 		return err
 	}
-	return delegationFrom(r.Context()).recheck(r.Context())
+	return delegationFrom(checkCtx).recheck(checkCtx)
 }
 
 func (h *ConnectedHandler) requireExecutionAdmission(w http.ResponseWriter, r *http.Request, tenant string) (*http.Request, func(), bool) {
@@ -112,7 +138,13 @@ func (h *ConnectedHandler) requireExecutionAdmission(w http.ResponseWriter, r *h
 		// WIF middleware has just resolved ingress authority. The transport
 		// refreshes it at dispatch; preserve quota recovery receipts if that
 		// later check rejects a reservation after hooks or queueing.
-		err = h.accessPointExecutionAdmission(admitted, tenant)
+		// Scope a local memo only to this synchronous check so accessPointExecutionAdmission
+		// does not immediately repeat the TenantGate check we just performed.
+		checkCtx := withTenantRecheckMemo(admitted.Context(), h, tenant)
+		if m, ok := checkCtx.Value(tenantRecheckMemoKey{}).(*tenantRecheckMemo); ok {
+			m.done = true
+		}
+		err = h.accessPointExecutionAdmission(admitted.WithContext(checkCtx), tenant)
 	}
 	if err == nil {
 		return admitted, release, true

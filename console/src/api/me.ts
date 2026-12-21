@@ -32,6 +32,8 @@ export interface MeBudgetWindow {
   limit?: string | null
   spent?: string | null
   held?: string | null
+  unknown_held?: string | null
+  unknown_attempts?: number
   remaining?: string | null
   over_limit?: boolean
   window_start?: string
@@ -51,6 +53,8 @@ export interface MeBudget {
   limit?: string | null
   spent?: string | null
   held?: string | null
+  unknown_held?: string | null
+  unknown_attempts?: number
   remaining?: string | null
   over_limit?: boolean
   window_id?: string

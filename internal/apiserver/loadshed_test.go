@@ -207,14 +207,87 @@ func TestLoadShedderQueueFullReturns503(t *testing.T) {
 	go func() { codes <- serve(h, "/api/v1/catalog").Code }()
 	<-queued
 
-	assertOverloaded(t, serve(h, "/ap/x/v1/chat/completions"), telemetry.ShedQueueFull, "60")
-	if got := metricValues(t, reader)[telemetry.MetricHTTPRequestsShed+"{queue_full}"]; got != 1 {
-		t.Fatalf("queue_full shed = %v, want 1", got)
+	assertOverloaded(t, serve(h, "/api/v1/catalog"), telemetry.ShedQueueFull, "60")
+	// Access-point model paths receive a protocol-native 503 with Retry-After and X-Aiplex-Error-Code.
+	apRec := serve(h, "/ap/x/v1/chat/completions")
+	if apRec.Code != http.StatusServiceUnavailable || apRec.Header().Get("Retry-After") != "60" || apRec.Header().Get(errorcode.Header) != CodeServerOverloaded {
+		t.Fatalf("native /ap 503 = %d headers=%v body=%s", apRec.Code, apRec.Header(), apRec.Body.String())
+	}
+	var openAIErr struct {
+		Error struct {
+			Code   string `json:"code"`
+			Reason string `json:"reason"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(apRec.Body.Bytes(), &openAIErr); err != nil || openAIErr.Error.Code != "server_overloaded" || openAIErr.Error.Reason != telemetry.ShedQueueFull {
+		t.Fatalf("unexpected OpenAI /ap 503 body: %s", apRec.Body.String())
+	}
+	if got := metricValues(t, reader)[telemetry.MetricHTTPRequestsShed+"{queue_full}"]; got != 2 {
+		t.Fatalf("queue_full shed = %v, want 2", got)
 	}
 	close(g.release)
 	for range 2 {
 		if code := <-codes; code != http.StatusOK {
 			t.Fatalf("status = %d, want 200", code)
+		}
+	}
+}
+
+func TestLoadShedderAdminPriorityLaneAndGoogleNative503(t *testing.T) {
+	l := newLoadShedderWithAdminLane(1, 1, 2, 2, time.Minute)
+	queued := make(chan struct{}, 1)
+	l.onQueued = func() { queued <- struct{}{} }
+	gwGate := newGate(2)
+	h := l.middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isAdminPriorityPath(r.URL.Path) {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		gwGate.ServeHTTP(w, r)
+	}))
+	codes := make(chan int, 2)
+	go func() { codes <- serve(h, "/ap/team/v1internal:streamGenerateContent").Code }()
+	<-gwGate.entered
+	go func() { codes <- serve(h, "/ap/team/v1internal:streamGenerateContent").Code }()
+	<-queued
+
+	// Gateway lane is saturated -> BAIC /ap path receives Google-shaped 503 with ErrorInfo.
+	baicRec := serve(h, "/ap/team/v1internal:streamGenerateContent")
+	if baicRec.Code != http.StatusServiceUnavailable || baicRec.Header().Get(errorcode.Header) != CodeServerOverloaded {
+		t.Fatalf("BAIC 503 = %d headers=%v body=%s", baicRec.Code, baicRec.Header(), baicRec.Body.String())
+	}
+	var googleErr struct {
+		Error struct {
+			Code    int    `json:"code"`
+			Status  string `json:"status"`
+			Details []struct {
+				Type     string            `json:"@type"`
+				Reason   string            `json:"reason"`
+				Domain   string            `json:"domain"`
+				Metadata map[string]string `json:"metadata"`
+			} `json:"details"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(baicRec.Body.Bytes(), &googleErr); err != nil {
+		t.Fatalf("decode BAIC 503: %v body=%s", err, baicRec.Body.String())
+	}
+	if googleErr.Error.Code != 503 || googleErr.Error.Status != "UNAVAILABLE" || len(googleErr.Error.Details) != 1 ||
+		googleErr.Error.Details[0].Reason != CodeServerOverloaded ||
+		googleErr.Error.Details[0].Metadata["retryable"] != "true" ||
+		googleErr.Error.Details[0].Metadata["reason"] != telemetry.ShedQueueFull {
+		t.Fatalf("unexpected Google 503 shape: %s", baicRec.Body.String())
+	}
+
+	// Control-plane / connector routes stay immediately responsive via the admin priority lane.
+	adminRec := serve(h, "/api/v1/budgets/agy-3p-switch/adjustments")
+	if adminRec.Code != http.StatusOK {
+		t.Fatalf("admin priority lane status = %d, want 200 while gateway lane is saturated", adminRec.Code)
+	}
+
+	close(gwGate.release)
+	for range 2 {
+		if code := <-codes; code != http.StatusOK {
+			t.Fatalf("gateway status = %d, want 200", code)
 		}
 	}
 }

@@ -781,8 +781,9 @@ func (h *ConnectedHandler) submitExchange(parent context.Context, span trace.Spa
 			return record, nil
 		}
 		if len(attemptIDs) > 0 && quota != nil {
-			record.BudgetIDs = quota.budgetsDrawnAll(ctx, record.TenantID, attemptIDs)
-			cost, settledTurns, ok, unsettled := quota.settledCostAll(ctx, record.TenantID, attemptIDs)
+			loaded := quota.loadAttempts(ctx, record.TenantID, attemptIDs)
+			record.BudgetIDs = budgetsDrawnFromAttempts(attemptIDs, loaded)
+			cost, settledTurns, ok, unsettled := settledCostFromAttempts(attemptIDs, loaded)
 			if hijacked && settledTurns > 1 {
 				record.Requests = int64(settledTurns)
 			}
@@ -790,7 +791,7 @@ func (h *ConnectedHandler) submitExchange(parent context.Context, span trace.Spa
 				return record, nil
 			}
 			if ok {
-				h.applySettledFinOpsCost(ctx, quota, &record, attemptIDs, cost)
+				applySettledFinOpsCostFromAttempts(&record, attemptIDs, loaded, cost)
 				return record, nil
 			}
 		}
@@ -804,7 +805,7 @@ func (h *ConnectedHandler) submitExchange(parent context.Context, span trace.Spa
 	})
 }
 
-func (h *ConnectedHandler) applySettledFinOpsCost(ctx context.Context, quota *QuotaHost, record *usageledger.Record, attemptIDs []string, cost usageledger.Cost) {
+func applySettledFinOpsCostFromAttempts(record *usageledger.Record, attemptIDs []string, loaded map[string]quotaplex.AttemptInfo, cost usageledger.Cost) {
 	record.Cost = cost
 	if cost.Currency != "USD" {
 		return
@@ -814,7 +815,7 @@ func (h *ConnectedHandler) applySettledFinOpsCost(ctx context.Context, quota *Qu
 		return
 	}
 	record.NetCostUSD = netUSD
-	grossUSD, discountID, discountPct, hasGross := quota.settledFinOpsDetails(ctx, record.TenantID, attemptIDs, cost.Currency, cost.Scale)
+	grossUSD, discountID, discountPct, hasGross := settledFinOpsDetailsFromAttempts(attemptIDs, loaded, cost.Currency, cost.Scale)
 	if hasGross {
 		record.GrossCostUSD = grossUSD
 	}
@@ -908,42 +909,6 @@ func loadTenantContractDiscounts(ctx context.Context, store resources.Store, ten
 		out = append(out, d)
 	}
 	return out, nil
-}
-
-func (h *QuotaHost) settledFinOpsDetails(ctx context.Context, tenant string, attempts []string, currency string, scale uint8) (grossUSD, discountID, discountPct string, hasGross bool) {
-	value, exists := h.tenants[tenant]
-	if !exists || value.engine == nil {
-		return "", "", "", false
-	}
-	grossTotal := new(big.Int)
-	haveGross := false
-	discConsistent := true
-	seenSettled := 0
-	for _, attempt := range attempts {
-		info, err := value.engine.GetAttempt(ctx, tenant, attempt)
-		if err != nil || info.Decision.State != "settled" {
-			continue
-		}
-		seenSettled++
-		amt, ok := settledAttemptGrossAmount(info, currency, scale)
-		if !ok {
-			return "", "", "", false
-		}
-		grossTotal.Add(grossTotal, amt)
-		haveGross = true
-		discConsistent, discountID, discountPct = mergeAttemptDiscount(seenSettled == 1, discConsistent, discountID, discountPct, info.Plan)
-	}
-	if !haveGross {
-		return "", "", "", false
-	}
-	grossStr, ok := usageledger.DecimalString(grossTotal.String(), scale)
-	if !ok {
-		return "", "", "", false
-	}
-	if !discConsistent {
-		discountID, discountPct = "", ""
-	}
-	return grossStr, discountID, discountPct, true
 }
 
 func mergeAttemptDiscount(first, consistent bool, curID, curPct string, plan quotaplex.Plan) (bool, string, string) {
@@ -1317,15 +1282,22 @@ func modelPricesFrom(ctx context.Context, store resources.Store, tenant string) 
 // attempt that was denied or released before dispatch (hook denial, grant
 // denial) drew nothing and reports none. A cache hit claims and settles its
 // lease (one request, money at zero), so it lists the budgets it counted in.
-func (h *QuotaHost) budgetsDrawn(ctx context.Context, tenant, attempt string) []string {
+func (h *QuotaHost) loadAttempts(ctx context.Context, tenant string, attempts []string) map[string]quotaplex.AttemptInfo {
+	if h == nil || len(attempts) == 0 {
+		return nil
+	}
 	value, ok := h.tenants[tenant]
 	if !ok || value.engine == nil {
 		return nil
 	}
-	info, err := value.engine.GetAttempt(ctx, tenant, attempt)
+	loaded, err := value.engine.GetAttempts(ctx, tenant, attempts)
 	if err != nil {
 		return nil
 	}
+	return loaded
+}
+
+func budgetsDrawnFromInfo(info quotaplex.AttemptInfo) []string {
 	switch info.Decision.State {
 	case "settled", "dispatching", "unknown":
 	default:
@@ -1343,11 +1315,18 @@ func (h *QuotaHost) budgetsDrawn(ctx context.Context, tenant, attempt string) []
 	return ids
 }
 
-func (h *QuotaHost) budgetsDrawnAll(ctx context.Context, tenant string, attempts []string) []string {
+func budgetsDrawnFromAttempts(attempts []string, loaded map[string]quotaplex.AttemptInfo) []string {
+	if len(loaded) == 0 {
+		return nil
+	}
 	seen := map[string]bool{}
 	var ids []string
 	for _, attempt := range attempts {
-		for _, id := range h.budgetsDrawn(ctx, tenant, attempt) {
+		info, ok := loaded[attempt]
+		if !ok {
+			continue
+		}
+		for _, id := range budgetsDrawnFromInfo(info) {
 			if !seen[id] {
 				seen[id] = true
 				ids = append(ids, id)
@@ -1358,13 +1337,18 @@ func (h *QuotaHost) budgetsDrawnAll(ctx context.Context, tenant string, attempts
 	return ids
 }
 
-func (h *QuotaHost) settledCost(ctx context.Context, tenant, attempt string) (usageledger.Cost, bool) {
-	value, ok := h.tenants[tenant]
-	if !ok || value.engine == nil {
-		return usageledger.Cost{}, false
-	}
-	info, err := value.engine.GetAttempt(ctx, tenant, attempt)
-	if err != nil || info.Decision.State != "settled" || info.Unpriced || len(info.Plan.Prices) == 0 {
+func (h *QuotaHost) budgetsDrawn(ctx context.Context, tenant, attempt string) []string {
+	loaded := h.loadAttempts(ctx, tenant, []string{attempt})
+	return budgetsDrawnFromAttempts([]string{attempt}, loaded)
+}
+
+func (h *QuotaHost) budgetsDrawnAll(ctx context.Context, tenant string, attempts []string) []string {
+	loaded := h.loadAttempts(ctx, tenant, attempts)
+	return budgetsDrawnFromAttempts(attempts, loaded)
+}
+
+func settledCostFromInfo(info quotaplex.AttemptInfo) (usageledger.Cost, bool) {
+	if info.Decision.State != "settled" || info.Unpriced || len(info.Plan.Prices) == 0 {
 		return usageledger.Cost{}, false
 	}
 	var found *usageledger.Cost
@@ -1392,10 +1376,12 @@ func (h *QuotaHost) settledCost(ctx context.Context, tenant, attempt string) (us
 	return *found, true
 }
 
-func (h *QuotaHost) settledCostAll(ctx context.Context, tenant string, attempts []string) (cost usageledger.Cost, settledTurns int, ok bool, unsettled bool) {
-	value, exists := h.tenants[tenant]
-	if !exists || value.engine == nil {
-		return usageledger.Cost{}, 0, false, len(attempts) > 0
+func settledCostFromAttempts(attempts []string, loaded map[string]quotaplex.AttemptInfo) (cost usageledger.Cost, settledTurns int, ok bool, unsettled bool) {
+	if len(attempts) == 0 {
+		return usageledger.Cost{}, 0, false, false
+	}
+	if len(loaded) == 0 {
+		return usageledger.Cost{}, 0, false, true
 	}
 	var currency string
 	var scale uint8
@@ -1409,8 +1395,8 @@ func (h *QuotaHost) settledCostAll(ctx context.Context, tenant string, attempts 
 	discountConsistent := true
 	sawDiscountCheck := false
 	for _, attempt := range attempts {
-		info, err := value.engine.GetAttempt(ctx, tenant, attempt)
-		if err != nil {
+		info, found := loaded[attempt]
+		if !found {
 			unsettled = true
 			continue
 		}
@@ -1419,7 +1405,7 @@ func (h *QuotaHost) settledCostAll(ctx context.Context, tenant string, attempts 
 			continue
 		case "settled":
 			settledTurns++
-			c, hasMoney := h.settledCost(ctx, tenant, attempt)
+			c, hasMoney := settledCostFromInfo(info)
 			if !hasMoney {
 				missingMoney = true
 				continue
@@ -1475,6 +1461,53 @@ func (h *QuotaHost) settledCostAll(ctx context.Context, tenant string, attempts 
 		return usageledger.Cost{}, settledTurns, false, true
 	}
 	return out, settledTurns, true, false
+}
+
+func settledFinOpsDetailsFromAttempts(attempts []string, loaded map[string]quotaplex.AttemptInfo, currency string, scale uint8) (grossUSD, discountID, discountPct string, hasGross bool) {
+	if len(loaded) == 0 {
+		return "", "", "", false
+	}
+	grossTotal := new(big.Int)
+	haveGross := false
+	discConsistent := true
+	seenSettled := 0
+	for _, attempt := range attempts {
+		info, found := loaded[attempt]
+		if !found || info.Decision.State != "settled" {
+			continue
+		}
+		seenSettled++
+		amt, ok := settledAttemptGrossAmount(info, currency, scale)
+		if !ok {
+			return "", "", "", false
+		}
+		grossTotal.Add(grossTotal, amt)
+		haveGross = true
+		discConsistent, discountID, discountPct = mergeAttemptDiscount(seenSettled == 1, discConsistent, discountID, discountPct, info.Plan)
+	}
+	if !haveGross {
+		return "", "", "", false
+	}
+	grossStr, ok := usageledger.DecimalString(grossTotal.String(), scale)
+	if !ok {
+		return "", "", "", false
+	}
+	if !discConsistent {
+		discountID, discountPct = "", ""
+	}
+	return grossStr, discountID, discountPct, true
+}
+
+func (h *QuotaHost) settledCostAll(ctx context.Context, tenant string, attempts []string) (cost usageledger.Cost, settledTurns int, ok bool, unsettled bool) {
+	if len(attempts) == 0 {
+		return usageledger.Cost{}, 0, false, false
+	}
+	value, exists := h.tenants[tenant]
+	if !exists || value.engine == nil {
+		return usageledger.Cost{}, 0, false, true
+	}
+	loaded := h.loadAttempts(ctx, tenant, attempts)
+	return settledCostFromAttempts(attempts, loaded)
 }
 
 // usageWriter records the status and completion of the native response

@@ -2095,6 +2095,9 @@ type QuotaReservation struct {
 	RetryAfterSeconds   int64  `json:"retry_after_seconds,omitempty"`
 	UsageUnknownHint    bool   `json:"usage_unknown_hint,omitempty"`
 	SelfServiceTopUpURL string `json:"self_service_top_up_url,omitempty"`
+	BudgetID            string `json:"budget_id,omitempty"`
+	Remaining           string `json:"remaining,omitempty"`
+	Reservation         string `json:"reservation,omitempty"`
 }
 
 // EngineOptions wires policy, hook, quota, and ledger callbacks into Engine.
@@ -2404,6 +2407,7 @@ func (e *Engine) evaluateQuotaStep(ctx context.Context, id Identity, target Extr
 			HookDecision:     res.RequestHookDecision, BudgetIDs: append([]string(nil), qr.BudgetIDs...),
 			RetryAfterSeconds: qr.RetryAfterSeconds, ObservedModel: target.Model, ObservedProvider: target.Provider,
 			UsageUnknownHint: qr.UsageUnknownHint, SelfServiceTopUpURL: qr.SelfServiceTopUpURL,
+			BudgetID: qr.BudgetID, Remaining: qr.Remaining, Reservation: qr.Reservation,
 		}}
 	}
 	return nil

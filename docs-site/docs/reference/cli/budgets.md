@@ -212,6 +212,8 @@ Flags:
       --precedence int                     Precedence within override-group (higher wins)
       --project strings                    Member project label (set on an access point with its project field), repeatable
       --provider strings                   Restrict matches to provider ID, repeatable
+      --refusal-message string             Custom operator message shown on direct exhaustion refusals for this budget
+      --self-service-topup[=true|false]    Allow self-service top-up links and requests on direct refusals (--self-service-topup=false suppresses them for emergency-block or switch budgets) (default true)
       --surface strings                    Restrict matches to model-surface ID, repeatable
       --threshold ints                     Alert threshold in percent, repeatable (default 50, 80, 100)
       --timezone string                    IANA time zone of a calendar window (default UTC)
@@ -295,7 +297,9 @@ Flags:
       --parent string                      Parent budget ID (a request also draws from every ancestor)
       --partition string                   Counter partition mode: shared (default), per_principal, per_actor, per_principal_model or per_principal_project
       --precedence int                     Precedence within override-group (higher wins)
+      --refusal-message string             Custom operator message shown on direct exhaustion refusals for this budget
       --remove stringArray                 Remove a member: KIND=VALUE, repeatable
+      --self-service-topup[=true|false]    Allow self-service top-up links and requests on direct refusals (--self-service-topup=false suppresses them for emergency-block or switch budgets) (default true)
       --surface strings                    Restrict matches to model-surface ID, repeatable
       --threshold ints                     Alert threshold in percent, repeatable (default 50, 80, 100)
       --timezone string                    IANA time zone of a calendar window (default UTC)

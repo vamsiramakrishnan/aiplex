@@ -44,6 +44,13 @@ type VersionedStore interface {
 	KindVersion(tenant, kind string) uint64
 }
 
+// KindFingerprinter is an optional Store capability returning compact per-kind
+// state digests for a tenant in one round trip so multi-replica stores can
+// validate cached decoded resources without fetching full JSON payloads.
+type KindFingerprinter interface {
+	KindFingerprints(ctx context.Context, tenant string) (map[string]string, error)
+}
+
 // BatchPutItem pairs a Record with its expected CAS revision (0 for creation).
 type BatchPutItem struct {
 	Record   Record

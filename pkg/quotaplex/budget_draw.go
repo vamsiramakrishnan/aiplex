@@ -650,6 +650,132 @@ func (e *Engine) DrawBalance(ctx context.Context, tenant string, d BudgetDraw, a
 	return out, nil
 }
 
+// DrawBalances reads multiple draw counters in one read-only transaction with
+// key prefetching, preserving the order of draws.
+func (e *Engine) DrawBalances(ctx context.Context, tenant string, draws []BudgetDraw, at time.Time) ([]DrawBalance, error) {
+	if err := e.checkTenant(tenant); err != nil {
+		return nil, err
+	}
+	if len(draws) == 0 {
+		return nil, nil
+	}
+	windows := make([]Window, len(draws))
+	keys := make([]string, len(draws))
+	prefetch := make([]Key, 0, len(draws))
+	seen := make(map[string]struct{}, len(draws))
+	for i, d := range draws {
+		if err := ValidateDraw(d); err != nil {
+			return nil, err
+		}
+		w, err := d.Period.Resolve(at)
+		if err != nil {
+			return nil, err
+		}
+		k := DrawKey(e.policy.policy.ID, d, w)
+		windows[i], keys[i] = w, k
+		if _, dup := seen[k]; !dup {
+			seen[k] = struct{}{}
+			prefetch = append(prefetch, Key{Kind: budgetKind, ID: k})
+		}
+	}
+	records := make([]budgetRecord, len(draws))
+	err := e.store.View(ctx, tenant, func(tx Tx) error {
+		if err := tx.Prefetch(prefetch); err != nil {
+			return err
+		}
+		for i, k := range keys {
+			var rec budgetRecord
+			if err := tx.Get(budgetKind, k, &rec); err != nil && !isNotFound(err) {
+				return err
+			}
+			records[i] = rec
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]DrawBalance, len(draws))
+	for i, d := range draws {
+		rec := records[i]
+		if d.Period.Kind == "rolling" && rec.Key != "" {
+			p := d.Period
+			limit := BudgetLimit{Key: keys[i], Window: windows[i], Period: &p, Limit: d.Limit, BudgetID: d.ID, Thresholds: d.Thresholds}
+			if err := pruneRolling(&rec, limit, at.UTC()); err != nil {
+				return nil, err
+			}
+		}
+		available, err := budgetAvailable(rec, d.Limit)
+		if err != nil {
+			return nil, err
+		}
+		out[i] = DrawBalance{Key: keys[i], Window: windows[i], Limit: d.Limit, Held: rec.Held, Consumed: rec.Consumed, Available: available, UnknownCost: rec.UnknownCost, Crossed: rec.Crossed}
+	}
+	return out, nil
+}
+
+// GetAttempts reads multiple attempts in a single read-only transaction with
+// key prefetching, returning found attempts keyed by ID.
+func (e *Engine) GetAttempts(ctx context.Context, tenant string, ids []string) (map[string]AttemptInfo, error) {
+	if err := e.checkTenant(tenant); err != nil {
+		return nil, err
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	keys := make([]Key, 0, len(ids))
+	seen := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		keys = append(keys, Key{Kind: attemptKind, ID: id})
+	}
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	out := make(map[string]AttemptInfo, len(keys))
+	err := e.store.View(ctx, tenant, func(tx Tx) error {
+		if err := tx.Prefetch(keys); err != nil {
+			return err
+		}
+		for _, k := range keys {
+			var record attemptRecord
+			if err := tx.Get(attemptKind, k.ID, &record); err != nil {
+				if isNotFound(err) {
+					continue
+				}
+				return err
+			}
+			out[k.ID] = AttemptInfo{
+				Demand:                record.Demand,
+				Plan:                  record.Plan,
+				Decision:              record.Decision,
+				AdmittedAt:            record.AdmittedAt,
+				Claim:                 record.DispatchClaim,
+				DispatchAt:            record.DispatchAt,
+				UnknownAt:             record.UnknownAt,
+				UnknownReason:         record.UnknownReason,
+				ObservedUsage:         CloneVector(record.ObservedUsage),
+				Unpriced:              record.Unpriced,
+				Actual:                record.Actual,
+				GrossActual:           CloneVector(record.GrossActual),
+				ProviderResource:      record.ProviderResource,
+				ConcurrencyReferences: record.ConcurrencyReferences,
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // PolicyID is the identity of the engine's compiled policy.
 func (e *Engine) PolicyID() string { return e.policy.policy.ID }
 

@@ -204,16 +204,21 @@ func (g *Gateway) serveProvider(w http.ResponseWriter, r *http.Request) {
 	mediaType, _, _ := mime.ParseMediaType(response.Header.Get("Content-Type"))
 	jsonResponse := mediaType == "application/json" || strings.HasSuffix(mediaType, "+json")
 	if success && mediaType == "text/event-stream" {
-		g.copyProviderResponseHeaders(w.Header(), response.Header, response.StatusCode)
-		if w.Header().Get("Cache-Control") == "" {
-			w.Header().Set("Cache-Control", "no-cache, no-transform")
+		commitSSE := func() {
+			g.copyProviderResponseHeaders(w.Header(), response.Header, response.StatusCode)
+			if w.Header().Get("Cache-Control") == "" {
+				w.Header().Set("Cache-Control", "no-cache, no-transform")
+			}
+			w.Header().Set("X-Accel-Buffering", "no")
+			w.WriteHeader(response.StatusCode)
 		}
-		w.Header().Set("X-Accel-Buffering", "no")
-		w.WriteHeader(response.StatusCode)
 		if run != nil {
-			g.copyControlledSSE(w, r, response.Body, owner, op, run, response.StatusCode)
+			if err := g.copyControlledSSE(w, r, response.Body, owner, op, run, response.StatusCode, commitSSE); err != nil {
+				writeControlledStreamError(w, err)
+			}
 			return
 		}
+		commitSSE()
 		g.copySSE(w, r, response.Body, owner, op)
 		return
 	}
@@ -238,7 +243,7 @@ func (g *Gateway) serveProvider(w http.ResponseWriter, r *http.Request) {
 			terminal, err = g.observeControlledJSON(owner, op, data, run)
 			if err != nil {
 				_ = run.finish(execution.Result{StatusCode: response.StatusCode, ResponseComplete: true, Err: err})
-				errorcode.Refuse(w, http.StatusBadGateway, "UPSTREAM_RESPONSE_UNACKNOWLEDGED", "upstream response could not be acknowledged")
+				writeControlledStreamError(w, err)
 				return
 			}
 		}

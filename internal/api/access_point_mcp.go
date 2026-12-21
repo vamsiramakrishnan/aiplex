@@ -1011,11 +1011,18 @@ func writeManagedToolResponse(w http.ResponseWriter, id json.RawMessage, out *bu
 	// Bodies here are server-defined refusals (the managed path never relays
 	// an upstream error body); provider details are not exposed.
 	refusal := out.refusalCode()
-	reason, message, _ := aiplexError(out.header.Get("Content-Type"), out.body.Bytes())
+	reason, message, rawDetails, _ := aiplexErrorWithDetails(out.header.Get("Content-Type"), out.body.Bytes())
 	if reason == "" {
 		reason = refusal
 	}
 	data := map[string]any{"http_status": out.status, "reason": strings.ToLower(reason)}
+	for k, v := range extractSafeNativeDetails(rawDetails) {
+		if k == "reason" {
+			data["detail_reason"] = v
+		} else {
+			data[k] = v
+		}
+	}
 	if budgetDenied {
 		data["automatic_retry"] = false
 		for key, name := range map[string]string{

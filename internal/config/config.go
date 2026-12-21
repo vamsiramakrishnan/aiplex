@@ -29,20 +29,23 @@ const (
 	MaxAllowedOTLPBodyBytes    int64         = 64 << 20
 	DefaultMaxAgentBodyBytes   int64         = 8 << 20
 	MaxAllowedAgentBodyBytes   int64         = 256 << 20
-	DefaultProdRateLimitRPM    int           = 200
-	DefaultDevRateLimitRPM     int           = 1200
-	DefaultReadHeaderTimeout   time.Duration = 10 * time.Second
-	DefaultIdleTimeout         time.Duration = 90 * time.Second
-	DefaultDrainTimeout        time.Duration = 25 * time.Second
-	DefaultMaxHeaderBytes      int           = 64 << 10
-	MaxAllowedHeaderBytes      int           = 16 << 20
-	DefaultMaxInFlight         int           = 512
-	DefaultMaxQueued           int           = 256
-	DefaultQueueTimeout        time.Duration = 2 * time.Second
-	MaxAllowedInFlight         int           = 1 << 20
-	MaxAllowedQueued           int           = 1 << 20
-	MaxAllowedQueueTimeout     time.Duration = 60 * time.Second
-	DefaultUsageRetention      time.Duration = 90 * 24 * time.Hour
+	DefaultProdRateLimitRPM      int           = 200
+	DefaultProdAdminRateLimitRPM int           = 600
+	DefaultDevRateLimitRPM       int           = 1200
+	DefaultReadHeaderTimeout     time.Duration = 10 * time.Second
+	DefaultIdleTimeout           time.Duration = 90 * time.Second
+	DefaultDrainTimeout          time.Duration = 25 * time.Second
+	DefaultMaxHeaderBytes        int           = 64 << 10
+	MaxAllowedHeaderBytes        int           = 16 << 20
+	DefaultMaxInFlight           int           = 512
+	DefaultMaxQueued             int           = 256
+	DefaultAdminMaxInFlight      int           = 64
+	DefaultAdminMaxQueued        int           = 64
+	DefaultQueueTimeout          time.Duration = 2 * time.Second
+	MaxAllowedInFlight           int           = 1 << 20
+	MaxAllowedQueued             int           = 1 << 20
+	MaxAllowedQueueTimeout       time.Duration = 60 * time.Second
+	DefaultUsageRetention        time.Duration = 90 * 24 * time.Hour
 )
 
 var (
@@ -75,9 +78,15 @@ type Config struct {
 
 	// Process-wide load shedding: at most MaxInFlight requests execute at
 	// once, at most MaxQueued wait for a slot, each for at most QueueTimeout.
-	MaxInFlight  int           `env:"AIPLEX_MAX_IN_FLIGHT,default=512"`
-	MaxQueued    int           `env:"AIPLEX_MAX_QUEUED,default=256"`
-	QueueTimeout time.Duration `env:"AIPLEX_QUEUE_TIMEOUT,default=2s"`
+	// AdminMaxInFlight / AdminMaxQueued reserve a dedicated priority lane for
+	// control-plane/connector routes (/api/v1/* excluding /api/v1/egress/*) so
+	// emergency blocks and diagnostics remain reachable under /ap saturation
+	// (set AdminMaxInFlight=0 to share the main pool).
+	MaxInFlight      int           `env:"AIPLEX_MAX_IN_FLIGHT,default=512"`
+	MaxQueued        int           `env:"AIPLEX_MAX_QUEUED,default=256"`
+	AdminMaxInFlight int           `env:"AIPLEX_ADMIN_MAX_IN_FLIGHT,default=64"`
+	AdminMaxQueued   int           `env:"AIPLEX_ADMIN_MAX_QUEUED,default=64"`
+	QueueTimeout     time.Duration `env:"AIPLEX_QUEUE_TIMEOUT,default=2s"`
 
 	// PostgreSQL pool per replica (see sqlstore.PoolConfig).
 	DBMaxOpenConns    int           `env:"AIPLEX_DB_MAX_OPEN_CONNS,default=25"`
@@ -86,11 +95,13 @@ type Config struct {
 	DBConnMaxIdleTime time.Duration `env:"AIPLEX_DB_CONN_MAX_IDLE_TIME,default=5m"`
 
 	// Request body limits & caller rate limit
-	MaxControlBodyBytes     int64 `env:"AIPLEX_MAX_CONTROL_BODY_BYTES,default=1048576"`
-	MaxModelBodyBytes       int64 `env:"AIPLEX_MAX_MODEL_BODY_BYTES,default=8388608"`
-	MaxOTLPBodyBytes        int64 `env:"AIPLEX_OTLP_MAX_BODY_BYTES,default=8388608"`
-	MaxAgentBodyBytes       int64 `env:"AIPLEX_MAX_AGENT_BODY_BYTES,default=8388608"`
-	CallerRateLimitRPM      int   `env:"AIPLEX_CALLER_RATE_LIMIT_RPM,default=0"`
+	MaxControlBodyBytes     int64  `env:"AIPLEX_MAX_CONTROL_BODY_BYTES,default=1048576"`
+	MaxModelBodyBytes       int64  `env:"AIPLEX_MAX_MODEL_BODY_BYTES,default=8388608"`
+	MaxOTLPBodyBytes        int64  `env:"AIPLEX_OTLP_MAX_BODY_BYTES,default=8388608"`
+	MaxAgentBodyBytes       int64  `env:"AIPLEX_MAX_AGENT_BODY_BYTES,default=8388608"`
+	CallerRateLimitRPM      int    `env:"AIPLEX_CALLER_RATE_LIMIT_RPM,default=0"`
+	AdminRateLimitRPM       int    `env:"AIPLEX_ADMIN_RATE_LIMIT_RPM,default=0"`
+	RateLimitBackend        string `env:"AIPLEX_RATE_LIMIT_BACKEND,default=memory"`
 	callerRateLimitDisabled bool
 
 	// Auth (Ory Hydra + Kratos)
@@ -108,9 +119,10 @@ type Config struct {
 	GCPProject  string `env:"GCP_PROJECT,default="`
 	FirestoreDB string `env:"FIRESTORE_DATABASE,default=(default)"`
 
-	// Secret Manager policy for delegated OAuth sessions only.
-	OAuthSessionLocation string `env:"AIPLEX_OAUTH_SESSION_LOCATION,default="`
-	OAuthSessionKMSKey   string `env:"AIPLEX_OAUTH_SESSION_KMS_KEY,default="`
+	// Secret Manager policy and short-lived per-replica cache for delegated OAuth sessions.
+	OAuthSessionLocation string        `env:"AIPLEX_OAUTH_SESSION_LOCATION,default="`
+	OAuthSessionKMSKey   string        `env:"AIPLEX_OAUTH_SESSION_KMS_KEY,default="`
+	OAuthSessionCacheTTL time.Duration `env:"AIPLEX_OAUTH_SESSION_CACHE_TTL,default=30s"`
 
 	// Envoy AI Gateway & Kubernetes cluster conventions
 	GatewayNamespace string `env:"GATEWAY_NAMESPACE,default=aiplex-system"`
@@ -151,9 +163,11 @@ type Config struct {
 	RequireRegisteredTenant bool `env:"AIPLEX_REQUIRE_REGISTERED_TENANT,default=false"`
 
 	// Connected module providers and trusted single-tenant binding.
-	ConnectionsFile string `env:"AIPLEX_CONNECTIONS_FILE,default="`
-	QuotaFile       string `env:"AIPLEX_QUOTA_FILE,default="`
-	TenantID        string `env:"AIPLEX_TENANT_ID,default="`
+	ConnectionsFile                  string        `env:"AIPLEX_CONNECTIONS_FILE,default="`
+	QuotaFile                        string        `env:"AIPLEX_QUOTA_FILE,default="`
+	QuotaClientDisconnectSettleAfter time.Duration `env:"AIPLEX_QUOTA_CLIENT_DISCONNECT_SETTLE_AFTER,default=0"`
+	QuotaUnknownAutoExpireAfter      time.Duration `env:"AIPLEX_QUOTA_UNKNOWN_AUTO_EXPIRE_AFTER,default=0"`
+	TenantID                         string        `env:"AIPLEX_TENANT_ID,default="`
 	PublicURL       string `env:"AIPLEX_PUBLIC_URL,default="`
 	TLSCertFile     string `env:"TLS_CERT_FILE,default="`
 	TLSKeyFile      string `env:"TLS_KEY_FILE,default="`
@@ -258,6 +272,35 @@ func (c *Config) EffectiveCallerRateLimitRPM() int {
 	return DefaultProdRateLimitRPM
 }
 
+// EffectiveAdminRateLimitRPM returns the caller rate limit for control-plane
+// and connector routes (/api/v1/* excluding /api/v1/egress/*). When unset, it
+// defaults to max(EffectiveCallerRateLimitRPM(), DefaultProdAdminRateLimitRPM)
+// (or 0 when development mode disables caller rate limits).
+func (c *Config) EffectiveAdminRateLimitRPM() int {
+	if c == nil {
+		return DefaultProdAdminRateLimitRPM
+	}
+	base := c.EffectiveCallerRateLimitRPM()
+	if base == 0 {
+		return 0
+	}
+	if c.AdminRateLimitRPM > 0 {
+		return c.AdminRateLimitRPM
+	}
+	return max(base, DefaultProdAdminRateLimitRPM)
+}
+
+// EffectiveRateLimitBackend returns the rate-limit state backend ("memory" or "store").
+func (c *Config) EffectiveRateLimitBackend() string {
+	if c == nil {
+		return "memory"
+	}
+	if b := strings.ToLower(strings.TrimSpace(c.RateLimitBackend)); b != "" {
+		return b
+	}
+	return "memory"
+}
+
 // EffectiveReadHeaderTimeout returns the HTTP ReadHeaderTimeout, falling back to DefaultReadHeaderTimeout.
 func (c *Config) EffectiveReadHeaderTimeout() time.Duration {
 	if c != nil && c.ReadHeaderTimeout > 0 {
@@ -299,6 +342,26 @@ func (c *Config) EffectiveMaxQueued() int {
 		return min(c.MaxQueued, MaxAllowedQueued)
 	}
 	return DefaultMaxQueued
+}
+
+// EffectiveAdminMaxInFlight returns the dedicated priority-lane concurrency
+// limit for control-plane/connector routes (0 shares the main pool).
+func (c *Config) EffectiveAdminMaxInFlight() int {
+	if c == nil {
+		return DefaultAdminMaxInFlight
+	}
+	if c.AdminMaxInFlight < 0 {
+		return 0
+	}
+	return min(c.AdminMaxInFlight, MaxAllowedInFlight)
+}
+
+// EffectiveAdminMaxQueued returns the queue depth for the admin priority lane.
+func (c *Config) EffectiveAdminMaxQueued() int {
+	if c != nil && c.AdminMaxQueued > 0 {
+		return min(c.AdminMaxQueued, MaxAllowedQueued)
+	}
+	return DefaultAdminMaxQueued
 }
 
 // EffectiveQueueTimeout returns how long a request may wait for an in-flight
@@ -528,6 +591,12 @@ func Load(ctx context.Context) (*Config, error) {
 	if cfg.MaxQueued < 1 || cfg.MaxQueued > MaxAllowedQueued {
 		return nil, fmt.Errorf("AIPLEX_MAX_QUEUED must be between 1 and %d", MaxAllowedQueued)
 	}
+	if cfg.AdminMaxInFlight < 0 || cfg.AdminMaxInFlight > MaxAllowedInFlight {
+		return nil, fmt.Errorf("AIPLEX_ADMIN_MAX_IN_FLIGHT must be between 0 and %d", MaxAllowedInFlight)
+	}
+	if cfg.AdminMaxQueued < 1 || cfg.AdminMaxQueued > MaxAllowedQueued {
+		return nil, fmt.Errorf("AIPLEX_ADMIN_MAX_QUEUED must be between 1 and %d", MaxAllowedQueued)
+	}
 	if cfg.QueueTimeout <= 0 || cfg.QueueTimeout > MaxAllowedQueueTimeout {
 		return nil, fmt.Errorf("AIPLEX_QUEUE_TIMEOUT must be positive and at most %s", MaxAllowedQueueTimeout)
 	}
@@ -542,6 +611,23 @@ func Load(ctx context.Context) (*Config, error) {
 			return nil, fmt.Errorf("AIPLEX_CALLER_RATE_LIMIT_RPM must be positive outside development mode")
 		}
 		cfg.callerRateLimitDisabled = true
+	}
+	if _, set := os.LookupEnv("AIPLEX_ADMIN_RATE_LIMIT_RPM"); set && cfg.AdminRateLimitRPM <= 0 {
+		return nil, fmt.Errorf("AIPLEX_ADMIN_RATE_LIMIT_RPM must be positive when set")
+	}
+	switch strings.ToLower(strings.TrimSpace(cfg.RateLimitBackend)) {
+	case "", "memory", "store":
+	default:
+		return nil, fmt.Errorf("AIPLEX_RATE_LIMIT_BACKEND must be memory or store")
+	}
+	if cfg.OAuthSessionCacheTTL < 0 || cfg.OAuthSessionCacheTTL > 5*time.Minute {
+		return nil, fmt.Errorf("AIPLEX_OAUTH_SESSION_CACHE_TTL must be between 0 and 5m")
+	}
+	if cfg.QuotaClientDisconnectSettleAfter != 0 && (cfg.QuotaClientDisconnectSettleAfter < time.Minute || cfg.QuotaClientDisconnectSettleAfter > 720*time.Hour) {
+		return nil, fmt.Errorf("AIPLEX_QUOTA_CLIENT_DISCONNECT_SETTLE_AFTER must be 0 or between 1m and 720h")
+	}
+	if cfg.QuotaUnknownAutoExpireAfter != 0 && (cfg.QuotaUnknownAutoExpireAfter < time.Minute || cfg.QuotaUnknownAutoExpireAfter > 720*time.Hour) {
+		return nil, fmt.Errorf("AIPLEX_QUOTA_UNKNOWN_AUTO_EXPIRE_AFTER must be 0 or between 1m and 720h")
 	}
 	if err := validateEnterpriseFinOpsConfig(&cfg); err != nil {
 		return nil, err

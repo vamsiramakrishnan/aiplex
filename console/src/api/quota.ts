@@ -37,7 +37,13 @@ export interface OrganizationAllocation {
 
 function quotaRequest<T>(path: string, init?: RequestInit): Promise<T> { return authenticatedRequest<T>(path, init, async response => safeQuotaJSON(await response.text()) as T) }
 export const quotaPolicy = () => quotaRequest<QuotaPolicy>(`${base}/policy`)
-export const quotaInventory = (kind: string, after = '') => quotaRequest<Inventory>(`${base}/inventory?${new URLSearchParams({ kind, after, limit: '20' })}`)
+export const quotaInventory = (kind: string, after = '', olderThan = '') => {
+  const params = new URLSearchParams({ kind, after, limit: '20' })
+  if (kind === 'attempts' && olderThan.trim() !== '') {
+    params.set('older_than', olderThan.trim())
+  }
+  return quotaRequest<Inventory>(`${base}/inventory?${params}`)
+}
 export const quotaAttempt = (id: string) => quotaRequest<unknown>(`${base}/attempts/${pathSegment(id)}`)
 export const quotaReconciliation = (id: string) => quotaRequest<Inspection>(`${base}/reconciliations/${pathSegment(id)}`)
 export const getOrganizationAllocation = (tenant: string, windowStart?: string) => {

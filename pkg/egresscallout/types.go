@@ -109,6 +109,9 @@ type EvaluateResponse struct {
 	ElevationID         string          `json:"elevation_id,omitempty"`
 	WWWAuthenticate     string          `json:"www_authenticate,omitempty"`
 	SelfServiceTopUpURL string          `json:"self_service_top_up_url,omitempty"`
+	BudgetID            string          `json:"budget_id,omitempty"`
+	Remaining           string          `json:"remaining,omitempty"`
+	Reservation         string          `json:"reservation,omitempty"`
 }
 
 // ObservedUsage carries provider-normalized token counts with nil preserving
