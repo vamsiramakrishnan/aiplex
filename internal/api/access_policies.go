@@ -133,12 +133,11 @@ func (h *ConnectedHandler) accessPolicySnapshot(ctx context.Context, tenant stri
 	if h == nil || h.Store == nil || tenant == "" {
 		return compiledPolicySnapshot{}, nil
 	}
-	if vs, ok := h.Store.(resources.VersionedStore); ok {
-		ver := vs.KindVersion(tenant, AccessPolicyKind)
+	if token, ok := h.kindStateToken(ctx, tenant, AccessPolicyKind); ok {
 		h.policyCacheMu.RLock()
 		entry, cached := h.policyCache[tenant]
 		h.policyCacheMu.RUnlock()
-		if cached && entry.useVersion && entry.version == ver {
+		if cached && entry.useVersion && entry.fingerprint == token {
 			return entry, nil
 		}
 		records, err := h.Store.List(ctx, tenant, AccessPolicyKind)
@@ -146,19 +145,17 @@ func (h *ConnectedHandler) accessPolicySnapshot(ctx context.Context, tenant stri
 			h.invalidateAccessPolicyCache(tenant)
 			return compiledPolicySnapshot{}, err
 		}
-		snap, err := buildCompiledPolicySnapshot(records, true, ver, "")
+		snap, err := buildCompiledPolicySnapshot(records, true, 0, token)
 		if err != nil {
 			h.invalidateAccessPolicyCache(tenant)
 			return compiledPolicySnapshot{}, err
 		}
-		if vs.KindVersion(tenant, AccessPolicyKind) == ver {
+		if curToken, stillOK := h.kindStateToken(ctx, tenant, AccessPolicyKind); stillOK && curToken == token {
 			h.policyCacheMu.Lock()
 			if h.policyCache == nil {
 				h.policyCache = make(map[string]compiledPolicySnapshot)
 			}
-			if vs.KindVersion(tenant, AccessPolicyKind) == ver {
-				h.policyCache[tenant] = snap
-			}
+			h.policyCache[tenant] = snap
 			h.policyCacheMu.Unlock()
 		}
 		return snap, nil

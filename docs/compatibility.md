@@ -2,7 +2,7 @@
 
 AIPlex 1.0 establishes a compatibility policy for teams that upgrade servers and clients separately. Start with the [control-plane contract](control-plane-contract.md). The v1.0 baseline covers 183 operations on 142 paths and 218 named schemas. The [OpenAPI document](https://github.com/vamsiramakrishnan/aiplex/blob/v1.0.0/schemas/control-plane/openapi.json) identifies each covered method and operation.
 
-## What stays compatible from 1.x to 2.1
+## What stays compatible from 1.x to 2.2
 
 | Surface | Commitment | How to integrate |
 | --- | --- | --- |
@@ -14,6 +14,27 @@ AIPlex 1.0 establishes a compatibility policy for teams that upgrade servers and
 A patch may correct behaviour that allowed an unauthorised request, accepted invalid input or reported the wrong amount. Review security and upgrade notes even when the wire shape stays the same. Incompatible changes to covered interfaces require a new major version or a parallel interface that leaves v1 available. Deprecations belong in the changelog with a replacement and a migration example.
 
 The compatibility boundary excludes internal Go packages, database tables, generated source layout, experimental flags, management routes absent from the published contract and provider-specific behaviour. Follow each SDK's package version for source compatibility. Anvil remains independently versioned. In 1.0 the importer targets one bundle per endpoint and selected read operations.
+
+## Upgrade from 2.1.0
+
+Existing access points, budgets, policies, SDKs and database schemas remain
+compatible with no required schema migration. Optional features in 2.2.0
+(shared SQL rate limiting via `AIPLEX_RATE_LIMIT_BACKEND=store`, automatic
+resolution of `client_disconnected` or aged unknown quota attempts via
+`AIPLEX_QUOTA_CLIENT_DISCONNECT_SETTLE_AFTER` /
+`AIPLEX_QUOTA_UNKNOWN_AUTO_EXPIRE_AFTER`, and per-budget
+`self_service_topup: false` / `refusal_message`) are opt-in.
+
+Delegated OAuth session caching (`AIPLEX_OAUTH_SESSION_CACHE_TTL=30s`) and the
+reserved control-plane load-shedding lane (`AIPLEX_ADMIN_MAX_IN_FLIGHT=64`,
+`AIPLEX_ADMIN_MAX_QUEUED=32`) are enabled by default; set
+`AIPLEX_OAUTH_SESSION_CACHE_TTL=0` to revert to per-call Secret Manager reads.
+When enabling `AIPLEX_OAUTH_SESSION_LOCATION` or
+`AIPLEX_OAUTH_SESSION_KMS_KEY` on an existing deployment, grant
+`roles/cloudkms.cryptoKeyEncrypterDecrypter` to the Secret Manager service
+agent (`service-<PROJECT_NUMBER>@gcp-sa-secretmanager.iam.gserviceaccount.com`),
+delete incompatible pre-existing `aiplex-oauth-session-*` secrets, and have
+users re-consent.
 
 ## Upgrade from 2.0.0
 
@@ -40,13 +61,13 @@ an allowed call and a denial in the usage records. Roll back the client
 configuration before reverting a binary that runs the new commands.
 
 The product version and Go module version are separate. The CLI, images and
-chart use `2.1.0`. Go SDK users can keep the existing
+chart use `2.2.0`. Go SDK users can keep the existing
 `github.com/vamsiramakrishnan/aiplex/sdk/aiplex` import and the
 `v1.9.0` module dependency. The repository has no `/v2` Go module.
 
 ## Upgrade from 1.6.0
 
-Deploy 1.7.0 on each gateway before rolling out [voice](voice.md). Earlier
+Deploy 1.8.0 on each gateway before rolling out [voice](voice.md). Earlier
 gateways can miss usage in binary Gemini Live messages. Historical records
 remain unchanged. There is no schema migration. Existing clients can keep
 using their routes. Stop new voice sessions and drain open ones before
@@ -69,11 +90,11 @@ Use the same rollout order for earlier 1.x releases and review each intervening 
 
 1. Record the running version, namespace, chart profile and current Helm revision. Save the exact previous chart and your deployment values securely. Back up the database and verify restore in a separate environment. A Helm rollback does not undo SQL changes, external writes or role bindings.
 2. Keep the same profile. Use the [portable package](kubernetes.md) for an existing portable release. Keep a full-chart deployment on the full chart. Check ownership and namespace changes before applying either one.
-3. Deploy the API first. For the portable example, verify the 1.7.0 archive as shown in the install guide. Supply the complete reviewed values including the existing identity, PostgreSQL Secret reference, gateway and workload settings.
+3. Deploy the API first. For the portable example, verify the 1.8.0 archive as shown in the install guide. Supply the complete reviewed values including the existing identity, PostgreSQL Secret reference, gateway and workload settings.
 
 ```bash
 helm history aiplex -n aiplex-system
-helm upgrade aiplex ./aiplex-1.7.0.tgz -n aiplex-system \
+helm upgrade aiplex ./aiplex-1.8.0.tgz -n aiplex-system \
   --reset-values --values team.yaml --atomic --wait --timeout 5m
 kubectl -n aiplex-system rollout status deployment/aiplex-api
 ```

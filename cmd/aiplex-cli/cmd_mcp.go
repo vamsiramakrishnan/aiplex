@@ -278,7 +278,14 @@ func runMCPAdd(cmd *cobra.Command, id string, f mcpAddFlags) error {
 		if err != nil {
 			return err
 		}
-		spec = raw
+		rf, err := spSplitRecord(raw)
+		if err != nil {
+			return usageError("invalid tool connection file: " + err.Error())
+		}
+		if rf.record && rf.id != "" && rf.id != id {
+			return usageError(fmt.Sprintf("record id %q in file does not match argument %q", rf.id, id))
+		}
+		spec = rf.spec
 	} else {
 		built, err := buildToolConnectionSpec(cmd.Context(), id, f, out)
 		if err != nil {

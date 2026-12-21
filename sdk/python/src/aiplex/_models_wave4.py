@@ -2579,6 +2579,9 @@ class EgressEvaluateResponse:
     elevation_id: str | None = None
     www_authenticate: str | None = None
     self_service_top_up_url: str | None = None
+    budget_id: str | None = None
+    remaining: str | None = None
+    reservation: str | None = None
     raw: dict[str, Any] = _raw_field()
 
     @classmethod
@@ -2602,6 +2605,9 @@ class EgressEvaluateResponse:
             elevation_id=_opt_str(d, "elevation_id"),
             www_authenticate=_opt_str(d, "www_authenticate"),
             self_service_top_up_url=_opt_str(d, "self_service_top_up_url"),
+            budget_id=_opt_str(d, "budget_id"),
+            remaining=_opt_str(d, "remaining"),
+            reservation=_opt_str(d, "reservation"),
             raw=dict(d),
         )
 

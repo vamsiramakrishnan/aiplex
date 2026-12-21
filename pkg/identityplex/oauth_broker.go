@@ -64,6 +64,11 @@ var (
 	// Keep the existing grant and retry after storage recovers.
 	ErrSessionRefreshUnavailable = errors.New("delegated OAuth refresh temporarily unavailable")
 
+	// ErrSessionStoragePolicyMismatch means an existing session secret does not
+	// satisfy the configured replication location or Cloud KMS encryption key
+	// policy and must be deleted and re-authorized.
+	ErrSessionStoragePolicyMismatch = errors.New("delegated OAuth session storage policy mismatch")
+
 	// ErrInvalidOAuthState indicates a missing, expired, replayed, or mismatched
 	// OAuth authorization state parameter.
 	ErrInvalidOAuthState = errors.New("invalid or expired OAuth state")
@@ -959,7 +964,10 @@ type OAuthBrokerConfig struct {
 	PendingStatesBackend PendingStateBackend
 	Clock                func() time.Time
 	RefreshLead          time.Duration
-	AllowLoopback        bool
+	// SessionCacheTTL enables a bounded short-lived per-replica cache of
+	// validated delegated access tokens (0 disables; max 5m).
+	SessionCacheTTL time.Duration
+	AllowLoopback   bool
 }
 
 type keyedMutex struct {
@@ -980,6 +988,8 @@ type OAuthBroker struct {
 	allowLoopback bool
 
 	local     *accessOverlay
+	readCache *sessionReadCache
+	reads     singleflight.Group
 	refreshes singleflight.Group
 	locksMu   sync.Mutex
 	locks     map[string]*keyedMutex
@@ -1002,6 +1012,9 @@ func NewOAuthBroker(cfg OAuthBrokerConfig) (*OAuthBroker, error) {
 	}
 	if lead < 0 || lead > 15*time.Minute {
 		return nil, fmt.Errorf("invalid OAuth refresh lead")
+	}
+	if cfg.SessionCacheTTL < 0 || cfg.SessionCacheTTL > 5*time.Minute {
+		return nil, fmt.Errorf("invalid OAuth session cache TTL")
 	}
 	pendingBackend := cfg.PendingStatesBackend
 	if pendingBackend == nil {
@@ -1032,6 +1045,7 @@ func NewOAuthBroker(cfg OAuthBrokerConfig) (*OAuthBroker, error) {
 		secrets:       cfg.Secrets,
 		sessions:      cfg.Sessions,
 		local:         newAccessOverlay(cfg.Sessions),
+		readCache:     newSessionReadCache(cfg.SessionCacheTTL),
 		pendingStates: pendingBackend,
 		pendingTTL:    pendingTTL,
 		clock:         clock,
@@ -1048,12 +1062,23 @@ func (b *OAuthBroker) Close() {
 		return
 	}
 	b.local.close()
+	b.readCache.close()
 	b.clientsMu.Lock()
 	for orig, c := range b.clients {
 		c.CloseIdleConnections()
 		delete(b.clients, orig)
 	}
 	b.clientsMu.Unlock()
+}
+
+// EvictCachedAccessToken drops any short-lived per-replica cached access token
+// for (tenant, principalID, profileID), forcing the next AccessToken call to
+// consult authoritative storage (for example after an upstream 401/403).
+func (b *OAuthBroker) EvictCachedAccessToken(tenant, principalID, profileID string) {
+	if b == nil || tenant == "" || principalID == "" || profileID == "" {
+		return
+	}
+	b.readCache.invalidate(SessionStoreKey(tenant, principalID, profileID))
 }
 
 func (b *OAuthBroker) now() time.Time {
@@ -1266,7 +1291,11 @@ func (b *OAuthBroker) CompleteAuthorization(ctx context.Context, tenant, princip
 	unlock := b.lockSession(storeKey)
 	defer unlock()
 	b.local.forget(storeKey)
+	b.readCache.invalidate(storeKey)
 	if err := b.sessions.Put(ctx, tenant, storeKey, sealed); err != nil {
+		if errors.Is(err, ErrSessionStoragePolicyMismatch) {
+			return OAuthSessionStatus{}, ErrSessionStoragePolicyMismatch
+		}
 		return OAuthSessionStatus{}, fmt.Errorf("failed to persist delegated OAuth session")
 	}
 	return OAuthSessionStatus{
@@ -1293,7 +1322,15 @@ func (b *OAuthBroker) AccessToken(ctx context.Context, tenant, principalID strin
 	if err != nil {
 		return "", err
 	}
-	sess, refresh, err := b.sessionForAccess(ctx, tenant, principalID, norm, false)
+	storeKey := SessionStoreKey(tenant, principalID, norm.ID)
+	var digest [sha256.Size]byte
+	if b.readCache != nil {
+		digest = profileDigest(norm)
+		if tok, ok := b.readCache.get(storeKey, digest, b.now(), b.refreshLead); ok {
+			return tok, nil
+		}
+	}
+	sess, refresh, err := b.loadOrCoalesceSessionForAccess(ctx, tenant, principalID, norm, storeKey, digest)
 	if err != nil || !refresh {
 		return sess.AccessToken, err
 	}
@@ -1320,6 +1357,44 @@ func (b *OAuthBroker) AccessToken(ctx context.Context, tenant, principalID strin
 			return "", r.Err
 		}
 		return r.Val.(string), nil
+	}
+}
+
+type accessLoadResult struct {
+	sess    grantSnapshot
+	refresh bool
+}
+
+func (b *OAuthBroker) loadOrCoalesceSessionForAccess(ctx context.Context, tenant, principalID string, norm OAuthProfile, storeKey string, digest [sha256.Size]byte) (grantSnapshot, bool, error) {
+	if b.readCache == nil {
+		return b.sessionForAccess(ctx, tenant, principalID, norm, false)
+	}
+	flightKey := storeKey + "\x00" + string(digest[:])
+	ch := b.reads.DoChan(flightKey, func() (any, error) {
+		shared, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		defer cancel()
+		gen := b.readCache.generation(storeKey)
+		sess, refresh, err := b.sessionForAccess(shared, tenant, principalID, norm, false)
+		if err != nil {
+			return nil, err
+		}
+		if !refresh && sess.AccessToken != "" {
+			b.readCache.put(storeKey, digest, gen, sess.AccessToken, sess.UpdatedAt, sess.ExpiresAt, b.now(), b.refreshLead, sess.RefreshToken != "")
+		}
+		return accessLoadResult{sess: sess, refresh: refresh}, nil
+	})
+	select {
+	case <-ctx.Done():
+		return grantSnapshot{}, false, ctx.Err()
+	case r := <-ch:
+		if err := ctx.Err(); err != nil {
+			return grantSnapshot{}, false, err
+		}
+		if r.Err != nil {
+			return grantSnapshot{}, false, r.Err
+		}
+		res := r.Val.(accessLoadResult)
+		return res.sess, res.refresh, nil
 	}
 }
 
@@ -1390,6 +1465,7 @@ func (b *OAuthBroker) finishRefresh(ctx context.Context, norm OAuthProfile, sess
 	}
 	if rejection != "" {
 		b.local.forget(sess.key)
+		b.readCache.invalidate(sess.key)
 		if err := b.sessions.Delete(commitCtx, sess.TenantID, sess.key); err != nil {
 			return "", fmt.Errorf("failed to retire rejected delegated OAuth session")
 		}
@@ -1408,12 +1484,18 @@ func (b *OAuthBroker) finishRefresh(ctx context.Context, norm OAuthProfile, sess
 	}
 	sess.ExpiresAt = now.Add(ttl)
 	sess.UpdatedAt = now
-	return b.saveRefresh(commitCtx, current.OAuthSession, sess, deadline)
+	return b.saveRefresh(commitCtx, norm, current.OAuthSession, sess, deadline)
 }
 
-func (b *OAuthBroker) saveRefresh(ctx context.Context, old OAuthSession, next grantSnapshot, deadline time.Time) (string, error) {
-	stable := b.local != nil && old.RefreshToken == next.RefreshToken && old.IDToken == next.IDToken &&
-		slices.Equal(old.GrantedScopes, next.GrantedScopes) && next.AccessToken != next.RefreshToken && next.AccessToken != next.IDToken
+func (b *OAuthBroker) saveRefresh(ctx context.Context, norm OAuthProfile, old OAuthSession, next grantSnapshot, deadline time.Time) (string, error) {
+	// OIDC providers mint a fresh id_token on every refresh when openid is in
+	// scope. OAuthBroker serves access tokens only and never exposes IDToken,
+	// so an id_token-only rotation stays in broker memory alongside the access
+	// token instead of writing a new Secret Manager version every hour.
+	stable := b.local != nil && old.RefreshToken == next.RefreshToken &&
+		sameScopeSet(old.GrantedScopes, next.GrantedScopes) &&
+		next.AccessToken != next.RefreshToken && next.AccessToken != next.IDToken
+	b.readCache.invalidate(next.key)
 	if !stable {
 		// Preserve rotations even if the caller disconnects or the access
 		// token expires while waiting for the durable write.
@@ -1423,14 +1505,22 @@ func (b *OAuthBroker) saveRefresh(ctx context.Context, old OAuthSession, next gr
 			return "", err
 		}
 		if err := b.sessions.Put(ctx, next.TenantID, next.key, sealed); err != nil {
+			if errors.Is(err, ErrSessionStoragePolicyMismatch) {
+				return "", ErrSessionStoragePolicyMismatch
+			}
 			return "", fmt.Errorf("failed to persist refreshed OAuth session")
 		}
 	}
-	if now := b.now(); now.Before(next.UpdatedAt) || !now.Before(next.ExpiresAt) || time.Until(deadline) <= 0 {
+	now := b.now()
+	if now.Before(next.UpdatedAt) || !now.Before(next.ExpiresAt) || time.Until(deadline) <= 0 {
 		return "", fmt.Errorf("refreshed OAuth access token expired before dispatch")
 	}
 	if stable {
 		b.local.remember(next, deadline)
+	}
+	if b.readCache != nil {
+		gen := b.readCache.generation(next.key)
+		b.readCache.put(next.key, profileDigest(norm), gen, next.AccessToken, next.UpdatedAt, next.ExpiresAt, now, b.refreshLead, next.RefreshToken != "")
 	}
 	return next.AccessToken, nil
 }
@@ -1495,8 +1585,12 @@ func (b *OAuthBroker) Revoke(ctx context.Context, tenant, principalID string, pr
 		}
 	}
 	b.local.forget(storeKey)
+	b.readCache.invalidate(storeKey)
 	delErr := b.sessions.Delete(ctx, tenant, storeKey)
 	if delErr != nil {
+		if errors.Is(delErr, ErrSessionStoragePolicyMismatch) {
+			return ErrSessionStoragePolicyMismatch
+		}
 		return fmt.Errorf("failed to delete delegated OAuth session")
 	}
 	if remoteErr != nil {
@@ -1530,21 +1624,27 @@ func (b *OAuthBroker) loadSession(ctx context.Context, tenant, principalID strin
 	raw, version, err := b.readSession(ctx, tenant, key, forRefresh)
 	if err != nil {
 		b.local.forget(key)
+		b.readCache.invalidate(key)
 		if isNotFoundErr(err) {
 			return grantSnapshot{}, false, nil
 		}
 		if errors.Is(err, ErrSessionRefreshUnavailable) {
 			return grantSnapshot{}, false, ErrSessionRefreshUnavailable
 		}
+		if errors.Is(err, ErrSessionStoragePolicyMismatch) {
+			return grantSnapshot{}, false, ErrSessionStoragePolicyMismatch
+		}
 		return grantSnapshot{}, false, fmt.Errorf("failed to read delegated OAuth session")
 	}
 	sess, err := UnmarshalSealedSession(raw)
 	if err != nil {
 		b.local.forget(key)
+		b.readCache.invalidate(key)
 		return grantSnapshot{}, false, err
 	}
 	if sess.TenantID != tenant || sess.PrincipalID != principalID || sess.ProfileID != profile.ID || sess.Issuer != profile.Issuer {
 		b.local.forget(key)
+		b.readCache.invalidate(key)
 		return grantSnapshot{}, false, fmt.Errorf("delegated OAuth session binding mismatch")
 	}
 	return grantSnapshot{OAuthSession: sess, key: key, binding: grantBinding(raw, version, profile)}, true, nil

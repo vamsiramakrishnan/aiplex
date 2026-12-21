@@ -147,3 +147,173 @@ func (o *accessOverlay) apply(s *grantSnapshot, now time.Time, lead time.Duratio
 	}
 	s.AccessToken, s.ExpiresAt = entry.token, entry.expires
 }
+
+// cachedAccessToken stores a short-lived per-replica copy of a validated
+// delegated access token to avoid reading Secret Manager on every request.
+// It never stores refresh tokens, ID tokens, or sealed session bytes.
+type cachedAccessToken struct {
+	profileDigest [sha256.Size]byte
+	token         string
+	issued        time.Time
+	expires       time.Time
+	cacheUntil    time.Time
+	deadline      time.Time // monotonic cap: min(ttl, remaining token lifetime)
+}
+
+func (cachedAccessToken) String() string   { return "cachedAccessToken(redacted)" }
+func (cachedAccessToken) GoString() string { return "cachedAccessToken(redacted)" }
+
+type sessionReadCache struct {
+	mu      sync.Mutex
+	ttl     time.Duration
+	entries *simplelru.LRU[string, cachedAccessToken]
+	gens    map[string]uint64
+	bytes   int
+	closed  bool
+}
+
+func newSessionReadCache(ttl time.Duration) *sessionReadCache {
+	if ttl <= 0 {
+		return nil
+	}
+	c := &sessionReadCache{
+		ttl:  ttl,
+		gens: make(map[string]uint64),
+	}
+	entries, err := simplelru.NewLRU(maxLocalAccessTokens, func(_ string, entry cachedAccessToken) {
+		c.bytes -= len(entry.token)
+	})
+	if err != nil {
+		return nil
+	}
+	c.entries = entries
+	return c
+}
+
+func profileDigest(profile OAuthProfile) [sha256.Size]byte {
+	config, _ := json.Marshal(profile)
+	return sha256.Sum256(config)
+}
+
+func (c *sessionReadCache) generation(key string) uint64 {
+	if c == nil {
+		return 0
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.gens[key]
+}
+
+func (c *sessionReadCache) invalidate(key string) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.gens[key]++
+	if len(c.gens) > maxLocalAccessTokens*2 {
+		clear(c.gens)
+		c.gens[key] = 1
+	}
+	c.entries.Remove(key)
+}
+
+func (c *sessionReadCache) close() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.closed = true
+	c.entries.Purge()
+	clear(c.gens)
+}
+
+func (c *sessionReadCache) get(key string, digest [sha256.Size]byte, now time.Time, lead time.Duration) (string, bool) {
+	if c == nil {
+		return "", false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return "", false
+	}
+	entry, ok := c.entries.Get(key)
+	if !ok {
+		return "", false
+	}
+	if entry.profileDigest != digest || entry.token == "" ||
+		now.Before(entry.issued) || !now.Before(entry.cacheUntil) ||
+		!now.Before(entry.expires) || time.Until(entry.deadline) <= 0 {
+		c.entries.Remove(key)
+		return "", false
+	}
+	return entry.token, true
+}
+
+func (c *sessionReadCache) put(key string, digest [sha256.Size]byte, gen uint64, token string, issued, expires, now time.Time, lead time.Duration, refreshable bool) {
+	if c == nil || token == "" || len(token) > maxLocalAccessBytes {
+		return
+	}
+	effectiveLead := time.Duration(0)
+	if refreshable {
+		effectiveLead = lead
+	}
+	usableUntil := expires.Add(-effectiveLead)
+	if !now.Before(usableUntil) || now.Before(issued) {
+		return
+	}
+	cacheUntil := now.Add(c.ttl)
+	if usableUntil.Before(cacheUntil) {
+		cacheUntil = usableUntil
+	}
+	rem := cacheUntil.Sub(now)
+	if rem <= 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed || c.gens[key] != gen {
+		return
+	}
+	c.entries.Remove(key)
+	for c.bytes+len(token) > maxLocalAccessBytes {
+		c.entries.RemoveOldest()
+	}
+	c.entries.Add(key, cachedAccessToken{
+		profileDigest: digest,
+		token:         strings.Clone(token),
+		issued:        issued,
+		expires:       expires,
+		cacheUntil:    cacheUntil,
+		deadline:      time.Now().Add(rem),
+	})
+	c.bytes += len(token)
+}
+
+func sameScopeSet(a, b []string) bool {
+	if len(a) == 0 && len(b) == 0 {
+		return true
+	}
+	setA := make(map[string]struct{}, len(a))
+	for _, s := range a {
+		if s = strings.TrimSpace(s); s != "" {
+			setA[s] = struct{}{}
+		}
+	}
+	setB := make(map[string]struct{}, len(b))
+	for _, s := range b {
+		if s = strings.TrimSpace(s); s != "" {
+			setB[s] = struct{}{}
+		}
+	}
+	if len(setA) != len(setB) {
+		return false
+	}
+	for s := range setA {
+		if _, ok := setB[s]; !ok {
+			return false
+		}
+	}
+	return true
+}

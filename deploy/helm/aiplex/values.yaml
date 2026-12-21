@@ -103,9 +103,11 @@ api:
   # exempt. These are safe bounds, not measured capacities: size them from
   # the memory limit and load-test.
   concurrency:
-    maxInFlight: 512   # 1 to 1048576 (AIPLEX_MAX_IN_FLIGHT)
-    maxQueued: 256     # 1 to 1048576 (AIPLEX_MAX_QUEUED)
-    queueTimeout: 2s   # ms, s or m; more than 0 and at most 60s (AIPLEX_QUEUE_TIMEOUT)
+    maxInFlight: 512      # 1 to 1048576 (AIPLEX_MAX_IN_FLIGHT)
+    maxQueued: 256        # 1 to 1048576 (AIPLEX_MAX_QUEUED)
+    adminMaxInFlight: 64  # 1 to 1048576 (AIPLEX_ADMIN_MAX_IN_FLIGHT; reserved admin/control-plane lane)
+    adminMaxQueued: 32    # 1 to 1048576 (AIPLEX_ADMIN_MAX_QUEUED)
+    queueTimeout: 2s      # ms, s or m; more than 0 and at most 60s (AIPLEX_QUEUE_TIMEOUT)
   resources:
     requests:
       cpu: 200m

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"slices"
 	"sort"
 	"strconv"
@@ -627,6 +628,16 @@ func (h *IdentityPlexHandler) CompleteOAuthAuthorization(w http.ResponseWriter, 
 			Error(w, r, http.StatusBadRequest, "INVALID_OAUTH_STATE", "invalid or expired OAuth state")
 			return
 		}
+		if errors.Is(err, identityplex.ErrSessionStoragePolicyMismatch) {
+			ErrorWithDetails(w, r, http.StatusConflict, "OAUTH_SESSION_STORAGE_POLICY_MISMATCH",
+				fmt.Sprintf("existing delegated OAuth session secret for profile %q does not match the configured session location/KMS policy; delete the old session secret and re-authorize", profile.ID),
+				map[string]any{
+					"reason":            "session_storage_policy_mismatch",
+					"oauth_profile_ref": profile.ID,
+					"authorize_path":    "/api/v1/identity/oauth-profiles/" + url.PathEscape(profile.ID) + "/authorize",
+				})
+			return
+		}
 		Error(w, r, http.StatusBadGateway, "OAUTH_CALLBACK_FAILED", "delegated OAuth authorization could not be completed")
 		return
 	}
@@ -665,6 +676,16 @@ func (h *IdentityPlexHandler) GetOAuthStatus(w http.ResponseWriter, r *http.Requ
 	}
 	status, err := h.Broker.Status(r.Context(), tenant, principalID, profile)
 	if err != nil {
+		if errors.Is(err, identityplex.ErrSessionStoragePolicyMismatch) {
+			ErrorWithDetails(w, r, http.StatusConflict, "OAUTH_SESSION_STORAGE_POLICY_MISMATCH",
+				fmt.Sprintf("existing delegated OAuth session secret for profile %q does not match the configured session location/KMS policy; delete the old session secret and re-authorize", profile.ID),
+				map[string]any{
+					"reason":            "session_storage_policy_mismatch",
+					"oauth_profile_ref": profile.ID,
+					"authorize_path":    "/api/v1/identity/oauth-profiles/" + url.PathEscape(profile.ID) + "/authorize",
+				})
+			return
+		}
 		Error(w, r, http.StatusInternalServerError, "OAUTH_STATUS_ERROR", "could not inspect delegated OAuth session status")
 		return
 	}
@@ -702,6 +723,16 @@ func (h *IdentityPlexHandler) RevokeOAuthSession(w http.ResponseWriter, r *http.
 		return
 	}
 	if err := h.Broker.Revoke(r.Context(), tenant, principalID, profile); err != nil {
+		if errors.Is(err, identityplex.ErrSessionStoragePolicyMismatch) {
+			ErrorWithDetails(w, r, http.StatusConflict, "OAUTH_SESSION_STORAGE_POLICY_MISMATCH",
+				fmt.Sprintf("existing delegated OAuth session secret for profile %q does not match the configured session location/KMS policy; delete the old session secret in Secret Manager and re-authorize", profile.ID),
+				map[string]any{
+					"reason":            "session_storage_policy_mismatch",
+					"oauth_profile_ref": profile.ID,
+					"authorize_path":    "/api/v1/identity/oauth-profiles/" + url.PathEscape(profile.ID) + "/authorize",
+				})
+			return
+		}
 		Error(w, r, http.StatusBadGateway, "OAUTH_REVOKE_FAILED", "delegated OAuth session revocation failed")
 		return
 	}

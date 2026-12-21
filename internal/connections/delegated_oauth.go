@@ -238,6 +238,28 @@ func (r *Runtime) delegatedOAuthToken(ctx context.Context, tenant, ref string, i
 	return token, nil
 }
 
+// EvictDelegatedOAuthToken evicts any short-lived per-replica cached delegated
+// access token for the principal in ctx and the named identity reference.
+func (r *Runtime) EvictDelegatedOAuthToken(ctx context.Context, tenant, ref string) {
+	if r == nil || r.OAuthBroker == nil || tenant == "" || ref == "" {
+		return
+	}
+	ctxTenant, principalID, ok := DelegatedPrincipalFromContext(ctx)
+	if !ok || ctxTenant != tenant {
+		return
+	}
+	if profRef, direct := strings.CutPrefix(ref, "delegated-oauth:"); direct && profRef != "" {
+		r.OAuthBroker.EvictCachedAccessToken(tenant, principalID, profRef)
+		return
+	}
+	for _, id := range r.Config.Identities {
+		if id.ID == ref && (id.TenantID == "" || id.TenantID == tenant) && id.Type == "delegated-oauth" && id.OAuthProfileRef != "" {
+			r.OAuthBroker.EvictCachedAccessToken(tenant, principalID, id.OAuthProfileRef)
+			return
+		}
+	}
+}
+
 const maxDelegatedOAuthSessionBytes = 1 << 20 // 1 MiB
 
 type delegatedOAuthSessionEnvelope struct {
@@ -368,6 +390,19 @@ func (s SecretManagerSessionStore) GetSessionVersion(ctx context.Context, tenant
 		if status.Code(err) == codes.NotFound || errors.Is(err, identityplex.ErrSessionNotFound) {
 			return nil, "", identityplex.ErrSessionNotFound
 		}
+		var mismatch *secrets.VersionPolicyMismatchError
+		if errors.As(err, &mismatch) {
+			log.Warn().
+				Str("event", "oauth_session_policy_mismatch").
+				Str("phase", "read").
+				Str("tenant_id", tenant).
+				Str("secret_id", mismatch.SecretID).
+				Str("expected_location", mismatch.ExpectedLocation).
+				Str("expected_kms_key", mismatch.ExpectedKMSKey).
+				Str("actual_replication", mismatch.ActualSummary).
+				Msg("delegated OAuth session secret rejected by replication/KMS policy; delete the old secret and re-authorize")
+			return nil, "", identityplex.ErrSessionStoragePolicyMismatch
+		}
 		return nil, "", fmt.Errorf("delegated OAuth session storage unavailable")
 	}
 	env, err := decodeDelegatedSessionEnvelope(raw, tenant, key)
@@ -419,6 +454,18 @@ func (s SecretManagerSessionStore) Put(ctx context.Context, tenant, key string, 
 func (s SecretManagerSessionStore) replace(ctx context.Context, secretID string, payload []byte) error {
 	committed, err := s.Manager.PutVersion(ctx, secretID, payload)
 	if err != nil {
+		var mismatch *secrets.VersionPolicyMismatchError
+		if errors.As(err, &mismatch) {
+			log.Warn().
+				Str("event", "oauth_session_policy_mismatch").
+				Str("phase", "write").
+				Str("secret_id", mismatch.SecretID).
+				Str("expected_location", mismatch.ExpectedLocation).
+				Str("expected_kms_key", mismatch.ExpectedKMSKey).
+				Str("actual_replication", mismatch.ActualSummary).
+				Msg("delegated OAuth session write rejected by replication/KMS policy; delete the old secret before re-authorizing")
+			return identityplex.ErrSessionStoragePolicyMismatch
+		}
 		return fmt.Errorf("delegated OAuth session write failed")
 	}
 	return s.retirePrevious(ctx, secretID, committed)
@@ -481,6 +528,19 @@ func (s SecretManagerSessionStore) Delete(ctx context.Context, tenant, key strin
 	if err != nil {
 		if status.Code(err) == codes.NotFound || errors.Is(err, identityplex.ErrSessionNotFound) {
 			return nil
+		}
+		var mismatch *secrets.VersionPolicyMismatchError
+		if errors.As(err, &mismatch) {
+			log.Warn().
+				Str("event", "oauth_session_policy_mismatch").
+				Str("phase", "delete").
+				Str("tenant_id", tenant).
+				Str("secret_id", mismatch.SecretID).
+				Str("expected_location", mismatch.ExpectedLocation).
+				Str("expected_kms_key", mismatch.ExpectedKMSKey).
+				Str("actual_replication", mismatch.ActualSummary).
+				Msg("delegated OAuth session secret rejected by replication/KMS policy during delete; delete the secret directly in Secret Manager")
+			return identityplex.ErrSessionStoragePolicyMismatch
 		}
 		return fmt.Errorf("delegated OAuth session storage unavailable")
 	}

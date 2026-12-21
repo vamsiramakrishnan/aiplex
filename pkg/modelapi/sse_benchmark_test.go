@@ -65,7 +65,7 @@ func BenchmarkSSEGateway(b *testing.B) {
 					var w sseBenchmarkWriter
 					if mode == "controlled" {
 						run := &executionRun{ctx: r.Context(), lease: &modelLease{}}
-						g.copyControlledSSE(&w, r, strings.NewReader(wire), Owner{}, op, run, 200)
+						_ = g.copyControlledSSE(&w, r, strings.NewReader(wire), Owner{}, op, run, 200, nil)
 					} else {
 						g.copySSE(&w, r, strings.NewReader(wire), Owner{}, op)
 					}

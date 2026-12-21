@@ -17,9 +17,11 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/rs/zerolog/log"
 	"github.com/vamsiramakrishnan/aiplex/pkg/enforcement"
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
+	"github.com/vamsiramakrishnan/aiplex/pkg/telemetry"
 )
 
 type SettlementMode string
@@ -131,6 +133,31 @@ func statusError(status int, code, message string) error {
 	return &execution.StatusError{Status: status, Code: code, Message: message}
 }
 
+// ClassifyQuotaUnavailableError maps an underlying quota store or runtime
+// error to a strictly bounded operational category for metrics and logs.
+func ClassifyQuotaUnavailableError(err error) string {
+	if err == nil {
+		return "store_error"
+	}
+	if errors.Is(err, context.Canceled) {
+		return "context_canceled"
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "deadline_exceeded"
+	}
+	msg := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(msg, "40001"), strings.Contains(msg, "serialization"), strings.Contains(msg, "deadlock"), strings.Contains(msg, "sqlite_busy"), strings.Contains(msg, "database is locked"):
+		return "serialization_conflict"
+	case strings.Contains(msg, "too many clients"), strings.Contains(msg, "connection pool"), strings.Contains(msg, "connection refused"), strings.Contains(msg, "bad connection"), strings.Contains(msg, "broken pipe"):
+		return "pool_timeout"
+	case strings.Contains(msg, "not active"), strings.Contains(msg, "quarantined"), strings.Contains(msg, "not currently effective"), strings.Contains(msg, "not ready"):
+		return "not_ready"
+	default:
+		return "store_error"
+	}
+}
+
 // AdmissionError preserves transport-neutral decision facts in the shared
 // execution error contract. Hosts may enrich a budget denial with safe details.
 func AdmissionError(err error) error {
@@ -150,6 +177,9 @@ func AdmissionError(err error) error {
 	if errors.Is(err, quotaplex.ErrConflict) || errors.Is(err, quotaplex.ErrInvalidTransition) || errors.Is(err, quotaplex.ErrDispatchClaimed) {
 		return statusError(409, "QUOTA_ATTEMPT_CONFLICT", "quota attempt cannot be repeated with these facts")
 	}
+	category := ClassifyQuotaUnavailableError(err)
+	log.Warn().Err(err).Str("category", category).Msg("quota admission unavailable")
+	telemetry.Metrics().RecordQuotaUnavailableError(context.Background(), category)
 	return statusError(503, "QUOTA_UNAVAILABLE", "quota admission unavailable")
 }
 

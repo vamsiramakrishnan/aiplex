@@ -1465,8 +1465,16 @@ expect instead of reading it.`,
 					return usageError("give either <model> with rate flags or -f <file>, not both")
 				}
 				var price aiplex.ModelPrice
-				if err := quotaReadFile(f.file, &price); err != nil {
+				rf, err := readSpecEnvelope(f.file, cmd.InOrStdin(), &price, "price", "spec")
+				if err != nil {
 					return fmt.Errorf("read price: %w", err)
+				}
+				if rf.record && rf.id != "" {
+					if price.ID == "" {
+						price.ID = rf.id
+					} else if price.ID != rf.id {
+						return usageError(fmt.Sprintf("record id %q differs from price id %q", rf.id, price.ID))
+					}
 				}
 				revision := f.revision
 				if !cmd.Flags().Changed("revision") {

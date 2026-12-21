@@ -43,6 +43,7 @@ func (h *ConnectedHandler) NativeModel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer release()
+	r = r.WithContext(withRequestKindFingerprints(r.Context(), h.Store, tenant))
 	id := idParam(r)
 	w, r, usage := h.beginUsage(w, r, tenant, usageledger.PlaneLLM, id)
 	defer usage.finish()
@@ -118,6 +119,9 @@ func (h *ConnectedHandler) nativeModelOptions(
 			}
 			return tok, err
 		}),
+		OnUpstreamAuthRejected: func(ctx context.Context) {
+			h.Runtime.EvictDelegatedOAuthToken(outboundTokenContextWithTenant(ctx, r, tenant), tenant, connection.IdentityRef)
+		},
 		Context: func(req *http.Request) (contracts.RequestContext, error) { return h.trusted(req, id) },
 		Authorize: func(ctx context.Context, request contracts.RequestContext, s modelapi.Surface, op modelapi.Operation, m modelapi.Metadata) error {
 			return h.authorizeNativeModel(r, tenant, id, s, op, m, usage)
@@ -253,6 +257,16 @@ func (h *ConnectedHandler) dispatchNativeModel(
 		usage.uncosted()
 		usage.noteClass("delegated_oauth_required")
 		writeDelegatedOAuthRequired(w, r, oauthErr)
+		return
+	}
+	if idRef, profRef, mismatch := oauthState.getPolicyMismatch(); mismatch && (wrappedW.intercepted || !wrappedW.wrote) {
+		w.Header().Del("Content-Length")
+		w.Header().Del("X-Content-Type-Options")
+		w.Header().Del("Content-Type")
+		w.Header().Del(errorcode.Header)
+		usage.uncosted()
+		usage.noteClass("oauth_session_policy_mismatch")
+		writeSessionStoragePolicyMismatch(w, r, idRef, profRef)
 	}
 }
 

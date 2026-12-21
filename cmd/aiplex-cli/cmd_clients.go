@@ -1,14 +1,12 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
+	"strings"
+
 	"github.com/spf13/cobra"
 	"github.com/vamsiramakrishnan/aiplex/sdk/aiplex"
-	"io"
-	"os"
-	"strings"
 )
 
 func clientsCmd() *cobra.Command {
@@ -95,18 +93,13 @@ func clientsCmd() *cobra.Command {
 		if filename == "" {
 			return fmt.Errorf("--file required")
 		}
-		data, e := os.ReadFile(filename)
+		var registration aiplex.ClientRegistration
+		rf, e := readSpecEnvelope(filename, cmd.InOrStdin(), &registration, "spec")
 		if e != nil {
 			return e
 		}
-		var registration aiplex.ClientRegistration
-		decoder := json.NewDecoder(bytes.NewReader(data))
-		decoder.DisallowUnknownFields()
-		if e = decoder.Decode(&registration); e != nil {
-			return e
-		}
-		if e = decoder.Decode(new(any)); e != io.EOF {
-			return fmt.Errorf("registration file must contain one JSON object")
+		if rf.record && rf.id != "" && registration.ID == "" {
+			registration.ID = rf.id
 		}
 		result, e := newClient().PutClientRegistration(cmd.Context(), registration, expected)
 		if e != nil {

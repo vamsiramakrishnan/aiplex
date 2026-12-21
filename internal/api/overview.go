@@ -442,6 +442,14 @@ func (h *OverviewHandler) Diagnostics(w http.ResponseWriter, r *http.Request) {
 		Error(w, r, http.StatusInternalServerError, "DIAGNOSTICS_FAILED", err.Error())
 		return
 	}
+	if h.Connected.QuotaDiagnostics != nil {
+		quotaWarnings, qErr := h.Connected.QuotaDiagnostics(r.Context(), tenant)
+		if qErr != nil {
+			Error(w, r, http.StatusInternalServerError, "DIAGNOSTICS_FAILED", qErr.Error())
+			return
+		}
+		warnings = append(warnings, quotaWarnings...)
+	}
 	if warnings == nil {
 		warnings = []OperatorWarning{}
 	}

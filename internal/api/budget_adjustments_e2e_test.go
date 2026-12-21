@@ -993,8 +993,8 @@ func TestE2EConnectedHandlerDelegatedOAuthFlow(t *testing.T) {
 	if !strings.Contains(denied.Header().Get("WWW-Authenticate"), "invalid_rapt") {
 		t.Error("challenge lost policy reason")
 	}
-	// Access points translate APIError to the native wire format, which drops
-	// the details map. The message must remain actionable without it.
+	// Access points translate APIError to the native wire format while
+	// preserving both actionable message text and structured ErrorInfo details.
 	rec := httptest.NewRecorder()
 	rec.Header().Set("Content-Type", "application/json")
 	wire := &nativeErrorWriter{ResponseWriter: rec, protocol: WireGenAI}
@@ -1003,5 +1003,30 @@ func TestE2EConnectedHandlerDelegatedOAuthFlow(t *testing.T) {
 	wire.finish()
 	if rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Body.String(), "invalid_rapt") || !strings.Contains(rec.Body.String(), "aiplex identity authorize google-ws") {
 		t.Fatal("native consent response lost the recovery action")
+	}
+	var nativeResp struct {
+		Error struct {
+			Details []struct {
+				Type     string            `json:"@type"`
+				Reason   string            `json:"reason"`
+				Domain   string            `json:"domain"`
+				Metadata map[string]string `json:"metadata"`
+			} `json:"details"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &nativeResp); err != nil {
+		t.Fatalf("decode native consent response: %v", err)
+	}
+	if len(nativeResp.Error.Details) != 1 {
+		t.Fatalf("native consent details = %+v, want 1 ErrorInfo entry", nativeResp.Error.Details)
+	}
+	info := nativeResp.Error.Details[0]
+	if info.Reason != "DELEGATED_OAUTH_REQUIRED" || info.Domain != "aiplex" ||
+		info.Metadata["reason"] != "invalid_rapt" ||
+		info.Metadata["reauth_cause"] != "session_policy" ||
+		info.Metadata["oauth_profile_ref"] != "google-ws" ||
+		info.Metadata["authorize_path"] != "/api/v1/identity/oauth-profiles/google-ws/authorize" ||
+		info.Metadata["retryable"] != "false" {
+		t.Fatalf("native consent ErrorInfo = %+v, want structured invalid_rapt metadata", info)
 	}
 }

@@ -91,14 +91,16 @@ type MeActiveTopUp struct {
 
 // MeBudgetWindow summarizes headroom for one window of a multi-window personal budget.
 type MeBudgetWindow struct {
-	ID          string     `json:"id"`
-	Limit       *string    `json:"limit"`
-	Spent       *string    `json:"spent"`
-	Held        *string    `json:"held"`
-	Remaining   *string    `json:"remaining"`
-	OverLimit   bool       `json:"over_limit,omitempty"`
-	WindowStart *time.Time `json:"window_start,omitempty"`
-	WindowEnd   *time.Time `json:"window_end,omitempty"`
+	ID              string     `json:"id"`
+	Limit           *string    `json:"limit"`
+	Spent           *string    `json:"spent"`
+	Held            *string    `json:"held"`
+	UnknownHeld     *string    `json:"unknown_held,omitempty"`
+	UnknownAttempts int        `json:"unknown_attempts,omitempty"`
+	Remaining       *string    `json:"remaining"`
+	OverLimit       bool       `json:"over_limit,omitempty"`
+	WindowStart     *time.Time `json:"window_start,omitempty"`
+	WindowEnd       *time.Time `json:"window_end,omitempty"`
 }
 
 // MeBudget describes one effective direct budget for the caller.
@@ -115,6 +117,8 @@ type MeBudget struct {
 	Limit           *string          `json:"limit"`
 	Spent           *string          `json:"spent"`
 	Held            *string          `json:"held"`
+	UnknownHeld     *string          `json:"unknown_held,omitempty"`
+	UnknownAttempts int              `json:"unknown_attempts,omitempty"`
 	Remaining       *string          `json:"remaining"`
 	OverLimit       bool             `json:"over_limit,omitempty"`
 	WindowID        string           `json:"window_id,omitempty"`

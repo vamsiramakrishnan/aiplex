@@ -15,6 +15,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/internal/config"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/internal/registry"
+	"github.com/vamsiramakrishnan/aiplex/internal/registry/sqlstore"
 	"github.com/vamsiramakrishnan/aiplex/pkg/audit"
 	"github.com/vamsiramakrishnan/aiplex/pkg/egresscallout"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
@@ -22,7 +23,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/skillsplex"
 )
 
-func mountServerMiddleware(r chi.Router, cfg *config.Config, connectedH *api.ConnectedHandler, otlpH *api.OTLPHandler, wifValidator *auth.WIFValidator, auditStore audit.Store) {
+func mountServerMiddleware(r chi.Router, cfg *config.Config, connectedH *api.ConnectedHandler, otlpH *api.OTLPHandler, wifValidator *auth.WIFValidator, auditStore audit.Store, store registry.Store) {
 	r.Use(api.Recover)
 	r.Use(api.RequestID)
 	r.Use(api.Tracing)
@@ -83,7 +84,20 @@ func mountServerMiddleware(r chi.Router, cfg *config.Config, connectedH *api.Con
 	r.Use(api.RefuseUntrustedHostOrOriginInDevelopment(cfg.DevelopmentMode, corsOrigins...))
 	api.SetTrustedProxyHops(cfg.TrustedProxyHops)
 	r.Use(api.AuditLogWithStore(auditStore, connectedH.Tenant))
-	r.Use(api.RateLimit(cfg.EffectiveCallerRateLimitRPM()))
+	var rlStore api.RateLimitStore
+	if cfg.EffectiveRateLimitBackend() == "store" {
+		if sqlStore, ok := store.(*sqlstore.Store); ok {
+			rlStore = sqlStore.RateLimiter()
+		} else {
+			log.Warn().Msg("AIPLEX_RATE_LIMIT_BACKEND=store requested without SQL store; using in-memory per-replica rate limiter")
+		}
+	}
+	r.Use(api.RateLimitWithConfig(api.RateLimitConfig{
+		GatewayRPM:   cfg.EffectiveCallerRateLimitRPM(),
+		AdminRPM:     cfg.EffectiveAdminRateLimitRPM(),
+		ExemptProbes: true,
+		Store:        rlStore,
+	}))
 	r.Use(api.Compress)
 	r.Use(api.RoutePolicy(r, routePolicy(cfg)))
 }

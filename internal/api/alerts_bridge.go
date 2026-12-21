@@ -443,3 +443,71 @@ func EmitUnknownExposureAlert(sink alerts.EventSink, tenant string, scan quotapl
 		},
 	})
 }
+
+// EmitQuotaBindingExposureAlert emits a content-free webhook alert when a
+// quota binding transitions to using_full_provider_limits or quarantined.
+func EmitQuotaBindingExposureAlert(sink alerts.EventSink, tenant, bindingID, state, reason string) {
+	if sink == nil {
+		return
+	}
+	t := sanitizeAlertField(tenant, 512, false, "")
+	if t == "" {
+		return
+	}
+	safeBinding := sanitizeAlertField(bindingID, 256, false, "unknown")
+	safeState := sanitizeAlertField(state, 64, false, "quarantined")
+	safeReason := sanitizeAlertField(reason, 128, false, "exposure_changed")
+	severity := "critical"
+	if safeState == "using_full_provider_limits" {
+		severity = "warning"
+	}
+	enqueueValidatedAlert(sink, alerts.Event{
+		Type:         alerts.EventQuotaBindingExposure,
+		TenantID:     t,
+		Severity:     severity,
+		Title:        "Quota binding exposure changed",
+		Summary:      sanitizeAlertField(fmt.Sprintf("Quota binding %s entered %s (%s)", safeBinding, safeState, safeReason), 1024, true, "Quota binding exposure changed"),
+		ResourceKind: "quota-binding",
+		ResourceID:   safeBinding,
+		Reason:       safeReason,
+		Details: map[string]string{
+			"binding_id": safeBinding,
+			"state":      safeState,
+			"reason":     safeReason,
+		},
+	})
+}
+
+// EmitProviderLimitExpiryAlert emits a content-free webhook alert when
+// provider_limits evidence enters the warning window or expires.
+func EmitProviderLimitExpiryAlert(sink alerts.EventSink, tenant, bindingID, state string, expiresAt time.Time) {
+	if sink == nil {
+		return
+	}
+	t := sanitizeAlertField(tenant, 512, false, "")
+	if t == "" {
+		return
+	}
+	safeBinding := sanitizeAlertField(bindingID, 256, false, "unknown")
+	safeState := sanitizeAlertField(state, 64, false, "expiring")
+	severity := "warning"
+	if safeState == "expired" {
+		severity = "critical"
+	}
+	expStr := expiresAt.UTC().Format(time.RFC3339)
+	enqueueValidatedAlert(sink, alerts.Event{
+		Type:         alerts.EventProviderLimitExpiry,
+		TenantID:     t,
+		Severity:     severity,
+		Title:        "Provider limit evidence " + safeState,
+		Summary:      sanitizeAlertField(fmt.Sprintf("provider_limits for binding %s %s (expires_at=%s)", safeBinding, safeState, expStr), 1024, true, "Provider limit evidence expiring"),
+		ResourceKind: "provider-limit",
+		ResourceID:   safeBinding,
+		Reason:       safeState,
+		Details: map[string]string{
+			"binding_id": safeBinding,
+			"state":      safeState,
+			"expires_at": expStr,
+		},
+	})
+}

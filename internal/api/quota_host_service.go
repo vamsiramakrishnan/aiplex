@@ -18,6 +18,7 @@ import (
 	"unicode/utf8"
 	"weak"
 
+	"github.com/rs/zerolog/log"
 	"github.com/vamsiramakrishnan/aiplex/internal/auth"
 	"github.com/vamsiramakrishnan/aiplex/pkg/accounting"
 	"github.com/vamsiramakrishnan/aiplex/pkg/alerts"
@@ -26,6 +27,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
+	"github.com/vamsiramakrishnan/aiplex/pkg/telemetry"
 	"github.com/vamsiramakrishnan/aiplex/pkg/tenants"
 )
 
@@ -494,6 +496,9 @@ func (h *QuotaHost) prepare(ctx context.Context, r *http.Request, in QuotaInvoca
 	}
 	fallback, err := h.bindingFallback(ctx, in.Context.TenantID, binding.ID)
 	if err != nil {
+		category := accounting.ClassifyQuotaUnavailableError(err)
+		log.Warn().Err(err).Str("tenant", in.Context.TenantID).Str("binding", binding.ID).Str("category", category).Msg("quota binding inactive or unavailable at admission")
+		telemetry.Metrics().RecordQuotaUnavailableError(ctx, category)
 		return nil, quotaStatus(503, "QUOTA_CONFIGURATION_INACTIVE", "quota binding is inactive or quarantined")
 	}
 	if in.Reauthorize == nil || in.Context.ResourceID != in.ResourceID {
@@ -657,8 +662,16 @@ func (h *QuotaHost) prepare(ctx context.Context, r *http.Request, in QuotaInvoca
 		return nil, err
 	}
 	authorize := func(callCtx context.Context, pinned quotaplex.Demand) error {
+		if accessPoint != nil && accessPoint.admission != nil && accessPoint.admission.handler != nil {
+			callCtx = withCurrentAccessMemo(callCtx, accessPoint.admission.handler)
+		}
 		currentFallback, err := h.bindingFallback(callCtx, request.TenantID, binding.ID)
 		if err != nil || currentFallback != fallback {
+			if err != nil {
+				category := accounting.ClassifyQuotaUnavailableError(err)
+				log.Warn().Err(err).Str("tenant", request.TenantID).Str("binding", binding.ID).Str("category", category).Msg("quota binding inactive or unavailable before dispatch")
+				telemetry.Metrics().RecordQuotaUnavailableError(callCtx, category)
+			}
 			return quotaStatus(503, "QUOTA_CONFIGURATION_INACTIVE", "quota host configuration changed")
 		}
 		if h.admission != nil {
@@ -713,9 +726,10 @@ func (h *QuotaHost) prepare(ctx context.Context, r *http.Request, in QuotaInvoca
 		}
 	}
 	alertSink := alertSinkFromContext(ctx)
+	thresholdDraws := drawsWithAlertThresholds(budgetSet.Draws)
 	var preCrossed map[budgetCrossedKey]bool
-	if alertSink != nil && len(budgetSet.Draws) > 0 {
-		preCrossed = snapshotCrossedDraws(ctx, tenant.engine, request.TenantID, budgetSet.Draws, h.now())
+	if alertSink != nil && len(thresholdDraws) > 0 {
+		preCrossed = snapshotCrossedDraws(ctx, tenant.engine, request.TenantID, thresholdDraws, h.now())
 	}
 	denial := func(err error) error {
 		var denied *quotaplex.AdmissionDenied
@@ -748,19 +762,29 @@ func (h *QuotaHost) prepare(ctx context.Context, r *http.Request, in QuotaInvoca
 	if err != nil {
 		return nil, denial(err)
 	}
-	if alertSink != nil && len(budgetSet.Draws) > 0 {
+	if alertSink != nil && len(thresholdDraws) > 0 {
 		return &budgetAlertLease{
 			inner:      lease,
 			sink:       alertSink,
 			tenantID:   request.TenantID,
 			engine:     tenant.engine,
 			now:        h.now,
-			draws:      budgetSet.Draws,
+			draws:      thresholdDraws,
 			matches:    budgetSet.Matches,
 			preCrossed: preCrossed,
 		}, nil
 	}
 	return lease, nil
+}
+
+func drawsWithAlertThresholds(draws []quotaplex.BudgetDraw) []quotaplex.BudgetDraw {
+	var out []quotaplex.BudgetDraw
+	for _, d := range draws {
+		if len(d.Thresholds) > 0 {
+			out = append(out, d)
+		}
+	}
+	return out
 }
 
 type budgetCrossedKey struct {
@@ -771,16 +795,19 @@ type budgetCrossedKey struct {
 }
 
 func snapshotCrossedDraws(ctx context.Context, engine *quotaplex.Engine, tenantID string, draws []quotaplex.BudgetDraw, now time.Time) map[budgetCrossedKey]bool {
-	if engine == nil {
+	if engine == nil || len(draws) == 0 {
+		return nil
+	}
+	bals, err := engine.DrawBalances(ctx, tenantID, draws, now)
+	if err != nil {
 		return nil
 	}
 	out := make(map[budgetCrossedKey]bool)
-	for _, d := range draws {
-		bal, err := engine.DrawBalance(ctx, tenantID, d, now)
-		if err != nil {
-			continue
+	for i, d := range draws {
+		if i >= len(bals) {
+			break
 		}
-		for _, c := range bal.Crossed {
+		for _, c := range bals[i].Crossed {
 			out[budgetCrossedKey{budgetID: d.ID, windowID: d.WindowID, scopeKey: d.ScopeKey, percent: c.Percent}] = true
 		}
 	}
@@ -842,15 +869,19 @@ func (l *budgetAlertLease) checkCrossed(ctx context.Context) {
 	for _, m := range l.matches {
 		matchByID[m.ID] = m.Budget
 	}
-	for _, d := range l.draws {
+	bals, err := l.engine.DrawBalances(ctx, l.tenantID, l.draws, now)
+	if err != nil {
+		return
+	}
+	for i, d := range l.draws {
+		if i >= len(bals) {
+			break
+		}
 		b, ok := matchByID[d.ID]
 		if !ok {
 			continue
 		}
-		bal, err := l.engine.DrawBalance(ctx, l.tenantID, d, now)
-		if err != nil {
-			continue
-		}
+		bal := bals[i]
 		currency := budgetAlertCurrency(b)
 		limitStr := budgetAmount(b, bal.Limit, d.Scale)
 		for _, c := range bal.Crossed {

@@ -11,6 +11,27 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 )
 
+type currentAccessMemoKey struct{}
+
+type currentAccessMemo struct {
+	handler  *ConnectedHandler
+	resolved *models.ResolvedAccess
+	err      error
+	done     bool
+}
+
+// withCurrentAccessMemo scopes a single synchronous recheck pass so nested
+// rechecks (e.g. executionAdmission + accessPointCall, or quota authorize
+// calling Reauthorize + accessPoint.recheckCall) share one fresh ResolveAccess
+// read instead of hitting the directory 2-3 times in consecutive statements.
+// Never attach a memo to a long-lived request context across hooks or waits.
+func withCurrentAccessMemo(ctx context.Context, h *ConnectedHandler) context.Context {
+	if ctx == nil || h == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, currentAccessMemoKey{}, &currentAccessMemo{handler: h})
+}
+
 // resolveCurrentAccess refreshes one authority snapshot without allowing a
 // request admitted in one tenant to continue after its identity is rebound.
 func (h *ConnectedHandler) resolveCurrentAccess(ctx context.Context, r *http.Request) (*models.ResolvedAccess, error) {
@@ -21,20 +42,43 @@ func (h *ConnectedHandler) resolveCurrentAccess(ctx context.Context, r *http.Req
 	if err := h.currentExecutionCredential(identity); err != nil {
 		return nil, err
 	}
+	var memo *currentAccessMemo
+	if m, ok := ctx.Value(currentAccessMemoKey{}).(*currentAccessMemo); ok && m != nil && m.handler == h {
+		if m.done {
+			return m.resolved, m.err
+		}
+		memo = m
+	}
 	access, err := h.ResolveAccess(ctx, identity)
 	if err != nil {
-		return nil, currentAuthorizationUnavailable()
+		uerr := currentAuthorizationUnavailable()
+		if memo != nil {
+			memo.err, memo.done = uerr, true
+		}
+		return nil, uerr
 	}
 	if access == nil || access.Identity.PrincipalID != identity.PrincipalID || access.Identity.ActorID != identity.ActorID {
-		return nil, currentAuthorizationChanged()
+		cerr := currentAuthorizationChanged()
+		if memo != nil {
+			memo.err, memo.done = cerr, true
+		}
+		return nil, cerr
 	}
 	if h.Tenant != nil {
 		admitted, err := h.Tenant(r)
 		if err != nil {
-			return nil, currentTenantAuthorizationError(err)
+			terr := currentTenantAuthorizationError(err)
+			if memo != nil {
+				memo.err, memo.done = terr, true
+			}
+			return nil, terr
 		}
 		if admitted == "" {
-			return nil, currentAuthorizationChanged()
+			cerr := currentAuthorizationChanged()
+			if memo != nil {
+				memo.err, memo.done = cerr, true
+			}
+			return nil, cerr
 		}
 		// Preserve the operator-pinned tenant policy and other trusted request
 		// context while replacing only the freshly resolved identity/access.
@@ -42,11 +86,22 @@ func (h *ConnectedHandler) resolveCurrentAccess(ctx context.Context, r *http.Req
 		currentCtx = context.WithValue(currentCtx, keyWIFIdentity, &access.Identity)
 		current, err := h.Tenant(r.WithContext(currentCtx))
 		if err != nil {
-			return nil, currentTenantAuthorizationError(err)
+			terr := currentTenantAuthorizationError(err)
+			if memo != nil {
+				memo.err, memo.done = terr, true
+			}
+			return nil, terr
 		}
 		if current == "" || current != admitted {
-			return nil, currentAuthorizationChanged()
+			cerr := currentAuthorizationChanged()
+			if memo != nil {
+				memo.err, memo.done = cerr, true
+			}
+			return nil, cerr
 		}
+	}
+	if memo != nil {
+		memo.resolved, memo.done = access, true
 	}
 	return access, nil
 }

@@ -46,3 +46,24 @@ POST /api/v1/usage/productivity added the optional property `cost/amount_decimal
 POST /api/v1/usage/productivity added the optional property `cost/gross_amount_decimal` to the response with the `201` status
 PUT /api/v1/tenants/{id} added the optional property `usage_24h/cost_totals/items/amount_decimal` to the response with the `200` status
 PUT /api/v1/tenants/{id} added the optional property `usage_24h/cost_totals/items/gross_amount_decimal` to the response with the `200` status
+#
+# v2.2.0 additive optional response fields (docs/compatibility.md: clients decode
+# by field name and ignore unknown response fields; oasdiff flags any new property
+# on schemas emitted with additionalProperties: false):
+# - Budget.self_service_topup & Budget.refusal_message (per-budget top-up opt-out and denial messaging)
+# - EgressEvaluateResponse.budget_id, remaining, reservation (parity with /ap/ quota denial details)
+# - MeBudget / MeBudgetWindow unknown_held & unknown_attempts (in-flight unknown quota exposure visibility)
+GET /api/v1/budgets/ added the optional property `oneOf[#/components/schemas/BudgetPage]/records/items/spec/refusal_message` to the response with the `200` status (shared schema: `BudgetRecord`, also at `oneOf[subschema #1]/items/spec/refusal_message`)
+GET /api/v1/budgets/ added the optional property `oneOf[#/components/schemas/BudgetPage]/records/items/spec/self_service_topup` to the response with the `200` status (shared schema: `BudgetRecord`, also at `oneOf[subschema #1]/items/spec/self_service_topup`)
+GET /api/v1/budgets/{id} added the optional property `spec/refusal_message` to the response with the `200` status
+GET /api/v1/budgets/{id} added the optional property `spec/self_service_topup` to the response with the `200` status
+PUT /api/v1/budgets/{id} added the optional property `spec/refusal_message` to the response with the `200` status
+PUT /api/v1/budgets/{id} added the optional property `spec/self_service_topup` to the response with the `200` status
+POST /api/v1/egress/evaluate added the optional property `budget_id` to the response with the `200` status
+POST /api/v1/egress/evaluate added the optional property `remaining` to the response with the `200` status
+POST /api/v1/egress/evaluate added the optional property `reservation` to the response with the `200` status
+GET /api/v1/me/budgets added the optional property `budgets/items/unknown_attempts` to the response with the `200` status
+GET /api/v1/me/budgets added the optional property `budgets/items/unknown_held` to the response with the `200` status
+GET /api/v1/me/budgets added the optional property `budgets/items/windows/items/unknown_attempts` to the response with the `200` status
+GET /api/v1/me/budgets added the optional property `budgets/items/windows/items/unknown_held` to the response with the `200` status
+

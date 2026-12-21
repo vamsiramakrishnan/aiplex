@@ -18,9 +18,38 @@ type resourceAdapter struct {
 }
 
 var (
-	_ resources.Store       = (*resourceAdapter)(nil)
-	_ resources.BatchPutter = (*resourceAdapter)(nil)
+	_ resources.Store             = (*resourceAdapter)(nil)
+	_ resources.BatchPutter       = (*resourceAdapter)(nil)
+	_ resources.KindFingerprinter = (*resourceAdapter)(nil)
 )
+
+func (a *resourceAdapter) KindFingerprints(ctx context.Context, tenant string) (map[string]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	rows, err := a.s.db.QueryContext(
+		ctx,
+		a.s.rebind(`SELECT kind, COUNT(*), COALESCE(SUM(revision), 0), COALESCE(SUM(deleted), 0), COALESCE(MAX(updated_at_ns), 0) FROM module_resources WHERE tenant_id = ? GROUP BY kind`),
+		tenant,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := make(map[string]string)
+	for rows.Next() {
+		var kind string
+		var count, sumRev, sumDel, maxUpdated int64
+		if err := rows.Scan(&kind, &count, &sumRev, &sumDel, &maxUpdated); err != nil {
+			return nil, err
+		}
+		out[kind] = fmt.Sprintf("%d:%d:%d:%d", count, sumRev, sumDel, maxUpdated)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
 
 // The generated accessors keep SQL parameter and row types checked for each
 // dialect; domain revision validation and error semantics remain in this adapter.

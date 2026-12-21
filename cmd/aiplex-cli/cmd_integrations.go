@@ -1,15 +1,11 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/vamsiramakrishnan/aiplex/pkg/accesspolicy"
@@ -478,71 +474,6 @@ func buildEnvoyLiteRequest(cmd *cobra.Command, opts envoyliteRenderOpts) (envoyl
 		ExternalProcessing: externalProcessing,
 		EgressProxy:        egressProxy,
 	}, nil
-}
-
-func exportCmd() *cobra.Command {
-	var outFile string
-	cmd := &cobra.Command{
-		Use:   "export",
-		Short: "Export tenant configuration as declarative JSON for GitOps",
-		Long: `Snapshot the active tenant's control-plane resources (access points,
-budgets, model surfaces, tool connections, agent connections, hook policies,
-and alert webhooks) into a deterministic JSON bundle suitable for GitOps diffs.`,
-		Example: `  aiplex export
-  aiplex export --out ./tenant-snapshot.json`,
-		Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			t := resolveTarget()
-			if t.URL == "" {
-				return usageError("no AIPlex API URL configured", "Set --url or run: aiplex config set-context")
-			}
-			hc := &http.Client{Timeout: 20 * time.Second}
-			endpoints := map[string]string{
-				"access_points":     "/api/v1/access-points",
-				"budgets":           "/api/v1/budgets",
-				"model_surfaces":    "/api/v1/llm/surfaces",
-				"tool_connections":  "/api/v1/mcp/connections",
-				"agent_connections": "/api/v1/a2a/connections",
-				"hook_policies":     "/api/v1/hooks/policies",
-				"alert_webhooks":    "/api/v1/alerts/webhooks",
-			}
-			bundle := map[string]any{"schema": "aiplex.export/v1"}
-			base := strings.TrimRight(t.URL, "/")
-			for key, ep := range endpoints {
-				req, err := http.NewRequestWithContext(cmd.Context(), http.MethodGet, base+ep, nil)
-				if err != nil {
-					continue
-				}
-				if t.Token != "" {
-					req.Header.Set("Authorization", "Bearer "+t.Token)
-				}
-				resp, err := hc.Do(req)
-				if err != nil {
-					continue
-				}
-				body, readErr := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-				resp.Body.Close()
-				if readErr == nil && resp.StatusCode == http.StatusOK && json.Valid(body) {
-					bundle[key] = json.RawMessage(body)
-				}
-			}
-			encoded, err := json.MarshalIndent(bundle, "", "  ")
-			if err != nil {
-				return err
-			}
-			if outFile != "" {
-				if err := os.WriteFile(outFile, append(encoded, '\n'), 0o600); err != nil {
-					return err
-				}
-				fmt.Printf("Exported tenant configuration to %s\n", outFile)
-				return nil
-			}
-			fmt.Println(string(encoded))
-			return nil
-		},
-	}
-	cmd.Flags().StringVar(&outFile, "out", "", "Write exported JSON snapshot to file (defaults to stdout)")
-	return cmd
 }
 
 func writeArtifactsToDir(dir string, items []struct{ Path, Content string }) error {

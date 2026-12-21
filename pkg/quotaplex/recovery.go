@@ -321,8 +321,11 @@ func newUnknownExposure(at time.Time) *UnknownExposure {
 }
 
 type Recovery struct {
-	engine   *Engine
-	resolver TrustedRecoveryResolver
+	engine                      *Engine
+	resolver                    TrustedRecoveryResolver
+	clientDisconnectSettleAfter time.Duration
+	unknownAutoExpireAfter      time.Duration
+	onAutoReconciled            func(ctx context.Context, reason string)
 }
 
 func NewRecovery(engine *Engine, resolver TrustedRecoveryResolver) (*Recovery, error) {
@@ -336,6 +339,18 @@ func NewRecovery(engine *Engine, resolver TrustedRecoveryResolver) (*Recovery, e
 		}
 	}
 	return &Recovery{engine: engine, resolver: resolver}, nil
+}
+
+// SetAutoResolution configures optional grace windows after which unknown
+// attempts without pending terminal work are automatically settled from their
+// observed lower-bound usage. A zero duration disables that policy (fail closed).
+func (r *Recovery) SetAutoResolution(clientDisconnectAfter, unknownExpireAfter time.Duration, onAutoReconciled func(ctx context.Context, reason string)) {
+	if r == nil {
+		return
+	}
+	r.clientDisconnectSettleAfter = clientDisconnectAfter
+	r.unknownAutoExpireAfter = unknownExpireAfter
+	r.onAutoReconciled = onAutoReconciled
 }
 
 func (r *Recovery) scan(ctx context.Context, page RecoveryPage, kind string) ([]Record, RecoveryReport, error) {
@@ -521,6 +536,9 @@ func (r *Recovery) recoverAttempt(ctx context.Context, tenant string, record Rec
 		return false
 	}
 	if r.resolver == nil || attempt.ProviderResource == "" {
+		if settled, handled := r.maybeAutoReconcileUnknown(ctx, tenant, attempt, report); handled {
+			return settled
+		}
 		report.Pending++
 		return false
 	}
@@ -530,6 +548,70 @@ func (r *Recovery) recoverAttempt(ctx context.Context, tenant string, record Rec
 		ack.Status = UsageSettled
 	}
 	return settledBy(ack, err)
+}
+
+func (r *Recovery) maybeAutoReconcileUnknown(ctx context.Context, tenant string, attempt attemptRecord, report *RecoveryReport) (bool, bool) {
+	if attempt.Decision.State != "unknown" || attempt.DispatchClaim.Fence == 0 {
+		return false, false
+	}
+	if attempt.UnknownReason == "batch_results_pending" || attempt.UnknownReason == "model_version_mismatch" || attempt.UnknownReason == "model_version_changed" {
+		return false, false
+	}
+	if r.clientDisconnectSettleAfter <= 0 && r.unknownAutoExpireAfter <= 0 {
+		return false, false
+	}
+	now := r.engine.clock().UTC()
+	if !validAccountingTime(now) {
+		return false, false
+	}
+	since := attempt.UnknownAt
+	if since.IsZero() {
+		since = attempt.DispatchAt
+	}
+	if !validAccountingTime(since) {
+		return false, false
+	}
+	age := now.Sub(since)
+	reasonLabel := ""
+	switch {
+	case attempt.UnknownReason == "client_disconnected" && r.clientDisconnectSettleAfter > 0 && age >= r.clientDisconnectSettleAfter:
+		reasonLabel = "client_disconnected"
+	case r.unknownAutoExpireAfter > 0 && age >= r.unknownAutoExpireAfter:
+		reasonLabel = "unknown_expired"
+	default:
+		return false, false
+	}
+	usage := Vector{}
+	for meter := range attempt.Demand.Bounds {
+		if def, ok := attempt.Plan.Meters[meter]; ok && def.Unit == "money" {
+			continue
+		}
+		if v, ok := attempt.ObservedUsage[meter]; ok && v >= 0 {
+			usage[meter] = v
+		} else if meter == "requests" || (attempt.Plan.Meters[meter].Unit == "requests") {
+			usage[meter] = 1
+		} else {
+			usage[meter] = 0
+		}
+	}
+	settlement := Settlement{
+		TenantID:           tenant,
+		AttemptID:          attempt.Demand.AttemptID,
+		EventID:            quotaHash(attempt.Demand.AttemptID, "auto-reconcile", reasonLabel),
+		Claim:              attempt.DispatchClaim,
+		Usage:              usage,
+		ProviderResourceID: attempt.ProviderResource,
+		ModelVersion:       attempt.Demand.Target.ModelVersion,
+	}
+	if _, err := r.engine.Settle(ctx, settlement); err != nil {
+		recoveryFailure(report, attempt.Demand.AttemptID, err)
+		return false, true
+	}
+	report.Settled++
+	if r.onAutoReconciled != nil {
+		r.onAutoReconciled(ctx, reasonLabel)
+	}
+	return true, true
 }
 
 func (r *Recovery) abortExpiredAdmission(ctx context.Context, tenant, id string) (bool, error) {
@@ -628,7 +710,7 @@ func (r *Recovery) acquireAttempt(ctx context.Context, tenant, id string) (attem
 		if err := tx.Put(attemptRecoveryKind, id, state); err != nil {
 			return err
 		}
-		info = AttemptInfo{Demand: attempt.Demand, Plan: attempt.Plan, Decision: attempt.Decision, AdmittedAt: attempt.AdmittedAt, Claim: attempt.DispatchClaim, DispatchAt: attempt.DispatchAt, UnknownReason: attempt.UnknownReason, Actual: attempt.Actual, ProviderResource: attempt.ProviderResource, ConcurrencyReferences: attempt.ConcurrencyReferences}
+		info = AttemptInfo{Demand: attempt.Demand, Plan: attempt.Plan, Decision: attempt.Decision, AdmittedAt: attempt.AdmittedAt, Claim: attempt.DispatchClaim, DispatchAt: attempt.DispatchAt, UnknownAt: attempt.UnknownAt, UnknownReason: attempt.UnknownReason, ObservedUsage: CloneVector(attempt.ObservedUsage), Actual: attempt.Actual, ProviderResource: attempt.ProviderResource, ConcurrencyReferences: attempt.ConcurrencyReferences}
 		return nil
 	})
 	return state, info, err

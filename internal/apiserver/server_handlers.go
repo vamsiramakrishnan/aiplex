@@ -198,6 +198,7 @@ func configureDelegatedOAuth(cfg *config.Config, resourceStore resources.Store, 
 			Secrets:              oauthSecrets,
 			Sessions:             sessionStore,
 			PendingStatesBackend: identityplex.NewResourcePendingStateStore(resourceStore, 0, nil),
+			SessionCacheTTL:      cfg.OAuthSessionCacheTTL,
 			AllowLoopback:        cfg.DevelopmentMode,
 		})
 		if err != nil {

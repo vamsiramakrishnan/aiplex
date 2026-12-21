@@ -189,7 +189,10 @@ func (g *Gateway) serveInspected(w http.ResponseWriter, r *http.Request, respons
 		case mediaType != "text/event-stream":
 			g.copyEventStream(buffer, rawReq, response.Body, owner, op, run, response.StatusCode)
 		case run != nil:
-			g.copyControlledSSE(buffer, rawReq, response.Body, owner, op, run, response.StatusCode)
+			if err := g.copyControlledSSE(buffer, rawReq, response.Body, owner, op, run, response.StatusCode, func() {}); err != nil {
+				writeControlledStreamError(w, err)
+				return
+			}
 		default:
 			g.copySSE(buffer, rawReq, response.Body, owner, op)
 		}
@@ -214,7 +217,7 @@ func (g *Gateway) serveInspected(w http.ResponseWriter, r *http.Request, respons
 			if op.Action == Create || jsonResponse {
 				if terminal, err = g.observeControlledJSON(owner, op, data, run); err != nil {
 					_ = run.finish(execution.Result{StatusCode: response.StatusCode, ResponseComplete: true, Err: err})
-					errorcode.Refuse(w, http.StatusBadGateway, "UPSTREAM_RESPONSE_UNACKNOWLEDGED", "upstream response could not be acknowledged")
+					writeControlledStreamError(w, err)
 					return
 				}
 			}

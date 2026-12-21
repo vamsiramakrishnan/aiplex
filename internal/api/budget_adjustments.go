@@ -1428,7 +1428,7 @@ func topUpMatches(a, b budgets.AdjustmentEntry, checkExpiresAt bool) bool {
 	if a.Mode != b.Mode ||
 		a.Unit != b.Unit ||
 		a.Currency != b.Currency ||
-		a.Amount != b.Amount ||
+		!sameDecimalAmount(a.Amount, b.Amount) ||
 		a.WindowID != b.WindowID ||
 		a.Model != b.Model ||
 		a.Reason != b.Reason ||
@@ -1443,6 +1443,46 @@ func topUpMatches(a, b budgets.AdjustmentEntry, checkExpiresAt bool) bool {
 	// would silently accept a change in the requested duration.
 	return a.ExpiresAt != nil && b.ExpiresAt != nil && !a.CreatedAt.IsZero() &&
 		a.ExpiresAt.Sub(a.CreatedAt) == b.ExpiresAt.Sub(b.CreatedAt)
+}
+
+func sameDecimalAmount(a, b string) bool {
+	if a == b {
+		return true
+	}
+	ca, okA := canonicalDecimalAmount(a)
+	cb, okB := canonicalDecimalAmount(b)
+	return okA && okB && ca == cb
+}
+
+func canonicalDecimalAmount(s string) (string, bool) {
+	if s == "" {
+		return "", false
+	}
+	intPart, fracPart, hasDot := strings.Cut(s, ".")
+	if intPart == "" || (hasDot && fracPart == "") {
+		return "", false
+	}
+	for i := 0; i < len(intPart); i++ {
+		if intPart[i] < '0' || intPart[i] > '9' {
+			return "", false
+		}
+	}
+	if hasDot {
+		for i := 0; i < len(fracPart); i++ {
+			if fracPart[i] < '0' || fracPart[i] > '9' {
+				return "", false
+			}
+		}
+		fracPart = strings.TrimRight(fracPart, "0")
+	}
+	intPart = strings.TrimLeft(intPart, "0")
+	if intPart == "" {
+		intPart = "0"
+	}
+	if fracPart == "" {
+		return intPart, true
+	}
+	return intPart + "." + fracPart, true
 }
 
 func timePtrEqual(a, b *time.Time) bool {

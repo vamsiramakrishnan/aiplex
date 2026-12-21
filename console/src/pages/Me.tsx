@@ -108,12 +108,20 @@ function formatUsdOrUnknown(value: string | null | undefined): string {
   return `USD ${value}`
 }
 
-function meterRatio(spent: string | null | undefined, limit: string | null | undefined): number | null {
+function meterRatio(
+  spent: string | null | undefined,
+  held: string | null | undefined,
+  limit: string | null | undefined,
+): { total: number; spentPct: number; heldPct: number } | null {
   if (spent == null || limit == null || spent === '' || limit === '') return null
   const s = Number(spent)
+  const h = held != null && held !== '' ? Number(held) : 0
   const l = Number(limit)
-  if (!Number.isFinite(s) || !Number.isFinite(l) || l <= 0) return null
-  return Math.max(0, Math.min(100, (s / l) * 100))
+  if (!Number.isFinite(s) || !Number.isFinite(h) || !Number.isFinite(l) || l <= 0) return null
+  const spentPct = Math.max(0, Math.min(100, (s / l) * 100))
+  const heldPct = Math.max(0, Math.min(100, (h / l) * 100))
+  const total = Math.max(0, Math.min(100, ((s + h) / l) * 100))
+  return { total, spentPct, heldPct }
 }
 
 function formatGroupCost(g: SummaryGroup): string {
@@ -663,9 +671,10 @@ function RollupCard({ rollup }: { rollup: MeBudgetCategoryRollup }) {
 }
 
 function BudgetMeterCard({ budget: b, onRequestTopUp }: { budget: MeBudget; onRequestTopUp: () => void }) {
-  const ratio = b.counters === 'available' ? meterRatio(b.spent, b.limit) : null
+  const ratio = b.counters === 'available' ? meterRatio(b.spent, b.held, b.limit) : null
   const statusLabel = b.counters !== 'available' ? 'unavailable' : b.over_limit ? 'over limit' : 'active'
   const statusTone: Tone = b.counters !== 'available' ? 'unknown' : b.over_limit ? 'denied' : 'ok'
+  const hasUnknownHolds = (b.unknown_attempts ?? 0) > 0
   return (
     <Panel className="space-y-3">
       <div className="flex flex-wrap items-start justify-between gap-2">
@@ -684,10 +693,21 @@ function BudgetMeterCard({ budget: b, onRequestTopUp }: { budget: MeBudget; onRe
         <Notice tone="unknown">Live counter balances are unavailable right now and are reported as unknown rather than zero.</Notice>
       )}
 
+      {hasUnknownHolds && (
+        <Notice tone="warning">
+          {formatBudgetAmount(b.unknown_held, b.unit, b.currency)} is currently held by {b.unknown_attempts}{' '}
+          {b.unknown_attempts === 1 ? 'unresolved request' : 'unresolved requests'} (such as interrupted streams) awaiting settlement or reconciliation.
+        </Notice>
+      )}
+
       {ratio !== null ? (
         <div className="space-y-1">
-          <Meter label={`${b.display_name || b.id} consumed`} value={ratio} over={b.over_limit} />
-          <p className="text-xs text-muted">{Math.round(ratio)}% consumed</p>
+          <Meter label={`${b.display_name || b.id} used`} value={ratio.total} over={b.over_limit} />
+          <p className="text-xs text-muted">
+            {ratio.heldPct > 0
+              ? `${Math.round(ratio.total)}% committed (${Math.round(ratio.spentPct)}% spent + ${Math.round(ratio.heldPct)}% held)`
+              : `${Math.round(ratio.total)}% consumed`}
+          </p>
         </div>
       ) : (
         <p className="text-xs text-muted">Usage meter unavailable (unknown remaining or limit).</p>
@@ -704,7 +724,14 @@ function BudgetMeterCard({ budget: b, onRequestTopUp }: { budget: MeBudget; onRe
         </div>
         <div>
           <dt className="text-muted">Held</dt>
-          <dd className="font-mono text-fg">{formatBudgetAmount(b.held, b.unit, b.currency)}</dd>
+          <dd className="font-mono text-fg">
+            {formatBudgetAmount(b.held, b.unit, b.currency)}
+            {hasUnknownHolds && (
+              <span className="block text-xs text-muted">
+                {formatBudgetAmount(b.unknown_held, b.unit, b.currency)} unresolved ({b.unknown_attempts})
+              </span>
+            )}
+          </dd>
         </div>
         <div>
           <dt className="text-muted">Remaining</dt>

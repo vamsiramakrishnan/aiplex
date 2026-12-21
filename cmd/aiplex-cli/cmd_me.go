@@ -363,9 +363,13 @@ func renderMeBudgets(out io.Writer, resp *aiplex.MeBudgetsResponse) {
 			if b.CanRequestTopUp {
 				topUp = "yes"
 			}
+			held := meOptAmount(b.Held)
+			if b.UnknownAttempts > 0 && b.UnknownHeld != nil {
+				held = fmt.Sprintf("%s (%s unknown / %d open)", held, *b.UnknownHeld, b.UnknownAttempts)
+			}
 			rows = append(rows, []string{
 				b.ID, b.TierCategory, unit,
-				meOptAmount(b.Limit), meOptAmount(b.Spent), meOptAmount(b.Held), meOptAmount(b.Remaining),
+				meOptAmount(b.Limit), meOptAmount(b.Spent), held, meOptAmount(b.Remaining),
 				fmt.Sprintf("%d active", len(b.ActiveTopUps)), topUp,
 			})
 		}

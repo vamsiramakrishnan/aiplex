@@ -1978,6 +1978,8 @@ class Budget(_WireModel):
     include_agent_calls: bool | None = None
     include_skill_calls: bool | None = None
     metering_basis: str | None = None
+    self_service_topup: bool | None = None
+    refusal_message: str | None = None
     _PRESERVE_WIRE_EMPTY = True
     _FIELDS = {
         "windows": ("windows", [BudgetWindowSpec]),
@@ -1988,6 +1990,8 @@ class Budget(_WireModel):
         "include_agent_calls": ("include_agent_calls", "bool"),
         "include_skill_calls": ("include_skill_calls", "bool"),
         "metering_basis": ("metering_basis", "str"),
+        "self_service_topup": ("self_service_topup", "bool"),
+        "refusal_message": ("refusal_message", "str"),
         "id": ("id", "str"),
         "display_name": ("display_name", "str"),
         "parent": ("parent", "str"),

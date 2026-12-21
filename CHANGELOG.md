@@ -1,8 +1,33 @@
 # Changelog
 
-AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for the [supported interfaces](https://github.com/vamsiramakrishnan/aiplex/blob/v2.1.0/docs/compatibility.md). This log follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for the [supported interfaces](https://github.com/vamsiramakrishnan/aiplex/blob/v2.2.0/docs/compatibility.md). This log follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
+
+## [2.2.0] - 2026-12-21
+
+### Added
+
+- Direct SQLite <-> PostgreSQL store migration via `aiplex db migrate` (`--from` / `--from-env`, `--to` / `--to-env`, `--scope all|config`, `--dry-run`, `--overwrite`), excluding ephemeral PKCE pending states and expired nonces while preserving revisions, tombstones, `configuration_head.generation`, usage projections, and verifiable audit hash chains with post-copy row-count and content-digest verification.
+- Fail-closed paginated `aiplex export` (`aiplex.export/v2` JSON/YAML, zero-secret guard) and topological idempotent `aiplex import` (`--dry-run`, `--on-conflict fail|skip|update`).
+- Per-budget `self_service_topup: false` and custom `refusal_message` (`--self-service-topup`, `--refusal-message`) for emergency-block budgets.
+- Separate route-class per-caller RPM limits (`AIPLEX_CALLER_RATE_LIMIT_RPM` for `/ap`, `AIPLEX_ADMIN_RATE_LIMIT_RPM` for `/api/v1`, health/metrics probes exempt) and optional shared SQL store backend (`AIPLEX_RATE_LIMIT_BACKEND=store`).
+- Reserved admin/control-plane load-shedding priority lane (`AIPLEX_ADMIN_MAX_IN_FLIGHT`, `AIPLEX_ADMIN_MAX_QUEUED`; Helm `api.concurrency.adminMaxInFlight` / `adminMaxQueued`) and protocol-native `503 SERVER_OVERLOADED` bodies on `/ap`.
+- Optional bounded auto-reconciliation for `client_disconnected` and aged unknown quota attempts (`AIPLEX_QUOTA_CLIENT_DISCONNECT_SETTLE_AFTER`, `AIPLEX_QUOTA_UNKNOWN_AUTO_EXPIRE_AFTER`), plus per-user `unknown_held` / `unknown_attempts` visibility in `GET /api/v1/me/budgets`, `aiplex me budgets`, and Console `/me`.
+- Metrics and webhook alerts for binding quarantine/fallback transitions (`quota.binding_exposure_changed`, `aiplex.quota.binding_exposure_changes`), provider-limit expiry (`quota.provider_limit_expiry`, `aiplex.quota.provider_limit.expired`, `aiplex.quota.provider_limit.expiring_soon`), `503 QUOTA_UNAVAILABLE` categorization (`aiplex.quota.unavailable_errors`), and auto-reconciled attempts (`aiplex.quota.auto_reconciled`), surfaced in `aiplex doctor`.
+- Bounded per-replica delegated OAuth session cache (`AIPLEX_OAUTH_SESSION_CACHE_TTL`, default `30s`) invalidated on refresh, revocation, re-consent, and upstream `401`, plus immutable Secret Manager version compliance caching to eliminate steady-state `GetSecretVersion` quota usage.
+
+### Fixed
+
+- `/ap` `DELEGATED_OAUTH_REQUIRED` responses now include `details.reason` (such as `invalid_rapt`, `invalid_grant`, `session_storage_policy_mismatch`) and `authorize_path`, including inside `google.rpc.ErrorInfo.metadata`.
+- Google/BAIC/Vertex `429 QUOTA_BUDGET_EXHAUSTED` responses now include `remaining`, `reservation`, and `budget_id` in `google.rpc.ErrorInfo.metadata` when disclosed.
+- Budget top-up idempotency compares amounts numerically (`"1.0"` equals `"1.00"`).
+- Controlled SSE streams defer HTTP 200 header commit until first-frame validation (returning HTTP `502` on pre-header model-version drift instead of `200` with an empty body) and emit protocol-native SSE error events on mid-stream drift while preserving cumulative usage counters.
+- Plain `aiplex access-points simulate` now checks binding quarantine state and `provider_limits` expiry instead of reporting `eligible`.
+- `get -o json|yaml` outputs wrapped under `spec`, `policy`, or `price` now roundtrip directly into `policies apply`, `hooks policies set`, `usage prices set -f`, `resources apply`, `mcp connections add -f`, `clients register -f`, and `quota policy-validate`.
+- Delegated OAuth refreshes that change only `access_token`, `expires_at`, and/or `id_token` (e.g., Google `openid` scope) stay in memory without creating a new Secret Manager version; incompatible replication/CMEK secrets log a warning naming the secret and mismatch reason and return `401 DELEGATED_OAUTH_REQUIRED` (`session_storage_policy_mismatch`).
+- Reduced per-call SQL database round trips via per-request `module_resources` kind-fingerprint caching, single-transaction binding readiness checks, batched quota balance/attempt reads, and synchronous per-check access/tenant memoization; `503 QUOTA_UNAVAILABLE` now logs and categorizes the underlying store error.
+- Console `/me` budget progress bars now reflect committed exposure (`spent + held`) rather than `spent` alone, and Console `/quotaplex` supports `older_than` filtering on unknown attempts.
 
 ## [2.1.0] - 2026-12-19
 
@@ -103,7 +128,7 @@ Version 1.7.0 was prepared but never tagged; its changes ship in this release.
 
 ### Business AI Code gateway and quota administration
 
-- Keep delegated sessions through client configuration errors and transient refresh failures. Explain when Google session policy requires a new sign-in. Retire superseded Secret Manager versions and support regional replication and customer-managed keys for delegated sessions.
+- Keep delegated sessions through client configuration errors and transient refresh failures. Explain when Google session policy requires a new sign-in. Retire superseded Secret Manager versions and support regional replication and customer-managed keys for delegated sessions (`AIPLEX_OAUTH_SESSION_LOCATION`, `AIPLEX_OAUTH_SESSION_KMS_KEY`; grant `roles/cloudkms.cryptoKeyEncrypterDecrypter` on the KMS key to the secret project's Secret Manager service agent `service-<PROJECT_NUMBER>@gcp-sa-secretmanager.iam.gserviceaccount.com`, not the API service account — see `docs/gcp-permissions.md`).
 - Give portal connectors named budget grants with `budget_adjuster`. A retry of an identical keyed top-up returns the existing grant. Inline adjustment edits preserve other entries and use revision checks.
 - Report the balance, required hold and reset from the same admission decision. Use model selectors when labeling partner budgets on shared Business AI Code surfaces.
 - Optionally reserve disjoint token groups at their highest verified rate. Warn before limit evidence expires and isolate expiry to its binding. Allow continued service under independently attested full limits after an overrun. Keep hard quarantine for model drift and any overrun outside those limits.
@@ -731,7 +756,8 @@ An existing deployment needs steps before the Helm upgrade: the secret, Firestor
 - The API reference states the role each route needs and the code it returns, corrected from a running API: 43 read routes were documented as open to any verified identity and are operator-only, and the 403 code is `ROLE_REQUIRED`. `tools/apidoc-authz-check.py` repeats the check.
 - `docs/naming.md` defines the vocabulary (plex, caller, surface, wire, connection) and `docs/project-status.md` holds the inventory of what is implemented and validated; the README carries the summary.
 
-[Unreleased]: https://github.com/vamsiramakrishnan/aiplex/compare/v2.1.0...HEAD
+[Unreleased]: https://github.com/vamsiramakrishnan/aiplex/compare/v2.2.0...HEAD
+[2.2.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v2.1.0...v2.2.0
 [2.1.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v1.9.0...v2.0.0
 [1.9.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v1.8.0...v1.9.0

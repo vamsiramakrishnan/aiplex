@@ -285,12 +285,13 @@ func intsText(v []int) string {
 // budgetSpecFlags are the flags that define a budget.
 type budgetSpecFlags struct {
 	name, parent, unit, currency, amount, window, timezone, anchor, onUnknown string
-	meteringBasis, partition, overrideGroup                                   string
+	meteringBasis, partition, overrideGroup, refusalMessage                   string
 	hours, minutes, precedence                                                int
 	groups, users, agents, clients, accessPoints, projects                    []string
 	providers, surfaces, models, modelPrefixes                                []string
 	thresholds                                                                []int
 	update, includeToolCalls, includeAgentCalls, clearAnchor                  bool
+	selfServiceTopUp                                                          bool
 	// groupProvider is --group-provider; source is the member source resolved
 	// from it (or from the caller's own identity), once per command, and
 	// sourceUsed records whether a group or user was qualified with it.
@@ -324,6 +325,8 @@ func (f *budgetSpecFlags) bind(cmd *cobra.Command, forCreate bool) {
 	fl.IntSliceVar(&f.thresholds, "threshold", nil, "Alert threshold in percent, repeatable (default 50, 80, 100)")
 	fl.BoolVar(&f.includeToolCalls, "include-tool-calls", false, "Cost budgets: also count managed tool calls at their price (off by default: model calls only; deployment actions are never counted by it); --include-tool-calls=false turns it off")
 	fl.BoolVar(&f.includeAgentCalls, "include-agent-calls", false, "Cost and tokens budgets: also count agent-to-agent calls (a2aplex); --include-agent-calls=false turns it off")
+	fl.BoolVar(&f.selfServiceTopUp, "self-service-topup", true, "Allow self-service top-up links and requests on direct refusals (--self-service-topup=false suppresses them for emergency-block or switch budgets)")
+	fl.StringVar(&f.refusalMessage, "refusal-message", "", "Custom operator message shown on direct exhaustion refusals for this budget")
 	fl.StringVar(&f.groupProvider, "group-provider", "", groupProviderHelp)
 	fl.StringSliceVar(&f.surfaces, "surface", nil, "Restrict matches to model-surface ID, repeatable")
 	fl.StringSliceVar(&f.modelPrefixes, "model-prefix", nil, "Restrict matches to models starting with a case-sensitive prefix, repeatable")
@@ -586,6 +589,11 @@ func buildBudgetSpecFromFlags(cmd *cobra.Command, id string, f *budgetSpecFlags)
 	if f.meteringBasis != "" && f.meteringBasis != budgets.MeteringBasisNet && f.meteringBasis != budgets.MeteringBasisGross {
 		return budgets.Budget{}, usageError("--metering-basis must be net or gross")
 	}
+	var selfServiceTopUp *bool
+	if cmd.Flags().Changed("self-service-topup") {
+		v := f.selfServiceTopUp
+		selfServiceTopUp = &v
+	}
 	return budgets.Budget{
 		ID:                id,
 		DisplayName:       f.name,
@@ -600,6 +608,8 @@ func buildBudgetSpecFromFlags(cmd *cobra.Command, id string, f *budgetSpecFlags)
 		Thresholds:        f.thresholds,
 		IncludeToolCalls:  f.includeToolCalls,
 		IncludeAgentCalls: f.includeAgentCalls,
+		SelfServiceTopUp:  selfServiceTopUp,
+		RefusalMessage:    f.refusalMessage,
 	}, nil
 }
 
@@ -849,6 +859,13 @@ func applyBudgetUpdateFlags(ctx context.Context, c *aiplex.Client, fl *pflag.Fla
 	}
 	if fl.Changed("include-agent-calls") {
 		spec.IncludeAgentCalls = f.includeAgentCalls
+	}
+	if fl.Changed("self-service-topup") {
+		v := f.selfServiceTopUp
+		spec.SelfServiceTopUp = &v
+	}
+	if fl.Changed("refusal-message") {
+		spec.RefusalMessage = f.refusalMessage
 	}
 	if err := applyBudgetLimitUpdate(fl, f, spec); err != nil {
 		return err

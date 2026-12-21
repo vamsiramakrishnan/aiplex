@@ -645,8 +645,8 @@ func TestFIMCompletionsOperationsAndSSEUsage(t *testing.T) {
 	gwOAI = providerGateway(t, providerSurface(t, up.URL, Provider{ID: ProviderOpenAI}, ProtocolOpenAIChat, []string{"gpt-3.5-turbo-instruct"}, openAICompletionsOperation), headerCredential("Authorization", "Bearer "), lease, nil)
 	streamMode = "sse_no_done"
 	w3 := providerServe(gwOAI, http.MethodPost, "/v1/completions", `{"model":"gpt-3.5-turbo-instruct","prompt":"x","stream":true,"stream_options":{"include_usage":true}}`, nil)
-	if w3.Code != http.StatusOK || lease.isSettled() || len(lease.terminalObservations()) != 0 {
-		t.Fatalf("expected missing [DONE] stream not to settle: code=%d settled=%v obs=%+v", w3.Code, lease.isSettled(), lease.observations)
+	if w3.Code != http.StatusBadGateway || lease.isSettled() || len(lease.terminalObservations()) != 0 {
+		t.Fatalf("expected missing [DONE] stream to fail closed with 502: code=%d settled=%v obs=%+v", w3.Code, lease.isSettled(), lease.observations)
 	}
 
 	// Azure deployment completions with StreamUsageInject and pinned api-version.

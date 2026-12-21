@@ -167,8 +167,12 @@ func policiesApplyCmd() *cobra.Command {
 				return usageError("missing -f <policy.yaml>", "Example: aiplex policies apply "+args[0]+" -f policy.yaml")
 			}
 			var policy aiplex.AccessPolicy
-			if err := readSpecFile(file, &policy); err != nil {
+			rf, err := readSpecEnvelope(file, cmd.InOrStdin(), &policy, "policy", "spec")
+			if err != nil {
 				return usageError("read access policy: "+err.Error(), "Check YAML/JSON syntax and allowed access-policy fields")
+			}
+			if rf.record && rf.id != "" && rf.id != args[0] {
+				return usageError(fmt.Sprintf("record id %q in file does not match argument %q", rf.id, args[0]))
 			}
 			if policy.ID == "" {
 				policy.ID = args[0]
@@ -472,7 +476,7 @@ func policiesExplainCmd() *cobra.Command {
 			var candidate *aiplex.AccessPolicy
 			if candidateFile != "" {
 				var p aiplex.AccessPolicy
-				if err := readSpecFile(candidateFile, &p); err != nil {
+				if _, err := readSpecEnvelope(candidateFile, cmd.InOrStdin(), &p, "policy", "spec"); err != nil {
 					return usageError("read candidate policy: " + err.Error())
 				}
 				candidate = &p
@@ -665,7 +669,7 @@ func policiesTestCmd() *cobra.Command {
 			var pol *aiplex.AccessPolicy
 			if policyFile != "" {
 				var p aiplex.AccessPolicy
-				if err := readSpecFile(policyFile, &p); err != nil {
+				if _, err := readSpecEnvelope(policyFile, cmd.InOrStdin(), &p, "policy", "spec"); err != nil {
 					return usageError("read policy file: " + err.Error())
 				}
 				pol = &p

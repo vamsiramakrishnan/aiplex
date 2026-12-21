@@ -48,13 +48,26 @@ Usage `Get`, `List` and cost backfill exclude records outside the configured ret
 
 SQL expiry controls API visibility. Automatic physical deletion of expired SQL usage and feedback rows is **not implemented**. Plan database housekeeping separately if deletion deadlines or disk growth matter. The control-plane audit table has no automatic SQL retention policy either. Firestore TTL deletion is configured separately from read-time expiry checks.
 
+## Direct SQLite <-> PostgreSQL migration and declarative export/import
+
+AIPlex provides two supported paths for moving between single-replica SQLite and shared PostgreSQL deployments:
+
+1. **Direct database migration (`aiplex db migrate`).** Copies persisted SQLite or PostgreSQL tables inside one target transaction (`--scope all` or `--scope config`), after running Goose migrations on both stores. Use `--from-env` / `--to-env` so database credentials never appear in process arguments; DSN passwords are redacted in reports and errors. Migration excludes ephemeral PKCE pending states (`identity-oauth-pending-state`) and expired replay nonces (`aiplex_nonces`), preserves resource revisions, deletion tombstones, `configuration_head.generation`, and bit-exact verifiable `audit_events` hash chains, rebuilds `usage_ledger_tags` and `usage_ledger_budgets` through target triggers, fails closed on non-empty targets unless `--overwrite` is confirmed, and verifies every table (and derived usage projection tables) by row count and collation-independent 256-bit content digest after commit.
+
+   ```bash
+   aiplex db migrate --from ./aiplex.db --to-env AIPLEX_DATABASE_URL --dry-run
+   aiplex db migrate --from ./aiplex.db --to-env AIPLEX_DATABASE_URL --scope all
+   ```
+
+2. **Declarative tenant backup/restore (`aiplex export` / `aiplex import`).** `aiplex export` paginates all declarative tenant configuration resources into a deterministic, zero-secret `aiplex.export/v2` JSON or YAML bundle and fails closed on any API error (pass `--skip-unavailable` only when intentionally skipping disabled optional modules). `aiplex import -f <bundle>` restores resources in topological dependency order (`network-profile` / `oauth-profile` -> surfaces / connections / clients -> `access-point` -> budgets / prices / discounts / seats -> policies / hooks / webhooks / role bindings) with `--dry-run`, idempotent unchanged detection, and `--on-conflict fail|skip|update`. Individual `get -o json|yaml` outputs (including wrapped `spec`, `policy`, and `price` envelopes) also roundtrip directly into `apply`/`set` commands.
+
 ## Work that remains
 
 - Extend local PostgreSQL qualification to the intended managed service, failover mode, workload and replica count.
 - Add and qualify bounded SQL expiry cleanup, including indexes, crash recovery and operator visibility.
 - Measure realistic admission, settlement and filtered-query workloads before publishing capacity guidance.
 - Implement database-level isolation only if required by the deployment; a tenant directory entry does not provide it.
-- Keep analytics offload and any shared cache/rate-limit tier explicit. The repository has no Redis/Valkey adapter or warehouse CDC pipeline.
+- Keep analytics offload and any shared cache/rate-limit tier explicit. The repository has no Redis/Valkey adapter or warehouse CDC pipeline (store-backed cross-replica rate limiting is available via `AIPLEX_RATE_LIMIT_BACKEND=store`).
 
 ## Local verification
 
@@ -62,4 +75,4 @@ SQL expiry controls API visibility. Automatic physical deletion of expired SQL u
 go test -race ./internal/registry/sqlstore -count=1
 ```
 
-The suite exercises real SQLite transactions, CAS tombstones, restart durability, concurrent quota admission, indexed sparse usage filtering, bounded audit pagination, expiry, feedback, cost backfill and PostgreSQL placeholder translation. PostgreSQL integration tests additionally require `AIPLEX_TEST_POSTGRES_DSN`; without it they are explicitly skipped. See [persistence qualification](persistence-contracts.md#generated-sql-and-validation) for the commands and measured query fixture. No local suite establishes cloud-service qualification.
+The suite exercises real SQLite transactions, CAS tombstones, restart durability, concurrent quota admission, indexed sparse usage filtering, bounded audit pagination, expiry, feedback, cost backfill, SQLite-to-SQLite store migration (including tombstone/audit-chain preservation and PKCE exclusion), shared SQL rate-limiting buckets, and PostgreSQL placeholder translation. PostgreSQL integration tests additionally require `AIPLEX_TEST_POSTGRES_DSN`; without it they are explicitly skipped. Live SQLite-to-PostgreSQL migration against managed Cloud SQL / AlloyDB has not been run from this local test suite. See [persistence qualification](persistence-contracts.md#generated-sql-and-validation) for the commands and measured query fixture. No local suite establishes cloud-service qualification.

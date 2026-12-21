@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -189,17 +190,69 @@ func (h *ConnectedHandler) simulateRoutes(r *http.Request, tenant string, entry 
 		default:
 			c.Decision, c.Explanation = h.simulateBackend(r, tenant, wire, effectiveBackendBridge(entry, b), connections[b.SurfaceRef].Surface, stack, tree, facts, &c)
 		}
-		if expectedBAICVersion != "" && c.Decision == routing.SimulationEligible {
-			if why := h.Quota.checkBAICVersion(r, tenant, connections[b.SurfaceRef], &c, expectedBAICVersion); why != "" {
+		if c.Decision == routing.SimulationEligible && h.Quota != nil {
+			if expectedBAICVersion != "" {
+				if why := h.Quota.checkBAICVersion(r, tenant, connections[b.SurfaceRef], &c, expectedBAICVersion); why != "" {
+					c.Decision, c.Explanation = routing.SimulationBlocked, why
+				} else {
+					c.VerifiedBAICVersion = expectedBAICVersion
+				}
+			} else if why := h.Quota.checkBindingReadiness(r.Context(), tenant, connections[b.SurfaceRef], &c); why != "" {
 				c.Decision, c.Explanation = routing.SimulationBlocked, why
-			} else {
-				c.VerifiedBAICVersion = expectedBAICVersion
 			}
 		}
 		result.Candidates = append(result.Candidates, c)
 	}
 	result.Outcome = result.Result()
 	return true
+}
+
+// checkBindingReadiness validates active quota binding state (quarantine /
+// active policy digest) and provider_limits expiry during plain simulate
+// calls without requiring --expect-baic-version.
+func (h *QuotaHost) checkBindingReadiness(ctx context.Context, tenant string, conn ModelConnection, c *routing.SimulationCandidate) string {
+	if h == nil || c == nil {
+		return ""
+	}
+	if _, ok := h.tenants[tenant]; !ok {
+		return ""
+	}
+	s := conn.Surface
+	model, err := s.ModelID(c.NativeModel)
+	if err != nil {
+		return ""
+	}
+	var opIDs []string
+	if s.IsBusinessAICode() {
+		opIDs = []string{modelapi.BusinessAICodeGenerateOperation, modelapi.BusinessAICodeStreamGenerateOperation}
+	} else {
+		for _, op := range s.Operations {
+			if op.ID != "" {
+				opIDs = append(opIDs, op.ID)
+			}
+		}
+	}
+	limits, hasLimits := h.bounds.(interface {
+		CoversBinding(QuotaBinding, time.Time) bool
+	})
+	now := h.clock().UTC()
+	for _, opID := range opIDs {
+		b, ok := h.bindings[quotaBindingKey(tenant, "llmplex", c.SurfaceRef, opID, model)]
+		if !ok {
+			continue
+		}
+		if h.assertBindingActive(ctx, tenant, b.ID) != nil {
+			return "Quota binding inactive or quarantined for " + opID + ". Check policy activation and reconcile outstanding attempts."
+		}
+		if hasLimits && quotaStrictProfile(b.Profile) {
+			target := quotaModelTarget(conn, opID)
+			b.BillingAccount, b.Region = target.BillingAccount, target.Region
+			if !limits.CoversBinding(quotaCloneBinding(b), now) {
+				return "Missing, expired or mismatched provider_limits for " + opID + ". Verify the model limits and activate a new policy revision."
+			}
+		}
+	}
+	return ""
 }
 
 // Compare a caller-supplied expectation with active pins. Never learn a pin

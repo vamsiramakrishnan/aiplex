@@ -133,7 +133,7 @@ func quotaAdminCommands() []*cobra.Command {
 	var expectedDigest string
 	validate := &cobra.Command{Use: "policy-validate <policy.json>", Args: cobra.ExactArgs(1), Short: "Validate a policy export without activating it", RunE: func(cmd *cobra.Command, args []string) error {
 		var input quotaplex.Policy
-		if err := quotaReadFile(args[0], &input); err != nil {
+		if _, err := readSpecEnvelope(args[0], cmd.InOrStdin(), &input, "policy", "spec"); err != nil {
 			return err
 		}
 		v, err := newClient().ValidateQuotaPolicy(cmd.Context(), input, expectedDigest)

@@ -169,8 +169,16 @@ read for you; --revision pins the revision you expect instead.`,
 				return usageError("missing -f <policy.yaml>", "Example: aiplex hooks policies set -f examples/hooks/policy.yaml")
 			}
 			var policy aiplex.HookPolicy
-			if err := readSpecFile(file, &policy); err != nil {
+			rf, err := readSpecEnvelope(file, cmd.InOrStdin(), &policy, "policy", "spec")
+			if err != nil {
 				return usageError("read hook policy: "+err.Error(), "Unknown fields are refused; see docs/request-hooks.md for the fields")
+			}
+			if rf.record && rf.id != "" {
+				if policy.ID == "" {
+					policy.ID = rf.id
+				} else if policy.ID != rf.id {
+					return usageError(fmt.Sprintf("record id %q differs from policy id %q", rf.id, policy.ID))
+				}
 			}
 			c := newClient()
 			if !cmd.Flags().Changed("revision") {

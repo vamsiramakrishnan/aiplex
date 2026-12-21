@@ -221,13 +221,23 @@
               "minimum": 1,
               "maximum": 1048576
             },
+            "adminMaxInFlight": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1048576
+            },
+            "adminMaxQueued": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1048576
+            },
             "queueTimeout": {
               "type": "string",
               "pattern": "^[0-9]{1,5}(ms|s|m)$"
             }
           },
           "additionalProperties": false,
-          "description": "Process-wide load shedding (AIPLEX_MAX_IN_FLIGHT, AIPLEX_MAX_QUEUED, AIPLEX_QUEUE_TIMEOUT)."
+          "description": "Process-wide load shedding and reserved admin control-plane lane (AIPLEX_MAX_IN_FLIGHT, AIPLEX_MAX_QUEUED, AIPLEX_ADMIN_MAX_IN_FLIGHT, AIPLEX_ADMIN_MAX_QUEUED, AIPLEX_QUEUE_TIMEOUT)."
         },
         "resources": {
           "type": "object",

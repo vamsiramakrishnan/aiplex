@@ -168,6 +168,7 @@ type accessPointCall struct {
 	// tenant admission. Attribution-only calls cannot authorize execution.
 	admission       *accessPointAdmission
 	tenantAdmission *tenantExecutionAdmission
+	fpMemo          *kindFingerprintMemo
 	// Project is the access point's administrator-set project label.
 	Project    string
 	ID         string
@@ -198,6 +199,9 @@ type accessPointModelAliasKey struct{}
 func withAccessPointCall(ctx context.Context, call *accessPointCall) context.Context {
 	if call != nil && call.tenantAdmission != nil {
 		ctx = context.WithValue(ctx, tenantExecutionKey{}, call.tenantAdmission)
+	}
+	if call != nil && call.fpMemo != nil {
+		ctx = context.WithValue(ctx, kindFingerprintMemoKey{}, call.fpMemo)
 	}
 	return context.WithValue(ctx, accessPointKey{}, call)
 }
@@ -306,12 +310,14 @@ func (h *ConnectedHandler) accessPointGate(w http.ResponseWriter, r *http.Reques
 		fail(w, r, http.StatusForbidden, "CALLER_NOT_ALLOWED", "caller kind "+caller.Kind+" or identity is not admitted by this access point")
 		return "", AccessPoint{}, nil, false
 	}
-	if ap, err = h.validateAccessPoint(r.Context(), tenant, id, record.Spec); err != nil {
+	fpCtx := withRequestKindFingerprints(r.Context(), h.Store, tenant)
+	if ap, err = h.validateAccessPointCached(fpCtx, tenant, id, record); err != nil {
 		fail(w, r, http.StatusServiceUnavailable, "ACCESS_POINT_UNAVAILABLE", "access point references are unavailable")
 		return "", AccessPoint{}, nil, false
 	}
 	revision := record.Revision
-	call := &accessPointCall{ID: id, CallerKind: caller.Kind, ClientID: caller.ClientID, Revision: revision, QoS: ap.QoS != nil, Project: ap.Project, labels: ap.Labels, tenantAdmission: tenantExecutionAdmissionFrom(r.Context())}
+	fpMemo, _ := fpCtx.Value(kindFingerprintMemoKey{}).(*kindFingerprintMemo)
+	call := &accessPointCall{ID: id, CallerKind: caller.Kind, ClientID: caller.ClientID, Revision: revision, QoS: ap.QoS != nil, Project: ap.Project, labels: ap.Labels, tenantAdmission: tenantExecutionAdmissionFrom(r.Context()), fpMemo: fpMemo}
 	for _, t := range ap.Tools {
 		if len(t.Rules) > 0 {
 			if call.toolRules == nil {

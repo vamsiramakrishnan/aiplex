@@ -51,7 +51,9 @@ description: Every aiplex command, generated from the CLI's own help output.
 | [`aiplex status`](./status.md) | Show a dashboard summary of the platform |
 | [`aiplex resources`](./resources.md) | Low-level access to any resource kind (prefer the guided commands) |
 | [`aiplex apply`](./apply.md) | Apply a declarative AIPlex configuration file |
-| [`aiplex export`](./export.md) | Export tenant configuration as declarative JSON for GitOps |
+| [`aiplex export`](./export.md) | Export tenant configuration as declarative JSON or YAML |
+| [`aiplex import`](./import.md) | Restore a declarative tenant configuration bundle in dependency order |
+| [`aiplex db`](./db.md) | Migrate AIPlex database state between SQLite and PostgreSQL |
 | [`aiplex envoylite`](./envoylite.md) | Render standalone EnvoyLite or Envoy Gateway edge bundles |
 | [`aiplex validate`](./validate.md) | Check an AIPlex configuration file without applying it |
 | [`aiplex modules`](./modules.md) | List the modules this API has enabled |
@@ -173,7 +175,9 @@ Operate:
   status        Show a dashboard summary of the platform
   resources     Low-level access to any resource kind (prefer the guided commands)
   apply         Apply a declarative AIPlex configuration file
-  export        Export tenant configuration as declarative JSON for GitOps
+  export        Export tenant configuration as declarative JSON or YAML
+  import        Restore a declarative tenant configuration bundle in dependency order
+  db            Migrate AIPlex database state between SQLite and PostgreSQL
   envoylite     Render standalone EnvoyLite or Envoy Gateway edge bundles
   validate      Check an AIPlex configuration file without applying it
   modules       List the modules this API has enabled

@@ -232,6 +232,13 @@ prints a note on stderr; a revision given that way is pinned.`,
 			if err != nil {
 				return err
 			}
+			rf, err := spSplitRecord(payload)
+			if err != nil {
+				return usageError("invalid resource file: " + err.Error())
+			}
+			if rf.record && rf.id != "" && rf.id != id {
+				return usageError(fmt.Sprintf("record id %q in file does not match argument %q", rf.id, id))
+			}
 			c := newClient()
 			if !pinned {
 				current, e := c.GetResource(cmd.Context(), kind, id)
@@ -244,7 +251,7 @@ prints a note on stderr; a revision given that way is pinned.`,
 					return fmt.Errorf("read %s %s: %w", kind, id, e)
 				}
 			}
-			out, e := c.PutResource(cmd.Context(), kind, id, json.RawMessage(payload), revision)
+			out, e := c.PutResource(cmd.Context(), kind, id, json.RawMessage(rf.spec), revision)
 			if e != nil {
 				return fmt.Errorf("%s %s %s: %w", mode, kind, id, e)
 			}

@@ -314,8 +314,8 @@ func TestControlledStreamUncertaintyNeverPublishesFinalTail(t *testing.T) {
 			if lease.isSettled() || lease.aborts != 0 || len(lease.results) != 1 || lease.results[0].Terminal || (kind != "missing-usage" && lease.results[0].Err == nil) {
 				t.Fatal(kind, lease.results, lease.aborts)
 			}
-			if kind != "missing-marker" && w.Body.Len() != 0 {
-				t.Fatal("uncertain terminal tail was delivered", w.Body.String())
+			if kind != "missing-marker" && (w.Code != http.StatusBadGateway || strings.Contains(w.Body.String(), "candidates")) {
+				t.Fatal("uncertain terminal tail was delivered", w.Code, w.Body.String())
 			}
 		})
 	}
@@ -443,8 +443,8 @@ func TestFinalOnlySSEVersionRejectionKeepsCompleteOrUnknownEvidence(t *testing.T
 				t.Fatal(err)
 			}
 			w := serve(t, g, "POST", controlledStreamPath, controlledBody, "")
-			if w.Body.Len() != 0 || lease.aborts != 0 || len(lease.observations) != 1 || len(lease.results) != 1 || lease.results[0].Terminal || lease.results[0].Err == nil {
-				t.Fatal(w.Body.String(), lease.observations, lease.results)
+			if w.Code != http.StatusBadGateway || !strings.Contains(w.Body.String(), "WRONG_NATIVE_VERSION") || strings.Contains(w.Body.String(), "candidates") || lease.aborts != 0 || len(lease.observations) != 1 || len(lease.results) != 1 || lease.results[0].Terminal || lease.results[0].Err == nil {
+				t.Fatal(w.Code, w.Body.String(), lease.observations, lease.results)
 			}
 			value := lease.observations[0]
 			if value.ModelVersion != "unexpected-version" || value.Terminal == truncated {
@@ -459,6 +459,60 @@ func TestFinalOnlySSEVersionRejectionKeepsCompleteOrUnknownEvidence(t *testing.T
 			}
 		})
 	}
+}
+
+func TestMidStreamSSEVersionRejectionEmitsSSEErrorEvent(t *testing.T) {
+	var seen int
+	lease := &modelLease{}
+	opts := options(t, "https://models.example", nil)
+	opts.Execution = ExecutionPreparerFunc(func(context.Context, ExecutionRequest) (execution.Lease, error) {
+		return &callbackModelLease{
+			modelLease: lease,
+			onObserve: func(obs execution.Observation) error {
+				seen++
+				if obs.ModelVersion == "unexpected-version" {
+					return &execution.StatusError{Status: 502, Code: "QUOTA_MODEL_VERSION_MISMATCH", Message: "upstream model version differs from the configured authority"}
+				}
+				return nil
+			},
+		}, nil
+	})
+	firstFrame := `{"candidates":[{"content":{"parts":[{"text":"hello"}]}}],"modelVersion":"model-v1"}`
+	driftFrame := strings.ReplaceAll(controlledResponse, `"modelVersion":"model-v1"`, `"modelVersion":"unexpected-version"`)
+	wire := "data: " + firstFrame + "\n\ndata: " + driftFrame + "\n\n"
+	opts.HTTPClient = &http.Client{Transport: modelRoundTrip(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(wire))}, nil
+	})}
+	g, err := NewGateway(surface(t, "https://models.example", "models.streamGenerateContent"), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := serve(t, g, "POST", controlledStreamPath, controlledBody, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 after first frame committed, got %d body=%s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), `"text":"hello"`) {
+		t.Fatalf("expected first valid frame before drift: %s", w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "QUOTA_MODEL_VERSION_MISMATCH") {
+		t.Fatalf("expected SSE error event naming QUOTA_MODEL_VERSION_MISMATCH, got: %s", w.Body.String())
+	}
+	if seen == 0 {
+		t.Fatalf("expected observations before error")
+	}
+}
+
+type callbackModelLease struct {
+	*modelLease
+	onObserve func(execution.Observation) error
+}
+
+func (c *callbackModelLease) Observe(ctx context.Context, obs execution.Observation) error {
+	_ = c.modelLease.Observe(ctx, obs)
+	if c.onObserve != nil {
+		return c.onObserve(obs)
+	}
+	return nil
 }
 
 func TestWriteExecutionErrorForwards429TopUpAndBlocksUnsafeHeaders(t *testing.T) {

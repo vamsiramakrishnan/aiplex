@@ -488,7 +488,10 @@ func (h *QuotaHost) budgetAdmissionError(ctx context.Context, tenantID string, d
 			}
 			base.Message += fmt.Sprintf("; the window resets in %s", rounded)
 		}
-		if match.Budget.IsCompoundPartition() {
+		if match.Budget.RefusalMessage != "" {
+			base.Message = fmt.Sprintf("%s (%s)", match.Budget.RefusalMessage, base.Message)
+		}
+		if match.Budget.IsCompoundPartition() || !match.Budget.AllowsSelfServiceTopUp() {
 			if base.Headers == nil {
 				base.Headers = map[string]string{}
 			}
