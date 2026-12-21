@@ -734,10 +734,6 @@ func toEnvoyStatusCode(statusCode int) typev3.StatusCode {
 	}
 }
 
-func nativeErrorBody(wireFormat string, statusCode int, code, message string, quotaExhausted bool, topUpURL string) []byte {
-	return nativeErrorBodyWithMeta(wireFormat, statusCode, code, message, quotaExhausted, quotaErrorMeta{TopUpURL: topUpURL})
-}
-
 func nativeErrorBodyWithMeta(wireFormat string, statusCode int, code, message string, quotaExhausted bool, qmeta quotaErrorMeta) []byte {
 	safeTopUp := ""
 	if statusCode == http.StatusTooManyRequests {

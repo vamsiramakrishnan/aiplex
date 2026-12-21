@@ -265,3 +265,76 @@ func TestVersionPolicyCachesSteadyStateReadsWithoutGetSecretVersion(t *testing.T
 		t.Fatalf("expected VersionPolicyMismatchError with safe metadata, got %T %v (%+v)", err, err, mismatch)
 	}
 }
+
+func TestDescribeReplicationAndMismatchError(t *testing.T) {
+	if got := (&VersionPolicyMismatchError{OnWrite: true}).Error(); !strings.Contains(got, "secret does not meet") {
+		t.Fatalf("unexpected OnWrite error: %q", got)
+	}
+	if got := (&VersionPolicyMismatchError{OnWrite: false}).Error(); !strings.Contains(got, "secret version does not meet") {
+		t.Fatalf("unexpected read error: %q", got)
+	}
+
+	var nilPolicy *versionPolicy
+	if nilPolicy.isSecretVerified("s") || nilPolicy.isVersionVerified("v") {
+		t.Fatal("nil versionPolicy must report false")
+	}
+	nilPolicy.markVersionVerified("v")
+	nilPolicy.markVerified("s", "v")
+	nilPolicy.forgetSecret("s")
+
+	if got := describeReplication(nil); got != "unspecified" {
+		t.Fatalf("nil replication: %q", got)
+	}
+	if got := describeReplication(&pb.Replication{}); got != "unspecified" {
+		t.Fatalf("empty replication: %q", got)
+	}
+	if got := describeReplication(&pb.Replication{
+		Replication: &pb.Replication_Automatic_{
+			Automatic: &pb.Replication_Automatic{
+				CustomerManagedEncryption: &pb.CustomerManagedEncryption{KmsKeyName: "k1"},
+			},
+		},
+	}); got != "automatic(cmek=k1)" {
+		t.Fatalf("automatic cmek replication: %q", got)
+	}
+	if got := describeReplication(&pb.Replication{
+		Replication: &pb.Replication_UserManaged_{
+			UserManaged: &pb.Replication_UserManaged{
+				Replicas: []*pb.Replication_UserManaged_Replica{
+					{Location: "us-central1", CustomerManagedEncryption: &pb.CustomerManagedEncryption{KmsKeyName: "k2"}},
+					{Location: "europe-west1"},
+				},
+			},
+		},
+	}); got != "user_managed(us-central1:cmek=k2,europe-west1:google-managed)" {
+		t.Fatalf("user_managed replication: %q", got)
+	}
+
+	if got := describeReplicationStatus(nil); got != "unspecified" {
+		t.Fatalf("nil replication status: %q", got)
+	}
+	if got := describeReplicationStatus(&pb.ReplicationStatus{}); got != "unspecified" {
+		t.Fatalf("empty replication status: %q", got)
+	}
+	if got := describeReplicationStatus(&pb.ReplicationStatus{
+		ReplicationStatus: &pb.ReplicationStatus_Automatic{
+			Automatic: &pb.ReplicationStatus_AutomaticStatus{
+				CustomerManagedEncryption: &pb.CustomerManagedEncryptionStatus{KmsKeyVersionName: "kv1"},
+			},
+		},
+	}); got != "automatic(cmek=kv1)" {
+		t.Fatalf("automatic cmek status: %q", got)
+	}
+	if got := describeReplicationStatus(&pb.ReplicationStatus{
+		ReplicationStatus: &pb.ReplicationStatus_UserManaged{
+			UserManaged: &pb.ReplicationStatus_UserManagedStatus{
+				Replicas: []*pb.ReplicationStatus_UserManagedStatus_ReplicaStatus{
+					{Location: "asia-south1", CustomerManagedEncryption: &pb.CustomerManagedEncryptionStatus{KmsKeyVersionName: "kv2"}},
+					{Location: "us-east1"},
+				},
+			},
+		},
+	}); got != "user_managed(asia-south1:cmek=kv2,us-east1:google-managed)" {
+		t.Fatalf("user_managed status: %q", got)
+	}
+}

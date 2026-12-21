@@ -537,3 +537,89 @@ func TestGrossDrawOverrunFlagsDecisionOverrun(t *testing.T) {
 		t.Fatal("settlementHasOverrun falsely reported overrun when gross equals demand")
 	}
 }
+
+func TestDrawBalancesAndGetAttempts(t *testing.T) {
+	base := time.Date(2026, 2, 1, 12, 0, 0, 0, time.UTC)
+	var now atomic.Int64
+	now.Store(base.UnixNano())
+	e := drawEngine(t, &now, drawPolicy(base))
+	ctx := context.Background()
+
+	// Empty and invalid tenant checks.
+	if _, err := e.DrawBalances(ctx, "", nil, base); err == nil {
+		t.Fatal("expected error for empty tenant in DrawBalances")
+	}
+	if got, err := e.DrawBalances(ctx, "tenant", nil, base); err != nil || len(got) != 0 {
+		t.Fatalf("empty draws: got=%v err=%v", got, err)
+	}
+	if _, err := e.DrawBalances(ctx, "tenant", []BudgetDraw{{ID: "bad", Unit: "bogus"}}, base); err == nil {
+		t.Fatal("expected ValidateDraw error in DrawBalances")
+	}
+	if _, err := e.GetAttempts(ctx, "", []string{"a1"}); err == nil {
+		t.Fatal("expected error for empty tenant in GetAttempts")
+	}
+	if got, err := e.GetAttempts(ctx, "tenant", nil); err != nil || len(got) != 0 {
+		t.Fatalf("empty ids: got=%v err=%v", got, err)
+	}
+	if got, err := e.GetAttempts(ctx, "tenant", []string{"", ""}); err != nil || len(got) != 0 {
+		t.Fatalf("blank ids: got=%v err=%v", got, err)
+	}
+
+	fixedDraw := BudgetDraw{ID: "fixed-b", Unit: DrawTokens, Limit: 100, Period: drawPeriod(base)}
+	rollingDraw := BudgetDraw{ID: "rolling-b", Unit: DrawTokens, Limit: 200, Period: Period{Kind: "rolling", Duration: time.Hour}}
+
+	d1 := engineFixtureDemand(base, "att-1", 40)
+	d1.Budgets = []BudgetDraw{fixedDraw, rollingDraw}
+	if dec := engineAdmit(t, e, d1); !dec.Allowed {
+		t.Fatalf("admit att-1: %+v", dec)
+	}
+	drawSettle(t, e, d1, Vector{"requests": 1, "tokens": 30}, "ev-1")
+
+	d2 := engineFixtureDemand(base, "att-2", 25)
+	d2.Budgets = []BudgetDraw{fixedDraw}
+	if dec := engineAdmit(t, e, d2); !dec.Allowed {
+		t.Fatalf("admit att-2: %+v", dec)
+	}
+
+	// Read multiple draws including duplicate key and rolling draw in one transaction.
+	bals, err := e.DrawBalances(ctx, "tenant", []BudgetDraw{fixedDraw, rollingDraw, fixedDraw}, base)
+	if err != nil {
+		t.Fatalf("DrawBalances: %v", err)
+	}
+	if len(bals) != 3 {
+		t.Fatalf("expected 3 balances, got %d", len(bals))
+	}
+	if bals[0].Consumed != 30 || bals[0].Held != 25 || bals[0].Available != 45 {
+		t.Fatalf("unexpected fixed balance: %+v", bals[0])
+	}
+	if bals[1].Consumed != 30 || bals[1].Held != 0 || bals[1].Available != 170 {
+		t.Fatalf("unexpected rolling balance: %+v", bals[1])
+	}
+	if bals[2].Consumed != bals[0].Consumed || bals[2].Held != bals[0].Held {
+		t.Fatalf("duplicate draw balance mismatch: %+v vs %+v", bals[2], bals[0])
+	}
+
+	// Advance past rolling window duration and verify rolling pruning in DrawBalances.
+	balsLater, err := e.DrawBalances(ctx, "tenant", []BudgetDraw{rollingDraw}, base.Add(2*time.Hour))
+	if err != nil {
+		t.Fatalf("DrawBalances later: %v", err)
+	}
+	if balsLater[0].Consumed != 0 || balsLater[0].Available != 200 {
+		t.Fatalf("expected rolling draw pruned after 2h, got %+v", balsLater[0])
+	}
+
+	// Batch read attempts with duplicates, blanks, and missing IDs.
+	attempts, err := e.GetAttempts(ctx, "tenant", []string{"", "att-1", "att-2", "att-1", "missing-id"})
+	if err != nil {
+		t.Fatalf("GetAttempts: %v", err)
+	}
+	if len(attempts) != 2 {
+		t.Fatalf("expected 2 attempts, got %d (%+v)", len(attempts), attempts)
+	}
+	if attempts["att-1"].Actual["tokens"] != 30 {
+		t.Fatalf("unexpected att-1 actual: %+v", attempts["att-1"])
+	}
+	if attempts["att-2"].Demand.AttemptID != "att-2" {
+		t.Fatalf("unexpected att-2: %+v", attempts["att-2"])
+	}
+}

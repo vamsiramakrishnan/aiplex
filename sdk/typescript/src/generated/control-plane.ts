@@ -4311,6 +4311,8 @@ export interface components {
             include_agent_calls?: boolean;
             include_skill_calls?: boolean;
             thresholds?: null | number[];
+            self_service_topup?: null | boolean;
+            refusal_message?: string;
         };
         /** BudgetAdjustment */
         BudgetAdjustment: {
@@ -4574,6 +4576,8 @@ export interface components {
                 include_agent_calls?: boolean;
                 include_skill_calls?: boolean;
                 thresholds?: null | number[];
+                self_service_topup?: null | boolean;
+                refusal_message?: string;
             };
         };
         /** BudgetRecord */
@@ -4647,6 +4651,8 @@ export interface components {
                 include_agent_calls?: boolean;
                 include_skill_calls?: boolean;
                 thresholds?: null | number[];
+                self_service_topup?: null | boolean;
+                refusal_message?: string;
             };
         };
         /** BudgetStatus */
@@ -5262,6 +5268,9 @@ export interface components {
             elevation_id?: string;
             www_authenticate?: string;
             self_service_top_up_url?: string;
+            budget_id?: string;
+            remaining?: string;
+            reservation?: string;
         };
         /** EgressSettleRequest */
         EgressSettleRequest: {
@@ -6377,6 +6386,8 @@ export interface components {
                 limit?: null | string;
                 spent?: null | string;
                 held?: null | string;
+                unknown_held?: null | string;
+                unknown_attempts?: number;
                 remaining?: null | string;
                 over_limit?: boolean;
                 window_id?: string;
@@ -6387,6 +6398,8 @@ export interface components {
                     limit?: null | string;
                     spent?: null | string;
                     held?: null | string;
+                    unknown_held?: null | string;
+                    unknown_attempts?: number;
                     remaining?: null | string;
                     over_limit?: boolean;
                     window_start?: null | string;

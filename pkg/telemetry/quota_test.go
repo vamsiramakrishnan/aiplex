@@ -97,3 +97,57 @@ func TestQuotaUnknownGaugesKeepUnknownsVisible(t *testing.T) {
 		t.Fatal(attempts)
 	}
 }
+
+func TestQuotaObservabilityCountersAndHealthGauges(t *testing.T) {
+	// Nil receiver must be safe no-ops.
+	var nilInst *Instruments
+	nilInst.RecordQuotaBindingExposureChange(t.Context(), "quarantined", "model_version_mismatch")
+	nilInst.RecordQuotaUnavailableError(t.Context(), "pool_timeout")
+	nilInst.RecordQuotaAutoReconciled(t.Context(), "client_disconnected")
+	nilInst.ObserveQuotaHealth(func() (QuotaHealth, bool) { return QuotaHealth{}, true })
+
+	tel := setup(t, nil)
+	ctx := t.Context()
+
+	Metrics().RecordQuotaBindingExposureChange(ctx, "quarantined", "model_version_mismatch")
+	Metrics().RecordQuotaBindingExposureChange(ctx, "unexpected-state", "unexpected-reason")
+	Metrics().RecordQuotaUnavailableError(ctx, "pool_timeout")
+	Metrics().RecordQuotaUnavailableError(ctx, "unlisted-error")
+	Metrics().RecordQuotaAutoReconciled(ctx, "client_disconnected")
+	Metrics().RecordQuotaAutoReconciled(ctx, "unknown_expired")
+
+	ready := false
+	health := QuotaHealth{
+		ExpiredProviderLimits:   2,
+		ExpiringProviderLimits:  3,
+		PendingRecoveryFailures: 1,
+	}
+	Metrics().ObserveQuotaHealth(func() (QuotaHealth, bool) { return health, ready })
+	if text := prometheusText(t, tel); strings.Contains(text, "aiplex_quota_provider_limit_expired") {
+		t.Fatalf("health gauges must report nothing before first scan:\n%s", text)
+	}
+
+	ready = true
+	text := prometheusText(t, tel)
+	for _, want := range []string{
+		`aiplex_quota_exposure_state="quarantined"`,
+		`aiplex_quota_reason="model_version_mismatch"`,
+		`aiplex_quota_exposure_state="other"`,
+		`aiplex_quota_reason="pool_timeout"`,
+		`aiplex_quota_reason="client_disconnected"`,
+		`aiplex_quota_reason="unknown_expired"`,
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("prometheus output missing %s:\n%s", want, text)
+		}
+	}
+	if lines := metricLines(text, "aiplex_quota_provider_limit_expired"); len(lines) != 1 || !strings.HasSuffix(lines[0], " 2") {
+		t.Fatalf("expired gauge: %v\n%s", lines, text)
+	}
+	if lines := metricLines(text, "aiplex_quota_provider_limit_expiring"); len(lines) != 1 || !strings.HasSuffix(lines[0], " 3") {
+		t.Fatalf("expiring gauge: %v\n%s", lines, text)
+	}
+	if lines := metricLines(text, "aiplex_quota_recovery_pending_failures"); len(lines) != 1 || !strings.HasSuffix(lines[0], " 1") {
+		t.Fatalf("recovery pending failures gauge: %v\n%s", lines, text)
+	}
+}

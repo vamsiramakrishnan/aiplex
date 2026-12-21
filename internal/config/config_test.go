@@ -112,3 +112,94 @@ func TestDefaultAndExplicitInspectionModules(t *testing.T) {
 		t.Fatalf("explicit modules %+v: %v", cfg, err)
 	}
 }
+
+func TestRateLimitLoadShedAndRecoveryConfigValidation(t *testing.T) {
+	var nilCfg *Config
+	if nilCfg.EffectiveAdminRateLimitRPM() != DefaultProdAdminRateLimitRPM {
+		t.Fatalf("nil EffectiveAdminRateLimitRPM = %d", nilCfg.EffectiveAdminRateLimitRPM())
+	}
+	if nilCfg.EffectiveRateLimitBackend() != "memory" {
+		t.Fatalf("nil EffectiveRateLimitBackend = %q", nilCfg.EffectiveRateLimitBackend())
+	}
+	if nilCfg.EffectiveAdminMaxInFlight() != DefaultAdminMaxInFlight {
+		t.Fatalf("nil EffectiveAdminMaxInFlight = %d", nilCfg.EffectiveAdminMaxInFlight())
+	}
+	if nilCfg.EffectiveAdminMaxQueued() != DefaultAdminMaxQueued {
+		t.Fatalf("nil EffectiveAdminMaxQueued = %d", nilCfg.EffectiveAdminMaxQueued())
+	}
+
+	// Default production values and getters.
+	cfg, err := Load(context.Background())
+	if err != nil {
+		t.Fatalf("default Load: %v", err)
+	}
+	if cfg.EffectiveAdminRateLimitRPM() != DefaultProdAdminRateLimitRPM {
+		t.Fatalf("default EffectiveAdminRateLimitRPM = %d", cfg.EffectiveAdminRateLimitRPM())
+	}
+	if cfg.EffectiveRateLimitBackend() != "memory" {
+		t.Fatalf("default EffectiveRateLimitBackend = %q", cfg.EffectiveRateLimitBackend())
+	}
+	if cfg.EffectiveAdminMaxInFlight() != DefaultAdminMaxInFlight || cfg.EffectiveAdminMaxQueued() != DefaultAdminMaxQueued {
+		t.Fatalf("default admin concurrency = %d/%d", cfg.EffectiveAdminMaxInFlight(), cfg.EffectiveAdminMaxQueued())
+	}
+
+	// Dev mode disables admin rate limit when caller rate limit is 0.
+	t.Run("dev-disabled-admin-rate-limit", func(t *testing.T) {
+		t.Setenv("AIPLEX_DEV_MODE", "true")
+		t.Setenv("HOST", "127.0.0.1")
+		t.Setenv("AIPLEX_CALLER_RATE_LIMIT_RPM", "0")
+		c, err := Load(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.EffectiveAdminRateLimitRPM() != 0 {
+			t.Fatalf("expected 0 when caller rate limit disabled, got %d", c.EffectiveAdminRateLimitRPM())
+		}
+	})
+
+	// Explicit overrides for backend, admin rate limit, admin concurrency, cache TTL, and recovery timers.
+	t.Run("explicit-overrides", func(t *testing.T) {
+		t.Setenv("AIPLEX_ADMIN_RATE_LIMIT_RPM", "1500")
+		t.Setenv("AIPLEX_RATE_LIMIT_BACKEND", "STORE")
+		t.Setenv("AIPLEX_ADMIN_MAX_IN_FLIGHT", "128")
+		t.Setenv("AIPLEX_ADMIN_MAX_QUEUED", "48")
+		t.Setenv("AIPLEX_OAUTH_SESSION_CACHE_TTL", "45s")
+		t.Setenv("AIPLEX_QUOTA_CLIENT_DISCONNECT_SETTLE_AFTER", "15m")
+		t.Setenv("AIPLEX_QUOTA_UNKNOWN_AUTO_EXPIRE_AFTER", "24h")
+		c, err := Load(context.Background())
+		if err != nil {
+			t.Fatalf("explicit overrides Load: %v", err)
+		}
+		if c.EffectiveAdminRateLimitRPM() != 1500 || c.EffectiveRateLimitBackend() != "store" ||
+			c.EffectiveAdminMaxInFlight() != 128 || c.EffectiveAdminMaxQueued() != 48 {
+			t.Fatalf("unexpected overrides: %+v", c)
+		}
+		neg := &Config{AdminMaxInFlight: -1}
+		if neg.EffectiveAdminMaxInFlight() != 0 {
+			t.Fatalf("negative AdminMaxInFlight should clamp to 0, got %d", neg.EffectiveAdminMaxInFlight())
+		}
+	})
+
+	invalidCases := []struct {
+		name string
+		env  map[string]string
+	}{
+		{"admin_max_in_flight_neg", map[string]string{"AIPLEX_ADMIN_MAX_IN_FLIGHT": "-1"}},
+		{"admin_max_queued_zero", map[string]string{"AIPLEX_ADMIN_MAX_QUEUED": "0"}},
+		{"admin_rate_limit_zero", map[string]string{"AIPLEX_ADMIN_RATE_LIMIT_RPM": "0"}},
+		{"rate_limit_backend_bad", map[string]string{"AIPLEX_RATE_LIMIT_BACKEND": "redis"}},
+		{"oauth_cache_ttl_high", map[string]string{"AIPLEX_OAUTH_SESSION_CACHE_TTL": "10m"}},
+		{"disconnect_settle_low", map[string]string{"AIPLEX_QUOTA_CLIENT_DISCONNECT_SETTLE_AFTER": "10s"}},
+		{"unknown_auto_expire_high", map[string]string{"AIPLEX_QUOTA_UNKNOWN_AUTO_EXPIRE_AFTER": "1000h"}},
+	}
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			for k, v := range tc.env {
+				t.Setenv(k, v)
+			}
+			if _, err := Load(context.Background()); err == nil {
+				t.Fatalf("expected Load error for %s (%v)", tc.name, tc.env)
+			}
+		})
+	}
+}

@@ -310,7 +310,9 @@ SHAPES = {
       "include_skill_calls": {},
       "thresholds": {
         "items": {}
-      }
+      },
+      "self_service_topup": {},
+      "refusal_message": {}
     }
   }
 }

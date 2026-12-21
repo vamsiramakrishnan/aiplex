@@ -112,7 +112,7 @@ func runExport(cmd *cobra.Command, f exportFlags) error {
 		if err := os.WriteFile(f.outFile, outBytes, 0o600); err != nil {
 			return err
 		}
-		fmt.Fprintf(cmd.OutOrStdout(), "Exported tenant configuration to %s\n", f.outFile)
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Exported tenant configuration to %s\n", f.outFile)
 		return nil
 	}
 	_, err = cmd.OutOrStdout().Write(outBytes)
@@ -885,6 +885,6 @@ func printImportReport(cmd *cobra.Command, r importReport) {
 	if r.DryRun {
 		prefix = "Dry-run plan"
 	}
-	fmt.Fprintf(out, "%s: created=%d updated=%d unchanged=%d skipped=%d failed=%d\n",
+	_, _ = fmt.Fprintf(out, "%s: created=%d updated=%d unchanged=%d skipped=%d failed=%d\n",
 		prefix, r.Created, r.Updated, r.Unchanged, r.Skipped, r.Failed)
 }

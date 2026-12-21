@@ -157,11 +157,11 @@ func printDBMigrateReport(cmd *cobra.Command, r sqlstore.MigrateReport) {
 	if r.DryRun {
 		mode = "Dry-run migration plan"
 	}
-	fmt.Fprintf(out, "%s (%s -> %s, scope=%s)\n", mode, r.FromDialect, r.ToDialect, r.Scope)
-	fmt.Fprintf(out, "  From: %s\n", r.From)
-	fmt.Fprintf(out, "  To:   %s\n", r.To)
+	_, _ = fmt.Fprintf(out, "%s (%s -> %s, scope=%s)\n", mode, r.FromDialect, r.ToDialect, r.Scope)
+	_, _ = fmt.Fprintf(out, "  From: %s\n", r.From)
+	_, _ = fmt.Fprintf(out, "  To:   %s\n", r.To)
 	if r.DryRun && r.TargetNonEmpty {
-		fmt.Fprintln(out, "  Warning: target database is non-empty; execution requires --overwrite.")
+		_, _ = fmt.Fprintln(out, "  Warning: target database is non-empty; execution requires --overwrite.")
 	}
 	t := newTable(keyCol("TABLE"), col("SOURCE"), col("SKIPPED"), col("COPIED"), col("TARGET_EXISTING"), col("VERIFIED"))
 	for _, row := range r.Tables {
