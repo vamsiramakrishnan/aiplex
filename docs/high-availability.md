@@ -237,7 +237,8 @@ With `gateway.envoyGatewayPolicies: true`, the chart renders:
   - The route timeout is 1h. Envoy's 15s default would cut model streams, and the GKE path already allows 1h.
   - Load balancing is least-request.
   - Retries happen **only** on `connect-failure` and `refused-stream`, which never reach a backend. Model and tool calls are metered POSTs, so replaying a 5xx could call a provider twice.
-  - Passive outlier detection is on, and `gateway.envoy.backend.circuitBreaker` is optional.
+  - Passive outlier detection is on. After five answers in a row with 502, 503 or 504, Envoy leaves a replica out for 30 seconds, longer if it happens again, and never more than half of the replicas. It counts every such answer, so a provider that is down or a replica that sheds load can cause this too.
+  - `gateway.envoy.backend.circuitBreaker` is optional.
 
 ## The ext_proc bridge behind Envoy
 

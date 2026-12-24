@@ -392,7 +392,7 @@ If you call the API yourself, the row limit is not the only one. The SDKs give u
 
 ```
 
-The entry IDs keep this safe even if the first run is still applying rows: a row that is applied twice is granted once. An interrupted `override_limit` run can simply be sent again under a new key.
+The entry IDs keep this safe even if the first run is still applying rows: a row that is applied twice is granted once. An interrupted `override_limit` run can be sent again under a new key.
 
 ### Self-service `/me/budgets` and receipted top-up requests
 

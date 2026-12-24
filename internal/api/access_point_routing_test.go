@@ -483,6 +483,7 @@ func TestRouteAttemptClassification(t *testing.T) {
 	}{
 		{func(a *routeAttempt) { a.errorCode = "QUOTA_RATE_LIMITED" }, 429, routing.OutcomeQuotaDenied},
 		{func(a *routeAttempt) { a.errorCode = "QUOTA_UNAVAILABLE" }, 503, routing.OutcomeRefused},
+		{func(a *routeAttempt) { a.errorCode = "QUOTA_BUSY" }, 503, routing.OutcomeRefused},
 		{func(a *routeAttempt) { a.errorCode = "CAPACITY_COOLDOWN" }, 429, routing.OutcomeCapacity},
 		{func(a *routeAttempt) { a.notGranted = true }, 403, routing.OutcomeNotGranted},
 		{func(a *routeAttempt) { a.dispatched, a.dispatch = true, modelapi.DispatchOutcome{Status: 529} }, 529, routing.OutcomeOverloaded},

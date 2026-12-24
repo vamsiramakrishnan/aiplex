@@ -128,6 +128,12 @@ make build-api build-cli && go build -o bin/loadtest ./tools/loadtest
 VEGETA="$(go env GOPATH)/bin/vegeta" TOXIPROXY="$(go env GOPATH)/bin/server" tools/loadtest/run.sh bin /tmp/aiplex-load
 ```
 
+`bin/loadtest quota` measures the quota store alone, with several replicas that
+share one budget on a disposable PostgreSQL database. No workflow runs it. When
+you change `internal/registry/sqlstore/quota*.go` or the transactions of
+`pkg/quotaplex`, compare the base with the head
+([how to run it](docs/production-qualification.md#calls-that-share-one-budget)).
+
 ### Find a regression
 
 | Command | Scope |
