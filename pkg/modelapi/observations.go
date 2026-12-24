@@ -756,9 +756,6 @@ func (g *Gateway) copySSE(w http.ResponseWriter, r *http.Request, reader io.Read
 			}
 			return
 		}
-		if r.Context().Err() != nil {
-			return
-		}
 	}
 }
 

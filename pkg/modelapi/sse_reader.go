@@ -15,8 +15,10 @@ const sseReaderBuffer = 32 << 10
 // sseFrameReader is the framing layer shared by advisory, controlled and media
 // streams. It returns exact native bytes, including delimiters, comments, IDs,
 // CRLF and multi-line data. Provider terminal/usage semantics stay in reducers.
-// The transport owns cancellation of the underlying I/O; Next also checks the
-// context between reads and before releasing a frame, without reader goroutines.
+// The transport owns cancellation of the underlying I/O; Next also stops for a
+// caller that has gone, between reads and before releasing a frame, without reader
+// goroutines. A passed deadline is an error of the response body, which knows how
+// long the call took.
 type sseFrameReader struct {
 	reader  *bufio.Reader
 	scratch []byte
@@ -45,9 +47,9 @@ func (r *sseFrameReader) Next(ctx context.Context, retained int) ([]byte, error)
 	frame := r.scratch[:0]
 	lineBytes := 0
 	for {
-		if err := ctx.Err(); err != nil {
-			r.ended = err
-			return nil, err
+		if ctx.Err() == context.Canceled {
+			r.ended = context.Canceled
+			return nil, r.ended
 		}
 		chunk, err := r.reader.ReadSlice('\n')
 		if len(chunk) > r.max-retained-len(frame) {
@@ -56,9 +58,9 @@ func (r *sseFrameReader) Next(ctx context.Context, retained int) ([]byte, error)
 		}
 		frame = append(frame, chunk...)
 		lineBytes += len(chunk)
-		if cause := ctx.Err(); cause != nil {
-			r.ended = cause
-			return nil, cause
+		if ctx.Err() == context.Canceled {
+			r.ended = context.Canceled
+			return nil, r.ended
 		}
 		if err == nil {
 			// ReadSlice may split a long line exactly before its newline. Only

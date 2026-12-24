@@ -46,12 +46,17 @@ func TestToolDispatchOutcomeAcrossSurfacesSDKAndLedger(t *testing.T) {
 	}))
 	defer invalidUpstream.Close()
 
-	allowedOrigins := []string{closedOrigin, resetUpstream.URL, invalidUpstream.URL}
+	silentUpstream := httptest.NewServer(http.HandlerFunc(hang))
+	defer silentUpstream.Close()
+
+	allowedOrigins := []string{closedOrigin, resetUpstream.URL, invalidUpstream.URL, silentUpstream.URL}
 
 	type scenario struct {
 		name              string
 		endpoint          string
 		withQuota         bool
+		headerLimit       time.Duration
+		wantStatus        int
 		wantCode          string
 		wantDispatch      string
 		wantMayRun        *bool
@@ -64,6 +69,7 @@ func TestToolDispatchOutcomeAcrossSurfacesSDKAndLedger(t *testing.T) {
 			name:              "never connected without quota",
 			endpoint:          closedEndpoint,
 			withQuota:         false,
+			wantStatus:        http.StatusBadGateway,
 			wantCode:          "UPSTREAM_UNAVAILABLE",
 			wantDispatch:      "not_sent",
 			wantLedgerNotSent: true,
@@ -72,6 +78,7 @@ func TestToolDispatchOutcomeAcrossSurfacesSDKAndLedger(t *testing.T) {
 			name:              "never connected with quota lease",
 			endpoint:          closedEndpoint,
 			withQuota:         true,
+			wantStatus:        http.StatusBadGateway,
 			wantCode:          "UPSTREAM_UNAVAILABLE",
 			wantDispatch:      "not_sent",
 			wantLedgerNotSent: true,
@@ -79,7 +86,18 @@ func TestToolDispatchOutcomeAcrossSurfacesSDKAndLedger(t *testing.T) {
 		{
 			name:          "connected then reset before headers",
 			endpoint:      resetUpstream.URL + "/mcp",
+			wantStatus:    http.StatusBadGateway,
 			wantCode:      "UPSTREAM_UNAVAILABLE",
+			wantDispatch:  "unknown",
+			wantMayRun:    boolPtr(true),
+			wantAutoRetry: boolPtr(false),
+		},
+		{
+			name:          "no response headers in time",
+			endpoint:      silentUpstream.URL + "/mcp",
+			headerLimit:   patience,
+			wantStatus:    http.StatusGatewayTimeout,
+			wantCode:      "UPSTREAM_TIMEOUT",
 			wantDispatch:  "unknown",
 			wantMayRun:    boolPtr(true),
 			wantAutoRetry: boolPtr(false),
@@ -87,6 +105,7 @@ func TestToolDispatchOutcomeAcrossSurfacesSDKAndLedger(t *testing.T) {
 		{
 			name:          "response started then invalid",
 			endpoint:      invalidUpstream.URL + "/mcp",
+			wantStatus:    http.StatusBadGateway,
 			wantCode:      "UPSTREAM_RESPONSE_INVALID",
 			wantDispatch:  "responded",
 			wantAutoRetry: boolPtr(false),
@@ -112,7 +131,7 @@ func TestToolDispatchOutcomeAcrossSurfacesSDKAndLedger(t *testing.T) {
 				t.Fatal(err)
 			}
 			rt.HTTP = &http.Client{}
-			rt.Streaming = &http.Client{}
+			rt.Streaming = &http.Client{Transport: &http.Transport{ResponseHeaderTimeout: sc.headerLimit}}
 			f.h.Runtime = rt
 			records := attachLedger(t, f.h)
 			if sc.withQuota {
@@ -194,6 +213,7 @@ func TestToolDispatchOutcomeAcrossSurfacesSDKAndLedger(t *testing.T) {
 			var rpcEnv struct {
 				Error *struct {
 					Data struct {
+						HTTPStatus        int    `json:"http_status"`
 						Reason            string `json:"reason"`
 						Dispatch          string `json:"dispatch"`
 						MayStillBeRunning *bool  `json:"may_still_be_running"`
@@ -204,8 +224,8 @@ func TestToolDispatchOutcomeAcrossSurfacesSDKAndLedger(t *testing.T) {
 			if err := json.Unmarshal(wAP.Body.Bytes(), &rpcEnv); err != nil || rpcEnv.Error == nil {
 				t.Fatalf("AP MCP JSON-RPC decode: %v body=%s", err, wAP.Body.String())
 			}
-			if rpcEnv.Error.Data.Dispatch != sc.wantDispatch {
-				t.Fatalf("AP MCP dispatch=%q, want %q (body=%s)", rpcEnv.Error.Data.Dispatch, sc.wantDispatch, wAP.Body.String())
+			if rpcEnv.Error.Data.HTTPStatus != sc.wantStatus || rpcEnv.Error.Data.Dispatch != sc.wantDispatch {
+				t.Fatalf("AP MCP http_status=%d dispatch=%q, want %d %q (body=%s)", rpcEnv.Error.Data.HTTPStatus, rpcEnv.Error.Data.Dispatch, sc.wantStatus, sc.wantDispatch, wAP.Body.String())
 			}
 			if (sc.wantMayRun == nil) != (rpcEnv.Error.Data.MayStillBeRunning == nil) || (sc.wantMayRun != nil && *rpcEnv.Error.Data.MayStillBeRunning != *sc.wantMayRun) {
 				t.Fatalf("AP MCP may_still_be_running=%v, want %v", rpcEnv.Error.Data.MayStillBeRunning, sc.wantMayRun)
@@ -216,7 +236,7 @@ func TestToolDispatchOutcomeAcrossSurfacesSDKAndLedger(t *testing.T) {
 
 			// Verify native route + SDK parsing directly.
 			wNative := f.serve(http.MethodPost, "/api/v1/mcp/connections/broken/invoke", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search","arguments":{}}}`)
-			if wNative.Code != http.StatusBadGateway || wNative.Header().Get(errorcode.Header) != sc.wantCode {
+			if wNative.Code != sc.wantStatus || wNative.Header().Get(errorcode.Header) != sc.wantCode {
 				t.Fatalf("Native: status=%d code=%q body=%s", wNative.Code, wNative.Header().Get(errorcode.Header), wNative.Body.String())
 			}
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

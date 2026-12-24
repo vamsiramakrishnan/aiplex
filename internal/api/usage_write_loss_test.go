@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
+	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 )
 
@@ -55,6 +57,38 @@ func TestFinishLeaseLogsAndCountsErrors(t *testing.T) {
 	}
 	if got := LeaseFinishFailures(); got != before+1 {
 		t.Fatalf("LeaseFinishFailures = %d, want %d", got, before+1)
+	}
+}
+
+// An attempt that was durably recorded as unknown has not failed to settle. Every
+// upstream timeout under quota ends so, and must not raise the alert on this count.
+func TestLeaseFinishMetricIgnoresRecordedUnknown(t *testing.T) {
+	recorded := fmt.Errorf("usage missing: %w", quotaplex.ErrTerminalEvidenceRequired)
+	lost := &execution.StatusError{Status: 503, Code: "QUOTA_UNKNOWN_UNACKNOWLEDGED", Message: "not recorded"}
+	for _, plane := range []string{usageledger.PlaneLLM, usageledger.PlaneMCP, usageledger.PlaneA2A, usageledger.PlaneSkills} {
+		// The gateways settle the lease themselves, the handlers of this package
+		// through finishLease.
+		for name, finish := range map[string]func(execution.Lease) error{
+			"by a gateway": func(lease execution.Lease) error {
+				return lease.Finish(t.Context(), execution.Result{Err: errors.New("cut")})
+			},
+			"by a handler": func(lease execution.Lease) error {
+				return finishLease(t.Context(), plane, lease, execution.Result{Err: errors.New("cut")})
+			},
+		} {
+			t.Run(plane+" "+name, func(t *testing.T) {
+				for err, want := range map[error]int64{recorded: 0, lost: 1} {
+					usage := &usageCapture{record: usageledger.Record{Plane: plane}}
+					before := LeaseFinishFailures()
+					if got := finish(usage.wrapLease(stubFailingLease{err: err})); got != err {
+						t.Fatalf("returned %v, want %v", got, err)
+					}
+					if got := LeaseFinishFailures() - before; got != want {
+						t.Fatalf("%v counted %d times, want %d", err, got, want)
+					}
+				}
+			})
+		}
 	}
 }
 

@@ -10,17 +10,20 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/vamsiramakrishnan/aiplex/pkg/errorcode"
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 )
 
-func writeControlledStreamError(w http.ResponseWriter, err error) {
+func writeControlledStreamError(w http.ResponseWriter, r *http.Request, err error) {
 	var se *execution.StatusError
-	if errors.As(err, &se) && se != nil {
+	var failure *execution.UpstreamError
+	switch {
+	case errors.As(err, &se):
 		writeExecutionError(w, se)
-		return
+	case errors.As(err, &failure):
+		refuseUpstream(w, r, failure.Refusal())
+	default:
+		refuseUpstream(w, r, afterResponse("UPSTREAM_RESPONSE_UNACKNOWLEDGED", "upstream response could not be acknowledged"))
 	}
-	errorcode.Refuse(w, http.StatusBadGateway, "UPSTREAM_RESPONSE_UNACKNOWLEDGED", "upstream response could not be acknowledged")
 }
 
 func geminiGeneration(op Operation) bool {
@@ -325,8 +328,8 @@ func (s *controlledSSEStream) handleFrame(raw []byte) (bool, error) {
 }
 
 func (s *controlledSSEStream) handleEOF() error {
-	if s.r.Context().Err() != nil {
-		_ = s.finish(execution.Result{Err: s.r.Context().Err()})
+	if s.r.Context().Err() == context.Canceled {
+		_ = s.finish(execution.Result{Err: context.Canceled})
 		return nil
 	}
 	markerComplete := s.progress.complete()
@@ -418,10 +421,6 @@ func (g *Gateway) copyControlledSSE(w http.ResponseWriter, r *http.Request, read
 				return stream.failStream(execution.Result{Err: readErr})
 			}
 			return stream.handleEOF()
-		}
-		if r.Context().Err() != nil {
-			_ = stream.finish(execution.Result{Err: r.Context().Err()})
-			return nil
 		}
 	}
 }

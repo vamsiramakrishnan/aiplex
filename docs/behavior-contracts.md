@@ -448,7 +448,9 @@ One caller probes a recovering backend. Cancelling the probe must free the
 slot without counting another provider failure. An interrupted upstream read
 after headers counts against provider health even when replay is impossible.
 A downstream disconnect carries no provider health verdict. Make that decision
-even when usage recording is disabled.
+even when usage recording is disabled. How the quota attempt of a failed call
+settles changes neither the verdict nor the answer to the caller. A settlement
+that fails can hold back a complete answer. It never replaces a failure.
 
 ### `stream.completion` Require the provider's actual completion sequence
 

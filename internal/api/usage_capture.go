@@ -228,6 +228,16 @@ func (c *usageCapture) noteClass(class string) {
 	c.mu.Unlock()
 }
 
+// quotaAttempt is the durable attempt of the exchange, "" when it has none.
+func (c *usageCapture) quotaAttempt() string {
+	if c == nil {
+		return ""
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.attemptID
+}
+
 func (c *usageCapture) observe(counters map[string]int64, cumulative bool, modelVersion string, terminal bool, bound string, dimensions ...map[string]string) {
 	if c == nil {
 		return
@@ -535,6 +545,7 @@ func (l *usageLease) Resource(ctx context.Context, resource execution.Resource) 
 func (l *usageLease) Finish(ctx context.Context, result execution.Result) error {
 	err := l.inner.Finish(ctx, result)
 	l.capture.mu.Lock()
+	plane := l.capture.record.Plane
 	if result.NotSent {
 		l.capture.notSent = true
 	}
@@ -545,7 +556,12 @@ func (l *usageLease) Finish(ctx context.Context, result execution.Result) error 
 		l.capture.incomplete = true
 	}
 	l.capture.mu.Unlock()
-	l.capture.noteError(err)
+	reportLeaseFinish(ctx, plane, l, err)
+	// An exchange that failed keeps the class of that failure. Only a complete
+	// answer is refused because of its settlement.
+	if result.Err == nil && result.StatusCode < http.StatusBadRequest {
+		l.capture.noteError(err)
+	}
 	return err
 }
 
@@ -647,6 +663,7 @@ func (c *usageCapture) finish() {
 			streaming = true
 		}
 	}
+	unanswered := status == 0 && !hijacked && clientGone
 	if status == 0 {
 		status = http.StatusOK
 		if hijacked {
@@ -679,7 +696,9 @@ func (c *usageCapture) finish() {
 	record.StartedAt, record.FinishedAt = c.started, finishedAt
 	record.LatencyMS = finishedAt.Sub(c.started).Milliseconds()
 	record.LatencyKnown = true
-	record.HTTPStatus = status
+	if !unanswered {
+		record.HTTPStatus = status
+	}
 	record.Streaming = streaming
 	record.NotSent = notSent
 	record.QuotaAttemptID = attemptID

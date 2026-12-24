@@ -120,7 +120,9 @@ response for one `tools/call`. SSE may contain progress/log notifications and mu
 end with exactly the matching terminal JSON-RPC response. Native bytes are
 buffered and released after terminal accounting acknowledgement. A truncated
 stream, unmatched response, server-initiated RPC, session header or missing final
-response retains unknown exposure. There is no automatic GET reconnect or replay.
+response retains unknown exposure. So does a call that reaches a [time
+limit](connected-plexes.md#time-limits-for-upstream-calls) after it was sent, which
+answers `504 UPSTREAM_TIMEOUT`. There is no automatic GET reconnect or replay.
 The stream is parsed with the shared WHATWG decoder (`pkg/sse`), so it is
 validated with the line endings a client uses: a lone CR ends a line, and a data
 line cannot hide after a comment or an `id` field on the same CR-separated line.

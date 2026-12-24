@@ -162,6 +162,19 @@ These limits are set elsewhere:
 - **Calls that do not use this file.** Alert webhooks, the Google metadata server,
   and the `azure-default` and `aws-default` credential chains have their own limits.
 
+### When a limit ends a call
+
+The caller gets `504 UPSTREAM_TIMEOUT`. The message says how long AIPlex waited and
+whether the request was sent, so the caller can tell whether a repeat can run and be
+billed twice ([access points](access-points.md#response-headers)). Quota keeps the
+reservation of a call that was sent as unknown. A call that never got a connection
+settles at zero, except a `tools/call` whose binding only counts requests
+([QuotaPlex](quotaplex-integration.md#request-count-and-tool-profiles)).
+
+The API logs `upstream call failed` with the name of the limit and its value
+([failed upstream calls](observability.md#failed-upstream-calls)). Use that line to
+decide which limit to raise.
+
 ### Dead connections
 
 A call on a dead connection does not have to wait for the header limit:

@@ -35,6 +35,7 @@ type toolUsageOptions struct {
 	budgets              []budgets.Budget
 	handler              http.HandlerFunc
 	endpoint             string // overrides the fake server (a refused port)
+	primitive            bool   // binds resources/read in place of the tool, by request count
 }
 
 type toolUsageFixture struct {
@@ -101,6 +102,9 @@ func newToolUsageFixture(t *testing.T, o toolUsageOptions) *toolUsageFixture {
 		meters[toolexec.CounterToolDurationMilliseconds] = "tool_ms"
 	}
 	config := QuotaHostConfig{Tenants: []QuotaTenantConfig{{Policy: policy, Activate: true}}, Bindings: []QuotaBinding{{ID: "tool-search", TenantID: "tenant", Plane: "mcplex", ResourceID: "surface", OperationID: "tools/call:search", Profile: quotaProfileToolUsage, FundingAccountID: "team", Provider: "mcp", Meters: meters}}}
+	if o.primitive {
+		config.Bindings[0].OperationID, config.Bindings[0].Profile = "resources/read", quotaProfileRequests
+	}
 	quota, err := NewQuotaHost(context.Background(), config, quotaplex.NewMemoryStore(), func() time.Time { return now }, nil, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -121,7 +125,7 @@ func newToolUsageFixture(t *testing.T, o toolUsageOptions) *toolUsageFixture {
 	cohesionRecord(t, store, "tool-connection", "surface", connection)
 	identity := models.WIFIdentity{PrincipalID: toolUsagePrincipal(), Subject: "subject", Provider: "https://identity.example", PoolID: "people", IsWorkforce: true, VerifiedEvidence: &models.IdentityEvidence{Issuer: "https://identity.example", PoolID: "people", Subject: "subject", IssuedAt: now.Add(-time.Minute), ExpiresAt: now.Add(time.Hour), LifetimeValid: true, GroupsPresent: true, GroupsValid: true, Groups: []string{}}}
 	h.ResolveAccess = func(context.Context, *models.WIFIdentity) (*models.ResolvedAccess, error) {
-		return &models.ResolvedAccess{Identity: identity, Scopes: []string{"mcp:tools:search"}}, nil
+		return &models.ResolvedAccess{Identity: identity, Scopes: []string{"mcp:tools:search", "mcp:resources:read"}}, nil
 	}
 	request := func(key string) *http.Request {
 		r := trustedConnectedRequest("/api/v1/mcp/connections/surface/invoke", managedToolBody, []string{"mcp:tools:search"})

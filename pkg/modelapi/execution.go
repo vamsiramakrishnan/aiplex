@@ -146,6 +146,22 @@ func (r *executionRun) modelIdentity(value *UsageObservation) {
 	}
 }
 
+// attemptID is the durable attempt of the lease, if it has one that fits a header.
+func (r *executionRun) attemptID() string {
+	if r == nil {
+		return ""
+	}
+	receipt, ok := r.lease.(execution.AttemptReceipt)
+	if !ok {
+		return ""
+	}
+	id := receipt.AttemptID()
+	if len(id) > 1024 || strings.ContainsAny(id, "\r\n") {
+		return ""
+	}
+	return id
+}
+
 func (r *executionRun) beforeDispatch(ctx context.Context) error {
 	return r.lifecycle().BeforeDispatch(ctx)
 }

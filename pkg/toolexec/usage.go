@@ -34,6 +34,9 @@ const (
 	MaxDurationSecondsLimit = 30 * 60
 )
 
+// DefaultMaxDuration bounds the calls of a connection that sets no bound itself.
+const DefaultMaxDuration = 5 * time.Minute
+
 // durationMilliseconds rounds a measured duration up to whole milliseconds,
 // at least 1. A call whose body was read completely ended before the call's
 // deadline (bound), so a measurement above it is the delay between the last

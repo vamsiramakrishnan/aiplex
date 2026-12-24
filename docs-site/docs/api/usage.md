@@ -574,7 +574,7 @@ curl -sS -X DELETE "$AIPLEX_URL/api/v1/usage/prices/price-example" \
   - `ambiguous`: a resumed session whose counter composition is not confirmed.
   - `partial`: non-token meters were observed that the record cannot represent.
 - **Session records.** `session: true` covers a whole WebSocket session. Its usage is final only with a terminal observation.
-- **Status.** `denied` is set for HTTP 401, 403, 407 and 429 responses. Other 4xx and 5xx responses are `error`. A stream that ended without completing is `unknown` with error class `stream_aborted` or `client_disconnected`.
+- **Status.** `denied` is set for HTTP 401, 403, 407 and 429 responses. Other 4xx and 5xx responses are `error`. A stream that ended without completing is `unknown` with error class `stream_aborted`, `timeout` or `client_disconnected`.
 - **Ordering and paging.** Records are ordered newest first by `(started_at, id)`. `next_cursor` is an opaque base64url token. Pass it unchanged as `cursor` and keep the other filters the same. The default page size is 100 and the maximum is 1000.
 - **Visibility.** Non-admin callers see only records whose `principal_id` or `actor_id` equals their own principal. Filters cannot widen that view.
 - **Content.** Records never contain prompts, completions, tool arguments, tool results or credentials. Identifiers are bounded to 512 characters.

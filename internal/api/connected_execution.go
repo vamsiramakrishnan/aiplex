@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/rs/zerolog/log"
 
@@ -134,6 +133,13 @@ func (h *ConnectedHandler) nativeModelOptions(
 		}),
 		OnUpstreamAuthRejected: func(ctx context.Context) {
 			h.Runtime.EvictDelegatedOAuthToken(outboundTokenContextWithTenant(ctx, r, tenant), tenant, connection.IdentityRef)
+		},
+		OnUpstreamFailure: func(_ context.Context, failure modelapi.UpstreamFailure) {
+			failure.Model, _ = connection.Surface.ModelID(failure.Model)
+			noteUpstreamFailure(r, h.Runtime, usage, upstreamTarget{
+				tenant: tenant, plane: usageledger.PlaneLLM, resourceID: id,
+				limitName: "max_stream_seconds", limit: effectiveSurfaceMaxStream(connection.Surface),
+			}, failure)
 		},
 		Context: func(req *http.Request) (contracts.RequestContext, error) { return h.trusted(req, id) },
 		Authorize: func(ctx context.Context, request contracts.RequestContext, s modelapi.Surface, op modelapi.Operation, m modelapi.Metadata) error {
@@ -457,9 +463,14 @@ func (h *ConnectedHandler) authorizeAgentInvocation(ctx context.Context, r *http
 }
 
 func (h *ConnectedHandler) dispatchAgentInvocation(w http.ResponseWriter, r *http.Request, invoker *cloudagents.Invoker, setup agentInvocationSetup, usage *usageCapture) {
-	invokeCtx, cancel := context.WithTimeout(r.Context(), 30*time.Minute)
+	invokeCtx, cancel := context.WithTimeout(r.Context(), agentCallLimit)
 	defer cancel()
 	response, e := invoker.Invoke(invokeCtx, setup.trusted, setup.inv)
+	if failure := (*execution.UpstreamError)(nil); errors.As(e, &failure) {
+		noteAgentFailure(r, h.Runtime, usage, setup.trusted.TenantID, setup.id, setup.inv.Operation, agentCallLimit, failure)
+		writeAgentFailure(w, r, failure, "INVOCATION_FAILED")
+		return
+	}
 	if e != nil {
 		writeAgentInvokeError(w, r, setup.id, usage, e)
 		return

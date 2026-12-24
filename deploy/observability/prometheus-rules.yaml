@@ -137,7 +137,7 @@ spec:
             severity: warning
           annotations:
             summary: "QuotaPlex lease finalization failures detected"
-            description: "Unfinalized leases convert into unknown quota exposure until reconciled; check QuotaPlex backend health."
+            description: "Leases of model, tool, agent or skill calls could not be settled, which leaves unknown quota exposure until recovery or an operator resolves it. Attempts that were recorded as unknown are not counted here. Check QuotaPlex backend health."
 
         - alert: AIPlexAccessPolicyErrors
           expr: sum by (aiplex_access_policy_plane) (increase(aiplex_access_policy_decisions_total{aiplex_access_policy_decision="error"}[5m])) > 0

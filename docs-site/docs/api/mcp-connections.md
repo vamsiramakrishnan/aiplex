@@ -377,13 +377,28 @@ Denials and upstream results inside the JSON-RPC protocol are returned as JSON-R
 | 405 | plain text | Method other than `POST` |
 | 409 | plain text `tool authorization grant changed` | The caller's delegated authorization changed before dispatch |
 | 415 | plain text | `Content-Type` is not `application/json` |
-| 502 | plain text | Upstream unavailable, or the response did not establish terminal usage |
+| 502 | `UPSTREAM_UNAVAILABLE`, `UPSTREAM_RESPONSE_INVALID` | Upstream unavailable, or the response did not establish terminal usage |
 | 503 | `TOOL_CONFIGURATION_UNAVAILABLE` | A saved reference or prerequisite is unavailable |
 | 503 | `TOOL_EXECUTION_UNAVAILABLE` | The managed tool gateway could not be created |
 | 503 | plain text `quota service unavailable` | Quota is required and the service is unavailable |
 | 503 | plain text | The operator tool credential is unavailable |
+| 504 | `UPSTREAM_TIMEOUT` | The upstream did not connect, send its response headers or end its answer within the [time limits](../library/connected-plexes.md#time-limits-for-upstream-calls) |
 
 A call refused just before dispatch returns the refusal message as plain text, with the status shown above. The refusal's internal code is not written to the response body.
+
+A `tools/call` that fails with 502 or 504 answers with JSON. Its `dispatch` field tells whether the tool can have run:
+
+| `dispatch` | Meaning | Other fields |
+|---|---|---|
+| `not_sent` | No connection was obtained, so the call was not sent | none |
+| `unknown` | The call was sent, and no response headers came back | `may_still_be_running: true`, `automatic_retry: false` |
+| `responded` | The upstream began to answer | `automatic_retry: false`, and after a time limit `may_still_be_running: true` |
+
+```json
+{"code":"UPSTREAM_TIMEOUT","message":"upstream sent no response headers within 300s; the upstream may still process the request, so a retry can run and be billed twice","dispatch":"unknown","may_still_be_running":true,"automatic_retry":false}
+```
+
+`tools/list` and the other methods answer with plain text and the code in the `X-Aiplex-Error-Code` header.
 
 ## POST `/api/v1/mcp/connections/{id}/authorization`
 

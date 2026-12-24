@@ -455,6 +455,7 @@ CONTRACTS = {
             "TestRoutedModelCommittedStreamFailureProtectsNextCaller",
             "TestRoutedModelFailedDeliveryStopsAtFirstFrame",
             "TestRoutedModelDownstreamDisconnectIsNeutralWithoutLedger",
+            "TestFailedCallUnderQuota", "TestProviderErrorUnderQuotaFallsOver",
         ),
         "pkg/providerlimits": (
             "TestHalfOpenAdmitsExactlyOneProbeUnderConcurrency", "TestUnansweredProbeIsReleasedOrExpires",

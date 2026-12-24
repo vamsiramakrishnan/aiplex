@@ -37,8 +37,8 @@ func (g *Gateway) operationSession(ctx context.Context, w http.ResponseWriter, i
 		// Its outcome cannot change the tool's settlement.
 		cleanup, cancel := execution.CleanupContext(ctx, time.Second)
 		defer cancel()
-		credential, resp, err := g.sendWithSession(cleanup, http.MethodDelete, nil, false, id)
-		if err == nil {
+		credential, resp, failure := g.sendWithSession(cleanup, http.MethodDelete, nil, false, id)
+		if failure == nil {
 			g.unauthorized(cleanup, resp, credential)
 			_ = resp.Body.Close()
 		}
@@ -47,8 +47,9 @@ func (g *Gateway) operationSession(ctx context.Context, w http.ResponseWriter, i
 		return id, closeSession, true
 	}
 	closeSession()
-	if g.options.ObserveResult != nil {
-		g.options.ObserveResult(ctx, execution.Result{NotSent: true, Err: errHandshake})
+	g.observeResult(ctx, execution.Result{NotSent: true, Err: err})
+	if callerGone(ctx) {
+		return "", nil, false
 	}
 	var status *execution.StatusError
 	if errors.As(err, &status) {
@@ -66,9 +67,9 @@ func (g *Gateway) operationSession(ctx context.Context, w http.ResponseWriter, i
 func (g *Gateway) initialize(ctx context.Context) (string, error) {
 	rpcID := json.RawMessage(`"` + rand.Text() + `"`)
 	body := []byte(`{"jsonrpc":"2.0","id":` + string(rpcID) + `,"method":"initialize","params":{"protocolVersion":"` + isolatedProtocolVersion + `","capabilities":{},"clientInfo":{"name":"aiplex","version":"1"}}}`)
-	credential, resp, err := g.sendWithSession(ctx, http.MethodPost, body, false, "")
-	if err != nil {
-		return "", err
+	credential, resp, failure := g.sendWithSession(ctx, http.MethodPost, body, false, "")
+	if failure != nil {
+		return "", failure.err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	g.unauthorized(ctx, resp, credential)
@@ -78,7 +79,10 @@ func (g *Gateway) initialize(ctx context.Context) (string, error) {
 	}
 	id := ids[0]
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxInitializeBytes+1))
-	if err != nil || len(data) > maxInitializeBytes || !validInitializeResponse(resp.Header, data, rpcID) {
+	if err != nil {
+		return id, err
+	}
+	if len(data) > maxInitializeBytes || !validInitializeResponse(resp.Header, data, rpcID) {
 		return id, errHandshake
 	}
 	return id, nil
@@ -117,9 +121,9 @@ func validInitializeResponse(header http.Header, data []byte, rpcID json.RawMess
 
 func (g *Gateway) notifyInitialized(ctx context.Context, id string) error {
 	body := []byte(`{"jsonrpc":"2.0","method":"notifications/initialized"}`)
-	credential, resp, err := g.sendWithSession(ctx, http.MethodPost, body, false, id)
-	if err != nil {
-		return err
+	credential, resp, failure := g.sendWithSession(ctx, http.MethodPost, body, false, id)
+	if failure != nil {
+		return failure.err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	g.unauthorized(ctx, resp, credential)
@@ -127,10 +131,10 @@ func (g *Gateway) notifyInitialized(ctx context.Context, id string) error {
 		return errHandshake
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 1))
-	if err != nil || len(data) != 0 {
-		return errHandshake
+	if err == nil && len(data) != 0 {
+		err = errHandshake
 	}
-	return nil
+	return err
 }
 
 func sameIsolatedSession(h http.Header, id string) bool {

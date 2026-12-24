@@ -90,8 +90,10 @@ type Options struct {
 	// With a lease, the lease's terminal observation carries the same
 	// counters instead, so usage is reported once.
 	ObserveUsage func(context.Context, map[string]int64)
-	// ObserveResult receives the gateway's dispatch/response outcome for one
-	// tools/call even when no metering quota lease is present.
+	// ObserveResult receives the outcome of the upstream request once per
+	// call, listing or primitive that got as far as sending one, with or
+	// without an execution lease. Err holds an *execution.UpstreamError when
+	// the upstream gave no complete answer.
 	ObserveResult func(context.Context, execution.Result)
 	// SchemaPin verifies upstream tools/list responses against pinned schema
 	// digests to detect rug-pull modifications and unpinned additions.
@@ -163,7 +165,7 @@ func NewGateway(connection Connection, options Options) (*Gateway, error) {
 		options.MaxResponseBytes = 8 << 20
 	}
 	if options.MaxDuration == 0 {
-		options.MaxDuration = 5 * time.Minute
+		options.MaxDuration = DefaultMaxDuration
 	}
 	// A connection's own bounds apply to its calls (usage.go); a quota
 	// binding that meters bytes or duration reserves exactly these.
@@ -444,36 +446,8 @@ func (g *Gateway) servePrimitive(w http.ResponseWriter, r *http.Request, trusted
 		errorcode.Refuse(w, http.StatusBadRequest, "INVALID_REQUEST", err.Error())
 		return
 	}
-	credential, response, err := g.sendWithSession(r.Context(), http.MethodPost, upstreamBody, true, reqSessionID)
-	if err != nil {
-		if _, ok := err.(errCredential); ok {
-			errorcode.Refuse(w, http.StatusServiceUnavailable, "CREDENTIAL_UNAVAILABLE", "operator tool credential unavailable")
-			return
-		}
-		var failure *execution.StatusError
-		if errors.As(err, &failure) {
-			executionError(w, err, "tool authorization changed")
-			return
-		}
-		errorcode.Refuse(w, http.StatusBadGateway, "UPSTREAM_UNAVAILABLE", "tool upstream unavailable")
-		return
-	}
-	defer response.Body.Close()
-	g.unauthorized(r.Context(), response, credential)
-	raw, readErr := io.ReadAll(io.LimitReader(response.Body, g.options.MaxResponseBytes+1))
-	media, _, mediaErr := mime.ParseMediaType(response.Header.Get("Content-Type"))
-	respSessionID := response.Header.Get("MCP-Session-Id")
-	sessionHeaderValid := g.upstreamSessionAllowed(reqSessionID, response.Header)
-	var message []byte
-	switch {
-	case readErr != nil || int64(len(raw)) > g.options.MaxResponseBytes || mediaErr != nil || response.StatusCode < 200 || response.StatusCode > 299 || !sessionHeaderValid:
-	case media == "application/json" && ValidateResponse(raw, req.ID) == nil:
-		message = raw
-	case media == "text/event-stream" && g.connection.streamable():
-		message, _ = streamTerminal(raw, req.ID)
-	}
+	response, raw, message := g.readExchange(r.Context(), w, upstreamBody, reqSessionID, req.ID, "primitive response was invalid")
 	if message == nil {
-		errorcode.Refuse(w, http.StatusBadGateway, "UPSTREAM_RESPONSE_INVALID", "primitive response was invalid")
 		return
 	}
 	if req.Method == MethodToolsList && g.options.SchemaPin != nil && g.options.SchemaPin.Mode != SchemaPinModeOff {
@@ -481,7 +455,7 @@ func (g *Gateway) servePrimitive(w http.ResponseWriter, r *http.Request, trusted
 			return
 		}
 	}
-	if !g.finishResponseSession(r.Context(), w, owner, reqSessionID, respSessionID) {
+	if !g.finishResponseSession(r.Context(), w, owner, reqSessionID, response.Header.Get("MCP-Session-Id")) {
 		return
 	}
 	for _, name := range []string{"Content-Type", "Cache-Control", "X-Request-ID"} {
@@ -491,6 +465,81 @@ func (g *Gateway) servePrimitive(w http.ResponseWriter, r *http.Request, trusted
 	}
 	w.WriteHeader(response.StatusCode)
 	_, _ = w.Write(raw)
+}
+
+// readExchange sends a listing or a primitive, which only read: a transport
+// failure may be retried (retry.go). It returns the upstream's answer, the bytes
+// of its body and the JSON-RPC response in them. When there is none it has
+// refused the request, and the response is nil.
+func (g *Gateway) readExchange(ctx context.Context, w http.ResponseWriter, body []byte, sessionID string, id json.RawMessage, invalid string) (*http.Response, []byte, []byte) {
+	credential, response, failure := g.sendWithSession(ctx, http.MethodPost, body, true, sessionID)
+	if failure != nil {
+		g.observeResult(ctx, execution.Result{NotSent: failure.notSent, Err: failure.err})
+		if callerGone(ctx) {
+			return nil, nil, nil
+		}
+		if _, ok := failure.err.(errCredential); ok {
+			errorcode.Refuse(w, http.StatusServiceUnavailable, "CREDENTIAL_UNAVAILABLE", "operator tool credential unavailable")
+			return nil, nil, nil
+		}
+		err := failure.err
+		var upstream *execution.UpstreamError
+		if errors.As(err, &upstream) {
+			err = upstream.Refusal()
+		}
+		executionError(w, err, "tool authorization changed")
+		return nil, nil, nil
+	}
+	defer response.Body.Close()
+	g.unauthorized(ctx, response, credential)
+	raw, err := io.ReadAll(io.LimitReader(response.Body, g.options.MaxResponseBytes+1))
+	complete := err == nil && int64(len(raw)) <= g.options.MaxResponseBytes
+	media, _, mediaErr := mime.ParseMediaType(response.Header.Get("Content-Type"))
+	var message []byte
+	switch {
+	case !complete || mediaErr != nil || response.StatusCode < 200 || response.StatusCode > 299 || !g.upstreamSessionAllowed(sessionID, response.Header):
+	case media == "application/json" && ValidateResponse(raw, id) == nil:
+		message = raw
+	case media == "text/event-stream" && g.connection.streamable():
+		message, _ = streamTerminal(raw, id)
+	}
+	if message != nil {
+		g.observeResult(ctx, execution.Result{StatusCode: response.StatusCode, ResponseComplete: true, Terminal: true})
+		return response, raw, message
+	}
+	if err == nil {
+		err = errors.New(invalid)
+	}
+	g.observeResult(ctx, execution.Result{StatusCode: response.StatusCode, ResponseComplete: complete, Rejected: complete && execution.RejectedBeforeProcessing(response.StatusCode), Err: err})
+	if callerGone(ctx) {
+		return nil, nil, nil
+	}
+	if failure := timedOut(err); failure != nil {
+		executionError(w, failure.Refusal(), "")
+		return nil, nil, nil
+	}
+	errorcode.Refuse(w, http.StatusBadGateway, "UPSTREAM_RESPONSE_INVALID", invalid)
+	return nil, nil, nil
+}
+
+// callerGone reports a call that ended because its caller left. An answer would
+// reach nobody, and the host would record it as a failure of the tool server.
+func callerGone(ctx context.Context) bool { return ctx.Err() == context.Canceled }
+
+// timedOut is the failure of an answer that did not end within the call's limit.
+// Any other answer that cannot be read is an invalid one.
+func timedOut(err error) *execution.UpstreamError {
+	var failure *execution.UpstreamError
+	if errors.As(err, &failure) && failure.TimedOut {
+		return failure
+	}
+	return nil
+}
+
+func (g *Gateway) observeResult(ctx context.Context, result execution.Result) {
+	if g.options.ObserveResult != nil {
+		g.options.ObserveResult(ctx, result)
+	}
 }
 
 func (g *Gateway) serveToolCall(w http.ResponseWriter, r *http.Request, trusted contracts.RequestContext, body []byte, primReq *PrimitiveRequest, reqSessionID string, owner SessionOwner) {
@@ -553,13 +602,12 @@ func (g *Gateway) serveToolCall(w http.ResponseWriter, r *http.Request, trusted 
 		}
 	}
 	repeatable := g.options.Retry != nil && g.options.Retry.Call != nil && g.options.Retry.Call(r.Context(), copyRequest(request))
-	sendContext, connected := execution.ConnectionTrace(r.Context())
 	// The duration runs on the gateway clock (monotonic when using time.Now)
 	// from the first dispatch to the end of the response body.
 	dispatchedAt := g.options.Now()
-	credential, response, err := g.sendWithSession(sendContext, http.MethodPost, upstreamBody, repeatable, reqSessionID)
-	if err != nil {
-		g.handleToolSendFailure(w, r.Context(), err, connected(), metered, finishEarly)
+	credential, response, failure := g.sendWithSession(r.Context(), http.MethodPost, upstreamBody, repeatable, reqSessionID)
+	if failure != nil {
+		g.handleToolSendFailure(w, r.Context(), failure, metered, finishEarly)
 		return
 	}
 	defer response.Body.Close()
@@ -577,45 +625,51 @@ func (g *Gateway) serveToolCall(w http.ResponseWriter, r *http.Request, trusted 
 	sessionHeaderValid := g.upstreamSessionAllowed(reqSessionID, response.Header)
 	terminal := complete && response.StatusCode >= 200 && response.StatusCode < 300 && mediaErr == nil && sessionHeaderValid && validResponse
 	if !terminal {
-		g.handleNonTerminalToolResponse(w, r.Context(), response.StatusCode, complete, metered, finishEarly)
+		g.handleNonTerminalToolResponse(w, r.Context(), response.StatusCode, complete, readErr, metered, finishEarly)
 		return
 	}
 	g.completeToolCall(w, r, request, lease, run, response.StatusCode, media, response.Header, responseBody, elapsed, owner, reqSessionID, respSessionID)
 }
 
-func (g *Gateway) handleToolSendFailure(w http.ResponseWriter, ctx context.Context, err error, wasConnected, metered bool, finishEarly func(execution.Result)) {
-	// No try obtained a connection (a dial refused, an endpoint policy
-	// refusal, or a credential that could not be resolved for the try):
-	// nothing was sent.
-	if !wasConnected {
-		if g.options.ObserveResult != nil {
-			g.options.ObserveResult(ctx, execution.Result{NotSent: true, Err: err})
-		}
-		if metered {
-			finishEarly(execution.Result{NotSent: true, Err: err})
-		}
-	} else if g.options.ObserveResult != nil {
-		g.options.ObserveResult(ctx, execution.Result{Err: err})
+func (g *Gateway) handleToolSendFailure(w http.ResponseWriter, ctx context.Context, failure *sendFailure, metered bool, finishEarly func(execution.Result)) {
+	// notSent: a dial refused, an endpoint policy refusal, or a credential
+	// that could not be resolved for the try.
+	result := execution.Result{NotSent: failure.notSent, Err: failure.err}
+	g.observeResult(ctx, result)
+	if failure.notSent && metered {
+		finishEarly(result)
 	}
-	if _, ok := err.(errCredential); ok {
-		writeToolDispatchOutcomeError(w, http.StatusServiceUnavailable, "CREDENTIAL_UNAVAILABLE", "operator tool credential unavailable", wasConnected)
+	if callerGone(ctx) {
 		return
 	}
-	var failure *execution.StatusError
-	if errors.As(err, &failure) {
-		executionDispatchError(w, err, "tool authorization changed", wasConnected)
+	var upstream *execution.UpstreamError
+	if errors.As(failure.err, &upstream) {
+		writeToolUpstreamError(w, upstream)
 		return
 	}
-	writeToolDispatchOutcomeError(w, http.StatusBadGateway, "UPSTREAM_UNAVAILABLE", "tool upstream unavailable", wasConnected)
+	if _, ok := failure.err.(errCredential); ok {
+		writeToolDispatchOutcomeError(w, http.StatusServiceUnavailable, "CREDENTIAL_UNAVAILABLE", "operator tool credential unavailable", !failure.notSent)
+		return
+	}
+	executionDispatchError(w, failure.err, "tool authorization changed", !failure.notSent)
 }
 
-func (g *Gateway) handleNonTerminalToolResponse(w http.ResponseWriter, ctx context.Context, statusCode int, complete, metered bool, finishEarly func(execution.Result)) {
+func (g *Gateway) handleNonTerminalToolResponse(w http.ResponseWriter, ctx context.Context, statusCode int, complete bool, readErr error, metered bool, finishEarly func(execution.Result)) {
 	rejected := complete && execution.RejectedBeforeProcessing(statusCode)
-	if g.options.ObserveResult != nil {
-		g.options.ObserveResult(ctx, execution.Result{StatusCode: statusCode, ResponseComplete: complete, Rejected: rejected, Err: errors.New("tool response did not establish terminal usage")})
+	err := readErr
+	if err == nil {
+		err = errors.New("tool response did not establish terminal usage")
 	}
+	g.observeResult(ctx, execution.Result{StatusCode: statusCode, ResponseComplete: complete, Rejected: rejected, Err: err})
 	if metered && rejected {
 		finishEarly(execution.Result{StatusCode: statusCode, ResponseComplete: true, Rejected: true, Err: errors.New("tool request refused before processing")})
+	}
+	if callerGone(ctx) {
+		return
+	}
+	if failure := timedOut(readErr); failure != nil {
+		writeToolUpstreamError(w, failure)
+		return
 	}
 	autoRetry := false
 	writeToolJSONError(w, http.StatusBadGateway, toolErrorBody{
@@ -743,9 +797,7 @@ func (g *Gateway) verifyPrimitiveListSchemaPins(ctx context.Context, w http.Resp
 }
 
 func (g *Gateway) completeToolCall(w http.ResponseWriter, r *http.Request, request Request, lease execution.Lease, run *execution.Run, statusCode int, media string, respHeaders http.Header, responseBody []byte, elapsed time.Duration, owner SessionOwner, reqSessionID, respSessionID string) {
-	if g.options.ObserveResult != nil {
-		g.options.ObserveResult(r.Context(), execution.Result{StatusCode: statusCode, ResponseComplete: true, Terminal: true})
-	}
+	g.observeResult(r.Context(), execution.Result{StatusCode: statusCode, ResponseComplete: true, Terminal: true})
 	usage := map[string]int64{"requests": 1, "tool_calls": 1, CounterToolResponseBytes: int64(len(responseBody)), CounterToolDurationMilliseconds: durationMilliseconds(elapsed, g.options.MaxDuration)}
 	if lease == nil && g.options.ObserveUsage != nil {
 		g.options.ObserveUsage(r.Context(), usage)
@@ -825,6 +877,19 @@ func writeToolDispatchOutcomeError(w http.ResponseWriter, status int, code, mess
 		body.AutomaticRetry = &autoRetry
 	}
 	writeToolJSONError(w, status, body)
+}
+
+// writeToolUpstreamError answers a tools/call that broke in transport or did not
+// end in time. Unless it was never sent, the tool may still run.
+func writeToolUpstreamError(w http.ResponseWriter, failure *execution.UpstreamError) {
+	refusal := failure.Refusal()
+	copySafeStatusHeaders(w.Header(), refusal.Headers)
+	body := toolErrorBody{Code: refusal.Code, Message: refusal.Message, Dispatch: failure.Dispatch()}
+	if !failure.NotSent {
+		mayStillBeRunning, autoRetry := true, false
+		body.MayStillBeRunning, body.AutomaticRetry = &mayStillBeRunning, &autoRetry
+	}
+	writeToolJSONError(w, refusal.Status, body)
 }
 
 func writeToolJSONError(w http.ResponseWriter, status int, body toolErrorBody) {

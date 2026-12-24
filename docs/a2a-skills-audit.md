@@ -119,8 +119,12 @@ an allowance.
 The first failed child stops later siblings. Completed siblings keep their effects.
 The error gives the root request ID and `details.completed_children` for verified
 immediate successes. If a managed model exhausts an existing budget, the error
-preserves the budget explanation QuotaPlex authorizes for the caller. A failed
-child's provider may already have executed. Read the root receipt with
+preserves the budget explanation QuotaPlex authorizes for the caller. If a child's
+provider gave no complete answer, the error keeps the child's
+[code, message and `X-Should-Retry`](access-points.md#response-headers), which say
+whether a repeat can run twice. The header is always `false` once a sibling has
+completed, because a repeat runs that sibling again. A failed child's provider may
+already have executed. Read the root receipt with
 `aiplex quota attempt <attempt-id>` when present, and use
 `aiplex usage records --parent-request-id <id>` to follow recorded children. A
 missing row leaves the outcome unknown. The runtime never replays earlier siblings

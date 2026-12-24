@@ -429,8 +429,8 @@ func (l *Lease) Finish(ctx context.Context, result execution.Result) error {
 
 func (l *Lease) finishUnresolvedLocked(bounded context.Context, result execution.Result) error {
 	// A tool-usage call follows the same never-started rule as a model
-	// exchange (pkg/execution dispatch.go); a request-count tool binding
-	// keeps its contract, so its result never carries these.
+	// exchange (pkg/execution dispatch.go); a request-count binding of a tool
+	// call keeps its contract, so its result never carries these.
 	if result.NotSent && l.policy.ZeroOnNotSent {
 		// No request byte reached the provider (connection never
 		// established): the attempt consumed nothing, not even a request, so

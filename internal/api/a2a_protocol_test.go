@@ -665,11 +665,11 @@ func TestA2AGateway_StreamingSSEBoundsAndDelegatedOAuthPrincipal(t *testing.T) {
 		t.Fatalf("no-terminal = %d, want 502 (%s)", rec.Code, rec.Body.String())
 	}
 
-	// Hanging upstream -> deterministic MaxStreamDuration timeout -> 504 A2A_STREAM_TIMEOUT (zero time.Sleep)
+	// Hanging upstream -> deterministic MaxStreamDuration timeout -> 504 UPSTREAM_TIMEOUT (zero time.Sleep)
 	streamMode.Store("hang")
 	rec = fx.do(http.MethodPost, "/ap/ap-sse/a2a/streamer", `{"jsonrpc":"2.0","id":"s-4","method":"tasks/sendSubscribe","params":{"id":"task-sse-4"}}`)
-	if rec.Code != http.StatusGatewayTimeout {
-		t.Fatalf("hang stream = %d, want 504 (%s)", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusGatewayTimeout || !strings.Contains(rec.Body.String(), "UPSTREAM_TIMEOUT") {
+		t.Fatalf("hang stream = %d, want 504 UPSTREAM_TIMEOUT (%s)", rec.Code, rec.Body.String())
 	}
 }
 

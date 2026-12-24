@@ -131,8 +131,11 @@ func TestManagedToolIncompleteExecutionRetainsSharedExposure(t *testing.T) {
 			id := w.Header().Get(execution.AttemptHeader)
 			engine := quota.Engines()["tenant"]
 			info, err := engine.GetAttempt(context.Background(), "tenant", id)
-			if err != nil || info.Decision.State != "unknown" || info.Claim.Fence == 0 || calls.Load() != 1 || w.Code != 502 {
-				t.Fatal("incomplete execution lost its attempt/unknown exposure", info, err, w.Code)
+			if err != nil || info.Decision.State != "unknown" || info.Claim.Fence == 0 || calls.Load() != 1 {
+				t.Fatal("incomplete execution lost its attempt/unknown exposure", info, err)
+			}
+			if gone := ending == "client cancellation"; gone && w.Body.Len() != 0 || !gone && w.Code != 502 {
+				t.Fatal("answer of an incomplete execution", w.Code, w.Body.String())
 			}
 			balance, err := engine.BudgetBalance(context.Background(), "tenant", info.Plan.Budgets[0].Key)
 			if err != nil || balance.Held != 1 || balance.Consumed != 0 {

@@ -257,8 +257,14 @@ func (r *agentExecution) finish(complete bool, cause error) error {
 			return errors.Join(e, r.lease.Finish(ctx, execution.Result{StatusCode: r.status, ResponseComplete: true, Err: e}))
 		}
 	}
-	return r.lease.Finish(ctx, execution.Result{StatusCode: r.status, ResponseComplete: complete, Terminal: complete, Err: cause})
+	var failure *execution.UpstreamError
+	notSent := errors.As(cause, &failure) && failure.NotSent
+	return r.lease.Finish(ctx, execution.Result{StatusCode: r.status, NotSent: notSent, ResponseComplete: complete, Terminal: complete, Err: cause})
 }
+
+// abandon settles an invocation that failed. A settlement that fails too is for
+// the lease to report: its error must not replace the reason the caller gets.
+func (r *agentExecution) abandon(cause error) { _ = r.finish(false, cause) }
 func (r *agentExecution) resource(id string) error {
 	if r == nil {
 		return nil
@@ -323,28 +329,28 @@ func (b *acknowledgedAgentBody) Read(p []byte) (int, error) {
 			}
 			continue
 		}
-		if !errors.Is(e, io.EOF) {
-			b.failed = errors.Join(e, b.run.finish(false, e))
-			b.pending = nil
-			return 0, b.failed
+		if e != io.EOF {
+			return 0, b.fail(e)
 		}
 		if b.expected >= 0 && b.read != b.expected {
-			b.failed = errors.Join(io.ErrUnexpectedEOF, b.run.finish(false, io.ErrUnexpectedEOF))
-			b.pending = nil
-			return 0, b.failed
+			return 0, b.fail(io.ErrUnexpectedEOF)
 		}
 		if e = b.run.ctx.Err(); e != nil {
-			b.failed = errors.Join(e, b.run.finish(false, e))
-			b.pending = nil
-			return 0, b.failed
+			return 0, b.fail(e)
 		}
-		if e = b.run.finish(true, nil); e != nil {
-			b.failed = e
-			b.pending = nil
+		// A failed settlement withholds a result, not the agent's own error.
+		if e = b.run.finish(true, nil); e != nil && b.run.status < http.StatusBadRequest {
+			b.failed, b.pending = e, nil
 			return 0, e
 		}
 		b.complete = true
 	}
+}
+
+func (b *acknowledgedAgentBody) fail(err error) error {
+	b.run.abandon(err)
+	b.failed, b.pending = err, nil
+	return err
 }
 func (b *acknowledgedAgentBody) Close() error {
 	// Closing the native body must also unblock an outstanding read.
@@ -358,12 +364,10 @@ func (b *acknowledgedAgentBody) Close() error {
 	b.closed = true
 	if !b.complete && b.failed == nil {
 		if execution.RejectedBeforeProcessing(b.run.status) {
-			if err := b.run.finish(true, nil); err != nil {
-				b.failed = err
-			}
-			return errors.Join(closeErr, b.failed)
+			b.run.abandon(nil)
+			return closeErr
 		}
-		b.failed = errors.Join(io.ErrUnexpectedEOF, b.run.finish(false, io.ErrUnexpectedEOF))
+		_ = b.fail(io.ErrUnexpectedEOF)
 	}
 	return errors.Join(closeErr, b.failed)
 }

@@ -24,6 +24,7 @@ may need updating when that happens.
 | Trace context | `traceparent` and `tracestate` on upstream model, tool and agent requests, taken from the CLIENT span. |
 | Ledger correlation | Every [usage record](usage-ledger.md) carries `trace_id` and `span_id`. For a managed record, `span_id` is the CLIENT span; for a routed access-point model, the `aiplex.route` span. |
 | Log correlation | Every `request started` log line carries `trace_id`. API error bodies carry `trace_id`. |
+| Failed upstream calls | One log line per model, tool or agent call that got no complete answer, with the phase and the time limit that ended it. See [failed upstream calls](#failed-upstream-calls). |
 | Metrics | Request and exchange durations, token counters, cost, unknown cost and usage, quota denials and errors. See [metrics](#metrics). |
 
 When export is off, trace and span identifiers are still generated. Ledger
@@ -314,7 +315,7 @@ trace ID is ever a metric attribute**, and exemplars are off.
 | `aiplex.otlp.ingest` | counter | `{record}` | Records, data points and spans received from harnesses, by `aiplex.otlp.signal`, `aiplex.harness` and `aiplex.otlp.outcome` (values [above](#harness-telemetry-received-over-otlp)). |
 | `aiplex.budget.threshold_crosses` | counter | `{event}` | Budget thresholds reached and calls refused by an exhausted budget, by `aiplex.budget.threshold` (`50`, `80`, `100`, `exhausted`, or `other` for any other percentage). |
 | `aiplex.quota.denials` | counter | `{exchange}` | Exchanges refused by QuotaPlex admission, by `error.type`. A provider's own 429 is not counted here. |
-| `aiplex.quota.lease_finish_failed` | counter | `{lease}` | Quota lease settlements whose cleanup `Finish` call returned an error, by bounded `aiplex.quota.plane` label. |
+| `aiplex.quota.lease_finish_failed` | counter | `{lease}` | Quota leases of model, tool, agent and skill calls that could not be settled, by bounded `aiplex.quota.plane` label. If the quota store did not answer, the replica [reports the end of the call again](quotaplex-integration.md#acknowledgement-and-recovery) until the store takes it. An attempt that was recorded as [unknown](#quotaplex-unknown-attempts) is not counted. |
 | `aiplex.quota.binding_exposure_changes` | counter | `{change}` | Binding quarantines and fallbacks to the full provider limits, by `aiplex.quota.exposure_state` (`quarantined`, `using_full_provider_limits`) and bounded `aiplex.quota.reason` (also emitted as `quota.binding_exposure_changed` alert webhooks). |
 | `aiplex.quota.provider_limit.expired` | gauge | `{binding}` | Active provider limits past their `expires_at` timestamp across served tenants (also emitted as `quota.provider_limit_expiry` alert webhooks and surfaced by `aiplex doctor`). |
 | `aiplex.quota.provider_limit.expiring_soon` | gauge | `{binding}` | Active provider limits that expire within 7 days. |
@@ -357,6 +358,52 @@ The public gateway does not route `/metrics`. Scrape the `aiplex-api` service
 inside the cluster. The route is not public because metrics reveal access point and model names
 and traffic volumes, and it is not role-based because a scraper would then
 need an AIPlex identity token that expires.
+
+## Failed upstream calls
+
+When a model provider, tool server or agent gives no complete answer, the API logs
+one line at level `warn` with the message `upstream call failed`:
+
+```json
+{"level":"warn","request_id":"req-0d3f5a7c9b1e2f40-812","tenant":"example","plane":"llmplex","access_point":"ide","resource_id":"chat","model":"chat-model","operation":"openai.chat-completions","attempt_id":"attempt-example","kind":"timeout","phase":"headers","dispatch":"unknown","elapsed_ms":300002,"limit":"response_header_timeout","limit_ms":300000,"error":"net/http: timeout awaiting response headers","message":"upstream call failed"}
+```
+
+| Field | Value |
+| --- | --- |
+| `tenant`, `plane`, `access_point`, `resource_id`, `model`, `operation` | What was called, as the usage ledger names it. `access_point` and `model` are left out when the call has none. |
+| `request_id`, `trace_id` | The request's own, to find its ledger record and its spans. |
+| `attempt_id` | The quota attempt, when there is one. Read it with `aiplex quota attempt <id>`. |
+| `kind` | `timeout`: a time limit ended the call. `transport`: no connection, or it was lost before the response headers. `incomplete`: the answer broke off. |
+| `phase` | How far the call had come: `connect` (DNS and TCP), `tls`, `headers` (connected, no response headers yet) or `body`. |
+| `dispatch` | `not_sent`: no connection was obtained. `unknown`: the request may have been sent. `responded`: the response headers had arrived. |
+| `provider_status` | The status in those headers. |
+| `elapsed_ms` | The time since the call was dispatched. |
+| `limit`, `limit_ms` | The time limit that ended the call, by name, and its value. Left out when it was none of AIPlex's: the operating system gives up on a dead connection too. |
+| `error` | The cause as the transport reports it, up to 200 bytes. It can name the host and the address of the upstream. Quoted text in it is replaced by `"..."`, because it can repeat bytes the upstream sent. |
+
+| `limit` | Set by |
+| --- | --- |
+| `connect_timeout`, `response_header_timeout` | The [connections file](connected-plexes.md#time-limits-for-upstream-calls) |
+| `max_stream_seconds` | The model surface |
+| `max_duration_seconds` | The tool connection |
+| `tls_handshake_timeout` | Fixed: 10 seconds |
+| `agent_call_limit` | Fixed: 30 minutes for an agent call or an A2A call without streaming, 5 minutes for an A2A stream |
+
+The caller never sees the cause or the address. It gets a code and a message that
+say whether a repeat can run twice
+([access points](access-points.md#response-headers)).
+
+The line is not written for these:
+
+- A provider's own `4xx` or `5xx`. That is an answer. The usage ledger records it.
+- A call that ended because its caller left. The ledger records
+  `client_disconnected`.
+- A WebSocket session that ends after its upgrade.
+- An agent's answer that breaks off after its response headers. Only the A2A
+  gateway reports that, for the agent connections it calls.
+
+Each attempt of a routed model writes its own line. A read-only tool call that was
+tried twice writes one, and none if the second try got an answer.
 
 ## Configuration
 

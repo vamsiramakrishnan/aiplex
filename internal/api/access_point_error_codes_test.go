@@ -77,9 +77,13 @@ func TestRefusalCodesFitTheHeader(t *testing.T) {
 		regexp.MustCompile(`backendFailure\{[^,]+, "([^"]+)"`),
 		regexp.MustCompile(`\bfail\(w, r, [^,]+, "([^"]+)"`),
 		regexp.MustCompile(`\bdenial\("([^"]+)"`),
+		regexp.MustCompile(`\bafterResponse\("([^"]+)"`),
+		regexp.MustCompile(`\bx\.fail\([^,]+, "([^"]+)"`),
+		regexp.MustCompile(`\brefusal\.Code = (?:[^",]+, )?"([^"]+)"`),
+		regexp.MustCompile(`\b(?:refuse\(|writeAgentFailure\(w, r, )failure, "([^"]+)"`),
 	}
 	seen := 0
-	for _, dir := range []string{".", "../../pkg/modelapi", "../../pkg/toolexec"} {
+	for _, dir := range []string{".", "../../pkg/execution", "../../pkg/modelapi", "../../pkg/toolexec"} {
 		for file, lines := range sourceFiles(t, dir) {
 			for i, line := range lines {
 				for _, p := range patterns {

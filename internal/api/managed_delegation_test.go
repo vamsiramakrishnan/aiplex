@@ -53,6 +53,41 @@ func TestManagedDelegationPreservesOnlyLocalNativeBudgetRefusal(t *testing.T) {
 	}
 }
 
+// The caller of a delegation learns from the failed child whether a repeat can run
+// twice. Children that completed would run again in any case.
+func TestManagedDelegationReportsUpstreamFailureOfChild(t *testing.T) {
+	r, cancel := startDelegation(httptest.NewRequest(http.MethodPost, "/", nil), time.Unix(1_800_000_000, 0), "root")
+	defer cancel()
+	completed := []agentplex.ChildInvocation{{RequestID: "child-1"}}
+	for _, test := range []struct {
+		name      string
+		failure   execution.UpstreamError
+		completed []agentplex.ChildInvocation
+		retry     string
+	}{
+		{"may have run", execution.UpstreamError{Phase: execution.PhaseHeaders, TimedOut: true}, nil, "false"},
+		{"not sent", execution.UpstreamError{Phase: execution.PhaseConnect, NotSent: true}, nil, "true"},
+		{"not sent after a completed child", execution.UpstreamError{Phase: execution.PhaseConnect, NotSent: true}, completed, "false"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			refusal := test.failure.Refusal()
+			child := httptest.NewRecorder()
+			child.Header().Set("X-Should-Retry", refusal.Headers["X-Should-Retry"])
+			refuseNative(child, WireOpenAIChat, refusal.Status, refusal.Code, refusal.Message)
+
+			w := httptest.NewRecorder()
+			writeDelegationFailure(w, r, child.Code, child.Header(), child.Body.Bytes(), test.completed)
+			var failure models.APIError
+			if err := json.Unmarshal(w.Body.Bytes(), &failure); err != nil || w.Code != refusal.Status || failure.Code != refusal.Code || failure.Message != refusal.Message {
+				t.Fatalf("%d %s (%v)", w.Code, w.Body, err)
+			}
+			if got := w.Header().Get("X-Should-Retry"); got != test.retry {
+				t.Fatalf("X-Should-Retry = %q", got)
+			}
+		})
+	}
+}
+
 func TestManagedDelegationPinnedChildrenAndPartialFailure(t *testing.T) {
 	env := newSharingTrustEnv(t)
 	env.putAccessPoint(AccessPoint{ID: "agents", CallerKinds: []string{CallerUser}, Models: []AccessPointModel{{Name: "mock-gpt", SurfaceRef: "openai-surf", NativeModel: "mock-gpt"}}})

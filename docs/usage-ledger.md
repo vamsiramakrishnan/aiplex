@@ -678,13 +678,15 @@ When `AIPLEX_BIGQUERY_PROJECT`, `AIPLEX_BIGQUERY_DATASET`, and `AIPLEX_BIGQUERY_
 ## Error classes
 
 `error_class` is set when `status` is not `ok`. Provider and gateway failures use the
-HTTP-status class below. A quota, capacity or session reason replaces that class.
+HTTP-status class below. A quota, capacity or session reason replaces that class. A quota
+attempt that ends as unknown after a failure does not: the record keeps the class of the failure.
 
 | `error_class` | Set when |
 | --- | --- |
 | `unauthenticated` (401), `forbidden` (403), `not_found` (404), `conflict` (409), `rate_limited` (429), `invalid_request` (400, 413, 415, 422), `client_error` (other 4xx), `unsupported` (501), `upstream_error` (502), `unavailable` (503), `timeout` (504), `server_error` (other 5xx) | The HTTP status is 400 or higher. |
+| `timeout` | Also when a [time limit](connected-plexes.md#time-limits-for-upstream-calls) ended a model call after its response had begun. |
 | `stream_aborted` | The response began but did not complete. |
-| `client_disconnected` | The caller disconnected, or a write to the caller failed. |
+| `client_disconnected` | The caller disconnected, or a write to the caller failed. Models, tools and agents share this class, and `http_status` is omitted when the caller left before an answer. |
 | `session_usage_<bound>` | A WebSocket session ended without final usage. `<bound>` is `lower_bound`, `ambiguous` or `partial`. |
 | `capacity_cooldown` | The request was rejected by the surface's [capacity policy](model-providers.md#capacity-policy) while the provider was throttling. It is not a provider error. |
 | `capacity_shed` | The request was rejected by the capacity policy's headroom rule. Callers below `min_weight` are shed first. It is not a provider error. |

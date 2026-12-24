@@ -203,14 +203,17 @@ On success the upstream response is returned with its own status code. The handl
 | 403 | `ACTION_DENIED` | The grant `a2a:agent:{id}:{operation}` is missing, or the current grant is missing at dispatch |
 | 404 | `NOT_FOUND` | No connection with this identifier in the tenant |
 | 500 | `RESOURCE_ERROR` | Resource store unavailable or the saved connection cannot be read |
-| 502 | `INVOCATION_FAILED` | The call failed before a response was received |
+| 502 | `INVOCATION_FAILED` | The call failed before a response was received. The message says whether the request was sent. |
 | 503 | `GOVERNANCE_BINDING_UNAVAILABLE` | The governance binding is missing, or it does not identify this runtime |
 | 503 | `NETWORK_PROFILE_UNAVAILABLE` | The network profile is missing in the tenant |
 | 503 | `CREDENTIAL_DESTINATION_DENIED` | The identity is not permitted for the endpoint |
 | 503 | `NETWORK_UNAVAILABLE` | The outbound policy is not configured |
 | 503 | `IDENTITY_UNAVAILABLE` | The identity reference cannot be resolved |
 | 503 | `AGENT_UNAVAILABLE` | The invoker cannot be created from the saved connection |
+| 504 | `UPSTREAM_TIMEOUT` | The agent did not connect, or sent no response headers, within the [time limits](../library/connected-plexes.md#time-limits-for-upstream-calls) |
 | other | from the layer | Quota or execution rejections, for example `503 AGENT_EXECUTION_UNAVAILABLE` for a managed execution lease that is unavailable. These codes come from the quota or execution layer and are not fixed by this route. |
+
+A failed call also has `X-Should-Retry`. It is `true` only when no connection to the agent was obtained. With `false` the agent may have done the work or may still be doing it, so a repeat can run twice.
 
 ### Example
 

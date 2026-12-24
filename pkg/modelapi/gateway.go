@@ -124,10 +124,14 @@ type Options struct {
 	// and headers, or the transport error and whether the request provably
 	// never left). A routing layer uses it to classify an attempt.
 	ObserveDispatch func(context.Context, DispatchOutcome)
-	// ObserveStreamReadError signals a non-EOF body read failure on a
-	// successful provider event stream. It does not change the bytes or
-	// report missing usage, downstream write errors or local refusals.
+	// ObserveStreamReadError signals a non-EOF body read failure of a 2xx
+	// provider response, also when the caller caused it by leaving. It does
+	// not report missing usage, downstream write errors or local refusals.
 	ObserveStreamReadError func()
+	// OnUpstreamFailure receives a call whose upstream gave no complete
+	// answer: at most once per call and before its lease is settled, but not
+	// when the caller has gone. A provider's own error is an answer.
+	OnUpstreamFailure func(context.Context, UpstreamFailure)
 	// OnUpstreamAuthRejected runs when the upstream provider answers 401 for
 	// the credential that the gateway presented, so that the next request can
 	// obtain a new one. A 403 says that the credential is valid.
@@ -380,11 +384,8 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			run.dispatchedModel = g.normalizeModel(metadata.Model)
 		}
 		defer run.close()
-		if receipt, ok := lease.(execution.AttemptReceipt); ok {
-			id := receipt.AttemptID()
-			if id != "" && len(id) <= 1024 && !strings.ContainsAny(id, "\r\n") {
-				w.Header().Set(execution.AttemptHeader, id)
-			}
+		if id := run.attemptID(); id != "" {
+			w.Header().Set(execution.AttemptHeader, id)
 		}
 	}
 	hit, store := g.cacheLookup(r, op, metadata, body)
@@ -416,13 +417,10 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeExecutionError(w, e)
 		return
 	}
-	response, notSent, e := g.do(request)
-	if e != nil {
-		if err := run.finish(transportResult(e, notSent)); err != nil {
-			writeExecutionError(w, err)
-			return
-		}
-		errorcode.Refuse(w, http.StatusBadGateway, "UPSTREAM_UNAVAILABLE", "upstream unavailable")
+	response, failure := g.do(request, op, metadata.Model, run)
+	if failure != nil {
+		_ = run.finish(execution.Result{Err: failure, NotSent: failure.NotSent})
+		refuseUpstream(w, r, failure.Refusal())
 		return
 	}
 	defer response.Body.Close()
@@ -430,10 +428,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if response.StatusCode >= 300 && response.StatusCode < 400 {
-		if err := run.finish(execution.Result{StatusCode: response.StatusCode, Err: errors.New("upstream redirect refused")}); err != nil {
-			writeExecutionError(w, err)
-			return
-		}
+		_ = run.finish(execution.Result{StatusCode: response.StatusCode, Err: errors.New("upstream redirect refused")})
 		errorcode.Refuse(w, http.StatusBadGateway, "UPSTREAM_REDIRECT_REFUSED", "upstream redirects are not supported")
 		return
 	}
@@ -458,7 +453,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if run != nil {
 			if err := g.copyControlledSSE(w, r, response.Body, owner, op, run, response.StatusCode, commitSSE); err != nil {
-				writeControlledStreamError(w, err)
+				writeControlledStreamError(w, r, err)
 			}
 			return
 		}
@@ -467,25 +462,21 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if run != nil {
-		data, err := io.ReadAll(io.LimitReader(response.Body, g.options.MaxBodyBytes+1))
-		if err != nil || int64(len(data)) > g.options.MaxBodyBytes {
-			if err == nil {
-				err = errors.New("response observation bound exceeded")
-			}
-			_ = run.finish(execution.Result{StatusCode: response.StatusCode, Err: err})
-			errorcode.Refuse(w, http.StatusBadGateway, "UPSTREAM_RESPONSE_TOO_LARGE", "upstream response exceeds observation bound")
+		data, ok := g.readBody(w, r, run, response)
+		if !ok {
 			return
 		}
 		terminal := false
 		if success && (op.Action == Create || jsonResponse) {
-			terminal, err = g.observeControlledJSON(owner, op, data, run)
-			if err != nil {
+			var err error
+			if terminal, err = g.observeControlledJSON(owner, op, data, run); err != nil {
 				_ = run.finish(execution.Result{StatusCode: response.StatusCode, ResponseComplete: true, Err: err})
-				writeControlledStreamError(w, err)
+				writeControlledStreamError(w, r, err)
 				return
 			}
 		}
-		if err = run.finish(execution.Result{StatusCode: response.StatusCode, ResponseComplete: true, Terminal: terminal, Rejected: !success && g.rejectedBeforeProcessing(response.StatusCode)}); err != nil {
+		// The provider's own error reaches the caller however its settlement ends.
+		if err := run.finish(execution.Result{StatusCode: response.StatusCode, ResponseComplete: true, Terminal: terminal, Rejected: !success && g.rejectedBeforeProcessing(response.StatusCode)}); err != nil && success {
 			writeExecutionError(w, err)
 			return
 		}
@@ -504,13 +495,12 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Creation responses must be examined and durably bound before delivery.
 	// Other potentially large bodies stream directly after headers are selected.
 	if success && (op.Action == Create || jsonResponse) {
-		data, e := io.ReadAll(io.LimitReader(response.Body, g.options.MaxBodyBytes+1))
-		if e != nil || int64(len(data)) > g.options.MaxBodyBytes {
-			errorcode.Refuse(w, 502, "UPSTREAM_RESPONSE_TOO_LARGE", "upstream response exceeds observation bound")
+		data, ok := g.readBody(w, r, run, response)
+		if !ok {
 			return
 		}
 		if e = g.observeJSON(r.Context(), owner, op, data, true); e != nil {
-			errorcode.Refuse(w, 502, "OWNERSHIP_UNAVAILABLE", "resource ownership could not be persisted")
+			refuseUpstream(w, r, afterResponse("OWNERSHIP_UNAVAILABLE", "resource ownership could not be persisted"))
 			return
 		}
 		if store != nil && jsonResponse {

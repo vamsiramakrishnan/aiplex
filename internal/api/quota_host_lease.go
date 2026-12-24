@@ -24,7 +24,7 @@ func quotaUsagePolicy(binding QuotaBinding, proof *QuotaBoundsProof, request []b
 		Profile: binding.Profile, Plane: binding.Plane, Meters: binding.Meters,
 		ModelVersion: binding.ModelVersion, Strict: quotaStrictProfile(binding.Profile),
 		ExposureIsAllowance: binding.Profile == quotaProfileLiveAllowance,
-		ZeroOnNotSent:       binding.Plane == "llmplex" || binding.Plane == "a2aplex" || binding.Plane == "skillsplex" || binding.Profile == quotaProfileToolUsage,
+		ZeroOnNotSent:       binding.Plane == "llmplex" || binding.Plane == "a2aplex" || binding.Plane == "skillsplex" || binding.Profile == quotaProfileToolUsage || isGovernedNonCallPrimitive(binding.OperationID),
 		ZeroOnRejection:     binding.Plane == "llmplex" || binding.Profile == quotaProfileToolUsage,
 		ZeroOnCache:         binding.Plane == "llmplex", UnpricedOnRejection: binding.Plane == "a2aplex",
 		ValidateTerminal:    func(native map[string]int64) error { return quotaValidateNativeUsage(binding, native) },

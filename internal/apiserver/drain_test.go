@@ -482,6 +482,57 @@ func TestCutOffCallsFinishTheirBooking(t *testing.T) {
 	}
 }
 
+// heldListener closes after the caller has an answer, or when it should have had one.
+type heldListener struct {
+	net.Listener
+	answered <-chan struct{}
+}
+
+func (l heldListener) Close() error {
+	select {
+	case <-l.answered:
+	case <-time.After(50 * time.Millisecond):
+	}
+	return l.Listener.Close()
+}
+
+func TestCutOffIsNoEmptyAnswer(t *testing.T) {
+	gate := api.NewDrainGate()
+	started, answered := make(chan struct{}), make(chan struct{})
+	app := &server{drain: gate, handler: http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		_, end, ok := gate.Acquire(r.Context())
+		if !ok {
+			t.Error("refused")
+			return
+		}
+		defer end()
+		close(started)
+		<-r.Context().Done()
+	})}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() {
+		done <- serveAndDrain(ctx, &config.Config{}, app, RunOptions{Listener: heldListener{ln, answered}, DrainTimeout: 20 * time.Millisecond})
+	}()
+	go func() {
+		defer close(answered)
+		if resp, err := http.Get("http://" + ln.Addr().String()); err == nil {
+			resp.Body.Close()
+			t.Error("a call that was cut off got the status", resp.StatusCode)
+		}
+	}()
+	<-started
+	stop()
+	if err := <-done; !errors.Is(err, api.ErrDrainTimeout) {
+		t.Fatal(err)
+	}
+	<-answered
+}
+
 func TestDrainSecondSignalForcesImmediateClose(t *testing.T) {
 	h := startDrainHarness(t, 30*time.Second)
 	defer h.cleanup()

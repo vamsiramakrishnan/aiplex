@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 	"github.com/vamsiramakrishnan/aiplex/pkg/retry"
 )
 
@@ -34,7 +35,15 @@ func (t *TransportRetry) attempts() int {
 	return t.Attempts
 }
 
-func (g *Gateway) sendWithSession(ctx context.Context, method string, body []byte, retryTransport bool, sessionID string) (Credential, *http.Response, error) {
+// sendFailure is a request that got no response, over all of its tries.
+type sendFailure struct {
+	notSent bool // no try obtained a connection
+	// err is the *execution.UpstreamError, or what stopped a try before it was
+	// sent: errCredential or an error of BeforeDispatch.
+	err error
+}
+
+func (g *Gateway) sendWithSession(ctx context.Context, method string, body []byte, retryTransport bool, sessionID string) (Credential, *http.Response, *sendFailure) {
 	policy := retry.Policy{MaxAttempts: 1}
 	if retryTransport && g.options.Retry != nil {
 		// A fixed wait: Base and Max equal, no jitter.
@@ -42,6 +51,7 @@ func (g *Gateway) sendWithSession(ctx context.Context, method string, body []byt
 		policy = retry.Policy{MaxAttempts: g.options.Retry.attempts(), Backoff: retry.Backoff{Base: wait, Max: wait, Jitter: retry.NoJitter}}
 	}
 	recheck := g.options.BeforeDispatch != nil
+	ctx, trace := execution.TraceDispatch(ctx)
 	var credential Credential
 	var response *http.Response
 	err := retry.Do(ctx, policy, func(ctx context.Context, _ int) error {
@@ -63,14 +73,15 @@ func (g *Gateway) sendWithSession(ctx context.Context, method string, body []byt
 		// error; an HTTP status is returned to the caller, never retried.
 		resp, err := g.client.Do(upstream)
 		if err != nil {
-			return err
+			return trace.SendFailed(ctx, err)
 		}
 		credential, response = cred, resp
 		return nil
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, &sendFailure{notSent: trace.NotSent(), err: err}
 	}
+	response.Body = trace.Body(ctx, response, nil)
 	return credential, response, nil
 }
 

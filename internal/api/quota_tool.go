@@ -144,6 +144,7 @@ func (h *ConnectedHandler) NativeTool(w http.ResponseWriter, r *http.Request) {
 	var rawBody []byte
 	var primReq toolexec.PrimitiveRequest
 	var isNonCallPrimitive bool
+	operation := toolexec.MethodToolsCall
 	if r.Method == http.MethodPost && r.Body != nil {
 		const maxToolBody = 1 << 20
 		rawBody, err = io.ReadAll(io.LimitReader(r.Body, maxToolBody+1))
@@ -154,9 +155,12 @@ func (h *ConnectedHandler) NativeTool(w http.ResponseWriter, r *http.Request) {
 		r.Body = io.NopCloser(bytes.NewReader(rawBody))
 		r.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(rawBody)), nil }
 		if len(rawBody) <= maxToolBody {
-			if parsed, pErr := toolexec.ParsePrimitiveRequest(rawBody); pErr == nil && isGovernedNonCallPrimitive(parsed.Method) {
-				primReq = parsed
-				isNonCallPrimitive = true
+			if parsed, pErr := toolexec.ParsePrimitiveRequest(rawBody); pErr == nil {
+				operation = parsed.Method
+				if isGovernedNonCallPrimitive(parsed.Method) {
+					primReq = parsed
+					isNonCallPrimitive = true
+				}
 			}
 		}
 	}
@@ -264,6 +268,21 @@ func (h *ConnectedHandler) NativeTool(w http.ResponseWriter, r *http.Request) {
 	// separate so it cannot relabel this call in the usage ledger.
 	discovery := opts
 	usage.instrumentTool(&opts)
+	// outcome is what the tool server did. Nothing was sent until it is reported.
+	outcome := execution.Result{NotSent: true}
+	observeResult := opts.ObserveResult
+	opts.ObserveResult = func(ctx context.Context, result execution.Result) {
+		outcome = result
+		if failure := (*execution.UpstreamError)(nil); errors.As(result.Err, &failure) {
+			noteUpstreamFailure(r, h.Runtime, usage, upstreamTarget{
+				tenant: tenant, plane: usageledger.PlaneMCP, resourceID: id,
+				limitName: "max_duration_seconds", limit: config.EffectiveMaxDuration(toolexec.DefaultMaxDuration),
+			}, transportFailure(operation, usage, failure))
+		}
+		if observeResult != nil {
+			observeResult(ctx, result)
+		}
+	}
 	h.installToolRules(r, tenant, record, connection, &opts, usage)
 	h.installToolHooks(r, tenant, id, &opts, usage)
 	if origAuthorize := opts.Authorize; origAuthorize != nil {
@@ -330,8 +349,8 @@ func (h *ConnectedHandler) NativeTool(w http.ResponseWriter, r *http.Request) {
 		}
 		if opts.Prepare != nil {
 			prepOnce.Do(func() {
-				var rawLease execution.Lease
-				rawLease, prepErr = opts.Prepare(ctx, toolexec.Invocation{
+				var lease execution.Lease
+				lease, prepErr = opts.Prepare(ctx, toolexec.Invocation{
 					Context:    authorizedContext,
 					Connection: config,
 					Request: toolexec.Request{
@@ -344,7 +363,7 @@ func (h *ConnectedHandler) NativeTool(w http.ResponseWriter, r *http.Request) {
 				if prepErr != nil {
 					return
 				}
-				primLease = usage.wrapLease(rawLease)
+				primLease = lease
 				prepErr = primLease.BeforeDispatch(ctx)
 			})
 			if prepErr != nil {
@@ -358,15 +377,11 @@ func (h *ConnectedHandler) NativeTool(w http.ResponseWriter, r *http.Request) {
 		Error(w, r, 503, "TOOL_EXECUTION_UNAVAILABLE", "managed tool execution is unavailable")
 		return
 	}
-	sendCtx, connected := execution.ConnectionTrace(r.Context())
-	r = r.WithContext(sendCtx)
 	started := time.Now()
 	cw := &primitiveCaptureWriter{ResponseWriter: w}
 	gateway.ServePrimitiveHTTP(cw, r)
-	status := cw.status
-	if status == 0 {
-		status = http.StatusOK
-	}
+	status := cw.status // 0 if the caller has gone and got no answer
+	delivered := outcome.Terminal && status >= 200 && status < 300
 	durationMS := max(int64(0), time.Since(started).Milliseconds())
 	counters := map[string]int64{
 		"requests":                               1,
@@ -374,7 +389,7 @@ func (h *ConnectedHandler) NativeTool(w http.ResponseWriter, r *http.Request) {
 		toolexec.CounterToolDurationMilliseconds: durationMS,
 	}
 	if primLease != nil {
-		if status >= 200 && status < 300 {
+		if delivered {
 			obsErr := primLease.Observe(r.Context(), execution.Observation{Source: "upstream", Counters: counters, Cumulative: true, Terminal: true})
 			if obsErr == nil {
 				_ = finishLease(r.Context(), usageledger.PlaneMCP, primLease, execution.Result{StatusCode: status, ResponseComplete: true, Terminal: true})
@@ -382,13 +397,14 @@ func (h *ConnectedHandler) NativeTool(w http.ResponseWriter, r *http.Request) {
 				_ = finishLease(r.Context(), usageledger.PlaneMCP, primLease, execution.Result{StatusCode: status, Err: obsErr})
 			}
 		} else {
-			_ = finishLease(r.Context(), usageledger.PlaneMCP, primLease, execution.Result{
-				StatusCode: status,
-				NotSent:    !connected(),
-				Err:        fmt.Errorf("primitive failed with status %d", status),
-			})
+			cause := outcome.Err
+			if cause == nil {
+				cause = fmt.Errorf("primitive refused with status %d", status)
+			}
+			// AIPlex's own status is no evidence about the upstream.
+			_ = finishLease(r.Context(), usageledger.PlaneMCP, primLease, execution.Result{StatusCode: outcome.StatusCode, NotSent: outcome.NotSent, Err: cause})
 		}
-	} else if status >= 200 && status < 300 {
+	} else if delivered {
 		usage.observe(counters, true, "", true, "")
 	}
 }

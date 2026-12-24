@@ -63,6 +63,22 @@ func TestGateway503Explanations(t *testing.T) {
 	}
 }
 
+// A tool server that is too slow gets the guidance of one that fails.
+func TestConnectionTestExplains504(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Aiplex-Error-Code", "UPSTREAM_TIMEOUT")
+		http.Error(w, "upstream sent no response headers within 300s", http.StatusGatewayTimeout)
+	}))
+	defer srv.Close()
+	t.Setenv("AIPLEX_URL", srv.URL)
+	text := cliErrText(printConnectionTools(context.Background(), io.Discard, aiplex.NewClient(srv.URL), "c1"))
+	for _, want := range []string{"tools/list through the gateway failed: upstream sent no response headers", "could not get a valid answer", "--allow-origin"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("missing %q in:\n%s", want, text)
+		}
+	}
+}
+
 // The whole path: a plain-text 503 from the server reaches the message.
 func TestConnectionTestShowsPlainTextGateway503(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -342,6 +358,28 @@ func TestToolCallDispatchHints(t *testing.T) {
 			code:   "UPSTREAM_RESPONSE_INVALID",
 			body:   `{"code":"UPSTREAM_RESPONSE_INVALID","message":"tool response did not establish terminal usage","dispatch":"responded","automatic_retry":false}`,
 			want:   []string{"dispatch: responded", "do not automatically retry"},
+		},
+		{
+			name:     "504 not_sent",
+			status:   http.StatusGatewayTimeout,
+			code:     "UPSTREAM_TIMEOUT",
+			body:     `{"code":"UPSTREAM_TIMEOUT","message":"upstream connection was not ready within 10s; the request was not sent","dispatch":"not_sent"}`,
+			want:     []string{"could not get a valid answer from the tool server", "dispatch: not_sent", "within 10s"},
+			excluded: []string{"do not automatically retry"},
+		},
+		{
+			name:   "504 unknown",
+			status: http.StatusGatewayTimeout,
+			code:   "UPSTREAM_TIMEOUT",
+			body:   `{"code":"UPSTREAM_TIMEOUT","message":"upstream sent no response headers within 300s","dispatch":"unknown","may_still_be_running":true,"automatic_retry":false}`,
+			want:   []string{"could not get a valid answer from the tool server", "dispatch: unknown", "may still be running", "Check before retrying"},
+		},
+		{
+			name:   "504 responded",
+			status: http.StatusGatewayTimeout,
+			code:   "UPSTREAM_TIMEOUT",
+			body:   `{"code":"UPSTREAM_TIMEOUT","message":"upstream response did not finish within 300s","dispatch":"responded","may_still_be_running":true,"automatic_retry":false}`,
+			want:   []string{"dispatch: responded", "took too long", "do not automatically retry"},
 		},
 		{
 			name:     "503 credential not_sent avoids may-have-reached-tool claim",

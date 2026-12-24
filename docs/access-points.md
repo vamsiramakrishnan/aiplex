@@ -791,18 +791,47 @@ code is set by the code that produces the refusal, which passes it along as a va
 out of a message. A code that did not fit the header would be sent as `UNSPECIFIED` and logged as an
 error, so a refusal AIPlex produced never goes without the header.
 
-AIPlex does its own routing and retries across its backends, so its own `502` and `503` answers (for
-example `UPSTREAM_UNAVAILABLE` when the provider could not be reached) carry the code and are final: a
-proxy that treats the header as final does not try another backend for them.
+AIPlex does its own routing and retries across its backends, so its own `502`, `503` and `504` answers
+(for example `UPSTREAM_UNAVAILABLE` when the provider could not be reached, or `UPSTREAM_TIMEOUT` when it
+did not answer in time) carry the code and are final: a proxy that treats the header as final does not try
+another backend for them.
+
+**When the provider gave no complete answer.** If the caller has received nothing yet, the code names the
+failure. The message says whether the request was sent and, for a time limit, how long AIPlex waited.
+`X-Should-Retry` tells an SDK that honours it whether it may repeat the call by itself:
+
+| What happened | Status | Code | `X-Should-Retry` |
+| --- | --- | --- | --- |
+| No connection, or no finished TLS handshake, within the time limit | 504 | `UPSTREAM_TIMEOUT` | `true` |
+| Connection refused, host name not found, or address refused by the endpoint policy | 502 | `UPSTREAM_UNAVAILABLE` | `true` |
+| No response headers, or no end of the answer, within the time limit | 504 | `UPSTREAM_TIMEOUT` | `false` |
+| Connection lost before the response headers | 502 | `UPSTREAM_UNAVAILABLE` | `false` |
+| The answer broke off | 502 | `UPSTREAM_RESPONSE_INCOMPLETE` | `false` |
+| The answer arrived and AIPlex cannot deliver it: too large, invalid, usage not acknowledged, ownership or batch not recorded | 502 | `UPSTREAM_RESPONSE_TOO_LARGE`, `UPSTREAM_RESPONSE_INVALID`, `UPSTREAM_RESPONSE_UNACKNOWLEDGED`, `OWNERSHIP_UNAVAILABLE`, `BATCH_UNAVAILABLE` | `false` |
+
+`true` means that no connection was obtained, so the provider never saw the request. With `false` the
+provider may have run the request or may still be running it, and a repeat can run and be billed twice.
+These answers have no `Retry-After`, because AIPlex does not know when the provider recovers. Under
+[quota](quotaplex-integration.md) the caller gets the same answers: a settlement that fails can hold back a
+complete answer, but it never replaces a failure. The time limits are listed in [time limits for upstream
+calls](connected-plexes.md#time-limits-for-upstream-calls).
+
+Agent and A2A calls send the same header and the same kind of message. A time limit is
+`504 UPSTREAM_TIMEOUT` there too, and other failures keep the code of their route. Tool calls report
+`dispatch`, as described in the *MCP tools* row below.
 
 In an OpenAI-shaped body the `code` is the header's value in lower case for AIPlex's JSON refusals (the
-gate, model lookup, router, hook refusals). It differs for refusals the managed model path writes as
-plain text (missing grants, quota, capacity, upstream failures): there the body's `code` is derived from
-the status (for example `permission_denied`, `resource_exhausted`) and the header is the only carrier of
-AIPlex's code. `UPSTREAM_CREDENTIAL_REJECTED` has the body code `upstream_credential_rejected`. Anthropic,
-Gemini and Bedrock bodies carry no `code` of their own, except for hook refusals (see
-[request hooks](request-hooks.md#refusals)). Hook refusals send the header upper case (`HOOK_DENIED`,
-`HOOK_UNAVAILABLE`, `HOOK_POLICY_UNAVAILABLE`); their bodies keep their codes.
+gate, model lookup, router) and for hook, access policy, quota, capacity, delegated OAuth and upstream
+refusals. An exhausted budget is `insufficient_quota`, the code OpenAI clients know. The body differs from the
+header for the other refusals that the managed model path writes as plain text, such as a missing grant or an
+unavailable credential: there the body's `code` is derived from the status (for example `permission_denied`,
+`unavailable`) and the header is the only carrier of AIPlex's code.
+
+The other wires carry AIPlex's code for hook ([request hooks](request-hooks.md#refusals)), access policy,
+quota, capacity, delegated OAuth, rate limit, overload and upstream refusals, and no code for the rest.
+Anthropic bodies have it as `error.code` in lower case. Gemini bodies have it as the `reason` of a
+`google.rpc.ErrorInfo` detail, where an upstream refusal repeats `X-Should-Retry` as `retryable`. Bedrock
+bodies have it as `code` in lower case, except for capacity refusals.
 
 Not covered. After a stream has started the code header cannot be added: the status and headers are
 already sent. The stream then just ends; AIPlex writes no error event of its own, and an error event the
@@ -856,13 +885,14 @@ connection: `TestWebSocketUpgradeCarriesTheRequestIDs`).
 | Managed model path | AIPlex's own provider credential was refused by the provider (body code `upstream_credential_rejected`) | 502 | `UPSTREAM_CREDENTIAL_REJECTED` |
 | Model, tool and agent calls | The connection calls its provider as the user, and the user has to [sign in there](identityplex.md#recover-a-delegated-session) (`details.reason`, `details.authorize_path`) | 401 (`/ap/{id}/mcp`: 200) | `DELEGATED_OAUTH_REQUIRED` |
 | Managed model path | Credential, network, live or execution control unavailable | 503 | `CREDENTIAL_UNAVAILABLE`, `NETWORK_PROFILE_UNAVAILABLE`, `CREDENTIAL_DESTINATION_DENIED`, `NETWORK_UNAVAILABLE`, `LIVE_UNAVAILABLE`, `EXECUTION_UNAVAILABLE`, `UPLOAD_UNAVAILABLE` |
-| Managed model path | Provider unreachable, redirected, or its answer too large, invalid or not acknowledged; ownership or batch not recorded. A routed model whose held provider error is over the 1 MiB retained bound is also `UPSTREAM_RESPONSE_TOO_LARGE`, with the provider's status | 502 | `UPSTREAM_UNAVAILABLE`, `UPSTREAM_REDIRECT_REFUSED`, `UPSTREAM_RESPONSE_TOO_LARGE`, `UPSTREAM_RESPONSE_INVALID`, `UPSTREAM_RESPONSE_UNACKNOWLEDGED`, `OWNERSHIP_UNAVAILABLE`, `BATCH_UNAVAILABLE` |
+| Managed model path | A time limit ended the call before the caller received anything | 504 | `UPSTREAM_TIMEOUT` |
+| Managed model path | Provider unreachable, redirected, or its answer broken off, too large, invalid or not acknowledged; ownership or batch not recorded. A routed model whose held provider error is over the 1 MiB retained bound is also `UPSTREAM_RESPONSE_TOO_LARGE`, with the provider's status | 502 | `UPSTREAM_UNAVAILABLE`, `UPSTREAM_REDIRECT_REFUSED`, `UPSTREAM_RESPONSE_INCOMPLETE`, `UPSTREAM_RESPONSE_TOO_LARGE`, `UPSTREAM_RESPONSE_INVALID`, `UPSTREAM_RESPONSE_UNACKNOWLEDGED`, `OWNERSHIP_UNAVAILABLE`, `BATCH_UNAVAILABLE` |
 | WebSocket | Handshake refused | 4xx | `WEBSOCKET_HANDSHAKE_REFUSED` |
 | MCP | Not POST/DELETE; origin; content type; body too large; invalid JSON-RPC, id or version; module disabled; connection not exposed; schema pin drift; session error | 405, 403, 415, 413, 400, 401, 404, 502, 503 | `METHOD_NOT_ALLOWED`, `ORIGIN_NOT_ALLOWED`, `UNSUPPORTED_MEDIA_TYPE`, `REQUEST_TOO_LARGE`, `INVALID_REQUEST`, `UNSUPPORTED_PROTOCOL_VERSION`, `MODULE_DISABLED`, `NOT_FOUND`, `TOOL_SCHEMA_DRIFT`, `SESSION_FORBIDDEN`, `SESSION_EXPIRED`, `SESSION_NOT_FOUND`, `SESSION_UNAVAILABLE` |
 | MCP (HTTP 200 JSON-RPC errors) | Unknown method (including `resources/*`/`prompts/*` on aggregate `/mcp`); invalid params; QoS without quota; listing unavailable | 200 | `METHOD_NOT_FOUND`, `INVALID_PARAMS`, `QUOTA_UNAVAILABLE`, `TOOL_LISTING_UNAVAILABLE` |
 | MCP tools | A governed denial: grant, connection policy, tool policy, unified access policy, hook (the reason in upper case, for example `SCOPE`, `HOOK_DENIED`, `TOOL_POLICY_DENIED`, `ACCESS_POLICY_DENIED`) | 200, 403 | the denial's reason |
-| MCP tools | Tool quota, configuration, upstream unavailable or invalid, credential unavailable, bad request (an answer of the managed tool path that has no code of its own is `TOOL_CALL_FAILED`). Failed `tools/call` send and invalid-response errors also report `dispatch` (`not_sent`, `unknown` with `may_still_be_running: true` and `automatic_retry: false` and no `Retry-After`, or `responded` with `automatic_retry: false`): top-level JSON fields on `POST /api/v1/mcp/connections/{id}/invoke` (`502`/`503`/status), and JSON-RPC `error.data` fields on `POST /ap/{id}/mcp` (`200`) | 200 (`/ap/{id}/mcp`), 502/503 (`/api/v1/mcp/connections/{id}/invoke`) | `QUOTA_*`, `TOOL_CONFIGURATION_UNAVAILABLE`, `UPSTREAM_UNAVAILABLE`, `UPSTREAM_RESPONSE_INVALID`, `CREDENTIAL_UNAVAILABLE`, `INVALID_REQUEST`, `TOOL_CALL_FAILED` |
-| Discovery, shared skills/agents & A2A gateway | `/v0.1/servers`, `/skills`, `/agents`, `/.well-known/agent.json` and `/a2a/{agent}` use the gate rows above, plus `MODULE_DISABLED`; shared skill bundle pulls and agent invocations return `403` or `503` when caller sharing grants (`SHARE_ACCESS_DENIED`), access-point trust / CEL rules (`TRUST_POLICY_DENIED`), or unified access policies (`ACCESS_POLICY_DENIED`, `ACCESS_POLICY_UNAVAILABLE`) refuse; A2A task ownership and JSON-RPC checks return `TASK_FORBIDDEN`, `TASK_NOT_FOUND`, `TASK_EXPIRED`, `TASK_STORE_FULL`, `TASK_STORE_UNAVAILABLE`, `UNSUPPORTED_A2A_METHOD`, `INVALID_TASK`, `A2A_STREAM_INVALID`, `AGENT_INVOKE_FAILED`; protected-resource metadata under `/ap/{id}/.well-known/...` with a bad id or no configuration returns `404` | 400, 403, 404, 410, 502, 503 | `SHARE_ACCESS_DENIED`, `TRUST_POLICY_DENIED`, `ACCESS_POLICY_DENIED`, `ACCESS_POLICY_UNAVAILABLE`, `TASK_FORBIDDEN`, `TASK_NOT_FOUND`, `TASK_EXPIRED`, `TASK_STORE_FULL`, `TASK_STORE_UNAVAILABLE`, `UNSUPPORTED_A2A_METHOD`, `INVALID_TASK`, `A2A_STREAM_INVALID`, `AGENT_INVOKE_FAILED`, `NOT_FOUND`, `NOT_CONFIGURED` |
+| MCP tools | Tool quota, configuration, upstream unavailable, too slow or invalid, credential unavailable, bad request (an answer of the managed tool path that has no code of its own is `TOOL_CALL_FAILED`). Failed `tools/call` send and invalid-response errors also report `dispatch` (`not_sent`, `unknown` with `may_still_be_running: true` and `automatic_retry: false` and no `Retry-After`, or `responded` with `automatic_retry: false`, and with `may_still_be_running: true` when the answer did not end within `max_duration_seconds`): top-level JSON fields on `POST /api/v1/mcp/connections/{id}/invoke` (`502`/`503`/`504`/status), and JSON-RPC `error.data` fields on `POST /ap/{id}/mcp` (`200`, with the status as `http_status`) | 200 (`/ap/{id}/mcp`), 502/503/504 (`/api/v1/mcp/connections/{id}/invoke`) | `QUOTA_*`, `TOOL_CONFIGURATION_UNAVAILABLE`, `UPSTREAM_TIMEOUT` (504), `UPSTREAM_UNAVAILABLE`, `UPSTREAM_RESPONSE_INVALID`, `CREDENTIAL_UNAVAILABLE`, `INVALID_REQUEST`, `TOOL_CALL_FAILED` |
+| Discovery, shared skills/agents & A2A gateway | `/v0.1/servers`, `/skills`, `/agents`, `/.well-known/agent.json` and `/a2a/{agent}` use the gate rows above, plus `MODULE_DISABLED`; shared skill bundle pulls and agent invocations return `403` or `503` when caller sharing grants (`SHARE_ACCESS_DENIED`), access-point trust / CEL rules (`TRUST_POLICY_DENIED`), or unified access policies (`ACCESS_POLICY_DENIED`, `ACCESS_POLICY_UNAVAILABLE`) refuse; A2A task ownership and JSON-RPC checks return `TASK_FORBIDDEN`, `TASK_NOT_FOUND`, `TASK_EXPIRED`, `TASK_STORE_FULL`, `TASK_STORE_UNAVAILABLE`, `UNSUPPORTED_A2A_METHOD`, `INVALID_TASK`, `A2A_STREAM_INVALID`, `AGENT_INVOKE_FAILED`; an agent that does not answer, or does not end its answer, within a time limit returns `UPSTREAM_TIMEOUT`; protected-resource metadata under `/ap/{id}/.well-known/...` with a bad id or no configuration returns `404` | 400, 403, 404, 410, 502, 503, 504 | `SHARE_ACCESS_DENIED`, `TRUST_POLICY_DENIED`, `ACCESS_POLICY_DENIED`, `ACCESS_POLICY_UNAVAILABLE`, `TASK_FORBIDDEN`, `TASK_NOT_FOUND`, `TASK_EXPIRED`, `TASK_STORE_FULL`, `TASK_STORE_UNAVAILABLE`, `UNSUPPORTED_A2A_METHOD`, `INVALID_TASK`, `A2A_STREAM_INVALID`, `AGENT_INVOKE_FAILED`, `UPSTREAM_TIMEOUT`, `NOT_FOUND`, `NOT_CONFIGURED` |
 
 The provider's own errors (the provider answered `400`, `429`, `500` and so on) are relayed as they
 are and carry no code, including a plain-text provider error that AIPlex renders in the caller's

@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"mime"
 	"net/http"
 	"strings"
 
@@ -257,40 +255,11 @@ func (g *Gateway) serveList(w http.ResponseWriter, r *http.Request, trusted cont
 		return
 	}
 	defer closeSession()
-	// Listing only reads: a transport failure may be retried (retry.go).
-	credential, response, err := g.sendWithSession(r.Context(), http.MethodPost, upstreamBody, true, reqSessionID)
-	if err != nil {
-		if _, ok := err.(errCredential); ok {
-			errorcode.Refuse(w, http.StatusServiceUnavailable, "CREDENTIAL_UNAVAILABLE", "operator tool credential unavailable")
-			return
-		}
-		var failure *execution.StatusError
-		if errors.As(err, &failure) {
-			executionError(w, err, "tool authorization changed")
-			return
-		}
-		errorcode.Refuse(w, http.StatusBadGateway, "UPSTREAM_UNAVAILABLE", "tool upstream unavailable")
-		return
-	}
-	defer response.Body.Close()
-	g.unauthorized(r.Context(), response, credential)
-	raw, readErr := io.ReadAll(io.LimitReader(response.Body, g.options.MaxResponseBytes+1))
-	media, _, mediaErr := mime.ParseMediaType(response.Header.Get("Content-Type"))
-	respSessionID := response.Header.Get("MCP-Session-Id")
-	sessionHeaderValid := g.upstreamSessionAllowed(reqSessionID, response.Header)
-	var message []byte
-	switch {
-	case readErr != nil || int64(len(raw)) > g.options.MaxResponseBytes || mediaErr != nil || response.StatusCode < 200 || response.StatusCode > 299 || !sessionHeaderValid:
-	case media == "application/json" && ValidateResponse(raw, id) == nil:
-		message = raw
-	case media == "text/event-stream" && g.connection.streamable():
-		message, _ = streamTerminal(raw, id)
-	}
+	response, _, message := g.readExchange(r.Context(), w, upstreamBody, reqSessionID, id, "tool list response was invalid")
 	if message == nil {
-		errorcode.Refuse(w, http.StatusBadGateway, "UPSTREAM_RESPONSE_INVALID", "tool list response was invalid")
 		return
 	}
-	g.writeFilteredListResponse(r.Context(), w, trusted, list, id, message, owner, reqSessionID, respSessionID)
+	g.writeFilteredListResponse(r.Context(), w, trusted, list, id, message, owner, reqSessionID, response.Header.Get("MCP-Session-Id"))
 }
 
 func (g *Gateway) writeFilteredListResponse(ctx context.Context, w http.ResponseWriter, trusted contracts.RequestContext, list *ListOptions, id json.RawMessage, message []byte, owner SessionOwner, reqSessionID, respSessionID string) {

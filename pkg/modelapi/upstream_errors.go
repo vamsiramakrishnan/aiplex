@@ -94,12 +94,7 @@ func (g *Gateway) handleUpstreamAuth(w http.ResponseWriter, r *http.Request, run
 	if !g.upstreamAuthRejected(response) {
 		return false
 	}
-	if run != nil {
-		if err := run.finish(execution.Result{StatusCode: response.StatusCode, ResponseComplete: true, Rejected: true}); err != nil {
-			writeExecutionError(w, err)
-			return true
-		}
-	}
+	_ = run.finish(execution.Result{StatusCode: response.StatusCode, ResponseComplete: true, Rejected: true})
 	if response.StatusCode == http.StatusUnauthorized && g.options.OnUpstreamAuthRejected != nil {
 		g.options.OnUpstreamAuthRejected(r.Context())
 	}

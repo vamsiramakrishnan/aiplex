@@ -14,7 +14,6 @@ import (
 	"regexp"
 	"strings"
 
-	"errors"
 	"github.com/vamsiramakrishnan/aiplex/pkg/contracts"
 	"github.com/vamsiramakrishnan/aiplex/pkg/endpointpolicy"
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
@@ -298,7 +297,7 @@ func (v *Invoker) Invoke(ctx context.Context, request contracts.RequestContext, 
 		run = &agentExecution{ctx: ctx, lease: lease}
 		defer func() {
 			if resultErr != nil {
-				resultErr = errors.Join(resultErr, run.finish(false, resultErr))
+				run.abandon(resultErr)
 			}
 		}()
 	}
@@ -322,10 +321,12 @@ func (v *Invoker) Invoke(ctx context.Context, request contracts.RequestContext, 
 		}
 		run.claimed = true
 	}
-	response, err := v.client.Do(req)
+	traced, trace := execution.TraceDispatch(ctx)
+	response, err := v.client.Do(req.WithContext(traced))
 	if err != nil {
-		return nil, err
+		return nil, trace.SendFailed(ctx, err)
 	}
+	response.Body = trace.Body(ctx, response, nil)
 	if run != nil {
 		run.status = response.StatusCode
 	}

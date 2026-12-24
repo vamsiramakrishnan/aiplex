@@ -268,7 +268,7 @@ func writeDelegationFailure(w http.ResponseWriter, r *http.Request, status int, 
 		code = fromHeader
 		// Model handlers render local refusals in the client wire format.
 		// Provider response header allowlists exclude the local refusal marker.
-		if !ok && nonRetryableQuotaExhaustion(status, code) {
+		if !ok && (nonRetryableQuotaExhaustion(status, code) || upstreamCode(code)) {
 			var native struct {
 				Error struct {
 					Message string `json:"message"`
@@ -292,6 +292,12 @@ func writeDelegationFailure(w http.ResponseWriter, r *http.Request, status int, 
 		if v := headers.Get(hdr); v != "" {
 			w.Header().Set(hdr, v)
 		}
+	}
+	if retry := headers.Get("X-Should-Retry"); retry != "" {
+		if len(completed) > 0 {
+			retry = "false" // a repeat runs the completed children again
+		}
+		w.Header().Set("X-Should-Retry", retry)
 	}
 	errorcode.Set(w.Header(), code)
 	w.Header().Set("Cache-Control", "no-store")

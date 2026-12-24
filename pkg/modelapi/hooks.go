@@ -97,18 +97,10 @@ func (g *Gateway) withholdHookError(w http.ResponseWriter, r *http.Request, resp
 		return false
 	}
 	n, err := io.Copy(io.Discard, io.LimitReader(response.Body, g.options.MaxBodyBytes+1))
-	if err != nil || n > g.options.MaxBodyBytes {
-		if err == nil {
-			err = errors.New("response observation bound exceeded")
-		}
-		_ = run.finish(execution.Result{StatusCode: response.StatusCode, Err: err})
-		errorcode.Refuse(w, http.StatusBadGateway, "UPSTREAM_RESPONSE_TOO_LARGE", "upstream response exceeds observation bound")
+	if !g.readWhole(w, r, run, response.StatusCode, n, err) {
 		return true
 	}
-	if err = run.finish(execution.Result{StatusCode: response.StatusCode, ResponseComplete: true, Rejected: g.rejectedBeforeProcessing(response.StatusCode)}); err != nil {
-		writeExecutionError(w, err)
-		return true
-	}
+	_ = run.finish(execution.Result{StatusCode: response.StatusCode, ResponseComplete: true, Rejected: g.rejectedBeforeProcessing(response.StatusCode)})
 	if values := response.Header.Values("Retry-After"); len(values) == 1 {
 		value := strings.TrimSpace(values[0])
 		if seconds, err := strconv.ParseUint(value, 10, 32); err == nil {
@@ -190,44 +182,39 @@ func (g *Gateway) serveInspected(w http.ResponseWriter, r *http.Request, respons
 			g.copyEventStream(buffer, rawReq, response.Body, owner, op, run, response.StatusCode)
 		case run != nil:
 			if err := g.copyControlledSSE(buffer, rawReq, response.Body, owner, op, run, response.StatusCode, func() {}); err != nil {
-				writeControlledStreamError(w, err)
+				writeControlledStreamError(w, r, err)
 				return
 			}
 		default:
 			g.copySSE(buffer, rawReq, response.Body, owner, op)
 		}
 		if buffer.overflow {
-			errorcode.Refuse(w, http.StatusBadGateway, "UPSTREAM_RESPONSE_TOO_LARGE", "upstream response exceeds the inspection bound")
+			refuseUpstream(w, r, afterResponse("UPSTREAM_RESPONSE_TOO_LARGE", "upstream response exceeds the inspection bound"))
 			return
 		}
 		data = buffer.buf.Bytes()
 	default:
-		read, err := io.ReadAll(io.LimitReader(response.Body, g.options.MaxBodyBytes+1))
-		if err != nil || int64(len(read)) > g.options.MaxBodyBytes {
-			if err == nil {
-				err = errors.New("response observation bound exceeded")
-			}
-			_ = run.finish(execution.Result{StatusCode: response.StatusCode, Err: err})
-			errorcode.Refuse(w, http.StatusBadGateway, "UPSTREAM_RESPONSE_TOO_LARGE", "upstream response exceeds the inspection bound")
+		var ok bool
+		if data, ok = g.readBody(w, r, run, response); !ok {
 			return
 		}
-		data = read
 		if run != nil {
 			terminal := false
 			if op.Action == Create || jsonResponse {
+				var err error
 				if terminal, err = g.observeControlledJSON(owner, op, data, run); err != nil {
 					_ = run.finish(execution.Result{StatusCode: response.StatusCode, ResponseComplete: true, Err: err})
-					writeControlledStreamError(w, err)
+					writeControlledStreamError(w, r, err)
 					return
 				}
 			}
-			if err = run.finish(execution.Result{StatusCode: response.StatusCode, ResponseComplete: true, Terminal: terminal}); err != nil {
+			if err := run.finish(execution.Result{StatusCode: response.StatusCode, ResponseComplete: true, Terminal: terminal}); err != nil {
 				writeExecutionError(w, err)
 				return
 			}
 		} else if op.Action == Create || jsonResponse {
-			if err = g.observeJSON(r.Context(), owner, op, data, true); err != nil {
-				errorcode.Refuse(w, http.StatusBadGateway, "OWNERSHIP_UNAVAILABLE", "resource ownership could not be persisted")
+			if err := g.observeJSON(r.Context(), owner, op, data, true); err != nil {
+				refuseUpstream(w, r, afterResponse("OWNERSHIP_UNAVAILABLE", "resource ownership could not be persisted"))
 				return
 			}
 		}

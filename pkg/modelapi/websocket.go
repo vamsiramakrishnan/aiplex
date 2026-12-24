@@ -415,14 +415,7 @@ func (g *Gateway) serveProviderWebSocket(w http.ResponseWriter, r *http.Request,
 		closeWebSocketForExecution(connection, e)
 		return
 	}
-	dialContext := r.Context()
-	seconds := g.secondsRun(run, op)
-	connected := func() bool { return true }
-	if seconds {
-		// As for an HTTP exchange (dispatch.go do): a connection obtained
-		// means the handshake may have been sent.
-		dialContext, connected = execution.ConnectionTrace(dialContext)
-	}
+	dialContext, trace := execution.TraceDispatch(r.Context())
 	upstream, response, e := g.options.LiveDialer.DialContext(dialContext, websocketEndpoint(g.upstreamOrigin(), r.URL.EscapedPath(), upstreamQuery.Encode()), signing.Header)
 	if response != nil {
 		if g.options.ObserveLimits != nil {
@@ -433,9 +426,10 @@ func (g *Gateway) serveProviderWebSocket(w http.ResponseWriter, r *http.Request,
 		}
 	}
 	if e != nil {
+		e = g.sessionDialFailed(r.Context(), op, metadata.Model, run, trace, response, e)
 		result := execution.Result{Err: e}
-		if seconds {
-			result = g.secondsDialResult(e, connected(), response)
+		if g.secondsRun(run, op) {
+			result = g.secondsDialResult(e, response)
 		}
 		_ = run.finish(result)
 		closeWebSocket(connection, websocket.CloseTryAgainLater, "upstream unavailable")
@@ -485,13 +479,8 @@ func (g *Gateway) admitProviderWebSocket(w http.ResponseWriter, r *http.Request,
 		writeExecutionError(w, e)
 		return nil, nil, false
 	}
-	if run != nil {
-		if receipt, ok := run.lease.(execution.AttemptReceipt); ok {
-			id := receipt.AttemptID()
-			if id != "" && len(id) <= 1024 && !strings.ContainsAny(id, "\r\n") {
-				w.Header().Set(execution.AttemptHeader, id)
-			}
-		}
+	if id := run.attemptID(); id != "" {
+		w.Header().Set(execution.AttemptHeader, id)
 	}
 	return nil, run, true
 }

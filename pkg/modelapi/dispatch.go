@@ -2,9 +2,6 @@ package modelapi
 
 import (
 	"context"
-	"errors"
-	"io"
-	"mime"
 	"net/http"
 	"strings"
 
@@ -19,59 +16,44 @@ type DispatchOutcome struct {
 	// failed before a connection to the provider was established, so no
 	// request byte was written.
 	NotSent bool
-	// Err is the transport error; nil when a response was read.
+	// Err is the *execution.UpstreamError; nil when a response was read.
 	Err error
 	// Status and Header are the provider's response status and headers.
 	Status int
 	Header http.Header
 }
 
-// do sends one upstream request. A transport failure before any connection
-// was obtained is reported as not sent; anything later (including a failure
-// while writing the request or waiting for headers) may have reached the
-// provider and is not.
-func (g *Gateway) do(request *http.Request) (*http.Response, bool, error) {
-	traced, connected := execution.ConnectionTrace(request.Context())
-	request = request.WithContext(traced)
+// do sends one upstream request. It reports the outcome, and every failure until
+// the end of the response body, to the host.
+func (g *Gateway) do(request *http.Request, op Operation, model string, run *executionRun) (*http.Response, *execution.UpstreamError) {
+	ctx, trace := execution.TraceDispatch(request.Context())
 	// #nosec G704 -- requests are built by this gateway for the operator-configured surface origin
-	response, err := g.client.Do(request)
-	notSent := err != nil && !connected()
+	response, err := g.client.Do(request.WithContext(ctx))
+	var failure *execution.UpstreamError
+	var outcome DispatchOutcome
+	if err != nil {
+		failure = trace.SendFailed(ctx, err)
+		outcome.NotSent, outcome.Err = failure.NotSent, failure
+	} else {
+		outcome.Status, outcome.Header = response.StatusCode, response.Header.Clone()
+	}
 	if observe := g.options.ObserveDispatch; observe != nil {
-		outcome := DispatchOutcome{NotSent: notSent, Err: err}
-		if err == nil {
-			outcome.Status, outcome.Header = response.StatusCode, response.Header.Clone()
+		observe(ctx, outcome)
+	}
+	if failure != nil {
+		g.upstreamFailed(ctx, op, model, run, failure)
+		return nil, failure
+	}
+	// A response head decides whether bytes may be forwarded. Only the body can
+	// report a later transport failure. Observe at the read boundary so a
+	// downstream write error cannot be mistaken for an upstream failure.
+	response.Body = trace.Body(ctx, response, func(failure *execution.UpstreamError) {
+		if onError := g.options.ObserveStreamReadError; onError != nil && response.StatusCode/100 == 2 {
+			onError()
 		}
-		observe(request.Context(), outcome)
-	}
-	if onError := g.options.ObserveStreamReadError; onError != nil && err == nil && response.StatusCode/100 == 2 {
-		media, _, _ := mime.ParseMediaType(response.Header.Get("Content-Type"))
-		if media == "text/event-stream" || media == "application/vnd.amazon.eventstream" {
-			response.Body = &observedStreamBody{ReadCloser: response.Body, onError: onError}
-		}
-	}
-	return response, notSent, err
-}
-
-// A response head decides whether bytes may be forwarded. Only the body
-// can report a later transport failure. Observe at the read boundary so
-// a downstream write error cannot be mistaken for an upstream failure.
-type observedStreamBody struct {
-	io.ReadCloser
-	onError func()
-}
-
-func (b *observedStreamBody) Read(p []byte) (int, error) {
-	n, err := b.ReadCloser.Read(p)
-	if err != nil && !errors.Is(err, io.EOF) && b.onError != nil {
-		b.onError()
-		b.onError = nil
-	}
-	return n, err
-}
-
-// transportResult is the execution result of a failed upstream round trip.
-func transportResult(err error, notSent bool) execution.Result {
-	return execution.Result{Err: err, NotSent: notSent}
+		g.upstreamFailed(ctx, op, model, run, failure)
+	})
+	return response, nil
 }
 
 // CachedResponse is a stored provider answer served without upstream I/O.

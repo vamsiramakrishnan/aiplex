@@ -9,7 +9,6 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
-	"strings"
 	"time"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/contracts"
@@ -271,10 +270,8 @@ func (g *Gateway) serveProviderExtended(w http.ResponseWriter, r *http.Request, 
 	if lease != nil {
 		run = &executionRun{lease: lease, ctx: r.Context()}
 		defer run.close()
-		if receipt, ok := lease.(execution.AttemptReceipt); ok {
-			if id := receipt.AttemptID(); id != "" && len(id) <= 1024 && !strings.ContainsAny(id, "\r\n") {
-				w.Header().Set(execution.AttemptHeader, id)
-			}
+		if id := run.attemptID(); id != "" {
+			w.Header().Set(execution.AttemptHeader, id)
 		}
 	}
 	upstream, err := url.Parse(g.upstreamOrigin() + r.URL.EscapedPath())
@@ -323,13 +320,10 @@ func (g *Gateway) serveProviderExtended(w http.ResponseWriter, r *http.Request, 
 	}
 	// Media exchanges are observed for routing but settle a transport
 	// failure as uncertain (their leases do not take NotSent).
-	response, _, err := g.do(request)
-	if err != nil {
-		if finishErr := run.finish(execution.Result{Err: err}); finishErr != nil {
-			writeExecutionError(w, finishErr)
-			return true
-		}
-		errorcode.Refuse(w, http.StatusBadGateway, "UPSTREAM_UNAVAILABLE", "upstream unavailable")
+	response, failure := g.do(request, op, metadata.Model, run)
+	if failure != nil {
+		_ = run.finish(execution.Result{Err: failure})
+		refuseUpstream(w, r, failure.Refusal())
 		return true
 	}
 	defer response.Body.Close()
@@ -540,22 +534,20 @@ func (x *extendedExchange) emit(value UsageObservation) error {
 	return nil
 }
 
-func (x *extendedExchange) readBounded() ([]byte, error) {
-	data, err := io.ReadAll(io.LimitReader(x.response.Body, x.g.options.MaxBodyBytes+1))
-	if err == nil && int64(len(data)) > x.g.options.MaxBodyBytes {
-		err = errors.New("response observation bound exceeded")
-	}
-	return data, err
+func (x *extendedExchange) readBounded() ([]byte, bool) {
+	return x.g.readBody(x.w, x.r, x.run, x.response)
 }
 
-func (x *extendedExchange) fail(err error, status int, code, message string) {
+// fail settles and refuses an answer that cannot be delivered.
+func (x *extendedExchange) fail(err error, code, message string) {
 	_ = x.run.finish(execution.Result{StatusCode: x.response.StatusCode, Err: err})
-	errorcode.Refuse(x.w, status, code, message)
+	refuseUpstream(x.w, x.r, afterResponse(code, message))
 }
 
 func (x *extendedExchange) serve() {
 	if x.response.StatusCode >= 300 && x.response.StatusCode < 400 {
-		x.fail(errors.New("upstream redirect refused"), http.StatusBadGateway, "UPSTREAM_REDIRECT_REFUSED", "upstream redirects are not supported")
+		_ = x.run.finish(execution.Result{StatusCode: x.response.StatusCode, Err: errors.New("upstream redirect refused")})
+		errorcode.Refuse(x.w, http.StatusBadGateway, "UPSTREAM_REDIRECT_REFUSED", "upstream redirects are not supported")
 		return
 	}
 	switch x.spec.kind {
@@ -565,7 +557,7 @@ func (x *extendedExchange) serve() {
 		}
 		// Every batch exchange is labelled batch on the ledger, whatever its outcome.
 		if err := x.batchMarker(); err != nil {
-			x.fail(err, http.StatusBadGateway, "UPSTREAM_RESPONSE_UNACKNOWLEDGED", "upstream response could not be acknowledged")
+			x.fail(err, "UPSTREAM_RESPONSE_UNACKNOWLEDGED", "upstream response could not be acknowledged")
 			return
 		}
 	}
@@ -573,16 +565,12 @@ func (x *extendedExchange) serve() {
 		return
 	}
 	if !x.success() {
-		data, err := x.readBounded()
-		if err != nil {
-			x.fail(err, http.StatusBadGateway, "UPSTREAM_RESPONSE_TOO_LARGE", "upstream response exceeds observation bound")
+		data, ok := x.readBounded()
+		if !ok {
 			return
 		}
 		// The same not-processed rule as the text paths (rejections.go).
-		if err = x.run.finish(execution.Result{StatusCode: x.response.StatusCode, ResponseComplete: true, Rejected: x.g.rejectedBeforeProcessing(x.response.StatusCode)}); err != nil {
-			writeExecutionError(x.w, err)
-			return
-		}
+		_ = x.run.finish(execution.Result{StatusCode: x.response.StatusCode, ResponseComplete: true, Rejected: x.g.rejectedBeforeProcessing(x.response.StatusCode)})
 		x.writeHeaders()
 		_, _ = x.w.Write(data)
 		return
@@ -611,12 +599,11 @@ func (x *extendedExchange) serve() {
 
 // serveJSONPassthrough relays a bounded JSON body after the exchange settles.
 func (x *extendedExchange) serveJSONPassthrough() {
-	data, err := x.readBounded()
-	if err != nil {
-		x.fail(err, http.StatusBadGateway, "UPSTREAM_RESPONSE_TOO_LARGE", "upstream response exceeds observation bound")
+	data, ok := x.readBounded()
+	if !ok {
 		return
 	}
-	if err = x.run.finish(execution.Result{StatusCode: x.response.StatusCode, ResponseComplete: true}); err != nil {
+	if err := x.run.finish(execution.Result{StatusCode: x.response.StatusCode, ResponseComplete: true}); err != nil {
 		writeExecutionError(x.w, err)
 		return
 	}

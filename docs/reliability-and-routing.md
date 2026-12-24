@@ -161,9 +161,15 @@ count unchanged and releases a half-open probe. When a stream ends cleanly
 without terminal usage, the ledger still reports incomplete usage. Only
 a read error establishes a transport failure.
 
+A call under quota is classified by what the backend did, like any other. Its
+quota attempt can end as unknown ([quota per
+attempt](#grants-quota-and-capacity-per-attempt)), but that does not turn a
+provider's `5xx` or a time limit into `refused`: the breaker counts the failure,
+and `retry.on` and `fallback.on` apply to it.
+
 | Outcome class | What it is | Same-backend retry | Next backend | Breaker |
 | --- | --- | --- | --- | --- |
-| `connect_error` | The connection to the provider could not be established, so no request byte was written (proven: the transport failed before a connection was obtained). | Default | Default | Failure |
+| `connect_error` | The connection to the provider could not be established, or not within the connect or TLS limit, so no request byte was written (proven: the transport failed before a connection was obtained). | Default | Default | Failure |
 | `rate_limited` | Upstream 429. | Default | Default | Failure |
 | `overloaded` | Upstream 529 (Anthropic's overloaded status). | Default | Default | Failure |
 | `unavailable` | Upstream 503. | Default | Default | Failure |
@@ -171,8 +177,8 @@ a read error establishes a transport failure.
 | `bad_gateway` | Upstream 502. | Opt-in | Opt-in | Failure |
 | `gateway_timeout` | Upstream 504. | Opt-in | Opt-in | Failure |
 | `request_timeout` | Upstream 408. | Opt-in | Opt-in | Failure |
-| `transport_error` | The request was sent (or may have been), then the connection failed before a response was read. | Never | Never | Failure |
-| `stream_aborted` | A provider event stream failed during a body read after a successful response head. | Never | Never | Failure |
+| `transport_error` | The request was sent (or may have been), then the connection failed or a [time limit](connected-plexes.md#time-limits-for-upstream-calls) ended before the response head was read. | Never | Never | Failure |
+| `stream_aborted` | The provider's answer, streamed or not, failed during a body read after the response head: it broke off, or the time limit of the whole call ended. | Never | Never | Failure |
 | `client_disconnected` | The caller canceled an in-flight request, reached its own deadline or stopped accepting the answer. | Never | Never | No effect |
 | `upstream_error` | Any other upstream status (400, 401, 403, 404, 422, ...). | Never | Never | No effect |
 | `capacity_refused` | AIPlex's [capacity gate](model-providers.md#capacity-policy) refused the backend (`CAPACITY_COOLDOWN`, `CAPACITY_SHED`). The provider was not called. | Never | Default | No effect |

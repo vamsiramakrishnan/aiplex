@@ -206,24 +206,29 @@ func (a *routeAttempt) instrument(r *http.Request, opts *modelapi.Options, usage
 			observe(ctx, outcome)
 		}
 	}
-	observeReadError := opts.ObserveStreamReadError
-	opts.ObserveStreamReadError = func() {
-		a.noteDeliveryFailure(r.Context().Err() != nil)
-		if observeReadError != nil {
-			observeReadError()
+	onFailure := opts.OnUpstreamFailure
+	opts.OnUpstreamFailure = func(ctx context.Context, failure modelapi.UpstreamFailure) {
+		// Without a response head, the dispatch outcome above decides.
+		if failure.Status != 0 {
+			a.noteDeliveryFailure(r.Context().Err() != nil)
 		}
+		onFailure(ctx, failure)
 	}
 	if a.route.entry.Cache != nil {
 		opts.Cache = &routeCache{attempt: a, usage: usage}
 	}
 }
 
-// A committed response stays final. Refine its health signal for future
-// requests only, preserving the first observed cause of interruption.
+// noteDeliveryFailure records an answer that broke off after the provider's
+// response head, preserving the first observed cause. A committed response stays
+// final, so this refines its health signal for future requests only. Before the
+// first byte nothing is classified yet, and AIPlex's own refusal must not hide
+// that the backend failed.
 func (a *routeAttempt) noteDeliveryFailure(clientGone bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.dispatched && a.outcome == routing.OutcomeOK {
+	if a.dispatched && (a.outcome == routing.OutcomeOK || a.outcome == "") {
+		a.upstream = a.dispatch.Status
 		a.outcome = routing.OutcomeStreamAborted
 		if clientGone {
 			a.outcome = routing.OutcomeClientDisconnected

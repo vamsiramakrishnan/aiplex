@@ -632,7 +632,7 @@ func explainToolCall(id, tool string, err error) error {
 		out.err = err
 		return out
 	}
-	if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusBadGateway {
+	if errors.As(err, &apiErr) && failedAtToolServer(apiErr.StatusCode) {
 		var hints []string
 		if hint := toolDispatchHint(apiErr.Dispatch); hint != "" {
 			hints = append(hints, hint)
@@ -643,6 +643,12 @@ func explainToolCall(id, tool string, err error) error {
 	return fmt.Errorf("call tool %s on %s: %w", tool, id, err)
 }
 
+// failedAtToolServer reports whether the gateway answered for a tool server
+// that failed (502) or was too slow (504).
+func failedAtToolServer(status int) bool {
+	return status == http.StatusBadGateway || status == http.StatusGatewayTimeout
+}
+
 func toolDispatchHint(dispatch string) string {
 	switch dispatch {
 	case "not_sent":
@@ -650,7 +656,7 @@ func toolDispatchHint(dispatch string) string {
 	case "unknown":
 		return "A connection to the tool server opened before the error, so the call may still be running or have executed (dispatch: unknown); do not automatically retry."
 	case "responded":
-		return "The tool server started answering before the connection cut or failed validation (dispatch: responded); do not automatically retry."
+		return "The tool server started answering, but its answer was cut, took too long or failed validation (dispatch: responded); do not automatically retry."
 	default:
 		return ""
 	}
@@ -862,7 +868,7 @@ func explainToolTest(id string, err error) error {
 	if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusServiceUnavailable {
 		return explainGateway503("tools/list", id, apiErr)
 	}
-	if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusBadGateway {
+	if errors.As(err, &apiErr) && failedAtToolServer(apiErr.StatusCode) {
 		hints := []string{"The gateway could not get a valid answer from the server at the connection's URL."}
 		if isLoopbackURL(resolveAPIURL()) {
 			hints = append(hints, "With aiplex dev, the local API only calls loopback URLs and origins given with: aiplex dev --allow-origin https://host")

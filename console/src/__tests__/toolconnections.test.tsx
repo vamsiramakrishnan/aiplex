@@ -508,10 +508,13 @@ describe('list tools (part B)', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('The tool server refused tools/list through the gateway: upstream rejected the credential')
   })
 
-  it('shows a gateway failure and an HTTP error', async () => {
-    overrides['POST /api/v1/mcp/connections/search/invoke'] = () => { throw err(502, 'bad gateway: connection refused') }
+  it.each([
+    [502, 'bad gateway: connection refused'],
+    [504, 'upstream sent no response headers within 300s'],
+  ])('shows a gateway failure and an HTTP error (%i)', async (status, message) => {
+    overrides['POST /api/v1/mcp/connections/search/invoke'] = () => { throw err(status, message) }
     await open()
-    expect(await screen.findByRole('alert')).toHaveTextContent('bad gateway: connection refused')
+    expect(await screen.findByRole('alert')).toHaveTextContent(message)
     expect(screen.getByRole('alert')).toHaveTextContent('could not get a valid answer')
   })
 

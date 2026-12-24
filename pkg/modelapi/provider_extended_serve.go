@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 )
@@ -152,22 +151,21 @@ func (x *extendedExchange) serveMedia() {
 		x.streamPassthrough()
 		return
 	}
-	data, err := x.readBounded()
-	if err != nil {
-		x.fail(err, http.StatusBadGateway, "UPSTREAM_RESPONSE_TOO_LARGE", "upstream response exceeds observation bound")
+	data, ok := x.readBounded()
+	if !ok {
 		return
 	}
 	usage, err := mediaJSONUsage(x.spec.format, data)
 	if err != nil {
 		if x.run != nil {
-			x.fail(err, http.StatusBadGateway, "UPSTREAM_RESPONSE_UNACKNOWLEDGED", "upstream response could not be acknowledged")
+			x.fail(err, "UPSTREAM_RESPONSE_UNACKNOWLEDGED", "upstream response could not be acknowledged")
 			return
 		}
 		usage = mediaUsage{}
 	}
 	if usage.terminal {
 		if err = x.emit(UsageObservation{Counters: usage.counters, Dimensions: usage.dimensions, Terminal: true, Cumulative: true}); err != nil {
-			x.fail(err, http.StatusBadGateway, "UPSTREAM_RESPONSE_UNACKNOWLEDGED", "upstream response could not be acknowledged")
+			x.fail(err, "UPSTREAM_RESPONSE_UNACKNOWLEDGED", "upstream response could not be acknowledged")
 			return
 		}
 	}
@@ -294,10 +292,6 @@ func (x *extendedExchange) serveMediaSSE() {
 			_, _ = writer.Write(tail.Bytes())
 			return
 		}
-		if x.r.Context().Err() != nil {
-			fail(x.r.Context().Err())
-			return
-		}
 	}
 }
 
@@ -322,9 +316,8 @@ func objectID(data []byte) (string, map[string]json.RawMessage, error) {
 // serveFileUpload binds an uploaded batch input file to its owner before the
 // caller learns its id.
 func (x *extendedExchange) serveFileUpload() {
-	data, err := x.readBounded()
-	if err != nil {
-		x.fail(err, http.StatusBadGateway, "UPSTREAM_RESPONSE_TOO_LARGE", "upstream response exceeds observation bound")
+	data, ok := x.readBounded()
+	if !ok {
 		return
 	}
 	id, _, err := objectID(data)
@@ -332,7 +325,7 @@ func (x *extendedExchange) serveFileUpload() {
 		err = x.g.options.Ownership.Bind(x.r.Context(), x.owner, Resource{openAIBatchFileResource, id})
 	}
 	if err != nil {
-		x.fail(err, http.StatusBadGateway, "OWNERSHIP_UNAVAILABLE", "resource ownership could not be persisted")
+		x.fail(err, "OWNERSHIP_UNAVAILABLE", "resource ownership could not be persisted")
 		return
 	}
 	if err = x.batchMarker(); err == nil {
@@ -359,9 +352,8 @@ func anthropicBatchItems(body []byte) int64 {
 // serveBatchCreate binds and pins the new batch, records it durably with its
 // admitted attempt, and only then releases the batch id to the caller.
 func (x *extendedExchange) serveBatchCreate() {
-	data, err := x.readBounded()
-	if err != nil {
-		x.fail(err, http.StatusBadGateway, "UPSTREAM_RESPONSE_TOO_LARGE", "upstream response exceeds observation bound")
+	data, ok := x.readBounded()
+	if !ok {
 		return
 	}
 	id, object, err := batchObjectID(x.spec.provider, data)
@@ -387,7 +379,7 @@ func (x *extendedExchange) serveBatchCreate() {
 		cancel()
 	}
 	if err != nil {
-		x.fail(err, http.StatusBadGateway, "BATCH_UNAVAILABLE", "batch could not be durably tracked")
+		x.fail(err, "BATCH_UNAVAILABLE", "batch could not be durably tracked")
 		return
 	}
 	if err = x.batchMarker(); err == nil {
@@ -491,9 +483,8 @@ func anthropicCountsAgree(raw json.RawMessage, expected int64) bool {
 // servePrediction binds a long-running prediction operation to its owner
 // before the caller learns its name. The operation reports no usage.
 func (x *extendedExchange) servePrediction() {
-	data, err := x.readBounded()
-	if err != nil {
-		x.fail(err, http.StatusBadGateway, "UPSTREAM_RESPONSE_TOO_LARGE", "upstream response exceeds observation bound")
+	data, ok := x.readBounded()
+	if !ok {
 		return
 	}
 	id, err := operationID(data, x.metadata.Model)
@@ -504,7 +495,7 @@ func (x *extendedExchange) servePrediction() {
 		err = x.run.resource(Resource{x.op.ResourceKind, id})
 	}
 	if err != nil {
-		x.fail(err, http.StatusBadGateway, "OWNERSHIP_UNAVAILABLE", "resource ownership could not be persisted")
+		x.fail(err, "OWNERSHIP_UNAVAILABLE", "resource ownership could not be persisted")
 		return
 	}
 	if err = x.run.finish(execution.Result{StatusCode: x.response.StatusCode, ResponseComplete: true}); err != nil {
@@ -518,14 +509,13 @@ func (x *extendedExchange) servePrediction() {
 // serveBatchRead relays a batch object (retrieve or cancel), records its
 // status, and binds its results files to the batch owner.
 func (x *extendedExchange) serveBatchRead() {
-	data, err := x.readBounded()
-	if err != nil {
-		x.fail(err, http.StatusBadGateway, "UPSTREAM_RESPONSE_TOO_LARGE", "upstream response exceeds observation bound")
+	data, ok := x.readBounded()
+	if !ok {
 		return
 	}
 	id, object, err := batchObjectID(x.spec.provider, data)
 	if err != nil || id != x.metadata.Resource.ID {
-		x.fail(fmt.Errorf("batch object identity mismatch"), http.StatusBadGateway, "UPSTREAM_RESPONSE_INVALID", "upstream batch object is invalid")
+		x.fail(fmt.Errorf("batch object identity mismatch"), "UPSTREAM_RESPONSE_INVALID", "upstream batch object is invalid")
 		return
 	}
 	var files []Resource
@@ -552,7 +542,7 @@ func (x *extendedExchange) serveBatchRead() {
 		}
 	}
 	if err != nil {
-		x.fail(err, http.StatusBadGateway, "UPSTREAM_RESPONSE_UNACKNOWLEDGED", "batch state could not be acknowledged")
+		x.fail(err, "UPSTREAM_RESPONSE_UNACKNOWLEDGED", "batch state could not be acknowledged")
 		return
 	}
 	if err = x.batchMarker(); err == nil {

@@ -229,7 +229,7 @@ func TestToolUsageIncompleteEndingsAreUnknown(t *testing.T) {
 				}
 			},
 			mutate:       func(c *Connection, _ *Options) { c.MaxDurationSeconds = 1 },
-			wantCode:     "UPSTREAM_RESPONSE_INVALID",
+			wantCode:     "UPSTREAM_TIMEOUT",
 			wantDispatch: "responded",
 		},
 		"upstream error status with a body": {
@@ -311,7 +311,7 @@ func TestToolUsageIncompleteEndingsAreUnknown(t *testing.T) {
 	}
 }
 
-// Never-started calls follow the shared rule (execution.ConnectionTrace,
+// Never-started calls follow the shared rule (execution.UpstreamError.NotSent,
 // execution.RejectedBeforeProcessing), and only for a lease that meters
 // usage: a request-count lease keeps today's behaviour.
 func TestToolUsageNeverStartedCalls(t *testing.T) {

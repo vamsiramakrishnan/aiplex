@@ -134,10 +134,10 @@ func (g *Gateway) serveLive(w http.ResponseWriter, r *http.Request, trusted cont
 		sessionGate = gate
 		activeRun = gate.current
 	}
-	g.dialAndPumpLive(r, connection, owner, op, gate, run, sessionGate, activeRun, kind, setup, resumed)
+	g.dialAndPumpLive(r, connection, owner, op, gate, run, sessionGate, activeRun, kind, metadata, resumed)
 }
 
-func (g *Gateway) dialAndPumpLive(r *http.Request, connection *websocket.Conn, owner Owner, op Operation, gate *liveWindowGate, run *executionRun, sessionGate wsGate, activeRun *executionRun, kind int, setup []byte, resumed bool) {
+func (g *Gateway) dialAndPumpLive(r *http.Request, connection *websocket.Conn, owner Owner, op Operation, gate *liveWindowGate, run *executionRun, sessionGate wsGate, activeRun *executionRun, kind int, setup Metadata, resumed bool) {
 	headers, e := g.liveUpstreamHeaders(r)
 	if e != nil {
 		if gate != nil {
@@ -166,7 +166,7 @@ func (g *Gateway) dialAndPumpLive(r *http.Request, connection *websocket.Conn, o
 	// The upstream URL is the surface origin and the operation path, with no
 	// query: caller parameters (key=, access_token=, the ?model= selector)
 	// never cross, and no credential is ever placed in it.
-	dialContext, connected := execution.ConnectionTrace(r.Context())
+	dialContext, trace := execution.TraceDispatch(r.Context())
 	upstream, response, e := g.options.LiveDialer.DialContext(dialContext, websocketEndpoint(g.upstreamOrigin(), r.URL.EscapedPath(), ""), headers)
 	if e != nil && response != nil && response.Body != nil {
 		_ = response.Body.Close()
@@ -175,8 +175,9 @@ func (g *Gateway) dialAndPumpLive(r *http.Request, connection *websocket.Conn, o
 		if response != nil && response.StatusCode == http.StatusUnauthorized && g.options.OnUpstreamAuthRejected != nil {
 			g.options.OnUpstreamAuthRejected(r.Context())
 		}
+		e = g.sessionDialFailed(r.Context(), op, setup.Model, activeRun, trace, response, e)
 		if gate != nil {
-			finishLiveLease(gate, nil, g.secondsDialResult(e, connected(), response))
+			finishLiveLease(gate, nil, g.secondsDialResult(e, response))
 		} else {
 			finishLiveLease(nil, run, execution.Result{Err: e})
 		}
@@ -185,7 +186,7 @@ func (g *Gateway) dialAndPumpLive(r *http.Request, connection *websocket.Conn, o
 	}
 	defer upstream.Close()
 	upstream.SetReadLimit(g.options.MaxBodyBytes)
-	if e = upstream.WriteMessage(kind, setup); e != nil {
+	if e = upstream.WriteMessage(kind, setup.RequestBody); e != nil {
 		finishLiveLease(gate, run, execution.Result{Err: e})
 		return
 	}

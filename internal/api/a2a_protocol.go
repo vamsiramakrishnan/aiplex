@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -598,12 +599,18 @@ func (h *A2AGatewayHandler) handleConnectionA2A(
 	if isStream {
 		accept = "text/event-stream"
 	}
+	limit := h.dispatchTimeout(isStream)
 	dispatchCtx, cancel := context.WithTimeout(
 		connections.WithDelegatedPrincipal(outboundTokenContextWithTenant(r.Context(), r, tenant), tenant, identity.PrincipalID),
-		h.dispatchTimeout(isStream),
+		limit,
 	)
 	defer cancel()
 
+	refuse := func(failure *execution.UpstreamError, code string) {
+		noteAgentFailure(r, h.deps.Runtime, usage, tenant, conn.ID, op, limit, failure)
+		writeAgentFailure(w, r, failure, code)
+	}
+	var failure *execution.UpstreamError
 	resp, err := invoker.Invoke(dispatchCtx, trustedCtx, cloudagents.Invocation{
 		Operation:   op,
 		SessionID:   rpcReq.TaskID,
@@ -611,6 +618,10 @@ func (h *A2AGatewayHandler) handleConnectionA2A(
 		ContentType: "application/json",
 		Accept:      accept,
 	})
+	if errors.As(err, &failure) {
+		refuse(failure, "AGENT_INVOKE_FAILED")
+		return
+	}
 	if err != nil {
 		h.writeAgentPolicyOrExecutionError(w, r, tenant, "agent-connection", conn.ID, err, usage)
 		return
@@ -649,13 +660,19 @@ func (h *A2AGatewayHandler) handleConnectionA2A(
 			RequestID:   rpcReq.ID,
 			Now:         h.now,
 		})
+		if errors.Is(streamErr, a2aprotocol.ErrStreamDurationExceeded) {
+			limit = maxDur
+			streamErr = &execution.UpstreamError{Phase: execution.PhaseBody, TimedOut: true, Exchange: true, Status: resp.StatusCode, Elapsed: maxDur, Err: streamErr}
+		}
+		if errors.As(streamErr, &failure) {
+			refuse(failure, "A2A_STREAM_INVALID")
+			return
+		}
 		if streamErr != nil {
-			usage.noteError(streamErr)
-			if errors.Is(streamErr, a2aprotocol.ErrStreamDurationExceeded) {
-				usage.noteClass("a2a_stream_timeout")
-				Error(w, r, http.StatusGatewayTimeout, "A2A_STREAM_TIMEOUT", streamErr.Error())
-				return
+			if r.Context().Err() == context.Canceled {
+				return // the caller has gone
 			}
+			usage.noteError(streamErr)
 			usage.noteClass("a2a_stream_invalid")
 			Error(w, r, http.StatusBadGateway, "A2A_STREAM_INVALID", streamErr.Error())
 			return
@@ -672,6 +689,10 @@ func (h *A2AGatewayHandler) handleConnectionA2A(
 	}
 
 	respBytes, readErr := readBoundedBody(bodyReader, a2aprotocol.MaxRequestBytes)
+	if errors.As(readErr, &failure) {
+		refuse(failure, "A2A_UPSTREAM_READ_ERROR")
+		return
+	}
 	if readErr != nil {
 		if errors.Is(readErr, errBodyTooLarge) {
 			usage.noteClass("a2a_response_too_large")
@@ -919,6 +940,12 @@ func (h *A2AGatewayHandler) writeAgentPolicyOrExecutionError(
 		writeQuotaFailure(w, r, err)
 		return
 	}
+	if target := (*url.Error)(nil); errors.As(err, &target) {
+		// A lookup before the call failed, such as that of a token. Its text names
+		// the address, and a word in it is no decision about access.
+		Error(w, r, http.StatusBadGateway, "AGENT_INVOKE_FAILED", "agent invocation failed; the request was not sent")
+		return
+	}
 	if errors.Is(err, sharing.ErrForbidden) || strings.Contains(strings.ToLower(err.Error()), "denied") || strings.Contains(strings.ToLower(err.Error()), "forbidden") {
 		usage.noteClass("access_denied")
 		h.emitPolicyAlert(r.Context(), tenant, alerts.EventPolicyDenial, resKind, resID, "access_denied")
@@ -1043,7 +1070,7 @@ func (h *A2AGatewayHandler) dispatchTimeout(streaming bool) time.Duration {
 	if streaming && h.deps.MaxStreamDuration > 0 {
 		return h.deps.MaxStreamDuration + 5*time.Second
 	}
-	return 30 * time.Minute
+	return agentCallLimit
 }
 
 func a2aMethodToOperation(method string) (op string, streaming bool, ok bool) {

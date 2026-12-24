@@ -201,6 +201,15 @@ func effectiveSurfaceMaxBody(s modelapi.Surface, fallback int64) int64 {
 	return 8 << 20
 }
 
+// effectiveSurfaceMaxStream is the time limit of a whole call on the surface.
+func effectiveSurfaceMaxStream(s modelapi.Surface) time.Duration {
+	seconds := modelapi.DefaultMaxStreamSeconds
+	if s.Limits != nil && s.Limits.MaxStreamSeconds > 0 {
+		seconds = s.Limits.MaxStreamSeconds
+	}
+	return time.Duration(seconds) * time.Second
+}
+
 func formatBodyLimitMessage(maxBytes int64) string {
 	if maxBytes > 0 && maxBytes%(1<<20) == 0 {
 		return fmt.Sprintf("request body exceeds %d MiB", maxBytes>>20)

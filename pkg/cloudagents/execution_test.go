@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -17,12 +18,12 @@ import (
 )
 
 type agentHookLease struct {
-	events               *[]string
-	claimErr, observeErr error
-	claims, aborts       int
-	observations         []execution.Observation
-	results              []execution.Result
-	resourceID           string
+	events                          *[]string
+	claimErr, observeErr, finishErr error
+	claims, aborts                  int
+	observations                    []execution.Observation
+	results                         []execution.Result
+	resourceID                      string
 }
 
 func (l *agentHookLease) AttemptID() string { return "attempt-agent" }
@@ -49,7 +50,7 @@ func (l *agentHookLease) Finish(_ context.Context, r execution.Result) error {
 	if l.events != nil {
 		*l.events = append(*l.events, "finish")
 	}
-	return nil
+	return l.finishErr
 }
 func (l *agentHookLease) Abort(context.Context) error { l.aborts++; return nil }
 func controlledAgent(t *testing.T, server *httptest.Server, lease *agentHookLease, credentials Authenticator, prepareErr error) *Invoker {
@@ -193,6 +194,72 @@ func TestControlledAgentPreclaimFailureAbortsOnlyUndispatchedLease(t *testing.T)
 	if _, e := v.Invoke(context.Background(), requestContext(), Invocation{Operation: "stream-query", Payload: []byte(`{"hello":"native"}`)}); e == nil || calls.Load() != 0 || lease.aborts != 1 || len(lease.results) != 0 {
 		t.Fatal("preclaim failure created provider work", e, calls.Load(), lease)
 	}
+}
+
+// A settlement that fails may withhold a result. It replaces neither the reason
+// an invocation failed nor the agent's own error.
+func TestAgentSettlementErrorDoesNotReplaceFailure(t *testing.T) {
+	invoke := func(t *testing.T, handler http.HandlerFunc, dialErr error) (execution.Result, string, error) {
+		server := httptest.NewTLSServer(handler)
+		defer server.Close()
+		if dialErr != nil {
+			server.Client().Transport.(*http.Transport).DialContext = func(context.Context, string, string) (net.Conn, error) { return nil, dialErr }
+		}
+		lease := &agentHookLease{finishErr: &execution.StatusError{Status: 503, Code: "QUOTA_UNKNOWN_UNACKNOWLEDGED", Message: "not recorded"}}
+		v := controlledAgent(t, server, lease, BearerCredentials{Token: func(context.Context) (string, error) { return "token", nil }}, nil)
+		response, err := v.Invoke(t.Context(), requestContext(), Invocation{Operation: "stream-query", Payload: []byte(`{"hello":"native"}`)})
+		var body []byte
+		if err == nil {
+			body, err = io.ReadAll(response.Body)
+			response.Body.Close()
+		}
+		if len(lease.results) != 1 {
+			t.Fatalf("settled %d times: %+v", len(lease.results), lease.results)
+		}
+		return lease.results[0], string(body), err
+	}
+	for _, test := range []struct {
+		name    string
+		handler http.HandlerFunc
+		dialErr error
+		code    string
+		result  execution.Result
+	}{
+		{name: "connection refused", dialErr: errors.New("connection refused"), code: "UPSTREAM_UNAVAILABLE", result: execution.Result{NotSent: true}},
+		{name: "connection lost", handler: func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }, code: "UPSTREAM_UNAVAILABLE"},
+		{name: "response cut", handler: func(w http.ResponseWriter, _ *http.Request) {
+			w.(http.Flusher).Flush()
+			panic(http.ErrAbortHandler)
+		}, code: "UPSTREAM_RESPONSE_INCOMPLETE", result: execution.Result{StatusCode: 200}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			result, _, err := invoke(t, test.handler, test.dialErr)
+			var failure *execution.UpstreamError
+			var settlement *execution.StatusError
+			if !errors.As(err, &failure) || failure.Refusal().Code != test.code || errors.As(err, &settlement) {
+				t.Fatalf("the caller got %v", err)
+			}
+			if result.Err != err || result.NotSent != test.result.NotSent || result.StatusCode != test.result.StatusCode || result.ResponseComplete {
+				t.Fatalf("settled as %+v", result)
+			}
+		})
+	}
+	t.Run("agent error", func(t *testing.T) {
+		result, body, err := invoke(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = io.WriteString(w, "agent failed")
+		}, nil)
+		if err != nil || body != "agent failed" || result.StatusCode != 500 {
+			t.Fatalf("%q, %v, settled as %+v", body, err, result)
+		}
+	})
+	t.Run("result", func(t *testing.T) {
+		_, body, err := invoke(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "agent result") }, nil)
+		var settlement *execution.StatusError
+		if !errors.As(err, &settlement) || body == "agent result" {
+			t.Fatalf("an unsettled result was delivered: %q, %v", body, err)
+		}
+	})
 }
 func TestControlledCopilotConversationSeparatesDelegatedActors(t *testing.T) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, `{"conversationId":"conversation1"}`) }))

@@ -205,6 +205,7 @@ type nativeErrorMeta struct {
 	BudgetID   string
 	Remaining  string
 	Reservation string
+	ShouldRetry string // the X-Should-Retry header
 	Details    map[string]string
 }
 
@@ -234,7 +235,7 @@ func nativeErrorBodyWithMeta(protocol string, status int, code, message string, 
 		value = map[string]any{"error": map[string]any{"message": message, "type": errType, "param": nil, "code": errCode}}
 	}
 	structured := hookCode(code) || policyCode(code) || quotaCode(code) || capacityCode(code) ||
-		delegatedOAuthCode(code) || trafficControlCode(code) ||
+		delegatedOAuthCode(code) || trafficControlCode(code) || upstreamCode(code) ||
 		(strings.EqualFold(code, "CREDENTIAL_UNAVAILABLE") && len(meta.Details) > 0)
 	if structured {
 		// Refusals carry their stable code in each protocol's own place for a
@@ -252,7 +253,7 @@ func nativeErrorBodyWithMeta(protocol string, status int, code, message string, 
 			}
 			value["error"].(map[string]any)["details"] = []any{errorInfo}
 		case WireBedrockConverse, WireBedrockInvoke:
-			if hookCode(code) || policyCode(code) || quotaCode(code) || delegatedOAuthCode(code) || trafficControlCode(code) || len(meta.Details) > 0 {
+			if hookCode(code) || policyCode(code) || quotaCode(code) || delegatedOAuthCode(code) || trafficControlCode(code) || upstreamCode(code) || len(meta.Details) > 0 {
 				value["code"] = strings.ToLower(code)
 				attachNativeDetailFields(value, meta.Details)
 			}
@@ -288,6 +289,9 @@ func buildGoogleErrorInfoMetadata(status int, code string, meta nativeErrorMeta)
 	}
 	if trafficControlCode(code) {
 		out["retryable"] = "true"
+	}
+	if upstreamCode(code) && meta.ShouldRetry != "" {
+		out["retryable"] = meta.ShouldRetry
 	}
 	for _, key := range []string{"reason", "oauth_profile_ref", "authorize_path", "status_path", "identity_ref", "reauth_cause"} {
 		if v := meta.Details[key]; v != "" {
@@ -383,6 +387,10 @@ func trafficControlCode(code string) bool {
 	return strings.EqualFold(code, "SERVER_OVERLOADED") || strings.EqualFold(code, "RATE_LIMITED") || strings.EqualFold(code, CodeRequestBodyTimeout)
 }
 
+// upstreamCode reports a failed upstream call: the code tells the caller whether a
+// repeat can run and be billed twice.
+func upstreamCode(code string) bool { return strings.HasPrefix(strings.ToUpper(code), "UPSTREAM_") }
+
 func nonRetryableQuotaExhaustion(status int, code string) bool {
 	return status == http.StatusTooManyRequests && strings.EqualFold(code, "QUOTA_BUDGET_EXHAUSTED")
 }
@@ -468,6 +476,7 @@ func writeNativeErrorWithDetails(w http.ResponseWriter, protocol string, status 
 		BudgetID:    w.Header().Get("X-Aiplex-Budget-ID"),
 		Remaining:   w.Header().Get("X-Aiplex-Remaining"),
 		Reservation: w.Header().Get("X-Aiplex-Reservation"),
+		ShouldRetry: w.Header().Get("X-Should-Retry"),
 		Details:     details,
 	}
 	w.WriteHeader(status)
@@ -641,7 +650,7 @@ func (w *nativeErrorWriter) finish() {
 		return
 	}
 	if code, message, rawDetails, ok := aiplexErrorWithDetails(w.Header().Get("Content-Type"), w.buf.Bytes()); ok {
-		if hdrCode := strings.TrimSpace(w.Header().Get("X-Aiplex-Error-Code")); code == "" && (policyCode(hdrCode) || quotaCode(hdrCode) || capacityCode(hdrCode) || delegatedOAuthCode(hdrCode) || trafficControlCode(hdrCode)) {
+		if hdrCode := strings.TrimSpace(w.Header().Get("X-Aiplex-Error-Code")); code == "" && (policyCode(hdrCode) || quotaCode(hdrCode) || capacityCode(hdrCode) || delegatedOAuthCode(hdrCode) || trafficControlCode(hdrCode) || upstreamCode(hdrCode)) {
 			code = hdrCode
 		}
 		if code == "" {

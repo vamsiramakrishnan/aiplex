@@ -13,7 +13,8 @@ function explain(e: unknown): string {
   if (errorCode(e) === 'ACCESS_POINT_REQUIRED') return 'This deployment requires an access point. Check discovery through the caller’s access point instead of listing the connection directly.'
   if (errorCode(e) === 'UPSTREAM_SESSION_FAILED') return 'The MCP session could not start. Check the server credential, TLS, protocol version and whether the same replica receives the entire handshake.'
   if (e instanceof ToolListFailure) return `The tool server refused tools/list through the gateway: ${errorWithCode(e)}`
-  if (errorStatus(e) === 502) return `tools/list through the gateway failed: ${errorWithCode(e)}. The gateway could not get a valid answer from the server at the connection's URL.`
+  const status = errorStatus(e)
+  if (status === 502 || status === 504) return `tools/list through the gateway failed: ${errorWithCode(e)}. The gateway could not get a valid answer from the server at the connection's URL.`
   return `tools/list through the gateway failed: ${errorWithCode(e)}`
 }
 

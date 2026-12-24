@@ -145,7 +145,7 @@ func TestIsolatedSessionFailsClosed(t *testing.T) {
 	for _, failure := range []string{
 		"missing", "multiple", "folded", "oversized", "oversizedBody", "malformed", "wrongID",
 		"version", "noTools", "error", "unauthorized", "redirect", "notification", "notificationBody",
-		"sessionSwap", "callSwap", "reset", "disconnect",
+		"sessionSwap", "callSwap", "reset", "disconnect", "handshakeDisconnect",
 	} {
 		t.Run(failure, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
@@ -156,6 +156,11 @@ func TestIsolatedSessionFailsClosed(t *testing.T) {
 				w.Header().Set("Content-Type", "application/json")
 				switch method {
 				case "initialize":
+					if failure == "handshakeDisconnect" {
+						cancel()
+						<-r.Context().Done()
+						return
+					}
 					w.Header().Set("Mcp-Session-Id", "private-id")
 					body := fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":%s}`, id, initializeResult)
 					switch failure {
@@ -229,14 +234,19 @@ func TestIsolatedSessionFailsClosed(t *testing.T) {
 			g := isolatedGateway(t, srv, opts)
 			w := httptest.NewRecorder()
 			g.ServeHTTP(w, toolRequest(toolBody).WithContext(ctx))
-			if w.Code != 502 || strings.Contains(w.Body.String(), "private-id") || w.Header().Get("MCP-Session-Id") != "" || len(lease.observations) != 0 {
+			gone := failure == "disconnect" || failure == "handshakeDisconnect"
+			refused := w.Code == 502 && strings.Contains(w.Body.String(), `"dispatch":`)
+			if gone { // nobody reads an answer
+				refused = w.Body.Len() == 0
+			}
+			if !refused || strings.Contains(w.Body.String(), "private-id") || w.Header().Get("MCP-Session-Id") != "" || len(lease.observations) != 0 {
 				t.Fatalf("failed open or exposed session: %d %s", w.Code, w.Body)
 			}
 			if failure == "reset" || failure == "disconnect" || failure == "callSwap" {
-				if calls.Load() != 1 || lease.claims != 1 || len(lease.results) != 1 || lease.results[0].Terminal || !strings.Contains(w.Body.String(), `"automatic_retry":false`) {
+				if calls.Load() != 1 || lease.claims != 1 || len(lease.results) != 1 || lease.results[0].Terminal || !gone && !strings.Contains(w.Body.String(), `"automatic_retry":false`) {
 					t.Fatalf("uncertain call was retried or settled: %s calls=%d %+v", w.Body, calls.Load(), lease)
 				}
-			} else if calls.Load() != 0 || lease.claims != 0 || lease.aborts != 1 || !strings.Contains(w.Body.String(), `"dispatch":"not_sent"`) {
+			} else if calls.Load() != 0 || lease.claims != 0 || lease.aborts != 1 || !gone && !strings.Contains(w.Body.String(), `"dispatch":"not_sent"`) {
 				t.Fatalf("handshake charged as operation: %s calls=%d %+v", w.Body, calls.Load(), lease)
 			}
 			if (failure == "unauthorized") != (unauthorized.Load() == 1) {
@@ -244,7 +254,7 @@ func TestIsolatedSessionFailsClosed(t *testing.T) {
 			}
 			wantDeletes := int32(1)
 			switch failure {
-			case "missing", "multiple", "folded", "oversized", "unauthorized", "redirect":
+			case "missing", "multiple", "folded", "oversized", "unauthorized", "redirect", "handshakeDisconnect":
 				wantDeletes = 0
 			}
 			if deletes.Load() != wantDeletes {

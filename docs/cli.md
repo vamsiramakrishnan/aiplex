@@ -323,6 +323,12 @@ names a reason in parentheses is a [temporary
 failure](identityplex.md#recover-a-delegated-session) of that session. You do not
 have to sign in again.
 
+A `tools/call` 502 or 504 says that the tool server could not be reached, was too
+slow or gave no valid answer. The CLI prints the `dispatch` the API reports.
+`not_sent` means that the call never left the gateway. With `unknown` or
+`responded` the tool may have run or may still be running, so check before you
+call it again.
+
 A tool server's own JSON-RPC error is not marked with `X-Aiplex-Error-Code`, so
 the CLI shows it as the tool server's answer (exit 1): the call reached the tool,
 even when the tool server uses a code or reason that looks like a quota refusal.

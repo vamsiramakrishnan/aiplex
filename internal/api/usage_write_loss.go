@@ -2,12 +2,14 @@ package api
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 	"time"
 
 	"github.com/rs/zerolog/log"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
+	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/telemetry"
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 )
@@ -15,13 +17,13 @@ import (
 var leaseFinishFailures atomic.Int64
 
 // LeaseFinishFailures returns the process-wide count of quota lease
-// settlements that returned an error from finishLease.
+// settlements that failed (reportLeaseFinish).
 func LeaseFinishFailures() int64 {
 	return leaseFinishFailures.Load()
 }
 
-// finishLease settles a quota lease with a detached cleanup timeout, counting
-// and logging any failure with bounded identifiers rather than dropping it.
+// finishLease settles a quota lease with a detached cleanup timeout. A lease that
+// the usage capture wraps reports its own failures.
 func finishLease(ctx context.Context, plane string, lease execution.Lease, result execution.Result) error {
 	if lease == nil {
 		return nil
@@ -29,8 +31,18 @@ func finishLease(ctx context.Context, plane string, lease execution.Lease, resul
 	finCtx, cancel := execution.CleanupContext(ctx, 5*time.Second)
 	defer cancel()
 	err := lease.Finish(finCtx, result)
-	if err == nil {
-		return nil
+	if _, wrapped := lease.(*usageLease); !wrapped {
+		reportLeaseFinish(ctx, plane, lease, err)
+	}
+	return err
+}
+
+// reportLeaseFinish counts and logs a failed settlement with bounded identifiers
+// rather than dropping it. An attempt that was durably recorded as unknown has not
+// failed to settle: it keeps its hold and has gauges and alerts of its own.
+func reportLeaseFinish(ctx context.Context, plane string, lease execution.Lease, err error) {
+	if err == nil || errors.Is(err, quotaplex.ErrTerminalEvidenceRequired) {
+		return
 	}
 	leaseFinishFailures.Add(1)
 	telemetry.Metrics().RecordQuotaLeaseFinishFailed(context.Background(), plane)
@@ -44,7 +56,6 @@ func finishLease(ctx context.Context, plane string, lease execution.Lease, resul
 		}
 	}
 	ev.Msg("quota lease finish failed")
-	return err
 }
 
 // LogAndCountUsageWriteFailure is the single log-once-and-count handler for

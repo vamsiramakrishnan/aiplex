@@ -129,7 +129,7 @@ does, as for the token profiles):
 | HTTP 200 carrying a JSON-RPC error (the tool's own error result) | Exact bytes and duration | Complete: requests, calls, bytes and duration as observed |
 | Body larger than `max_response_bytes` (the gateway stops reading at the bound; the caller gets 502) | Bytes and duration unknown; the record's status is unknown as today | Unknown, holding the whole reservation. The true size is only known to exceed the bound, so nothing is charged as a total. |
 | Connection reset mid-body | Unknown | Unknown, holding the reservation |
-| Timeout at `max_duration_seconds` | Unknown | Unknown, holding the reservation |
+| Time limit reached after the call was sent: `max_duration_seconds`, or `response_header_timeout` while waiting for the answer (the caller gets 504) | Unknown | Unknown, holding the reservation |
 | Upstream error status with a body (for example 500) | Unknown | Unknown, holding the reservation |
 | Refused before processing: a complete response with 400, 401, 403, 404 or 429 | Unknown | One request; calls, bytes and duration 0 |
 | Not sent: the dispatch failed before a connection was obtained | Unknown | Zero |
@@ -150,9 +150,11 @@ failure (read-only tools only) runs from the first try's dispatch, so it covers
 both attempts and the pause between them.
 
 The last two rows follow the never-started rule shared with model exchanges
-and seconds-metered sessions (`pkg/execution` `ConnectionTrace` and
+and seconds-metered sessions (`pkg/execution` `TraceDispatch` and
 `RejectedBeforeProcessing`). They apply only to `tool-usage` bindings. A
-request-count tool binding keeps every such ending unknown, as before.
+request-count binding for `tools/call` keeps every such ending unknown. One for a
+[governed primitive](access-points.md#tool-requests) (`resources/*`, `prompts/*`)
+settles at zero when the request was not sent and keeps the rest unknown.
 
 A complete response can never exceed the reserved bytes, because the gateway
 does not read beyond the bound. Duration cannot exceed the bound either: the
