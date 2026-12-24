@@ -227,10 +227,7 @@ func TestVoiceSecondsSurfaceRefusesARequestCountLease(t *testing.T) {
 // obtained is not sent; a handshake answered with a documented not-processed
 // status is a rejection; a handshake written and not answered stays unknown.
 func TestVoiceSecondsDialOutcomesFollowTheExchangeRule(t *testing.T) {
-	closed := httptest.NewServer(http.NotFoundHandler())
-	refusedOrigin := closed.URL
-	closed.Close()
-	run := relayVoice(t, refusedOrigin, secondsSettings(), MeteringProfileVoiceSeconds, 0)
+	run := relayVoice(t, refusingOrigin, secondsSettings(), MeteringProfileVoiceSeconds, 0)
 	results := run.results()
 	if len(results) != 1 || !results[0].NotSent || results[0].Rejected || results[0].Err == nil {
 		t.Fatalf("connection refused must be not sent: %+v", results)

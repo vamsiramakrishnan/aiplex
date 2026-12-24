@@ -188,8 +188,9 @@ func TestDaemonStartupHealthGRPCAndGracefulShutdown(t *testing.T) {
 
 	ep := <-readyCh
 
-	// Verify /healthz and /readyz return 200 OK.
-	httpClient := &http.Client{Timeout: 3 * time.Second}
+	// Verify /healthz and /readyz return 200 OK. A kept connection that has sent
+	// nothing would hold up the shutdown below for 5 seconds.
+	httpClient := &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
 	for _, path := range []string{"/healthz", "/readyz"} {
 		resp, err := httpClient.Get("http://" + ep.HealthAddr + path)
 		if err != nil {

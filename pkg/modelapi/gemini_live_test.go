@@ -549,6 +549,10 @@ func TestLiveSetupResumptionRejectsCaseVariantSmuggling(t *testing.T) {
 	}
 }
 
+// refusingOrigin refuses connections. No test server ever gets this port, while the
+// port of a closed one can belong to the next.
+const refusingOrigin = "http://127.0.0.1:1"
+
 func TestLiveTokenMeteredPreConnectAuthAndDialFailuresAreNotSent(t *testing.T) {
 	setup := `{"setup":{"model":"model-a"}}`
 	path := "/ws/google.cloud.aiplatform.v1.LlmBidiService/BidiGenerateContent"
@@ -592,14 +596,10 @@ func TestLiveTokenMeteredPreConnectAuthAndDialFailuresAreNotSent(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			closed := httptest.NewServer(http.NotFoundHandler())
-			origin := closed.URL
-			closed.Close()
-
-			s := surface(t, origin, "live.connect")
+			s := surface(t, refusingOrigin, "live.connect")
 			s.WebSocket = &WebSocketSessions{Metering: SessionMeteringToken, TokenAllowance: MinTokenAllowance}
 
-			opts := options(t, origin, newOwnership())
+			opts := options(t, refusingOrigin, newOwnership())
 			lease := &collectingLease{profile: "live-allowance"}
 			opts.Execution = ExecutionPreparerFunc(func(context.Context, ExecutionRequest) (execution.Lease, error) {
 				return lease, nil
