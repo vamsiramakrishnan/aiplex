@@ -543,10 +543,11 @@ func TestDelegatedSignOutStopsEveryReplica(t *testing.T) {
 	if err := a.Revoke(t.Context(), "acme", "alice", testProfile); err != nil {
 		t.Fatal(err)
 	}
-	for name, r := range map[string]replica{"a": a, "b": b} {
-		if tok, reason := r.token(t, "alice"); tok != "" || reason != "signed_out" {
-			t.Fatalf("%s: %q %q", name, tok, reason)
-		}
+	if tok, reason := a.token(t, "alice"); tok != "" || reason != "signed_out" {
+		t.Fatalf("after the sign-out: %q %q", tok, reason)
+	}
+	if tok, reason := b.token(t, "alice"); tok != "" || reason != "signed_out" {
+		t.Fatalf("served a session that another replica had ended: %q %q", tok, reason)
 	}
 	key, sealed := session(t, "alice", time.Hour, 0)
 	if err := a.store.Put(t.Context(), "acme", key, sealed); err != nil {

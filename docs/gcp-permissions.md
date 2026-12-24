@@ -331,12 +331,12 @@ secret that the record does not name yet. It stays until the user signs in
 again.
 
 **Budget for both API quotas and storage.** A call that finds its token in
+memory makes no Secret Manager request. Otherwise it makes one access request,
+and a second one for the client secret when it has to ask the provider for a new
 token. A refresh that has to be stored makes two write requests. A refused grant
 and the new sign-in make three together, so 600 writes a minute are enough for
 200 users who sign in again in the same minute. Metadata requests have a much
 smaller quota per minute and project than access requests. With a location or key
-memory makes no Secret Manager request. Otherwise it makes one access request.
-Metadata requests have a much smaller quota per minute and project. With a
 policy the API makes one for each new version, and one per session when a version
 of 2.2.0 is first used or a location or key is first set. Compare sustained demand
 with the project's separate

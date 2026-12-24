@@ -143,11 +143,35 @@ CASES = (
         "TestVoiceSecondTranscriptAfterFinish", "previous turn still authorized Finish after new input",
     ),
     Mutation(
-        "forget-oauth-cleanup", "internal/connections/delegated_oauth.go",
-        "repair.EnsurePredecessorRetired(ctx, secretID, version); err != nil {",
-        "repair.EnsurePredecessorRetired(ctx, secretID, version); err != nil && !forRefresh {",
+        "forget-oauth-cleanup", "internal/connections/delegated_session_store.go",
+        "if waits || s.retire(ctx, tenant, key, r) != nil {",
+        "if waits || s.retire(ctx, tenant, key, r) != nil && len(r.Cleanup) > 1 {",
         "TestOAuthVaultBlocksRefreshUntilCleanupRecovers",
         "expected a redacted, retryable failure",
+    ),
+    Mutation(
+        "serve-ended-session", "pkg/identityplex/oauth_broker.go",
+        "if current == version {", "if current == version || version != \"\" {",
+        "TestDelegatedSignOutStopsEveryReplica", "served a session that another replica had ended",
+        test_package="internal/secrets",
+    ),
+    Mutation(
+        "share-operator-lane", "internal/api/route_policy.go",
+        "case r.Access == RoutePublic, r.Access == RouteAuthenticated:", "case r.Access == RoutePublic:",
+        "TestEveryRouteRunsInItsLane", "runs in the admin lane, want self_service",
+        test_package="internal/apiserver",
+    ),
+    Mutation(
+        "forget-refused-alert", "pkg/alerts/conditions.go",
+        "rec.Conditions[cond.key()] = state\n",
+        "rec.Conditions[cond.key()] = conditionRecord{AcceptedAt: time.Now().UTC()}\n",
+        "TestConditionsRefusedAlertsAreOfferedUntilTheReceiverIsFixed",
+        "requests in four hours to a receiver that answers 401",
+    ),
+    Mutation(
+        "loosen-shared-rate-limit", "internal/api/ratelimit.go",
+        "l.raise(key, shared)\n\treturn shared\n", "l.raise(key, shared)\n\treturn own\n",
+        "TestRateLimitHoldsAcrossReplicas", "the replicas do not share the limit",
     ),
     Mutation(
         "hide-old-versions-under-fresh-head", "internal/secrets/reconcile.go",

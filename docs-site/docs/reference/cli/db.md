@@ -59,11 +59,19 @@ The target is written in one transaction. If anything fails, it keeps what it
 held. An empty target is created or upgraded when needed. A target that already
 holds rows is refused without --overwrite, which replaces all copied tables.
 Rows are compared by content before the commit.
+
 --dry-run writes nothing. It prints the plan and, if the copy would be refused,
 ends with the same error.
+
+PostgreSQL cannot store a zero byte in text, or bytes that are not UTF-8.
+SQLite can. A copy to PostgreSQL is refused if the source has such rows, and
+--dry-run lists them. With --escape-text each such byte is copied as \x and two
 hex digits. An audit event with escaped text no longer verifies in the copy, so
 keep the source database as the proof.
 
+--scope config copies the configuration: the stored resources, the registry,
+and the active quota policies with their allocations. It leaves usage, quota
+counters, runs and audit events behind. The report lists what is not copied.
 
 An address is a file path, sqlite:<path>, postgres://user@host:5432/database or
 "host=... dbname=...". Use --from-env and --to-env for an address that holds a
@@ -78,15 +86,16 @@ Examples:
   aiplex db migrate --from-env SRC_DATABASE_URL --to-env DST_DATABASE_URL --scope config --overwrite --yes
 
 Flags:
-      --dry-run[=true|false]     Check both databases and count rows without creating or writing anything
-      --from string              Source database: file path, sqlite:<path> or postgres://...
-      --from-env string          Environment variable that holds the source address
-  -h, --help[=true|false]        help for migrate
-      --overwrite[=true|false]   Replace existing rows in a non-empty target database
-      --scope string             Tables to copy: all, or config for the configuration without usage, quota and audit records (default "all")
-      --to string                Target database: file path, sqlite:<path> or postgres://...
-      --to-env string            Environment variable that holds the target address
-  -y, --yes[=true|false]         Do not ask for confirmation (required when there is no terminal)
+      --dry-run[=true|false]       Check both databases and count rows without creating or writing anything
+      --escape-text[=true|false]   Copy rows with text that PostgreSQL cannot store, with each such byte written as \x and two hex digits
+      --from string                Source database: file path, sqlite:<path> or postgres://...
+      --from-env string            Environment variable that holds the source address
+  -h, --help[=true|false]          help for migrate
+      --overwrite[=true|false]     Replace existing rows in a non-empty target database
+      --scope string               What to copy: all, or config for the configuration without usage, quota counters, runs and audit events (default "all")
+      --to string                  Target database: file path, sqlite:<path> or postgres://...
+      --to-env string              Environment variable that holds the target address
+  -y, --yes[=true|false]           Do not ask for confirmation (required when there is no terminal)
 
 Global Flags:
       --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)

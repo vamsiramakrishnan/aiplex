@@ -8,21 +8,23 @@ This page is generated from the output of `aiplex --help` for the CLI built from
 
 ```text
 Save the resources of a bundle written by "aiplex export" (JSON or YAML) in the
-active tenant, in the order in which they refer to each other:
-  1. network_profiles, oauth_profiles
-  2. model_surfaces, tool_connections, agent_connections, client_destinations,
-     agent_bindings, client_registrations, deployment_intents
-  3. access_points
-  4. budgets, model_prices, contract_discounts, licensed_seats
-  5. access_policies, hook_policies, alert_webhooks, role_bindings
+active tenant.
 
-Access points are saved before the budgets and policies that limit them, so
-import into a tenant that does not serve calls yet.
+The command first reads what the tenant holds, and does not write a resource
+that is already equal. --on-conflict decides what happens to one that differs.
+If a run ends early, run it again: it goes on with what is missing. A write is
+refused if someone else changed the resource in the meantime. If the API's rate
+limit is reached, the command says how long it waits and goes on.
 
-A resource that is already equal is not written. --on-conflict decides what
-happens to one that differs. A write is refused if someone else changed the
-resource in the meantime. The command lists on stderr what the bundle does not
-hold.
+A resource is saved after those that it refers to. An access point can be there
+before the budgets and policies that limit it, so import into a tenant that does
+not serve calls yet. An access point and a client registration can refer to each
+other. Then the access point is first saved so that it admits nobody, and
+completed after the registration.
+
+--dry-run writes nothing. It says what the command would do, and which
+references are neither in the bundle nor in the tenant. The command lists on
+stderr what the bundle does not hold.
 
 Usage:
   aiplex import -f <bundle.json> [flags]

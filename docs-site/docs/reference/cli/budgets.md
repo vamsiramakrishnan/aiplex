@@ -690,7 +690,11 @@ same --idempotency-key: rows that were applied are not applied again. The key is
 printed before the first request. Never reuse a key for other rows. If the API's
 rate limit is reached, the command says how long it waits and goes on.
 
-Rows count from 0. The command exits with 1 if any row was not applied.
+A file with two rows for one scope is refused. Only top-ups can repeat a scope,
+if every row for it has its own entry_id.
+
+Rows count from 0. The command exits with 1 if any row was not applied or, in a
+dry run, is not valid.
 
 Usage:
   aiplex budgets bulk-adjust <budget-id> [flags]

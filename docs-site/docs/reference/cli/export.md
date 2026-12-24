@@ -12,12 +12,15 @@ can restore. This needs the admin role.
 
 A bundle is not a backup. It leaves out budget overrides and top-ups, people's
 sign-ins, secret values, settings of the whole deployment, and all usage, quota
-and audit records. The command lists what is in the bundle and what is not on
-stderr, and the bundle names what it leaves out in skipped_sections. To copy
-everything, use "aiplex db migrate".
+and audit records. It also leaves out alert webhooks whose URL can hold a
+credential: those for Slack and PagerDuty, and those with a query string. The
+command lists what is in the bundle and what is not on stderr, and the bundle
+names what it leaves out in skipped_sections. To copy everything, use
+"aiplex db migrate".
 
 The command fails if any section cannot be read, so that a partial bundle is
-never taken for a complete one.
+never taken for a complete one. If the API's rate limit is reached, the command
+says how long it waits and goes on.
 
 Usage:
   aiplex export [flags]

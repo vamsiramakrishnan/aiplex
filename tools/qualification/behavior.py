@@ -45,32 +45,75 @@ CONTRACTS = {
             "TestOAuthLocalAccessPersistsGrantChanges", "TestOAuthLocalAccessInvalidation",
             "TestOAuthLocalAccessBounds", "TestOAuthLocalAccessClockChanges",
             "TestOAuthLocalAccessConcurrentReplacement",
+            "TestRenewalAheadOfExpiry", "TestRenewalStopsWithoutCalls", "TestRenewalFailureKeepsTheToken",
+            "TestRenewalsAreBounded", "TestCloseWaitsForARunningExchange",
+            "TestReplicasTakeTurnsWithARefreshToken", "TestReplicasTakeTurnsAfterARefusal",
+            "TestReplicasShareAStableRefreshToken",
+            "TestClaimOfALostReplicaRunsOut", "TestExchangeAfterALongWaitIsNotCutOff",
+            "TestClaimWithoutAnAnswerIsReleased", "TestFailedExchangeLetsTheNextReplicaAsk",
+            "TestRefreshedSessionIsKeptUntilItIsStored", "TestPlainStoreGetsTheRefreshedSessionLater",
+            "TestKeptSessionOutlivesItsToken", "TestKeptSessionDoesNotComeBack", "TestManyKeptSessions",
+            "TestKeptSessionStaysClaimedWhileNoClaimCanBeWritten", "TestReplacedSessionIsNotWrittenAgain",
+            "TestSessionWithTheSameRefreshTokenIsNotKept", "TestSessionsThatAreNotStoredAreCounted",
+            "TestKeptSessionsAreLogged",
+            "TestOAuthUnstoredSessionBounds", "TestCloseStoresWhatIsLeft", "TestCloseEndsTheWaitForAClaim",
+            "TestFailingTokenEndpointIsLeftAlone", "TestPauseBelongsToOneSession", "TestPlainStorePauses",
+            "TestRenewalObeysThePause", "TestOAuthSessionWithoutRefreshTokenExpires",
+        ),
+        "internal/connections": (
+            "TestOAuthVaultRotatedGrantDisprovesARefusal", "TestSharedStoreClaim", "TestSharedStoreEndSession",
+            "TestOAuthVaultRefusalBeforeTheResultOfAnotherReplica",
         ),
     },
+    "session.record": {
+        "pkg/identityplex": (
+            "TestRenewalRefusalEndsTheSessionOnEveryReplica", "TestCallAfterASignOutIgnoresAnEarlierRead",
+            "TestCallAfterASignInIgnoresAnEarlierRead", "TestOAuthSharedRefusalThatCannotBeChecked",
+        ),
+        "internal/connections": ("TestDelegatedSessionFleet",),
+        "internal/secrets": ("TestDelegatedSignOutStopsEveryReplica", "TestDelegatedRefusalReasonIsKept"),
+    },
     "session.storage": {
+        "pkg/identityplex": (
+            "TestSignOutKeepsTheGrantUntilItIsRevoked", "TestSignOutThatCannotBeStored", "TestSignInDuringARevocationSurvives",
+            "TestSignOutDuringARefreshRevokesTheNewToken", "TestSignOutDoesNotWaitLongForALostReplica",
+            "TestSignOutWaitsForAKeptSession", "TestSignInWhileASignOutWaitsSurvives",
+            "TestRevocationAnswers", "TestRevocationNamesTheRightToken", "TestPlainStoreSharesEveryRefresh",
+        ),
+        "internal/api": ("TestIncompleteSignOutSaysWhatIsLeft",),
         "internal/connections": (
             "TestOAuthVaultRetiresOnlyCommittedPredecessors",
-            "TestOAuthVaultConcurrentWritesLeaveOneActiveVersion",
-            "TestOAuthVaultDeleteRetriesAfterCommittedTombstone",
+            "TestOAuthVaultConcurrentSignInsLeaveOneSession",
+            "TestOAuthVaultRefreshThatLosesLeavesNoGrant", "TestOAuthVaultVersionsAreNeverReused",
+            "TestOAuthVaultRepeatedSignOutFinishesCleanup",
+            "TestSharedStoreSignOut", "TestSharedStoreSignOutDuringARefresh",
+            "TestOAuthVaultSignOutFindsTheGrant", "TestOAuthVaultSignInReplacesAWaitingGrant",
+            "TestOAuthVaultOutdatedRefreshDestroysNothing", "TestOAuthVaultMarkerHidesNoGrant",
+            "TestOAuthVaultSignInDuringASignOutSurvives", "TestOAuthVaultSignOutFinishesAfterItsCaller",
+            "TestOAuthVaultLateResultLeavesTheGrantOfASignOut", "TestOAuthVaultSignOutLeavesAResultInProgress",
+            "TestOAuthVaultUnrecordedResultsGoWithTheGrant",
         ),
         "internal/secrets": (
-            "TestVersionPolicyRejectsPreexistingMismatchBeforePayload",
             "TestVersionPolicyAndNumberedSDKResponse",
+            "TestDelegatedSignInRepairsAStorageMismatch", "TestDelegatedSessionsReadNoMetadataAfterARestart",
         ),
     },
     "session.recovery": {
-        "pkg/identityplex": ("TestOAuthRefreshUsesGuardedReadOnlyBeforeExchange",),
         "internal/connections": (
             "TestOAuthVaultBlocksRefreshUntilCleanupRecovers",
-            "TestOAuthVaultRefreshChecksOnlyBoundSessions", "TestOAuthVaultReturnsImmutableGeneration",
-            "TestOAuthVaultRepeatedSignOutAcceptsScheduledPredecessor",
+            "TestOAuthVaultUnrecordedSignInsAreRemovedLater", "TestOAuthVaultRotatedGrantSurvivesARecordOutage",
+            "TestOAuthVaultSignInRepairsAnUnreadableRecord", "TestOAuthVaultRefreshLeavesASignInInProgress",
+            "TestOAuthVaultSignInInProgress", "TestOAuthVaultRefusalDuringASignIn",
+            "TestOAuthVaultCallFindsAnUnrecordedSignIn",
+            "TestOAuthVaultRemembersWhatItCouldNotDestroy", "TestOAuthVaultCleanupListIsBounded",
+            "TestOAuthVaultMovedSessionAfterARollback", "TestOAuthVaultMovedSessionWhileItsFirstSecretIsGone",
+            "TestOAuthVaultLateWriteToTheFirstSecret",
         ),
         "internal/secrets": (
-            "TestSessionRepairPinsCommittedSuccessor",
             "TestSessionReconcileUpgradeAndRestart",
             "TestSessionReconcileFrequentRefreshCannotMaskBacklog",
             "TestSessionReconcileRejectsAmbiguousHistory",
-            "TestSessionReconcilePendingAndUncertainWrites",
+            "TestSessionReconcilePendingAndUncertainWrites", "TestDelegatedSessionEndedDuringARollback",
         ),
         "cmd/aiplex-cli": (
             "TestReconcileSessionsCLIRequiresExplicitScopeAndLimit",
@@ -110,6 +153,8 @@ CONTRACTS = {
     "budget.batch": {
         "internal/api": (
             "TestBulkAdjustmentFencesInFlightRetriesBeforeMutatingRows",
+            "TestInterruptedBulkRunIsFinishedByTheSameRequest", "TestBulkRunWithTwoWritersAppliesEachRowOnce",
+            "TestFinishedBulkRunRespectsWhatIsStored", "TestBulkRowsForOneScope",
             "TestBulkBudgetAdjustmentRetryAfterReset",
             "TestBulkAdjust20000ItemsCapsStoredRunAndReturnsFullResponse",
             "TestBulkBudgetAdjustmentTopUpSubChunkRetryAccounting",
@@ -148,6 +193,12 @@ CONTRACTS = {
         "pkg/accounting": ("TestTerminalReceiptUsesDurablePricingDecision",),
         "internal/api": ("TestQuotaHostUnknownWorkRetainsExposureAndBlocksNextDispatch",),
     },
+    "spend.estimate": {
+        "pkg/quotaplex": (
+            "TestProvisionalUsageTakesTheBestKnownQuantity", "TestProvisionalSettlementIsFinal",
+            "TestEstimateFromTheDispatchIsKeptUnlessReplaced",
+        ),
+    },
     "spend.overrun": {
         "internal/api": (
             "TestBAICOverrunUsesFullLimitsAcrossReplicasAndFencesOldHolds",
@@ -163,7 +214,7 @@ CONTRACTS = {
         ),
         "internal/apiserver": (
             "TestExpiredAttestationIsBindingLocalAtRestart",
-            "TestUnchangedUnknownWarningIsThrottledWithoutHidingMovement",
+            "TestUnknownAttemptsAreLoggedOnceAnHour",
             "TestProviderLimitTenantDigestsAreIsolatedAndCanonical",
         ),
     },
@@ -377,6 +428,8 @@ CONTRACTS = {
     },
     "batch.settlement": {
         "internal/api": ("TestManagedMessageBatchWaitsForConfirmedSettlement", "TestBatchRejectionsFollowTheNotProcessedRule"),
+        "pkg/accounting": ("TestAccountingBatchCreationRetainsExposureUntilResults",),
+        "pkg/quotaplex": ("TestAcceptedBatchEndsOnlyWithItsResults",),
         "pkg/modelapi": (
             "TestOpenAIBatchMalformedFileBlocksSettlementUntilCorrected", "TestBatchRejectsConflictingUsage",
             "TestAnthropicMessageBatchSettlesOnceFromCompleteResults", "TestGeminiBatchRequiresFailureEvidence",
@@ -538,6 +591,13 @@ CONTRACTS = {
             "TestFairQueueUsesWeightsForServiceRatherThanRequestCount",
         ),
     },
+    "rate.caller": {
+        "internal/api": (
+            "TestRateLimitHoldsAcrossReplicas", "TestRateLimitHoldsWithoutTheSharedCounter",
+            "TestRateLimitSharedCounterCannotLoosenTheLimit", "TestRateLimitTracksABoundedNumberOfCallers",
+        ),
+        "internal/registry/sqlstore": ("TestSQLiteCallerRateLimitHoldsAcrossReplicas",),
+    },
     "recovery.settlement": {
         "pkg/quotaplex": (
             "TestRecoveryResolverTakeoverFencesStaleEvidence",
@@ -546,7 +606,7 @@ CONTRACTS = {
             "TestRecoveryTimesStartAfterStorageWait",
             "TestCompleteTerminalKeepsEvidenceWhenItCannotSettle",
             "TestTerminalSettlementSurvivesALostCommitReply",
-            "TestCallsOfALostReplicaBecomeUnknown",
+            "TestCallsOfALostReplicaBecomeUnknown", "TestLateReportReplacesAnAssumption",
         ),
         "pkg/accounting": (
             "TestAccountingLostDispatchAcknowledgementRetainsExposure",
@@ -556,6 +616,23 @@ CONTRACTS = {
             "TestSQLiteResilience", "TestSQLiteQuotaReplay",
             "TestSQLiteLegacyBaselineUpgrade", "TestSQLiteMigrationRollbackAndRetry",
             "TestSQLiteResolverRecoveryAfterPartialEnqueue",
+        ),
+    },
+    "capacity.lanes": {
+        "internal/apiserver": (
+            "TestEveryRouteRunsInItsLane", "TestCallerShareLeavesRoomForOthers",
+            "TestUnfinishedBodiesOfOneCallerBlockNobodyElse",
+        ),
+        "internal/api": ("TestBodyWaitAnswers408ForAStalledBody", "TestBodyWaitAllowsSlowUploads"),
+    },
+    "recovery.copy": {
+        "internal/registry/sqlstore": (
+            "TestMigrateStoreRefusalsLeaveTheTargetAlone", "TestMigrateStoreFullAndConfigScope",
+            "TestEveryQuotaKindIsADecisionOrLeftBehind",
+        ),
+        "internal/apiserver": ("TestExportBundleAccountsForEverythingStored",),
+        "cmd/aiplex-cli": (
+            "TestExportNamesWhatTheBundleHoldsAndWhatNot", "TestInterruptedImportLeavesTheAccessPointClosed",
         ),
     },
     "recovery.configuration": {
@@ -639,6 +716,24 @@ CONTRACTS = {
             "TestUsageSummaryIncludeZeroUsageSeats",
         ),
     },
+    "routing.simulate": {
+        "internal/api": (
+            "TestSimulationAgreesWithAdmission", "TestSimulationAgreesWithRouteFailover",
+            "TestAdmissionRefusesOnlyWhereSimulationsLook",
+        ),
+    },
+    "alerts.delivery": {
+        "pkg/alerts": (
+            "TestConditionsReachAWebhookOnceForAllReplicasAndRestarts",
+            "TestConditionsRefusedAlertsAreOfferedUntilTheReceiverIsFixed",
+            "TestConditionsDeadReplicaIsReplacedAndTheAlertStays",
+            "TestConditionsAttemptsShareAnAlertAndOccurrencesDoNot", "TestConditionsRecreatedWebhookGetsWhatStands",
+            "TestDispatcherReadsTheWebhookBeforeEveryAttempt",
+            "TestDispatcherRetriesUntilAcceptedWithOneEventID", "TestDispatcherDoesNotRepeatARefusalAndLogsIt",
+            "TestDispatcherSlowWebhookDelaysOnlyItself", "TestDispatcherLogsNeverHoldTheURLOrTheSecret",
+        ),
+        "internal/api": ("TestAWorseQuotaStateIsAnotherAlert",),
+    },
     "observability.signals": {
         "pkg/otlpingest": (
             "TestOTLPMissingTokensRemainNil", "TestMapMetricsProductivityMetricsAndMetadataOnly",
@@ -660,6 +755,7 @@ CONTRACTS = {
 CONSUMERS = {
     "cmd/aiplex-api": ("recovery.modules", "internal/apiserver"),
     "console": ("onboarding.team", "cmd/aiplex-cli"),
+    "internal/exportbundle": ("recovery.copy", "internal/apiserver"),
     "pkg/sandboxplex": ("sandbox.release", "internal/apiserver"),
     "internal/registry/sqlstore/internal/postgresqueries": ("quota.capacity", "internal/registry/sqlstore"),
     "internal/registry/sqlstore/internal/sqlitequeries": ("recovery.settlement", "internal/registry/sqlstore"),

@@ -78,7 +78,7 @@ A cluster autoscaler empties an underused node by evicting the pods on it, at an
 
 The annotation has a cost: a node that runs an API pod is not removed however little it is used, so up to `autoscaling.maxReplicas` nodes stay. If that costs more than an occasional cut stream, set the value to `"true"` in your own values file.
 
-Managed clusters add rules of their own. How long the annotation is honoured, whether it needs a certain kind of node, and how much of `terminationGracePeriodSeconds` a scale-down or a spot reclaim really waits for differ by provider and by mode (GKE Autopilot, for example); check the provider's documentation. An autoscaler other than the cluster autoscaler reads its own annotation.
+Managed clusters add rules of their own. How long the annotation is honored, whether it needs a certain kind of node, and how much of `terminationGracePeriodSeconds` a scale-down or a spot reclaim really waits for differ by provider and by mode (GKE Autopilot, for example); check the provider's documentation. An autoscaler other than the cluster autoscaler reads its own annotation.
 
 **Streams longer than the drain window.** Set `drainTimeout` above the longest stream you want to protect and `terminationGracePeriodSeconds` to at least `drainTimeout` + `preStopSeconds` + 10 seconds: after the drain the process still [books the calls it cut off](production-qualification.md#graceful-shutdown-and-drain). The gateway route allows streams of an hour; a drain window that long holds up node drains and upgrades, so choose the length you want to protect and expect longer streams to be cut. A process that had to cut calls logs `open_attempts` with their number and exits with an error.
 

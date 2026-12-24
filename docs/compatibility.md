@@ -18,6 +18,26 @@ The compatibility boundary excludes internal Go packages, database tables, gener
 ## Upgrade from 2.2.0
 
 Replicas of 2.2.0 and of this release can use one database at the same time, so a rolling
+upgrade needs no downtime, and you can go back. These lists name what an operator has to do,
+in the order of the work. The sections after them give the reasons, and what changes for
+callers.
+**Before the upgrade**
+1. Check that PostgreSQL is version [13 or newer](#database).
+2. Let every proxy in front of the API wait [300 seconds](#upstream-calls) for the first byte.
+3. Change the Helm values that [the chart now refuses](#helm-chart), and look for variables that
+   [the Deployment has twice](#variables-that-the-deployment-has-twice). They need two runs of
+   `helm upgrade`.
+4. With `AIPLEX_RATE_LIMIT_BACKEND=store`, compare the limits with the traffic of
+   [all replicas together](#per-caller-rate-limits).
+5. If users sign in at a provider through AIPlex, set
+   [`AIPLEX_OAUTH_SESSION_CACHE_TTL=30s`](#delegated-oauth-sessions) for the new version.
+6. If you let calls without a usage report [end by age](#quota), leave the two settings for
+   that out of the new version until step 1 below.
+**While both versions run**, do not
+
+
+
+
    and render the configuration of
    [EnvoyLite](integrations-iap-wif-envoylite-mdm.md#3-envoylite-zero-kubernetes--sidecar-edge-proxy)
    again.
@@ -33,9 +53,31 @@ Replicas of 2.2.0 and of this release can use one database at the same time, so 
 4. Wait until the gauge `aiplex_oauth_sessions_not_stored` is 0 on every replica. A replica
    that stops earlier loses the sessions that it could not store.
    use `helm rollback`. It can fail, or start 2.2.0 with the chart's values instead of yours.
-upgrade needs no downtime. 2.2.0 also reads what this release writes, with two exceptions.
-Check for longer [budget texts](#budget-texts) before a rollback. Users whose
-[delegated session](#delegated-oauth-sessions) moved to another secret sign in again after
+- save longer [budget texts](#budget-texts),
+- repeat an [`adjustments:bulk`](#moving-data-and-bulk-adjustments) request.
+**When the last 2.2.0 replica has stopped**
+1. Take back what you changed for steps 5 and 6.
+2. If you had raised `network.timeout` for slow models, replace it with
+   [`response_header_timeout`](#upstream-calls).
+3. Load the [alert rules](../deploy/observability/prometheus-rules.yaml) of this release, and
+   save the [webhooks](#alert-webhooks) again that 2.2.0 had switched off.
+**Before a rollback**
+1. Shorten the [budget texts](#budget-texts) that 2.2.0 cannot read. One of them stops all
+   calls of its tenant.
+2. Take the new [time limits](#upstream-calls) out of the connections file.
+3. Repeat [sign-outs](#delegated-oauth-sessions) that answered `502` until they answer `204`.
+
+
+
+
+- use the new [time limits](#upstream-calls) in the connections file: 2.2.0 does not start
+  with them,
+- lower the [allocation of a tenant](#quota) or apply a reconciliation,
+4. Look for users whose [session moved](#delegated-oauth-sessions) to another secret. They
+   cannot sign in on 2.2.0 until an administrator has deleted the old one.
+5. If the Deployment had [variables twice](#variables-that-the-deployment-has-twice), finish
+   both runs of `helm upgrade` first. After `helm rollback`, compare the variables with the
+   saved list before you replace pods.
 it. The sections below name what changes for operators and callers.
 
 ### Database
@@ -89,9 +131,30 @@ last 2.2.0 replica has stopped, and before a rollback. 2.2.0 does not know a gra
 for its revocation: its sign-out answers `204` and destroys the grant without telling the
 provider. Only the user can repeat a sign-out. This command names the users, also those who
 have repeated it since:
-  still lose a session when it refreshes at the same time as another replica.
-**Rollback.** 2.2.0 ignores the records. Users whose session moved to another secret
-after a change of location or key sign in again.
+  still lose a session when it refreshes at the same time as another replica. Only the
+  new ones take turns.
+- After a sign-out that answered `502`, a 2.2.0 replica can go on with the session.
+  Repeat the sign-out until it answers `204`.
+**Rollback.** [Finish sign-outs](identityplex.md#finish-a-sign-out) that answered `502` first.
+2.2.0 does not know a grant that waits for its revocation: its sign-out answers `204` and
+destroys the grant without telling the provider. Only the user can repeat a sign-out. This
+command names the users, also those who have repeated it since:
+
+provider.
+2.2.0 ignores the records and looks only at the first secret of a user. If a session moved
+to another secret after a change of location or key, 2.2.0 finds the first one in the wrong
+place and refuses the user's calls, sign-ins and sign-outs, as it did before the upgrade.
+An administrator has to delete that secret, then the user can sign in again. The log event
+`oauth_session_policy_mismatch` names it in `secret_id`, and the command under
+[Changing the location or key](gcp-permissions.md#delegated-oauth-session-storage) lists all
+of them.
+**Return to this release.** When a replica uses a moved session for the first time, it looks
+at the first secret once. A newer session that 2.2.0 stored there replaces the moved one, and
+a sign-out that 2.2.0 recorded there ends it. The provider is not asked to revoke the grant
+that this replaces or ends. If the first secret had been deleted, a sign-out on 2.2.0 left no
+trace: repeat it.
+
+
 
 
 
@@ -143,16 +206,29 @@ after a change of location or key sign in again.
 - A live session of a user who has to sign in closes with 1008 instead of 1013.
 - The status and sign-out routes no longer answer `409
   OAUTH_SESSION_STORAGE_POLICY_MISMATCH`. The status has a `reason` when there is no
-  session, and leaves out `expires_at`, which was the year 1.
+  session, and leaves out `expires_at`, which was the year 1. A session that has expired
+  and has no refresh token now counts as none.
+- `503 CREDENTIAL_UNAVAILABLE` for a delegated session has a `Retry-After`: 10 seconds, or
+  for `token_refresh_failed` the time until the replica asks the provider again, at most a
+  minute.
+- `DELETE /api/v1/identity/oauth-profiles/{id}/session` answers
+  `502 OAUTH_REVOKE_FAILED` until the provider has revoked the grant, and can wait up
+  to 15 seconds for a refresh that is running. The message says whether the user is
+  signed out already. [Repeat the request](identityplex.md#finish-a-sign-out) until it
+  answers `204`.
 **Settings.** The default of `AIPLEX_OAUTH_SESSION_CACHE_TTL` is `5m`; it was `30s`. A
 sign-out or a new sign-in now applies to every replica at once, whatever the value. It
 limits only how long a change made outside AIPlex can go unnoticed.
 **First use.** Every session gets a [record](identityplex.md#session-record) when it is
 first used after the upgrade. With a location or key configured this takes one metadata
 request per session, once for all replicas. If more than 600 users arrive within a
+after that. The session is kept, and the next call tries again.
+**Restarts.** Do not restart replicas while they log `oauth_session_storage_error` with the
+phase `write`. They hold refreshed sessions that are
+[not stored yet](identityplex.md#one-refresh-at-a-time).
+
 minute, that can exceed the project's default quota for a moment. Each replica then
 repeats up to 64 requests at a time for up to 8 seconds. The other calls get `503` with
-after that. No session is lost.
 
 
 
@@ -231,15 +307,45 @@ See [load shedding](high-availability.md#load-shedding) and
 
 - `aiplex db migrate` refuses a source that does not exist, is empty or has another schema
   version. Start this release on an older database once before you copy it.
+- A copy from SQLite to PostgreSQL is refused if a row has
+  [text that PostgreSQL cannot store](storage-and-databases.md#text-that-postgresql-cannot-store).
+  2.2.0 wrote such text into the audit log when somebody requested a path with `%00`.
+  The dry run names the rows. `--escape-text` copies them with each such byte written as
+  `\x` and two hex digits. `aiplex audit verify` then answers `Valid: false` for an export
+  from the copy, so keep the source database as the proof.
+- `aiplex db migrate --scope config --overwrite` now also replaces the quota policies,
+  quarantined bindings and organization allocations of the target. A target that already has
+  another quota policy or host configuration active keeps its own, and the report says so.
+- `aiplex db migrate` writes progress lines to stderr. A script that takes any output there
+  for a failure has to look at the exit code instead. The command exits with `2` if it
+  refuses the source or the target, with `4` if the source file does not exist, and with `5`
+  if another process uses one of the databases or the target is not empty. 2.2.0 used `1`
+  for every failure of a copy except a target that is not empty.
 - `aiplex export` needs no more than the `admin` role once the API runs this release. A
   2.2.0 API still asks for the grant `aiplex:governance:read:bindings`.
 - `aiplex export` now always fills `skipped_sections`. A script that treated a non-empty
   list as a failure should look for entries without a reason. Only `--skip-unavailable`
   writes those.
-- Repeat an `adjustments:bulk` request, or
-  [finish an interrupted run](budgets.md#finish-an-interrupted-run), only when every replica
-  runs this release. A 2.2.0 replica can refuse a request that a new one ran with
-  `409 IDEMPOTENCY_CONFLICT`. Nothing is granted twice.
+- Bundles that 2.2.0 or earlier wrote can hold the URLs of Slack and PagerDuty webhooks,
+  and URLs with a key in the query string. Whoever reads such a URL can post to the
+  receiver. Keep these bundles like secrets, and replace the webhook at the receiver if a
+  bundle was shared or committed. This release leaves such webhooks out and
+  [says how to copy them](storage-and-databases.md#webhooks-with-a-credential-in-the-url).
+- `aiplex import --dry-run` fails if a reference is neither in the bundle nor in the
+  tenant. A pipeline that imports a part of a tenant needs the resources that this part
+  refers to in the target first.
+- `access_points` now comes before `client_registrations` in a bundle. If you keep bundles
+  in Git, the first export with this release shows both sections as moved.
+- `aiplex budgets bulk-adjust` exits with `1` if a row was not applied or, in a dry run, is
+  not valid. 2.2.0 exited with `0`. A script with `set -e` that reads the failed rows from
+  the output has to allow for that.
+- A bulk request may name a scope only once. 2.2.0 credited a person who was in a file
+  twice with both top-ups. If both are meant, give each row its own `entry_id`.
+- Repeat an `adjustments:bulk` request only when every replica runs this release. A 2.2.0
+  replica can refuse a request that a new one ran with `409 IDEMPOTENCY_CONFLICT`, and it
+  never finishes an interrupted run. This release also
+  [finishes interrupted runs](budgets.md#bulk-adjustments-adjustmentsbulk) of 2.2.0.
+  Nothing is granted twice.
 
 ### Budget texts
 
@@ -279,17 +385,43 @@ See [load shedding](high-availability.md#load-shedding) and
 
 `helm upgrade --reuse-values` keeps the values of the installed release, such as
 `adminMaxQueued: 32`.
+#### Variables that the Deployment has twice
+The chart of 2.2.0 wrote a variable of `api.env` that the chart sets too twice into the
+Deployment. Now it is there once. Kubernetes merges these entries by name, so the first
+upgrade removes both, and only a second run of the same command brings the variable back.
+A pod that starts in between runs with the API's own default. Without
+`AIPLEX_REQUIRE_ACCESS_POINT`, for example, it accepts calls outside access points.
 
-**Run the first upgrade twice if `api.env` has a variable that the chart sets too.** With
-`values-prod.yaml` and `values-dev.yaml` that is `LOG_LEVEL`. Others are `LOG_FORMAT`,
-`TRUST_DOMAIN`, `GCP_PROJECT` and, with `otel.enabled`, the `OTEL_` variables. The chart of
-2.2.0 wrote such a variable twice into the Deployment. Now it is there once. Kubernetes
-merges these entries by name, so the first upgrade removes both, and the API runs with its
-own default until you repeat the same `helm upgrade`. Check the result:
+
+
+This command prints the names. With `values-prod.yaml` and `values-dev.yaml` `LOG_LEVEL` is
+one of them:
 
 ```bash
-kubectl -n aiplex-system set env deployment/aiplex-api --list
+aiplex audit list --resource-kind oauth_profile --action delete --status-code 502
+kubectl -n aiplex-system get deployment aiplex-api -o json \
+  | jq -r '[.spec.template.spec.containers[0].env[].name] | group_by(.)[] | select(length > 1) | .[0]'
 ```
+If it prints any, hold the rollout until both runs are done:
+1. Save the variables: `kubectl -n aiplex-system set env deployment/aiplex-api --list > env-2.2.0.txt`.
+2. Stop replacing pods: `kubectl -n aiplex-system rollout pause deployment/aiplex-api`.
+3. Run the same `helm upgrade` twice, without `--wait` and `--atomic`.
+4. List the variables again and compare them with the saved ones. Then replace the pods:
+   `kubectl -n aiplex-system rollout resume deployment/aiplex-api`.
+Go back only after the second run. After one, `helm rollback` can fail with `The order in
+patch list … doesn't match $setElementOrder list`. The chart of 2.2.0 asks for both entries
+again, and Kubernetes keeps one, which can be the chart's value instead of yours. So pause the
+rollout here too, run `helm rollback`, compare with the saved list, correct what differs with
+`kubectl -n aiplex-system set env deployment/aiplex-api NAME=value`, and resume. Do not use
+`helm rollback --force`: it replaces the Deployment, and with autoscaling the API starts again
+with one replica. A later `helm upgrade` with the chart of 2.2.0 can fail with the message
+above. One with the chart of this release works, in two runs again.
+
+
+
+They run `aiplex identity revoke PROFILE` again, or an administrator revokes the grant at the
+
+| `pkg/identityplex` | `SharedSessionStore` replaces `VersionedSessionSecretStore` and `ErrSessionRefreshUnavailable`. A store that has only the old methods is used as a plain `SessionSecretStore`: it is read for every call, stores every refresh, and its replicas do not take turns with a refresh token. While a grant waits for its revocation, it holds the value `signed-out:` followed by the sealed session. |
 **Return to this release.** A user who had signed out on this release and then signed in on
 after the last stored change of the moved session. The provider is not asked to revoke the
 left no trace: repeat it. While a replica cannot read the first secret, calls get `503` with

@@ -24,13 +24,13 @@ can observe and the decisions that prevent it.
 | --- | --- | --- | --- |
 | `connect` | Use a team route with an existing client and undo the change. | An edited config or a working tool connection is mistaken for a governed model or voice session. | `onboarding.context`, `onboarding.files`, `onboarding.team`, `voice.native`, `fleet.rollout` |
 | `identity` | Carry the verified tenant, person and actor through every handoff. | A suspended user, unverified group or different device inherits access. | `tenant.lifecycle`, `identity.federation`, `identity.membership`, `edge.enrollment`, `agent.delegation`, `request.ownership` |
-| `credentials` | Keep credentials on the server and retire them when their work ends. | An outage revives a revoked grant or each refresh leaves another billable copy. | `session.refresh`, `session.storage`, `session.recovery`, `tools.lifetime` |
+| `credentials` | Keep credentials on the server and retire them when their work ends. | An outage revives a revoked grant or each refresh leaves another billable copy. | `session.refresh`, `session.record`, `session.storage`, `session.recovery`, `tools.lifetime` |
 | `authorize` | Use only approved tools, models, skills, memory and agents. | A new protocol, delegated call or changed artifact bypasses review. | `policy.decision`, `policy.content`, `tools.discovery`, `tools.dispatch`, `tools.compose`, `catalog.publish`, `workspace.evidence`, `edge.forward` |
-| `allocate` | Share capacity across workloads while preserving individual limits. | Concurrent admits overdraw a budget or a retried approval creates credit twice. | `budget.authority`, `budget.grant`, `budget.edit`, `budget.batch`, `budget.refusal`, `quota.capacity`, `task.verification`, `sandbox.release` |
+| `allocate` | Share capacity across workloads while preserving individual limits. | Concurrent admits overdraw a budget or a retried approval creates credit twice. | `budget.authority`, `budget.grant`, `budget.edit`, `budget.batch`, `budget.refusal`, `quota.capacity`, `rate.caller`, `task.verification`, `sandbox.release` |
 | `deliver` | Finish a managed request or report its last known state. | Failover repeats a side effect, loses a stream or bills for a denied attempt. | `routing.retry`, `routing.health`, `stream.completion`, `stream.disconnect`, `voice.session` |
-| `settle` | Bound spend before dispatch and settle from durable evidence. | A timeout releases unproven exposure or an old worker charges a caller twice. | `spend.reserve`, `spend.settle`, `spend.overrun`, `spend.renew`, `batch.settlement`, `recovery.settlement` |
-| `explain` | Trace a decision, cost or missing measurement to its source. | An incomplete export, advisory signal or missing price looks authoritative. | `audit.export`, `usage.reconcile`, `observability.signals` |
-| `operate` | Upgrade, restart and roll back without losing approved state. | A stale edit, repeated deployment or incomplete shutdown changes active work. | `recovery.configuration`, `recovery.modules`, `deployment.apply`, `governance.apply` |
+| `settle` | Bound spend before dispatch and settle from durable evidence. | A timeout releases unproven exposure or an old worker charges a caller twice. | `spend.reserve`, `spend.settle`, `spend.estimate`, `spend.overrun`, `spend.renew`, `batch.settlement`, `recovery.settlement` |
+| `explain` | Trace a decision, cost or missing measurement to its source. | An incomplete export, advisory signal or missing price looks authoritative. | `audit.export`, `usage.reconcile`, `routing.simulate`, `alerts.delivery`, `observability.signals` |
+| `operate` | Upgrade, restart and roll back without losing approved state. | A stale edit, repeated deployment or incomplete shutdown changes active work. | `capacity.lanes`, `recovery.configuration`, `recovery.copy`, `recovery.modules`, `deployment.apply`, `governance.apply` |
 
 Run `python3 -B tools/qualification/behavior.py --trace` to inspect the
 mapping from these requirements to named Go tests, release journeys,
@@ -66,41 +66,75 @@ for one session. A cancelled waiter returns promptly. The broker can finish
 saving a rotated token after the last waiter leaves. A login or revocation
 that commits while refresh is pending takes precedence over the late reply.
 
+A provider that replaces the refresh token on every use can end the grant when
+it sees a used one again. One replica at a time therefore holds the refresh
+claim, and the others wait for its result. The claim of a replica that stopped
+runs out. Two exchanges at once are fine for a provider that returns the same
+refresh token. A refusal that one replica gets cannot end the session that
+another one has stored.
+
 An explicit, unambiguous `invalid_grant` on HTTP 400 or 401 requires sign-in.
 A session-policy challenge explains the reason. An outage, bad client
 configuration or ambiguous reply preserves the grant. Return a recoverable
-service error and let a subsequent independent request try again. Coordination
-within one broker cannot serialize two independent Secret Manager writers.
+service error. Then leave the provider alone for as long as it asks, up to a
+minute, or for a few seconds: calls must not add to its load while it cannot
+answer.
 
-When refreshing only an access token locally, verify the authoritative
-session on each use. Bind the result to the exact grant generation and
-profile. Revocation, a changed grant or an unreadable store prevents reuse.
-Persist a rotated grant, changed scopes or changed identity evidence before
-dispatch. Bound in-memory state and discard expired entries.
+Refresh a token that calls use before it expires, so that they do not wait for
+the provider. Leave one that no call used. A failed attempt keeps the current
+token. Bind the result to the exact grant generation and profile. Bound the
+tokens in memory and the refreshes at one time.
 
-### `session.storage` Retire only a superseded version
+Persist a rotated grant or changed scopes before dispatch. When the store
+refuses, the replica has the only valid refresh token. It keeps the grant, renews
+its claim so that no replica sends the used token, and tries again until the
+store takes it. The others refuse at once meanwhile: a call that waits holds a
+request slot. Tell the operator how many sessions only this replica has. A
+shutdown waits for a running exchange and tries once more to store what is left.
+
+### `session.record` Give every replica the same answer about a session
+
+One record names the version of the secret in use, or the reason why the
+session ended. Read it before each use of a token and change it only at the
+revision that was read. A sign-out, a new sign-in or a refused grant on one
+replica then applies to the next call on every other one, and every refusal
+names the same reason. When the record cannot be read, refuse the call and keep
+the session. A call that already has its token goes on.
+
+### `session.storage` Keep one grant, in the place the operator chose
 
 Check requested replica and key placement before sending a session payload.
-Verify the version returned by the store. On append, retire only the
-immediate predecessor of the committed version in that session. Never guess
-a target from a read of `latest`. A repeated sign-out can finish cleanup
-behind an existing tombstone. Return the immutable generation with the
-bound grant from the same read. With a versioned store, an unchanged grant
-can refresh its access token without another durable write. Stores without
-this capability retain the durable refresh path.
+Verify the version returned by the store once, and keep the result for all
+replicas and restarts. A session in another place needs a new sign-in, which
+moves it without an administrator. Until then destroy nothing, so that a
+setting changed by mistake can be changed back.
+
+Destroy only versions that a committed one replaced. Never guess a target from
+a read of `latest`. The version of a write that lost against another one leaves
+no grant behind.
+
+A sign-out stops every replica first. The grant stays until the provider has
+revoked it, because nothing else can revoke it later. A refresh that is running
+at that moment hands its new refresh token to the sign-out. Say which step is
+missing, and let a repeated sign-out go on from there without another marker. A
+sign-out that is still at work leaves a later sign-in alone, even before the
+sign-in has recorded its version.
+
+An unchanged grant can refresh its access token without a durable write. Stores
+whose replicas do not share versions retain the durable refresh path.
 
 ### `session.recovery` Recover after a commit loses its cleanup
 
-An append commits and the broker crashes. Ordinary access can still read
-the current grant. Before refreshing through Secret Manager, confirm or
-finish retirement of the previous version. If that fails, preserve the
-grant and return a retryable service error before the provider exchange.
-Sign-out remains possible. A pending destruction counts towards storage.
-A restart discards broker-local access tokens. Re-read the grant and finish
-any required cleanup before making another refresh exchange.
+An append commits and the broker crashes, or the record cannot be written.
+Ordinary access can still read the current grant. A rotated grant that no
+record names is found again, because the provider no longer accepts the old
+one. Before the next refresh finish the retirement of every replaced version.
+If that fails, preserve the grant and return a retryable service error before
+the provider exchange. Sign-out remains possible. A pending destruction counts
+towards storage. A restart discards broker-local access tokens.
 
 An independent operator can inventory older versions without reading payloads.
-An audit changes nothing. An explicit bounded pass protects the current
+An audit changes nothing. An explicit bounded pass protects the newest
 version, including a sign-out marker. Require unambiguous metadata, a
 confirmed newer version and an unchanged candidate ETag. Never spend a
 second write on the same uncertain response in one pass. Rerun from the
@@ -149,14 +183,18 @@ the terms or attribution of a live keyed grant.
 
 A named budget pins the batch key and canonical payload before the first
 write. Reusing a key with different terms conflicts, even for disjoint
-principals. The same key returns the completed summary or an explicit pending
-state. A receipt can contain row failures. A large replay may omit row details.
+principals. The same key returns the completed summary. While the first writer
+can still be alive it returns an explicit pending state and the time that is
+left. After that it finishes the interrupted operation. A receipt can contain
+row failures. A large replay may omit row details.
 
-Each grant and its claim share a transaction. A transaction error with unknown
-outcome leaves the operation pending. Reconcile affected scopes before
-submitting outstanding changes. A dry run makes no writes. Override-group
-batches use per-scope IDs and bounded transactions, without a batch receipt
-that can prove completion after a lost reply.
+Each grant and its claim share a transaction, so finishing an operation grants
+nothing twice. An override that is newer than the operation, or whose age is
+unknown, stays and its row fails. A transaction error with unknown outcome
+leaves the operation pending. A dry run makes no writes. Override-group batches
+use per-scope IDs and bounded transactions, without a batch receipt that can
+prove completion after a lost reply. Reconcile their affected scopes before
+submitting outstanding changes.
 
 ## Developer and provider workflows
 
@@ -231,6 +269,15 @@ evidence replays cleanly. Conflicting evidence cannot replace it. A cache hit
 or rejection keeps its terminal pricing decision when a receipt is completed.
 Compare every transition against independent balances for gross spend, net
 spend, tokens and requests using `FuzzQuotaSettlementHistory`.
+
+### `spend.estimate` End a call without a final report once
+
+By default such a call keeps its hold. When an operator lets it end by age,
+book what the provider reported or, if that is larger, what the transferred text
+suggests within the limit that admission reserved. Mark a meter without either
+as unknown. Show in every balance how many requests were booked with an
+estimate. The booking is final. A report that arrives later is refused and
+cannot charge the call again.
 
 ### `spend.overrun` A discredited limit cannot authorize another dispatch
 
@@ -381,9 +428,11 @@ point. Bound the state retained for completed responses.
 ### `batch.settlement` Wait for complete batch results
 
 Accepting a job is separate from observing its billable results. Keep holds
-until each result has a supported outcome. Re-reading identical evidence
-cannot add a second charge. Conflicting counts or malformed files block
-settlement. A corrected result can complete the original attempt.
+until each result has a supported outcome, even if the replica that sent the
+job is lost right after the provider accepted it. No hold of an accepted job
+ends by age. Re-reading identical evidence cannot add a second charge.
+Conflicting counts or malformed files block settlement. A corrected result can
+complete the original attempt.
 
 ### `routing.retry` Make every additional provider attempt deliberate
 
@@ -487,6 +536,14 @@ ambiguous wildcard overlap and uncovered operations. On PostgreSQL, calls
 that share a counter wait for each other in the order in which they came.
 Other tenants and calls without a shared counter do not wait.
 
+### `rate.caller` Hold one limit for a caller on every replica
+
+Count requests per verified caller and route class. Replicas that share a
+database share the count. When the database cannot count, each replica goes on
+from the highest count it knows. The limit is never lifted, and an operator can
+see the fallback. A request without a verified identity writes nothing to the
+database. A refusal says when the window ends.
+
 ### `recovery.settlement` Let only the current worker publish a result
 
 A provider read can outlive its lease. Check the owner and generation in
@@ -500,6 +557,15 @@ durable evidence without dispatching or charging twice. Calls of a replica that
 is gone become unknown. They keep their hold until evidence or an operator
 releases it.
 
+### `capacity.lanes` Keep operators and connectors working under load
+
+A signed-in caller without a role must not be able to take the request slots
+that operators, connectors and internal callbacks need. The lane of a route
+follows its access class, so a new route gets its lane with its policy entry.
+Within the other lanes one caller leaves room for the rest. A body that stops
+arriving gives its slot back. Every refusal is retryable and names its lane in
+the metrics.
+
 ### `recovery.configuration` Resume reads and writes at the right revision
 
 Two editors of one revision get at most one winning write. Revalidate
@@ -508,6 +574,18 @@ Keep tombstones and page cursors scoped to their tenant. Stop on repeated
 cursors or a cancelled traversal instead of duplicating rows. A cancelled
 watch stops issuing requests. Reading, exporting YAML and applying it again
 must preserve scalar types and the full revision, including above 2⁵³.
+
+### `recovery.copy` Replace a database completely or not at all
+
+Open the source of a copy for reading only. Refuse one that is missing, empty,
+of another program, at another schema version or with text that the target
+cannot store, before the target changes. Compare the copy with the source in
+the transaction that replaces the target, and fail when the source changed
+meanwhile. Every table is either copied, derived or named as left out, and so
+is every kind of quota record in a copy of the configuration. A new one cannot
+be forgotten. An export says what its bundle holds and what it does not. An
+import can be repeated until it is complete, and an access point that waits for
+the rest admits nobody.
 
 ### `recovery.modules` Keep independent capabilities available
 
@@ -548,6 +626,23 @@ Use exact rates for eligible meters. Omit conflicting catalogue prices.
 Retain unknown counts and costs in summaries and exports. A backfill cannot
 rewrite settled or reported cost. Preserve licensed users with zero activity
 when the operator requests them. Reconcile gross and discounted costs separately.
+
+### `routing.simulate` Give a simulation the answer of the call
+
+A simulation runs the checks of a live call, for the plain and the streaming
+request. It names the error code that the caller would get, also behind a route
+that ends at the first refusal. A new refusal belongs where simulations look.
+The simulation spends nothing and sends nothing to a provider.
+
+### `alerts.delivery` Repeat an alert until the webhook accepts it
+
+A state that lasts, such as evidence that expired, reaches each webhook once
+for all replicas and restarts. It is offered again until the webhook accepts
+it. A state that gets worse is an alert of its own. An alert about a single event
+is sent again when a later attempt can succeed. When it cannot, log the reason and count the loss. Attempts share one
+event ID and a later occurrence has another. Each attempt uses the webhook as it
+is saved at that time. One receiver that is slow or refuses delays no other one.
+Neither the address nor the signing key reaches the log.
 
 ### `observability.signals` Report operational facts without inventing usage
 
