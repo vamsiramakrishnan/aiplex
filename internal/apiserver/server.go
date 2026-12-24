@@ -52,6 +52,9 @@ type server struct {
 	handler http.Handler
 	store   registry.Store
 	drain   *api.DrainGate
+	// warm prepares the first upstream calls. It is nil in development mode, which
+	// starts with mocks on this machine.
+	warm    func(context.Context)
 	closers []func()
 }
 
@@ -112,6 +115,9 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 	h, mods, err := initServerHandlersAndModules(ctx, cfg, opts, st, infra, aggregator, s)
 	if err != nil {
 		return nil, err
+	}
+	if !cfg.DevelopmentMode {
+		s.warm = h.connectedH.Runtime.Warm
 	}
 
 	platformPosture, subsystemProbes := buildPlatformProbes(cfg, opts, st, infra.wifValidator, mods)

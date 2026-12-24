@@ -226,6 +226,7 @@ func TestCutBodyIsNotTooLarge(t *testing.T) {
 		{name: "Google unleased", surface: google("models.generateContent"), path: controlledPath, body: controlledBody, unleased: true},
 		{name: "provider", surface: chat, path: "/v1/chat/completions", body: chatBody},
 		{name: "provider error", surface: chat, path: "/v1/chat/completions", body: chatBody, status: 503},
+		{name: "provider error read twice", surface: chat, path: "/v1/chat/completions", body: chatBody, status: 429},
 		{name: "provider unleased", surface: chat, path: "/v1/chat/completions", body: chatBody, unleased: true},
 		{name: "inspected", surface: chat, path: "/v1/chat/completions", body: chatBody, mutate: func(o *Options) { o.Hooks = wholeResponseHooks{} }},
 		{name: "inspected unleased", surface: chat, path: "/v1/chat/completions", body: chatBody, unleased: true, mutate: func(o *Options) { o.Hooks = wholeResponseHooks{} }},

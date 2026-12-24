@@ -236,6 +236,8 @@ func TestBedrockStreamTerminalEvidence(t *testing.T) {
 		{"missing stop", [][]byte{metadata}, "UPSTREAM_RESPONSE_UNACKNOWLEDGED"},
 		{"empty stop", [][]byte{bedrockFrame("messageStop", `{}`), metadata}, "UPSTREAM_RESPONSE_UNACKNOWLEDGED"},
 		{"duplicate metadata", [][]byte{stop, metadata, metadata}, "UPSTREAM_RESPONSE_UNACKNOWLEDGED"},
+		{"metadata that is no object", [][]byte{stop, bedrockFrame("metadata", `null`)}, "UPSTREAM_RESPONSE_UNACKNOWLEDGED"},
+		{"content after the stop", [][]byte{stop, bedrockFrame("contentBlockDelta", `{}`), metadata}, "UPSTREAM_RESPONSE_UNACKNOWLEDGED"},
 		{"exception in tail", [][]byte{stop, metadata, exception}, "UPSTREAM_STREAM_ERROR"},
 		{"cut in tail", [][]byte{stop, metadata[:len(metadata)-1]}, "UPSTREAM_RESPONSE_INCOMPLETE"},
 	} {
@@ -251,6 +253,11 @@ func TestBedrockStreamTerminalEvidence(t *testing.T) {
 			if w.Header().Get(errorcode.Header) != tc.code {
 				t.Errorf("ended with %d %v %q, want %s", w.Code, w.Header(), w.Body, tc.code)
 			}
+			// An exception is the provider's last message. A quota that counts requests
+			// settles that exchange.
+			if complete := tc.code == "UPSTREAM_STREAM_ERROR"; len(lease.results) == 1 && lease.results[0].ResponseComplete != complete {
+				t.Errorf("settled as complete %t, want %t", !complete, complete)
+			}
 		})
 	}
 }
@@ -265,7 +272,9 @@ func TestMediaStreamTerminalEvidence(t *testing.T) {
 		{"error after completion", image + "event: error\ndata: {}\n\n", "UPSTREAM_STREAM_ERROR"},
 		{"wrong media type", "data: {\"type\":\"transcript.text.done\"}\n\n", "UPSTREAM_RESPONSE_UNACKNOWLEDGED"},
 		{"premature marker", done + image, "UPSTREAM_RESPONSE_UNACKNOWLEDGED"},
+		{"marker without an image", done, "UPSTREAM_RESPONSE_UNACKNOWLEDGED"},
 		{"late data", image + done + "data: {}\n\n", "UPSTREAM_RESPONSE_UNACKNOWLEDGED"},
+		{"malformed event", "data: {\n\n" + image, "UPSTREAM_RESPONSE_UNACKNOWLEDGED"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g, lease := mediaGateway(t, []string{"openai.v1.images-generations"}, []string{"fixture-image"}, func(w http.ResponseWriter, _ *http.Request) {

@@ -64,7 +64,7 @@ The chart fails at render time instead of deploying something that breaks under 
 | `drainTimeout: 55s`, `preStopSeconds: 10`, `terminationGracePeriodSeconds: 75` | Long model streams get time to finish during rollouts. The 10 seconds that remain are for [booking the calls that are cut off](production-qualification.md#graceful-shutdown-and-drain). |
 | `podAnnotations`: `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"` | The cluster autoscaler leaves nodes alone that run an API pod. See [node scale-down and eviction](#node-scale-down-and-eviction). |
 
-Probes apply in every profile. A startup probe on `/healthz` allows up to 120s, which covers migrations and the first store ping. Liveness (`/healthz`) checks only the process. Readiness (`/readyz`) flips to 503 when draining starts. Override any of them under `api.probes`.
+Probes apply in every profile. A startup probe on `/healthz` allows up to 120s, which covers migrations, the first store ping and the five seconds for [the first calls](#first-calls-of-a-new-replica). Liveness (`/healthz`) checks only the process. Readiness (`/readyz`) flips to 503 when draining starts. Override any of them under `api.probes`.
 
 ### Node scale-down and eviction
 
@@ -106,6 +106,25 @@ api:
 The HPA cannot read Prometheus by itself. The metric must reach the custom metrics API (`custom.metrics.k8s.io`) through an adapter: [prometheus-adapter](https://github.com/kubernetes-sigs/prometheus-adapter) over a Prometheus that scrapes `/metrics` (with the `AIPLEX_METRICS_TOKEN` bearer secret), KEDA, or on GKE the Custom Metrics Stackdriver Adapter with Managed Service for Prometheus. The adapter's naming rules decide the metric name the HPA sees; keep them in step with the example. `values-ha.yaml` carries the example commented out, because an HPA whose metric cannot be read stops scaling down. With several metrics the HPA takes the largest proposal, so CPU still applies. This path is rendered and schema-checked, not run against a live adapter.
 
 Set the target below `api.concurrency.maxInFlight`, so the autoscaler adds replicas before a replica starts queueing or shedding.
+
+### First calls of a new replica
+
+Before a replica opens its port, it spends at most five seconds on what its first calls would wait for (`internal/connections/warm.go`):
+
+- **Tokens.** It fetches the token of each identity in the connections file that needs no caller: `gcp-adc`, `gcp-sa-impersonation` and `azure-default`, and `gcp-wif-sts`, `azure-wif` and `aws-sts-web-identity` unless they exchange the caller's own token (`inbound_jwt`).
+- **Network connections.** It opens one to each origin that an identity in the file may use and `network.allowed_origins` approves, also if the token for it comes with the caller. To do that it sends `HEAD /` without a credential, a query or a body, and any answer will do. This is not a model call, but the upstream's access log shows one such request for each replica that starts.
+
+It fetches at most 32 tokens and opens at most 32 connections, in the order of the file and eight at a time. A private endpoint is treated like any other if `network.allow_private_cidrs` has its range.
+
+The result never decides whether the replica starts or becomes ready. The log has one line `upstream warm-up finished` with the counts, and a warning for each identity or origin that failed. The first call that needs the token or the connection tries again.
+
+Limits:
+
+- An unused connection is closed after 90 seconds, or earlier by the upstream. This helps only a replica that gets calls soon after its start.
+- It opens only one connection to each origin. Concurrent calls over HTTP/1.1 open the others when they need them.
+- It does not prepare tokens that belong to a caller, the first read of a user's OAuth session, the credential in the [`auth` block of a tool connection](tool-connection-auth.md), `aws-default` credentials, or anything for a `projected-token` identity.
+- Development mode prepares nothing.
+- The time that this saves has not been measured.
 
 ### Size the database pool
 
@@ -171,7 +190,7 @@ A queued request whose caller disconnects leaves the queue at once; it is not co
 | `AIPLEX_ADMIN_MAX_QUEUED` | `api.concurrency.adminMaxQueued` | `64` | 1 to 1048576 |
 | `AIPLEX_QUEUE_TIMEOUT` | `api.concurrency.queueTimeout` | `2s` | more than 0, at most `60s` |
 
-The API refuses to start with a value outside these ranges, and the chart refuses to render one. `AIPLEX_ADMIN_MAX_IN_FLIGHT=0` puts every request in the gateway lane, so nothing is reserved for operators. The defaults are not measured capacities. They bound goroutines, open upstream connections and buffered request bodies per replica: the worst case for buffered bodies is about `maxInFlight` × the body limit (8 MiB for model requests by default). Size `maxInFlight` from the pod's memory limit and your traffic, then load-test.
+The API refuses to start with a value outside these ranges, and the chart refuses to render one. `AIPLEX_ADMIN_MAX_IN_FLIGHT=0` puts every request in the gateway lane, so nothing is reserved for operators. The defaults are not measured capacities. They bound goroutines, open upstream connections and buffered request bodies per replica. A model call holds its request body twice while it waits for the provider, as received and as sent, and needs several times as much for a moment while it is checked. 512 waiting calls with bodies of 1 MiB hold 1 GiB, and so do 64 calls at the body limit (8 MiB for model requests by default). Size `maxInFlight` from the pod's memory limit and your traffic, then load-test.
 
 What the limit covers:
 
@@ -260,6 +279,20 @@ On the Envoy side, configure HTTP/2 `connection_keepalive` for the ext_proc clus
 - Retries only on `connect-failure,refused-stream`. The previous `gateway-error,unavailable` replayed metered POSTs.
 - Raises the per-proxy connection cap from 100 to 4096. HTTP/1.1 uses one connection per in-flight stream.
 - No longer recycles connections every ten requests.
+
+## In-cluster upstreams
+
+A model server, tool server or agent in the cluster usually has a ClusterIP Service in front of it. The Service chooses a pod for each network connection, not for each call. With HTTP/2, AIPlex opens one connection for each origin and replica. Concurrent calls share it until they reach the number of streams that the upstream allows on one connection, and only then does AIPlex open another. So a few API replicas can keep a few pods of the upstream busy while the others have nothing to do.
+
+What helps, in this order:
+
+1. **Balance every request.** Put a layer-7 proxy in front of the upstream, for example the gateway of a service mesh. It has to end the TLS connection, because AIPlex calls upstreams only over `https`. A sidecar that passes the encrypted connection on still balances connections.
+2. **Offer only HTTP/1.1 on the upstream.** Every call then has a connection of its own while it runs, and the Service spreads them.
+3. **Lower the stream limit of the upstream** (`SETTINGS_MAX_CONCURRENT_STREAMS`) to the number of calls that one pod should serve at the same time, and limit the age of its connections, so that new pods get some.
+
+A headless Service alone does not help, because AIPlex connects to the first address that answers. AIPlex has no setting for this: Go's HTTP client has none that spreads HTTP/2 calls. The connections file must approve the address range of the Service (`network.allow_private_cidrs`).
+
+`TestHTTP2StreamsFollowServerLimit` checks the number of connections against a local server. Twenty concurrent streamed calls use one connection, four when the server allows five streams on each, and twenty when it offers only HTTP/1.1. How calls spread over pods has not been measured in a cluster.
 
 ## Not covered yet
 

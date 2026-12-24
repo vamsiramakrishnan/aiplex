@@ -363,7 +363,7 @@ func TestToolCallDispatchHints(t *testing.T) {
 			name:     "504 not_sent",
 			status:   http.StatusGatewayTimeout,
 			code:     "UPSTREAM_TIMEOUT",
-			body:     `{"code":"UPSTREAM_TIMEOUT","message":"upstream connection was not ready within 10s; the request was not sent","dispatch":"not_sent"}`,
+			body:     `{"code":"UPSTREAM_TIMEOUT","message":"upstream connection not established within 10s; the request was not sent","dispatch":"not_sent"}`,
 			want:     []string{"could not get a valid answer from the tool server", "dispatch: not_sent", "within 10s"},
 			excluded: []string{"do not automatically retry"},
 		},
@@ -378,7 +378,7 @@ func TestToolCallDispatchHints(t *testing.T) {
 			name:   "504 responded",
 			status: http.StatusGatewayTimeout,
 			code:   "UPSTREAM_TIMEOUT",
-			body:   `{"code":"UPSTREAM_TIMEOUT","message":"upstream response did not finish within 300s","dispatch":"responded","may_still_be_running":true,"automatic_retry":false}`,
+			body:   `{"code":"UPSTREAM_TIMEOUT","message":"upstream did not finish its response within 300s","dispatch":"responded","may_still_be_running":true,"automatic_retry":false}`,
 			want:   []string{"dispatch: responded", "took too long", "do not automatically retry"},
 		},
 		{

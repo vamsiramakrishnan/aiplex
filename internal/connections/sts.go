@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -273,14 +274,15 @@ func resolveSubjectToken(ctx context.Context, id Identity, now time.Time) (princ
 		// #nosec G704 -- fixed GCE metadata URL or the operator's AIPLEX_GCP_METADATA_URL; the audience is query-escaped
 		req, rerr := http.NewRequestWithContext(ctx, http.MethodGet, metaURL, nil)
 		if rerr != nil {
-			return "", "", time.Time{}, rerr
+			return "", "", time.Time{}, fmt.Errorf("invalid gcp metadata request")
 		}
 		req.Header.Set("Metadata-Flavor", "Google")
 		httpClient := &http.Client{Timeout: 5 * time.Second}
 		// #nosec G704 -- fixed GCE metadata URL or the operator's AIPLEX_GCP_METADATA_URL; the audience is query-escaped
 		resp, rerr := httpClient.Do(req)
 		if rerr != nil {
-			return "", "", time.Time{}, fmt.Errorf("fetch gcp metadata id token: %w", rerr)
+			// Do returns a url.Error, which prints the URL and the audience in it.
+			return "", "", time.Time{}, fmt.Errorf("fetch gcp metadata id token: %w", errors.Unwrap(rerr))
 		}
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {

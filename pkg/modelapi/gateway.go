@@ -423,7 +423,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		refuseUpstream(w, r, failure.Refusal())
 		return
 	}
-	defer x.response.Body.Close()
+	defer func() { _ = x.response.Body.Close() }()
 	if g.handleUpstreamAuth(w, r, run, x.response) {
 		return
 	}

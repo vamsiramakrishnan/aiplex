@@ -35,9 +35,6 @@ func TestDispatchTracePhases(t *testing.T) {
 		if got.Dispatch() != want.dispatch || got.Kind() != want.kind {
 			t.Errorf("dispatch %q and kind %q, want %q and %q", got.Dispatch(), got.Kind(), want.dispatch, want.kind)
 		}
-		if errors.Is(got, ErrUpstreamTimeout) != want.timedOut || errors.Is(got, ErrResponseIncomplete) != (want.kind == "incomplete") {
-			t.Errorf("%+v matches the wrong sentinel", got)
-		}
 	}
 	// call sends one request and returns how it failed. answered runs between the
 	// response head and the body.
@@ -165,30 +162,44 @@ func TestDispatchTracePhases(t *testing.T) {
 	})
 }
 
-// An HTTP/1.1 body reports a cut once and io.EOF after that. A reader that comes
-// second, behind a peek for example, must not take the part for the whole.
+// A reader that comes second, behind a peek for example, must not take the part of a
+// cut body for the whole. Go's client repeats the error of the first read.
 func TestBodyKeepsItsFailure(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Length", "10")
-		_, _ = io.WriteString(w, "part")
-	}))
-	defer server.Close()
-	ctx, trace := TraceDispatch(t.Context())
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	response, err := server.Client().Do(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	body := trace.Body(ctx, response)
-	defer body.Close()
-	for _, want := range []string{"part", ""} {
-		data, err := io.ReadAll(body)
-		if string(data) != want || !errors.Is(err, ErrResponseIncomplete) || !errors.Is(err, io.ErrUnexpectedEOF) {
-			t.Fatalf("read %q and %v, want %q and a cut body", data, err, want)
-		}
+	for name, form := range map[string]struct {
+		http2  bool
+		length string
+	}{"chunks": {}, "length": {length: "10"}, "HTTP2": {http2: true}} {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if form.length != "" {
+					w.Header().Set("Content-Length", form.length)
+				}
+				_, _ = io.WriteString(w, "part")
+				w.(http.Flusher).Flush()
+				panic(http.ErrAbortHandler)
+			}))
+			server.EnableHTTP2 = form.http2
+			server.StartTLS()
+			defer server.Close()
+			ctx, trace := TraceDispatch(t.Context())
+			request, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			response, err := server.Client().Do(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body := trace.Body(ctx, response)
+			defer body.Close()
+			for _, want := range []string{"part", ""} {
+				data, err := io.ReadAll(body)
+				var failure *UpstreamError
+				if string(data) != want || !errors.As(err, &failure) || failure.Kind() != "incomplete" || !form.http2 && !errors.Is(err, io.ErrUnexpectedEOF) {
+					t.Fatalf("read %q and %v, want %q and a cut body", data, err, want)
+				}
+			}
+		})
 	}
 }
 

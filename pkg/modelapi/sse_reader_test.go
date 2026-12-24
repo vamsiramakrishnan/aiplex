@@ -106,7 +106,7 @@ func (r *cancelSSEReader) Read(p []byte) (int, error) {
 	}
 	r.read = true
 	r.cancel()
-	return copy(p, "data: final\n\n"), nil
+	return copy(p, "\n"), nil
 }
 
 func TestSSEReaderPartialEOFAndCancellationCannotCompleteAFrame(t *testing.T) {
@@ -116,7 +116,7 @@ func TestSSEReaderPartialEOFAndCancellationCannotCompleteAFrame(t *testing.T) {
 		t.Fatalf("partial EOF: %q %v", raw, err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	reader := &cancelSSEReader{cancel: cancel}
+	reader := io.MultiReader(strings.NewReader("data: final\n"), &cancelSSEReader{cancel: cancel})
 	raw, err = newSSEFrameReader(reader, 128).Next(ctx, 0)
 	if len(raw) != 0 || !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled frame released: %q %v", raw, err)

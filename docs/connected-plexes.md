@@ -81,7 +81,8 @@ with optional `billing_project` sent as `X-Goog-User-Project`). Each identity
 separately restricts its credential destination origins; the global egress
 allowlist is not itself permission to attach a credential. Credential caches
 are tenant/profile scoped, use host-lifetime bounded transports, and reuse
-upstream HTTP connections.
+upstream HTTP connections. A replica fetches the first tokens and opens the first
+connections [before it opens its port](high-availability.md#first-calls-of-a-new-replica).
 
 All metadata/inference transports verify TLS, reject redirects, validate and pin
 DNS at dial time, and prohibit cloud metadata addresses. Explicit corporate

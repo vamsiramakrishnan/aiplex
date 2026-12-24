@@ -23,14 +23,10 @@ const (
 	PhaseBody    Phase = "body"
 )
 
-var (
-	ErrUpstreamTimeout    = errors.New("upstream time limit reached")
-	ErrResponseIncomplete = errors.New("upstream response incomplete")
-	// ErrUsageUnresolved is what a lease returns for a complete answer without
-	// usage, once it has recorded the attempt as unknown. The hold stays, so the
-	// answer may be delivered.
-	ErrUsageUnresolved = errors.New("complete response without usage evidence")
-)
+// ErrUsageUnresolved is what a lease returns for a complete answer without usage,
+// once it has recorded the attempt as unknown. The hold stays, so the answer may be
+// delivered.
+var ErrUsageUnresolved = errors.New("complete response without usage evidence")
 
 // UpstreamError is a call to a model, tool or agent endpoint that broke in
 // transport: no response head arrived, or the body did not arrive completely. An
@@ -49,16 +45,6 @@ type UpstreamError struct {
 func (e *UpstreamError) Error() string { return e.Refusal().Message }
 
 func (e *UpstreamError) Unwrap() error { return e.Err }
-
-func (e *UpstreamError) Is(target error) bool {
-	switch target {
-	case ErrUpstreamTimeout:
-		return e.TimedOut
-	case ErrResponseIncomplete:
-		return e.Phase == PhaseBody && !e.TimedOut
-	}
-	return false
-}
 
 // Refusal is the one mapping of a failed upstream call to the answer of the
 // caller. Code and message tell whether a repeat can run and be billed twice, and
@@ -190,7 +176,7 @@ func (t *DispatchTrace) failed(ctx context.Context, err error) *UpstreamError {
 
 // Body returns the body of the response with its read errors as *UpstreamError.
 func (t *DispatchTrace) Body(ctx context.Context, response *http.Response) io.ReadCloser {
-	return &tracedBody{ReadCloser: response.Body, describe: func(err error) *UpstreamError {
+	return &tracedBody{ReadCloser: response.Body, describe: func(err error) error {
 		failure := t.failed(ctx, err)
 		failure.Phase, failure.Status = PhaseBody, response.StatusCode
 		return failure
@@ -199,20 +185,13 @@ func (t *DispatchTrace) Body(ctx context.Context, response *http.Response) io.Re
 
 type tracedBody struct {
 	io.ReadCloser
-	describe func(error) *UpstreamError
-	failure  *UpstreamError
+	describe func(error) error
 }
 
 func (b *tracedBody) Read(p []byte) (int, error) {
-	// An HTTP/1.1 body reports a cut once and a normal end after that. A second
-	// reader would take the part for the whole.
-	if b.failure != nil {
-		return 0, b.failure
-	}
 	n, err := b.ReadCloser.Read(p)
 	if err == nil || err == io.EOF {
 		return n, err
 	}
-	b.failure = b.describe(err)
-	return n, b.failure
+	return n, b.describe(err)
 }

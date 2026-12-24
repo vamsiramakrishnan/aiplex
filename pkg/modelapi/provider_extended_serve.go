@@ -600,35 +600,7 @@ func (x *extendedExchange) serveResults(batchID, part string) *fault {
 		}
 	}
 	if parseErr == nil {
-		seen := map[string]bool{}
-		for _, item := range lines {
-			if seen[item.id] {
-				parseErr = fmt.Errorf("duplicate batch item")
-			}
-			seen[item.id] = true
-		}
-	}
-	if parseErr == nil {
-		aggregate := aggregateBatchLines(lines)
-		err := x.g.advanceBatch(x.r.Context(), x.owner, x.spec.provider, batchID, func(record *BatchRecord) {
-			if record.Settled {
-				return
-			}
-			if record.Provider == ProviderOpenAI {
-				// Old file aliases can outlive a corrected batch status.
-				if (part == "output" && x.metadata.Resource.ID != record.OutputFileID) || (part == "error" && x.metadata.Resource.ID != record.ErrorFileID) {
-					return
-				}
-				if record.OutputFileID != "" && record.ErrorFileID != "" {
-					aggregate.IDHashes = aggregate.fingerprints(batchID)
-				}
-			}
-			if record.Parts == nil {
-				record.Parts = map[string]BatchPart{}
-			}
-			record.Parts[part] = aggregate
-		})
-		if err != nil {
+		if err := x.recordResults(batchID, part, lines); err != nil {
 			return x.fail(execution.ProtocolComplete, err)
 		}
 	}
@@ -643,6 +615,37 @@ func (x *extendedExchange) serveResults(batchID, part string) *fault {
 		return x.undelivered(err)
 	}
 	return nil
+}
+
+// recordResults adds the lines of a whole results body to the record of its
+// batch. A body that names an item twice contributes nothing.
+func (x *extendedExchange) recordResults(batchID, part string, lines []batchLine) error {
+	seen := map[string]bool{}
+	for _, item := range lines {
+		if seen[item.id] {
+			return nil
+		}
+		seen[item.id] = true
+	}
+	aggregate := aggregateBatchLines(lines)
+	return x.g.advanceBatch(x.r.Context(), x.owner, x.spec.provider, batchID, func(record *BatchRecord) {
+		if record.Settled {
+			return
+		}
+		if record.Provider == ProviderOpenAI {
+			// Old file aliases can outlive a corrected batch status.
+			if (part == "output" && x.metadata.Resource.ID != record.OutputFileID) || (part == "error" && x.metadata.Resource.ID != record.ErrorFileID) {
+				return
+			}
+			if record.OutputFileID != "" && record.ErrorFileID != "" {
+				aggregate.IDHashes = aggregate.fingerprints(batchID)
+			}
+		}
+		if record.Parts == nil {
+			record.Parts = map[string]BatchPart{}
+		}
+		record.Parts[part] = aggregate
+	})
 }
 
 // advanceBatch applies mutate to the durable record and settles it exactly

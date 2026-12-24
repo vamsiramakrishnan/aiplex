@@ -219,6 +219,59 @@ func TestPingDetectsDeadConnection(t *testing.T) {
 	}
 }
 
+// A Kubernetes Service chooses a pod for each connection, so the guide for
+// in-cluster upstreams rests on how many connections carry the calls.
+func TestHTTP2StreamsFollowServerLimit(t *testing.T) {
+	for name, test := range map[string]struct {
+		http2                bool
+		streams              int // the limit the server announces, 0 for its default
+		connections, busiest int
+	}{
+		"HTTP/2":                {http2: true, connections: 1, busiest: 20},
+		"HTTP/2 with a limit":   {http2: true, streams: 5, connections: 4, busiest: 5},
+		"HTTP/1.1 and no other": {connections: 20, busiest: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var mu sync.Mutex
+			calls := map[string]int{} // by connection
+			release := make(chan struct{})
+			s := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				calls[r.RemoteAddr]++
+				mu.Unlock()
+				w.(http.Flusher).Flush()
+				<-release
+			}))
+			s.EnableHTTP2 = test.http2
+			s.Config.HTTP2 = &http.HTTP2Config{MaxConcurrentStreams: test.streams}
+			s.StartTLS()
+			defer s.Close()
+			defer close(release)
+			p, err := New(Config{AllowedOrigins: []string{s.URL}, AllowLoopback: true, TLSConfig: s.Client().Transport.(*http.Transport).TLSClientConfig})
+			if err != nil {
+				t.Fatal(err)
+			}
+			client := p.StreamingClient()
+			for range 20 {
+				resp, err := client.Post(s.URL, "application/json", strings.NewReader("{}"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer resp.Body.Close() // until then the answer is still streaming
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			busiest := 0
+			for _, n := range calls {
+				busiest = max(busiest, n)
+			}
+			if len(calls) != test.connections || busiest != test.busiest {
+				t.Errorf("%d connections, the busiest with %d calls; want %d and %d", len(calls), busiest, test.connections, test.busiest)
+			}
+		})
+	}
+}
+
 type dnsFunc func(context.Context) ([]netip.Addr, error)
 
 func (f dnsFunc) LookupNetIP(ctx context.Context, _, _ string) ([]netip.Addr, error) { return f(ctx) }

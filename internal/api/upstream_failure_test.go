@@ -56,6 +56,18 @@ func hang(_ http.ResponseWriter, r *http.Request) {
 
 func dropConnection(w http.ResponseWriter, _ *http.Request) { upstream.DropConnection(w) }
 
+// whenAnswered runs do as soon as the response head of an upstream is there.
+func whenAnswered(runtime *connections.Runtime, do func()) {
+	client := *runtime.Streaming
+	send := client.Transport.RoundTrip
+	client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		response, err := send(r)
+		do()
+		return response, err
+	})
+	runtime.Streaming = &client
+}
+
 // cutAnswer ends before the length it announced.
 func cutAnswer(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
@@ -164,6 +176,7 @@ type upstreamPlane struct {
 	handler http.Handler
 	path    string
 	body    string // holds plantedText
+	runtime *connections.Runtime
 	// limitHeaders makes the calls give up on response headers after patience.
 	limitHeaders func()
 	// ledger attaches a usage ledger and returns its reader.
@@ -199,7 +212,7 @@ func eachPlane(t *testing.T, answer http.HandlerFunc, test func(*testing.T, upst
 			f := newAPFixture(t)
 			f.upstream.Config.Handler = answer
 			test(t, upstreamPlane{
-				name: name, handler: f.router, path: call.path, body: call.body,
+				name: name, handler: f.router, path: call.path, body: call.body, runtime: f.h.Runtime,
 				limitHeaders: func() { f.h.Runtime = limitHeaders(t, f.h) },
 				ledger:       func() func() []usageledger.Record { return attachLedger(t, f.h) },
 			})
@@ -210,7 +223,7 @@ func eachPlane(t *testing.T, answer http.HandlerFunc, test func(*testing.T, upst
 			fx := newA2ATestFixture(t, answer)
 			fx.expose("helper", fx.upstream.URL)
 			test(t, upstreamPlane{
-				name: name, handler: fx.router, path: "/ap/helper/a2a/helper",
+				name: name, handler: fx.router, path: "/ap/helper/a2a/helper", runtime: fx.gateway.deps.Runtime,
 				body:         `{"jsonrpc":"2.0","id":"1","method":"` + method + `","params":{"id":"t","message":{"role":"user","parts":[{"text":"` + plantedText + `"}]}}}`,
 				limitHeaders: func() { fx.gateway.deps.Runtime = limitHeaders(t, fx.connected) },
 				ledger:       func() func() []usageledger.Record { return fx.records },
@@ -493,26 +506,36 @@ func TestLedgerClassesForUpstreamFailures(t *testing.T) {
 // A caller that has left ended the call itself: it gets no answer, and neither the
 // log nor the ledger blames the upstream.
 func TestGoneCallerIsNoUpstreamFailure(t *testing.T) {
-	var leave context.CancelFunc
-	eachPlane(t, func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.Copy(io.Discard, r.Body)
-		leave()
-		<-r.Context().Done()
-	}, func(t *testing.T, p upstreamPlane) {
-		records := p.ledger()
-		r := p.request()
-		ctx, cancel := context.WithCancel(r.Context())
-		defer cancel()
-		leave = cancel
-		w := httptest.NewRecorder()
-		lines, logged := serveLogged(t, p.handler, w, r.WithContext(ctx))
-		if w.Body.Len() != 0 || len(lines) != 0 {
-			t.Fatalf("%d %s\n%s", w.Code, w.Body, logged)
-		}
-		if record := onlyRecord(t, records()); record.Status != usageledger.StatusUnknown || record.ErrorClass != "client_disconnected" || record.HTTPStatus != 0 {
-			t.Fatalf("ledger: %s %q, HTTP status %d", record.Status, record.ErrorClass, record.HTTPStatus)
-		}
-	})
+	for when, answered := range map[string]bool{"before the answer": false, "during the answer": true} {
+		t.Run(when, func(t *testing.T) {
+			var leave context.CancelFunc
+			eachPlane(t, func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				if answered {
+					w.Header().Set("Content-Type", "application/json")
+					w.(http.Flusher).Flush()
+				} else {
+					leave()
+				}
+				<-r.Context().Done()
+			}, func(t *testing.T, p upstreamPlane) {
+				records := p.ledger()
+				r := p.request()
+				ctx, cancel := context.WithCancel(r.Context())
+				defer cancel()
+				leave = cancel
+				whenAnswered(p.runtime, cancel)
+				w := httptest.NewRecorder()
+				lines, logged := serveLogged(t, p.handler, w, r.WithContext(ctx))
+				if w.Body.Len() != 0 || len(lines) != 0 {
+					t.Fatalf("%d %s\n%s", w.Code, w.Body, logged)
+				}
+				if record := onlyRecord(t, records()); record.Status != usageledger.StatusUnknown || record.ErrorClass != "client_disconnected" || record.HTTPStatus != 0 {
+					t.Fatalf("ledger: %s %q, HTTP status %d", record.Status, record.ErrorClass, record.HTTPStatus)
+				}
+			})
+		})
+	}
 }
 
 // Code, message and X-Should-Retry reach a client in the shape of its own protocol.
@@ -757,12 +780,19 @@ func TestNativeAgentAnswerThatBreaks(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			env := newSharingTrustEnv(t)
 			seedNativeAgentConnection(t, env, "helper")
-			env.mockAgent.Config.Handler = test.agent
+			env.mockAgent.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Retry-After", "7")
+				test.agent(w, r)
+			})
 			env.asUser("alice", nil, nil, "a2a:agent:helper:query")
 			w := httptest.NewRecorder()
 			lines, logged := serveLogged(t, env.router, w, httptest.NewRequest(http.MethodPost, "/api/v1/a2a/connections/helper/invoke", strings.NewReader(`{"operation":"query","payload":{"class_method":"query","input":{}}}`)))
 			if w.Code != test.status || (test.status != 502 && w.Body.String() != test.body) || !strings.Contains(w.Body.String(), test.body) {
 				t.Fatalf("%d %s", w.Code, w.Body)
+			}
+			// The agent's headers come with its status, and not with ours.
+			if (w.Header().Get("Retry-After") == "7") != (test.status != 502) {
+				t.Fatalf("%d %v", w.Code, w.Header())
 			}
 			if test.status == 502 && (!strings.Contains(w.Body.String(), `"INVOCATION_FAILED"`) || w.Header().Get("X-Should-Retry") != "false") {
 				t.Fatalf("%v %s", w.Header(), w.Body)
@@ -868,6 +898,9 @@ func (f *toolUsageFixture) read(t *testing.T) (*httptest.ResponseRecorder, usage
 	w := httptest.NewRecorder()
 	f.h.NativeTool(w, r)
 	record := onlyRecord(t, f.records())
+	if f.h.Quota == nil {
+		return w, record, quotaplex.AttemptInfo{}
+	}
 	info, err := f.quota.Engines()["tenant"].GetAttempt(t.Context(), "tenant", record.QuotaAttemptID)
 	if err != nil {
 		t.Fatal(err, w.Code, w.Body.String())
@@ -905,15 +938,20 @@ func TestPrimitiveNotSentReleasesHold(t *testing.T) {
 
 func TestPrimitiveUsageIsRecordedOnce(t *testing.T) {
 	const answer = `{"jsonrpc":"2.0","id":"rpc","result":{"contents":[]}}`
-	f := newToolUsageFixture(t, toolUsageOptions{primitive: true, handler: func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, answer)
-	}})
-	w, record, info := f.read(t)
-	if w.Code != 200 || info.Decision.State != "settled" || info.Actual["requests"] != 1 {
-		t.Fatalf("%d %s %+v %+v", w.Code, w.Body.String(), info.Decision, info.Actual)
-	}
-	if v := record.Usage.UnitCounter(usageledger.CounterToolResponseBytes); v == nil || *v != int64(len(answer)) {
-		t.Fatalf("ledger bytes: %+v", record.Usage)
+	for _, quota := range []bool{false, true} {
+		f := newToolUsageFixture(t, toolUsageOptions{primitive: true, handler: func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, answer)
+		}})
+		if !quota {
+			f.h.Quota = nil
+		}
+		w, record, info := f.read(t)
+		if w.Code != 200 || quota && (info.Decision.State != "settled" || info.Actual["requests"] != 1) {
+			t.Fatalf("%d %s %+v %+v", w.Code, w.Body.String(), info.Decision, info.Actual)
+		}
+		if v := record.Usage.UnitCounter(usageledger.CounterToolResponseBytes); v == nil || *v != int64(len(answer)) {
+			t.Fatalf("quota %t, ledger bytes: %+v", quota, record.Usage)
+		}
 	}
 }

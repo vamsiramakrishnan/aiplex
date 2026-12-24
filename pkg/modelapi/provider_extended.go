@@ -328,7 +328,7 @@ func (g *Gateway) serveProviderExtended(w http.ResponseWriter, r *http.Request, 
 		refuseUpstream(w, r, failure.Refusal())
 		return true
 	}
-	defer x.response.Body.Close()
+	defer func() { _ = x.response.Body.Close() }()
 	if g.options.ObserveLimits != nil {
 		g.options.ObserveLimits(r.Context(), owner, providerlimits.Parse(g.surface.Provider.ID, x.response.StatusCode, x.response.Header, time.Now()))
 	}

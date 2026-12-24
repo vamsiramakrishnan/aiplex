@@ -157,6 +157,15 @@ func TestRecoverAbortsStartedResponse(t *testing.T) {
 		}
 	}
 
+	t.Run("panic on a route without dispatch", func(t *testing.T) {
+		front := newFrontServer(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("boom") }), false)
+		got := front.post("/api/v1/budgets", "{}")
+		front.Close()
+		if lines := front.panics(); got.status != 500 || len(lines) != 1 || lines[0]["request_id"] != frontRequestID {
+			t.Fatalf("%d, logged %v", got.status, lines)
+		}
+	})
+
 	t.Run("panic after a WebSocket upgrade", func(t *testing.T) {
 		front := newFrontServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			session, err := new(websocket.Upgrader).Upgrade(w, r, nil)

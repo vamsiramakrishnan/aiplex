@@ -229,8 +229,8 @@ func TestAnthropicMessageBatchSettlesOnceFromCompleteResults(t *testing.T) {
 	}
 }
 
-// A settler that cannot acknowledge withholds the final line; an
-// interrupted body aggregates nothing.
+// A settler that cannot acknowledge withholds the final line; a body that is
+// interrupted or names an item twice aggregates nothing.
 func TestBatchResultsWithholdFinalLineUntilAcknowledged(t *testing.T) {
 	h := newBatchHarness(t, Provider{ID: ProviderAnthropic, AnthropicVersion: "2023-06-01"}, ProtocolAnthropicBatches, []string{anthropicBatchModel},
 		"anthropic.message-batches-create", "anthropic.message-batches-results")
@@ -251,6 +251,15 @@ func TestBatchResultsWithholdFinalLineUntilAcknowledged(t *testing.T) {
 	}
 	if settles, _ := h.settler.counts(); settles != 0 {
 		t.Fatal("interrupted body settled")
+	}
+	lines := bytes.SplitAfter(full, []byte("\n"))
+	repeated := append(bytes.Join(lines[:4], nil), lines[0]...)
+	h.route("GET", "/v1/messages/batches/msgbatch_2/results", 200, "application/binary", repeated)
+	if w = h.do(h.gateway(nil), "GET", "/v1/messages/batches/msgbatch_2/results", "", nil); w.Code != 200 || !bytes.Equal(w.Body.Bytes(), repeated) {
+		t.Fatalf("results with a repeated item: %d %q", w.Code, w.Body)
+	}
+	if settles, _ := h.settler.counts(); settles != 0 {
+		t.Fatal("a repeated item was counted as a further one")
 	}
 	h.route("GET", "/v1/messages/batches/msgbatch_2/results", 200, "application/binary", full)
 	h.settler.err = fmt.Errorf("quota store unavailable")

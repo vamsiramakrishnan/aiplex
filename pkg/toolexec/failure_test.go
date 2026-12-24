@@ -156,6 +156,55 @@ func TestStoppedTryIsNoUpstreamFailure(t *testing.T) {
 	}
 }
 
+// The host settles a call by what it hears about the tool server.
+func TestHostHearsWhyThereIsNoResponse(t *testing.T) {
+	answer := func(status int) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(status)
+			_, _ = io.WriteString(w, `{}`)
+		}
+	}
+	for _, test := range []struct {
+		name       string
+		server     http.HandlerFunc
+		credential error
+		status     int
+		code       string
+		heard      execution.Result // besides an error
+	}{
+		{"no credential", nil, errors.New("secret reference cannot be resolved"), 503, "CREDENTIAL_UNAVAILABLE", execution.Result{NotSent: true}},
+		{"no JSON-RPC response", answer(200), nil, 502, "UPSTREAM_RESPONSE_INVALID", execution.Result{StatusCode: 200, ResponseComplete: true}},
+		{"rate limit", answer(429), nil, 502, "UPSTREAM_RESPONSE_INVALID", execution.Result{StatusCode: 429, ResponseComplete: true, Rejected: true}},
+	} {
+		for method, body := range failureRequests {
+			if method == "tools/call" && test.credential != nil {
+				continue // refused before the dispatch, so there is nothing to hear
+			}
+			t.Run(test.name+"/"+method, func(t *testing.T) {
+				server := httptest.NewServer(test.server)
+				defer server.Close()
+				g, results := failureGateway(t, server, func(o *Options) {
+					o.TokenSource = TokenSourceFunc(func(context.Context) (string, error) { return "operator-token", test.credential })
+				})
+				w := httptest.NewRecorder()
+				g.ServeHTTP(w, toolRequest(body))
+				if w.Code != test.status || w.Header().Get(errorcode.Header) != test.code {
+					t.Fatalf("%d %s", w.Code, w.Body)
+				}
+				if len(*results) != 1 || (*results)[0].Err == nil {
+					t.Fatalf("the host was told %+v", *results)
+				}
+				heard := (*results)[0]
+				heard.Err = nil
+				if heard != test.heard {
+					t.Fatalf("the host was told %+v, want %+v", heard, test.heard)
+				}
+			})
+		}
+	}
+}
+
 // A caller that leaves ends the call itself. It gets no answer, which the host
 // would otherwise record as a failure of the tool server.
 func TestCallerThatLeftGetsNoAnswer(t *testing.T) {
@@ -166,13 +215,19 @@ func TestCallerThatLeftGetsNoAnswer(t *testing.T) {
 				_, _ = io.ReadAll(r.Body)
 				if answered {
 					w.(http.Flusher).Flush()
+				} else {
+					leave()
 				}
-				leave()
 				<-r.Context().Done()
 			}))
 			lease := &recordingLease{}
 			g, results := failureGateway(t, server, func(o *Options) {
 				o.Prepare = func(context.Context, Invocation) (execution.Lease, error) { return lease, nil }
+				o.HTTPClient = &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+					response, err := server.Client().Transport.RoundTrip(r)
+					leave()
+					return response, err
+				})}
 			})
 			w := httptest.NewRecorder()
 			g.ServeHTTP(w, toolRequest(body).WithContext(ctx))
@@ -182,7 +237,7 @@ func TestCallerThatLeftGetsNoAnswer(t *testing.T) {
 			if method == "tools/call" && (len(lease.results) != 1 || !lease.results[0].CallerGone) {
 				t.Errorf("%s, answered %t: the lease was told %+v", method, answered, lease.results)
 			}
-			if len(*results) != 1 || (*results)[0].Err == nil {
+			if len(*results) != 1 || (*results)[0].Err == nil || ((*results)[0].StatusCode == 200) != answered {
 				t.Errorf("%s, answered %t: the host was told %+v", method, answered, *results)
 			}
 			server.Close()

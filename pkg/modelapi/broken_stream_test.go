@@ -405,7 +405,10 @@ func (w leavingWriter) Write(data []byte) (int, error) {
 func TestCallerLeavesDuringTheStream(t *testing.T) {
 	speech := failureWires(t)[6]
 	audio := wireStream{name: "audio", surface: speech.surface, path: speech.path, body: speech.body, media: "audio/mpeg", shown: []byte("ID3 sound")}
-	for _, stream := range append(wireStreams(t), audio) {
+	result := []byte(`{"custom_id":"a","result":{"type":"canceled"}}` + "\n")
+	results := wireStream{name: "batch results", path: "/v1/messages/batches/msgbatch_1/results", media: "application/x-jsonl", shown: bytes.Repeat(result, 2), end: [][]byte{result},
+		surface: providerSurfaceFor(Provider{ID: ProviderAnthropic, AnthropicVersion: "2023-06-01"}, ProtocolAnthropicBatches, []string{"m"}, "anthropic.message-batches-results")}
+	for _, stream := range append(wireStreams(t), audio, results) {
 		for _, leased := range []bool{false, true} {
 			for _, leaving := range []struct {
 				name           string
@@ -431,8 +434,15 @@ func TestCallerLeavesDuringTheStream(t *testing.T) {
 					}
 					g, failures := failureGateway(t, stream.surface(upstream.URL), lease, func(o *Options) {
 						o.AbortResponse = func() { t.Error("broke a connection that the caller has closed") }
+						if err := o.Ownership.Bind(ctx, Owner{"tenant", "alice", "native"}, Resource{providerBatchResource, "msgbatch_1"}); err != nil {
+							t.Fatal(err)
+						}
 					})
-					r := httptest.NewRequestWithContext(ctx, "POST", stream.path, strings.NewReader(stream.body))
+					method := "POST"
+					if stream.body == "" {
+						method = "GET"
+					}
+					r := httptest.NewRequestWithContext(ctx, method, stream.path, strings.NewReader(stream.body))
 					r.Header.Set("Content-Type", "application/json")
 					w, cause := leavingWriter{ResponseRecorder: httptest.NewRecorder()}, errCallerLeft
 					if leaving.noticed {
@@ -602,15 +612,28 @@ func TestAdvisoryCleanEndStaysClean(t *testing.T) {
 						_, _ = w.Write(test.sent)
 					}))
 					defer upstream.Close()
+					final, missing := 0, 0
 					g, failures := failureGateway(t, stream.surface(upstream.URL), nil, func(o *Options) {
 						o.AbortResponse = func() { t.Error("broke a transfer that ended normally") }
 						if observed {
-							o.Observe = func(context.Context, Owner, UsageObservation) {}
+							o.Observe = func(_ context.Context, _ Owner, usage UsageObservation) {
+								if usage.Terminal {
+									final++
+								}
+							}
+							o.NoteError = func(context.Context, string) { missing++ }
 						}
 					})
 					w := providerServe(g, "POST", stream.path, stream.body, nil)
 					if w.Code != 200 || w.Header().Get("Content-Type") != stream.media || !bytes.Equal(w.Body.Bytes(), test.sent) || len(*failures) != 0 {
 						t.Fatalf("got %d %v %q, reported %+v", w.Code, w.Header(), w.Body, *failures)
+					}
+					// Only a stream that ended as its protocol says has final usage. For an
+					// unfinished one nobody says that its usage is missing. More data after
+					// the last event of Responses is not noticed.
+					ended := test.name == "complete" || test.name == "data after the end" && stream.name == "Responses"
+					if observed && (final == 1) != ended || missing != 0 {
+						t.Errorf("%d reports of final usage, %d of missing usage", final, missing)
 					}
 				})
 			}

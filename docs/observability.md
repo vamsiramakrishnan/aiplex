@@ -25,6 +25,7 @@ may need updating when that happens.
 | Ledger correlation | Every [usage record](usage-ledger.md) carries `trace_id` and `span_id`. For a managed record, `span_id` is the CLIENT span; for a routed access-point model, the `aiplex.route` span. |
 | Log correlation | Every `request started` log line carries `trace_id`. API error bodies carry `trace_id`. |
 | Failed upstream calls | One log line per model, tool or agent call that got no complete answer, with the phase and the time limit that ended it. See [failed upstream calls](#failed-upstream-calls). |
+| Upstream warm-up | At start, one log line `upstream warm-up finished` with `identities`, `tokens_ready`, `origins`, `connections_ready` and `elapsed_ms`, and one warning for each identity (`tenant`, `identity`) or `origin` that failed. See [first calls of a new replica](high-availability.md#first-calls-of-a-new-replica). |
 | Panics | One log line at level `error` with the message `recovered from panic`, the request id, the panic and its stack. The caller gets `500 INTERNAL`, or a broken transfer if the response had begun. |
 | Metrics | Request and exchange durations, token counters, cost, unknown cost and usage, quota denials and errors. See [metrics](#metrics). |
 

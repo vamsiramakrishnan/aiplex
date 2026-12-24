@@ -490,7 +490,7 @@ func (g *Gateway) readExchange(ctx context.Context, w http.ResponseWriter, body 
 		executionError(w, err, "tool authorization changed")
 		return nil, nil, nil
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	g.unauthorized(ctx, response, credential)
 	raw, err := io.ReadAll(io.LimitReader(response.Body, g.options.MaxResponseBytes+1))
 	complete := err == nil && int64(len(raw)) <= g.options.MaxResponseBytes

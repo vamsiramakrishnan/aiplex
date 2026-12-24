@@ -189,6 +189,10 @@ func serveAndDrain(ctx context.Context, cfg *config.Config, app *server, opts Ru
 	if err != nil {
 		return fmt.Errorf("TLS listener configuration failed: %w", err)
 	}
+	if app.warm != nil {
+		// Once the port is open, health checks pass and calls arrive.
+		app.warm(ctx)
+	}
 	ln := opts.Listener
 	if ln == nil {
 		ln, err = net.Listen("tcp", addr)
