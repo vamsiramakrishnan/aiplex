@@ -270,11 +270,18 @@ func build(root string) (object, error) {
 	}, nil
 }
 
-func buildSchemas(root string, filters []string) (object, error) {
+// publishedTypes are the types that the contract describes, by the name of their
+// schema.
+func publishedTypes() map[string]reflect.Type {
 	types := buildCoreTypes()
 	addWave4Types(types)
 	addEnterpriseTypes(types)
-	typeOpts := &jsonschema.ForOptions{TypeSchemas: map[reflect.Type]*jsonschema.Schema{
+	return types
+}
+
+// typeSchemas describes the types whose wire form reflection alone gets wrong.
+func typeSchemas() (*jsonschema.ForOptions, error) {
+	opts := &jsonschema.ForOptions{TypeSchemas: map[reflect.Type]*jsonschema.Schema{
 		reflect.TypeFor[json.RawMessage]():             {},
 		reflect.TypeFor[any]():                         {},
 		reflect.TypeFor[int64]():                       {Type: "integer", Format: "int64"},
@@ -283,14 +290,19 @@ func buildSchemas(root string, filters []string) (object, error) {
 		reflect.TypeFor[*modelapi.ModelCapabilities](): modelCapabilitiesSchema(),
 		reflect.TypeFor[modelapi.ModelCapabilities]():  modelCapabilitiesSchema(),
 	}}
-	if err := addDerivedDecimalSchemas(typeOpts); err != nil {
+	if err := addDerivedDecimalSchemas(opts); err != nil {
 		return nil, err
 	}
-	if err := addBudgetTextLimits(typeOpts); err != nil {
+	return opts, addBudgetTextLimits(opts)
+}
+
+func buildSchemas(root string, filters []string) (object, error) {
+	typeOpts, err := typeSchemas()
+	if err != nil {
 		return nil, err
 	}
 	schemas := object{}
-	for name, typ := range types {
+	for name, typ := range publishedTypes() {
 		schema, err := jsonschema.ForType(typ, typeOpts)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", name, err)
@@ -644,16 +656,19 @@ func usageFilters(root string) ([]string, error) {
 }
 
 // addDerivedDecimalSchemas describes the cost types whose MarshalJSON adds
-// amount_decimal and gross_amount_decimal. Reflection sees only the struct
-// fields, so without this the published schema would reject real responses.
+// amount_decimal and, where there is a gross amount, gross_amount_decimal.
+// Reflection sees only the struct fields, so without this the published schema
+// would reject real responses.
 func addDerivedDecimalSchemas(opts *jsonschema.ForOptions) error {
-	for _, typ := range []reflect.Type{reflect.TypeFor[usageledger.Cost](), reflect.TypeFor[usageledger.CostTotal]()} {
+	for _, typ := range []reflect.Type{reflect.TypeFor[usageledger.Cost](), reflect.TypeFor[usageledger.CostTotal](), reflect.TypeFor[api.OverviewCost]()} {
 		schema, err := jsonschema.ForType(typ, opts)
 		if err != nil {
 			return fmt.Errorf("%s: %w", typ, err)
 		}
 		schema.Properties["amount_decimal"] = &jsonschema.Schema{Type: "string", Description: "amount as an exact decimal at scale (derived; amount and scale are authoritative)."}
-		schema.Properties["gross_amount_decimal"] = &jsonschema.Schema{Type: "string", Description: "gross_amount as an exact decimal at scale (derived)."}
+		if schema.Properties["gross_amount"] != nil {
+			schema.Properties["gross_amount_decimal"] = &jsonschema.Schema{Type: "string", Description: "gross_amount as an exact decimal at scale (derived)."}
+		}
 		opts.TypeSchemas[typ] = schema
 	}
 	return nil

@@ -7461,6 +7461,8 @@ export interface components {
                             basis: string;
                             amount: string;
                             scale: number;
+                            /** @description amount as an exact decimal at scale (derived; amount and scale are authoritative). */
+                            amount_decimal?: string;
                         }[];
                         /** Format: int64 */
                         unknown_cost_records: number;
@@ -7501,6 +7503,8 @@ export interface components {
                             basis: string;
                             amount: string;
                             scale: number;
+                            /** @description amount as an exact decimal at scale (derived; amount and scale are authoritative). */
+                            amount_decimal?: string;
                         }[];
                         /** Format: int64 */
                         unknown_cost_records: number;
@@ -7541,6 +7545,8 @@ export interface components {
                             basis: string;
                             amount: string;
                             scale: number;
+                            /** @description amount as an exact decimal at scale (derived; amount and scale are authoritative). */
+                            amount_decimal?: string;
                         }[];
                         /** Format: int64 */
                         unknown_cost_records: number;
@@ -7782,6 +7788,8 @@ export interface components {
                         basis: string;
                         amount: string;
                         scale: number;
+                        /** @description amount as an exact decimal at scale (derived; amount and scale are authoritative). */
+                        amount_decimal?: string;
                     }[];
                     /** Format: int64 */
                     unknown_cost_records: number;
@@ -7819,6 +7827,8 @@ export interface components {
                             basis: string;
                             amount: string;
                             scale: number;
+                            /** @description amount as an exact decimal at scale (derived; amount and scale are authoritative). */
+                            amount_decimal?: string;
                         }[];
                         /** Format: int64 */
                         unknown_cost_records: number;
@@ -7857,6 +7867,8 @@ export interface components {
                             basis: string;
                             amount: string;
                             scale: number;
+                            /** @description amount as an exact decimal at scale (derived; amount and scale are authoritative). */
+                            amount_decimal?: string;
                         }[];
                         /** Format: int64 */
                         unknown_cost_records: number;
@@ -7895,6 +7907,8 @@ export interface components {
                             basis: string;
                             amount: string;
                             scale: number;
+                            /** @description amount as an exact decimal at scale (derived; amount and scale are authoritative). */
+                            amount_decimal?: string;
                         }[];
                         /** Format: int64 */
                         unknown_cost_records: number;
@@ -8244,6 +8258,8 @@ export interface components {
                     basis: string;
                     amount: string;
                     scale: number;
+                    /** @description amount as an exact decimal at scale (derived; amount and scale are authoritative). */
+                    amount_decimal?: string;
                 }[];
                 /** Format: int64 */
                 unknown_cost_records: number;
@@ -8281,6 +8297,8 @@ export interface components {
                         basis: string;
                         amount: string;
                         scale: number;
+                        /** @description amount as an exact decimal at scale (derived; amount and scale are authoritative). */
+                        amount_decimal?: string;
                     }[];
                     /** Format: int64 */
                     unknown_cost_records: number;
@@ -8319,6 +8337,8 @@ export interface components {
                         basis: string;
                         amount: string;
                         scale: number;
+                        /** @description amount as an exact decimal at scale (derived; amount and scale are authoritative). */
+                        amount_decimal?: string;
                     }[];
                     /** Format: int64 */
                     unknown_cost_records: number;
@@ -8370,6 +8390,8 @@ export interface components {
                         basis: string;
                         amount: string;
                         scale: number;
+                        /** @description amount as an exact decimal at scale (derived; amount and scale are authoritative). */
+                        amount_decimal?: string;
                     }[];
                     /** Format: int64 */
                     unknown_cost_records: number;

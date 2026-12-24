@@ -1,7 +1,7 @@
 # Changes `oasdiff breaking` reports that are reviewed and accepted.
 # Each line is "METHOD PATH description" as oasdiff prints it.
 #
-# Cost objects (usageledger.Cost and CostTotal): the server has always sent
+# Cost objects (usageledger.Cost and CostTotal, api.OverviewCost): the server has always sent
 # amount_decimal and gross_amount_decimal (MarshalJSON adds them), but the
 # generated schema came from the struct fields only and so omitted them with
 # additionalProperties: false. Publishing them corrects the document to match
@@ -46,6 +46,17 @@ POST /api/v1/usage/productivity added the optional property `cost/amount_decimal
 POST /api/v1/usage/productivity added the optional property `cost/gross_amount_decimal` to the response with the `201` status
 PUT /api/v1/tenants/{id} added the optional property `usage_24h/cost_totals/items/amount_decimal` to the response with the `200` status
 PUT /api/v1/tenants/{id} added the optional property `usage_24h/cost_totals/items/gross_amount_decimal` to the response with the `200` status
+GET /api/v1/overview/access-points/{id} added the optional property `callers/agents/items/usage/cost/items/amount_decimal` to the response with the `200` status
+GET /api/v1/overview/access-points/{id} added the optional property `callers/clients/items/usage/cost/items/amount_decimal` to the response with the `200` status
+GET /api/v1/overview/access-points/{id} added the optional property `callers/users/items/usage/cost/items/amount_decimal` to the response with the `200` status
+GET /api/v1/overview/access-points/{id} added the optional property `usage/by_caller_kind/items/usage/cost/items/amount_decimal` to the response with the `200` status
+GET /api/v1/overview/access-points/{id} added the optional property `usage/by_model/items/usage/cost/items/amount_decimal` to the response with the `200` status
+GET /api/v1/overview/access-points/{id} added the optional property `usage/by_tool/items/usage/cost/items/amount_decimal` to the response with the `200` status
+GET /api/v1/overview/access-points/{id} added the optional property `usage/total/cost/items/amount_decimal` to the response with the `200` status
+GET /api/v1/overview/subjects added the optional property `subjects/items/usage/cost/items/amount_decimal` to the response with the `200` status
+GET /api/v1/overview/subjects/{kind}/{id} added the optional property `usage/cost/items/amount_decimal` to the response with the `200` status
+GET /api/v1/overview/subjects/{kind}/{id} added the optional property `usage_by_model/items/usage/cost/items/amount_decimal` to the response with the `200` status
+GET /api/v1/overview/subjects/{kind}/{id} added the optional property `usage_by_tool/items/usage/cost/items/amount_decimal` to the response with the `200` status
 #
 # v2.2.0 additive optional response fields (docs/compatibility.md: clients decode
 # by field name and ignore unknown response fields; oasdiff flags any new property

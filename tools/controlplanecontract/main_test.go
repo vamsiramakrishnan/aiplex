@@ -39,6 +39,38 @@ func TestCheckedInContract(t *testing.T) {
 	}
 }
 
+// A type that writes its own JSON can add fields that reflection does not see. The
+// contract would then declare a valid answer invalid.
+func TestTypesWithTheirOwnJSONAreDescribed(t *testing.T) {
+	described, err := typeSchemas()
+	if err != nil {
+		t.Fatal(err)
+	}
+	marshaler := reflect.TypeFor[json.Marshaler]()
+	seen := map[reflect.Type]bool{}
+	var walk func(reflect.Type)
+	walk = func(typ reflect.Type) {
+		if seen[typ] || described.TypeSchemas[typ] != nil {
+			return
+		}
+		seen[typ] = true
+		if strings.HasPrefix(typ.PkgPath(), "github.com/vamsiramakrishnan/aiplex/") && reflect.PointerTo(typ).Implements(marshaler) {
+			t.Errorf("%s has a MarshalJSON of its own and needs an entry in typeSchemas", typ)
+		}
+		switch typ.Kind() {
+		case reflect.Pointer, reflect.Slice, reflect.Array, reflect.Map:
+			walk(typ.Elem())
+		case reflect.Struct:
+			for _, field := range reflect.VisibleFields(typ) {
+				walk(field.Type)
+			}
+		}
+	}
+	for _, typ := range publishedTypes() {
+		walk(typ)
+	}
+}
+
 func wireKeys(typ reflect.Type) map[string]bool {
 	keys := map[string]bool{}
 	for _, field := range reflect.VisibleFields(typ) {

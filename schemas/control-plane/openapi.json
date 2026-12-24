@@ -20133,6 +20133,10 @@
                                 "type": "integer",
                                 "minimum": 0,
                                 "maximum": 255
+                              },
+                              "amount_decimal": {
+                                "type": "string",
+                                "description": "amount as an exact decimal at scale (derived; amount and scale are authoritative)."
                               }
                             },
                             "required": [
@@ -20274,6 +20278,10 @@
                                 "type": "integer",
                                 "minimum": 0,
                                 "maximum": 255
+                              },
+                              "amount_decimal": {
+                                "type": "string",
+                                "description": "amount as an exact decimal at scale (derived; amount and scale are authoritative)."
                               }
                             },
                             "required": [
@@ -20415,6 +20423,10 @@
                                 "type": "integer",
                                 "minimum": 0,
                                 "maximum": 255
+                              },
+                              "amount_decimal": {
+                                "type": "string",
+                                "description": "amount as an exact decimal at scale (derived; amount and scale are authoritative)."
                               }
                             },
                             "required": [
@@ -21395,6 +21407,10 @@
                           "type": "integer",
                           "minimum": 0,
                           "maximum": 255
+                        },
+                        "amount_decimal": {
+                          "type": "string",
+                          "description": "amount as an exact decimal at scale (derived; amount and scale are authoritative)."
                         }
                       },
                       "required": [
@@ -21516,6 +21532,10 @@
                                 "type": "integer",
                                 "minimum": 0,
                                 "maximum": 255
+                              },
+                              "amount_decimal": {
+                                "type": "string",
+                                "description": "amount as an exact decimal at scale (derived; amount and scale are authoritative)."
                               }
                             },
                             "required": [
@@ -21645,6 +21665,10 @@
                                 "type": "integer",
                                 "minimum": 0,
                                 "maximum": 255
+                              },
+                              "amount_decimal": {
+                                "type": "string",
+                                "description": "amount as an exact decimal at scale (derived; amount and scale are authoritative)."
                               }
                             },
                             "required": [
@@ -21774,6 +21798,10 @@
                                 "type": "integer",
                                 "minimum": 0,
                                 "maximum": 255
+                              },
+                              "amount_decimal": {
+                                "type": "string",
+                                "description": "amount as an exact decimal at scale (derived; amount and scale are authoritative)."
                               }
                             },
                             "required": [
@@ -23266,6 +23294,10 @@
                       "type": "integer",
                       "minimum": 0,
                       "maximum": 255
+                    },
+                    "amount_decimal": {
+                      "type": "string",
+                      "description": "amount as an exact decimal at scale (derived; amount and scale are authoritative)."
                     }
                   },
                   "required": [
@@ -23387,6 +23419,10 @@
                             "type": "integer",
                             "minimum": 0,
                             "maximum": 255
+                          },
+                          "amount_decimal": {
+                            "type": "string",
+                            "description": "amount as an exact decimal at scale (derived; amount and scale are authoritative)."
                           }
                         },
                         "required": [
@@ -23516,6 +23552,10 @@
                             "type": "integer",
                             "minimum": 0,
                             "maximum": 255
+                          },
+                          "amount_decimal": {
+                            "type": "string",
+                            "description": "amount as an exact decimal at scale (derived; amount and scale are authoritative)."
                           }
                         },
                         "required": [
@@ -23723,6 +23763,10 @@
                             "type": "integer",
                             "minimum": 0,
                             "maximum": 255
+                          },
+                          "amount_decimal": {
+                            "type": "string",
+                            "description": "amount as an exact decimal at scale (derived; amount and scale are authoritative)."
                           }
                         },
                         "required": [
