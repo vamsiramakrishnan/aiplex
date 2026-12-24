@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
+	"github.com/vamsiramakrishnan/aiplex/pkg/accounting"
 	"github.com/vamsiramakrishnan/aiplex/pkg/alerts"
 	"github.com/vamsiramakrishnan/aiplex/pkg/contracts"
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
@@ -172,6 +173,7 @@ type QuotaHost struct {
 	configurationDigests map[string]string
 	alertSink            alerts.EventSink
 	replica              string
+	unreported           accounting.Unreported
 	conditionChanged     func(tenant string)
 	// budgets resolves a tenant's budget tree; nil means no tenant budgets.
 	budgets BudgetSource

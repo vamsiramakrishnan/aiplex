@@ -63,6 +63,7 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 ### Fixed
 
 - A usage report could be lost when the database was busy at the end of a call, and its budget stayed held. The report is now accepted and booked in one transaction, and kept for a later try if that cannot commit.
+- Calls that end while the quota store is out of reach, for example during a database failover, are booked when it is back. In 2.2.0 their usage was lost and they held their budget without a trace.
 - A model call under quota holds its request body twice in memory while it waits for the provider, like a call without quota. It was four times.
 - `aiplex quota unknown`, the metrics and automatic release read a list of open attempts instead of every attempt ever recorded. On a tenant with many recorded calls, 2.2.0 released calls long after the configured time.
 - The unknown amounts in `GET /api/v1/me/budgets` covered only the first 2,000 recorded calls of a caller.

@@ -135,12 +135,46 @@ func (m *quotaRuntime) renewReplica(ctx context.Context) {
 
 func (m *quotaRuntime) pass(ctx context.Context) {
 	m.warnLimitExpiry()
+	m.repeatReports(ctx)
 	for i := range m.workers {
 		w := &m.workers[i]
 		m.audit(ctx, w)
 		for operation := range quotaOperations {
 			m.sweep(ctx, w, operation)
 		}
+	}
+}
+
+// repeatReports tells the store how calls ended that it did not take at the time.
+// Unlike the rest of a pass, no other replica can do this.
+func (m *quotaRuntime) repeatReports(ctx context.Context) {
+	bounded, cancel := context.WithTimeout(ctx, quotaRecoveryTime)
+	defer cancel()
+	taken, err := m.host.Unreported().Retry(bounded)
+	if taken > 0 {
+		log.Info().Int("calls", taken).Msg("the quota store has now taken how these calls ended")
+	}
+	if err == nil {
+		m.reportReminder = quotaReminder{}
+		return
+	}
+	if ctx.Err() == nil && m.reportReminder.due("waiting", m.now(), quotaBacklogRemind) {
+		log.Warn().Int("calls", m.host.Unreported().Len()).Str("category", accounting.ClassifyQuotaUnavailableError(err)).
+			Msg("calls have ended, but the quota store does not take it; they hold their budget until it does")
+	}
+}
+
+// lastReports is for the end of the process. What the store does not take now is
+// lost: the other replicas only find out that the calls have no maker any more.
+func (m *quotaRuntime) lastReports(ctx context.Context) {
+	_, err := m.host.Unreported().Retry(ctx)
+	m.warnLost(err)
+}
+
+func (m *quotaRuntime) warnLost(err error) {
+	if calls := m.host.Unreported().Len(); calls > 0 {
+		log.Error().Int("calls", calls).Str("category", accounting.ClassifyQuotaUnavailableError(err)).
+			Msg("the quota store did not take how these calls ended; they become unknown, and what is known about their usage is lost")
 	}
 }
 

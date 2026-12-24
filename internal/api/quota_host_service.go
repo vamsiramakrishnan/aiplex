@@ -275,6 +275,15 @@ func (h *QuotaHost) Engines() map[string]*quotaplex.Engine {
 	}
 	return out
 }
+
+// Unreported returns the ends of calls that the store has not taken yet.
+func (h *QuotaHost) Unreported() *accounting.Unreported {
+	if h == nil {
+		return nil
+	}
+	return &h.unreported
+}
+
 func (h *QuotaHost) Ready(ctx context.Context) error {
 	if h == nil {
 		return fmt.Errorf("quota host unavailable")
@@ -454,13 +463,14 @@ func (h *QuotaHost) prepare(ctx context.Context, r *http.Request, in QuotaInvoca
 			return nil, err
 		}
 	}
+	binding := p.binding // Unreported may keep the quarantine, but not the request in p
 	lease, err := accounting.Admit(ctx, accounting.Config{
-		Engine: p.tenant.engine, Demand: p.demand, Policy: usagePolicy, Admit: admit,
+		Engine: p.tenant.engine, Demand: p.demand, Policy: usagePolicy, Admit: admit, Unreported: &h.unreported,
 		Authorize: func(callCtx context.Context, pinned quotaplex.Demand) error {
 			return h.recheckPlan(callCtx, r, &p, pinned)
 		},
 		Quarantine: func(callCtx context.Context, observed, reason string) error {
-			return h.quarantineBinding(callCtx, p.binding, observed, reason)
+			return h.quarantineBinding(callCtx, binding, observed, reason)
 		},
 	})
 	var denied *quotaplex.AdmissionDenied

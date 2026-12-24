@@ -6,13 +6,15 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/vamsiramakrishnan/aiplex/internal/api"
 	"github.com/vamsiramakrishnan/aiplex/internal/config"
 	"github.com/vamsiramakrishnan/aiplex/internal/registry"
-	"github.com/vamsiramakrishnan/aiplex/pkg/enforcement"
+	"github.com/vamsiramakrishnan/aiplex/pkg/accounting"
+	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 )
 
@@ -297,32 +299,41 @@ func quotaReplicaRuntime(t *testing.T, store quotaplex.Store, file string) *quot
 	return runtime
 }
 
+// manualRecovery writes a quota configuration whose recovery only runs when a test
+// calls pass.
+func manualRecovery(t *testing.T) (now time.Time, file string) {
+	t.Helper()
+	now = time.Now().UTC()
+	spec := quotaStartupSpec(now)
+	spec.RecoveryInterval = "1h"
+	return now, quotaStartupFile(t, spec)
+}
+
+// dispatchCall lets a server admit and claim a call, and returns its lease.
+func dispatchCall(t *testing.T, server *quotaRuntime, id string, now time.Time) *accounting.Lease {
+	t.Helper()
+	lease, err := accounting.Admit(t.Context(), accounting.Config{
+		Engine: server.host.Engines()["tenant"], Demand: schedulingDemand(now, id), Unreported: server.host.Unreported(),
+		Policy:     accounting.UsagePolicy{Plane: "mcplex", Mode: accounting.RequestCount, Meters: map[string]string{"requests": "requests"}},
+		Authorize:  func(context.Context, quotaplex.Demand) error { return nil },
+		Quarantine: func(context.Context, string, string) error { return nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = lease.BeforeDispatch(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	return lease
+}
+
 // The whole way from a call to the report: a server dispatches calls and stops, and
 // another one finds the call that it left behind.
 func TestCallOfAStoppedServerBecomesUnknown(t *testing.T) {
 	logs := captureLog(t)
-	now := time.Now().UTC()
-	spec := quotaStartupSpec(now)
-	spec.RecoveryInterval = "1h"
-	store, file := quotaplex.NewMemoryStore(), quotaStartupFile(t, spec)
+	now, file := manualRecovery(t)
+	store := quotaplex.NewMemoryStore()
 	server, observer := quotaReplicaRuntime(t, store, file), quotaReplicaRuntime(t, store, file)
-	dispatch := func(id string) {
-		t.Helper()
-		bound, err := server.host.Engines()["tenant"].Bind(schedulingDemand(now, id), func(context.Context, quotaplex.Demand) error { return nil })
-		if err != nil {
-			t.Fatal(err)
-		}
-		pipeline, err := enforcement.New([]string{"quota"}, map[string]enforcement.Provider{"quota": bound})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err = pipeline.Admit(t.Context(), schedulingDemand(now, id).Context); err != nil {
-			t.Fatal(err)
-		}
-		if _, err = bound.ClaimDispatch(t.Context()); err != nil {
-			t.Fatal(err)
-		}
-	}
 	requireState := func(id, state, reason string) {
 		t.Helper()
 		observer.pass(t.Context())
@@ -334,7 +345,7 @@ func TestCallOfAStoppedServerBecomesUnknown(t *testing.T) {
 	if err := server.Start(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	dispatch("first")
+	dispatchCall(t, server, "first", now)
 	requireState("first", "dispatching", "")
 	if err := server.Stop(t.Context()); err != nil {
 		t.Fatal(err)
@@ -351,7 +362,7 @@ func TestCallOfAStoppedServerBecomesUnknown(t *testing.T) {
 	if err := server.Start(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	dispatch("second")
+	dispatchCall(t, server, "second", now)
 	requireState("second", "dispatching", "")
 	if err := server.Stop(t.Context()); err != nil {
 		t.Fatal(err)
@@ -361,4 +372,91 @@ func TestCallOfAStoppedServerBecomesUnknown(t *testing.T) {
 	if err := refusing.Start(t.Context()); err == nil || !strings.Contains(err.Error(), "register quota replica") {
 		t.Fatal("a server whose calls would be taken for lost has started", err)
 	}
+}
+
+// outageStore can be out of reach, like a database during a failover.
+type outageStore struct {
+	quotaplex.Store
+	away atomic.Bool
+}
+
+func (s *outageStore) Update(ctx context.Context, tenant string, fn func(quotaplex.Tx) error) error {
+	if s.away.Load() {
+		return errors.New("connection refused")
+	}
+	return s.Store.Update(ctx, tenant, fn)
+}
+
+func (s *outageStore) View(ctx context.Context, tenant string, fn func(quotaplex.Tx) error) error {
+	if s.away.Load() {
+		return errors.New("connection refused")
+	}
+	return s.Store.View(ctx, tenant, fn)
+}
+
+// Calls that end while the database is away are booked when it is back, at the
+// latest when the server stops.
+func TestCallsThatEndDuringAnOutageAreBooked(t *testing.T) {
+	logs := captureLog(t)
+	now, file := manualRecovery(t)
+	store := &outageStore{Store: quotaplex.NewMemoryStore()}
+	server := quotaReplicaRuntime(t, store, file)
+	endDuringOutage := func(id string) {
+		t.Helper()
+		lease := dispatchCall(t, server, id, now)
+		store.away.Store(true)
+		if err := lease.Finish(t.Context(), execution.Result{StatusCode: 200, ResponseComplete: true}); err == nil {
+			t.Fatal("the end of a call was stored without a store")
+		}
+	}
+	requireState := func(id, state string) {
+		t.Helper()
+		info, err := server.host.Engines()["tenant"].GetAttempt(t.Context(), "tenant", id)
+		if err != nil || info.Decision.State != state {
+			t.Fatalf("%s is %s %v, want %s", id, info.Decision.State, err, state)
+		}
+	}
+	lines := func(message string) int { return strings.Count(logs.String(), message) }
+
+	endDuringOutage("first")
+	server.pass(t.Context())
+	server.pass(t.Context())
+	if n := lines("the quota store does not take it"); n != 1 || !strings.Contains(logs.String(), `"calls":1`) {
+		t.Fatalf("%d warnings in two passes: %s", n, logs)
+	}
+	store.away.Store(false)
+	server.pass(t.Context())
+	requireState("first", "settled")
+	if lines("the quota store has now taken") != 1 {
+		t.Fatalf("nobody learns that it is over: %s", logs)
+	}
+
+	if err := server.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	endDuringOutage("second")
+	store.away.Store(false)
+	if err := server.Stop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	requireState("second", "settled")
+
+	if err := server.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	endDuringOutage("third")
+	if err := server.Stop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if lines("is lost") != 1 {
+		t.Fatalf("a server forgets a call without a word: %s", logs)
+	}
+	server.running, server.cancel, server.done = true, func() {}, make(chan struct{}) // a loop that never comes back from the store
+	expired, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := server.Stop(expired); err == nil || lines("is lost") != 2 {
+		t.Fatalf("%v; a server that gives up on its loop forgets a call without a word: %s", err, logs)
+	}
+	store.away.Store(false)
+	requireState("third", "dispatching")
 }

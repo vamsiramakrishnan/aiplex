@@ -355,9 +355,11 @@ QuotaPlex counters in the configured store.
 ## Acknowledgement and recovery
 
 Dispatch, observation and finish use the shared acknowledged execution lifecycle.
-An uncertain post-claim error never becomes an undispatched abort. Known native
-resource IDs are pinned before they can be reused. Terminal evidence is immutable
-and bound to the attempt, producer, configuration and actual model proof.
+An uncertain post-claim error never becomes an undispatched abort. The provider's ID
+of a batch is stored before the caller gets it. The ID of any other answer is stored
+when it arrives or, if the store does not take it then, with the end of the call.
+Terminal evidence is immutable and bound to the attempt, producer, configuration and
+actual model proof.
 
 If the dispatch acknowledgement is lost and the attempt cannot be marked
 unknown, the caller receives `503 QUOTA_UNKNOWN_UNACKNOWLEDGED`. Inspect
@@ -376,6 +378,14 @@ bounded durability context rather than discarding already received usage.
 For SSE, earlier frames/HTTP `200` headers may already be visible when final
 evidence fails. The final frame is withheld; callers must treat an incomplete
 stream as failure and inspect its attempt instead of relying on HTTP status alone.
+
+The store can be out of reach at the end of a call, for example while a database
+fails over. The caller then gets no complete answer, because nothing would show what it
+used. The replica keeps the usage, or the reason why there is none, in its memory. It
+tells the store again in every pass of the worker below and once more before it stops,
+so the call is booked like any other when the store is back. The log says how many
+calls wait. Only a replica that ends before the store is back loses this. Its calls
+become `unknown`.
 
 The module-owned worker runs on every replica at each `recovery_interval`, without a
 leader. For each tenant it settles stored evidence, recovers provably expired

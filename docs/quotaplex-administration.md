@@ -208,7 +208,8 @@ aiplex quota inventory attempts --state admitted --older-than 10m
 The Console shows the same list on the QuotaPlex screen, with a filter for state and
 age. An attempt does not stay in these states for good. An admission that was never sent
 is aborted when it expires. A dispatch becomes `unknown` when the
-[replica that made it is gone](quotaplex-core.md#open-attempts-and-lost-replicas).
+[replica that made it is gone](quotaplex-core.md#open-attempts-and-lost-replicas), and
+after 24 hours in any case.
 
 ## Audited allocation loans
 

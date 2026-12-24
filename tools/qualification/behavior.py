@@ -613,7 +613,9 @@ CONTRACTS = {
         "pkg/accounting": (
             "TestAccountingLostDispatchAcknowledgementRetainsExposure",
             "TestAccountingTerminalOutboxRetryAndReplayDoNotDoubleCharge",
+            "TestStoreLearnsLaterHowACallEnded",
         ),
+        "internal/apiserver": ("TestCallsThatEndDuringAnOutageAreBooked",),
         "internal/registry/sqlstore": (
             "TestSQLiteResilience", "TestSQLiteQuotaReplay",
             "TestSQLiteLegacyBaselineUpgrade", "TestSQLiteMigrationRollbackAndRetry",

@@ -96,6 +96,12 @@ CASES = (
         "settlement replay was not idempotent",
     ),
     Mutation(
+        "forget-unreported-call", "pkg/accounting/unreported.go",
+        "u.calls[key] = r", "delete(u.calls, key)",
+        "TestCallsThatEndDuringAnOutageAreBooked",
+        "warnings in two passes", "internal/apiserver",
+    ),
+    Mutation(
         "count-unknown-as-zero", "pkg/usageledger/summary.go",
         "s.TokensUnknown[name]++", "s.Tokens[name] += 0",
         "TestSummaryKeepsUnknownDistinctAndSumsExactly",

@@ -555,9 +555,10 @@ before processing a recovery index entry. Inconsistent entries keep their
 exposure visible and cannot consume a different attempt. Accept evidence and
 settle it in one transaction. If the settlement cannot commit, keep the
 evidence and settle it later. After a crash or a lost reply, resume from
-durable evidence without dispatching or charging twice. Calls of a replica that
-is gone become unknown. They keep their hold until evidence or an operator
-releases it.
+durable evidence without dispatching or charging twice. If the store is out of
+reach when a call ends, tell it how the call ended when it is back. Calls of a
+replica that is gone become unknown. They keep their hold until evidence or an
+operator releases it.
 
 ### `capacity.lanes` Keep operators and connectors working under load
 

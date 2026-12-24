@@ -367,6 +367,7 @@ type quotaRuntime struct {
 	running          bool
 	administration   api.QuotaAdminOptions
 	warnAfter        time.Duration
+	reportReminder   quotaReminder // only the recovery loop uses it
 	figuresMu        sync.Mutex
 	// clock is time.Now unless a test replaces it.
 	clock func() time.Time
@@ -576,6 +577,7 @@ func (m *quotaRuntime) Stop(ctx context.Context) error {
 	select {
 	case <-done:
 	case <-ctx.Done():
+		m.warnLost(ctx.Err()) // the loop still waits for the store
 		return ctx.Err()
 	}
 	m.mu.Lock()
@@ -584,6 +586,7 @@ func (m *quotaRuntime) Stop(ctx context.Context) error {
 		return nil
 	}
 	m.running = false
+	m.lastReports(ctx)
 	// Calls that are still open now end with the process. The other replicas would
 	// find out by themselves, only later.
 	if err := m.replica.Leave(ctx); err != nil {

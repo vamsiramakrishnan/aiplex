@@ -92,6 +92,9 @@ type Config struct {
 	// Quarantine persists a disproven exposure/model binding before its evidence
 	// is acknowledged. A process-local flag is not a sufficient implementation.
 	Quarantine func(ctx context.Context, observedModel, reason string) error
+	// Unreported remembers how the call ended if the store does not take it. The
+	// host calls its Retry. Optional.
+	Unreported *Unreported
 }
 
 // Admit reserves every matched limit through the engine's single transaction
@@ -133,7 +136,7 @@ func Admit(ctx context.Context, cfg Config) (*Lease, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Lease{engine: cfg.Engine, bound: bound, ticket: ticket, demand: cfg.Demand, policy: cfg.Policy, quarantine: cfg.Quarantine}, nil
+	return &Lease{engine: cfg.Engine, bound: bound, ticket: ticket, demand: cfg.Demand, policy: cfg.Policy, quarantine: cfg.Quarantine, unreported: cfg.Unreported}, nil
 }
 
 func cloneDemand(d quotaplex.Demand) quotaplex.Demand {

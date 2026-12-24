@@ -25,9 +25,11 @@ type Lease struct {
 	demand              quotaplex.Demand
 	policy              UsagePolicy
 	quarantine          func(context.Context, string, string) error
+	unreported          *Unreported
 	claim               *quotaplex.DispatchClaim
 	claimUncertain      bool
-	resource            string
+	resource            string // the provider's identifier of the call
+	resourceStored      bool
 	modelVersion        string // the first one observed
 	modelChanged        bool   // another one was observed later
 	providerObserved    bool
@@ -47,8 +49,12 @@ type Lease struct {
 
 func (l *Lease) AttemptID() string       { return l.demand.AttemptID }
 func (l *Lease) MeteringProfile() string { return l.policy.Profile }
+
+// durableTimeout bounds one try to store something about a call.
+const durableTimeout = 5 * time.Second
+
 func durableContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	return execution.CleanupContext(ctx, 5*time.Second)
+	return execution.CleanupContext(ctx, durableTimeout)
 }
 
 func (l *Lease) BeforeDispatch(ctx context.Context) error {
@@ -69,10 +75,11 @@ func (l *Lease) BeforeDispatch(ctx context.Context) error {
 		info, readErr := l.engine.GetAttempt(bounded, l.demand.Context.TenantID, l.demand.AttemptID)
 		if readErr != nil {
 			l.claimUncertain = true
+			l.unreported.note(l.key(), lostClaim(l.engine, l.key()), readErr)
 		} else if info.Claim.Fence != 0 {
 			copy := info.Claim
 			l.claim = &copy
-			if markErr := l.engine.MarkUnknown(bounded, copy, "dispatch claim acknowledgement unavailable"); markErr != nil {
+			if markErr := l.markUnknownLocked(bounded, claimUnacknowledged, quotaplex.PartialUsage{}); markErr != nil {
 				return statusError(503, "QUOTA_UNKNOWN_UNACKNOWLEDGED", "uncertain execution could not be durably recorded")
 			}
 		}
@@ -86,6 +93,43 @@ func (l *Lease) BeforeDispatch(ctx context.Context) error {
 	return nil
 }
 
+const claimUnacknowledged = "dispatch claim acknowledgement unavailable"
+
+func (l *Lease) key() attemptKey {
+	return attemptKey{tenant: l.demand.Context.TenantID, attempt: l.demand.AttemptID}
+}
+
+// lostClaim ends an attempt whose claim may be stored although the answer to it got
+// lost. This process did not make the call. But another request with the same
+// attempt may own the claim, so the attempt keeps its hold.
+func lostClaim(engine *quotaplex.Engine, key attemptKey) report {
+	return func(ctx context.Context) error {
+		info, err := engine.GetAttempt(ctx, key.tenant, key.attempt)
+		if err != nil || info.Claim.Fence == 0 {
+			return err // an admission without a claim expires
+		}
+		return engine.MarkUnknown(ctx, info.Claim, claimUnacknowledged)
+	}
+}
+
+func (l *Lease) markUnknownLocked(ctx context.Context, reason string, usage quotaplex.PartialUsage) error {
+	engine, claim, resource := l.engine, *l.claim, l.resource // not the lease, which keeps the request in memory
+	if l.resourceStored {
+		resource = ""
+	}
+	mark := func(ctx context.Context) error {
+		if resource != "" {
+			if err := engine.RecordProviderResource(ctx, claim, resource); err != nil {
+				return err
+			}
+		}
+		return engine.MarkUnknownWithUsage(ctx, claim, reason, usage)
+	}
+	err := mark(ctx)
+	l.unreported.note(l.key(), mark, err)
+	return err
+}
+
 func (l *Lease) resourceLocked(ctx context.Context, id string) error {
 	if id == "" {
 		return nil
@@ -97,8 +141,8 @@ func (l *Lease) resourceLocked(ctx context.Context, id string) error {
 	if l.claim == nil {
 		return quotaplex.ErrDispatchNotClaimed
 	}
-	// Only a durable acknowledgement sets resource. Streams can repeat
-	// the same identifier on every frame, including terminal replays.
+	// Streams can repeat the same identifier on every frame, including
+	// terminal replays.
 	if l.resource == id {
 		return nil
 	}
@@ -108,14 +152,18 @@ func (l *Lease) resourceLocked(ctx context.Context, id string) error {
 	if l.resource != "" {
 		return statusError(502, "QUOTA_RESOURCE_CHANGED", "upstream resource identifier changed")
 	}
-	record := l.engine.RecordProviderResource
 	if l.policy.Mode == AsyncBatch {
-		record = l.engine.AwaitResults
+		// Without its identifier nobody could book the results of the batch.
+		if err := l.engine.AwaitResults(ctx, *l.claim, id); err != nil {
+			return statusError(503, "QUOTA_RESOURCE_UNACKNOWLEDGED", "upstream resource could not be durably pinned")
+		}
+		l.resource, l.resourceStored = id, true
+		return nil
 	}
-	if err := record(ctx, *l.claim, id); err != nil {
-		return statusError(503, "QUOTA_RESOURCE_UNACKNOWLEDGED", "upstream resource could not be durably pinned")
-	}
-	l.resource = id
+	// Any other call reports its usage itself. Its identifier only helps to review a
+	// call that did not, so a running call does not fail if the store does not take
+	// it now: the end of the call brings it again.
+	l.resource, l.resourceStored = id, l.engine.RecordProviderResource(ctx, *l.claim, id) == nil
 	return nil
 }
 
@@ -302,6 +350,7 @@ func (l *Lease) flushTerminalLocked(ctx context.Context) error {
 	}
 	observedVer := l.observedModelVersion()
 	mismatch := (l.policy.Strict && observedVer == "") || (observedVer != "" && l.policy.ModelVersion != "" && observedVer != l.policy.ModelVersion)
+	quarantine := func(context.Context) error { return nil }
 	if mismatch || l.exposureViolation != "" {
 		observed := observedVer
 		if observed == "" {
@@ -311,19 +360,29 @@ func (l *Lease) flushTerminalLocked(ctx context.Context) error {
 		if mismatch {
 			reason = "model_version_mismatch"
 		}
-		if err := l.quarantine(ctx, observed, reason); err != nil {
-			return statusError(503, "QUOTA_QUARANTINE_UNACKNOWLEDGED", "provider-exposure quarantine could not be persisted")
-		}
+		store := l.quarantine
+		quarantine = func(ctx context.Context) error { return store(ctx, observed, reason) }
 	}
 	// Accepted usage is safe even if it could not be settled yet: the recovery
 	// worker settles it later. Usage of another model is only accepted.
-	var ack quotaplex.UsageAcknowledgement
-	var err error
+	complete, repeat := l.bound.CompleteTerminal, l.engine.CompleteTerminal
 	if mismatch {
-		ack, err = l.engine.EnqueueTerminal(ctx, *l.evidence)
-	} else {
-		ack, err = l.bound.CompleteTerminal(ctx, *l.evidence)
+		complete, repeat = l.engine.EnqueueTerminal, l.engine.EnqueueTerminal
 	}
+	evidence := *l.evidence
+	again := func(ctx context.Context) error {
+		if err := quarantine(ctx); err != nil {
+			return err
+		}
+		_, err := repeat(ctx, evidence)
+		return err
+	}
+	if err := quarantine(ctx); err != nil {
+		l.unreported.note(l.key(), again, err)
+		return statusError(503, "QUOTA_QUARANTINE_UNACKNOWLEDGED", "provider-exposure quarantine could not be persisted")
+	}
+	ack, err := complete(ctx, evidence)
+	l.unreported.note(l.key(), again, err)
 	if err != nil {
 		return statusError(503, "QUOTA_USAGE_UNACKNOWLEDGED", "terminal usage could not be durably acknowledged")
 	}
@@ -348,7 +407,7 @@ func (l *Lease) Finish(ctx context.Context, result execution.Result) error {
 	}
 	if invalid != nil {
 		if l.claim != nil && l.evidence == nil {
-			invalid = errors.Join(invalid, l.engine.MarkUnknown(bounded, *l.claim, "contradictory execution evidence"))
+			invalid = errors.Join(invalid, l.markUnknownLocked(bounded, "contradictory execution evidence", quotaplex.PartialUsage{}))
 		}
 		return invalid
 	}
@@ -419,7 +478,7 @@ func (l *Lease) finishUnresolvedLocked(bounded context.Context, result execution
 		return nil
 	}
 	usage := l.policy.partialUsage(l.counters.Snapshot(), result.OutputText)
-	if err := l.engine.MarkUnknownWithUsage(bounded, *l.claim, l.unknownReasonLocked(result), usage); err != nil {
+	if err := l.markUnknownLocked(bounded, l.unknownReasonLocked(result), usage); err != nil {
 		return statusError(503, "QUOTA_UNKNOWN_UNACKNOWLEDGED", "uncertain execution could not be durably recorded")
 	}
 	return quotaplex.ErrTerminalEvidenceRequired
@@ -487,7 +546,7 @@ func (l *Lease) finishBatchLocked(ctx context.Context, result execution.Result) 
 		}
 		reason = quotaplex.UnknownAwaitingResults
 	}
-	if err := l.engine.MarkUnknown(ctx, *l.claim, reason); err != nil {
+	if err := l.markUnknownLocked(ctx, reason, quotaplex.PartialUsage{}); err != nil {
 		return statusError(503, "QUOTA_UNKNOWN_UNACKNOWLEDGED", "uncertain execution could not be durably recorded")
 	}
 	return quotaplex.ErrTerminalEvidenceRequired

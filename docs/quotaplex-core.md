@@ -228,7 +228,8 @@ all still settles it.
 A dispatch that no process of its own stands for (`ClaimProxiedDispatch`, used by
 the egress callout) carries the time until which its proxy can report the outcome.
 After that time it becomes `unknown` with the reason `dispatch_abandoned`. So does
-a dispatch without a replica, such as one from an earlier release, after 24 hours.
+every other dispatch that is still open after 24 hours, such as one from an earlier
+release, which did not record its replica.
 
 ## Partial usage and provisional settlement
 
