@@ -29,11 +29,14 @@ func BenchmarkSSEFraming(b *testing.B) {
 	}
 }
 
-type sseBenchmarkWriter struct{ written int }
+type sseBenchmarkWriter struct {
+	header  http.Header
+	written int
+}
 
-func (*sseBenchmarkWriter) Header() http.Header { return nil }
-func (*sseBenchmarkWriter) WriteHeader(int)     {}
-func (*sseBenchmarkWriter) Flush()              {}
+func (w *sseBenchmarkWriter) Header() http.Header { return w.header }
+func (*sseBenchmarkWriter) WriteHeader(int)       {}
+func (*sseBenchmarkWriter) Flush()                {}
 func (w *sseBenchmarkWriter) Write(data []byte) (int, error) {
 	w.written += len(data)
 	return len(data), nil
@@ -62,12 +65,11 @@ func BenchmarkSSEGateway(b *testing.B) {
 				b.ReportAllocs()
 				for b.Loop() {
 					terminals = 0
-					var w sseBenchmarkWriter
+					w := sseBenchmarkWriter{header: http.Header{}}
 					if mode == "controlled" {
-						run := &executionRun{ctx: r.Context(), lease: &modelLease{}}
-						_ = g.copyControlledSSE(&w, r, strings.NewReader(wire), Owner{}, op, run, 200, nil)
+						relayStream(g, &w, r, op, &modelLease{}, sseMedia, strings.NewReader(wire))
 					} else {
-						g.copySSE(&w, r, strings.NewReader(wire), Owner{}, op)
+						relayStream(g, &w, r, op, nil, sseMedia, strings.NewReader(wire))
 					}
 					if w.written != len(wire) || terminals != 1 {
 						b.Fatalf("incomplete stream: %d bytes, %d terminals", w.written, terminals)

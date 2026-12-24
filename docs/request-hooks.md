@@ -495,7 +495,7 @@ When a response hook applies and the request streams (`stream: true`, or a
 | `streaming` | Behaviour |
 | --- | --- |
 | `deny` (default) | Refused before the request is sent: HTTP 403 `hook_denied` with a message asking for a non-streaming request. |
-| `buffer` | OpenAI Chat SSE, Anthropic Messages SSE, OpenAI Responses SSE and Gemini `streamGenerateContent` (SSE or JSON array) only. The whole stream is read (bounded by the 8 MiB body limit) through the same usage observers as an unbuffered stream, so metering is unchanged. The response hooks see the assembled text of each choice or block; the stream is then re-emitted with every event in place. A transformed part's full text goes into its first fragment and the later fragments become empty strings. Time to first token becomes the time to the whole response. Any other streamed format is refused (Bedrock ConverseStream, for one). Responses and Gemini streams have extra rules: see below. |
+| `buffer` | OpenAI Chat SSE, Anthropic Messages SSE, OpenAI Responses SSE and Gemini `streamGenerateContent` (SSE or JSON array) only. The whole stream is read (bounded by the 8 MiB body limit) through the same usage observers as an unbuffered stream, so metering is unchanged. A stream that breaks off is not shown to the hooks: the caller gets the [`502` or `504`](access-points.md#response-headers) of an answer that broke off. The response hooks see the assembled text of each choice or block; the stream is then re-emitted with every event in place. A transformed part's full text goes into its first fragment and the later fragments become empty strings. Time to first token becomes the time to the whole response. Any other streamed format is refused (Bedrock ConverseStream, for one). Responses and Gemini streams have extra rules: see below. |
 | `passthrough_uninspected` | The stream is relayed unchanged and uninspected; the response hooks are recorded as `skipped` with rule `streaming_passthrough`. |
 
 Request hooks run on streaming requests as on any other.
@@ -597,9 +597,10 @@ Two behaviours differ from before and are deliberate. When a redaction applies
 to a Gemini candidate whose text surrounds a function call, the whole
 replacement is written into the first text part, so text that followed the call
 now comes before it (nothing is duplicated or dropped; a stream no hook changed
-is returned byte for byte). And when an upstream drops the connection in the
-middle of an event, the partial last event is refused in every streamed format;
-Chat Completions and Anthropic used to relay it unseen.
+is returned byte for byte). And when the transfer of a stream without quota ends
+properly in the middle of an event, the partial last event is refused in every
+streamed format; Chat Completions and Anthropic used to relay it unseen. Other
+broken streams do not get as far as the hooks (see the table above).
 
 Reasoning summaries, reasoning text, audio, code interpreter and MCP call
 payloads, image data and `inlineData`/`fileData` parts are reported as

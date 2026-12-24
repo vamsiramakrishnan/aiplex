@@ -164,7 +164,7 @@ models:
 ```
 
 - **Canonical re-translation without `ROUTE_BODY_MISMATCH`:** AIPlex retains the post-request-hook canonical client body across attempts so failover re-translates for the backup backend's wire format and headers instead of reusing the first backend's rewritten payload.
-- **No failover after first byte:** once upstream headers or the first response chunk commit to the caller, streaming cannot switch backends mid-flight—failover only occurs before any byte reaches the client.
+- **No failover after first byte:** once upstream headers or the first response chunk commit to the caller, streaming cannot switch backends mid-flight—failover only occurs before any byte reaches the client. A stream that breaks off after that ends with an [error event and a broken transfer](../library/access-points.md#response-headers), not like a complete one.
 
 </TabItem>
 <TabItem value="baic-guardrails" label="Business AI Code guardrails">

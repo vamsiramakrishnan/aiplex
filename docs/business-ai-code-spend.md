@@ -138,7 +138,7 @@ as zero only when prompt plus candidates exactly explains the total.
 | --- | --- |
 | Native token tariff, HTTP 4xx without complete usage | Retain the hold. Status alone cannot establish zero cost. |
 | Native token tariff, HTTP 4xx with complete usage | Debit the verified cost and record the failed status in the ledger. |
-| Disconnect, server failure, missing breakdown, unsupported charges or unexplained total | Retain the hold. Investigate with `aiplex quota unknown` and [review terminal evidence](quotaplex-administration.md#reviewed-terminal-reconciliation). |
+| Disconnect, server failure, missing breakdown, unsupported charges or unexplained total | Retain the hold. Investigate with `aiplex quota unknown` and [review terminal evidence](quotaplex-administration.md#reviewed-terminal-reconciliation). On a managed route the developer sees a stream that broke off fail ([access points](access-points.md#response-headers)), and gets a complete answer whose usage is missing. |
 | A verified counter exceeds its bound | Record actual usage and flag an overrun. Pause this experience and correct its bounds. The cap can be exceeded. |
 | No enforceable maxima, incompatible usage format or unverified rate | Keep the model out of the tariff list. Use the portal decision or block generation. |
 

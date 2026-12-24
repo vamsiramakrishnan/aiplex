@@ -291,6 +291,16 @@ func (l *Lease) observedModelVersion() string {
 	return l.policy.FallbackModelVersion
 }
 
+// versionRefused reports an answer whose model version is not the one the exposure
+// bound was computed for. A strict profile needs the version to be observed.
+func (l *Lease) versionRefused() bool {
+	observed := l.observedModelVersion()
+	if observed == "" {
+		return l.policy.Strict
+	}
+	return l.policy.ModelVersion != "" && observed != l.policy.ModelVersion
+}
+
 func (l *Lease) terminalLocked(ctx context.Context, native map[string]int64) error {
 	if l.claim == nil {
 		return quotaplex.ErrDispatchNotClaimed
@@ -348,11 +358,10 @@ func (l *Lease) flushTerminalLocked(ctx context.Context) error {
 	if l.evidence == nil {
 		return quotaplex.ErrTerminalEvidenceRequired
 	}
-	observedVer := l.observedModelVersion()
-	mismatch := (l.policy.Strict && observedVer == "") || (observedVer != "" && l.policy.ModelVersion != "" && observedVer != l.policy.ModelVersion)
+	mismatch := l.versionRefused()
 	quarantine := func(context.Context) error { return nil }
 	if mismatch || l.exposureViolation != "" {
-		observed := observedVer
+		observed := l.observedModelVersion()
 		if observed == "" {
 			observed = "<missing>"
 		}
@@ -480,6 +489,9 @@ func (l *Lease) finishUnresolvedLocked(bounded context.Context, result execution
 	usage := l.policy.partialUsage(l.counters.Snapshot(), result.OutputText)
 	if err := l.markUnknownLocked(bounded, l.unknownReasonLocked(result), usage); err != nil {
 		return statusError(503, "QUOTA_UNKNOWN_UNACKNOWLEDGED", "uncertain execution could not be durably recorded")
+	}
+	if result.ResponseComplete && result.Err == nil && !l.versionRefused() {
+		return fmt.Errorf("%w: %w", execution.ErrUsageUnresolved, quotaplex.ErrTerminalEvidenceRequired)
 	}
 	return quotaplex.ErrTerminalEvidenceRequired
 }

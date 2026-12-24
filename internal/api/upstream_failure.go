@@ -26,9 +26,10 @@ type upstreamTarget struct {
 	limit                     time.Duration
 }
 
-// noteUpstreamFailure records that an upstream gave no complete answer: the class
-// for the usage ledger, and one line for the operator. The caller of AIPlex learns
-// neither the cause nor the address. A caller that has gone ended the call itself.
+// noteUpstreamFailure records that an upstream call brought the caller no complete
+// answer, or AIPlex no usage: the class for the usage ledger, and one line for the
+// operator. The caller of AIPlex learns neither the cause nor the address. A caller
+// that has gone ended the call itself.
 func noteUpstreamFailure(r *http.Request, runtime *connections.Runtime, usage *usageCapture, target upstreamTarget, failure modelapi.UpstreamFailure) {
 	if r.Context().Err() == context.Canceled {
 		return
@@ -52,11 +53,20 @@ func noteUpstreamFailure(r *http.Request, runtime *connections.Runtime, usage *u
 	if failure.Status != 0 {
 		line = line.Int("provider_status", failure.Status)
 	}
+	cause, message := failure.Err, "upstream call failed"
+	switch failure.Kind {
+	case modelapi.FailureProviderError:
+		usage.noteClass("upstream_error")
+	case modelapi.FailureUsageMissing:
+		usage.noteClass(modelapi.FailureUsageMissing)
+		usage.markIncomplete()
+		message = "upstream usage missing"
+	}
 	var transport *execution.UpstreamError
 	if errors.As(failure.Err, &transport) {
+		cause = transport.Err
 		line = line.Str("phase", string(transport.Phase)).
-			Str("dispatch", transport.Dispatch()).
-			Str("error", endpointpolicy.Cause(transport.Err))
+			Str("dispatch", transport.Dispatch())
 		if transport.TimedOut {
 			usage.noteClass("timeout")
 			if name, limit := target.reached(r, runtime, transport); name != "" {
@@ -64,7 +74,7 @@ func noteUpstreamFailure(r *http.Request, runtime *connections.Runtime, usage *u
 			}
 		}
 	}
-	line.Msg("upstream call failed")
+	line.Str("error", endpointpolicy.Cause(cause)).Msg(message)
 }
 
 // reached names the time limit that ended the call. It is empty when that was none

@@ -234,6 +234,11 @@ func (g *Gateway) pumpWebSocket(ctx context.Context, client, upstream *websocket
 		if errors.As(err, &closeErr) {
 			end.code, end.reason = closeErr.Code, closeErr.Text
 		}
+		if upstreamSide && end.code == websocket.CloseAbnormalClosure {
+			// The provider sent no close frame. An ordinary one from here would
+			// make a client take what it has for all there was.
+			end.code, end.reason = websocket.CloseInternalServerErr, "UPSTREAM_RESPONSE_INCOMPLETE"
+		}
 		return end
 	}
 	go func() {
@@ -268,7 +273,7 @@ func (g *Gateway) pumpWebSocket(ctx context.Context, client, upstream *websocket
 				continue
 			}
 			if err = upstream.WriteMessage(kind, payload); err != nil {
-				ends <- wsEnd{err: err, code: websocket.CloseAbnormalClosure}
+				ends <- closeEnd(err, true)
 				return
 			}
 		}

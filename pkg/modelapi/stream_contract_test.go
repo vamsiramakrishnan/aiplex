@@ -11,11 +11,28 @@ import (
 	"testing"
 	"testing/iotest"
 
+	"github.com/vamsiramakrishnan/aiplex/pkg/errorcode"
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 )
 
+// relayStream runs the relay of an upstream that has answered with a stream, and
+// gives the caller what a broken one is answered with.
+func relayStream(g *Gateway, w http.ResponseWriter, r *http.Request, op Operation, lease execution.Lease, media string, body io.Reader) {
+	_, trace := execution.TraceDispatch(r.Context())
+	x := &exchange{g: g, w: w, r: r, op: op, trace: trace, response: &http.Response{
+		StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {media}}, Body: io.NopCloser(body),
+	}}
+	if lease != nil {
+		x.run = &executionRun{ctx: r.Context(), lease: lease}
+	}
+	x.endBroken(x.relayEvents())
+}
+
+const sseMedia = "text/event-stream"
+
 // Replay the same native bytes through both gateway paths. Advisory observation
-// may suppress evidence but must preserve the relay. A lease controls the tail.
+// may suppress evidence but must preserve the relay. A lease controls the tail,
+// and a tail that it refuses is replaced by an error.
 func TestStreamTerminalEvidence(t *testing.T) {
 	const start = "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"model\":\"claude\",\"usage\":{\"input_tokens\":3,\"cache_read_input_tokens\":0,\"cache_creation_input_tokens\":0}}}\r\n\r\n"
 	const delta = "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":4}}\n\n"
@@ -26,20 +43,22 @@ func TestStreamTerminalEvidence(t *testing.T) {
 	const generate = "models.streamGenerateContent"
 	for _, tc := range []struct {
 		name, op, wire, held string
-		output               int64 // positive for a complete stream
+		output               int64  // positive for a complete stream
+		code                 string // of the error that ends a leased stream that is not
 	}{
-		{"messages", messages, start + delta + stop, "message_delta", 4},
-		{"missing stop", messages, start + delta, "message_delta", 0},
-		{"reordered messages", messages, delta + start + stop, "message_delta", 0},
-		{"late content", messages, start + delta + "data: {\"type\":\"content_block_delta\"}\n\n" + stop, "message_delta", 0},
-		{"duplicate start", messages, start + start + delta + stop, "message_delta", 0},
-		{"chat and heartbeat", chat, openAIStream + ": ping\r\n\r\n", "finish_reason\":\"stop", 7},
-		{"data after done", chat, openAIStream + "data: {}\n\n", "[DONE]", 0},
-		{"partial done", chat, strings.TrimSuffix(openAIStream, "\n"), "[DONE]", 0},
-		{"malformed tail", generate, gemini + "data: {\n\n", "finishReason", 0},
-		{"provider error", generate, gemini + "event: error\ndata: {\"code\":503}\n\n", "finishReason", 0},
-		{"typed error", generate, gemini + "data: {\"type\":\"error\"}\n\n", "finishReason", 0},
-		{"malformed usage", generate, gemini + "data: {\"usageMetadata\":{\"totalTokenCount\":\"bad\"}}\n\n", "finishReason", 0},
+		{"messages", messages, start + delta + stop, "message_delta", 4, ""},
+		{"missing stop", messages, start + delta, "message_delta", 0, "UPSTREAM_RESPONSE_INCOMPLETE"},
+		{"stop without a reason", messages, start + stop, "message_stop", 0, "UPSTREAM_RESPONSE_UNACKNOWLEDGED"},
+		{"reordered messages", messages, delta + start + stop, "message_delta", 0, "UPSTREAM_RESPONSE_UNACKNOWLEDGED"},
+		{"late content", messages, start + delta + "data: {\"type\":\"content_block_delta\"}\n\n" + stop, "message_delta", 0, "UPSTREAM_RESPONSE_UNACKNOWLEDGED"},
+		{"duplicate start", messages, start + start + delta + stop, "message_delta", 0, "UPSTREAM_RESPONSE_UNACKNOWLEDGED"},
+		{"chat and heartbeat", chat, openAIStream + ": ping\r\n\r\n", "finish_reason\":\"stop", 7, ""},
+		{"data after done", chat, openAIStream + "data: {}\n\n", "[DONE]", 0, "UPSTREAM_RESPONSE_UNACKNOWLEDGED"},
+		{"partial done", chat, strings.TrimSuffix(openAIStream, "\n"), "[DONE]", 0, "UPSTREAM_RESPONSE_INCOMPLETE"},
+		{"malformed tail", generate, gemini + "data: {\n\n", "finishReason", 0, "UPSTREAM_RESPONSE_UNACKNOWLEDGED"},
+		{"provider error", generate, gemini + "event: error\ndata: {\"code\":503}\n\n", "finishReason", 0, "UPSTREAM_STREAM_ERROR"},
+		{"typed error", generate, gemini + "data: {\"type\":\"error\"}\n\n", "finishReason", 0, "UPSTREAM_STREAM_ERROR"},
+		{"malformed usage", generate, gemini + "data: {\"usageMetadata\":{\"totalTokenCount\":\"bad\"}}\n\n", "finishReason", 0, "UPSTREAM_RESPONSE_UNACKNOWLEDGED"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			op := Operation{ID: tc.op}
@@ -57,8 +76,7 @@ func TestStreamTerminalEvidence(t *testing.T) {
 					lease := &modelLease{}
 					success := tc.output > 0
 					if controlled {
-						run := &executionRun{ctx: r.Context(), lease: lease}
-						_ = g.copyControlledSSE(w, r, reader, Owner{}, op, run, 200, nil)
+						relayStream(g, w, r, op, lease, sseMedia, reader)
 						if len(lease.results) != 1 || lease.isSettled() != success || (lease.results[0].Err == nil) != success || len(lease.terminalObservations()) != len(terminal) {
 							t.Errorf("invalid lease result %+v, terminal observations %d", lease.results, len(lease.terminalObservations()))
 						}
@@ -68,8 +86,12 @@ func TestStreamTerminalEvidence(t *testing.T) {
 						if !success && strings.Contains(w.Body.String(), tc.held) {
 							t.Errorf("exposed uncertain tail %q", tc.held)
 						}
+						event := strings.Contains(w.Body.String(), strings.ToLower(tc.code))
+						if !success && w.Header().Get(errorcode.Header) != tc.code && !event {
+							t.Errorf("a refused tail ends as %d %v %q", w.Code, w.Header(), w.Body)
+						}
 					} else {
-						g.copySSE(w, r, reader, Owner{}, op)
+						relayStream(g, w, r, op, nil, sseMedia, reader)
 					}
 					if (!controlled || success) && w.Body.String() != tc.wire {
 						t.Errorf("controlled=%v: changed native bytes", controlled)
@@ -89,16 +111,17 @@ func TestSSEDecodedPayloadContracts(t *testing.T) {
 	const final = "data: " + controlledResponse + "\n\n"
 	for _, tc := range []struct {
 		name, payload string
-		complete      bool
+		code          string // the refusal of a leased stream, or empty for a complete one
 	}{
-		{"nested error", `{"delta":{"error":true},"error":null}`, true},
-		{"escaped error key", `{"\u0065rror":{"code":502}}`, false},
-		{"escaped error type", `{"type":"err\u006fr"}`, false},
-		{"duplicate", `{"delta":"a","d\u0065lta":"b"}`, false},
-		{"conflicting envelope", `{"usage":{"input_tokens":3},"response":{"usage":{"input_tokens":4}}}`, false},
+		{"nested error", `{"delta":{"error":true},"error":null}`, ""},
+		{"escaped error key", `{"\u0065rror":{"code":502}}`, "UPSTREAM_STREAM_ERROR"},
+		{"escaped error type", `{"type":"err\u006fr"}`, "UPSTREAM_STREAM_ERROR"},
+		{"duplicate", `{"delta":"a","d\u0065lta":"b"}`, "UPSTREAM_RESPONSE_UNACKNOWLEDGED"},
+		{"conflicting envelope", `{"usage":{"input_tokens":3},"response":{"usage":{"input_tokens":4}}}`, "UPSTREAM_RESPONSE_UNACKNOWLEDGED"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			wire := final + "data: " + tc.payload + "\n\n"
+			complete := tc.code == ""
 			for _, controlled := range []bool{true, false} {
 				g := &Gateway{}
 				terminal := 0
@@ -110,21 +133,23 @@ func TestSSEDecodedPayloadContracts(t *testing.T) {
 				w := httptest.NewRecorder()
 				r := httptest.NewRequest(http.MethodPost, "/", nil)
 				op := Operation{ID: "models.streamGenerateContent"}
-				want := wire
 				if controlled {
 					lease := &modelLease{}
-					_ = g.copyControlledSSE(w, r, strings.NewReader(wire), Owner{}, op, &executionRun{ctx: r.Context(), lease: lease}, 200, nil)
-					if lease.isSettled() != tc.complete || len(lease.results) != 1 {
+					relayStream(g, w, r, op, lease, sseMedia, strings.NewReader(wire))
+					if lease.isSettled() != complete || len(lease.results) != 1 {
 						t.Fatal("invalid terminal settlement")
 					}
-					if !tc.complete {
-						want = ""
-					}
 				} else {
-					g.copySSE(w, r, strings.NewReader(wire), Owner{}, op)
+					relayStream(g, w, r, op, nil, sseMedia, strings.NewReader(wire))
 				}
-				if w.Body.String() != want || (tc.complete && terminal != 1) || (!tc.complete && terminal != 0) {
-					t.Fatalf("controlled=%v: %d bytes, %d terminal observations", controlled, w.Body.Len(), terminal)
+				if controlled && !complete {
+					// No event was delivered before the refused one, so there is still a status.
+					wantRefusal(t, w, 502, tc.code, "false")
+				} else if w.Body.String() != wire {
+					t.Fatalf("controlled=%v: changed native bytes: %q", controlled, w.Body)
+				}
+				if (terminal == 1) != complete || terminal > 1 {
+					t.Fatalf("controlled=%v: %d terminal observations", controlled, terminal)
 				}
 			}
 		})
@@ -162,7 +187,7 @@ func TestStreamBackpressureAndDisconnect(t *testing.T) {
 		}}
 		r := httptest.NewRequest(http.MethodPost, "/", nil)
 		g := &Gateway{}
-		_ = g.copyControlledSSE(w, r, io.MultiReader(strings.NewReader(first), rest), Owner{}, Operation{ID: "openai.v1.chat-completions"}, &executionRun{ctx: r.Context(), lease: lease}, 200, nil)
+		relayStream(g, w, r, Operation{ID: "openai.v1.chat-completions"}, lease, sseMedia, io.MultiReader(strings.NewReader(first), rest))
 		if w.Body.String() != first+openAIStream || !lease.isSettled() || len(lease.results) != 1 {
 			t.Fatalf("stream did not resume cleanly: %+v", lease.results)
 		}
@@ -181,7 +206,7 @@ func TestStreamBackpressureAndDisconnect(t *testing.T) {
 			op := Operation{ID: "openai.v1.chat-completions"}
 			if controlled {
 				lease := &modelLease{}
-				_ = g.copyControlledSSE(w, r, reader, Owner{}, op, &executionRun{ctx: r.Context(), lease: lease}, 200, nil)
+				relayStream(g, w, r, op, lease, sseMedia, reader)
 				want := io.ErrClosedPipe
 				if short {
 					want = io.ErrShortWrite
@@ -190,7 +215,7 @@ func TestStreamBackpressureAndDisconnect(t *testing.T) {
 					t.Errorf("short write=%v: lost downstream failure %+v", short, lease.results)
 				}
 			} else {
-				g.copySSE(w, r, reader, Owner{}, op)
+				relayStream(g, w, r, op, nil, sseMedia, reader)
 			}
 			if rest.Len() != len(openAIStream) {
 				t.Errorf("controlled=%v short write=%v: continued reading after disconnect", controlled, short)
@@ -211,12 +236,14 @@ func TestBedrockStreamTerminalEvidence(t *testing.T) {
 		name   string
 		frames [][]byte
 		cancel bool
+		code   string
 	}{
-		{"missing stop", [][]byte{metadata}, false},
-		{"empty stop", [][]byte{bedrockFrame("messageStop", `{}`), metadata}, false},
-		{"duplicate metadata", [][]byte{stop, metadata, metadata}, false},
-		{"exception in tail", [][]byte{stop, metadata, exception}, false},
-		{"cancel at EOF", [][]byte{stop, metadata}, true},
+		{"missing stop", [][]byte{metadata}, false, "UPSTREAM_RESPONSE_UNACKNOWLEDGED"},
+		{"empty stop", [][]byte{bedrockFrame("messageStop", `{}`), metadata}, false, "UPSTREAM_RESPONSE_UNACKNOWLEDGED"},
+		{"duplicate metadata", [][]byte{stop, metadata, metadata}, false, "UPSTREAM_RESPONSE_UNACKNOWLEDGED"},
+		{"exception in tail", [][]byte{stop, metadata, exception}, false, "UPSTREAM_STREAM_ERROR"},
+		{"cut in tail", [][]byte{stop, metadata[:len(metadata)-1]}, false, "UPSTREAM_RESPONSE_INCOMPLETE"},
+		{"cancel at EOF", [][]byte{stop, metadata}, true, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
@@ -228,10 +255,12 @@ func TestBedrockStreamTerminalEvidence(t *testing.T) {
 				wire = io.MultiReader(wire, cancelStreamAtEOF{cancel})
 			}
 			lease := &modelLease{}
-			g := &Gateway{}
-			g.copyEventStream(w, r, wire, Owner{}, Operation{ID: "bedrock.converse-stream"}, &executionRun{ctx: ctx, lease: lease}, 200)
+			relayStream(&Gateway{}, w, r, Operation{ID: "bedrock.converse-stream"}, lease, eventStreamMedia, wire)
 			if len(lease.results) != 1 || lease.results[0].Err == nil || len(lease.terminalObservations()) != 0 || bytes.Contains(w.Body.Bytes(), stop) || bytes.Contains(w.Body.Bytes(), metadata) {
 				t.Errorf("released or settled incomplete tail: bytes=%d results=%+v", w.Body.Len(), lease.results)
+			}
+			if w.Header().Get(errorcode.Header) != tc.code {
+				t.Errorf("ended with %d %v %q, want %s", w.Code, w.Header(), w.Body, tc.code)
 			}
 		})
 	}
@@ -242,21 +271,22 @@ func TestBedrockStreamTerminalEvidence(t *testing.T) {
 func TestMediaStreamTerminalEvidence(t *testing.T) {
 	const image = "data: {\"type\":\"image_generation.completed\",\"b64_json\":\"B\"}\n\n"
 	const done = "data: [DONE]\n\n"
-	for name, stream := range map[string]string{
-		"more images than requested": image + image,
-		"error after completion":     image + "event: error\ndata: {}\n\n",
-		"wrong media type":           "data: {\"type\":\"transcript.text.done\"}\n\n",
-		"premature marker":           done + image,
-		"late data":                  image + done + "data: {}\n\n",
+	for _, tc := range []struct{ name, stream, code string }{
+		{"more images than requested", image + image, "UPSTREAM_RESPONSE_UNACKNOWLEDGED"},
+		{"error after completion", image + "event: error\ndata: {}\n\n", "UPSTREAM_STREAM_ERROR"},
+		{"wrong media type", "data: {\"type\":\"transcript.text.done\"}\n\n", "UPSTREAM_RESPONSE_UNACKNOWLEDGED"},
+		{"premature marker", done + image, "UPSTREAM_RESPONSE_UNACKNOWLEDGED"},
+		{"late data", image + done + "data: {}\n\n", "UPSTREAM_RESPONSE_UNACKNOWLEDGED"},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			g, lease := mediaGateway(t, []string{"openai.v1.images-generations"}, []string{"fixture-image"}, func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Content-Type", "text/event-stream")
-				_, _ = io.WriteString(w, stream)
+				_, _ = io.WriteString(w, tc.stream)
 			}, nil)
 			w := serve(t, g, "POST", "/v1/images/generations", `{"model":"fixture-image","prompt":"x","n":1,"stream":true}`, "")
-			if w.Body.Len() != 0 || len(lease.results) != 1 || lease.results[0].Err == nil || len(lease.terminalObservations()) != 0 {
-				t.Errorf("released or settled invalid media sequence: bytes=%d results=%+v", w.Body.Len(), lease.results)
+			wantRefusal(t, w, 502, tc.code, "false")
+			if len(lease.results) != 1 || lease.results[0].Err == nil || len(lease.terminalObservations()) != 0 {
+				t.Errorf("settled invalid media sequence: results=%+v", lease.results)
 			}
 		})
 	}

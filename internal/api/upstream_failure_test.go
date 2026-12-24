@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -63,7 +64,7 @@ func cutAnswer(w http.ResponseWriter, _ *http.Request) {
 }
 
 // serveLogged serves r with a logger in its context, as the server does, and
-// returns the lines about failed upstream calls and everything that was logged.
+// returns the lines about upstream calls and everything that was logged.
 func serveLogged(t *testing.T, handler http.Handler, w http.ResponseWriter, r *http.Request) ([]map[string]any, string) {
 	t.Helper()
 	var logged bytes.Buffer
@@ -75,7 +76,7 @@ func serveLogged(t *testing.T, handler http.Handler, w http.ResponseWriter, r *h
 		if err := json.Unmarshal(scanner.Bytes(), &line); err != nil {
 			t.Fatal(err)
 		}
-		if line["message"] == "upstream call failed" {
+		if message, _ := line["message"].(string); strings.HasPrefix(message, "upstream ") {
 			lines = append(lines, line)
 		}
 	}
@@ -356,34 +357,44 @@ func TestNamedLimit(t *testing.T) {
 	}
 }
 
-// The limit of a whole call can end a stream after its first event, when the
-// status is 200 already. Log and ledger still tell it from a broken connection.
-func TestStreamOverItsTimeLimit(t *testing.T) {
-	f := newRouteFixtureWithPrimary(t, func(http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			_, _ = io.Copy(io.Discard, r.Body)
-			w.Header().Set("Content-Type", "text/event-stream")
-			_, _ = io.WriteString(w, "data: {\"id\":\"1\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"partial\"}}]}\n\n")
-			upstream.Flush(w)
-			<-r.Context().Done()
-		})
-	})
-	f.changeSurface("a", func(surface *modelapi.Surface) {
-		surface.Limits = &modelapi.SurfaceLimits{MaxStreamSeconds: modelapi.MinMaxStreamSeconds}
-	})
-	f.model(AccessPointModel{Name: "m", Backends: backends("a/m")})
+const boundedStream = `{"model":"m","stream":true,"messages":[{"role":"user","content":"hello routing"}],"max_completion_tokens":5}`
 
-	w := httptest.NewRecorder()
-	lines, logged := serveLogged(t, f.router, w, httptest.NewRequest(http.MethodPost, "/ap/r/v1/chat/completions", strings.NewReader(`{"model":"m","stream":true,"messages":[{"role":"user","content":"hi"}]}`)))
-	if w.Code != 200 || !strings.Contains(w.Body.String(), "partial") {
-		t.Fatalf("%d %s", w.Code, w.Body)
-	}
-	onlyLine(t, lines, logged, map[string]any{
-		"kind": "timeout", "phase": "body", "dispatch": "responded", "provider_status": float64(200),
-		"limit": "max_stream_seconds", "limit_ms": float64(1000),
-	})
-	if record := onlyRecord(t, f.records()); record.ErrorClass != "timeout" || outcomes(record) != "a:stream_aborted" {
-		t.Fatalf("ledger class %q, attempts %s", record.ErrorClass, outcomes(record))
+// The limit of a whole call can end a stream after its first event, when the
+// status is 200 already. Caller, log and ledger still tell it from a broken
+// connection.
+func TestStreamOverItsTimeLimit(t *testing.T) {
+	for _, quota := range []bool{false, true} {
+		t.Run(fmt.Sprintf("quota %t", quota), func(t *testing.T) {
+			f := newRouteFixtureWithPrimary(t, func(http.Handler) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					_, _ = io.Copy(io.Discard, r.Body)
+					w.Header().Set("Content-Type", "text/event-stream")
+					_, _ = io.WriteString(w, "data: {\"id\":\"1\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"partial\"}}]}\n\n")
+					upstream.Flush(w)
+					<-r.Context().Done()
+				})
+			})
+			f.changeSurface("a", func(surface *modelapi.Surface) {
+				surface.Limits = &modelapi.SurfaceLimits{MaxStreamSeconds: modelapi.MinMaxStreamSeconds}
+			})
+			if quota {
+				f.withTokenQuota(quotaplex.NewMemoryStore())
+			}
+			f.model(AccessPointModel{Name: "m", Backends: backends("a/m")})
+
+			w := httptest.NewRecorder()
+			lines, logged := serveLogged(t, f.router, w, httptest.NewRequest(http.MethodPost, "/ap/r/v1/chat/completions", strings.NewReader(boundedStream)))
+			if w.Code != 200 || !strings.Contains(w.Body.String(), "partial") || !strings.Contains(w.Body.String(), "upstream_timeout") {
+				t.Fatalf("%d %s", w.Code, w.Body)
+			}
+			onlyLine(t, lines, logged, map[string]any{
+				"message": "upstream call failed", "kind": "timeout", "phase": "body", "dispatch": "responded", "provider_status": float64(200),
+				"limit": "max_stream_seconds", "limit_ms": float64(1000),
+			})
+			if record := onlyRecord(t, f.records()); record.ErrorClass != "timeout" || outcomes(record) != "a:stream_aborted" {
+				t.Fatalf("ledger class %q, attempts %s", record.ErrorClass, outcomes(record))
+			}
+		})
 	}
 }
 
@@ -399,6 +410,83 @@ func TestLedgerClassesForUpstreamFailures(t *testing.T) {
 				}
 			})
 		})
+	}
+
+	// A stream has the status 200 before anything can go wrong with it. Class, route
+	// outcome and log line are all that tell its endings apart.
+	const (
+		part  = `data: {"id":"1","model":"m","choices":[{"index":0,"delta":{"content":"partial"}}]}` + "\n\n"
+		stop  = `data: {"id":"1","model":"m","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}` + "\n\n"
+		usage = `data: {"id":"1","model":"m","choices":[],"usage":{"prompt_tokens":3,"prompt_tokens_details":{"cached_tokens":1},"completion_tokens":2,"total_tokens":5}}` + "\n\n"
+		less  = `data: {"id":"1","model":"m","choices":[],"usage":{"prompt_tokens":3,"prompt_tokens_details":{"cached_tokens":1},"completion_tokens":1,"total_tokens":4}}` + "\n\n"
+		done  = "data: [DONE]\n\n"
+	)
+	type ending struct{ class, outcome, kind string }
+	complete := ending{"", routing.OutcomeOK, ""}
+	for _, test := range []struct {
+		name        string
+		rest        string // of the stream, after part
+		drop        bool   // the connection, at the end
+		quota, open ending
+	}{
+		{name: "complete", rest: stop + usage + done, quota: complete, open: complete},
+		{name: "without usage", rest: stop + done,
+			quota: ending{"usage_missing", routing.OutcomeOK, "usage_missing"}, open: ending{"usage_missing", routing.OutcomeOK, ""}},
+		{name: "events after the end", rest: stop + usage + done + part,
+			quota: ending{"stream_aborted", routing.OutcomeOK, "unacknowledged"}, open: ending{"stream_aborted", routing.OutcomeOK, ""}},
+		// The lease refuses this one itself. Its code is the class, and that is enough.
+		{name: "usage that falls", rest: stop + usage + less + done,
+			quota: ending{"quota_usage_regressed", routing.OutcomeOK, ""}, open: complete},
+		{name: "early end", // which a server that nobody meters may mean as its end
+			quota: ending{"stream_aborted", routing.OutcomeStreamAborted, "incomplete"}, open: ending{"stream_aborted", routing.OutcomeOK, ""}},
+		{name: "connection lost", drop: true,
+			quota: ending{"stream_aborted", routing.OutcomeStreamAborted, "incomplete"}, open: ending{"stream_aborted", routing.OutcomeStreamAborted, "incomplete"}},
+		{name: "provider error", rest: `data: {"error":{"code":"overloaded","message":"` + plantedText + `"}}` + "\n\n",
+			quota: ending{"upstream_error", routing.OutcomeStreamAborted, "provider_error"}, open: ending{"upstream_error", routing.OutcomeStreamAborted, "provider_error"}},
+	} {
+		for lease, want := range map[string]ending{"quota": test.quota, "no quota": test.open} {
+			t.Run("stream, "+test.name+", "+lease, func(t *testing.T) {
+				f := newRouteFixtureWithPrimary(t, func(http.Handler) http.Handler {
+					return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						_, _ = io.Copy(io.Discard, r.Body)
+						w.Header().Set("Content-Type", "text/event-stream")
+						_, _ = io.WriteString(w, part+test.rest)
+						upstream.Flush(w)
+						if test.drop {
+							upstream.DropConnection(w)
+						}
+					})
+				})
+				if lease == "quota" {
+					f.withTokenQuota(quotaplex.NewMemoryStore())
+				}
+				f.model(AccessPointModel{Name: "m", Backends: backends("a/m")})
+
+				w := httptest.NewRecorder()
+				lines, logged := serveLogged(t, f.router, w, httptest.NewRequest(http.MethodPost, "/ap/r/v1/chat/completions", strings.NewReader(boundedStream)))
+				if w.Code != 200 || !strings.Contains(w.Body.String(), "partial") {
+					t.Fatalf("%d %s", w.Code, w.Body)
+				}
+				record := onlyRecord(t, f.records())
+				if record.ErrorClass != want.class || (record.Status == usageledger.StatusOK) != (want.class == "") || outcomes(record) != "a:"+want.outcome {
+					t.Errorf("ledger: %s %q, attempts %s", record.Status, record.ErrorClass, outcomes(record))
+				}
+				if want.kind == "" {
+					if len(lines) != 0 {
+						t.Errorf("logged %s", logged)
+					}
+					return
+				}
+				message := "upstream call failed"
+				if want.kind == "usage_missing" {
+					message = "upstream usage missing"
+				}
+				line := onlyLine(t, lines, logged, map[string]any{"level": "warn", "message": message, "kind": want.kind, "provider_status": float64(200)})
+				if attempt, _ := line["attempt_id"].(string); attempt != record.QuotaAttemptID || (attempt == "") != (lease == "no quota") {
+					t.Errorf("attempt_id %q, ledger %q", attempt, record.QuotaAttemptID)
+				}
+			})
+		}
 	}
 }
 
@@ -577,6 +665,127 @@ func TestProviderErrorUnderQuotaFallsOver(t *testing.T) {
 	}
 	if got := outcomes(onlyRecord(t, f.records())); got != "b:server_error,a:ok" {
 		t.Fatalf("attempts %s", got)
+	}
+}
+
+// The provider has answered completely and only its usage is missing. The caller gets
+// the answer once the attempt is recorded as unknown, and the hold stays.
+func TestCompleteAnswerWithoutUsage(t *testing.T) {
+	const (
+		unary  = `{"model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"the answer"},"finish_reason":"stop"}]}`
+		stream = `data: {"model":"m","choices":[{"index":0,"delta":{"content":"the answer"},"finish_reason":"stop"}]}` + "\n\ndata: [DONE]\n\n"
+	)
+	for _, test := range []struct {
+		name, request, media, answer string
+		recorded                     bool // the unknown state
+		status                       int
+		class                        string
+	}{
+		{"unary", boundedHello, "application/json", unary, true, 200, "usage_missing"},
+		{"stream", boundedStream, "text/event-stream", stream, true, 200, "usage_missing"},
+		{"unary, not recorded", boundedHello, "application/json", unary, false, 503, "quota_unknown_unacknowledged"},
+		{"stream, not recorded", boundedStream, "text/event-stream", stream, false, 503, "quota_unknown_unacknowledged"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			store := &busyQuotaStore{Store: quotaplex.NewMemoryStore()}
+			f := newRouteFixtureWithPrimary(t, func(http.Handler) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					store.busy.Store(!test.recorded)
+					w.Header().Set("Content-Type", test.media)
+					_, _ = io.WriteString(w, test.answer)
+				})
+			})
+			f.withTokenQuota(store)
+			f.model(AccessPointModel{Name: "m", Backends: backends("a/m")})
+			failures := LeaseFinishFailures()
+
+			w := httptest.NewRecorder()
+			lines, logged := serveLogged(t, f.router, w, httptest.NewRequest(http.MethodPost, "/ap/r/v1/chat/completions", strings.NewReader(test.request)))
+			if w.Code != test.status || (w.Body.String() == test.answer) != test.recorded {
+				t.Fatalf("%d %s", w.Code, w.Body)
+			}
+			record := onlyRecord(t, f.records())
+			if record.Status == usageledger.StatusOK || record.ErrorClass != test.class || record.Usage != nil || record.Cost.Basis != usageledger.UnknownCost().Basis {
+				t.Fatalf("ledger: %s %q, usage %+v, cost %+v", record.Status, record.ErrorClass, record.Usage, record.Cost)
+			}
+			if !test.recorded {
+				if w.Header().Get("X-Aiplex-Error-Code") != "QUOTA_UNKNOWN_UNACKNOWLEDGED" || LeaseFinishFailures() != failures+1 {
+					t.Fatalf("%v, %d settlements counted as failed", w.Header(), LeaseFinishFailures()-failures)
+				}
+				return
+			}
+			onlyLine(t, lines, logged, map[string]any{
+				"level": "warn", "message": "upstream usage missing", "kind": "usage_missing", "attempt_id": record.QuotaAttemptID,
+				"resource_id": "a", "provider_status": float64(200),
+			})
+			if outcomes(record) != "a:ok" || LeaseFinishFailures() != failures {
+				t.Fatalf("attempts %s, %d settlements counted as failed", outcomes(record), LeaseFinishFailures()-failures)
+			}
+			engine := f.h.Quota.Engines()["tenant"]
+			info, err := engine.GetAttempt(t.Context(), "tenant", record.QuotaAttemptID)
+			if err != nil || info.Decision.State != "unknown" {
+				t.Fatalf("%+v %v", info.Decision, err)
+			}
+			for _, budget := range info.Plan.Budgets {
+				if balance, err := engine.BudgetBalance(t.Context(), "tenant", budget.Key); err != nil || balance.Held <= 0 || balance.Consumed != 0 {
+					t.Fatalf("the hold did not stay: %+v %v", balance, err)
+				}
+			}
+		})
+	}
+}
+
+// The answer of a native agent is relayed as it arrives. Until its first byte a call
+// that breaks still gets a status, after it the caller keeps what it has.
+func TestNativeAgentAnswerThatBreaks(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		agent  http.HandlerFunc
+		status int
+		body   string
+		class  string
+	}{
+		{"complete", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "whole") }, 200, "whole", ""},
+		{"complete without a body", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusAccepted) }, 202, "", ""},
+		{"cut before the first byte", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Length", "1000")
+			upstream.Flush(w)
+			upstream.DropConnection(w)
+		}, 502, "upstream response ended early", "upstream_error"},
+		{"cut after it", halfAnswer("application/json"), 200, `{"output":"half`, "stream_aborted"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			env := newSharingTrustEnv(t)
+			seedNativeAgentConnection(t, env, "helper")
+			env.mockAgent.Config.Handler = test.agent
+			env.asUser("alice", nil, nil, "a2a:agent:helper:query")
+			w := httptest.NewRecorder()
+			lines, logged := serveLogged(t, env.router, w, httptest.NewRequest(http.MethodPost, "/api/v1/a2a/connections/helper/invoke", strings.NewReader(`{"operation":"query","payload":{"class_method":"query","input":{}}}`)))
+			if w.Code != test.status || (test.status != 502 && w.Body.String() != test.body) || !strings.Contains(w.Body.String(), test.body) {
+				t.Fatalf("%d %s", w.Code, w.Body)
+			}
+			if test.status == 502 && (!strings.Contains(w.Body.String(), `"INVOCATION_FAILED"`) || w.Header().Get("X-Should-Retry") != "false") {
+				t.Fatalf("%v %s", w.Header(), w.Body)
+			}
+			env.h.Ledger.Flush()
+			page, err := env.ledger.List(t.Context(), "tenant-a", usageledger.Query{Limit: 10})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if record := onlyRecord(t, page.Records); record.ErrorClass != test.class || (record.Status == usageledger.StatusOK) != (test.class == "") {
+				t.Fatalf("ledger: %s %q", record.Status, record.ErrorClass)
+			}
+			if test.class == "" {
+				if len(lines) != 0 {
+					t.Fatalf("logged %s", logged)
+				}
+				return
+			}
+			onlyLine(t, lines, logged, map[string]any{
+				"message": "upstream call failed", "plane": "a2aplex", "resource_id": "helper", "operation": "query",
+				"kind": "incomplete", "phase": "body", "provider_status": float64(200),
+			})
+		})
 	}
 }
 

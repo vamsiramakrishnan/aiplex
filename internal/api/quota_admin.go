@@ -120,6 +120,8 @@ func quotaAdminError(w http.ResponseWriter, r *http.Request, err error) {
 		case errors.Is(err, quotaplex.ErrPolicyMeterConflict):
 			message = "restore the existing meter definitions, including unit, currency, scale and billable flag"
 		}
+	case errors.Is(err, quotaplex.ErrModelVersionProof):
+		message = "model_version must be the version that the call was admitted for, also if another one answered"
 	case errors.Is(err, quotaplex.ErrDenied):
 		status = 403
 		code = "QUOTA_OPERATION_DENIED"

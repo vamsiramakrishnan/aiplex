@@ -1,30 +1,12 @@
 package modelapi
 
 import (
-	"bytes"
-	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
 	"strings"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 )
-
-func writeControlledStreamError(w http.ResponseWriter, r *http.Request, err error) {
-	var se *execution.StatusError
-	var failure *execution.UpstreamError
-	switch {
-	case errors.As(err, &se):
-		writeExecutionError(w, se)
-	case errors.As(err, &failure):
-		refuseUpstream(w, r, failure.Refusal())
-	default:
-		refuseUpstream(w, r, afterResponse("UPSTREAM_RESPONSE_UNACKNOWLEDGED", "upstream response could not be acknowledged"))
-	}
-}
 
 func geminiGeneration(op Operation) bool {
 	return strings.HasSuffix(op.ID, ".generateContent") || strings.HasSuffix(op.ID, ".streamGenerateContent") ||
@@ -71,14 +53,15 @@ func normalizeGeminiFinal(value *UsageObservation) error {
 }
 
 func observeVersionMetadata(run *executionRun, value jsonObservation) error {
-	if value.modelVersion == "" {
+	metadata := UsageObservation{Source: "upstream", ModelVersion: value.modelVersion, Counters: map[string]int64{}, Cumulative: true}
+	run.modelIdentity(&metadata)
+	if metadata.ModelVersion == "" {
 		return nil
 	}
-	counters := map[string]int64{}
 	if value.usage != nil && value.usage.Cumulative && len(value.usage.Counters) > 0 {
-		counters = value.usage.Counters
+		metadata.Counters = value.usage.Counters
 	}
-	return run.observe(UsageObservation{Source: "upstream", ModelVersion: value.modelVersion, Counters: counters, Cumulative: true})
+	return run.observe(metadata)
 }
 
 func (g *Gateway) inspectControlled(owner Owner, op Operation, payload nativePayload, run *executionRun, metadataFirst bool) (jsonObservation, error) {
@@ -150,68 +133,45 @@ func (g *Gateway) observeControlledJSON(owner Owner, op Operation, data []byte, 
 }
 
 type controlledSSEStream struct {
-	g                  *Gateway
-	r                  *http.Request
-	owner              Owner
-	op                 Operation
-	run                *executionRun
-	status             int
-	commitHeaders      func()
-	headersCommitted   bool
+	*exchange
 	progress           sseProgress
 	anthropic          bool
 	validateCumulative bool
-	unwrap             bool
-	tail               bytes.Buffer
 	latest             *UsageObservation
 	modelVersion       string
 	anthropicLatest    *UsageObservation
 	cumulative         execution.CumulativeUsage
 	deferredVersion    string
-	writer             flushWriter
 }
 
-func (s *controlledSSEStream) ensureHeaders() {
-	if !s.headersCommitted {
-		s.commitHeaders()
-		s.headersCommitted = true
+// fail gives the lease the model version of a withheld final event first: it can
+// speak against the model, whatever else went wrong.
+func (s *controlledSSEStream) fail(protocol execution.ProtocolState, err error) *fault {
+	if refused := s.observeDeferredVersion(); refused != nil {
+		err = errors.Join(err, refused)
 	}
+	return s.exchange.fail(protocol, err)
 }
 
-func (s *controlledSSEStream) emitPartial() {
-	if s.latest != nil {
-		s.latest.Terminal = false
-		if s.run.observe(*s.latest) == nil {
-			s.g.emitLegacy(s.run.ctx, s.owner, s.latest)
-		}
+func (s *controlledSSEStream) observeDeferredVersion() error {
+	version := s.deferredVersion
+	if version == "" {
+		return nil
 	}
+	s.deferredVersion = ""
+	return s.run.observe(UsageObservation{Source: "upstream", ModelVersion: version, Counters: map[string]int64{}, Cumulative: true})
 }
 
-func (s *controlledSSEStream) finish(result execution.Result) error {
-	if !result.ResponseComplete {
-		result.Evidence.Protocol = execution.ProtocolIncomplete
+// observePartial reports the usage of a final event that does not count as final.
+func (s *controlledSSEStream) observePartial() error {
+	if s.latest == nil {
+		return nil
 	}
-	if s.deferredVersion != "" {
-		if err := s.run.observe(UsageObservation{Source: "upstream", ModelVersion: s.deferredVersion, Counters: map[string]int64{}, Cumulative: true}); err != nil {
-			result.Err = errors.Join(result.Err, err)
-		}
-		s.deferredVersion = ""
+	s.latest.Terminal = false
+	if err := s.run.observe(*s.latest); err != nil {
+		return err
 	}
-	result.StatusCode = s.status
-	_ = s.run.finish(result)
-	return result.Err
-}
-
-func (s *controlledSSEStream) failStream(result execution.Result) error {
-	finalErr := s.finish(result)
-	if !s.headersCommitted {
-		return finalErr
-	}
-	if finalErr != nil && !errors.Is(finalErr, context.Canceled) && !errors.Is(finalErr, context.DeadlineExceeded) {
-		if evt := s.g.formatControlledSSEError(finalErr); len(evt) > 0 {
-			_, _ = s.writer.Write(evt)
-		}
-	}
+	s.g.emitLegacy(s.r.Context(), s.owner, s.latest)
 	return nil
 }
 
@@ -238,7 +198,7 @@ func (s *controlledSSEStream) mergeAnthropicUsage(usage *UsageObservation) *Usag
 	return &copied
 }
 
-func (s *controlledSSEStream) handlePayload(payload nativePayload, id string) (bool, error) {
+func (s *controlledSSEStream) handlePayload(payload nativePayload, id string) error {
 	value, err := s.g.inspectControlled(s.owner, s.op, payload, s.run, true)
 	if value.deferredVersion && value.modelVersion != "" {
 		s.deferredVersion = value.modelVersion
@@ -251,16 +211,16 @@ func (s *controlledSSEStream) handlePayload(payload nativePayload, id string) (b
 		if value.usage != nil {
 			value.usage.EventID = id
 			value.usage.Terminal = false
-			s.g.emitLegacy(s.run.ctx, s.owner, value.usage)
+			s.g.emitLegacy(s.r.Context(), s.owner, value.usage)
 		}
-		return true, s.failStream(execution.Result{Err: err})
+		return err
 	}
 	if err := s.progress.observe(value); err != nil {
-		return true, s.failStream(execution.Result{Err: err})
+		return err
 	}
 	if value.modelVersion != "" {
 		if s.modelVersion != "" && s.modelVersion != value.modelVersion {
-			return true, s.failStream(execution.Result{Err: fmt.Errorf("native model version changed within stream")})
+			return fmt.Errorf("native model version changed within stream")
 		}
 		if !value.deferredVersion && s.deferredVersion == value.modelVersion {
 			s.deferredVersion = ""
@@ -271,7 +231,7 @@ func (s *controlledSSEStream) handlePayload(payload nativePayload, id string) (b
 	// tail. Replacing latest must not erase higher observed usage.
 	if value.usage != nil && value.usage.Cumulative && s.validateCumulative {
 		if err := s.cumulative.Observe(value.usage.Counters); err != nil {
-			return true, s.failStream(execution.Result{Err: err})
+			return err
 		}
 	}
 	if s.anthropic && value.usage != nil {
@@ -282,73 +242,38 @@ func (s *controlledSSEStream) handlePayload(payload nativePayload, id string) (b
 		value.usage = &copied
 	}
 	if value.usage == nil {
-		return false, nil
+		return nil
 	}
 	value.usage.EventID = id
 	value.usage.Terminal = false
 	if s.progress.final {
 		s.latest = value.usage
-		return false, nil
+		return nil
 	}
-	if err := s.run.observe(*value.usage); err != nil {
-		s.g.emitLegacy(s.run.ctx, s.owner, value.usage)
-		return true, s.failStream(execution.Result{Err: err})
-	}
-	s.g.emitLegacy(s.run.ctx, s.owner, value.usage)
-	return false, nil
+	err = s.run.observe(*value.usage)
+	s.g.emitLegacy(s.r.Context(), s.owner, value.usage)
+	return err
 }
 
-func (s *controlledSSEStream) handleFrame(raw []byte) (bool, error) {
-	data, id, event := sseFields(raw)
-	payload, err := s.progress.frame(data, event)
+func (s *controlledSSEStream) handleFrame(raw []byte) (withhold bool, err error) {
+	payload, id, err := s.progress.frame(raw)
 	if err != nil {
-		s.emitPartial()
-		return true, s.failStream(execution.Result{Err: err})
+		// Only a lower bound is lost if the lease does not take it.
+		_ = s.observePartial()
+		return false, err
 	}
 	if len(payload.data) > 0 {
 		s.run.received(payload)
-		if done, err := s.handlePayload(payload, id); done {
-			return true, err
-		}
+		err = s.handlePayload(payload, id)
 	}
-	outRaw := raw
-	if s.unwrap {
-		outRaw = unwrapBusinessAICodeSSEEvent(raw)
-	}
-	if s.progress.final {
-		_, _ = s.tail.Write(outRaw)
-		return false, nil
-	}
-	s.ensureHeaders()
-	if _, err := s.writer.Write(outRaw); err != nil {
-		_ = s.finish(execution.Result{Err: err})
-		return true, nil
-	}
-	return false, nil
+	return s.progress.final, err
 }
 
-func (s *controlledSSEStream) handleEOF() error {
-	if s.r.Context().Err() == context.Canceled {
-		_ = s.finish(execution.Result{Err: context.Canceled})
-		return nil
-	}
-	markerComplete := s.progress.complete()
-	if markerComplete && s.latest == nil {
-		// Counter-only policies can acknowledge a complete native response
-		// without token usage. Strict metering leases reject this result.
-		if err := s.run.finish(execution.Result{StatusCode: s.status, ResponseComplete: true}); err == nil {
-			s.ensureHeaders()
-			_, _ = s.writer.Write(s.tail.Bytes())
-			return nil
-		} else if !s.headersCommitted {
-			return err
-		}
-		return nil
-	}
-	if !markerComplete || s.latest == nil {
-		// A transport EOF alone does not close the provider protocol.
-		s.emitPartial()
-		return s.failStream(execution.Result{Err: errors.New("native terminal usage unavailable")})
+// observeFinal gives the lease the final usage and returns true, or false if the
+// provider closed its stream without a usable report.
+func (s *controlledSSEStream) observeFinal() (bool, error) {
+	if s.latest == nil || !s.progress.complete() {
+		return false, s.observePartial()
 	}
 	s.latest.Terminal = true
 	if s.latest.ModelVersion == "" {
@@ -356,143 +281,41 @@ func (s *controlledSSEStream) handleEOF() error {
 	}
 	s.run.modelIdentity(s.latest)
 	if err := normalizeForRun(s.op, s.latest, s.run); err != nil {
-		return s.failStream(execution.Result{ResponseComplete: true, Err: err})
+		return false, err
 	}
 	if s.latest.Cumulative && s.validateCumulative {
 		if err := s.cumulative.Observe(s.latest.Counters); err != nil {
-			return s.failStream(execution.Result{ResponseComplete: true, Err: err})
+			return false, err
 		}
 	}
 	// A complete terminal observation carries the version and counters
 	// together, so a rejecting host can retain all trusted final facts.
 	s.deferredVersion = ""
-	if err := s.run.observe(*s.latest); err != nil {
-		s.g.emitLegacy(s.run.ctx, s.owner, s.latest)
-		return s.failStream(execution.Result{ResponseComplete: true, Err: err})
-	}
-	if err := s.run.finish(execution.Result{StatusCode: s.status, ResponseComplete: true, Terminal: true}); err != nil {
-		if !s.headersCommitted {
-			return err
-		}
-		if evt := s.g.formatControlledSSEError(err); len(evt) > 0 {
-			_, _ = s.writer.Write(evt)
-		}
-		return nil
-	}
-	s.g.emitLegacy(s.run.ctx, s.owner, s.latest)
-	s.ensureHeaders()
-	_, _ = s.writer.Write(s.tail.Bytes())
-	return nil
+	err := s.run.observe(*s.latest)
+	s.g.emitLegacy(s.r.Context(), s.owner, s.latest)
+	return err == nil, err
 }
 
-// copyControlledSSE forwards ordinary frames immediately after validating the
-// first frame before HTTP 200 headers are committed. If model-version drift or
-// a control error occurs before any bytes are written, the error is returned
-// without committing HTTP 200 so the caller can return a proper HTTP 502/503
-// status. If a control error occurs after bytes have already been flushed, a
-// protocol-native SSE error event is emitted before closing the stream.
-func (g *Gateway) copyControlledSSE(w http.ResponseWriter, r *http.Request, reader io.Reader, owner Owner, op Operation, run *executionRun, status int, commitHeaders func()) error {
-	input := newSSEFrameReader(reader, g.maxSSEFrameBytes())
-	progress := g.newSSEProgress(op)
-	stream := &controlledSSEStream{
-		g:                  g,
-		r:                  r,
-		owner:              owner,
-		op:                 op,
-		run:                run,
-		status:             status,
-		commitHeaders:      commitHeaders,
-		headersCommitted:   commitHeaders == nil,
+func (s *controlledSSEStream) handleEOF() *fault {
+	if !s.progress.closed() {
+		// A transport EOF alone does not close the provider protocol.
+		_ = s.observePartial()
+		return s.fail(execution.ProtocolIncomplete, s.endedEarly(errNoLastEvent))
+	}
+	terminal, err := s.observeFinal()
+	if err != nil {
+		return s.fail(execution.ProtocolComplete, err)
+	}
+	return s.settleStream(terminal)
+}
+
+// copyControlledSSE relays a stream whose lease settles by the provider's usage.
+func (x *exchange) copyControlledSSE() *fault {
+	progress := x.g.newSSEProgress(x.op)
+	return x.relayLeased(&controlledSSEStream{
+		exchange:           x,
 		progress:           progress,
 		anthropic:          progress.messages,
-		validateCumulative: progress.messages || !requestCountRun(run),
-		unwrap:             shouldUnwrapEnvelopeResponse(r.Context(), g.surface),
-		writer:             flushWriter{w},
-	}
-	for {
-		raw, readErr := input.Next(r.Context(), stream.tail.Len())
-		if readErr == nil {
-			if done, err := stream.handleFrame(raw); done {
-				return err
-			}
-		}
-		if readErr != nil {
-			if !errors.Is(readErr, io.EOF) {
-				return stream.failStream(execution.Result{Err: readErr})
-			}
-			return stream.handleEOF()
-		}
-	}
-}
-
-func (g *Gateway) formatControlledSSEError(err error) []byte {
-	var se *execution.StatusError
-	if !errors.As(err, &se) || se == nil {
-		return nil
-	}
-	status := se.Status
-	if status == 0 {
-		status = http.StatusBadGateway
-	}
-	code := se.Code
-	if code == "" {
-		code = "UPSTREAM_RESPONSE_UNACKNOWLEDGED"
-	}
-	msg := se.Message
-	if msg == "" {
-		msg = "stream terminated by gateway control"
-	}
-	provider := ""
-	if g.surface.Provider != nil {
-		provider = g.surface.Provider.ID
-	}
-	if g.surface.BedrockMantle() || g.surface.hasOperation(AzureAnthropicMessagesOperation) {
-		provider = ProviderAnthropic
-	}
-	var payload any
-	switch provider {
-	case ProviderAnthropic:
-		payload = map[string]any{
-			"type": "error",
-			"error": map[string]any{
-				"type":    "api_error",
-				"code":    strings.ToLower(code),
-				"message": msg,
-			},
-		}
-		raw, err := json.Marshal(payload)
-		if err != nil {
-			return nil
-		}
-		return append(append([]byte("event: error\ndata: "), raw...), '\n', '\n')
-	case ProviderGeminiDeveloper, ProviderBusinessAICode, ProviderCloudCodePA, "":
-		payload = map[string]any{
-			"error": map[string]any{
-				"code":    status,
-				"message": msg,
-				"status":  "UNAVAILABLE",
-				"details": []any{map[string]any{
-					"@type":  "type.googleapis.com/google.rpc.ErrorInfo",
-					"reason": code,
-					"domain": "aiplex",
-					"metadata": map[string]string{
-						"retryable": "false",
-					},
-				}},
-			},
-		}
-	default:
-		payload = map[string]any{
-			"error": map[string]any{
-				"message": msg,
-				"type":    "server_error",
-				"code":    strings.ToLower(code),
-			},
-		}
-	}
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return nil
-	}
-	return append(append([]byte("data: "), raw...), '\n', '\n')
+		validateCumulative: progress.messages || !requestCountRun(x.run),
+	})
 }

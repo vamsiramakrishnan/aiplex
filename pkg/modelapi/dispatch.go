@@ -23,12 +23,13 @@ type DispatchOutcome struct {
 	Header http.Header
 }
 
-// do sends one upstream request. It reports the outcome, and every failure until
-// the end of the response body, to the host.
-func (g *Gateway) do(request *http.Request, op Operation, model string, run *executionRun) (*http.Response, *execution.UpstreamError) {
+// do sends the request. It reports the outcome, and a failure before the response
+// head, to the host. A failure in the body is reported by the relay that meets it.
+func (x *exchange) do(request *http.Request) *execution.UpstreamError {
 	ctx, trace := execution.TraceDispatch(request.Context())
+	x.trace = trace
 	// #nosec G704 -- requests are built by this gateway for the operator-configured surface origin
-	response, err := g.client.Do(request.WithContext(ctx))
+	response, err := x.g.client.Do(request.WithContext(ctx))
 	var failure *execution.UpstreamError
 	var outcome DispatchOutcome
 	if err != nil {
@@ -37,23 +38,16 @@ func (g *Gateway) do(request *http.Request, op Operation, model string, run *exe
 	} else {
 		outcome.Status, outcome.Header = response.StatusCode, response.Header.Clone()
 	}
-	if observe := g.options.ObserveDispatch; observe != nil {
+	if observe := x.g.options.ObserveDispatch; observe != nil {
 		observe(ctx, outcome)
 	}
 	if failure != nil {
-		g.upstreamFailed(ctx, op, model, run, failure)
-		return nil, failure
+		x.report(failure.Kind(), failure)
+		return failure
 	}
-	// A response head decides whether bytes may be forwarded. Only the body can
-	// report a later transport failure. Observe at the read boundary so a
-	// downstream write error cannot be mistaken for an upstream failure.
-	response.Body = trace.Body(ctx, response, func(failure *execution.UpstreamError) {
-		if onError := g.options.ObserveStreamReadError; onError != nil && response.StatusCode/100 == 2 {
-			onError()
-		}
-		g.upstreamFailed(ctx, op, model, run, failure)
-	})
-	return response, nil
+	response.Body = trace.Body(ctx, response)
+	x.response = response
+	return nil
 }
 
 // CachedResponse is a stored provider answer served without upstream I/O.

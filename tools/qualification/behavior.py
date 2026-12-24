@@ -456,6 +456,7 @@ CONTRACTS = {
             "TestRoutedModelFailedDeliveryStopsAtFirstFrame",
             "TestRoutedModelDownstreamDisconnectIsNeutralWithoutLedger",
             "TestFailedCallUnderQuota", "TestProviderErrorUnderQuotaFallsOver",
+            "TestAbortKeepsLedgerAndBreaker",
         ),
         "pkg/providerlimits": (
             "TestHalfOpenAdmitsExactlyOneProbeUnderConcurrency", "TestUnansweredProbeIsReleasedOrExpires",
@@ -463,14 +464,21 @@ CONTRACTS = {
         "pkg/routing": ("TestAffinityInterrogateBreakerFailoverAndHalfOpenRecoveryWithFakeClock",),
     },
     "stream.completion": {
+        "internal/api": (
+            "TestRecoverAbortsStartedResponse", "TestCompleteAnswerWithoutUsage",
+            "TestBridgeEventWithoutTranslation", "TestSharedAgentRefusesCutChildAnswer",
+        ),
+        "pkg/accounting": ("TestFinishCompleteWithoutUsage",),
         "pkg/modelapi": (
             "TestSSEFrameStorageBounds", "TestSSEFieldOwnership", "TestSSEDecodedPayloadContracts",
             "TestSSEReaderBoundsFramesTogetherWithRetainedTerminalTail",
             "TestStreamTerminalEvidence", "TestBedrockStreamTerminalEvidence",
             "TestMediaStreamTerminalEvidence", "TestSpeechOptionalSentinelPreserved",
+            "TestBrokenStreamEndsWithEventAndAbort", "TestBrokenStreamBeforeFirstByteHasStatus",
+            "TestAdvisoryCleanEndStaysClean", "TestDroppedSessionCloseCode",
         ),
         "pkg/modelapi/bridge": (
-            "TestBridgeStopsAfterFailedDelivery",
+            "TestBridgeStopsAfterFailedDelivery", "TestBridgeErrorFramePerWire",
             "TestBridgeUnaryAndSSEStreamingResponsesAndErrorPassthrough",
             "TestAnthropicUsageCacheCreationTTLSumUnaryAndStream",
         ),

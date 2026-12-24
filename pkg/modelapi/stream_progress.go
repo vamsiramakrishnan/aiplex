@@ -3,6 +3,7 @@ package modelapi
 import (
 	"bytes"
 	"errors"
+	"strings"
 )
 
 // A final usage snapshot and a closed stream are separate facts. Both SSE
@@ -11,54 +12,74 @@ import (
 type sseProgress struct {
 	op       Operation
 	messages bool
+	// opaque marks a stream whose last event no documentation names: speech, and
+	// raw predictions of publishers other than Anthropic.
+	opaque bool
 	messageProgress
 	final, done bool
 }
 
 func (g *Gateway) newSSEProgress(op Operation) sseProgress {
-	return sseProgress{op: op, messages: g.anthropicWire(op)}
+	messages := g.anthropicWire(op)
+	return sseProgress{op: op, messages: messages, opaque: op.ID == "openai.v1.audio-speech" || rawPrediction(op) && !messages}
 }
 
-func (s *sseProgress) complete() bool {
-	if s.messages {
-		return s.messageProgress.complete()
-	}
-	if chatCompletionsOperation(s.op) {
+// rawPrediction reports an operation whose body is the business of the model.
+func rawPrediction(op Operation) bool {
+	return strings.HasSuffix(op.ID, ".rawPredict") || strings.HasSuffix(op.ID, ".streamRawPredict")
+}
+
+// closed reports, at the end of the transport, that the provider had ended its
+// protocol, whether or not it reported usage. For an opaque stream the end of the
+// transport is all there is.
+func (s *sseProgress) closed() bool {
+	switch {
+	case s.opaque:
+		return true
+	case s.messages:
+		return s.phase == messageStopped
+	case chatCompletionsOperation(s.op):
 		return s.done
 	}
 	return s.final
 }
 
+// complete reports a closed stream that had every part of its usage report.
+func (s *sseProgress) complete() bool {
+	if s.messages {
+		return s.messageProgress.complete()
+	}
+	return s.closed()
+}
+
 // Check the frame before interpreting its data. In particular, late data
 // must not bind a new resource after the provider closed its stream.
-func (s *sseProgress) frame(data []byte, event string) (nativePayload, error) {
-	payload := nativePayload{data: data}
+func (s *sseProgress) frame(raw []byte) (payload nativePayload, id string, err error) {
+	data, id, event := sseFields(raw)
+	payload = nativePayload{data: data}
 	done := bytes.Equal(data, []byte("[DONE]"))
 	// Non-objects (including Gemini arrays) are left for the provider
 	// reducer. Strict validation still runs against the original bytes.
 	if event == "error" || (len(data) != 0 && !done && payload.decodeRoot() == nil && payload.hasTopLevelSSEError()) {
-		return nativePayload{}, errors.New("upstream SSE error frame")
+		return nativePayload{}, id, &providerError{code: StreamErrorCode(data), event: raw}
 	}
 	if len(data) == 0 {
-		return nativePayload{}, nil
+		return nativePayload{}, id, nil
 	}
 	if s.done || s.phase == messageStopped {
-		return nativePayload{}, errors.New("native data followed stream completion")
+		return nativePayload{}, id, errors.New("native data followed stream completion")
 	}
 	if done {
-		if s.op.ID == "openai.v1.audio-speech" {
-			// Speech has no metered tail. Its optional sentinel is relayed.
-			s.done = true
-			return nativePayload{}, nil
-		}
-		if !chatCompletionsOperation(s.op) && !s.final {
-			return nativePayload{}, errors.New("missing provider completion before stream end")
+		if !s.opaque {
+			if !chatCompletionsOperation(s.op) && !s.final {
+				return nativePayload{}, id, errors.New("missing provider completion before stream end")
+			}
+			s.final = true
 		}
 		s.done = true
-		s.final = true
-		return nativePayload{}, nil
+		return nativePayload{}, id, nil
 	}
-	return payload, nil
+	return payload, id, nil
 }
 
 func (s *sseProgress) observe(value jsonObservation) error {
@@ -120,8 +141,8 @@ func (m *messageProgress) observe(value jsonObservation) error {
 			return errors.New("unexpected native content block")
 		}
 	case "message_stop":
-		if m.phase == messageIdle {
-			return errors.New("missing native message start")
+		if m.phase != messageFinal {
+			return errors.New("native message stopped without a stop reason")
 		}
 		m.phase = messageStopped
 	case "error":

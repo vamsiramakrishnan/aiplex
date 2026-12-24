@@ -81,3 +81,85 @@ func TestReportedCountersWithoutPartialPolicy(t *testing.T) {
 		t.Fatalf("%+v %v", info, err)
 	}
 }
+
+// A complete answer may be delivered without its usage, but only once the attempt
+// is recorded as unknown and its model version does not speak against it.
+func TestFinishCompleteWithoutUsage(t *testing.T) {
+	const pinned = "model-1"
+	complete := execution.Result{StatusCode: 200, ResponseComplete: true}
+	for _, test := range []struct {
+		name        string
+		policy      func(*UsagePolicy)
+		observed    string
+		result      execution.Result
+		storeDown   bool
+		settled     bool
+		deliverable bool
+		code        string
+	}{
+		{name: "complete", result: complete, deliverable: true},
+		{name: "pinned version answered", observed: pinned, result: complete, deliverable: true},
+		{name: "another version answered", observed: "model-2", result: complete},
+		{name: "strict without a version", policy: func(p *UsagePolicy) { p.Strict = true }, result: complete},
+		{name: "strict with the version of the target", policy: func(p *UsagePolicy) { p.Strict, p.FallbackModelVersion = true, pinned }, result: complete, deliverable: true},
+		{name: "broken off", result: execution.Result{StatusCode: 200, Err: errors.New("cut")}},
+		{name: "not known to be complete", result: execution.Result{StatusCode: 200}},
+		{name: "refused although complete", result: execution.Result{StatusCode: 200, ResponseComplete: true, Err: errors.New("contradictory usage")}},
+		{name: "not recorded", result: complete, storeDown: true, code: "QUOTA_UNKNOWN_UNACKNOWLEDGED"},
+		{name: "request count", policy: func(p *UsagePolicy) {
+			p.Mode, p.Meters = RequestCount, map[string]string{"requests": "work"}
+		}, result: complete, settled: true},
+		{name: "batch", policy: func(p *UsagePolicy) { p.Mode = AsyncBatch }, result: complete},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := t.Context()
+			cfg, store := accountingFixture(t)
+			cfg.Policy.ModelVersion = pinned
+			if test.policy != nil {
+				test.policy(&cfg.Policy)
+			}
+			cfg.Demand.Target.ModelVersion, cfg.Demand.RequireModelVersion = pinned, cfg.Policy.Strict
+			lease := admitFixture(t, cfg)
+			if err := lease.BeforeDispatch(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if test.observed != "" {
+				// Another version is refused here already. Finish must not forget it.
+				err := lease.Observe(ctx, execution.Observation{Source: "upstream", ModelVersion: test.observed})
+				if (err == nil) != (test.observed == pinned) {
+					t.Fatalf("Observe = %v", err)
+				}
+			}
+			if test.storeDown {
+				store.failCreate = "ledger"
+			}
+			err := lease.Finish(ctx, test.result)
+			if test.settled {
+				if err != nil || balance(t, cfg).Consumed != 1 {
+					t.Fatalf("a request count needs no usage: %v, %+v", err, balance(t, cfg))
+				}
+				return
+			}
+			if errors.Is(err, execution.ErrUsageUnresolved) != test.deliverable {
+				t.Fatalf("Finish = %v, deliverable %t", err, test.deliverable)
+			}
+			if test.code != "" {
+				var refused *execution.StatusError
+				if !errors.As(err, &refused) || refused.Code != test.code {
+					t.Fatalf("Finish = %v, want %s", err, test.code)
+				}
+				return
+			}
+			if !errors.Is(err, quotaplex.ErrTerminalEvidenceRequired) {
+				t.Fatalf("Finish = %v", err)
+			}
+			info, err := cfg.Engine.GetAttempt(ctx, "tenant", cfg.Demand.AttemptID)
+			if err != nil || info.Decision.State != "unknown" {
+				t.Fatalf("%+v %v", info, err)
+			}
+			if got := balance(t, cfg); got.Held != 4 || got.Consumed != 0 {
+				t.Fatalf("the hold did not stay: %+v", got)
+			}
+		})
+	}
+}

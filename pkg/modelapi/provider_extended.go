@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"mime"
 	"net/http"
 	"net/url"
 	"time"
@@ -318,23 +317,25 @@ func (g *Gateway) serveProviderExtended(w http.ResponseWriter, r *http.Request, 
 		writeExecutionError(w, err)
 		return true
 	}
+	x := extendedExchange{
+		exchange: &exchange{g: g, w: w, r: r, owner: owner, op: op, metadata: metadata, run: run},
+		spec:     spec, images: images, body: body,
+	}
 	// Media exchanges are observed for routing but settle a transport
 	// failure as uncertain (their leases do not take NotSent).
-	response, failure := g.do(request, op, metadata.Model, run)
-	if failure != nil {
+	if failure := x.do(request); failure != nil {
 		_ = run.finish(execution.Result{Err: failure})
 		refuseUpstream(w, r, failure.Refusal())
 		return true
 	}
-	defer response.Body.Close()
+	defer x.response.Body.Close()
 	if g.options.ObserveLimits != nil {
-		g.options.ObserveLimits(r.Context(), owner, providerlimits.Parse(g.surface.Provider.ID, response.StatusCode, response.Header, time.Now()))
+		g.options.ObserveLimits(r.Context(), owner, providerlimits.Parse(g.surface.Provider.ID, x.response.StatusCode, x.response.Header, time.Now()))
 	}
-	if g.handleUpstreamAuth(w, r, run, response) {
+	if g.handleUpstreamAuth(w, r, run, x.response) {
 		return true
 	}
-	g.noteRejectionClass(r, response)
-	x := extendedExchange{g: g, w: w, r: r, owner: owner, op: op, spec: spec, run: run, response: response, metadata: metadata, images: images, body: body}
+	g.noteRejectionClass(r, x.response)
 	x.serve()
 	return true
 }
@@ -492,31 +493,10 @@ func (g *Gateway) validateExtendedForm(op Operation, spec extendedSpec, metadata
 
 // extendedExchange handles one upstream response.
 type extendedExchange struct {
-	g        *Gateway
-	w        http.ResponseWriter
-	r        *http.Request
-	owner    Owner
-	op       Operation
-	spec     extendedSpec
-	run      *executionRun
-	response *http.Response
-	metadata Metadata
-	images   int64
-	body     []byte
-}
-
-func (x *extendedExchange) success() bool {
-	return x.response.StatusCode >= 200 && x.response.StatusCode < 300
-}
-
-func (x *extendedExchange) mediaType() string {
-	media, _, _ := mime.ParseMediaType(x.response.Header.Get("Content-Type"))
-	return media
-}
-
-func (x *extendedExchange) writeHeaders() {
-	x.g.copyProviderResponseHeaders(x.w.Header(), x.response.Header, x.response.StatusCode)
-	x.w.WriteHeader(x.response.StatusCode)
+	*exchange
+	spec   extendedSpec
+	images int64
+	body   []byte
 }
 
 // emit forwards one observation to the lease (or the legacy observer).
@@ -534,20 +514,8 @@ func (x *extendedExchange) emit(value UsageObservation) error {
 	return nil
 }
 
-func (x *extendedExchange) readBounded() ([]byte, bool) {
-	return x.g.readBody(x.w, x.r, x.run, x.response)
-}
-
-// fail settles and refuses an answer that cannot be delivered.
-func (x *extendedExchange) fail(err error, code, message string) {
-	_ = x.run.finish(execution.Result{StatusCode: x.response.StatusCode, Err: err})
-	refuseUpstream(x.w, x.r, afterResponse(code, message))
-}
-
 func (x *extendedExchange) serve() {
-	if x.response.StatusCode >= 300 && x.response.StatusCode < 400 {
-		_ = x.run.finish(execution.Result{StatusCode: x.response.StatusCode, Err: errors.New("upstream redirect refused")})
-		errorcode.Refuse(x.w, http.StatusBadGateway, "UPSTREAM_REDIRECT_REFUSED", "upstream redirects are not supported")
+	if x.refuseRedirect() {
 		return
 	}
 	switch x.spec.kind {
@@ -557,69 +525,48 @@ func (x *extendedExchange) serve() {
 		}
 		// Every batch exchange is labelled batch on the ledger, whatever its outcome.
 		if err := x.batchMarker(); err != nil {
-			x.fail(err, "UPSTREAM_RESPONSE_UNACKNOWLEDGED", "upstream response could not be acknowledged")
+			x.endBroken(x.fail(execution.ProtocolIncomplete, err))
 			return
 		}
 	}
-	if x.g.withholdHookError(x.w, x.r, x.response, x.op, x.metadata, x.run) {
+	if x.withholdError() {
 		return
 	}
-	if !x.success() {
-		data, ok := x.readBounded()
-		if !ok {
-			return
-		}
-		// The same not-processed rule as the text paths (rejections.go).
-		_ = x.run.finish(execution.Result{StatusCode: x.response.StatusCode, ResponseComplete: true, Rejected: x.g.rejectedBeforeProcessing(x.response.StatusCode)})
-		x.writeHeaders()
-		_, _ = x.w.Write(data)
+	if x.success() {
+		x.endBroken(x.serveSuccess())
 		return
 	}
+	data, broken := x.acknowledge()
+	if broken != nil {
+		x.endBroken(broken)
+		return
+	}
+	x.deliver(data)
+}
+
+func (x *extendedExchange) serveSuccess() *fault {
 	switch x.spec.kind {
 	case kindMediaJSON, kindMediaMultipart, kindSpeech:
-		x.serveMedia()
+		return x.serveMedia()
 	case kindFileUpload:
-		x.serveFileUpload()
+		return x.serveFileUpload()
 	case kindBatchCreate:
-		x.serveBatchCreate()
+		return x.serveBatchCreate()
 	case kindBatchRead:
-		x.serveBatchRead()
-	case kindBatchList:
-		x.serveJSONPassthrough()
+		return x.serveBatchRead()
 	case kindBatchResults:
-		x.serveResults(x.op.ID, x.metadata.Resource.ID, extendedResultsPartResults)
+		return x.serveResults(x.metadata.Resource.ID, extendedResultsPartResults)
 	case kindFileContent:
-		x.serveFileContent()
+		return x.serveFileContent()
 	case kindPredictLongRunning:
-		x.servePrediction()
-	case kindOperationRead:
-		x.serveJSONPassthrough()
+		return x.servePrediction()
 	}
-}
-
-// serveJSONPassthrough relays a bounded JSON body after the exchange settles.
-func (x *extendedExchange) serveJSONPassthrough() {
-	data, ok := x.readBounded()
-	if !ok {
-		return
+	// Lists and operation reads: a bounded JSON body without usage.
+	data, broken := x.readBody()
+	if broken != nil {
+		return broken
 	}
-	if err := x.run.finish(execution.Result{StatusCode: x.response.StatusCode, ResponseComplete: true}); err != nil {
-		writeExecutionError(x.w, err)
-		return
-	}
-	x.writeHeaders()
-	_, _ = x.w.Write(data)
-}
-
-// streamPassthrough relays a body of unknown size (audio, transcript text)
-// without buffering it, then finishes the exchange.
-func (x *extendedExchange) streamPassthrough() {
-	x.writeHeaders()
-	_, err := io.Copy(flushWriter{x.w}, x.response.Body)
-	if err == nil && x.r.Context().Err() != nil {
-		err = x.r.Context().Err()
-	}
-	_ = x.run.finish(execution.Result{StatusCode: x.response.StatusCode, ResponseComplete: err == nil, Err: err})
+	return x.release(data, false)
 }
 
 type flushWriter struct{ w http.ResponseWriter }

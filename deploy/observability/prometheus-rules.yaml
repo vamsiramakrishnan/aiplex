@@ -92,14 +92,18 @@ spec:
 
         # Only operations that a provider bills by the token. Tool calls without a tariff,
         # refused calls and operations such as counting tokens have no price to import.
+        # A complete answer without usage has the error class usage_missing.
         - alert: AIPlexUnknownCostSpike
           expr: |
-            sum(increase(aiplex_usage_unknown_cost_total{aiplex_plane="llmplex",aiplex_status="ok",gen_ai_operation_name=~"chat|generate_content|text_completion|embeddings|realtime_inference"}[15m])) > 25
+            sum(
+              increase(aiplex_usage_unknown_cost_total{aiplex_plane="llmplex",aiplex_status="ok",gen_ai_operation_name=~"chat|generate_content|text_completion|embeddings|realtime_inference"}[15m])
+              or increase(aiplex_upstream_errors_total{aiplex_plane="llmplex",error_type="usage_missing"}[15m])
+            ) > 25
           for: 5m
           labels:
             severity: warning
           annotations:
-            summary: "Successful model calls have no cost in the AIPlex usage ledger"
+            summary: "Complete model answers have no cost in the AIPlex usage ledger"
             description: "Import the missing prices from the bundled catalogue (`aiplex usage prices catalog` or Console > Usage > Prices) and run cost backfill. If the models have prices, the providers did not report the usage: compare aiplex_usage_unknown_usage_total."
 
         - alert: AIPlexCircuitBreakerOpen
@@ -137,7 +141,7 @@ spec:
             severity: warning
           annotations:
             summary: "QuotaPlex lease finalization failures detected"
-            description: "Leases of model, tool, agent or skill calls could not be settled, which leaves unknown quota exposure until recovery or an operator resolves it. Attempts that were recorded as unknown are not counted here. Check QuotaPlex backend health."
+            description: "Leases of model, tool, agent or skill calls could not be settled, so their budget stays held. If the quota store does not answer, each replica reports the end of its calls again until the store takes it; a replica that stops first leaves them unknown. Attempts that were recorded as unknown are not counted here. The API log line 'quota lease finish failed' has the code."
 
         - alert: AIPlexAccessPolicyErrors
           expr: sum by (aiplex_access_policy_plane) (increase(aiplex_access_policy_decisions_total{aiplex_access_policy_decision="error"}[5m])) > 0

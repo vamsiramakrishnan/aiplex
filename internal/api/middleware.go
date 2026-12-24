@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,7 +26,6 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/hashicorp/golang-lru/v2/expirable"
-	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 	"golang.org/x/sync/singleflight"
 	"golang.org/x/time/rate"
@@ -118,16 +118,38 @@ func Logger(next http.Handler) http.Handler {
 	})
 }
 
-// Recover catches panics and returns 500.
+// Recover answers a panic with 500 as long as the response has not begun. One that
+// has begun and cannot be completed, because of a panic or because a handler said so
+// (abortResponse), is broken off, so that the client does not take it for complete.
+// Recover is the outermost middleware: when it breaks a connection, everything that
+// records the request has returned.
 func Recover(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r, broken := withAbortMark(r)
+		sent := &responseCapture{ResponseWriter: w}
 		defer func() {
-			if err := recover(); err != nil {
-				zerolog.Ctx(r.Context()).Error().Interface("panic", err).Msg("recovered from panic")
-				Error(w, r, http.StatusInternalServerError, "INTERNAL", "internal server error")
+			cause := recover()
+			if cause == nil && !broken.Load() {
+				return
+			}
+			if cause != nil && cause != http.ErrAbortHandler {
+				// The provider's X-Request-Id can have replaced ours.
+				id := sent.Header().Get(AccessPointRequestIDHeader)
+				if id == "" {
+					id = sent.Header().Get("X-Request-Id")
+				}
+				log.Error().Str("request_id", id).Str("panic", fmt.Sprint(cause)).Bytes("stack", debug.Stack()).Msg("recovered from panic")
+				if !sent.wroteHeader {
+					Error(sent, r, http.StatusInternalServerError, "INTERNAL", "internal server error")
+					return
+				}
+			}
+			// Outside an http.Server nobody recovers this panic.
+			if r.Context().Value(http.ServerContextKey) != nil {
+				panic(http.ErrAbortHandler)
 			}
 		}()
-		next.ServeHTTP(w, r)
+		next.ServeHTTP(sent, r)
 	})
 }
 

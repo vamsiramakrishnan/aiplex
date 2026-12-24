@@ -61,9 +61,10 @@ Notes:
 | Cumulative? | Yes within a stream (long-decode doc). Which chunks carry it: UNCONFIRMED. | UNCONFIRMED. Fixtures cover both "only final chunk" and "every chunk, growing". |
 | Final chunk | The chunk with `finishReason` set; its `usageMetadata` is authoritative | same |
 | First-chunk-only | - | `promptFeedback` "Sent only in the first stream chunk" (VX GenerateContentResponse page) |
+| Blocked prompt | `promptFeedback.blockReason` without candidates, so no `finishReason` follows: AIPlex takes the chunk as the end of the answer | same |
 | Interrupted | no `finishReason`, no terminator; last snapshot is a lower bound | same; usage may be entirely absent |
 | Long decode | Stream caps at 65,536 output tokens per hop, then `CONTINUATION` + `continuationToken` (also emitted every 5,000 tokens after the first 32,768 as checkpoints). Server closes streams after 20 min, non-stream after 10 min. | `continuationToken` field documented on Gemini 4 |
-| Fixtures | `gemini-generate.sse`, `gemini-generate.stream.json`, `gemini-generate-interrupted.sse` | `vertex-generate.sse` (usage on last), `vertex-generate-cumulative.sse` (usage every chunk), `vertex-generate.stream.json`, `vertex-generate-interrupted.sse` |
+| Fixtures | `gemini-generate.sse`, `gemini-generate.stream.json`, `gemini-generate-interrupted.sse` | `vertex-generate.sse` (usage on last), `vertex-generate-cumulative.sse` (usage every chunk), `vertex-generate.stream.json`, `vertex-generate-interrupted.sse`, `vertex-generate-blocked.sse` |
 | Source | `https://aistudio.google.com/api-reference/generate-content/stream-generate-content`; `https://aistudio.google.com/docs/long-decode?generate-content=true` | `https://docs.cloud.google.com/gemini-enterprise-agent-platform/reference/rest/v1/projects.locations.publishers.models/streamGenerateContent` |
 
 Multiple candidates (`candidateCount > 1`) are a Preview feature on VX and not supported with `streamGenerateContent` there.

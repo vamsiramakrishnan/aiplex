@@ -75,7 +75,7 @@ false blank frame. Partial EOF, cancellation and size violations never establish
 completion. Provider-specific reducers continue to decide usage and terminal
 semantics; parsing a frame or reaching EOF does not settle an attempt. An advisory
 stream may forward an unterminated final fragment; a controlled stream withholds
-it and retains uncertain exposure.
+it, retains uncertain exposure and ends with an error event and a broken transfer.
 
 Focused regressions in [accounting tests](../pkg/accounting/service_test.go),
 [result tests](../pkg/execution/result_test.go),
@@ -120,9 +120,10 @@ minimum throughput, reserved TPS, stream pacing or preemption.
 | Missing authoritative human/agent membership | Reject before reservation and credentials; no inferred empty membership | `TestManagedQuotaMissingAuthoritativeMembershipCannotReachEitherPlane`; `TestQuotaHostRejectsUnprovenIdentityAndActorBeforeReservation` |
 | Independent delegated actor consumes a model then invokes a tool | Preserve human/actor membership separately; enforce the same actor cap on both planes | `TestManagedQuotaIndependentActorCapSpansModelAndTool` |
 | Model or tool tries the other plane/replica after exhausting shared capacity | Same budget/rate/concurrency denial; no second provider call | `TestManagedQuotaSharedModelToolLimitsAcrossReplicas` (both plane orders for all three controls) |
-| Cumulative usage decreases inside withheld terminal frames | Reject contradictory tail; no terminal settlement/delivery; retain unknown exposure | `TestManagedQuotaSSETailCannotReplaceHigherCumulativeUsage`; `TestControlledNativeCumulativeTailCannotRegress` |
+| Cumulative usage decreases inside withheld terminal frames | Reject contradictory tail; no terminal settlement/delivery; retain unknown exposure; the caller gets an error event | `TestManagedQuotaSSETailCannotReplaceHigherCumulativeUsage`; `TestControlledNativeCumulativeTailCannotRegress` |
 | Repeated equal cumulative final counters | Preserve native bytes; settle once, without summing repetitions | `TestManagedQuotaSSERepeatedCumulativeFinalDoesNotDoubleCharge` |
-| Truncated stream or cancellation after dispatch | Keep unknown exposure and permits; no manufactured terminal usage | `TestQuotaHostModelIncompleteSSEAndCancellationRetainExposure`; `TestManagedToolIncompleteExecutionRetainsSharedExposure`; `TestManagedTokenProfilesSettleCacheWritesExactly` (interrupted Anthropic SSE, ConverseStream) |
+| Complete answer without usage | Record the attempt as unknown, keep the hold, then deliver; withhold if the unknown state cannot be recorded or the model version is refused | `TestFinishCompleteWithoutUsage`; `TestCompleteAnswerWithoutUsage` |
+| Truncated stream or cancellation after dispatch | Keep unknown exposure and permits; no manufactured terminal usage; an error event and a broken transfer for a caller that is still there | `TestBrokenStreamEndsWithEventAndAbort`; `TestAbortKeepsLedgerAndBreaker`; `TestQuotaHostModelIncompleteSSEAndCancellationRetainExposure`; `TestManagedToolIncompleteExecutionRetainsSharedExposure`; `TestManagedTokenProfilesSettleCacheWritesExactly` (interrupted Anthropic SSE, ConverseStream) |
 | Cache writes (Anthropic per-TTL/automatic, OpenAI 30m/12h, Bedrock Converse/ConverseStream/InvokeModel) | Settle each disjoint meter and money exactly; replay is a conflict and charges nothing more; positive writes without a meter fail closed | `TestManagedTokenProfilesSettleCacheWritesExactly`; `TestCacheWriteBindingsMustMapOneCompleteOption`; `TestStrictProfilesAcceptCacheControlsOnlyWhenWritesAreMetered` |
 | Vertex OpenAI-compatible chat, Gemini JSON-array streams, Developer API generation/Interactions, embeddings, declared compatible servers | Settle exactly where the native totals prove composition; otherwise fail closed | `TestManagedGoogleCompositionProfilesSettle`; `TestManagedDeveloperAPIAndEmbeddingProfilesSettle`; `TestCompatibleServerTokenProfileRequiresDeclaredSemantics` |
 | Provider rejects the request before processing (429/529/4xx per provider) | Native status, body and `Retry-After` relayed; one request settled, zero tokens, holds and permit released; 5xx stays unknown | `TestStrictProfileProviderRejectionReleasesHold` |
@@ -158,8 +159,8 @@ The Go tests run with the race detector in CI. Emulator-only tests skip unless
 the Firestore emulator is configured.
 
 For an SSE final tail whose cumulative usage counters are replaced by lower or
-contradictory values, the attempt is left `unknown`, the tail is withheld and
-every budget hold is retained. Equal repeated final counters complete
+contradictory values, the attempt is left `unknown`, an error event takes the place
+of the tail and every budget hold is retained. Equal repeated final counters complete
 byte-for-byte and charge once.
 
 Reproduce the complete Go validation from the repository root:

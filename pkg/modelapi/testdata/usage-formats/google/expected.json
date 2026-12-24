@@ -197,6 +197,15 @@
     "total_tokens": null,
     "notes": "INTERRUPTED before any usageMetadata (Variant A style): no finishReason, no usage -> all unknown (null). The logging doc states usageMetadata and trafficType are absent on failed requests. In-stream error JSON shape on Vertex is UNCONFIRMED."
   },
+  "vertex-generate-blocked.sse": {
+    "input_tokens": 1200,
+    "output_tokens": null,
+    "cache_read_tokens": null,
+    "cache_write_tokens": null,
+    "reasoning_tokens": null,
+    "total_tokens": 1200,
+    "notes": "BLOCKED PROMPT: promptFeedback.blockReason and no candidates, so no finishReason ever follows. The chunk is the whole answer, not a cut stream. candidatesTokenCount is omitted and prompt = total, so output is 0 under the proto3 rule. Whether blocked responses carry usageMetadata is UNCONFIRMED; without it all counters are unknown (null) and the answer is still complete."
+  },
   "vertex-generate-image.json": {
     "input_tokens": 18,
     "output_tokens": 1290,

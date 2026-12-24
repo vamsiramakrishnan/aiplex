@@ -282,6 +282,11 @@ the session's admission until the duration bound. Hosts embedding `pkg/modelapi`
 change the intervals with `Options.WebSocketLiveness`. The intervals have not been
 qualified against live provider endpoints.
 
+A close frame of the provider is passed on with its code and reason. If the provider's
+connection is lost without one, the client gets the close code `1011` with the reason
+`UPSTREAM_RESPONSE_INCOMPLETE`, so that the session does not look like one that the
+provider had finished.
+
 ### The `websocket` block
 
 The block is part of the `surface` object of the model-surface spec.
@@ -666,6 +671,13 @@ The status set applies to the provider's rejection of any operation, including b
 create. [Model metering profiles](model-metering-profiles.md#provider-rejections) gives the
 error names for each row. The error names there are descriptive. The code decides on the
 status.
+
+An answer can also fail after a success status. Before its first byte the caller then gets
+a `502` or `504`. After it, a stream ends with an error event in the protocol that the client
+speaks, and the transfer does not end properly, so that a harness does not take the part it
+has for the whole answer. The events are listed under
+[access points](access-points.md#response-headers) and are the same on the managed native and
+gateway routes. How the providers' SDKs and the harnesses react to them has not been tested.
 
 ## Capacity policy
 

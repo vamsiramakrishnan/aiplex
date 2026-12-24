@@ -5,8 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
-	"mime"
 	"net/http"
 	"strconv"
 	"strings"
@@ -85,31 +83,30 @@ func writeDispatchError(w http.ResponseWriter, err error) {
 	writeExecutionError(w, err)
 }
 
-// withholdHookError preserves the existing bounded read and finish contract of
-// a provider rejection while keeping uninspected bytes and echoable provider
-// headers from the caller. Existing auth and redirect handling runs first.
-func (g *Gateway) withholdHookError(w http.ResponseWriter, r *http.Request, response *http.Response, op Operation, metadata Metadata, run *executionRun) bool {
-	if response.StatusCode < 400 {
+// withholdError keeps an uninspected error of the provider, and the headers that
+// could echo its content, from the caller. Refused credentials and redirects are
+// handled before.
+func (x *exchange) withholdError() bool {
+	if x.response.StatusCode < 400 {
 		return false
 	}
-	hooks, ok := g.options.Hooks.(ErrorResponseHooks)
-	if !ok || !hooks.WithholdErrorResponse(r.Context(), HookExchange{Surface: g.Surface(), Operation: op, Metadata: metadata}) {
+	hooks, ok := x.g.options.Hooks.(ErrorResponseHooks)
+	if !ok || !hooks.WithholdErrorResponse(x.r.Context(), HookExchange{Surface: x.g.Surface(), Operation: x.op, Metadata: x.metadata}) {
 		return false
 	}
-	n, err := io.Copy(io.Discard, io.LimitReader(response.Body, g.options.MaxBodyBytes+1))
-	if !g.readWhole(w, r, run, response.StatusCode, n, err) {
+	if _, broken := x.acknowledge(); broken != nil {
+		x.endBroken(broken)
 		return true
 	}
-	_ = run.finish(execution.Result{StatusCode: response.StatusCode, ResponseComplete: true, Rejected: g.rejectedBeforeProcessing(response.StatusCode)})
-	if values := response.Header.Values("Retry-After"); len(values) == 1 {
+	if values := x.response.Header.Values("Retry-After"); len(values) == 1 {
 		value := strings.TrimSpace(values[0])
 		if seconds, err := strconv.ParseUint(value, 10, 32); err == nil {
-			w.Header().Set("Retry-After", strconv.FormatUint(seconds, 10))
+			x.w.Header().Set("Retry-After", strconv.FormatUint(seconds, 10))
 		} else if date, err := http.ParseTime(value); err == nil {
-			w.Header().Set("Retry-After", date.UTC().Format(http.TimeFormat))
+			x.w.Header().Set("Retry-After", date.UTC().Format(http.TimeFormat))
 		}
 	}
-	writeHookRefusal(w, &HookRefusal{Status: response.StatusCode, Code: "UPSTREAM_ERROR_WITHHELD", Message: "the upstream provider returned an error; its uninspected response body was withheld by the content policy"})
+	writeHookRefusal(x.w, &HookRefusal{Status: x.response.StatusCode, Code: "UPSTREAM_ERROR_WITHHELD", Message: "the upstream provider returned an error; its uninspected response body was withheld by the content policy"})
 	return true
 }
 
@@ -148,10 +145,9 @@ func (g *Gateway) sessionHooks(w http.ResponseWriter, r *http.Request, op Operat
 
 // bufferWriter collects a response that must be inspected before delivery.
 type bufferWriter struct {
-	header   http.Header
-	buf      bytes.Buffer
-	limit    int64
-	overflow bool
+	header http.Header
+	buf    bytes.Buffer
+	limit  int64
 }
 
 func (b *bufferWriter) Header() http.Header { return b.header }
@@ -159,8 +155,7 @@ func (b *bufferWriter) WriteHeader(int)     {}
 func (b *bufferWriter) Flush()              {}
 func (b *bufferWriter) Write(p []byte) (int, error) {
 	if int64(b.buf.Len()+len(p)) > b.limit {
-		b.overflow = true
-		return 0, errors.New("response exceeds the inspection bound")
+		return 0, errBodyTooLarge
 	}
 	return b.buf.Write(p)
 }
@@ -168,77 +163,48 @@ func (b *bufferWriter) Write(p []byte) (int, error) {
 // serveInspected is the response side of an exchange whose response hooks
 // apply: the successful response is read completely (a stream through the
 // same observers as an unbuffered one, so metering is unchanged), handed
-// to the response hooks, and only then written.
-func (g *Gateway) serveInspected(w http.ResponseWriter, r *http.Request, response *http.Response, owner Owner, op Operation, metadata Metadata, run *executionRun, store CacheStore, copyHeaders func(http.Header)) {
-	mediaType, _, _ := mime.ParseMediaType(response.Header.Get("Content-Type"))
-	jsonResponse := mediaType == "application/json" || strings.HasSuffix(mediaType, "+json")
+// to the response hooks, and only then written. A stream that broke is refused
+// with a status, because none of it has reached the caller.
+func (x *exchange) serveInspected(store CacheStore) {
 	var data []byte
-	switch {
-	case mediaType == "text/event-stream" || (mediaType == "application/vnd.amazon.eventstream" && op.Transport == EventStream):
-		buffer := &bufferWriter{header: http.Header{}, limit: g.options.MaxBodyBytes}
-		rawReq := r.WithContext(withoutUnwrapEnvelopeResponse(r.Context()))
-		switch {
-		case mediaType != "text/event-stream":
-			g.copyEventStream(buffer, rawReq, response.Body, owner, op, run, response.StatusCode)
-		case run != nil:
-			if err := g.copyControlledSSE(buffer, rawReq, response.Body, owner, op, run, response.StatusCode, func() {}); err != nil {
-				writeControlledStreamError(w, r, err)
-				return
-			}
-		default:
-			g.copySSE(buffer, rawReq, response.Body, owner, op)
-		}
-		if buffer.overflow {
-			refuseUpstream(w, r, afterResponse("UPSTREAM_RESPONSE_TOO_LARGE", "upstream response exceeds the inspection bound"))
-			return
-		}
-		data = buffer.buf.Bytes()
-	default:
-		var ok bool
-		if data, ok = g.readBody(w, r, run, response); !ok {
-			return
-		}
-		if run != nil {
-			terminal := false
-			if op.Action == Create || jsonResponse {
-				var err error
-				if terminal, err = g.observeControlledJSON(owner, op, data, run); err != nil {
-					_ = run.finish(execution.Result{StatusCode: response.StatusCode, ResponseComplete: true, Err: err})
-					writeControlledStreamError(w, r, err)
-					return
-				}
-			}
-			if err := run.finish(execution.Result{StatusCode: response.StatusCode, ResponseComplete: true, Terminal: terminal}); err != nil {
-				writeExecutionError(w, err)
-				return
-			}
-		} else if op.Action == Create || jsonResponse {
-			if err := g.observeJSON(r.Context(), owner, op, data, true); err != nil {
-				refuseUpstream(w, r, afterResponse("OWNERSHIP_UNAVAILABLE", "resource ownership could not be persisted"))
-				return
-			}
-		}
+	var broken *fault
+	if x.streams() {
+		data, broken = x.bufferEvents()
+	} else {
+		data, broken = x.acknowledge()
 	}
-	out, err := g.options.Hooks.Response(r.Context(), HookExchange{Surface: g.Surface(), Operation: op, Metadata: metadata}, mediaType, data)
-	if err != nil {
-		writeHookRefusal(w, err)
+	if broken != nil {
+		x.endBroken(broken)
 		return
 	}
-	if store != nil && jsonResponse {
+	out, err := x.g.options.Hooks.Response(x.r.Context(), HookExchange{Surface: x.g.Surface(), Operation: x.op, Metadata: x.metadata}, x.mediaType(), data)
+	if err != nil {
+		writeHookRefusal(x.w, err)
+		return
+	}
+	if x.isJSON() {
 		// The provider's answer is kept as it came (the response hooks run
 		// again on every hit); a denied answer is never kept.
-		store(response.StatusCode, response.Header, data)
+		x.keep(store, data)
 	}
-	if shouldUnwrapEnvelopeResponse(r.Context(), g.surface) {
+	if shouldUnwrapEnvelopeResponse(x.r.Context(), x.g.surface) {
 		switch {
-		case mediaType == "text/event-stream":
+		case x.streams():
 			out = unwrapBusinessAICodeSSEStream(out)
-		case jsonResponse:
+		case x.isJSON():
 			out = UnwrapBusinessAICodeJSON(out)
 		}
 	}
-	copyHeaders(w.Header())
-	w.Header().Del("Content-Length")
-	w.WriteHeader(response.StatusCode)
-	_, _ = w.Write(out)
+	x.deliver(out)
+}
+
+// bufferEvents relays the events of a stream into memory. The hooks read them in
+// the provider's form, so an envelope is taken off after them.
+func (x *exchange) bufferEvents() ([]byte, *fault) {
+	w, r := x.w, x.r
+	buffer := &bufferWriter{header: http.Header{}, limit: x.g.options.MaxBodyBytes}
+	x.w, x.r = buffer, r.WithContext(withoutUnwrapEnvelopeResponse(r.Context()))
+	broken := x.relayEvents()
+	x.w, x.r, x.started = w, r, false
+	return buffer.buf.Bytes(), broken
 }

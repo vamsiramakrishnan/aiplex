@@ -208,8 +208,9 @@ func (a *routeAttempt) instrument(r *http.Request, opts *modelapi.Options, usage
 	}
 	onFailure := opts.OnUpstreamFailure
 	opts.OnUpstreamFailure = func(ctx context.Context, failure modelapi.UpstreamFailure) {
-		// Without a response head, the dispatch outcome above decides.
-		if failure.Status != 0 {
+		// Without a response head, the dispatch outcome above decides. An answer that
+		// AIPlex refused, or that had no usage, is no failure of the backend.
+		if failure.Status != 0 && failure.Kind != modelapi.FailureUnacknowledged && failure.Kind != modelapi.FailureUsageMissing {
 			a.noteDeliveryFailure(r.Context().Err() != nil)
 		}
 		onFailure(ctx, failure)

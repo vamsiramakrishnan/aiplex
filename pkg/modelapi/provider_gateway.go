@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"mime"
 	"net/http"
 	"net/url"
 	"strings"
@@ -165,107 +164,21 @@ func (g *Gateway) serveProvider(w http.ResponseWriter, r *http.Request) {
 		writeExecutionError(w, e)
 		return
 	}
-	response, failure := g.do(request, op, metadata.Model, run)
-	if failure != nil {
+	x := &exchange{g: g, w: w, r: r, owner: owner, op: op, metadata: metadata, run: run}
+	if failure := x.do(request); failure != nil {
 		_ = run.finish(execution.Result{Err: failure, NotSent: failure.NotSent})
 		refuseUpstream(w, r, failure.Refusal())
 		return
 	}
-	defer response.Body.Close()
+	defer x.response.Body.Close()
 	if g.options.ObserveLimits != nil {
-		g.options.ObserveLimits(r.Context(), owner, providerlimits.Parse(g.surface.Provider.ID, response.StatusCode, response.Header, time.Now()))
+		g.options.ObserveLimits(r.Context(), owner, providerlimits.Parse(g.surface.Provider.ID, x.response.StatusCode, x.response.Header, time.Now()))
 	}
-	if g.handleUpstreamAuth(w, r, run, response) {
+	if g.handleUpstreamAuth(w, r, run, x.response) {
 		return
 	}
-	g.noteRejectionClass(r, response)
-	if response.StatusCode >= 300 && response.StatusCode < 400 {
-		_ = run.finish(execution.Result{StatusCode: response.StatusCode, Err: errors.New("upstream redirect refused")})
-		errorcode.Refuse(w, http.StatusBadGateway, "UPSTREAM_REDIRECT_REFUSED", "upstream redirects are not supported")
-		return
-	}
-	if g.withholdHookError(w, r, response, op, metadata, run) {
-		return
-	}
-	success := response.StatusCode >= 200 && response.StatusCode < 300
-	if inspect && success {
-		g.serveInspected(w, r, response, owner, op, metadata, run, store, func(out http.Header) { g.copyProviderResponseHeaders(out, response.Header, response.StatusCode) })
-		return
-	}
-	mediaType, _, _ := mime.ParseMediaType(response.Header.Get("Content-Type"))
-	jsonResponse := mediaType == "application/json" || strings.HasSuffix(mediaType, "+json")
-	if success && mediaType == "text/event-stream" {
-		commitSSE := func() {
-			g.copyProviderResponseHeaders(w.Header(), response.Header, response.StatusCode)
-			if w.Header().Get("Cache-Control") == "" {
-				w.Header().Set("Cache-Control", "no-cache, no-transform")
-			}
-			w.Header().Set("X-Accel-Buffering", "no")
-			w.WriteHeader(response.StatusCode)
-		}
-		if run != nil {
-			if err := g.copyControlledSSE(w, r, response.Body, owner, op, run, response.StatusCode, commitSSE); err != nil {
-				writeControlledStreamError(w, r, err)
-			}
-			return
-		}
-		commitSSE()
-		g.copySSE(w, r, response.Body, owner, op)
-		return
-	}
-	if success && mediaType == "application/vnd.amazon.eventstream" && op.Transport == EventStream {
-		g.copyProviderResponseHeaders(w.Header(), response.Header, response.StatusCode)
-		w.WriteHeader(response.StatusCode)
-		g.copyEventStream(w, r, response.Body, owner, op, run, response.StatusCode)
-		return
-	}
-	if run != nil {
-		data, ok := g.readBody(w, r, run, response)
-		if !ok {
-			return
-		}
-		terminal := false
-		if success && (op.Action == Create || jsonResponse) {
-			var err error
-			if terminal, err = g.observeControlledJSON(owner, op, data, run); err != nil {
-				_ = run.finish(execution.Result{StatusCode: response.StatusCode, ResponseComplete: true, Err: err})
-				writeControlledStreamError(w, r, err)
-				return
-			}
-		}
-		// The provider's own error reaches the caller however its settlement ends.
-		if err := run.finish(execution.Result{StatusCode: response.StatusCode, ResponseComplete: true, Terminal: terminal, Rejected: !success && g.rejectedBeforeProcessing(response.StatusCode)}); err != nil && success {
-			writeExecutionError(w, err)
-			return
-		}
-		if store != nil && success && jsonResponse {
-			store(response.StatusCode, response.Header, data)
-		}
-		g.copyProviderResponseHeaders(w.Header(), response.Header, response.StatusCode)
-		w.WriteHeader(response.StatusCode)
-		_, _ = w.Write(data)
-		return
-	}
-	if success && (op.Action == Create || jsonResponse) {
-		data, ok := g.readBody(w, r, run, response)
-		if !ok {
-			return
-		}
-		if e = g.observeJSON(r.Context(), owner, op, data, true); e != nil {
-			refuseUpstream(w, r, afterResponse("OWNERSHIP_UNAVAILABLE", "resource ownership could not be persisted"))
-			return
-		}
-		if store != nil && jsonResponse {
-			store(response.StatusCode, response.Header, data)
-		}
-		g.copyProviderResponseHeaders(w.Header(), response.Header, response.StatusCode)
-		w.WriteHeader(response.StatusCode)
-		_, _ = w.Write(data)
-		return
-	}
-	g.copyProviderResponseHeaders(w.Header(), response.Header, response.StatusCode)
-	w.WriteHeader(response.StatusCode)
-	_, _ = io.Copy(w, response.Body)
+	g.noteRejectionClass(r, x.response)
+	x.answer(inspect, store)
 }
 
 func (g *Gateway) providerUpstreamURL(r *http.Request, op Operation, params map[string]string) (*url.URL, error) {

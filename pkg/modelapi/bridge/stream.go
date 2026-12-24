@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/sse"
 )
 
@@ -154,6 +155,15 @@ func newStreamTranslator(w io.Writer, bridgeName string, handler streamHandler) 
 	return st
 }
 
+// failLocked ends a stream that has no further translation. The caller gets an error
+// event, unless writing to the caller is what failed.
+func (st *StreamTranslator) failLocked(err error) error {
+	if !errors.As(err, new(deliveryError)) {
+		_ = writeError(st.w, callerWire(st.bridgeName), "bridge_error", "upstream response could not be translated")
+	}
+	return sseBoundError(err)
+}
+
 func sseBoundError(err error) error {
 	switch {
 	case errors.Is(err, sse.ErrLineTooLong):
@@ -175,7 +185,8 @@ func (st *StreamTranslator) Write(p []byte) (int, error) {
 	if st.finished {
 		return 0, io.ErrClosedPipe
 	}
-	if st.failure = st.consumeBytesLocked(p); st.failure != nil {
+	if err := st.decoder.Feed(p); err != nil {
+		st.failure = st.failLocked(err)
 		return 0, st.failure
 	}
 	return len(p), nil
@@ -208,8 +219,8 @@ func (st *StreamTranslator) Finish() error {
 }
 
 func (st *StreamTranslator) finishLocked() error {
-	if err := sseBoundError(st.decoder.Close()); err != nil {
-		return err
+	if err := st.decoder.Close(); err != nil {
+		return st.failLocked(err)
 	}
 	if err := st.handler.finish(); err != nil {
 		return err
@@ -220,10 +231,6 @@ func (st *StreamTranslator) finishLocked() error {
 // Close implements io.Closer by calling Finish.
 func (st *StreamTranslator) Close() error {
 	return st.Finish()
-}
-
-func (st *StreamTranslator) consumeBytesLocked(p []byte) error {
-	return sseBoundError(st.decoder.Feed(p))
 }
 
 // ResponseWriter wraps an http.ResponseWriter to translate upstream target-wire
@@ -419,21 +426,26 @@ func (rw *ResponseWriter) finishLocked() error {
 	return err
 }
 
+// deliveryError is a failure to write to the caller. Every other failure of a
+// translation comes from an event that has none.
+type deliveryError struct{ error }
+
+func (e deliveryError) Unwrap() error { return e.error }
+
 func flushWriter(w io.Writer) error {
-	if rw, ok := w.(http.ResponseWriter); ok {
-		err := http.NewResponseController(rw).Flush()
-		if errors.Is(err, http.ErrNotSupported) {
-			return nil
-		}
-		return err
-	}
-	if f, ok := w.(interface{ FlushError() error }); ok {
-		return f.FlushError()
-	}
-	if f, ok := w.(http.Flusher); ok {
+	var err error
+	switch f := w.(type) {
+	case http.ResponseWriter:
+		err = http.NewResponseController(f).Flush()
+	case interface{ FlushError() error }:
+		err = f.FlushError()
+	case http.Flusher:
 		f.Flush()
 	}
-	return nil
+	if err == nil || errors.Is(err, http.ErrNotSupported) {
+		return nil
+	}
+	return deliveryError{err}
 }
 
 func copyHeaders(dst, src http.Header, includeLength bool) {
@@ -445,13 +457,26 @@ func copyHeaders(dst, src http.Header, includeLength bool) {
 	}
 }
 
-// writeSSEEvent writes one frame in a single Write (data split into one data
-// line per line) and flushes it. An event name with CR or LF is refused.
-func writeSSEEvent(w io.Writer, eventName string, data []byte) error {
-	if err := sse.WriteEvent(w, sse.Event{Type: eventName, Data: data}); err != nil {
-		return err
+// writeFrame sends one frame in a single Write and flushes it.
+func writeFrame(w io.Writer, frame []byte) error {
+	n, err := w.Write(frame)
+	if err == nil && n != len(frame) {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
+		return deliveryError{err}
 	}
 	return flushWriter(w)
+}
+
+// writeSSEEvent writes one event (data split into one data line per line). An event
+// name with CR or LF is refused.
+func writeSSEEvent(w io.Writer, eventName string, data []byte) error {
+	frame, err := sse.AppendEvent(nil, sse.Event{Type: eventName, Data: data})
+	if err != nil {
+		return err
+	}
+	return writeFrame(w, frame)
 }
 
 func writeJSONSSEEvent(w io.Writer, eventName string, v any) error {
@@ -460,6 +485,52 @@ func writeJSONSSEEvent(w io.Writer, eventName string, v any) error {
 		return err
 	}
 	return writeSSEEvent(w, eventName, b)
+}
+
+// callerWire is the shape of the events that the caller of a bridge reads.
+func callerWire(bridgeName string) modelapi.StreamWire {
+	switch adapters[bridgeName].spec.SourceWire {
+	case WireAnthropic:
+		return modelapi.StreamMessages
+	case WireOpenAIChat:
+		return modelapi.StreamOpenAI
+	}
+	return modelapi.StreamGoogle
+}
+
+// writeErrorEvent translates an error event of the upstream: one of the provider, or
+// the one with which the gateway ends a stream that broke off. No stop follows it.
+func writeErrorEvent(w io.Writer, wire modelapi.StreamWire, data []byte) error {
+	var event struct {
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal(data, &event)
+	code, message := modelapi.StreamErrorCode(data), event.Error.Message
+	if code == "" {
+		code = "UPSTREAM_STREAM_ERROR"
+	}
+	if message == "" {
+		message = "upstream stream error"
+	}
+	return writeError(w, wire, code, message)
+}
+
+func writeError(w io.Writer, wire modelapi.StreamWire, code, message string) error {
+	status := http.StatusBadGateway
+	if strings.EqualFold(code, "UPSTREAM_TIMEOUT") {
+		status = http.StatusGatewayTimeout
+	}
+	return writeFrame(w, modelapi.StreamErrorEvent(wire, status, code, message))
+}
+
+// carriesError reports an error event of a wire that does not name its events.
+func carriesError(data []byte) bool {
+	var event struct {
+		Error json.RawMessage `json:"error"`
+	}
+	return json.Unmarshal(data, &event) == nil && !isJSONNull(event.Error)
 }
 
 // ── Upstream Anthropic -> Client (GenAI / OpenAI) Stream ──────────────────
@@ -558,12 +629,11 @@ type anthropicSSEEnvelope struct {
 		StopReason  string `json:"stop_reason"`
 	} `json:"delta"`
 	Usage *anthropicUsage `json:"usage"`
-	Error json.RawMessage `json:"error"`
 }
 
 func (s *anthropicToClientStream) consumeEvent(eventName string, data []byte) error {
 	trimmed := bytes.TrimSpace(data)
-	if len(trimmed) == 0 {
+	if len(trimmed) == 0 || s.sawError {
 		return nil
 	}
 	var env anthropicSSEEnvelope
@@ -582,7 +652,7 @@ func (s *anthropicToClientStream) consumeEvent(eventName string, data []byte) er
 		return nil
 	case "error":
 		s.sawError = true
-		return writeSSEEvent(s.w, "", trimmed)
+		return writeErrorEvent(s.w, callerWire(s.bridgeName), trimmed)
 	case "message_start":
 		return s.consumeMessageStart(env.Message)
 	case "content_block_start":
@@ -1067,9 +1137,9 @@ func (s *openAIToAnthropicStream) consumeEvent(_ string, data []byte) error {
 		s.sawDone = true
 		return nil
 	}
-	if errFrame, isErr := normalizeSSEErrorFrame(trimmed); isErr {
+	if carriesError(trimmed) {
 		s.sawError = true
-		return writeSSEEvent(s.w, "error", errFrame)
+		return writeErrorEvent(s.w, modelapi.StreamMessages, trimmed)
 	}
 
 	var chunk struct {
@@ -1394,9 +1464,9 @@ func (s *genAIToAnthropicStream) consumeEvent(_ string, data []byte) error {
 	if bytes.Equal(trimmed, []byte("[DONE]")) {
 		return nil
 	}
-	if errFrame, isErr := normalizeSSEErrorFrame(trimmed); isErr {
+	if carriesError(trimmed) {
 		s.sawError = true
-		return writeSSEEvent(s.w, "error", errFrame)
+		return writeErrorEvent(s.w, modelapi.StreamMessages, trimmed)
 	}
 
 	var chunk genAIResponsePayload
@@ -1925,54 +1995,6 @@ func marshalFunctionCallArgs(raw json.RawMessage) (json.RawMessage, error) {
 		return nil, err
 	}
 	return b, nil
-}
-
-func normalizeSSEErrorFrame(trimmed []byte) ([]byte, bool) {
-	var top map[string]json.RawMessage
-	if json.Unmarshal(trimmed, &top) != nil || top == nil {
-		return nil, false
-	}
-	rawErr, exists := top["error"]
-	if !exists || isJSONNull(rawErr) {
-		return nil, false
-	}
-	var errType string
-	if rawType := top["type"]; rawType != nil {
-		_ = json.Unmarshal(rawType, &errType)
-	}
-	if errType == "error" {
-		return trimmed, true
-	}
-	var errObj map[string]json.RawMessage
-	errKind := "api_error"
-	errMsg := "upstream stream error"
-	if json.Unmarshal(rawErr, &errObj) == nil && errObj != nil {
-		if rawT := errObj["type"]; rawT != nil {
-			var s string
-			if json.Unmarshal(rawT, &s) == nil && s != "" {
-				errKind = s
-			}
-		} else if rawS := errObj["status"]; rawS != nil {
-			var s string
-			if json.Unmarshal(rawS, &s) == nil && s != "" {
-				errKind = s
-			}
-		}
-		if rawM := errObj["message"]; rawM != nil {
-			var s string
-			if json.Unmarshal(rawM, &s) == nil && s != "" {
-				errMsg = s
-			}
-		}
-	}
-	out, _ := json.Marshal(map[string]any{
-		"type": "error",
-		"error": map[string]any{
-			"type":    errKind,
-			"message": errMsg,
-		},
-	})
-	return out, true
 }
 
 func translateOpenAIUsageToAnthropic(u *openAIUsagePayload) (*anthropicUsage, error) {

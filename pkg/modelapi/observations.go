@@ -4,11 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"maps"
-	"net/http"
 	"strings"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
@@ -125,8 +122,13 @@ func (g *Gateway) inspectPayload(ctx context.Context, owner Owner, op Operation,
 	if err != nil {
 		return result, err
 	}
-	if err := g.inspectResource(ctx, owner, op, object, &result, terminal, includeUsage); err != nil || !includeUsage {
+	if err := g.inspectResource(ctx, owner, op, object, &result, terminal, includeUsage); err != nil {
 		return result, err
+	}
+	if !includeUsage {
+		// A stream has an end, whether or not it reports usage.
+		result.nativeTerminal = payload.nativeTerminal(object)
+		return result, nil
 	}
 	return g.inspectUsage(op, payload, object, envelope, result, terminal)
 }
@@ -664,6 +666,15 @@ func (p nativePayload) nativeTerminal(object map[string]json.RawMessage) bool {
 			return true
 		}
 	}
+	for _, raw := range []json.RawMessage{root["promptFeedback"], object["promptFeedback"]} {
+		// A blocked prompt gets no candidate, so no finish reason follows.
+		var feedback struct {
+			BlockReason string `json:"blockReason"`
+		}
+		if raw != nil && json.Unmarshal(raw, &feedback) == nil && feedback.BlockReason != "" && feedback.BlockReason != "BLOCK_REASON_UNSPECIFIED" {
+			return true
+		}
+	}
 	if raw := root["choices"]; raw != nil {
 		var choices []struct {
 			FinishReason *string `json:"finish_reason"`
@@ -714,104 +725,89 @@ func (g *Gateway) observeJSON(ctx context.Context, owner Owner, op Operation, da
 	return err
 }
 
-// copySSE observes bounded event frames while preserving their native bytes,
-// including comments, event IDs and multi-line data. It never fabricates usage
-// when a stream ends without a terminal usage event, and never marks
-// intermediate chunks or errored/truncated streams as terminal.
-func (g *Gateway) copySSE(w http.ResponseWriter, r *http.Request, reader io.Reader, owner Owner, op Operation) {
-	input := newSSEFrameReader(reader, g.maxSSEFrameBytes())
-	unwrap := shouldUnwrapEnvelopeResponse(r.Context(), g.surface)
-	progress := g.newSSEProgress(op)
-	writer := flushWriter{w}
-	seenError, cleanEOF := false, false
-	var pendingTerminal *UsageObservation
-	defer func() {
-		if pendingTerminal != nil {
-			pendingTerminal.Terminal = cleanEOF && !seenError && progress.complete()
-			g.emitLegacy(r.Context(), owner, pendingTerminal)
-		}
-	}()
-	for {
-		raw, e := input.Next(r.Context(), 0)
-		if e == nil || errors.Is(e, io.ErrUnexpectedEOF) {
-			if len(raw) > 0 {
-				if e != nil {
-					seenError = true
-				}
-				if err := g.observeSSEFrame(r.Context(), owner, op, raw, &progress, &seenError, &pendingTerminal); err != nil {
-					return
-				}
-				out := raw
-				if unwrap {
-					out = unwrapBusinessAICodeSSEEvent(raw)
-				}
-				if _, err := writer.Write(out); err != nil {
-					return
-				}
-			}
-		}
-		if e != nil {
-			if errors.Is(e, io.EOF) && r.Context().Err() == nil {
-				cleanEOF = true
-			}
-			return
-		}
-	}
+// openSSEStream observes a stream without a lease, for the ledger only. It never
+// fabricates usage when a stream ends without a terminal usage event, and never
+// marks intermediate chunks or errored/truncated streams as terminal.
+type openSSEStream struct {
+	*exchange
+	progress  sseProgress
+	seenError bool
+	latest    *UsageObservation // of the end of the answer
 }
 
-func (g *Gateway) observeSSEFrame(ctx context.Context, owner Owner, op Operation, event []byte, progress *sseProgress, seenError *bool, pendingTerminal **UsageObservation) error {
-	data, eventID, eventName := sseFields(event)
-	payload, err := progress.frame(data, eventName)
+// copySSE relays a stream without a lease and preserves its native bytes, including
+// comments, event IDs and multi-line data.
+func (x *exchange) copySSE() *fault {
+	stream := &openSSEStream{exchange: x, progress: x.g.newSSEProgress(x.op)}
+	ended, broken := x.relayOpen(stream.handleFrame)
+	ended = ended && !stream.seenError && stream.progress.closed()
+	terminal := ended && stream.latest != nil && stream.progress.complete()
+	if stream.latest != nil {
+		stream.latest.Terminal = terminal
+		x.g.emitLegacy(x.r.Context(), x.owner, stream.latest)
+	}
+	if ended {
+		return x.settleStream(terminal)
+	}
+	return broken
+}
+
+// handleFrame returns a fault only when a new resource could not be bound to its
+// owner: the caller must not learn its id then.
+func (s *openSSEStream) handleFrame(raw []byte) *fault {
+	payload, eventID, err := s.progress.frame(raw)
 	if err != nil {
-		*seenError = true
+		s.seenError = true
+		s.noteProviderError(err)
 	}
 	if len(payload.data) == 0 {
 		return nil
 	}
-	if g.options.Observe == nil {
-		_, err := g.inspectPayload(ctx, owner, op, payload, false, false)
-		return err
+	ctx := s.r.Context()
+	if s.g.options.Observe == nil {
+		_, err := s.g.inspectPayload(ctx, s.owner, s.op, payload, false, false)
+		return s.unbound(err)
 	}
-	if validateJSON(data) != nil {
-		*seenError = true
+	if validateJSON(payload.data) != nil {
+		s.seenError = true
 	}
-	result, err := g.inspectPayload(ctx, owner, op, payload, false, true)
+	result, err := s.g.inspectPayload(ctx, s.owner, s.op, payload, false, true)
 	if err != nil {
-		*seenError = true
-		_, err = g.inspectPayload(ctx, owner, op, payload, false, false)
-		return err
+		s.seenError = true
+		_, err = s.g.inspectPayload(ctx, s.owner, s.op, payload, false, false)
+		return s.unbound(err)
 	}
-	if progress.observe(result) != nil {
-		*seenError = true
+	if s.progress.observe(result) != nil {
+		s.seenError = true
 	}
-	if *seenError {
-		if result.usage != nil {
-			result.usage.EventID = eventID
-			result.usage.Terminal = false
-			g.emitLegacy(ctx, owner, result.usage)
-		}
+	if result.usage == nil {
 		return nil
 	}
-	if result.usage != nil {
-		result.usage.EventID = eventID
-		result.usage.Terminal = false
-		if progress.final {
-			if *pendingTerminal != nil {
-				if result.usage.ModelVersion == "" {
-					result.usage.ModelVersion = (*pendingTerminal).ModelVersion
-				}
-				if result.usage.ResourceID == "" {
-					result.usage.ResourceID = (*pendingTerminal).ResourceID
-				}
-				if !result.usage.Cumulative {
-					(*pendingTerminal).Terminal = false
-					g.emitLegacy(ctx, owner, *pendingTerminal)
-				}
-			}
-			*pendingTerminal = result.usage
-		} else {
-			g.emitLegacy(ctx, owner, result.usage)
+	result.usage.EventID = eventID
+	result.usage.Terminal = false
+	if s.seenError || !s.progress.final {
+		s.g.emitLegacy(ctx, s.owner, result.usage)
+		return nil
+	}
+	if s.latest != nil {
+		if result.usage.ModelVersion == "" {
+			result.usage.ModelVersion = s.latest.ModelVersion
+		}
+		if result.usage.ResourceID == "" {
+			result.usage.ResourceID = s.latest.ResourceID
+		}
+		if !result.usage.Cumulative {
+			s.latest.Terminal = false
+			s.g.emitLegacy(ctx, s.owner, s.latest)
 		}
 	}
+	s.latest = result.usage
 	return nil
+}
+
+func (s *openSSEStream) unbound(err error) *fault {
+	if err == nil {
+		return nil
+	}
+	return s.undeliverable(err, "OWNERSHIP_UNAVAILABLE", "resource ownership could not be persisted")
 }

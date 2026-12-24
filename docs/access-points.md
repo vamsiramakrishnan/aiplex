@@ -797,7 +797,8 @@ did not answer in time) carry the code and are final: a proxy that treats the he
 another backend for them.
 
 **When the provider gave no complete answer.** If the caller has received nothing yet, the code names the
-failure. The message says whether the request was sent and, for a time limit, how long AIPlex waited.
+failure. The caller of a stream receives the status with the first event and not before, so this holds for
+streams too. The message says whether the request was sent and, for a time limit, how long AIPlex waited.
 `X-Should-Retry` tells an SDK that honours it whether it may repeat the call by itself:
 
 | What happened | Status | Code | `X-Should-Retry` |
@@ -807,6 +808,7 @@ failure. The message says whether the request was sent and, for a time limit, ho
 | No response headers, or no end of the answer, within the time limit | 504 | `UPSTREAM_TIMEOUT` | `false` |
 | Connection lost before the response headers | 502 | `UPSTREAM_UNAVAILABLE` | `false` |
 | The answer broke off | 502 | `UPSTREAM_RESPONSE_INCOMPLETE` | `false` |
+| Under quota, the first event of a stream was an error of the provider | 502 | `UPSTREAM_STREAM_ERROR` | `false` |
 | The answer arrived and AIPlex cannot deliver it: too large, invalid, usage not acknowledged, ownership or batch not recorded | 502 | `UPSTREAM_RESPONSE_TOO_LARGE`, `UPSTREAM_RESPONSE_INVALID`, `UPSTREAM_RESPONSE_UNACKNOWLEDGED`, `OWNERSHIP_UNAVAILABLE`, `BATCH_UNAVAILABLE` | `false` |
 
 `true` means that no connection was obtained, so the provider never saw the request. With `false` the
@@ -815,6 +817,52 @@ These answers have no `Retry-After`, because AIPlex does not know when the provi
 [quota](quotaplex-integration.md) the caller gets the same answers: a settlement that fails can hold back a
 complete answer, but it never replaces a failure. The time limits are listed in [time limits for upstream
 calls](connected-plexes.md#time-limits-for-upstream-calls).
+
+**When an answer breaks off after it has begun.** The status and the headers are sent by then, so the code
+cannot go into a header any more. AIPlex does two things, so that a client does not take a part of an answer
+for all of it:
+
+1. It ends the body with an error event in the form of the caller's protocol, if that protocol has one. The
+   event says what the table above says, and no `[DONE]`, `message_stop` or other regular end follows it.
+2. It breaks the transfer. Over HTTP/1.1 the connection closes without the last chunk, over HTTP/2 the stream
+   is reset. An HTTP library reports that as an error (Go's as `unexpected EOF`), also to a client that
+   ignores the event. Over HTTP/1.0 every body ends with the connection, so a break looks like a regular end
+   there and only the event remains. Let a reverse proxy in front of AIPlex use HTTP/1.1 or HTTP/2.
+
+| The caller reads | The last event |
+| --- | --- |
+| Gemini generation | `data: {"error":{"code":502,"message":"...","status":"UNAVAILABLE","details":[...]}}`. The `reason` of the `ErrorInfo` detail is AIPlex's code. After a time limit, `code` is `504` and `status` is `DEADLINE_EXCEEDED`. |
+| Google Interactions | `event: error` with `{"event_type":"error","error":{"code":"...","message":"..."}}` |
+| OpenAI Chat and Completions, also of compatible servers; image, transcription and speech events | `data: {"error":{"type":"server_error","code":"...","message":"..."}}` |
+| Responses | `event: error` with `{"type":"error","code":"...","message":"...","param":null,"error":{...}}` |
+| Anthropic Messages, from any provider | `event: error` with `{"type":"error","error":{"type":"api_error","code":"...","message":"..."}}` |
+| Bedrock event stream | A message with the headers `:message-type: error`, `:error-code` and `:error-message`, and no payload |
+| A body that is no event stream (audio, files, batch results, custom predictions), and the answer of an agent | None. These bodies have no form for an error, so only the transfer breaks. |
+| A WebSocket session | None. The close code is `1011` with the reason `UPSTREAM_RESPONSE_INCOMPLETE` if the provider's connection was lost without a close frame. |
+
+The code is one of the table above, or a quota code such as `QUOTA_MODEL_VERSION_MISMATCH`. It is in lower
+case, except in the Google and Bedrock forms.
+
+Which endings count as broken off:
+
+- **Always:** a lost connection, a time limit of AIPlex, an event over the size bound, a Bedrock message that
+  is cut or damaged, and a stream that names a new resource (such as a stored response) whose owner could not
+  be recorded.
+- **Under quota also:** a stream that ends without the last event of its protocol, an error event of the
+  provider, and events or usage that contradict each other. The provider's error event is then the last event
+  and reaches the caller unchanged. Some streams have no last event that AIPlex knows: speech, raw
+  predictions of publishers other than Anthropic, and Bedrock `InvokeModelWithResponseStream` for other
+  vendors' models. There AIPlex cannot tell an early end from a regular one, and a transfer that ends properly
+  counts as complete.
+- **Without quota** AIPlex relays what the provider sends, error events included. A transfer that ends properly
+  stays one, with or without the last event, because a server that nobody meters may never send it.
+
+A [bridged](model-surfaces.md#opt-in-cross-protocol-bridges-accesspointmodelbridge-and-backendsbridge) model
+does the same in the caller's protocol: the event has the caller's shape and keeps the code of the provider or
+of AIPlex. An event of the provider that has no translation ends the stream with the code `bridge_error`.
+
+A complete answer whose usage is missing has not broken off. The caller gets it, also under quota; see
+[unknown usage](quotaplex-integration.md#acknowledgement-and-recovery).
 
 Agent and A2A calls send the same header and the same kind of message. A time limit is
 `504 UPSTREAM_TIMEOUT` there too, and other failures keep the code of their route. Tool calls report
@@ -833,9 +881,8 @@ Anthropic bodies have it as `error.code` in lower case. Gemini bodies have it as
 `google.rpc.ErrorInfo` detail, where an upstream refusal repeats `X-Should-Retry` as `retryable`. Bedrock
 bodies have it as `code` in lower case, except for capacity refusals.
 
-Not covered. After a stream has started the code header cannot be added: the status and headers are
-already sent. The stream then just ends; AIPlex writes no error event of its own, and an error event the
-provider itself sends in the stream is relayed unchanged. A WebSocket session after its upgrade carries no
+Not covered. After an answer has begun the code header cannot be added, and the error event described above
+takes its place. A WebSocket session after its upgrade carries no
 header either, and a WebSocket handshake that AIPlex refuses does (`WEBSOCKET_HANDSHAKE_REFUSED`). Outside
 the promise: `/ap` with no trailing part, a path with a doubled slash (`/ap//x`) and CORS preflight
 answers, which the router or the CORS middleware answers without either header being added for the
@@ -850,7 +897,10 @@ routes do not.
 Not tested. Against a deployment with several replicas (the uniqueness of generated ids is by
 construction and by a test of two middleware instances, not observed on two processes). Whether the
 request id header is on a WebSocket upgrade through a real proxy (it is on the `101` of a direct
-connection: `TestWebSocketUpgradeCarriesTheRequestIDs`).
+connection: `TestWebSocketUpgradeCarriesTheRequestIDs`). What the providers' official SDKs make of the error
+events. Whether a load balancer or proxy in front of AIPlex passes on both the last event and the broken
+transfer: tests cover direct HTTP/1.1 and HTTP/2 connections and the CLI's token proxy. If an intermediary
+drops the event because the break follows it at once, the caller still sees a broken transfer.
 
 ### Refusals that carry `X-Aiplex-Error-Code`
 
@@ -886,7 +936,7 @@ connection: `TestWebSocketUpgradeCarriesTheRequestIDs`).
 | Model, tool and agent calls | The connection calls its provider as the user, and the user has to [sign in there](identityplex.md#recover-a-delegated-session) (`details.reason`, `details.authorize_path`) | 401 (`/ap/{id}/mcp`: 200) | `DELEGATED_OAUTH_REQUIRED` |
 | Managed model path | Credential, network, live or execution control unavailable | 503 | `CREDENTIAL_UNAVAILABLE`, `NETWORK_PROFILE_UNAVAILABLE`, `CREDENTIAL_DESTINATION_DENIED`, `NETWORK_UNAVAILABLE`, `LIVE_UNAVAILABLE`, `EXECUTION_UNAVAILABLE`, `UPLOAD_UNAVAILABLE` |
 | Managed model path | A time limit ended the call before the caller received anything | 504 | `UPSTREAM_TIMEOUT` |
-| Managed model path | Provider unreachable, redirected, or its answer broken off, too large, invalid or not acknowledged; ownership or batch not recorded. A routed model whose held provider error is over the 1 MiB retained bound is also `UPSTREAM_RESPONSE_TOO_LARGE`, with the provider's status | 502 | `UPSTREAM_UNAVAILABLE`, `UPSTREAM_REDIRECT_REFUSED`, `UPSTREAM_RESPONSE_INCOMPLETE`, `UPSTREAM_RESPONSE_TOO_LARGE`, `UPSTREAM_RESPONSE_INVALID`, `UPSTREAM_RESPONSE_UNACKNOWLEDGED`, `OWNERSHIP_UNAVAILABLE`, `BATCH_UNAVAILABLE` |
+| Managed model path | Provider unreachable, redirected, or its answer broken off, too large, invalid or not acknowledged; an error as the first event of a stream under quota; ownership or batch not recorded. A routed model whose held provider error is over the 1 MiB retained bound is also `UPSTREAM_RESPONSE_TOO_LARGE`, with the provider's status | 502 | `UPSTREAM_UNAVAILABLE`, `UPSTREAM_REDIRECT_REFUSED`, `UPSTREAM_RESPONSE_INCOMPLETE`, `UPSTREAM_RESPONSE_TOO_LARGE`, `UPSTREAM_RESPONSE_INVALID`, `UPSTREAM_RESPONSE_UNACKNOWLEDGED`, `UPSTREAM_STREAM_ERROR`, `OWNERSHIP_UNAVAILABLE`, `BATCH_UNAVAILABLE` |
 | WebSocket | Handshake refused | 4xx | `WEBSOCKET_HANDSHAKE_REFUSED` |
 | MCP | Not POST/DELETE; origin; content type; body too large; invalid JSON-RPC, id or version; module disabled; connection not exposed; schema pin drift; session error | 405, 403, 415, 413, 400, 401, 404, 502, 503 | `METHOD_NOT_ALLOWED`, `ORIGIN_NOT_ALLOWED`, `UNSUPPORTED_MEDIA_TYPE`, `REQUEST_TOO_LARGE`, `INVALID_REQUEST`, `UNSUPPORTED_PROTOCOL_VERSION`, `MODULE_DISABLED`, `NOT_FOUND`, `TOOL_SCHEMA_DRIFT`, `SESSION_FORBIDDEN`, `SESSION_EXPIRED`, `SESSION_NOT_FOUND`, `SESSION_UNAVAILABLE` |
 | MCP (HTTP 200 JSON-RPC errors) | Unknown method (including `resources/*`/`prompts/*` on aggregate `/mcp`); invalid params; QoS without quota; listing unavailable | 200 | `METHOD_NOT_FOUND`, `INVALID_PARAMS`, `QUOTA_UNAVAILABLE`, `TOOL_LISTING_UNAVAILABLE` |

@@ -2704,8 +2704,7 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 			}
 			inner := delegateRequest(r.WithContext(childDispatchCtx), effectiveCall, "/api/v1/a2a/connections/"+ver.Spec.DelegateConnectionID+"/invoke", ver.Spec.DelegateConnectionID, delegateForwardBody)
 			namespaceChildIdempotencyHeader(inner.Header, "child-delegate:"+shared.ID)
-			childBuf := newBufferedResponseWriter()
-			h.InvokeAgent(childBuf, inner)
+			childBuf := runChild(inner, h.InvokeAgent)
 			if childBuf.statusCode() >= 400 {
 				childFailed = true
 				childFailStatus = childBuf.statusCode()
@@ -2735,8 +2734,7 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 			return
 		}
 
-		childBuf := newBufferedResponseWriter()
-		h.AccessPointModel(wireProto)(childBuf, modelReq)
+		childBuf := runChild(modelReq, h.AccessPointModel(wireProto))
 		if childBuf.statusCode() >= 400 {
 			childFailed = true
 			childFailStatus = childBuf.statusCode()

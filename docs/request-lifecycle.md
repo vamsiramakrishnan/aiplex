@@ -50,7 +50,11 @@ Code: `pkg/modelapi` `Gateway.ServeHTTP` and `prepareDispatch`
    attempts reuse the hooked body with only the model name rewritten.
 9. **Response hooks**, on the response that is delivered.
 10. **Settlement and ledger.** The lease settles with the observed usage (or as
-    uncertain); the usage record is written.
+    uncertain); the usage record is written. An answer that broke off after it had
+    begun ends with an [error event and a broken
+    transfer](access-points.md#response-headers): the event once the lease is
+    settled, the break once the usage record, the route outcome and the audit entry
+    exist too.
 
 Which wire formats response hooks inspect, and how streams are buffered, is
 described in [request hooks](request-hooks.md#what-is-inspected-per-wire-format).

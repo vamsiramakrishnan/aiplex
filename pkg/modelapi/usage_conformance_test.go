@@ -433,6 +433,7 @@ func usageRoutes() []fixtureRoute {
 		exact("google", "vertex-generate.sse", "vertex-streamGenerateContent", "sse", callVertexStream, convGemini, natGemini, true, strictSettles, ""),
 		exact("google", "vertex-generate-cumulative.sse", "vertex-streamGenerateContent", "sse", callVertexStream, convGemini, natGemini, true, strictSettles, ""),
 		exact("google", "vertex-generate-interrupted.sse", "vertex-streamGenerateContent", "sse", callVertexStream, convGemini, natGemini, false, strictUnknown, ""),
+		exact("google", "vertex-generate-blocked.sse", "vertex-streamGenerateContent", "sse", callVertexStream, convGemini, natGemini, true, strictSettles, ""),
 		// JSON-array framing (no alt=sse) is buffered under a lease, observed
 		// exactly and settled before delivery; the quota host admits it.
 		exact("google", "vertex-generate.stream.json", "vertex-streamGenerateContent", "json-array", with(callVertexStream, func(c *fixtureCall) { c.media = "application/json" }), convGemini, natGemini, true, strictSettles, ""),
@@ -762,10 +763,11 @@ func checkFixture(t *testing.T, route fixtureRoute, data []byte, want canonical)
 		if route.native == natGemini {
 			// Strict Gemini settlement rule: an omitted cachedContentTokenCount
 			// settles as 0 (proto3 zero omission; conservative, all input is
-			// charged as uncached), and thoughts are derived exactly as
-			// total - prompt - candidates. Both may therefore be 0 where the
+			// charged as uncached), thoughts are derived exactly as
+			// total - prompt - candidates, and candidates are 0 if the prompt
+			// and its thoughts are the total. Each may therefore be 0 where the
 			// fixture says "not reported".
-			for _, f := range []string{"cache_read_tokens", "reasoning_tokens"} {
+			for _, f := range []string{"cache_read_tokens", "output_tokens", "reasoning_tokens"} {
 				if want[f] == nil && got[f] != nil && *got[f] == 0 {
 					got[f] = nil
 				}

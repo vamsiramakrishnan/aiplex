@@ -139,160 +139,145 @@ func mediaJSONUsage(format string, data []byte) (mediaUsage, error) {
 	return out, nil
 }
 
-func (x *extendedExchange) serveMedia() {
+func (x *extendedExchange) serveMedia() *fault {
 	media := x.mediaType()
 	switch {
 	case media == "text/event-stream":
-		x.serveMediaSSE()
-		return
+		return x.serveMediaSSE()
 	case media != "application/json" || x.spec.kind == kindSpeech:
 		// Raw audio, srt/vtt/text transcripts: no usage is documented in these
 		// bodies; relayed without buffering, counted as one exchange.
-		x.streamPassthrough()
-		return
+		return x.relayRaw()
 	}
-	data, ok := x.readBounded()
-	if !ok {
-		return
+	data, broken := x.readBody()
+	if broken != nil {
+		return broken
 	}
 	usage, err := mediaJSONUsage(x.spec.format, data)
-	if err != nil {
-		if x.run != nil {
-			x.fail(err, "UPSTREAM_RESPONSE_UNACKNOWLEDGED", "upstream response could not be acknowledged")
-			return
-		}
-		usage = mediaUsage{}
+	if err != nil && x.run != nil {
+		return x.fail(execution.ProtocolComplete, err)
 	}
 	if usage.terminal {
 		if err = x.emit(UsageObservation{Counters: usage.counters, Dimensions: usage.dimensions, Terminal: true, Cumulative: true}); err != nil {
-			x.fail(err, "UPSTREAM_RESPONSE_UNACKNOWLEDGED", "upstream response could not be acknowledged")
-			return
+			return x.fail(execution.ProtocolComplete, err)
 		}
 	}
-	if err = x.run.finish(execution.Result{StatusCode: x.response.StatusCode, ResponseComplete: true, Terminal: usage.terminal}); err != nil {
-		writeExecutionError(x.w, err)
-		return
-	}
-	x.writeHeaders()
-	_, _ = x.w.Write(data)
+	return x.release(data, usage.terminal)
 }
 
-// serveMediaSSE relays transcription, image and speech event streams. Frames
-// are forwarded as they arrive until the terminal event (transcript.text.done,
-// or the n-th image_generation.completed / image_edit.completed); from there
-// the tail is held until the stream ends cleanly and its usage is
-// acknowledged. Partial-image events carry no usage. With more than one
-// completed image event the token usage of each is not established as
-// per-image or cumulative (UNCONFIRMED), so tokens stay unknown and only the
-// image count is observed.
-func (x *extendedExchange) serveMediaSSE() {
-	x.writeHeaders()
-	input := newSSEFrameReader(x.response.Body, x.g.maxSSEFrameBytes())
-	var tail bytes.Buffer
-	usage := mediaUsage{counters: map[string]int64{}, dimensions: map[string]string{}}
-	completed := int64(0)
-	tokenEvents := 0
-	progress := x.g.newSSEProgress(x.op)
-	writer := flushWriter{x.w}
-	fail := func(err error) {
-		_ = x.run.finish(execution.Result{StatusCode: x.response.StatusCode, Evidence: execution.ResultEvidence{Protocol: execution.ProtocolIncomplete}, Err: err})
+// mediaStream reads the evidence of a transcription, image or speech event stream.
+// Its terminal event is transcript.text.done, or the n-th image_generation.completed
+// / image_edit.completed. Partial-image events carry no usage. With more than one
+// completed image event the token usage of each is not established as per-image or
+// cumulative (UNCONFIRMED), so tokens stay unknown and only the image count is
+// observed.
+type mediaStream struct {
+	*extendedExchange
+	progress    sseProgress
+	usage       mediaUsage
+	completed   int64
+	tokenEvents int
+}
+
+// serveMediaSSE relays the event stream. Under a lease the terminal event and what
+// follows are held until the stream ends cleanly and its usage is acknowledged.
+func (x *extendedExchange) serveMediaSSE() *fault {
+	stream := &mediaStream{
+		extendedExchange: x, progress: x.g.newSSEProgress(x.op),
+		usage: mediaUsage{counters: map[string]int64{}, dimensions: map[string]string{}},
 	}
-	for {
-		raw, readErr := input.Next(x.r.Context(), tail.Len())
-		if readErr == nil {
-			data, _, eventName := sseFields(raw)
-			payload, err := progress.frame(data, eventName)
+	if x.run != nil {
+		return x.relayLeased(stream)
+	}
+	readable := true
+	ended, broken := x.relayOpen(func(raw []byte) *fault {
+		if _, err := stream.handleFrame(raw); err != nil {
+			readable = false
+			x.noteProviderError(err)
+		}
+		return nil
+	})
+	if ended && readable && stream.progress.closed() {
+		return stream.handleEOF()
+	}
+	return broken
+}
+
+func (s *mediaStream) handleFrame(raw []byte) (withhold bool, err error) {
+	payload, _, err := s.progress.frame(raw)
+	if err != nil {
+		return false, err
+	}
+	if len(payload.data) > 0 && s.spec.kind != kindSpeech {
+		err = s.handleEvent(payload)
+	}
+	return s.progress.final, err
+}
+
+func (s *mediaStream) handleEvent(payload nativePayload) error {
+	if s.progress.final {
+		return errors.New("media data followed completion")
+	}
+	if payload.decodeRoot() != nil {
+		return errors.New("invalid media event")
+	}
+	event := payload.root
+	switch payload.eventType {
+	case "transcript.text.done":
+		if s.spec.format != FormatOpenAITranscription {
+			return errors.New("unexpected transcription completion")
+		}
+		if raw := event["usage"]; raw != nil {
+			counters, err := mediaTranscriptionUsage(raw)
 			if err != nil {
-				fail(err)
-				return
+				return err
 			}
-			if len(payload.data) > 0 && x.spec.kind != kindSpeech {
-				if progress.final {
-					fail(errors.New("media data followed completion"))
-					return
-				}
-				if payload.decodeRoot() != nil {
-					fail(errors.New("invalid media event"))
-					return
-				}
-				event, kind := payload.root, payload.eventType
-				switch {
-				case kind == "transcript.text.done":
-					if x.spec.format != FormatOpenAITranscription {
-						fail(errors.New("unexpected transcription completion"))
-						return
-					}
-					if raw := event["usage"]; raw != nil {
-						counters, err := mediaTranscriptionUsage(raw)
-						if err != nil {
-							fail(err)
-							return
-						}
-						usage.counters = counters
-					}
-					progress.final = true
-				case kind == "image_generation.completed" || kind == "image_edit.completed":
-					if x.spec.format != FormatOpenAIImages {
-						fail(errors.New("unexpected image completion"))
-						return
-					}
-					completed++
-					if event["usage"] != nil {
-						tokenEvents++
-						if err := imageTokenUsage(event["usage"], usage.counters); err != nil {
-							fail(err)
-							return
-						}
-					}
-					for key, value := range imageDimensions(event) {
-						if prior, ok := usage.dimensions[key]; ok && prior != value {
-							usage.dimensions[key] = "mixed"
-						} else {
-							usage.dimensions[key] = value
-						}
-					}
-					progress.final = completed == x.images
-				}
-			}
-			if progress.final {
-				_, _ = tail.Write(raw)
-			} else if _, err := writer.Write(raw); err != nil {
-				fail(err)
-				return
+			s.usage.counters, s.usage.terminal = counters, true
+		}
+		s.progress.final = true
+	case "image_generation.completed", "image_edit.completed":
+		if s.spec.format != FormatOpenAIImages {
+			return errors.New("unexpected image completion")
+		}
+		s.completed++
+		s.usage.terminal = true
+		if event["usage"] != nil {
+			s.tokenEvents++
+			if err := imageTokenUsage(event["usage"], s.usage.counters); err != nil {
+				return err
 			}
 		}
-		if readErr != nil {
-			if !errors.Is(readErr, io.EOF) || x.r.Context().Err() != nil {
-				fail(readErr)
-				return
+		for key, value := range imageDimensions(event) {
+			if prior, ok := s.usage.dimensions[key]; ok && prior != value {
+				s.usage.dimensions[key] = "mixed"
+			} else {
+				s.usage.dimensions[key] = value
 			}
-			if x.spec.kind == kindSpeech {
-				_ = x.run.finish(execution.Result{StatusCode: x.response.StatusCode, ResponseComplete: true})
-				return
+		}
+		s.progress.final = s.completed == s.images
+	}
+	return nil
+}
+
+func (s *mediaStream) handleEOF() *fault {
+	if !s.progress.closed() {
+		return s.fail(execution.ProtocolIncomplete, s.endedEarly(errNoLastEvent))
+	}
+	if !s.usage.terminal {
+		return s.settleStream(false)
+	}
+	if s.spec.format == FormatOpenAIImages {
+		s.usage.counters[CounterGeneratedImages] = s.completed
+		if s.tokenEvents > 1 {
+			for _, key := range []string{"input_tokens", "output_tokens", "total_tokens", CounterInputTextTokens, CounterInputImageTokens, CounterOutputTextTokens, CounterOutputImageTokens} {
+				delete(s.usage.counters, key)
 			}
-			if !progress.final {
-				fail(errors.New("media stream ended without its completion event"))
-				return
-			}
-			if x.spec.format == FormatOpenAIImages {
-				usage.counters[CounterGeneratedImages] = completed
-				if tokenEvents > 1 {
-					for _, key := range []string{"input_tokens", "output_tokens", "total_tokens", CounterInputTextTokens, CounterInputImageTokens, CounterOutputTextTokens, CounterOutputImageTokens} {
-						delete(usage.counters, key)
-					}
-				}
-			}
-			if err := x.emit(UsageObservation{Counters: usage.counters, Dimensions: usage.dimensions, Terminal: true, Cumulative: true}); err != nil {
-				_ = x.run.finish(execution.Result{StatusCode: x.response.StatusCode, ResponseComplete: true, Err: err})
-				return
-			}
-			if err := x.run.finish(execution.Result{StatusCode: x.response.StatusCode, ResponseComplete: true, Terminal: true}); err != nil {
-				return
-			}
-			_, _ = writer.Write(tail.Bytes())
-			return
 		}
 	}
+	if err := s.emit(UsageObservation{Counters: s.usage.counters, Dimensions: s.usage.dimensions, Terminal: true, Cumulative: true}); err != nil {
+		return s.fail(execution.ProtocolComplete, err)
+	}
+	return s.settleStream(true)
 }
 
 // ---- files and batches ----
@@ -315,28 +300,22 @@ func objectID(data []byte) (string, map[string]json.RawMessage, error) {
 
 // serveFileUpload binds an uploaded batch input file to its owner before the
 // caller learns its id.
-func (x *extendedExchange) serveFileUpload() {
-	data, ok := x.readBounded()
-	if !ok {
-		return
+func (x *extendedExchange) serveFileUpload() *fault {
+	data, broken := x.readBody()
+	if broken != nil {
+		return broken
 	}
 	id, _, err := objectID(data)
 	if err == nil {
 		err = x.g.options.Ownership.Bind(x.r.Context(), x.owner, Resource{openAIBatchFileResource, id})
 	}
 	if err != nil {
-		x.fail(err, "OWNERSHIP_UNAVAILABLE", "resource ownership could not be persisted")
-		return
+		return x.undeliverable(err, "OWNERSHIP_UNAVAILABLE", "resource ownership could not be persisted")
 	}
-	if err = x.batchMarker(); err == nil {
-		err = x.run.finish(execution.Result{StatusCode: x.response.StatusCode, ResponseComplete: true})
+	if err = x.batchMarker(); err != nil {
+		return x.fail(execution.ProtocolComplete, err)
 	}
-	if err != nil {
-		writeExecutionError(x.w, err)
-		return
-	}
-	x.writeHeaders()
-	_, _ = x.w.Write(data)
+	return x.release(data, false)
 }
 
 func anthropicBatchItems(body []byte) int64 {
@@ -351,10 +330,10 @@ func anthropicBatchItems(body []byte) int64 {
 
 // serveBatchCreate binds and pins the new batch, records it durably with its
 // admitted attempt, and only then releases the batch id to the caller.
-func (x *extendedExchange) serveBatchCreate() {
-	data, ok := x.readBounded()
-	if !ok {
-		return
+func (x *extendedExchange) serveBatchCreate() *fault {
+	data, broken := x.readBody()
+	if broken != nil {
+		return broken
 	}
 	id, object, err := batchObjectID(x.spec.provider, data)
 	if err == nil {
@@ -379,18 +358,12 @@ func (x *extendedExchange) serveBatchCreate() {
 		cancel()
 	}
 	if err != nil {
-		x.fail(err, "BATCH_UNAVAILABLE", "batch could not be durably tracked")
-		return
+		return x.undeliverable(err, "BATCH_UNAVAILABLE", "batch could not be durably tracked")
 	}
-	if err = x.batchMarker(); err == nil {
-		err = x.run.finish(execution.Result{StatusCode: x.response.StatusCode, ResponseComplete: true})
+	if err = x.batchMarker(); err != nil {
+		return x.fail(execution.ProtocolComplete, err)
 	}
-	if err != nil {
-		writeExecutionError(x.w, err)
-		return
-	}
-	x.writeHeaders()
-	_, _ = x.w.Write(data)
+	return x.release(data, false)
 }
 
 // applyBatchObject folds a provider batch object into the record.
@@ -482,10 +455,10 @@ func anthropicCountsAgree(raw json.RawMessage, expected int64) bool {
 
 // servePrediction binds a long-running prediction operation to its owner
 // before the caller learns its name. The operation reports no usage.
-func (x *extendedExchange) servePrediction() {
-	data, ok := x.readBounded()
-	if !ok {
-		return
+func (x *extendedExchange) servePrediction() *fault {
+	data, broken := x.readBody()
+	if broken != nil {
+		return broken
 	}
 	id, err := operationID(data, x.metadata.Model)
 	if err == nil {
@@ -495,28 +468,21 @@ func (x *extendedExchange) servePrediction() {
 		err = x.run.resource(Resource{x.op.ResourceKind, id})
 	}
 	if err != nil {
-		x.fail(err, "OWNERSHIP_UNAVAILABLE", "resource ownership could not be persisted")
-		return
+		return x.undeliverable(err, "OWNERSHIP_UNAVAILABLE", "resource ownership could not be persisted")
 	}
-	if err = x.run.finish(execution.Result{StatusCode: x.response.StatusCode, ResponseComplete: true}); err != nil {
-		writeExecutionError(x.w, err)
-		return
-	}
-	x.writeHeaders()
-	_, _ = x.w.Write(data)
+	return x.release(data, false)
 }
 
 // serveBatchRead relays a batch object (retrieve or cancel), records its
 // status, and binds its results files to the batch owner.
-func (x *extendedExchange) serveBatchRead() {
-	data, ok := x.readBounded()
-	if !ok {
-		return
+func (x *extendedExchange) serveBatchRead() *fault {
+	data, broken := x.readBody()
+	if broken != nil {
+		return broken
 	}
 	id, object, err := batchObjectID(x.spec.provider, data)
 	if err != nil || id != x.metadata.Resource.ID {
-		x.fail(fmt.Errorf("batch object identity mismatch"), "UPSTREAM_RESPONSE_INVALID", "upstream batch object is invalid")
-		return
+		return x.undeliverable(fmt.Errorf("batch object identity mismatch"), "UPSTREAM_RESPONSE_INVALID", "upstream batch object is invalid")
 	}
 	var files []Resource
 	err = x.g.advanceBatch(x.r.Context(), x.owner, x.spec.provider, id, func(record *BatchRecord) {
@@ -542,41 +508,33 @@ func (x *extendedExchange) serveBatchRead() {
 		}
 	}
 	if err != nil {
-		x.fail(err, "UPSTREAM_RESPONSE_UNACKNOWLEDGED", "batch state could not be acknowledged")
-		return
+		return x.undeliverable(err, "UPSTREAM_RESPONSE_UNACKNOWLEDGED", "batch state could not be acknowledged")
 	}
-	if err = x.batchMarker(); err == nil {
-		err = x.run.finish(execution.Result{StatusCode: x.response.StatusCode, ResponseComplete: true})
+	if err = x.batchMarker(); err != nil {
+		return x.fail(execution.ProtocolComplete, err)
 	}
-	if err != nil {
-		writeExecutionError(x.w, err)
-		return
-	}
-	x.writeHeaders()
-	_, _ = x.w.Write(data)
+	return x.release(data, false)
 }
 
 // serveFileContent relays a file; an output or error file of a tracked batch
 // is also aggregated for settlement.
-func (x *extendedExchange) serveFileContent() {
+func (x *extendedExchange) serveFileContent() *fault {
 	if x.g.options.Batches != nil {
 		ctx, cancel := executionContext(x.r.Context())
 		alias, _, err := x.g.options.Batches.LoadBatch(ctx, x.owner, batchFileAliasKind, x.metadata.Resource.ID)
 		cancel()
 		if err == nil && alias.AliasOf != "" {
-			x.serveResults(x.op.ID, alias.AliasOf, alias.AliasPart)
-			return
+			return x.serveResults(alias.AliasOf, alias.AliasPart)
 		}
 	}
-	x.streamPassthrough()
+	return x.relayRaw()
 }
 
 // serveResults relays a JSONL results body line by line, holding back the
 // last line. Only a body that ends cleanly and parses completely contributes
 // a results part; settlement (when the record becomes complete) is
 // acknowledged before the held line is released.
-func (x *extendedExchange) serveResults(_ string, batchID, part string) {
-	x.writeHeaders()
+func (x *extendedExchange) serveResults(batchID, part string) *fault {
 	input := bufio.NewReaderSize(x.response.Body, 64<<10)
 	var line, held bytes.Buffer
 	var lines []batchLine
@@ -585,7 +543,7 @@ func (x *extendedExchange) serveResults(_ string, batchID, part string) {
 		if held.Len() == 0 {
 			return nil
 		}
-		_, err := flushWriter{x.w}.Write(held.Bytes())
+		_, err := x.Write(held.Bytes())
 		held.Reset()
 		return err
 	}
@@ -606,35 +564,26 @@ func (x *extendedExchange) serveResults(_ string, batchID, part string) {
 		_, _ = held.Write(raw)
 		return nil
 	}
-	for {
-		chunk, readErr := input.ReadSlice('\n')
+	for ended := false; !ended; {
+		chunk, err := input.ReadSlice('\n')
+		if x.gone() {
+			err = context.Canceled
+		}
 		if line.Len()+len(chunk) > maxBatchLineBytes {
-			_ = x.run.finish(execution.Result{StatusCode: x.response.StatusCode, Err: fmt.Errorf("batch results line bound exceeded")})
-			return
+			err = errBodyTooLarge
+		}
+		ended = err == io.EOF
+		if err != nil && !ended && err != bufio.ErrBufferFull {
+			// Interrupted: nothing is aggregated, the held line is dropped.
+			return x.fail(execution.ProtocolIncomplete, err)
 		}
 		_, _ = line.Write(chunk)
-		if len(chunk) > 0 && chunk[len(chunk)-1] == '\n' {
+		if err == nil || ended && line.Len() > 0 {
 			if err := consume(); err != nil {
-				_ = x.run.finish(execution.Result{StatusCode: x.response.StatusCode, Err: err})
-				return
+				return x.undelivered(err)
 			}
-		}
-		if readErr != nil && !errors.Is(readErr, bufio.ErrBufferFull) {
-			if !errors.Is(readErr, io.EOF) || x.r.Context().Err() != nil {
-				// Interrupted: nothing is aggregated, the held line is dropped.
-				_ = x.run.finish(execution.Result{StatusCode: x.response.StatusCode, Err: errors.Join(readErr, io.ErrUnexpectedEOF)})
-				return
-			}
-			if line.Len() > 0 {
-				if err := consume(); err != nil {
-					_ = x.run.finish(execution.Result{StatusCode: x.response.StatusCode, Err: err})
-					return
-				}
-			}
-			break
 		}
 	}
-	var settleErr error
 	if parseErr == nil {
 		seen := map[string]bool{}
 		for _, item := range lines {
@@ -646,7 +595,7 @@ func (x *extendedExchange) serveResults(_ string, batchID, part string) {
 	}
 	if parseErr == nil {
 		aggregate := aggregateBatchLines(lines)
-		settleErr = x.g.advanceBatch(x.r.Context(), x.owner, x.spec.provider, batchID, func(record *BatchRecord) {
+		err := x.g.advanceBatch(x.r.Context(), x.owner, x.spec.provider, batchID, func(record *BatchRecord) {
 			if record.Settled {
 				return
 			}
@@ -664,19 +613,21 @@ func (x *extendedExchange) serveResults(_ string, batchID, part string) {
 			}
 			record.Parts[part] = aggregate
 		})
-	}
-	if settleErr != nil {
-		_ = x.run.finish(execution.Result{StatusCode: x.response.StatusCode, ResponseComplete: true, Err: settleErr})
-		return
+		if err != nil {
+			return x.fail(execution.ProtocolComplete, err)
+		}
 	}
 	if err := x.batchMarker(); err != nil {
-		_ = x.run.finish(execution.Result{StatusCode: x.response.StatusCode, ResponseComplete: true, Err: err})
-		return
+		return x.fail(execution.ProtocolComplete, err)
 	}
-	if err := x.run.finish(execution.Result{StatusCode: x.response.StatusCode, ResponseComplete: true}); err != nil {
-		return
+	if broken := x.settleComplete(false); broken != nil {
+		return broken
 	}
-	_ = flushHeld()
+	x.start() // the body may be empty
+	if err := flushHeld(); err != nil {
+		return x.undelivered(err)
+	}
+	return nil
 }
 
 // advanceBatch applies mutate to the durable record and settles it exactly

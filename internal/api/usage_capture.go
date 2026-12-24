@@ -59,7 +59,8 @@ type usageCapture struct {
 	errorCode    string
 	noCost       bool
 	notSent      bool
-	incomplete   bool
+	incomplete   bool // the usage is at best a lower bound
+	aborted      bool // the caller got the answer only in part (abort.go)
 	streaming    bool
 	finished     bool
 	// terminalSeen and bound come from the native adapter's observations. A
@@ -225,6 +226,24 @@ func (c *usageCapture) noteClass(class string) {
 	if c.errorCode == "" {
 		c.errorCode = class
 	}
+	c.mu.Unlock()
+}
+
+func (c *usageCapture) markIncomplete() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.incomplete = true
+	c.mu.Unlock()
+}
+
+func (c *usageCapture) markAborted() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.aborted = true
 	c.mu.Unlock()
 }
 
@@ -454,9 +473,7 @@ func (b *usageBody) Read(p []byte) (int, error) {
 	if err != nil && !b.ended {
 		b.ended = true
 		if !errors.Is(err, io.EOF) {
-			b.capture.mu.Lock()
-			b.capture.incomplete = true
-			b.capture.mu.Unlock()
+			b.capture.markIncomplete()
 		}
 	}
 	return n, err
@@ -633,6 +650,7 @@ func (c *usageCapture) finish() {
 	record := c.record.Clone()
 	leases := append([]*usageLease(nil), c.leases...)
 	anthropicRaw, attemptID, code, incomplete, notSent := c.anthropicRaw, c.attemptID, c.errorCode, c.incomplete, c.notSent
+	aborted := c.aborted
 	var attemptIDs []string
 	if len(c.attemptIDs) > 1 {
 		attemptIDs = append([]string(nil), c.attemptIDs...)
@@ -709,7 +727,7 @@ func (c *usageCapture) finish() {
 	case status >= 400:
 		record.Status = usageledger.StatusError
 		record.ErrorClass = errorClass(status)
-	case writeFailed || clientGone || incomplete:
+	case writeFailed || clientGone || incomplete || aborted:
 		// The response began successfully but did not complete.
 		record.Status = usageledger.StatusUnknown
 		record.ErrorClass = "stream_aborted"

@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -124,14 +123,15 @@ type Options struct {
 	// and headers, or the transport error and whether the request provably
 	// never left). A routing layer uses it to classify an attempt.
 	ObserveDispatch func(context.Context, DispatchOutcome)
-	// ObserveStreamReadError signals a non-EOF body read failure of a 2xx
-	// provider response, also when the caller caused it by leaving. It does
-	// not report missing usage, downstream write errors or local refusals.
-	ObserveStreamReadError func()
 	// OnUpstreamFailure receives a call whose upstream gave no complete
-	// answer: at most once per call and before its lease is settled, but not
-	// when the caller has gone. A provider's own error is an answer.
+	// answer, or one without usage: at most once per call, but not when the
+	// caller has gone. A failure arrives before its lease is settled; missing
+	// usage arrives after it. An HTTP error of the provider is an answer.
 	OnUpstreamFailure func(context.Context, UpstreamFailure)
+	// AbortResponse breaks the connection to the caller, whose response has
+	// begun and cannot be finished. Nil panics with http.ErrAbortHandler under
+	// an http.Server and does nothing elsewhere.
+	AbortResponse func()
 	// OnUpstreamAuthRejected runs when the upstream provider answers 401 for
 	// the credential that the gateway presented, so that the next request can
 	// obtain a new one. A 403 says that the credential is valid.
@@ -343,7 +343,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else {
-		opaque := (strings.HasSuffix(op.ID, "rawPredict") || strings.HasSuffix(op.ID, "streamRawPredict")) && !strings.Contains(strings.ToLower(r.Header.Get("Content-Type")), "json")
+		opaque := rawPrediction(op) && !strings.Contains(strings.ToLower(r.Header.Get("Content-Type")), "json")
 		if !opaque {
 			e = g.validateBody(r.Context(), owner, op, &metadata, body)
 		}
@@ -417,107 +417,17 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeExecutionError(w, e)
 		return
 	}
-	response, failure := g.do(request, op, metadata.Model, run)
-	if failure != nil {
+	x := &exchange{g: g, w: w, r: r, owner: owner, op: op, metadata: metadata, run: run}
+	if failure := x.do(request); failure != nil {
 		_ = run.finish(execution.Result{Err: failure, NotSent: failure.NotSent})
 		refuseUpstream(w, r, failure.Refusal())
 		return
 	}
-	defer response.Body.Close()
-	if g.handleUpstreamAuth(w, r, run, response) {
+	defer x.response.Body.Close()
+	if g.handleUpstreamAuth(w, r, run, x.response) {
 		return
 	}
-	if response.StatusCode >= 300 && response.StatusCode < 400 {
-		_ = run.finish(execution.Result{StatusCode: response.StatusCode, Err: errors.New("upstream redirect refused")})
-		errorcode.Refuse(w, http.StatusBadGateway, "UPSTREAM_REDIRECT_REFUSED", "upstream redirects are not supported")
-		return
-	}
-	if g.withholdHookError(w, r, response, op, metadata, run) {
-		return
-	}
-	success := response.StatusCode >= 200 && response.StatusCode < 300
-	if inspect && success {
-		g.serveInspected(w, r, response, owner, op, metadata, run, store, func(out http.Header) { copyResponseHeaders(out, response.Header) })
-		return
-	}
-	mediaType, _, _ := mime.ParseMediaType(response.Header.Get("Content-Type"))
-	jsonResponse := mediaType == "application/json" || strings.HasSuffix(mediaType, "+json")
-	if success && mediaType == "text/event-stream" {
-		commitSSE := func() {
-			copyResponseHeaders(w.Header(), response.Header)
-			if w.Header().Get("Cache-Control") == "" {
-				w.Header().Set("Cache-Control", "no-cache, no-transform")
-			}
-			w.Header().Set("X-Accel-Buffering", "no")
-			w.WriteHeader(response.StatusCode)
-		}
-		if run != nil {
-			if err := g.copyControlledSSE(w, r, response.Body, owner, op, run, response.StatusCode, commitSSE); err != nil {
-				writeControlledStreamError(w, r, err)
-			}
-			return
-		}
-		commitSSE()
-		g.copySSE(w, r, response.Body, owner, op)
-		return
-	}
-	if run != nil {
-		data, ok := g.readBody(w, r, run, response)
-		if !ok {
-			return
-		}
-		terminal := false
-		if success && (op.Action == Create || jsonResponse) {
-			var err error
-			if terminal, err = g.observeControlledJSON(owner, op, data, run); err != nil {
-				_ = run.finish(execution.Result{StatusCode: response.StatusCode, ResponseComplete: true, Err: err})
-				writeControlledStreamError(w, r, err)
-				return
-			}
-		}
-		// The provider's own error reaches the caller however its settlement ends.
-		if err := run.finish(execution.Result{StatusCode: response.StatusCode, ResponseComplete: true, Terminal: terminal, Rejected: !success && g.rejectedBeforeProcessing(response.StatusCode)}); err != nil && success {
-			writeExecutionError(w, err)
-			return
-		}
-		if store != nil && success && jsonResponse {
-			store(response.StatusCode, response.Header, data)
-		}
-		out := data
-		if success && jsonResponse && shouldUnwrapEnvelopeResponse(r.Context(), g.surface) {
-			out = UnwrapBusinessAICodeJSON(out)
-		}
-		copyResponseHeaders(w.Header(), response.Header)
-		w.WriteHeader(response.StatusCode)
-		_, _ = w.Write(out)
-		return
-	}
-	// Creation responses must be examined and durably bound before delivery.
-	// Other potentially large bodies stream directly after headers are selected.
-	if success && (op.Action == Create || jsonResponse) {
-		data, ok := g.readBody(w, r, run, response)
-		if !ok {
-			return
-		}
-		if e = g.observeJSON(r.Context(), owner, op, data, true); e != nil {
-			refuseUpstream(w, r, afterResponse("OWNERSHIP_UNAVAILABLE", "resource ownership could not be persisted"))
-			return
-		}
-		if store != nil && jsonResponse {
-			store(response.StatusCode, response.Header, data)
-		}
-		out := data
-		if jsonResponse && shouldUnwrapEnvelopeResponse(r.Context(), g.surface) {
-			out = UnwrapBusinessAICodeJSON(out)
-		}
-		copyResponseHeaders(w.Header(), response.Header)
-		w.WriteHeader(response.StatusCode)
-		_, _ = w.Write(out)
-		return
-	}
-	copyResponseHeaders(w.Header(), response.Header)
-	w.WriteHeader(response.StatusCode)
-	_, _ = io.Copy(w, response.Body)
+	x.answer(inspect, store)
 }
 func (g *Gateway) match(method, path string) (Operation, map[string]string, bool) {
 	if strings.ContainsAny(path, "%\\\r\n") || strings.Contains(path, "//") || strings.Contains(path, "/../") || strings.Contains(path, "/./") {

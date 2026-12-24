@@ -38,7 +38,8 @@ func TestManagedQuotaSSETailCannotReplaceHigherCumulativeUsage(t *testing.T) {
 			w := httptest.NewRecorder()
 			f.handler.NativeModel(w, f.request("streamGenerateContent", "tail-regression", quotaHostModelBody, false))
 			info := quotaHostModelAttempt(t, f, w.Header().Get(execution.AttemptHeader))
-			if info.Decision.State != "unknown" || w.Body.String() != quotaHostModelSSEFirst || f.calls.Load() != 1 {
+			ending, delivered := strings.CutPrefix(w.Body.String(), quotaHostModelSSEFirst)
+			if info.Decision.State != "unknown" || !delivered || !strings.HasPrefix(ending, `data: {"error":`) || strings.Count(ending, "data: ") != 1 || !strings.Contains(ending, "UPSTREAM_RESPONSE_UNACKNOWLEDGED") || f.calls.Load() != 1 {
 				t.Fatalf("contradictory tail escaped or settled: state=%s calls=%d body=%s", info.Decision.State, f.calls.Load(), w.Body.String())
 			}
 			for _, budget := range info.Plan.Budgets {

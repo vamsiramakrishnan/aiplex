@@ -55,10 +55,11 @@ func TestDispatchTracePhases(t *testing.T) {
 		for _, run := range answered {
 			run()
 		}
-		var failure *UpstreamError
-		body := trace.Body(ctx, response, func(f *UpstreamError) { failure = f })
+		body := trace.Body(ctx, response)
 		defer body.Close()
-		_, _ = io.ReadAll(body)
+		var failure *UpstreamError
+		_, err = io.ReadAll(body)
+		errors.As(err, &failure)
 		return failure
 	}
 	serve := func(t *testing.T, handler http.HandlerFunc) (*http.Transport, string) {
@@ -181,17 +182,13 @@ func TestBodyKeepsItsFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reports := 0
-	body := trace.Body(ctx, response, func(*UpstreamError) { reports++ })
+	body := trace.Body(ctx, response)
 	defer body.Close()
 	for _, want := range []string{"part", ""} {
 		data, err := io.ReadAll(body)
 		if string(data) != want || !errors.Is(err, ErrResponseIncomplete) || !errors.Is(err, io.ErrUnexpectedEOF) {
 			t.Fatalf("read %q and %v, want %q and a cut body", data, err, want)
 		}
-	}
-	if reports != 1 {
-		t.Fatalf("the cut was reported %d times", reports)
 	}
 }
 

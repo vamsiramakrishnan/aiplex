@@ -685,7 +685,9 @@ attempt that ends as unknown after a failure does not: the record keeps the clas
 | --- | --- |
 | `unauthenticated` (401), `forbidden` (403), `not_found` (404), `conflict` (409), `rate_limited` (429), `invalid_request` (400, 413, 415, 422), `client_error` (other 4xx), `unsupported` (501), `upstream_error` (502), `unavailable` (503), `timeout` (504), `server_error` (other 5xx) | The HTTP status is 400 or higher. |
 | `timeout` | Also when a [time limit](connected-plexes.md#time-limits-for-upstream-calls) ended a model call after its response had begun. |
-| `stream_aborted` | The response began but did not complete. |
+| `upstream_error` | Also when the provider reported an error inside its stream, after a success status. |
+| `stream_aborted` | The response began but did not complete: the connection was lost, or the provider's stream ended without its last event or contradicted itself. Without quota the transfer to the caller can still have ended properly ([which endings count as broken off](access-points.md#response-headers)). |
+| `usage_missing` | The answer is complete and the caller has it, but the provider reported no usage for it. Status `unknown`. Set for every stream and, under a token profile, for other answers too. Without one, an answer that does not stream is `ok` with unknown usage. Under a token profile the quota attempt is `unknown` as well and [keeps its hold](quotaplex-integration.md#acknowledgement-and-recovery). |
 | `client_disconnected` | The caller disconnected, or a write to the caller failed. Models, tools and agents share this class, and `http_status` is omitted when the caller left before an answer. |
 | `session_usage_<bound>` | A WebSocket session ended without final usage. `<bound>` is `lower_bound`, `ambiguous` or `partial`. |
 | `capacity_cooldown` | The request was rejected by the surface's [capacity policy](model-providers.md#capacity-policy) while the provider was throttling. It is not a provider error. |

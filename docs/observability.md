@@ -25,6 +25,7 @@ may need updating when that happens.
 | Ledger correlation | Every [usage record](usage-ledger.md) carries `trace_id` and `span_id`. For a managed record, `span_id` is the CLIENT span; for a routed access-point model, the `aiplex.route` span. |
 | Log correlation | Every `request started` log line carries `trace_id`. API error bodies carry `trace_id`. |
 | Failed upstream calls | One log line per model, tool or agent call that got no complete answer, with the phase and the time limit that ended it. See [failed upstream calls](#failed-upstream-calls). |
+| Panics | One log line at level `error` with the message `recovered from panic`, the request id, the panic and its stack. The caller gets `500 INTERNAL`, or a broken transfer if the response had begun. |
 | Metrics | Request and exchange durations, token counters, cost, unknown cost and usage, quota denials and errors. See [metrics](#metrics). |
 
 When export is off, trace and span identifiers are still generated. Ledger
@@ -373,13 +374,13 @@ one line at level `warn` with the message `upstream call failed`:
 | `tenant`, `plane`, `access_point`, `resource_id`, `model`, `operation` | What was called, as the usage ledger names it. `access_point` and `model` are left out when the call has none. |
 | `request_id`, `trace_id` | The request's own, to find its ledger record and its spans. |
 | `attempt_id` | The quota attempt, when there is one. Read it with `aiplex quota attempt <id>`. |
-| `kind` | `timeout`: a time limit ended the call. `transport`: no connection, or it was lost before the response headers. `incomplete`: the answer broke off. |
-| `phase` | How far the call had come: `connect` (DNS and TCP), `tls`, `headers` (connected, no response headers yet) or `body`. |
-| `dispatch` | `not_sent`: no connection was obtained. `unknown`: the request may have been sent. `responded`: the response headers had arrived. |
+| `kind` | `timeout`: a time limit ended the call. `transport`: no connection, or it was lost before the response headers. `incomplete`: the answer broke off, or a stream under quota ended without the last event of its protocol. `provider_error`: the provider reported an error inside its stream, after a success status. `unacknowledged`: the answer arrived and AIPlex could not deliver it, because it is too large, contradicts itself or needs an ownership or batch record that could not be written. `usage_missing`: see below. |
+| `phase` | How far the call had come: `connect` (DNS and TCP), `tls`, `headers` (connected, no response headers yet) or `body`. Left out for the last three kinds. |
+| `dispatch` | `not_sent`: no connection was obtained. `unknown`: the request may have been sent. `responded`: the response headers had arrived. Left out for the last three kinds. |
 | `provider_status` | The status in those headers. |
 | `elapsed_ms` | The time since the call was dispatched. |
 | `limit`, `limit_ms` | The time limit that ended the call, by name, and its value. Left out when it was none of AIPlex's: the operating system gives up on a dead connection too. |
-| `error` | The cause as the transport reports it, up to 200 bytes. It can name the host and the address of the upstream. Quoted text in it is replaced by `"..."`, because it can repeat bytes the upstream sent. |
+| `error` | The cause as the transport or AIPlex reports it, up to 200 bytes. It can name the host and the address of the upstream. Quoted text in it is replaced by `"..."`, because it can repeat bytes the upstream sent. Of a provider's error event it has the short code and never the text. |
 
 | `limit` | Set by |
 | --- | --- |
@@ -393,14 +394,23 @@ The caller never sees the cause or the address. It gets a code and a message tha
 say whether a repeat can run twice
 ([access points](access-points.md#response-headers)).
 
+A complete answer without usage is not a failed call, and the caller has it. Under
+a token profile it still gets one line, with the message `upstream usage missing` and
+the kind `usage_missing`, because its quota attempt is `unknown` and keeps its hold
+until it is reconciled or expires. Such lines from one provider again and again mean
+that holds add up there ([unknown attempts](#quotaplex-unknown-attempts)).
+
 The line is not written for these:
 
 - A provider's own `4xx` or `5xx`. That is an answer. The usage ledger records it.
 - A call that ended because its caller left. The ledger records
   `client_disconnected`.
+- An answer that the quota control refuses, for example because of its model
+  version. The ledger has the `quota_` code.
+- A stream without quota whose transfer ends properly, but without the last event of
+  its protocol or without usage. The ledger records `stream_aborted` or
+  `usage_missing`.
 - A WebSocket session that ends after its upgrade.
-- An agent's answer that breaks off after its response headers. Only the A2A
-  gateway reports that, for the agent connections it calls.
 
 Each attempt of a routed model writes its own line. A read-only tool call that was
 tried twice writes one, and none if the second try got an answer.

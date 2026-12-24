@@ -236,8 +236,10 @@ func (h *ConnectedHandler) dispatchNativeModel(
 	defer h.installCapacityGate(r, tenant, id, connection, &opts, usage)()
 	plan, translating := r.Context().Value(bridgeResponseKey{}).(bridgeResponsePlan)
 	interrupted := false
-	if translating && plan.stream {
-		opts.ObserveStreamReadError = func() { interrupted = true }
+	opts.AbortResponse = func() {
+		interrupted = true
+		usage.markAborted()
+		abortResponse(r.Context())
 	}
 	if attempt := routeAttemptFrom(r.Context()); attempt != nil {
 		// One attempt of a routed access-point model (access_point_routing.go).
@@ -262,6 +264,9 @@ func (h *ConnectedHandler) dispatchNativeModel(
 			}
 			if err := translated.Finish(); err != nil {
 				log.Warn().Err(err).Str("request_id", GetRequestID(r.Context())).Msg("bridge response finish failed")
+				if plan.stream {
+					opts.AbortResponse()
+				}
 			}
 		}()
 	}
@@ -465,22 +470,32 @@ func (h *ConnectedHandler) authorizeAgentInvocation(ctx context.Context, r *http
 func (h *ConnectedHandler) dispatchAgentInvocation(w http.ResponseWriter, r *http.Request, invoker *cloudagents.Invoker, setup agentInvocationSetup, usage *usageCapture) {
 	invokeCtx, cancel := context.WithTimeout(r.Context(), agentCallLimit)
 	defer cancel()
+	began := false
 	response, e := invoker.Invoke(invokeCtx, setup.trusted, setup.inv)
-	if failure := (*execution.UpstreamError)(nil); errors.As(e, &failure) {
+	if e == nil {
+		defer func() { _ = response.Body.Close() }()
+		if response.StatusCode == http.StatusUnauthorized {
+			tenant := setup.record.TenantID
+			h.Runtime.EvictDelegatedOAuthToken(outboundTokenContextWithTenant(r.Context(), r, tenant), tenant, setup.conn.IdentityRef)
+		}
+		began, e = writeAgentInvokeResponse(w, r, setup.id, usage, response)
+	}
+	if e == nil {
+		return
+	}
+	var failure *execution.UpstreamError
+	if errors.As(e, &failure) {
 		noteAgentFailure(r, h.Runtime, usage, setup.trusted.TenantID, setup.id, setup.inv.Operation, agentCallLimit, failure)
+	}
+	switch {
+	case began:
+		// A native agent body has no form for an error.
+		abortResponse(r.Context())
+	case failure != nil:
 		writeAgentFailure(w, r, failure, "INVOCATION_FAILED")
-		return
-	}
-	if e != nil {
+	default:
 		writeAgentInvokeError(w, r, setup.id, usage, e)
-		return
 	}
-	defer func() { _ = response.Body.Close() }()
-	if response.StatusCode == http.StatusUnauthorized {
-		tenant := setup.record.TenantID
-		h.Runtime.EvictDelegatedOAuthToken(outboundTokenContextWithTenant(r.Context(), r, tenant), tenant, setup.conn.IdentityRef)
-	}
-	writeAgentInvokeResponse(w, r, setup.id, usage, response)
 }
 
 func writeAgentInvokeError(w http.ResponseWriter, r *http.Request, id string, usage *usageCapture, e error) {
@@ -498,7 +513,9 @@ func writeAgentInvokeError(w http.ResponseWriter, r *http.Request, id string, us
 	Error(w, r, 502, "INVOCATION_FAILED", "agent connection "+id+": upstream agent invocation failed")
 }
 
-func writeAgentInvokeResponse(w http.ResponseWriter, r *http.Request, id string, usage *usageCapture, response *http.Response) {
+// writeAgentInvokeResponse relays the answer of an agent as it arrives. began tells
+// whether the caller has a part of it when it breaks off.
+func writeAgentInvokeResponse(w http.ResponseWriter, r *http.Request, id string, usage *usageCapture, response *http.Response) (began bool, err error) {
 	if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
 		// The caller never supplies the credential the agent runtime sees: the
 		// gateway presents the connection's own. So the runtime's 401 or 403
@@ -508,18 +525,19 @@ func writeAgentInvokeResponse(w http.ResponseWriter, r *http.Request, id string,
 		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 1<<20))
 		usage.noteClass("upstream_auth")
 		Error(w, r, http.StatusBadGateway, AgentCredentialRejectedCode, "agent connection "+id+": the agent runtime refused the gateway's credential for it, so the request was not processed. This is not a problem with the credential you sent; ask the operator to check the connection's identity profile.")
-		return
-	}
-	for _, name := range []string{"Content-Type", "Cache-Control", "Retry-After"} {
-		if v := response.Header.Get(name); v != "" {
-			w.Header().Set(name, v)
-		}
+		return true, nil
 	}
 	if upstreamID := response.Header.Get("X-Request-Id"); upstreamID != "" {
 		w.Header().Set(UpstreamRequestIDHeader, upstreamID)
 	}
-	w.WriteHeader(response.StatusCode)
-	copyNativeStream(w, usage.agentBody(response.Body))
+	return copyNativeStream(w, usage.agentBody(response.Body), func() {
+		for _, name := range []string{"Content-Type", "Cache-Control", "Retry-After"} {
+			if v := response.Header.Get(name); v != "" {
+				w.Header().Set(name, v)
+			}
+		}
+		w.WriteHeader(response.StatusCode)
+	})
 }
 
 type resourceOwnership struct {
@@ -558,20 +576,30 @@ func (s resourceOwnership) Check(ctx context.Context, o modelapi.Owner, r modela
 	return nil
 }
 
-func copyNativeStream(w http.ResponseWriter, reader io.Reader) {
+// copyNativeStream sends the head with the first byte: until then a call that breaks
+// can be answered with a status. It returns the error of the reader only. A caller
+// that has stopped reading is no failure of the upstream.
+func copyNativeStream(w http.ResponseWriter, reader io.Reader, writeHead func()) (began bool, err error) {
 	buf := make([]byte, 32<<10)
 	for {
 		n, e := reader.Read(buf)
+		if !began && (n > 0 || e == io.EOF) {
+			began = true
+			writeHead()
+		}
 		if n > 0 {
 			if _, writeErr := w.Write(buf[:n]); writeErr != nil {
-				return
+				return began, nil
 			}
 			if flush, ok := w.(http.Flusher); ok {
 				flush.Flush()
 			}
 		}
+		if e == io.EOF {
+			return began, nil
+		}
 		if e != nil {
-			return
+			return began, e
 		}
 	}
 }

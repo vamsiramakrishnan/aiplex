@@ -326,7 +326,7 @@ func (v *Invoker) Invoke(ctx context.Context, request contracts.RequestContext, 
 	if err != nil {
 		return nil, trace.SendFailed(ctx, err)
 	}
-	response.Body = trace.Body(ctx, response, nil)
+	response.Body = trace.Body(ctx, response)
 	if run != nil {
 		run.status = response.StatusCode
 	}

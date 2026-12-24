@@ -107,7 +107,7 @@ The response is a page object.
 | `session` | boolean | Omitted unless `true`. `true` for a WebSocket session covering the whole session. |
 | `status` | string | `ok`, `error`, `denied` or `unknown` |
 | `http_status` | integer | Omitted when zero |
-| `error_class` | string | Omitted when empty. Stable class such as `unauthenticated`, `forbidden`, `rate_limited`, `upstream_error`, `timeout`, `client_disconnected`, `upstream_auth` (the provider refused the gateway's own credential), `upstream_quota_exhausted` (the provider's quota or balance is exhausted) or `model_not_found` (an admitted caller asked an access point for a model it does not offer). |
+| `error_class` | string | Omitted when empty. Stable class such as `unauthenticated`, `forbidden`, `rate_limited`, `upstream_error`, `timeout`, `client_disconnected`, `upstream_auth` (the provider refused the gateway's own credential), `upstream_quota_exhausted` (the provider's quota or balance is exhausted), `usage_missing` (a complete answer for which the provider reported no usage) or `model_not_found` (an admitted caller asked an access point for a model it does not offer). |
 | `source` | string | `managed` or `reported` |
 | `requests` | integer | Number of requests the record counts |
 | `usage` | object or null | Token and unit counters. `null` when no counter is known. See Usage counters. |
@@ -574,7 +574,7 @@ curl -sS -X DELETE "$AIPLEX_URL/api/v1/usage/prices/price-example" \
   - `ambiguous`: a resumed session whose counter composition is not confirmed.
   - `partial`: non-token meters were observed that the record cannot represent.
 - **Session records.** `session: true` covers a whole WebSocket session. Its usage is final only with a terminal observation.
-- **Status.** `denied` is set for HTTP 401, 403, 407 and 429 responses. Other 4xx and 5xx responses are `error`. A stream that ended without completing is `unknown` with error class `stream_aborted`, `timeout` or `client_disconnected`.
+- **Status.** `denied` is set for HTTP 401, 403, 407 and 429 responses. Other 4xx and 5xx responses are `error`. A stream that ended without completing is `unknown` with error class `stream_aborted`, `timeout`, `client_disconnected` or, if the provider reported an error inside it, `upstream_error`. A complete answer whose usage is missing is `unknown` with `usage_missing`; without a token quota this applies to streams only.
 - **Ordering and paging.** Records are ordered newest first by `(started_at, id)`. `next_cursor` is an opaque base64url token. Pass it unchanged as `cursor` and keep the other filters the same. The default page size is 100 and the maximum is 1000.
 - **Visibility.** Non-admin callers see only records whose `principal_id` or `actor_id` equals their own principal. Filters cannot widen that view.
 - **Content.** Records never contain prompts, completions, tool arguments, tool results or credentials. Identifiers are bounded to 512 characters.

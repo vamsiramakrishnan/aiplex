@@ -24,13 +24,17 @@ import (
 )
 
 // unresolvedLease settles like QuotaPlex: a call without final evidence is
-// recorded as unknown, and its settlement fails.
+// recorded as unknown, and its settlement fails. The error tells a complete answer
+// from a broken one.
 type unresolvedLease struct{ *modelLease }
 
 func (l unresolvedLease) Finish(ctx context.Context, result execution.Result) error {
 	_ = l.modelLease.Finish(ctx, result)
-	if result.Terminal || result.Rejected {
+	switch {
+	case result.Terminal || result.Rejected:
 		return nil
+	case result.ResponseComplete && result.Err == nil:
+		return fmt.Errorf("%w: %w", execution.ErrUsageUnresolved, quotaplex.ErrTerminalEvidenceRequired)
 	}
 	return quotaplex.ErrTerminalEvidenceRequired
 }
@@ -63,8 +67,9 @@ func failureWires(t *testing.T) []failureWire {
 	}
 }
 
-// failureGateway serves the surface. Failures are recorded with the lease calls
-// seen before them.
+// failureGateway serves the surface and records the failures that it reports. The host
+// has to hear of one before the lease does. Only a complete answer is settled first: that
+// its usage is missing, or that it is too long to inspect, shows afterwards.
 func failureGateway(t *testing.T, s Surface, lease *modelLease, mutate func(*Options)) (*Gateway, *[]UpstreamFailure) {
 	t.Helper()
 	opts := options(t, s.Origin, newOwnership())
@@ -74,7 +79,7 @@ func failureGateway(t *testing.T, s Surface, lease *modelLease, mutate func(*Opt
 	}
 	failures := &[]UpstreamFailure{}
 	opts.OnUpstreamFailure = func(_ context.Context, failure UpstreamFailure) {
-		if lease != nil && lease.called("finish") {
+		if lease != nil && lease.settledFailure() {
 			t.Error("the lease was settled before its failure was reported")
 		}
 		*failures = append(*failures, failure)
@@ -92,10 +97,10 @@ func failureGateway(t *testing.T, s Surface, lease *modelLease, mutate func(*Opt
 	return g, failures
 }
 
-func (l *modelLease) called(call string) bool {
+func (l *modelLease) settledFailure() bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return slices.Contains(l.calls, call)
+	return slices.ContainsFunc(l.results, func(result execution.Result) bool { return result.Err != nil })
 }
 
 // wantRefusal checks an answer that AIPlex gave in place of the provider's.
@@ -273,17 +278,13 @@ func TestCutBodyIsNotTooLarge(t *testing.T) {
 					method = "POST"
 				}
 				w := providerServe(g, method, read.path, read.body, headers)
-				code, kinds := "UPSTREAM_RESPONSE_INCOMPLETE", []string{"incomplete"}
+				code, kind := "UPSTREAM_RESPONSE_INCOMPLETE", "incomplete"
 				if large {
-					code, kinds = "UPSTREAM_RESPONSE_TOO_LARGE", nil
+					code, kind = "UPSTREAM_RESPONSE_TOO_LARGE", "unacknowledged"
 				}
 				wantRefusal(t, w, 502, code, "false")
-				var reported []string
-				for _, failure := range *failures {
-					reported = append(reported, failure.Kind)
-				}
-				if !slices.Equal(reported, kinds) {
-					t.Errorf("reported %v, want %v", reported, kinds)
+				if len(*failures) != 1 || (*failures)[0].Kind != kind {
+					t.Errorf("reported %+v, want %s", *failures, kind)
 				}
 				if lease != nil && (len(lease.results) != 1 || lease.results[0].ResponseComplete || lease.results[0].Err == nil) {
 					t.Errorf("settled as %+v", lease.results)

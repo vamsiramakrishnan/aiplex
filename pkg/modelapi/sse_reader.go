@@ -77,10 +77,10 @@ func (r *sseFrameReader) Next(ctx context.Context, retained int) ([]byte, error)
 			}
 			continue
 		}
-		if errors.Is(err, bufio.ErrBufferFull) {
+		if err == bufio.ErrBufferFull {
 			continue
 		}
-		if errors.Is(err, io.EOF) && len(frame) > 0 {
+		if err == io.EOF && len(frame) > 0 {
 			r.ended = io.ErrUnexpectedEOF
 			return frame, r.ended
 		}

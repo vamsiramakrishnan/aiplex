@@ -60,7 +60,11 @@ func (r *responseCapture) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	if !ok {
 		return nil, nil, fmt.Errorf("hijacking unsupported")
 	}
-	return h.Hijack()
+	conn, rw, err := h.Hijack()
+	if err == nil {
+		r.wroteHeader = true // the connection is no longer the server's to write to
+	}
+	return conn, rw, err
 }
 
 // AuditLog middleware logs all mutations (POST, PUT, PATCH, DELETE) to

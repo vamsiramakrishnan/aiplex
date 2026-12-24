@@ -149,9 +149,16 @@ func TestQuotaAdministrationReconciliationMountPreservesNativeFacts(t *testing.T
 		t.Fatal("native version mismatch did not fail closed")
 	}
 	id := lease.(execution.Receipt).AttemptID()
-	input := map[string]any{"id": "review", "attempt_id": id, "reason": "Investigated provider report correction", "evidence_ref": "provider/support-case/verified", "usage": map[string]int64{"requests": 1}, "model_version": "model-v1", "expires_at": f.now.Add(30 * time.Minute)}
+	input := map[string]any{"id": "review", "attempt_id": id, "reason": "Investigated provider report correction", "evidence_ref": "provider/support-case/verified", "usage": map[string]int64{"requests": 1}, "model_version": "different-native-version", "expires_at": f.now.Add(30 * time.Minute)}
 	raw, _ := json.Marshal(input)
 	w := httptest.NewRecorder()
+	router.ServeHTTP(w, adminRequest("POST", "/quota/reconciliations", string(raw), "planner", "answered-key", nil))
+	if w.Code != 400 || !strings.Contains(w.Body.String(), "must be the version that the call was admitted for") {
+		t.Fatal("a plan for the version that answered is refused without a reason", w.Code, w.Body.String())
+	}
+	input["model_version"] = "model-v1"
+	raw, _ = json.Marshal(input)
+	w = httptest.NewRecorder()
 	router.ServeHTTP(w, adminRequest("POST", "/quota/reconciliations", string(raw), "planner", "plan-key", nil))
 	if w.Code != 200 {
 		t.Fatal(w.Code, w.Body.String())

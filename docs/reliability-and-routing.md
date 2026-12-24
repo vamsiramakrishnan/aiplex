@@ -149,17 +149,26 @@ The gateway decides whether an attempt may be replayed when it writes its
 status, before any byte of that attempt reaches the caller. For a retryable
 failure it **holds back** the status, headers and up to 1 MiB of body until
 it knows which attempt will answer. For a success or terminal failure,
-`routeWriter` commits the response and begins forwarding it. **Committing
-the response head rules out all retries and failover**, even if the stream
-breaks before the first body byte.
+`routeWriter` commits the response and begins forwarding it. **A success
+status from the provider rules out all retries and failover.** The caller
+gets that status with the first body byte. If the answer breaks before it,
+the caller gets a [`502` or `504`](access-points.md#response-headers) and
+the exchange ends there, because the provider has begun to answer.
 
 The breaker uses the delivery outcome when the attempt ends. If a provider
-drops a stream after HTTP 200, the current caller keeps the partial answer
-and the next caller may use a different backend. A short write or failed
+drops a stream after its first byte, the current caller keeps the partial
+answer, which [ends with an error](access-points.md#response-headers), and
+the next caller may use a different backend. A short write or failed
 flush stops delivery immediately. A caller disconnect leaves the failure
-count unchanged and releases a half-open probe. When a stream ends cleanly
-without terminal usage, the ledger still reports incomplete usage. Only
-a read error establishes a transport failure.
+count unchanged and releases a half-open probe.
+
+After a success status, these endings count as `stream_aborted`: a read error,
+the time limit of the whole call, an error event of the provider and, under
+quota, a stream that ends without the last event of its protocol. Without
+quota such an end leaves the outcome `ok`, because a server that nobody
+meters may never send that event; the ledger still records the usage as
+incomplete. Missing usage is no failure of the backend, and neither is an
+answer that AIPlex refuses because it is too large or contradicts itself.
 
 A call under quota is classified by what the backend did, like any other. Its
 quota attempt can end as unknown ([quota per
@@ -178,7 +187,7 @@ and `retry.on` and `fallback.on` apply to it.
 | `gateway_timeout` | Upstream 504. | Opt-in | Opt-in | Failure |
 | `request_timeout` | Upstream 408. | Opt-in | Opt-in | Failure |
 | `transport_error` | The request was sent (or may have been), then the connection failed or a [time limit](connected-plexes.md#time-limits-for-upstream-calls) ended before the response head was read. | Never | Never | Failure |
-| `stream_aborted` | The provider's answer, streamed or not, failed during a body read after the response head: it broke off, or the time limit of the whole call ended. | Never | Never | Failure |
+| `stream_aborted` | The provider's answer, streamed or not, failed after its response head: it broke off, the time limit of the whole call ended, or the provider reported an error inside its stream. | Never | Never | Failure |
 | `client_disconnected` | The caller canceled an in-flight request, reached its own deadline or stopped accepting the answer. | Never | Never | No effect |
 | `upstream_error` | Any other upstream status (400, 401, 403, 404, 422, ...). | Never | Never | No effect |
 | `capacity_refused` | AIPlex's [capacity gate](model-providers.md#capacity-policy) refused the backend (`CAPACITY_COOLDOWN`, `CAPACITY_SHED`). The provider was not called. | Never | Default | No effect |

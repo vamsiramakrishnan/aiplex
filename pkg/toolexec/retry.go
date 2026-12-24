@@ -81,7 +81,7 @@ func (g *Gateway) sendWithSession(ctx context.Context, method string, body []byt
 	if err != nil {
 		return nil, nil, &sendFailure{notSent: trace.NotSent(), err: err}
 	}
-	response.Body = trace.Body(ctx, response, nil)
+	response.Body = trace.Body(ctx, response)
 	return credential, response, nil
 }
 

@@ -3,13 +3,14 @@ package modelapi
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"hash/crc32"
 	"io"
-	"net/http"
+	"maps"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 )
@@ -28,18 +29,21 @@ type eventMessage struct {
 	payload []byte
 }
 
-const maxEventMessage = 16 << 20
+const (
+	maxEventMessage  = 16 << 20
+	eventStreamMedia = "application/vnd.amazon.eventstream"
+)
 
 var errEventStreamTruncated = errors.New("truncated event stream message")
 
 func readEventMessage(r *bufio.Reader) (eventMessage, error) {
 	prelude := make([]byte, 12)
-	n, err := io.ReadFull(r, prelude)
+	_, err := io.ReadFull(r, prelude)
+	if err == io.EOF {
+		return eventMessage{}, io.EOF
+	}
 	if err != nil {
-		if errors.Is(err, io.EOF) && n == 0 {
-			return eventMessage{}, io.EOF
-		}
-		return eventMessage{}, errEventStreamTruncated
+		return eventMessage{}, insideMessage(err)
 	}
 	total := binary.BigEndian.Uint32(prelude[0:4])
 	headersLength := binary.BigEndian.Uint32(prelude[4:8])
@@ -52,7 +56,7 @@ func readEventMessage(r *bufio.Reader) (eventMessage, error) {
 	raw := make([]byte, total)
 	copy(raw, prelude)
 	if _, err = io.ReadFull(r, raw[12:]); err != nil {
-		return eventMessage{}, errEventStreamTruncated
+		return eventMessage{}, insideMessage(err)
 	}
 	if crc32.ChecksumIEEE(raw[:total-4]) != binary.BigEndian.Uint32(raw[total-4:]) {
 		return eventMessage{}, fmt.Errorf("event stream message checksum mismatch")
@@ -62,6 +66,15 @@ func readEventMessage(r *bufio.Reader) (eventMessage, error) {
 		return eventMessage{}, err
 	}
 	return eventMessage{raw: raw, headers: headers, payload: raw[12+headersLength : total-4]}, nil
+}
+
+// insideMessage names a normal end in the middle of a message. A failure of the
+// transport stays what it is.
+func insideMessage(err error) error {
+	if err == io.EOF || err == io.ErrUnexpectedEOF {
+		return errEventStreamTruncated
+	}
+	return err
 }
 
 func parseEventHeaders(b []byte) (map[string]string, error) {
@@ -103,8 +116,9 @@ func parseEventHeaders(b []byte) (map[string]string, error) {
 	return out, nil
 }
 
-// encodeEventMessage frames string headers and a payload (test fixtures and
-// documentation of the format; the gateway never re-encodes upstream frames).
+// encodeEventMessage frames string headers and a payload. The gateway sends its own
+// error that way, in the protocol's form for an error outside the service model. It
+// never re-encodes a frame of the upstream.
 func encodeEventMessage(headers [][2]string, payload []byte) []byte {
 	var h bytes.Buffer
 	for _, kv := range headers {
@@ -124,206 +138,231 @@ func encodeEventMessage(headers [][2]string, payload []byte) []byte {
 	return binary.BigEndian.AppendUint32(out, crc32.ChecksumIEEE(out))
 }
 
-// copyEventStream forwards verified Bedrock event-stream messages. For
-// ConverseStream, the messageStop/metadata tail is withheld under an execution
-// lease until the terminal metadata usage is acknowledged. InvokeModel chunks
-// carry model-native payloads ({"bytes": base64}); when the decoded payload is
-// the Anthropic Messages event shape its cumulative usage is observed exactly
-// as for Messages SSE (message_start input, cumulative message_delta,
-// message_stop), and any other payload's usage stays unknown.
-func (g *Gateway) copyEventStream(w http.ResponseWriter, r *http.Request, body io.Reader, owner Owner, op Operation, run *executionRun, status int) {
-	reader := bufio.NewReaderSize(body, 64<<10)
-	converse := bedrockConverse(op)
-	var tail bytes.Buffer
-	var latest *UsageObservation
-	stopped, metadata, exception, events := false, false, false, 0
-	// Anthropic-shaped InvokeModel stream state.
-	var merged *UsageObservation
-	var invoke messageProgress
-	observe := func(value UsageObservation) error {
-		if run != nil {
-			if err := run.observe(value); err != nil {
-				return err
-			}
-			g.emitLegacy(run.ctx, owner, &value)
-			return nil
-		}
-		g.emitLegacy(r.Context(), owner, &value)
+// bedrockStream reads the evidence of a Bedrock event stream. InvokeModel chunks
+// carry model-native payloads ({"bytes": base64}); when the decoded payload is the
+// Anthropic Messages event shape its cumulative usage is observed exactly as for
+// Messages SSE (message_start input, cumulative message_delta, message_stop), and
+// any other payload's usage stays unknown.
+type bedrockStream struct {
+	*exchange
+	converse          bool
+	events            int
+	stopped, metadata bool            // ConverseStream
+	invoke            messageProgress // Anthropic-shaped InvokeModel stream
+	usage             *UsageObservation
+}
+
+// closed reports that the provider has ended its protocol. The last chunk of a model
+// that is not Anthropic's has no mark, so there only an empty stream is not closed.
+func (s *bedrockStream) closed() bool {
+	switch {
+	case s.converse:
+		return s.stopped
+	case s.invoke.phase != messageIdle:
+		return s.invoke.phase == messageStopped
+	}
+	return s.events > 0
+}
+
+// final returns the usage of a closed stream, or nil if the provider reported none:
+// for Anthropic only with message_start, a final cumulative message_delta usage
+// report and message_stop.
+func (s *bedrockStream) final() *UsageObservation {
+	if s.usage == nil || len(s.usage.Counters) == 0 || !s.converse && !s.invoke.complete() {
 		return nil
 	}
-	writer := flushWriter{w}
-	fail := func(err error) {
-		if run != nil {
-			_ = run.finish(execution.Result{StatusCode: status, Evidence: execution.ResultEvidence{Protocol: execution.ProtocolIncomplete}, Err: err})
+	s.usage.Terminal = true
+	return s.usage
+}
+
+func (s *bedrockStream) handleMessage(message eventMessage) error {
+	s.events++
+	event := message.headers[":event-type"]
+	switch kind := message.headers[":message-type"]; {
+	case kind == "exception" || kind == "error":
+		return &providerError{code: shortCode(message.headers[":exception-type"], message.headers[":error-code"]), event: message.raw}
+	case kind == "event" && s.converse:
+		return s.handleConverse(event, message.payload)
+	case kind == "event" && event == "chunk":
+		return s.handleChunk(message.payload)
+	}
+	return nil
+}
+
+func (s *bedrockStream) handleConverse(event string, payload []byte) error {
+	if s.stopped && event != "metadata" {
+		return errors.New("native data followed stream completion")
+	}
+	switch event {
+	case "contentBlockDelta":
+		s.run.received(nativePayload{data: payload})
+	case "messageStop":
+		var stop struct {
+			Reason string `json:"stopReason"`
+		}
+		if json.Unmarshal(payload, &stop) != nil || stop.Reason == "" {
+			return errors.New("invalid Bedrock stop event")
+		}
+		s.stopped = true
+	case "metadata":
+		if !s.stopped || s.metadata {
+			return errors.New("invalid Bedrock metadata sequence")
+		}
+		s.metadata = true
+		var metadata map[string]json.RawMessage
+		if json.Unmarshal(payload, &metadata) != nil || metadata == nil {
+			return errors.New("invalid Bedrock metadata event")
+		}
+		if raw := metadata["usage"]; raw != nil {
+			counters, err := bedrockUsageCounters(raw)
+			if err != nil {
+				return err
+			}
+			s.usage = &UsageObservation{Source: "upstream", SurfaceID: s.g.surface.ID, OperationID: s.op.ID, Counters: counters, Cumulative: true}
 		}
 	}
+	return nil
+}
+
+func (s *bedrockStream) handleChunk(payload []byte) error {
+	if s.invoke.phase == messageStopped {
+		return errors.New("native data followed stream completion")
+	}
+	var wrapper struct {
+		Bytes []byte `json:"bytes"`
+	}
+	// An id that names a vendor other than Anthropic never reaches
+	// this parser (bedrock_invoke_families.go).
+	if json.Unmarshal(payload, &wrapper) != nil || !anthropicShaped(wrapper.Bytes) || !invokeRouteOf(s.r.Context()).anthropic {
+		return nil
+	}
+	s.run.received(nativePayload{data: wrapper.Bytes})
+	value, err := s.g.inspectJSON(s.r.Context(), s.owner, s.op, wrapper.Bytes, false, true)
+	if err != nil {
+		return err
+	}
+	if err := s.invoke.observe(value); err != nil {
+		return err
+	}
+	if value.usage == nil {
+		return nil
+	}
+	// Per-field last value wins: message_delta usage is cumulative
+	// and replaces message_start counters; never summed.
+	if s.usage == nil {
+		s.usage = &UsageObservation{Source: "upstream", SurfaceID: s.g.surface.ID, OperationID: s.op.ID, Counters: map[string]int64{}, Cumulative: true}
+	}
+	for key, n := range value.usage.Counters {
+		if prior, ok := s.usage.Counters[key]; ok && n < prior {
+			return execution.ErrUsageRegression
+		}
+		s.usage.Counters[key] = n
+	}
+	if value.usage.ModelVersion != "" {
+		s.usage.ModelVersion = value.usage.ModelVersion
+	}
+	if value.usage.ResourceID != "" {
+		s.usage.ResourceID = value.usage.ResourceID
+	}
+	snapshot := *s.usage
+	snapshot.Counters = maps.Clone(s.usage.Counters)
+	return s.observe(snapshot)
+}
+
+func (s *bedrockStream) observe(value UsageObservation) error {
+	if s.run != nil {
+		if err := s.run.observe(value); err != nil {
+			return err
+		}
+	}
+	s.g.emitLegacy(s.r.Context(), s.owner, &value)
+	return nil
+}
+
+// handleEOF settles the lease.
+func (s *bedrockStream) handleEOF() *fault {
+	if !s.closed() {
+		return s.fail(execution.ProtocolIncomplete, s.endedEarly(errNoLastEvent))
+	}
+	usage := s.final()
+	if usage == nil {
+		if err := observeVersionMetadata(s.run, jsonObservation{}); err != nil {
+			return s.fail(execution.ProtocolComplete, err)
+		}
+		return s.settleStream(false)
+	}
+	s.run.modelIdentity(usage)
+	err := normalizeForRun(s.op, usage, s.run)
+	if err == nil {
+		err = s.observe(*usage)
+	}
+	if err != nil {
+		return s.fail(execution.ProtocolComplete, err)
+	}
+	return s.settleStream(true)
+}
+
+// copyEventStream forwards verified Bedrock event-stream messages. Under an execution
+// lease the end of the answer (messageStop and metadata of ConverseStream, or
+// message_stop) is withheld until its usage is acknowledged, and an exception ends
+// the relay. Without a lease the messages are relayed whatever their evidence says;
+// only a message that is cut or damaged ends the stream, because it is not relayed.
+func (x *exchange) copyEventStream() *fault {
+	reader := bufio.NewReaderSize(x.response.Body, 64<<10)
+	stream := &bedrockStream{exchange: x, converse: bedrockConverse(x.op)}
+	readable := true
+	var tail bytes.Buffer
 	for {
 		message, err := readEventMessage(reader)
-		if err := r.Context().Err(); err != nil {
-			fail(err)
-			return
+		if x.gone() {
+			return x.fail(execution.ProtocolIncomplete, context.Canceled)
 		}
-		if errors.Is(err, io.EOF) {
+		if err == io.EOF {
 			break
 		}
+		if err == errEventStreamTruncated {
+			err = x.endedEarly(err)
+		}
 		if err != nil {
-			fail(err)
-			return
+			return x.fail(execution.ProtocolIncomplete, err)
 		}
-		events++
-		kind, event := message.headers[":message-type"], message.headers[":event-type"]
-		if kind == "exception" || kind == "error" {
-			exception = true
+		if readable {
+			err = stream.handleMessage(message)
 		}
-		if converse && kind == "event" {
-			if stopped && event != "metadata" {
-				fail(fmt.Errorf("native data followed stream completion"))
-				return
+		if err != nil && x.run != nil {
+			protocol := execution.ProtocolIncomplete
+			if errors.As(err, new(*providerError)) {
+				protocol = execution.ProtocolComplete // the exception is the provider's last message
 			}
-			switch event {
-			case "contentBlockDelta":
-				run.received(nativePayload{data: message.payload})
-			case "messageStop":
-				var stop struct {
-					Reason string `json:"stopReason"`
-				}
-				if json.Unmarshal(message.payload, &stop) != nil || stop.Reason == "" {
-					fail(errors.New("invalid Bedrock stop event"))
-					return
-				}
-				stopped = true
-			case "metadata":
-				if !stopped || metadata {
-					fail(errors.New("invalid Bedrock metadata sequence"))
-					return
-				}
-				metadata = true
-				var payload map[string]json.RawMessage
-				if json.Unmarshal(message.payload, &payload) != nil || payload == nil {
-					fail(fmt.Errorf("invalid Bedrock metadata event"))
-					return
-				}
-				if raw := payload["usage"]; raw != nil {
-					counters, err := bedrockUsageCounters(raw)
-					if err != nil {
-						fail(err)
-						return
-					}
-					latest = &UsageObservation{Source: "upstream", SurfaceID: g.surface.ID, OperationID: op.ID, Counters: counters, Cumulative: true}
-				}
-			}
+			return x.fail(protocol, err)
 		}
-		if !converse && kind == "event" && event == "chunk" {
-			if invoke.phase == messageStopped {
-				fail(fmt.Errorf("native data followed stream completion"))
-				return
-			}
-			var wrapper struct {
-				Bytes []byte `json:"bytes"`
-			}
-			// An id that names a vendor other than Anthropic never reaches
-			// this parser (bedrock_invoke_families.go).
-			if json.Unmarshal(message.payload, &wrapper) == nil && anthropicShaped(wrapper.Bytes) && invokeRouteOf(r.Context()).anthropic {
-				run.received(nativePayload{data: wrapper.Bytes})
-				value, err := g.inspectJSON(r.Context(), owner, op, wrapper.Bytes, false, true)
-				if err != nil {
-					fail(err)
-					return
-				}
-				if err := invoke.observe(value); err != nil {
-					fail(err)
-					return
-				}
-				if value.usage != nil {
-					// Per-field last value wins: message_delta usage is cumulative
-					// and replaces message_start counters; never summed.
-					if merged == nil {
-						merged = &UsageObservation{Source: "upstream", SurfaceID: g.surface.ID, OperationID: op.ID, Counters: map[string]int64{}, Cumulative: true}
-					}
-					for key, n := range value.usage.Counters {
-						if prior, ok := merged.Counters[key]; ok && n < prior {
-							fail(execution.ErrUsageRegression)
-							return
-						}
-						merged.Counters[key] = n
-					}
-					if value.usage.ModelVersion != "" {
-						merged.ModelVersion = value.usage.ModelVersion
-					}
-					if value.usage.ResourceID != "" {
-						merged.ResourceID = value.usage.ResourceID
-					}
-					snapshot := *merged
-					snapshot.Counters = map[string]int64{}
-					for key, n := range merged.Counters {
-						snapshot.Counters[key] = n
-					}
-					if err = observe(snapshot); err != nil {
-						fail(err)
-						return
-					}
-				}
-			}
+		if err != nil {
+			readable = false
+			x.noteProviderError(err)
 		}
-		if run != nil && ((converse && stopped) || invoke.phase == messageStopped) {
+		if x.run != nil && (stream.stopped || stream.invoke.phase == messageStopped) {
 			if tail.Len()+len(message.raw) > maxEventMessage {
-				fail(fmt.Errorf("event stream tail bound exceeded"))
-				return
+				return x.fail(execution.ProtocolIncomplete, errBodyTooLarge)
 			}
 			tail.Write(message.raw)
-			continue
-		}
-		if _, err = writer.Write(message.raw); err != nil {
-			fail(err)
-			return
+		} else if _, err = x.Write(message.raw); err != nil {
+			return x.undelivered(err)
 		}
 	}
-	if !converse && invoke.phase != messageIdle {
-		// An Anthropic-shaped InvokeModel stream: final only with message_start,
-		// a final cumulative message_delta usage report and message_stop.
-		if invoke.complete() && merged != nil && !exception {
-			final := *merged
-			latest = &final
-		} else if !exception {
-			fail(errors.New("native terminal usage unavailable"))
-			return
+	if x.run == nil {
+		x.start() // the body may be empty
+		if !readable || !stream.closed() {
+			return nil
 		}
+		usage := stream.final()
+		x.g.emitLegacy(x.r.Context(), x.owner, usage)
+		return x.settleStream(usage != nil)
 	}
-	if run == nil {
-		if latest != nil && !exception {
-			latest.Terminal = true
-			g.emitLegacy(r.Context(), owner, latest)
-		}
-		return
+	if broken := stream.handleEOF(); broken != nil {
+		return broken
 	}
-	if exception {
-		_ = run.finish(execution.Result{StatusCode: status, ResponseComplete: true, Err: fmt.Errorf("native stream exception")})
-		return
+	if _, err := x.Write(tail.Bytes()); err != nil {
+		return x.undelivered(err)
 	}
-	if converse && !stopped || events == 0 {
-		fail(errors.New("native terminal event unavailable"))
-		return
-	}
-	if latest == nil || len(latest.Counters) == 0 {
-		// Counter-only policies acknowledge a complete exchange without tokens.
-		if err := run.finish(execution.Result{StatusCode: status, ResponseComplete: true}); err == nil {
-			_, _ = writer.Write(tail.Bytes())
-		}
-		return
-	}
-	latest.Terminal = true
-	run.modelIdentity(latest)
-	if err := normalizeForRun(op, latest, run); err != nil {
-		_ = run.finish(execution.Result{StatusCode: status, ResponseComplete: true, Err: err})
-		return
-	}
-	if err := run.observe(*latest); err != nil {
-		_ = run.finish(execution.Result{StatusCode: status, ResponseComplete: true, Err: err})
-		return
-	}
-	if err := run.finish(execution.Result{StatusCode: status, ResponseComplete: true, Terminal: true}); err != nil {
-		return
-	}
-	g.emitLegacy(run.ctx, owner, latest)
-	_, _ = writer.Write(tail.Bytes())
+	return nil
 }

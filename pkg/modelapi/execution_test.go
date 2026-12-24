@@ -394,7 +394,8 @@ func TestControlledSSEVersionOnlyMetadataPrecedesDriftRejection(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := serve(t, g, "POST", controlledStreamPath, controlledBody, "")
-	if w.Body.String() != first || lease.aborts != 0 || len(lease.observations) != 2 || len(lease.results) != 1 || lease.results[0].Terminal || lease.results[0].Err == nil {
+	delivered, refusal, _ := strings.Cut(w.Body.String(), first)
+	if delivered != "" || !strings.Contains(refusal, "UPSTREAM_RESPONSE_UNACKNOWLEDGED") || strings.Contains(refusal, "model-v2") || lease.aborts != 0 || len(lease.observations) != 2 || len(lease.results) != 1 || lease.results[0].Terminal || lease.results[0].Err == nil {
 		t.Fatal(w.Body.String(), lease.observations, lease.results)
 	}
 	for i, version := range []string{"model-v1", "model-v2"} {

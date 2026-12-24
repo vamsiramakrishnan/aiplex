@@ -204,7 +204,7 @@ const (
 
 	// A response may have been committed. Neither outcome permits replay.
 	OutcomeClientDisconnected = "client_disconnected" // caller left while dispatching or receiving the answer
-	OutcomeStreamAborted      = "stream_aborted"      // upstream stream read failed after a successful response head
+	OutcomeStreamAborted      = "stream_aborted"      // the answer broke off, or carried an error, after a successful response head
 )
 
 // Outcomes lists every class (the metric label set).

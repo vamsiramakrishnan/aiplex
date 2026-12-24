@@ -26,6 +26,10 @@ const (
 var (
 	ErrUpstreamTimeout    = errors.New("upstream time limit reached")
 	ErrResponseIncomplete = errors.New("upstream response incomplete")
+	// ErrUsageUnresolved is what a lease returns for a complete answer without
+	// usage, once it has recorded the attempt as unknown. The hold stays, so the
+	// answer may be delivered.
+	ErrUsageUnresolved = errors.New("complete response without usage evidence")
 )
 
 // UpstreamError is a call to a model, tool or agent endpoint that broke in
@@ -157,6 +161,9 @@ func TraceDispatch(ctx context.Context) (context.Context, *DispatchTrace) {
 // NotSent reports that no try has obtained a connection.
 func (t *DispatchTrace) NotSent() bool { return !t.connected.Load() }
 
+// Elapsed is the time since the dispatch.
+func (t *DispatchTrace) Elapsed() time.Duration { return time.Since(t.started) }
+
 // SendFailed describes a call that ended without a response head.
 func (t *DispatchTrace) SendFailed(ctx context.Context, err error) *UpstreamError {
 	failure := t.failed(ctx, err)
@@ -176,20 +183,16 @@ func (t *DispatchTrace) failed(ctx context.Context, err error) *UpstreamError {
 	return &UpstreamError{
 		TimedOut: exchange || errors.As(err, &network) && network.Timeout(),
 		Exchange: exchange,
-		Elapsed:  time.Since(t.started),
+		Elapsed:  t.Elapsed(),
 		Err:      err,
 	}
 }
 
 // Body returns the body of the response with its read errors as *UpstreamError.
-// failed, if any, is called with the first one.
-func (t *DispatchTrace) Body(ctx context.Context, response *http.Response, failed func(*UpstreamError)) io.ReadCloser {
+func (t *DispatchTrace) Body(ctx context.Context, response *http.Response) io.ReadCloser {
 	return &tracedBody{ReadCloser: response.Body, describe: func(err error) *UpstreamError {
 		failure := t.failed(ctx, err)
 		failure.Phase, failure.Status = PhaseBody, response.StatusCode
-		if failed != nil {
-			failed(failure)
-		}
 		return failure
 	}}
 }
