@@ -27,7 +27,7 @@ can observe and the decisions that prevent it.
 | `credentials` | Keep credentials on the server and retire them when their work ends. | An outage revives a revoked grant or each refresh leaves another billable copy. | `session.refresh`, `session.record`, `session.storage`, `session.recovery`, `tools.lifetime` |
 | `authorize` | Use only approved tools, models, skills, memory and agents. | A new protocol, delegated call or changed artifact bypasses review. | `policy.decision`, `policy.content`, `tools.discovery`, `tools.dispatch`, `tools.compose`, `catalog.publish`, `workspace.evidence`, `edge.forward` |
 | `allocate` | Share capacity across workloads while preserving individual limits. | Concurrent admits overdraw a budget or a retried approval creates credit twice. | `budget.authority`, `budget.grant`, `budget.edit`, `budget.batch`, `budget.refusal`, `quota.capacity`, `rate.caller`, `task.verification`, `sandbox.release` |
-| `deliver` | Finish a managed request or report its last known state. | Failover repeats a side effect, loses a stream or bills for a denied attempt. | `routing.retry`, `routing.health`, `stream.completion`, `stream.disconnect`, `voice.session` |
+| `deliver` | Finish a managed request or report its last known state. | Failover repeats a side effect, loses a stream or bills for a denied attempt. | `routing.retry`, `routing.health`, `upstream.failure`, `stream.completion`, `stream.disconnect`, `voice.session` |
 | `settle` | Bound spend before dispatch and settle from durable evidence. | A timeout releases unproven exposure or an old worker charges a caller twice. | `spend.reserve`, `spend.settle`, `spend.estimate`, `spend.overrun`, `spend.renew`, `batch.settlement`, `recovery.settlement` |
 | `explain` | Trace a decision, cost or missing measurement to its source. | An incomplete export, advisory signal or missing price looks authoritative. | `audit.record`, `audit.export`, `usage.reconcile`, `routing.simulate`, `alerts.delivery`, `observability.signals` |
 | `operate` | Upgrade, restart and roll back without losing approved state. | A stale edit, repeated deployment or incomplete shutdown changes active work. | `capacity.lanes`, `recovery.configuration`, `recovery.copy`, `recovery.modules`, `deployment.apply`, `governance.apply` |
@@ -451,6 +451,21 @@ A downstream disconnect carries no provider health verdict. Make that decision
 even when usage recording is disabled. How the quota attempt of a failed call
 settles changes neither the verdict nor the answer to the caller. A settlement
 that fails can hold back a complete answer. It never replaces a failure.
+
+### `upstream.failure` Say how an upstream call ended
+
+Wait for an upstream as long as the operator allows. Limit connecting, the wait
+for the response headers and every other call separately. A model that takes
+minutes to answer is no reason to wait minutes for a dead host or a token.
+When a limit passes or the connection is lost, say which it was and whether the
+request was sent: to the caller in the status, code and message, to the operator
+in one log line and the ledger. Never put an address, a prompt or the text of
+the transport into an answer.
+
+Give the same answer with and without quota. The provider's own error reaches
+the caller unchanged, however its settlement ends. A repeat is safe only if no
+connection was obtained. Otherwise say that it can run and be billed twice. A
+caller that has left is no failure of the upstream.
 
 ### `stream.completion` Require the provider's actual completion sequence
 

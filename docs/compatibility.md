@@ -18,6 +18,7 @@ The compatibility boundary excludes internal Go packages, database tables, gener
 ## Upgrade from 2.2.0
 
 Replicas of 2.2.0 and of this release can use one database at the same time, so a rolling
+it. 2.2.0 does not start with the new [time limits](#upstream-calls) in its connections
 upgrade needs no downtime, and you can go back. These lists name what an operator has to do,
 in the order of the work. The sections after them give the reasons, and what changes for
 callers.
@@ -78,7 +79,7 @@ callers.
 5. If the Deployment had [variables twice](#variables-that-the-deployment-has-twice), finish
    both runs of `helm upgrade` first. After `helm rollback`, compare the variables with the
    saved list before you replace pods.
-it. The sections below name what changes for operators and callers.
+file, so take them out first. The sections below name what changes for operators and
 
 ### Database
 
@@ -179,6 +180,28 @@ trace: repeat it.
 
 **Rollback.** 2.2.0 can read all records of the new version. It does not know
 `estimated_requests` and erases the count from the budgets it changes.
+### Upstream calls
+**Time limits**
+- Model, tool, agent and A2A calls wait up to 300 seconds for the response headers; 2.2.0
+  gave up after 15. Every proxy in front of the API has to allow as long without a byte.
+  The chart's GKE and Envoy objects allow an hour. Connecting is limited to 10 seconds, for
+  the DNS answer and all addresses of a name together. Other calls keep 15 seconds in total.
+- Leave the connections file as it is until every replica runs this release. 2.2.0 does not
+  start with `connect_timeout`, `response_header_timeout`, `request_timeout` or a duration
+  written as text. Before a rollback, remove these keys and write durations as nanoseconds.
+- `network.timeout` sets each [limit](connected-plexes.md#time-limits-for-upstream-calls)
+  that is not set itself, so an unchanged file keeps its meaning. If you raised it to let
+  slow models answer, replace it with `response_header_timeout` after the rollout, because
+  `timeout` also stretches connecting and token calls. The API no longer starts with a limit
+  below 100 ms or above 24 hours. A number without a unit is in nanoseconds.
+- A new key changes the configuration fingerprint of the governance providers in the file,
+  as a change of `timeout` does. Read and plan again before you apply.
+- A replica that stops waits `AIPLEX_DRAIN_TIMEOUT`, 25 seconds by default, for its calls.
+  A call that is still waiting for its first byte then is cut off.
+
+
+
+
   rendered ends calls below `/api/v1/llm/`, `/api/v1/mcp/` and `/api/v1/a2a/` after 60 seconds.
   Connecting is limited to 10 seconds, for the DNS answer and all addresses of a name together.
 
@@ -200,6 +223,41 @@ trace: repeat it.
 - While both versions run, 2.2.0 replicas count on their own.
 ### Delegated OAuth sessions
 **Answers**
+- A call that gets no complete answer now has the
+  [same status and code](access-points.md#response-headers) with and without quota:
+  `504 UPSTREAM_TIMEOUT`, `502 UPSTREAM_UNAVAILABLE`, `502 UPSTREAM_RESPONSE_INCOMPLETE`, or
+  the provider's own answer. Under quota, 2.2.0 answered `503 EXECUTION_UNAVAILABLE`. An
+  answer that arrived and could not be settled is `502 UPSTREAM_RESPONSE_UNACKNOWLEDGED` or
+  has a `QUOTA_` code. Change automation that matches the old code.
+- `504` is also new for tools, agents and A2A calls, which had a `502` for time limits. A
+  stream of A2A over its limit has the code `UPSTREAM_TIMEOUT` instead of
+  `A2A_STREAM_TIMEOUT`.
+- An SDK that honours `X-Should-Retry` no longer repeats a call by itself when the first one
+  may have run.
+- A client can now see a transport error, such as `unexpected EOF` or an HTTP/2 reset, where
+  a broken answer used to end like a complete one. Take it as an incomplete answer. Logs of
+  a load balancer can show more resets for the same reason. Let a proxy in front of the API
+  speak HTTP/1.1 or HTTP/2 to it: over HTTP/1.0 a break looks like a regular end.
+- A complete answer without usage reaches the caller under quota. Its call stays unknown and
+  keeps its hold, as before.
+**Records and metrics**
+- The usage ledger has the new class `usage_missing` for such an answer. The record has the
+  status `unknown` although the caller has the whole answer. Failed calls under quota are
+  recorded as `timeout`, `server_error` or `upstream_error` where 2.2.0 wrote `unavailable`
+  or `stream_aborted`. Tool and agent calls whose caller left are `client_disconnected`.
+- Circuit breakers see provider failures under quota, so one can open that stayed closed
+  with 2.2.0.
+- `aiplex_quota_lease_finish_failed_total` covers model, tool, agent and skill calls, and no
+  longer counts calls that were recorded as unknown. Review thresholds that use it.
+
+**Start.** Before a replica opens its port, it
+[prepares its first calls](high-availability.md#first-calls-of-a-new-replica). It sends one
+`HEAD /` without a credential to every origin that an identity in the connections file may
+use. If an identity service or an upstream does not answer, the replica starts up to five
+seconds later than before, and its log names the token or connection that is not ready.
+
+
+
 - `POST /api/v1/mcp/connections/{id}/invoke` answers `401 DELEGATED_OAUTH_REQUIRED`
   with the reason and the sign-in path when the user has to sign in at the provider.
   2.2.0 answered `503 CREDENTIAL_UNAVAILABLE`. A Console tab or a TypeScript client of
@@ -426,6 +484,18 @@ aiplex audit list --resource-kind oauth_profile --action delete --status-code 50
 kubectl -n aiplex-system get deployment aiplex-api -o json \
   | jq -r '[.spec.template.spec.containers[0].env[].name] | group_by(.)[] | select(length > 1) | .[0]'
 ```
+### Go packages
+For programs that import packages of this repository:
+| Package | Change |
+| --- | --- |
+| `pkg/modelapi` | `Options.ObserveStreamReadError` is removed. `Options.OnUpstreamFailure` reports every call without a complete answer, and `Options.AbortResponse` breaks the connection to the caller. Without `AbortResponse` the gateway panics with `http.ErrAbortHandler`, so a middleware that recovers has to pass this value on. |
+| `pkg/execution` | `TraceDispatch` replaces `ConnectionTrace`. |
+| `pkg/identityplex` | `VersionedSessionSecretStore` and `ErrSessionRefreshUnavailable` are removed. |
+| `pkg/telemetry` | `Instruments.RecordHTTPShed` takes the lane before the reason. |
+| `sdk/aiplex` | `AlertEventCatalog` is now an alias of `alerts.Catalog`. |
+
+
+
 If it prints any, hold the rollout until both runs are done:
 1. Save the variables: `kubectl -n aiplex-system set env deployment/aiplex-api --list > env-2.2.0.txt`.
 2. Stop replacing pods: `kubectl -n aiplex-system rollout pause deployment/aiplex-api`.

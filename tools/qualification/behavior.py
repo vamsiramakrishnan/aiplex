@@ -463,6 +463,23 @@ CONTRACTS = {
         ),
         "pkg/routing": ("TestAffinityInterrogateBreakerFailoverAndHalfOpenRecoveryWithFakeClock",),
     },
+    "upstream.failure": {
+        "internal/api": (
+            "TestUpstreamFailureLogLine", "TestNamedLimit", "TestLedgerClassesForUpstreamFailures",
+            "TestUpstreamErrorBodiesPerWire", "TestGoneCallerIsNoUpstreamFailure",
+            "TestPrimitiveNotSentReleasesHold", "TestA2AErrorHasNoURL",
+        ),
+        "pkg/modelapi": (
+            "TestTransportFailureSurvivesUnresolvedLease", "TestProviderErrorRelayedUnderLease",
+            "TestCutBodyIsNotTooLarge", "TestSessionDialFailureIsReported",
+        ),
+        "pkg/toolexec": ("TestToolTimeoutIs504WithDispatch", "TestStoppedTryIsNoUpstreamFailure"),
+        "pkg/execution": ("TestDispatchTracePhases", "TestBodyKeepsItsFailure", "TestUpstreamRefusalMapping"),
+        "pkg/endpointpolicy": (
+            "TestLimitsDefaultsLegacyAndNamed", "TestStreamingClientWaitsForSlowHeaders",
+            "TestPingDetectsDeadConnection", "TestConnectLimitCoversDNSAndAllAddresses",
+        ),
+    },
     "stream.completion": {
         "internal/api": (
             "TestRecoverAbortsStartedResponse", "TestCompleteAnswerWithoutUsage",

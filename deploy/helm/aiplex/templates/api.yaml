@@ -241,8 +241,9 @@ spec:
             sleep:
               seconds: {{ .Values.api.preStopSeconds | default 5 }}
         {{- $probes := .Values.api.probes | default dict }}
-        # The startup probe covers migrations and the first store ping, so the
-        # liveness probe never kills a pod that is still starting.
+        # The startup probe covers migrations, the first store ping and up to five
+        # seconds for the first upstream connections, so the liveness probe never
+        # kills a pod that is still starting.
         startupProbe:
           {{- toYaml ($probes.startup | default (dict "httpGet" (dict "path" "/healthz" "port" "http") "periodSeconds" 2 "timeoutSeconds" 2 "failureThreshold" 60)) | nindent 10 }}
         # Liveness checks the process only; dependency health belongs in readiness.

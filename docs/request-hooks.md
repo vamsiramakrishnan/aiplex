@@ -145,7 +145,7 @@ Calls an operator-run sidecar. `format` selects the contract:
     phases: [request]
     timeout_ms: 1500
     http:
-      endpoint: http://presidio-analyzer.hooks.svc.cluster.local:3000
+      endpoint: https://presidio-analyzer.hooks.svc.cluster.local
       format: presidio
       auth_secret_ref: presidio-token     # optional; sent as Authorization: Bearer
       fail_open: false                     # default

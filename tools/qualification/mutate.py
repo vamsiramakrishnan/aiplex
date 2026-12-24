@@ -138,6 +138,15 @@ CASES = (
         "TestRecoveryResolverTakeoverFencesStaleEvidence", "stale result became durable",
     ),
     Mutation(
+        "settlement-replaces-failure", "pkg/modelapi/exchange.go",
+        "\t\t_ = x.run.finish(execution.Result{StatusCode: x.response.StatusCode, ResponseComplete: true, "
+        "Rejected: x.g.rejectedBeforeProcessing(x.response.StatusCode)})\n",
+        "\t\tif err := x.run.finish(execution.Result{StatusCode: x.response.StatusCode, ResponseComplete: true, "
+        "Rejected: x.g.rejectedBeforeProcessing(x.response.StatusCode)}); err != nil {\n"
+        "\t\t\treturn nil, x.faultOf(err)\n\t\t}\n",
+        "TestProviderErrorUnderQuotaFallsOver", "upstream_response_unacknowledged", "internal/api",
+    ),
+    Mutation(
         "ignore-stream-flush", "pkg/modelapi/bridge/stream.go",
         "return flushWriter(w)", "return nil",
         "TestBridgeStopsAfterFailedDelivery", "bridge lost first delivery failure",

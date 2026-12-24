@@ -48,6 +48,8 @@ var foreignNames = []string{
 	"OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "OTEL_TRACES_EXPORTER", "OTEL_TRACES_SAMPLER_ARG", "AGGREGATION_TEMPORALITY_DELTA",
 	// Provider enum values and placeholders.
 	"NO_MATCH_FOUND", "THINKING_LEVEL_UNSPECIFIED", "USER_PRINCIPAL", "PREVIOUS_REVISION",
+	// A setting of HTTP/2, and a code of 2.2.0 that the upgrade notes replace.
+	"SETTINGS_MAX_CONCURRENT_STREAMS", "A2A_STREAM_TIMEOUT",
 }
 
 // internalSettings are variables that the code reads and no operator sets.
