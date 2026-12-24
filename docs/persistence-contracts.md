@@ -230,7 +230,7 @@ go test -race ./pkg/pagination ./pkg/resources ./pkg/usageledger \
 
 # A disposable local PostgreSQL database; tests create isolated schemas:
 AIPLEX_TEST_POSTGRES_DSN='postgres://user:password@127.0.0.1:5432/test?sslmode=disable' \
-  go test -race ./internal/registry/sqlstore -run '^TestPostgres' -count=1 -v
+  go test -race ./internal/registry/sqlstore -count=1 -v
 ```
 
 Local qualification has executed SQLite migrations/CAS/queries and PostgreSQL
