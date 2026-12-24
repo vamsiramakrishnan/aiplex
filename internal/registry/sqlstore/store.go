@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	_ "github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/vamsiramakrishnan/aiplex/internal/registry"
@@ -103,6 +104,9 @@ func Open(ctx context.Context, dialect Dialect, dsn string, opts ...Option) (*St
 	switch dialect {
 	case DialectSQLite:
 		driver = "sqlite"
+		if namesPostgres(dsn) {
+			return nil, fmt.Errorf("sqlstore sqlite needs a file path, not a PostgreSQL address")
+		}
 		release, err := lockSQLiteMigrations(ctx, dsn)
 		if err != nil {
 			return nil, fmt.Errorf("lock sqlite migrations: %w", err)
@@ -111,6 +115,11 @@ func Open(ctx context.Context, dialect Dialect, dsn string, opts ...Option) (*St
 		dsn = sqliteRuntimeDSN(dsn)
 	case DialectPostgres:
 		driver = "pgx"
+		if cfg, err := pgconn.ParseConfig(dsn); err == nil && strings.Contains(cfg.Host, "@") && cfg.Host[0] != '/' {
+			// The driver takes the rest of the password for the host, and its errors
+			// name the host.
+			return nil, errors.New("the PostgreSQL address has an unescaped @ in the user or password: write it as %40")
+		}
 	default:
 		return nil, fmt.Errorf("unsupported SQL dialect %q", dialect)
 	}

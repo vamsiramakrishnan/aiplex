@@ -19,8 +19,8 @@ The IAM API maps identity-provider groups to AIPlex roles and scopes, reports th
 | PUT | `/api/v1/iam/role-bindings/{id}` | Update a role binding | `admin` outside development mode |
 | DELETE | `/api/v1/iam/role-bindings/{id}` | Delete a role binding | `admin` outside development mode |
 | GET | `/api/v1/iam/native/providers` | List native governance providers of the tenant | Grant `aiplex:governance:providers:read` |
-| GET | `/api/v1/iam/native/bindings` | List agent bindings of the tenant | Grant `aiplex:governance:read:bindings` |
-| GET | `/api/v1/iam/native/bindings/{id}` | Read one agent binding | Grant `aiplex:governance:read:{id}` |
+| GET | `/api/v1/iam/native/bindings` | List agent bindings of the tenant | `admin`, or grant `aiplex:governance:read:bindings` |
+| GET | `/api/v1/iam/native/bindings/{id}` | Read one agent binding | `admin`, or grant `aiplex:governance:read:{id}` |
 | PUT | `/api/v1/iam/native/bindings/{id}` | Create or replace an agent binding | `admin` outside development mode |
 | DELETE | `/api/v1/iam/native/bindings/{id}` | Delete an agent binding | `admin` outside development mode |
 | POST | `/api/v1/iam/native/bindings/{id}/read` | Run one read-only operation through a saved binding | Verified identity and the read grant checked by the governance controller |
@@ -386,12 +386,12 @@ Returns the native governance providers of the tenant as a JSON array. The list 
 
 ### Native bindings
 
-`/api/v1/iam/native/bindings` stores agent bindings as tenant resources. Listing and reading require a read grant. Writes follow the resource rules of the other APIs: the body must be one JSON object, an existing binding needs its current revision in `If-Match`, and a delete needs `If-Match`.
+`/api/v1/iam/native/bindings` stores agent bindings as tenant resources. Listing and reading require the `admin` role or a read grant. Writes follow the resource rules of the other APIs: the body must be one JSON object, an existing binding needs its current revision in `If-Match`, and a delete needs `If-Match`.
 
 | Method | Path | Grant | Success |
 |---|---|---|---|
-| GET | `/api/v1/iam/native/bindings` | `aiplex:governance:read:bindings` | 200 with an array of resource envelopes |
-| GET | `/api/v1/iam/native/bindings/{id}` | `aiplex:governance:read:{id}` | 200 with a resource envelope and an `ETag` |
+| GET | `/api/v1/iam/native/bindings` | Caller is `admin`, or `aiplex:governance:read:bindings` | 200 with an array of resource envelopes |
+| GET | `/api/v1/iam/native/bindings/{id}` | Caller is `admin`, or `aiplex:governance:read:{id}` | 200 with a resource envelope and an `ETag` |
 | PUT | `/api/v1/iam/native/bindings/{id}` | Caller is `admin` outside development mode | 200 with a resource envelope |
 | DELETE | `/api/v1/iam/native/bindings/{id}` | Caller is `admin` outside development mode | 204 |
 

@@ -63,71 +63,80 @@ func lockSQLiteMigrations(ctx context.Context, dsn string) (func(), error) {
 	}, nil
 }
 
-// sqliteMigrationFilename resolves the lock identity without opening SQLite:
-// even Ping and DSN connection pragmas can read or write the database. Match the
-// pinned driver's plain-path query handling and SQLite's local file URI paths.
-func sqliteMigrationFilename(dsn string) (string, error) {
-	filename := dsn
-	uri := strings.HasPrefix(dsn, "file:")
-	if uri {
-		u, err := url.Parse(dsn)
-		if err != nil {
-			return "", fmt.Errorf("invalid sqlite file URI")
-		}
-		if u.User != nil || (u.Host != "" && u.Host != "localhost") {
-			return "", fmt.Errorf("sqlite file URI must use a local path")
-		}
-		filename = u.Path
-		if u.Opaque != "" {
-			filename, err = url.PathUnescape(u.Opaque)
-			if err != nil {
-				return "", fmt.Errorf("invalid sqlite file URI path")
-			}
-		}
-		query, err := url.ParseQuery(u.RawQuery)
-		if err != nil {
-			return "", fmt.Errorf("invalid sqlite file URI query")
-		}
-		if len(query["mode"]) > 1 {
-			return "", fmt.Errorf("sqlite file URI must not repeat mode")
-		}
-		// SQLite's C URI parser can truncate at NUL. Refuse it rather than lock
-		// a different filename or mistake a disk database for a memory database.
-		for key, values := range query {
-			if strings.ContainsRune(key, 0) {
-				return "", fmt.Errorf("sqlite file URI must not contain NUL")
-			}
-			for _, value := range values {
-				if strings.ContainsRune(value, 0) {
-					return "", fmt.Errorf("sqlite file URI must not contain NUL")
-				}
-			}
-		}
-		if strings.ContainsRune(filename, 0) || strings.ContainsRune(dsn, 0) {
-			return "", fmt.Errorf("sqlite filename must not contain NUL")
-		}
-		if query.Get("mode") == "memory" || filename == "" || filename == ":memory:" {
-			return "", nil
-		}
-		// SQLite strips the URI slash before a Windows drive letter.
-		if runtime.GOOS == "windows" && len(filename) >= 3 && filename[0] == '/' && filename[2] == ':' {
-			filename = filename[1:]
-		}
-		filename = filepath.FromSlash(filename)
-	} else {
-		// modernc treats a leading '?' as part of the filename. Query options
-		// on ordinary paths do not activate SQLite URI flags such as mode=memory.
-		if i := strings.IndexByte(filename, '?'); i > 0 {
-			filename = filename[:i]
-		}
+// sqliteFilename returns the file a SQLite DSN names, without opening or
+// creating anything. It is empty for an in-memory database. Match the pinned
+// driver's plain-path query handling and SQLite's local file URI paths.
+func sqliteFilename(dsn string) (string, error) {
+	if !strings.HasPrefix(dsn, "file:") {
 		if strings.ContainsRune(dsn, 0) {
 			return "", fmt.Errorf("sqlite filename must not contain NUL")
 		}
-		if filename == ":memory:" {
+		// modernc treats a leading '?' as part of the filename. Query options
+		// on ordinary paths do not activate SQLite URI flags such as mode=memory.
+		if i := strings.IndexByte(dsn, '?'); i > 0 {
+			dsn = dsn[:i]
+		}
+		if dsn == ":memory:" {
 			return "", nil
 		}
-		parent, _ := filepath.Split(filename)
-		if parent != "" {
+		return dsn, nil
+	}
+	u, err := url.Parse(dsn)
+	if err != nil {
+		return "", fmt.Errorf("invalid sqlite file URI")
+	}
+	if u.User != nil || (u.Host != "" && u.Host != "localhost") {
+		return "", fmt.Errorf("sqlite file URI must use a local path")
+	}
+	filename := u.Path
+	if u.Opaque != "" {
+		filename, err = url.PathUnescape(u.Opaque)
+		if err != nil {
+			return "", fmt.Errorf("invalid sqlite file URI path")
+		}
+	}
+	query, err := url.ParseQuery(u.RawQuery)
+	if err != nil {
+		return "", fmt.Errorf("invalid sqlite file URI query")
+	}
+	if len(query["mode"]) > 1 {
+		return "", fmt.Errorf("sqlite file URI must not repeat mode")
+	}
+	// SQLite's C URI parser can truncate at NUL. Refuse it rather than lock
+	// a different filename or mistake a disk database for a memory database.
+	for key, values := range query {
+		if strings.ContainsRune(key, 0) {
+			return "", fmt.Errorf("sqlite file URI must not contain NUL")
+		}
+		for _, value := range values {
+			if strings.ContainsRune(value, 0) {
+				return "", fmt.Errorf("sqlite file URI must not contain NUL")
+			}
+		}
+	}
+	if strings.ContainsRune(filename, 0) || strings.ContainsRune(dsn, 0) {
+		return "", fmt.Errorf("sqlite filename must not contain NUL")
+	}
+	if query.Get("mode") == "memory" || filename == "" || filename == ":memory:" {
+		return "", nil
+	}
+	// SQLite strips the URI slash before a Windows drive letter.
+	if runtime.GOOS == "windows" && len(filename) >= 3 && filename[0] == '/' && filename[2] == ':' {
+		filename = filename[1:]
+	}
+	return filepath.FromSlash(filename), nil
+}
+
+// sqliteMigrationFilename resolves the lock identity without opening SQLite:
+// even Ping and DSN connection pragmas can read or write the database. It
+// creates the parent directory of a plain path.
+func sqliteMigrationFilename(dsn string) (string, error) {
+	filename, err := sqliteFilename(dsn)
+	if err != nil || filename == "" {
+		return "", err
+	}
+	if !strings.HasPrefix(dsn, "file:") {
+		if parent, _ := filepath.Split(filename); parent != "" {
 			if err := os.MkdirAll(parent, 0o700); err != nil {
 				return "", fmt.Errorf("create sqlite directory: %w", err)
 			}

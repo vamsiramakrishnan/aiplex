@@ -48,18 +48,138 @@ Usage `Get`, `List` and cost backfill exclude records outside the configured ret
 
 SQL expiry controls API visibility. Automatic physical deletion of expired SQL usage and feedback rows is **not implemented**. Plan database housekeeping separately if deletion deadlines or disk growth matter. The control-plane audit table has no automatic SQL retention policy either. Firestore TTL deletion is configured separately from read-time expiry checks.
 
-## Direct SQLite <-> PostgreSQL migration and declarative export/import
+## Moving data
 
-AIPlex provides two supported paths for moving between single-replica SQLite and shared PostgreSQL deployments:
+`aiplex db migrate` copies a database. `aiplex export` and `aiplex import` copy the configuration of one tenant through the API.
 
-1. **Direct database migration (`aiplex db migrate`).** Copies persisted SQLite or PostgreSQL tables inside one target transaction (`--scope all` or `--scope config`), after running Goose migrations on both stores. Use `--from-env` / `--to-env` so database credentials never appear in process arguments; DSN passwords are redacted in reports and errors. Migration excludes ephemeral PKCE pending states (`identity-oauth-pending-state`) and expired replay nonces (`aiplex_nonces`), leaves out the counters of the per-caller rate limit (`aiplex_caller_windows`), preserves resource revisions, deletion tombstones, `configuration_head.generation`, and bit-exact verifiable `audit_events` hash chains, rebuilds `usage_ledger_tags`, `usage_ledger_budgets` and the configuration fingerprints through target triggers, fails closed on non-empty targets unless `--overwrite` is confirmed, and verifies every table (and derived usage projection tables) by row count and collation-independent 256-bit content digest after commit.
+### Copy a database
 
-   ```bash
-   aiplex db migrate --from ./aiplex.db --to-env AIPLEX_DATABASE_URL --dry-run
-   aiplex db migrate --from ./aiplex.db --to-env AIPLEX_DATABASE_URL --scope all
-   ```
+Stop every AIPlex process that uses either database, then:
 
-2. **Declarative tenant backup/restore (`aiplex export` / `aiplex import`).** `aiplex export` paginates all declarative tenant configuration resources into a deterministic, zero-secret `aiplex.export/v2` JSON or YAML bundle and fails closed on any API error (pass `--skip-unavailable` only when intentionally skipping disabled optional modules). `aiplex import -f <bundle>` restores resources in topological dependency order (`network-profile` / `oauth-profile` -> surfaces / connections / clients -> `access-point` -> budgets / prices / discounts / seats -> policies / hooks / webhooks / role bindings) with `--dry-run`, idempotent unchanged detection, and `--on-conflict fail|skip|update`. Individual `get -o json|yaml` outputs (including wrapped `spec`, `policy`, and `price` envelopes) also roundtrip directly into `apply`/`set` commands.
+```bash
+aiplex db migrate --from ./aiplex.db --to-env AIPLEX_DATABASE_URL --dry-run
+aiplex db migrate --from ./aiplex.db --to-env AIPLEX_DATABASE_URL
+```
+
+An address is a SQLite file (`./aiplex.db` or `sqlite:///var/lib/aiplex/aiplex.db`) or a PostgreSQL address (`postgres://user@host:5432/aiplex` or `host=db dbname=aiplex`). Any other form is refused. Percent-encode special characters in the password of a URL: one with an unescaped `@` is refused. `--from-env` and `--to-env` read the address from an environment variable, so a password stays out of the process list. The command never prints a password.
+
+**The source is only read.** It has to exist, hold data and be at the schema version of the `aiplex` you run. The command creates nothing for a missing file, with or without `--dry-run`. A database of an older release has to be started once with this release before it can be copied.
+
+**The target is replaced in one transaction.** Before the commit, the command reads the copied tables back and compares every row with the source by count and digest, the derived usage tables included. It then reads the source a second time and stops if anything changed since the copy began. After any failure the target holds what it held before. The one exception is a connection that breaks during the commit: the command says that it does not know the outcome, and `--dry-run` shows what the target holds. A target that holds data is refused unless you pass `--overwrite`, which shows both row counts and asks first (`--yes` answers it in scripts). The source itself is refused as a target, also under another address, and so is a SQLite file of another program. A target of an older release first gets the schema of this release, as if you had started this release on it, and keeps that schema even if the copy fails.
+
+The command does not notice a server that keeps running without writing during the copy. What it writes later stays in the old database, and a server on the target keeps serving the configuration it has in memory. That is why both have to be stopped.
+**A dry run changes nothing.** It lists what a copy would read, what it would leave behind, and [text that PostgreSQL cannot store](#text-that-postgresql-cannot-store). It also asks a PostgreSQL target whether the schema of its `search_path` exists, whether it accepts writes, and whether the role may create the missing tables and change the rows of the others. If the copy would be refused, it ends with the same error and exit code. It does not find out whether a SQLite target can be written.
+A copy prints a line on stderr before each table. The limits `statement_timeout`, `idle_in_transaction_session_timeout` and `transaction_timeout` of a PostgreSQL server do not end it, on either side. They still apply while the target gets its schema, and the command cannot lift the limits of a proxy or pooler.
+Every copy leaves this behind, and the report lists it:
+
+
+
+
+| Left behind | Why |
+| --- | --- |
+| Usage records with their feedback, audit events, runs with their events and the actions taken on them, and the histories of deployments, skill calls and policy denials | Reports and the audit log show only what happened on the target |
+| Quota counters, attempts and MCP tasks | Every budget and allocation starts its current window at zero, so the copy allows again what was already spent. A [task](mcp-task.md) of the source is not found there. A [batch](model-batches.md#open-state) whose quota attempt is still open never settles there, and the last line of its results is withheld |
+| Quota loans | Grant them again with `aiplex quota loan-grant` |
+| Schedulers | The first start creates them with empty queues. The API refuses to start if a [`scheduling` entry](quotaplex-integration.md#membership-configuration-and-administration-mechanisms) of the quota file has an `expected_digest`, so leave it out for this start |
+| Unexpired replay nonces | A [process proof](process-replay.md) that was just used at the source can be used once more on the copy until it expires |
+A target that already has another quota policy or host configuration active keeps its own policies, quarantined bindings and allocations, because its API would not start on those of the source. The report says so. Set its allocations with `aiplex quota organization set`.
+#### Text that PostgreSQL cannot store
+PostgreSQL stores no text with a zero byte or with bytes that are not UTF-8. SQLite does. AIPlex 2.2.0 and older put the decoded path of every audited request into the audit log, refused requests included, so one `DELETE /api/v1/budgets/a%00b` is enough. This release refuses such a request with `400`.
+A copy from SQLite to PostgreSQL first checks the text of every row, and so does its dry run. If there is such text, nothing is copied. The command says how many rows have it and names table, tenant, key and columns of the first 100.
+`--escape-text` copies these rows and writes each such byte as `\x` and two hex digits, here `/api/v1/budgets/a\x00b`. The report lists the rows that were changed. The hashes of the audit log were made from the original bytes, and the copy keeps them. `aiplex audit verify` therefore answers `Valid: false` for an export from the copy, and with `-o json` it names exactly the changed events in `broken_links`. Keep the source database as the proof, because only it has the original bytes. An export from the source verifies. Only events with bytes that are not UTF-8 can be named there too, because an export cannot hold these bytes.
+
+
+
+
+
+| Sign-ins in progress (`identity-oauth-pending-state`) | The person starts again |
+| Expired replay nonces | No longer checked |
+| Rate-limit counters (`aiplex_caller_windows`) | They count one minute and restart from zero |
+| [Configuration fingerprints](persistence-contracts.md#configuration-fingerprints) (`module_resource_fingerprints`) | The target writes its own |
+| Schema version (`aiplex_schema_versions`) | Each database keeps its own |
+
+The exit code is 2 for an address, source or target that cannot be used and for text that needs `--escape-text`, 4 for a missing source file, 5 when the target holds data, a database is in use or the source changed, and 1 for anything else.
+#### Copy only the configuration
+`--scope config` copies every stored resource, including budgets with their overrides and granted top-ups, configuration revisions, and the registry with agents, role bindings, user scopes and delegations. It also copies what was decided about quotas: the active quota policies with their host configuration, the bindings that are [quarantined after an overrun](quotaplex-integration.md#respond-to-an-overrun), and the [allocations of the organization](organization-allocation.md). An API with the quota file of the source starts on the copy.
+This stays behind as well, and the target keeps what it has of it:
+| Left behind with `--scope config` | What that means for the copy |
+
+
+
+
+
+### Copy the configuration of a tenant
+
+```bash
+aiplex export --out tenant.json
+aiplex import -f tenant.json --dry-run
+aiplex import -f tenant.json
+```
+
+Both commands need the `admin` role. The bundle is JSON or YAML (`-o yaml`) and sorted. It holds references to secrets instead of secret values, and no webhook [whose URL can hold a credential](#webhooks-with-a-credential-in-the-url). Export fails if any section cannot be read. `--skip-unavailable` leaves out sections whose module is switched off. The bundle names every section that is left out.
+
+A section that was exported is in the bundle even when it is empty:
+
+| Section | Holds |
+| --- | --- |
+| `network_profiles`, `oauth_profiles` | Network and OAuth profiles |
+| `model_surfaces`, `tool_connections`, `agent_connections`, `client_destinations` | Saved connections |
+| `agent_bindings`, `client_registrations` | Agent bindings and client registrations |
+| `access_points` | Access points |
+| `budgets` | Budgets, without overrides and top-ups |
+| `model_prices`, `contract_discounts`, `licensed_seats` | Prices, discounts and licensed seats |
+| `access_policies`, `hook_policies` | Access policies and hook policies |
+| `alert_webhooks` | Alert webhooks, without those that have [a credential in the URL](#webhooks-with-a-credential-in-the-url) |
+| `role_bindings` | Role bindings. They apply to every tenant, so only an administrator of the [home tenant](authorization.md#tenant-rules) can export and import them |
+| `deployment_intents` | Only with `--include-deployment` |
+
+Everything else stays where it is. `aiplex export` writes this list to `skipped_sections` and to stderr, and `aiplex import` prints it:
+
+| Not in a bundle | What to do |
+| --- | --- |
+| `budget_adjustments` | Overrides, granted top-ups and top-up requests. A grant imported twice would be credited twice. Read them with `aiplex budgets adjustments list <budget-id>`, or copy the database |
+| `credentials` | Secret values and people's sign-ins. Create the secrets in the new environment. People sign in again |
+| `user_scopes`, `user_identity_providers`, `tenants`, `llm_routes` | They apply to the whole deployment, not to one tenant. Read them with `aiplex agents user-scopes get <principal-id>`, `aiplex identity user-providers list`, `aiplex tenants list` and `aiplex llm routes` |
+| `agents` | Agent registrations and identities belong to one deployment. Register them again with `aiplex agents register <client-id> --name <name>` |
+| `sharing` | Who may use a connection, skill, shared agent or memory. Imported connections stay private until they are shared again |
+| `skills_agents_memory` | Published skills, shared agents, memory and their attestations. Publish them again |
+| `licensed_rosters` | Rosters synced from a seat source. Sync them again |
+| `organization_allocations`, `sandbox_policy`, `fleet` | Read them with `aiplex quota organization get <tenant>`, `aiplex sandboxes policy get` and `aiplex fleet` |
+| `deployments` | Instances, plans, approvals and delegations describe what runs now |
+| `records` | Usage, audit events, quota counters, runs and batches. Copy the database |
+
+An export reads one section after another. If someone changes the tenant meanwhile, the bundle can hold the state before and after the change.
+
+`get -o json` and `get -o yaml` of a single resource can be passed to the matching `apply` or `set` command.
+
+#### How an import writes
+
+The import first lists what the tenant holds. Then it writes only what is missing or differs. `--on-conflict` decides about what differs: `fail` (the default) leaves it and ends with an error, `skip` leaves it, and `update` replaces it. If a run ends early, run the same command again: it goes on with what is missing.
+
+`--dry-run` writes nothing. It says what a run would do, and which resources refer to one that is neither in the bundle nor in the tenant. The other checks of the API need a write. For example, a dry run does not notice that a secret, an identity reference or a deployed skill server is missing, or that an endpoint is not allowed. Network profiles, agent connections and agent bindings hold the ID of their tenant, and the API refuses them in a tenant with another ID.
+
+A resource is saved after those that it refers to. An access point can be there before the budgets and policies that limit it, so import into a tenant that does not serve calls yet.
+
+An access point and a client registration can refer to each other. The import then saves the access point twice. At first it has only its models and the principal `nobody: aiplex import has not completed this access point`, which no caller can have, so it admits nobody. After the registration it is completed. If the run ends in between, the next import completes it. An access point that the tenant already holds is never closed like this. If a new registration needs a model that only the new version of such an access point has, the API refuses both. Then add the model to the access point by hand first.
+
+A write is refused if someone else changed the resource since the import listed it. New licensed seats are the exception: they are sent 200 at a time, and a seat that someone else adds at the same moment is replaced.
+
+Every other write is one request, and the API allows a caller [600 requests per minute](high-availability.md#per-caller-rate-limits) unless you set another limit. When the limit is reached, export and import say how long they wait, and then go on.
+
+#### Webhooks with a credential in the URL
+
+Whoever knows the URL of a Slack or PagerDuty webhook can post to it, and the query string of any URL can hold a key. Export leaves out webhooks of the format `slack` or `pagerduty` and those with a query string, and `skipped_sections` names each one. Copy such a webhook by hand, without its revision, which belongs to the old tenant. Here `new` is the CLI context of the new tenant:
+
+```bash
+aiplex alerts get ops-slack -o yaml | grep -v '^revision:' > ops-slack.yaml
+aiplex --context new alerts apply ops-slack -f ops-slack.yaml
+```
+
+This file holds the credential, so delete it afterwards. The URLs of all other webhooks are in the bundle. If one has a key in its path, keep the bundle like a secret.
+
+#### Bundles of older releases
+
+`aiplex import` also reads bundles of 2.2.0 and 2.1.0. They can hold every webhook URL, so keep them like secrets. 2.2.0 exports deployment intents only with `--include-deployment` and does not say so. 2.1.0 left out sections that it did not know or could not read and still reported success. Check the list of missing sections that the import prints.
 
 ## Work that remains
 

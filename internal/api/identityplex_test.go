@@ -635,3 +635,49 @@ func TestIdentityPlexDelegatedOAuthFlowIsolationAndNoTokenLeak(t *testing.T) {
 		t.Fatalf("prod create with loopback HTTP = %d, want 400", w.Code)
 	}
 }
+
+// A profile saved in development mode can have endpoints that the server refuses
+// outside of it. An administrator still sees it, and can correct or delete it.
+func TestUnusableOAuthProfileIsShown(t *testing.T) {
+	const path = "/api/v1/identity/oauth-profiles"
+	profile := identityplex.OAuthProfile{
+		Issuer:                "http://127.0.0.1:9000",
+		AuthorizationEndpoint: "http://127.0.0.1:9000/auth",
+		TokenEndpoint:         "http://127.0.0.1:9000/token",
+		ClientID:              "local",
+		RedirectURIs:          []string{"http://127.0.0.1:9123/callback"},
+		PKCERequired:          true,
+	}
+	dev, f := newIdentityPlexFixture(t, true), newIdentityPlexFixture(t, false)
+	if w := dev.do(http.MethodPut, path+"/local-idp", "tenant-a", "admin-1", "admin", "", profile); w.Code != http.StatusCreated {
+		t.Fatalf("save in development mode: %d %s", w.Code, w.Body)
+	}
+	stored, err := dev.store.Get(t.Context(), "tenant-a", identityplex.KindOAuthProfile, "local-idp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.Put(t.Context(), stored, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	list := f.do(http.MethodGet, path, "tenant-a", "dep-1", "deployer", "", nil)
+	var listed []resources.Record
+	if err := json.Unmarshal(list.Body.Bytes(), &listed); err != nil || len(listed) != 1 || string(listed[0].Spec) != string(stored.Spec) {
+		t.Errorf("list: %d %s", list.Code, list.Body)
+	}
+	if w := f.do(http.MethodGet, path+"/local-idp", "tenant-a", "dep-1", "deployer", "", nil); w.Code != http.StatusOK || w.Header().Get("ETag") != `"1"` {
+		t.Errorf("get: %d %s", w.Code, w.Body)
+	}
+	authorize := map[string]string{"redirect_uri": profile.RedirectURIs[0]}
+	if w := f.do(http.MethodPost, path+"/local-idp/authorize", "tenant-a", "alice", "viewer", "", authorize); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "OAUTH_PROFILE_INVALID") {
+		t.Errorf("authorize: %d %s", w.Code, w.Body)
+	}
+
+	profile.Issuer, profile.AuthorizationEndpoint, profile.TokenEndpoint = f.idp.URL, f.idp.URL+"/auth", f.idp.URL+"/token"
+	if w := f.do(http.MethodPut, path+"/local-idp", "tenant-a", "admin-1", "admin", `"1"`, profile); w.Code != http.StatusOK {
+		t.Errorf("correct: %d %s", w.Code, w.Body)
+	}
+	if w := f.do(http.MethodPost, path+"/local-idp/authorize", "tenant-a", "alice", "viewer", "", authorize); w.Code != http.StatusOK {
+		t.Errorf("authorize with the corrected profile: %d %s", w.Code, w.Body)
+	}
+}

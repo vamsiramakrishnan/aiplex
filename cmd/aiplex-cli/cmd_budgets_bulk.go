@@ -71,7 +71,8 @@ changing anything.
 The command sends 1,000 rows per request, in file order, and stops at the first
 request without a definite answer. To continue, run the same command with the
 same --idempotency-key: rows that were applied are not applied again. The key is
-printed before the first request. Never reuse a key for other rows.
+printed before the first request. Never reuse a key for other rows. If the API's
+rate limit is reached, the command says how long it waits and goes on.
 
 A file with two rows for one scope is refused. Only top-ups can repeat a scope,
 if every row for it has its own entry_id.
@@ -120,7 +121,7 @@ func runBudgetsBulkAdjust(cmd *cobra.Command, budgetID string, bf bulkAdjustFlag
 		cmd.PrintErrln("These top-ups have no expiry. They count in every window until they are removed.")
 	}
 
-	run := bulkAdjustRun{cmd: cmd, client: newClient(), budgetID: budgetID, file: req}
+	run := bulkAdjustRun{cmd: cmd, client: pacedClient(cmd), budgetID: budgetID, file: req}
 	sum, stop := run.sendAll(parts)
 	if sum.BudgetID != "" {
 		sum.IdempotencyKey, sum.Total = req.IdempotencyKey, len(req.Items)
@@ -289,7 +290,7 @@ func (r *bulkAdjustRun) send(part aiplex.BulkAdjustmentRequest, first int) (resp
 		}
 		result := bulkPartAfter(err)
 		state = max(state, result)
-		if !r.answered || result == bulkPartRefused && apiErr.StatusCode != http.StatusTooManyRequests {
+		if !r.answered || result == bulkPartRefused {
 			return retry.Permanent(err)
 		}
 		if attempt == 1 {

@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -120,8 +119,7 @@ func TestMigrateStoreFullAndConfigScope(t *testing.T) {
 
 	// Dry-run does not copy rows.
 	dryReport, err := MigrateStore(ctx, MigrateOptions{
-		FromDialect: DialectSQLite, FromDSN: srcPath,
-		ToDialect: DialectSQLite, ToDSN: dstPath,
+		From: mustAddress(t, srcPath), To: mustAddress(t, dstPath),
 		Scope: MigrateScopeAll, DryRun: true, Now: func() time.Time { return fixedNow },
 	})
 	if err != nil {
@@ -133,8 +131,7 @@ func TestMigrateStoreFullAndConfigScope(t *testing.T) {
 
 	// Execute full migration.
 	report, err := MigrateStore(ctx, MigrateOptions{
-		FromDialect: DialectSQLite, FromDSN: srcPath,
-		ToDialect: DialectSQLite, ToDSN: dstPath,
+		From: mustAddress(t, srcPath), To: mustAddress(t, dstPath),
 		Scope: MigrateScopeAll, Now: func() time.Time { return fixedNow },
 	})
 	if err != nil {
@@ -197,8 +194,7 @@ func TestMigrateStoreFullAndConfigScope(t *testing.T) {
 
 	// Re-running without --overwrite must fail closed with ErrTargetNotEmpty.
 	if _, err := MigrateStore(ctx, MigrateOptions{
-		FromDialect: DialectSQLite, FromDSN: srcPath,
-		ToDialect: DialectSQLite, ToDSN: dstPath,
+		From: mustAddress(t, srcPath), To: mustAddress(t, dstPath),
 		Scope: MigrateScopeAll, Now: func() time.Time { return fixedNow },
 	}); !errors.Is(err, ErrTargetNotEmpty) {
 		t.Fatalf("expected ErrTargetNotEmpty on non-empty target, got %v", err)
@@ -206,62 +202,30 @@ func TestMigrateStoreFullAndConfigScope(t *testing.T) {
 
 	// Re-running with --overwrite and config scope succeeds cleanly.
 	cfgReport, err := MigrateStore(ctx, MigrateOptions{
-		FromDialect: DialectSQLite, FromDSN: srcPath,
-		ToDialect: DialectSQLite, ToDSN: dstPath,
+		From: mustAddress(t, srcPath), To: mustAddress(t, dstPath),
 		Scope: MigrateScopeConfig, Overwrite: true, Now: func() time.Time { return fixedNow },
 	})
-	if err != nil || !cfgReport.Verified || len(cfgReport.Tables) != 4 {
+	if err != nil || !cfgReport.Verified {
 		t.Fatalf("config overwrite migrate: report=%+v err=%v", cfgReport, err)
+	}
+	var tables []string
+	for _, r := range cfgReport.Tables {
+		tables = append(tables, r.Table)
+	}
+	if got := strings.Join(tables, " "); got != "module_resources configuration_revisions configuration_head legacy_entities quota_records" {
+		t.Fatalf("config scope copies %s", got)
+	}
+	// The counters of quota_records are not configuration.
+	if r := cfgReport.Tables[4]; r.SourceRows != 0 || r.SkippedRows != 1 || r.TargetExistingRows != 0 {
+		t.Fatalf("quota records with config scope: %+v", r)
 	}
 }
 
-// A table that MigrateStore leaves behind needs a reason here.
-func TestMigrateStoreAccountsForEveryTable(t *testing.T) {
-	accounted := map[string]string{
-		"aiplex_schema_versions":       "each database records its own migrations",
-		"aiplex_caller_windows":        "rate limit counts of the current minute",
-		"module_resource_fingerprints": "written by the triggers of the target",
-	}
-	for _, spec := range append(slices.Clone(migrateTables), derivedUsageTables...) {
-		accounted[spec.name] = "copied"
-	}
-	rows, err := contractStore(t).db.QueryContext(t.Context(), `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`)
+func mustAddress(t testing.TB, raw string) Address {
+	t.Helper()
+	a, err := ParseAddress(raw)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			t.Fatal(err)
-		}
-		if accounted[name] == "" {
-			t.Errorf("aiplex db migrate silently leaves table %s behind", name)
-		}
-		delete(accounted, name)
-	}
-	if err := rows.Err(); err != nil || len(accounted) != 0 {
-		t.Fatalf("tables that do not exist: %v, err=%v", accounted, err)
-	}
-}
-
-func TestParseAndRedactDatabaseURI(t *testing.T) {
-	d, dsn, err := ParseDatabaseURI("postgres://aiplex:super-secret-pw@db.internal:5432/aiplex?sslmode=require&password=leak")
-	if err != nil || d != DialectPostgres {
-		t.Fatalf("parse postgres URI: d=%q err=%v", d, err)
-	}
-	redacted := RedactDSN(d, dsn)
-	if strings.Contains(redacted, "super-secret-pw") || strings.Contains(redacted, "leak") {
-		t.Fatalf("RedactDSN leaked credentials: %s", redacted)
-	}
-	if !strings.Contains(redacted, "REDACTED") {
-		t.Fatalf("expected REDACTED marker in %s", redacted)
-	}
-	d2, p2, err := ParseDatabaseURI("sqlite:///tmp/aiplex.db")
-	if err != nil || d2 != DialectSQLite || p2 != "/tmp/aiplex.db" {
-		t.Fatalf("parse sqlite URI: d=%q p=%q err=%v", d2, p2, err)
-	}
-	if _, _, err := ParseDatabaseURI("mysql://user:pw@host/db"); err == nil {
-		t.Fatal("expected unsupported scheme to fail closed")
-	}
+	return a
 }

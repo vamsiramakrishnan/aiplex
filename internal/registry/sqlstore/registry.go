@@ -607,23 +607,26 @@ func (s *Store) ListDelegationTrace(ctx context.Context, traceID string, limit i
 	return s.queryDelegations(ctx, "", true, traceID, limit)
 }
 
+// payloadField is the SQL of one text field of a stored payload, empty if the
+// payload does not have it. PostgreSQL stores a JSON document with a zero
+// character in any of its texts, but then refuses to read a field of it. That
+// would fail the whole query because of one row.
+func payloadField(dialect Dialect, name string) string {
+	if dialect == DialectPostgres {
+		return `COALESCE(replace(payload_json, '\u0000', '\ufffd')::jsonb ->> '` + name + `', '')`
+	}
+	return `COALESCE(json_extract(payload_json, '$.` + name + `'), '')`
+}
+
 func (s *Store) queryDelegations(ctx context.Context, agentID string, filterTrace bool, traceID string, limit int) ([]models.Delegation, error) {
 	where := []string{"kind = ?"}
 	args := []any{kindDelegation}
 	if agentID != "" {
-		if s.dialect == DialectPostgres {
-			where = append(where, `(group_key = ? OR COALESCE(payload_json::jsonb ->> 'caller_agent_id', '') = ? OR COALESCE(payload_json::jsonb ->> 'callee_agent_id', '') = ?)`)
-		} else {
-			where = append(where, `(group_key = ? OR COALESCE(json_extract(payload_json, '$.caller_agent_id'), '') = ? OR COALESCE(json_extract(payload_json, '$.callee_agent_id'), '') = ?)`)
-		}
+		where = append(where, `(group_key = ? OR `+payloadField(s.dialect, "caller_agent_id")+` = ? OR `+payloadField(s.dialect, "callee_agent_id")+` = ?)`)
 		args = append(args, agentID, agentID, agentID)
 	}
 	if filterTrace {
-		if s.dialect == DialectPostgres {
-			where = append(where, `COALESCE(payload_json::jsonb ->> 'trace_id', '') = ?`)
-		} else {
-			where = append(where, `COALESCE(json_extract(payload_json, '$.trace_id'), '') = ?`)
-		}
+		where = append(where, payloadField(s.dialect, "trace_id")+` = ?`)
 		args = append(args, traceID)
 	}
 	q := `SELECT payload_json FROM legacy_entities WHERE ` + strings.Join(where, " AND ") + ` ORDER BY updated_at_ns DESC, id ASC`

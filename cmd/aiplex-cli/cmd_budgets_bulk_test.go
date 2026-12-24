@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -216,6 +217,30 @@ func TestBulkAdjustAsksAgainUntilTheResultIsKnown(t *testing.T) {
 	}
 	if want := []string{"k", "k/2", "k/2", "k/2", "k/3"}; !reflect.DeepEqual(api.requests, want) {
 		t.Fatal(api.requests)
+	}
+	api.mustHaveGrantedOnce(2500)
+}
+
+// A file of many parts can reach the rate limit of the API, which lasts longer
+// than the command asks again.
+func TestBulkAdjustWaitsForTheRateLimit(t *testing.T) {
+	api := newBulkAPI(t)
+	pauses := recordPauses(t)
+	bulkAdjustRetry.MaxAttempts = 1
+	api.before = func(w http.ResponseWriter, _ string, n int) bool {
+		if n != 2 {
+			return false
+		}
+		w.Header().Set("Retry-After", "60")
+		bulkRefusal(w, http.StatusTooManyRequests, "RATE_LIMITED", "too many requests")
+		return true
+	}
+	out, err := api.adjust(bulkFile(t, bulkItems(2500)), "--idempotency-key", "k")
+	if err != nil || !strings.Contains(out, "The API's rate limit is reached. Waiting 1m0s.") || strings.Contains(out, "asking again") {
+		t.Error(err, out)
+	}
+	if want := []time.Duration{time.Minute}; !slices.Equal(*pauses, want) {
+		t.Errorf("waited %v, want %v", *pauses, want)
 	}
 	api.mustHaveGrantedOnce(2500)
 }

@@ -7,16 +7,17 @@ description: "Export tenant configuration as declarative JSON or YAML"
 This page is generated from the output of `aiplex --help` for the CLI built from `cmd/aiplex-cli`. Regenerate it with `npm run gen:cli` in `docs-site/`.
 
 ```text
-Snapshot the active tenant's declarative configuration (network profiles,
-OAuth profiles, model surfaces, tool and agent connections, client registrations,
-access points, budgets, model prices, discounts, licensed seats, access and hook
-policies, alert webhooks, and role bindings) into a deterministic, zero-secret
-bundle that can be restored with "aiplex import".
+Write the configuration of the active tenant to a bundle that "aiplex import"
+can restore. This needs the admin role.
 
-Export fails closed on any API error so a partial snapshot is never mistaken for
-a complete backup. Pass --skip-unavailable only when targeting a deployment with
-optional modules intentionally disabled; skipped sections are recorded in the
-bundle's skipped_sections field.
+A bundle is not a backup. It leaves out budget overrides and top-ups, people's
+sign-ins, secret values, settings of the whole deployment, and all usage, quota
+and audit records. The command lists what is in the bundle and what is not on
+stderr, and the bundle names what it leaves out in skipped_sections. To copy
+everything, use "aiplex db migrate".
+
+The command fails if any section cannot be read, so that a partial bundle is
+never taken for a complete one.
 
 Usage:
   aiplex export [flags]
@@ -29,8 +30,8 @@ Examples:
 Flags:
   -h, --help[=true|false]                 help for export
       --include-deployment[=true|false]   Also export deployment intents
-      --out string                        Write exported snapshot to file (defaults to stdout)
-      --skip-unavailable[=true|false]     Record and skip optional endpoints returning HTTP 404 (disabled modules)
+      --out string                        Write the bundle to a file instead of stdout
+      --skip-unavailable[=true|false]     Leave out sections whose module is switched off on this deployment
 
 Global Flags:
       --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)

@@ -99,8 +99,12 @@ The authenticated API is under `/api/v1/iam/native`:
 
 Grant `aiplex:governance:providers:read` for provider discovery, and
 `aiplex:governance:{read,plan,apply}:BINDING_ID` for the corresponding actions.
-Listing bindings requires `aiplex:governance:read:bindings`. Binding writes and
-plan/apply also retain the host's administrative control-plane role checks.
+Listing bindings requires `aiplex:governance:read:bindings`, and reading one
+requires `aiplex:governance:read:BINDING_ID`. An administrator reads the saved
+bindings without either grant, because the `admin` role already writes and
+deletes them. Everything that reaches the provider, and every plan and receipt,
+needs its grant from an administrator too. Binding writes and plan/apply also
+retain the host's administrative control-plane role checks.
 Native read has its own action permission even though it uses POST.
 
 An `AgentBinding` selects a configured driver, exact allowed operation/resource

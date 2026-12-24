@@ -599,8 +599,8 @@ func TestPostgresRebind_DelegationAndConfigQueries(t *testing.T) {
 		`INSERT INTO legacy_entities (kind, id, group_key, payload_json, updated_at_ns) VALUES (?, ?, ?, ?, ?) ON CONFLICT (kind, id) DO NOTHING`,
 		`INSERT INTO legacy_events (kind, id, scope_key, secondary_key, timestamp_ns, payload_json) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (kind, id) DO NOTHING`,
 		`UPDATE legacy_entities SET group_key = ?, payload_json = ?, updated_at_ns = ? WHERE kind = ? AND id = ?`,
-		`SELECT payload_json FROM legacy_entities WHERE kind = ? AND (group_key = ? OR COALESCE(payload_json::jsonb ->> 'caller_agent_id', '') = ? OR COALESCE(payload_json::jsonb ->> 'callee_agent_id', '') = ?) ORDER BY updated_at_ns DESC, id ASC LIMIT ?`,
-		`SELECT payload_json FROM legacy_entities WHERE kind = ? AND COALESCE(payload_json::jsonb ->> 'trace_id', '') = ? ORDER BY updated_at_ns DESC, id ASC LIMIT ?`,
+		`SELECT payload_json FROM legacy_entities WHERE kind = ? AND (group_key = ? OR ` + payloadField(DialectPostgres, "caller_agent_id") + ` = ? OR ` + payloadField(DialectPostgres, "callee_agent_id") + ` = ?) ORDER BY updated_at_ns DESC, id ASC LIMIT ?`,
+		`SELECT payload_json FROM legacy_entities WHERE kind = ? AND ` + payloadField(DialectPostgres, "trace_id") + ` = ? ORDER BY updated_at_ns DESC, id ASC LIMIT ?`,
 		`INSERT INTO configuration_revisions (config_key, revision, deleted) VALUES (?, ?, 1) ON CONFLICT (config_key) DO UPDATE SET revision = excluded.revision, deleted = 1`,
 	}
 	for _, q := range queries {

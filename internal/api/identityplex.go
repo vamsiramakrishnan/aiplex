@@ -159,26 +159,26 @@ func (h *IdentityPlexHandler) normalizeProfile(id string, profile identityplex.O
 	return identityplex.NormalizeOAuthProfile(id, profile)
 }
 
-func (h *IdentityPlexHandler) loadNormalizedProfile(ctx context.Context, tenant, id string) (resources.Record, identityplex.OAuthProfile, error) {
+func (h *IdentityPlexHandler) loadNormalizedProfile(ctx context.Context, tenant, id string) (identityplex.OAuthProfile, error) {
 	if h == nil || h.Store == nil {
-		return resources.Record{}, identityplex.OAuthProfile{}, fmt.Errorf("resource store unavailable")
+		return identityplex.OAuthProfile{}, fmt.Errorf("resource store unavailable")
 	}
 	rec, err := h.Store.Get(ctx, tenant, identityplex.KindOAuthProfile, id)
 	if err != nil {
-		return resources.Record{}, identityplex.OAuthProfile{}, err
+		return identityplex.OAuthProfile{}, err
 	}
 	if rec.TenantID != tenant || rec.Kind != identityplex.KindOAuthProfile || rec.ID != id {
-		return resources.Record{}, identityplex.OAuthProfile{}, resources.ErrNotFound
+		return identityplex.OAuthProfile{}, resources.ErrNotFound
 	}
 	var prof identityplex.OAuthProfile
 	if err := json.Unmarshal(rec.Spec, &prof); err != nil {
-		return rec, identityplex.OAuthProfile{}, fmt.Errorf("stored OAuth profile is invalid")
+		return identityplex.OAuthProfile{}, fmt.Errorf("stored OAuth profile is invalid")
 	}
 	norm, err := h.normalizeProfile(id, prof)
 	if err != nil {
-		return rec, identityplex.OAuthProfile{}, fmt.Errorf("stored OAuth profile is invalid")
+		return identityplex.OAuthProfile{}, fmt.Errorf("stored OAuth profile is invalid")
 	}
-	return rec, norm, nil
+	return norm, nil
 }
 
 func (h *IdentityPlexHandler) resolveDiscoveryTenant(r *http.Request) (string, string, string) {
@@ -337,7 +337,10 @@ func (h *IdentityPlexHandler) DiscoverLogin(w http.ResponseWriter, r *http.Reque
 	})
 }
 
-// ListOAuthProfilesHandler lists OAuthProfile records for the verified tenant.
+// ListOAuthProfilesHandler lists OAuthProfile records for the verified tenant, as
+// they are stored. A profile that this server refuses to use, such as one with a
+// loopback endpoint outside development mode, can then be exported, corrected or
+// deleted.
 // GET /api/v1/identity/oauth-profiles (operator)
 func (h *IdentityPlexHandler) ListOAuthProfilesHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
@@ -357,27 +360,11 @@ func (h *IdentityPlexHandler) ListOAuthProfilesHandler(w http.ResponseWriter, r 
 		resourceError(w, r, err)
 		return
 	}
-	out := make([]resources.Record, 0, len(records))
-	for _, rec := range records {
-		var prof identityplex.OAuthProfile
-		if json.Unmarshal(rec.Spec, &prof) != nil || prof.ID != rec.ID {
-			continue
-		}
-		norm, err := h.normalizeProfile(rec.ID, prof)
-		if err != nil {
-			continue
-		}
-		safeSpec, err := json.Marshal(norm)
-		if err != nil {
-			continue
-		}
-		rec.Spec = safeSpec
-		out = append(out, rec)
-	}
-	JSON(w, http.StatusOK, out)
+	JSON(w, http.StatusOK, records)
 }
 
-// GetOAuthProfile returns a single OAuthProfile record and its ETag.
+// GetOAuthProfile returns a single OAuthProfile record as it is stored, and its
+// ETag.
 // GET /api/v1/identity/oauth-profiles/{id} (operator)
 func (h *IdentityPlexHandler) GetOAuthProfile(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
@@ -393,25 +380,15 @@ func (h *IdentityPlexHandler) GetOAuthProfile(w http.ResponseWriter, r *http.Req
 		Error(w, r, http.StatusBadRequest, "INVALID_REQUEST", "oauth profile id is required")
 		return
 	}
-	rec, norm, err := h.loadNormalizedProfile(r.Context(), tenant, id)
+	if h.Store == nil {
+		Error(w, r, http.StatusServiceUnavailable, "STORE_UNAVAILABLE", "resource store unavailable")
+		return
+	}
+	rec, err := h.Store.Get(r.Context(), tenant, identityplex.KindOAuthProfile, id)
 	if err != nil {
-		if errors.Is(err, resources.ErrNotFound) {
-			resourceError(w, r, err)
-			return
-		}
-		if strings.Contains(err.Error(), "stored OAuth profile") {
-			Error(w, r, http.StatusConflict, "OAUTH_PROFILE_INVALID", "stored OAuth profile is invalid")
-			return
-		}
 		resourceError(w, r, err)
 		return
 	}
-	safeSpec, err := json.Marshal(norm)
-	if err != nil {
-		Error(w, r, http.StatusInternalServerError, "INTERNAL", "could not encode OAuth profile")
-		return
-	}
-	rec.Spec = safeSpec
 	w.Header().Set("ETag", `"`+strconv.FormatUint(rec.Revision, 10)+`"`)
 	JSON(w, http.StatusOK, rec)
 }
@@ -541,7 +518,7 @@ func (h *IdentityPlexHandler) StartOAuthAuthorization(w http.ResponseWriter, r *
 		Error(w, r, http.StatusBadRequest, "INVALID_REQUEST", err.Error())
 		return
 	}
-	_, profile, err := h.loadNormalizedProfile(r.Context(), tenant, id)
+	profile, err := h.loadNormalizedProfile(r.Context(), tenant, id)
 	if err != nil {
 		if errors.Is(err, resources.ErrNotFound) {
 			resourceError(w, r, err)
@@ -609,7 +586,7 @@ func (h *IdentityPlexHandler) CompleteOAuthAuthorization(w http.ResponseWriter, 
 		Error(w, r, http.StatusBadRequest, "INVALID_REQUEST", "code and state are required")
 		return
 	}
-	_, profile, err := h.loadNormalizedProfile(r.Context(), tenant, id)
+	profile, err := h.loadNormalizedProfile(r.Context(), tenant, id)
 	if err != nil {
 		if errors.Is(err, resources.ErrNotFound) {
 			resourceError(w, r, err)
@@ -661,7 +638,7 @@ func (h *IdentityPlexHandler) GetOAuthStatus(w http.ResponseWriter, r *http.Requ
 		Error(w, r, http.StatusBadRequest, "INVALID_REQUEST", "oauth profile id is required")
 		return
 	}
-	_, profile, err := h.loadNormalizedProfile(r.Context(), tenant, id)
+	profile, err := h.loadNormalizedProfile(r.Context(), tenant, id)
 	if err != nil {
 		if errors.Is(err, resources.ErrNotFound) {
 			resourceError(w, r, err)
@@ -709,7 +686,7 @@ func (h *IdentityPlexHandler) RevokeOAuthSession(w http.ResponseWriter, r *http.
 		Error(w, r, http.StatusBadRequest, "INVALID_REQUEST", "oauth profile id is required")
 		return
 	}
-	_, profile, err := h.loadNormalizedProfile(r.Context(), tenant, id)
+	profile, err := h.loadNormalizedProfile(r.Context(), tenant, id)
 	if err != nil {
 		if errors.Is(err, resources.ErrNotFound) {
 			resourceError(w, r, err)

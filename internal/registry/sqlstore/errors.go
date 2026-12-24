@@ -2,6 +2,7 @@ package sqlstore
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -53,4 +54,28 @@ func isRejected(err error) bool {
 func isUnstorableText(err error) bool {
 	var pg *pgconn.PgError
 	return errors.As(err, &pg) && pg.Code == "22021"
+}
+
+// busyError marks an error that means another session holds the database.
+func busyError(err error) error {
+	var sq *sqlite.Error
+	if isLockTimeout(err) || (errors.As(err, &sq) && sq.Code()&0xff == sqlite3.SQLITE_BUSY) {
+		return fmt.Errorf("%w: %w", ErrStoreBusy, err)
+	}
+	return err
+}
+
+// readOnlyError explains why an existing SQLite file could not be read.
+func readOnlyError(err error) error {
+	var sq *sqlite.Error
+	if !errors.As(err, &sq) {
+		return err
+	}
+	switch sq.Code() & 0xff {
+	case sqlite3.SQLITE_NOTADB:
+		return fmt.Errorf("%w: %w", ErrStoreUnknown, err)
+	case sqlite3.SQLITE_READONLY, sqlite3.SQLITE_CANTOPEN:
+		return fmt.Errorf("%w. SQLite keeps a -shm file beside the database. If this directory is read-only, copy the database and its -wal file to one you can write to", err)
+	}
+	return err
 }

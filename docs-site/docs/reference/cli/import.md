@@ -7,8 +7,8 @@ description: "Restore a declarative tenant configuration bundle in dependency or
 This page is generated from the output of `aiplex --help` for the CLI built from `cmd/aiplex-cli`. Regenerate it with `npm run gen:cli` in `docs-site/`.
 
 ```text
-Restore a tenant configuration bundle produced by "aiplex export" (JSON or
-YAML) into the active tenant in topological dependency order:
+Save the resources of a bundle written by "aiplex export" (JSON or YAML) in the
+active tenant, in the order in which they refer to each other:
   1. network_profiles, oauth_profiles
   2. model_surfaces, tool_connections, agent_connections, client_destinations,
      agent_bindings, client_registrations, deployment_intents
@@ -16,10 +16,13 @@ YAML) into the active tenant in topological dependency order:
   4. budgets, model_prices, contract_discounts, licensed_seats
   5. access_policies, hook_policies, alert_webhooks, role_bindings
 
-Every write uses If-Match optimistic concurrency against the target tenant's
-current revision. Identical existing resources are reported unchanged. Existing
-resources that differ are handled according to --on-conflict (fail, skip, or
-update).
+Access points are saved before the budgets and policies that limit them, so
+import into a tenant that does not serve calls yet.
+
+A resource that is already equal is not written. --on-conflict decides what
+happens to one that differs. A write is refused if someone else changed the
+resource in the meantime. The command lists on stderr what the bundle does not
+hold.
 
 Usage:
   aiplex import -f <bundle.json> [flags]

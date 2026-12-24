@@ -147,8 +147,15 @@ See [load shedding](high-availability.md#load-shedding) and
   before the upgrade, check the limits that somebody has changed since before you repeat its
   request.
 
-### Bulk adjustments
+### Moving data and bulk adjustments
 
+- `aiplex db migrate` refuses a source that does not exist, is empty or has another schema
+  version. Start this release on an older database once before you copy it.
+- `aiplex export` needs no more than the `admin` role once the API runs this release. A
+  2.2.0 API still asks for the grant `aiplex:governance:read:bindings`.
+- `aiplex export` now always fills `skipped_sections`. A script that treated a non-empty
+  list as a failure should look for entries without a reason. Only `--skip-unavailable`
+  writes those.
 - Repeat an `adjustments:bulk` request, or
   [finish an interrupted run](budgets.md#finish-an-interrupted-run), only when every replica
   runs this release. A 2.2.0 replica can refuse a request that a new one ran with

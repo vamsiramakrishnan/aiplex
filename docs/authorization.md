@@ -75,7 +75,7 @@ The table groups routes by API area. It is not a full list. For the complete tab
 | Quota attempts | `authenticated` | tenant | `GET /api/v1/quota/attempts/{id}`. See [quota attempt reads](#quota-attempt-reads). |
 | Invocation | `authenticated`, with a handler grant | tenant | `/api/v1/llm/native/{id}/*`, `/api/v1/llm/gateway/{id}/*`, `POST /api/v1/a2a/connections/{id}/invoke`, `POST /api/v1/mcp/connections/{id}/invoke`, the MCP authorization routes under `/api/v1/mcp/connections/{id}/authorization`, `POST /api/v1/iam/native/bindings/{id}/read` |
 | Model batches and capacity | `admin` | tenant | `GET /api/v1/llm/batches`, `GET /api/v1/llm/surfaces/{id}/capacity`. See [model batches](model-batches.md). |
-| Native governance writes | `admin` | tenant | Non-GET methods under `/api/v1/iam/native/`. Reads are `operator` with a grant. |
+| Native governance writes | `admin` | tenant | Non-GET methods under `/api/v1/iam/native/`. Reads are `operator` with a grant; `admin` reads saved bindings without one. |
 | Request-hook policies | `operator` | tenant | `/api/v1/hooks/policies` and `/{id}/test` |
 | Tenant access policies | `operator` | tenant | `/api/v1/policies`, `/api/v1/policies/{id}`, `POST /api/v1/policies/explain`, `POST /api/v1/policies/project`, `POST /api/v1/policies/{id}/test` (plus handler-layer cross-plane enforcement on models, tools, skills, and agents). See [access policies](access-policies.md). |
 | Tenant administration | `admin` | tenant | `PUT` and `DELETE` on `/api/v1/agents/{clientId}/identities/{id}` |

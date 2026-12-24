@@ -65,6 +65,8 @@ Tenant `OAuthProfile` resources (`kind: "identity-oauth-profile"`, `pkg/identity
 | `PUT /api/v1/identity/oauth-profiles/{id}` | admin (`RouteAdmin`) | Create (`If-Match: 0`) or replace at current `If-Match` revision (`DisallowUnknownFields`, max 64 KiB body). |
 | `DELETE /api/v1/identity/oauth-profiles/{id}` | admin (`RouteAdmin`) | Delete at non-zero `If-Match` revision (`428 REVISION_REQUIRED` if `If-Match: 0` or omitted). |
 
+A saved profile that the server refuses to use stays visible, so that you can replace or delete it. An example is a profile with an `http://127.0.0.1` endpoint that was saved in development mode. Authorization, callback, status and sign-out answer `409 OAUTH_PROFILE_INVALID` for it.
+
 Validation enforces presets `google-workspace` (auto-populating Google OAuth endpoints, and setting `access_type=offline` + `prompt=consent` when `access_type_offline: true`) or `oidc`, requires `pkce_required: true`, caps `scopes` at 64 entries, and validates `redirect_uris` (1..32 exact `https://` URIs or literal loopback `http://127.0.0.1` / `localhost` / `[::1]` URIs). Secret values are rejected; only `client_secret_ref` is stored.
 
 ## Plane-agnostic `delegated-oauth` PKCE S256 broker

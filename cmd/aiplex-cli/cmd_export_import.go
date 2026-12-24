@@ -2,17 +2,25 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
 
+	"github.com/vamsiramakrishnan/aiplex/internal/auth"
+	"github.com/vamsiramakrishnan/aiplex/internal/exportbundle"
+	"github.com/vamsiramakrishnan/aiplex/pkg/alerts"
+	"github.com/vamsiramakrishnan/aiplex/pkg/clientplex"
+	"github.com/vamsiramakrishnan/aiplex/pkg/pagination"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
+	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 	"github.com/vamsiramakrishnan/aiplex/sdk/aiplex"
 )
 
@@ -24,29 +32,32 @@ const (
 	maxImportBytes       = 32 << 20
 )
 
-// tenantConfigBundle is the deterministic, zero-secret declarative snapshot
-// produced by `aiplex export` and restored by `aiplex import`.
+// tenantConfigBundle is what `aiplex export` writes and `aiplex import` reads.
+// It is sorted and holds references to secrets instead of their values. A
+// section that was exported is written even when it is empty. SkippedSections
+// names what is not in the bundle, with the reason after a colon. Releases up to
+// 2.2.0 refuse fields they do not know, so a new one needs a new schema version.
 type tenantConfigBundle struct {
 	Schema              string                            `json:"schema"`
 	SkippedSections     []string                          `json:"skipped_sections,omitempty"`
-	NetworkProfiles     []resources.Record                `json:"network_profiles,omitempty"`
-	OAuthProfiles       []aiplex.OAuthProfileRecord       `json:"oauth_profiles,omitempty"`
-	ModelSurfaces       []resources.Record                `json:"model_surfaces,omitempty"`
-	ToolConnections     []resources.Record                `json:"tool_connections,omitempty"`
-	AgentConnections    []resources.Record                `json:"agent_connections,omitempty"`
-	ClientDestinations  []resources.Record                `json:"client_destinations,omitempty"`
-	AgentBindings       []resources.Record                `json:"agent_bindings,omitempty"`
-	ClientRegistrations []aiplex.ClientRegistrationRecord `json:"client_registrations,omitempty"`
-	DeploymentIntents   []resources.Record                `json:"deployment_intents,omitempty"`
-	AccessPoints        []aiplex.AccessPointRecord        `json:"access_points,omitempty"`
-	Budgets             []aiplex.BudgetRecord             `json:"budgets,omitempty"`
-	ModelPrices         []aiplex.ModelPriceResource       `json:"model_prices,omitempty"`
-	ContractDiscounts   []aiplex.ContractDiscountRecord   `json:"contract_discounts,omitempty"`
-	LicensedSeats       []aiplex.LicensedSeatRecord       `json:"licensed_seats,omitempty"`
-	AccessPolicies      []aiplex.AccessPolicyResource     `json:"access_policies,omitempty"`
-	HookPolicies        []aiplex.HookPolicyResource       `json:"hook_policies,omitempty"`
-	AlertWebhooks       []aiplex.AlertWebhookRecord       `json:"alert_webhooks,omitempty"`
-	RoleBindings        []aiplex.RoleBinding              `json:"role_bindings,omitempty"`
+	NetworkProfiles     []resources.Record                `json:"network_profiles,omitzero"`
+	OAuthProfiles       []aiplex.OAuthProfileRecord       `json:"oauth_profiles,omitzero"`
+	ModelSurfaces       []resources.Record                `json:"model_surfaces,omitzero"`
+	ToolConnections     []resources.Record                `json:"tool_connections,omitzero"`
+	AgentConnections    []resources.Record                `json:"agent_connections,omitzero"`
+	ClientDestinations  []resources.Record                `json:"client_destinations,omitzero"`
+	AgentBindings       []resources.Record                `json:"agent_bindings,omitzero"`
+	AccessPoints        []aiplex.AccessPointRecord        `json:"access_points,omitzero"`
+	ClientRegistrations []aiplex.ClientRegistrationRecord `json:"client_registrations,omitzero"`
+	DeploymentIntents   []resources.Record                `json:"deployment_intents,omitzero"`
+	Budgets             []resources.Record                `json:"budgets,omitzero"`
+	ModelPrices         []aiplex.ModelPriceResource       `json:"model_prices,omitzero"`
+	ContractDiscounts   []aiplex.ContractDiscountRecord   `json:"contract_discounts,omitzero"`
+	LicensedSeats       []aiplex.LicensedSeatRecord       `json:"licensed_seats,omitzero"`
+	AccessPolicies      []aiplex.AccessPolicyResource     `json:"access_policies,omitzero"`
+	HookPolicies        []aiplex.HookPolicyResource       `json:"hook_policies,omitzero"`
+	AlertWebhooks       []aiplex.AlertWebhookRecord       `json:"alert_webhooks,omitzero"`
+	RoleBindings        []aiplex.RoleBinding              `json:"role_bindings,omitzero"`
 }
 
 type exportFlags struct {
@@ -59,17 +70,21 @@ func exportCmd() *cobra.Command {
 	var f exportFlags
 	cmd := &cobra.Command{
 		Use:   "export",
-		Short: "Export tenant configuration as declarative JSON or YAML for GitOps",
-		Long: `Snapshot the active tenant's declarative configuration (network profiles,
-OAuth profiles, model surfaces, tool and agent connections, client registrations,
-access points, budgets, model prices, discounts, licensed seats, access and hook
-policies, alert webhooks, and role bindings) into a deterministic, zero-secret
-bundle that can be restored with "aiplex import".
+		Short: "Export the configuration of a tenant as JSON or YAML",
+		Long: `Write the configuration of the active tenant to a bundle that "aiplex import"
+can restore. This needs the admin role.
 
-Export fails closed on any API error so a partial snapshot is never mistaken for
-a complete backup. Pass --skip-unavailable only when targeting a deployment with
-optional modules intentionally disabled; skipped sections are recorded in the
-bundle's skipped_sections field.`,
+A bundle is not a backup. It leaves out budget overrides and top-ups, people's
+sign-ins, secret values, settings of the whole deployment, and all usage, quota
+and audit records. It also leaves out alert webhooks whose URL can hold a
+credential: those for Slack and PagerDuty, and those with a query string. The
+command lists what is in the bundle and what is not on stderr, and the bundle
+names what it leaves out in skipped_sections. To copy everything, use
+"aiplex db migrate".
+
+The command fails if any section cannot be read, so that a partial bundle is
+never taken for a complete one. If the API's rate limit is reached, the command
+says how long it waits and goes on.`,
 		Example: `  aiplex export
   aiplex export --out ./tenant-snapshot.json
   aiplex export -o yaml --out ./tenant-snapshot.yaml`,
@@ -79,15 +94,14 @@ bundle's skipped_sections field.`,
 		},
 	}
 	fl := cmd.Flags()
-	fl.StringVar(&f.outFile, "out", "", "Write exported snapshot to file (defaults to stdout)")
+	fl.StringVar(&f.outFile, "out", "", "Write the bundle to a file instead of stdout")
 	fl.BoolVar(&f.includeDeployment, "include-deployment", false, "Also export deployment intents")
-	fl.BoolVar(&f.skipUnavailable, "skip-unavailable", false, "Record and skip optional endpoints returning HTTP 404 (disabled modules)")
+	fl.BoolVar(&f.skipUnavailable, "skip-unavailable", false, "Leave out sections whose module is switched off on this deployment")
 	return cmd
 }
 
 func runExport(cmd *cobra.Command, f exportFlags) error {
-	c := newClient()
-	bundle, err := collectTenantConfigBundle(cmd.Context(), c, f)
+	bundle, err := collectTenantConfigBundle(cmd.Context(), pacedClient(cmd), f)
 	if err != nil {
 		return fmt.Errorf("export tenant configuration: %w", err)
 	}
@@ -108,6 +122,7 @@ func runExport(cmd *cobra.Command, f exportFlags) error {
 	} else {
 		outBytes = append(encoded, '\n')
 	}
+	printBundleContent(cmd.ErrOrStderr(), &bundle)
 	if f.outFile != "" {
 		if err := os.WriteFile(f.outFile, outBytes, 0o600); err != nil {
 			return err
@@ -119,212 +134,335 @@ func runExport(cmd *cobra.Command, f exportFlags) error {
 	return err
 }
 
+// printBundleContent says what is in the bundle and what is not. It goes to
+// stderr, because stdout can be the bundle.
+func printBundleContent(w io.Writer, b *tenantConfigBundle) {
+	_, _ = fmt.Fprintln(w, "In the bundle:")
+	for _, s := range b.sections() {
+		if s.present() {
+			_, _ = fmt.Fprintf(w, "  %s: %d\n", s.name, len(s.items()))
+		}
+	}
+	printNotInBundle(w, b.SkippedSections)
+}
+
+func printNotInBundle(w io.Writer, skipped []string) {
+	_, _ = fmt.Fprintln(w, "Not in the bundle:")
+	for _, s := range skipped {
+		_, _ = fmt.Fprintln(w, "  "+s)
+	}
+}
+
 func collectTenantConfigBundle(ctx context.Context, c *aiplex.Client, f exportFlags) (tenantConfigBundle, error) {
 	b := tenantConfigBundle{Schema: exportBundleSchemaV2}
-	handleErr := func(section string, err error) error {
-		if err == nil {
-			return nil
+	for _, s := range b.sections() {
+		if s.name == "deployment_intents" && !f.includeDeployment {
+			b.SkippedSections = append(b.SkippedSections, s.name+": exported with --include-deployment")
+			continue
 		}
-		if f.skipUnavailable && isExportSectionUnavailable(err) {
-			b.SkippedSections = append(b.SkippedSections, section)
-			return nil
-		}
-		return fmt.Errorf("%s: %w", section, err)
-	}
-
-	var err error
-	if b.NetworkProfiles, err = listAllResourcesPaged(ctx, c, aiplex.NetworkProfiles); err != nil {
-		if herr := handleErr("network_profiles", err); herr != nil {
-			return b, herr
-		}
-	}
-	if b.OAuthProfiles, err = c.ListOAuthProfiles(ctx); err != nil {
-		if herr := handleErr("oauth_profiles", err); herr != nil {
-			return b, herr
-		}
-	}
-	if b.ModelSurfaces, err = listAllResourcesPaged(ctx, c, aiplex.ModelSurfaces); err != nil {
-		if herr := handleErr("model_surfaces", err); herr != nil {
-			return b, herr
-		}
-	}
-	if b.ToolConnections, err = listAllResourcesPaged(ctx, c, aiplex.ToolConnections); err != nil {
-		if herr := handleErr("tool_connections", err); herr != nil {
-			return b, herr
-		}
-	}
-	if b.AgentConnections, err = listAllResourcesPaged(ctx, c, aiplex.AgentConnections); err != nil {
-		if herr := handleErr("agent_connections", err); herr != nil {
-			return b, herr
-		}
-	}
-	if b.ClientDestinations, err = listAllResourcesPaged(ctx, c, aiplex.ClientDestinations); err != nil {
-		if herr := handleErr("client_destinations", err); herr != nil {
-			return b, herr
-		}
-	}
-	if b.AgentBindings, err = listAllResourcesPaged(ctx, c, aiplex.AgentBindings); err != nil {
-		if herr := handleErr("agent_bindings", err); herr != nil {
-			return b, herr
-		}
-	}
-	if b.ClientRegistrations, err = c.ListClientRegistrations(ctx); err != nil {
-		if herr := handleErr("client_registrations", err); herr != nil {
-			return b, herr
-		}
-	}
-	if f.includeDeployment {
-		if b.DeploymentIntents, err = listAllResourcesPaged(ctx, c, aiplex.DeploymentIntents); err != nil {
-			if herr := handleErr("deployment_intents", err); herr != nil {
-				return b, herr
+		if err := s.collect(ctx, c); err != nil {
+			reason, ok := absentSection(err, f.skipUnavailable)
+			if !ok {
+				return b, fmt.Errorf("%s: %w", s.name, err)
 			}
+			b.SkippedSections = append(b.SkippedSections, s.name+reason)
 		}
 	}
-	if err := collectPolicyAndUsageBundle(ctx, c, &b, handleErr); err != nil {
-		return b, err
+	b.AlertWebhooks = slices.DeleteFunc(b.AlertWebhooks, func(w aiplex.AlertWebhookRecord) bool {
+		if !urlHoldsCredential(w.Spec) {
+			return false
+		}
+		b.SkippedSections = append(b.SkippedSections, fmt.Sprintf("alert_webhooks/%s: its URL can hold a credential. Create it again with: aiplex alerts apply %[1]s -f <file>", w.ID))
+		return true
+	})
+	for _, o := range exportbundle.Omissions {
+		b.SkippedSections = append(b.SkippedSections, o.String())
 	}
-	sortTenantConfigBundle(&b)
+	slices.Sort(b.SkippedSections)
 	return b, nil
 }
 
-func collectPolicyAndUsageBundle(ctx context.Context, c *aiplex.Client, b *tenantConfigBundle, handleErr func(string, error) error) error {
-	var err error
-	if b.AccessPoints, err = listAllAccessPointsPaged(ctx, c); err != nil {
-		if herr := handleErr("access_points", err); herr != nil {
-			return herr
-		}
-	}
-	if b.Budgets, err = listAllBudgetsPaged(ctx, c); err != nil {
-		if herr := handleErr("budgets", err); herr != nil {
-			return herr
-		}
-	}
-	if b.ModelPrices, err = c.ListModelPrices(ctx); err != nil {
-		if herr := handleErr("model_prices", err); herr != nil {
-			return herr
-		}
-	}
-	if b.ContractDiscounts, err = c.ListContractDiscounts(ctx); err != nil {
-		if herr := handleErr("contract_discounts", err); herr != nil {
-			return herr
-		}
-	}
-	if b.LicensedSeats, err = c.ListLicensedSeats(ctx, nil); err != nil {
-		if herr := handleErr("licensed_seats", err); herr != nil {
-			return herr
-		}
-	}
-	if b.AccessPolicies, err = c.ListPolicies(ctx); err != nil {
-		if herr := handleErr("access_policies", err); herr != nil {
-			return herr
-		}
-	}
-	if b.HookPolicies, err = c.ListHookPolicies(ctx); err != nil {
-		if herr := handleErr("hook_policies", err); herr != nil {
-			return herr
-		}
-	}
-	if b.AlertWebhooks, err = c.ListAlertWebhooks(ctx); err != nil {
-		if herr := handleErr("alert_webhooks", err); herr != nil {
-			return herr
-		}
-	}
-	if b.RoleBindings, err = c.ListRoleBindings(ctx, ""); err != nil {
-		if herr := handleErr("role_bindings", err); herr != nil {
-			return herr
-		}
-	}
-	return nil
+// urlHoldsCredential tells whether the URL can let whoever reads it send to the
+// receiver. Slack and PagerDuty have a key in the path. Others can have one in
+// the query string.
+func urlHoldsCredential(w aiplex.AlertWebhookSpec) bool {
+	return w.Format == alerts.FormatSlack || w.Format == alerts.FormatPagerDuty || strings.Contains(w.URL, "?")
 }
 
-func isExportSectionUnavailable(err error) bool {
+// bundleSection is one list of the bundle. Export and import both use it.
+type bundleSection struct {
+	name    string
+	kind    aiplex.ResourceKind // names an entry in the report of an import
+	collect func(context.Context, *aiplex.Client) error
+	present func() bool
+	items   func() []bundleItem
+}
+
+// bundleItem is one entry of a section in the form that import needs.
+type bundleItem struct {
+	id       string
+	revision uint64
+	spec     any // what is compared
+	refs     []reference
+	put      func(ctx context.Context, c *aiplex.Client, revision uint64) error
+	err      error // why this release cannot use the entry
+}
+
+// reference names something that the API looks up when it saves an entry. A
+// destination_ref can mean any of several kinds.
+type reference struct {
+	id    string
+	kinds []aiplex.ResourceKind
+}
+
+func (r reference) String() string {
+	kinds := make([]string, len(r.kinds))
+	for i, kind := range r.kinds {
+		kinds[i] = string(kind)
+	}
+	return fmt.Sprintf("%s %q", strings.Join(kinds, " or "), r.id)
+}
+
+func newItem[S, R any](id string, revision uint64, spec S, put func(*aiplex.Client, context.Context, S, uint64) (R, error)) bundleItem {
+	item := bundleItem{id: id, revision: revision, spec: spec, put: func(ctx context.Context, c *aiplex.Client, expected uint64) error {
+		_, err := put(c, ctx, spec, expected)
+		return err
+	}}
+	if id == "" {
+		item.err = errors.New("it has no id")
+	}
+	return item
+}
+
+// refersTo adds a reference. An empty one is an optional field that is not set.
+func (item *bundleItem) refersTo(id string, kinds ...aiplex.ResourceKind) {
+	if id != "" {
+		item.refs = append(item.refs, reference{id, kinds})
+	}
+}
+
+func section[T any](name string, kind aiplex.ResourceKind, into *[]T, list func(*aiplex.Client, context.Context) ([]T, error), item func(T) bundleItem) bundleSection {
+	return bundleSection{
+		name: name,
+		kind: kind,
+		collect: func(ctx context.Context, c *aiplex.Client) error {
+			found, err := list(c, ctx)
+			if err != nil {
+				return err
+			}
+			type row struct {
+				id    string
+				entry T
+			}
+			rows := make([]row, len(found))
+			for i, entry := range found {
+				rows[i] = row{item(entry).id, entry}
+			}
+			slices.SortFunc(rows, func(a, b row) int { return strings.Compare(a.id, b.id) })
+			// An exported section is written even when it is empty.
+			*into = make([]T, len(rows))
+			for i, r := range rows {
+				(*into)[i] = r.entry
+			}
+			return nil
+		},
+		present: func() bool { return *into != nil },
+		items: func() []bundleItem {
+			items := make([]bundleItem, len(*into))
+			for i, entry := range *into {
+				items[i] = item(entry)
+			}
+			return items
+		},
+	}
+}
+
+const (
+	clientRegistrations aiplex.ResourceKind = clientplex.Kind
+	licensedSeats       aiplex.ResourceKind = usageledger.KindLicensedSeat
+)
+
+// sections is the table that export and import go by, in the order of the bundle.
+// An import saves entries in this order if none waits for another. The API checks
+// a client registration against the models of its access point, so the access
+// points come first.
+func (b *tenantConfigBundle) sections() []bundleSection {
+	records := func(kind aiplex.ResourceKind) func(*aiplex.Client, context.Context) ([]resources.Record, error) {
+		return allPages(func(c *aiplex.Client, ctx context.Context, page aiplex.ResourcePageOptions) (*resources.Page, error) {
+			return c.ListResourcesPage(ctx, kind, page)
+		})
+	}
+	stored := func(name string, into *[]resources.Record, kind aiplex.ResourceKind) bundleSection {
+		return section(name, kind, into, records(kind), func(r resources.Record) bundleItem { return storedItem(kind, r) })
+	}
+	return []bundleSection{
+		stored("network_profiles", &b.NetworkProfiles, aiplex.NetworkProfiles),
+		section("oauth_profiles", "oauth-profile", &b.OAuthProfiles, (*aiplex.Client).ListOAuthProfiles, func(r aiplex.OAuthProfileRecord) bundleItem {
+			r.Spec.ID = cmp.Or(r.Spec.ID, r.ID)
+			return newItem(r.Spec.ID, r.Revision, r.Spec, (*aiplex.Client).PutOAuthProfile)
+		}),
+		stored("model_surfaces", &b.ModelSurfaces, aiplex.ModelSurfaces),
+		stored("tool_connections", &b.ToolConnections, aiplex.ToolConnections),
+		stored("agent_connections", &b.AgentConnections, aiplex.AgentConnections),
+		stored("client_destinations", &b.ClientDestinations, aiplex.ClientDestinations),
+		stored("agent_bindings", &b.AgentBindings, aiplex.AgentBindings),
+		section("access_points", aiplex.AccessPoints, &b.AccessPoints, allPages((*aiplex.Client).ListAccessPointsPage), accessPointItem),
+		section("client_registrations", clientRegistrations, &b.ClientRegistrations, (*aiplex.Client).ListClientRegistrations, registrationItem),
+		stored("deployment_intents", &b.DeploymentIntents, aiplex.DeploymentIntents),
+		section("budgets", aiplex.Budgets, &b.Budgets, records(aiplex.Budgets), budgetItem),
+		section("model_prices", "model-price", &b.ModelPrices, (*aiplex.Client).ListModelPrices, func(r aiplex.ModelPriceResource) bundleItem {
+			r.Price.ID = cmp.Or(r.Price.ID, r.ID)
+			return newItem(r.Price.ID, r.Revision, r.Price, (*aiplex.Client).PutModelPrice)
+		}),
+		section("contract_discounts", "contract-discount", &b.ContractDiscounts, (*aiplex.Client).ListContractDiscounts, func(r aiplex.ContractDiscountRecord) bundleItem {
+			r.Spec.ID = cmp.Or(r.Spec.ID, r.ID)
+			return newItem(r.Spec.ID, r.Revision, r.Spec, (*aiplex.Client).PutContractDiscount)
+		}),
+		section("licensed_seats", licensedSeats, &b.LicensedSeats, func(c *aiplex.Client, ctx context.Context) ([]aiplex.LicensedSeatRecord, error) {
+			return c.ListLicensedSeats(ctx, nil)
+		}, func(r aiplex.LicensedSeatRecord) bundleItem {
+			// The API derives the ID of a seat from its principal.
+			id := usageledger.SeatResourceID(r.Spec.PrincipalID)
+			return newItem(id, r.Revision, r.Spec, func(c *aiplex.Client, ctx context.Context, seat aiplex.LicensedSeat, revision uint64) (*aiplex.LicensedSeatRecord, error) {
+				return c.PutLicensedSeat(ctx, id, seat, revision)
+			})
+		}),
+		section("access_policies", "access-policy", &b.AccessPolicies, (*aiplex.Client).ListPolicies, func(r aiplex.AccessPolicyResource) bundleItem {
+			r.Policy.ID = cmp.Or(r.Policy.ID, r.ID)
+			return newItem(r.Policy.ID, r.Revision, r.Policy, (*aiplex.Client).PutPolicy)
+		}),
+		section("hook_policies", "hook-policy", &b.HookPolicies, (*aiplex.Client).ListHookPolicies, func(r aiplex.HookPolicyResource) bundleItem {
+			r.Policy.ID = cmp.Or(r.Policy.ID, r.ID)
+			return newItem(r.Policy.ID, r.Revision, r.Policy, (*aiplex.Client).PutHookPolicy)
+		}),
+		section("alert_webhooks", "alert-webhook", &b.AlertWebhooks, (*aiplex.Client).ListAlertWebhooks, func(r aiplex.AlertWebhookRecord) bundleItem {
+			r.Spec.ID = cmp.Or(r.Spec.ID, r.ID)
+			return newItem(r.Spec.ID, r.Revision, r.Spec, (*aiplex.Client).PutAlertWebhook)
+		}),
+		section("role_bindings", "role-binding", &b.RoleBindings, func(c *aiplex.Client, ctx context.Context) ([]aiplex.RoleBinding, error) {
+			return c.ListRoleBindings(ctx, "")
+		}, roleBindingItem),
+	}
+}
+
+// storedItem saves the specification as it is, with fields that this release
+// does not know. A reference has the same name in all of these kinds.
+func storedItem(kind aiplex.ResourceKind, r resources.Record) bundleItem {
+	var refs struct {
+		NetworkProfile     string `json:"network_profile_ref"`
+		ClientRegistration string `json:"client_registration_ref"`
+		AgentBinding       string `json:"governance_binding_ref"`
+	}
+	if err := json.Unmarshal(r.Spec, &refs); err != nil {
+		return bundleItem{id: r.ID, err: fmt.Errorf("decode spec: %w", err)}
+	}
+	item := newItem(r.ID, r.Revision, r.Spec, func(c *aiplex.Client, ctx context.Context, spec json.RawMessage, revision uint64) (*resources.Record, error) {
+		return c.PutResource(ctx, kind, r.ID, spec, revision)
+	})
+	item.refersTo(refs.NetworkProfile, aiplex.NetworkProfiles)
+	item.refersTo(refs.ClientRegistration, clientRegistrations)
+	item.refersTo(refs.AgentBinding, aiplex.AgentBindings)
+	return item
+}
+
+func registrationItem(r aiplex.ClientRegistrationRecord) bundleItem {
+	var spec aiplex.ClientRegistration
+	if err := json.Unmarshal(r.Spec, &spec); err != nil {
+		return bundleItem{id: r.ID, err: fmt.Errorf("decode spec: %w", err)}
+	}
+	spec.ID = cmp.Or(spec.ID, r.ID)
+	item := newItem(spec.ID, r.Revision, spec, (*aiplex.Client).PutClientRegistration)
+	item.refersTo(spec.NetworkProfileRef, aiplex.NetworkProfiles)
+	item.refersTo(spec.DestinationRef, aiplex.ModelSurfaces, aiplex.ClientDestinations, aiplex.AccessPoints)
+	return item
+}
+
+func accessPointItem(r aiplex.AccessPointRecord) bundleItem {
+	r.Spec.ID = cmp.Or(r.Spec.ID, r.ID)
+	item := newItem(r.Spec.ID, r.Revision, r.Spec, (*aiplex.Client).PutAccessPoint)
+	for _, model := range r.Spec.Models {
+		for _, backend := range model.AllBackends() {
+			item.refersTo(backend.SurfaceRef, aiplex.ModelSurfaces)
+		}
+	}
+	for _, tool := range r.Spec.Tools {
+		item.refersTo(tool.ConnectionRef, aiplex.ToolConnections)
+	}
+	for _, agent := range r.Spec.Agents {
+		item.refersTo(agent.ConnectionRef, aiplex.AgentConnections)
+	}
+	for _, id := range r.Spec.Subjects.ClientRegistrations {
+		item.refersTo(id, clientRegistrations)
+	}
+	return item
+}
+
+func budgetItem(r resources.Record) bundleItem {
+	budget, err := typedBudget(&r)
+	if err != nil {
+		return bundleItem{id: r.ID, err: fmt.Errorf("this release cannot read it in full: %w", err)}
+	}
+	spec := budget.Spec.Stored()
+	spec.ID = cmp.Or(spec.ID, r.ID)
+	item := newItem(spec.ID, r.Revision, spec, (*aiplex.Client).PutBudget)
+	item.refersTo(spec.Parent, aiplex.Budgets)
+	for _, id := range spec.Members.ClientRegistrations {
+		item.refersTo(id, clientRegistrations)
+	}
+	for _, id := range spec.Members.AccessPoints {
+		item.refersTo(id, aiplex.AccessPoints)
+	}
+	return item
+}
+
+func roleBindingItem(r aiplex.RoleBinding) bundleItem {
+	in := aiplex.RoleBindingInput{ID: r.ID, Group: r.Group, Role: r.Role, Provider: r.Provider, PoolID: r.PoolID, Scopes: r.Scopes, Description: r.Description}
+	// The API sorts the scopes of a binding that it saves. Those that a server
+	// reads from a file when it starts keep their order.
+	if sorted, err := auth.NormalizeScopes(r.Scopes); err == nil && r.Scopes != nil {
+		in.Scopes = sorted
+	}
+	return newItem(r.ID, uint64(r.Revision), in, func(c *aiplex.Client, ctx context.Context, in aiplex.RoleBindingInput, revision uint64) (*aiplex.RoleBinding, error) {
+		if revision == 0 {
+			return c.CreateRoleBinding(ctx, in)
+		}
+		return c.UpdateRoleBinding(ctx, in.ID, in, int64(revision))
+	})
+}
+
+// absentSection tells a section that this tenant does not have from one that
+// could not be read.
+func absentSection(err error, skipUnavailable bool) (reason string, ok bool) {
 	var apiErr *aiplex.Error
-	return errors.As(err, &apiErr) && (apiErr.StatusCode == 404 || apiErr.StatusCode == 501)
+	if !errors.As(err, &apiErr) {
+		return "", false
+	}
+	if apiErr.Code == "DEPLOYMENT_SCOPE_REQUIRED" {
+		return ": applies to every tenant. Only an administrator of the home tenant can export it", true
+	}
+	return "", skipUnavailable && (apiErr.StatusCode == 404 || apiErr.StatusCode == 501)
 }
 
-func listAllResourcesPaged(ctx context.Context, c *aiplex.Client, kind aiplex.ResourceKind) ([]resources.Record, error) {
-	var out []resources.Record
-	cursor := ""
-	for page := 0; page < maxExportPages; page++ {
-		p, err := c.ListResourcesPage(ctx, kind, aiplex.ResourcePageOptions{Limit: exportPageSize, Cursor: cursor})
-		if err != nil {
-			return nil, err
+// allPages reads a paged list to its end.
+func allPages[T any](list func(*aiplex.Client, context.Context, aiplex.ResourcePageOptions) (*pagination.Page[T], error)) func(*aiplex.Client, context.Context) ([]T, error) {
+	return func(c *aiplex.Client, ctx context.Context) ([]T, error) {
+		var all []T
+		limits := pagination.Limits{PageSize: exportPageSize, MaxPages: maxExportPages, MaxRecords: maxExportPages * exportPageSize, MaxScanned: maxExportPages * exportPageSize}
+		result, err := pagination.Walk(ctx, "", limits, func(ctx context.Context, cursor string, size int) (pagination.Page[T], error) {
+			page, err := list(c, ctx, aiplex.ResourcePageOptions{Limit: size, Cursor: cursor})
+			if err != nil {
+				return pagination.Page[T]{}, err
+			}
+			return *page, nil
+		}, func(_ context.Context, records []T) error {
+			all = append(all, records...)
+			return nil
+		})
+		if err == nil && !result.Complete {
+			err = fmt.Errorf("more than %d entries", result.Records)
 		}
-		out = append(out, p.Records...)
-		if p.NextCursor == "" {
-			return out, nil
-		}
-		if p.NextCursor == cursor {
-			return nil, fmt.Errorf("pagination cursor did not advance for %s", kind)
-		}
-		cursor = p.NextCursor
+		return all, err
 	}
-	return nil, fmt.Errorf("%s exceeded maximum export pages (%d)", kind, maxExportPages)
-}
-
-func listAllAccessPointsPaged(ctx context.Context, c *aiplex.Client) ([]aiplex.AccessPointRecord, error) {
-	var out []aiplex.AccessPointRecord
-	cursor := ""
-	for page := 0; page < maxExportPages; page++ {
-		p, err := c.ListAccessPointsPage(ctx, aiplex.ResourcePageOptions{Limit: exportPageSize, Cursor: cursor})
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, p.Records...)
-		if p.NextCursor == "" {
-			return out, nil
-		}
-		if p.NextCursor == cursor {
-			return nil, fmt.Errorf("pagination cursor did not advance for access points")
-		}
-		cursor = p.NextCursor
-	}
-	return nil, fmt.Errorf("access points exceeded maximum export pages (%d)", maxExportPages)
-}
-
-func listAllBudgetsPaged(ctx context.Context, c *aiplex.Client) ([]aiplex.BudgetRecord, error) {
-	var out []aiplex.BudgetRecord
-	cursor := ""
-	for page := 0; page < maxExportPages; page++ {
-		p, err := c.ListBudgetsPage(ctx, aiplex.ResourcePageOptions{Limit: exportPageSize, Cursor: cursor})
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, p.Records...)
-		if p.NextCursor == "" {
-			return out, nil
-		}
-		if p.NextCursor == cursor {
-			return nil, fmt.Errorf("pagination cursor did not advance for budgets")
-		}
-		cursor = p.NextCursor
-	}
-	return nil, fmt.Errorf("budgets exceeded maximum export pages (%d)", maxExportPages)
-}
-
-func sortTenantConfigBundle(b *tenantConfigBundle) {
-	slices.Sort(b.SkippedSections)
-	sortResourceSlice := func(s []resources.Record) {
-		slices.SortFunc(s, func(a, b resources.Record) int { return strings.Compare(a.ID, b.ID) })
-	}
-	sortResourceSlice(b.NetworkProfiles)
-	sortResourceSlice(b.ModelSurfaces)
-	sortResourceSlice(b.ToolConnections)
-	sortResourceSlice(b.AgentConnections)
-	sortResourceSlice(b.ClientDestinations)
-	sortResourceSlice(b.AgentBindings)
-	sortResourceSlice(b.DeploymentIntents)
-	slices.SortFunc(b.OAuthProfiles, func(a, b aiplex.OAuthProfileRecord) int { return strings.Compare(a.ID, b.ID) })
-	slices.SortFunc(b.ClientRegistrations, func(a, b aiplex.ClientRegistrationRecord) int { return strings.Compare(a.ID, b.ID) })
-	slices.SortFunc(b.AccessPoints, func(a, b aiplex.AccessPointRecord) int { return strings.Compare(a.ID, b.ID) })
-	slices.SortFunc(b.Budgets, func(a, b aiplex.BudgetRecord) int { return strings.Compare(a.ID, b.ID) })
-	slices.SortFunc(b.ModelPrices, func(a, b aiplex.ModelPriceResource) int { return strings.Compare(a.ID, b.ID) })
-	slices.SortFunc(b.ContractDiscounts, func(a, b aiplex.ContractDiscountRecord) int { return strings.Compare(a.ID, b.ID) })
-	slices.SortFunc(b.LicensedSeats, func(a, b aiplex.LicensedSeatRecord) int { return strings.Compare(a.ID, b.ID) })
-	slices.SortFunc(b.AccessPolicies, func(a, b aiplex.AccessPolicyResource) int { return strings.Compare(a.ID, b.ID) })
-	slices.SortFunc(b.HookPolicies, func(a, b aiplex.HookPolicyResource) int { return strings.Compare(a.ID, b.ID) })
-	slices.SortFunc(b.AlertWebhooks, func(a, b aiplex.AlertWebhookRecord) int { return strings.Compare(a.ID, b.ID) })
-	slices.SortFunc(b.RoleBindings, func(a, b aiplex.RoleBinding) int { return strings.Compare(a.ID, b.ID) })
 }
 
 var forbiddenExportSecretKeys = map[string]struct{}{
@@ -404,24 +542,45 @@ type importReport struct {
 	Items      []importItemResult `json:"items"`
 }
 
+func (r *importReport) add(item importItemResult) {
+	r.Items = append(r.Items, item)
+	switch item.Action {
+	case "created":
+		r.Created++
+	case "updated":
+		r.Updated++
+	case "unchanged":
+		r.Unchanged++
+	case "skipped":
+		r.Skipped++
+	default:
+		r.Failed++
+	}
+}
+
 func importCmd() *cobra.Command {
 	var f bundleImportFlags
 	cmd := &cobra.Command{
 		Use:   "import -f <bundle.json>",
-		Short: "Import a declarative tenant configuration bundle in dependency order",
-		Long: `Restore a tenant configuration bundle produced by "aiplex export" (JSON or
-YAML) into the active tenant in topological dependency order:
-  1. network_profiles, oauth_profiles
-  2. model_surfaces, tool_connections, agent_connections, client_destinations,
-     agent_bindings, client_registrations, deployment_intents
-  3. access_points
-  4. budgets, model_prices, contract_discounts, licensed_seats
-  5. access_policies, hook_policies, alert_webhooks, role_bindings
+		Short: "Import a configuration bundle into a tenant",
+		Long: `Save the resources of a bundle written by "aiplex export" (JSON or YAML) in the
+active tenant.
 
-Every write uses If-Match optimistic concurrency against the target tenant's
-current revision. Identical existing resources are reported unchanged. Existing
-resources that differ are handled according to --on-conflict (fail, skip, or
-update).`,
+The command first reads what the tenant holds, and does not write a resource
+that is already equal. --on-conflict decides what happens to one that differs.
+If a run ends early, run it again: it goes on with what is missing. A write is
+refused if someone else changed the resource in the meantime. If the API's rate
+limit is reached, the command says how long it waits and goes on.
+
+A resource is saved after those that it refers to. An access point can be there
+before the budgets and policies that limit it, so import into a tenant that does
+not serve calls yet. An access point and a client registration can refer to each
+other. Then the access point is first saved so that it admits nobody, and
+completed after the registration.
+
+--dry-run writes nothing. It says what the command would do, and which
+references are neither in the bundle nor in the tenant. The command lists on
+stderr what the bundle does not hold.`,
 		Example: `  aiplex import -f ./tenant-snapshot.json --dry-run
   aiplex import -f ./tenant-snapshot.json
   aiplex import -f ./tenant-snapshot.yaml --on-conflict update --yes`,
@@ -455,397 +614,88 @@ func runImport(cmd *cobra.Command, f bundleImportFlags) error {
 	if err := assertNoExportSecrets(raw); err != nil {
 		return usageError("import bundle rejected: " + err.Error())
 	}
-	var bundle tenantConfigBundle
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&bundle); err != nil {
+	bundle, err := decodeImportBundle(raw)
+	if err != nil {
 		return usageError("invalid import bundle: " + err.Error())
 	}
-	if bundle.Schema != exportBundleSchemaV2 && bundle.Schema != exportBundleSchemaV1 {
-		return usageError(fmt.Sprintf("unsupported export bundle schema %q (expected %q)", bundle.Schema, exportBundleSchemaV2))
-	}
+	printNotInBundle(cmd.ErrOrStderr(), bundle.notHeld())
 	if conflictMode == "update" && !f.dryRun {
 		if err := confirm(cmd, f.yes, "Import bundle and update any differing existing resources in the active tenant?"); err != nil {
 			return err
 		}
 	}
 
-	report := executeImportBundle(cmd.Context(), newClient(), bundle, f.dryRun, conflictMode)
-	if spStructured(cmd, report) {
-		if report.Failed > 0 {
-			return fmt.Errorf("%d resource(s) failed during import", report.Failed)
-		}
-		return nil
+	report := executeImportBundle(cmd.Context(), pacedClient(cmd), bundle, f.dryRun, conflictMode)
+	if !spStructured(cmd, report) {
+		printImportReport(cmd, report)
 	}
-	printImportReport(cmd, report)
 	if report.Failed > 0 {
 		return fmt.Errorf("%d resource(s) failed during import", report.Failed)
 	}
 	return nil
 }
 
-type importRunner struct {
-	ctx        context.Context
-	client     *aiplex.Client
-	dryRun     bool
-	onConflict string
-	report     importReport
-}
-
-func (r *importRunner) record(kind, id, action, detail string) {
-	r.report.Items = append(r.report.Items, importItemResult{Kind: kind, ID: id, Action: action, Detail: detail})
-	switch action {
-	case "created":
-		r.report.Created++
-	case "updated":
-		r.report.Updated++
-	case "unchanged":
-		r.report.Unchanged++
-	case "skipped":
-		r.report.Skipped++
-	default:
-		r.report.Failed++
+// decodeImportBundle reads a bundle of any release. It refuses unknown fields.
+func decodeImportBundle(raw []byte) (tenantConfigBundle, error) {
+	strict := func(into any) error {
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.DisallowUnknownFields()
+		return dec.Decode(into)
 	}
+	var b tenantConfigBundle
+	var head struct {
+		Schema string `json:"schema"`
+	}
+	if err := json.Unmarshal(raw, &head); err != nil {
+		return b, err
+	}
+	switch head.Schema {
+	case exportBundleSchemaV2:
+		return b, strict(&b)
+	case exportBundleSchemaV1:
+		// 2.1.0 stored whole API answers, and only this one is not a list.
+		var v1 struct {
+			tenantConfigBundle
+			AlertWebhooks struct {
+				Webhooks []aiplex.AlertWebhookRecord `json:"webhooks"`
+			} `json:"alert_webhooks"`
+		}
+		err := strict(&v1)
+		b = v1.tenantConfigBundle
+		b.AlertWebhooks = v1.AlertWebhooks.Webhooks
+		return b, err
+	}
+	return b, fmt.Errorf("unsupported schema %q (expected %q)", head.Schema, exportBundleSchemaV2)
 }
 
-func (r *importRunner) applyOne(kind, id string, desired any, get func() (any, uint64, error), put func(rev uint64) error) {
-	existing, rev, err := get()
-	switch {
-	case spIsNotFound(err):
-		if r.dryRun {
-			r.record(kind, id, "created", "would create")
-			return
-		}
-		if perr := put(0); perr != nil {
-			r.record(kind, id, "failed", perr.Error())
-			return
-		}
-		r.record(kind, id, "created", "")
-	case err != nil:
-		r.record(kind, id, "failed", "read existing: "+err.Error())
-	default:
-		same, cmpErr := canonicalJSONEqual(existing, desired)
-		if cmpErr != nil {
-			r.record(kind, id, "failed", cmpErr.Error())
-			return
-		}
-		if same {
-			r.record(kind, id, "unchanged", "")
-			return
-		}
-		switch r.onConflict {
-		case "skip":
-			r.record(kind, id, "skipped", "exists and differs")
-		case "fail":
-			r.record(kind, id, "conflict", fmt.Sprintf("already exists at revision %d with different spec (use --on-conflict skip or update)", rev))
-		case "update":
-			if r.dryRun {
-				r.record(kind, id, "updated", fmt.Sprintf("would update revision %d", rev))
-				return
+// notHeld lists what this import does not restore. Bundles of releases up to
+// 2.2.0 leave the same kinds out without naming them, and also deployment intents
+// if the export did not ask for them. Exports up to 2.1.0 passed over every
+// section that they did not know or could not read.
+func (b *tenantConfigBundle) notHeld() []string {
+	out := slices.Clone(b.SkippedSections)
+	if b.Schema == exportBundleSchemaV1 {
+		for _, s := range b.sections() {
+			if !s.present() {
+				out = append(out, s.name+": missing. Releases up to 2.1.0 pass over what they do not know or cannot read")
 			}
-			if perr := put(rev); perr != nil {
-				r.record(kind, id, "failed", perr.Error())
-				return
-			}
-			r.record(kind, id, "updated", "")
 		}
 	}
-}
-
-func (r *importRunner) applyResources(kind aiplex.ResourceKind, recs []resources.Record) {
-	for _, rec := range recs {
-		rec := rec
-		r.applyOne(string(kind), rec.ID, rec.Spec,
-			func() (any, uint64, error) {
-				cur, err := r.client.GetResource(r.ctx, kind, rec.ID)
-				if err != nil {
-					return nil, 0, err
-				}
-				return cur.Spec, cur.Revision, nil
-			},
-			func(rev uint64) error {
-				_, err := r.client.PutResource(r.ctx, kind, rec.ID, rec.Spec, rev)
-				return err
-			},
-		)
+	named := map[string]bool{}
+	for _, s := range out {
+		name, _, _ := strings.Cut(s, ":")
+		named[name] = true
 	}
-}
-
-func executeImportBundle(ctx context.Context, c *aiplex.Client, b tenantConfigBundle, dryRun bool, onConflict string) importReport {
-	r := &importRunner{
-		ctx:        ctx,
-		client:     c,
-		dryRun:     dryRun,
-		onConflict: onConflict,
-		report: importReport{
-			Schema:     b.Schema,
-			DryRun:     dryRun,
-			OnConflict: onConflict,
-			Items:      []importItemResult{},
-		},
-	}
-
-	// 1. Network and OAuth profiles.
-	r.applyResources(aiplex.NetworkProfiles, b.NetworkProfiles)
-	for _, item := range b.OAuthProfiles {
-		item := item
-		if item.Spec.ID == "" {
-			item.Spec.ID = item.ID
+	for _, o := range exportbundle.Omissions {
+		if !named[o.Name] {
+			out = append(out, o.String())
 		}
-		r.applyOne("oauth-profile", item.Spec.ID, item.Spec,
-			func() (any, uint64, error) {
-				cur, err := c.GetOAuthProfile(ctx, item.Spec.ID)
-				if err != nil {
-					return nil, 0, err
-				}
-				return cur.Spec, cur.Revision, nil
-			},
-			func(rev uint64) error {
-				_, err := c.PutOAuthProfile(ctx, item.Spec, rev)
-				return err
-			},
-		)
 	}
-
-	// 2. Surfaces, connections, destinations, bindings, clients, intents.
-	r.applyResources(aiplex.ModelSurfaces, b.ModelSurfaces)
-	r.applyResources(aiplex.ToolConnections, b.ToolConnections)
-	r.applyResources(aiplex.AgentConnections, b.AgentConnections)
-	r.applyResources(aiplex.ClientDestinations, b.ClientDestinations)
-	r.applyResources(aiplex.AgentBindings, b.AgentBindings)
-	for _, item := range b.ClientRegistrations {
-		item := item
-		var spec aiplex.ClientRegistration
-		if err := json.Unmarshal(item.Spec, &spec); err != nil {
-			r.record("client-registration", item.ID, "failed", "decode client registration: "+err.Error())
-			continue
-		}
-		if spec.ID == "" {
-			spec.ID = item.ID
-		}
-		r.applyOne("client-registration", spec.ID, spec,
-			func() (any, uint64, error) {
-				cur, err := c.GetClientRegistration(ctx, spec.ID)
-				if err != nil {
-					return nil, 0, err
-				}
-				var curSpec aiplex.ClientRegistration
-				if err := json.Unmarshal(cur.Spec, &curSpec); err != nil {
-					return nil, 0, err
-				}
-				return curSpec, cur.Revision, nil
-			},
-			func(rev uint64) error {
-				_, err := c.PutClientRegistration(ctx, spec, rev)
-				return err
-			},
-		)
+	if b.DeploymentIntents == nil && !named["deployment_intents"] {
+		out = append(out, "deployment_intents: may be missing. 2.2.0 exports them only with --include-deployment and does not say so")
 	}
-	r.applyResources(aiplex.DeploymentIntents, b.DeploymentIntents)
-
-	// 3. Access points and 4-5. Budgets, FinOps, policies, webhooks, IAM.
-	applyImportGovernance(r, b)
-	return r.report
-}
-
-func applyImportGovernance(r *importRunner, b tenantConfigBundle) {
-	ctx, c := r.ctx, r.client
-	for _, item := range b.AccessPoints {
-		item := item
-		if item.Spec.ID == "" {
-			item.Spec.ID = item.ID
-		}
-		r.applyOne("access-point", item.Spec.ID, item.Spec,
-			func() (any, uint64, error) {
-				cur, err := c.GetAccessPoint(ctx, item.Spec.ID)
-				if err != nil {
-					return nil, 0, err
-				}
-				return cur.Spec, cur.Revision, nil
-			},
-			func(rev uint64) error {
-				_, err := c.PutAccessPoint(ctx, item.Spec, rev)
-				return err
-			},
-		)
-	}
-	for _, item := range b.Budgets {
-		item := item
-		if item.Spec.ID == "" {
-			item.Spec.ID = item.ID
-		}
-		r.applyOne("budget", item.Spec.ID, item.Spec,
-			func() (any, uint64, error) {
-				cur, err := c.GetBudget(ctx, item.Spec.ID)
-				if err != nil {
-					return nil, 0, err
-				}
-				return cur.Spec, cur.Revision, nil
-			},
-			func(rev uint64) error {
-				_, err := c.PutBudget(ctx, item.Spec, rev)
-				return err
-			},
-		)
-	}
-	for _, item := range b.ModelPrices {
-		item := item
-		if item.Price.ID == "" {
-			item.Price.ID = item.ID
-		}
-		r.applyOne("model-price", item.Price.ID, item.Price,
-			func() (any, uint64, error) {
-				cur, err := c.GetModelPrice(ctx, item.Price.ID)
-				if err != nil {
-					return nil, 0, err
-				}
-				return cur.Price, cur.Revision, nil
-			},
-			func(rev uint64) error {
-				_, err := c.PutModelPrice(ctx, item.Price, rev)
-				return err
-			},
-		)
-	}
-	for _, item := range b.ContractDiscounts {
-		item := item
-		if item.Spec.ID == "" {
-			item.Spec.ID = item.ID
-		}
-		r.applyOne("contract-discount", item.Spec.ID, item.Spec,
-			func() (any, uint64, error) {
-				cur, err := c.GetContractDiscount(ctx, item.Spec.ID)
-				if err != nil {
-					return nil, 0, err
-				}
-				return cur.Spec, cur.Revision, nil
-			},
-			func(rev uint64) error {
-				_, err := c.PutContractDiscount(ctx, item.Spec, rev)
-				return err
-			},
-		)
-	}
-	for _, item := range b.LicensedSeats {
-		item := item
-		r.applyOne("licensed-seat", item.ID, item.Spec,
-			func() (any, uint64, error) {
-				cur, err := c.GetLicensedSeat(ctx, item.ID)
-				if err != nil {
-					return nil, 0, err
-				}
-				return cur.Spec, cur.Revision, nil
-			},
-			func(rev uint64) error {
-				_, err := c.PutLicensedSeat(ctx, item.ID, item.Spec, rev)
-				return err
-			},
-		)
-	}
-	applyImportPoliciesAndIAM(r, b)
-}
-
-func applyImportPoliciesAndIAM(r *importRunner, b tenantConfigBundle) {
-	ctx, c := r.ctx, r.client
-	for _, item := range b.AccessPolicies {
-		item := item
-		if item.Policy.ID == "" {
-			item.Policy.ID = item.ID
-		}
-		r.applyOne("access-policy", item.Policy.ID, item.Policy,
-			func() (any, uint64, error) {
-				cur, err := c.GetPolicy(ctx, item.Policy.ID)
-				if err != nil {
-					return nil, 0, err
-				}
-				return cur.Policy, cur.Revision, nil
-			},
-			func(rev uint64) error {
-				_, err := c.PutPolicy(ctx, item.Policy, rev)
-				return err
-			},
-		)
-	}
-	for _, item := range b.HookPolicies {
-		item := item
-		if item.Policy.ID == "" {
-			item.Policy.ID = item.ID
-		}
-		r.applyOne("hook-policy", item.Policy.ID, item.Policy,
-			func() (any, uint64, error) {
-				cur, err := c.GetHookPolicy(ctx, item.Policy.ID)
-				if err != nil {
-					return nil, 0, err
-				}
-				return cur.Policy, cur.Revision, nil
-			},
-			func(rev uint64) error {
-				_, err := c.PutHookPolicy(ctx, item.Policy, rev)
-				return err
-			},
-		)
-	}
-	for _, item := range b.AlertWebhooks {
-		item := item
-		if item.Spec.ID == "" {
-			item.Spec.ID = item.ID
-		}
-		r.applyOne("alert-webhook", item.Spec.ID, item.Spec,
-			func() (any, uint64, error) {
-				cur, err := c.GetAlertWebhook(ctx, item.Spec.ID)
-				if err != nil {
-					return nil, 0, err
-				}
-				return cur.Spec, cur.Revision, nil
-			},
-			func(rev uint64) error {
-				_, err := c.PutAlertWebhook(ctx, item.Spec, rev)
-				return err
-			},
-		)
-	}
-	for _, item := range b.RoleBindings {
-		item := item
-		desired := aiplex.RoleBindingInput{
-			ID:          item.ID,
-			Group:       item.Group,
-			Role:        item.Role,
-			Provider:    item.Provider,
-			PoolID:      item.PoolID,
-			Scopes:      item.Scopes,
-			Description: item.Description,
-		}
-		r.applyOne("role-binding", item.ID, desired,
-			func() (any, uint64, error) {
-				cur, err := c.GetRoleBinding(ctx, item.ID)
-				if err != nil {
-					return nil, 0, err
-				}
-				curIn := aiplex.RoleBindingInput{
-					ID:          cur.ID,
-					Group:       cur.Group,
-					Role:        cur.Role,
-					Provider:    cur.Provider,
-					PoolID:      cur.PoolID,
-					Scopes:      cur.Scopes,
-					Description: cur.Description,
-				}
-				var rev uint64
-				if cur.Revision > 0 {
-					rev = uint64(cur.Revision)
-				}
-				return curIn, rev, nil
-			},
-			func(rev uint64) error {
-				if rev == 0 {
-					_, err := c.CreateRoleBinding(ctx, desired)
-					return err
-				}
-				_, err := c.UpdateRoleBinding(ctx, item.ID, desired, int64(rev))
-				return err
-			},
-		)
-	}
+	slices.Sort(out)
+	return out
 }
 
 func canonicalJSONEqual(a, b any) (bool, error) {

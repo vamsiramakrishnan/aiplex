@@ -56,7 +56,8 @@ func (h *ConnectedHandler) authorizeResourceRead(w http.ResponseWriter, r *http.
 		if resource == "" {
 			resource = "bindings"
 		}
-		if h.authorize(r, "aiplex:governance:read:"+resource) != nil {
+		// Administrators write and delete these records and hand out the grant.
+		if !privilegedOrDevelopment(r, h.Development, models.RoleAdmin) && h.authorize(r, "aiplex:governance:read:"+resource) != nil {
 			Error(w, r, 403, "ACTION_DENIED", "native binding read grant required")
 			return false
 		}

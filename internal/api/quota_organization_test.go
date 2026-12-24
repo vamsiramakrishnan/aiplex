@@ -14,6 +14,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/internal/registry/sqlstore"
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
+	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 )
 
 func TestOrganizationHTTPAllocationEnforcesManagedRequestsAcrossSQLiteRestart(t *testing.T) {
@@ -98,5 +99,87 @@ func TestOrganizationHTTPAllocationEnforcesManagedRequestsAcrossSQLiteRestart(t 
 	var result quotaplex.OrganizationAllocation
 	if err = json.Unmarshal(w.Body.Bytes(), &result); err != nil || w.Code != 200 || result.Unallocated != 0 || result.Grant.Amount != 1 || result.Grant.Principal != "home-admin" {
 		t.Fatal("persisted status", w.Code, w.Body.String(), err)
+	}
+}
+
+// A copy of the configuration starts on the quota file of its source, whose
+// activation is done, and its tenants draw from the allocations made there. A
+// target that was started on another quota file still starts on that one.
+func TestQuotaHostStartsOnACopyOfTheConfiguration(t *testing.T) {
+	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	// The quota files differ in the membership age, so they have the same policy
+	// and another host configuration.
+	const none, ofSource, another = 0, 5 * time.Minute, 10 * time.Minute
+	open := func(t *testing.T, db string) *sqlstore.Store {
+		t.Helper()
+		s, err := sqlstore.Open(t.Context(), sqlstore.DialectSQLite, db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = s.Close() })
+		return s
+	}
+	host := func(t *testing.T, s *sqlstore.Store, membershipAge time.Duration, activate bool, now time.Time) *QuotaHost {
+		t.Helper()
+		cfg := quotaHostTestConfig(start)
+		cfg.Organization = &quotaplex.OrganizationPolicy{ID: "company", Unit: "requests", Limit: 1, Period: quotaplex.Period{Kind: "calendar", Anchor: start, CalendarUnit: "month", TimeZone: "UTC"}}
+		cfg.MaxMembershipAge, cfg.Tenants[0].Activate = membershipAge, activate
+		h, err := NewQuotaHost(t.Context(), cfg, s.QuotaStore(), func() time.Time { return now }, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	allocate := func(t *testing.T, h *QuotaHost) {
+		t.Helper()
+		if _, err := h.Engines()["tenant"].SetOrganizationAllocation(t.Context(), start, 0, 1, "ops"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	call := func(t *testing.T, h *QuotaHost, key string) {
+		t.Helper()
+		r, in := quotaHostTestInvocation(quotaHostTestIdentity(t, start, nil), key, `{}`)
+		if _, err := h.Prepare(t.Context(), r, in); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		before time.Duration
+		after  time.Duration
+	}{
+		{"new target", none, ofSource},
+		{"target started on the same quota file", ofSource, ofSource},
+		{"target started on another quota file", another, another},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			source, target := filepath.Join(dir, "source.db"), filepath.Join(dir, "target.db")
+			src := open(t, source)
+			if _, err := src.ModuleResources().Put(t.Context(), resources.Record{TenantID: "tenant", Kind: "access-point", ID: "team", Spec: json.RawMessage(`{}`)}, 0); err != nil {
+				t.Fatal(err)
+			}
+			original := host(t, src, ofSource, true, start)
+			allocate(t, original)
+			call(t, original, "spent at the source")
+			if tc.before != none {
+				started := host(t, open(t, target), tc.before, true, start.Add(time.Second))
+				if tc.before == another {
+					allocate(t, started)
+				}
+			}
+			from, err := sqlstore.ParseAddress(source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			to, err := sqlstore.ParseAddress(target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := sqlstore.MigrateStore(t.Context(), sqlstore.MigrateOptions{From: from, To: to, Scope: sqlstore.MigrateScopeConfig, Overwrite: true}); err != nil {
+				t.Fatal(err)
+			}
+			call(t, host(t, open(t, target), tc.after, false, start), "first on the target")
+		})
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -15,10 +16,9 @@ import (
 func dbCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "db",
-		Short: "Migrate AIPlex database state between SQLite and PostgreSQL",
-		Long: `Direct database operations for moving persisted AIPlex state between
-SQLite and PostgreSQL stores without losing revisions, tombstones, usage
-history, or verifiable audit hash chains.`,
+		Short: "Copy an AIPlex database between SQLite and PostgreSQL",
+		Long: `Work on an AIPlex database directly, without the API. Stop every AIPlex
+process that uses the databases first.`,
 		Example: `  aiplex db migrate --from ./aiplex.db --to-env AIPLEX_DATABASE_URL --dry-run
   aiplex db migrate --from ./aiplex.db --to-env AIPLEX_DATABASE_URL --scope all`,
 	}
@@ -27,37 +27,51 @@ history, or verifiable audit hash chains.`,
 }
 
 type dbMigrateFlags struct {
-	fromURI   string
-	fromEnv   string
-	toURI     string
-	toEnv     string
-	scope     string
-	dryRun    bool
-	overwrite bool
-	yes       bool
+	fromURI    string
+	fromEnv    string
+	toURI      string
+	toEnv      string
+	scope      string
+	dryRun     bool
+	overwrite  bool
+	escapeText bool
+	yes        bool
 }
 
 func dbMigrateCmd() *cobra.Command {
 	var f dbMigrateFlags
 	cmd := &cobra.Command{
 		Use:   "migrate",
-		Short: "Copy persisted state directly between SQLite and PostgreSQL",
-		Long: `Copy persisted AIPlex tables directly between SQLite and PostgreSQL.
+		Short: "Copy one AIPlex database into another",
+		Long: `Copy the tables of one AIPlex database into another, in any direction between
+SQLite and PostgreSQL. Stop every AIPlex process that uses either database
+first and keep them stopped until the command ends.
 
-Both databases are opened and migrated to the current schema before any rows
-are copied. Ephemeral PKCE pending OAuth states, expired replay nonces and the
-counters of the per-caller rate limit are left out. Revisions, deletion
-tombstones, configuration_head generation, usage ledger tags/budgets, and
-verifiable audit hash chains are preserved and verified by row count and
-content digest after commit.
+The source is opened for reading only. It has to exist, hold rows, and have the
+schema of this version of AIPlex. The command reads it as of one moment, reads
+it again before it commits, and stops if it changed.
 
-Use --from-env / --to-env instead of --from / --to when a PostgreSQL URI
-contains credentials so passwords never appear in shell history or process
-arguments.
+The target is written in one transaction. If anything fails, it keeps what it
+held. An empty target is created or upgraded when needed. A target that already
+holds rows is refused without --overwrite, which replaces all copied tables.
+Rows are compared by content before the commit.
 
-By default, migration fails closed if the target database already contains
-rows. Pass --overwrite (with --yes when non-interactive) to replace target
-tables atomically inside a transaction.`,
+--dry-run writes nothing. It prints the plan and, if the copy would be refused,
+ends with the same error.
+
+PostgreSQL cannot store a zero byte in text, or bytes that are not UTF-8.
+SQLite can. A copy to PostgreSQL is refused if the source has such rows, and
+--dry-run lists them. With --escape-text each such byte is copied as \x and two
+hex digits. An audit event with escaped text no longer verifies in the copy, so
+keep the source database as the proof.
+
+--scope config copies the configuration: the stored resources, the registry,
+and the active quota policies with their allocations. It leaves usage, quota
+counters, runs and audit events behind. The report lists what is not copied.
+
+An address is a file path, sqlite:<path>, postgres://user@host:5432/database or
+"host=... dbname=...". Use --from-env and --to-env for an address that holds a
+password, to keep it out of the shell history and the process list.`,
 		Example: `  aiplex db migrate --from sqlite:///var/lib/aiplex/aiplex.db --to-env AIPLEX_DATABASE_URL --dry-run
   aiplex db migrate --from sqlite:///var/lib/aiplex/aiplex.db --to-env AIPLEX_DATABASE_URL
   aiplex db migrate --from-env SRC_DATABASE_URL --to-env DST_DATABASE_URL --scope config --overwrite --yes`,
@@ -67,41 +81,42 @@ tables atomically inside a transaction.`,
 		},
 	}
 	fl := cmd.Flags()
-	fl.StringVar(&f.fromURI, "from", "", "Source database path or URI (sqlite://... or postgres://...)")
-	fl.StringVar(&f.fromEnv, "from-env", "", "Environment variable holding the source database URI")
-	fl.StringVar(&f.toURI, "to", "", "Target database path or URI (sqlite://... or postgres://...)")
-	fl.StringVar(&f.toEnv, "to-env", "", "Environment variable holding the target database URI")
-	fl.StringVar(&f.scope, "scope", sqlstore.MigrateScopeAll, "Tables to migrate: all or config")
-	fl.BoolVar(&f.dryRun, "dry-run", false, "Inspect source and target row counts without writing")
+	fl.StringVar(&f.fromURI, "from", "", "Source database: file path, sqlite:<path> or postgres://...")
+	fl.StringVar(&f.fromEnv, "from-env", "", "Environment variable that holds the source address")
+	fl.StringVar(&f.toURI, "to", "", "Target database: file path, sqlite:<path> or postgres://...")
+	fl.StringVar(&f.toEnv, "to-env", "", "Environment variable that holds the target address")
+	fl.StringVar(&f.scope, "scope", sqlstore.MigrateScopeAll, "What to copy: all, or config for the configuration without usage, quota counters, runs and audit events")
+	fl.BoolVar(&f.dryRun, "dry-run", false, "Check both databases and count rows without creating or writing anything")
 	fl.BoolVar(&f.overwrite, "overwrite", false, "Replace existing rows in a non-empty target database")
+	fl.BoolVar(&f.escapeText, "escape-text", false, `Copy rows with text that PostgreSQL cannot store, with each such byte written as \x and two hex digits`)
 	addYesFlag(cmd, &f.yes)
 	return cmd
 }
 
-func resolveDBEndpoint(flagName, rawURI, envName string) (sqlstore.Dialect, string, error) {
+func resolveDBEndpoint(flagName, rawURI, envName string) (sqlstore.Address, error) {
 	hasURI := strings.TrimSpace(rawURI) != ""
 	hasEnv := strings.TrimSpace(envName) != ""
 	if hasURI && hasEnv {
-		return "", "", usageError(fmt.Sprintf("pass either --%s or --%s-env, not both", flagName, flagName))
+		return sqlstore.Address{}, usageError(fmt.Sprintf("pass either --%s or --%s-env, not both", flagName, flagName))
 	}
 	if !hasURI && !hasEnv {
-		return "", "", usageError(
+		return sqlstore.Address{}, usageError(
 			fmt.Sprintf("missing --%s or --%s-env", flagName, flagName),
 			fmt.Sprintf("Example: --%s ./aiplex.db or --%s-env AIPLEX_DATABASE_URL", flagName, flagName),
 		)
 	}
-	val := rawURI
+	val, given := rawURI, "--"+flagName
 	if hasEnv {
-		val = strings.TrimSpace(os.Getenv(envName))
-		if val == "" {
-			return "", "", usageError(fmt.Sprintf("environment variable %s (from --%s-env) is empty or unset", envName, flagName))
+		given = "--" + flagName + "-env " + envName
+		if val = strings.TrimSpace(os.Getenv(envName)); val == "" {
+			return sqlstore.Address{}, usageError(fmt.Sprintf("environment variable %s (from --%s-env) is empty or unset", envName, flagName))
 		}
 	}
-	dialect, dsn, err := sqlstore.ParseDatabaseURI(val)
+	addr, err := sqlstore.ParseAddress(val)
 	if err != nil {
-		return "", "", usageError(fmt.Sprintf("invalid --%s database target: %v", flagName, err))
+		return sqlstore.Address{}, usageError(given + ": " + err.Error())
 	}
-	return dialect, dsn, nil
+	return addr, nil
 }
 
 func runDBMigrate(cmd *cobra.Command, f dbMigrateFlags) error {
@@ -109,47 +124,84 @@ func runDBMigrate(cmd *cobra.Command, f dbMigrateFlags) error {
 	if scope != sqlstore.MigrateScopeAll && scope != sqlstore.MigrateScopeConfig {
 		return usageError(fmt.Sprintf("--scope must be %q or %q, got %q", sqlstore.MigrateScopeAll, sqlstore.MigrateScopeConfig, f.scope))
 	}
-	fromDialect, fromDSN, err := resolveDBEndpoint("from", f.fromURI, f.fromEnv)
+	from, err := resolveDBEndpoint("from", f.fromURI, f.fromEnv)
 	if err != nil {
 		return err
 	}
-	toDialect, toDSN, err := resolveDBEndpoint("to", f.toURI, f.toEnv)
+	to, err := resolveDBEndpoint("to", f.toURI, f.toEnv)
 	if err != nil {
 		return err
-	}
-	if f.overwrite && !f.dryRun {
-		redacted := sqlstore.RedactDSN(toDialect, toDSN)
-		if err := confirm(cmd, f.yes, fmt.Sprintf("Overwrite existing data in %s (%s) for scope %s?", toDialect, redacted, scope)); err != nil {
-			return err
-		}
 	}
 	report, err := sqlstore.MigrateStore(cmd.Context(), sqlstore.MigrateOptions{
-		FromDialect: fromDialect,
-		FromDSN:     fromDSN,
-		ToDialect:   toDialect,
-		ToDSN:       toDSN,
-		Scope:       scope,
-		DryRun:      f.dryRun,
-		Overwrite:   f.overwrite,
+		From: from, To: to, Scope: scope, DryRun: f.dryRun, Overwrite: f.overwrite, EscapeText: f.escapeText,
+		Confirm: func(r sqlstore.MigrateReport) error {
+			var have, get int64
+			for _, t := range r.Tables {
+				have += t.TargetExistingRows
+				get += t.SourceRows
+			}
+			return confirm(cmd, f.yes, fmt.Sprintf("Replace the %d rows in %s with %d rows from %s (scope %s)?", have, to, get, from, scope))
+		},
+		Progress: func(line string) { _, _ = fmt.Fprintln(cmd.ErrOrStderr(), line) },
 	})
 	if err != nil {
-		if errors.Is(err, sqlstore.ErrTargetNotEmpty) {
-			return &cliError{
-				msg:  err.Error(),
-				code: exitConflict,
-				err:  err,
-				hints: []string{
-					"Point --to / --to-env at an empty database, or pass --overwrite --yes to replace existing tables.",
-				},
-			}
-		}
-		return fmt.Errorf("db migrate: %w", err)
+		return explainDBMigrate(report, err)
 	}
-	if spStructured(cmd, report) {
-		return nil
+	if !spStructured(cmd, report) {
+		printDBMigrateReport(cmd, report)
 	}
-	printDBMigrateReport(cmd, report)
+	if report.Refusal != nil {
+		return explainDBMigrate(report, report.Refusal)
+	}
 	return nil
+}
+
+const escapedAuditEvent = "An audit event with escaped text no longer verifies in the copy. Keep the source database as the proof."
+
+// explainDBMigrate maps a refusal to an exit code and the next step.
+func explainDBMigrate(r sqlstore.MigrateReport, err error) error {
+	const kept = "The target still holds what it held before."
+	code, hints := exitError, []string{kept}
+	var declined *cliError
+	switch {
+	case errors.As(err, &declined):
+		return err
+	case errors.Is(err, sqlstore.ErrStoreMissing):
+		code, hints = exitNotFound, []string{"Nothing was created. Check the path."}
+	case errors.Is(err, sqlstore.ErrStoreUnknown), errors.Is(err, sqlstore.ErrStoreVersion), errors.Is(err, sqlstore.ErrSourceEmpty),
+		errors.Is(err, sqlstore.ErrSameDatabase), errors.Is(err, sqlstore.ErrTargetNotWritable):
+		code = exitUsage
+	case errors.Is(err, sqlstore.ErrUnstorableText):
+		code, hints = exitUsage, []string{`Add --escape-text to copy these rows with each such byte written as \x and two hex digits.`}
+		if !r.DryRun { // its plan has named the rows
+			hints = slices.Concat(unstorableLines(r), []string{kept}, hints, []string{escapedAuditEvent})
+		}
+	case errors.Is(err, sqlstore.ErrTargetNotEmpty):
+		code, hints = exitConflict, []string{"Point --to / --to-env at an empty database, or pass --overwrite --yes to replace existing tables."}
+	case errors.Is(err, sqlstore.ErrSourceChanged):
+		code, hints = exitConflict, []string{kept, "Stop every AIPlex process that uses the source, then run the command again."}
+	case errors.Is(err, sqlstore.ErrStoreBusy):
+		code, hints = exitConflict, []string{kept, "Stop every AIPlex process that uses the target, then run the command again."}
+	case errors.Is(err, sqlstore.ErrCommitUnconfirmed):
+		hints = []string{"The copy may or may not be in place. Run the same command with --dry-run to see what the target holds."}
+	}
+	return &cliError{msg: "db migrate: " + err.Error(), code: code, err: err, hints: hints}
+}
+
+// unstorableLines names the source rows with text that PostgreSQL cannot store.
+func unstorableLines(r sqlstore.MigrateReport) []string {
+	var lines []string
+	for _, row := range r.Unstorable {
+		where := row.Table
+		if row.TenantID != "" {
+			where += ", tenant " + row.TenantID
+		}
+		lines = append(lines, fmt.Sprintf("%s, %s: %s", where, row.Key, strings.Join(row.Columns, ", ")))
+	}
+	if rest := r.UnstorableRows - int64(len(r.Unstorable)); rest > 0 {
+		lines = append(lines, fmt.Sprintf("and %d more", rest))
+	}
+	return lines
 }
 
 func printDBMigrateReport(cmd *cobra.Command, r sqlstore.MigrateReport) {
@@ -161,24 +213,26 @@ func printDBMigrateReport(cmd *cobra.Command, r sqlstore.MigrateReport) {
 	_, _ = fmt.Fprintf(out, "%s (%s -> %s, scope=%s)\n", mode, r.FromDialect, r.ToDialect, r.Scope)
 	_, _ = fmt.Fprintf(out, "  From: %s\n", r.From)
 	_, _ = fmt.Fprintf(out, "  To:   %s\n", r.To)
-	if r.DryRun && r.TargetNonEmpty {
-		_, _ = fmt.Fprintln(out, "  Warning: target database is non-empty; execution requires --overwrite.")
-	}
 	t := newTable(keyCol("TABLE"), col("SOURCE"), col("SKIPPED"), col("COPIED"), col("TARGET_EXISTING"), col("VERIFIED"))
-	for _, row := range r.Tables {
-		verified := "no"
-		if row.Verified {
-			verified = "yes"
-		} else if r.DryRun {
-			verified = "-"
+	verified := func(ok bool, copied int64) string {
+		switch {
+		case r.DryRun:
+			return "-"
+		case !ok:
+			return "no"
+		case copied == 0:
+			return "empty" // Two empty tables prove nothing.
 		}
+		return "yes"
+	}
+	for _, row := range r.Tables {
 		t.add(
 			row.Table,
 			strconv.FormatInt(row.SourceRows, 10),
 			strconv.FormatInt(row.SkippedRows, 10),
 			strconv.FormatInt(row.CopiedRows, 10),
 			strconv.FormatInt(row.TargetExistingRows, 10),
-			verified,
+			verified(row.Verified, row.CopiedRows),
 		)
 	}
 	for _, row := range r.DerivedTables {
@@ -188,8 +242,26 @@ func printDBMigrateReport(cmd *cobra.Command, r sqlstore.MigrateReport) {
 			"0",
 			strconv.FormatInt(row.CopiedRows, 10),
 			"-",
-			"yes",
+			verified(row.Verified, row.CopiedRows),
 		)
 	}
 	t.render(out)
+	if r.UnstorableRows > 0 {
+		what := "Copied with escaped text"
+		switch {
+		case !r.EscapeText:
+			what = "With text that PostgreSQL cannot store (needs --escape-text)"
+		case r.DryRun:
+			what = "To be copied with escaped text"
+		}
+		_, _ = fmt.Fprintf(out, "%s, %d row(s):\n", what, r.UnstorableRows)
+		for _, line := range unstorableLines(r) {
+			_, _ = fmt.Fprintln(out, "  "+line)
+		}
+		_, _ = fmt.Fprintln(out, escapedAuditEvent)
+	}
+	_, _ = fmt.Fprintln(out, "Not copied:")
+	for _, x := range r.NotCopied {
+		_, _ = fmt.Fprintf(out, "  %s: %s\n", x.What, x.Reason)
+	}
 }

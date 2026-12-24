@@ -7,9 +7,8 @@ description: "Migrate AIPlex database state between SQLite and PostgreSQL"
 This page is generated from the output of `aiplex --help` for the CLI built from `cmd/aiplex-cli`. Regenerate it with `npm run gen:cli` in `docs-site/`.
 
 ```text
-Direct database operations for moving persisted AIPlex state between
-SQLite and PostgreSQL stores without losing revisions, tombstones, usage
-history, or verifiable audit hash chains.
+Work on an AIPlex database directly, without the API. Stop every AIPlex
+process that uses the databases first.
 
 Usage:
   aiplex db [flags]
@@ -20,7 +19,7 @@ Examples:
   aiplex db migrate --from ./aiplex.db --to-env AIPLEX_DATABASE_URL --scope all
 
 Available Commands:
-  migrate     Copy persisted state directly between SQLite and PostgreSQL
+  migrate     Copy one AIPlex database into another
 
 Flags:
   -h, --help[=true|false]   help for db
@@ -48,22 +47,27 @@ Exit codes:
 ### `aiplex db migrate`
 
 ```text
-Copy persisted AIPlex tables directly between SQLite and PostgreSQL.
+Copy the tables of one AIPlex database into another, in any direction between
+SQLite and PostgreSQL. Stop every AIPlex process that uses either database
+first and keep them stopped until the command ends.
 
-Both databases are opened and migrated to the current schema before any rows
-are copied. Ephemeral PKCE pending OAuth states, expired replay nonces and the
-counters of the per-caller rate limit are left out. Revisions, deletion
-tombstones, configuration_head generation, usage ledger tags/budgets, and
-verifiable audit hash chains are preserved and verified by row count and
-content digest after commit.
+The source is opened for reading only. It has to exist, hold rows, and have the
+schema of this version of AIPlex. The command reads it as of one moment, reads
+it again before it commits, and stops if it changed.
 
-Use --from-env / --to-env instead of --from / --to when a PostgreSQL URI
-contains credentials so passwords never appear in shell history or process
-arguments.
+The target is written in one transaction. If anything fails, it keeps what it
+held. An empty target is created or upgraded when needed. A target that already
+holds rows is refused without --overwrite, which replaces all copied tables.
+Rows are compared by content before the commit.
+--dry-run writes nothing. It prints the plan and, if the copy would be refused,
+ends with the same error.
+hex digits. An audit event with escaped text no longer verifies in the copy, so
+keep the source database as the proof.
 
-By default, migration fails closed if the target database already contains
-rows. Pass --overwrite (with --yes when non-interactive) to replace target
-tables atomically inside a transaction.
+
+An address is a file path, sqlite:<path>, postgres://user@host:5432/database or
+"host=... dbname=...". Use --from-env and --to-env for an address that holds a
+password, to keep it out of the shell history and the process list.
 
 Usage:
   aiplex db migrate [flags]
@@ -74,14 +78,14 @@ Examples:
   aiplex db migrate --from-env SRC_DATABASE_URL --to-env DST_DATABASE_URL --scope config --overwrite --yes
 
 Flags:
-      --dry-run[=true|false]     Inspect source and target row counts without writing
-      --from string              Source database path or URI (sqlite://... or postgres://...)
-      --from-env string          Environment variable holding the source database URI
+      --dry-run[=true|false]     Check both databases and count rows without creating or writing anything
+      --from string              Source database: file path, sqlite:<path> or postgres://...
+      --from-env string          Environment variable that holds the source address
   -h, --help[=true|false]        help for migrate
       --overwrite[=true|false]   Replace existing rows in a non-empty target database
-      --scope string             Tables to migrate: all or config (default "all")
-      --to string                Target database path or URI (sqlite://... or postgres://...)
-      --to-env string            Environment variable holding the target database URI
+      --scope string             Tables to copy: all, or config for the configuration without usage, quota and audit records (default "all")
+      --to string                Target database: file path, sqlite:<path> or postgres://...
+      --to-env string            Environment variable that holds the target address
   -y, --yes[=true|false]         Do not ask for confirmation (required when there is no terminal)
 
 Global Flags:
