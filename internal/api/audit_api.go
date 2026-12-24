@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"strconv"
@@ -57,15 +56,16 @@ func auditCanonicalURI(tenant, kind, resID string) string {
 	return capability.FormatCanonical(tenant, plane, resID)
 }
 
-// auditAppendTimeout is the SDKs' request timeout: as long as a caller who
-// stays connected waits for the event to be stored.
-const auditAppendTimeout = 30 * time.Second
-
 // AuditLogWithStore logs and persists every control-plane mutation (POST, PUT,
 // PATCH, DELETE) with verified principal, actor, tenant, request_id, and
 // trace_id. Data-plane calls (/ap/*, /otlp/*) are skipped because they are
 // recorded in the usage ledger. Payloads and secrets are never persisted.
-func AuditLogWithStore(store audit.Store, tenant TenantResolver) func(http.Handler) http.Handler {
+// ruleOf returns the rule of a request's route, or false if it has none.
+//
+// A change is answered once its event is stored. The events of refused requests
+// and of calls are stored in the background, so that they cost neither a slot nor
+// a database connection each.
+func AuditLogWithStore(writer *AuditWriter, tenant TenantResolver, ruleOf func(*http.Request) (RouteRule, bool)) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.Method {
@@ -74,11 +74,18 @@ func AuditLogWithStore(store audit.Store, tenant TenantResolver) func(http.Handl
 				return
 			}
 			kind, resID, action, skip := audit.ClassifyMutation(r.Method, r.URL.Path)
+			rule, ok := ruleOf(r)
+			if skip || !ok || rule.Access == RoutePublic {
+				next.ServeHTTP(w, r)
+				return
+			}
 			start := time.Now().UTC()
 			rc := &responseCapture{ResponseWriter: w, statusCode: http.StatusOK}
 			next.ServeHTTP(rc, r)
 
-			if skip {
+			if rule.Access == RouteInternal && rc.statusCode == http.StatusUnauthorized {
+				// Whoever does not know the secret of a callback is nobody, and no
+				// rate limit bounds how many such requests there are.
 				return
 			}
 			durationMS := time.Since(start).Milliseconds()
@@ -110,16 +117,11 @@ func AuditLogWithStore(store audit.Store, tenant TenantResolver) func(http.Handl
 				RequestID:    GetRequestID(r.Context()),
 				TraceID:      telemetry.TraceID(r.Context()),
 			}
-			if store != nil {
-				// The change is made, whether or not its caller waited for it.
-				ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), auditAppendTimeout)
-				err := store.Append(ctx, ev)
-				cancel()
-				if err != nil {
-					log.Warn().Err(err).Str("audit_id", ev.ID).Msg("audit persistence failed")
-				}
+			if ev.StatusCode < 400 && !rule.Gateway {
+				writer.RecordChange(r.Context(), ev)
+			} else {
+				writer.Record(ev)
 			}
-			telemetry.Metrics().RecordAuditMutation(r.Context(), ev.ResourceKind, ev.Action, ev.StatusCode)
 			log.Info().
 				Str("audit", "mutation").
 				Str("audit_id", ev.ID).
@@ -129,6 +131,7 @@ func AuditLogWithStore(store audit.Store, tenant TenantResolver) func(http.Handl
 				Str("method", ev.Method).
 				Str("path", ev.Path).
 				Str("principal_id", ev.PrincipalID).
+				Str("actor_id", ev.ActorID).
 				Int("status", ev.StatusCode).
 				Int64("duration_ms", ev.DurationMS).
 				Str("resource_kind", ev.ResourceKind).

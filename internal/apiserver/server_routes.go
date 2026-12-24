@@ -15,7 +15,6 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/internal/config"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/internal/registry"
-	"github.com/vamsiramakrishnan/aiplex/pkg/audit"
 	"github.com/vamsiramakrishnan/aiplex/pkg/egresscallout"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modules"
@@ -23,7 +22,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/telemetry"
 )
 
-func mountServerMiddleware(r chi.Router, cfg *config.Config, connectedH *api.ConnectedHandler, otlpH *api.OTLPHandler, wifValidator *auth.WIFValidator, auditStore audit.Store, callers api.SharedRequestCounter) {
+func mountServerMiddleware(r chi.Router, cfg *config.Config, connectedH *api.ConnectedHandler, otlpH *api.OTLPHandler, wifValidator *auth.WIFValidator, auditLog *api.AuditWriter, callers api.SharedRequestCounter) {
 	r.Use(api.Recover)
 	r.Use(api.RequestID)
 	r.Use(api.Tracing)
@@ -49,12 +48,19 @@ func mountServerMiddleware(r chi.Router, cfg *config.Config, connectedH *api.Con
 	// take a slot) and before authentication and body reads (so refusing is
 	// cheap). Operator probes are exempt.
 	policy := routePolicy(cfg)
-	shedder := newLoadShedder(cfg, func(req *http.Request) string {
+	ruleOf := func(req *http.Request) (rule api.RouteRule, ok bool) {
 		pattern, ok := api.MatchedRoutePattern(r, req)
+		if ok {
+			rule = policy.Lookup(req.Method, pattern)
+		}
+		return rule, ok
+	}
+	shedder := newLoadShedder(cfg, func(req *http.Request) string {
+		rule, ok := ruleOf(req)
 		if !ok {
 			return telemetry.LaneGateway // answered 404 or 405
 		}
-		return policy.Lookup(req.Method, pattern).Lane()
+		return rule.Lane()
 	})
 	r.Use(shedder.admit)
 	r.Use(func(next http.Handler) http.Handler {
@@ -88,18 +94,22 @@ func mountServerMiddleware(r chi.Router, cfg *config.Config, connectedH *api.Con
 		})
 	})
 	r.Use(api.NativeKeyHeaders)
-	r.Use(api.WIFAuthMode(wifValidator, cfg.DevelopmentMode))
+	r.Use(api.VerifyCaller(wifValidator, cfg.DevelopmentMode))
 	r.Use(api.RefuseProxiedAnonymousInDevelopment(cfg.DevelopmentMode))
 	r.Use(api.RefuseUntrustedHostOrOriginInDevelopment(cfg.DevelopmentMode, corsOrigins...))
+	// The limits per caller come before the roles are read and before the audit
+	// log, so a caller that ignores its refusals takes no database connection
+	// from the others.
 	api.SetTrustedProxyHops(cfg.TrustedProxyHops)
-	r.Use(api.AuditLogWithStore(auditStore, connectedH.Tenant))
+	r.Use(shedder.share)
 	r.Use(api.RateLimitWithConfig(api.RateLimitConfig{
 		GatewayRPM:   cfg.EffectiveCallerRateLimitRPM(),
 		AdminRPM:     cfg.EffectiveAdminRateLimitRPM(),
 		ExemptProbes: true,
 		Shared:       callers,
 	}))
-	r.Use(shedder.share)
+	r.Use(api.LoadAccess(wifValidator))
+	r.Use(api.AuditLogWithStore(auditLog, connectedH.Tenant, ruleOf))
 	r.Use(api.Compress)
 	r.Use(api.RoutePolicy(r, policy))
 	// Last, because only handlers read bodies.

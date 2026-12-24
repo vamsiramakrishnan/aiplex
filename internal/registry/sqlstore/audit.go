@@ -3,11 +3,12 @@ package sqlstore
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/audit"
 )
@@ -18,71 +19,112 @@ type auditAdapter struct {
 
 var (
 	_ audit.Store          = (*auditAdapter)(nil)
+	_ audit.BatchStore     = (*auditAdapter)(nil)
 	_ audit.ChainHeadStore = (*auditAdapter)(nil)
 )
 
 func (a *auditAdapter) Append(ctx context.Context, e audit.Event) error {
+	return a.append(ctx, []audit.Event{e})
+}
+
+func (a *auditAdapter) AppendAll(ctx context.Context, events []audit.Event) error {
+	err := a.append(ctx, events)
+	if isUniqueViolation(err) {
+		return nil // an earlier call stored them all, and its answer was lost
+	}
+	return err
+}
+
+// append stores events at the ends of their tenants' chains. The transaction is
+// serializable, because nothing in the table keeps two events from taking the
+// same place in a chain.
+func (a *auditAdapter) append(ctx context.Context, events []audit.Event) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if e.ID == "" {
-		e.ID = audit.NewID()
+	events = slices.Clone(events)
+	payloads := make([][]byte, len(events))
+	for i, e := range events {
+		var err error
+		if events[i], payloads[i], err = audit.Prepare(e); err != nil {
+			return err
+		}
 	}
-	if e.Timestamp.IsZero() {
-		e.Timestamp = time.Now().UTC()
-	} else {
-		e.Timestamp = e.Timestamp.UTC()
+	err := a.s.withWriteTx(ctx, true, func(tx *sql.Tx) error {
+		heads := map[string]audit.ChainHead{}
+		for i, e := range events {
+			head, read := heads[e.TenantID]
+			if !read {
+				var err error
+				if head, err = a.chainEnd(ctx, tx, e.TenantID); err != nil {
+					return err
+				}
+			}
+			events[i], heads[e.TenantID] = head.Next(e, payloads[i])
+		}
+		return a.insert(ctx, tx, events)
+	})
+	if isRejected(err) {
+		return fmt.Errorf("%w: %w", audit.ErrRejected, err)
 	}
-	if e.TenantID == "" {
-		e.TenantID = audit.PlatformAuditTenant
-	}
-	e.Summary = truncateRunes(e.Summary, audit.MaxSummaryLength)
+	return err
+}
 
-	payload, err := audit.CanonicalPayload(e)
+// chainEnd reads the last link of a tenant's chain.
+func (a *auditAdapter) chainEnd(ctx context.Context, tx *sql.Tx, tenant string) (audit.ChainHead, error) {
+	var seq int64
+	var head audit.ChainHead
+	err := tx.QueryRowContext(ctx, a.s.rebind(`SELECT chain_seq, entry_hash FROM audit_events WHERE tenant_id = ? AND chain_seq > 0 ORDER BY chain_seq DESC LIMIT 1`), tenant).
+		Scan(&seq, &head.HeadHash)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return audit.ChainHead{}, err
+	}
+	head.ChainSeq = uint64(seq)
+	return head, nil
+}
+
+var auditColumns = []string{
+	"tenant_id", "id", "timestamp_ns", "principal_id", "actor_id",
+	"method", "path", "action", "resource_kind", "resource_id",
+	"status_code", "duration_ms", "request_id", "trace_id", "summary",
+	"chain_seq", "prev_hash", "entry_hash", "canonical_uri",
+}
+
+func auditValues(e audit.Event) []any {
+	return []any{
+		e.TenantID, e.ID, e.Timestamp.UnixNano(), e.PrincipalID, e.ActorID,
+		e.Method, e.Path, e.Action, e.ResourceKind, e.ResourceID,
+		e.StatusCode, e.DurationMS, e.RequestID, e.TraceID, e.Summary,
+		int64(e.ChainSeq), e.PrevHash, e.EntryHash, e.CanonicalURI,
+	}
+}
+
+// insert writes all rows in one round trip to PostgreSQL, where the transaction
+// conflicts with those of other replicas for as long as it runs.
+func (a *auditAdapter) insert(ctx context.Context, tx *sql.Tx, events []audit.Event) error {
+	columns := strings.Join(auditColumns, ", ")
+	if a.s.dialect != DialectPostgres {
+		insert := `INSERT INTO audit_events (` + columns + `) VALUES (?` + strings.Repeat(", ?", len(auditColumns)-1) + `)`
+		for _, e := range events {
+			if _, err := tx.ExecContext(ctx, insert, auditValues(e)...); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	rows := make([]map[string]any, len(events))
+	for i, e := range events {
+		rows[i] = make(map[string]any, len(auditColumns))
+		for j, value := range auditValues(e) {
+			rows[i][auditColumns[j]] = value
+		}
+	}
+	raw, err := json.Marshal(rows)
 	if err != nil {
 		return err
 	}
-
-	return a.s.withWriteTx(ctx, true, func(tx *sql.Tx) error {
-		var prevSeq int64
-		var prevHash string
-		row := tx.QueryRowContext(
-			ctx,
-			a.s.rebind(`SELECT chain_seq, entry_hash FROM audit_events WHERE tenant_id = ? AND chain_seq > 0 ORDER BY chain_seq DESC LIMIT 1`),
-			e.TenantID,
-		)
-		switch scanErr := row.Scan(&prevSeq, &prevHash); {
-		case scanErr == nil:
-			if prevSeq < 0 {
-				return fmt.Errorf("invalid stored chain_seq %d", prevSeq)
-			}
-		case errors.Is(scanErr, sql.ErrNoRows):
-			prevSeq = 0
-			prevHash = audit.GenesisHash
-		default:
-			return scanErr
-		}
-		if prevHash == "" {
-			prevHash = audit.GenesisHash
-		}
-		seq := uint64(prevSeq) + 1
-		entryHash := audit.ComputeEntryHash(prevHash, seq, payload)
-
-		_, err := tx.ExecContext(
-			ctx,
-			a.s.rebind(`INSERT INTO audit_events (
-				tenant_id, id, timestamp_ns, principal_id, actor_id,
-				method, path, action, resource_kind, resource_id,
-				status_code, duration_ms, request_id, trace_id, summary,
-				chain_seq, prev_hash, entry_hash, canonical_uri
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
-			e.TenantID, e.ID, e.Timestamp.UnixNano(), e.PrincipalID, e.ActorID,
-			e.Method, e.Path, e.Action, e.ResourceKind, e.ResourceID,
-			e.StatusCode, e.DurationMS, e.RequestID, e.TraceID, e.Summary,
-			int64(seq), prevHash, entryHash, e.CanonicalURI,
-		)
-		return err
-	})
+	_, err = tx.ExecContext(ctx, `INSERT INTO audit_events (`+columns+`) SELECT `+columns+` FROM json_populate_recordset(NULL::audit_events, $1)`, string(raw))
+	return err
 }
 
 func (a *auditAdapter) ChainHead(ctx context.Context, tenant string) (audit.ChainHead, error) {
@@ -228,18 +270,4 @@ func (a *auditAdapter) List(ctx context.Context, tenant string, f audit.Filter) 
 		page.NextCursor = audit.EncodeCursor(last)
 	}
 	return page, nil
-}
-
-func truncateRunes(s string, maxRunes int) string {
-	if maxRunes <= 0 || utf8.RuneCountInString(s) <= maxRunes {
-		return s
-	}
-	count := 0
-	for i := range s {
-		if count == maxRunes {
-			return s[:i]
-		}
-		count++
-	}
-	return s
 }

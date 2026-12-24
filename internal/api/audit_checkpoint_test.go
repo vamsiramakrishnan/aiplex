@@ -32,7 +32,7 @@ func TestAuditCheckpointAndSignedExport(t *testing.T) {
 			next.ServeHTTP(w, req.WithContext(ctx))
 		})
 	})
-	r.Use(AuditLogWithStore(store, tenantFn))
+	r.Use(AuditLogWithStore(auditWriterFixture(t, store), tenantFn, changeRoute))
 	r.Route("/api/v1", func(r chi.Router) {
 		auditH.Mount(r)
 		r.Post("/budgets", func(w http.ResponseWriter, r *http.Request) {
@@ -117,6 +117,16 @@ func TestAuditCanonicalURI_AllGovernanceKinds(t *testing.T) {
 	}
 }
 
+// changeRoute is the rule of a route that changes something.
+func changeRoute(*http.Request) (RouteRule, bool) { return RouteRule{}, true }
+
+func auditWriterFixture(t *testing.T, store audit.Store) *AuditWriter {
+	t.Helper()
+	w := NewAuditWriter(store)
+	t.Cleanup(w.Close)
+	return w
+}
+
 // contextStore fails like a database when its caller's context has ended.
 type contextStore struct{ audit.Store }
 
@@ -130,11 +140,13 @@ func (s contextStore) Append(ctx context.Context, e audit.Event) error {
 func TestAuditRecordsAMutationWhoseCallerLeft(t *testing.T) {
 	store := audit.NewMemoryStore(0)
 	ctx, leave := context.WithCancel(t.Context())
-	h := AuditLogWithStore(contextStore{store}, fixedTenantResolver("acme"))(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	writer := NewAuditWriter(contextStore{store})
+	h := AuditLogWithStore(writer, fixedTenantResolver("acme"), changeRoute)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		leave()
 		w.WriteHeader(http.StatusOK)
 	}))
 	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/budgets/seat/adjustments:bulk", nil))
+	writer.Close()
 	page, err := store.List(t.Context(), "acme", audit.Filter{})
 	if err != nil || len(page.Events) != 1 {
 		t.Fatalf("%+v %v", page.Events, err)

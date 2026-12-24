@@ -1037,3 +1037,50 @@ func TestFirestoreAuditStoreEmulator(t *testing.T) {
 		t.Fatalf("emulator VerifyNDJSONAuditStream failed: report=%+v err=%v", rep, err)
 	}
 }
+
+func TestFirestoreAuditAppendAllWire(t *testing.T) {
+	store, backend := auditWireFixture(t)
+	aud := store.AuditStore()
+	batch := []audit.Event{
+		{ID: "one", TenantID: "acme", Action: "create", ResourceKind: "budget", StatusCode: 201},
+		{ID: "two", TenantID: "beta", Action: "create", ResourceKind: "budget", StatusCode: 201},
+		{ID: "three", TenantID: "acme", Action: "delete", ResourceKind: "budget", StatusCode: 204},
+	}
+	requireHeads := func(step string, acme, beta uint64) {
+		t.Helper()
+		for tenant, want := range map[string]uint64{"acme": acme, "beta": beta} {
+			head, err := aud.(audit.ChainHeadStore).ChainHead(t.Context(), tenant)
+			if err != nil || head.ChainSeq != want || head.EventCount != want {
+				t.Fatalf("%s: head of %s = %+v, %v; want %d events", step, tenant, head, err, want)
+			}
+		}
+	}
+	appendAll := aud.(audit.BatchStore).AppendAll
+
+	// A whole batch meets the condition of one commit, so contention repeats it whole.
+	backend.mu.Lock()
+	backend.abortCommits = 1
+	backend.mu.Unlock()
+	if err := appendAll(t.Context(), batch); err != nil {
+		t.Fatal(err)
+	}
+	requireHeads("first call", 2, 1)
+
+	if err := appendAll(t.Context(), batch); err != nil {
+		t.Fatalf("a batch that is already stored: %v", err)
+	}
+	requireHeads("repeated call", 2, 1)
+
+	bad := []audit.Event{{ID: "four", TenantID: "acme"}, {ID: "a/b", TenantID: "acme"}}
+	if err := appendAll(t.Context(), bad); !errors.Is(err, audit.ErrRejected) {
+		t.Fatalf("err = %v, want ErrRejected", err)
+	}
+	requireHeads("rejected batch", 2, 1)
+
+	backend.mu.Lock()
+	backend.forceCommitErr = status.Error(codes.InvalidArgument, "document too large")
+	backend.mu.Unlock()
+	if err := appendAll(t.Context(), bad[:1]); !errors.Is(err, audit.ErrRejected) {
+		t.Fatalf("err = %v, want ErrRejected", err)
+	}
+}

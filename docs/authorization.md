@@ -400,6 +400,35 @@ plane, MCP and Gemini also say `"retryable": true`. The OpenAI and Anthropic for
 HTTP/1.1 the connection is closed; on HTTP/2 only the stream ends. A proxy in front can allow less: the chart's gateway allows 60 seconds
 for a whole request (`requestReceivedTimeout`).
 
+## Audit log
+
+A request that asks a control-plane route to change something leaves one event in the audit log of its tenant,
+also when it is refused or fails. The event names the principal and the actor, the action, the resource, the
+status, the duration, and the request and trace IDs. It holds no body and no secret. Operators and administrators
+read the log with `aiplex audit` or `GET /api/v1/audit`.
+
+These requests leave no event:
+
+- calls of models, tools and agents through `/ap/...`, `/otlp/...` and `/api/v1/egress/...`; the usage ledger has them,
+- requests refused by a [rate limit](#rate-limits) or by [load shedding](high-availability.md#load-shedding); metrics count them and the server log names the caller,
+- requests to a path that has no route, and callbacks that do not know their secret.
+
+**When an event is stored.** A caller whose change succeeded gets the answer when the event is stored. If the
+store does not take it within ten seconds, the caller gets the answer anyway and the event is stored later. The
+events of requests that were refused or failed, and those of calls through `/api/v1` such as
+`POST /api/v1/mcp/connections/{id}/invoke`, are stored in the background. A flood of refused requests therefore
+takes one database connection of a replica at most, and does not hold up the changes of others. While the store
+is away, a replica keeps up to 10,000 events and tries again.
+
+**What can be lost.** Events that still wait in the background are lost when a replica is killed, when more than
+comes at most once a minute, without their number. `aiplex_audit_events_lost_total` counts the loss by reason,
+and the alert `AIPlexAuditEventsLost` fires. A Prometheus server that scrapes the replicas does not see the last
+count of a replica that shuts down, so alert on the log line too. Every event is also a line in the server log
+10,000 of them wait, or when a replica that shuts down cannot store them within five seconds. The database can
+also reject an event. `aiplex_audit_events_lost_total` counts the loss by reason, except for a killed replica,
+and the alert `AIPlexAuditEventsLost` fires. Every event is also a line in the server log (`audit event`, at
+level `info`), so collect that log if you must keep refusals through a crash.
+
 ## Browser access and response headers
 
 **CORS.** Allowed origins come only from `CONSOLE_ORIGINS`. See

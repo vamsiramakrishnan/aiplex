@@ -18,6 +18,7 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 - `aiplex budgets get` shows `self_service_topup: false` and the refusal message.
 - `GET /api/v1/alerts/event-types` has `event_types` with the severities, the meaning and the detail keys of every alert. `aiplex alerts events` and the Console show them, and the Go, Python and TypeScript SDKs return them.
 - Metric `aiplex.alerts.deliveries` and Prometheus rule `AIPlexAlertDeliveryFailed` for alerts that a webhook did not get. `aiplex.budget.threshold_crosses` is now counted.
+- Metric `aiplex.audit.events_lost` and Prometheus rule `AIPlexAuditEventsLost` for events that did not reach the [audit log](docs/authorization.md#audit-log). `aiplex.audit.mutations` now counts only the events that did.
 - `values-ha.yaml` marks API pods with `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`, so that a node scale-down does not cut streams. [Node scale-down and eviction](docs/high-availability.md#node-scale-down-and-eviction) explains the cost and what it does not stop.
 - Access tokens of delegated OAuth sessions in use are [refreshed in the background](docs/identityplex.md#access-tokens) before they expire, so that calls do not wait for the provider.
 - When a delegated OAuth session cannot be used, the answer, the log and the metrics `aiplex_oauth_session_storage_errors_total` and `aiplex_oauth_token_refreshes_total` say why.
@@ -31,10 +32,14 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 - A call that still waits too long is refused with `503 QUOTA_BUSY` and `Retry-After: 1`. In 2.2.0 this was `503 QUOTA_UNAVAILABLE`, which now means that the quota store failed.
 - `429 RATE_LIMITED` says in `Retry-After` how many seconds the caller's window still lasts, instead of always `60`.
 - `AIPLEX_RATE_LIMIT_BACKEND=store` needs PostgreSQL or SQLite. With another storage backend the API refuses to start instead of counting per replica.
-- `POST /auth/token-hook` and `POST /api/v1/egress/settle` are no longer counted by the per-caller rate limit. Hydra calls the first for every token it issues, and a refused settlement lost the usage of a finished call.
+- The per-caller rate limit no longer counts `POST /auth/token-hook`, which Hydra calls for every token, `POST /api/v1/egress/settle`, whose refusal lost the usage of a finished call, and the public documents that a client reads before it signs in.
+- The per-caller rate limit and the share of one caller are checked before the API reads anything about the caller from the database. A caller that ignores its refusals no longer takes database connections from the others.
+- The [audit log](docs/authorization.md#audit-log) leaves out requests that a rate limit or load shedding refused, requests to paths without a route, and callbacks without their secret. Everybody could write such events without a limit. The metrics and the server log still show them.
+- The audit events of refused and failed requests are stored in the background, up to 200 in one transaction. A caller whose change succeeded still gets the answer after its event is stored.
 - A path or query that does not decode to UTF-8 without NUL is refused with `400 INVALID_REQUEST`. On PostgreSQL such a request was a `500` or `503`, and the audit entry of a mutation was lost.
 - Load shedding has a third lane, `self_service`, for the routes that any signed-in caller may use. The lane follows the route's policy class instead of its path, so such a caller can no longer fill the slots that operators and connectors need.
-- One caller can hold at most three quarters of the gateway or self-service slots of a replica. Requests above that get `429 RATE_LIMITED` with the reason `caller_share`.
+- One caller can hold at most three quarters of the gateway or self-service slots of a replica. Requests above that get `429 RATE_LIMITED` with the reason `caller_share`. Settlements of the egress processor count in a share of their own.
+- `TRUSTED_PROXY_HOPS` also applies to the per-caller limits. When it is set, callers without a valid token are told apart by their address instead of sharing one limit.
 - `aiplex_http_requests_shed_total` has the label `lane`, and refusals are logged once per lane and reason every ten seconds with the caller that holds the most slots.
 - `aiplex access-points simulate` runs the checks of a live call instead of a copy of some of them, for the plain and the streaming request. A check with `--expect eligible` can now fail for an alias whose calls already fail.
 - `aiplex db migrate` opens the source for reading only and refuses one that is missing, empty or at another schema version. It compares the copy with the source before it commits, checks that the source did not change meanwhile, and creates SQLite files with mode 0600. It accepts `host=... dbname=...` addresses and refuses address forms it does not know. A dry run also asks whether a PostgreSQL target can be written. The command prints a line on stderr before each table, and its report has the new fields `unstorable_rows`, `unstorable` and `escape_text`.
@@ -66,7 +71,7 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 - A delegation whose reported `error` contains NUL is refused with 400. On PostgreSQL one such report made `GET /api/v1/a2a/delegations?agent_id=` fail for every agent. Reports that are already stored no longer do that.
 - A request body that stops arriving no longer holds its slot without a limit. The request is answered `408 REQUEST_BODY_TIMEOUT` (retryable) after `AIPLEX_READ_HEADER_TIMEOUT`; slow uploads that keep 16 KiB per second are not affected.
 - An unfinished request body or an open Console tab no longer uses up the drain budget of a replica that shuts down.
-- The audit event of a mutation is kept when the client disconnects before the response.
+- The audit event of a mutation is kept when the client disconnects before the response, and when many changes are made at the same time. On PostgreSQL, 2.2.0 lost some of the events when eight or more changes ran in parallel.
 - `aiplex access-points simulate` reported `eligible` for a model without a quota binding, although every call to it is refused. The Overview reports such models, tool connections and agents too.
 - Each call read the revision of every saved resource of the tenant to notice configuration changes. It now reads one short table, however much is configured.
 - Writers of different resources no longer fail each other on PostgreSQL. Writers of the same resource wait, and the later one gets a revision conflict.

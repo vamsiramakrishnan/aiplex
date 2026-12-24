@@ -595,7 +595,9 @@ CONTRACTS = {
         "internal/api": (
             "TestRateLimitHoldsAcrossReplicas", "TestRateLimitHoldsWithoutTheSharedCounter",
             "TestRateLimitSharedCounterCannotLoosenTheLimit", "TestRateLimitTracksABoundedNumberOfCallers",
+            "TestRateLimitLeavesOutCallbacksSettlementsAndSignIn",
         ),
+        "internal/apiserver": ("TestARequestOverTheRateLimitReachesNoStore",),
         "internal/registry/sqlstore": ("TestSQLiteCallerRateLimitHoldsAcrossReplicas",),
     },
     "recovery.settlement": {
@@ -621,7 +623,7 @@ CONTRACTS = {
     "capacity.lanes": {
         "internal/apiserver": (
             "TestEveryRouteRunsInItsLane", "TestCallerShareLeavesRoomForOthers",
-            "TestUnfinishedBodiesOfOneCallerBlockNobodyElse",
+            "TestUnfinishedBodiesOfOneCallerBlockNobodyElse", "TestRunningCallsLeaveRoomForTheirSettlements",
         ),
         "internal/api": ("TestBodyWaitAnswers408ForAStalledBody", "TestBodyWaitAllowsSlowUploads"),
     },
@@ -688,6 +690,13 @@ CONTRACTS = {
         ),
         "pkg/governance/google": ("TestRegistryStaleFingerprintDoesNotWrite",),
         "pkg/nativeapi": ("TestClientNeverFollowsRedirectsOrRetries",),
+    },
+    "audit.record": {
+        "internal/api": (
+            "TestAuditLogWaitsForTheEventsOfChangesOnly", "TestAuditRecordsAMutationWhoseCallerLeft",
+            "TestAuditWriterStoresTogetherWhatWaits", "TestAuditWriterKeepsEventsWhileTheStoreIsAway",
+            "TestAuditWriterDropsOnlyTheEventThatIsRejected", "TestAuditWriterBoundsItsBacklog",
+        ),
     },
     "audit.export": {
         "pkg/audit": ("TestExportNDJSONStatusTrailersAndFailures",),

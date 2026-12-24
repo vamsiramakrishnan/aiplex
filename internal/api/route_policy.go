@@ -142,9 +142,8 @@ func MatchedRoutePattern(router chi.Routes, r *http.Request) (string, bool) {
 	return rctx.RoutePattern(), true
 }
 
-// RoutePolicy enforces cfg in front of router. It must run after identity
-// extraction (WIFAuthMode). Unmatched requests pass through so the router
-// answers 404 or 405 itself.
+// RoutePolicy enforces cfg in front of router. It must run after LoadAccess.
+// Unmatched requests pass through so the router answers 404 or 405 itself.
 func RoutePolicy(router chi.Routes, cfg RoutePolicyConfig) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

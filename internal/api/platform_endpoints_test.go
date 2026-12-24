@@ -151,7 +151,7 @@ func TestPersistentAuditMiddlewareAndSIEMExport(t *testing.T) {
 	auditH := &AuditHandler{Store: as, Tenant: tr}
 
 	r := chi.NewRouter()
-	r.Use(AuditLogWithStore(as, tr))
+	r.Use(AuditLogWithStore(auditWriterFixture(t, as), tr, changeRoute))
 	r.Put("/api/v1/budgets/{id}", func(w http.ResponseWriter, r *http.Request) {
 		JSON(w, http.StatusCreated, map[string]string{"ok": "true"})
 	})

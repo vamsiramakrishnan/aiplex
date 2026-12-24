@@ -262,14 +262,21 @@ const (
 	AttrAuditResourceKind = "aiplex.audit.resource_kind"
 	AttrAuditAction       = "aiplex.audit.action"
 	AttrAuditOutcome      = "aiplex.audit.outcome"
+	AttrAuditReason       = "aiplex.audit.reason"
 	AttrIAPOutcome        = "aiplex.iap.outcome"
 	AttrAlertEvent        = "aiplex.alert.event"
 	AttrAlertOutcome      = "aiplex.alert.outcome"
 
 	MetricBudgetThresholdCrosses = "aiplex.budget.threshold_crosses"
 	MetricAuditMutations         = "aiplex.audit.mutations"
+	MetricAuditEventsLost        = "aiplex.audit.events_lost"
 	MetricIAPVerifications       = "aiplex.iap.verifications"
 	MetricAlertDeliveries        = "aiplex.alerts.deliveries"
+
+	// Why an audit event was not stored.
+	AuditBacklogFull = "backlog_full"
+	AuditRejected    = "rejected"
+	AuditShutdown    = "shutdown"
 
 	// Outcomes of an alert delivery. Only AlertRetried is followed by another.
 	AlertDelivered = "delivered"

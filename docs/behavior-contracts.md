@@ -29,7 +29,7 @@ can observe and the decisions that prevent it.
 | `allocate` | Share capacity across workloads while preserving individual limits. | Concurrent admits overdraw a budget or a retried approval creates credit twice. | `budget.authority`, `budget.grant`, `budget.edit`, `budget.batch`, `budget.refusal`, `quota.capacity`, `rate.caller`, `task.verification`, `sandbox.release` |
 | `deliver` | Finish a managed request or report its last known state. | Failover repeats a side effect, loses a stream or bills for a denied attempt. | `routing.retry`, `routing.health`, `stream.completion`, `stream.disconnect`, `voice.session` |
 | `settle` | Bound spend before dispatch and settle from durable evidence. | A timeout releases unproven exposure or an old worker charges a caller twice. | `spend.reserve`, `spend.settle`, `spend.estimate`, `spend.overrun`, `spend.renew`, `batch.settlement`, `recovery.settlement` |
-| `explain` | Trace a decision, cost or missing measurement to its source. | An incomplete export, advisory signal or missing price looks authoritative. | `audit.export`, `usage.reconcile`, `routing.simulate`, `alerts.delivery`, `observability.signals` |
+| `explain` | Trace a decision, cost or missing measurement to its source. | An incomplete export, advisory signal or missing price looks authoritative. | `audit.record`, `audit.export`, `usage.reconcile`, `routing.simulate`, `alerts.delivery`, `observability.signals` |
 | `operate` | Upgrade, restart and roll back without losing approved state. | A stale edit, repeated deployment or incomplete shutdown changes active work. | `capacity.lanes`, `recovery.configuration`, `recovery.copy`, `recovery.modules`, `deployment.apply`, `governance.apply` |
 
 Run `python3 -B tools/qualification/behavior.py --trace` to inspect the
@@ -542,7 +542,9 @@ Count requests per verified caller and route class. Replicas that share a
 database share the count. When the database cannot count, each replica goes on
 from the highest count it knows. The limit is never lifted, and an operator can
 see the fallback. A request without a verified identity writes nothing to the
-database. A refusal says when the window ends.
+database. A refusal says when the window ends, and costs the other callers
+nothing: it reads no roles and leaves no audit event. What a client reads before
+it signs in is not limited.
 
 ### `recovery.settlement` Let only the current worker publish a result
 
@@ -562,7 +564,8 @@ releases it.
 A signed-in caller without a role must not be able to take the request slots
 that operators, connectors and internal callbacks need. The lane of a route
 follows its access class, so a new route gets its lane with its policy entry.
-Within the other lanes one caller leaves room for the rest. A body that stops
+Within the other lanes one caller leaves room for the rest. The calls it has
+running do not keep the ended ones from being settled. A body that stops
 arriving gives its slot back. Every refusal is retryable and names its lane in
 the metrics.
 
@@ -612,6 +615,15 @@ receipt after the action requires reconciliation. Exercise AWS, Entra and
 Google adapters with local responses and no external side effects.
 
 ## Explaining outcomes
+
+### `audit.record` Keep the record of every change
+
+Answer a change after its audit event is stored, however many changes run at
+once. The events of refused requests and of calls are stored behind them, in
+batches, so that a flood of refusals neither delays a change nor takes the
+database from other callers. An outage of the store delays events, and one that
+the store rejects does not take others with it. Count every event that is lost.
+A request that no operator route received leaves none.
 
 ### `audit.export` Expose an incomplete export
 

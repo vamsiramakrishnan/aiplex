@@ -2,12 +2,15 @@ package apiserver
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,7 +19,11 @@ import (
 
 	"github.com/vamsiramakrishnan/aiplex/internal/api"
 	"github.com/vamsiramakrishnan/aiplex/internal/config"
+	"github.com/vamsiramakrishnan/aiplex/internal/models"
+	"github.com/vamsiramakrishnan/aiplex/internal/registry"
 	"github.com/vamsiramakrishnan/aiplex/internal/testutil/wait"
+	"github.com/vamsiramakrishnan/aiplex/pkg/audit"
+	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/telemetry"
 )
 
@@ -248,6 +255,46 @@ func TestRunningCallsLeaveRoomForTheirSettlements(t *testing.T) {
 	})
 	if code, body := post(api.EgressSettlePath, `{"reservation_id":"r","http_status":200}`); code != http.StatusNotFound || !strings.Contains(body, "RESERVATION_NOT_FOUND") {
 		t.Errorf("a settlement was answered %d %s", code, body)
+	}
+}
+
+// countedIdentities counts how often the grants of a caller are read.
+type countedIdentities struct {
+	*registry.MemoryStore
+	reads atomic.Int64
+}
+
+func (s *countedIdentities) ReadIdentityAccess(ctx context.Context, principal string) ([]models.RoleBinding, []string, int64, error) {
+	s.reads.Add(1)
+	return s.MemoryStore.ReadIdentityAccess(ctx, principal)
+}
+
+// A caller that ignores its refusals costs the others nothing but the check of
+// its token: no read of the store, and no event in the audit log.
+func TestARequestOverTheRateLimitReachesNoStore(t *testing.T) {
+	const limit, sent = 3, 10
+	identities := &countedIdentities{MemoryStore: registry.NewMemoryStore()}
+	authzRoleBindings(t, identities.MemoryStore)
+	s := newAuthzServerWithOptions(t, resources.NewMemoryStore(), serverOptions{identity: authzIdentity(identities)},
+		func(c *config.Config) { c.AdminRateLimitRPM = limit })
+	codes := map[int]int{}
+	for range sent {
+		r := httptest.NewRequest("PUT", "/api/v1/budgets/id-1", strings.NewReader(`{}`))
+		r.Header.Set("Authorization", "Bearer no-role")
+		w := httptest.NewRecorder()
+		s.handler.ServeHTTP(w, r)
+		codes[w.Code]++
+	}
+	if codes[http.StatusForbidden] != limit || codes[http.StatusTooManyRequests] != sent-limit {
+		t.Fatalf("answers %v", codes)
+	}
+	if n := identities.reads.Load(); n != limit {
+		t.Errorf("the caller's grants were read %d times for %d requests within the limit", n, limit)
+	}
+	s.close()
+	page, err := s.store.audit.List(t.Context(), authzHomeTenant, audit.Filter{})
+	if err != nil || len(page.Events) != limit {
+		t.Errorf("%d audit events, %v", len(page.Events), err)
 	}
 }
 

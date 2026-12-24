@@ -602,7 +602,14 @@ func CallerKey(r *http.Request) string {
 // proceeds without WIF identity (for unauthenticated/dev endpoints).
 func WIFAuth(wif *auth.WIFValidator) func(http.Handler) http.Handler { return WIFAuthMode(wif, false) }
 
-// WIFAuthMode attaches the verified identity to the request. A request whose
+// WIFAuthMode verifies the caller and reads what it may do. The server mounts the
+// two steps apart, with the per-caller limits between them.
+func WIFAuthMode(wif *auth.WIFValidator, development bool) func(http.Handler) http.Handler {
+	verify, load := VerifyCaller(wif, development), LoadAccess(wif)
+	return func(next http.Handler) http.Handler { return verify(load(next)) }
+}
+
+// VerifyCaller attaches the verified identity to the request. A request whose
 // credential is missing or does not verify is passed on with no identity:
 // routes that require one answer 401. In development mode a request that
 // presents NO credential is served as the local developer, but one that
@@ -612,7 +619,7 @@ func WIFAuth(wif *auth.WIFValidator) func(http.Handler) http.Handler { return WI
 // callbacks (/internal/, /auth/token-hook) use their independent route guard
 // and are not verified here. Required-IAP mode instead rejects an absent or
 // invalid edge assertion immediately, except for independent routes and probes.
-func WIFAuthMode(wif *auth.WIFValidator, development bool) func(http.Handler) http.Handler {
+func VerifyCaller(wif *auth.WIFValidator, development bool) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			var (
@@ -640,14 +647,28 @@ func WIFAuthMode(wif *auth.WIFValidator, development bool) func(http.Handler) ht
 				return
 			}
 			ctx := context.WithValue(tokenCtx, keyDevelopment, development)
-			access, err := wif.SyncUserScopes(ctx, identity)
+			next.ServeHTTP(w, r.WithContext(context.WithValue(ctx, keyWIFIdentity, identity)))
+		})
+	}
+}
+
+// LoadAccess attaches the roles and scopes of the verified caller. It reads them
+// from the store for every request, so whatever refuses a request for who sent it
+// has to come before.
+func LoadAccess(wif *auth.WIFValidator) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			identity := GetWIFIdentity(r.Context())
+			if identity == nil {
+				next.ServeHTTP(w, r)
+				return
+			}
+			access, err := wif.SyncUserScopes(r.Context(), identity)
 			if err != nil {
 				Error(w, r, http.StatusServiceUnavailable, "IDENTITY_UNAVAILABLE", "identity policy unavailable")
 				return
 			}
-			ctx = context.WithValue(ctx, keyWIFIdentity, identity)
-			ctx = context.WithValue(ctx, keyWIFAccess, access)
-			next.ServeHTTP(w, r.WithContext(ctx))
+			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), keyWIFAccess, access)))
 		})
 	}
 }

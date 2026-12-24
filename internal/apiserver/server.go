@@ -120,8 +120,11 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 	h.integrationsH.Probes = subsystemProbes
 	h.iamH.PlatformPosture = platformPosture
 
+	auditLog := api.NewAuditWriter(st.audit)
+	s.closers = append(s.closers, auditLog.Close)
+
 	r := chi.NewRouter()
-	mountServerMiddleware(r, cfg, h.connectedH, h.otlpH, infra.wifValidator, st.audit, st.callers)
+	mountServerMiddleware(r, cfg, h.connectedH, h.otlpH, infra.wifValidator, auditLog, st.callers)
 	mountHealthAndMetrics(r, cfg, opts, s, st.store, mods.runtime, h.identityH, subsystemProbes)
 	mountAPIv1Routes(r, cfg, h, mods)
 	if err := mountAuxiliaryRoutes(r, cfg, h, mods, &s.closers); err != nil {

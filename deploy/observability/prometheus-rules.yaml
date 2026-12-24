@@ -31,6 +31,20 @@ spec:
             summary: "Replicas apply the per-caller rate limit on their own"
             description: "The database could not count requests for all replicas (AIPLEX_RATE_LIMIT_BACKEND=store), so a caller can send the limit to each replica. Look for 'shared caller rate limit unavailable' in the API logs."
 
+        # increase() needs two samples of a series, so the first loss after a start
+        # is found by the second half: the series did not exist 30 minutes ago.
+        - alert: AIPlexAuditEventsLost
+          expr: |
+            sum by (aiplex_audit_reason) (increase(aiplex_audit_events_lost_total[30m])) > 0
+            or
+            sum by (aiplex_audit_reason) (aiplex_audit_events_lost_total unless aiplex_audit_events_lost_total offset 30m) > 0
+          for: 0m
+          labels:
+            severity: critical
+          annotations:
+            summary: "The audit log misses events"
+            description: "Audit events did not reach the store. The API log line 'audit events lost' has the reason, and the first event unless the reason is backlog_full; the lines 'audit event' hold every event, so the missing ones can be read from your log sink. A replica that loses events while it shuts down exits before the next scrape, so watch for the log line too."
+
         - alert: AIPlexQuotaUnknownExposureAging
           expr: aiplex_quota_unknown_oldest_age_seconds > 900
           for: 5m

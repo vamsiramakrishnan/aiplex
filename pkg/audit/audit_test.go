@@ -20,6 +20,8 @@ func TestClassifyMutation(t *testing.T) {
 		{http.MethodPost, "/ap/team-a/v1/chat/completions", "", "", "", true},
 		{http.MethodPost, "/otlp/v1/logs", "", "", "", true},
 		{http.MethodPost, "/internal/envoy/authorize", "", "", "", true},
+		{http.MethodPost, "/internal/envoy/authorize/ap/team-a/v1/chat/completions", "", "", "", true},
+		{http.MethodDelete, "/internal/envoy/authorize/api/v1/budgets/monthly-cap", "", "", "", true},
 		{http.MethodPut, "/api/v1/access-points/eng-prod", "access_point", "eng-prod", "upsert", false},
 		{http.MethodPost, "/api/v1/access-points/eng-prod/simulate", "access_point", "eng-prod", "simulate", false},
 		{http.MethodDelete, "/api/v1/budgets/monthly-cap", "budget", "monthly-cap", "delete", false},

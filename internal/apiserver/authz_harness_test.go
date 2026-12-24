@@ -20,6 +20,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/internal/config"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/internal/registry"
+	"github.com/vamsiramakrishnan/aiplex/pkg/audit"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 )
@@ -110,16 +111,19 @@ type authzStore struct {
 	*registry.MemoryStore
 	quota     quotaplex.Store
 	resources resources.Store
+	audit     audit.Store
 }
 
 func (s authzStore) QuotaStore() quotaplex.Store      { return s.quota }
 func (s authzStore) ModuleResources() resources.Store { return s.resources }
+func (s authzStore) AuditStore() audit.Store          { return s.audit }
 
 type authzServer struct {
 	handler   http.Handler
 	store     authzStore
 	cfg       *config.Config
 	resources resources.Store
+	close     func()
 }
 
 func authzRoleBindings(t *testing.T, store *registry.MemoryStore) {
@@ -170,7 +174,7 @@ func newAuthzServerWithStores(t *testing.T, resourceStore resources.Store, quota
 	if quotaStore == nil {
 		quotaStore = quotaplex.NewMemoryStore()
 	}
-	store := authzStore{MemoryStore: memory, quota: quotaStore, resources: resourceStore}
+	store := authzStore{MemoryStore: memory, quota: quotaStore, resources: resourceStore, audit: audit.NewMemoryStore(0)}
 	cfg := &config.Config{
 		Host:           "0.0.0.0",
 		HydraAdminURL:  hydra.URL,
@@ -187,14 +191,21 @@ func newAuthzServerWithStores(t *testing.T, resourceStore resources.Store, quota
 	for _, m := range mutate {
 		m(cfg)
 	}
-	validator := auth.NewWIFValidator(memory, auth.WIFConfig{Verifier: authzVerifier{}, TrustedIssuers: []string{authzIssuer}, WorkforcePoolID: "people", IsWorkforce: true})
-	opts.store, opts.identity, opts.officialRegistryURL = store, validator, registryURL.URL
+	if opts.identity == nil {
+		opts.identity = authzIdentity(memory)
+	}
+	opts.store, opts.officialRegistryURL = store, registryURL.URL
 	srv, err := newServer(context.Background(), cfg, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(srv.close)
-	return &authzServer{handler: srv.handler, store: store, cfg: cfg, resources: store.resources}
+	return &authzServer{handler: srv.handler, store: store, cfg: cfg, resources: store.resources, close: srv.close}
+}
+
+// authzIdentity verifies the harness's tokens and reads what they may do from store.
+func authzIdentity(store registry.Store) *auth.WIFValidator {
+	return auth.NewWIFValidator(store, auth.WIFConfig{Verifier: authzVerifier{}, TrustedIssuers: []string{authzIssuer}, WorkforcePoolID: "people", IsWorkforce: true})
 }
 
 // mountedRoute is one row of the machine-readable route table.

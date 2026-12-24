@@ -5,6 +5,7 @@ package audit
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -20,6 +21,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -28,6 +30,7 @@ const (
 	DefaultMemoryCap    = 50_000
 	MaxQueryLength      = 256
 	MaxSummaryLength    = 512
+	MaxFieldBytes       = 2048
 	PlatformAuditTenant = "__platform__"
 	GenesisHash         = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
 )
@@ -112,6 +115,41 @@ func CanonicalPayload(e Event) ([]byte, error) {
 		out = out[:len(out)-1]
 	}
 	return out, nil
+}
+
+// Prepare completes e the way every store keeps it, and returns the payload its
+// hash covers. What a request brought along is made storable before it is hashed:
+// a path can be a megabyte long, and an id can hold bytes no database takes as
+// text.
+func Prepare(e Event) (Event, []byte, error) {
+	if e.ID == "" {
+		e.ID = NewID()
+	}
+	if e.Timestamp.IsZero() {
+		e.Timestamp = time.Now()
+	}
+	e.Timestamp = e.Timestamp.UTC()
+	if e.TenantID == "" {
+		e.TenantID = PlatformAuditTenant
+	}
+	for _, field := range []*string{&e.PrincipalID, &e.ActorID, &e.Path, &e.ResourceID, &e.RequestID, &e.TraceID, &e.Summary, &e.CanonicalURI} {
+		*field = storable(*field)
+	}
+	e.Summary = truncateRunes(e.Summary, MaxSummaryLength)
+	payload, err := CanonicalPayload(e)
+	return e, payload, err
+}
+
+// storable cuts s to MaxFieldBytes and replaces what is not text to every store.
+func storable(s string) string {
+	const replacement = string(utf8.RuneError)
+	s = strings.ToValidUTF8(s[:min(len(s), MaxFieldBytes)], replacement)
+	s = strings.ReplaceAll(s, "\x00", replacement)
+	for len(s) > MaxFieldBytes { // a replacement is longer than what it replaces
+		_, size := utf8.DecodeLastRuneInString(s)
+		s = s[:len(s)-size]
+	}
+	return s
 }
 
 // ComputeEntryHash computes the domain-separated SHA-256 hash linking
@@ -272,12 +310,33 @@ const (
 // ErrStoreUnavailable indicates an audit store was not configured.
 var ErrStoreUnavailable = errors.New("audit store unavailable")
 
+// ErrRejected marks an event that the store will never take. Any other error of
+// a store can pass, so the same event may be stored later.
+var ErrRejected = errors.New("audit event rejected by the store")
+
 // ChainHead summarizes the latest tamper-evident hash chain state for a tenant.
 type ChainHead struct {
 	TenantID   string `json:"tenant_id"`
 	ChainSeq   uint64 `json:"chain_seq"`
 	HeadHash   string `json:"head_hash"`
 	EventCount uint64 `json:"event_count"`
+}
+
+// Next links e, whose hash covers payload, to the end of the chain that h
+// describes. It returns the linked event and the chain's new head.
+func (h ChainHead) Next(e Event, payload []byte) (Event, ChainHead) {
+	e.ChainSeq = h.ChainSeq + 1
+	e.PrevHash = cmp.Or(h.HeadHash, GenesisHash)
+	e.EntryHash = ComputeEntryHash(e.PrevHash, e.ChainSeq, payload)
+	return e, ChainHead{TenantID: e.TenantID, ChainSeq: e.ChainSeq, HeadHash: e.EntryHash, EventCount: h.EventCount + 1}
+}
+
+// BatchStore is an optional interface implemented by stores that append several
+// events at once, in the order given: all of them, or none if it returns an
+// error. Events that are already stored are not stored again, so a caller that
+// did not hear the answer repeats the call with the same events.
+type BatchStore interface {
+	AppendAll(ctx context.Context, events []Event) error
 }
 
 // ChainHeadStore is an optional interface implemented by stores that track
@@ -465,20 +524,7 @@ func (s *MemoryStore) Append(ctx context.Context, e Event) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if e.ID == "" {
-		e.ID = NewID()
-	}
-	if e.Timestamp.IsZero() {
-		e.Timestamp = time.Now().UTC()
-	} else {
-		e.Timestamp = e.Timestamp.UTC()
-	}
-	if e.TenantID == "" {
-		e.TenantID = PlatformAuditTenant
-	}
-	e.Summary = truncateRunes(e.Summary, MaxSummaryLength)
-
-	payload, err := CanonicalPayload(e)
+	e, payload, err := Prepare(e)
 	if err != nil {
 		return err
 	}
@@ -492,28 +538,13 @@ func (s *MemoryStore) Append(ctx context.Context, e Event) error {
 		s.heads = make(map[string]ChainHead)
 	}
 
-	head := s.heads[e.TenantID]
-	seq := head.ChainSeq + 1
-	prevHash := head.HeadHash
-	if prevHash == "" {
-		prevHash = GenesisHash
-	}
-	entryHash := ComputeEntryHash(prevHash, seq, payload)
-	e.ChainSeq = seq
-	e.PrevHash = prevHash
-	e.EntryHash = entryHash
-
+	e, head := s.heads[e.TenantID].Next(e, payload)
 	list := append(s.events[e.TenantID], e)
 	if len(list) > s.cap {
 		list = list[len(list)-s.cap:]
 	}
 	s.events[e.TenantID] = list
-	s.heads[e.TenantID] = ChainHead{
-		TenantID:   e.TenantID,
-		ChainSeq:   seq,
-		HeadHash:   entryHash,
-		EventCount: uint64(len(list)),
-	}
+	s.heads[e.TenantID] = head
 	return nil
 }
 
@@ -664,7 +695,11 @@ var mutationRules = []auditRouteRule{
 }
 
 func ClassifyMutation(method, path string) (resourceKind, resourceID, action string, skip bool) {
-	if strings.HasPrefix(path, "/ap/") || strings.HasPrefix(path, "/otlp/") || path == "/internal/tape/events" || path == "/internal/policy-denials" || path == "/internal/envoy/authorize" {
+	if strings.HasPrefix(path, "/ap/") || strings.HasPrefix(path, "/otlp/") || path == "/internal/tape/events" || path == "/internal/policy-denials" {
+		return "", "", "", true
+	}
+	// An Envoy gateway asks about every request, with the request's own path behind this one.
+	if rest, ok := strings.CutPrefix(path, "/internal/envoy/authorize"); ok && (rest == "" || rest[0] == '/') {
 		return "", "", "", true
 	}
 

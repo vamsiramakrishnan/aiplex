@@ -175,9 +175,9 @@ multi-record transaction and uncertainty/evidence rules remain domain-owned.
 ## Configuration fingerprints
 
 A change of configuration that one replica has committed applies to the next
-request on every replica. The API keeps the decoded configuration in memory, and
-checks once per request whether it is still current. That check must not cost more
-the more configuration there is.
+request on every replica, with one exception in the table below. The API keeps the
+decoded configuration in memory, and checks once per request whether it is still
+current. That check must not cost more the more configuration there is.
 
 `module_resource_fingerprints` therefore holds one opaque value per tenant and
 kind. Triggers on `module_resources` replace it in the transaction of every write,
@@ -187,9 +187,10 @@ one short query, and reads the records of a kind again only when its value chang
 | Configuration | How a replica notices a change |
 | --- | --- |
 | `access-point`, `access-policy`, `agent-connection`, `client-registration`, `hook-policy`, `model-price`, `model-surface` and `tool-connection` on PostgreSQL and SQLite | By the fingerprint of the kind. |
+| `budget`, `budget-adjustment` (overrides and top-ups) and `contract-discount` | It reads the records again when its copy is older than five seconds. A change made on the same replica applies at once. If the budgets cannot be read again, the copy stays in use for 30 seconds more; then calls that could draw from a budget are refused. What a budget has left is never read from this copy. |
 | Other kinds | It reads the records when it needs them. |
-| Any kind on Firestore | It reads the records on every request. |
-| Any kind in memory | The process counts its own writes. |
+| The kinds with a fingerprint, on Firestore | It reads the records on every request. |
+| The kinds with a fingerprint, in memory | The process counts its own writes. |
 
 - Writers of one kind and tenant wait for each other's commit, because they replace
   the same value. Kinds that calls or connectors write therefore have none.
@@ -199,8 +200,8 @@ one short query, and reads the records of a kind again only when its value chang
   So do `pg_restore` and any other way to load the rows.
 - To add a kind, write a migration that extends the triggers and inserts a value for
   existing rows, and add it to `fingerprintedKinds`. A test compares both lists. A
-  kind that is cached but not in the list is read from the store every time: slower,
-  never stale.
+  kind that `cachedKind` reads but that is not in the list is read from the store
+  every time: slower, never stale.
 
 ## Resource writes on PostgreSQL
 

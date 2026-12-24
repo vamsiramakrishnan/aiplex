@@ -44,6 +44,7 @@ type Instruments struct {
 	budgetThresholdCrosses metric.Int64Counter
 	alertDeliveries        metric.Int64Counter
 	auditMutations         metric.Int64Counter
+	auditEventsLost        metric.Int64Counter
 	iapVerifications       metric.Int64Counter
 	oauthRefreshes         metric.Int64Counter
 	oauthStorageErrors     metric.Int64Counter
@@ -110,6 +111,7 @@ func newInstruments(m metric.Meter) *Instruments {
 		alertDeliveries:        counter(MetricAlertDeliveries, "{delivery}", "Alert webhook delivery attempts and alerts given up, by event type and outcome."),
 		budgetThresholdCrosses: counter(MetricBudgetThresholdCrosses, "{event}", "QuotaPlex budget threshold crossings and exhaustion events, by bounded threshold label."),
 		auditMutations:         counter(MetricAuditMutations, "{mutation}", "Control-plane API mutations recorded in the audit log, by resource_kind, action, and outcome."),
+		auditEventsLost:        counter(MetricAuditEventsLost, "{event}", "Audit events that were not stored, by reason (backlog_full, rejected, shutdown)."),
 		iapVerifications:       counter(MetricIAPVerifications, "{verification}", "Google Cloud IAP assertion verifications, by outcome (verified or rejected)."),
 		oauthRefreshes:         counter(MetricOAuthTokenRefreshes, "{refresh}", "Refreshes of delegated OAuth access tokens, by trigger (call or ahead) and outcome (refreshed, refused or failed)."),
 		oauthStorageErrors:     counter(MetricOAuthSessionStorageErrors, "{error}", "Failed requests for the storage of delegated OAuth sessions, by phase and reason."),
@@ -214,6 +216,15 @@ func (in *Instruments) RecordAuditMutation(ctx context.Context, resourceKind, ac
 		attribute.String(AttrAuditAction, action),
 		attribute.String(AttrAuditOutcome, outcome),
 	))
+}
+
+// RecordAuditEventsLost counts audit events that were not stored. reason is one
+// of the Audit constants.
+func (in *Instruments) RecordAuditEventsLost(ctx context.Context, reason string, events int) {
+	if in == nil {
+		return
+	}
+	in.auditEventsLost.Add(ctx, int64(events), metric.WithAttributes(attribute.String(AttrAuditReason, reason)))
 }
 
 // RecordIAPVerification counts one Google Cloud IAP assertion check ("verified" or "rejected").

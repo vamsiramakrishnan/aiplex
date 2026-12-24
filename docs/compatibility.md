@@ -187,8 +187,11 @@ trace: repeat it.
 - `store` needs PostgreSQL or SQLite. With another storage backend the API no longer
   starts; 2.2.0 logged a warning and counted per replica.
 - `Retry-After` on `429 RATE_LIMITED` is the time until the caller's window ends, 1 to
-  60 seconds, instead of always 60. `/auth/token-hook` and `/api/v1/egress/settle` are
-  no longer limited.
+  60 seconds, instead of always 60. `/auth/token-hook`, `/api/v1/egress/settle` and the
+  public sign-in documents are no longer limited.
+- If you set `TRUSTED_PROXY_HOPS`, the limits now use it as well: callers without a valid
+  token are counted by the address that your proxies recorded. If you have not set it and
+  a load balancer is in front of the API, they all share one limit, as before.
 - While both versions run, 2.2.0 replicas count on their own.
 ### Delegated OAuth sessions
 **Answers**
@@ -256,6 +259,22 @@ A path or query that does not decode to UTF-8 without NUL is refused with
 
 See [load shedding](high-availability.md#load-shedding) and
 [request bodies](authorization.md#request-bodies).
+
+### Audit log
+
+- Requests that a rate limit or load shedding refused, requests to paths without a route,
+  and callbacks without their secret no longer leave an event. 2.2.0 stored each of them.
+  If you watch the audit log for refused attempts, `403` and `401` answers of existing
+  routes are still there; for floods, use `aiplex_http_requests_shed_total`, the status
+  429 in `http_server_request_duration_seconds` and the log line `caller reached its rate
+  limit`.
+- The events of refused and failed requests reach the store a moment after the answer. A
+  test or a script that looks for such an event right after the request has to wait for it.
+- `aiplex_audit_mutations_total` counts stored events. Events that are lost are in the new
+  metric `aiplex_audit_events_lost_total`; load the alert `AIPlexAuditEventsLost` with the
+  other rules.
+
+See [audit log](authorization.md#audit-log).
 
 ### Simulation, budget status and configuration
 

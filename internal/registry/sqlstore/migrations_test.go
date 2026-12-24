@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"testing/fstest"
@@ -259,13 +260,16 @@ func TestSQLiteConcurrentMigrationProcesses(t *testing.T) {
 }
 
 func TestTypedDatabaseErrorClassification(t *testing.T) {
-	for _, code := range []string{"40001", "40P01", "23505", "23502"} {
+	for _, code := range []string{"40001", "40P01", "23505", "23502", "22021", "54000", ""} {
 		err := fmt.Errorf("wrapped: %w", &pgconn.PgError{Code: code, Message: "arbitrary localized message"})
 		if got := isRetryablePGError(err); got != (code == "40001" || code == "40P01") {
 			t.Fatalf("retry %s=%v", code, got)
 		}
 		if got := isUniqueViolation(err); got != (code == "23505") {
 			t.Fatalf("unique %s=%v", code, got)
+		}
+		if got := isRejected(err); got != slices.Contains([]string{"23502", "22021", "54000"}, code) {
+			t.Fatalf("rejected %s=%v", code, got)
 		}
 	}
 	spoof := errors.New("SQLSTATE 40001 SQLSTATE 23505 UNIQUE constraint failed")

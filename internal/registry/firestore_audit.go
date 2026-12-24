@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -78,6 +79,7 @@ type firestoreAuditStore struct {
 
 var (
 	_ audit.Store          = (*firestoreAuditStore)(nil)
+	_ audit.BatchStore     = (*firestoreAuditStore)(nil)
 	_ audit.ChainHeadStore = (*firestoreAuditStore)(nil)
 )
 
@@ -118,20 +120,6 @@ func validateFirestoreDocID(id string) error {
 	return nil
 }
 
-func truncateAuditRunes(s string, maxRunes int) string {
-	if maxRunes <= 0 || utf8.RuneCountInString(s) <= maxRunes {
-		return s
-	}
-	count := 0
-	for i := range s {
-		if count == maxRunes {
-			return s[:i]
-		}
-		count++
-	}
-	return s
-}
-
 func auditDecision(statusCode int) string {
 	switch {
 	case statusCode <= 0:
@@ -146,27 +134,15 @@ func auditDecision(statusCode int) string {
 }
 
 func normalizeAuditEvent(e audit.Event) (audit.Event, []byte, error) {
-	if e.ID == "" {
-		e.ID = audit.NewID()
+	e, payload, err := audit.Prepare(e)
+	if err != nil {
+		return audit.Event{}, nil, err
 	}
 	if err := validateFirestoreDocID(e.ID); err != nil {
 		return audit.Event{}, nil, err
 	}
-	if e.Timestamp.IsZero() {
-		e.Timestamp = time.Now().UTC()
-	} else {
-		e.Timestamp = e.Timestamp.UTC()
-	}
 	if e.Timestamp.Before(minAuditNanoTime) || e.Timestamp.After(maxAuditNanoTime) {
 		return audit.Event{}, nil, errors.New("audit event timestamp out of int64 nanosecond range")
-	}
-	if e.TenantID == "" {
-		e.TenantID = audit.PlatformAuditTenant
-	}
-	e.Summary = truncateAuditRunes(e.Summary, audit.MaxSummaryLength)
-	payload, err := audit.CanonicalPayload(e)
-	if err != nil {
-		return audit.Event{}, nil, err
 	}
 	return e, payload, nil
 }
@@ -204,16 +180,7 @@ func buildChainedAuditWrite(e audit.Event, payload []byte, head auditTenantHeadD
 	if head.ChainSeq == math.MaxInt64 || head.EventCount == math.MaxInt64 {
 		return auditEventDoc{}, auditTenantHeadDoc{}, errors.New("audit chain sequence overflow")
 	}
-	prevHash := head.HeadHash
-	if prevHash == "" {
-		prevHash = audit.GenesisHash
-	}
-	seq := uint64(head.ChainSeq) + 1
-	entryHash := audit.ComputeEntryHash(prevHash, seq, payload)
-	e.ChainSeq = seq
-	e.PrevHash = prevHash
-	e.EntryHash = entryHash
-
+	e, _ = audit.ChainHead{ChainSeq: uint64(head.ChainSeq), HeadHash: head.HeadHash}.Next(e, payload)
 	raw, err := json.Marshal(e)
 	if err != nil {
 		return auditEventDoc{}, auditTenantHeadDoc{}, err
@@ -222,22 +189,22 @@ func buildChainedAuditWrite(e audit.Event, payload []byte, head auditTenantHeadD
 		EventID:      e.ID,
 		TenantID:     e.TenantID,
 		TimestampNS:  e.Timestamp.UTC().UnixNano(),
-		ChainSeq:     int64(seq),
+		ChainSeq:     int64(e.ChainSeq),
 		PrincipalID:  e.PrincipalID,
 		Action:       e.Action,
 		ResourceKind: e.ResourceKind,
 		ResourceID:   e.ResourceID,
 		Decision:     auditDecision(e.StatusCode),
 		RequestID:    e.RequestID,
-		PrevHash:     prevHash,
-		Hash:         entryHash,
+		PrevHash:     e.PrevHash,
+		Hash:         e.EntryHash,
 		StatusCode:   int64(e.StatusCode),
 		EventJSON:    string(raw),
 	}
 	nextHead := auditTenantHeadDoc{
 		TenantID:   e.TenantID,
-		ChainSeq:   int64(seq),
-		HeadHash:   entryHash,
+		ChainSeq:   int64(e.ChainSeq),
+		HeadHash:   e.EntryHash,
 		EventCount: head.EventCount + 1,
 	}
 	return doc, nextHead, nil
@@ -245,38 +212,65 @@ func buildChainedAuditWrite(e audit.Event, payload []byte, head auditTenantHeadD
 
 // Append atomically chains and persists e in the tenant's Firestore audit log.
 func (s *firestoreAuditStore) Append(ctx context.Context, e audit.Event) error {
+	return s.append(ctx, []audit.Event{e})
+}
+
+// AppendAll implements audit.BatchStore.
+func (s *firestoreAuditStore) AppendAll(ctx context.Context, events []audit.Event) error {
+	err := s.append(ctx, events)
+	if errors.Is(err, ErrAlreadyExists) {
+		return nil // an earlier call stored them all, and its answer was lost
+	}
+	return err
+}
+
+func (s *firestoreAuditStore) append(ctx context.Context, events []audit.Event) error {
 	if err := s.ensureReady(ctx); err != nil {
 		return err
 	}
-	norm, payload, err := normalizeAuditEvent(e)
-	if err != nil {
-		return err
+	events = slices.Clone(events)
+	payloads := make([][]byte, len(events))
+	for i, e := range events {
+		var err error
+		if events[i], payloads[i], err = normalizeAuditEvent(e); err != nil {
+			return fmt.Errorf("%w: %w", audit.ErrRejected, err)
+		}
 	}
-	headRef := s.headRef(norm.TenantID)
-	eventRef := s.eventsRef(norm.TenantID).Doc(norm.ID)
-	err = s.client.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
-		head, txErr := readAuditHeadTx(tx, headRef, norm.TenantID)
-		if txErr != nil {
-			return txErr
+	err := s.client.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
+		// A transaction reads before it writes.
+		heads := map[string]auditTenantHeadDoc{}
+		for _, e := range events {
+			if _, read := heads[e.TenantID]; read {
+				continue
+			}
+			head, err := readAuditHeadTx(tx, s.headRef(e.TenantID), e.TenantID)
+			if err != nil {
+				return err
+			}
+			heads[e.TenantID] = head
 		}
-		evSnap, txErr := tx.Get(eventRef)
-		if txErr != nil && status.Code(txErr) != codes.NotFound {
-			return txErr
+		for i, e := range events {
+			doc, head, err := buildChainedAuditWrite(e, payloads[i], heads[e.TenantID])
+			if err != nil {
+				return err
+			}
+			if err := tx.Create(s.eventsRef(e.TenantID).Doc(e.ID), doc); err != nil {
+				return err
+			}
+			heads[e.TenantID] = head
 		}
-		if evSnap != nil && evSnap.Exists() {
-			return fmt.Errorf("%w: audit event %q", ErrAlreadyExists, norm.ID)
+		for tenant, head := range heads {
+			if err := tx.Set(s.headRef(tenant), head); err != nil {
+				return err
+			}
 		}
-		doc, nextHead, txErr := buildChainedAuditWrite(norm, payload, head)
-		if txErr != nil {
-			return txErr
-		}
-		if txErr := tx.Create(eventRef, doc); txErr != nil {
-			return txErr
-		}
-		return tx.Set(headRef, nextHead)
+		return nil
 	})
-	if status.Code(err) == codes.AlreadyExists {
-		return fmt.Errorf("%w: audit event %q", ErrAlreadyExists, norm.ID)
+	switch status.Code(err) {
+	case codes.AlreadyExists:
+		return fmt.Errorf("%w: audit event: %w", ErrAlreadyExists, err)
+	case codes.InvalidArgument:
+		return fmt.Errorf("%w: %w", audit.ErrRejected, err)
 	}
 	return err
 }
