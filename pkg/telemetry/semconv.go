@@ -299,12 +299,14 @@ const (
 	AttrLoadShedLane = "lane"
 
 	// Load-shedding lanes.
-	LaneGateway = "gateway"
-	LaneAdmin   = "admin"
+	LaneGateway     = "gateway"
+	LaneAdmin       = "admin"
+	LaneSelfService = "self_service"
 
 	// Shed reasons.
 	ShedQueueFull    = "queue_full"
 	ShedQueueTimeout = "queue_timeout"
+	ShedCallerShare  = "caller_share"
 
 	// Queue wait outcomes.
 	QueueAdmitted = "admitted"

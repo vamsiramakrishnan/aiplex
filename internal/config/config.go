@@ -69,19 +69,23 @@ var (
 // Config holds all AIPlex API configuration, populated from environment variables.
 type Config struct {
 	// Server
-	Port              int           `env:"PORT,default=8080"`
-	Host              string        `env:"HOST,default=0.0.0.0"`
+	Port int    `env:"PORT,default=8080"`
+	Host string `env:"HOST,default=0.0.0.0"`
+	// ReadHeaderTimeout is how long a client may keep the server waiting for
+	// the next part of its request: for the headers, and then for the body
+	// (api.LimitBodyWait).
 	ReadHeaderTimeout time.Duration `env:"AIPLEX_READ_HEADER_TIMEOUT,default=10s"`
 	IdleTimeout       time.Duration `env:"AIPLEX_IDLE_TIMEOUT,default=90s"`
 	DrainTimeout      time.Duration `env:"AIPLEX_DRAIN_TIMEOUT,default=25s"`
 	MaxHeaderBytes    int           `env:"AIPLEX_MAX_HEADER_BYTES,default=65536"`
 
-	// Process-wide load shedding: at most MaxInFlight requests execute at
-	// once, at most MaxQueued wait for a slot, each for at most QueueTimeout.
-	// AdminMaxInFlight / AdminMaxQueued reserve a dedicated priority lane for
-	// control-plane/connector routes (/api/v1/* excluding /api/v1/egress/*) so
-	// emergency blocks and diagnostics remain reachable under /ap saturation
-	// (set AdminMaxInFlight=0 to share the main pool).
+	// Process-wide load shedding: at most MaxInFlight gateway requests execute
+	// at once, at most MaxQueued wait for a slot, each for at most
+	// QueueTimeout. AdminMaxInFlight and AdminMaxQueued size two more lanes,
+	// each on its own: admin, for operators and connectors, and self_service,
+	// for what ordinary callers may use, so that neither gateway traffic nor
+	// ordinary callers can keep operators out (api.RouteRule.Lane).
+	// AdminMaxInFlight=0 puts every request in the gateway lane.
 	MaxInFlight      int           `env:"AIPLEX_MAX_IN_FLIGHT,default=512"`
 	MaxQueued        int           `env:"AIPLEX_MAX_QUEUED,default=256"`
 	AdminMaxInFlight int           `env:"AIPLEX_ADMIN_MAX_IN_FLIGHT,default=64"`
@@ -346,8 +350,8 @@ func (c *Config) EffectiveMaxQueued() int {
 	return DefaultMaxQueued
 }
 
-// EffectiveAdminMaxInFlight returns the dedicated priority-lane concurrency
-// limit for control-plane/connector routes (0 shares the main pool).
+// EffectiveAdminMaxInFlight returns the size of the admin lane and of the
+// self-service lane (0: every request shares the gateway lane).
 func (c *Config) EffectiveAdminMaxInFlight() int {
 	if c == nil {
 		return DefaultAdminMaxInFlight
@@ -358,7 +362,8 @@ func (c *Config) EffectiveAdminMaxInFlight() int {
 	return min(c.AdminMaxInFlight, MaxAllowedInFlight)
 }
 
-// EffectiveAdminMaxQueued returns the queue depth for the admin priority lane.
+// EffectiveAdminMaxQueued returns the queue depth of the admin lane and of the
+// self-service lane.
 func (c *Config) EffectiveAdminMaxQueued() int {
 	if c != nil && c.AdminMaxQueued > 0 {
 		return min(c.AdminMaxQueued, MaxAllowedQueued)

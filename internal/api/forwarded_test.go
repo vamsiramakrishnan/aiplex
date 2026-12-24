@@ -41,10 +41,20 @@ func TestClientIPTakesEntriesFromTheRight(t *testing.T) {
 	}
 }
 
-func TestClientIPMalformedOrOversizedFallsBackToPeer(t *testing.T) {
-	for _, v := range []string{"not-an-ip", "203.0.113.9, ", "203.0.113.9;rm", strings.Repeat("203.0.113.9, ", 300) + "203.0.113.9"} {
+func TestClientIPWithoutAnAddressAtItsPlaceIsThePeer(t *testing.T) {
+	for _, v := range []string{"", "not-an-ip", "203.0.113.9, ", "203.0.113.9;rm", "203.0.113.9:4711"} {
 		if got := clientIPWithHops(forwardedRequest(v), 1); got != "192.0.2.10" {
-			t.Errorf("%.40q: %q, want the peer address", v, got)
+			t.Errorf("%q: %q, want the peer address", v, got)
+		}
+	}
+}
+
+// What a client writes into the header must not decide by whose address it is
+// counted.
+func TestClientIPIgnoresWhatTheClientWrote(t *testing.T) {
+	for _, v := range []string{"x", "unknown", " ", ",,", "10.1.2.3:4711", strings.Repeat("198.51.100.1, ", 300)} {
+		if got := clientIPWithHops(forwardedRequest(v, "203.0.113.9", "10.0.0.2"), 2); got != "203.0.113.9" {
+			t.Errorf("behind %.40q: %q, want the address that the outer proxy saw", v, got)
 		}
 	}
 }

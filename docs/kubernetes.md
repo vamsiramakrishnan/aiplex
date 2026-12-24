@@ -56,7 +56,7 @@ The chart refuses a digest that is not `sha256:` and 64 lowercase hex characters
 
 **Values are schema-checked.** The chart carries `values.schema.json`. Helm refuses an unknown key in a section the chart owns, so a typo such as `api.replcas` fails the install instead of being ignored. The Ory subchart sections, `global` and Kubernetes pass-through maps (`env`, `resources`, `nodeSelector`, `tolerations`, `affinity`, annotations) stay open.
 
-**Overload.** Each API replica runs at most `api.concurrency.maxInFlight` requests (default 512) and queues up to `maxQueued` (256) for at most `queueTimeout` (2s); beyond that it answers `503 SERVER_OVERLOADED` with `Retry-After`. Probes are exempt. See [load shedding](high-availability.md#load-shedding) before you change them.
+**Overload.** Each API replica runs at most `api.concurrency.maxInFlight` gateway requests (default 512) and queues up to `maxQueued` (256) for at most `queueTimeout` (2s); beyond that it answers `503 SERVER_OVERLOADED` with `Retry-After`. Operator routes and callers' self-service routes each have slots of their own (`adminMaxInFlight`, `adminMaxQueued`, 64 each). Probes are exempt. See [load shedding](high-availability.md#load-shedding) before you change them.
 
 ## Require an approved Antigravity process on GKE
 

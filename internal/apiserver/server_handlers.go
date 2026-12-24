@@ -391,6 +391,8 @@ func buildHandlerBundle(in handlerBundleInput) serverHandlers {
 	agentH.HomeTenant = in.tenantsRes.homeTenant
 	authH := api.NewAuthHandler(in.infra.hydraClient, in.st.store)
 	authH.Tenant = in.connectedH.Tenant
+	sseH := api.NewSSEHandler(in.st.store)
+	sseH.Drain = in.s.drain
 	authH.HomeTenant = in.tenantsRes.homeTenant
 
 	return serverHandlers{
@@ -415,7 +417,7 @@ func buildHandlerBundle(in handlerBundleInput) serverHandlers {
 				return in.connectedH.ProjectAccessPointForGroup(ctx, tenant, apID, group, time.Now().UTC())
 			},
 		},
-		sseH:         api.NewSSEHandler(in.st.store),
+		sseH:         sseH,
 		runsH:        configureRunsHandler(in.st.store, in.opts, in.s),
 		elevationH:   api.NewElevationHandler(in.connectedH.Elevations, in.connectedH.Tenant, in.connectedH.Alerts, in.cfg.PublicURL, in.cfg.DevelopmentMode),
 		memplexH:     api.NewMemPlexHandler(in.connectedH),

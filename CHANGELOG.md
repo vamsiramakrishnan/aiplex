@@ -20,6 +20,10 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 - `AIPLEX_RATE_LIMIT_BACKEND=store` needs PostgreSQL or SQLite. With another storage backend the API refuses to start instead of counting per replica.
 - `POST /auth/token-hook` and `POST /api/v1/egress/settle` are no longer counted by the per-caller rate limit. Hydra calls the first for every token it issues, and a refused settlement lost the usage of a finished call.
 - A path or query that does not decode to UTF-8 without NUL is refused with `400 INVALID_REQUEST`. On PostgreSQL such a request was a `500` or `503`, and the audit entry of a mutation was lost.
+- Load shedding has a third lane, `self_service`, for the routes that any signed-in caller may use. The lane follows the route's policy class instead of its path, so such a caller can no longer fill the slots that operators and connectors need.
+- One caller can hold at most three quarters of the gateway or self-service slots of a replica. Requests above that get `429 RATE_LIMITED` with the reason `caller_share`.
+- `aiplex_http_requests_shed_total` has the label `lane`, and refusals are logged once per lane and reason every ten seconds with the caller that holds the most slots.
+- The chart's default for `api.concurrency.adminMaxQueued` is 64, as in the API. It was 32.
 
 ### Fixed
 
@@ -30,6 +34,10 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 - A threshold alert is raised only after the call that crossed the threshold is committed.
 - The shared per-caller rate limit (`AIPLEX_RATE_LIMIT_BACKEND=store`) works on PostgreSQL, also when several replicas start at the same moment, and holds for all replicas together. When the database cannot count, each replica applies the limit on its own; the log, `aiplex_http_rate_limit_fallbacks_total` and the alert `AIPlexSharedRateLimitUnavailable` say so.
 - A delegation whose reported `error` contains NUL is refused with 400. On PostgreSQL one such report made `GET /api/v1/a2a/delegations?agent_id=` fail for every agent.
+- A request body that stops arriving no longer holds its slot without a limit. The request is answered `408 REQUEST_BODY_TIMEOUT` (retryable) after `AIPLEX_READ_HEADER_TIMEOUT`; slow uploads that keep 16 KiB per second are not affected.
+- An unfinished request body or an open Console tab no longer uses up the drain budget of a replica that shuts down.
+- The audit event of a mutation is kept when the client disconnects before the response.
+- The documentation names the gauge the product exports, `aiplex_http_lane_requests_in_flight`.
 
 ### Upgrade
 

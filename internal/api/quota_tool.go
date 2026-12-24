@@ -147,7 +147,11 @@ func (h *ConnectedHandler) NativeTool(w http.ResponseWriter, r *http.Request) {
 	var isNonCallPrimitive bool
 	if r.Method == http.MethodPost && r.Body != nil {
 		const maxToolBody = 1 << 20
-		rawBody, _ = io.ReadAll(io.LimitReader(r.Body, maxToolBody+1))
+		rawBody, err = io.ReadAll(io.LimitReader(r.Body, maxToolBody+1))
+		if err != nil {
+			Error(w, r, http.StatusBadRequest, "INVALID_REQUEST", "the request body could not be read")
+			return
+		}
 		r.Body = io.NopCloser(bytes.NewReader(rawBody))
 		r.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(rawBody)), nil }
 		if len(rawBody) <= maxToolBody {

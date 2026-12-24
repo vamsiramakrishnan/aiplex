@@ -148,6 +148,23 @@ func Run(ctx context.Context, opts RunOptions) error {
 	return serveAndDrain(ctx, cfg, app, opts)
 }
 
+// newHTTPServer sets the connection limits of the API listener.
+//
+// ReadTimeout is for requests that are answered before any handler reads their
+// body (a 401, a 503, a probe): net/http holds such an answer back until the
+// body is in. When a handler reads, api.LimitBodyWait moves the deadline on
+// with the client's progress and keeps it away from the response. The queue
+// timeout is added so that queueing does not use the client's time up.
+func newHTTPServer(cfg *config.Config, handler http.Handler) *http.Server {
+	return &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: cfg.EffectiveReadHeaderTimeout(),
+		ReadTimeout:       cfg.EffectiveReadHeaderTimeout() + cfg.EffectiveQueueTimeout(),
+		IdleTimeout:       cfg.EffectiveIdleTimeout(),
+		MaxHeaderBytes:    cfg.EffectiveMaxHeaderBytes(),
+	}
+}
+
 func serveAndDrain(ctx context.Context, cfg *config.Config, app *server, opts RunOptions) error {
 	addr := net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))
 	tlsConfig, err := serverTLS(cfg)
@@ -166,15 +183,9 @@ func serveAndDrain(ctx context.Context, cfg *config.Config, app *server, opts Ru
 
 	requests, cancelRequests := context.WithCancel(context.Background())
 	defer cancelRequests()
-	srv := &http.Server{
-		TLSConfig:         tlsConfig,
-		Addr:              addr,
-		Handler:           app.handler,
-		ReadHeaderTimeout: cfg.EffectiveReadHeaderTimeout(),
-		IdleTimeout:       cfg.EffectiveIdleTimeout(),
-		MaxHeaderBytes:    cfg.EffectiveMaxHeaderBytes(),
-		BaseContext:       func(net.Listener) context.Context { return requests },
-	}
+	srv := newHTTPServer(cfg, app.handler)
+	srv.TLSConfig, srv.Addr = tlsConfig, addr
+	srv.BaseContext = func(net.Listener) context.Context { return requests }
 	// Close does not know about WebSocket connections. Their handlers end with the
 	// context of the request.
 	cutOff := func() {

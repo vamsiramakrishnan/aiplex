@@ -97,9 +97,10 @@ file path:
 AIPLEX_ROUTE_TABLE="$PWD/route-table.json" go test ./internal/apiserver -run TestRouteTable -count=1
 ```
 
-The file is a JSON array. Each entry has `method`, `pattern`, `handler`, `middlewares` and
-`enforced_policy`. The value of `enforced_policy` is `<class>/<scope>`, for example
-`authenticated/tenant` or `admin/deployment`. A `+budget_adjuster` suffix indicates an alternate grant for that route. The test writes the file with mode `0600`. The Makefile
+The file is a JSON array. Each entry has `method`, `pattern`, `handler`, `middlewares`,
+`enforced_policy` and `lane`. The value of `enforced_policy` is `<class>/<scope>`, for example
+`authenticated/tenant` or `admin/deployment`. A `+budget_adjuster` suffix indicates an alternate grant for that route.
+`lane` is the route's [load-shedding lane](high-availability.md#load-shedding). The test writes the file with mode `0600`. The Makefile
 has no target for this.
 
 Two tests check the policy:
@@ -365,21 +366,37 @@ Admission is decided by the access point's `caller_kinds` and `subjects`. The co
 
 | Limit | Value | Key | Response |
 | --- | --- | --- | --- |
-| Per caller, gateway routes | `AIPLEX_CALLER_RATE_LIMIT_RPM`, default 200 requests per minute. 1200 in development mode. | The verified principal. Anonymous requests use the peer address, without the port. Forwarded headers are not trusted here. | `429 RATE_LIMITED` with `Retry-After`, the seconds until the caller's one-minute window ends. |
+| Per caller, gateway routes | `AIPLEX_CALLER_RATE_LIMIT_RPM`, default 200 requests per minute. 1200 in development mode. | The verified principal. Anonymous requests use the client address (see the rule below), without a port. An IPv6 address counts as its /64 network. | `429 RATE_LIMITED` with `Retry-After`, the seconds until the caller's one-minute window ends. |
 | Per caller, all other routes | `AIPLEX_ADMIN_RATE_LIMIT_RPM`, default 600 requests per minute, or the gateway limit if that is higher | The same key, counted separately. [Per-caller rate limits](high-availability.md#per-caller-rate-limits) lists the routes of each class and those without a limit. | The same. |
 | Token verification dry runs | 20 requests per minute (`VerifyDryRunsPerMinute`) | The same key, counted separately. Applied to `POST /api/v1/agents/identities/verify` and `POST /api/v1/identity/user-providers/verify`. | The same. |
-| Tape ingest and projection rebuild (`/internal/…`) | `TAPE_INGEST_RPS` events per second, default 1000. Burst `TAPE_INGEST_BURST`, default 1000. | The source IP: the peer address, or with `TRUSTED_PROXY_HOPS` set, the client address recorded by the trusted proxies (see the rule below). | `429 RATE_LIMITED` with `Retry-After: 1`. |
+| Tape ingest and projection rebuild (`/internal/…`) | `TAPE_INGEST_RPS` events per second, default 1000. Burst `TAPE_INGEST_BURST`, default 1000. | The client address (see the rule below). | `429 RATE_LIMITED` with `Retry-After: 1`. |
 
 **Forwarded addresses.** Forwarded-address headers (`X-Forwarded-For`, `Forwarded` and `X-Real-IP`) are ignored
 unless `TRUSTED_PROXY_HOPS` is set to a number of reverse proxies greater than zero (the default is `0`). Then the
 client address is the entry that many positions from the right of `X-Forwarded-For`, because each proxy appends the
-address it received the request from, and entries further left were written by the client. A malformed or too-short
-header falls back to the peer address. The per-caller limits never read these headers; they key on the verified
-principal or on the connection's peer address. See [server environment variables](helm-identity-config.md#server-environment-variables).
+address it received the request from. Entries further left were written by the client and are ignored, whatever they
+hold. If there is no address at that position, the peer address counts. See
+[server environment variables](helm-identity-config.md#server-environment-variables).
 
-Request bodies are capped at 1 MiB. Invocation routes are capped at 8 MiB. Those are the access point
+The number of requests one caller may run at the same time is limited too. See
+[load shedding](high-availability.md#load-shedding).
+
+## Request bodies
+
+**Size.** Request bodies are capped at 1 MiB. Invocation routes are capped at 8 MiB. Those are the access point
 routes, the MCP connection invoke and authorization routes, the A2A invoke route, the LLM native and
 gateway routes, and `POST /api/v1/iam/native/bindings/{id}/read`.
+
+**Time.** A client may keep the server waiting for its body for `AIPLEX_READ_HEADER_TIMEOUT` (default 10 seconds,
+the same setting as for the request headers). Every 16 KiB received give it one second back, up to that
+limit again. So a client that stops sending is given up after at most ten seconds, and an upload that keeps
+16 KiB per second (128 kbit/s) may take as long as it needs: almost nine minutes for 8 MiB. Only waiting for the
+body counts. The time the server works on the request and a long or streamed response do not.
+
+A request whose body does not arrive in time is not executed. It gets `408 REQUEST_BODY_TIMEOUT` with
+`"retryable": true`, in the caller's own protocol on access point model routes. On HTTP/1.1 the connection is
+closed; on HTTP/2 only the stream ends. A proxy in front can allow less: the chart's gateway allows 60 seconds
+for a whole request (`requestReceivedTimeout`).
 
 ## Browser access and response headers
 

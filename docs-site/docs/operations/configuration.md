@@ -25,8 +25,9 @@ The API reads its configuration from environment variables when it starts (`inte
 | `AIPLEX_CALLER_RATE_LIMIT_RPM` | `200` | Requests per minute and caller on gateway routes (`/ap/...`, `/api/v1/egress/evaluate`, `/otlp/...`). `1200` in development mode. |
 | `AIPLEX_ADMIN_RATE_LIMIT_RPM` | `600`, or `AIPLEX_CALLER_RATE_LIMIT_RPM` if that is higher | Requests per minute and caller on all other routes. Probes and service callbacks are not limited. |
 | `AIPLEX_RATE_LIMIT_BACKEND` | `memory` | Where these requests are counted: `memory` (each replica for itself) or `store` (verified callers for all replicas, in PostgreSQL or SQLite; if the database fails, each replica applies the limit on its own). See [Per-caller rate limits](../library/high-availability.md#per-caller-rate-limits). |
-| `AIPLEX_MAX_IN_FLIGHT`, `AIPLEX_MAX_QUEUED`, `AIPLEX_QUEUE_TIMEOUT` | `512`, `256`, `2s` | Process-wide load shedding for gateway traffic (`503 SERVER_OVERLOADED`, protocol-native on `/ap`). |
-| `AIPLEX_ADMIN_MAX_IN_FLIGHT`, `AIPLEX_ADMIN_MAX_QUEUED` | `64`, `32` | Reserved load-shedding priority lane for `/api/v1/...` control-plane routes so saturated `/ap` traffic cannot starve admin operations. |
+| `AIPLEX_READ_HEADER_TIMEOUT` | `10s` | How long a client may keep the server waiting for the next part of its request: for the headers, then for the body (`408 REQUEST_BODY_TIMEOUT`). Keep it below `AIPLEX_DRAIN_TIMEOUT`. |
+| `AIPLEX_MAX_IN_FLIGHT`, `AIPLEX_MAX_QUEUED`, `AIPLEX_QUEUE_TIMEOUT` | `512`, `256`, `2s` | Process-wide load shedding for gateway traffic (`503 SERVER_OVERLOADED`, protocol-native on `/ap`). One caller can hold at most three quarters of the slots. |
+| `AIPLEX_ADMIN_MAX_IN_FLIGHT`, `AIPLEX_ADMIN_MAX_QUEUED` | `64`, `64` | Slots and queue reserved for routes that need a role or a shared secret, and as many again for the routes that any signed-in caller may use. Neither gateway traffic nor ordinary callers can take the operators' slots. |
 
 ## Modules and files
 

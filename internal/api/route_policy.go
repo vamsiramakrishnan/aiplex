@@ -6,6 +6,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
+	"github.com/vamsiramakrishnan/aiplex/pkg/telemetry"
 )
 
 // RouteAccess is the coarse authorization class of a mounted route. Handlers
@@ -60,6 +61,24 @@ type RouteRule struct {
 	// AllowBudgetAdjuster adds a grant-checked alternative to the base
 	// admin/operator class for explicitly named budget routes only.
 	AllowBudgetAdjuster bool
+	// Gateway marks routes that carry callers' model, tool, agent and telemetry
+	// traffic, or hold a stream open. They run in the gateway lane whatever
+	// their access class.
+	Gateway bool
+}
+
+// Lane is the load-shedding lane of the rule's routes. Outside the gateway the
+// access class decides it: a route that anyone or any signed-in caller may use
+// runs in the self-service lane, so such callers cannot take the slots that
+// operators, connectors and internal callbacks need.
+func (r RouteRule) Lane() string {
+	switch {
+	case r.Gateway:
+		return telemetry.LaneGateway
+	case r.Access == RoutePublic, r.Access == RouteAuthenticated:
+		return telemetry.LaneSelfService
+	}
+	return telemetry.LaneAdmin
 }
 
 func (r RouteRule) matches(method, pattern string) bool {

@@ -83,6 +83,24 @@ says when it is over.
 A path or query that does not decode to UTF-8 without NUL is refused with
 `400 INVALID_REQUEST`. On PostgreSQL it was a 500 or 503.
 
+### Load shedding and request bodies
+
+- Routes that any signed-in caller may use have load-shedding slots of their own now
+  (lane `self_service`), as many as the admin lane.
+  `aiplex_http_requests_shed_total` has the new label `lane`, so an alert that matches
+  on `reason` alone sees one series per lane.
+- One caller can hold at most three quarters of the gateway slots of a replica (384 of
+  512) and gets `429 RATE_LIMITED` with the reason `caller_share` above that. If you
+  send all traffic with one service identity and need more, raise
+  `AIPLEX_MAX_IN_FLIGHT` by a third.
+- A request whose body stops arriving is answered `408 REQUEST_BODY_TIMEOUT` after ten
+  seconds (`AIPLEX_READ_HEADER_TIMEOUT`). 2.2.0 waited without a limit.
+- The chart's default for `api.concurrency.adminMaxQueued` is 64, as in the API. It was
+  32.
+
+See [load shedding](high-availability.md#load-shedding) and
+[request bodies](authorization.md#request-bodies).
+
 ## Upgrade from 2.1.0
 
 Existing access points, budgets, policies, SDKs and database schemas remain
@@ -94,8 +112,8 @@ resolution of `client_disconnected` or aged unknown quota attempts via
 `self_service_topup: false` / `refusal_message`) are opt-in.
 
 Delegated OAuth session caching (`AIPLEX_OAUTH_SESSION_CACHE_TTL=30s`) and the
-reserved control-plane load-shedding lane (`AIPLEX_ADMIN_MAX_IN_FLIGHT=64`,
-`AIPLEX_ADMIN_MAX_QUEUED=32`) are enabled by default; set
+reserved control-plane load-shedding lane (`AIPLEX_ADMIN_MAX_IN_FLIGHT`,
+`AIPLEX_ADMIN_MAX_QUEUED`) are enabled by default; set
 `AIPLEX_OAUTH_SESSION_CACHE_TTL=0` to revert to per-call Secret Manager reads.
 When enabling `AIPLEX_OAUTH_SESSION_LOCATION` or
 `AIPLEX_OAUTH_SESSION_KMS_KEY` on an existing deployment, grant

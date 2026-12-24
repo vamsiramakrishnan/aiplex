@@ -89,17 +89,18 @@ Each replica opens its own PostgreSQL pool (`api.storage.pool`, default 25 open 
 
 ### Per-caller rate limits
 
-The API refuses a caller's requests beyond a fixed number per minute, so one caller's flood does not take a replica from the others (`internal/api/ratelimit.go`). The two classes are counted separately:
+The API refuses a caller's requests beyond a fixed number per minute, so one caller's flood does not take a replica from the others (`internal/api/ratelimit.go`). Each class is counted separately:
 
 | Class | Routes | Setting | Default |
 | --- | --- | --- | --- |
 | Gateway | `/ap/...`, `/api/v1/egress/evaluate`, `/otlp/...` | `AIPLEX_CALLER_RATE_LIMIT_RPM` | `200` (development mode: `1200`) |
 | Control plane | Every other route, such as `/api/v1/...` and `/auth/...` | `AIPLEX_ADMIN_RATE_LIMIT_RPM` | `600`, or the gateway limit if that is higher |
-| Not limited | `/healthz`, `/readyz`, `/metrics`, `/internal/...`, `/auth/token-hook`, `/api/v1/egress/settle` | | |
+| Discovery | `/.well-known/aiplex-auth`, where a client asks how to sign in | `AIPLEX_ADMIN_RATE_LIMIT_RPM` | As above, counted separately |
+| Not limited | `/healthz`, `/readyz` and `/metrics`; `/internal/...` and `/auth/token-hook`, which have a shared secret, except for `/internal/envoy/authorize`, where a gateway asks about each request with its caller's token; `/api/v1/egress/settle`; `/auth/login` and the OAuth and MCP client documents, which are public and read nothing from the store | | |
 
 The chart has no values for these settings. Set them under `api.env`, for example `AIPLEX_CALLER_RATE_LIMIT_RPM: "1000"`.
 
-- **Caller.** The verified identity. A service identity that calls for many users is one caller. A request without a verified identity counts for its peer address. Behind a load balancer that is the balancer's address, because forwarded headers are not read.
+- **Caller.** The verified identity. A service identity that calls for many users is one caller. A request without a verified identity counts for its client address, and an IPv6 address for its /64 network. Behind a load balancer that is the balancer's address, so everybody without a valid token is one caller there. Set [`TRUSTED_PROXY_HOPS`](authorization.md#rate-limits) to the number of proxies in front of the API to tell them apart.
 - **Window.** It opens with the caller's first request and lasts one minute, so up to twice the limit can pass around the end of a window. A limit that must hold exactly belongs in QuotaPlex, for example [`qos.limits`](access-points.md#qos-and-quota) on an access point.
 - **Refusal.** `429 RATE_LIMITED` with `Retry-After`, the seconds until the window ends (1 to 60). Model routes under `/ap/...` answer in the caller's protocol. The request that crosses the limit is logged as `caller reached its rate limit` with `principal_id`, `rate_limit_class` and `limit`. In `http.server.request.duration` these refusals have status 429 and no `http.route`, because they happen before routing. A refused control-plane mutation is still written to the audit log.
 - **Size.** Set each limit above what the busiest legitimate caller sends in a minute. An agentic session sends one request for each model step, and its tool calls, token counts and model lists through `/ap/...` count too. The defaults are not measured for any workload: raise them until the log line above names only callers you want to stop.
@@ -115,7 +116,19 @@ When the database cannot count, each replica applies the limit on its own, as wi
 
 ## Load shedding
 
-Each API process runs at most `AIPLEX_MAX_IN_FLIGHT` gateway/general requests at once (`internal/apiserver/loadshed.go`), with a FIFO queue of at most `AIPLEX_MAX_QUEUED` requests waiting up to `AIPLEX_QUEUE_TIMEOUT`. Control-plane and admin routes (`/api/v1/...`) run on a **separate reserved priority lane** (`AIPLEX_ADMIN_MAX_IN_FLIGHT`, `AIPLEX_ADMIN_MAX_QUEUED`) so saturated `/ap` gateway traffic cannot starve emergency budget, policy, or diagnostic operations (`aiplex doctor`, Console, `/api/v1/budgets`).
+Each API process runs a limited number of requests at once, in three separate lanes (`internal/apiserver/loadshed.go`). A request takes one slot of its lane until its handler returns. When every slot is taken it waits in the lane's FIFO queue for at most `AIPLEX_QUEUE_TIMEOUT`.
+
+| Lane | Routes | Slots, queue |
+| --- | --- | --- |
+| `gateway` | Callers' model, tool, agent and telemetry traffic: `/ap/...`, the invocation routes under `/api/v1`, `/api/v1/egress/...`, `/otlp/...` and `/internal/...`. Also `GET /events/stream`, because every open Console tab holds its stream. | `AIPLEX_MAX_IN_FLIGHT`, `AIPLEX_MAX_QUEUED` |
+| `admin` | Routes that need the operator or admin role, a budget adjuster's grant or a shared secret. | `AIPLEX_ADMIN_MAX_IN_FLIGHT`, `AIPLEX_ADMIN_MAX_QUEUED` |
+| `self_service` | Every other route: what any signed-in caller, or anyone, may use. Examples are `/api/v1/me/...`, decisions on top-up requests, `whoami` and login. | The same two settings, for slots of its own |
+
+The lane follows the route's [policy class](authorization.md#policy-classes), so a new route gets its lane with its policy entry, and the [route table](authorization.md#the-machine-readable-table) lists the lane of every route. Neither gateway traffic nor ordinary callers can take the slots that operators and connectors need. The reverse also holds: a route that ordinary callers may use never runs in the admin lane, even when an operator calls it.
+
+**One caller's share.** In the gateway and self-service lanes one caller may hold at most three slots for every slot that is still free. Alone it can hold 384 of 512 gateway slots or 48 of 64 self-service slots, and fewer as other callers fill the lane. Requests over the share get `429 RATE_LIMITED` with `Retry-After: 1` and the reason `caller_share`. The caller is the same as for the [rate limit](#per-caller-rate-limits). `POST /api/v1/egress/settle` counts in a share of its own, so the calls that a caller has running do not keep the ended ones from being booked. If one service identity needs more than 384 concurrent requests on a replica, raise `AIPLEX_MAX_IN_FLIGHT` to four thirds of that number. The admin lane has no share: a connector's burst waits in the queue. The share counts requests, whatever their size or cost. Memory, CPU and the database connections of a replica are not divided between lanes, so many expensive reports of one caller can slow down the requests of others.
+
+**Slow clients.** A client that stops sending its request body loses its slot after `AIPLEX_READ_HEADER_TIMEOUT` (see [request bodies](authorization.md#request-bodies)). A client that stops reading a long response keeps its slot, within its share.
 
 A request that finds its lane's queue full, or whose wait times out, gets:
 
@@ -131,30 +144,32 @@ A queued request whose caller disconnects leaves the queue at once; it is not co
 | `AIPLEX_MAX_IN_FLIGHT` | `api.concurrency.maxInFlight` | `512` | 1 to 1048576 |
 | `AIPLEX_MAX_QUEUED` | `api.concurrency.maxQueued` | `256` | 1 to 1048576 |
 | `AIPLEX_ADMIN_MAX_IN_FLIGHT` | `api.concurrency.adminMaxInFlight` | `64` | 1 to 1048576 |
-| `AIPLEX_ADMIN_MAX_QUEUED` | `api.concurrency.adminMaxQueued` | `32` | 1 to 1048576 |
+| `AIPLEX_ADMIN_MAX_QUEUED` | `api.concurrency.adminMaxQueued` | `64` | 1 to 1048576 |
 | `AIPLEX_QUEUE_TIMEOUT` | `api.concurrency.queueTimeout` | `2s` | more than 0, at most `60s` |
 
-The API refuses to start with a value outside these ranges, and the chart refuses to render one. The defaults are not measured capacities. They bound goroutines, open upstream connections and buffered request bodies per replica: the worst case for buffered bodies is about `maxInFlight` × the body limit (8 MiB for model requests by default). Size `maxInFlight` from the pod's memory limit and your traffic, then load-test.
+The API refuses to start with a value outside these ranges, and the chart refuses to render one. Outside the chart `AIPLEX_ADMIN_MAX_IN_FLIGHT=0` is also accepted: it puts every request in the gateway lane, so nothing is reserved for operators. The defaults are not measured capacities. They bound goroutines, open upstream connections and buffered request bodies per replica: the worst case for buffered bodies is about `maxInFlight` × the body limit (8 MiB for model requests by default). Size `maxInFlight` from the pod's memory limit and your traffic, then load-test.
 
 What the limit covers:
 
 - **Exempt.** `/healthz`, `/readyz` and `/metrics` never queue and are never counted. A replica that sheds stays ready, so the load balancer does not move its load onto the others, and Prometheus can still scrape the metrics that show the shedding.
-- **Counted (by lane).** Every other request, from the moment it passes CORS until its handler returns. `/api/v1/...` control-plane routes use the dedicated admin lane; `/ap/...` and all other routes use the main gateway lane, including the whole life of long-lived streams (SSE, WebSocket sessions and streamed model responses). CORS preflights are answered before the limiter and are not counted.
+- **Counted.** Every other request, from the moment it passes CORS until its handler returns, including the whole life of long-lived streams (SSE, WebSocket sessions and streamed model responses). CORS preflights are answered before the limiter and are not counted. A path that matches no route takes a gateway slot until it is answered `404` or `405`.
 - **One gateway limit, not a separate stream pool.** A streamed model call is a `POST` whose `stream` flag is in the body, so the middleware cannot tell it from a short call without reading the body first, and a header-based split would let a caller choose its pool. A stream also holds what the limit protects: a goroutine, an upstream connection and its buffers. So streams share the gateway lane, and `maxInFlight` must cover your peak concurrent streams plus short calls. Watch `aiplex_http_requests_in_flight` against the limit.
-- **Order.** The limiter runs after request IDs, tracing, logging and CORS, and before authentication, body limits and the per-caller rate limit. Refusing is cheap, but unauthenticated requests take a slot while they are being rejected. The per-caller rate limit and the gateway's rate limits handle fairness between callers.
-- **Draining.** Shedding is separate from the drain after `SIGTERM`: `/readyz` reports draining, never shedding.
+- **Order.** The limiter runs after request IDs, tracing, logging and CORS, and before authentication and the per-caller rate limit. Refusing is cheap, but every request, also one that ends in `401` or `403`, takes a slot of its route's lane while its caller is being verified. The share is checked after the per-caller rate limit, when the caller is known.
+- **Draining.** Shedding is separate from the drain after `SIGTERM`: `/readyz` reports draining, never shedding. A drain waits for request bodies that are still arriving. One that has stalled ends within `AIPLEX_READ_HEADER_TIMEOUT` (10 s), so keep the drain timeout above that. Live-update streams (`/events/stream`) end within five seconds and the Console reconnects.
 
 Metrics (each replica's own view; see [observability](observability.md#metrics)):
 
 | Prometheus name | Type | Labels |
 | --- | --- | --- |
 | `aiplex_http_requests_in_flight` | gauge | none |
-| `aiplex_http_requests_lane_in_flight` | gauge | `lane`: `gateway`, `admin` |
+| `aiplex_http_lane_requests_in_flight` | gauge | `lane`: `gateway`, `admin`, `self_service` |
 | `aiplex_http_requests_queued` | gauge | none |
-| `aiplex_http_requests_shed_total` | counter | `reason`: `queue_full`, `queue_timeout` |
+| `aiplex_http_requests_shed_total` | counter | `lane`; `reason`: `queue_full`, `queue_timeout`, `caller_share` |
 | `aiplex_http_queue_wait_duration_seconds` | histogram | `outcome`: `admitted`, `timeout`, `canceled` |
 
-Alert on a sustained rate of `aiplex_http_requests_shed_total`, and autoscale before it (above). The limit is in process memory, so the cluster-wide limit is `maxInFlight` × the replica count.
+Refusals are also logged, with at most one warning per lane and reason every ten seconds: `load shedding: requests refused`, with `lane`, `reason`, `refused_since_last_line`, `in_flight`, `max_in_flight` and `queued`. `busiest_caller` and `busiest_caller_in_flight` name the caller that holds the most slots of the lane, by principal ID (or `addr:` and the peer address for anonymous requests).
+
+Alert on a sustained rate of `aiplex_http_requests_shed_total`, and autoscale before it (above). With `reason="caller_share"` compare `busiest_caller_in_flight` with `in_flight` in the log. If one caller holds most of the slots, that caller is the cause. If it holds a small part, many callers together fill the lane, and the total load is the cause. The limit is in process memory, so the cluster-wide limit is `maxInFlight` × the replica count.
 
 ## OPA ext_authz
 

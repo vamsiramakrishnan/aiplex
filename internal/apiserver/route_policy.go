@@ -37,6 +37,10 @@ var routeRules = func() []api.RouteRule {
 	globalRule := func(methods []string, pattern string, access api.RouteAccess) api.RouteRule {
 		return api.RouteRule{Methods: methods, Pattern: pattern, Access: access}
 	}
+	gateway := func(rule api.RouteRule) api.RouteRule {
+		rule.Gateway = true
+		return rule
+	}
 	return []api.RouteRule{
 		// Process health and login redirect.
 		tenantRule(get, "/healthz", api.RoutePublic),
@@ -44,23 +48,27 @@ var routeRules = func() []api.RouteRule {
 		tenantRule(get, "/auth/login", api.RoutePublic),
 		// RFC 9728 protected-resource metadata and client ID metadata documents.
 		tenantPrefix(get, "/.well-known/oauth-protected-resource/", api.RoutePublic),
-		tenantPrefix(get, "/ap/{apid}/.well-known/oauth-protected-resource", api.RoutePublic),
+		gateway(tenantPrefix(get, "/ap/{apid}/.well-known/oauth-protected-resource", api.RoutePublic)),
 		tenantPrefix(nil, "/mcp/client-metadata/", api.RoutePublic),
 
 		// Envoy HTTP ext_authz forwards the caller's identity credential. This
 		// authenticates identity only; the suffix never grants execution access.
-		tenantRule(nil, api.EnvoyAuthorizationPath, api.RouteAuthenticated),
-		tenantRule(nil, api.EnvoyAuthorizationPath+"/*", api.RouteAuthenticated),
+		gateway(tenantRule(nil, api.EnvoyAuthorizationPath, api.RouteAuthenticated)),
+		gateway(tenantRule(nil, api.EnvoyAuthorizationPath+"/*", api.RouteAuthenticated)),
 		// Shared-secret callbacks; each route group carries its own BearerToken guard.
 		tenantRule(post, "/auth/token-hook", api.RouteInternal),
-		tenantPrefix(post, "/internal/", api.RouteInternal),
+		gateway(tenantPrefix(post, "/internal/", api.RouteInternal)),
 		// Prometheus scrape: the AIPLEX_METRICS_TOKEN bearer secret (503 when
 		// unset), so an in-cluster scraper needs no AIPlex identity. Metrics
 		// carry no principal, request or trace identifiers.
 		tenantRule(get, "/metrics", api.RouteInternal),
 
 		// Access points: the handler admits by caller kind and subjects.
-		tenantPrefix(nil, "/ap/{apid}/", api.RouteAuthenticated),
+		gateway(tenantPrefix(nil, "/ap/{apid}/", api.RouteAuthenticated)),
+
+		// Console live updates: operators only, but every open tab holds its
+		// stream, so it must not take an admin slot.
+		gateway(globalRule(get, "/events/stream", api.RouteOperator)),
 
 		// Hydra consent: the handler binds the consent subject to the caller.
 		tenantRule([]string{http.MethodGet, http.MethodPost}, "/auth/consent", api.RouteAuthenticated),
@@ -149,8 +157,8 @@ var routeRules = func() []api.RouteRule {
 		tenantRule(post, "/api/v1/sandboxes/settle", api.RouteOperator),
 		tenantRule(post, "/api/v1/sandboxes/reconcile", api.RouteAdmin),
 		// Enforced egress callout API (tenant and principal come strictly from verified identity).
-		tenantRule(post, "/api/v1/egress/evaluate", api.RouteAuthenticated),
-		tenantRule(post, "/api/v1/egress/settle", api.RouteAuthenticated),
+		gateway(tenantRule(post, "/api/v1/egress/evaluate", api.RouteAuthenticated)),
+		gateway(tenantRule(post, "/api/v1/egress/settle", api.RouteAuthenticated)),
 		// Fleet rollouts: operators read, admins write and decide. Receipts are
 		// open to any verified caller; the handler checks the origin.
 		tenantRule(post, "/api/v1/fleet/receipts", api.RouteAuthenticated),
@@ -196,25 +204,25 @@ var routeRules = func() []api.RouteRule {
 		// OTLP receiver: any verified caller in the tenant reports its own
 		// telemetry. Records are attributed to the verified token's principal,
 		// never to attributes in the payload.
-		tenantRule(post, "/otlp/v1/logs", api.RouteAuthenticated),
-		tenantRule(post, "/otlp/v1/metrics", api.RouteAuthenticated),
-		tenantRule(post, "/otlp/v1/traces", api.RouteAuthenticated),
+		gateway(tenantRule(post, "/otlp/v1/logs", api.RouteAuthenticated)),
+		gateway(tenantRule(post, "/otlp/v1/metrics", api.RouteAuthenticated)),
+		gateway(tenantRule(post, "/otlp/v1/traces", api.RouteAuthenticated)),
 		globalRule(nil, "/api/v1/quota/organization/allocations/{tenant}", api.RouteAdmin),
 		// Quota attempts: the caller's own, or the aiplex:quota:read grant.
 		tenantRule(get, "/api/v1/quota/attempts/{id}", api.RouteAuthenticated),
 
 		// Invocation: each handler checks its per-resource action grant before
 		// any credential is used.
-		tenantRule(nil, "/api/v1/llm/native/{id}/*", api.RouteAuthenticated),
-		tenantRule(nil, "/api/v1/llm/gateway/{id}/*", api.RouteAuthenticated),
-		tenantRule(post, "/api/v1/a2a/connections/{id}/invoke", api.RouteAuthenticated),
+		gateway(tenantRule(nil, "/api/v1/llm/native/{id}/*", api.RouteAuthenticated)),
+		gateway(tenantRule(nil, "/api/v1/llm/gateway/{id}/*", api.RouteAuthenticated)),
+		gateway(tenantRule(post, "/api/v1/a2a/connections/{id}/invoke", api.RouteAuthenticated)),
 		tenantRule(get, "/api/v1/a2a/connections/{id}/trust", api.RouteAuthenticated),
-		tenantRule(post, "/api/v1/mcp/connections/{id}/invoke", api.RouteAuthenticated),
+		gateway(tenantRule(post, "/api/v1/mcp/connections/{id}/invoke", api.RouteAuthenticated)),
 		// Policy-rule dry run: describes the connection's rules, so operators only.
 		tenantRule(post, "/api/v1/mcp/connections/{id}/rules/test", api.RouteOperator),
 		tenantRule([]string{http.MethodGet, http.MethodPost, http.MethodDelete}, "/api/v1/mcp/connections/{id}/authorization", api.RouteAuthenticated),
 		tenantRule(post, "/api/v1/mcp/connections/{id}/authorization/complete", api.RouteAuthenticated),
-		tenantRule(post, "/api/v1/iam/native/bindings/{id}/read", api.RouteAuthenticated),
+		gateway(tenantRule(post, "/api/v1/iam/native/bindings/{id}/read", api.RouteAuthenticated)),
 
 		// SkillsPlex shared skills and AgentPlex shared agents: tenant-scoped,
 		// with handler-enforced ownership/sharing grants and admin/operator trust governance.
@@ -236,7 +244,7 @@ var routeRules = func() []api.RouteRule {
 		tenantRule([]string{http.MethodPut}, "/api/v1/a2a/shared/{id}/shares", api.RouteAuthenticated),
 		tenantRule(post, "/api/v1/a2a/shared/{id}/fork", api.RouteAuthenticated),
 		tenantRule(get, "/api/v1/a2a/shared/{id}/trust", api.RouteAuthenticated),
-		tenantRule(post, "/api/v1/a2a/shared/{id}/invoke", api.RouteAuthenticated),
+		gateway(tenantRule(post, "/api/v1/a2a/shared/{id}/invoke", api.RouteAuthenticated)),
 
 		// Tenant-wide administrative reads and writes.
 		tenantRule(get, "/api/v1/llm/batches", api.RouteAdmin),

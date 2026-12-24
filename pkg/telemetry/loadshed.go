@@ -33,9 +33,9 @@ func newLoadShedInstruments(m metric.Meter, histogram func(name, unit, descripti
 	}
 	return loadShedInstruments{
 		inFlight:     upDown(MetricHTTPRequestsInFlight, "API requests executing now under the process-wide concurrency limit (AIPLEX_MAX_IN_FLIGHT). Long-lived streams count while they run; operator probes are not counted."),
-		laneInFlight: upDown(MetricHTTPRequestsLaneInFlight, "API requests executing now per load-shedding lane (gateway or admin)."),
+		laneInFlight: upDown(MetricHTTPRequestsLaneInFlight, "API requests executing now per load-shedding lane (gateway, admin, self_service)."),
 		queued:       upDown(MetricHTTPRequestsQueued, "API requests waiting for an in-flight slot (bounded by AIPLEX_MAX_QUEUED)."),
-		shed:         counter(MetricHTTPRequestsShed, "{request}", "API requests refused with 503 by the concurrency limiter, by reason (queue_full, queue_timeout)."),
+		shed:         counter(MetricHTTPRequestsShed, "{request}", "API requests refused by the concurrency limiter, by lane (gateway, admin, self_service) and reason (queue_full, queue_timeout, caller_share)."),
 		queueWait:    histogram(MetricHTTPQueueWait, "s", "Time a request waited for an in-flight slot, for requests that had to queue, by outcome (admitted, timeout, canceled).", queueWaitBuckets),
 		rateFallback: counter(MetricHTTPRateLimitFallbacks, "{request}", "API requests one replica counted on its own because the shared caller rate limit failed, by reason (timeout, store_error)."),
 	}
@@ -55,7 +55,7 @@ func (in *Instruments) AddHTTPLaneInFlight(ctx context.Context, lane string, del
 	if in == nil || in.loadShed.laneInFlight == nil {
 		return
 	}
-	in.loadShed.laneInFlight.Add(ctx, delta, metric.WithAttributes(attribute.String(AttrLoadShedLane, boundedLabel(lane, LaneGateway, LaneAdmin))))
+	in.loadShed.laneInFlight.Add(ctx, delta, metric.WithAttributes(attribute.String(AttrLoadShedLane, boundedLabel(lane, LaneGateway, LaneAdmin, LaneSelfService))))
 }
 
 // AddHTTPQueued moves the queued gauge by delta.
@@ -66,13 +66,16 @@ func (in *Instruments) AddHTTPQueued(ctx context.Context, delta int64) {
 	in.loadShed.queued.Add(ctx, delta)
 }
 
-// RecordHTTPShed counts one request the limiter refused. reason is bounded
-// to queue_full and queue_timeout.
-func (in *Instruments) RecordHTTPShed(ctx context.Context, reason string) {
+// RecordHTTPShed counts one request the limiter refused. lane and reason are
+// bounded enumerations.
+func (in *Instruments) RecordHTTPShed(ctx context.Context, lane, reason string) {
 	if in == nil || in.loadShed.shed == nil {
 		return
 	}
-	in.loadShed.shed.Add(ctx, 1, metric.WithAttributes(attribute.String(AttrShedReason, boundedLabel(reason, ShedQueueFull, ShedQueueTimeout))))
+	in.loadShed.shed.Add(ctx, 1, metric.WithAttributes(
+		attribute.String(AttrLoadShedLane, boundedLabel(lane, LaneGateway, LaneAdmin, LaneSelfService)),
+		attribute.String(AttrShedReason, boundedLabel(reason, ShedQueueFull, ShedQueueTimeout, ShedCallerShare)),
+	))
 }
 
 // RecordHTTPQueueWait records how long a queued request waited. outcome is

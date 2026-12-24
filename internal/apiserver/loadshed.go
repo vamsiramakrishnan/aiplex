@@ -5,22 +5,32 @@ import (
 	"math"
 	"net/http"
 	"strconv"
-	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/rs/zerolog/log"
 	"golang.org/x/sync/semaphore"
+	"golang.org/x/time/rate"
 
 	"github.com/vamsiramakrishnan/aiplex/internal/api"
 	"github.com/vamsiramakrishnan/aiplex/internal/config"
-	"github.com/vamsiramakrishnan/aiplex/internal/models"
-	"github.com/vamsiramakrishnan/aiplex/pkg/errorcode"
 	"github.com/vamsiramakrishnan/aiplex/pkg/telemetry"
 )
 
 // CodeServerOverloaded is the retryable error code of a request the API
-// refused because its process-wide concurrency limit and queue were full.
+// refused because its lane's concurrency limit and queue were full.
 const CodeServerOverloaded = "SERVER_OVERLOADED"
+
+const (
+	// slotsPerFreeSlot is how many slots of a lane one caller may hold for
+	// every slot that is still free. Three caps a lone caller at three quarters
+	// of a lane (384 of 512) and lower as other callers fill it, so the
+	// heaviest caller is refused first and no caller can fill a lane alone.
+	slotsPerFreeSlot = 3
+	// refusalLogInterval bounds the log to one line per lane and reason.
+	refusalLogInterval = 10 * time.Second
+)
 
 // loadShedExemptPaths are the operator probes. They never wait for a slot
 // and are never counted, so readiness and scrapes keep answering while the
@@ -32,70 +42,128 @@ var loadShedExemptPaths = map[string]bool{
 	"/metrics": true,
 }
 
-type shedPool struct {
-	lane      string
-	sem       *semaphore.Weighted
+// lane is a pool of request slots with a bounded queue in front of it.
+type lane struct {
+	name      string
+	size      int64
 	maxQueued int64
+	sem       *semaphore.Weighted
+	inFlight  atomic.Int64
 	queued    atomic.Int64
+	refusals  map[string]*refusalLog // by reason; fixed keys
+
+	mu   sync.Mutex
+	held map[holder]int64 // slots by holder; an entry ends at zero
+}
+
+// holder is whose share of a lane a request counts in. Settlements have their
+// own: they end calls that have run, and the calls that the same caller still has
+// running must not keep those from being booked.
+type holder struct {
+	caller  string
+	settles bool
+}
+
+type refusalLog struct {
+	count atomic.Int64 // refusals since the last line
+	line  rate.Sometimes
+}
+
+func newLane(name string, maxInFlight, maxQueued int) *lane {
+	p := &lane{name: name, size: int64(maxInFlight), maxQueued: int64(maxQueued), sem: semaphore.NewWeighted(int64(maxInFlight)),
+		refusals: map[string]*refusalLog{}, held: map[holder]int64{}}
+	for _, reason := range []string{telemetry.ShedQueueFull, telemetry.ShedQueueTimeout, telemetry.ShedCallerShare} {
+		p.refusals[reason] = &refusalLog{line: rate.Sometimes{Interval: refusalLogInterval}}
+	}
+	return p
+}
+
+// take counts one more request of h, which already has a slot. With limited set
+// it refuses a holder of slotsPerFreeSlot slots for every free one; the first
+// request of a holder is always admitted.
+func (p *lane) take(h holder, limited bool) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	held := p.held[h]
+	if limited && held > 0 && held+1 > slotsPerFreeSlot*(p.size-p.inFlight.Load()) {
+		return false
+	}
+	p.held[h] = held + 1
+	return true
+}
+
+func (p *lane) give(h holder) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.held[h]--; p.held[h] <= 0 {
+		delete(p.held, h)
+	}
+}
+
+func (p *lane) busiest() (caller string, held int64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for h, n := range p.held {
+		if n > held {
+			caller, held = h.caller, n
+		}
+	}
+	return caller, held
+}
+
+func (p *lane) logRefusal(reason string) {
+	r := p.refusals[reason]
+	r.count.Add(1)
+	r.line.Do(func() {
+		caller, held := p.busiest()
+		log.Warn().Str("lane", p.name).Str("reason", reason).Int64("refused_since_last_line", r.count.Swap(0)).
+			Int64("in_flight", p.inFlight.Load()).Int64("max_in_flight", p.size).Int64("queued", p.queued.Load()).
+			Str("busiest_caller", caller).Int64("busiest_caller_in_flight", held).
+			Msg("load shedding: requests refused")
+	})
 }
 
 // loadShedder bounds how many API requests execute at once in this process.
-// A request takes one slot for as long as its handler runs, including the
-// whole of a long-lived stream (SSE, WebSocket, streamed model responses).
-// When admin is configured, control-plane and connector routes (/api/v1/*
-// excluding /api/v1/egress/*, plus /auth/*) execute in a dedicated priority
-// lane so emergency blocks and diagnostics remain responsive even when /ap/*
-// inference streams saturate the gateway pool.
+// A request takes one slot of its lane for as long as its handler runs,
+// including the whole of a long-lived stream (SSE, WebSocket, streamed model
+// responses). Its route decides the lane (api.RouteRule.Lane), so gateway
+// traffic, operators and ordinary callers' own requests cannot take each
+// other's slots.
 type loadShedder struct {
-	sem        *semaphore.Weighted
-	maxQueued  int64
-	queued     atomic.Int64
-	admin      *shedPool
+	lanes      map[string]*lane
+	laneOf     func(*http.Request) string
 	timeout    time.Duration
 	retryAfter string
 	// onQueued, when set, runs after a request joins the queue (tests).
 	onQueued func()
 }
 
-func newLoadShedder(maxInFlight, maxQueued int, timeout time.Duration) *loadShedder {
+func newLoadShedder(cfg *config.Config, laneOf func(*http.Request) string) *loadShedder {
+	timeout := cfg.EffectiveQueueTimeout()
+	gateway := newLane(telemetry.LaneGateway, cfg.EffectiveMaxInFlight(), cfg.EffectiveMaxQueued())
+	admin, self := gateway, gateway
+	if size := cfg.EffectiveAdminMaxInFlight(); size > 0 {
+		admin = newLane(telemetry.LaneAdmin, size, cfg.EffectiveAdminMaxQueued())
+		self = newLane(telemetry.LaneSelfService, size, cfg.EffectiveAdminMaxQueued())
+	}
 	return &loadShedder{
-		sem:        semaphore.NewWeighted(int64(maxInFlight)),
-		maxQueued:  int64(maxQueued),
+		lanes:      map[string]*lane{telemetry.LaneGateway: gateway, telemetry.LaneAdmin: admin, telemetry.LaneSelfService: self},
+		laneOf:     laneOf,
 		timeout:    timeout,
 		retryAfter: strconv.Itoa(max(1, int(math.Ceil(timeout.Seconds())))),
 	}
 }
 
-func newLoadShedderWithAdminLane(maxInFlight, maxQueued, adminMaxInFlight, adminMaxQueued int, timeout time.Duration) *loadShedder {
-	l := newLoadShedder(maxInFlight, maxQueued, timeout)
-	if adminMaxInFlight > 0 && adminMaxQueued > 0 {
-		l.admin = &shedPool{
-			lane:      telemetry.LaneAdmin,
-			sem:       semaphore.NewWeighted(int64(adminMaxInFlight)),
-			maxQueued: int64(adminMaxQueued),
-		}
-	}
-	return l
+type slotKey struct{}
+
+// slot is a request's place in a lane.
+type slot struct {
+	lane    *lane
+	limited bool // the caller's share of the lane is limited
 }
 
-func loadShedderFromConfig(cfg *config.Config) *loadShedder {
-	return newLoadShedderWithAdminLane(
-		cfg.EffectiveMaxInFlight(),
-		cfg.EffectiveMaxQueued(),
-		cfg.EffectiveAdminMaxInFlight(),
-		cfg.EffectiveAdminMaxQueued(),
-		cfg.EffectiveQueueTimeout(),
-	)
-}
-
-func isAdminPriorityPath(path string) bool {
-	if strings.HasPrefix(path, "/api/v1/egress/") {
-		return false
-	}
-	return strings.HasPrefix(path, "/api/v1/") || strings.HasPrefix(path, "/auth/")
-}
-
-func (l *loadShedder) middleware(next http.Handler) http.Handler {
+// admit gives the request a slot of its route's lane, or refuses it.
+func (l *loadShedder) admit(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if loadShedExemptPaths[r.URL.Path] {
 			next.ServeHTTP(w, r)
@@ -105,45 +173,60 @@ func (l *loadShedder) middleware(next http.Handler) http.Handler {
 		// One Instruments for the whole request, so the gauge's increment and
 		// decrement land on the same instrument.
 		m := telemetry.Metrics()
-		lane := telemetry.LaneGateway
-		sem := l.sem
-		maxQueued := l.maxQueued
-		queued := &l.queued
-		if l.admin != nil && isAdminPriorityPath(r.URL.Path) {
-			lane = l.admin.lane
-			sem = l.admin.sem
-			maxQueued = l.admin.maxQueued
-			queued = &l.admin.queued
-		}
-		if !sem.TryAcquire(1) {
-			if reason, ok := l.waitOn(ctx, m, sem, maxQueued, queued); !ok {
-				l.refuse(w, r, reason)
+		name := l.laneOf(r)
+		p := l.lanes[name]
+		if !p.sem.TryAcquire(1) {
+			if reason, ok := l.wait(ctx, m, p); !ok {
+				l.refuse(w, r, p, reason)
 				return
 			}
 		}
+		p.inFlight.Add(1)
 		m.AddHTTPInFlight(ctx, 1)
-		m.AddHTTPLaneInFlight(ctx, lane, 1)
+		m.AddHTTPLaneInFlight(ctx, p.name, 1)
 		defer func() {
-			sem.Release(1)
+			p.inFlight.Add(-1)
+			p.sem.Release(1)
 			m.AddHTTPInFlight(ctx, -1)
-			m.AddHTTPLaneInFlight(ctx, lane, -1)
+			m.AddHTTPLaneInFlight(ctx, p.name, -1)
 		}()
+		// Operators and connectors may use their whole lane: a burst of theirs
+		// waits in the queue rather than being refused.
+		s := slot{lane: p, limited: name != telemetry.LaneAdmin}
+		next.ServeHTTP(w, r.WithContext(context.WithValue(ctx, slotKey{}, s)))
+	})
+}
+
+// share keeps one caller from filling a lane. It runs once the caller is
+// verified and before anything is read for the request, which holds its slot by
+// then.
+func (l *loadShedder) share(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s, ok := r.Context().Value(slotKey{}).(slot)
+		if !ok { // a probe
+			next.ServeHTTP(w, r)
+			return
+		}
+		h := holder{caller: api.CallerKey(r), settles: r.URL.Path == api.EgressSettlePath}
+		if !s.lane.take(h, s.limited) {
+			l.refuse(w, r, s.lane, telemetry.ShedCallerShare)
+			return
+		}
+		defer s.lane.give(h)
 		next.ServeHTTP(w, r)
 	})
 }
 
-// waitOn queues the request for a slot on the selected pool. It returns ok
-// when the request holds a slot, otherwise the shed reason ("" when the caller
-// went away first).
-func (l *loadShedder) waitOn(ctx context.Context, m *telemetry.Instruments, sem *semaphore.Weighted, maxQueued int64, queued *atomic.Int64) (reason string, ok bool) {
-	if queued.Add(1) > maxQueued {
-		queued.Add(-1)
-		m.RecordHTTPShed(ctx, telemetry.ShedQueueFull)
+// wait queues the request for a slot. It returns ok when the request holds a
+// slot, otherwise the shed reason ("" when the caller went away first).
+func (l *loadShedder) wait(ctx context.Context, m *telemetry.Instruments, p *lane) (reason string, ok bool) {
+	if p.queued.Add(1) > p.maxQueued {
+		p.queued.Add(-1)
 		return telemetry.ShedQueueFull, false
 	}
 	m.AddHTTPQueued(ctx, 1)
 	defer func() {
-		queued.Add(-1)
+		p.queued.Add(-1)
 		m.AddHTTPQueued(ctx, -1)
 	}()
 	if l.onQueued != nil {
@@ -153,7 +236,7 @@ func (l *loadShedder) waitOn(ctx context.Context, m *telemetry.Instruments, sem 
 	waitCtx, cancel := context.WithTimeout(ctx, l.timeout)
 	defer cancel()
 	// Acquire is FIFO and never holds a slot when it returns an error.
-	err := sem.Acquire(waitCtx, 1)
+	err := p.sem.Acquire(waitCtx, 1)
 	waited := time.Since(started).Seconds()
 	switch {
 	case err == nil:
@@ -165,35 +248,26 @@ func (l *loadShedder) waitOn(ctx context.Context, m *telemetry.Instruments, sem 
 		return "", false
 	default:
 		m.RecordHTTPQueueWait(ctx, telemetry.QueueTimedOut, waited)
-		m.RecordHTTPShed(ctx, telemetry.ShedQueueTimeout)
 		return telemetry.ShedQueueTimeout, false
 	}
 }
 
-// refuse writes the retryable 503. Access-point model paths receive a
-// protocol-native 503 (for example Google RPC UNAVAILABLE with ErrorInfo);
-// control-plane paths receive the standard AIPlex APIError envelope.
-func (l *loadShedder) refuse(w http.ResponseWriter, r *http.Request, reason string) {
-	message := "server is overloaded; retry the request"
-	details := map[string]any{"retryable": true}
-	nativeDetails := map[string]string{}
-	if reason != "" {
-		details["reason"] = reason
-		nativeDetails["reason"] = reason
-	} else {
-		message = "request cancelled while waiting for capacity"
-	}
-	w.Header().Set("Retry-After", l.retryAfter)
-	w.Header().Set("Cache-Control", "no-store")
-	if api.WriteNativeAccessPointError(w, r.URL.Path, http.StatusServiceUnavailable, CodeServerOverloaded, message, nativeDetails) {
+// refuse answers a request that gets no slot. A full lane is the server's
+// condition: 503. A caller over its share is told so with 429, which proxies
+// do not count as a failing replica.
+func (l *loadShedder) refuse(w http.ResponseWriter, r *http.Request, p *lane, reason string) {
+	if reason == "" {
+		w.Header().Set("Retry-After", l.retryAfter)
+		api.RefuseRetryable(w, r, http.StatusServiceUnavailable, CodeServerOverloaded, "request cancelled while waiting for capacity", "")
 		return
 	}
-	errorcode.Set(w.Header(), CodeServerOverloaded)
-	api.JSON(w, http.StatusServiceUnavailable, models.APIError{
-		Code:      CodeServerOverloaded,
-		Message:   message,
-		Details:   details,
-		RequestID: api.GetRequestID(r.Context()),
-		TraceID:   telemetry.TraceID(r.Context()),
-	})
+	telemetry.Metrics().RecordHTTPShed(r.Context(), p.name, reason)
+	p.logRefusal(reason)
+	if reason == telemetry.ShedCallerShare {
+		w.Header().Set("Retry-After", "1")
+		api.RefuseRetryable(w, r, http.StatusTooManyRequests, "RATE_LIMITED", "too many of your requests are running at once; wait for one to finish", reason)
+		return
+	}
+	w.Header().Set("Retry-After", l.retryAfter)
+	api.RefuseRetryable(w, r, http.StatusServiceUnavailable, CodeServerOverloaded, "server is overloaded; retry the request", reason)
 }

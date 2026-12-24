@@ -95,19 +95,68 @@ func TestRateLimitClassesExemptProbesAndNativeAP429(t *testing.T) {
 	}
 }
 
-func TestRateLimitLeavesOutCallbacksAndSettlements(t *testing.T) {
+func TestRateLimitLeavesOutCallbacksSettlementsAndSignIn(t *testing.T) {
 	p := newRateReplica(nil, rateLimitTestTime, 1, 1)
 	for path, limited := range map[string]bool{
 		"/healthz": false, "/readyz": false, "/metrics": false,
 		// Hydra calls it for each token of every client.
 		"/auth/token-hook":      false,
 		"/internal/tape/events": false, EnvoyAuthorizationPath + "/ap/team/v1/messages": false,
-		"/api/v1/egress/settle":   false,
-		"/api/v1/egress/evaluate": true, "/auth/login": true,
+		EgressSettlePath: false, "/api/v1/egress/evaluate": true,
+		// What a client reads before it signs in.
+		"/auth/login": false,
+		"/.well-known/oauth-protected-resource/ap/team":    false,
+		"/ap/team/.well-known/oauth-protected-resource":    false,
+		"/mcp/client-metadata/slack.json":                  false,
+		"/.well-known/aiplex-auth":                         true,
+		"/ap/team/v1/.well-known/oauth-protected-resource": true,
 	} {
 		p.send("", path)
 		if code := p.send("", path).Code; (code == http.StatusTooManyRequests) != limited {
 			t.Errorf("second request to %s = %d, limited %t", path, code, limited)
+		}
+	}
+}
+
+// Without TRUSTED_PROXY_HOPS everybody behind a load balancer has its address.
+// Whatever one of them sends, the others can still find out how to sign in.
+func TestAFloodFromAnAddressLeavesItsSignIn(t *testing.T) {
+	p := newRateReplica(nil, rateLimitTestTime, 1, 1)
+	for _, path := range []string{"/nope", "/ap/team/v1/messages"} {
+		p.send("", path)
+		if code := p.send("", path).Code; code != http.StatusTooManyRequests {
+			t.Fatalf("second request to %s = %d", path, code)
+		}
+	}
+	if code := p.send("", "/.well-known/aiplex-auth").Code; code != http.StatusOK {
+		t.Errorf("sign-in methods = %d", code)
+	}
+}
+
+func TestAnonymousRateLimitIsPerClientBehindAProxy(t *testing.T) {
+	SetTrustedProxyHops(1)
+	defer SetTrustedProxyHops(0)
+	h := RateLimit(1)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	send := func(client string) int {
+		r := httptest.NewRequest("GET", "/nope", nil)
+		r.RemoteAddr = "192.0.2.7:40000"
+		r.Header.Set("X-Forwarded-For", "203.0.113.1, "+client) // the proxy adds the last one
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w.Code
+	}
+	for _, step := range []struct {
+		client string
+		want   int
+	}{
+		{"198.51.100.1", 200}, {"198.51.100.1", 429}, {"198.51.100.2", 200},
+		// The same clients as some proxies write them, and a new one.
+		{"::ffff:198.51.100.1", 429}, {"::ffff:198.51.100.3", 200},
+		// A host can use every address of its IPv6 network.
+		{"2001:db8:1:2::1", 200}, {"2001:db8:1:2:9::1", 429}, {"2001:db8:1:3::1", 200},
+	} {
+		if got := send(step.client); got != step.want {
+			t.Errorf("request from %s = %d, want %d", step.client, got, step.want)
 		}
 	}
 }

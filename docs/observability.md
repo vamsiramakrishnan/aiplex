@@ -322,9 +322,9 @@ trace ID is ever a metric attribute**, and exemplars are off.
 | `aiplex.hooks.duration` | histogram | s | Duration of one hook run, with the same three attributes. |
 | `aiplex.tool_policy.decisions` | counter | `{decision}` | One per rule-set evaluation on a tool call (the connection's and the access point's are separate evaluations), by `aiplex.tool_policy.decision` (`allow`, `deny`, `error`). No rule, tool, principal or connection is a label. |
 | `aiplex.http.requests_in_flight` | up-down counter (Prometheus gauge `aiplex_http_requests_in_flight`) | `{request}` | Requests executing under the process-wide [concurrency limit](high-availability.md#load-shedding). Streams count while they run. Operator probes (`/healthz`, `/readyz`, `/metrics`) are not counted. No attributes. |
-| `aiplex.http.requests_lane_in_flight` | up-down counter (`aiplex_http_requests_lane_in_flight`) | `{request}` | Requests executing per load-shedding lane (`lane`: `gateway` or `admin`). |
+| `aiplex.http.lane.requests_in_flight` | up-down counter (`aiplex_http_lane_requests_in_flight`) | `{request}` | Requests executing per load-shedding `lane` (`gateway`, `admin`, `self_service`). |
 | `aiplex.http.requests_queued` | up-down counter (`aiplex_http_requests_queued`) | `{request}` | Requests waiting for an in-flight slot. |
-| `aiplex.http.requests_shed` | counter (`aiplex_http_requests_shed_total`) | `{request}` | Requests refused with `503 SERVER_OVERLOADED`, by `reason` (`queue_full`, `queue_timeout`). |
+| `aiplex.http.requests_shed` | counter (`aiplex_http_requests_shed_total`) | `{request}` | Requests refused because their lane was full (`503 SERVER_OVERLOADED`) or because one caller held too much of it (`429 RATE_LIMITED`), by `lane` and `reason` (`queue_full`, `queue_timeout`, `caller_share`). |
 | `aiplex.http.queue_wait.duration` | histogram (`aiplex_http_queue_wait_duration_seconds`) | s | Wait for a slot, for requests that queued, by `outcome` (`admitted`, `timeout`, `canceled`). |
 | `aiplex.http.rate_limit_fallbacks` | counter (`aiplex_http_rate_limit_fallbacks_total`) | `{request}` | Requests that one replica counted on its own because the shared [per-caller rate limit](high-availability.md#per-caller-rate-limits) failed, by `reason` (`timeout`, `store_error`). |
 

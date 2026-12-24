@@ -117,7 +117,11 @@ func (h *ConnectedHandler) PrepareDeployment(w http.ResponseWriter, r *http.Requ
 	// Inputs are the saved, revisioned intent; request bodies cannot substitute
 	// infrastructure input after a provider/binding was reviewed.
 	if r.Body != nil {
-		data, _ := io.ReadAll(io.LimitReader(r.Body, 1025))
+		data, readErr := io.ReadAll(io.LimitReader(r.Body, 1025))
+		if readErr != nil {
+			Error(w, r, 400, "INVALID_REQUEST", "the request body could not be read")
+			return
+		}
 		if len(bytes.TrimSpace(data)) > 0 && string(bytes.TrimSpace(data)) != "{}" {
 			Error(w, r, 400, "SAVED_INTENT_REQUIRED", "plan uses saved intent; body overrides are prohibited")
 			return

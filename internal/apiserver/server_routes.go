@@ -20,6 +20,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modules"
 	"github.com/vamsiramakrishnan/aiplex/pkg/skillsplex"
+	"github.com/vamsiramakrishnan/aiplex/pkg/telemetry"
 )
 
 func mountServerMiddleware(r chi.Router, cfg *config.Config, connectedH *api.ConnectedHandler, otlpH *api.OTLPHandler, wifValidator *auth.WIFValidator, auditStore audit.Store, callers api.SharedRequestCounter) {
@@ -47,7 +48,15 @@ func mountServerMiddleware(r chi.Router, cfg *config.Config, connectedH *api.Con
 	// 503 is traced, logged and readable by a browser, and preflights never
 	// take a slot) and before authentication and body reads (so refusing is
 	// cheap). Operator probes are exempt.
-	r.Use(loadShedderFromConfig(cfg).middleware)
+	policy := routePolicy(cfg)
+	shedder := newLoadShedder(cfg, func(req *http.Request) string {
+		pattern, ok := api.MatchedRoutePattern(r, req)
+		if !ok {
+			return telemetry.LaneGateway // answered 404 or 405
+		}
+		return policy.Lookup(req.Method, pattern).Lane()
+	})
+	r.Use(shedder.admit)
 	r.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			next.ServeHTTP(w, r.WithContext(api.WithTenantPolicy(r.Context(), connectedH.TenantPolicy)))
@@ -90,8 +99,11 @@ func mountServerMiddleware(r chi.Router, cfg *config.Config, connectedH *api.Con
 		ExemptProbes: true,
 		Shared:       callers,
 	}))
+	r.Use(shedder.share)
 	r.Use(api.Compress)
-	r.Use(api.RoutePolicy(r, routePolicy(cfg)))
+	r.Use(api.RoutePolicy(r, policy))
+	// Last, because only handlers read bodies.
+	r.Use(api.LimitBodyWait(cfg.EffectiveReadHeaderTimeout()))
 }
 
 func mountHealthAndMetrics(r chi.Router, cfg *config.Config, opts serverOptions, s *server, store registry.Store, runtime *modules.Runtime, identityH *api.IdentityPlexHandler, subsystemProbes func(context.Context) []api.SubsystemProbe) {

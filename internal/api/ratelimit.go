@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -51,32 +50,50 @@ type SharedRequestCounter interface {
 // RateLimitConfig configures the per-caller rate limit.
 type RateLimitConfig struct {
 	// GatewayRPM limits /ap/*, /api/v1/egress/evaluate and /otlp/* requests per
-	// principal (or peer IP for anonymous calls).
+	// caller (see CallerKey).
 	GatewayRPM int
 	// AdminRPM limits every other route, so /api/v1/* and /auth/*, separately
 	// from gateway traffic. When <= 0, falls back to GatewayRPM.
 	AdminRPM int
-	// ExemptProbes leaves out probes, callbacks with their own shared secret
-	// and egress settlements.
+	// ExemptProbes leaves out probes, callbacks with their own shared secret,
+	// egress settlements and public answers from memory.
 	ExemptProbes bool
 	// Shared makes the limits hold across replicas for verified callers. Nil
 	// leaves every replica to count for itself.
 	Shared SharedRequestCounter
 }
 
+// EgressSettlePath reports the end of a call that /api/v1/egress/evaluate
+// admitted. The egress processor sends it once, so a refusal loses the usage.
+const EgressSettlePath = "/api/v1/egress/settle"
+
 func rateLimitRouteClass(path string) (class string, exempt bool) {
 	switch {
 	case path == "/healthz", path == "/readyz", strings.HasPrefix(path, "/internal/"), independentCredentialPath(path):
 		// Probes, and calls that another component makes for every user.
 		return "", true
-	case path == "/api/v1/egress/settle":
-		// Reports the end of a call that evaluate admitted. The egress
-		// processor sends it once, so a refusal would lose the usage.
+	case path == EgressSettlePath, publicFromMemory(path):
 		return "", true
+	case path == "/.well-known/aiplex-auth":
+		// The one public answer that reads the store. In a class of its own it
+		// outlasts a flood of other requests from the address of a load balancer.
+		return "discovery", false
 	case strings.HasPrefix(path, "/ap/"), strings.HasPrefix(path, "/api/v1/egress/"), strings.HasPrefix(path, "/otlp/"):
 		return "gateway", false
 	}
 	return "admin", false
+}
+
+// publicFromMemory names the routes that need no identity and no store: the login
+// redirect, and the documents that OAuth and MCP clients read before they sign in.
+// Refusing them costs as much as answering, and keeps everybody who shares the
+// address of a flood from signing in.
+func publicFromMemory(path string) bool {
+	if rest, ok := strings.CutPrefix(path, "/ap/"); ok {
+		_, rest, _ = strings.Cut(rest, "/")
+		return strings.HasPrefix(rest, ".well-known/oauth-protected-resource")
+	}
+	return path == "/auth/login" || strings.HasPrefix(path, "/.well-known/oauth-protected-resource/") || strings.HasPrefix(path, "/mcp/client-metadata/")
 }
 
 // RateLimit gives each caller the same limit in both route classes, counted by
@@ -123,7 +140,7 @@ func (l *callerRateLimit) middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		class, exempt := rateLimitRouteClass(r.URL.Path)
 		limit := l.cfg.GatewayRPM
-		if class == "admin" && l.cfg.AdminRPM > 0 {
+		if class != "gateway" && l.cfg.AdminRPM > 0 {
 			limit = l.cfg.AdminRPM
 		}
 		if (l.cfg.ExemptProbes && exempt) || limit <= 0 {
@@ -229,21 +246,13 @@ func (l *callerRateLimit) raise(key string, shared rateWindow) {
 	}
 }
 
-// rateLimitKey names a caller's counter for one route class: by principal for a
-// verified caller, else by peer address. The digest has a fixed length, is text
-// to every database, and keeps ids and addresses out of the table. Class and
-// kind are fixed words, so two callers never share an input. A principal id
-// needs no tenant beside it: it is itself derived from the issuer, identity
-// pool and subject of the token.
+// rateLimitKey names a caller's counter for one route class. verified says that
+// the caller has a verified identity. The digest has a fixed length, is text to
+// every database, and keeps ids and addresses out of the table. A class holds no
+// NUL and a principal id never looks like an address, so two callers never share
+// an input. A principal id needs no tenant beside it: it is itself derived from
+// the issuer, identity pool and subject of the token.
 func rateLimitKey(r *http.Request, class string) (key string, verified bool) {
-	kind, id := "address", r.RemoteAddr
-	if identity := GetWIFIdentity(r.Context()); identity != nil {
-		kind, id, verified = "principal", identity.PrincipalID, true
-	} else if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
-		// Without the port: a new connection must not open a new window.
-		// Forwarded headers are not trusted here.
-		id = host
-	}
-	sum := sha256.Sum256([]byte(class + "\x00" + kind + "\x00" + id))
-	return hex.EncodeToString(sum[:]), verified
+	sum := sha256.Sum256([]byte(class + "\x00" + CallerKey(r)))
+	return hex.EncodeToString(sum[:]), GetWIFIdentity(r.Context()) != nil
 }

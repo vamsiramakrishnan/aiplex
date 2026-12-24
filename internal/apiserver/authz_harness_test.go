@@ -204,6 +204,7 @@ type mountedRoute struct {
 	Handler     string   `json:"handler"`
 	Middlewares []string `json:"middlewares"`
 	Policy      string   `json:"enforced_policy,omitempty"`
+	Lane        string   `json:"lane,omitempty"`
 }
 
 func (r mountedRoute) key() string { return r.Method + " " + r.Pattern }
@@ -295,6 +296,7 @@ func TestRouteTable(t *testing.T) {
 		if rule.AllowBudgetAdjuster {
 			routes[i].Policy += "+budget_adjuster"
 		}
+		routes[i].Lane = rule.Lane()
 	}
 	if path := os.Getenv("AIPLEX_ROUTE_TABLE"); path != "" {
 		raw, err := json.MarshalIndent(routes, "", "  ")

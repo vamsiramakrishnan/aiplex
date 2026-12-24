@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -44,6 +45,12 @@ func (g *gate) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
 	<-g.release
 	g.current.Add(-1)
 	w.WriteHeader(http.StatusOK)
+}
+
+// singleLane is a shedder whose requests all share one pool.
+func singleLane(maxInFlight, maxQueued int, timeout time.Duration) *loadShedder {
+	return newLoadShedder(&config.Config{MaxInFlight: maxInFlight, MaxQueued: maxQueued, AdminMaxInFlight: -1, QueueTimeout: timeout},
+		func(*http.Request) string { return telemetry.LaneGateway })
 }
 
 func serve(h http.Handler, path string) *httptest.ResponseRecorder {
@@ -96,12 +103,12 @@ func metricValues(t *testing.T, reader *sdkmetric.ManualReader) map[string]float
 func TestLoadShedderRespectsTheLimitUnderConcurrency(t *testing.T) {
 	const limit, callers = 4, 40
 	reader := useManualMetrics(t)
-	l := newLoadShedder(limit, callers, time.Minute)
+	l := singleLane(limit, callers, time.Minute)
 	var queued sync.WaitGroup
 	queued.Add(callers - limit)
 	l.onQueued = queued.Done
 	g := newGate(callers)
-	h := l.middleware(g)
+	h := l.admit(g)
 
 	codes := make(chan int, callers)
 	for range callers {
@@ -114,7 +121,7 @@ func TestLoadShedderRespectsTheLimitUnderConcurrency(t *testing.T) {
 	if got := g.current.Load(); got != limit {
 		t.Fatalf("executing = %d, want %d", got, limit)
 	}
-	if got := l.queued.Load(); got != callers-limit {
+	if got := l.lanes[telemetry.LaneGateway].queued.Load(); got != callers-limit {
 		t.Fatalf("queued = %d, want %d", got, callers-limit)
 	}
 	values := metricValues(t, reader)
@@ -170,15 +177,15 @@ func TestLoadShedderQueueTimeoutReturns503WithRetryAfter(t *testing.T) {
 	reader := useManualMetrics(t)
 	// The held slot is never released while the second request waits, so its
 	// wait ends by the timeout and nothing else.
-	l := newLoadShedder(1, 1, time.Millisecond)
+	l := singleLane(1, 1, time.Millisecond)
 	g := newGate(1)
-	h := l.middleware(g)
+	h := l.admit(g)
 	held := make(chan int, 1)
 	go func() { held <- serve(h, "/api/v1/catalog").Code }()
 	<-g.entered
 
 	assertOverloaded(t, serve(h, "/api/v1/catalog"), telemetry.ShedQueueTimeout, "1")
-	if got := l.queued.Load(); got != 0 {
+	if got := l.lanes[telemetry.LaneGateway].queued.Load(); got != 0 {
 		t.Fatalf("queued after timeout = %d, want 0", got)
 	}
 	values := metricValues(t, reader)
@@ -196,11 +203,11 @@ func TestLoadShedderQueueTimeoutReturns503WithRetryAfter(t *testing.T) {
 
 func TestLoadShedderQueueFullReturns503(t *testing.T) {
 	reader := useManualMetrics(t)
-	l := newLoadShedder(1, 1, time.Minute)
+	l := singleLane(1, 1, time.Minute)
 	queued := make(chan struct{}, 1)
 	l.onQueued = func() { queued <- struct{}{} }
 	g := newGate(2)
-	h := l.middleware(g)
+	h := l.admit(g)
 	codes := make(chan int, 2)
 	go func() { codes <- serve(h, "/api/v1/catalog").Code }()
 	<-g.entered
@@ -234,12 +241,18 @@ func TestLoadShedderQueueFullReturns503(t *testing.T) {
 }
 
 func TestLoadShedderAdminPriorityLaneAndGoogleNative503(t *testing.T) {
-	l := newLoadShedderWithAdminLane(1, 1, 2, 2, time.Minute)
+	laneOf := func(r *http.Request) string {
+		if strings.HasPrefix(r.URL.Path, "/ap/") {
+			return telemetry.LaneGateway
+		}
+		return telemetry.LaneAdmin
+	}
+	l := newLoadShedder(&config.Config{MaxInFlight: 1, MaxQueued: 1, AdminMaxInFlight: 2, AdminMaxQueued: 2, QueueTimeout: time.Minute}, laneOf)
 	queued := make(chan struct{}, 1)
 	l.onQueued = func() { queued <- struct{}{} }
 	gwGate := newGate(2)
-	h := l.middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if isAdminPriorityPath(r.URL.Path) {
+	h := l.admit(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if laneOf(r) == telemetry.LaneAdmin {
 			w.WriteHeader(http.StatusOK)
 			return
 		}
@@ -294,11 +307,11 @@ func TestLoadShedderAdminPriorityLaneAndGoogleNative503(t *testing.T) {
 
 func TestLoadShedderCancelledRequestLeavesTheQueue(t *testing.T) {
 	reader := useManualMetrics(t)
-	l := newLoadShedder(1, 1, time.Minute)
+	l := singleLane(1, 1, time.Minute)
 	queued := make(chan struct{}, 2)
 	l.onQueued = func() { queued <- struct{}{} }
 	g := newGate(2)
-	h := l.middleware(g)
+	h := l.admit(g)
 	held := make(chan int, 1)
 	go func() { held <- serve(h, "/api/v1/catalog").Code }()
 	<-g.entered
@@ -316,7 +329,7 @@ func TestLoadShedderCancelledRequestLeavesTheQueue(t *testing.T) {
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("cancelled request status = %d, want 503", rec.Code)
 	}
-	if got := l.queued.Load(); got != 0 {
+	if got := l.lanes[telemetry.LaneGateway].queued.Load(); got != 0 {
 		t.Fatalf("queued after cancel = %d, want 0", got)
 	}
 	values := metricValues(t, reader)
@@ -343,11 +356,11 @@ func TestLoadShedderCancelledRequestLeavesTheQueue(t *testing.T) {
 
 func TestLoadShedderExemptsOperatorProbes(t *testing.T) {
 	reader := useManualMetrics(t)
-	l := newLoadShedder(1, 1, time.Minute)
+	l := singleLane(1, 1, time.Minute)
 	queued := make(chan struct{}, 1)
 	l.onQueued = func() { queued <- struct{}{} }
 	g := newGate(2)
-	h := l.middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	h := l.admit(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if loadShedExemptPaths[r.URL.Path] {
 			w.WriteHeader(http.StatusOK)
 			return
@@ -377,36 +390,41 @@ func TestLoadShedderExemptsOperatorProbes(t *testing.T) {
 }
 
 func TestLoadShedderReleasesTheSlotWhenTheHandlerPanics(t *testing.T) {
-	l := newLoadShedder(1, 1, time.Millisecond)
-	h := l.middleware(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("boom") }))
+	l := singleLane(1, 1, time.Millisecond)
+	h := l.admit(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("boom") }))
 	func() {
 		defer func() { _ = recover() }()
 		serve(h, "/api/v1/catalog")
 	}()
-	if !l.sem.TryAcquire(1) {
+	if !l.lanes[telemetry.LaneGateway].sem.TryAcquire(1) {
 		t.Fatal("slot still held after a panicking handler")
 	}
 }
 
 func TestLoadShedderRetryAfterRoundsUpTheQueueTimeout(t *testing.T) {
 	for timeout, want := range map[time.Duration]string{time.Millisecond: "1", 2 * time.Second: "2", 2500 * time.Millisecond: "3"} {
-		if got := newLoadShedder(1, 1, timeout).retryAfter; got != want {
+		if got := singleLane(1, 1, timeout).retryAfter; got != want {
 			t.Fatalf("Retry-After for %s = %q, want %q", timeout, got, want)
 		}
 	}
 }
 
 func TestLoadShedderUsesConfiguredLimits(t *testing.T) {
-	l := loadShedderFromConfig(&config.Config{MaxInFlight: 2, MaxQueued: 3, QueueTimeout: 4 * time.Second})
-	if l.maxQueued != 3 || l.timeout != 4*time.Second || l.retryAfter != "4" {
+	l := newLoadShedder(&config.Config{MaxInFlight: 2, MaxQueued: 3, AdminMaxInFlight: 5, AdminMaxQueued: 6, QueueTimeout: 4 * time.Second}, nil)
+	if l.timeout != 4*time.Second || l.retryAfter != "4" {
 		t.Fatalf("shedder = %+v", l)
 	}
-	if !l.sem.TryAcquire(2) || l.sem.TryAcquire(1) {
-		t.Fatal("in-flight limit is not 2")
+	for name, want := range map[string][2]int64{telemetry.LaneGateway: {2, 3}, telemetry.LaneAdmin: {5, 6}, telemetry.LaneSelfService: {5, 6}} {
+		p := l.lanes[name]
+		if p.name != name || p.size != want[0] || p.maxQueued != want[1] || !p.sem.TryAcquire(want[0]) || p.sem.TryAcquire(1) {
+			t.Fatalf("lane %s = %d/%d, want %v", name, p.size, p.maxQueued, want)
+		}
 	}
-	d := loadShedderFromConfig(&config.Config{})
-	if d.maxQueued != int64(config.DefaultMaxQueued) || d.timeout != config.DefaultQueueTimeout {
-		t.Fatalf("defaults = %+v", d)
+	// No reserved lanes: everything shares the gateway pool.
+	one := newLoadShedder(&config.Config{AdminMaxInFlight: -1}, nil)
+	if g := one.lanes[telemetry.LaneGateway]; one.lanes[telemetry.LaneAdmin] != g || one.lanes[telemetry.LaneSelfService] != g ||
+		g.size != int64(config.DefaultMaxInFlight) || g.maxQueued != int64(config.DefaultMaxQueued) || one.timeout != config.DefaultQueueTimeout {
+		t.Fatalf("defaults = %+v", one)
 	}
 }
 

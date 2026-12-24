@@ -92,6 +92,8 @@ func bedrockErrorType(status int) string {
 		return "AccessDeniedException"
 	case status == http.StatusNotFound:
 		return "ResourceNotFoundException"
+	case status == http.StatusRequestTimeout:
+		return "RequestTimeoutException"
 	case status == http.StatusTooManyRequests:
 		return "ThrottlingException"
 	case status == http.StatusServiceUnavailable:
@@ -156,6 +158,8 @@ func anthropicErrorType(status int) string {
 		return "permission_error"
 	case status == 404:
 		return "not_found_error"
+	case status == 408:
+		return "timeout_error"
 	case status == 413:
 		return "request_too_large"
 	case status == 429:
@@ -184,7 +188,7 @@ func googleErrorStatus(status int) string {
 		return "UNIMPLEMENTED"
 	case 503:
 		return "UNAVAILABLE"
-	case 504:
+	case 408, 504:
 		return "DEADLINE_EXCEEDED"
 	}
 	if status >= 500 {
@@ -376,7 +380,7 @@ func delegatedOAuthCode(code string) bool {
 }
 
 func trafficControlCode(code string) bool {
-	return strings.EqualFold(code, "SERVER_OVERLOADED") || strings.EqualFold(code, "RATE_LIMITED")
+	return strings.EqualFold(code, "SERVER_OVERLOADED") || strings.EqualFold(code, "RATE_LIMITED") || strings.EqualFold(code, CodeRequestBodyTimeout)
 }
 
 func nonRetryableQuotaExhaustion(status int, code string) bool {

@@ -237,7 +237,7 @@
             }
           },
           "additionalProperties": false,
-          "description": "Process-wide load shedding and reserved admin control-plane lane (AIPLEX_MAX_IN_FLIGHT, AIPLEX_MAX_QUEUED, AIPLEX_ADMIN_MAX_IN_FLIGHT, AIPLEX_ADMIN_MAX_QUEUED, AIPLEX_QUEUE_TIMEOUT)."
+          "description": "Process-wide load shedding (AIPLEX_MAX_IN_FLIGHT, AIPLEX_MAX_QUEUED, AIPLEX_ADMIN_MAX_IN_FLIGHT, AIPLEX_ADMIN_MAX_QUEUED, AIPLEX_QUEUE_TIMEOUT). The admin values size the operators' lane and the self-service lane."
         },
         "resources": {
           "type": "object",

@@ -18,9 +18,11 @@ func TestLoadShedMetricsPrometheusNames(t *testing.T) {
 	m.AddHTTPInFlight(ctx, 3)
 	m.AddHTTPInFlight(ctx, -1)
 	m.AddHTTPQueued(ctx, 1)
-	m.RecordHTTPShed(ctx, ShedQueueFull)
-	m.RecordHTTPShed(ctx, ShedQueueTimeout)
-	m.RecordHTTPShed(ctx, "tenant-a")
+	m.AddHTTPLaneInFlight(ctx, LaneSelfService, 2)
+	m.RecordHTTPShed(ctx, LaneGateway, ShedQueueFull)
+	m.RecordHTTPShed(ctx, LaneAdmin, ShedQueueTimeout)
+	m.RecordHTTPShed(ctx, LaneSelfService, ShedCallerShare)
+	m.RecordHTTPShed(ctx, "tenant-a", "tenant-a")
 	m.RecordHTTPQueueWait(ctx, QueueAdmitted, 0.2)
 	m.RecordHTTPQueueWait(ctx, "anything", 0.2)
 	m.RecordRateLimitFallback(ctx, RateLimitTimeout)
@@ -33,9 +35,11 @@ func TestLoadShedMetricsPrometheusNames(t *testing.T) {
 	for _, want := range []string{
 		"aiplex_http_requests_in_flight 2",
 		"aiplex_http_requests_queued 1",
-		`aiplex_http_requests_shed_total{reason="queue_full"} 1`,
-		`aiplex_http_requests_shed_total{reason="queue_timeout"} 1`,
-		`aiplex_http_requests_shed_total{reason="other"} 1`,
+		`aiplex_http_lane_requests_in_flight{lane="self_service"} 2`,
+		`aiplex_http_requests_shed_total{lane="gateway",reason="queue_full"} 1`,
+		`aiplex_http_requests_shed_total{lane="admin",reason="queue_timeout"} 1`,
+		`aiplex_http_requests_shed_total{lane="self_service",reason="caller_share"} 1`,
+		`aiplex_http_requests_shed_total{lane="other",reason="other"} 1`,
 		`aiplex_http_queue_wait_duration_seconds_count{outcome="admitted"} 1`,
 		`aiplex_http_queue_wait_duration_seconds_count{outcome="other"} 1`,
 		`aiplex_http_rate_limit_fallbacks_total{reason="timeout"} 1`,

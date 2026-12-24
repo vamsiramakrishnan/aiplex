@@ -211,7 +211,7 @@ spec:
         {{- end }}
         - name: AIPLEX_DRAIN_TIMEOUT
           value: {{ .Values.api.drainTimeout | default "25s" | quote }}
-        {{- /* Process-wide load shedding and admin priority lane (docs/high-availability.md#load-shedding). */}}
+        {{- /* Process-wide load shedding in lanes (docs/high-availability.md#load-shedding). */}}
         {{- $conc := .Values.api.concurrency | default dict }}
         {{- if not (kindIs "map" $conc) }}{{ fail "api.concurrency must be a map with maxInFlight, maxQueued, adminMaxInFlight, adminMaxQueued and queueTimeout" }}{{ end }}
         {{- range $key := list "AIPLEX_MAX_IN_FLIGHT" "AIPLEX_MAX_QUEUED" "AIPLEX_ADMIN_MAX_IN_FLIGHT" "AIPLEX_ADMIN_MAX_QUEUED" "AIPLEX_QUEUE_TIMEOUT" }}
@@ -220,7 +220,7 @@ spec:
         {{- $inFlight := toString (ternary $conc.maxInFlight 512 (hasKey $conc "maxInFlight")) }}
         {{- $queued := toString (ternary $conc.maxQueued 256 (hasKey $conc "maxQueued")) }}
         {{- $adminInFlight := toString (ternary $conc.adminMaxInFlight 64 (hasKey $conc "adminMaxInFlight")) }}
-        {{- $adminQueued := toString (ternary $conc.adminMaxQueued 32 (hasKey $conc "adminMaxQueued")) }}
+        {{- $adminQueued := toString (ternary $conc.adminMaxQueued 64 (hasKey $conc "adminMaxQueued")) }}
         {{- $queueTimeout := toString (ternary $conc.queueTimeout "2s" (hasKey $conc "queueTimeout")) }}
         {{- if or (not (regexMatch "^[1-9][0-9]{0,6}$" $inFlight)) (gt (int64 $inFlight) 1048576) }}{{ fail "api.concurrency.maxInFlight must be an integer from 1 to 1048576" }}{{ end }}
         {{- if or (not (regexMatch "^[1-9][0-9]{0,6}$" $queued)) (gt (int64 $queued) 1048576) }}{{ fail "api.concurrency.maxQueued must be an integer from 1 to 1048576" }}{{ end }}

@@ -824,11 +824,12 @@ connection: `TestWebSocketUpgradeCarriesTheRequestIDs`).
 | Server | A panic | 500 | `INTERNAL` |
 | Server | Draining after `SIGTERM` (new metered admissions refused with `Retry-After` and retryable error) | 503 | `SERVER_DRAINING` |
 | Server | Over the process-wide concurrency limit: the wait queue is full or the wait timed out (`Retry-After`, retryable error; see [high availability](high-availability.md#load-shedding)) | 503 | `SERVER_OVERLOADED` |
+| Server | The request body did not arrive in time (retryable error, nothing was executed; see [request bodies](authorization.md#request-bodies)) | 408 | `REQUEST_BODY_TIMEOUT` |
 | Provider-key headers | A credential in the URL query, or conflicting credentials (wire-shaped body) | 401 | `UNAUTHENTICATED` |
 | Identity | Identity policy unavailable | 503 | `IDENTITY_UNAVAILABLE` |
 | Development mode | A proxied request, non-loopback `Host`, or disallowed `Origin` with no identity | 403 | `PROXIED_DEVELOPMENT_REQUEST`, `DEV_HOST_REFUSED`, `DEV_ORIGIN_REFUSED` |
 | Request target | The path or query does not decode to UTF-8 without NUL | 400 | `INVALID_REQUEST` |
-| Rate limit | Over the [per-caller limit](high-availability.md#per-caller-rate-limits) (`Retry-After`) | 429 | `RATE_LIMITED` |
+| Rate limit | Over the [per-caller limit](high-availability.md#per-caller-rate-limits), or over the caller's share of the requests [in flight](high-availability.md#load-shedding) (`Retry-After`) | 429 | `RATE_LIMITED` |
 | Route policy | No verified identity | 401 | `UNAUTHENTICATED` |
 | Router | No route of the access point serves the path, or not the method | 404, 405 | `NOT_FOUND`, `METHOD_NOT_ALLOWED` |
 | Gate (every route) | No verified identity; no tenant binding; access point missing; configuration or references unavailable; caller resolution unavailable; caller kind or identity not admitted | 401, 403, 404, 503 | `UNAUTHENTICATED`, `TENANT_REQUIRED`, `NOT_FOUND`, `ACCESS_POINT_UNAVAILABLE`, `CALLER_UNAVAILABLE`, `CALLER_NOT_ALLOWED` |

@@ -110,6 +110,7 @@ These coordinates stay separate ([enterprise enforcement](enterprise-enforcement
 | **Caller rate limit** | How many requests one caller may send to the API in a one-minute window, whatever they cost. It protects replicas from a flood and is separate from the rates and budgets QuotaPlex keeps. See [per-caller rate limits](high-availability.md#per-caller-rate-limits). |
 | **Admission** | The decision to let a request proceed: caller kind and identity at the access point, then quota when QuotaPlex is enabled. |
 | **Scope** | A permission string in the caller's token, such as `llm:model:{model_id}` or `mcp:tools:{tool_name}`. |
+| **Load-shedding lane** | One of three pools of request slots in an API process: `gateway` (model, tool, agent and telemetry traffic), `admin` (routes that need a role, a budget adjuster's grant or a shared secret) and `self_service` (every other route). The route decides the lane. See [load shedding](high-availability.md#load-shedding). |
 | **Attempt receipt** | `execution.AttemptReceipt`: the lifecycle handle for one dispatch attempt. It records claim, final evidence and cleanup. The historical `execution.Receipt` name remains an alias. |
 | **Reservation receipt** | `enforcement.ReservationReceipt`: the handle for admitted quota reservations. It is separate from provider completion or delivery acknowledgement; the historical `enforcement.Receipt` name remains an alias. |
 

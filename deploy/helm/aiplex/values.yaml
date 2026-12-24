@@ -97,16 +97,19 @@ api:
     # tag is ignored. Pin release images by digest in production.
     digest: ""
   # Process-wide load shedding (docs/high-availability.md#load-shedding). At
-  # most maxInFlight requests run at once per replica, streams included for
-  # their whole life; up to maxQueued wait at most queueTimeout, then get 503
-  # SERVER_OVERLOADED with Retry-After. /healthz, /readyz and /metrics are
-  # exempt. These are safe bounds, not measured capacities: size them from
-  # the memory limit and load-test.
+  # most maxInFlight gateway requests run at once per replica, streams included
+  # for their whole life; up to maxQueued wait at most queueTimeout, then get
+  # 503 SERVER_OVERLOADED with Retry-After. adminMaxInFlight and adminMaxQueued
+  # apply twice: to the operators' routes and to the routes that any signed-in
+  # caller may use, which have slots of their own. /healthz, /readyz and
+  # /metrics are exempt. These are safe bounds, not measured capacities: size
+  # them from the memory limit and load-test. The defaults are the API's own
+  # (internal/config); tests/load_shed_defaults_test.go keeps them equal.
   concurrency:
     maxInFlight: 512      # 1 to 1048576 (AIPLEX_MAX_IN_FLIGHT)
     maxQueued: 256        # 1 to 1048576 (AIPLEX_MAX_QUEUED)
-    adminMaxInFlight: 64  # 1 to 1048576 (AIPLEX_ADMIN_MAX_IN_FLIGHT; reserved admin/control-plane lane)
-    adminMaxQueued: 32    # 1 to 1048576 (AIPLEX_ADMIN_MAX_QUEUED)
+    adminMaxInFlight: 64  # 1 to 1048576 (AIPLEX_ADMIN_MAX_IN_FLIGHT)
+    adminMaxQueued: 64    # 1 to 1048576 (AIPLEX_ADMIN_MAX_QUEUED)
     queueTimeout: 2s      # ms, s or m; more than 0 and at most 60s (AIPLEX_QUEUE_TIMEOUT)
   resources:
     requests:

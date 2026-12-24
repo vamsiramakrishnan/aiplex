@@ -18,6 +18,9 @@ func jsonMarshal(v any) ([]byte, error) { return json.Marshal(v) }
 // SSEHandler provides Server-Sent Events for live dashboard updates.
 type SSEHandler struct {
 	store registry.SSEStore
+	// Drain, when set, ends the streams once the server drains. They have no
+	// end of their own and would use up the whole drain budget.
+	Drain *DrainGate
 }
 
 // NewSSEHandler creates an SSE handler.
@@ -67,6 +70,9 @@ func (h *SSEHandler) Stream(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		case <-ticker.C:
+			if h.Drain.Draining() {
+				return
+			}
 			h.sendStats(w, flusher, r)
 		}
 	}
@@ -105,6 +111,9 @@ func (h *SSEHandler) streamRun(w http.ResponseWriter, flusher http.Flusher, r *h
 		case <-ctx.Done():
 			return
 		case <-tick.C:
+			if h.Drain.Draining() {
+				return
+			}
 			events, err := h.store.ListExecutionEvents(ctx, runID, fromSeq, 200)
 			if err != nil {
 				continue

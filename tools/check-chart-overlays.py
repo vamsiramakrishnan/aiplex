@@ -204,8 +204,9 @@ DIGEST = "sha256:" + "ab" * 32
 
 def check_concurrency():
     _, api = container(render(), "aiplex-api")
-    assert {k: env(api)[k] for k in ("AIPLEX_MAX_IN_FLIGHT", "AIPLEX_MAX_QUEUED", "AIPLEX_QUEUE_TIMEOUT")} == {
-        "AIPLEX_MAX_IN_FLIGHT": "512", "AIPLEX_MAX_QUEUED": "256", "AIPLEX_QUEUE_TIMEOUT": "2s"}
+    defaults = {"AIPLEX_MAX_IN_FLIGHT": "512", "AIPLEX_MAX_QUEUED": "256", "AIPLEX_ADMIN_MAX_IN_FLIGHT": "64",
+                "AIPLEX_ADMIN_MAX_QUEUED": "64", "AIPLEX_QUEUE_TIMEOUT": "2s"}
+    assert {k: env(api)[k] for k in defaults} == defaults
     names = [e["name"] for e in api["env"]]
     assert len(names) == len(set(names)), "duplicate API environment variable"
     # Each pod reports its own identity, so replicas never share a series.
@@ -214,7 +215,7 @@ def check_concurrency():
                                          "api.concurrency.queueTimeout": "500ms"}), "aiplex-api")
     assert (env(api)["AIPLEX_MAX_IN_FLIGHT"], env(api)["AIPLEX_MAX_QUEUED"], env(api)["AIPLEX_QUEUE_TIMEOUT"]) == ("64", "8", "500ms")
     for key, value in [("maxInFlight", 0), ("maxInFlight", 1048577), ("maxInFlight", "many"), ("maxQueued", 0),
-                       ("maxQueued", -1), ("queueTimeout", "0s"), ("queueTimeout", "61s"), ("queueTimeout", "2m"),
+                       ("maxQueued", -1), ("adminMaxInFlight", 0), ("adminMaxQueued", 0), ("queueTimeout", "0s"), ("queueTimeout", "61s"), ("queueTimeout", "2m"),
                        ("queueTimeout", "2h"), ("queueTimeout", "soon")]:
         render(values={"api": {"concurrency": {key: value}}}, error="api.concurrency." + key)
     render(settings={"api.env.AIPLEX_MAX_IN_FLIGHT": "10"}, error="api.env.AIPLEX_MAX_IN_FLIGHT")

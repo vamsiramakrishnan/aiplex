@@ -574,6 +574,27 @@ func extractOwner(r *http.Request) string {
 	return "anonymous"
 }
 
+// CallerKey names the caller that per-caller limits count: the verified
+// principal, or for a request without one the client address. Behind a proxy
+// that is the proxy's address, and so one caller for everybody, unless
+// TRUSTED_PROXY_HOPS says how many proxies there are (see clientIP). Neither a new
+// connection nor another address of the same IPv6 network gets a fresh allowance:
+// the key has no port, and one IPv6 host can use every address of its /64.
+func CallerKey(r *http.Request) string {
+	if identity := GetWIFIdentity(r.Context()); identity != nil {
+		return identity.PrincipalID
+	}
+	client := clientIP(r)
+	if addr, err := netip.ParseAddr(client); err == nil {
+		addr = addr.Unmap() // some proxies write 192.0.2.1 as ::ffff:192.0.2.1
+		client = addr.String()
+		if network, err := addr.Prefix(64); err == nil { // an IPv4 address has fewer bits
+			client = network.String()
+		}
+	}
+	return "addr:" + client
+}
+
 // WIFAuth extracts the caller's WIF identity from the request token,
 // resolves group→role mappings, and syncs Dimension B scopes.
 // The resolved identity and access are stored in the request context.
@@ -969,14 +990,12 @@ func SetTrustedProxyHops(n int) {
 	trustedProxyHops.Store(int32(n))
 }
 
-// maxForwardedFor bounds the X-Forwarded-For value that is parsed.
-const maxForwardedFor = 2048
-
 // clientIP returns the request's source address: the peer address, or, with
-// N trusted proxy hops, the Nth X-Forwarded-For entry counted from the right
-// (each trusted proxy appends the address it received the request from, so
-// entries further left were written by the client and are never used). A
-// malformed, oversized or too short header falls back to the peer address.
+// N trusted proxy hops, the Nth X-Forwarded-For entry counted from the right.
+// Each trusted proxy appends the address it received the request from. What is
+// further left was written by the client and is not even read: otherwise a client
+// could spoil the header and be counted as the proxy. Without an address at that
+// place it is the peer address.
 func clientIP(r *http.Request) string {
 	return clientIPWithHops(r, int(trustedProxyHops.Load()))
 }
@@ -989,23 +1008,19 @@ func clientIPWithHops(r *http.Request, hops int) string {
 	if hops <= 0 {
 		return peer
 	}
-	values := r.Header.Values("X-Forwarded-For")
-	joined := strings.Join(values, ",")
-	if joined == "" || len(joined) > maxForwardedFor {
-		return peer
-	}
-	parts := strings.Split(joined, ",")
-	if len(parts) < hops {
-		return peer
-	}
-	for i := range parts {
-		addr, err := netip.ParseAddr(strings.TrimSpace(parts[i]))
-		if err != nil {
+	entries := strings.Join(r.Header.Values("X-Forwarded-For"), ",")
+	for ; hops > 1; hops-- {
+		comma := strings.LastIndexByte(entries, ',')
+		if comma < 0 {
 			return peer
 		}
-		parts[i] = addr.String()
+		entries = entries[:comma]
 	}
-	return parts[len(parts)-hops]
+	addr, err := netip.ParseAddr(strings.TrimSpace(entries[strings.LastIndexByte(entries, ',')+1:]))
+	if err != nil {
+		return peer
+	}
+	return addr.String()
 }
 
 // forwardingHeaders are set by proxies, never by a direct local client.

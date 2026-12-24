@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strconv"
@@ -56,6 +57,10 @@ func auditCanonicalURI(tenant, kind, resID string) string {
 	return capability.FormatCanonical(tenant, plane, resID)
 }
 
+// auditAppendTimeout is the SDKs' request timeout: as long as a caller who
+// stays connected waits for the event to be stored.
+const auditAppendTimeout = 30 * time.Second
+
 // AuditLogWithStore logs and persists every control-plane mutation (POST, PUT,
 // PATCH, DELETE) with verified principal, actor, tenant, request_id, and
 // trace_id. Data-plane calls (/ap/*, /otlp/*) are skipped because they are
@@ -106,7 +111,11 @@ func AuditLogWithStore(store audit.Store, tenant TenantResolver) func(http.Handl
 				TraceID:      telemetry.TraceID(r.Context()),
 			}
 			if store != nil {
-				if err := store.Append(r.Context(), ev); err != nil {
+				// The change is made, whether or not its caller waited for it.
+				ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), auditAppendTimeout)
+				err := store.Append(ctx, ev)
+				cancel()
+				if err != nil {
 					log.Warn().Err(err).Str("audit_id", ev.ID).Msg("audit persistence failed")
 				}
 			}
