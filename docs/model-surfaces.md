@@ -290,9 +290,9 @@ Observers receive upstream-reported counters only. Input/output/thought/cache
 counters stay separate; missing usage is unknown rather than an invented zero.
 Native SSE frames are preserved exactly. The stream reader bounds each frame
 together with any withheld tail. A short write or reported flush failure stops
-the relay before another upstream read. A disconnect before completion cannot
-create final usage or a refund. If the provider evidence was already acknowledged,
-a later delivery failure leaves that acknowledgement intact.
+the relay before another upstream read. A disconnect before the provider's last
+event cannot create final usage or a refund. From that event on the reported usage is
+final, even if the caller leaves before the end of the answer has reached it.
 
 The gateway checks the provider's event sequence before publishing final usage.
 Chat Completions requires `[DONE]`. Messages requires an ordered `message_start`,

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 
 	"github.com/gorilla/websocket"
 	"github.com/vamsiramakrishnan/aiplex/internal/testutil/wait"
@@ -439,6 +441,9 @@ func TestCallerLeavesDuringTheStream(t *testing.T) {
 					g.ServeHTTP(w, r)
 					if (w.Body.Len() != 0) != leaving.noticed || !bytes.HasPrefix(stream.whole(), w.Body.Bytes()) || len(*failures) != 0 {
 						t.Fatalf("wrote %q, reported %+v", w.Body, *failures)
+					}
+					if leaving.ended && stream.name == audio.name {
+						cause = nil // every byte has been written, and a sound has no usage to wait for
 					}
 					if leased && (len(lease.results) != 1 || !errors.Is(lease.results[0].Err, cause)) {
 						t.Fatalf("settled as %+v", lease.results)
@@ -1199,6 +1204,100 @@ func TestBrokenEndKeepsItsUsage(t *testing.T) {
 			})
 		}
 	}
+}
+
+// The provider has sent its last event, but its transport has not ended yet. A caller that
+// leaves now changes nothing about what the answer cost. A connection that breaks may have
+// lost something, so there the reported usage is the least that the call has cost.
+func TestUsageOfAFinishedAnswerIsKept(t *testing.T) {
+	for _, stream := range wireStreams(t) {
+		for _, leased := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/lease %t", stream.name, leased), func(t *testing.T) {
+				var usage map[string]int64 // after a normal end
+				for _, ending := range []string{"normal end", "caller leaves", "caller left before the last event", "connection breaks"} {
+					ctx, leave := context.WithCancel(t.Context())
+					w := lastEventWriter{ResponseRecorder: httptest.NewRecorder()}
+					end := iotest.ErrReader(io.EOF)
+					switch ending {
+					case "caller leaves":
+						end = readerFunc(func([]byte) (int, error) { leave(); return 0, ctx.Err() })
+					case "caller left before the last event":
+						w.refused, w.noticed = stream.end[len(stream.end)-1], leave
+					case "connection breaks":
+						end = iotest.ErrReader(io.ErrUnexpectedEOF)
+					}
+					var lease *modelLease
+					if leased {
+						lease = &modelLease{}
+					}
+					var ledger []UsageObservation
+					aborts := 0
+					g, failures := failureGateway(t, stream.surface("https://models.example"), lease, func(o *Options) {
+						o.Observe = func(_ context.Context, _ Owner, usage UsageObservation) { ledger = append(ledger, usage) }
+						o.AbortResponse = func() { aborts++ }
+						o.HTTPClient = &http.Client{Transport: modelRoundTrip(func(*http.Request) (*http.Response, error) {
+							body := io.NopCloser(io.MultiReader(bytes.NewReader(stream.whole()), end))
+							return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {stream.media}}, Body: body}, nil
+						})}
+					})
+					r := httptest.NewRequestWithContext(ctx, "POST", stream.path, strings.NewReader(stream.body))
+					r.Header.Set("Content-Type", "application/json")
+					g.ServeHTTP(w, r)
+					leave()
+
+					if len(ledger) == 0 {
+						t.Fatalf("%s: the ledger heard of no usage", ending)
+					}
+					last, final, broken := ledger[len(ledger)-1], true, 0
+					switch ending {
+					case "normal end":
+						usage = last.Counters
+					case "connection breaks":
+						final, broken = false, 1
+					}
+					// Only a final report is brought into the counters of the quota profile.
+					if last.Terminal != final || final && !maps.Equal(last.Counters, usage) || last.Counters["output_tokens"] == 0 || last.Counters["output_tokens"] != usage["output_tokens"] {
+						t.Errorf("%s: the ledger heard last of %+v, want %v", ending, last, usage)
+					}
+					if len(*failures) != broken || aborts != broken {
+						t.Errorf("%s: reported %+v, broke the transfer %d times", ending, *failures, aborts)
+					}
+					if !leased {
+						continue
+					}
+					if told := lease.observations[len(lease.observations)-1]; told.Terminal != final || !maps.Equal(told.Counters, last.Counters) {
+						t.Errorf("%s: the lease heard last of %+v, the ledger of %+v", ending, told, last)
+					}
+					if len(lease.results) != 1 || lease.results[0].Terminal != final || (lease.results[0].Err == nil) != final {
+						t.Errorf("%s: settled as %+v", ending, lease.results)
+					}
+					if !final && bytes.Contains(w.Body.Bytes(), stream.end[0]) {
+						t.Errorf("%s: delivered the end of the answer: %q", ending, w.Body)
+					}
+				}
+			})
+		}
+	}
+}
+
+type readerFunc func([]byte) (int, error)
+
+func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
+
+// lastEventWriter belongs to a caller that is gone when the refused event is written. The
+// server cancels a request before it reports a failed write.
+type lastEventWriter struct {
+	*httptest.ResponseRecorder
+	refused []byte
+	noticed func()
+}
+
+func (w lastEventWriter) Write(data []byte) (int, error) {
+	if w.noticed != nil && bytes.Contains(data, w.refused) {
+		w.noticed()
+		return 0, errCallerLeft
+	}
+	return w.ResponseRecorder.Write(data)
 }
 
 // Bedrock names no model in its answers. The lease still learns which one gave an

@@ -224,10 +224,6 @@ func TestStreamBackpressureAndDisconnect(t *testing.T) {
 	}
 }
 
-type cancelStreamAtEOF struct{ cancel context.CancelFunc }
-
-func (r cancelStreamAtEOF) Read([]byte) (int, error) { r.cancel(); return 0, io.EOF }
-
 func TestBedrockStreamTerminalEvidence(t *testing.T) {
 	stop := bedrockFrame("messageStop", `{"stopReason":"end_turn"}`)
 	metadata := bedrockFrame("metadata", `{"usage":{"inputTokens":13,"outputTokens":52,"totalTokens":65}}`)
@@ -235,25 +231,18 @@ func TestBedrockStreamTerminalEvidence(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		frames [][]byte
-		cancel bool
 		code   string
 	}{
-		{"missing stop", [][]byte{metadata}, false, "UPSTREAM_RESPONSE_UNACKNOWLEDGED"},
-		{"empty stop", [][]byte{bedrockFrame("messageStop", `{}`), metadata}, false, "UPSTREAM_RESPONSE_UNACKNOWLEDGED"},
-		{"duplicate metadata", [][]byte{stop, metadata, metadata}, false, "UPSTREAM_RESPONSE_UNACKNOWLEDGED"},
-		{"exception in tail", [][]byte{stop, metadata, exception}, false, "UPSTREAM_STREAM_ERROR"},
-		{"cut in tail", [][]byte{stop, metadata[:len(metadata)-1]}, false, "UPSTREAM_RESPONSE_INCOMPLETE"},
-		{"cancel at EOF", [][]byte{stop, metadata}, true, ""},
+		{"missing stop", [][]byte{metadata}, "UPSTREAM_RESPONSE_UNACKNOWLEDGED"},
+		{"empty stop", [][]byte{bedrockFrame("messageStop", `{}`), metadata}, "UPSTREAM_RESPONSE_UNACKNOWLEDGED"},
+		{"duplicate metadata", [][]byte{stop, metadata, metadata}, "UPSTREAM_RESPONSE_UNACKNOWLEDGED"},
+		{"exception in tail", [][]byte{stop, metadata, exception}, "UPSTREAM_STREAM_ERROR"},
+		{"cut in tail", [][]byte{stop, metadata[:len(metadata)-1]}, "UPSTREAM_RESPONSE_INCOMPLETE"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/", nil)
+			r := httptest.NewRequest(http.MethodPost, "/", nil)
 			w := httptest.NewRecorder()
-			var wire io.Reader = iotest.OneByteReader(bytes.NewReader(bytes.Join(tc.frames, nil)))
-			if tc.cancel {
-				wire = io.MultiReader(wire, cancelStreamAtEOF{cancel})
-			}
+			wire := iotest.OneByteReader(bytes.NewReader(bytes.Join(tc.frames, nil)))
 			lease := &modelLease{}
 			relayStream(&Gateway{}, w, r, Operation{ID: "bedrock.converse-stream"}, lease, eventStreamMedia, wire)
 			if len(lease.results) != 1 || lease.results[0].Err == nil || len(lease.terminalObservations()) != 0 || bytes.Contains(w.Body.Bytes(), stop) || bytes.Contains(w.Body.Bytes(), metadata) {

@@ -490,8 +490,9 @@ CONTRACTS = {
         "internal/api": (
             "TestBridgeTerminalDeliveryFailurePreservesUsage",
             "TestBridgeAbortedStreamWithDoneWithholdsTranslation",
+            "TestUsageLedgerModelStreamClientDisconnect",
         ),
-        "pkg/modelapi": ("TestStreamBackpressureAndDisconnect",),
+        "pkg/modelapi": ("TestStreamBackpressureAndDisconnect", "TestUsageOfAFinishedAnswerIsKept"),
         "pkg/sse": ("TestDecoderIncompleteEnd", "TestDecoderCRLFSplitAcrossChunks", "TestDecoderBoundsFail"),
         "pkg/execution": (
             "TestRunCleanupPreservesClaimBoundaryAfterCancellation",

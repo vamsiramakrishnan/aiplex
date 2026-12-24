@@ -451,12 +451,8 @@ func TestFinalOnlySSEVersionRejectionKeepsCompleteOrUnknownEvidence(t *testing.T
 			if value.ModelVersion != "unexpected-version" || value.Terminal == truncated {
 				t.Fatal("wrong completion evidence", value)
 			}
-			if truncated {
-				if len(value.Counters) != 0 {
-					t.Fatal("truncated stream fabricated terminal usage", value)
-				}
-			} else if value.Counters["input_tokens"] != 7 || value.Counters["uncached_input_tokens"] != 5 || value.Counters["output_tokens"] != 3 || value.Counters["thought_tokens"] != 2 {
-				t.Fatal("complete final counters discarded before version rejection", value)
+			if value.Counters["input_tokens"] != 7 || value.Counters["uncached_input_tokens"] != 5 || value.Counters["output_tokens"] != 3 || value.Counters["thought_tokens"] != 2 {
+				t.Fatal("final counters discarded before version rejection", value)
 			}
 		})
 	}

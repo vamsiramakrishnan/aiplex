@@ -137,42 +137,38 @@ type controlledSSEStream struct {
 	progress           sseProgress
 	anthropic          bool
 	validateCumulative bool
-	latest             *UsageObservation
 	modelVersion       string
 	anthropicLatest    *UsageObservation
 	cumulative         execution.CumulativeUsage
-	deferredVersion    string
+	// What the withheld end of the answer says about usage and model. The lease does
+	// not know it yet, because it matters whether it is final.
+	latest          *UsageObservation
+	deferredVersion string
 }
 
-// fail gives the lease the model version of a withheld final event first: it can
-// speak against the model, whatever else went wrong.
+func (s *controlledSSEStream) complete() bool { return s.latest != nil && s.progress.complete() }
+
+// fail reports the withheld end first. Its model version can speak against the model,
+// whatever else went wrong.
 func (s *controlledSSEStream) fail(protocol execution.ProtocolState, err error) *fault {
-	if refused := s.observeDeferredVersion(); refused != nil {
-		err = errors.Join(err, refused)
-	}
-	return s.exchange.fail(protocol, err)
+	return s.exchange.fail(protocol, errors.Join(err, s.observeEnd(false)))
 }
 
-func (s *controlledSSEStream) observeDeferredVersion() error {
-	version := s.deferredVersion
-	if version == "" {
-		return nil
+// observeEnd reports what the withheld end of the answer says. Usage and model version
+// go together: a lease that refuses the version can still keep the usage.
+func (s *controlledSSEStream) observeEnd(final bool) error {
+	value := s.latest
+	if value == nil {
+		if s.deferredVersion == "" {
+			return nil
+		}
+		value = &UsageObservation{Source: "upstream", ModelVersion: s.deferredVersion, Counters: map[string]int64{}, Cumulative: true}
 	}
-	s.deferredVersion = ""
-	return s.run.observe(UsageObservation{Source: "upstream", ModelVersion: version, Counters: map[string]int64{}, Cumulative: true})
-}
-
-// observePartial reports the usage of a final event that does not count as final.
-func (s *controlledSSEStream) observePartial() error {
-	if s.latest == nil {
-		return nil
-	}
-	s.latest.Terminal = false
-	if err := s.run.observe(*s.latest); err != nil {
-		return err
-	}
-	s.g.emitLegacy(s.r.Context(), s.owner, s.latest)
-	return nil
+	s.latest, s.deferredVersion = nil, ""
+	value.Terminal = final
+	err := s.run.observe(*value)
+	s.g.emitLegacy(s.r.Context(), s.owner, value)
+	return err
 }
 
 func (s *controlledSSEStream) mergeAnthropicUsage(usage *UsageObservation) *UsageObservation {
@@ -258,8 +254,6 @@ func (s *controlledSSEStream) handlePayload(payload nativePayload, id string) er
 func (s *controlledSSEStream) handleFrame(raw []byte) (withhold bool, err error) {
 	payload, id, err := s.progress.frame(raw)
 	if err != nil {
-		// Only a lower bound is lost if the lease does not take it.
-		_ = s.observePartial()
 		return false, err
 	}
 	if len(payload.data) > 0 {
@@ -272,10 +266,9 @@ func (s *controlledSSEStream) handleFrame(raw []byte) (withhold bool, err error)
 // observeFinal gives the lease the final usage and returns true, or false if the
 // provider closed its stream without a usable report.
 func (s *controlledSSEStream) observeFinal() (bool, error) {
-	if s.latest == nil || !s.progress.complete() {
-		return false, s.observePartial()
+	if !s.complete() {
+		return false, s.observeEnd(false)
 	}
-	s.latest.Terminal = true
 	if s.latest.ModelVersion == "" {
 		s.latest.ModelVersion = s.modelVersion
 	}
@@ -288,18 +281,12 @@ func (s *controlledSSEStream) observeFinal() (bool, error) {
 			return false, err
 		}
 	}
-	// A complete terminal observation carries the version and counters
-	// together, so a rejecting host can retain all trusted final facts.
-	s.deferredVersion = ""
-	err := s.run.observe(*s.latest)
-	s.g.emitLegacy(s.r.Context(), s.owner, s.latest)
-	return err == nil, err
+	return true, s.observeEnd(true)
 }
 
 func (s *controlledSSEStream) handleEOF() *fault {
 	if !s.progress.closed() {
 		// A transport EOF alone does not close the provider protocol.
-		_ = s.observePartial()
 		return s.fail(execution.ProtocolIncomplete, s.endedEarly(errNoLastEvent))
 	}
 	terminal, err := s.observeFinal()

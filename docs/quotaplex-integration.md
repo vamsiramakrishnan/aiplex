@@ -433,10 +433,11 @@ refused although the money is there.
 
 ### Calls without a final usage report
 
-A call can end without terminal evidence: the client disconnects, the stream breaks,
-or the replica that served it is gone. AIPlex cannot know what the provider did or
-billed, so the attempt becomes `unknown` and keeps its full hold until terminal
-evidence or a [reviewed reconciliation](quotaplex-administration.md#reviewed-terminal-reconciliation)
+A call can end without terminal evidence: the client disconnects before the provider
+has reported its final usage, the stream breaks, or the replica that served it is gone.
+AIPlex cannot know what the provider did or billed, so the attempt becomes `unknown` and
+keeps its full hold until terminal evidence or a
+[reviewed reconciliation](quotaplex-administration.md#reviewed-terminal-reconciliation)
 settles it. That is the default and the safe choice. It also means that a team whose
 calls are often cancelled can run out of a budget it has not spent. Such a call also keeps
 its place in every limit on open calls. A caller at that limit gets

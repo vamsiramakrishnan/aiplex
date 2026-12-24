@@ -164,15 +164,11 @@ func (s *bedrockStream) closed() bool {
 	return s.events > 0
 }
 
-// final returns the usage of a closed stream, or nil if the provider reported none:
-// for Anthropic only with message_start, a final cumulative message_delta usage
-// report and message_stop.
-func (s *bedrockStream) final() *UsageObservation {
-	if s.usage == nil || len(s.usage.Counters) == 0 || !s.converse && !s.invoke.complete() {
-		return nil
-	}
-	s.usage.Terminal = true
-	return s.usage
+// complete reports a closed stream that had every part of its usage report: for
+// Anthropic message_start, a final cumulative message_delta usage report and
+// message_stop.
+func (s *bedrockStream) complete() bool {
+	return s.usage != nil && len(s.usage.Counters) > 0 && (s.converse || s.invoke.complete())
 }
 
 func (s *bedrockStream) handleMessage(message eventMessage) error {
@@ -219,6 +215,7 @@ func (s *bedrockStream) handleConverse(event string, payload []byte) error {
 				return err
 			}
 			s.usage = &UsageObservation{Source: "upstream", SurfaceID: s.g.surface.ID, OperationID: s.op.ID, Counters: counters, Cumulative: true}
+			return s.observe()
 		}
 	}
 	return nil
@@ -264,12 +261,13 @@ func (s *bedrockStream) handleChunk(payload []byte) error {
 	if value.usage.ResourceID != "" {
 		s.usage.ResourceID = value.usage.ResourceID
 	}
-	snapshot := *s.usage
-	snapshot.Counters = maps.Clone(s.usage.Counters)
-	return s.observe(snapshot)
+	return s.observe()
 }
 
-func (s *bedrockStream) observe(value UsageObservation) error {
+// observe reports the usage so far. The end of the stream repeats it as final.
+func (s *bedrockStream) observe() error {
+	value := *s.usage
+	value.Counters = maps.Clone(value.Counters)
 	if s.run != nil {
 		if err := s.run.observe(value); err != nil {
 			return err
@@ -279,22 +277,25 @@ func (s *bedrockStream) observe(value UsageObservation) error {
 	return nil
 }
 
-// handleEOF settles the lease.
+// handleEOF reports the final usage and settles the lease, if there is one.
 func (s *bedrockStream) handleEOF() *fault {
 	if !s.closed() {
 		return s.fail(execution.ProtocolIncomplete, s.endedEarly(errNoLastEvent))
 	}
-	usage := s.final()
-	if usage == nil {
+	if !s.complete() {
 		if err := observeVersionMetadata(s.run, jsonObservation{}); err != nil {
 			return s.fail(execution.ProtocolComplete, err)
 		}
 		return s.settleStream(false)
 	}
-	s.run.modelIdentity(usage)
-	err := normalizeForRun(s.op, usage, s.run)
+	s.usage.Terminal = true
+	var err error
+	if s.run != nil {
+		s.run.modelIdentity(s.usage)
+		err = normalizeForRun(s.op, s.usage, s.run)
+	}
 	if err == nil {
-		err = s.observe(*usage)
+		err = s.observe()
 	}
 	if err != nil {
 		return s.fail(execution.ProtocolComplete, err)
@@ -315,9 +316,10 @@ func (x *exchange) copyEventStream() *fault {
 	for {
 		message, err := readEventMessage(reader)
 		if x.gone() {
-			return x.fail(execution.ProtocolIncomplete, context.Canceled)
+			err = context.Canceled
 		}
-		if err == io.EOF {
+		// As in relayLeased.
+		if err == io.EOF || err == context.Canceled && stream.complete() {
 			break
 		}
 		if err == errEventStreamTruncated {
@@ -345,18 +347,13 @@ func (x *exchange) copyEventStream() *fault {
 				return x.fail(execution.ProtocolIncomplete, errBodyTooLarge)
 			}
 			tail.Write(message.raw)
-		} else if _, err = x.Write(message.raw); err != nil {
+		} else if _, err = x.Write(message.raw); err != nil && !(x.gone() && stream.complete()) {
 			return x.undelivered(err)
 		}
 	}
-	if x.run == nil {
+	if x.run == nil && (!readable || !stream.closed()) {
 		x.start() // the body may be empty
-		if !readable || !stream.closed() {
-			return nil
-		}
-		usage := stream.final()
-		x.g.emitLegacy(x.r.Context(), x.owner, usage)
-		return x.settleStream(usage != nil)
+		return nil
 	}
 	if broken := stream.handleEOF(); broken != nil {
 		return broken

@@ -740,13 +740,13 @@ type openSSEStream struct {
 func (x *exchange) copySSE() *fault {
 	stream := &openSSEStream{exchange: x, progress: x.g.newSSEProgress(x.op)}
 	ended, broken := x.relayOpen(stream.handleFrame)
-	ended = ended && !stream.seenError && stream.progress.closed()
-	terminal := ended && stream.latest != nil && stream.progress.complete()
+	// Many callers leave as soon as they have the last event.
+	terminal := (ended || x.gone()) && !stream.seenError && stream.latest != nil && stream.progress.complete()
 	if stream.latest != nil {
 		stream.latest.Terminal = terminal
 		x.g.emitLegacy(x.r.Context(), x.owner, stream.latest)
 	}
-	if ended {
+	if ended && !stream.seenError && stream.progress.closed() {
 		return x.settleStream(terminal)
 	}
 	return broken

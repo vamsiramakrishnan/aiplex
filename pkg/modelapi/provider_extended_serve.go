@@ -197,10 +197,35 @@ func (x *extendedExchange) serveMediaSSE() *fault {
 		}
 		return nil
 	})
-	if ended && readable && stream.progress.closed() {
+	if readable && (ended && stream.progress.closed() || x.gone() && stream.complete()) {
 		return stream.handleEOF()
 	}
+	_ = stream.observe(false) // only a lease refuses
 	return broken
+}
+
+func (s *mediaStream) complete() bool { return s.usage.terminal && s.progress.closed() }
+
+func (s *mediaStream) fail(protocol execution.ProtocolState, err error) *fault {
+	return s.extendedExchange.fail(protocol, errors.Join(err, s.observe(false)))
+}
+
+// observe reports the usage of the completion events, once.
+func (s *mediaStream) observe(final bool) error {
+	usage := s.usage
+	s.usage = mediaUsage{}
+	if !usage.terminal {
+		return nil
+	}
+	if s.spec.format == FormatOpenAIImages {
+		usage.counters[CounterGeneratedImages] = s.completed
+		if s.tokenEvents > 1 {
+			for _, key := range []string{"input_tokens", "output_tokens", "total_tokens", CounterInputTextTokens, CounterInputImageTokens, CounterOutputTextTokens, CounterOutputImageTokens} {
+				delete(usage.counters, key)
+			}
+		}
+	}
+	return s.emit(UsageObservation{Counters: usage.counters, Dimensions: usage.dimensions, Terminal: final, Cumulative: true})
 }
 
 func (s *mediaStream) handleFrame(raw []byte) (withhold bool, err error) {
@@ -263,21 +288,11 @@ func (s *mediaStream) handleEOF() *fault {
 	if !s.progress.closed() {
 		return s.fail(execution.ProtocolIncomplete, s.endedEarly(errNoLastEvent))
 	}
-	if !s.usage.terminal {
-		return s.settleStream(false)
-	}
-	if s.spec.format == FormatOpenAIImages {
-		s.usage.counters[CounterGeneratedImages] = s.completed
-		if s.tokenEvents > 1 {
-			for _, key := range []string{"input_tokens", "output_tokens", "total_tokens", CounterInputTextTokens, CounterInputImageTokens, CounterOutputTextTokens, CounterOutputImageTokens} {
-				delete(s.usage.counters, key)
-			}
-		}
-	}
-	if err := s.emit(UsageObservation{Counters: s.usage.counters, Dimensions: s.usage.dimensions, Terminal: true, Cumulative: true}); err != nil {
+	terminal := s.usage.terminal
+	if err := s.observe(true); err != nil {
 		return s.fail(execution.ProtocolComplete, err)
 	}
-	return s.settleStream(true)
+	return s.settleStream(terminal)
 }
 
 // ---- files and batches ----

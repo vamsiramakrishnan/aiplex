@@ -390,31 +390,47 @@ func TestUsageLedgerAgentCompletedAndTruncated(t *testing.T) {
 	assertNoPayload(t, complete, "native-agent-token", "\"input\"")
 }
 
+// What a caller that leaves has cost is known once the provider has reported it. Before
+// that the counters are a lower bound without a price.
 func TestUsageLedgerModelStreamClientDisconnect(t *testing.T) {
-	release := make(chan struct{})
-	f := quotaHostModelNew(t, false, func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = io.WriteString(w, "data: {\"candidates\":[{\"index\":0}],\"usageMetadata\":{\"promptTokenCount\":3}}\n\n")
-		w.(http.Flusher).Flush()
-		select {
-		case <-r.Context().Done():
-		case <-release:
-		}
-	}, nil)
-	defer close(release)
-	f.handler.Quota = nil
-	records := attachLedger(t, f.handler)
-	r := f.request("streamGenerateContent", "", quotaHostModelBody, false)
-	ctx, cancel := context.WithCancel(r.Context())
-	defer cancel()
-	w := &cancelOnWrite{ResponseRecorder: httptest.NewRecorder(), cancel: cancel}
-	f.serve(w, r.WithContext(ctx), false)
-	rec := onlyRecord(t, records())
-	if rec.Status != usageledger.StatusUnknown || rec.ErrorClass != "client_disconnected" || !rec.Streaming {
-		t.Fatalf("aborted stream: %+v", rec)
-	}
-	if rec.Usage == nil || *rec.Usage.InputTokens != 3 || rec.Usage.OutputTokens != nil {
-		t.Fatalf("partial usage must keep missing counters unknown: %+v", rec.Usage)
+	for name, test := range map[string]struct {
+		event, bound string
+		cost         usageledger.Cost
+	}{
+		"in the middle": {
+			`{"candidates":[{"index":0}],"usageMetadata":{"promptTokenCount":3}}`, usageledger.UsageLowerBound, usageledger.UnknownCost(),
+		},
+		"with the last event": {
+			`{"candidates":[{"index":0,"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":2,"totalTokenCount":5}}`, "",
+			usageledger.Cost{Basis: usageledger.BasisEstimated, Currency: "USD", Amount: "7", Scale: 6, PriceID: "price"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := quotaHostModelNew(t, false, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, "data: "+test.event+"\n\n")
+				w.(http.Flusher).Flush()
+				<-r.Context().Done()
+			}, nil)
+			f.handler.Quota = nil
+			putModelPrice(t, f.resources, `{"id":"price","model_id":"model-v1","currency":"USD","scale":6,"meters":{"input_tokens":{"numerator":1,"denominator":1},"output_tokens":{"numerator":2,"denominator":1}}}`)
+			records := attachLedger(t, f.handler)
+			r := f.request("streamGenerateContent", "", quotaHostModelBody, false)
+			ctx, cancel := context.WithCancel(r.Context())
+			defer cancel()
+			w := &cancelOnWrite{ResponseRecorder: httptest.NewRecorder(), cancel: cancel}
+			f.serve(w, r.WithContext(ctx), false)
+			rec := onlyRecord(t, records())
+			if rec.Status != usageledger.StatusUnknown || rec.ErrorClass != "client_disconnected" || !rec.Streaming {
+				t.Fatalf("aborted stream: %+v", rec)
+			}
+			if rec.Usage == nil || *rec.Usage.InputTokens != 3 || (rec.Usage.OutputTokens == nil) != (test.bound != "") {
+				t.Fatalf("partial usage must keep missing counters unknown: %+v", rec.Usage)
+			}
+			if rec.UsageBound != test.bound || rec.Cost != test.cost {
+				t.Fatalf("bound %q, cost %+v", rec.UsageBound, rec.Cost)
+			}
+		})
 	}
 }
 

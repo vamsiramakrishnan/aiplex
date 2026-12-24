@@ -159,8 +159,13 @@ type leasedStream interface {
 	// handleFrame reads one event. An error of it ends the stream. The event is
 	// withheld, with all that follow, if it belongs to the end of the answer.
 	handleFrame(raw []byte) (withhold bool, err error)
+	// complete reports that the provider has sent everything that it reports about
+	// usage, the last event of its protocol included.
+	complete() bool
 	// handleEOF settles the answer when the transport has ended normally.
 	handleEOF() *fault
+	// fail settles an answer that ended in any other way. The lease gets the usage of
+	// withheld events first, as the least that the call has cost.
 	fail(execution.ProtocolState, error) *fault
 }
 
@@ -174,8 +179,9 @@ func (x *exchange) relayLeased(stream leasedStream) *fault {
 	var tail bytes.Buffer
 	for {
 		frame, err := input.Next(x.r.Context(), tail.Len())
-		// The reader's own ends, not a failure of the transport that wraps one.
-		if err == io.EOF {
+		// The reader's own ends, not a failure of the transport that wraps one. What a
+		// finished answer cost does not depend on a caller that waits for its end.
+		if err == io.EOF || err == context.Canceled && stream.complete() {
 			break
 		}
 		if err == io.ErrUnexpectedEOF {
@@ -243,11 +249,12 @@ func (x *exchange) relayOpen(observe func(raw []byte) *fault) (ended bool, broke
 func (x *exchange) relayRaw() *fault {
 	_, err := io.Copy(x, x.response.Body)
 	switch {
+	case err == nil:
 	case x.gone():
 		return x.fail(execution.ProtocolIncomplete, context.Canceled)
 	case errors.As(err, new(*execution.UpstreamError)):
 		return x.fail(execution.ProtocolIncomplete, err)
-	case err != nil:
+	default:
 		return x.undelivered(err)
 	}
 	// The caller has every byte by now: a settlement that fails can only withhold an
