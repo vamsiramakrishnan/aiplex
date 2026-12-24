@@ -97,7 +97,7 @@ func TestQuotaHostProviderRenewalFencesOnlyChangedTenant(t *testing.T) {
 				if err := h.Ready(ctx); err != nil {
 					t.Fatal(err)
 				}
-				if h.quarantineKey(b.TenantID, b.ID) != first.quarantineKey(b.TenantID, b.ID) || h.assertBindingActive(ctx, b.TenantID, b.ID) == nil {
+				if _, err := h.bindingFallback(ctx, b.TenantID, b.ID); err == nil || h.quarantineKey(b.TenantID, b.ID) != first.quarantineKey(b.TenantID, b.ID) {
 					t.Fatal("renewal reopened unrelated quarantine")
 				}
 			}

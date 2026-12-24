@@ -163,7 +163,7 @@ describe('Budgets tab', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Show details of team-a' }))
     expect(await screen.findByText('team note')).toBeInTheDocument()
     expect(screen.getByText(/kid: USD 1.00 used of USD 10.00/)).toBeInTheDocument()
-    expect(screen.getByText(/alice: cost unknown, 2 records of unknown cost, 4 requests/)).toBeInTheDocument()
+    expect(await screen.findByText(/alice: cost unknown, 2 records of unknown cost, 4 requests/)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Show details of tok' }))
     expect(await screen.findByText('tok note')).toBeInTheDocument()
     expect(screen.queryByText('team note')).not.toBeInTheDocument()
@@ -450,6 +450,8 @@ describe('budgets api', () => {
     const m = await real()
     await m.getBudgetStatus('a?b c')
     expect(authenticatedRequest).toHaveBeenLastCalledWith('/api/v1/budgets/a%3Fb%20c/status')
+    await m.getBudgetStatus('a?b c', { topSpenders: true })
+    expect(authenticatedRequest).toHaveBeenLastCalledWith('/api/v1/budgets/a%3Fb%20c/status?include_top_spenders=true')
     await m.deleteBudget('a?b c', 7)
     expect(authenticatedRequest).toHaveBeenLastCalledWith('/api/v1/budgets/a%3Fb%20c', { method: 'DELETE', headers: { 'If-Match': '7' } })
     await m.putBudget({ id: 'x?y', limit: { unit: 'requests', amount: '1' }, window: { kind: 'tumbling', hours: 1 } }, 0)
@@ -582,11 +584,49 @@ describe('review round 1', () => {
   }
   const section = (region: HTMLElement, h: string) => within(region).getByText(h).closest('section')!
 
-  it('4: in the full view absent events and children are none, and absent top spenders are unknown', async () => {
+  it('4: in the full view absent events and children are none', async () => {
     const region = await openDetail()
     expect(section(region, 'Threshold events')).toHaveTextContent('none')
     expect(section(region, 'Child budgets')).toHaveTextContent('none')
-    expect(section(region, 'Top spenders')).toHaveTextContent('unknown')
+  })
+  it('4: top spenders are read for the open budget only, and the counters do not wait for them', async () => {
+    let answer!: (s: api.BudgetStatus) => void
+    vi.mocked(api.getBudgetStatus).mockImplementation((_, options) => options?.topSpenders
+      ? new Promise((resolve) => { answer = resolve })
+      : Promise.resolve(status({ notes: ['top spenders are not included; ask for them', 'a note on the counters'] })))
+    show(); await within((await screen.findByText('Team A')).closest('tr')!).findByText('USD 12.50')
+    expect(api.getBudgetStatus).not.toHaveBeenCalledWith('team-a', { topSpenders: true })
+    fireEvent.click(screen.getByRole('button', { name: 'Show details of team-a' }))
+    const region = await screen.findByRole('region', { name: 'Budget team-a' })
+    await waitFor(() => expect(api.getBudgetStatus).toHaveBeenCalledWith('team-a', { topSpenders: true }))
+    expect(section(region, 'Threshold events')).toHaveTextContent('none')
+    expect(region).toHaveTextContent('a note on the counters')
+    expect(region).not.toHaveTextContent('ask for them')
+    expect(section(region, 'Top spenders')).toHaveTextContent('Summing the usage ledger')
+    answer(status({ top_spenders: [] }))
+    await waitFor(() => expect(section(region, 'Top spenders')).toHaveTextContent('none in this window'))
+  })
+  it('4: unread top spenders are unknown, with the reason', async () => {
+    vi.mocked(api.getBudgetStatus).mockResolvedValue(status({ notes: ['top spenders are unavailable: the usage ledger could not be read'] }))
+    const region = await openDetail()
+    await waitFor(() => expect(section(region, 'Top spenders')).toHaveTextContent('unknown'))
+    expect(within(region).getAllByText(/the usage ledger could not be read/)).toHaveLength(1)
+    expect(section(region, 'Top spenders')).not.toHaveTextContent('none')
+  })
+  it('4: a failed read of the top spenders leaves the counters in place', async () => {
+    vi.mocked(api.getBudgetStatus).mockImplementation(async (_, options) => {
+      if (options?.topSpenders) throw err(503, 'X', 'ledger is slow')
+      return status()
+    })
+    const region = await openDetail()
+    await waitFor(() => expect(section(region, 'Top spenders')).toHaveTextContent('ledger is slow'))
+    expect(within(region).getByText('Reserved').nextElementSibling).toHaveTextContent('USD 1.00')
+  })
+  it('4: an operator is told that top spenders need the admin role, and nothing asks for them', async () => {
+    access = accessFrom(['operator'])
+    const region = await openDetail()
+    expect(section(region, 'Top spenders')).toHaveTextContent('You need the admin role for this.')
+    expect(api.getBudgetStatus).not.toHaveBeenCalledWith('team-a', { topSpenders: true })
   })
   it('4: children are unknown when a child counter is unavailable', async () => {
     vi.mocked(api.getBudgetStatus).mockResolvedValue(status({ notes: ['child "kid" counters are unavailable'] }))

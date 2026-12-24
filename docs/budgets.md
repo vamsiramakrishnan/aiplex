@@ -200,9 +200,11 @@ For compound budgets, pass `--scope-key` to `aiplex budgets status` or `?scope_k
 | --- | --- |
 | `limit`, `spent`, `reserved`, `remaining`, `window`, `windows`, `partition`, `over_limit`, `include_tool_calls` (when the cost budget counts tool calls), `include_agent_calls` (when the cost budget counts agent calls) | direct members and operators |
 | `unknown_cost_requests`, `on_unknown_cost` (cost budgets), `estimated_requests` (requests in `spent` that ended without a usage report and were settled with an estimate), `thresholds`, `threshold_events`, `children` (each child's own counters), `notes` | operators |
-| `top_spenders` (principals by ledger usage in the window) | admins |
+| `top_spenders` (the ten principals with the most ledger usage in the window) | admins who ask for it |
 
-A member is a caller who matches the budget's own members; reaching a budget only through a child does not make a caller a member of it. The ledger is written asynchronously, so `top_spenders` can lag the counters by moments. Anyone else gets `404`, the same answer as a missing budget. `spent` plus `reserved` plus `remaining` equals `limit` while the budget is under its limit. Amounts are exact decimal strings: whole numbers, or the cost in the currency at the money meter's scale.
+A member is a caller who matches the budget's own members; reaching a budget only through a child does not make a caller a member of it. Anyone else gets `404`, the same answer as a missing budget. `spent` plus `reserved` plus `remaining` equals `limit` while the budget is under its limit. Amounts are exact decimal strings: whole numbers, or the cost in the currency at the money meter's scale.
+
+The counters take the same time to read however many calls the window holds. Top spenders are different: AIPlex sums them from the usage ledger, which takes longer the more calls there are. They are therefore left out until an admin asks for them with `aiplex budgets status ID --top-spenders` or `?include_top_spenders=true`; the Console asks when an admin opens a budget. An empty list means that nobody has spent. If the ledger cannot be read, or has no record of what the counters show, the field is missing, and a note says so. The sum covers at most the newest 200,000 records of the window, and a note says when it stopped there. The ledger is written asynchronously, so `top_spenders` can lag the counters by moments.
 
 ### What a refusal reveals
 
@@ -249,7 +251,7 @@ a developer's top-up request.
 | `PUT /api/v1/budgets/{id}` | admin | Create (`If-Match: 0`) or replace. Validation errors name the field (`limit/currency`, `parent`, `window/kind`, and so on). |
 | `DELETE /api/v1/budgets/{id}` | admin | Delete (`If-Match: <revision>`). `409 BUDGET_HAS_CHILDREN` while it has children. Counters stay until their windows end. |
 | `POST /api/v1/budgets/preview` | admin | The dry run above. |
-| `GET /api/v1/budgets/{id}/status` | any verified caller (admin for `include_zero_usage_seats`) | Counters; scoped as described (`?scope_key=...` for operators inspecting partitions; admins may pass `?include_zero_usage_seats=true[&roster_id=...]` on shared or `per_principal` budgets for up to 1,000 zero-usage seat rows). |
+| `GET /api/v1/budgets/{id}/status` | any verified caller (admin for `include_top_spenders` and `include_zero_usage_seats`) | Counters; scoped as described (`?scope_key=...` for operators inspecting partitions; admins may pass `?include_top_spenders=true`, and `?include_zero_usage_seats=true[&roster_id=...]` on shared or `per_principal` budgets for up to 1,000 zero-usage seat rows). |
 | `GET /api/v1/budgets/{id}/adjustments` | admin, deployer, budget adjuster | List per-principal/actor `budget-adjustment` resources targeting `{id}` (optional `?scope_key=...`, or `?limit=&cursor=` for prefix-indexed paginated `Page` responses). |
 | `PUT /api/v1/budgets/{id}/adjustments` | admin, budget adjuster | Create or replace (`If-Match`) a `budget-adjustment` for `{id}` (`?scope_key=...`). |
 | `POST /api/v1/budgets/{id}/adjustments:bulk` | admin, budget adjuster | Idempotent batch apply (`dry_run` optional) for up to 20,000 per-principal or per-scope adjustments (`16 MiB` limit, chunked under 250-op storage batches). |

@@ -15,6 +15,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/agentfederation"
 	"github.com/vamsiramakrishnan/aiplex/pkg/clientplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
+	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 )
 
@@ -515,6 +516,57 @@ func TestOverviewSinceRejectsOverflowingDays(t *testing.T) {
 		w := f.get("/api/v1/overview/subjects?kind=user&since=" + since)
 		if w.Code != http.StatusBadRequest {
 			t.Errorf("GET subjects?since=%s = %d, want 400: %s", since, w.Code, w.Body.String())
+		}
+	}
+}
+
+// Admission refuses every call to a model or tool connection that no binding
+// names. The overview must not call such an access point covered.
+// With a qos block every plane of the access point needs a control, not only models.
+func TestOverviewQuotaCoverageChecksEveryPlane(t *testing.T) {
+	f := newAPFixture(t)
+	chat, planner := callBinding("chat", "openai.chat-completions", "chat-model", "google"), callBinding("planner-a2a", "invoke", "", "a2a")
+	planner.Plane = "a2aplex"
+	control := quotaplex.BudgetRule{ID: "models", Scope: quotaplex.Scope{Kind: "tenant"}, MeterID: "requests", Limit: 10, Match: quotaplex.Match{AccessPointID: "ap", Plane: "llmplex"}}
+	bindQuota(t, f, []QuotaBinding{chat, planner}, control)
+	ap := AccessPoint{ID: "ap", CallerKinds: []string{CallerUser}, QoS: &AccessPointQoS{Class: "interactive"}, Models: []AccessPointModel{{Name: "chat", SurfaceRef: "chat", NativeModel: "chat-model"}}}
+	h := &OverviewHandler{Connected: f.h}
+	if got := h.apQuota("tenant", ap).Coverage; got.State != "covered" {
+		t.Fatalf("models only: %+v", got)
+	}
+	ap.Agents = []AccessPointAgent{{Name: "planner", ConnectionRef: "planner-a2a"}}
+	if got := h.apQuota("tenant", ap).Coverage; got.State != "unknown" || !strings.Contains(got.Detail, "1 of 2") {
+		t.Errorf("an agent without a control: %+v", got)
+	}
+}
+
+func TestOverviewQuotaCoverageNamesUnboundResources(t *testing.T) {
+	f := newAPFixture(t)
+	bindQuota(t, f, []QuotaBinding{callBinding("chat", "openai.chat-completions", "chat-model", "google")})
+	h := &OverviewHandler{Connected: f.h}
+	chat := AccessPointModel{Name: "chat", SurfaceRef: "chat", NativeModel: "chat-model"}
+	other := AccessPointModel{Name: "other", SurfaceRef: "chat", NativeModel: "other-model"}
+	published := AccessPointModel{Name: "published", SurfaceRef: "chat", NativeModel: "publisher/chat-model"}
+	for _, c := range []struct {
+		name, tenant string
+		models       []AccessPointModel
+		tools        []AccessPointTool
+		agents       []AccessPointAgent
+		state        string
+		detail       string
+	}{
+		{name: "bound", tenant: "tenant", models: []AccessPointModel{chat, published}, state: "not_required"},
+		{name: "no binding", tenant: "tenant", models: []AccessPointModel{other}, state: "uncovered", detail: "model other"},
+		{name: "one of two", tenant: "tenant", models: []AccessPointModel{chat, other}, state: "unknown", detail: "model other"},
+		{name: "tool", tenant: "tenant", models: []AccessPointModel{chat}, tools: []AccessPointTool{{ConnectionRef: "github"}}, state: "unknown", detail: "tool connection github"},
+		{name: "agent", tenant: "tenant", models: []AccessPointModel{chat}, agents: []AccessPointAgent{{Name: "planner", ConnectionRef: "planner-a2a"}}, state: "unknown", detail: "agent planner"},
+		{name: "only an agent", tenant: "tenant", agents: []AccessPointAgent{{Name: "planner", ConnectionRef: "planner-a2a"}}, state: "uncovered", detail: "agent planner"},
+		{name: "routed, one backend bound", tenant: "tenant", models: []AccessPointModel{{Name: "routed", Backends: backends("chat/other-model", "chat/chat-model")}}, state: "unknown", detail: "model routed on chat/other-model"},
+		{name: "tenant without an entry", tenant: "elsewhere", models: []AccessPointModel{chat}, state: "uncovered", detail: "no entry for this tenant"},
+	} {
+		got := h.apQuota(c.tenant, AccessPoint{ID: "ap", CallerKinds: []string{CallerUser}, Models: c.models, Tools: c.tools, Agents: c.agents}).Coverage
+		if got.State != c.state || !strings.Contains(got.Detail, c.detail) {
+			t.Errorf("%s: %+v, want %s naming %q", c.name, got, c.state, c.detail)
 		}
 	}
 }

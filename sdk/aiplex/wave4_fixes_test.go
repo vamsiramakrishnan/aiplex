@@ -211,6 +211,12 @@ func TestGetAccessPointGuardAndBudgetModelAndPaginationAndOverview(t *testing.T)
 	if !strings.Contains(seenQueries[len(seenQueries)-1], "model=claude-sonnet-4-5") || !strings.Contains(seenQueries[len(seenQueries)-1], "scope_key=principal%3Aalice") {
 		t.Fatalf("missing scope_key/model query params: %s", seenQueries[len(seenQueries)-1])
 	}
+	if strings.Contains(seenQueries[len(seenQueries)-1], "include_top_spenders") {
+		t.Fatalf("top spenders requested without being asked for: %s", seenQueries[len(seenQueries)-1])
+	}
+	if _, err := c.GetBudgetStatusWithOptions(ctx, "team", aiplex.BudgetStatusOptions{IncludeTopSpenders: true}); err != nil || !strings.HasSuffix(seenQueries[len(seenQueries)-1], "include_top_spenders=true") {
+		t.Fatalf("top spenders: %v, %s", err, seenQueries[len(seenQueries)-1])
+	}
 	if pPage, err := c.ListPoliciesPage(ctx, aiplex.ResourcePageOptions{Limit: 10, Cursor: "c0"}); err != nil || pPage.NextCursor != "p-cur" || len(pPage.Records) != 1 {
 		t.Fatalf("ListPoliciesPage: %+v %v", pPage, err)
 	}

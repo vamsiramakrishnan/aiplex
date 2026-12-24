@@ -435,9 +435,7 @@ func TestUsageLedgerReportedSource(t *testing.T) {
 	putModelPrice(t, resourcesStore, `{"id":"flash","model_id":"gemini-2.5-flash","currency":"USD","scale":9,"meters":{"input_tokens":{"numerator":150,"denominator":1},"output_tokens":{"numerator":600,"denominator":1}}}`)
 	ledger := usageledger.NewMemoryStore()
 	recorder := usageledger.NewRecorder(ledger)
-	h := NewLLMHandler(store, nil, "gateway", nil).WithUsageLedger(recorder, func(*http.Request) (string, error) { return "tenant", nil }, func(ctx context.Context, tenant string) ([]usageledger.Price, error) {
-		return modelPricesFrom(ctx, resourcesStore, tenant)
-	})
+	h := NewLLMHandler(store, nil, "gateway", nil).WithUsageLedger(recorder, func(*http.Request) (string, error) { return "tenant", nil }, (&ConnectedHandler{Store: resourcesStore}).ModelPrices)
 	body := `{"model_id":"gemini-2.5-flash","provider":"google","agent_id":"tutor","user_id":"student","input_tokens":1000,"output_tokens":10,"latency_ms":250}`
 	r := httptest.NewRequest(http.MethodPost, "/api/v1/llm/usage", strings.NewReader(body))
 	w := httptest.NewRecorder()

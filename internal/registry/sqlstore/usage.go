@@ -230,14 +230,28 @@ func appendExtraUsageFilters(where *[]string, args *[]any, dialect Dialect, tena
 	}
 	*where = append(*where, "started_at_ns >= ?")
 	*args = append(*args, since.UTC().UnixNano())
-	if !f.Until.IsZero() {
-		*where = append(*where, "started_at_ns < ?")
-		*args = append(*args, f.Until.UTC().UnixNano())
-	}
+	var after time.Time
+	var afterID string
 	if cursor != nil {
-		*where = append(*where, "(started_at_ns < ? OR (started_at_ns = ? AND id < ?))")
-		ns := cursor.StartedAt.UTC().UnixNano()
-		*args = append(*args, ns, ns, cursor.ID)
+		after, afterID = cursor.StartedAt, cursor.ID
+	}
+	appendPageEnd(where, args, "started_at_ns", f.Until, after, afterID)
+}
+
+// appendPageEnd ends a newest-first page before until, or behind the last row
+// of the page before it. Exactly one upper bound stands alone on column: with
+// two of them, or with the bound inside an OR, PostgreSQL starts every page at
+// the newest row again and reads all pages before it.
+func appendPageEnd(where *[]string, args *[]any, column string, until, after time.Time, afterID string) {
+	if afterID != "" && (until.IsZero() || after.Before(until)) {
+		ns := after.UTC().UnixNano()
+		*where = append(*where, column+" <= ?", "("+column+" < ? OR id < ?)")
+		*args = append(*args, ns, ns, afterID)
+		return
+	}
+	if !until.IsZero() {
+		*where = append(*where, column+" < ?")
+		*args = append(*args, until.UTC().UnixNano())
 	}
 }
 

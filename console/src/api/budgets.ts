@@ -78,6 +78,7 @@ export interface BudgetStatus {
   thresholds?: number[] | null
   threshold_events?: { percent: number; at?: string; consumed?: string }[] | null
   children?: { id: string; display_name?: string; unit?: string; currency?: string; limit?: string; spent?: string; reserved?: string; remaining?: string }[] | null
+  /** Empty: nobody has spent. Absent: not known, or not asked for. */
   top_spenders?: { principal_id: string; display?: string; requests?: number; unknown_cost_records?: number; tokens?: Record<string, number> | null; cost?: { currency?: string; basis?: string; amount?: string; amount_decimal?: string; records?: number }[] | null }[] | null
   notes?: string[] | null
 }
@@ -191,8 +192,12 @@ export async function getBudget(id: string, tenantId?: string): Promise<BudgetRe
   return record
 }
 
-export async function getBudgetStatus(id: string): Promise<BudgetStatus> {
-  const s = await authenticatedRequest<BudgetStatus>(`${path(id)}/status`)
+/**
+ * Reads a budget's counters. The server sums top spenders from the usage ledger only when an administrator asks for
+ * them, and that takes longer the more calls the window holds.
+ */
+export async function getBudgetStatus(id: string, options?: { topSpenders?: boolean }): Promise<BudgetStatus> {
+  const s = await authenticatedRequest<BudgetStatus>(`${path(id)}/status${options?.topSpenders ? '?include_top_spenders=true' : ''}`)
   if (!s || typeof s !== 'object') throw new Error('Invalid budget status response')
   return s
 }

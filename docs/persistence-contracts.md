@@ -21,6 +21,7 @@ counters of the shared [per-caller rate limit](high-availability.md#per-caller-r
 and drops `aiplex_rate_limits`, which 2.2.0 created outside the migrations. On
 PostgreSQL the table is `UNLOGGED` if the service allows that: it is then not
 replicated and is empty after a crash or failover, which only opens new windows.
+Version 7 adds [configuration fingerprints](#configuration-fingerprints).
 A failed transactional migration does not
 record a successful version and can be retried after the underlying issue is
 resolved. Applied migrations are immutable; changes use a new numbered file.
@@ -165,6 +166,44 @@ payload/key identity agreement, revision stamping and agent credential stripping
 have one implementation. SQL reads retrieve the payload and revision in one
 snapshot. Transaction retries reset externally returned candidates. Quota's
 multi-record transaction and uncertainty/evidence rules remain domain-owned.
+
+## Configuration fingerprints
+
+A change of configuration that one replica has committed applies to the next
+request on every replica. The API keeps the decoded configuration in memory, and
+checks once per request whether it is still current. That check must not cost more
+the more configuration there is.
+
+`module_resource_fingerprints` therefore holds one opaque value per tenant and
+kind. Triggers on `module_resources` replace it in the transaction of every write,
+whichever release or command writes. A replica reads the values of the tenant in
+one short query, and reads the records of a kind again only when its value changed.
+
+| Configuration | How a replica notices a change |
+| --- | --- |
+| `access-point`, `access-policy`, `agent-connection`, `client-registration`, `hook-policy`, `model-price`, `model-surface` and `tool-connection` on PostgreSQL and SQLite | By the fingerprint of the kind. |
+| Other kinds | It reads the records when it needs them. |
+| Any kind on Firestore | It reads the records on every request. |
+| Any kind in memory | The process counts its own writes. |
+
+- Writers of one kind and tenant wait for each other's commit, because they replace
+  the same value. Kinds that calls or connectors write therefore have none.
+- `TRUNCATE`, disabled triggers and changing the `tenant_id` or `kind` of a row by
+  hand are not seen. AIPlex does none of these. If you do, restart the replicas.
+- `aiplex db migrate` does not copy the table; the triggers of the target write it.
+  So do `pg_restore` and any other way to load the rows.
+- To add a kind, write a migration that extends the triggers and inserts a value for
+  existing rows, and add it to `fingerprintedKinds`. A test compares both lists. A
+  kind that is cached but not in the list is read from the store every time: slower,
+  never stale.
+
+## Resource writes on PostgreSQL
+
+A resource write locks the row it changes, checks the revision and writes the next
+one, at `READ COMMITTED`. Writers of one resource wait for each other, at most three
+seconds, and the second one gets the revision conflict it would get if it came later.
+A write decides only on the row it changes. A rule that spans several rows needs a
+lock that covers them.
 
 ## Generated SQL and validation
 

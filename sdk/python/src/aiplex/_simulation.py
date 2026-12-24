@@ -39,6 +39,8 @@ class SimulationCandidate:
     price_known: bool
     price_amount: str | None
     price_currency: str | None
+    code: str | None = None
+    """The ``X-Aiplex-Error-Code`` a call would get, when a single refusal decided."""
 
     @classmethod
     def from_wire(cls, raw: Any) -> SimulationCandidate:
@@ -65,6 +67,7 @@ class SimulationCandidate:
         return cls(**fields, operation=operation, decision=cast(Verdict, decision), breaker=breaker,
                    policy_id=_req_str(data, "policy_id") if "policy_id" in data else None,
                    rule_id=_req_str(data, "rule_id") if "rule_id" in data else None,
+                   code=_req_str(data, "code") if "code" in data else None,
                    budget_ids=budgets, budget_known=known, price_known=priced, price_amount=amount, price_currency=currency)
 
 

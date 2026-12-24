@@ -62,31 +62,45 @@ func (h *ConnectedHandler) NativeModel(w http.ResponseWriter, r *http.Request) {
 	h.dispatchNativeModel(w, r, tenant, id, connection, opts, oauthState, usage)
 }
 
-func (h *ConnectedHandler) prepareNativeModel(w http.ResponseWriter, r *http.Request, tenant, id string) (resources.Record, ModelConnection, modelapi.LiveDialer, bool) {
-	record, e := h.Store.Get(r.Context(), tenant, "model-surface", id)
-	if e != nil {
-		resourceError(w, r, e)
-		return resources.Record{}, ModelConnection{}, nil, false
-	}
+// loadNativeModel reads one saved model surface and checks what a call needs
+// from its connection before the request is looked at. Live calls and
+// simulations share it. Store and decoding errors are returned as they are.
+func (h *ConnectedHandler) loadNativeModel(ctx context.Context, tenant, id string) (resources.Record, ModelConnection, error) {
 	var connection ModelConnection
-	if e = json.Unmarshal(record.Spec, &connection); e != nil {
-		resourceError(w, r, e)
+	record, err := h.Store.Get(ctx, tenant, "model-surface", id)
+	if err != nil {
+		return record, connection, err
+	}
+	if err = json.Unmarshal(record.Spec, &connection); err != nil {
+		return record, connection, err
+	}
+	refuse := func(code, message string) (resources.Record, ModelConnection, error) {
+		return record, connection, &execution.StatusError{Status: http.StatusServiceUnavailable, Code: code, Message: message}
+	}
+	if h.checkNetworkRef(ctx, tenant, connection.NetworkProfileRef) != nil {
+		return refuse("NETWORK_PROFILE_UNAVAILABLE", "network profile unavailable")
+	}
+	if err = h.checkModelDestination(tenant, connection); err != nil {
+		return refuse("CREDENTIAL_DESTINATION_DENIED", err.Error())
+	}
+	if h.Runtime.Policy == nil {
+		return refuse("NETWORK_UNAVAILABLE", "native outbound policy unavailable")
+	}
+	return record, connection, nil
+}
+
+func (h *ConnectedHandler) prepareNativeModel(w http.ResponseWriter, r *http.Request, tenant, id string) (resources.Record, ModelConnection, modelapi.LiveDialer, bool) {
+	record, connection, e := h.loadNativeModel(r.Context(), tenant, id)
+	if e != nil {
+		var refusal *execution.StatusError
+		if errors.As(e, &refusal) {
+			Error(w, r, refusal.Status, refusal.Code, refusal.Message)
+		} else {
+			resourceError(w, r, e)
+		}
 		return resources.Record{}, ModelConnection{}, nil, false
 	}
-	if e = h.checkNetworkRef(r.Context(), tenant, connection.NetworkProfileRef); e != nil {
-		Error(w, r, 503, "NETWORK_PROFILE_UNAVAILABLE", "network profile unavailable")
-		return resources.Record{}, ModelConnection{}, nil, false
-	}
-	if e = h.checkModelDestination(tenant, connection); e != nil {
-		Error(w, r, 503, "CREDENTIAL_DESTINATION_DENIED", e.Error())
-		return resources.Record{}, ModelConnection{}, nil, false
-	}
-	policy := h.Runtime.Policy
-	if policy == nil {
-		Error(w, r, 503, "NETWORK_UNAVAILABLE", "native outbound policy unavailable")
-		return resources.Record{}, ModelConnection{}, nil, false
-	}
-	liveDialer, e := modelapi.NewLiveDialer(policy, nil)
+	liveDialer, e := modelapi.NewLiveDialer(h.Runtime.Policy, nil)
 	if e != nil {
 		Error(w, r, 503, "LIVE_UNAVAILABLE", e.Error())
 		return resources.Record{}, ModelConnection{}, nil, false

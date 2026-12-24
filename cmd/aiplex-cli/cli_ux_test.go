@@ -291,6 +291,17 @@ func TestRenderBudgetStatusTopSpendersUnknownAndBudgetsGetUnit(t *testing.T) {
 	if !strings.Contains(out, "(+1 unknown)") {
 		t.Fatalf("expected '(+1 unknown)' in:\n%s", out)
 	}
+	for _, c := range []struct {
+		spenders []aiplex.BudgetSpender
+		none     bool
+	}{{spenders: []aiplex.BudgetSpender{}, none: true}, {spenders: nil}} { // summed, and not known or not asked for
+		buf.Reset()
+		st.TopSpenders = c.spenders
+		renderBudgetStatus(&buf, st)
+		if got := strings.Contains(buf.String(), "none in this window"); got != c.none {
+			t.Errorf("%#v: says none: %t\n%s", c.spenders, got, buf.String())
+		}
+	}
 
 	// Verify budgets get includes unit on counters.
 	var calls []spCall

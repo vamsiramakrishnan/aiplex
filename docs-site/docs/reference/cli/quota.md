@@ -314,7 +314,8 @@ Flags:
       --after string          Continue strictly after this record ID
   -h, --help[=true|false]     help for inventory
       --limit int             Page size, 1 to 64 (default 20)
-      --older-than duration   attempts only: list attempts in the unknown state dispatched at least this long ago (0s lists all of them)
+      --older-than duration   attempts only: list open attempts, unknown ones unless --state says otherwise, that are at least this old (0s lists all of them)
+      --state string          attempts only: list the open attempts in this state (admitted, dispatching or unknown)
 
 Global Flags:
       --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)

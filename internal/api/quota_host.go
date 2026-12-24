@@ -152,6 +152,7 @@ type quotaTenant struct {
 type QuotaHost struct {
 	tenants              map[string]quotaTenant
 	bindings             map[quotaBindingCoordinate]QuotaBinding
+	covered              map[quotaBindingCoordinate]bool // coordinates of bindings without their operation
 	clock                func() time.Time
 	actor                QuotaActorResolver
 	membership           QuotaMembershipResolver

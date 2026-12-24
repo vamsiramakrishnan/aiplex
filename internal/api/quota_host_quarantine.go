@@ -128,11 +128,6 @@ func (h *QuotaHost) ListActiveQuarantines(ctx context.Context, tenant string) ([
 	return out, err
 }
 
-func (h *QuotaHost) assertBindingActive(ctx context.Context, tenant, bindingID string) error {
-	_, err := h.bindingFallback(ctx, tenant, bindingID)
-	return err
-}
-
 // Read the active generation and its exposure mode together, both at
 // admission and before dispatch. Never grant a timed reprieve.
 func (h *QuotaHost) bindingFallback(ctx context.Context, tenant, bindingID string) (bool, error) {

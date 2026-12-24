@@ -19,6 +19,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/audit"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
+	"github.com/vamsiramakrishnan/aiplex/pkg/retry"
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 )
 
@@ -249,8 +250,23 @@ func RebindForDialect(dialect Dialect, query string) string {
 	return b.String()
 }
 
+// How concurrent write transactions on PostgreSQL get along, for every table.
+const (
+	maxTxAttempts = 12
+
+	// The locks of a replica that disappears inside a transaction go with the
+	// idle timeout; without it they would stay until TCP notices the loss. A
+	// writer that waits for them gives up before its caller does. The settings
+	// end with the transaction because a pooler can share the session.
+	boundRowLocks = `SELECT set_config('lock_timeout', '3s', true),
+		set_config('idle_in_transaction_session_timeout', '5s', true)`
+)
+
+// txRetryBackoff is full jitter over a window that doubles from 2ms to 32ms.
+// Transactions that lost to each other and start again at once lose again.
+var txRetryBackoff = retry.Backoff{Base: 2 * time.Millisecond, Max: 32 * time.Millisecond}
+
 func (s *Store) withWriteTx(ctx context.Context, serializable bool, fn func(*sql.Tx) error) error {
-	const maxAttempts = 5
 	opts := &sql.TxOptions{}
 	if serializable && s.dialect == DialectPostgres {
 		opts.Isolation = sql.LevelSerializable
@@ -261,8 +277,11 @@ func (s *Store) withWriteTx(ctx context.Context, serializable bool, fn func(*sql
 			return err
 		}
 		err = runWriteTx(tx, fn)
-		if attempt == maxAttempts || s.dialect != DialectPostgres || !isRetryablePGError(err) {
+		if attempt == maxTxAttempts || s.dialect != DialectPostgres || !isRetryablePGError(err) {
 			return err
+		}
+		if waitErr := retry.Sleep(ctx, txRetryBackoff.Delay(attempt)); waitErr != nil {
+			return fmt.Errorf("%w: %w", waitErr, err)
 		}
 	}
 }

@@ -192,6 +192,24 @@ type accessPointCall struct {
 	labels map[string]string
 }
 
+// call returns the facts of a call through ap that policies, quota and usage
+// read. It authorizes nothing: only accessPointGate adds the admission.
+func (ap AccessPoint) call(caller accessPointCaller, revision uint64) *accessPointCall {
+	call := &accessPointCall{ID: ap.ID, CallerKind: caller.Kind, ClientID: caller.ClientID, Revision: revision, QoS: ap.QoS != nil, Project: ap.Project, labels: ap.Labels}
+	if ap.QoS != nil {
+		call.Weight = ap.QoS.Weight
+	}
+	for _, t := range ap.Tools {
+		if len(t.Rules) > 0 {
+			if call.toolRules == nil {
+				call.toolRules = map[string][]toolpolicy.Rule{}
+			}
+			call.toolRules[t.ConnectionRef] = t.Rules
+		}
+	}
+	return call
+}
+
 type accessPointKey struct{}
 
 type accessPointModelAliasKey struct{}
@@ -317,18 +335,8 @@ func (h *ConnectedHandler) accessPointGate(w http.ResponseWriter, r *http.Reques
 	}
 	revision := record.Revision
 	fpMemo, _ := fpCtx.Value(kindFingerprintMemoKey{}).(*kindFingerprintMemo)
-	call := &accessPointCall{ID: id, CallerKind: caller.Kind, ClientID: caller.ClientID, Revision: revision, QoS: ap.QoS != nil, Project: ap.Project, labels: ap.Labels, tenantAdmission: tenantExecutionAdmissionFrom(r.Context()), fpMemo: fpMemo}
-	for _, t := range ap.Tools {
-		if len(t.Rules) > 0 {
-			if call.toolRules == nil {
-				call.toolRules = map[string][]toolpolicy.Rule{}
-			}
-			call.toolRules[t.ConnectionRef] = t.Rules
-		}
-	}
-	if ap.QoS != nil {
-		call.Weight = ap.QoS.Weight
-	}
+	call := ap.call(caller, revision)
+	call.tenantAdmission, call.fpMemo = tenantExecutionAdmissionFrom(r.Context()), fpMemo
 	call.Tags = h.Tags.requestTagsForIdentity(r, tenant, ap.Labels, identity)
 	call.recheck = func(ctx context.Context) error {
 		// Keep the original proof through internal child requests. A later

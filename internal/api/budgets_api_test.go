@@ -225,6 +225,14 @@ func TestBudgetStatusScopesWhatMembersAndOperatorsSee(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &op); err != nil || len(op.ThresholdEvents) != 1 || op.ThresholdEvents[0].Percent != 20 || op.ThresholdEvents[0].Consumed != "1" {
 		t.Fatalf("a crossed threshold is recorded once: %s", w.Body.String())
 	}
+	if len(op.TopSpenders) != 0 || !strings.Contains(strings.Join(op.Notes, " "), "include_top_spenders=true") {
+		t.Fatalf("spenders are left out, with a note, unless asked for: %s", w.Body.String())
+	}
+	w = b.call("GET", "/api/v1/budgets/team/status?include_top_spenders=true", "")
+	op = BudgetStatus{}
+	if err := json.Unmarshal(w.Body.Bytes(), &op); err != nil || len(op.Notes) != 0 {
+		t.Fatalf("status with spenders: %v %s", err, w.Body.String())
+	}
 	if len(op.TopSpenders) != 1 || op.TopSpenders[0].Requests != 2 || !strings.Contains(op.TopSpenders[0].PrincipalID, "alice") && op.TopSpenders[0].Display == "" {
 		t.Fatalf("top spenders come from the ledger: %s", w.Body.String())
 	}
@@ -239,6 +247,12 @@ func TestBudgetStatusScopesWhatMembersAndOperatorsSee(t *testing.T) {
 	var dep BudgetStatus
 	if err := json.Unmarshal(w.Body.Bytes(), &dep); err != nil || len(dep.TopSpenders) != 0 || len(dep.ThresholdEvents) == 0 {
 		t.Fatalf("deployer status: %s", w.Body.String())
+	}
+	if w = b.call("GET", "/api/v1/budgets/team/status?include_top_spenders=true", ""); w.Code != 403 {
+		t.Fatalf("deployer asked for spenders: %d %s", w.Code, w.Body.String())
+	}
+	if w = b.call("GET", "/api/v1/budgets/team/status?include_top_spenders=yes", ""); w.Code != 400 {
+		t.Fatalf("unreadable flag: %d %s", w.Code, w.Body.String())
 	}
 }
 
@@ -365,4 +379,74 @@ func TestBudgetSpenderSendsAKnownZeroUnknownCostCount(t *testing.T) {
 	if !strings.Contains(string(b), `"unknown_cost_records":0`) {
 		t.Fatalf("unknown_cost_records is omitted when 0: %s", b)
 	}
+}
+
+// ledgerListCounter counts the pages read from a ledger.
+type ledgerListCounter struct {
+	usageledger.Store
+	pages int
+}
+
+func (c *ledgerListCounter) List(ctx context.Context, tenant string, q usageledger.Query) (usageledger.Page, error) {
+	c.pages++
+	return c.Store.List(ctx, tenant, q)
+}
+
+// The counters answer a status request. Reading the calls behind them would
+// make every status as slow as the ledger is long.
+func TestBudgetStatusReadsTheLedgerOnlyForSpenders(t *testing.T) {
+	b := budgetAPINew(t, true)
+	b.call("PUT", "/api/v1/budgets/org", budgetJSON("org", "", "Org", "requests", "50", ""))
+	ledger := &ledgerListCounter{Store: b.h.Ledger.Store()}
+	b.h.Ledger = usageledger.NewRecorder(ledger)
+	b.verified("root", "admins")
+	b.role(models.RoleAdmin)
+	if w := b.call("GET", "/api/v1/budgets/org/status", ""); w.Code != 200 || ledger.pages != 0 {
+		t.Fatalf("status %d read %d ledger pages", w.Code, ledger.pages)
+	}
+	if w := b.call("GET", "/api/v1/budgets/org/status?include_top_spenders=true", ""); w.Code != 200 || ledger.pages == 0 {
+		t.Fatalf("status %d read %d ledger pages", w.Code, ledger.pages)
+	}
+}
+
+// Nobody has spent, and nobody knows who has: a client must be able to tell the
+// two apart without reading the notes.
+func TestBudgetStatusTellsNoSpendersFromUnknownOnes(t *testing.T) {
+	b := budgetAPINew(t, true)
+	b.call("PUT", "/api/v1/budgets/org", budgetJSON("org", "", "Org", "requests", "50", `,"members":{"groups":[`+apGroup("admins")+`]}`))
+	b.verified("root", "admins")
+	b.role(models.RoleAdmin)
+	status := func(query string) string { return b.call("GET", "/api/v1/budgets/org/status"+query, "").Body.String() }
+	if got := status("?include_top_spenders=true"); !strings.Contains(got, `"top_spenders":[]`) {
+		t.Errorf("nobody has spent: %s", got)
+	}
+	if got := status(""); strings.Contains(got, `"top_spenders"`) {
+		t.Errorf("not asked for: %s", got)
+	}
+	mcpPost(b.apFixture, "/ap/ide/mcp", apSearchCall)
+	b.h.Ledger.Flush()
+	if got := status("?include_top_spenders=true"); !strings.Contains(got, `"spent":"1"`) || !strings.Contains(got, `"top_spenders":[{`) {
+		t.Errorf("one call: %s", got)
+	}
+	for _, tc := range []struct {
+		name, note string
+		ledger     *usageledger.Recorder
+	}{
+		{"no ledger", "top spenders need the usage ledger", nil},
+		{"the record is lost", "the usage ledger has no record of what was spent", usageledger.NewRecorder(usageledger.NewMemoryStore())},
+		{"the scan ends early", "the newest ledger records only", usageledger.NewRecorder(otherBudgetsLedger{usageledger.NewMemoryStore()})},
+	} {
+		b.h.Ledger = tc.ledger
+		if got := status("?include_top_spenders=true"); strings.Contains(got, `"top_spenders"`) || !strings.Contains(got, tc.note) {
+			t.Errorf("%s: %s", tc.name, got)
+		}
+	}
+}
+
+// otherBudgetsLedger is a store that filters by budget after reading, as Firestore
+// does: the newest records belong to other budgets, up to the limit of the scan.
+type otherBudgetsLedger struct{ usageledger.Store }
+
+func (otherBudgetsLedger) List(context.Context, string, usageledger.Query) (usageledger.Page, error) {
+	return usageledger.Page{Scanned: usageledger.MaxSummaryScanned, NextCursor: "more"}, nil
 }

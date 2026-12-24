@@ -30,19 +30,34 @@ no traffic to either backend and reserves no funds.
 
 | If you see | What to check |
 | --- | --- |
-| One backend is blocked but the result is `eligible` | Another backend passed. Review each `decision` before relying on failover. [Test a draft rule on both backends](access-policies.md#check-a-draft-against-both-model-backends). |
+| One backend is blocked but the result is `eligible` | The route still reaches a backend that passed. Review each `decision` before relying on failover. [Test a draft rule on both backends](access-policies.md#check-a-draft-against-both-model-backends). |
+| `code` | The `X-Aiplex-Error-Code` that a call gets from this backend, for example `QUOTA_COVERAGE_UNAVAILABLE` when no quota binding names the model. See [what the codes mean](access-points.md#admission-is-not-a-grant). |
+| `Not reached` in the explanation | An earlier backend refuses the call with an error that does not [move to the next backend](#safety-rules), so the route ends there. Fix the earlier backend first. |
 | `reason: excluded_price_unknown` | The route requires a comparable price. Check the model and surface price selectors. A known price in another currency also falls outside the comparison. |
 | `breaker: half_open` | A live call must test the recovering backend. The preview leaves that probe available. Breakers belong to the answering replica. |
 | `budget_known: false` | A preceding check stopped evaluation, or budget selection was inconclusive. An empty list in this case says nothing about coverage. |
 | `reason: dynamic` | Weights or prompt affinity choose the live order. The preview shows candidates in configuration order, with any price exclusions last. |
 
-The preview uses the signed-in caller and the first common wire for the
-alias. Check `operation` before applying the result to a client. Streaming,
-stateful follow-ups and other operations can have different grants or
-policies. If a representative stateless operation cannot be resolved, the
-result is `uncertain`. Dispatch still checks live authority, credentials,
-hooks, capacity and available quota. A simulation never creates an approval
-or records model usage. Control-plane auditing records the `simulate` action.
+The preview takes the first wire that every backend of the alias serves and
+builds its smallest request, once plain and once streaming. It passes both
+through the checks a call has to pass before anything is reserved or sent: the
+access point, grants, access policies, the quota binding with its provider
+limits, and the matching budgets. These are the checks of a live call, not a
+copy of them. A call they refuse is `blocked` here with the same code. Many
+clients stream by default, so a backend whose streaming operation is installed
+but not covered is blocked too.
+
+`eligible` is not a promise that the next call succeeds. The preview can't know
+what is left of budgets, rates and concurrency, or whether credentials, hooks,
+capacity and the provider work. It doesn't check the approved process that a
+Business AI Code call can need. It uses the signed-in caller, so another
+person's grants need their own check. Other operations of the alias, such as a
+stateful follow-up, can have other grants and policies: compare `operation`. If
+no representative request can be built, the result is `uncertain`. The preview
+covers model aliases, not tools or agents.
+
+A simulation never creates an approval or records model usage. Control-plane
+auditing records the `simulate` action.
 
 ## Configuration
 

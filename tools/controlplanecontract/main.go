@@ -129,7 +129,7 @@ var operations = []operation{
 	{ID: "getBudget", Method: "get", Path: "/api/v1/budgets/{id}", Access: "operator", AllowBudgetAdjuster: true, Response: "BudgetRecord", Go: "GetBudget", Python: "get_budget", TypeScript: "getBudget", ETag: true},
 	{ID: "putBudget", Method: "put", Path: "/api/v1/budgets/{id}", Access: "admin", Response: "BudgetRecord", Request: "Budget", Go: "PutBudget", Python: "put_budget", TypeScript: "putBudget", IfMatch: ifMatchCreateOrReplace},
 	{ID: "deleteBudget", Method: "delete", Path: "/api/v1/budgets/{id}", Access: "admin", Go: "DeleteBudget", Python: "delete_budget", TypeScript: "deleteBudget", IfMatch: ifMatchRequired},
-	{ID: "getBudgetStatus", Method: "get", Path: "/api/v1/budgets/{id}/status", Access: "authenticated", Response: "BudgetStatus", Go: "GetBudgetStatus", Python: "get_budget_status", TypeScript: "getBudgetStatus", Query: []string{"scope_key", "model", "include_zero_usage_seats", "roster_id"}},
+	{ID: "getBudgetStatus", Method: "get", Path: "/api/v1/budgets/{id}/status", Access: "authenticated", Response: "BudgetStatus", Go: "GetBudgetStatus", Python: "get_budget_status", TypeScript: "getBudgetStatus", Query: []string{"scope_key", "model", "include_top_spenders", "include_zero_usage_seats", "roster_id"}, Description: "Top spenders and zero-usage seats are summed from the usage ledger, which takes longer the more calls the window holds. Both need the admin role."},
 	{ID: "previewBudget", Method: "post", Path: "/api/v1/budgets/preview", Access: "admin", Response: "BudgetPreview", Request: "BudgetPreviewRequest", Go: "PreviewBudgets", Python: "preview_budget", TypeScript: "previewBudget"},
 	{ID: "queryUsageRecords", Method: "get", Path: "/api/v1/usage/records", Access: "authenticated", Response: "UsagePage", Go: "QueryUsageRecords", Python: "list_usage_records", TypeScript: "listUsageRecords"},
 	{ID: "getUsageRecord", Method: "get", Path: "/api/v1/usage/records/{id}", Access: "authenticated", Response: "UsageRecordDetail", Go: "GetUsageLedgerRecord", Python: "get_usage_record", TypeScript: "getUsageRecord"},
@@ -585,7 +585,7 @@ func querySchema(name string) object {
 		return object{"type": "integer", "format": "int64", "minimum": 1}
 	case "status_code":
 		return object{"type": "integer", "minimum": 100, "maximum": 599}
-	case "batch", "merge_sources", "feedback", "has_unknown_effects", "has_obligations", "include_unadmitted", "include_reported", "include_zero_usage_seats", "active", "verbose":
+	case "batch", "merge_sources", "feedback", "has_unknown_effects", "has_obligations", "include_unadmitted", "include_reported", "include_top_spenders", "include_zero_usage_seats", "active", "verbose":
 		return object{"type": "boolean"}
 	case "format":
 		return object{"type": "string", "enum": []string{"csv", "jsonl"}}

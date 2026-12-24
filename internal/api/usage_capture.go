@@ -1255,14 +1255,14 @@ func normalizeExclusiveInput(counters map[string]int64) {
 // ModelPrices returns the tenant's valid model-price resources. Invalid stored
 // specs are skipped: an unreadable price never becomes a guessed price.
 func (h *ConnectedHandler) ModelPrices(ctx context.Context, tenant string) ([]usageledger.Price, error) {
-	return modelPricesFrom(ctx, h.Store, tenant)
+	return cachedKind(ctx, h, &h.priceCache, tenant, usageledger.PriceKind, h.loadModelPrices)
 }
 
-func modelPricesFrom(ctx context.Context, store resources.Store, tenant string) ([]usageledger.Price, error) {
-	if store == nil {
+func (h *ConnectedHandler) loadModelPrices(ctx context.Context, tenant string) ([]usageledger.Price, error) {
+	if h.Store == nil {
 		return nil, fmt.Errorf("price store unavailable")
 	}
-	records, err := store.List(ctx, tenant, usageledger.PriceKind)
+	records, err := h.Store.List(ctx, tenant, usageledger.PriceKind)
 	if err != nil {
 		return nil, err
 	}

@@ -247,7 +247,7 @@ Row fields:
 | `caller_kinds` | array of string | Always an array |
 | `qos_class` | string | Omitted when the access point has no QoS class |
 | `counts` | object | `models`, `tools` and `skills`: the number of entries of each |
-| `quota_coverage` | object | `state` and `detail`. `state` is `not_required`, `covered`, `uncovered` or `unknown`. |
+| `quota_coverage` | object | `state` and `detail`. `state` is `not_required`, `covered`, `uncovered` or `unknown`. With QuotaPlex on, `detail` names models and tool connections that no quota binding covers; calls to them are refused. The state is then `uncovered` if this holds for all of them, else `unknown`. |
 
 ### Status codes and errors
 

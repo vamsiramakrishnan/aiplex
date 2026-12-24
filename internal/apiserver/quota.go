@@ -219,14 +219,6 @@ func (a *declaredProviderLimits) Bounds(ctx context.Context, r api.QuotaBoundsRe
 	return proof, nil
 }
 
-// Simulation supplies a binding with the saved connection's resolved billing
-// target. Admission and dispatch still validate the actual request.
-func (a *declaredProviderLimits) CoversBinding(b api.QuotaBinding, at time.Time) bool {
-	e, ok := a.entries[quotaTenantKey{b.TenantID, b.ID}]
-	target := quotaplex.Target{Provider: b.Provider, ModelVersion: b.ModelVersion, BillingAccount: b.BillingAccount, Region: b.Region}
-	return ok && e.coversTarget(b.Model, target, at) && e.CombinedOutputCeiling > 0
-}
-
 type configuredActorMembership struct {
 	actors map[quotaTenantKey]quotaplex.Subject
 }

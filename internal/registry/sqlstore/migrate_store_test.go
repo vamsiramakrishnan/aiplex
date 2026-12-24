@@ -218,8 +218,9 @@ func TestMigrateStoreFullAndConfigScope(t *testing.T) {
 // A table that MigrateStore leaves behind needs a reason here.
 func TestMigrateStoreAccountsForEveryTable(t *testing.T) {
 	accounted := map[string]string{
-		"aiplex_schema_versions": "each database records its own migrations",
-		"aiplex_caller_windows":  "rate limit counts of the current minute",
+		"aiplex_schema_versions":       "each database records its own migrations",
+		"aiplex_caller_windows":        "rate limit counts of the current minute",
+		"module_resource_fingerprints": "written by the triggers of the target",
 	}
 	for _, spec := range append(slices.Clone(migrateTables), derivedUsageTables...) {
 		accounted[spec.name] = "copied"

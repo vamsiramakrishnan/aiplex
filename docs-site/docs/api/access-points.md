@@ -13,7 +13,7 @@ An access point is one stable URL, `/ap/{id}/…`, in front of a tenant's models
 | PUT | `/api/v1/access-points/{id}` | Create or update an access point | `admin` role |
 | DELETE | `/api/v1/access-points/{id}` | Delete an access point | `admin` role |
 | POST | `/api/v1/access-points/{id}/quota-plan` | Render and validate the QoS quota fragment. Never activates a policy. | `admin` role |
-| POST | `/api/v1/access-points/{id}/simulate` | Check model routing, access and budget matches under the signed-in administrator’s identity. | `admin` role |
+| POST | `/api/v1/access-points/{id}/simulate` | Check model routing, access, quota bindings and budget matches under the signed-in administrator’s identity. | `admin` role |
 | GET | `/api/v1/access-points/{id}/routing` | Live routing state of routed models in the answering API process: per backend, the circuit breaker (`state`, `consecutive_failures`, `opened_at`, `half_open_at`) and the last outcomes; response-cache occupancy (`cache_store`). | `admin` or `deployer` role |
 | POST | `/api/v1/access-points/{id}/cache/purge` | Remove cached answers of the access point, or of one model with `?model=`, in the answering API process. Returns `{"purged": n}`. | `admin` role |
 
@@ -230,7 +230,10 @@ caller and tenant always come from the verified request.
 
 On a fresh local stack the response is HTTP 200 with `outcome: eligible`.
 The first candidate can still serve the model. The second has
-`decision: blocked` and `rule_id: skip-secondary`. Reject a rollout that
+`decision: blocked`, `code: ACCESS_POLICY_DENIED` and `rule_id: skip-secondary`.
+`code` is the `X-Aiplex-Error-Code` a call gets from that backend. It is absent when
+no single refusal decided, for example when a circuit breaker is open or an earlier
+backend already ends the route. Reject a rollout that
 needs two usable routes if either candidate fails. See the
 [route preview guide](/docs/library/reliability-and-routing#preview-a-route-before-deployment)
 for the checks and their limits.

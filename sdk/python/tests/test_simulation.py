@@ -25,6 +25,7 @@ class SimulationTests(IsolatedAsyncioTestCase):
             client = Client("https://example.test", "test", http_client=http)
             result = client.simulate_access_point("local", MODEL, candidate=DRAFT)
             self.assertEqual(result.candidates[1].rule_id, "deny-secondary")
+            self.assertEqual([c.code for c in result.candidates], [None, "ACCESS_POLICY_DENIED"])
             self.assertEqual(result.candidates[0].price_amount, "0.000000000000000001")
             self.assertIsNone(result.candidates[1].price_amount)
         async with httpx.AsyncClient(transport=transport) as http:
@@ -38,7 +39,7 @@ class SimulationTests(IsolatedAsyncioTestCase):
             {"outcome": "blocked"}, {"access_point_id": "wrong"}, {"model": "wrong"}, {"notes": []},
             {"candidates": []}, {"candidates": [unknown, first]}, {"candidates": [{**first, "breaker": "open"}]},
             {"candidates": [{**first, "price_amount": "0.0000000000000000001"}]},
-            {"candidates": [{**first, "price_known": 0}]}, {"candidates": [{**first, "budget_known": False}]},
+            {"candidates": [{**first, "code": 503}]}, {"candidates": [{**first, "price_known": 0}]}, {"candidates": [{**first, "budget_known": False}]},
         ]:
             with self.subTest(patch=patch), self.assertRaises(AiplexError):
                 Simulation.from_wire({**FIXTURE, **patch}, "local", MODEL)

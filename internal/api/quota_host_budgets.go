@@ -244,10 +244,11 @@ func budgetDrawScale(b budgets.Budget, meters map[string]quotaplex.Meter) (uint8
 
 // budgetDraws is the outcome of resolving a request's budgets.
 type budgetDraws struct {
-	Draws   []quotaplex.BudgetDraw
-	Matches []budgets.Match
-	Skipped []budgets.Match
-	Facts   budgets.Facts
+	resolved bool // every match and its adjustments were read
+	Draws    []quotaplex.BudgetDraw
+	Matches  []budgets.Match
+	Skipped  []budgets.Match
+	Facts    budgets.Facts
 	// Plane is the plane of the request the draws were resolved for.
 	Plane string
 }
@@ -337,6 +338,7 @@ func normalizeBudgetScopeKey(b budgets.Budget, raw string) (string, error) {
 func (h *QuotaHost) resolveBudgets(ctx context.Context, tenantID string, tenant quotaTenant, facts budgets.Facts, plane string, deployment bool) (budgetDraws, error) {
 	out := budgetDraws{Facts: facts, Plane: plane}
 	if h.budgets == nil {
+		out.resolved = true
 		return out, nil
 	}
 	tree, err := h.budgets.Tree(ctx, tenantID)
@@ -412,6 +414,7 @@ func (h *QuotaHost) resolveBudgets(ctx context.Context, tenantID string, tenant 
 		}
 		return out.Draws[i].ScopeKey < out.Draws[j].ScopeKey
 	})
+	out.resolved = true
 	return out, nil
 }
 

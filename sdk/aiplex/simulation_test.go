@@ -30,7 +30,7 @@ func TestSimulateAccessPoint(t *testing.T) {
 	client := aiplex.NewClient(server.URL)
 	req := aiplex.SimulationRequest{Model: "mock-gpt-ha", Candidate: &aiplex.AccessPolicy{ID: "preview"}}
 	got, err := client.SimulateAccessPoint(t.Context(), "local", req)
-	if err != nil || got.Outcome != "eligible" || len(got.Candidates) != 2 || got.Candidates[1].RuleID != "deny-secondary" {
+	if err != nil || got.Outcome != "eligible" || len(got.Candidates) != 2 || got.Candidates[1].RuleID != "deny-secondary" || got.Candidates[1].Code != "ACCESS_POLICY_DENIED" {
 		t.Fatalf("simulation: %+v, %v", got, err)
 	}
 	req.Model = "other"

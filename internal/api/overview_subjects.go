@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"github.com/vamsiramakrishnan/aiplex/pkg/budgets"
+	"github.com/vamsiramakrishnan/aiplex/pkg/routing"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -1074,11 +1076,17 @@ type OverviewAllocations struct {
 
 func (h *OverviewHandler) apQuota(tenant string, ap AccessPoint) OverviewAccessPointQuota {
 	out := OverviewAccessPointQuota{AccessPointID: ap.ID, Allocations: OverviewAllocations{Budgets: []quotaplex.BudgetRule{}, Rates: []quotaplex.RateRule{}, Concurrency: []quotaplex.ConcurrencyRule{}}}
+	if ap.QoS != nil {
+		out.QoSClass = ap.QoS.Class
+	}
+	if state, detail := h.Connected.Quota.unboundResources(tenant, ap); state != "" {
+		out.Coverage = OverviewQuotaCoverage{State: state, Detail: detail}
+		return out
+	}
 	if ap.QoS == nil {
 		out.Coverage = OverviewQuotaCoverage{State: "not_required", Detail: "the access point has no qos block, so requests do not require a quota control"}
 		return out
 	}
-	out.QoSClass = ap.QoS.Class
 	policy, ok := h.Connected.Quota.tenantPolicy(tenant)
 	if !ok {
 		out.Coverage = OverviewQuotaCoverage{State: overviewUnknown, Detail: "no quota policy is visible to this server for the tenant; requests through a qos access point fail closed without a matching control"}
@@ -1105,6 +1113,9 @@ func (h *OverviewHandler) apQuota(tenant string, ap AccessPoint) OverviewAccessP
 	}
 	if len(ap.Tools) > 0 {
 		planes = append(planes, "mcplex")
+	}
+	if len(ap.Agents) > 0 {
+		planes = append(planes, "a2aplex")
 	}
 	if len(ap.Skills) > 0 {
 		planes = append(planes, "skillsplex")
@@ -1133,6 +1144,67 @@ func (h *OverviewHandler) apQuota(tenant string, ap AccessPoint) OverviewAccessP
 		out.Coverage = OverviewQuotaCoverage{State: "uncovered", Detail: firstErr}
 	}
 	return out
+}
+
+// unboundResources reports the models, tool connections and agents of an access
+// point that no quota binding names. Admission refuses every call to them with
+// QUOTA_COVERAGE_UNAVAILABLE, whoever the caller is, and the refusal ends a
+// routed call. The state is empty when there is nothing to report or no quota
+// host. It reads no model surface: a saved name that carries a publisher path
+// matches the plain name of a binding.
+func (h *QuotaHost) unboundResources(tenant string, ap AccessPoint) (state, detail string) {
+	if h == nil {
+		return "", ""
+	}
+	if _, ok := h.tenants[tenant]; !ok {
+		return "uncovered", "the quota configuration has no entry for this tenant; managed calls are refused"
+	}
+	bound := func(plane, resource, model string) bool {
+		for {
+			if h.covered[quotaBindingKey(tenant, plane, resource, "", model)] {
+				return true
+			}
+			_, plain, path := strings.Cut(model, "/")
+			if !path {
+				return false
+			}
+			model = plain
+		}
+	}
+	var gaps []string
+	refused := 0 // models, tool connections and agents that nothing covers
+	for _, m := range ap.Models {
+		backends := m.allBackends()
+		open := slices.DeleteFunc(slices.Clone(backends), func(b routing.Backend) bool { return bound("llmplex", b.SurfaceRef, b.NativeModel) })
+		if len(open) == len(backends) {
+			gaps, refused = append(gaps, "model "+m.Name), refused+1
+			continue
+		}
+		for _, b := range open {
+			gaps = append(gaps, "model "+m.Name+" on "+b.SurfaceRef+"/"+b.NativeModel)
+		}
+	}
+	for _, t := range ap.Tools {
+		if !bound("mcplex", t.ConnectionRef, "") {
+			gaps, refused = append(gaps, "tool connection "+t.ConnectionRef), refused+1
+		}
+	}
+	for _, a := range ap.Agents {
+		if !bound("a2aplex", a.ConnectionRef, "") {
+			gaps, refused = append(gaps, "agent "+a.Name), refused+1
+		}
+	}
+	if len(gaps) == 0 {
+		return "", ""
+	}
+	state = overviewUnknown
+	if refused == len(ap.Models)+len(ap.Tools)+len(ap.Agents) && len(ap.Skills) == 0 {
+		state = "uncovered"
+	}
+	if len(gaps) > 3 {
+		gaps = append(slices.Clone(gaps[:3]), fmt.Sprintf("%d more", len(gaps)-3))
+	}
+	return state, "no quota binding covers " + strings.Join(gaps, ", ") + "; calls to them are refused"
 }
 
 func (h *OverviewHandler) subjectQuota(tenant string, aps []AccessPoint, admitted []OverviewAdmission) OverviewSubjectQuota {

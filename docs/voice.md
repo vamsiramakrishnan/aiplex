@@ -199,7 +199,8 @@ aiplex budgets create voice-daily --unit requests --amount 20 --window day --acc
 aiplex access-points simulate talk --model gemini-live-2.5-flash-native-audio --expect eligible
 ```
 
-A simulation checks eligibility without opening a model session. Each
+A simulation checks the grants, the policies and the quota binding of
+`live.connect` without opening a model session. Each
 admitted session counts once regardless of turns. A session limit does
 not cap minutes or the Google invoice. For token control, configure
 [renewable allowance windows](model-providers.md#websocket-sessions) with

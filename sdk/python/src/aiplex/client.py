@@ -710,12 +710,16 @@ class Client(_ClientBase, _ClientWave4Mixin, _ClientEnterpriseMixin):
         model: str | None = None,
         include_zero_usage_seats: bool = False,
         roster_id: str | None = None,
+        include_top_spenders: bool = False,
     ) -> BudgetStatus:
         """Counters of a budget in its current window.
 
         Members of the budget see spent, reserved and remaining; operators see
         more. A caller who is not a direct member gets a not-found error.
         Optional ``scope_key`` and ``model`` select scoped/model-attributed counters.
+        ``include_top_spenders`` (administrators) adds the principals with the most
+        usage in the window; the API sums them from the usage ledger, which takes
+        longer the more calls the window holds.
         """
         quoted = _quote_segment(id, "id")
         params: dict[str, str] = {}
@@ -732,6 +736,8 @@ class Client(_ClientBase, _ClientWave4Mixin, _ClientEnterpriseMixin):
                 params["roster_id"] = cleaned_roster
         elif cleaned_roster is not None:
             raise ValueError("roster_id applies only when include_zero_usage_seats is True")
+        if include_top_spenders:
+            params["include_top_spenders"] = "true"
         return BudgetStatus.from_wire(self._request("GET", f"/api/v1/budgets/{quoted}/status", params=params))
 
     def list_budgets(self) -> list[BudgetRecord]:
@@ -1608,6 +1614,7 @@ class AsyncClient(_ClientBase, _AsyncClientEnterpriseMixin):
         model: str | None = None,
         include_zero_usage_seats: bool = False,
         roster_id: str | None = None,
+        include_top_spenders: bool = False,
     ) -> BudgetStatus:
         """Fetch counters of a budget in its current window."""
         quoted = _quote_segment(id, "id")
@@ -1625,6 +1632,8 @@ class AsyncClient(_ClientBase, _AsyncClientEnterpriseMixin):
                 params["roster_id"] = cleaned_roster
         elif cleaned_roster is not None:
             raise ValueError("roster_id applies only when include_zero_usage_seats is True")
+        if include_top_spenders:
+            params["include_top_spenders"] = "true"
         return BudgetStatus.from_wire(await self._request("GET", f"/api/v1/budgets/{quoted}/status", params=params))
 
     async def list_marketplace(

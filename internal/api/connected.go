@@ -22,6 +22,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/deployment"
 	"github.com/vamsiramakrishnan/aiplex/pkg/elevation"
 	"github.com/vamsiramakrishnan/aiplex/pkg/governance"
+	"github.com/vamsiramakrishnan/aiplex/pkg/hooks"
 	"github.com/vamsiramakrishnan/aiplex/pkg/mcpregistry"
 	"github.com/vamsiramakrishnan/aiplex/pkg/memplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
@@ -116,8 +117,8 @@ type ConnectedHandler struct {
 	toolDiscoveries     sync.Map // toolDiscoveryKey -> *toolDiscovery; in-flight only
 	policyCacheMu       sync.RWMutex
 	policyCache         map[string]compiledPolicySnapshot
-	hookCacheMu         sync.RWMutex
-	hookCache           map[string]cachedHookPolicies
+	hookCache           kindCache[hooks.Policy]
+	priceCache          kindCache[usageledger.Price]
 	apValidationMu      sync.RWMutex
 	apValidationCache   map[apValidationKey]cachedAPValidation
 	// Tags resolves record tags (access point labels and the allowlisted

@@ -61,6 +61,15 @@ def test_budget_status_member_and_operator_views(fake_api: FakeAPI, client: Clie
         client.get_budget_status("")
 
 
+def test_budget_status_adds_top_spenders_on_request_only(fake_api: FakeAPI, client: Client) -> None:
+    fake_api.route("GET", "/api/v1/budgets/team/status", json={**MEMBER_STATUS, "top_spenders": [{"principal_id": "alice"}]})
+    client.get_budget_status("team")
+    assert fake_api.requests[-1].query == {}
+    st = client.get_budget_status("team", include_top_spenders=True)
+    assert fake_api.requests[-1].query == {"include_top_spenders": "true"}
+    assert st.top_spenders == [{"principal_id": "alice"}]
+
+
 def test_budget_filter_and_record_field() -> None:
     assert UsageFilter(budget_id="team").to_query() == {"budget_id": "team"}
     rec = UsageRecord.from_wire({"id": "ul_1", "budget_ids": ["org", "team"]})

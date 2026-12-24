@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -460,7 +461,7 @@ type BudgetStatus struct {
 	Thresholds              []int                  `json:"thresholds,omitempty"`
 	ThresholdEvents         []BudgetThresholdEvent `json:"threshold_events,omitempty"`
 	Children                []BudgetChild          `json:"children,omitempty"`
-	TopSpenders             []BudgetSpender        `json:"top_spenders,omitempty"`
+	TopSpenders             []BudgetSpender        `json:"top_spenders,omitzero"` // empty: nobody has spent; absent: not known, or not asked for
 	LicensedRosterID        string                 `json:"licensed_roster_id,omitempty"`
 	LicensedSeatsTotal      *int                   `json:"licensed_seats_total,omitempty"`
 	ZeroUsageSeatsTotal     *int                   `json:"zero_usage_seats_total,omitempty"`
@@ -629,11 +630,12 @@ func (h *ConnectedHandler) budgetStatusForModelImpl(ctx context.Context, tenant 
 	}
 	st.OverrideGroup = b.OverrideGroup
 	st.Precedence = b.Precedence
-	unknown, estimated := bal.UnknownCost, bal.Estimated
+	unknown, estimated, consumed := bal.UnknownCost, bal.Estimated, bal.Consumed
 	spendersWin := bal.Window
 	for _, wb := range bals[1:] {
 		unknown = max(unknown, wb.UnknownCost)
 		estimated = max(estimated, wb.Estimated)
+		consumed = max(consumed, wb.Consumed)
 		if wb.Window.Start.Before(spendersWin.Start) {
 			spendersWin.Start = wb.Window.Start
 		}
@@ -689,6 +691,12 @@ func (h *ConnectedHandler) budgetStatusForModelImpl(ctx context.Context, tenant 
 	var fullSummary *usageledger.Summary
 	if spenders {
 		top, summary, note := h.budgetWindowSummaryAndSpenders(ctx, tenant, b, spendersWin)
+		// Whether nobody has spent is for the counters to say. The ledger can lag behind
+		// them or miss a record.
+		if len(top) == 0 && (unknown > 0 || consumed > 0) {
+			top = nil
+			note = cmp.Or(note, "top spenders are not known: the usage ledger has no record of what was spent")
+		}
 		st.TopSpenders = top
 		fullSummary = summary
 		if note != "" {
@@ -760,7 +768,9 @@ func (h *ConnectedHandler) budgetStatusPartitionedZeroSeats(ctx context.Context,
 		Notes:             []string{"partitioned budget counters omitted without ?scope_key=; reporting zero-usage licensed seats across the active window"},
 	}
 	top, summary, note := h.budgetWindowSummaryAndSpenders(ctx, tenant, b, wide)
-	st.TopSpenders = top
+	if len(top) > 0 { // without counters, an empty list does not prove that nobody has spent
+		st.TopSpenders = top
+	}
 	if note != "" {
 		st.Notes = append(st.Notes, note)
 	}
@@ -843,7 +853,7 @@ func (h *ConnectedHandler) budgetWindowSummaryAndSpenders(ctx context.Context, t
 	if h.Ledger == nil || h.Ledger.Store() == nil {
 		return nil, nil, "top spenders need the usage ledger, which is not configured"
 	}
-	summary, err := usageledger.Summarize(ctx, h.Ledger.Store(), tenant, usageledger.SummaryQuery{Filter: usageledger.Filter{BudgetID: b.ID, Since: w.Start, Until: w.End}, GroupBy: []string{"principal_id"}})
+	summary, err := usageledger.Summarize(ctx, h.Ledger.Store(), tenant, usageledger.SummaryQuery{Filter: usageledger.Filter{BudgetID: b.ID, Since: w.Start, Until: w.End, Sources: []string{usageledger.SourceManaged, usageledger.SourceEgressCallout}}, GroupBy: []string{"principal_id"}})
 	if err != nil {
 		return nil, nil, "top spenders are unavailable: the usage ledger could not be read"
 	}
@@ -891,7 +901,7 @@ func (h *ConnectedHandler) budgetWindowSummaryAndSpenders(ctx context.Context, t
 		}
 		return groups[i].Key["principal_id"] < groups[j].Key["principal_id"]
 	})
-	var out []BudgetSpender
+	out := []BudgetSpender{}
 	for _, g := range groups {
 		if len(out) == 10 {
 			break
@@ -986,14 +996,21 @@ func (h *ConnectedHandler) callerFacts(ctx context.Context, tenant string, ident
 	return out, nil
 }
 
-func parseBudgetZeroUsageQuery(w http.ResponseWriter, r *http.Request) (bool, string, bool) {
-	var include bool
-	switch r.URL.Query().Get("include_zero_usage_seats") {
+// budgetStatusFlag reads an optional true or false query parameter.
+func budgetStatusFlag(w http.ResponseWriter, r *http.Request, name string) (value, ok bool) {
+	switch r.URL.Query().Get(name) {
 	case "", "false":
+		return false, true
 	case "true":
-		include = true
-	default:
-		Error(w, r, http.StatusBadRequest, "INVALID_SPEC", "include_zero_usage_seats must be true or false")
+		return true, true
+	}
+	Error(w, r, http.StatusBadRequest, "INVALID_SPEC", name+" must be true or false")
+	return false, false
+}
+
+func parseBudgetZeroUsageQuery(w http.ResponseWriter, r *http.Request) (bool, string, bool) {
+	include, ok := budgetStatusFlag(w, r, "include_zero_usage_seats")
+	if !ok {
 		return false, "", false
 	}
 	rosterID := strings.TrimSpace(r.URL.Query().Get("roster_id"))
@@ -1026,8 +1043,16 @@ func (h *ConnectedHandler) budgetStatusHandler(w http.ResponseWriter, r *http.Re
 		return
 	}
 	requestedScope := r.URL.Query().Get("scope_key")
+	includeSpenders, ok := budgetStatusFlag(w, r, "include_top_spenders")
+	if !ok {
+		return
+	}
 	includeZeroSeats, rosterID, ok := parseBudgetZeroUsageQuery(w, r)
 	if !ok {
+		return
+	}
+	if includeSpenders && !h.isAdmin(r) {
+		Error(w, r, http.StatusForbidden, "FORBIDDEN", "top spenders are usage data and require the admin role")
 		return
 	}
 	if includeZeroSeats && !h.isAdmin(r) {
@@ -1087,7 +1112,7 @@ func (h *ConnectedHandler) budgetStatusHandler(w http.ResponseWriter, r *http.Re
 			return
 		}
 	}
-	st, _, summary, err := h.budgetStatusForModelImpl(r.Context(), tenant, tree, b, scopeKey, model, operator, operator && h.isAdmin(r))
+	st, _, summary, err := h.budgetStatusForModelImpl(r.Context(), tenant, tree, b, scopeKey, model, operator, includeSpenders || includeZeroSeats)
 	if err != nil {
 		Error(w, r, http.StatusServiceUnavailable, "BUDGET_STATUS_UNAVAILABLE", "budget counters are unavailable")
 		return
@@ -1098,8 +1123,11 @@ func (h *ConnectedHandler) budgetStatusHandler(w http.ResponseWriter, r *http.Re
 			return
 		}
 	}
-	if operator && !h.isAdmin(r) {
+	switch {
+	case operator && !h.isAdmin(r):
 		st.Notes = append(st.Notes, "top spenders are usage data and require the admin role")
+	case operator && !includeSpenders && !includeZeroSeats:
+		st.Notes = append(st.Notes, "top spenders are not included; they are summed from the usage ledger with include_top_spenders=true (CLI: --top-spenders)")
 	}
 	JSON(w, http.StatusOK, st)
 }

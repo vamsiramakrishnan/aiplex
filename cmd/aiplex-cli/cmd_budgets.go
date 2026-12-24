@@ -1188,17 +1188,20 @@ func budgetsDeleteCmd() *cobra.Command {
 }
 
 func budgetsStatusCmd() *cobra.Command {
-	var scopeKey string
+	var opts aiplex.BudgetStatusOptions
 	cmd := &cobra.Command{
 		Use:   "status <id>",
 		Short: "Show spent, reserved and remaining for the current window",
 		Long: `Members of a budget see its spent, reserved and remaining amounts. Operators also
-see unknown-cost requests, threshold events, each child budget and, with the
-admin role, the top spenders by principal from the usage ledger.`,
-		Example: "  aiplex budgets status platform\n  aiplex budgets status seat-default --scope-key principal:alice\n  aiplex budgets status platform -o json",
+see unknown-cost requests, threshold events and each child budget.
+
+With the admin role, --top-spenders adds the ten principals with the most usage in
+the window. The API sums them from the usage ledger, which takes longer the more
+calls the window holds.`,
+		Example: "  aiplex budgets status platform\n  aiplex budgets status seat-default --scope-key principal:alice\n  aiplex budgets status platform --top-spenders\n  aiplex budgets status platform -o json",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			st, err := newClient().BudgetStatusWithScope(cmd.Context(), args[0], scopeKey)
+			st, err := newClient().GetBudgetStatusWithOptions(cmd.Context(), args[0], opts)
 			if err != nil {
 				return fmt.Errorf("budget status: %w", err)
 			}
@@ -1209,7 +1212,8 @@ admin role, the top spenders by principal from the usage ledger.`,
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&scopeKey, "scope-key", "", "Partition scope key (e.g. principal-model:alice/google/gemini-2.5-pro); operators or members inspecting their own compound partition")
+	cmd.Flags().StringVar(&opts.ScopeKey, "scope-key", "", "Partition scope key (e.g. principal-model:alice/google/gemini-2.5-pro); operators or members inspecting their own compound partition")
+	cmd.Flags().BoolVar(&opts.IncludeTopSpenders, "top-spenders", false, "Add the principals with the most usage in the window (admin role)")
 	return cmd
 }
 
@@ -1287,6 +1291,9 @@ func renderBudgetStatus(out io.Writer, st *aiplex.BudgetStatus) {
 			rows = append(rows, []string{ch.ID, spDash(ch.DisplayName), ch.Limit, ch.Spent, ch.Remaining})
 		}
 		spTable(out, []string{"ID", "NAME", "LIMIT", "SPENT", "REMAINING"}, rows)
+	}
+	if st.TopSpenders != nil && len(st.TopSpenders) == 0 {
+		_, _ = fmt.Fprintln(out, "\nTop spenders (usage ledger): none in this window")
 	}
 	if len(st.TopSpenders) > 0 {
 		fmt.Fprintln(out, "\nTop spenders (usage ledger)")

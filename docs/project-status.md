@@ -62,7 +62,7 @@ before changing storage modes.
 ## Verify a change before deployment
 
 - [Connect and check a client](managed-client-paths.md). The CLI checks on-disk settings and can look up a managed request. A matching request alone cannot establish which local process sent it.
-- [Simulate a model route](reliability-and-routing.md). Administrators can test an unsaved policy against their current grants. Hooks, capacity, available quota and provider responses still depend on live dispatch.
+- [Simulate a model route](reliability-and-routing.md#preview-a-route-before-deployment). Administrators can test an unsaved policy against their current grants. The preview and a live call share the checks of grants, policies, quota bindings, provider limits and matching budgets. Hooks, capacity, available quota and provider responses still depend on live dispatch. Tools and agents have no preview.
 - [Review rollout drift](fleet-rollouts.md). The server reports up to 5,000 devices per rollout and withholds deployment advice on incomplete reports. MDM delivery stays with the operator.
 - [Run the failure drills](operations-resilience.md). The drills exercise local mock providers and SQL backends. Actual cloud failover, vendor delivery and production SLOs need deployment-specific qualification.
 

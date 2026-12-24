@@ -252,10 +252,11 @@ To renew limits, verify the evidence, increment the affected tenant's policy
 revision and set its `expected_digest` to its active policy digest. Leave
 other tenants' revisions unchanged. Roll out the same configuration to every
 replica. A replica serving a stale policy fails its readiness check.
-For Business AI Code, run `aiplex access-points simulate`
-with `--expect-baic-version` to check both generate and stream pins and their
-declared limits against the saved connection's billing project and region.
-Simulation cannot verify that the upstream enforces the limits.
+Then run `aiplex access-points simulate` for each model alias. It uses the same
+checks as admission: the binding, its declared limits, and the billing project
+and region of the saved connection, for the plain and the streaming operation.
+For Business AI Code, add `--expect-baic-version` to compare the version pins
+too. Simulation cannot verify that the upstream enforces the limits.
 
 ### Respond to an overrun
 

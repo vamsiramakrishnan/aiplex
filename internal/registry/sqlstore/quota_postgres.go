@@ -42,13 +42,6 @@ const (
 )
 
 const (
-	// A transition that cannot get its records gives up before its caller does.
-	// The locks of a replica that disappears inside a transaction go with the
-	// idle timeout; without it they would stay until TCP notices the loss. The
-	// settings end with the transaction because a pooler can share the session.
-	boundQuotaLocks = `SELECT set_config('lock_timeout', '3s', true),
-		set_config('idle_in_transaction_session_timeout', '5s', true)`
-
 	readQuotaRecords = `SELECT q.kind, q.id, q.value_json
 		FROM unnest($2::text[], $3::text[]) AS k(kind, id)
 		JOIN quota_records q ON q.tenant_id = $1 AND q.kind = k.kind AND q.id = k.id`
@@ -173,27 +166,22 @@ func distinctQuotaKeys(keys []quotaplex.Key) []quotaplex.Key {
 	return slices.Compact(keys)
 }
 
-const (
-	maxQuotaAttempts = 12
-	// Long enough to wait for the locks and then commit on a slow database.
-	quotaBatchTimeout = 10 * time.Second
-)
-
-// quotaRetryBackoff is full jitter over a window that doubles from 2ms to 32ms.
-var quotaRetryBackoff = retry.Backoff{Base: 2 * time.Millisecond, Max: 32 * time.Millisecond}
+// quotaBatchTimeout is long enough to wait for the locks (boundRowLocks) and
+// then commit on a slow database.
+const quotaBatchTimeout = 10 * time.Second
 
 // transact runs body in a transaction and repeats it while the database asks
 // for that. It never repeats a transaction that may have committed.
 func (q postgresQuota) transact(ctx context.Context, isolation quotaIsolation, tenant string, body func(*pgQuotaTx) error) error {
 	for attempt := 1; ; attempt++ {
 		again, err := q.attempt(ctx, isolation, tenant, body)
-		if isLockTimeout(err) || (again && attempt == maxQuotaAttempts) {
+		if isLockTimeout(err) || (again && attempt == maxTxAttempts) {
 			return fmt.Errorf("%w: %w", quotaplex.ErrContention, err)
 		}
 		if !again {
 			return err
 		}
-		if waitErr := retry.Sleep(ctx, quotaRetryBackoff.Delay(attempt)); waitErr != nil {
+		if waitErr := retry.Sleep(ctx, txRetryBackoff.Delay(attempt)); waitErr != nil {
 			return fmt.Errorf("%w: %w", waitErr, err)
 		}
 	}
@@ -237,7 +225,7 @@ func (tx *pgQuotaTx) send(queue func(*pgx.Batch)) error {
 		tx.begun = true
 		batch.Queue(string(tx.isolation))
 		if tx.isolation == quotaLocking {
-			batch.Queue(boundQuotaLocks)
+			batch.Queue(boundRowLocks)
 		}
 	}
 	queue(&batch)

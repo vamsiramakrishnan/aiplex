@@ -358,8 +358,11 @@ Check the backends for a model without sending a prompt, reserving quota or
 changing configuration. The API uses your verified identity. A candidate
 replaces the policy with the same ID for this check only.
 
-An eligible backend passed the simulated checks. The live request still
-needs quota and a working provider. Without an expectation all three
+The API builds the smallest plain and streaming request of the model and
+applies the checks of a live call to both: grants, access policies, the quota
+binding with its provider limits, and matching budgets. A blocked backend names
+the error code a call would get. An eligible one can still refuse a call when a
+budget is used up or the provider fails. Without an expectation all three
 outcomes exit 0. A mismatch prints the result and exits 1, including with -o json.
 
 To verify why a call is blocked, add --expect-rule policy-id/rule-id.

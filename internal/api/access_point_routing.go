@@ -280,15 +280,24 @@ func (a *routeAttempt) classify(status int) {
 		if hint, ok, _ := routing.RetryAfter(a.dispatch.Header, time.Now()); ok && status >= 400 {
 			a.retryAfter = &hint
 		}
-	case strings.HasPrefix(a.errorCode, "CAPACITY_"):
-		a.outcome = routing.OutcomeCapacity
-	case strings.HasPrefix(a.errorCode, "QUOTA_") && (status == http.StatusTooManyRequests || status == http.StatusForbidden) && a.errorCode != "QUOTA_EXECUTION_REVOKED" && a.errorCode != "QUOTA_ACCESS_POINT_CHANGED":
-		a.outcome = routing.OutcomeQuotaDenied
 	case status < 400:
 		a.outcome = routing.OutcomeOK
 	default:
-		a.outcome = routing.OutcomeRefused
+		a.outcome = refusalOutcome(a.errorCode, status)
 	}
+}
+
+// refusalOutcome is the outcome of a call AIPlex refused before the provider
+// was asked. The route's policy decides from it whether the next backend is
+// tried, so simulations use it too.
+func refusalOutcome(code string, status int) string {
+	switch {
+	case strings.HasPrefix(code, "CAPACITY_"):
+		return routing.OutcomeCapacity
+	case strings.HasPrefix(code, "QUOTA_") && (status == http.StatusTooManyRequests || status == http.StatusForbidden) && code != "QUOTA_EXECUTION_REVOKED" && code != "QUOTA_ACCESS_POINT_CHANGED":
+		return routing.OutcomeQuotaDenied
+	}
+	return routing.OutcomeRefused
 }
 
 func (a *routeAttempt) canRetry(outcome string) bool {

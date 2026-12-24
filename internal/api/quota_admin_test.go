@@ -187,7 +187,7 @@ func TestQuotaAdministrationReconciliationMountPreservesNativeFacts(t *testing.T
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"receipt"`) {
 		t.Fatal(w.Code, w.Body.String())
 	}
-	if err = f.host.assertBindingActive(context.Background(), "tenant", "model-call"); err == nil {
+	if _, err = f.host.bindingFallback(context.Background(), "tenant", "model-call"); err == nil {
 		t.Fatal("settling one corrected attempt silently cleared binding quarantine")
 	}
 	page, err := f.host.Engines()["tenant"].Inventory(context.Background(), "tenant", "terminal-work", "", 20)

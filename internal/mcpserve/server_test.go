@@ -452,6 +452,10 @@ func TestBudgetStatusScopeKeyAndEnterpriseFields(t *testing.T) {
 	if seenQuery != "scope_key=principal%3Aalice" {
 		t.Fatalf("expected scope_key query forwarded, got %q", seenQuery)
 	}
+	roundTrip(t, s, `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"budget_status","arguments":{"budget_id":"seat-default","include_top_spenders":true}}}`)
+	if seenQuery != "include_top_spenders=true" {
+		t.Fatalf("expected include_top_spenders forwarded, got %q", seenQuery)
+	}
 	text := res[2]["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
 	for _, want := range []string{`"windows"`, `"daily"`, `"partition": "per_principal"`, `"scope_key": "principal:alice"`, `"override_group": "seat-tier"`, `"precedence": 10`, `"include_agent_calls": true`} {
 		if !strings.Contains(text, want) {

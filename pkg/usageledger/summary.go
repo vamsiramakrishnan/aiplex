@@ -840,7 +840,9 @@ func prepareSummaryPlan(q SummaryQuery) (SummaryQuery, summaryPlan, error) {
 	if plan.split && !hasSource(q.GroupBy, "source") {
 		q.GroupBy = append(append([]string{}, q.GroupBy...), "source")
 	}
-	plan.runCorrelation = plan.includesReported && !plan.explicitReportedOnly
+	// Reported records draw from no budget, so a budget filter leaves none to
+	// compare with the managed ones.
+	plan.runCorrelation = plan.includesReported && !plan.explicitReportedOnly && q.Filter.BudgetID == ""
 	return q, plan, nil
 }
 

@@ -1787,6 +1787,8 @@ class BudgetStatus:
     thresholds: list[int] = field(default_factory=list)
     threshold_events: list[dict[str, Any]] = field(default_factory=list)
     children: list[dict[str, Any]] = field(default_factory=list)
+    #: Empty when nobody has spent. When they are not known, ``raw`` has no
+    #: ``top_spenders`` and a note says why.
     top_spenders: list[dict[str, Any]] = field(default_factory=list)
     licensed_roster_id: str | None = None
     licensed_seats_total: int | None = None

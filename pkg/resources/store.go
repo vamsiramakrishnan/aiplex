@@ -44,9 +44,10 @@ type VersionedStore interface {
 	KindVersion(tenant, kind string) uint64
 }
 
-// KindFingerprinter is an optional Store capability returning compact per-kind
-// state digests for a tenant in one round trip so multi-replica stores can
-// validate cached decoded resources without fetching full JSON payloads.
+// KindFingerprinter is an optional Store capability returning one opaque value
+// per kind of a tenant, at a cost that does not grow with the records. A value
+// changes in the transaction of every write to its kind, so records read after
+// it stay current while it does. A kind missing from the result is not tracked.
 type KindFingerprinter interface {
 	KindFingerprints(ctx context.Context, tenant string) (map[string]string, error)
 }

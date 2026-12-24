@@ -26,6 +26,7 @@
       "breaker": "closed",
       "decision": "blocked",
       "explanation": "The access policy denies this operation.",
+      "code": "ACCESS_POLICY_DENIED",
       "policy_id": "preview",
       "rule_id": "deny-secondary",
       "budget_known": false,

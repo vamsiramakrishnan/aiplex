@@ -129,13 +129,13 @@ one. The route classes are in [authorization](authorization.md).
 | `PUT /api/v1/access-points/{id}` | Create or replace. Updates send the current revision in `If-Match`. |
 | `DELETE /api/v1/access-points/{id}` | Delete. |
 | `POST /api/v1/access-points/{id}/quota-plan` | Render the QoS block as QuotaPlex controls for review. Admin only. Does not activate anything. |
-| `POST /api/v1/access-points/{id}/simulate` | [Preview a model route](reliability-and-routing.md#preview-a-route-before-deployment) with the signed-in administrator’s grants and an optional draft policy. |
+| `POST /api/v1/access-points/{id}/simulate` | [Preview a model route](reliability-and-routing.md#preview-a-route-before-deployment) with the signed-in administrator’s grants and an optional draft policy. Names the error code a refused call would get. |
 | `GET /api/v1/access-points/{id}/routing` | Live routing state of the routed models in the API process that answers: each backend's circuit breaker and last outcomes, and the response-cache occupancy. Admin or deployer. See [reliability and routing](reliability-and-routing.md). |
 | `POST /api/v1/access-points/{id}/cache/purge` | Remove the access point's cached answers (or one model's, with `?model=`) in the API process that answers. Admin only. |
 | `GET /api/v1/overview/subjects?kind=agent\|user\|client` | Callers of one kind, with identity source, last seen, access points and a usage roll-up. Admin or deployer. The usage roll-up, last-seen times and ledger-derived subjects are admin only. A deployer gets the rest with those fields reported as unavailable. |
 | `GET /api/v1/overview/subjects/{kind}/{id}` | Effective access of one caller, with the reason for each grant. Also `GET /api/v1/overview/subjects/{kind}?id=…` for IDs that contain `/`. |
 | `GET /api/v1/overview/access-points/{id}` | Callers, resources, QoS and live usage of one access point. Usage is admin only. |
-| `GET /api/v1/overview/access-points` | List access points with their counts and quota coverage. Query: `limit` (1 to 200, default 50) and `cursor`. The response has `access_points` (each with `id`, `display_name`, `caller_kinds`, `qos_class`, `counts` of `models`, `tools` and `skills`, and `quota_coverage`), `next_cursor` when more pages exist, and `skipped_invalid` counting stored records that fail to decode. |
+| `GET /api/v1/overview/access-points` | List access points with their counts and quota coverage. Query: `limit` (1 to 200, default 50) and `cursor`. The response has `access_points` (each with `id`, `display_name`, `caller_kinds`, `qos_class`, `counts` of `models`, `tools` and `skills`, and `quota_coverage`), `next_cursor` when more pages exist, and `skipped_invalid` counting stored records that fail to decode. With QuotaPlex on, `quota_coverage` also names models, tool connections and agents that no quota binding covers; calls to them are refused. |
 | `GET /api/v1/overview/access-points/{id}/connect?client=…` | Ready-to-paste configuration for one client profile. Defaults to `generic`. The response includes an `endpoints` array (see below). Any verified caller the access point admits may call it; operators get the full response and other callers a reduced one (see `aiplex connect` below). |
 
 Client-facing routes are at the server root, not under `/api/v1`. They use the
@@ -258,12 +258,13 @@ aiplex access-points simulate ide --model flash --expect-baic-version base
 ```
 
 This requires an administrator with `aiplex:quota:simulate`. The command succeeds
-only when every backend passes the route preview and has active, matching
-bindings for both generate and stream-generate. A missing client alias, missing
-binding, version mismatch or quarantine fails the check. The preview makes no
-provider call and reserves no quota. It checks the saved pins against your
-evidence. Live provider behavior, user-specific grants and streaming policies
-still need a separate test.
+only when every backend passes the [route preview](reliability-and-routing.md#preview-a-route-before-deployment)
+for both generate and stream-generate, and the bindings of both pin this version.
+A missing client alias, missing binding, version mismatch or quarantine fails the
+check. Without the flag, simulate checks the same bindings and limits but not the
+version. The preview makes no provider call and reserves no quota. It checks the
+saved pins against your evidence. Live provider behavior and the grants of other
+users still need a separate test.
 
 ### Admission is not a grant
 
@@ -310,6 +311,11 @@ Other model errors:
 | `404 MODEL_NOT_FOUND` | The model is not in the access point, or the caller may not use it. For a caller the access point admitted, the refusal is recorded in the usage ledger: status `error`, `error_class` `model_not_found`, operation `unknown-model`, the requested name as `model_id` (control characters dropped, at most 128 characters), no usage and no cost. A caller the access point does not admit, or that is not authenticated, gets its refusal with no ledger record, so strangers cannot fill the ledger. |
 | `404 UNSUPPORTED_OPERATION` | A GenAI operation that the surface does not implement. |
 | `503 SURFACE_UNAVAILABLE` | The surface cannot be resolved right now. |
+| `503 QUOTA_COVERAGE_UNAVAILABLE` | No quota binding names this surface, model and operation, so nothing would meter the call. Add a binding for it to the [quota configuration](quotaplex-integration.md). |
+| `503 QUOTA_CONFIGURATION_INACTIVE` | The binding exists but its policy is not active, or the binding is quarantined after an [overrun](quotaplex-integration.md#respond-to-an-overrun). |
+| `503 QUOTA_BOUNDS_UNAVAILABLE` | The binding's `provider_limits` are missing or expired, or they do not fit the request. AIPlex does not send a call whose largest cost it cannot state. |
+| `503 QUOTA_TARGET_UNAVAILABLE` | The binding names another provider, billing project or region than the surface. |
+| `503 QUOTA_ACCESS_POINT_UNCOVERED` | The access point has a `qos` block, but no quota control matches it. |
 | `503 MODEL_ALIAS_UNSUPPORTED` | The client name differs from `native_model`, and the wire and surface cannot rewrite the name (see the aliasing table). |
 | `404 MODULE_DISABLED` | The `llmplex` module is off. |
 | `413 REQUEST_TOO_LARGE` | The body exceeds 8 MiB. |

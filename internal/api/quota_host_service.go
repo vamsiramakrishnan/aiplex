@@ -100,7 +100,7 @@ func NewQuotaHost(ctx context.Context, cfg QuotaHostConfig, store quotaplex.Stor
 	if cfg.MaxMembershipAge < time.Second || cfg.MaxMembershipAge > 24*time.Hour {
 		return nil, fmt.Errorf("quota membership age must be between one second and 24 hours")
 	}
-	h := &QuotaHost{tenants: map[string]quotaTenant{}, bindings: make(map[quotaBindingCoordinate]QuotaBinding, len(cfg.Bindings)), clock: clock, actor: actor, bounds: bounds, maxMembershipAge: cfg.MaxMembershipAge, store: store, configurationDigests: map[string]string{}}
+	h := &QuotaHost{tenants: map[string]quotaTenant{}, bindings: make(map[quotaBindingCoordinate]QuotaBinding, len(cfg.Bindings)), covered: map[quotaBindingCoordinate]bool{}, clock: clock, actor: actor, bounds: bounds, maxMembershipAge: cfg.MaxMembershipAge, store: store, configurationDigests: map[string]string{}}
 	for _, option := range options {
 		if option == nil {
 			return nil, fmt.Errorf("quota host option is nil")
@@ -261,6 +261,7 @@ func NewQuotaHost(ctx context.Context, cfg QuotaHostConfig, store quotaplex.Stor
 			return nil, fmt.Errorf("duplicate quota operation binding")
 		}
 		h.bindings[key] = binding
+		h.covered[quotaBindingKey(binding.TenantID, binding.Plane, binding.ResourceID, "", binding.Model)] = true
 	}
 	if err := h.configureHeads(ctx, cfg); err != nil {
 		return nil, err
@@ -429,32 +430,78 @@ func quotaAdmissionError(err error) error {
 	return accounting.AdmissionError(err)
 }
 
-func (h *QuotaHost) prepare(ctx context.Context, r *http.Request, in QuotaInvocation) (execution.Lease, error) {
+// quotaPlan is everything admission decides before it compares the demand with
+// what others have used: binding, verified subjects, bounds and draws. Making
+// one writes and reserves nothing, so live calls and simulations share it. A
+// refusal that needs neither a write nor a balance belongs in plan.
+type quotaPlan struct {
+	invocation   QuotaInvocation
+	tenant       quotaTenant
+	binding      QuotaBinding
+	fallback     bool
+	unusable     error // why the binding is inactive, for the log
+	now          time.Time
+	accessPoint  *accessPointCall
+	target       quotaplex.Target
+	baseDigest   string
+	nativeBounds map[string]int64
+	proof        *QuotaBoundsProof
+	budgets      budgetDraws
+	task         *mcpTaskDispatch
+	demand       quotaplex.Demand
+}
+
+// preflight reports the refusal a call gets whatever has been used so far. No
+// refusal is not a promise of admission: remaining budget, rate and
+// concurrency are compared only when a call is admitted.
+func (h *QuotaHost) preflight(ctx context.Context, r *http.Request, in QuotaInvocation) (budgetDraws, error) {
+	p, err := h.plan(ctx, r, in)
+	if err != nil {
+		return p.budgets, err
+	}
+	_, err = p.tenant.policy.Resolve(p.demand, p.now)
+	var refused *quotaplex.ResolveError
+	if errors.As(err, &refused) {
+		denied := &quotaplex.AdmissionDenied{Decision: quotaplex.Decision{Reason: refused.Code, BudgetID: refused.BudgetID}}
+		err = h.budgetAdmissionError(ctx, in.Context.TenantID, denied, p.budgets)
+		var status *execution.StatusError
+		if refused.BudgetID == "" && errors.As(err, &status) {
+			status.Message = refused.Message // the caller of a live call is not told which rule
+		}
+		return p.budgets, err
+	}
+	if err != nil {
+		return p.budgets, quotaStatus(503, "QUOTA_CONFIGURATION_UNAVAILABLE", "the quota policy cannot be evaluated")
+	}
+	return p.budgets, nil
+}
+
+func (h *QuotaHost) plan(ctx context.Context, r *http.Request, in QuotaInvocation) (p quotaPlan, err error) {
 	if h == nil || r == nil {
-		return nil, quotaStatus(503, "QUOTA_UNAVAILABLE", "quota host unavailable")
+		return p, quotaStatus(503, "QUOTA_UNAVAILABLE", "quota host unavailable")
 	}
 	// Re-proving exposure at dispatch must use the same native bytes admitted
 	// here, even if an embedding reuses its request buffers or header map.
 	in.Body = append([]byte(nil), in.Body...)
 	in.Headers = in.Headers.Clone()
 	if err := in.Context.Validate(); err != nil {
-		return nil, quotaStatus(401, "QUOTA_IDENTITY_REQUIRED", "verified execution context required")
+		return p, quotaStatus(401, "QUOTA_IDENTITY_REQUIRED", "verified execution context required")
 	}
 	lifecycle, hasLifecycle := tenantExecutionFenceFrom(r.Context())
 	if ctx != nil {
 		if callLifecycle, present := tenantExecutionFenceFrom(ctx); present {
 			if hasLifecycle && callLifecycle != lifecycle {
-				return nil, quotaStatus(http.StatusConflict, tenants.CodeChanged, "tenant authority changed between request contexts")
+				return p, quotaStatus(http.StatusConflict, tenants.CodeChanged, "tenant authority changed between request contexts")
 			}
 			lifecycle, hasLifecycle = callLifecycle, true
 		}
 	}
 	if hasLifecycle && lifecycle.TenantID != in.Context.TenantID {
-		return nil, quotaStatus(http.StatusForbidden, tenants.CodeRequired, "tenant authority does not match verified execution context")
+		return p, quotaStatus(http.StatusForbidden, tenants.CodeRequired, "tenant authority does not match verified execution context")
 	}
 	tenant, ok := h.tenants[in.Context.TenantID]
 	if !ok {
-		return nil, quotaStatus(503, "QUOTA_TENANT_UNAVAILABLE", "quota tenant unavailable")
+		return p, quotaStatus(503, "QUOTA_TENANT_UNAVAILABLE", "quota tenant unavailable")
 	}
 	key := quotaBindingKey(in.Context.TenantID, in.Plane, in.ResourceID, in.OperationID, in.Model)
 	binding, ok := h.bindings[key]
@@ -493,26 +540,24 @@ func (h *QuotaHost) prepare(ctx context.Context, r *http.Request, in QuotaInvoca
 		}
 	}
 	if !ok {
-		return nil, quotaStatus(503, "QUOTA_COVERAGE_UNAVAILABLE", "operation has no protected quota binding")
+		return p, quotaStatus(503, "QUOTA_COVERAGE_UNAVAILABLE", "operation has no protected quota binding")
 	}
 	fallback, err := h.bindingFallback(ctx, in.Context.TenantID, binding.ID)
 	if err != nil {
-		category := accounting.ClassifyQuotaUnavailableError(err)
-		log.Warn().Err(err).Str("tenant", in.Context.TenantID).Str("binding", binding.ID).Str("category", category).Msg("quota binding inactive or unavailable at admission")
-		telemetry.Metrics().RecordQuotaUnavailableError(ctx, category)
-		return nil, quotaStatus(503, "QUOTA_CONFIGURATION_INACTIVE", "quota binding is inactive or quarantined")
+		p.binding, p.unusable = binding, err
+		return p, quotaStatus(503, "QUOTA_CONFIGURATION_INACTIVE", "quota binding is inactive or quarantined")
 	}
 	if in.Reauthorize == nil || in.Context.ResourceID != in.ResourceID {
-		return nil, quotaStatus(503, "QUOTA_BINDING_UNAVAILABLE", "trusted dispatch binding unavailable")
+		return p, quotaStatus(503, "QUOTA_BINDING_UNAVAILABLE", "trusted dispatch binding unavailable")
 	}
 	identity := GetWIFIdentity(r.Context())
 	if identity == nil || identity.PrincipalID != in.Context.PrincipalID || identity.ActorID != in.Context.ActorID {
-		return nil, quotaStatus(401, "QUOTA_IDENTITY_REQUIRED", "execution identity does not match verified caller")
+		return p, quotaStatus(401, "QUOTA_IDENTITY_REQUIRED", "execution identity does not match verified caller")
 	}
 	now := h.clock().UTC()
 	principal, actor, err := h.subjects(ctx, r, in.Context.TenantID, now)
 	if err != nil {
-		return nil, err
+		return p, err
 	}
 	request := in.Context
 	request.MembershipSnapshotRef = &principal.Membership.Ref
@@ -520,33 +565,33 @@ func (h *QuotaHost) prepare(ctx context.Context, r *http.Request, in QuotaInvoca
 	request.Purpose = "native-execution"
 	requestedFunding, err := quotaHeader(in.Headers, "X-Aiplex-Funding-Account")
 	if err != nil {
-		return nil, err
+		return p, err
 	}
 	if binding.FundingAccountID != "" && requestedFunding != "" && requestedFunding != binding.FundingAccountID {
-		return nil, quotaStatus(403, "QUOTA_FUNDING_DENIED", "funding account conflicts with operation policy")
+		return p, quotaStatus(403, "QUOTA_FUNDING_DENIED", "funding account conflicts with operation policy")
 	}
 	if requestedFunding == "" {
 		requestedFunding = binding.FundingAccountID
 	}
 	attempt, logical, err := quotaAttempt(request, in.OperationID, in.Headers)
 	if err != nil {
-		return nil, err
+		return p, err
 	}
 	target := in.Target
 	if target.Provider == "" {
 		target.Provider = binding.Provider
 	}
 	if target.Provider != binding.Provider || (target.ResourceID != "" && target.ResourceID != in.ResourceID) || (target.Operation != "" && target.Operation != in.OperationID) {
-		return nil, quotaStatus(503, "QUOTA_TARGET_UNAVAILABLE", "resolved quota target disagrees with binding")
+		return p, quotaStatus(503, "QUOTA_TARGET_UNAVAILABLE", "resolved quota target disagrees with binding")
 	}
 	target.Plane, target.ResourceID, target.Operation = in.Plane, in.ResourceID, in.OperationID
 	if !binding.matchesBillingTarget(target) {
-		return nil, quotaStatus(503, "QUOTA_TARGET_UNAVAILABLE", "resolved provider authority disagrees with binding")
+		return p, quotaStatus(503, "QUOTA_TARGET_UNAVAILABLE", "resolved provider authority disagrees with binding")
 	}
 	target.PoolID, target.ModelVersion = binding.PoolID, binding.ModelVersion
 	accessPoint := accessPointCallFrom(r.Context())
 	if err := accessPoint.applyQuotaTarget(*tenant.controls, &target); err != nil {
-		return nil, err
+		return p, err
 	}
 	project := ""
 	if accessPoint != nil {
@@ -557,20 +602,21 @@ func (h *QuotaHost) prepare(ctx context.Context, r *http.Request, in QuotaInvoca
 		facts.CanonicalModel, facts.ModelProvider = in.Model, target.Provider
 	}
 	budgetSet, err := h.resolveBudgets(ctx, in.Context.TenantID, tenant, facts, in.Plane, in.DeploymentAction)
+	p.budgets = budgetSet
 	if err != nil {
-		return nil, err
+		return p, err
 	}
 	if err := tenant.baic.enforce(target, in.BAICBillingTier, budgetSet.Draws); err != nil {
-		return nil, err
+		return p, err
 	}
 	if a := routeAttemptFrom(r.Context()); a != nil && tenant.baic.Mode != "" && target.Provider != modelapi.ProviderBusinessAICode && in.Plane == budgets.PlaneModels {
 		mixed, err := a.route.hasBAIC(ctx)
 		if err != nil {
-			return nil, err
+			return p, err
 		}
 		if mixed {
 			if refusal := requireSpendBudget(tenant.baic.FallbackBudgetID, budgetSet.Draws); refusal != nil {
-				return nil, refusal
+				return p, refusal
 			}
 		}
 	}
@@ -582,7 +628,7 @@ func (h *QuotaHost) prepare(ctx context.Context, r *http.Request, in QuotaInvoca
 	}{binding, in.Configuration, target, h.maxMembershipAge}
 	baseDigest, err := quotaDigest(configuration)
 	if err != nil {
-		return nil, quotaStatus(503, "QUOTA_CONFIGURATION_UNAVAILABLE", "quota configuration cannot be pinned")
+		return p, quotaStatus(503, "QUOTA_CONFIGURATION_UNAVAILABLE", "quota configuration cannot be pinned")
 	}
 	if hasLifecycle {
 		// A fresh HTTP request may otherwise replay an old admitted attempt or
@@ -594,13 +640,13 @@ func (h *QuotaHost) prepare(ctx context.Context, r *http.Request, in QuotaInvoca
 			Tenant        tenantExecutionFence `json:"tenant_lifecycle"`
 		}{baseDigest, lifecycle})
 		if err != nil {
-			return nil, quotaStatus(503, "QUOTA_CONFIGURATION_UNAVAILABLE", "quota configuration cannot be pinned")
+			return p, quotaStatus(503, "QUOTA_CONFIGURATION_UNAVAILABLE", "quota configuration cannot be pinned")
 		}
 	}
 	target.ConfigurationDigest = baseDigest
 	nativeBounds, proof, err := h.nativeBounds(ctx, binding, target, in, now, fallback)
 	if err != nil {
-		return nil, err
+		return p, err
 	}
 	if proof != nil {
 		target.ConfigurationDigest, err = quotaDigest(struct {
@@ -608,14 +654,14 @@ func (h *QuotaHost) prepare(ctx context.Context, r *http.Request, in QuotaInvoca
 			Proof QuotaBoundsProof
 		}{baseDigest, *proof})
 		if err != nil {
-			return nil, err
+			return p, err
 		}
 	}
 	bounds := quotaplex.Vector{}
 	for native, meter := range binding.Meters {
 		quantity, present := nativeBounds[native]
 		if !present || quantity < 0 {
-			return nil, quotaStatus(503, "QUOTA_BOUNDS_UNAVAILABLE", "trusted quota exposure is incomplete")
+			return p, quotaStatus(503, "QUOTA_BOUNDS_UNAVAILABLE", "trusted quota exposure is incomplete")
 		}
 		bounds[meter] = quantity
 	}
@@ -624,7 +670,7 @@ func (h *QuotaHost) prepare(ctx context.Context, r *http.Request, in QuotaInvoca
 		Body                []byte
 	}{in.Method, in.Path, in.RawQuery, in.Body})
 	if err != nil {
-		return nil, err
+		return p, err
 	}
 	parentAttempts := parentQuotaAttemptsFrom(ctx)
 	if len(parentAttempts) == 0 && r != nil {
@@ -638,7 +684,7 @@ func (h *QuotaHost) prepare(ctx context.Context, r *http.Request, in QuotaInvoca
 	}
 	delegationDraws, err := delegationFrom(r.Context()).costDraws(in, tenant.controls.Meters)
 	if err != nil {
-		return nil, err
+		return p, err
 	}
 	budgetSet.Draws = append(budgetSet.Draws, delegationDraws...)
 	task := mcpTaskDispatchFrom(r.Context())
@@ -648,7 +694,7 @@ func (h *QuotaHost) prepare(ctx context.Context, r *http.Request, in QuotaInvoca
 	demand := quotaplex.Demand{Version: quotaplex.Version, Context: request, Principal: principal, Actor: actor, LogicalOperationID: logical, AttemptID: attempt, ParentAttemptIDs: filteredParents, PayloadDigest: payloadDigest, Target: target, FundingAccountID: requestedFunding, Bounds: bounds, RequireModelVersion: quotaStrictProfile(binding.Profile), Budgets: budgetSet.Draws}
 	if proof != nil && proof.CombinedTokenBounds {
 		if binding.Provider != modelapi.ProviderBusinessAICode || (binding.Profile != quotaProfileGemini && binding.Profile != quotaProfileGeminiAgentic) {
-			return nil, quotaStatus(503, "QUOTA_BOUNDS_UNAVAILABLE", "combined token bounds require a Business AI Code text binding")
+			return p, quotaStatus(503, "QUOTA_BOUNDS_UNAVAILABLE", "combined token bounds require a Business AI Code text binding")
 		}
 		// Derive groups from the validated binding, never request data. Other
 		// meters (including optional cache writes) keep independent ceilings.
@@ -660,8 +706,27 @@ func (h *QuotaHost) prepare(ctx context.Context, r *http.Request, in QuotaInvoca
 		}
 	}
 	if err := h.applyContractDiscount(ctx, in.Context.TenantID, target.Provider, target.ResourceID, in.Model, now, &demand); err != nil {
+		return p, err
+	}
+	return quotaPlan{
+		invocation: in, tenant: tenant, binding: binding, fallback: fallback, now: now, accessPoint: accessPoint,
+		target: target, baseDigest: baseDigest, nativeBounds: nativeBounds, proof: proof, budgets: budgetSet, task: task, demand: demand,
+	}, nil
+}
+
+func (h *QuotaHost) prepare(ctx context.Context, r *http.Request, in QuotaInvocation) (execution.Lease, error) {
+	p, err := h.plan(ctx, r, in)
+	if p.unusable != nil {
+		category := accounting.ClassifyQuotaUnavailableError(p.unusable)
+		log.Warn().Err(p.unusable).Str("tenant", in.Context.TenantID).Str("binding", p.binding.ID).Str("category", category).Msg("quota binding inactive or unavailable at admission")
+		telemetry.Metrics().RecordQuotaUnavailableError(ctx, category)
+	}
+	if err != nil {
 		return nil, err
 	}
+	in, tenant, binding, fallback, accessPoint := p.invocation, p.tenant, p.binding, p.fallback, p.accessPoint
+	target, baseDigest, nativeBounds, proof := p.target, p.baseDigest, p.nativeBounds, p.proof
+	budgetSet, task, demand, request := p.budgets, p.task, p.demand, p.demand.Context
 	authorize := func(callCtx context.Context, pinned quotaplex.Demand) error {
 		if accessPoint != nil && accessPoint.admission != nil && accessPoint.admission.handler != nil {
 			callCtx = withCurrentAccessMemo(callCtx, accessPoint.admission.handler)

@@ -2271,6 +2271,7 @@ export interface BudgetStatus {
   thresholds?: number[] | null;
   thresholdEvents: Array<Record<string, unknown>>;
   children: Array<Record<string, unknown>>;
+  /** Empty when nobody has spent. When they are not known, `raw` has no `top_spenders` and a note says why. */
   topSpenders: Array<Record<string, unknown>>;
   licensedRosterId?: string | null;
   licensedSeatsTotal?: number | null;

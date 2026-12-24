@@ -80,92 +80,102 @@ func (h *ConnectedHandler) ModelExecutionPreparer(r *http.Request, record resour
 		return nil
 	}
 	return modelapi.ExecutionPreparerFunc(func(ctx context.Context, input modelapi.ExecutionRequest) (execution.Lease, error) {
-		if !modelapi.Coverage(input.Operation).RequestCount {
-			return nil, quotaStatus(501, "QUOTA_OPERATION_UNSUPPORTED", "this model operation has no managed execution adapter")
-		}
-		// WebSocket sessions are admitted only under the request-count profile
-		// (quotaProfileOperation admits no token profile for them): one session
-		// is one admitted exchange, settled once at session end, bounded by the
-		// gateway's maximum stream duration. The gateway aborts any other lease.
-		if input.Context.TenantID != record.TenantID || input.Context.ResourceID != record.ID || input.Surface.ID != connection.Surface.ID {
-			return nil, quotaStatus(403, "QUOTA_SURFACE_MISMATCH", "verified surface context changed")
-		}
-		model := ""
-		if input.Metadata.Model != "" {
-			var err error
-			model, err = connection.Surface.ModelID(input.Metadata.Model)
-			if err != nil {
-				return nil, quotaStatus(403, "QUOTA_MODEL_UNAVAILABLE", "resolved model is unavailable")
-			}
-		}
-		configuration, err := h.quotaModelConfiguration(ctx, input.Context.TenantID, record, connection)
-		if err != nil {
-			return nil, quotaStatus(503, "QUOTA_CONFIGURATION_UNAVAILABLE", "model identity, network or configuration is unavailable")
-		}
-		pinnedDigest, err := quotaDigest(configuration)
+		in, err := h.modelInvocation(ctx, r, record, connection, input)
 		if err != nil {
 			return nil, err
 		}
-		target := quotaModelTarget(connection, input.Operation.ID)
-		reauthorize := func(callCtx context.Context) error {
-			current, err := h.Store.Get(callCtx, input.Context.TenantID, "model-surface", record.ID)
-			if err != nil {
-				return err
-			}
-			if current.Revision != record.Revision || current.TenantID != record.TenantID || current.ID != record.ID || current.Kind != record.Kind {
-				return fmt.Errorf("model surface revision changed")
-			}
-			var latest ModelConnection
-			if err = json.Unmarshal(current.Spec, &latest); err != nil {
-				return err
-			}
-			fresh, err := h.quotaModelConfiguration(callCtx, input.Context.TenantID, current, latest)
-			if err != nil {
-				return err
-			}
-			digest, err := quotaDigest(fresh)
-			if err != nil {
-				return err
-			}
-			if digest != pinnedDigest || !reflect.DeepEqual(modelapi.CanonicalSurface(input.Surface), modelapi.CanonicalSurface(latest.Surface)) {
-				return fmt.Errorf("resolved provider configuration changed")
-			}
-			required := []string{"llm:surface:" + record.ID + ":" + input.Operation.ID}
-			if input.Metadata.Agent != "" {
-				required = append(required, "llm:agent:"+input.Metadata.Agent)
-			}
-			if model != "" {
-				required = append(required, "llm:model:"+model)
-			}
-			return h.authorizeAllCurrent(callCtx, r, required...)
-		}
-		if input.Operation.ID == "models.streamGenerateContent" || input.Operation.ID == "endpoints.streamGenerateContent" || input.Operation.ID == "gemini.models.streamGenerateContent" || input.Operation.ID == modelapi.BusinessAICodeStreamGenerateOperation || input.Operation.ID == modelapi.CloudCodePAStreamGenerateOperation {
-			query, err := url.ParseQuery(input.RawQuery)
-			// alt=sse streams frames; without alt the response is one JSON
-			// array, which a lease buffers (bounded by the body limit),
-			// observes whole and settles before delivery.
-			if err != nil || len(query["alt"]) > 1 || (len(query["alt"]) == 1 && query.Get("alt") != "sse") {
-				return nil, quotaStatus(400, "QUOTA_STREAM_SHAPE_UNSUPPORTED", "protected Gemini streaming requires alt=sse or the JSON-array form")
-			}
-		}
-		protocolHeaders := http.Header{}
-		for _, key := range []string{"Anthropic-Version", "Anthropic-Beta", "Last-Event-ID"} {
-			if values := input.Headers.Values(key); len(values) > 0 {
-				protocolHeaders[http.CanonicalHeaderKey(key)] = append([]string(nil), values...)
-			}
-		}
-		invocationConfiguration := struct {
-			Provider        quotaModelConfiguration
-			ProtocolHeaders http.Header
-		}{configuration, protocolHeaders}
-		semantics := ""
-		if connection.Surface.Provider != nil {
-			semantics = connection.Surface.Provider.UsageSemantics
-		}
-		tier := connection.Surface.ResolvedBillingTier()
-		if tier == modelapi.BillingTierIncludedPool && (target.BillingAccount != connection.Surface.Project || !isGoogle1PModelID(model)) {
-			tier = modelapi.BillingTierUnknown
-		}
-		return h.Quota.Prepare(ctx, r, QuotaInvocation{BAICBillingTier: tier, Context: input.Context, Plane: "llmplex", ResourceID: record.ID, OperationID: input.Operation.ID, Model: model, Target: target, Body: append([]byte(nil), input.Body...), Method: input.Method, Path: input.Path, RawQuery: input.RawQuery, Headers: input.Headers, Configuration: invocationConfiguration, Reauthorize: reauthorize, SessionAllowance: connection.Surface.SessionAllowance(), SessionMaxSeconds: connection.Surface.SessionMaxSeconds(), UsageSemantics: semantics, DeploymentAction: modelapi.IsBusinessAICodeControlOperation(input.Operation) || modelapi.IsCloudCodePAControlOperation(input.Operation.ID)})
+		return h.Quota.Prepare(ctx, r, in)
 	})
+}
+
+// modelInvocation resolves what one model operation asks of the quota host.
+// Live calls and simulations share it.
+func (h *ConnectedHandler) modelInvocation(ctx context.Context, r *http.Request, record resources.Record, connection ModelConnection, input modelapi.ExecutionRequest) (none QuotaInvocation, err error) {
+	if !modelapi.Coverage(input.Operation).RequestCount {
+		return none, quotaStatus(501, "QUOTA_OPERATION_UNSUPPORTED", "this model operation has no managed execution adapter")
+	}
+	// WebSocket sessions are admitted only under the request-count profile
+	// (quotaProfileOperation admits no token profile for them): one session
+	// is one admitted exchange, settled once at session end, bounded by the
+	// gateway's maximum stream duration. The gateway aborts any other lease.
+	if input.Context.TenantID != record.TenantID || input.Context.ResourceID != record.ID || input.Surface.ID != connection.Surface.ID {
+		return none, quotaStatus(403, "QUOTA_SURFACE_MISMATCH", "verified surface context changed")
+	}
+	model := ""
+	if input.Metadata.Model != "" {
+		var err error
+		model, err = connection.Surface.ModelID(input.Metadata.Model)
+		if err != nil {
+			return none, quotaStatus(403, "QUOTA_MODEL_UNAVAILABLE", "resolved model is unavailable")
+		}
+	}
+	configuration, err := h.quotaModelConfiguration(ctx, input.Context.TenantID, record, connection)
+	if err != nil {
+		return none, quotaStatus(503, "QUOTA_CONFIGURATION_UNAVAILABLE", "model identity, network or configuration is unavailable")
+	}
+	pinnedDigest, err := quotaDigest(configuration)
+	if err != nil {
+		return none, err
+	}
+	target := quotaModelTarget(connection, input.Operation.ID)
+	reauthorize := func(callCtx context.Context) error {
+		current, err := h.Store.Get(callCtx, input.Context.TenantID, "model-surface", record.ID)
+		if err != nil {
+			return err
+		}
+		if current.Revision != record.Revision || current.TenantID != record.TenantID || current.ID != record.ID || current.Kind != record.Kind {
+			return fmt.Errorf("model surface revision changed")
+		}
+		var latest ModelConnection
+		if err = json.Unmarshal(current.Spec, &latest); err != nil {
+			return err
+		}
+		fresh, err := h.quotaModelConfiguration(callCtx, input.Context.TenantID, current, latest)
+		if err != nil {
+			return err
+		}
+		digest, err := quotaDigest(fresh)
+		if err != nil {
+			return err
+		}
+		if digest != pinnedDigest || !reflect.DeepEqual(modelapi.CanonicalSurface(input.Surface), modelapi.CanonicalSurface(latest.Surface)) {
+			return fmt.Errorf("resolved provider configuration changed")
+		}
+		required := []string{"llm:surface:" + record.ID + ":" + input.Operation.ID}
+		if input.Metadata.Agent != "" {
+			required = append(required, "llm:agent:"+input.Metadata.Agent)
+		}
+		if model != "" {
+			required = append(required, "llm:model:"+model)
+		}
+		return h.authorizeAllCurrent(callCtx, r, required...)
+	}
+	if input.Operation.ID == "models.streamGenerateContent" || input.Operation.ID == "endpoints.streamGenerateContent" || input.Operation.ID == "gemini.models.streamGenerateContent" || input.Operation.ID == modelapi.BusinessAICodeStreamGenerateOperation || input.Operation.ID == modelapi.CloudCodePAStreamGenerateOperation {
+		query, err := url.ParseQuery(input.RawQuery)
+		// alt=sse streams frames; without alt the response is one JSON
+		// array, which a lease buffers (bounded by the body limit),
+		// observes whole and settles before delivery.
+		if err != nil || len(query["alt"]) > 1 || (len(query["alt"]) == 1 && query.Get("alt") != "sse") {
+			return none, quotaStatus(400, "QUOTA_STREAM_SHAPE_UNSUPPORTED", "protected Gemini streaming requires alt=sse or the JSON-array form")
+		}
+	}
+	protocolHeaders := http.Header{}
+	for _, key := range []string{"Anthropic-Version", "Anthropic-Beta", "Last-Event-ID"} {
+		if values := input.Headers.Values(key); len(values) > 0 {
+			protocolHeaders[http.CanonicalHeaderKey(key)] = append([]string(nil), values...)
+		}
+	}
+	invocationConfiguration := struct {
+		Provider        quotaModelConfiguration
+		ProtocolHeaders http.Header
+	}{configuration, protocolHeaders}
+	semantics := ""
+	if connection.Surface.Provider != nil {
+		semantics = connection.Surface.Provider.UsageSemantics
+	}
+	tier := connection.Surface.ResolvedBillingTier()
+	if tier == modelapi.BillingTierIncludedPool && (target.BillingAccount != connection.Surface.Project || !isGoogle1PModelID(model)) {
+		tier = modelapi.BillingTierUnknown
+	}
+	return QuotaInvocation{BAICBillingTier: tier, Context: input.Context, Plane: "llmplex", ResourceID: record.ID, OperationID: input.Operation.ID, Model: model, Target: target, Body: append([]byte(nil), input.Body...), Method: input.Method, Path: input.Path, RawQuery: input.RawQuery, Headers: input.Headers, Configuration: invocationConfiguration, Reauthorize: reauthorize, SessionAllowance: connection.Surface.SessionAllowance(), SessionMaxSeconds: connection.Surface.SessionMaxSeconds(), UsageSemantics: semantics, DeploymentAction: modelapi.IsBusinessAICodeControlOperation(input.Operation) || modelapi.IsCloudCodePAControlOperation(input.Operation.ID)}, nil
 }

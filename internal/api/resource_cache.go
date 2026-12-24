@@ -7,7 +7,6 @@ import (
 	"sync"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/clientplex"
-	"github.com/vamsiramakrishnan/aiplex/pkg/hooks"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 )
 
@@ -24,8 +23,8 @@ type kindFingerprintMemo struct {
 
 // withRequestKindFingerprints attaches a lazy per-request cache of
 // KindFingerprinter results so validateAccessPoint, accessPointMaxModelBodyBytes,
-// accessPolicySnapshot, and hookPolicies share one single GROUP BY query per
-// HTTP request while remaining immediately consistent across replicas.
+// accessPolicySnapshot, hookPolicies and ModelPrices share one query per HTTP
+// request while a change committed on any replica applies to the next request.
 func withRequestKindFingerprints(ctx context.Context, store resources.Store, tenant string) context.Context {
 	if ctx == nil || store == nil || tenant == "" {
 		return ctx
@@ -77,17 +76,55 @@ func (h *ConnectedHandler) kindStateToken(ctx context.Context, tenant string, ki
 	var b strings.Builder
 	b.WriteString("f:")
 	for _, k := range kinds {
+		fingerprint, tracked := fps[k]
+		if !tracked {
+			return "", false // read the records themselves
+		}
 		b.WriteString(k)
 		b.WriteByte('=')
-		b.WriteString(fps[k])
+		b.WriteString(fingerprint)
 		b.WriteByte(';')
 	}
 	return b.String(), true
 }
 
-type cachedHookPolicies struct {
-	token    string
-	policies []hooks.Policy
+// kindCache keeps the decoded records of one kind per tenant. An entry is used
+// only while the state token it was read under is still current. The token is
+// read before the records, so an entry is never older than its token.
+type kindCache[T any] struct {
+	mu      sync.RWMutex
+	entries map[string]kindCacheEntry[T]
+}
+
+type kindCacheEntry[T any] struct {
+	token   string
+	records []T
+}
+
+// cachedKind returns the tenant's records of one kind. Callers share the
+// slice and must not change it.
+func cachedKind[T any](ctx context.Context, h *ConnectedHandler, c *kindCache[T], tenant, kind string, read func(context.Context, string) ([]T, error)) ([]T, error) {
+	token, ok := h.kindStateToken(ctx, tenant, kind)
+	if !ok {
+		return read(ctx, tenant)
+	}
+	c.mu.RLock()
+	entry, hit := c.entries[tenant]
+	c.mu.RUnlock()
+	if hit && entry.token == token {
+		return entry.records, nil
+	}
+	records, err := read(ctx, tenant)
+	if err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		c.entries = make(map[string]kindCacheEntry[T])
+	}
+	c.entries[tenant] = kindCacheEntry[T]{token: token, records: records}
+	return records, nil
 }
 
 type apValidationKey struct {

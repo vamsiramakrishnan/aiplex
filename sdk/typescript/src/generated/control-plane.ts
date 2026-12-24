@@ -671,6 +671,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
+        /** @description Top spenders and zero-usage seats are summed from the usage ledger, which takes longer the more calls the window holds. Both need the admin role. */
         get: operations["getBudgetStatus"];
         put?: never;
         post?: never;
@@ -9462,6 +9463,7 @@ export interface components {
                 /** @enum {string} */
                 decision: "eligible" | "blocked" | "uncertain";
                 explanation: string;
+                code?: string;
                 policy_id?: string;
                 rule_id?: string;
                 budget_ids: string[];
@@ -13412,6 +13414,7 @@ export interface operations {
             query?: {
                 scope_key?: string;
                 model?: string;
+                include_top_spenders?: boolean;
                 include_zero_usage_seats?: boolean;
                 roster_id?: string;
             };

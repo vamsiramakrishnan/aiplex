@@ -56,6 +56,15 @@ describe("budgets", () => {
     await expect(client.getBudgetStatus("")).rejects.toThrow();
   });
 
+  it("asks for top spenders on request only", async () => {
+    api.route("GET", "/api/v1/budgets/team/status", { json: { ...MEMBER, top_spenders: [{ principal_id: "alice" }] } });
+    await client.getBudgetStatus("team");
+    expect(api.requests.at(-1)!.query).toEqual({});
+    const st = await client.getBudgetStatus("team", { includeTopSpenders: true });
+    expect(api.requests.at(-1)!.query).toEqual({ include_top_spenders: "true" });
+    expect(st.topSpenders).toEqual([{ principal_id: "alice" }]);
+  });
+
   it("filters usage by budget and parses budget_ids", async () => {
     api.route("GET", "/api/v1/usage/records", { json: { records: [{ id: "ul_1", budget_ids: ["org", "team"] }] } });
     const page = await client.listUsageRecords({ budgetId: "team" });

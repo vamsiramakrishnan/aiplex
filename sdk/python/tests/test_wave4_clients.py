@@ -592,8 +592,7 @@ class TestWave4TypedClients(unittest.TestCase):
             if (m, p) == ("GET", "/ap/ap1"):
                 return httpx.Response(200, json={"id": "ap1", "endpoints": [{"kind": "openai", "url": "http://x"}]})
             if (m, p) == ("GET", "/api/v1/budgets/b1/status"):
-                self.assertEqual(req.url.params.get("scope_key"), "u:1")
-                self.assertEqual(req.url.params.get("model"), "gpt-4o")
+                self.assertEqual(dict(req.url.params), {"scope_key": "u:1", "model": "gpt-4o", "include_top_spenders": "true"})
                 return httpx.Response(200, json=budget_status_wire)
             if (m, p) == ("GET", "/api/v1/marketplace"):
                 return httpx.Response(200, json={"entries": [{"id": "e1", "plane": "model", "name": "E1"}]})
@@ -622,7 +621,7 @@ class TestWave4TypedClients(unittest.TestCase):
                 self.assertEqual((await ac.current_tenant()).tenant.id, "t1")
                 self.assertEqual((await ac.get_access_point("ap1")).id, "ap1")
                 self.assertEqual((await ac.get_visible_access_point("ap1")).id, "ap1")
-                self.assertEqual((await ac.get_budget_status("b1", scope_key="u:1", model="gpt-4o")).scope_key, "u:1")
+                self.assertEqual((await ac.get_budget_status("b1", scope_key="u:1", model="gpt-4o", include_top_spenders=True)).scope_key, "u:1")
                 self.assertEqual((await ac.list_marketplace(plane=Plane.MODEL)).entries[0].id, "e1")
                 self.assertEqual((await ac.get_marketplace_analytics(plane=Plane.MODEL)).rows[0].resource_id, "e1")
                 self.assertEqual((await ac.evaluate_egress(EgressEvaluateRequest(proxy_id="p", destination_host="h", destination_path="/", method="POST", wire_format="openai-chat"))).decision, "allow")

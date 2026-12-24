@@ -128,14 +128,16 @@ func TestProviderOverrunFallbackRequiresIndependentEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	req := api.QuotaBoundsRequest{TenantID: e.TenantID, BindingID: e.BindingID, Model: e.Model, RequestedOutput: 2, At: now, Target: quotaplex.Target{Provider: e.Provider, ModelVersion: e.ModelVersion, BillingAccount: e.BillingAccount, Region: e.Region}}
-	b := api.QuotaBinding{ID: e.BindingID, TenantID: e.TenantID, Model: e.Model, ModelVersion: e.ModelVersion, Provider: e.Provider, BillingAccount: e.BillingAccount, Region: e.Region}
-	if !a.CoversBinding(b, now) || a.CoversBinding(b, e.ExpiresAt) {
-		t.Fatal("simulation used stale proof or blocked a valid pin")
+	expired := req
+	expired.At = e.ExpiresAt
+	if _, err := a.Bounds(t.Context(), expired); err == nil {
+		t.Fatal("expired evidence covers a request")
 	}
 	for _, target := range [][2]string{{"other", e.Region}, {e.BillingAccount, "other"}, {"", e.Region}, {e.BillingAccount, ""}} {
-		b.BillingAccount, b.Region = target[0], target[1]
-		if a.CoversBinding(b, now) {
-			t.Fatalf("simulation accepted mismatched provider evidence for %q", target)
+		other := req
+		other.Target.BillingAccount, other.Target.Region = target[0], target[1]
+		if _, err := a.Bounds(t.Context(), other); err == nil {
+			t.Fatalf("evidence for another target covers %q", target)
 		}
 	}
 	e.OverrunFallback.InputCeiling = 1

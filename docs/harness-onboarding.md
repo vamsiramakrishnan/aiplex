@@ -399,7 +399,7 @@ A stdio MCP server. Configure a client with the command `aiplex mcp serve` (for 
 | `usage_records` | A page (at most 100) of the caller's own records, with filters (`tags`, `trace_id`, `request_id`, `parent_request_id`, `client_request_id`, `budget_id`, `plane`, `model_id`, `tool_name`, `skill`, `resource_id`, `operation`, `resource_digest`, `access_point_id`, `status`, `source`, `error_class`, `policy_id`, `policy_rule`, `harness`, `cost_basis`, `usage_bound`, `batch`, `hook_decision`, `since`, `until`; `since` defaults to 7d unless an exact correlation ID is given) |
 | `get_usage_record` | Full detail for one usage record by ID, including `budget_ids`, routing `attempts`, `hooks`, `policy_id`, `policy_rule`, `audit_policy_rules`, `tool_policy_rule`, `tags` and `feedback` |
 | `get_usage_config` | The deployment's usage settings, including `tag_keys_allowed` (for example `by_dag`, `by_branch`) |
-| `budget_status` | Spent, reserved, remaining and window for one budget ID (works for budget members and operators) |
+| `budget_status` | Spent, reserved, remaining and window for one budget ID (works for budget members and operators), with `include_top_spenders` for admins |
 | `list_budgets` | Tenant budgets (operators; non-operators receive an actionable hint to call `budget_status` with the budget ID) |
 | `list_access_policies` | Tenant access policies visible to an operator (`GET /api/v1/policies/`) |
 | `explain_access_policy` | Explain the effective access-policy stack decision (`allow`/`deny`/`audit` hits) for synthetic request facts (`POST /api/v1/policies/explain`) |

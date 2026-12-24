@@ -35,11 +35,11 @@ YAML
 
 | Outcome | What to check next |
 | --- | --- |
-| `eligible` | At least one backend passed the simulated checks. Dispatch still checks credentials, hooks, capacity and remaining quota. |
-| `blocked` | Check the access point's caller restrictions, then each backend's explanation. A denial before backend selection leaves the list empty. |
+| `eligible` | The route reaches a backend that passed the simulated checks. Dispatch still checks credentials, hooks, capacity and remaining quota. |
+| `blocked` | Check the access point's caller restrictions, then each backend's explanation and `code`, the error code a call gets. A denial before backend selection leaves the list empty. |
 | `uncertain` | Read the incomplete checks. A pending approval, unverified groups or an unavailable budget tree can prevent a definite answer, even when another backend passes. |
 
-The admin-only endpoint `POST /api/v1/access-points/{id}/simulate` uses your verified identity and a representative stateless operation. It sends no model request, saves no policy and reserves no quota. Budget IDs show matching limits. The comparison price uses the routing weights in the report and does not predict a prompt's cost. See [routing](reliability-and-routing.md) for live selection. To test a hypothetical caller or group, use `aiplex policies explain`.
+The admin-only endpoint `POST /api/v1/access-points/{id}/simulate` uses your verified identity and the smallest plain and streaming request of the alias. It sends no model request, saves no policy and reserves no quota. Budget IDs show matching limits. The comparison price uses the routing weights in the report and does not predict a prompt's cost. See [routing](reliability-and-routing.md) for live selection. To test a hypothetical caller or group, use `aiplex policies explain`.
 
 ## How policies work
 

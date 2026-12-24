@@ -17,14 +17,14 @@ func TestAccessPointSimulationChecksDraftAndPreservesReportOnMismatch(t *testing
         "access_point_id":"ide","model":"flash","strategy":"priority","outcome":"blocked",
         "candidates":[{"surface_ref":"west","native_model":"gemini","operation":"generateContent",
         "breaker":"closed","decision":"blocked","explanation":"Blocked by policy.","reason":"policy_denied",
-        "policy_id":"preview","rule_id":"block","budget_known":false,"budget_ids":[],"price_known":false}],
+        "code":"ACCESS_POLICY_DENIED","policy_id":"preview","rule_id":"block","budget_known":false,"budget_ids":[],"price_known":false}],
         "notes":["No quota reserved."]}`})
 	draft := "id: preview\nscope: {kind: tenant}\nmode: enforce\ndefault_effect: deny\n"
 	run := func(expect string) (string, error) {
 		return runSP(t, draft, accessPointsCmd(), "simulate", "ide", "--model", "flash", "--candidate", "-", "--expect", expect)
 	}
 	out, err := run("blocked")
-	if err != nil || !strings.Contains(out, "Policy preview · rule block") || !strings.Contains(out, "price unknown · budgets unknown") || !strings.Contains(out, "No quota reserved.") {
+	if err != nil || !strings.Contains(out, "Blocked by policy. (ACCESS_POLICY_DENIED)") || !strings.Contains(out, "Policy preview · rule block") || !strings.Contains(out, "price unknown · budgets unknown") || !strings.Contains(out, "No quota reserved.") {
 		t.Fatalf("human report = %s, %v", out, err)
 	}
 	var request aiplex.SimulationRequest

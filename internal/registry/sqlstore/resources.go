@@ -23,32 +23,34 @@ var (
 	_ resources.KindFingerprinter = (*resourceAdapter)(nil)
 )
 
+// fingerprintedKinds are the kinds whose writes change a fingerprint. The
+// triggers of migration 00007 list the same kinds. They are read on every
+// gateway call and written by operators; kinds that calls or connectors write
+// stay out, or their writers would queue for one fingerprint row.
+var fingerprintedKinds = []string{
+	"access-point", "access-policy", "agent-connection", "client-registration",
+	"hook-policy", "model-price", "model-surface", "tool-connection",
+}
+
 func (a *resourceAdapter) KindFingerprints(ctx context.Context, tenant string) (map[string]string, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	rows, err := a.s.db.QueryContext(
-		ctx,
-		a.s.rebind(`SELECT kind, COUNT(*), COALESCE(SUM(revision), 0), COALESCE(SUM(deleted), 0), COALESCE(MAX(updated_at_ns), 0) FROM module_resources WHERE tenant_id = ? GROUP BY kind`),
-		tenant,
-	)
+	rows, err := a.s.db.QueryContext(ctx,
+		a.s.rebind(`SELECT kind, fingerprint FROM module_resource_fingerprints WHERE tenant_id = ?`), tenant)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-	out := make(map[string]string)
+	out := make(map[string]string, len(fingerprintedKinds))
+	for _, kind := range fingerprintedKinds {
+		out[kind] = "none" // never written
+	}
 	for rows.Next() {
-		var kind string
-		var count, sumRev, sumDel, maxUpdated int64
-		if err := rows.Scan(&kind, &count, &sumRev, &sumDel, &maxUpdated); err != nil {
+		var kind, fingerprint string
+		if err := rows.Scan(&kind, &fingerprint); err != nil {
 			return nil, err
 		}
-		out[kind] = fmt.Sprintf("%d:%d:%d:%d", count, sumRev, sumDel, maxUpdated)
+		out[kind] = fingerprint
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return out, rows.Err()
 }
 
 // The generated accessors keep SQL parameter and row types checked for each
@@ -186,9 +188,9 @@ func (a *resourceAdapter) Put(ctx context.Context, rec resources.Record, expecte
 		return resources.Record{}, err
 	}
 	var saved resources.Record
-	err := a.s.withWriteTx(ctx, true, func(tx *sql.Tx) error {
+	err := a.writeTx(ctx, func(tx *sql.Tx) error {
 		var err error
-		saved, err = a.putResourceInTx(ctx, tx, rec, expected, time.Now().UTC().UnixNano())
+		saved, err = a.putResourceInTx(ctx, tx, rec, expected, false, time.Now().UTC().UnixNano())
 		return err
 	})
 	if err != nil {
@@ -221,7 +223,7 @@ func (a *resourceAdapter) PutBatch(ctx context.Context, items []resources.BatchP
 
 func (a *resourceAdapter) putBatchChunk(ctx context.Context, chunk []resources.BatchPutItem) ([]resources.BatchPutResult, error) {
 	var chunkResults []resources.BatchPutResult
-	err := a.s.withWriteTx(ctx, true, func(tx *sql.Tx) error {
+	err := a.writeTx(ctx, func(tx *sql.Tx) error {
 		chunkResults = make([]resources.BatchPutResult, len(chunk))
 		now := time.Now().UTC().UnixNano()
 		for i, item := range chunk {
@@ -233,7 +235,7 @@ func (a *resourceAdapter) putBatchChunk(ctx context.Context, chunk []resources.B
 			if _, err := tx.ExecContext(ctx, "SAVEPOINT "+sp); err != nil {
 				return err
 			}
-			saved, err := a.putResourceInTx(ctx, tx, item.Record, item.Expected, now)
+			saved, err := a.putResourceInTx(ctx, tx, item.Record, item.Expected, false, now)
 			if err != nil {
 				if isRetryablePGError(err) {
 					return err
@@ -260,86 +262,98 @@ func (a *resourceAdapter) putBatchChunk(ctx context.Context, chunk []resources.B
 	return chunkResults, nil
 }
 
-func (a *resourceAdapter) putResourceInTx(ctx context.Context, tx *sql.Tx, rec resources.Record, expected uint64, now int64) (resources.Record, error) {
-	var curRev int64
-	var deleted int
-	err := tx.QueryRowContext(
-		ctx,
-		a.s.rebind(`SELECT revision, deleted FROM module_resources WHERE tenant_id = ? AND kind = ? AND id = ?`),
-		rec.TenantID, rec.Kind, rec.ID,
-	).Scan(&curRev, &deleted)
-	exists := true
-	if scanErrNotFound(err) {
-		exists = false
-		curRev = 0
-		deleted = 0
-	} else if err != nil {
-		return resources.Record{}, err
-	}
+// writeTx runs fn at the default isolation: fn takes the lock of every row it
+// decides on (lockRevision), so writers of one row wait for each other
+// instead of failing.
+func (a *resourceAdapter) writeTx(ctx context.Context, fn func(*sql.Tx) error) error {
+	return a.s.withWriteTx(ctx, false, func(tx *sql.Tx) error {
+		if a.s.dialect == DialectPostgres {
+			if _, err := tx.ExecContext(ctx, boundRowLocks); err != nil {
+				return err
+			}
+		}
+		return fn(tx)
+	})
+}
 
-	// Tombstone semantics: recreating a deleted identity requires expected=0
-	// and advances revision monotonically so earlier ETags are never reused.
-	if (exists && deleted != 0 && expected != 0) || ((!exists || deleted == 0) && uint64(curRev) != expected) {
-		return resources.Record{}, resources.ErrConflict
+// lockRevision reads the state of one identity and keeps other writers away
+// from it until tx ends. A write decides only on the row it changes, so this
+// lock is all it needs; SQLite already runs one write transaction at a time.
+// revision is 0 when the identity never existed.
+func (a *resourceAdapter) lockRevision(ctx context.Context, tx *sql.Tx, tenant, kind, id string) (revision int64, exists, deleted bool, err error) {
+	query := `SELECT revision, deleted FROM module_resources WHERE tenant_id = ? AND kind = ? AND id = ?`
+	if a.s.dialect == DialectPostgres {
+		query += ` FOR UPDATE`
 	}
-	if curRev == math.MaxInt64 {
-		return resources.Record{}, resources.ErrConflict
+	var tombstone int
+	err = tx.QueryRowContext(ctx, a.s.rebind(query), tenant, kind, id).Scan(&revision, &tombstone)
+	if scanErrNotFound(err) {
+		return 0, false, false, nil
 	}
-	nextRev := curRev + 1
-	specStr := string(rec.Spec)
-	if exists {
-		_, err = tx.ExecContext(
-			ctx,
-			a.s.rebind(`UPDATE module_resources SET revision = ?, deleted = 0, spec_json = ?, updated_at_ns = ? WHERE tenant_id = ? AND kind = ? AND id = ?`),
-			nextRev, specStr, now, rec.TenantID, rec.Kind, rec.ID,
-		)
-	} else {
-		_, err = tx.ExecContext(
-			ctx,
-			a.s.rebind(`INSERT INTO module_resources (tenant_id, kind, id, revision, deleted, spec_json, updated_at_ns) VALUES (?, ?, ?, ?, 0, ?, ?)`),
-			rec.TenantID, rec.Kind, rec.ID, nextRev, specStr, now,
-		)
+	return revision, err == nil, tombstone != 0, err
+}
+
+// putResourceInTx writes rec as the next revision of its identity. Unless the
+// write is unconditional, expected must be the present revision, or 0 for an
+// identity that does not exist or was deleted.
+func (a *resourceAdapter) putResourceInTx(ctx context.Context, tx *sql.Tx, rec resources.Record, expected uint64, unconditional bool, now int64) (resources.Record, error) {
+	for {
+		curRev, exists, deleted, err := a.lockRevision(ctx, tx, rec.TenantID, rec.Kind, rec.ID)
+		if err != nil {
+			return resources.Record{}, err
+		}
+		// Tombstone semantics: recreating a deleted identity requires expected=0
+		// and advances revision monotonically so earlier ETags are never reused.
+		if !unconditional && ((deleted && expected != 0) || (!deleted && uint64(curRev) != expected)) {
+			return resources.Record{}, resources.ErrConflict
+		}
+		if curRev == math.MaxInt64 {
+			return resources.Record{}, resources.ErrConflict
+		}
+		query := `INSERT INTO module_resources (revision, deleted, spec_json, updated_at_ns, tenant_id, kind, id) VALUES (?, 0, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`
+		if exists {
+			query = `UPDATE module_resources SET revision = ?, deleted = 0, spec_json = ?, updated_at_ns = ? WHERE tenant_id = ? AND kind = ? AND id = ?`
+		}
+		result, err := tx.ExecContext(ctx, a.s.rebind(query), curRev+1, string(rec.Spec), now, rec.TenantID, rec.Kind, rec.ID)
+		if err != nil {
+			return resources.Record{}, err
+		}
+		written, err := result.RowsAffected()
+		if err != nil {
+			return resources.Record{}, err
+		}
+		if written == 1 {
+			rec.Revision = uint64(curRev + 1)
+			rec.Spec = append(json.RawMessage(nil), rec.Spec...)
+			return rec, nil
+		}
+		// Another transaction created the identity after the read above, which
+		// had no row to lock. Now it has one.
 	}
-	if err != nil {
-		return resources.Record{}, err
-	}
-	saved := rec
-	saved.Revision = uint64(nextRev)
-	saved.Spec = append(json.RawMessage(nil), rec.Spec...)
-	return saved, nil
 }
 
 func (a *resourceAdapter) Delete(ctx context.Context, tenant, kind, id string, expected uint64) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return a.s.withWriteTx(ctx, true, func(tx *sql.Tx) error {
-		var curRev int64
-		var deleted int
-		err := tx.QueryRowContext(
-			ctx,
-			a.s.rebind(`SELECT revision, deleted FROM module_resources WHERE tenant_id = ? AND kind = ? AND id = ?`),
-			tenant, kind, id,
-		).Scan(&curRev, &deleted)
-		if scanErrNotFound(err) || deleted != 0 {
-			if err != nil && !scanErrNotFound(err) {
-				return err
-			}
-			return resources.ErrNotFound
-		}
+	return a.writeTx(ctx, func(tx *sql.Tx) error {
+		curRev, exists, deleted, err := a.lockRevision(ctx, tx, tenant, kind, id)
 		if err != nil {
 			return err
+		}
+		if !exists || deleted {
+			return resources.ErrNotFound
 		}
 		if uint64(curRev) != expected {
 			return resources.ErrConflict
 		}
-		_, err = tx.ExecContext(
-			ctx,
-			a.s.rebind(`UPDATE module_resources SET deleted = 1, spec_json = 'null', updated_at_ns = ? WHERE tenant_id = ? AND kind = ? AND id = ?`),
-			time.Now().UTC().UnixNano(), tenant, kind, id,
-		)
-		return err
+		return a.markDeleted(ctx, tx, tenant, kind, id, time.Now().UTC().UnixNano())
 	})
+}
+
+func (a *resourceAdapter) markDeleted(ctx context.Context, tx *sql.Tx, tenant, kind, id string, now int64) error {
+	_, err := tx.ExecContext(ctx, a.s.rebind(`UPDATE module_resources SET deleted = 1, spec_json = 'null', updated_at_ns = ? WHERE tenant_id = ? AND kind = ? AND id = ?`), now, tenant, kind, id)
+	return err
 }
 
 func (a *resourceAdapter) ApplyBatch(ctx context.Context, tenant, kind string, ops []resources.BatchOp) ([]resources.Record, error) {
@@ -364,83 +378,37 @@ func (a *resourceAdapter) ApplyBatch(ctx context.Context, tenant, kind string, o
 	sortIndicesByID(order, ops)
 
 	out := make([]resources.Record, len(ops))
-	err := a.s.withWriteTx(ctx, true, func(tx *sql.Tx) error {
+	err := a.writeTx(ctx, func(tx *sql.Tx) error {
 		now := time.Now().UTC().UnixNano()
 		for _, idx := range order {
 			op := ops[idx]
-			id := op.Record.ID
-			var curRev int64
-			var deleted int
-			err := tx.QueryRowContext(
-				ctx,
-				a.s.rebind(`SELECT revision, deleted FROM module_resources WHERE tenant_id = ? AND kind = ? AND id = ?`),
-				tenant, kind, id,
-			).Scan(&curRev, &deleted)
-			exists := true
-			if scanErrNotFound(err) {
-				exists = false
-				curRev = 0
-				deleted = 0
-			} else if err != nil {
-				return err
-			}
-
-			if op.Delete {
-				if !exists || deleted != 0 {
-					if !op.Unconditional {
-						return resources.ErrNotFound
-					}
-					out[idx] = resources.Record{TenantID: tenant, Kind: kind, ID: id}
-					continue
-				}
-				if !op.Unconditional && uint64(curRev) != op.Expected {
-					return resources.ErrConflict
-				}
-				if _, err := tx.ExecContext(
-					ctx,
-					a.s.rebind(`UPDATE module_resources SET deleted = 1, spec_json = 'null', updated_at_ns = ? WHERE tenant_id = ? AND kind = ? AND id = ?`),
-					now, tenant, kind, id,
-				); err != nil {
+			if !op.Delete {
+				saved, err := a.putResourceInTx(ctx, tx, op.Record, op.Expected, op.Unconditional, now)
+				if err != nil {
 					return err
 				}
-				out[idx] = resources.Record{TenantID: tenant, Kind: kind, ID: id, Revision: uint64(curRev)}
+				out[idx] = saved
 				continue
 			}
-
-			if !op.Unconditional {
-				if (exists && deleted != 0 && op.Expected != 0) || ((!exists || deleted == 0) && uint64(curRev) != op.Expected) {
-					return resources.ErrConflict
-				}
-			}
-			if curRev == math.MaxInt64 {
-				return resources.ErrConflict
-			}
-			nextRev := curRev + 1
-			specStr := string(op.Record.Spec)
-			if exists {
-				_, err = tx.ExecContext(
-					ctx,
-					a.s.rebind(`UPDATE module_resources SET revision = ?, deleted = 0, spec_json = ?, updated_at_ns = ? WHERE tenant_id = ? AND kind = ? AND id = ?`),
-					nextRev, specStr, now, tenant, kind, id,
-				)
-			} else {
-				_, err = tx.ExecContext(
-					ctx,
-					a.s.rebind(`INSERT INTO module_resources (tenant_id, kind, id, revision, deleted, spec_json, updated_at_ns) VALUES (?, ?, ?, ?, 0, ?, ?)`),
-					tenant, kind, id, nextRev, specStr, now,
-				)
-			}
-			if isUniqueViolation(err) {
-				// Another transaction created this ID after the initial read.
-				return resources.ErrConflict
-			}
+			id := op.Record.ID
+			curRev, exists, deleted, err := a.lockRevision(ctx, tx, tenant, kind, id)
 			if err != nil {
 				return err
 			}
-			saved := op.Record
-			saved.Revision = uint64(nextRev)
-			saved.Spec = append(json.RawMessage(nil), op.Record.Spec...)
-			out[idx] = saved
+			if !exists || deleted {
+				if !op.Unconditional {
+					return resources.ErrNotFound
+				}
+				out[idx] = resources.Record{TenantID: tenant, Kind: kind, ID: id}
+				continue
+			}
+			if !op.Unconditional && uint64(curRev) != op.Expected {
+				return resources.ErrConflict
+			}
+			if err := a.markDeleted(ctx, tx, tenant, kind, id, now); err != nil {
+				return err
+			}
+			out[idx] = resources.Record{TenantID: tenant, Kind: kind, ID: id, Revision: uint64(curRev)}
 		}
 		return nil
 	})

@@ -827,6 +827,12 @@ export class AiplexClient {
     options?: {
       scopeKey?: string;
       model?: string;
+      /**
+       * Add the principals with the most usage in the window (administrators).
+       * The API sums them from the usage ledger, which takes longer the more
+       * calls the window holds.
+       */
+      includeTopSpenders?: boolean;
       includeZeroUsageSeats?: boolean;
       rosterId?: string;
     },
@@ -855,6 +861,7 @@ export class AiplexClient {
       query: queryParams({
         scope_key: options?.scopeKey,
         model: model || undefined,
+        include_top_spenders: options?.includeTopSpenders ? "true" : undefined,
         include_zero_usage_seats: options?.includeZeroUsageSeats ? "true" : undefined,
         roster_id: options?.includeZeroUsageSeats && rosterId ? rosterId : undefined,
       }),

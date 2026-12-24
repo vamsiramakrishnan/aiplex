@@ -75,3 +75,26 @@ func TestBudgetSpendersRanksBySettledCostBeforeEstimatedOrCached(t *testing.T) {
 		}
 	}
 }
+
+// Nobody can be named for a request that has no price, or for one that only the
+// longer of two windows still counts, when the ledger has no record of it.
+func TestBudgetStatusWithSpendingThatNoRecordNames(t *testing.T) {
+	flagged := costBudget("flagged", "Flagged", "0.005000", budgets.OnUnknownCostAllowAndFlag, "engineering")
+	twoWindows := budgets.Budget{ID: "two-windows", Members: flagged.Members, Windows: []budgets.WindowSpec{
+		{ID: "day", Window: budgets.Window{Kind: budgets.WindowCalendar, Unit: "day", TimeZone: "UTC"}, Limit: budgets.Limit{Unit: budgets.UnitRequests, Amount: "5"}},
+		{ID: "month", Window: budgets.Window{Kind: budgets.WindowCalendar, Unit: "month", TimeZone: "UTC"}, Limit: budgets.Limit{Unit: budgets.UnitRequests, Amount: "50"}},
+	}}
+	f := budgetHostNew(t, flagged, twoWindows)
+	if _, err := f.call(t, "alice", "engineering", "unpriced", "surface2"); err != nil {
+		t.Fatal(err)
+	}
+	f.now = f.now.Add(24 * time.Hour)
+	h := &ConnectedHandler{Quota: f.host, Ledger: usageledger.NewRecorder(usageledger.NewMemoryStore())}
+	for id, spent := range map[string]string{"flagged": "0.000000", "two-windows": "0"} {
+		b, _ := f.source.tree.Get(id)
+		st, _, _, err := h.budgetStatusForModelImpl(t.Context(), "tenant", f.source.tree, b, "", "", true, true)
+		if err != nil || st.Spent != spent || st.TopSpenders != nil {
+			t.Errorf("%s: %+v %v", id, st, err)
+		}
+	}
+}

@@ -163,15 +163,12 @@ func (a *auditAdapter) List(ctx context.Context, tenant string, f audit.Filter) 
 		where = append(where, "timestamp_ns >= ?")
 		args = append(args, f.Since.UTC().UnixNano())
 	}
-	if !f.Until.IsZero() {
-		where = append(where, "timestamp_ns < ?")
-		args = append(args, f.Until.UTC().UnixNano())
-	}
+	var after time.Time
+	var afterID string
 	if cursor != nil {
-		ns := cursor.Timestamp.UTC().UnixNano()
-		where = append(where, "(timestamp_ns < ? OR (timestamp_ns = ? AND id < ?))")
-		args = append(args, ns, ns, cursor.ID)
+		after, afterID = cursor.Timestamp, cursor.ID
 	}
+	appendPageEnd(&where, &args, "timestamp_ns", f.Until, after, afterID)
 
 	sqlLimit := limit + 1
 	if strings.TrimSpace(f.Query) != "" {

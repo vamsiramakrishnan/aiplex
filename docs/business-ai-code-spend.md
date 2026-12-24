@@ -207,6 +207,11 @@ the policy only. Validate the entire host file in staging before switching
 traffic. If another writer wins, read the new active revision and review
 the changes before retrying.
 
+After activation, run `aiplex access-points simulate ACCESS_POINT --model ALIAS
+--expect eligible` for each alias. It applies the bindings, limits and budgets of
+the active policy to a sample request and names the error code when a call would be
+refused.
+
 Deploy redundant identity, processor and API instances close to the shared
 stores. Keep the last working configuration serving while you check readiness.
 Probe allowed and denied traffic on each replica. Measure p50, p95 and p99 for

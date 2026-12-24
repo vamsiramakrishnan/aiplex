@@ -27660,6 +27660,9 @@
                 "explanation": {
                   "type": "string"
                 },
+                "code": {
+                  "type": "string"
+                },
                 "policy_id": {
                   "type": "string"
                 },
@@ -38822,6 +38825,7 @@
     },
     "/api/v1/budgets/{id}/status": {
       "get": {
+        "description": "Top spenders and zero-usage seats are summed from the usage ledger, which takes longer the more calls the window holds. Both need the admin role.",
         "operationId": "getBudgetStatus",
         "parameters": [
           {
@@ -38846,6 +38850,13 @@
             "name": "model",
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "include_top_spenders",
+            "schema": {
+              "type": "boolean"
             }
           },
           {

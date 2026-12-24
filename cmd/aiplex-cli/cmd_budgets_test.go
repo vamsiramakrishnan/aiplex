@@ -36,6 +36,12 @@ func TestBudgetsListGetStatusAndDelete(t *testing.T) {
 	if err != nil || !strings.Contains(out, "Unknown cost: 3 request(s) (on_unknown_cost allow_and_flag)") || !strings.Contains(out, "Estimated: 2 request(s)") || !strings.Contains(out, "THRESHOLD") || !strings.Contains(out, "Child budgets") {
 		t.Fatalf("status: %v\n%s", err, out)
 	}
+	if last := calls[len(calls)-1]; last.query != "" {
+		t.Fatalf("status asked for %q", last.query)
+	}
+	if _, err = runSP(t, "", budgetsCmd(), "status", "platform", "--top-spenders"); err != nil || calls[len(calls)-1].query != "include_top_spenders=true" {
+		t.Fatalf("status --top-spenders: %v, asked for %q", err, calls[len(calls)-1].query)
+	}
 	output = "json"
 	out, err = runSP(t, "", budgetsCmd(), "status", "platform")
 	output = "table"

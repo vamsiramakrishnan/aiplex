@@ -34,6 +34,7 @@ function Backend({ backend: b }: { backend: SimulationCandidate }) {
         {b.operation && <span className="text-xs text-muted">{b.operation}</span>}
       </div>
       <p>{b.explanation}</p>
+      {b.code && <p>A call gets the error code <Code>{b.code}</Code>.</p>}
       {b.policy_id && <p>Policy <Code>{b.policy_id}</Code>{b.rule_id && <> · Rule <Code>{b.rule_id}</Code></>}</p>}
       <p className="text-xs text-muted">Breaker {b.breaker || 'unknown'} · Comparison price {price} · Budgets {budgets}</p>
     </li>

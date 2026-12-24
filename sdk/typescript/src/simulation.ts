@@ -23,7 +23,7 @@ export function parseSimulation(raw: unknown, id: string, model: string): Simula
     for (const key of ["surface_ref", "native_model", "reason", "explanation"]) {
       if (!reqString(c, key, "Simulation candidate").trim()) throw decodeError("Incomplete simulation candidate");
     }
-    for (const key of ["policy_id", "rule_id"]) {
+    for (const key of ["code", "policy_id", "rule_id"]) {
       if (key in c) reqString(c, key, "Simulation candidate");
     }
     const budgets = stringList(c, "budget_ids", "Simulation candidate");

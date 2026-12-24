@@ -28,7 +28,7 @@ function result(outcome: string, alias = 'flash') {
       explanation: checked ? 'Passed checks.' : 'Cannot dispatch.', breaker: 'closed', reason: checked ? 'priority' : 'policy_denied',
       budget_ids: checked ? ['main'] : [], budget_known: checked, price_known: checked,
       ...(checked && { price_amount: '1.05', price_currency: 'USD' }),
-      ...(outcome === 'blocked' && { policy_id: 'preview-model-block', rule_id: 'block-model' }),
+      ...(outcome === 'blocked' && { code: 'ACCESS_POLICY_DENIED', policy_id: 'preview-model-block', rule_id: 'block-model' }),
     }],
   }
 }
@@ -50,6 +50,7 @@ describe('model simulation', () => {
     expect(submitted.candidate.scope).toEqual({ kind: 'access_point', id: 'team' })
     expect(submitted.candidate.rules[0].targets).toEqual({ models: ['flash'] })
     expect(screen.getByText('block-model')).toBeInTheDocument()
+    expect(screen.getByText('ACCESS_POLICY_DENIED')).toBeInTheDocument()
     expect(screen.getByText(/Comparison price unknown · Budgets unknown/)).toBeInTheDocument()
     expect(screen.getByText(/Comparison price USD 1.05 · Budgets main/)).toBeInTheDocument()
     expect(screen.getByText(/--candidate draft.json --expect blocked --expect-rule preview-model-block\/block-model/)).toBeInTheDocument()

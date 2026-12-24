@@ -364,8 +364,11 @@ Exit codes:
 
 ```text
 Members of a budget see its spent, reserved and remaining amounts. Operators also
-see unknown-cost requests, threshold events, each child budget and, with the
-admin role, the top spenders by principal from the usage ledger.
+see unknown-cost requests, threshold events and each child budget.
+
+With the admin role, --top-spenders adds the ten principals with the most usage in
+the window. The API sums them from the usage ledger, which takes longer the more
+calls the window holds.
 
 Usage:
   aiplex budgets status <id> [flags]
@@ -373,11 +376,13 @@ Usage:
 Examples:
   aiplex budgets status platform
   aiplex budgets status seat-default --scope-key principal:alice
+  aiplex budgets status platform --top-spenders
   aiplex budgets status platform -o json
 
 Flags:
-  -h, --help[=true|false]   help for status
-      --scope-key string    Partition scope key (e.g. principal-model:alice/google/gemini-2.5-pro); operators or members inspecting their own compound partition
+  -h, --help[=true|false]           help for status
+      --scope-key string            Partition scope key (e.g. principal-model:alice/google/gemini-2.5-pro); operators or members inspecting their own compound partition
+      --top-spenders[=true|false]   Add the principals with the most usage in the window (admin role)
 
 Global Flags:
       --context string          Use this CLI context for one command (env: AIPLEX_CONTEXT)

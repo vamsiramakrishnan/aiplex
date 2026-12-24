@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -262,6 +263,7 @@ func TestSimulationBAICRequiresExplicitAliasAndBothActiveVersionPins(t *testing.
 	stream.ID, stream.OperationID = "stream", modelapi.BusinessAICodeStreamGenerateOperation
 	var authority TrustedBoundsAuthority
 	policy := h.tenants["tenant"].policy.Policy()
+	policy.Budgets[0].MeterID = "requests"
 	activate := func(bindings ...QuotaBinding) {
 		t.Helper()
 		cfg := QuotaHostConfig{Tenants: []QuotaTenantConfig{{Policy: policy, Activate: true}}, Bindings: bindings}
@@ -298,7 +300,7 @@ func TestSimulationBAICRequiresExplicitAliasAndBothActiveVersionPins(t *testing.
 		policy.Meters[meter] = quotaplex.Meter{ID: meter, Unit: "tokens"}
 		generate.Meters[meter] = meter // stream shares this map
 	}
-	limits := preflightLimits{&quotaHostTestBounds{}, s.Project, s.Location}
+	limits := preflightLimits{&quotaHostTestBounds{input: 100, expiry: apQuotaNow.Add(time.Hour)}, s.Project, s.Location}
 	authority = limits
 	activate(generate, stream)
 	check("blocked", "", "provider_limits for "+stream.OperationID)
@@ -318,12 +320,13 @@ type preflightLimits struct {
 	billing, region string
 }
 
-func (a preflightLimits) CoversBinding(b QuotaBinding, _ time.Time) bool {
-	// An embedding may adapt its copy. Neither mutation may reach dispatch.
-	delete(b.Meters, "requests")
-	b.Limits["requests"] = 100
-	if b.OperationID == modelapi.BusinessAICodeGenerateOperation {
-		return b.BillingAccount == "billing-override" && b.Region == a.region
+func (a preflightLimits) Bounds(ctx context.Context, in QuotaBoundsRequest) (QuotaBoundsProof, error) {
+	billing := a.billing
+	if in.Target.Operation == modelapi.BusinessAICodeGenerateOperation {
+		billing = "billing-override"
 	}
-	return b.BillingAccount == a.billing && b.Region == a.region
+	if in.Target.BillingAccount != billing || in.Target.Region != a.region {
+		return QuotaBoundsProof{}, errors.New("limits do not cover this target")
+	}
+	return a.quotaHostTestBounds.Bounds(ctx, in)
 }

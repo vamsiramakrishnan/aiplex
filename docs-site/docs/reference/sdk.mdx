@@ -53,7 +53,7 @@ print(result.outcome)
 </TabItem>
 </Tabs>
 
-Pass an optional draft `candidate` to evaluate a proposed policy. Treat `uncertain` as an incomplete check. Inspect each backend's `policy_id` and `rule_id` before attributing a refusal to the draft. Live dispatch still checks available quota and provider credentials.
+Pass an optional draft `candidate` to evaluate a proposed policy. Treat `uncertain` as an incomplete check. Each blocked backend names the error `code` a call would get. Inspect its `policy_id` and `rule_id` before attributing a refusal to the draft. Live dispatch still checks available quota and provider credentials.
 
 ## 1. Calling models through your existing SDK
 

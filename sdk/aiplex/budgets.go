@@ -207,7 +207,7 @@ type BudgetStatus struct {
 	Thresholds              []int                  `json:"thresholds,omitempty"`
 	ThresholdEvents         []BudgetThresholdEvent `json:"threshold_events,omitempty"`
 	Children                []BudgetChild          `json:"children,omitempty"`
-	TopSpenders             []BudgetSpender        `json:"top_spenders,omitempty"`
+	TopSpenders             []BudgetSpender        `json:"top_spenders,omitzero"` // empty: nobody has spent; nil: not known, or not asked for
 	LicensedRosterID        string                 `json:"licensed_roster_id,omitempty"`
 	LicensedSeatsTotal      *int                   `json:"licensed_seats_total,omitempty"`
 	ZeroUsageSeatsTotal     *int                   `json:"zero_usage_seats_total,omitempty"`
@@ -223,6 +223,10 @@ type BudgetStatusOptions struct {
 	ScopeKey string
 	// Model filters model-scoped budget counters.
 	Model string
+	// IncludeTopSpenders adds the ten principals with the most usage in the
+	// active window (admin only). They are summed from the usage ledger, so the
+	// request takes longer the more calls the window holds.
+	IncludeTopSpenders bool
 	// IncludeZeroUsageSeats reconciles active licensed roster seats with zero
 	// usage under the budget in the active window (admin only).
 	IncludeZeroUsageSeats bool
@@ -243,7 +247,8 @@ func (c *Client) BudgetStatusWithScope(ctx context.Context, id, scopeKey string)
 }
 
 // GetBudgetStatusWithOptions returns a budget's counters, optionally scoped by
-// ScopeKey, filtered by Model, and enriched with zero-usage seats.
+// ScopeKey, filtered by Model, and enriched with top spenders or zero-usage
+// seats.
 func (c *Client) GetBudgetStatusWithOptions(ctx context.Context, id string, opts BudgetStatusOptions) (*BudgetStatus, error) {
 	path, err := budgetPath(id)
 	if err != nil {
@@ -255,6 +260,9 @@ func (c *Client) GetBudgetStatusWithOptions(ctx context.Context, id string, opts
 	}
 	if opts.Model != "" {
 		q.Set("model", opts.Model)
+	}
+	if opts.IncludeTopSpenders {
+		q.Set("include_top_spenders", "true")
 	}
 	if opts.IncludeZeroUsageSeats {
 		q.Set("include_zero_usage_seats", "true")

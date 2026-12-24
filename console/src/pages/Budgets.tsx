@@ -380,9 +380,8 @@ function Detail({ record: r, stale }: { record: BudgetRecord; stale: boolean }) 
   const w = s?.window
   const list = (v: unknown) => (isList(v) ? v : undefined)
   const children = list(s?.children) as NonNullable<BudgetStatus['children']> | undefined
-  const spenders = list(s?.top_spenders) as NonNullable<BudgetStatus['top_spenders']> | undefined
   const statusWins = list(s?.windows) as NonNullable<BudgetStatus['windows']> | undefined
-  const notes = list(s?.notes) as string[] | undefined
+  const notes = (list(s?.notes) as string[] | undefined)?.filter((n) => !aboutSpenders(n))
   const events = list(s?.threshold_events) as NonNullable<BudgetStatus['threshold_events']> | undefined
   const full = !!s && fullView(s)
   const childNote = !!notes?.some((n) => /counters are unavailable/.test(n))
@@ -468,14 +467,33 @@ function Detail({ record: r, stale }: { record: BudgetRecord; stale: boolean }) 
         {children ? (children.length ? <ul className="text-sm">{children.map((c) => <li key={c.id}>{c.display_name || c.id}: {amountText(c.spent, c.unit, c.currency)} used of {amountText(c.limit, c.unit, c.currency)}, {amountText(c.remaining, c.unit, c.currency)} remaining</li>)}</ul> : <p className="text-sm">none</p>)
           : <p className="text-sm">{!full ? 'unknown: this view does not include them' : childNote ? 'unknown: some child counters are unavailable (see the notes)' : 'none'}</p>}
       </Section>
-      <Section level={3} title="Top spenders">
-        {/* top_spenders is omitted both when nobody spent and when the ledger is unavailable or the caller is not an admin (budgets.go: budgetSpenders, `spenders` flag), so absent is unknown. */}
-        {spenders ? (spenders.length ? <ul className="text-sm">{spenders.map((p) => <li key={p.principal_id}>{p.display || p.principal_id}: {spenderText(p, unit, currency)}</li>)}</ul> : <p className="text-sm">none in this window</p>)
-          : <p className="text-sm">unknown: not reported (admins only, and the usage ledger must be readable)</p>}
-      </Section>
+      <TopSpenders id={r.id} unit={unit} currency={currency} />
       {notes && notes.length > 0 && <ul className="list-disc pl-5 text-sm">{notes.map((n) => <li key={n}>{n}</li>)}</ul>}
     </>}
     <TargetAdjustments record={r} stale={stale} />
+  </Section>
+}
+
+/** A note on why top spenders are missing or partial belongs in their section. */
+const aboutSpenders = (note: string) => note.startsWith('top spenders ')
+
+/** Read on its own: summing the ledger can take seconds for a busy window, and the counters above must not wait for it. */
+function TopSpenders({ id, unit, currency }: { id: string; unit: string | undefined; currency: string | undefined }) {
+  const denied = useAccess().reason('admin')
+  const q = useQuery({
+    queryKey: ['budget-status', id, 'top-spenders'],
+    queryFn: () => getBudgetStatus(id, { topSpenders: true }),
+    enabled: !denied,
+  })
+  const spenders = isList(q.data?.top_spenders) ? q.data.top_spenders : undefined
+  const notes = isList(q.data?.notes) ? q.data.notes.filter(aboutSpenders) : []
+  return <Section level={3} title="Top spenders">
+    {denied && <p className="text-sm">{denied}</p>}
+    {!denied && q.isPending && <Loading label="Summing the usage ledger…" />}
+    {q.isError && <LoadError what="top spenders" error={msg(q.error)} onRetry={() => void q.refetch()} />}
+    {spenders && spenders.length > 0 && <ul className="text-sm">{spenders.map((p) => <li key={p.principal_id}>{p.display || p.principal_id}: {spenderText(p, unit, currency)}</li>)}</ul>}
+    {q.isSuccess && !spenders?.length && <p className="text-sm">{spenders ? 'none in this window' : 'unknown'}</p>}
+    {notes.map((n) => <p key={n} className="text-xs text-muted">{n}</p>)}
   </Section>
 }
 

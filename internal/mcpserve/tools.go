@@ -130,20 +130,25 @@ var tools = []tool{
 	},
 	{
 		name: "budget_status", title: "Inspect budget status",
-		description: "Show spend, reserved balance, remaining allowance, window, thresholds, and top spenders for one tenant budget (available to direct members and operators).",
+		description: "Show spend, reserved balance, remaining allowance, window and thresholds for one tenant budget (available to direct members and operators). Admins can ask for its top spenders.",
 		schema: objectSchema([]string{"budget_id"}, map[string]any{
-			"budget_id": str("Budget ID."),
-			"scope_key": str("Optional partition scope key (for example principal:<id> or actor:<id>; operators only)."),
+			"budget_id":            str("Budget ID."),
+			"scope_key":            str("Optional partition scope key (for example principal:<id> or actor:<id>; operators only)."),
+			"include_top_spenders": boolProp("Add the principals with the most usage in the window (admin role). Summed from the usage ledger, so slow for budgets with many calls."),
 		}),
 		run: func(ctx context.Context, s *Server, args json.RawMessage) (any, error) {
-			var a struct{ BudgetID, ScopeKey string }
-			if err := decodeArgsNamed(args, map[string]*string{"budget_id": &a.BudgetID, "scope_key": &a.ScopeKey}); err != nil {
+			var a struct {
+				BudgetID           string `json:"budget_id"`
+				ScopeKey           string `json:"scope_key"`
+				IncludeTopSpenders bool   `json:"include_top_spenders"`
+			}
+			if err := decodeArgs(args, &a); err != nil {
 				return nil, err
 			}
 			if a.BudgetID == "" {
 				return nil, fmt.Errorf("budget_id is required")
 			}
-			return s.Client.BudgetStatusWithScope(ctx, a.BudgetID, a.ScopeKey)
+			return s.Client.GetBudgetStatusWithOptions(ctx, a.BudgetID, aiplex.BudgetStatusOptions{ScopeKey: a.ScopeKey, IncludeTopSpenders: a.IncludeTopSpenders})
 		},
 	},
 	{

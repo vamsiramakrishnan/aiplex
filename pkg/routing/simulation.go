@@ -38,7 +38,9 @@ type Simulation struct {
 
 // SimulationCandidate reports the checks on one backend. A known price means
 // a routing comparison is available, never a quote for a specific prompt.
-// BudgetIDs are complete only when BudgetKnown is true.
+// BudgetIDs are complete only when BudgetKnown is true. Code is the
+// X-Aiplex-Error-Code a call would get from this backend; it is empty when no
+// single refusal decided.
 type SimulationCandidate struct {
 	SurfaceRef          string   `json:"surface_ref"`
 	NativeModel         string   `json:"native_model"`
@@ -47,6 +49,7 @@ type SimulationCandidate struct {
 	Breaker             string   `json:"breaker"`
 	Decision            string   `json:"decision"`
 	Explanation         string   `json:"explanation"`
+	Code                string   `json:"code,omitempty"`
 	PolicyID            string   `json:"policy_id,omitempty"`
 	RuleID              string   `json:"rule_id,omitempty"`
 	BudgetIDs           []string `json:"budget_ids"`
@@ -65,7 +68,7 @@ func (c *SimulationCandidate) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &fields); err != nil {
 		return err
 	}
-	for _, key := range []string{"operation", "budget_known", "price_known", "price_amount", "price_currency", "verified_baic_version", "policy_id", "rule_id"} {
+	for _, key := range []string{"operation", "budget_known", "price_known", "price_amount", "price_currency", "verified_baic_version", "code", "policy_id", "rule_id"} {
 		if string(fields[key]) == "null" {
 			return errors.New("null simulation evidence")
 		}

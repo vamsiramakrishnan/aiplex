@@ -481,6 +481,12 @@ func TestBudgetStatusIncludeZeroUsageSeats(t *testing.T) {
 		t.Fatalf("expected 1000/1005 truncated zero seats, got len=%d total=%v truncated=%v", len(stCap.ZeroUsageSeats), stCap.ZeroUsageSeatsTotal, stCap.ZeroUsageSeatsTruncated)
 	}
 
+	// Without counters, an empty ledger does not prove that nobody has spent.
+	b.h.Ledger = usageledger.NewRecorder(usageledger.NewMemoryStore())
+	if w := b.call(http.MethodGet, "/api/v1/budgets/seat-monthly/status?include_zero_usage_seats=true", ""); w.Code != http.StatusOK || strings.Contains(w.Body.String(), `"top_spenders"`) {
+		t.Fatalf("status without counters and records: %d %s", w.Code, w.Body.String())
+	}
+
 	// Truncated usage ledger leaves zero_usage_seats_total == nil.
 	b.h.Ledger = usageledger.NewRecorder(&truncatedUsageStore{Store: ledgerStore})
 	wtrunc := b.call(http.MethodGet, "/api/v1/budgets/team-shared/status?include_zero_usage_seats=true", "")

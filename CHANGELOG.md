@@ -11,6 +11,7 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 - `aiplex quota inventory attempts --state admitted|dispatching|unknown --older-than 1h`, the same filters in the API, the SDKs and the Console.
 - `aiplex_quota_settlement_backlog` and `aiplex_quota_settlement_oldest_age_seconds` show usage reports that wait to be booked. `aiplex doctor` reports `QUOTA_SETTLEMENT_BACKLOG`, and the alert `AIPlexQuotaSettlementBacklog` fires after five minutes. `aiplex quota inventory terminal-pending` and the Console list them with the reason of the last failure.
 - `loadtest quota` measures on your own PostgreSQL database what a shared budget adds to a call.
+- `aiplex access-points simulate`, the API, the SDKs and the Console name the error code a call would get from each blocked backend.
 
 ### Changed
 
@@ -24,6 +25,9 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 - One caller can hold at most three quarters of the gateway or self-service slots of a replica. Requests above that get `429 RATE_LIMITED` with the reason `caller_share`.
 - `aiplex_http_requests_shed_total` has the label `lane`, and refusals are logged once per lane and reason every ten seconds with the caller that holds the most slots.
 - The chart's default for `api.concurrency.adminMaxQueued` is 64, as in the API. It was 32.
+- `aiplex access-points simulate` runs the checks of a live call instead of a copy of some of them, for the plain and the streaming request. A check with `--expect eligible` can now fail for an alias whose calls already fail.
+- Budget status leaves out top spenders until an admin asks with `--top-spenders` or `include_top_spenders=true`. They are summed from the usage ledger, which timed out on budgets with many calls. An empty list now means that nobody has spent; if the ledger cannot be read or has no record of what the counters show, the field is missing.
+- PostgreSQL 13 or newer is required.
 
 ### Fixed
 
@@ -38,6 +42,10 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 - An unfinished request body or an open Console tab no longer uses up the drain budget of a replica that shuts down.
 - The audit event of a mutation is kept when the client disconnects before the response.
 - The documentation names the gauge the product exports, `aiplex_http_lane_requests_in_flight`.
+- `aiplex access-points simulate` reported `eligible` for a model without a quota binding, although every call to it is refused. The Overview reports such models, tool connections and agents too.
+- Each call read the revision of every saved resource of the tenant to notice configuration changes. It now reads one short table, however much is configured.
+- Writers of different resources no longer fail each other on PostgreSQL. Writers of the same resource wait, and the later one gets a revision conflict.
+- Later pages of usage and audit listings no longer read all pages before them on PostgreSQL.
 
 ### Upgrade
 

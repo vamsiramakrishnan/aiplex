@@ -128,11 +128,14 @@ func TestKindFingerprintCacheAvoidsRepeatedListAndInvalidatesImmediately(t *test
 	if _, err := h.hookPolicies(ctx1, "tenant"); err != nil {
 		t.Fatalf("hookPolicies 1: %v", err)
 	}
-	if counted.lists.Load() != 2 || counted.fpQueries.Load() != 1 {
-		t.Fatalf("first request: want lists=2 fpQueries=1, got lists=%d fpQueries=%d", counted.lists.Load(), counted.fpQueries.Load())
+	if _, err := h.ModelPrices(ctx1, "tenant"); err != nil {
+		t.Fatalf("ModelPrices 1: %v", err)
+	}
+	if counted.lists.Load() != 3 || counted.fpQueries.Load() != 1 {
+		t.Fatalf("first request: want lists=3 fpQueries=1, got lists=%d fpQueries=%d", counted.lists.Load(), counted.fpQueries.Load())
 	}
 
-	// Second request hits both caches: ZERO Store.List calls, ONE KindFingerprints query.
+	// Second request hits every cache: ZERO Store.List calls, ONE KindFingerprints query.
 	ctx2 := withRequestKindFingerprints(t.Context(), counted, "tenant")
 	if _, err := h.accessPolicySnapshot(ctx2, "tenant"); err != nil {
 		t.Fatalf("accessPolicySnapshot 2: %v", err)
@@ -140,8 +143,11 @@ func TestKindFingerprintCacheAvoidsRepeatedListAndInvalidatesImmediately(t *test
 	if _, err := h.hookPolicies(ctx2, "tenant"); err != nil {
 		t.Fatalf("hookPolicies 2: %v", err)
 	}
-	if counted.lists.Load() != 2 || counted.fpQueries.Load() != 2 {
-		t.Fatalf("second request: want lists=2 fpQueries=2, got lists=%d fpQueries=%d", counted.lists.Load(), counted.fpQueries.Load())
+	if prices, err := h.ModelPrices(ctx2, "tenant"); err != nil || len(prices) != 0 {
+		t.Fatalf("ModelPrices 2: %d %v", len(prices), err)
+	}
+	if counted.lists.Load() != 3 || counted.fpQueries.Load() != 2 {
+		t.Fatalf("second request: want lists=3 fpQueries=2, got lists=%d fpQueries=%d", counted.lists.Load(), counted.fpQueries.Load())
 	}
 
 	// Direct DB write invalidates access policy immediately without stale window,
@@ -180,8 +186,15 @@ func TestKindFingerprintCacheAvoidsRepeatedListAndInvalidatesImmediately(t *test
 	if _, err := h.hookPolicies(ctx3, "tenant"); err != nil {
 		t.Fatalf("hookPolicies 3: %v", err)
 	}
-	if counted.lists.Load() != 3 || counted.fpQueries.Load() != 3 {
-		t.Fatalf("third request after mutation: want lists=3 fpQueries=3, got lists=%d fpQueries=%d", counted.lists.Load(), counted.fpQueries.Load())
+	if counted.lists.Load() != 4 || counted.fpQueries.Load() != 3 {
+		t.Fatalf("third request after mutation: want lists=4 fpQueries=3, got lists=%d fpQueries=%d", counted.lists.Load(), counted.fpQueries.Load())
+	}
+
+	// The first price of a tenant that had none applies to the next request.
+	putModelPrice(t, res, `{"id":"p","model_id":"m","currency":"USD","scale":6,"meters":{"input_tokens":{"numerator":1,"denominator":1}}}`)
+	ctx4 := withRequestKindFingerprints(t.Context(), counted, "tenant")
+	if prices, err := h.ModelPrices(ctx4, "tenant"); err != nil || len(prices) != 1 {
+		t.Fatalf("ModelPrices 4: %d %v", len(prices), err)
 	}
 }
 

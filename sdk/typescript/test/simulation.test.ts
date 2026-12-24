@@ -25,7 +25,7 @@ describe("access point simulation", () => {
       { outcome: "blocked" }, { model: "other" }, { access_point_id: "other" }, { notes: [] },
       { candidates: null }, { candidates: [] }, { candidates: [unknown, first] },
       { candidates: [{ ...first, breaker: "open" }] }, { candidates: [{ ...first, budget_known: false }] },
-      { candidates: [{ ...first, price_amount: "NaN" }] }, { candidates: [{ ...first, price_known: "false" }] }, { candidates: [{ ...first, decision: "unknown" }] },
+      { candidates: [{ ...first, code: 503 }] }, { candidates: [{ ...first, price_amount: "NaN" }] }, { candidates: [{ ...first, price_known: "false" }] }, { candidates: [{ ...first, decision: "unknown" }] },
     ]) expect(() => parseSimulation({ ...fixture, ...patch }, "local", request.model)).toThrow(AiplexError);
     const mixed = { ...fixture, candidates: [unknown, first], outcome: "uncertain" };
     expect(parseSimulation(mixed, "local", request.model).outcome).toBe("uncertain");

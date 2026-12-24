@@ -35,6 +35,7 @@ func TestPlainSimulationBlocksQuarantinedBindingAndExpiredProviderLimits(t *test
 	const plainReq = `{"model":"flash"}`
 
 	policy := h.tenants["tenant"].policy.Policy()
+	policy.Budgets[0].MeterID = "requests"
 	for _, meter := range []string{"uncached_input_tokens", "cached_tokens", "output_tokens", "thought_tokens"} {
 		policy.Meters[meter] = quotaplex.Meter{ID: meter, Unit: "tokens"}
 	}
@@ -54,7 +55,7 @@ func TestPlainSimulationBlocksQuarantinedBindingAndExpiredProviderLimits(t *test
 
 	sink := &recordingAlertSink{}
 	// First: expired/uncovered provider_limits on stream binding -> plain simulate must block!
-	limits := preflightLimits{&quotaHostTestBounds{}, s.Project, s.Location}
+	limits := preflightLimits{&quotaHostTestBounds{input: 100, expiry: apQuotaNow.Add(time.Hour)}, s.Project, s.Location}
 	activate := func(auth TrustedBoundsAuthority) {
 		t.Helper()
 		cfg := QuotaHostConfig{Tenants: []QuotaTenantConfig{{Policy: policy, Activate: true}}, Bindings: []QuotaBinding{generate, stream}}

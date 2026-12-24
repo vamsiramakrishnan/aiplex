@@ -101,6 +101,21 @@ A path or query that does not decode to UTF-8 without NUL is refused with
 See [load shedding](high-availability.md#load-shedding) and
 [request bodies](authorization.md#request-bodies).
 
+### Simulation, budget status and configuration
+
+- `aiplex access-points simulate` now applies the checks of a live call: quota bindings,
+  provider limits and the streaming form of the request as well. A check with
+  `--expect eligible` can fail after the upgrade for an alias whose calls already fail.
+  The report names the error code.
+- `aiplex budgets status` and `GET /api/v1/budgets/{id}/status` leave out top spenders
+  until you ask with `--top-spenders` or `include_top_spenders=true`. 2.2.0 summed them
+  for every administrator, which timed out on budgets with many calls. An integration
+  that reads `top_spenders` has to add the parameter.
+- PostgreSQL 13 or newer is required. On an older server the migration fails and the
+  API does not start.
+- Two writers that create the same resource at once get one success and one revision
+  conflict. On PostgreSQL the second could get a `500` before.
+
 ## Upgrade from 2.1.0
 
 Existing access points, budgets, policies, SDKs and database schemas remain
