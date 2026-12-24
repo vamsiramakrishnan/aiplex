@@ -45,6 +45,9 @@ type Instruments struct {
 	alertDeliveries        metric.Int64Counter
 	auditMutations         metric.Int64Counter
 	iapVerifications       metric.Int64Counter
+	oauthRefreshes         metric.Int64Counter
+	oauthStorageErrors     metric.Int64Counter
+	oauthNotStored         metric.Int64UpDownCounter
 	hooks                  hookInstruments
 	routing                routingInstruments
 	toolPolicy             toolPolicyInstruments
@@ -66,6 +69,13 @@ func newInstruments(m metric.Meter) *Instruments {
 		c, err := m.Int64Counter(name, metric.WithUnit(unit), metric.WithDescription(description))
 		if err != nil {
 			c, _ = noop.Int64Counter(name)
+		}
+		return c
+	}
+	upDown := func(name, unit, description string) metric.Int64UpDownCounter {
+		c, err := m.Int64UpDownCounter(name, metric.WithUnit(unit), metric.WithDescription(description))
+		if err != nil {
+			c, _ = noop.Int64UpDownCounter(name)
 		}
 		return c
 	}
@@ -101,12 +111,15 @@ func newInstruments(m metric.Meter) *Instruments {
 		budgetThresholdCrosses: counter(MetricBudgetThresholdCrosses, "{event}", "QuotaPlex budget threshold crossings and exhaustion events, by bounded threshold label."),
 		auditMutations:         counter(MetricAuditMutations, "{mutation}", "Control-plane API mutations recorded in the audit log, by resource_kind, action, and outcome."),
 		iapVerifications:       counter(MetricIAPVerifications, "{verification}", "Google Cloud IAP assertion verifications, by outcome (verified or rejected)."),
+		oauthRefreshes:         counter(MetricOAuthTokenRefreshes, "{refresh}", "Refreshes of delegated OAuth access tokens, by trigger (call or ahead) and outcome (refreshed, refused or failed)."),
+		oauthStorageErrors:     counter(MetricOAuthSessionStorageErrors, "{error}", "Failed requests for the storage of delegated OAuth sessions, by phase and reason."),
+		oauthNotStored:         upDown(MetricOAuthSessionsNotStored, "{session}", "Refreshed delegated OAuth sessions that this replica keeps because the storage has not taken them. They are lost when it stops."),
 		hooks:                  newHookInstruments(histogram, counter),
 		routing:                newRoutingInstruments(m, counter),
 		toolPolicy:             newToolPolicyInstruments(counter),
 		accessPolicy:           newAccessPolicyInstruments(counter),
 		quota:                  &quotaInstruments{meter: m},
-		loadShed:               newLoadShedInstruments(m, histogram, counter),
+		loadShed:               newLoadShedInstruments(histogram, counter, upDown),
 	}
 }
 
@@ -213,6 +226,38 @@ func (in *Instruments) RecordIAPVerification(ctx context.Context, verified bool)
 		outcome = "verified"
 	}
 	in.iapVerifications.Add(ctx, 1, metric.WithAttributes(attribute.String(AttrIAPOutcome, outcome)))
+}
+
+// RecordOAuthTokenRefresh counts one exchange of a delegated refresh token.
+func (in *Instruments) RecordOAuthTokenRefresh(ctx context.Context, trigger, outcome string) {
+	if in == nil {
+		return
+	}
+	in.oauthRefreshes.Add(ctx, 1, metric.WithAttributes(
+		attribute.String(AttrOAuthTrigger, boundedLabel(trigger, "call", "ahead")),
+		attribute.String(AttrOAuthOutcome, boundedLabel(outcome, "refreshed", "refused", "failed")),
+	))
+}
+
+// RecordOAuthSessionStorageError counts one failed request for the storage of
+// delegated OAuth sessions.
+func (in *Instruments) RecordOAuthSessionStorageError(ctx context.Context, phase, reason string) {
+	if in == nil {
+		return
+	}
+	in.oauthStorageErrors.Add(ctx, 1, metric.WithAttributes(
+		attribute.String(AttrOAuthPhase, boundedLabel(phase, "record", "read", "metadata", "write", "destroy")),
+		attribute.String(AttrOAuthReason, boundedLabel(reason, "session_storage_unavailable", "session_storage_rate_limited")),
+	))
+}
+
+// AddOAuthSessionsNotStored moves the gauge of the sessions that the replica
+// keeps by delta.
+func (in *Instruments) AddOAuthSessionsNotStored(ctx context.Context, delta int64) {
+	if in == nil {
+		return
+	}
+	in.oauthNotStored.Add(ctx, delta)
 }
 
 // RecordHTTP records one HTTP server request. route is the mounted pattern

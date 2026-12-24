@@ -623,6 +623,9 @@ func (h *A2AGatewayHandler) handleConnectionA2A(
 
 	bodyReader := usage.agentBody(resp.Body)
 	if resp.StatusCode >= 400 {
+		if resp.StatusCode == http.StatusUnauthorized {
+			h.deps.Runtime.EvictDelegatedOAuthToken(dispatchCtx, tenant, conn.IdentityRef)
+		}
 		_, _ = io.Copy(io.Discard, io.LimitReader(bodyReader, 64<<10))
 		usage.noteClass(fmt.Sprintf("upstream_http_%d", resp.StatusCode))
 		status := http.StatusBadGateway
@@ -904,9 +907,9 @@ func (h *A2AGatewayHandler) writeAgentPolicyOrExecutionError(
 	usage *usageCapture,
 ) {
 	usage.noteError(err)
-	if writeDelegatedOAuthRequired(w, r, err) {
+	if class := writeDelegatedOAuthError(w, r, err); class != "" {
 		usage.uncosted()
-		usage.noteClass("delegated_oauth_required")
+		usage.noteClass(class)
 		return
 	}
 	var statusErr *execution.StatusError

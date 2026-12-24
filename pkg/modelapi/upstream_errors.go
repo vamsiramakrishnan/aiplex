@@ -100,7 +100,7 @@ func (g *Gateway) handleUpstreamAuth(w http.ResponseWriter, r *http.Request, run
 			return true
 		}
 	}
-	if g.options.OnUpstreamAuthRejected != nil {
+	if response.StatusCode == http.StatusUnauthorized && g.options.OnUpstreamAuthRejected != nil {
 		g.options.OnUpstreamAuthRejected(r.Context())
 	}
 	g.noteClass(r, ErrorClassUpstreamAuth)

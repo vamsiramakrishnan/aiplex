@@ -68,45 +68,48 @@ An address is a SQLite file (`./aiplex.db` or `sqlite:///var/lib/aiplex/aiplex.d
 **The target is replaced in one transaction.** Before the commit, the command reads the copied tables back and compares every row with the source by count and digest, the derived usage tables included. It then reads the source a second time and stops if anything changed since the copy began. After any failure the target holds what it held before. The one exception is a connection that breaks during the commit: the command says that it does not know the outcome, and `--dry-run` shows what the target holds. A target that holds data is refused unless you pass `--overwrite`, which shows both row counts and asks first (`--yes` answers it in scripts). The source itself is refused as a target, also under another address, and so is a SQLite file of another program. A target of an older release first gets the schema of this release, as if you had started this release on it, and keeps that schema even if the copy fails.
 
 The command does not notice a server that keeps running without writing during the copy. What it writes later stays in the old database, and a server on the target keeps serving the configuration it has in memory. That is why both have to be stopped.
+
 **A dry run changes nothing.** It lists what a copy would read, what it would leave behind, and [text that PostgreSQL cannot store](#text-that-postgresql-cannot-store). It also asks a PostgreSQL target whether the schema of its `search_path` exists, whether it accepts writes, and whether the role may create the missing tables and change the rows of the others. If the copy would be refused, it ends with the same error and exit code. It does not find out whether a SQLite target can be written.
+
 A copy prints a line on stderr before each table. The limits `statement_timeout`, `idle_in_transaction_session_timeout` and `transaction_timeout` of a PostgreSQL server do not end it, on either side. They still apply while the target gets its schema, and the command cannot lift the limits of a proxy or pooler.
+
 Every copy leaves this behind, and the report lists it:
-
-
-
 
 | Left behind | Why |
 | --- | --- |
-| Usage records with their feedback, audit events, runs with their events and the actions taken on them, and the histories of deployments, skill calls and policy denials | Reports and the audit log show only what happened on the target |
-| Quota counters, attempts and MCP tasks | Every budget and allocation starts its current window at zero, so the copy allows again what was already spent. A [task](mcp-task.md) of the source is not found there. A [batch](model-batches.md#open-state) whose quota attempt is still open never settles there, and the last line of its results is withheld |
-| Quota loans | Grant them again with `aiplex quota loan-grant` |
-| Schedulers | The first start creates them with empty queues. The API refuses to start if a [`scheduling` entry](quotaplex-integration.md#membership-configuration-and-administration-mechanisms) of the quota file has an `expected_digest`, so leave it out for this start |
-| Unexpired replay nonces | A [process proof](process-replay.md) that was just used at the source can be used once more on the copy until it expires |
-A target that already has another quota policy or host configuration active keeps its own policies, quarantined bindings and allocations, because its API would not start on those of the source. The report says so. Set its allocations with `aiplex quota organization set`.
-#### Text that PostgreSQL cannot store
-PostgreSQL stores no text with a zero byte or with bytes that are not UTF-8. SQLite does. AIPlex 2.2.0 and older put the decoded path of every audited request into the audit log, refused requests included, so one `DELETE /api/v1/budgets/a%00b` is enough. This release refuses such a request with `400`.
-A copy from SQLite to PostgreSQL first checks the text of every row, and so does its dry run. If there is such text, nothing is copied. The command says how many rows have it and names table, tenant, key and columns of the first 100.
-`--escape-text` copies these rows and writes each such byte as `\x` and two hex digits, here `/api/v1/budgets/a\x00b`. The report lists the rows that were changed. The hashes of the audit log were made from the original bytes, and the copy keeps them. `aiplex audit verify` therefore answers `Valid: false` for an export from the copy, and with `-o json` it names exactly the changed events in `broken_links`. Keep the source database as the proof, because only it has the original bytes. An export from the source verifies. Only events with bytes that are not UTF-8 can be named there too, because an export cannot hold these bytes.
-
-
-
-
-
 | Sign-ins in progress (`identity-oauth-pending-state`) | The person starts again |
 | Expired replay nonces | No longer checked |
 | Rate-limit counters (`aiplex_caller_windows`) | They count one minute and restart from zero |
 | [Configuration fingerprints](persistence-contracts.md#configuration-fingerprints) (`module_resource_fingerprints`) | The target writes its own |
 | Schema version (`aiplex_schema_versions`) | Each database keeps its own |
 
+The [records](identityplex.md#session-record) of delegated OAuth sessions are copied, but the sessions stay in Secret Manager. If the target uses another Secret Manager project, those users sign in again.
+
 The exit code is 2 for an address, source or target that cannot be used and for text that needs `--escape-text`, 4 for a missing source file, 5 when the target holds data, a database is in use or the source changed, and 1 for anything else.
+
 #### Copy only the configuration
+
 `--scope config` copies every stored resource, including budgets with their overrides and granted top-ups, configuration revisions, and the registry with agents, role bindings, user scopes and delegations. It also copies what was decided about quotas: the active quota policies with their host configuration, the bindings that are [quarantined after an overrun](quotaplex-integration.md#respond-to-an-overrun), and the [allocations of the organization](organization-allocation.md). An API with the quota file of the source starts on the copy.
+
 This stays behind as well, and the target keeps what it has of it:
+
 | Left behind with `--scope config` | What that means for the copy |
+| --- | --- |
+| Usage records with their feedback, audit events, runs with their events and the actions taken on them, and the histories of deployments, skill calls and policy denials | Reports and the audit log show only what happened on the target |
+| Quota counters, attempts and MCP tasks | Every budget and allocation starts its current window at zero, so the copy allows again what was already spent. A [task](mcp-task.md) of the source is not found there. A [batch](model-batches.md#open-state) whose quota attempt is still open never settles there, and the last line of its results is withheld |
+| Quota loans | Grant them again with `aiplex quota loan-grant` |
+| Schedulers | The first start creates them with empty queues. The API refuses to start if a [`scheduling` entry](quotaplex-integration.md#membership-configuration-and-administration-mechanisms) of the quota file has an `expected_digest`, so leave it out for this start |
+| Unexpired replay nonces | A [process proof](process-replay.md) that was just used at the source can be used once more on the copy until it expires |
 
+A target that already has another quota policy or host configuration active keeps its own policies, quarantined bindings and allocations, because its API would not start on those of the source. The report says so. Set its allocations with `aiplex quota organization set`.
 
+#### Text that PostgreSQL cannot store
 
+PostgreSQL stores no text with a zero byte or with bytes that are not UTF-8. SQLite does. AIPlex 2.2.0 and older put the decoded path of every audited request into the audit log, refused requests included, so one `DELETE /api/v1/budgets/a%00b` is enough. This release refuses such a request with `400`.
 
+A copy from SQLite to PostgreSQL first checks the text of every row, and so does its dry run. If there is such text, nothing is copied. The command says how many rows have it and names table, tenant, key and columns of the first 100.
+
+`--escape-text` copies these rows and writes each such byte as `\x` and two hex digits, here `/api/v1/budgets/a\x00b`. The report lists the rows that were changed. The hashes of the audit log were made from the original bytes, and the copy keeps them. `aiplex audit verify` therefore answers `Valid: false` for an export from the copy, and with `-o json` it names exactly the changed events in `broken_links`. Keep the source database as the proof, because only it has the original bytes. An export from the source verifies. Only events with bytes that are not UTF-8 can be named there too, because an export cannot hold these bytes.
 
 ### Copy the configuration of a tenant
 

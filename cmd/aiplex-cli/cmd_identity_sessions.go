@@ -102,6 +102,7 @@ even after a successful run, especially when the limit was reached.`,
 			}{mode, report}) {
 				spTable(cmd.OutOrStdout(), []string{"MODE", mode}, append([][]string{
 					{"Sessions", strconv.Itoa(report.Sessions)},
+					{"Empty", strconv.Itoa(report.Empty)},
 					{"Active", strconv.Itoa(report.Active)},
 					{"Pending", strconv.Itoa(report.Pending)},
 					{"Eligible", strconv.Itoa(report.Eligible)},

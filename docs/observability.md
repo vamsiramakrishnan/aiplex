@@ -337,6 +337,9 @@ trace ID is ever a metric attribute**, and exemplars are off.
 | `aiplex.http.requests_shed` | counter (`aiplex_http_requests_shed_total`) | `{request}` | Requests refused because their lane was full (`503 SERVER_OVERLOADED`) or because one caller held too much of it (`429 RATE_LIMITED`), by `lane` and `reason` (`queue_full`, `queue_timeout`, `caller_share`). |
 | `aiplex.http.queue_wait.duration` | histogram (`aiplex_http_queue_wait_duration_seconds`) | s | Wait for a slot, for requests that queued, by `outcome` (`admitted`, `timeout`, `canceled`). |
 | `aiplex.http.rate_limit_fallbacks` | counter (`aiplex_http_rate_limit_fallbacks_total`) | `{request}` | Requests that one replica counted on its own because the shared [per-caller rate limit](high-availability.md#per-caller-rate-limits) failed, by `reason` (`timeout`, `store_error`). |
+| `aiplex.oauth.token_refreshes` | counter (`aiplex_oauth_token_refreshes_total`) | `{refresh}` | Refreshes of [delegated OAuth access tokens](identityplex.md#access-tokens), by `aiplex.oauth.trigger` (`call`: a call waited for it, `ahead`: in the background) and `aiplex.oauth.outcome` (`refreshed`, `refused`, `failed`). |
+| `aiplex.oauth.session_storage_errors` | counter (`aiplex_oauth_session_storage_errors_total`) | `{error}` | Failed requests for the storage of delegated OAuth sessions, by `aiplex.oauth.phase` (`record`, `read`, `metadata`, `write`, `destroy`) and `aiplex.oauth.reason` (`session_storage_unavailable`, `session_storage_rate_limited`). |
+| `aiplex.oauth.sessions_not_stored` | up-down counter (`aiplex_oauth_sessions_not_stored`) | `{session}` | Refreshed delegated OAuth sessions that only this replica has, because the storage has not taken them. [Do not restart the replica](identityplex.md#one-refresh-at-a-time) while this is above 0. |
 
 `GET /metrics` serves one replica's view. Scrape every replica, or use OTLP
 metrics export (each replica pushes its own).
@@ -615,4 +618,5 @@ include three alerts for this family, and one for the settlement backlog:
 These gauges and rules have not been run against a live Prometheus server. CI checks
 the structure of the rules file (`tests/prometheus_rules_test.go`) and not the
 expressions: these were checked by hand with `promtool`, on recorded series for the
-settlement backlog, alert deliveries and the shared rate limit.
+settlement backlog, alert deliveries, the shared rate limit and OAuth sessions that are
+not stored.

@@ -106,6 +106,16 @@ spec:
             summary: "AIPlex usage ledger record writes are failing"
             description: "Usage ledger persistence errors mean usage/cost accounting may be missing; inspect API storage health and logs."
 
+        # A replica tries to store them every 10 seconds.
+        - alert: AIPlexOAuthSessionsNotStored
+          expr: aiplex_oauth_sessions_not_stored > 0
+          for: 1m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Only the memory of a replica holds refreshed OAuth sessions"
+            description: "The storage does not take the new refresh tokens of delegated OAuth sessions. Do not restart the replica: its users would have to sign in at the provider again. The log event oauth_session_storage_error has the cause."
+
         - alert: AIPlexQuotaLeaseFinishFailed
           expr: sum by (aiplex_quota_plane) (increase(aiplex_quota_lease_finish_failed_total[5m])) > 0
           for: 5m

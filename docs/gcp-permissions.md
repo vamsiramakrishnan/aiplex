@@ -208,8 +208,8 @@ names its secrets `aiplex-...`, so reads and writes fail.
 
 ### Delegated OAuth session storage
 
-The API stores one secret named `aiplex-oauth-session-<sha256>` per tenant,
-principal and profile. To select a single storage location and a
+The API stores the session of each tenant, principal and profile in a secret
+named `aiplex-oauth-session-<sha256>`. To select a single storage location and a
 [customer-managed encryption key (CMEK)](https://docs.cloud.google.com/secret-manager/docs/cmek),
 set these API environment variables on every replica. In Helm, use `api.env`.
 
@@ -234,59 +234,117 @@ Secret Manager service agent of the **secret project**
 (`service-PROJECT_NUMBER@gcp-sa-secretmanager.iam.gserviceaccount.com`).
 Use the full CryptoKey resource name, without a key version. Check the
 project and key coordinates against the values Secret Manager reports.
-The API checks their exact spelling.
+The API checks their exact spelling. When they differ, for example because the
+setting has the project number instead of the project ID, every sign-in answers
+`409 OAUTH_SESSION_STORAGE_POLICY_MISMATCH`. The log event
+`oauth_session_policy_mismatch` then has the setting in `expected_storage` and
+the value of Secret Manager in `actual_storage`. Correct the setting. Deleting
+the secret does not help.
 
-With either setting present, the API requires Secret Manager at startup.
-Before writing, it verifies the parent secret's replication policy. When
-reading, once a concrete Secret Manager version name (`projects/.../versions/<n>`)
-is verified against the configured location and KMS key, that immutable
-version's compliance is cached in memory per replica so steady-state reads use
-only `AccessSecretVersion` without consuming `GetSecretVersion` read-requests
-quota on every call. Missing or incompatible metadata fails closed: the API
-logs a warning naming the secret and the replication or KMS mismatch, and
-returns `503 CREDENTIAL_UNAVAILABLE` with
-`details.reason = "session_storage_policy_mismatch"` and `authorize_path`
-(`409 OAUTH_SESSION_STORAGE_POLICY_MISMATCH` on the OAuth profile routes). A
-policy change leaves existing versions in place; before migration, quiesce
-writers, delete or replace incompatible `aiplex-oauth-session-*` secrets, and
-have users re-consent. Keep old key versions enabled through migration. Verify
-a new session and a refresh in staging before rolling out. Tests use a local
-gRPC service; validate IAM, key access, replica placement and availability
-against the target project.
+With either setting present, the API requires Secret Manager at startup. The
+replication policy of a secret cannot change after it is created, and a secret
+version keeps its location and key for life. The API therefore checks each
+version once:
+
+- When it writes, it checks the policy of the secret before and the location
+  and key that Secret Manager reports for the new version after. A version in
+  the wrong place is destroyed and never used.
+- A version that 2.2.0 wrote is checked when it is first used, with one
+  metadata request.
+
+The result is kept in the [session record](identityplex.md#session-record), for
+all replicas and across restarts. Reading a session needs no metadata request.
+Only when Secret Manager refuses the payload, a replica asks why: a destroyed
+version and a disabled key give the same answer. It asks at most every 30
+seconds for each session, also when nobody answers.
+
+When a session has moved to another secret, each replica that starts later reads
+the old one once. 2.2.0 knows no other secret and may have used it during a
+[rollback](compatibility.md#delegated-oauth-sessions). If a deletion marker is
+there, one replica asks for its age.
+
+**Changing the location or key.** Sessions that are stored elsewhere stop
+working at once. Their users get `401 DELEGATED_OAUTH_REQUIRED` with
+`details.reason = "session_storage_policy_mismatch"` and `authorize_path`, and
+the API logs `oauth_session_policy_mismatch` with the secret and both storages.
+Signing in again repairs the session: when the old secret cannot hold the new
+version, the session moves to another secret, and the old versions are
+destroyed. Until a user signs in again or signs out nothing is destroyed, so a
+setting changed by mistake can be changed back. Keep old key versions enabled
+until the users have signed in again or signed out: a sign-out reads the grant,
+so that the provider can revoke it.
+
+The empty old secret stays, because the API has no permission to delete secrets.
+An administrator can delete it. That is necessary when Secret Manager cannot
+read or destroy the old version any more, for example because the location is
+gone. Until then the next refresh of the moved session is refused with
+`session_cleanup_pending`, and replicas that start later answer `503` with
+`session_storage_unavailable`.
+
+This command lists the session secrets that are stored elsewhere, also those
+whose users have not signed in again yet. Put the configured location in place
+of `asia-south1`, or the key if that has changed:
+
+```sh
+gcloud secrets list --project example-project \
+    --filter='name:aiplex-oauth-session-' \
+    --format='value(name.basename(),replication)' | grep -v 'asia-south1'
+```
+
+Verify a new session and a refresh in staging before rolling out. Tests use a
+local gRPC service; validate IAM, key access, replica placement and
+availability against the target project.
 
 ### Version cleanup and offboarding
 
-For native [business sign-in and mandatory egress](egress-identity.md),
-AIPlex requires no stored delegated grant. For delegated OAuth, plan for
-one current version per session, including sign-out markers. Each replica
-caches verified delegated sessions for `AIPLEX_OAUTH_SESSION_CACHE_TTL`
-(default `30s`, max `5m`, `0` disables caching) and invalidates entries
-immediately on refresh, revocation, re-consent, or an upstream HTTP `401`. A
-refresh that changes only the access token, its lifetime, and/or the rotated
-`id_token` (for example under Google's `openid` scope) stays in
-[bounded broker memory](identityplex.md) without writing a new Secret Manager
-version. An eviction or restart can cause another provider exchange. A new
-consent, rotated `refresh_token`, scope change or sign-out is persisted. No
-historical versions disappear automatically on upgrade.
+For native [business sign-in and mandatory egress](egress-identity.md), AIPlex
+requires no stored delegated grant. For delegated OAuth, plan for one current
+version per session, including sign-out markers. A session whose [sign-out is
+not finished](identityplex.md#finish-a-sign-out) has two, the grant and the
+marker. A refresh that changes only the access token, its lifetime or the ID
+token stays in [the memory of the replica](identityplex.md#access-tokens) and
+writes no version. A new consent, a changed `refresh_token` or scope and a
+sign-out do. No historical versions disappear automatically on upgrade.
 
-Each successful append after the first displaces one version. For a committed version `N > 1`, AIPlex destroys only `N-1` on
-that secret, using the configured project and the exact
+After each write AIPlex destroys the versions that the new one replaced, by
+their exact
 [version number](https://docs.cloud.google.com/secret-manager/docs/reference/rest/v1/projects.secrets.versions).
-A failed append never starts cleanup. If cleanup fails after commit,
-the new version remains in place and the request returns an error.
-Alert on `oauth_session_cleanup_failed`. On the next refresh the gateway
-checks the immediately preceding version, using the existing
-`secretmanager.versions.get` permission. If necessary it confirms the
-successor and retires the old version conditionally. An unresolved cleanup
-pauses that exchange before the provider can rotate the grant again.
-Existing access tokens can still be read. Consent and sign-out remain
-available. Retrying sign-out preserves the existing deletion marker.
+A failed write never starts cleanup. If an old version cannot be destroyed, the
+new one stays in use and the
+[session record](identityplex.md#session-record) remembers the old one. The
+next refresh destroys it first, or fails before the provider can rotate the
+grant again. After such a failure a replica tries again only once a second for
+all its sessions together, because a refused request counts against the write
+quota as well. A sign-in succeeds anyway. A sign-out takes effect and reports the
+failure; repeating it tries again. Alert on `oauth_session_cleanup_failed`.
 
-**Budget for both API quotas and storage.** Ordinary reads gain no new
-request. A refresh after version one normally adds one metadata read.
-With a location or key policy, every session lookup already checks version
-metadata. Compare sustained demand with the project's separate
+A version that no record names can belong to a sign-in that is about to record
+it. No call uses it until 30 seconds after that sign-in began, and AIPlex leaves
+it alone for 30 seconds after the next write. The first refresh or sign-in after
+that destroys it, a sign-out at once if no sign-in is running. This reaches back
+16 versions, or one at the first sign-in of a user and when a call found the
+newest version before it was recorded. If more writes in a row were not
+recorded, the rest stays until
+[`reconcile-sessions`](#reconcile-older-delegated-sessions) removes it. After a
+change of location or key, a sign-in that fails can leave its version in a
+secret that the record does not name yet. It stays until the user signs in
+again.
+
+**Budget for both API quotas and storage.** A call that finds its token in
+token. A refresh that has to be stored makes two write requests. A refused grant
+and the new sign-in make three together, so 600 writes a minute are enough for
+200 users who sign in again in the same minute. Metadata requests have a much
+smaller quota per minute and project than access requests. With a location or key
+memory makes no Secret Manager request. Otherwise it makes one access request.
+Metadata requests have a much smaller quota per minute and project. With a
+policy the API makes one for each new version, and one per session when a version
+of 2.2.0 is first used or a location or key is first set. Compare sustained demand
+with the project's separate
 [metadata, access and write quotas](https://docs.cloud.google.com/secret-manager/quotas).
+While Secret Manager throttles or is unavailable, a replica repeats up to 64
+requests at a time, each for up to 8 seconds. Any other request fails at once, so
+that calls which need no secret keep their
+[places](high-availability.md#load-shedding) on the replica.
 Include the operator job and spread enrollment and refresh peaks.
 [Enabled and disabled versions](https://cloud.google.com/secret-manager/pricing)
 accrue storage charges per location. A scheduled destruction remains billable
@@ -296,9 +354,10 @@ until it finishes. A high version number alone says nothing about this cost.
 
 Upgrade all writers. Check the API's version metadata and destroy permissions
 in staging. Existing versions keep their states on upgrade. Old releases,
-inactive sessions, interrupted commits and overlapping writes can leave extra
-versions beyond the immediate predecessor. Use one operator per project
-with Application Default Credentials. Keep list permissions off the API.
+inactive sessions, interrupted commits, lost answers to repeated writes and
+overlapping writes can leave extra versions beyond the immediate predecessor.
+Use one operator per project with Application Default Credentials. Keep list
+permissions off the API.
 
 | Task | Operator permissions |
 | --- | --- |
@@ -319,7 +378,9 @@ aiplex identity reconcile-sessions --project example-project -o json
 Run audit first. Compare two settled reports. Check `complete` and `failed`
 before using totals. `active` includes `pending`. Each healthy session has
 one current version, including a sign-out marker. Investigate excess beyond
-pending destruction. A pass with no current version, inconsistent history,
+pending destruction. `empty` counts secrets without a live version. A session
+leaves one behind when it moves after a change of location or key; an
+administrator can delete it. A pass with an inconsistent history,
 scheduled destruction overdue by more than the one-hour grace or any failed
 operation exits nonzero. An incomplete pass can have made progress on other
 sessions.
@@ -351,6 +412,21 @@ and lost responses. Rerunning starts from current metadata. `eligible` is the
 pre-write count. `skipped` includes recent replacements and, in apply mode,
 work beyond the cap. `destroyed` and `scheduled` count confirmed changes.
 
+The command cannot read the [session record](identityplex.md#session-record).
+It takes the newest version for the session, which is wrong in two cases:
+
+- **A replica stopped between the secret write and the record write** of a
+  sign-in or a refresh. The newest version is then one that no record names. The
+  user's next sign-in, sign-out or stored refresh removes it. This command
+  protects it, and an applied pass an hour later destroys the version in use.
+  AIPlex goes on with the newest version if it holds the later session.
+  Otherwise the user has to sign in again.
+- **A sign-out is [not finished](identityplex.md#finish-a-sign-out).** The
+  newest version is the deletion marker, and the grant counts as replaced. An
+  applied pass destroys it once the marker is an hour old. AIPlex can no longer
+  revoke it then. A secret outside the configured location or key gets no
+  marker. This command protects the grant there.
+
 The CLI paces page fetches, checks and writes at four per second before SDK
 retries. That rate was chosen without a recorded measurement against Secret
 Manager quotas or latency. Schedule [an optional audit](kubernetes.md#schedule-a-delegated-session-audit-on-gke)
@@ -363,12 +439,38 @@ metadata with the last confirmed commit. Preserve current versions and
 tombstones. Do not retire anything until the discrepancy is resolved.
 For offboarding, stop sign-ins and dispatch, revoke the upstream grant and
 remove identity provider access. An authorized operator can then retire
-the whole session secret under the retention policy. Deleting a local
-secret alone cannot invalidate an upstream grant.
+the whole [session secret of the user](#secret-of-a-user) under the retention
+policy. Deleting a local secret alone cannot invalidate an upstream grant.
 
-Secret Manager has no cross-replica compare-and-swap for session appends.
-Serializing refreshes in one process does not serialize competing writers
-across replicas. Check revocation and concurrent refresh during deployment.
+Secret Manager has no compare-and-swap for appends. The revision check of the
+session record decides which of two competing writes counts, and the version of
+the other one is destroyed. 2.2.0 replicas do not take part in the revision
+check, so check revocation and concurrent refresh while both versions run.
+
+#### Secret of a user
+
+The name of a session secret is a digest and shows no user. These lines print
+it for one user and one OAuth profile. `PRINCIPAL` is the `principal_id` that
+the audit log has for the user:
+
+```sh
+digest() { printf '%s' "$1" | sha256sum | cut -d' ' -f1; }
+key=$(digest "[\"$TENANT\",\"$PRINCIPAL\",\"$PROFILE\"]")
+echo "aiplex-oauth-session-$(digest "[\"$TENANT\",\"$key\"]")"
+echo "aiplex-oauth-session-$(digest "[\"$TENANT\",\"$key\",\"$STORAGE\"]")"
+```
+
+The last line is for a session that has moved to
+[another location or key](#delegated-oauth-session-storage). `STORAGE` is then
+the `expected_storage` of the log event `oauth_session_policy_mismatch`. For the
+tenant `acme`, the principal `https://idp.example.com|00u1abcd`, the profile
+`google-ws` and the storage `user_managed(europe-west1:google-managed)` they
+print:
+
+```text
+aiplex-oauth-session-e9924ab3af546ba7e5664c65dd39ebe2b25c689b907717826b6f964c99a69edd
+aiplex-oauth-session-5e747e4881ded4bfae3af3d96d70445d8d3889235e4350895d2f86efe21422b6
+```
 
 ### Known limits
 

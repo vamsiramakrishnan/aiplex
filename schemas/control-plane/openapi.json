@@ -19136,6 +19136,9 @@
           },
           "has_refresh_token": {
             "type": "boolean"
+          },
+          "reason": {
+            "type": "string"
           }
         },
         "title": "OAuthSessionStatus",

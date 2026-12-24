@@ -86,6 +86,8 @@ export interface OAuthSessionStatus {
   scopes: string[];
   expiresAt: string | null;
   hasRefreshToken: boolean;
+  /** Why the session is not connected, or null. */
+  reason: string | null;
   raw: Record<string, unknown>;
 }
 
@@ -134,6 +136,7 @@ export function parseOAuthSessionStatus(value: unknown): OAuthSessionStatus {
     scopes: stringList(obj, "scopes", ctx),
     expiresAt: optString(obj, "expires_at", ctx),
     hasRefreshToken,
+    reason: optString(obj, "reason", ctx),
     raw: obj,
   };
 }

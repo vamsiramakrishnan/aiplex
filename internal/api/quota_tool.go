@@ -170,9 +170,14 @@ func (h *ConnectedHandler) NativeTool(w http.ResponseWriter, r *http.Request) {
 	// params._meta trace context is added).
 	client = telemetry.Client(client)
 	requestedTool := ""
+	oauthState := &delegatedOAuthState{}
 	opts := toolexec.Options{HTTPClient: client, TokenSource: toolexec.TokenSourceFunc(func(ctx context.Context) (string, error) {
-		return h.Runtime.ToolToken(outboundTokenContextWithTenant(ctx, r, tenant), tenant, config.IdentityRef, config.Endpoint)
-	}), Context: func(req *http.Request) (contracts.RequestContext, error) { return h.trusted(req, id) }, Authorize: func(ctx context.Context, _ contracts.RequestContext, _ toolexec.Connection, request toolexec.Request) error {
+		token, err := h.Runtime.ToolToken(outboundTokenContextWithTenant(ctx, r, tenant), tenant, config.IdentityRef, config.Endpoint)
+		_ = oauthState.record(err) // finish answers with it
+		return token, err
+	}), Unauthorized: func(ctx context.Context, _ toolexec.Credential) {
+		h.Runtime.EvictDelegatedOAuthToken(outboundTokenContextWithTenant(ctx, r, tenant), tenant, config.IdentityRef)
+	}, Context: func(req *http.Request) (contracts.RequestContext, error) { return h.trusted(req, id) }, Authorize: func(ctx context.Context, _ contracts.RequestContext, _ toolexec.Connection, request toolexec.Request) error {
 		requestedTool = request.Name
 		return h.authorizeCurrent(ctx, r, "mcp:tools:"+request.Name)
 	}, Now: h.clock, AllowHTTPForTests: h.Development}
@@ -282,6 +287,9 @@ func (h *ConnectedHandler) NativeTool(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 	}
+	answer := &delegatedOAuthResponseWriter{ResponseWriter: w, state: oauthState}
+	defer answer.finish(r, usage)
+	w = answer
 	if !isNonCallPrimitive {
 		gateway, err := toolexec.NewGateway(config, opts)
 		if err != nil {

@@ -316,6 +316,13 @@ credential failure as described below. Empty usage search results leave the
 outcome unknown. A 409 `QUOTA_ATTEMPT_CONFLICT` can refer to a previous
 dispatch. Check the original attempt before choosing a new key.
 
+`DELEGATED_OAUTH_REQUIRED` (exit 3) is not about your AIPlex login. The
+connection calls its provider as you, and the message has the
+`aiplex identity authorize` command to run. A 503 `CREDENTIAL_UNAVAILABLE` that
+names a reason in parentheses is a [temporary
+failure](identityplex.md#recover-a-delegated-session) of that session. You do not
+have to sign in again.
+
 A tool server's own JSON-RPC error is not marked with `X-Aiplex-Error-Code`, so
 the CLI shows it as the tool server's answer (exit 1): the call reached the tool,
 even when the tool server uses a code or reason that looks like a quota refusal.

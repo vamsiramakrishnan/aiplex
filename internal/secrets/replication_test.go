@@ -2,7 +2,7 @@ package secrets
 
 import (
 	"context"
-	"errors"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -17,7 +17,7 @@ const (
 	testSessionID     = "aiplex-oauth-session-fixture"
 	testSessionParent = "projects/fixture-project/secrets/" + testSessionID
 	sdkSessionVersion = "projects/1234567890/secrets/" + testSessionID + "/versions/3"
-	regionalKey       = "projects/key-project/locations/asia-south1/keyRings/keys/cryptoKeys/session"
+	regionalKey       = "projects/key-project/locations/europe-west1/keyRings/keys/cryptoKeys/session"
 	globalKey         = "projects/key-project/locations/global/keyRings/keys/cryptoKeys/session"
 )
 
@@ -81,11 +81,11 @@ func TestVersionPolicyAndNumberedSDKResponse(t *testing.T) {
 	ctx := t.Context()
 	backend := &versionWireServer{observed: &pb.ReplicationStatus{ReplicationStatus: &pb.ReplicationStatus_UserManaged{
 		UserManaged: &pb.ReplicationStatus_UserManagedStatus{Replicas: []*pb.ReplicationStatus_UserManagedStatus_ReplicaStatus{{
-			Location: "asia-south1", CustomerManagedEncryption: &pb.CustomerManagedEncryptionStatus{KmsKeyVersionName: regionalKey + "/cryptoKeyVersions/5"},
+			Location: "europe-west1", CustomerManagedEncryption: &pb.CustomerManagedEncryptionStatus{KmsKeyVersionName: regionalKey + "/cryptoKeyVersions/5"},
 		}}},
 	}}}
 	base := wireManager(t, backend)
-	m, err := base.WithVersionPolicy("asia-south1", regionalKey)
+	m, err := base.WithVersionPolicy("europe-west1", regionalKey)
 	if err != nil || base.versionPolicy != nil {
 		t.Fatalf("scoped manager: %v", err)
 	}
@@ -94,18 +94,16 @@ func TestVersionPolicyAndNumberedSDKResponse(t *testing.T) {
 		t.Fatal(committed, err)
 	}
 	replicas := backend.created.Load().GetUserManaged().GetReplicas()
-	if len(replicas) != 1 || replicas[0].Location != "asia-south1" || replicas[0].GetCustomerManagedEncryption().GetKmsKeyName() != regionalKey {
+	if len(replicas) != 1 || replicas[0].Location != "europe-west1" || replicas[0].GetCustomerManagedEncryption().GetKmsKeyName() != regionalKey {
 		t.Fatalf("replication: %v", replicas)
 	}
-	_, actual, err := m.GetLatestVersion(ctx, testSessionID)
-	if err != nil || actual != committed {
-		t.Fatal(actual, err)
+	// The reply names the key version; the storage names the key only, so that
+	// a key rotation does not look like a policy change.
+	stored, err := m.AppendVersion(ctx, testSessionID, []byte("fixture"))
+	if err != nil || stored.Name != committed || stored.Storage != m.RequiredStorage() || stored.Storage != "user_managed(europe-west1:cmek="+regionalKey+")" {
+		t.Fatal(stored, err)
 	}
-	previous, err := PreviousVersion(testSessionID, committed)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := m.DestroyVersion(ctx, previous); err != nil {
+	if err := m.DestroyVersion(ctx, VersionsBetween("", committed, 1)[0]); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.DestroyVersion(ctx, sdkSessionVersion); err == nil || backend.destroys.Load() != 1 {
@@ -114,8 +112,10 @@ func TestVersionPolicyAndNumberedSDKResponse(t *testing.T) {
 }
 
 func TestVersionPolicyReusesCompatibleSecret(t *testing.T) {
-	backend := &versionWireServer{existing: (&versionPolicy{location: "asia-south1"}).replication()}
-	m, err := wireManager(t, backend).WithVersionPolicy("asia-south1", "")
+	backend := &versionWireServer{existing: (&versionPolicy{location: "europe-west1"}).replication(), observed: &pb.ReplicationStatus{ReplicationStatus: &pb.ReplicationStatus_UserManaged{
+		UserManaged: &pb.ReplicationStatus_UserManagedStatus{Replicas: []*pb.ReplicationStatus_UserManagedStatus_ReplicaStatus{{Location: "europe-west1"}}},
+	}}}
+	m, err := wireManager(t, backend).WithVersionPolicy("europe-west1", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,22 +124,19 @@ func TestVersionPolicyReusesCompatibleSecret(t *testing.T) {
 	}
 }
 
-func TestVersionPolicyRejectsPreexistingMismatchBeforePayload(t *testing.T) {
+func TestVersionPolicyRejectsPreexistingMismatchBeforeWrite(t *testing.T) {
 	for _, existing := range []*pb.Replication{
 		(*versionPolicy)(nil).replication(),
-		(&versionPolicy{location: "asia-south1"}).replication(),
-		(&versionPolicy{location: "asia-south1", key: regionalKey + "-other"}).replication(),
+		(&versionPolicy{location: "europe-west1"}).replication(),
+		(&versionPolicy{location: "europe-west1", key: regionalKey + "-other"}).replication(),
 	} {
 		backend := &versionWireServer{existing: existing}
-		m, err := wireManager(t, backend).WithVersionPolicy("asia-south1", regionalKey)
+		m, err := wireManager(t, backend).WithVersionPolicy("europe-west1", regionalKey)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if _, err := m.PutVersion(t.Context(), testSessionID, []byte("fixture")); err == nil || backend.adds.Load() != 0 {
 			t.Fatal("appended to incompatible secret")
-		}
-		if _, _, err := m.GetLatestVersion(t.Context(), testSessionID); err == nil || backend.reads.Load() != 0 {
-			t.Fatal("read unchecked version")
 		}
 	}
 }
@@ -147,8 +144,8 @@ func TestVersionPolicyRejectsPreexistingMismatchBeforePayload(t *testing.T) {
 func TestVersionPolicyValidationAndDefaults(t *testing.T) {
 	base := wireManager(t, &versionWireServer{})
 	for _, tc := range []struct{ location, key string }{
-		{"global", ""}, {"global", globalKey}, {"asia-south1", globalKey}, {"", regionalKey},
-		{"asia-south1", regionalKey + "/cryptoKeyVersions/1"}, {"asia-south1", "key-material"}, {"asia south1", ""},
+		{"global", ""}, {"global", globalKey}, {"europe-west1", globalKey}, {"", regionalKey},
+		{"europe-west1", regionalKey + "/cryptoKeyVersions/1"}, {"europe-west1", "key-material"}, {"asia south1", ""},
 	} {
 		if _, err := base.WithVersionPolicy(tc.location, tc.key); err == nil {
 			t.Fatalf("accepted invalid location/key %v", tc)
@@ -165,7 +162,7 @@ func TestVersionPolicyValidationAndDefaults(t *testing.T) {
 		observed := &pb.ReplicationStatus{ReplicationStatus: &pb.ReplicationStatus_Automatic{Automatic: &pb.ReplicationStatus_AutomaticStatus{
 			CustomerManagedEncryption: &pb.CustomerManagedEncryptionStatus{KmsKeyVersionName: name},
 		}}}
-		if m.versionPolicy.matches(observed) != (name == globalKey+"/versions/2") {
+		if (describeReplicationStatus(observed) == m.RequiredStorage()) != (name == globalKey+"/versions/2") {
 			t.Fatal(name)
 		}
 	}
@@ -189,99 +186,34 @@ func TestReturnedVersionRejectsUnrelatedCoordinates(t *testing.T) {
 	}
 }
 
-type steadyStateVersionServer struct {
-	pb.UnimplementedSecretManagerServiceServer
-	currentVersion  atomic.Pointer[string]
-	observed        atomic.Pointer[pb.ReplicationStatus]
-	getVersionCalls atomic.Int32
-	accessCalls     atomic.Int32
-}
-
-func (s *steadyStateVersionServer) GetSecretVersion(_ context.Context, req *pb.GetSecretVersionRequest) (*pb.SecretVersion, error) {
-	s.getVersionCalls.Add(1)
-	ver := *s.currentVersion.Load()
-	return &pb.SecretVersion{Name: ver, ReplicationStatus: s.observed.Load()}, nil
-}
-
-func (s *steadyStateVersionServer) AccessSecretVersion(_ context.Context, req *pb.AccessSecretVersionRequest) (*pb.AccessSecretVersionResponse, error) {
-	s.accessCalls.Add(1)
-	ver := *s.currentVersion.Load()
-	return &pb.AccessSecretVersionResponse{Name: ver, Payload: &pb.SecretPayload{Data: []byte("payload-" + ver)}}, nil
-}
-
-func TestVersionPolicyCachesSteadyStateReadsWithoutGetSecretVersion(t *testing.T) {
-	ctx := t.Context()
-	compliant := &pb.ReplicationStatus{ReplicationStatus: &pb.ReplicationStatus_UserManaged{
-		UserManaged: &pb.ReplicationStatus_UserManagedStatus{Replicas: []*pb.ReplicationStatus_UserManagedStatus_ReplicaStatus{{
-			Location: "asia-south1", CustomerManagedEncryption: &pb.CustomerManagedEncryptionStatus{KmsKeyVersionName: regionalKey + "/cryptoKeyVersions/1"},
-		}}},
-	}}
-	srv := &steadyStateVersionServer{}
-	v3 := "projects/1234567890/secrets/" + testSessionID + "/versions/3"
-	srv.currentVersion.Store(&v3)
-	srv.observed.Store(compliant)
-
-	m, err := wireManager(t, srv).WithVersionPolicy("asia-south1", regionalKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// First read checks GetSecretVersion once before payload access.
-	if _, ref, err := m.GetLatestVersion(ctx, testSessionID); err != nil || ref != testSessionParent+"/versions/3" {
-		t.Fatalf("first read: ref=%q err=%v", ref, err)
-	}
-	if srv.getVersionCalls.Load() != 1 || srv.accessCalls.Load() != 1 {
-		t.Fatalf("after first read: getVersion=%d access=%d, want 1/1", srv.getVersionCalls.Load(), srv.accessCalls.Load())
-	}
-
-	// Steady-state reads of the same immutable version skip GetSecretVersion completely.
-	for range 10 {
-		if _, ref, err := m.GetLatestVersion(ctx, testSessionID); err != nil || ref != testSessionParent+"/versions/3" {
-			t.Fatalf("steady-state read: ref=%q err=%v", ref, err)
+func TestVersionsBetween(t *testing.T) {
+	const versions = testSessionParent + "/versions/"
+	for _, tc := range []struct {
+		after, before string
+		want          []string
+	}{
+		{versions + "2", versions + "5", []string{"4", "3"}},
+		{versions + "1", versions + "9", []string{"8", "7", "6"}},
+		{versions + "4", versions + "5", nil},
+		{versions + "5", versions + "5", nil},
+		{versions + "6", versions + "5", nil},
+		{"", versions + "3", []string{"2", "1"}},
+		{strings.Replace(versions, testSessionID, "unrelated", 1) + "2", versions + "3", []string{"2", "1"}},
+		{"", versions + "1", nil},
+		{versions + "2", versions + "latest", nil},
+		{versions + "2", "", nil},
+	} {
+		got := VersionsBetween(tc.after, tc.before, 3)
+		for i := range got {
+			got[i] = strings.TrimPrefix(got[i], versions)
 		}
-	}
-	if srv.getVersionCalls.Load() != 1 || srv.accessCalls.Load() != 11 {
-		t.Fatalf("after steady-state reads: getVersion=%d access=%d, want 1/11", srv.getVersionCalls.Load(), srv.accessCalls.Load())
-	}
-
-	// A new version written by another replica is verified once, then cached.
-	v4 := "projects/1234567890/secrets/" + testSessionID + "/versions/4"
-	srv.currentVersion.Store(&v4)
-	for range 5 {
-		if _, ref, err := m.GetLatestVersion(ctx, testSessionID); err != nil || ref != testSessionParent+"/versions/4" {
-			t.Fatalf("v4 read: ref=%q err=%v", ref, err)
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("between %q and %q: %v, want %v", tc.after, tc.before, got, tc.want)
 		}
-	}
-	if srv.getVersionCalls.Load() != 2 || srv.accessCalls.Load() != 16 {
-		t.Fatalf("after v4 reads: getVersion=%d access=%d, want 2/16", srv.getVersionCalls.Load(), srv.accessCalls.Load())
-	}
-
-	// A non-compliant new version is rejected with VersionPolicyMismatchError and forgets secret verification.
-	v5 := "projects/1234567890/secrets/" + testSessionID + "/versions/5"
-	srv.currentVersion.Store(&v5)
-	srv.observed.Store(&pb.ReplicationStatus{ReplicationStatus: &pb.ReplicationStatus_Automatic{Automatic: &pb.ReplicationStatus_AutomaticStatus{}}})
-	_, _, err = m.GetLatestVersion(ctx, testSessionID)
-	var mismatch *VersionPolicyMismatchError
-	if !errors.As(err, &mismatch) || mismatch.SecretID != testSessionID || mismatch.ExpectedLocation != "asia-south1" || mismatch.ActualSummary != "automatic(google-managed)" {
-		t.Fatalf("expected VersionPolicyMismatchError with safe metadata, got %T %v (%+v)", err, err, mismatch)
 	}
 }
 
 func TestDescribeReplicationAndMismatchError(t *testing.T) {
-	if got := (&VersionPolicyMismatchError{OnWrite: true}).Error(); !strings.Contains(got, "secret does not meet") {
-		t.Fatalf("unexpected OnWrite error: %q", got)
-	}
-	if got := (&VersionPolicyMismatchError{OnWrite: false}).Error(); !strings.Contains(got, "secret version does not meet") {
-		t.Fatalf("unexpected read error: %q", got)
-	}
-
-	var nilPolicy *versionPolicy
-	if nilPolicy.isSecretVerified("s") || nilPolicy.isVersionVerified("v") {
-		t.Fatal("nil versionPolicy must report false")
-	}
-	nilPolicy.markVersionVerified("v")
-	nilPolicy.markVerified("s", "v")
-	nilPolicy.forgetSecret("s")
-
 	if got := describeReplication(nil); got != "unspecified" {
 		t.Fatalf("nil replication: %q", got)
 	}
@@ -302,11 +234,11 @@ func TestDescribeReplicationAndMismatchError(t *testing.T) {
 			UserManaged: &pb.Replication_UserManaged{
 				Replicas: []*pb.Replication_UserManaged_Replica{
 					{Location: "us-central1", CustomerManagedEncryption: &pb.CustomerManagedEncryption{KmsKeyName: "k2"}},
-					{Location: "europe-west1"},
+					{Location: "europe-north1"},
 				},
 			},
 		},
-	}); got != "user_managed(us-central1:cmek=k2,europe-west1:google-managed)" {
+	}); got != "user_managed(us-central1:cmek=k2,europe-north1:google-managed)" {
 		t.Fatalf("user_managed replication: %q", got)
 	}
 
@@ -322,19 +254,19 @@ func TestDescribeReplicationAndMismatchError(t *testing.T) {
 				CustomerManagedEncryption: &pb.CustomerManagedEncryptionStatus{KmsKeyVersionName: "kv1"},
 			},
 		},
-	}); got != "automatic(cmek=kv1)" {
+	}); got != "automatic(cmek=kv1?)" {
 		t.Fatalf("automatic cmek status: %q", got)
 	}
 	if got := describeReplicationStatus(&pb.ReplicationStatus{
 		ReplicationStatus: &pb.ReplicationStatus_UserManaged{
 			UserManaged: &pb.ReplicationStatus_UserManagedStatus{
 				Replicas: []*pb.ReplicationStatus_UserManagedStatus_ReplicaStatus{
-					{Location: "asia-south1", CustomerManagedEncryption: &pb.CustomerManagedEncryptionStatus{KmsKeyVersionName: "kv2"}},
+					{Location: "europe-west1", CustomerManagedEncryption: &pb.CustomerManagedEncryptionStatus{KmsKeyVersionName: "kv2/cryptoKeyVersions/7"}},
 					{Location: "us-east1"},
 				},
 			},
 		},
-	}); got != "user_managed(asia-south1:cmek=kv2,us-east1:google-managed)" {
+	}); got != "user_managed(europe-west1:cmek=kv2,us-east1:google-managed)" {
 		t.Fatalf("user_managed status: %q", got)
 	}
 }

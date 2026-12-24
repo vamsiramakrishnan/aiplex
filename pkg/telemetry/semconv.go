@@ -276,6 +276,15 @@ const (
 	AlertRetried   = "retried"
 	AlertFailed    = "failed"
 	AlertDropped   = "dropped"
+
+	AttrOAuthTrigger = "aiplex.oauth.trigger"
+	AttrOAuthOutcome = "aiplex.oauth.outcome"
+	AttrOAuthReason  = "aiplex.oauth.reason"
+	AttrOAuthPhase   = "aiplex.oauth.phase"
+
+	MetricOAuthTokenRefreshes       = "aiplex.oauth.token_refreshes"
+	MetricOAuthSessionStorageErrors = "aiplex.oauth.session_storage_errors"
+	MetricOAuthSessionsNotStored    = "aiplex.oauth.sessions_not_stored"
 )
 
 // Access policy enforcement and audit decisions (AIPlex). Metric labels

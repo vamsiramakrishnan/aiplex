@@ -43,6 +43,7 @@ export interface OAuthSessionStatus {
   scopes?: string[] | null
   expires_at?: string
   has_refresh_token: boolean
+  reason?: string
 }
 
 const base = '/api/v1/identity/oauth-profiles'

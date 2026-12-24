@@ -730,17 +730,23 @@ func TestE2EConnectedHandlerDelegatedOAuthFlow(t *testing.T) {
 	}))
 	t.Cleanup(agentSrv.Close)
 
-	broker, err := identityplex.NewOAuthBroker(identityplex.OAuthBrokerConfig{
+	brokerConfig := identityplex.OAuthBrokerConfig{
 		HTTP: oauthSrv.Client(),
 		Secrets: e2eStaticSecretResolver{
 			"tenant-a/ws-client-secret": clientSecret,
 		},
 		Sessions: identityplex.NewMemorySessionSecretStore(),
 		Clock:    clockFn,
-	})
-	if err != nil {
-		t.Fatalf("NewOAuthBroker: %v", err)
 	}
+	newReplica := func() *identityplex.OAuthBroker {
+		broker, err := identityplex.NewOAuthBroker(brokerConfig)
+		if err != nil {
+			t.Fatalf("NewOAuthBroker: %v", err)
+		}
+		t.Cleanup(broker.Close)
+		return broker
+	}
+	broker := newReplica()
 	prof := identityplex.OAuthProfile{
 		ID:                    "google-ws",
 		DisplayName:           "Google Workspace",
@@ -970,7 +976,8 @@ func TestE2EConnectedHandlerDelegatedOAuthFlow(t *testing.T) {
 	}
 
 	// Client configuration errors preserve the grant. The next refresh can
-	// therefore identify a session policy refusal for this same principal.
+	// therefore identify a session policy refusal for this same principal. It
+	// runs on another replica, because this one leaves the provider alone now.
 	mu.Lock()
 	now = now.Add(5 * time.Minute)
 	mu.Unlock()
@@ -979,6 +986,7 @@ func TestE2EConnectedHandlerDelegatedOAuthFlow(t *testing.T) {
 		t.Fatalf("client failure returned %d, expected 503 without a user challenge", failed.Code)
 	}
 	sessionPolicy.Store(true)
+	rt.OAuthBroker = newReplica()
 	denied := callHandler(http.MethodPost, modelPath, modelBody)
 	assertOAuth401("session policy", denied)
 	var problem models.APIError

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -14,39 +15,62 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/vamsiramakrishnan/aiplex/internal/testutil/bubble"
 )
 
-// Each successful write gets a fresh generation, including identical bytes.
+// versionedOAuthTestStore counts and fails the operations of a shared store.
 type versionedOAuthTestStore struct {
 	*MemorySessionSecretStore
 	mu                          sync.Mutex
 	reads, checks, writes       int
 	readErr, checkErr, writeErr error
-	noVersion                   bool
 	onRead                      func()
 }
 
-func (s *versionedOAuthTestStore) GetSessionVersion(ctx context.Context, tenant, key string, refresh bool) ([]byte, string, error) {
+func (s *versionedOAuthTestStore) SessionVersion(ctx context.Context, tenant, key string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.reads++
+	if s.readErr != nil {
+		return "", s.readErr
+	}
 	if s.onRead != nil {
 		s.onRead()
 	}
+	return s.MemorySessionSecretStore.SessionVersion(ctx, tenant, key)
+}
+
+func (s *versionedOAuthTestStore) PrepareRefresh(ctx context.Context, tenant, key, version string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.checks++
+	if s.checkErr != nil {
+		return s.checkErr
+	}
+	return s.MemorySessionSecretStore.PrepareRefresh(ctx, tenant, key, version)
+}
+
+func (s *versionedOAuthTestStore) GetSessionVersion(ctx context.Context, tenant, key string) ([]byte, string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reads++
 	if s.readErr != nil {
 		return nil, "", s.readErr
 	}
-	if refresh {
-		s.checks++
-		if s.checkErr != nil {
-			return nil, "", s.checkErr
-		}
+	return s.MemorySessionSecretStore.GetSessionVersion(ctx, tenant, key)
+}
+
+func (s *versionedOAuthTestStore) ReplaceSession(ctx context.Context, tenant, key, version string, raw []byte) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.writeErr != nil {
+		return "", s.writeErr
 	}
-	raw, err := s.Get(ctx, tenant, key)
-	if s.noVersion {
-		return raw, "", err
+	next, err := s.MemorySessionSecretStore.ReplaceSession(ctx, tenant, key, version, raw)
+	if err == nil {
+		s.writes++
 	}
-	return raw, strconv.Itoa(s.writes), err
+	return next, err
 }
 
 func (s *versionedOAuthTestStore) Put(ctx context.Context, tenant, key string, raw []byte) error {
@@ -140,6 +164,33 @@ func TestOAuthStableGrantAvoidsVersionChurn(t *testing.T) {
 	})
 }
 
+// Calls and the status give the same reason to sign in again.
+func TestOAuthSessionWithoutRefreshTokenExpires(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b, p, store, _ := newLocalRefreshBroker(t)
+		end := bubble.Now().Add(time.Hour)
+		raw, err := MarshalSealedSession(OAuthSession{TenantID: "t", PrincipalID: "alice", ProfileID: p.ID, Issuer: GoogleWorkspaceIssuer, AccessToken: "only", ExpiresAt: end})
+		if err == nil {
+			err = store.Put(t.Context(), "t", SessionStoreKey("t", "alice", p.ID), raw)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		status, err := b.Status(t.Context(), "t", "alice", p)
+		if err != nil || !status.Connected || status.HasRefreshToken || !status.ExpiresAt.Equal(end) || status.Reason != "" {
+			t.Fatalf("%+v %v", status, err)
+		}
+		bubble.Pass(time.Hour)
+		status, err = b.Status(t.Context(), "t", "alice", p)
+		if want := (OAuthSessionStatus{ProfileID: p.ID, Reason: OAuthReasonNoSession}); err != nil || !reflect.DeepEqual(status, want) {
+			t.Fatalf("%+v %v", status, err)
+		}
+		if token, err := b.AccessToken(t.Context(), "t", "alice", p); token != "" || DelegatedOAuthReason(err) != OAuthReasonNoSession {
+			t.Fatalf("got a token or %v", err)
+		}
+	})
+}
+
 func TestOAuthLocalAccessRespectsRevocationAcrossBrokers(t *testing.T) {
 	b, p, store, provider := newLocalRefreshBroker(t)
 	second, err := NewOAuthBroker(OAuthBrokerConfig{Sessions: store, HTTP: &http.Client{Transport: provider}})
@@ -188,20 +239,17 @@ func TestOAuthLocalAccessPersistsGrantChanges(t *testing.T) {
 		{"scopes", `,"scope":"read"`, func(s OAuthSession) bool { return len(s.GrantedScopes) == 1 && s.GrantedScopes[0] == "read" }},
 	} {
 		t.Run(change.name, func(t *testing.T) {
-			b, p, store, provider := newLocalRefreshBroker(t)
-			provider.extra = change.fields
-			store.writeErr = errors.New("private-store-detail")
-			if got, err := b.AccessToken(t.Context(), "t", "alice", p); got != "" || err == nil || strings.Contains(err.Error(), "private-store-detail") {
-				t.Fatal("grant change was usable before persistence or leaked details")
-			}
-			store.writeErr = nil
-			requireLocalAccess(t, b, p, 2)
-			raw, err := store.Get(t.Context(), "t", SessionStoreKey("t", "alice", p.ID))
-			s, decodeErr := UnmarshalSealedSession(raw)
-			if err != nil || decodeErr != nil || store.writes != 2 || s.AccessToken != "access-2" || !change.validate(s) {
-				t.Fatal("grant change was not committed before dispatch")
-			}
-			requireLocalAccess(t, b, p, 2)
+			synctest.Test(t, func(t *testing.T) {
+				b, p, store, provider := newLocalRefreshBroker(t)
+				provider.extra = change.fields
+				requireLocalAccess(t, b, p, 1)
+				raw, err := store.Get(t.Context(), "t", SessionStoreKey("t", "alice", p.ID))
+				s, decodeErr := UnmarshalSealedSession(raw)
+				if err != nil || decodeErr != nil || store.writes != 2 || s.AccessToken != "access-1" || !change.validate(s) {
+					t.Fatal("grant change was not committed before dispatch")
+				}
+				requireLocalAccess(t, b, p, 1)
+			})
 		})
 	}
 	t.Run("id_token_only_stays_local", func(t *testing.T) {
@@ -238,7 +286,7 @@ func TestOAuthLocalAccessInvalidation(t *testing.T) {
 		}
 		requireLocalAccess(t, b, p, 4)
 	})
-	t.Run("unreadable or unknown version", func(t *testing.T) {
+	t.Run("unreadable", func(t *testing.T) {
 		b, p, store, provider := newLocalRefreshBroker(t)
 		requireLocalAccess(t, b, p, 1)
 		store.readErr = errors.New("private-store-detail")
@@ -247,18 +295,19 @@ func TestOAuthLocalAccessInvalidation(t *testing.T) {
 			if got != "" || err == nil || strings.Contains(err.Error(), "private-store-detail") || provider.calls.Load() != 1 {
 				t.Fatal("authoritative read failure was masked or leaked details")
 			}
-			store.readErr, store.noVersion = nil, true
 		}
-		store.noVersion = false
-		requireLocalAccess(t, b, p, 2)
+		// The failure says nothing about the session: the renewed token stays.
+		store.readErr = nil
+		requireLocalAccess(t, b, p, 1)
 	})
 	t.Run("expiry cleanup rejection", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			b, p, store, provider := newLocalRefreshBroker(t)
 			requireLocalAccess(t, b, p, 1)
 			<-time.After(time.Hour) // Virtual expiry inside synctest.
-			store.checkErr = ErrSessionRefreshUnavailable
-			if got, err := b.AccessToken(t.Context(), "t", "alice", p); got != "" || !errors.Is(err, ErrSessionRefreshUnavailable) || provider.calls.Load() != 1 {
+			store.checkErr = &SessionUnavailableError{Reason: OAuthReasonCleanupPending}
+			var unavailable *SessionUnavailableError
+			if got, err := b.AccessToken(t.Context(), "t", "alice", p); got != "" || !errors.As(err, &unavailable) || unavailable.Reason != OAuthReasonCleanupPending || provider.calls.Load() != 1 {
 				t.Fatal("expired overlay bypassed preflight")
 			}
 			store.checkErr = nil
@@ -277,28 +326,29 @@ func TestOAuthLocalAccessInvalidation(t *testing.T) {
 
 func TestOAuthLocalAccessBounds(t *testing.T) {
 	b, _, _, _ := newLocalRefreshBroker(t)
-	o := b.local
+	o := b.tokens
+	owner := tokenOwner{}
 	now := time.Now()
 	deadline := now.Add(time.Hour)
 	snap := grantSnapshot{OAuthSession: OAuthSession{
 		AccessToken: "small", IDToken: "secret-id", RefreshToken: "secret-grant",
 		UpdatedAt: now, ExpiresAt: deadline,
-	}}
+	}, version: "v"}
 	for i := range maxLocalAccessTokens {
 		snap.key = strconv.Itoa(i)
-		o.remember(snap, deadline)
+		o.put(owner, snap, now, deadline)
 	}
 	snap.key = "0"
-	o.apply(&snap, now, 0)
+	o.adopt(owner, &snap, now, now)
 	snap.key = "extra"
-	o.remember(snap, deadline)
+	o.put(owner, snap, now, deadline)
 	if o.entries.Len() != maxLocalAccessTokens || !o.entries.Contains("0") || o.entries.Contains("1") || o.bytes != maxLocalAccessTokens*len(snap.AccessToken) {
 		t.Fatal("entry cap or least-recently-used eviction failed")
 	}
 	snap.AccessToken = strings.Repeat("x", 65536)
 	for i := range maxLocalAccessBytes/len(snap.AccessToken) + 1 {
 		snap.key = "large-" + strconv.Itoa(i)
-		o.remember(snap, deadline)
+		o.put(owner, snap, now, deadline)
 	}
 	if o.bytes != maxLocalAccessBytes || o.entries.Contains("large-0") || o.entries.Len() != maxLocalAccessBytes/len(snap.AccessToken) {
 		t.Fatal("byte cap or eviction bookkeeping failed")
@@ -312,12 +362,12 @@ func TestOAuthLocalAccessBounds(t *testing.T) {
 	}
 	remaining := maxLocalAccessBytes - len(snap.AccessToken)
 	snap.AccessToken = "replacement"
-	o.remember(snap, deadline)
+	o.put(owner, snap, now, deadline)
 	if o.bytes != remaining+len(snap.AccessToken) {
 		t.Fatal("replacement double-counted token bytes")
 	}
-	o.apply(&snap, deadline, 0)
-	o.apply(&snap, deadline, 0)
+	o.adopt(owner, &snap, deadline, now)
+	o.adopt(owner, &snap, deadline, now)
 	if o.bytes != remaining {
 		t.Fatal("expired token bytes were not released exactly once")
 	}
@@ -326,10 +376,65 @@ func TestOAuthLocalAccessBounds(t *testing.T) {
 		t.Fatal("removing a stale marker changed token bytes")
 	}
 	b.Close()
-	o.remember(snap, deadline)
+	o.put(owner, snap, now, deadline)
 	if o.bytes != 0 || o.entries.Len() != 0 {
 		t.Fatal("closed broker retained access tokens")
 	}
+}
+
+func TestOAuthUnstoredSessionBounds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b, p, store, provider := newLocalRefreshBroker(t)
+		bob, err := MarshalSealedSession(OAuthSession{TenantID: "t", PrincipalID: "bob", ProfileID: p.ID, Issuer: GoogleWorkspaceIssuer, AccessToken: "old", RefreshToken: "refresh"})
+		if err == nil {
+			err = store.Put(t.Context(), "t", SessionStoreKey("t", "bob", p.ID), bob)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		provider.extra = `,"refresh_token":"secret-rotated"`
+		store.writeErr = errors.New("private-store-detail")
+		requireLocalAccess(t, b, p, 1)
+		kept := b.unstored.all()
+		if len(kept) != 1 || kept[0].RefreshToken != "secret-rotated" || kept[0].size() != len("access-1secret-rotated") || b.unstored.bytes != kept[0].size() {
+			t.Fatalf("%d sessions with %d bytes are kept", len(kept), b.unstored.bytes)
+		}
+		if got := fmt.Sprintf("%v %+v %#v", kept, kept[0], kept[0]); strings.Contains(got, "secret") || strings.Contains(got, "access-1") {
+			t.Fatal("a kept session leaked credentials")
+		}
+
+		// A new refresh token that cannot be kept must not be asked for.
+		spare := maxLocalAccessBytes - kept[0].size()
+		b.unstored.bytes += spare
+		var unavailable *SessionUnavailableError
+		if _, err := b.AccessToken(t.Context(), "t", "bob", p); !errors.As(err, &unavailable) || unavailable.Reason != OAuthReasonStorageUnavailable || provider.calls.Load() != 1 {
+			t.Fatalf("%v after %d exchanges", err, provider.calls.Load())
+		}
+		b.unstored.bytes -= spare
+
+		// That does not concern a provider that keeps the refresh token.
+		provider.extra = ""
+		for range 2 {
+			if _, err := b.AccessToken(t.Context(), "t", "bob", p); err != nil {
+				t.Fatal(err)
+			}
+			b.unstored.bytes += spare
+			bubble.Pass(time.Hour)
+		}
+		b.unstored.bytes -= 2 * spare
+
+		// Nothing stays in memory once another write has replaced the session.
+		if err := store.MemorySessionSecretStore.Delete(t.Context(), "t", SessionStoreKey("t", "alice", p.ID)); err != nil {
+			t.Fatal(err)
+		}
+		store.mu.Lock()
+		store.writeErr = nil
+		store.mu.Unlock()
+		bubble.Pass(storeRetryWait + time.Second)
+		if len(b.unstored.all()) != 0 || b.unstored.bytes != 0 {
+			t.Fatalf("%d bytes are still kept", b.unstored.bytes)
+		}
+	})
 }
 
 func TestOAuthLocalAccessClockChanges(t *testing.T) {
@@ -381,8 +486,13 @@ func TestOAuthLocalAccessConcurrentReplacement(t *testing.T) {
 					t.Fatal(err)
 				}
 				release := make(chan struct{})
-				provider.onRefresh = func() { <-release }
 				provider.reject = strings.HasSuffix(mode, "rejection")
+				provider.onRefresh = func() {
+					<-release
+					if provider.calls.Load() > 1 {
+						provider.reject = false
+					}
+				}
 				var waits [12]<-chan accessResult
 				for i := range waits {
 					waits[i] = requestAccess(ctx, b, p)
@@ -391,27 +501,62 @@ func TestOAuthLocalAccessConcurrentReplacement(t *testing.T) {
 				if err := store.Delete(ctx, "t", key); err != nil {
 					t.Fatal(err)
 				}
-				if mode != "revoke" {
-					if err := store.Put(ctx, "t", key, raw); err != nil {
-						t.Fatal(err)
-					}
+				want, exchanges := "access-2", int32(2)
+				if mode == "revoke" {
+					want, exchanges = "", 1
+				} else if err := store.Put(ctx, "t", key, raw); err != nil {
+					t.Fatal(err)
 				}
 				close(release)
 				for _, ch := range waits {
-					if got := <-ch; got.token != "" || got.err == nil {
-						t.Fatal("late result authorized an obsolete grant")
+					// The calls continue with the new session, never with the
+					// token of the obsolete grant.
+					got := <-ch
+					if got.token != want || (want == "") != errors.Is(got.err, ErrDelegatedOAuthRequired) {
+						t.Fatalf("got token %q and error %v, want token %q", got.token, got.err, want)
 					}
 				}
-				if provider.calls.Load() != 1 || store.checks != 1 {
-					t.Fatal("concurrent exchanges were not coalesced")
-				}
-				if mode != "revoke" {
-					provider.reject = false
-					requireLocalAccess(t, b, p, 2)
+				// A caller that comes late checks the version again and then
+				// takes the token of the exchange that just finished.
+				if n := provider.calls.Load(); n != exchanges {
+					t.Fatalf("%d exchanges, want %d", n, exchanges)
 				}
 			})
 		})
 	}
+}
+
+// slowRead answers a second after it has read the session.
+type slowRead struct{ *versionedOAuthTestStore }
+
+func (s slowRead) GetSessionVersion(ctx context.Context, tenant, key string) ([]byte, string, error) {
+	raw, version, err := s.versionedOAuthTestStore.GetSessionVersion(ctx, tenant, key)
+	bubble.Pass(time.Second)
+	return raw, version, err
+}
+
+// A caller can join a read that began before the user signed in. When the store
+// cannot tell whether the refusal still holds, nobody knows that the user has to
+// sign in.
+func TestOAuthSharedRefusalThatCannotBeChecked(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := slowRead{&versionedOAuthTestStore{MemorySessionSecretStore: NewMemorySessionSecretStore()}}
+		b, p, key, _ := seedExpiredOAuthWithClient(t, store, &http.Client{Transport: &localRefreshProvider{}}, GoogleWorkspaceTokenEndpoint)
+		if err := store.Delete(t.Context(), "t", key); err != nil {
+			t.Fatal(err)
+		}
+		waits := [2]<-chan accessResult{requestAccess(t.Context(), b, p), requestAccess(t.Context(), b, p)}
+		synctest.Wait()
+		store.mu.Lock()
+		store.readErr = errors.New("the database is down")
+		store.mu.Unlock()
+		for _, wait := range waits {
+			var unavailable *SessionUnavailableError
+			if got := <-wait; !errors.As(got.err, &unavailable) {
+				t.Fatalf("got token %q and error %v", got.token, got.err)
+			}
+		}
+	})
 }
 
 func TestOAuthSessionReadCacheSkipsStorageAndInvalidates(t *testing.T) {
@@ -448,7 +593,9 @@ func TestOAuthSessionReadCacheSkipsStorageAndInvalidates(t *testing.T) {
 			RedirectURIs:          []string{"https://app.example.com/cb"},
 			PKCERequired:          true,
 		}
+		provider := &localRefreshProvider{}
 		b, err := NewOAuthBroker(OAuthBrokerConfig{
+			HTTP:            &http.Client{Transport: provider},
 			Sessions:        store,
 			SessionCacheTTL: 30 * time.Second,
 		})
@@ -472,11 +619,13 @@ func TestOAuthSessionReadCacheSkipsStorageAndInvalidates(t *testing.T) {
 			t.Fatalf("cached reads hit storage: reads=%d, want 1", store.reads)
 		}
 
-		// EvictCachedAccessToken (e.g. upstream 401) forces a fresh storage read.
-		b.EvictCachedAccessToken("t", "alice", p.ID)
-		tok, err = b.AccessToken(ctx, "t", "alice", p)
-		if err != nil || tok != "tok-cached-1" || store.reads != 2 {
-			t.Fatalf("post-evict read: tok=%q err=%v reads=%d", tok, err, store.reads)
+		// EvictCachedAccessToken (an upstream 401) refreshes the token, once.
+		for range 2 {
+			b.EvictCachedAccessToken("t", "alice", p.ID)
+			tok, err = b.AccessToken(ctx, "t", "alice", p)
+			if err != nil || tok != "access-1" || store.reads != 2 || provider.calls.Load() != 1 {
+				t.Fatalf("after an upstream 401: tok=%q err=%v reads=%d exchanges=%d", tok, err, store.reads, provider.calls.Load())
+			}
 		}
 
 		// Profile change immediately misses cache.
@@ -489,7 +638,7 @@ func TestOAuthSessionReadCacheSkipsStorageAndInvalidates(t *testing.T) {
 
 		// TTL expiry forces a fresh storage read.
 		<-time.After(31 * time.Second)
-		tok, err = b.AccessToken(ctx, "t", "alice", p)
+		tok, err = b.AccessToken(ctx, "t", "alice", p2)
 		if err != nil || tok != "tok-cached-1" || store.reads != 4 {
 			t.Fatalf("post-TTL read: tok=%q err=%v reads=%d", tok, err, store.reads)
 		}

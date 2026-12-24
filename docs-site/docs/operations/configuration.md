@@ -58,7 +58,7 @@ The API reads its configuration from environment variables when it starts (`inte
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `JWT_ISSUER`, `JWT_AUDIENCE`, `JWT_JWKS_URL` | empty | Pinned token verification. The JWKS URL must be HTTPS. Alternative to `AIPLEX_IDENTITY_PROVIDERS_FILE`. |
-| `AIPLEX_OAUTH_SESSION_CACHE_TTL` | `30s` | Per-replica delegated OAuth session cache TTL (`0` disables, max `5m`); a refresh, revocation, new consent or upstream `401` drops the entry on the replica that handles it, and the others within the TTL. |
+| `AIPLEX_OAUTH_SESSION_CACHE_TTL` | `5m` | How long a replica uses a delegated OAuth token without reading the stored session again (`0` reads it for every call, max `5m`). A sign-out or a new sign-in applies to every replica at once, whatever the value. |
 | `AIPLEX_OAUTH_SESSION_LOCATION`, `AIPLEX_OAUTH_SESSION_KMS_KEY` | empty | Optional Secret Manager region and Cloud KMS CryptoKey for delegated OAuth sessions (grant `roles/cloudkms.cryptoKeyEncrypterDecrypter` to the Secret Manager service agent `service-<PROJECT_NUMBER>@gcp-sa-secretmanager.iam.gserviceaccount.com`). |
 | `AIPLEX_REQUIRE_REGISTERED_TENANT` | `false` | `true` requires an active directory entry for the deployment's own tenant too. See [tenant authority](../library/tenant-authority.md#register-and-suspend-tenants). |
 | `AIPLEX_REQUIRE_ACCESS_POINT` | `false` | `true` refuses managed model, tool and agent calls that do not come through an access point. |

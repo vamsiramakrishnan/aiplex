@@ -53,7 +53,7 @@ func TestReconcileSessionsCLIReportsAggregateCounts(t *testing.T) {
 	stubReconcileSessions(t, func(_ context.Context, project string, limit int) (secrets.SessionReport, error) {
 		projects = append(projects, project)
 		limits = append(limits, limit)
-		return secrets.SessionReport{Sessions: 4, Active: 8, Pending: 1, Eligible: 2, Skipped: 1, Complete: true}, nil
+		return secrets.SessionReport{Sessions: 4, Empty: 1, Active: 8, Pending: 1, Eligible: 2, Skipped: 1, Complete: true}, nil
 	})
 	for _, tc := range []struct {
 		project, format, contains string
@@ -66,7 +66,7 @@ func TestReconcileSessionsCLIReportsAggregateCounts(t *testing.T) {
 	} {
 		args := []string{"identity", "reconcile-sessions", "--project", tc.project, "-o", tc.format}
 		out, stderr, code := gpRun(t, append(args, tc.flags...)...)
-		if code != exitOK || stderr != "" || !strings.Contains(out, tc.contains) || strings.Contains(out, tc.project) || !strings.Contains(strings.ToLower(out), "pending") {
+		if code != exitOK || stderr != "" || !strings.Contains(out, tc.contains) || strings.Contains(out, tc.project) || !strings.Contains(strings.ToLower(out), "pending") || !strings.Contains(strings.ToLower(out), "empty") {
 			t.Fatalf("format=%s code=%d out=%q err=%q", tc.format, code, out, stderr)
 		}
 		if len(projects) != 1 || projects[0] != tc.project || limits[0] != tc.limit {

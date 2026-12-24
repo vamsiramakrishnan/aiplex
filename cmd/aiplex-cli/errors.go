@@ -201,6 +201,11 @@ func explain(cmd *cobra.Command, args []string, err error) (ce *cliError) {
 		}
 		return &cliError{msg: what(apiErr.Message), hints: hints, code: code, err: err}
 	}
+	if apiErr.Code == "DELEGATED_OAUTH_REQUIRED" {
+		return &cliError{msg: what(apiErr.Message), code: exitAuth, err: err, hints: []string{
+			"AIPlex accepted your own login. This connection calls its provider as you, which needs a sign-in there.",
+		}}
+	}
 	switch apiErr.StatusCode {
 	case 401:
 		return explainUnauthenticated(t, local, apiErr, what)

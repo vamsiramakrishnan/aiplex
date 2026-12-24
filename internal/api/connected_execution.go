@@ -18,7 +18,6 @@ import (
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/cloudagents"
 	"github.com/vamsiramakrishnan/aiplex/pkg/contracts"
-	"github.com/vamsiramakrishnan/aiplex/pkg/errorcode"
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi/bridge"
@@ -129,7 +128,7 @@ func (h *ConnectedHandler) nativeModelOptions(
 		TokenSource: modelapi.TokenSourceFunc(func(ctx context.Context) (string, error) {
 			tok, err := h.Runtime.Token(outboundTokenContextWithTenant(ctx, r, tenant), tenant, connection.IdentityRef)
 			if err != nil {
-				oauthState.record(tenant, connection.IdentityRef, err)
+				err = oauthState.record(err)
 			}
 			return tok, err
 		}),
@@ -263,25 +262,7 @@ func (h *ConnectedHandler) dispatchNativeModel(
 	prefix := "/api/v1/llm/native/" + id
 	wrappedW := &delegatedOAuthResponseWriter{ResponseWriter: w, state: oauthState}
 	http.StripPrefix(prefix, gateway).ServeHTTP(wrappedW, r)
-	if oauthErr := oauthState.get(); oauthErr != nil && (wrappedW.intercepted || !wrappedW.wrote) {
-		w.Header().Del("Content-Length")
-		w.Header().Del("X-Content-Type-Options")
-		w.Header().Del("Content-Type")
-		w.Header().Del(errorcode.Header)
-		usage.uncosted()
-		usage.noteClass("delegated_oauth_required")
-		writeDelegatedOAuthRequired(w, r, oauthErr)
-		return
-	}
-	if idRef, profRef, mismatch := oauthState.getPolicyMismatch(); mismatch && (wrappedW.intercepted || !wrappedW.wrote) {
-		w.Header().Del("Content-Length")
-		w.Header().Del("X-Content-Type-Options")
-		w.Header().Del("Content-Type")
-		w.Header().Del(errorcode.Header)
-		usage.uncosted()
-		usage.noteClass("oauth_session_policy_mismatch")
-		writeSessionStoragePolicyMismatch(w, r, idRef, profRef)
-	}
+	wrappedW.finish(r, usage)
 }
 
 type agentInvocationSetup struct {
@@ -484,14 +465,18 @@ func (h *ConnectedHandler) dispatchAgentInvocation(w http.ResponseWriter, r *htt
 		return
 	}
 	defer func() { _ = response.Body.Close() }()
+	if response.StatusCode == http.StatusUnauthorized {
+		tenant := setup.record.TenantID
+		h.Runtime.EvictDelegatedOAuthToken(outboundTokenContextWithTenant(r.Context(), r, tenant), tenant, setup.conn.IdentityRef)
+	}
 	writeAgentInvokeResponse(w, r, setup.id, usage, response)
 }
 
 func writeAgentInvokeError(w http.ResponseWriter, r *http.Request, id string, usage *usageCapture, e error) {
 	usage.noteError(e)
-	if writeDelegatedOAuthRequired(w, r, e) {
+	if class := writeDelegatedOAuthError(w, r, e); class != "" {
 		usage.uncosted()
-		usage.noteClass("delegated_oauth_required")
+		usage.noteClass(class)
 		return
 	}
 	var failure *execution.StatusError

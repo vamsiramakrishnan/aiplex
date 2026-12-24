@@ -53,7 +53,7 @@ func TestEphemeralToolSessionVersion(t *testing.T) {
 	for _, fault := range []string{"", "collision", "no expiry", "wrong replication", "unexpected version"} {
 		t.Run("create "+fault, func(t *testing.T) {
 			service := &ephemeralService{fault: fault}
-			m, err := wireManager(t, service).WithVersionPolicy("asia-south1", regionalKey)
+			m, err := wireManager(t, service).WithVersionPolicy("europe-west1", regionalKey)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -107,6 +107,23 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  # Every test run has the first four schedules of each case. A failure names the
+  # seed of its schedule.
+  simulate:
+    name: Simulate replicas that share a session
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Run a thousand schedules of each case
+        env:
+          AIPLEX_SIMULATE_SCHEDULES: "1000"
+        run: make simulate
+
   # cargo-fuzz (libFuzzer) targets for the Rust ext_authz service. Their
   # sources are in authz/fuzz/fuzz_targets; they need a nightly toolchain.
   authz-fuzz:

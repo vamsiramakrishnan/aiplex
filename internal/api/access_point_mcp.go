@@ -711,6 +711,21 @@ func writeMCPAuthorityFailure(w http.ResponseWriter, id json.RawMessage, err err
 	return true
 }
 
+// credentialRefusal is a listing that the connection's credential stopped. Its
+// answer says how to recover, so the caller gets it as from tools/call.
+type credentialRefusal struct{ answer *bufferedResponse }
+
+func (*credentialRefusal) Error() string { return "tool credential unavailable" }
+
+func writeCredentialRefusal(w http.ResponseWriter, id json.RawMessage, err error) bool {
+	var refused *credentialRefusal
+	if !errors.As(err, &refused) {
+		return false
+	}
+	writeManagedToolResponse(w, id, refused.answer)
+	return true
+}
+
 // managedList returns a connection's governed tool entries, or an error that
 // is safe to show; upstream error details are not returned.
 func (h *ConnectedHandler) managedList(r *http.Request, call *accessPointCall, connection string, id json.RawMessage, cursor *string, meta json.RawMessage) (listedEntries, json.RawMessage, string, error) {
@@ -729,6 +744,10 @@ func (h *ConnectedHandler) managedList(r *http.Request, call *accessPointCall, c
 	out := h.invokeManagedTool(r, call, connection, body)
 	if err := out.authorityFailure(); err != nil {
 		return listedEntries{}, nil, out.refusalCode(), err
+	}
+	switch code := out.refusalCode(); code {
+	case "DELEGATED_OAUTH_REQUIRED", "CREDENTIAL_UNAVAILABLE":
+		return listedEntries{}, nil, code, &credentialRefusal{out}
 	}
 	var envelope struct {
 		Result *listedEntries  `json:"result"`
@@ -781,7 +800,7 @@ func (h *ConnectedHandler) mcpToolsList(w http.ResponseWriter, r *http.Request, 
 	}
 	if connection != "" {
 		listed, rpcErr, refusal, err := h.managedList(r, call, connection, id, params.Cursor, meta)
-		if writeMCPAuthorityFailure(w, id, err) {
+		if writeMCPAuthorityFailure(w, id, err) || writeCredentialRefusal(w, id, err) {
 			return
 		}
 		if len(rpcErr) > 0 {
@@ -824,7 +843,7 @@ func (h *ConnectedHandler) mcpToolsList(w http.ResponseWriter, r *http.Request, 
 		var err error
 		tools, truncated, upstreamMeta, err = h.aggregateTools(r, call, ap, meta)
 		if err != nil {
-			if !writeMCPAuthorityFailure(w, id, err) {
+			if !writeMCPAuthorityFailure(w, id, err) && !writeCredentialRefusal(w, id, err) {
 				writeRPCError(w, http.StatusServiceUnavailable, id, rpcInternalError, "TOOL_LISTING_UNAVAILABLE", "tool listing unavailable", nil)
 			}
 			return

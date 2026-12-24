@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -262,5 +263,32 @@ func TestFormatCallerDescriptionIncludesDelegatedActorAndClient(t *testing.T) {
 	})
 	if plain != "bob@example.com with no role" {
 		t.Errorf("plain caller description = %q", plain)
+	}
+}
+
+// The caller's AIPlex login is valid; the connection needs one at its provider.
+func TestExplainDelegatedSession(t *testing.T) {
+	ended := &aiplex.Error{
+		StatusCode: http.StatusUnauthorized, Code: "DELEGATED_OAUTH_REQUIRED",
+		Message: `You signed out of this delegated OAuth session. Sign in again for profile "google-ws". Run aiplex identity authorize google-ws`,
+		Details: map[string]any{"reason": "signed_out", "oauth_profile_ref": "google-ws"},
+	}
+	for name, err := range map[string]error{"call": explainToolCall("docs", "search", ended), "list": explainToolTest("docs", ended)} {
+		ce := explain(&cobra.Command{Use: "aiplex"}, nil, err)
+		if text := explainedText(ce); ce.code != exitAuth || !strings.Contains(text, "aiplex identity authorize google-ws") || strings.Contains(text, "aiplex login") {
+			t.Errorf("%s: exit %d\n%s", name, ce.code, text)
+		}
+	}
+	busy := &aiplex.Error{
+		StatusCode: http.StatusServiceUnavailable, Code: "CREDENTIAL_UNAVAILABLE",
+		Message: "Secret Manager is throttling requests for delegated OAuth sessions (session_storage_rate_limited). You are still signed in; try again later",
+		Details: map[string]any{"reason": "session_storage_rate_limited"},
+	}
+	var ce *cliError
+	if err := explainToolCall("docs", "search", busy); !errors.As(err, &ce) {
+		t.Fatal(err)
+	}
+	if text := explainedText(ce); strings.Contains(text, "secret reference") || !strings.Contains(text, "still signed in") {
+		t.Error(text)
 	}
 }

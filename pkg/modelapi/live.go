@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -142,6 +143,11 @@ func (g *Gateway) dialAndPumpLive(r *http.Request, connection *websocket.Conn, o
 		if gate != nil {
 			finishLiveLease(gate, nil, execution.Result{NotSent: true, Err: e})
 		}
+		var refused *execution.StatusError
+		if errors.As(e, &refused) {
+			closeWebSocketForExecution(connection, refused)
+			return
+		}
 		closeWebSocket(connection, websocket.CloseTryAgainLater, "upstream identity unavailable")
 		return
 	}
@@ -166,6 +172,9 @@ func (g *Gateway) dialAndPumpLive(r *http.Request, connection *websocket.Conn, o
 		_ = response.Body.Close()
 	}
 	if e != nil {
+		if response != nil && response.StatusCode == http.StatusUnauthorized && g.options.OnUpstreamAuthRejected != nil {
+			g.options.OnUpstreamAuthRejected(r.Context())
+		}
 		if gate != nil {
 			finishLiveLease(gate, nil, g.secondsDialResult(e, connected(), response))
 		} else {
@@ -249,10 +258,15 @@ func (g *Gateway) prepareLiveExecution(r *http.Request, trusted contracts.Reques
 // header. The credential is applied to a request for the HTTPS form of the
 // upstream URL and only its headers are kept; a credential that changed the
 // URL (a key in the query) is refused, so the key reaches the provider in a
-// header or not at all. Errors never carry the credential.
+// header or not at all. Errors never carry the credential. A StatusError of the
+// token source keeps its code, which becomes the close reason.
 func (g *Gateway) liveUpstreamHeaders(r *http.Request) (http.Header, error) {
 	if g.surface.Provider == nil {
 		token, err := g.options.TokenSource.Token(r.Context())
+		var refused *execution.StatusError
+		if errors.As(err, &refused) {
+			return nil, refused
+		}
 		if err != nil || token == "" {
 			return nil, fmt.Errorf("upstream identity unavailable")
 		}

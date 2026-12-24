@@ -351,6 +351,9 @@ describe("Wave 4 parity clients", () => {
     api.route("POST", "/api/v1/identity/oauth-profiles/gh/authorize", {
       json: { authorization_url: "https://github.com/login/oauth/authorize?...", state: "st-1", expires_at: "2026-12-09T01:00:00Z", redirect_uri: "https://cb" },
     });
+    api.route("GET", "/api/v1/identity/oauth-profiles/gh/status", {
+      json: { profile_id: "gh", connected: false, has_refresh_token: false, reason: "signed_out" },
+    });
     api.route("GET", "/ap/ide-team/skills", {
       json: { shared_skills: [{ id: "code-review", name: "code-review", revision: 3, trust: { tier: "trusted", attested: true } }] },
     });
@@ -397,6 +400,7 @@ describe("Wave 4 parity clients", () => {
 
     const authStart = await client.startOauthAuthorization("gh");
     expect(authStart.state).toBe("st-1");
+    expect(await client.getOauthStatus("gh")).toMatchObject({ connected: false, expiresAt: null, reason: "signed_out" });
 
     const skills = await client.listSharedSkills({ accessPoint: "ide-team", tags: { lang: "ts" }, minTrustTier: "trusted" });
     expect(skills[0]!.trust.attested).toBe(true);

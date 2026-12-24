@@ -240,8 +240,11 @@ export async function httpRequest<T>(url: string, options: HTTPRequestOptions = 
       await response.body?.cancel().catch(() => undefined); throw refusedRedirect(response, url, token ?? "");
     }
     if (response.status < 200 || response.status >= 300) {
-      if (response.status === 401) onUnauthorized?.();
-      throw await readHTTPError(response, token ?? "", plainTextErrors);
+      const refusal = await readHTTPError(response, token ?? "", plainTextErrors);
+      // This refusal is about the user's session at the provider of a
+      // connection. The AIPlex session is valid.
+      if (response.status === 401 && refusal.code !== "DELEGATED_OAUTH_REQUIRED") onUnauthorized?.();
+      throw refusal;
     }
     if (response.status === 204) return undefined as T;
     let result: T;

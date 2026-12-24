@@ -7220,6 +7220,7 @@ export interface components {
             scopes?: null | string[];
             expires_at?: string;
             has_refresh_token: boolean;
+            reason?: string;
         };
         /** OIDCDiscoveryRequest */
         OIDCDiscoveryRequest: {

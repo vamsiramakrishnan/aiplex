@@ -20,6 +20,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/internal/secrets"
 	"github.com/vamsiramakrishnan/aiplex/pkg/endpointpolicy"
 	"github.com/vamsiramakrishnan/aiplex/pkg/identityplex"
+	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -45,8 +46,9 @@ type versionedFakeSecretStore struct {
 }
 
 type secretRecordVersion struct {
-	name string
-	data []byte
+	name    string
+	data    []byte
+	created time.Time
 }
 
 func newVersionedFakeSecretStore() *versionedFakeSecretStore {
@@ -62,13 +64,61 @@ func (s *versionedFakeSecretStore) GetLatestVersion(_ context.Context, secretID 
 	if s.getErr != nil {
 		return nil, "", s.getErr
 	}
+	// Like Secret Manager, "latest" is the newest version even when it is
+	// destroyed.
 	list := s.versions[secretID]
-	for i := len(list) - 1; i >= 0; i-- {
-		if !s.destroyed[list[i].name] {
-			return append([]byte(nil), list[i].data...), list[i].name, nil
+	if len(list) == 0 {
+		return nil, "", status.Error(codes.NotFound, "not found")
+	}
+	v := list[len(list)-1]
+	if s.destroyed[v.name] {
+		return nil, "", status.Error(codes.FailedPrecondition, "destroyed")
+	}
+	return append([]byte(nil), v.data...), v.name, nil
+}
+
+func (s *versionedFakeSecretStore) GetVersion(_ context.Context, name string) ([]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.getErr != nil {
+		return nil, s.getErr
+	}
+	for _, v := range s.versions[secrets.SecretIDOf(name)] {
+		if v.name == name && !s.destroyed[name] {
+			return append([]byte(nil), v.data...), nil
 		}
 	}
-	return nil, "", status.Error(codes.NotFound, "not found")
+	return nil, status.Error(codes.FailedPrecondition, "destroyed")
+}
+
+func (s *versionedFakeSecretStore) DescribeVersion(_ context.Context, secretID, name string) (secrets.StoredVersion, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	list := s.versions[secretID]
+	if len(list) == 0 {
+		return secrets.StoredVersion{}, status.Error(codes.NotFound, "not found")
+	}
+	if name == "" {
+		name = list[len(list)-1].name
+	}
+	out := secrets.StoredVersion{Name: name, Retired: s.destroyed[name]}
+	for _, v := range list {
+		if v.name == name {
+			out.Created = v.created
+		}
+	}
+	return out, nil
+}
+
+func (s *versionedFakeSecretStore) AppendVersion(ctx context.Context, secretID string, data []byte) (secrets.StoredVersion, error) {
+	name, err := s.PutVersion(ctx, secretID, data)
+	return secrets.StoredVersion{Name: name}, err
+}
+
+func (*versionedFakeSecretStore) RequiredStorage() string { return "" }
+
+func (*versionedFakeSecretStore) OwnsVersion(name string) bool {
+	return strings.HasPrefix(name, "projects/test-proj/") && secrets.SecretIDOf(name) != ""
 }
 
 func (s *versionedFakeSecretStore) PutVersion(_ context.Context, secretID string, data []byte) (string, error) {
@@ -80,8 +130,9 @@ func (s *versionedFakeSecretStore) PutVersion(_ context.Context, secretID string
 	n := len(s.versions[secretID]) + 1
 	verName := fmt.Sprintf("projects/test-proj/secrets/%s/versions/%d", secretID, n)
 	s.versions[secretID] = append(s.versions[secretID], secretRecordVersion{
-		name: verName,
-		data: append([]byte(nil), data...),
+		name:    verName,
+		data:    append([]byte(nil), data...),
+		created: new(SecretManagerSessionStore).now(),
 	})
 	return verName, nil
 }
@@ -277,7 +328,7 @@ func newOAuthTestFixture(t *testing.T) *oauthTestFixture {
 		idSecret:      "tok-id-secret-1",
 		clientSecret:  "oauth-client-secret-xyz",
 	}
-	f.sessionStore = &SecretManagerSessionStore{Manager: f.store}
+	f.sessionStore = newSessionStore(f.store, resources.NewMemoryStore())
 
 	var mu sync.Mutex
 	var expectedChallenge string
@@ -351,6 +402,7 @@ func newOAuthTestFixture(t *testing.T) *oauthTestFixture {
 		defer f.clockMu.Unlock()
 		return f.now
 	}
+	f.sessionStore.Now = clockFn
 
 	broker, err := identityplex.NewOAuthBroker(identityplex.OAuthBrokerConfig{
 		HTTP: f.server.Client(),
@@ -651,7 +703,7 @@ func TestDelegatedOAuthExpiredRefreshSingleflightAndRevocation(t *testing.T) {
 func TestSecretManagerSessionStoreIsolationRedactionAndFailureHandling(t *testing.T) {
 	ctx := context.Background()
 	fake := newVersionedFakeSecretStore()
-	store := SecretManagerSessionStore{Manager: fake}
+	store := newSessionStore(fake, resources.NewMemoryStore())
 
 	// Secret redaction on store and envelope String/GoString.
 	env := delegatedOAuthSessionEnvelope{
@@ -660,7 +712,7 @@ func TestSecretManagerSessionStoreIsolationRedactionAndFailureHandling(t *testin
 		Key:      "k1",
 		Sealed:   []byte(`{"access_token":"super-secret-token"}`),
 	}
-	if strings.Contains(fmt.Sprintf("%v %#v %v %#v", store, store, env, env), "super-secret-token") {
+	if strings.Contains(fmt.Sprintf("%v %#v %v %#v", *store, *store, env, env), "super-secret-token") {
 		t.Fatal("secret material leaked in String/GoString")
 	}
 
@@ -709,16 +761,16 @@ func TestSecretManagerSessionStoreIsolationRedactionAndFailureHandling(t *testin
 
 	// Typed nil *secrets.Manager fails closed safely.
 	var typedNil *secrets.Manager
-	nilStore := SecretManagerSessionStore{Manager: typedNil}
+	nilStore := newSessionStore(typedNil, resources.NewMemoryStore())
 	if _, err := nilStore.Get(ctx, "tenant-a", "k1"); err == nil {
 		t.Fatal("typed-nil SecretManagerSessionStore Get succeeded")
 	}
 
 	// NewDelegatedOAuthSessionStore enforces Secret Manager outside dev mode.
-	if _, err := NewDelegatedOAuthSessionStore(nil, false); err == nil {
+	if _, err := NewDelegatedOAuthSessionStore(nil, resources.NewMemoryStore(), false); err == nil {
 		t.Fatal("expected NewDelegatedOAuthSessionStore(nil, false) to fail closed")
 	}
-	if devStore, err := NewDelegatedOAuthSessionStore(nil, true); err != nil || devStore == nil {
+	if devStore, err := NewDelegatedOAuthSessionStore(nil, resources.NewMemoryStore(), true); err != nil || devStore == nil {
 		t.Fatalf("NewDelegatedOAuthSessionStore(nil, true) = %v, %v", devStore, err)
 	}
 }

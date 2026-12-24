@@ -51,6 +51,8 @@ ledger are shared across modules.
 | **Principal** | The verified subject on whose authority a request acts. It may be a person, workload or client. `principal_id` is the canonical issuer/pool/subject identity; it is not an email address or a raw provider subject. In a delegated call it identifies the subject on whose behalf the actor acts. |
 | **Actor** | The verified delegated agent doing the calling (the token's `act` claim). `actor_id` is its canonical identity. Usage and audit records keep principal and actor separately. An actor never inherits an operator role merely by acting for an operator. |
 | **OAuth client ID** | The identity-provider client identifier, including the legacy Agent resource's `client_id`. It belongs to the authentication namespace. |
+| **Session record** | What all replicas share about one user's delegated OAuth session: the secret version that holds it, its refresh claim, or the reason why it ended. It holds no token. See [session record](identityplex.md#session-record). |
+| **Refresh claim** | The right of one replica to exchange the refresh token of a session, for at most a minute at a time. The session record holds its random name and its end. See [one refresh at a time](identityplex.md#one-refresh-at-a-time). |
 | **Client registration ID** | A ClientPlex configuration registration. Verified `azp` may link a caller to it; a string that merely looks like the ID does not establish that link. It is distinct from a client profile ID such as `codex`. |
 
 ### Tenants, groups and funding

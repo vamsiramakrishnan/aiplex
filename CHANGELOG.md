@@ -18,6 +18,9 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 - `GET /api/v1/alerts/event-types` has `event_types` with the severities, the meaning and the detail keys of every alert. `aiplex alerts events` and the Console show them, and the Go, Python and TypeScript SDKs return them.
 - Metric `aiplex.alerts.deliveries` and Prometheus rule `AIPlexAlertDeliveryFailed` for alerts that a webhook did not get. `aiplex.budget.threshold_crosses` is now counted.
 - `values-ha.yaml` marks API pods with `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`, so that a node scale-down does not cut streams. [Node scale-down and eviction](docs/high-availability.md#node-scale-down-and-eviction) explains the cost and what it does not stop.
+- Access tokens of delegated OAuth sessions in use are [refreshed in the background](docs/identityplex.md#access-tokens) before they expire, so that calls do not wait for the provider.
+- When a delegated OAuth session cannot be used, the answer, the log and the metrics `aiplex_oauth_session_storage_errors_total` and `aiplex_oauth_token_refreshes_total` say why.
+- Metric `aiplex.oauth.sessions_not_stored` and Prometheus rule `AIPlexOAuthSessionsNotStored` for refreshed sessions that only the memory of a replica holds. [Do not restart it](docs/identityplex.md#one-refresh-at-a-time) until they are stored.
 - The guides name every environment variable that AIPlex reads, and the [configuration page](docs-site/docs/operations/configuration.md) has a row with the default for every setting in `internal/config/config.go`. Tests compare the settings, defaults, error codes and metric names of the guides, the routes written with their method, the commands in shell blocks and the chart's values with the product, so a wrong one fails CI.
 - [Alert webhooks](docs/alerts.md) describes the request, its signature, retries and limits.
 
@@ -42,6 +45,8 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 - Server log lines that packages write through Go's `log/slog`, and those of the standard logger, now have the same format as all others. They used to be plain text between the JSON lines.
 - A budget's `refusal_message` may have 512 characters, as documented, and `display_name` 128, in any script. 2.2.0 counted bytes and stopped at 256 and 128. Read the [upgrade notes](docs/compatibility.md#upgrade-from-220) before you use longer texts with 2.2.0 replicas running.
 - A refusal by a parent budget shows the parent's `refusal_message` and leaves out the top-up link when the parent sets `self_service_topup: false`. The parent's ID, name and amounts stay withheld.
+- A sign-out, a new sign-in or a refused grant of a delegated OAuth session applies to every replica at once. In 2.2.0 other replicas used the old session until their cache expired. Each replica now reads a [record](docs/identityplex.md#session-record) of the session before every use, so the default of `AIPLEX_OAUTH_SESSION_CACHE_TTL` is `5m` instead of `30s`.
+- Delegated OAuth sessions are refused in the same way for models, tools, agents and live sessions: `401 DELEGATED_OAUTH_REQUIRED` with the reason and the sign-in path when the user has to sign in, and `503 CREDENTIAL_UNAVAILABLE` with the reason and `Retry-After` when the session cannot be used for now.
 - Helm: `api.concurrency.adminMaxQueued` is 64 instead of 32, `adminMaxInFlight: 0` is accepted, `api.drainTimeout` must be whole seconds or minutes, and `api.podAnnotations` values must be strings. The variables of `api.storage.pool` are refused in `api.env`.
 - Budget status leaves out top spenders until an admin asks with `--top-spenders` or `include_top_spenders=true`. They are summed from the usage ledger, which timed out on budgets with many calls. An empty list now means that nobody has spent; if the ledger cannot be read or has no record of what the counters show, the field is missing.
 
@@ -87,7 +92,14 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 - The alert `AIPlexUnknownCostSpike` fires for successful model calls without a cost, no longer for tool calls without a tariff, refused calls and counted tokens. `AIPlexOTLPIngestFailures` no longer fires for telemetry that AIPlex accepts and does not record.
 - Helm: an upgrade changes a variable that both the chart and `api.env` set, such as `LOG_LEVEL`. The Deployment had it twice, and an upgrade could leave the old value in effect. Read the [upgrade notes](docs/compatibility.md#helm-chart).
 - Helm: a number of 1,000,000 or more in a values file reaches the API as an integer. `usage.otlp.maxBodyBytes: 16777216` was passed as `1.6777216e+07`, and the API did not start.
-- Documentation: the control-plane rate limit is 600 a minute, not 1,200; there is no `503 RATE_LIMIT_UNAVAILABLE`, a replica counts for itself while the shared store is down; a session that violates the storage policy is refused with `503 CREDENTIAL_UNAVAILABLE`, not 401 (the 2.2.0 notes said 401); the lane metric is `aiplex_http_lane_requests_in_flight`; the exposure states are `quarantined` and `using_full_provider_limits`; OTLP bodies may be 8 MiB, 32 MiB decompressed.
+- Documentation: the control-plane rate limit is 600 a minute, not 1,200; there is no `503 RATE_LIMIT_UNAVAILABLE`, a replica counts for itself while the shared store is down; the lane metric is `aiplex_http_lane_requests_in_flight`; the exposure states are `quarantined` and `using_full_provider_limits`; OTLP bodies may be 8 MiB, 32 MiB decompressed.
+- With a session location or key configured, every replica asked Secret Manager for the metadata of every delegated session after a restart, and calls were refused with 503 when the quota for metadata requests was used up. The check now runs once per stored version, and a throttled request is repeated.
+- A user whose delegated session is stored outside the configured location or key can repair it by signing in again. In 2.2.0 every sign-in failed until an administrator deleted the old secret.
+- Every refusal of a delegated session names why it ended, such as `invalid_rapt`, until the user signs in again. In 2.2.0 only the first one did.
+- Without a configured location or key, storing a delegated session takes one write request less: AIPlex creates the secret only when it is missing.
+- A failed Secret Manager read no longer discards a delegated access token that is still valid.
+- An upstream `401` makes the next call refresh the delegated token. In 2.2.0 the next call used the same token again.
+- `aiplex identity reconcile-sessions` counts secrets without a live version as `empty` instead of failing on them.
 
 ### Upgrade
 

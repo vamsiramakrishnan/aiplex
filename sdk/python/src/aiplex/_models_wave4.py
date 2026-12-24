@@ -3174,6 +3174,7 @@ class OAuthSessionStatus:
     scopes: list[str] = _list_field()
     expires_at: str | None = None
     has_refresh_token: bool | None = None
+    reason: str | None = None
     raw: dict[str, Any] = _raw_field()
 
     @classmethod
@@ -3185,6 +3186,7 @@ class OAuthSessionStatus:
             scopes=_str_list(d, "scopes"),
             expires_at=_opt_str(d, "expires_at"),
             has_refresh_token=_opt_bool(d, "has_refresh_token"),
+            reason=_opt_str(d, "reason"),
             raw=dict(d),
         )
 

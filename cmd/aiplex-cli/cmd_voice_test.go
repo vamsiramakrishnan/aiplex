@@ -194,6 +194,10 @@ func TestVoiceRefusal(t *testing.T) {
 	if !strings.Contains(msg, "aiplex me budgets") {
 		t.Fatal("no recovery action")
 	}
+	msg = voiceProblem(0, &websocket.CloseError{Code: 1008, Text: "DELEGATED_OAUTH_REQUIRED"})
+	if !strings.Contains(msg, "aiplex identity authorize") || strings.Contains(msg, "aiplex login") {
+		t.Fatal(msg)
+	}
 }
 
 func TestVoiceContinuousDictation(t *testing.T) {

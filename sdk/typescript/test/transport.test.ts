@@ -104,6 +104,17 @@ describe("shared HTTP and wire mechanisms", () => {
     await expect(httpRequest('https://aiplex.invalid/test', { token: 'session', fetch: redirect })).rejects.toMatchObject({ code: 'redirect_refused', message: expect.not.stringContaining('session') });
   });
 
+  it("keeps the AIPlex session when only a connection needs a sign-in", async () => {
+    const refuse = async (code: string) => {
+      const onUnauthorized = vi.fn();
+      const fetcher = vi.fn().mockResolvedValue(new Response(JSON.stringify({ code, message: "sign in" }), { status: 401 }));
+      await expect(httpRequest("/api/v1/test", { token: "session", fetch: fetcher, onUnauthorized })).rejects.toMatchObject({ status: 401, code });
+      return onUnauthorized.mock.calls.length;
+    };
+    expect(await refuse("UNAUTHENTICATED")).toBe(1);
+    expect(await refuse("DELEGATED_OAUTH_REQUIRED")).toBe(0);
+  });
+
   it("uses the same resource page envelope and preserves empty-page continuation", async () => {
     const fetcher = vi.fn().mockImplementation(async () => new Response('{"records":[],"next_cursor":"opaque","scanned":12}'));
     const client = new AiplexClient({ baseUrl: "https://aiplex.invalid", token: "session", fetch: fetcher });

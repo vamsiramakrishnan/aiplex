@@ -127,7 +127,7 @@ type Config struct {
 	// Secret Manager policy and short-lived per-replica cache for delegated OAuth sessions.
 	OAuthSessionLocation string        `env:"AIPLEX_OAUTH_SESSION_LOCATION,default="`
 	OAuthSessionKMSKey   string        `env:"AIPLEX_OAUTH_SESSION_KMS_KEY,default="`
-	OAuthSessionCacheTTL time.Duration `env:"AIPLEX_OAUTH_SESSION_CACHE_TTL,default=30s"`
+	OAuthSessionCacheTTL time.Duration `env:"AIPLEX_OAUTH_SESSION_CACHE_TTL,default=5m"`
 
 	// Envoy AI Gateway & Kubernetes cluster conventions
 	GatewayNamespace string `env:"GATEWAY_NAMESPACE,default=aiplex-system"`

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/vamsiramakrishnan/aiplex/pkg/contracts"
 	"github.com/vamsiramakrishnan/aiplex/pkg/endpointpolicy"
+	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 )
 
 type memoryOwnership struct {
@@ -413,6 +415,51 @@ func TestCloudStorageReferencesRequireExplicitSurfaceScope(t *testing.T) {
 		t.Fatal(calls.Load())
 	}
 }
+
+// The session is upgraded before the credential is needed, so the close frame
+// is the only place that can name the reason.
+func TestLiveCredentialRefusals(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusUnauthorized) }))
+	defer upstream.Close()
+	for _, tc := range []struct {
+		name     string
+		err      error
+		code     int
+		reason   string
+		rejected int32
+	}{
+		{"sign-in required", &execution.StatusError{Status: 401, Code: "DELEGATED_OAUTH_REQUIRED", Message: "private"}, websocket.ClosePolicyViolation, "DELEGATED_OAUTH_REQUIRED", 0},
+		{"unavailable for now", &execution.StatusError{Status: 503, Code: "CREDENTIAL_UNAVAILABLE", Message: "private"}, websocket.CloseTryAgainLater, "CREDENTIAL_UNAVAILABLE", 0},
+		{"any other error", errors.New("private"), websocket.CloseTryAgainLater, "upstream identity unavailable", 0},
+		{"refused by the provider", nil, websocket.CloseTryAgainLater, "upstream unavailable", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var rejected atomic.Int32
+			opts := options(t, upstream.URL, newOwnership())
+			opts.TokenSource = TokenSourceFunc(func(context.Context) (string, error) { return "token", tc.err })
+			opts.OnUpstreamAuthRejected = func(context.Context) { rejected.Add(1) }
+			g, err := NewGateway(surface(t, upstream.URL, "live.connect"), opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			gateway := httptest.NewServer(g)
+			defer gateway.Close()
+			ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(gateway.URL, "http")+"/ws/google.cloud.aiplatform.v1.LlmBidiService/BidiGenerateContent", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ws.Close()
+			defer time.AfterFunc(5*time.Second, func() { ws.Close() }).Stop()
+			_ = ws.WriteMessage(websocket.TextMessage, []byte(`{"setup":{"model":"model-a"}}`))
+			_, _, err = ws.ReadMessage()
+			var closed *websocket.CloseError
+			if !errors.As(err, &closed) || closed.Code != tc.code || closed.Text != tc.reason || rejected.Load() != tc.rejected {
+				t.Fatalf("%v, provider refusals reported: %d", err, rejected.Load())
+			}
+		})
+	}
+}
+
 func TestLiveRequiresFunctionalAdapterAndOwnedResumption(t *testing.T) {
 	server := httptest.NewServer(http.NotFoundHandler())
 	defer server.Close()

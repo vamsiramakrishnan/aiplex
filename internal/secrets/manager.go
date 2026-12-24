@@ -66,12 +66,11 @@ func (m *Manager) GetLatest(ctx context.Context, secretID string) ([]byte, error
 	if m == nil {
 		return nil, fmt.Errorf("secret manager not configured")
 	}
-	name := fmt.Sprintf("projects/%s/secrets/%s/versions/latest", m.projectID, secretID)
-	result, err := m.client.AccessSecretVersion(ctx, &secretmanagerpb.AccessSecretVersionRequest{Name: name})
+	data, _, err := m.access(ctx, m.latest(secretID))
 	if err != nil {
 		return nil, fmt.Errorf("access secret %q: %w", secretID, err)
 	}
-	return result.Payload.Data, nil
+	return data, nil
 }
 
 // Create creates a new secret and adds the first version with the given data.
@@ -112,123 +111,27 @@ func (m *Manager) Put(ctx context.Context, secretID string, data []byte) error {
 }
 
 func (m *Manager) PutVersion(ctx context.Context, secretID string, data []byte) (string, error) {
-	if m == nil || m.client == nil {
-		return "", fmt.Errorf("secret manager not configured")
-	}
-	name := fmt.Sprintf("projects/%s/secrets/%s", m.projectID, secretID)
-	if err := m.ensureVersionParent(ctx, name, secretID); err != nil {
-		return "", err
-	}
-	version, err := m.client.AddSecretVersion(ctx, &secretmanagerpb.AddSecretVersionRequest{Parent: name, Payload: &secretmanagerpb.SecretPayload{Data: data}})
-	if err != nil {
-		return "", fmt.Errorf("write credential secret: %w", err)
-	}
-	committed, err := m.returnedVersion(secretID, version.GetName())
-	if err != nil {
-		return "", err
-	}
-	if m.versionPolicy != nil && m.versionPolicy.matches(version.GetReplicationStatus()) {
-		// Pre-warm the exact immutable version ref so subsequent steady-state
-		// reads of this version do not need a separate GetSecretVersion call.
-		m.versionPolicy.markVersionVerified(committed)
-	}
-	return committed, nil
+	v, err := m.AppendVersion(ctx, secretID, data)
+	return v.Name, err
 }
 
+// GetLatestVersion reads the most recently created version. It does not check
+// where that version is stored: see DescribeVersion.
 func (m *Manager) GetLatestVersion(ctx context.Context, secretID string) ([]byte, string, error) {
 	if m == nil || m.client == nil {
 		return nil, "", fmt.Errorf("secret manager not configured")
 	}
-	latestName := fmt.Sprintf("projects/%s/secrets/%s/versions/latest", m.projectID, secretID)
-	if m.versionPolicy == nil {
-		result, e := m.client.AccessSecretVersion(ctx, &secretmanagerpb.AccessSecretVersionRequest{Name: latestName})
-		if e != nil {
-			return nil, "", e
-		}
-		if result.Payload == nil {
-			return nil, "", fmt.Errorf("empty secret payload")
-		}
-		ref, err := m.returnedVersion(secretID, result.GetName())
-		if err != nil {
-			return nil, "", fmt.Errorf("unexpected secret version response")
-		}
-		return result.Payload.Data, ref, nil
-	}
-
-	// Steady-state fast path for a secret already verified compliant on this
-	// replica: call AccessSecretVersion(latest) directly (90,000/min quota)
-	// instead of GetSecretVersion(latest) (600/min quota). Immutable numeric
-	// version refs already in verifiedVersions skip GetSecretVersion entirely;
-	// a newly observed version from another replica is verified once via
-	// GetSecretVersion(ref) before returning its payload.
-	if m.versionPolicy.isSecretVerified(secretID) {
-		result, e := m.client.AccessSecretVersion(ctx, &secretmanagerpb.AccessSecretVersionRequest{Name: latestName})
-		if e != nil {
-			return nil, "", e
-		}
-		if result.Payload == nil {
-			return nil, "", fmt.Errorf("empty secret payload")
-		}
-		ref, err := m.returnedVersion(secretID, result.GetName())
-		if err != nil {
-			return nil, "", fmt.Errorf("unexpected secret version response")
-		}
-		if m.versionPolicy.isVersionVerified(ref) {
-			return result.Payload.Data, ref, nil
-		}
-		version, err := m.client.GetSecretVersion(ctx, &secretmanagerpb.GetSecretVersionRequest{Name: ref})
-		if err != nil {
-			return nil, "", err
-		}
-		gotRef, err := m.returnedVersion(secretID, version.GetName())
-		if err != nil || gotRef != ref {
-			return nil, "", fmt.Errorf("unexpected secret version response")
-		}
-		if !m.versionPolicy.matches(version.GetReplicationStatus()) {
-			m.versionPolicy.forgetSecret(secretID)
-			return nil, "", &VersionPolicyMismatchError{
-				SecretID:         secretID,
-				VersionName:      ref,
-				ExpectedLocation: m.versionPolicy.location,
-				ExpectedKMSKey:   m.versionPolicy.key,
-				ActualSummary:    describeReplicationStatus(version.GetReplicationStatus()),
-			}
-		}
-		m.versionPolicy.markVersionVerified(ref)
-		return result.Payload.Data, ref, nil
-	}
-
-	// First read of an unverified secret on this replica: verify replication
-	// and encryption metadata before requesting the payload, then pin that
-	// exact version number for AccessSecretVersion.
-	version, err := m.client.GetSecretVersion(ctx, &secretmanagerpb.GetSecretVersionRequest{Name: latestName})
+	data, name, err := m.access(ctx, m.latest(secretID))
 	if err != nil {
 		return nil, "", err
 	}
-	if !m.versionPolicy.matches(version.GetReplicationStatus()) {
-		return nil, "", &VersionPolicyMismatchError{
-			SecretID:         secretID,
-			VersionName:      version.GetName(),
-			ExpectedLocation: m.versionPolicy.location,
-			ExpectedKMSKey:   m.versionPolicy.key,
-			ActualSummary:    describeReplicationStatus(version.GetReplicationStatus()),
-		}
-	}
-	pinnedName, err := m.returnedVersion(secretID, version.GetName())
+	ref, err := m.returnedVersion(secretID, name)
 	if err != nil {
-		return nil, "", err
-	}
-	result, e := m.client.AccessSecretVersion(ctx, &secretmanagerpb.AccessSecretVersionRequest{Name: pinnedName})
-	if e != nil {
-		return nil, "", e
-	}
-	if result.Payload == nil {
-		return nil, "", fmt.Errorf("empty secret payload")
-	}
-	ref, err := m.returnedVersion(secretID, result.GetName())
-	if err != nil || ref != pinnedName {
 		return nil, "", fmt.Errorf("unexpected secret version response")
 	}
-	m.versionPolicy.markVerified(secretID, ref)
-	return result.Payload.Data, ref, nil
+	return data, ref, nil
+}
+
+func (m *Manager) latest(secretID string) string {
+	return fmt.Sprintf("projects/%s/secrets/%s/versions/latest", m.projectID, secretID)
 }

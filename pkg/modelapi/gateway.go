@@ -128,9 +128,9 @@ type Options struct {
 	// successful provider event stream. It does not change the bytes or
 	// report missing usage, downstream write errors or local refusals.
 	ObserveStreamReadError func()
-	// OnUpstreamAuthRejected runs when the upstream provider rejects the
-	// gateway's presented credential (401/403), allowing token caches to evict
-	// the rejected credential before the next request.
+	// OnUpstreamAuthRejected runs when the upstream provider answers 401 for
+	// the credential that the gateway presented, so that the next request can
+	// obtain a new one. A 403 says that the credential is valid.
 	OnUpstreamAuthRejected func(ctx context.Context)
 	// Cache is the exact-match response cache seam (dispatch.go). Nil
 	// disables caching.

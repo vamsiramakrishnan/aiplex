@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
+
+	"github.com/vamsiramakrishnan/aiplex/internal/testutil/bubble"
 )
 
 // No sockets, sleeps or scheduler assumptions. synctest.Wait parks the
@@ -83,6 +85,7 @@ func TestOAuthConcurrentFailureAndRecovery(t *testing.T) {
 			t.Errorf("%d simultaneous callers made %d refresh requests during one outage, want 1", len(results), got)
 		}
 		provider.status = http.StatusOK
+		bubble.Pass(defaultRefreshPause)
 		token, err := b.AccessToken(t.Context(), "t", "alice", p)
 		if err != nil || token != "recovered" || provider.calls.Load() != 2 {
 			t.Errorf("first call after recovery failed or duplicated the refresh (%d calls): %v", provider.calls.Load(), err)

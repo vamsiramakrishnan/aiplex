@@ -2,10 +2,32 @@ package connections
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"testing"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/toolauth"
 )
+
+type unreadableSecrets struct{ SecretReader }
+
+func (unreadableSecrets) GetLatest(_ context.Context, id string) ([]byte, error) {
+	return nil, fmt.Errorf("access secret %q: %w", id, status.Error(codes.PermissionDenied, "denied for resource 'projects/prod/secrets/"+id+"'"))
+}
+
+func TestUnreadableToolSecretNamesTheCause(t *testing.T) {
+	_, err := ToolSecrets{Manager: unreadableSecrets{}}.Resolve(t.Context(), "acme", "google-client")
+	if err == nil || !strings.Contains(err.Error(), "PermissionDenied") || strings.Contains(err.Error(), "projects/") {
+		t.Fatal(err)
+	}
+	_, err = DevelopmentToolSecrets{}.Resolve(t.Context(), "acme", "google-client")
+	if err == nil || !strings.Contains(err.Error(), "AIPLEX_TOOL_SECRET_GOOGLE_CLIENT") {
+		t.Fatal(err)
+	}
+}
 
 func TestSecretRegistrationPersistsRefreshGrantCapability(t *testing.T) {
 	backend := &fakeSecrets{}

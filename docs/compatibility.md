@@ -26,11 +26,17 @@ Replicas of 2.2.0 and of this release can use one database at the same time, so 
    them now.
 8. If you send all traffic with one service identity, check that
    [three quarters of the slots](#load-shedding-and-request-bodies) of a replica are enough.
+- repeat a [sign-out](#delegated-oauth-sessions) that answered `502`.
 1. If you want to charge the calls that 2.2.0 left open, [reconcile them](#quota). Then take
+4. Let users repeat the [sign-outs](#delegated-oauth-sessions) that answered `502` in the
+   meantime.
+4. Wait until the gauge `aiplex_oauth_sessions_not_stored` is 0 on every replica. A replica
+   that stops earlier loses the sessions that it could not store.
    use `helm rollback`. It can fail, or start 2.2.0 with the chart's values instead of yours.
-upgrade needs no downtime. 2.2.0 also reads what this release writes, with one exception:
-longer [budget texts](#budget-texts). Check them before a rollback. The sections below name
-what changes for operators and callers.
+upgrade needs no downtime. 2.2.0 also reads what this release writes, with two exceptions.
+Check for longer [budget texts](#budget-texts) before a rollback. Users whose
+[delegated session](#delegated-oauth-sessions) moved to another secret sign in again after
+it. The sections below name what changes for operators and callers.
 
 ### Database
 
@@ -71,6 +77,23 @@ done, `aiplex quota unknown` prints "at least" and the API sets `unaudited`. The
 says when it is over.
 
 **While both versions run**
+- Set `AIPLEX_OAUTH_SESSION_CACHE_TTL=30s` for the new version. A change made through
+  one version reaches the other only when its cache expires.
+- After a sign-out through a new replica, a sign-in through a 2.2.0 replica does not
+  count on the new ones. After a sign-in that failed on a new replica, the same can happen
+  to a sign-in or a sign-out through a 2.2.0 replica: the new ones go on with the session
+  from before. The user repeats it after the rollout.
+- With a provider that replaces the refresh token on every use, a 2.2.0 replica can
+  has to end at once, revoke the grant at the provider.
+last 2.2.0 replica has stopped, and before a rollback. 2.2.0 does not know a grant that waits
+for its revocation: its sign-out answers `204` and destroys the grant without telling the
+provider. Only the user can repeat a sign-out. This command names the users, also those who
+have repeated it since:
+  still lose a session when it refreshes at the same time as another replica.
+**Rollback.** 2.2.0 ignores the records. Users whose session moved to another secret
+after a change of location or key sign in again.
+
+
 
 - Do not lower the [allocation of a tenant](organization-allocation.md). A 2.2.0 replica
   lowers it without the lock that the new replicas rely on, and the tenant could spend
@@ -104,6 +127,38 @@ says when it is over.
   60 seconds, instead of always 60. `/auth/token-hook` and `/api/v1/egress/settle` are
   no longer limited.
 - While both versions run, 2.2.0 replicas count on their own.
+### Delegated OAuth sessions
+**Answers**
+- `POST /api/v1/mcp/connections/{id}/invoke` answers `401 DELEGATED_OAUTH_REQUIRED`
+  with the reason and the sign-in path when the user has to sign in at the provider.
+  2.2.0 answered `503 CREDENTIAL_UNAVAILABLE`. A Console tab or a TypeScript client of
+  2.2.0 takes every `401` for the end of its own session: reload the tab and upgrade the
+  package together with the API.
+- A session outside the configured
+  [location or key](gcp-permissions.md#delegated-oauth-session-storage) gets
+  `401 DELEGATED_OAUTH_REQUIRED` on every route instead of `503`, and signing in again
+  repairs it. Do not delete the old secrets first. If the old location does not answer any
+  more, [delete the old secret](gcp-permissions.md#delegated-oauth-session-storage) after
+  the user has signed in again.
+- A live session of a user who has to sign in closes with 1008 instead of 1013.
+- The status and sign-out routes no longer answer `409
+  OAUTH_SESSION_STORAGE_POLICY_MISMATCH`. The status has a `reason` when there is no
+  session, and leaves out `expires_at`, which was the year 1.
+**Settings.** The default of `AIPLEX_OAUTH_SESSION_CACHE_TTL` is `5m`; it was `30s`. A
+sign-out or a new sign-in now applies to every replica at once, whatever the value. It
+limits only how long a change made outside AIPlex can go unnoticed.
+**First use.** Every session gets a [record](identityplex.md#session-record) when it is
+first used after the upgrade. With a location or key configured this takes one metadata
+request per session, once for all replicas. If more than 600 users arrive within a
+minute, that can exceed the project's default quota for a moment. Each replica then
+repeats up to 64 requests at a time for up to 8 seconds. The other calls get `503` with
+after that. No session is lost.
+
+
+
+
+
+
 
 ### Requests with text that cannot be stored
 
@@ -235,6 +290,11 @@ own default until you repeat the same `helm upgrade`. Check the result:
 ```bash
 kubectl -n aiplex-system set env deployment/aiplex-api --list
 ```
+**Return to this release.** A user who had signed out on this release and then signed in on
+after the last stored change of the moved session. The provider is not asked to revoke the
+left no trace: repeat it. While a replica cannot read the first secret, calls get `503` with
+`session_storage_unavailable`. If the location is gone,
+[delete the secret](gcp-permissions.md#delegated-oauth-session-storage).
 Do not go back with `helm rollback`. The chart of 2.2.0 asks for both entries again, so it can
 one replica. Do this instead:
 1. Take the names out of `api.env` in your values, `LOG_LEVEL` also out of your copy of
@@ -283,8 +343,8 @@ When enabling `AIPLEX_OAUTH_SESSION_LOCATION` or
 `AIPLEX_OAUTH_SESSION_KMS_KEY` on an existing deployment, grant
 `roles/cloudkms.cryptoKeyEncrypterDecrypter` to the Secret Manager service
 agent (`service-<PROJECT_NUMBER>@gcp-sa-secretmanager.iam.gserviceaccount.com`),
-delete incompatible pre-existing `aiplex-oauth-session-*` secrets, and have
-users re-consent.
+and have users sign in again. With 2.2.0, delete their incompatible
+`aiplex-oauth-session-*` secrets first.
 
 ## Upgrade from 2.0.0
 

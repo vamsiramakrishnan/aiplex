@@ -221,8 +221,9 @@ export default function OAuthProfilesPanel() {
     onSuccess: () => {
       toast.success(`Revoked OAuth session for ${activeSessionProfile}.`)
       setStartedAuth(null)
-      void sessionStatus.refetch()
     },
+    // The session can have ended although the provider did not revoke the grant.
+    onSettled: () => void sessionStatus.refetch(),
   })
 
   const applyPreset = (preset: string) => {
@@ -557,6 +558,9 @@ export default function OAuthProfilesPanel() {
                     term: 'Connection state',
                     detail: <StatusBadge status={sessionStatus.data.connected ? 'connected' : 'not connected'} tone={sessionStatus.data.connected ? 'ok' : 'unknown'} />,
                   },
+                  ...(sessionStatus.data.reason
+                    ? [{ term: 'Reason', detail: <span className="font-mono text-xs">{sessionStatus.data.reason}</span> }]
+                    : []),
                   {
                     term: 'Scopes',
                     detail: sessionStatus.data.scopes?.length ? sessionStatus.data.scopes.join(', ') : UNKNOWN,

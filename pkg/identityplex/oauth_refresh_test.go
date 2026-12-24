@@ -8,76 +8,52 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 )
 
-type refreshReadProbe struct {
-	SessionSecretStore
-	reads, checks atomic.Int32
-	blocked       atomic.Bool
-}
-
-func (s *refreshReadProbe) Get(ctx context.Context, tenant, key string) ([]byte, error) {
-	s.reads.Add(1)
-	return s.SessionSecretStore.Get(ctx, tenant, key)
-}
-
-func (s *refreshReadProbe) GetForRefresh(ctx context.Context, tenant, key string) ([]byte, error) {
-	s.checks.Add(1)
-	if s.blocked.Load() {
-		return nil, errors.New("private-error")
-	}
-	return s.SessionSecretStore.Get(ctx, tenant, key)
-}
-
-func TestOAuthRefreshUsesGuardedReadOnlyBeforeExchange(t *testing.T) {
-	store := &refreshReadProbe{SessionSecretStore: NewMemorySessionSecretStore()}
-	var calls atomic.Int32
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
-		// Once the provider issues a rotation, even a new cleanup outage
-		// must not prevent the ordinary commit-time read and grant save.
-		store.blocked.Store(true)
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"access_token":"new","refresh_token":"rotated","expires_in":3600,"token_type":"Bearer"}`)
-	}))
-	defer srv.Close()
-	b, p, key, old := seedExpiredOAuth(t, store, srv)
+func TestOAuthPendingCleanupBlocksOnlyTheExchange(t *testing.T) {
+	b, p, store, provider := newLocalRefreshBroker(t)
+	provider.extra = `,"refresh_token":"rotated"`
+	key := SessionStoreKey("t", "alice", p.ID)
 	ctx := t.Context()
-	store.blocked.Store(true)
-	token, err := b.AccessToken(ctx, "t", "alice", p)
-	if token != "" || err == nil || errors.Is(err, ErrDelegatedOAuthRequired) || strings.Contains(err.Error(), "private-error") {
-		t.Fatalf("expected a redacted service error without a consent challenge, got %v", err)
+	old, err := store.Get(ctx, "t", key)
+	if err != nil {
+		t.Fatal(err)
 	}
-	raw, err := store.SessionSecretStore.Get(ctx, "t", key)
-	if err != nil || !bytes.Equal(raw, old) || calls.Load() != 0 || store.reads.Load() != 1 || store.checks.Load() != 1 {
-		t.Fatal("blocked refresh reached provider, mutated the grant or performed extra reads")
+	blocked := &SessionUnavailableError{Reason: OAuthReasonCleanupPending}
+	// Once the provider rotated the grant, a new cleanup outage must not
+	// prevent its storage.
+	provider.onRefresh = func() { store.mu.Lock(); store.checkErr = blocked; store.mu.Unlock() }
+	store.checkErr = blocked
+	var unavailable *SessionUnavailableError
+	if token, err := b.AccessToken(ctx, "t", "alice", p); token != "" || !errors.As(err, &unavailable) || unavailable.Reason != OAuthReasonCleanupPending {
+		t.Fatalf("pending cleanup: got token %q and error %v", token, err)
 	}
-	store.blocked.Store(false)
-	if got, err := b.AccessToken(ctx, "t", "alice", p); err != nil || got != "new" {
-		t.Fatalf("retry failed: %v", err)
+	raw, err := store.Get(ctx, "t", key)
+	if err != nil || !bytes.Equal(raw, old) || provider.calls.Load() != 0 || store.checks != 1 {
+		t.Fatal("a blocked refresh reached the provider or changed the grant")
 	}
-	raw, err = store.SessionSecretStore.Get(ctx, "t", key)
+	store.checkErr = nil
+	requireLocalAccess(t, b, p, 1)
+	raw, err = store.Get(ctx, "t", key)
 	sess, decodeErr := UnmarshalSealedSession(raw)
-	if err != nil || decodeErr != nil || sess.RefreshToken != "rotated" || store.reads.Load() != 3 {
-		t.Fatal("rotated grant was not saved or an extra read was added")
+	if err != nil || decodeErr != nil || sess.RefreshToken != "rotated" {
+		t.Fatal("the rotated grant was not stored")
 	}
-	if got, err := b.AccessToken(ctx, "t", "alice", p); err != nil || got != "new" {
-		t.Fatalf("valid session unavailable: %v", err)
-	}
+	// Neither ordinary calls nor status and sign-out wait for the cleanup.
+	requireLocalAccess(t, b, p, 1)
 	if st, err := b.Status(ctx, "t", "alice", p); err != nil || !st.Connected {
-		t.Fatalf("session status unavailable: %v", err)
+		t.Fatalf("status: %v", err)
 	}
 	if err := b.Revoke(ctx, "t", "alice", p); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := b.AccessToken(ctx, "t", "alice", p); !errors.Is(err, ErrDelegatedOAuthRequired) {
-		t.Fatal("revocation was not effective")
+	if _, err := b.AccessToken(ctx, "t", "alice", p); DelegatedOAuthReason(err) != OAuthReasonSignedOut {
+		t.Fatalf("after the sign-out: %v", err)
 	}
-	if store.checks.Load() != 2 || calls.Load() != 1 {
-		t.Fatal("ordinary reads triggered cleanup or provider contact")
+	if store.checks != 2 || provider.calls.Load() != 1 {
+		t.Fatalf("checks=%d exchanges=%d", store.checks, provider.calls.Load())
 	}
 }
 

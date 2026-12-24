@@ -817,9 +817,12 @@ func explainGateway503(what, id string, apiErr *aiplex.Error) error {
 		}
 		return &cliError{msg: msg, hints: hints, code: exitError, err: apiErr}
 	}
-	hints := []string{"The gateway could not get the connection's credential: its secret reference has no readable value, or its identity profile could not produce a token. Check the connection's auth with: aiplex mcp connections get " + id}
-	if isLoopbackURL(resolveAPIURL()) {
-		hints = append(hints, "With aiplex dev, a secret reference NAME is read from the variable AIPLEX_TOOL_SECRET_<NAME> (upper case, - as _) in the environment aiplex dev started with.")
+	var hints []string
+	if reason, _ := apiErr.Details["reason"].(string); reason == "" {
+		hints = append(hints, "The gateway could not get the connection's credential: its secret reference has no readable value, or its identity profile could not produce a token. Check the connection's auth with: aiplex mcp connections get "+id)
+		if isLoopbackURL(resolveAPIURL()) {
+			hints = append(hints, "With aiplex dev, a secret reference NAME is read from the variable AIPLEX_TOOL_SECRET_<NAME> (upper case, - as _) in the environment aiplex dev started with.")
+		}
 	}
 	if what != "tools/list" {
 		if hint := toolDispatchHint(apiErr.Dispatch); hint != "" {

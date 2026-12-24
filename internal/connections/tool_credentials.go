@@ -14,6 +14,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/toolcredential"
 	"golang.org/x/oauth2"
 	"google.golang.org/api/idtoken"
+	"google.golang.org/grpc/status"
 )
 
 // SecretReader is the subset of the Secret Manager wrapper tool secrets use.
@@ -51,7 +52,7 @@ func (s ToolSecrets) Resolve(ctx context.Context, tenant, ref string) (string, e
 	}
 	value, err := s.Manager.GetLatest(ctx, ToolSecretID(tenant, ref))
 	if err != nil {
-		return "", fmt.Errorf("tool secret unavailable")
+		return "", fmt.Errorf("tool secret unavailable: %s", status.Code(err))
 	}
 	return string(value), nil
 }
@@ -78,9 +79,10 @@ func (DevelopmentToolSecrets) Resolve(_ context.Context, _ string, ref string) (
 	if !toolcredential.ValidSecretRef(ref) {
 		return "", fmt.Errorf("tool secret unavailable")
 	}
-	value := os.Getenv(developmentSecretEnv(ref))
+	name := developmentSecretEnv(ref)
+	value := os.Getenv(name)
 	if value == "" {
-		return "", fmt.Errorf("tool secret unavailable")
+		return "", fmt.Errorf("tool secret unavailable: %s is not set", name)
 	}
 	return value, nil
 }

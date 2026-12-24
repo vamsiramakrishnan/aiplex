@@ -5,7 +5,6 @@ import (
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
-	metricnoop "go.opentelemetry.io/otel/metric/noop"
 )
 
 // loadShedInstruments describe the API's process-wide concurrency limiter.
@@ -22,19 +21,11 @@ type loadShedInstruments struct {
 // timeout the configuration accepts (60s).
 var queueWaitBuckets = []float64{0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60}
 
-func newLoadShedInstruments(m metric.Meter, histogram func(name, unit, description string, buckets []float64) metric.Float64Histogram, counter func(name, unit, description string) metric.Int64Counter) loadShedInstruments {
-	noop := metricnoop.NewMeterProvider().Meter(InstrumentationName)
-	upDown := func(name, description string) metric.Int64UpDownCounter {
-		c, err := m.Int64UpDownCounter(name, metric.WithUnit("{request}"), metric.WithDescription(description))
-		if err != nil {
-			c, _ = noop.Int64UpDownCounter(name)
-		}
-		return c
-	}
+func newLoadShedInstruments(histogram func(name, unit, description string, buckets []float64) metric.Float64Histogram, counter func(name, unit, description string) metric.Int64Counter, upDown func(name, unit, description string) metric.Int64UpDownCounter) loadShedInstruments {
 	return loadShedInstruments{
-		inFlight:     upDown(MetricHTTPRequestsInFlight, "API requests executing now under the process-wide concurrency limit (AIPLEX_MAX_IN_FLIGHT). Long-lived streams count while they run; operator probes are not counted."),
-		laneInFlight: upDown(MetricHTTPRequestsLaneInFlight, "API requests executing now per load-shedding lane (gateway, admin, self_service)."),
-		queued:       upDown(MetricHTTPRequestsQueued, "API requests waiting for an in-flight slot (bounded by AIPLEX_MAX_QUEUED)."),
+		inFlight:     upDown(MetricHTTPRequestsInFlight, "{request}", "API requests executing now under the process-wide concurrency limit (AIPLEX_MAX_IN_FLIGHT). Long-lived streams count while they run; operator probes are not counted."),
+		laneInFlight: upDown(MetricHTTPRequestsLaneInFlight, "{request}", "API requests executing now per load-shedding lane (gateway, admin, self_service)."),
+		queued:       upDown(MetricHTTPRequestsQueued, "{request}", "API requests waiting for an in-flight slot (bounded by AIPLEX_MAX_QUEUED)."),
 		shed:         counter(MetricHTTPRequestsShed, "{request}", "API requests refused by the concurrency limiter, by lane (gateway, admin, self_service) and reason (queue_full, queue_timeout, caller_share)."),
 		queueWait:    histogram(MetricHTTPQueueWait, "s", "Time a request waited for an in-flight slot, for requests that had to queue, by outcome (admitted, timeout, canceled).", queueWaitBuckets),
 		rateFallback: counter(MetricHTTPRateLimitFallbacks, "{request}", "API requests one replica counted on its own because the shared caller rate limit failed, by reason (timeout, store_error)."),

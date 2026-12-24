@@ -519,6 +519,8 @@ func printOAuthSessionStatus(out io.Writer, status identityplex.OAuthSessionStat
 		if len(status.Scopes) > 0 {
 			fmt.Fprintf(out, "Scopes:        %s\n", strings.Join(status.Scopes, ", "))
 		}
+	} else if status.Reason != "" {
+		_, _ = fmt.Fprintf(out, "Reason:        %s\n", status.Reason)
 	}
 }
 

@@ -118,7 +118,7 @@ func (s *historyServer) DestroySecretVersion(_ context.Context, req *pb.DestroyS
 	}
 	if s.fault == "delay" {
 		v.State = pb.SecretVersion_DISABLED
-		v.ScheduledDestroyTime = timestamppb.New(time.Now().Add(time.Hour))
+		v.ScheduledDestroyTime = timestamppb.New(s.created.Add(25 * time.Hour))
 	}
 	return proto.Clone(v).(*pb.SecretVersion), nil
 }
@@ -171,7 +171,7 @@ func ambiguousHistory(fault string) *historyServer {
 }
 
 func TestSessionReconcileRejectsAmbiguousHistory(t *testing.T) {
-	for _, fault := range []string{"page", "alias", "disabled", "unrelated", "stamp", "empty", "order", "etag", "changed", "overdue"} {
+	for _, fault := range []string{"page", "alias", "disabled", "unrelated", "stamp", "order", "etag", "changed", "overdue"} {
 		t.Run(fault, func(t *testing.T) {
 			h := ambiguousHistory(fault)
 			got, err := wireManager(t, h).reconcile(t.Context(), 10, rate.NewLimiter(rate.Inf, 1))
@@ -218,36 +218,6 @@ func TestSessionReconcilePendingAndUncertainWrites(t *testing.T) {
 	}
 }
 
-func TestSessionRepairPinsCommittedSuccessor(t *testing.T) {
-	for _, fault := range []string{"", "changed", "delay", "lost"} {
-		t.Run("repair-"+fault, func(t *testing.T) {
-			h := newHistory(2)
-			h.fault = fault
-			m := wireManager(t, h)
-			ctx := t.Context()
-			base := fixtureProject + fixtureSession + "/versions/"
-			for _, bad := range []string{base + "latest", base + "02", "projects/unrelated/secrets/" + fixtureSession + "/versions/2", base + "3"} {
-				if m.EnsurePredecessorRetired(ctx, fixtureSession, bad) == nil {
-					t.Fatal("accepted unconfirmed successor")
-				}
-			}
-			repair := func() error { return m.EnsurePredecessorRetired(ctx, fixtureSession, base+"2") }
-			err := repair()
-			if (err != nil) != (fault == "changed" || fault == "lost") {
-				t.Fatalf("unexpected repair outcome %v", err)
-			}
-			if fault != "changed" && repair() != nil {
-				t.Fatal("failed to observe completed repair")
-			}
-			h.Lock()
-			defer h.Unlock()
-			if len(h.requests) != 1 || h.requests[0] != base+"1" {
-				t.Fatal("unexpected mutations", h.requests)
-			}
-		})
-	}
-}
-
 func TestSessionReconcileFrequentRefreshCannotMaskBacklog(t *testing.T) {
 	h := newHistory(4)
 	h.history[3].CreateTime = timestamppb.Now()
@@ -256,5 +226,31 @@ func TestSessionReconcileFrequentRefreshCannotMaskBacklog(t *testing.T) {
 	got, err := wireManager(t, h).reconcile(t.Context(), 10, rate.NewLimiter(rate.Inf, 1))
 	if err != nil || got.Active != 3 || got.Destroyed != 2 || !got.Complete {
 		t.Fatalf("fresh head hid historical versions: %+v, %v", got, err)
+	}
+}
+
+func TestSessionReconcileCountsSecretsWithoutACurrentVersion(t *testing.T) {
+	for name, tc := range map[string]struct {
+		states  []pb.SecretVersion_State // oldest first
+		pending []bool
+		empty   int
+	}{
+		"all destroyed":          {[]pb.SecretVersion_State{pb.SecretVersion_DESTROYED, pb.SecretVersion_DESTROYED}, []bool{false, false}, 1},
+		"destruction scheduled":  {[]pb.SecretVersion_State{pb.SecretVersion_DESTROYED, pb.SecretVersion_DISABLED}, []bool{false, true}, 1},
+		"older one still active": {[]pb.SecretVersion_State{pb.SecretVersion_ENABLED, pb.SecretVersion_DISABLED}, []bool{false, true}, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHistory(2)
+			for i := range h.history {
+				h.history[i].State = tc.states[i]
+				if tc.pending[i] {
+					h.history[i].ScheduledDestroyTime = timestamppb.New(h.created.Add(25 * time.Hour))
+				}
+			}
+			got, err := wireManager(t, h).reconcile(t.Context(), 10, rate.NewLimiter(rate.Inf, 1))
+			if got.Empty != tc.empty || got.Failed != 1-tc.empty || got.Complete != (tc.empty == 1) || (err == nil) != (tc.empty == 1) || len(h.requests) != 0 {
+				t.Fatalf("got %+v, %v, writes %v", got, err, h.requests)
+			}
+		})
 	}
 }

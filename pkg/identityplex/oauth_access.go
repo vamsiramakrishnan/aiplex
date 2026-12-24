@@ -1,9 +1,9 @@
 package identityplex
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"math/rand/v2"
 	"strings"
 	"sync"
 	"time"
@@ -11,183 +11,19 @@ import (
 	"github.com/hashicorp/golang-lru/v2/simplelru"
 )
 
-// VersionedSessionSecretStore opts into broker-local access-token refresh.
-// GetSessionVersion must perform the same authoritative lookup as Get, returning
-// an immutable nonempty version that changes on every write (including identical
-// reauthorization). With forRefresh=true, it must also run any pre-exchange
-// cleanup checks. Stores without this contract persist every refresh.
-type VersionedSessionSecretStore interface {
-	SessionSecretStore
-	GetSessionVersion(ctx context.Context, tenant, key string, forRefresh bool) (sealed []byte, version string, err error)
-}
-
-// A snapshot lives only for one broker operation. The digest binds a flight and
-// its reusable access token to the exact grant, version and normalized profile.
-// Fixed-size hashes avoid retaining session or profile bytes in either key.
+// A snapshot lives only for one broker operation. Its version and the digest
+// name the exact grant and the profile that it is used with.
 type grantSnapshot struct {
 	OAuthSession
 	key     string
-	binding [sha256.Size]byte
+	version string
+	digest  [sha256.Size]byte // of the profile
+	claim   string            // of this replica for the exchange of the refresh token, or ""
 }
 
-func grantBinding(raw []byte, version string, profile OAuthProfile) [sha256.Size]byte {
-	config, _ := json.Marshal(profile)
-	var parts [3 * sha256.Size]byte
-	grant, revision, settings := sha256.Sum256(raw), sha256.Sum256([]byte(version)), sha256.Sum256(config)
-	copy(parts[:], grant[:])
-	copy(parts[sha256.Size:], revision[:])
-	copy(parts[2*sha256.Size:], settings[:])
-	return sha256.Sum256(parts[:])
-}
-
-const (
-	maxLocalAccessTokens = 4096
-	maxLocalAccessBytes  = 8 << 20
-)
-
-// Keep at most one short-lived token per session. In particular, never retain
-// the refresh token, ID token, sealed bytes or a pointer to the snapshot.
-type localAccessToken struct {
-	binding  [sha256.Size]byte
-	token    string
-	issued   time.Time
-	expires  time.Time
-	deadline time.Time // monotonic limit, independent of the OAuth wall clock
-}
-
-func (localAccessToken) String() string   { return "localAccessToken(redacted)" }
-func (localAccessToken) GoString() string { return "localAccessToken(redacted)" }
-
-type accessOverlay struct {
-	mu      sync.Mutex
-	entries *simplelru.LRU[string, localAccessToken]
-	bytes   int
-	closed  bool
-}
-
-func newAccessOverlay(store SessionSecretStore) *accessOverlay {
-	if _, ok := store.(VersionedSessionSecretStore); !ok {
-		return nil
-	}
-	o := &accessOverlay{}
-	// Every operation, including callbacks on eviction and purge, runs
-	// under the overlay lock. The LRU enforces the entry limit.
-	entries, err := simplelru.NewLRU(maxLocalAccessTokens, func(_ string, entry localAccessToken) {
-		o.bytes -= len(entry.token)
-	})
-	if err != nil {
-		return nil // Fall back to the existing durable refresh path.
-	}
-	o.entries = entries
-	return o
-}
-
-func (o *accessOverlay) forget(key string) {
-	if o == nil {
-		return
-	}
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	o.entries.Remove(key)
-}
-
-func (o *accessOverlay) close() {
-	if o == nil {
-		return
-	}
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	o.closed = true
-	o.entries.Purge()
-}
-
-func (o *accessOverlay) remember(s grantSnapshot, deadline time.Time) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	if o.closed || len(s.AccessToken) > maxLocalAccessBytes {
-		return
-	}
-	// Updating a key via Add alone would skip the eviction callback.
-	o.entries.Remove(s.key)
-	for o.bytes+len(s.AccessToken) > maxLocalAccessBytes {
-		o.entries.RemoveOldest()
-	}
-	o.entries.Add(s.key, localAccessToken{
-		binding: s.binding, token: strings.Clone(s.AccessToken),
-		issued: s.UpdatedAt, expires: s.ExpiresAt, deadline: deadline,
-	})
-	o.bytes += len(s.AccessToken)
-}
-
-// Apply only after a successful authoritative read. Discard mismatches rather
-// than allowing a previous generation or profile to become reusable later.
-func (o *accessOverlay) apply(s *grantSnapshot, now time.Time, lead time.Duration) {
-	if o == nil {
-		return
-	}
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	entry, ok := o.entries.Get(s.key)
-	if !ok {
-		return
-	}
-	if entry.binding != s.binding {
-		o.entries.Remove(s.key)
-		return
-	}
-	if entry.token == "" || now.Before(entry.issued) || !now.Add(lead).Before(entry.expires) || time.Until(entry.deadline) <= lead {
-		// The next read in the same flight must not revive the older durable
-		// token after a clock rewind. Retain just a bounded stale marker.
-		if entry.token != "" {
-			o.entries.Remove(s.key)
-			o.entries.Add(s.key, localAccessToken{binding: s.binding})
-		}
-		s.ExpiresAt = time.Time{}
-		return
-	}
-	s.AccessToken, s.ExpiresAt = entry.token, entry.expires
-}
-
-// cachedAccessToken stores a short-lived per-replica copy of a validated
-// delegated access token to avoid reading Secret Manager on every request.
-// It never stores refresh tokens, ID tokens, or sealed session bytes.
-type cachedAccessToken struct {
-	profileDigest [sha256.Size]byte
-	token         string
-	issued        time.Time
-	expires       time.Time
-	cacheUntil    time.Time
-	deadline      time.Time // monotonic cap: min(ttl, remaining token lifetime)
-}
-
-func (cachedAccessToken) String() string   { return "cachedAccessToken(redacted)" }
-func (cachedAccessToken) GoString() string { return "cachedAccessToken(redacted)" }
-
-type sessionReadCache struct {
-	mu      sync.Mutex
-	ttl     time.Duration
-	entries *simplelru.LRU[string, cachedAccessToken]
-	gens    map[string]uint64
-	bytes   int
-	closed  bool
-}
-
-func newSessionReadCache(ttl time.Duration) *sessionReadCache {
-	if ttl <= 0 {
-		return nil
-	}
-	c := &sessionReadCache{
-		ttl:  ttl,
-		gens: make(map[string]uint64),
-	}
-	entries, err := simplelru.NewLRU(maxLocalAccessTokens, func(_ string, entry cachedAccessToken) {
-		c.bytes -= len(entry.token)
-	})
-	if err != nil {
-		return nil
-	}
-	c.entries = entries
-	return c
+// usable reports whether the access token of a refresh can still be used.
+func (s grantSnapshot) usable(now, deadline time.Time) bool {
+	return !now.Before(s.UpdatedAt) && now.Before(s.ExpiresAt) && time.Until(deadline) > 0
 }
 
 func profileDigest(profile OAuthProfile) [sha256.Size]byte {
@@ -195,100 +31,251 @@ func profileDigest(profile OAuthProfile) [sha256.Size]byte {
 	return sha256.Sum256(config)
 }
 
-func (c *sessionReadCache) generation(key string) uint64 {
-	if c == nil {
-		return 0
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.gens[key]
+const (
+	maxLocalAccessTokens = 4096
+	maxLocalAccessBytes  = 8 << 20
+)
+
+// tokenOwner says whose token it is and how to refresh it.
+type tokenOwner struct {
+	tenant, principal string
+	profile           OAuthProfile
 }
 
-func (c *sessionReadCache) invalidate(key string) {
-	if c == nil {
-		return
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.gens[key]++
-	if len(c.gens) > maxLocalAccessTokens*2 {
-		clear(c.gens)
-		c.gens[key] = 1
-	}
-	c.entries.Remove(key)
+// owns also compares the issuer: the profile may name another one by now, and
+// the grant must not be sent there.
+func (o tokenOwner) owns(s OAuthSession) bool {
+	return s.TenantID == o.tenant && s.PrincipalID == o.principal && s.ProfileID == o.profile.ID && s.Issuer == o.profile.Issuer
 }
 
-func (c *sessionReadCache) close() {
-	if c == nil {
-		return
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.closed = true
-	c.entries.Purge()
-	clear(c.gens)
+// heldToken is the access token that this replica keeps for one session, without
+// the rest of the grant.
+type heldToken struct {
+	tenant, principal, profileID string
+
+	digest   [sha256.Size]byte // of the profile
+	version  string
+	token    string // empty once expired or refused: the session needs a refresh
+	issued   time.Time
+	expires  time.Time
+	deadline time.Time // monotonic limit, independent of the OAuth wall clock
+	checked  time.Time // monotonic time of the last secret read or write
+	used     bool      // by a call since the token was issued
+	overdue  bool      // its renewal was due before a call used it
+	forced   bool      // replaced a token that an upstream refused
+	renewal  *time.Timer
 }
 
-func (c *sessionReadCache) get(key string, digest [sha256.Size]byte, now time.Time, lead time.Duration) (string, bool) {
-	if c == nil {
-		return "", false
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.closed {
-		return "", false
-	}
-	entry, ok := c.entries.Get(key)
-	if !ok {
-		return "", false
-	}
-	if entry.profileDigest != digest || entry.token == "" ||
-		now.Before(entry.issued) || !now.Before(entry.cacheUntil) ||
-		!now.Before(entry.expires) || time.Until(entry.deadline) <= 0 {
-		c.entries.Remove(key)
-		return "", false
-	}
-	return entry.token, true
+func (heldToken) String() string   { return "heldToken(redacted)" }
+func (heldToken) GoString() string { return "heldToken(redacted)" }
+
+// of reports whether e belongs to the grant and the profile of s.
+func (e *heldToken) of(s grantSnapshot) bool { return e.version == s.version && e.digest == s.digest }
+
+func (e *heldToken) fresh(now time.Time, lead time.Duration) bool {
+	return e.token != "" && !now.Before(e.issued) && now.Add(lead).Before(e.expires) && time.Until(e.deadline) > lead
 }
 
-func (c *sessionReadCache) put(key string, digest [sha256.Size]byte, gen uint64, token string, issued, expires, now time.Time, lead time.Duration, refreshable bool) {
-	if c == nil || token == "" || len(token) > maxLocalAccessBytes {
-		return
-	}
-	effectiveLead := time.Duration(0)
-	if refreshable {
-		effectiveLead = lead
-	}
-	usableUntil := expires.Add(-effectiveLead)
-	if !now.Before(usableUntil) || now.Before(issued) {
-		return
-	}
-	cacheUntil := now.Add(c.ttl)
-	if usableUntil.Before(cacheUntil) {
-		cacheUntil = usableUntil
-	}
-	rem := cacheUntil.Sub(now)
-	if rem <= 0 {
-		return
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.closed || c.gens[key] != gen {
-		return
-	}
-	c.entries.Remove(key)
-	for c.bytes+len(token) > maxLocalAccessBytes {
-		c.entries.RemoveOldest()
-	}
-	c.entries.Add(key, cachedAccessToken{
-		profileDigest: digest,
-		token:         strings.Clone(token),
-		issued:        issued,
-		expires:       expires,
-		cacheUntil:    cacheUntil,
-		deadline:      time.Now().Add(rem),
+type accessTokens struct {
+	mu      sync.Mutex
+	entries *simplelru.LRU[string, *heldToken]
+	bytes   int
+	closed  bool
+	lead    time.Duration
+	renew   func(key, version string) // nil without refresh ahead of expiry
+}
+
+func newAccessTokens(lead time.Duration) *accessTokens {
+	t := &accessTokens{lead: lead}
+	// Every operation, including this callback, runs under the lock.
+	t.entries, _ = simplelru.NewLRU(maxLocalAccessTokens, func(_ string, e *heldToken) {
+		t.bytes -= len(e.token)
+		e.stop()
 	})
-	c.bytes += len(token)
+	return t
+}
+
+func (e *heldToken) stop() {
+	if e.renewal != nil {
+		e.renewal.Stop()
+	}
+}
+
+// take returns a token whose session was read from storage at most ttl ago.
+// The caller must still confirm its version.
+func (t *accessTokens) take(key string, digest [sha256.Size]byte, now time.Time, ttl time.Duration) (token, version string, ok bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	e, found := t.entries.Get(key)
+	if !found || e.digest != digest || time.Since(e.checked) >= ttl || !e.fresh(now, t.lead) {
+		return "", "", false
+	}
+	t.use(key, e)
+	return e.token, e.version, true
+}
+
+// use counts a call. If the renewal was due while no call used the token, it
+// starts now: the user is back and would wait when the token runs out.
+func (t *accessTokens) use(key string, e *heldToken) {
+	e.used = true
+	if e.overdue {
+		e.overdue = false
+		t.arm(key, e, 0)
+	}
+}
+
+// adopt runs after every successful read of the session from storage. A token
+// renewed by this replica for the same grant replaces the older stored one.
+func (t *accessTokens) adopt(owner tokenOwner, s *grantSnapshot, now, readAt time.Time) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	e, found := t.entries.Get(s.key)
+	if found && e.of(*s) {
+		if e.fresh(now, t.lead) {
+			e.checked = readAt
+			s.AccessToken, s.ExpiresAt = e.token, e.expires
+			return
+		}
+		// Keep the entry as a marker: the stored token is older still, and a
+		// clock that steps back must not revive it.
+		if e.token != "" {
+			t.bytes -= len(e.token)
+			e.token, e.forced = "", false
+		}
+		s.ExpiresAt = time.Time{}
+		return
+	}
+	t.entries.Remove(s.key)
+	if s.RefreshToken == "" || now.Add(t.lead).Before(s.ExpiresAt) {
+		t.hold(owner, *s, now, time.Now().Add(s.ExpiresAt.Sub(now)), readAt, false)
+	}
+}
+
+// put stores the token of a refresh.
+func (t *accessTokens) put(owner tokenOwner, s grantSnapshot, now, deadline time.Time) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	forced := false
+	if e, ok := t.entries.Peek(s.key); ok {
+		forced = e.token == "" && e.forced
+	}
+	t.entries.Remove(s.key)
+	t.hold(owner, s, now, deadline, time.Now(), forced)
+}
+
+func (t *accessTokens) hold(owner tokenOwner, s grantSnapshot, now, deadline, checked time.Time, forced bool) {
+	if t.closed || len(s.AccessToken) > maxLocalAccessBytes {
+		return
+	}
+	for t.bytes+len(s.AccessToken) > maxLocalAccessBytes {
+		t.entries.RemoveOldest()
+	}
+	issued := s.UpdatedAt
+	if now.Before(issued) {
+		issued = now // The clock of the replica that stored it is ahead.
+	}
+	e := &heldToken{
+		tenant: owner.tenant, principal: owner.principal, profileID: owner.profile.ID,
+		digest: s.digest, version: s.version,
+		token: strings.Clone(s.AccessToken), issued: issued, expires: s.ExpiresAt, deadline: deadline,
+		checked: checked, forced: forced,
+	}
+	t.entries.Add(s.key, e)
+	t.bytes += len(e.token)
+	if t.renew == nil || s.RefreshToken == "" {
+		return
+	}
+	left := time.Until(deadline)
+	ahead := min(maxRenewAhead, left/4)
+	if wait := left - t.lead - time.Duration((0.5+rand.Float64()/2)*float64(ahead)); wait > 0 {
+		t.arm(s.key, e, wait)
+	}
+}
+
+const (
+	maxRenewAhead    = 10 * time.Minute
+	minRenewalWait   = 15 * time.Second
+	maxTokenRenewals = 16
+)
+
+func (t *accessTokens) arm(key string, e *heldToken, wait time.Duration) {
+	version := e.version
+	e.renewal = time.AfterFunc(wait, func() { t.renew(key, version) })
+}
+
+// due returns the token when it should be renewed now: it still belongs to
+// version and a call used it since it was issued. If none did, the renewal waits
+// for the next call.
+func (t *accessTokens) due(key, version string) (heldToken, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	e, ok := t.entries.Peek(key)
+	if !ok || t.closed || e.version != version || e.token == "" {
+		return heldToken{}, false
+	}
+	e.overdue = !e.used
+	return *e, e.used
+}
+
+// later tries a renewal again while enough of the token's life is left.
+func (t *accessTokens) later(key, version string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	e, ok := t.entries.Peek(key)
+	if !ok || t.closed || e.version != version || e.token == "" {
+		return
+	}
+	left := time.Until(e.deadline) - t.lead
+	if wait := max(minRenewalWait, left/3); wait < left {
+		t.arm(key, e, wait)
+	}
+}
+
+// touch counts a token as used. take does the same for the fast path.
+func (t *accessTokens) touch(key string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if e, ok := t.entries.Get(key); ok {
+		t.use(key, e)
+	}
+}
+
+// refuse marks a token that an upstream answered with 401. The next use
+// refreshes it, once: a second 401 does not come from the token.
+func (t *accessTokens) refuse(key string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	e, ok := t.entries.Peek(key)
+	if !ok || e.forced || e.token == "" {
+		return
+	}
+	t.bytes -= len(e.token)
+	e.token, e.forced = "", true
+	e.stop()
+}
+
+// expiry returns when the token held for the same grant expires.
+func (t *accessTokens) expiry(s grantSnapshot, now time.Time) (time.Time, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	e, ok := t.entries.Peek(s.key)
+	if !ok || !e.of(s) || !e.fresh(now, 0) {
+		return time.Time{}, false
+	}
+	return e.expires, true
+}
+
+func (t *accessTokens) forget(key string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.entries.Remove(key)
+}
+
+func (t *accessTokens) close() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.closed = true
+	t.entries.Purge()
 }
 
 func sameScopeSet(a, b []string) bool {

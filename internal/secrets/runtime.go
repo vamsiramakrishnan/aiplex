@@ -16,30 +16,27 @@ func (m *Manager) GetVersion(ctx context.Context, name string) ([]byte, error) {
 	if m == nil || m.client == nil || !m.exactSecretVersion(name) {
 		return nil, fmt.Errorf("approved exact secret version required")
 	}
-	result, e := m.client.AccessSecretVersion(ctx, &secretmanagerpb.AccessSecretVersionRequest{Name: name})
-	if e != nil {
-		return nil, e
-	}
-	if result.Payload == nil {
-		return nil, fmt.Errorf("empty secret payload")
-	}
-	return append([]byte(nil), result.Payload.Data...), nil
+	data, _, err := m.access(ctx, name)
+	return data, err
 }
+
 func (m *Manager) DestroyVersion(ctx context.Context, name string) error {
 	if m == nil || m.client == nil || !m.exactSecretVersion(name) {
 		return fmt.Errorf("approved exact secret version required")
 	}
-	_, e := m.client.DestroySecretVersion(ctx, &secretmanagerpb.DestroySecretVersionRequest{Name: name})
-	if e == nil || status.Code(e) == codes.NotFound {
+	err := manage(ctx, func(ctx context.Context) error {
+		_, err := m.client.DestroySecretVersion(ctx, &secretmanagerpb.DestroySecretVersionRequest{Name: name})
+		return err
+	})
+	switch status.Code(err) {
+	case codes.OK, codes.NotFound:
 		return nil
-	}
-	if status.Code(e) == codes.FailedPrecondition {
-		current, readErr := m.client.GetSecretVersion(ctx, &secretmanagerpb.GetSecretVersionRequest{Name: name})
-		if readErr == nil && m.matchesVersion(name, current) && retired(current) {
+	case codes.FailedPrecondition:
+		if v, readErr := m.DescribeVersion(ctx, SecretIDOf(name), name); readErr == nil && v.Retired {
 			return nil
 		}
 	}
-	return e
+	return err
 }
 
 // splitVersion accepts immutable coordinates only. An alias may resolve to a
@@ -86,16 +83,32 @@ func (m *Manager) matchesProject(project string) bool {
 	return err == nil && number > 0 && strconv.FormatUint(number, 10) == project && strings.Trim(m.projectID, "0123456789") != ""
 }
 
-// PreviousVersion identifies the version displaced by a successful append.
-// Secret Manager assigns consecutive IDs starting at 1 for each secret.
+// VersionsBetween names the versions of a secret after one and before another,
+// the newest first and no more than limit. Secret Manager numbers the versions
+// of a secret from 1 without gaps. A version of another secret, or "", comes
+// before all of them.
 // Never use a read of "latest" to select a version for destruction.
-func PreviousVersion(secretID, committed string) (string, error) {
-	project, secret, version, ok := splitVersion(committed)
-	if !ok || secret != secretID {
-		return "", fmt.Errorf("invalid committed secret version")
+func VersionsBetween(after, before string, limit int) []string {
+	project, secret, version, ok := splitVersion(before)
+	if !ok {
+		return nil
 	}
-	if version == 1 {
-		return "", nil
+	_, other, first, _ := splitVersion(after)
+	if other != secret {
+		first = 0
 	}
-	return fmt.Sprintf("projects/%s/secrets/%s/versions/%d", project, secretID, version-1), nil
+	var names []string
+	for version--; version > first && len(names) < limit; version-- {
+		names = append(names, fmt.Sprintf("projects/%s/secrets/%s/versions/%d", project, secret, version))
+	}
+	return names
+}
+
+// OwnsVersion reports whether name is an exact version in this project.
+func (m *Manager) OwnsVersion(name string) bool { return m.exactSecretVersion(name) }
+
+// SecretIDOf returns the secret ID of an exact version name, or "".
+func SecretIDOf(name string) string {
+	_, id, _, _ := splitVersion(name)
+	return id
 }

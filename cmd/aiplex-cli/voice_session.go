@@ -69,6 +69,8 @@ func voiceProblem(status int, err error) string {
 		switch closeErr.Text {
 		case "QUOTA_BUDGET_EXHAUSTED", "QUOTA_RATE_LIMITED", "session token allowance or admission denied":
 			status = 429
+		case "DELEGATED_OAUTH_REQUIRED":
+			return "This model calls its provider as you. Sign in there with aiplex identity authorize and restart aiplex voice."
 		case "setup denied":
 			status = 400
 		default:

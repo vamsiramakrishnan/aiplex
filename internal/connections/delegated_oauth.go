@@ -1,25 +1,15 @@
 package connections
 
 import (
-	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"reflect"
 	"regexp"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/rs/zerolog/log"
-	"github.com/vamsiramakrishnan/aiplex/internal/secrets"
 	"github.com/vamsiramakrishnan/aiplex/pkg/identityplex"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 )
 
 // ErrDelegatedOAuthRequired indicates that delegated OAuth authorization for the
@@ -208,7 +198,7 @@ func (r *Runtime) delegatedOAuthToken(ctx context.Context, tenant, ref string, i
 			TenantID:        tenant,
 			IdentityRef:     ref,
 			OAuthProfileRef: id.OAuthProfileRef,
-			Reason:          "verified delegated principal required",
+			Reason:          identityplex.OAuthReasonNoPrincipal,
 		}
 	}
 	if ctxTenant != tenant {
@@ -230,10 +220,14 @@ func (r *Runtime) delegatedOAuthToken(ctx context.Context, tenant, ref string, i
 		if errors.Is(err, identityplex.ErrDelegatedOAuthRequired) {
 			return "", newDelegatedOAuthRequiredError(tenant, ref, profile, identityplex.DelegatedOAuthReason(err))
 		}
+		var unavailable *identityplex.SessionUnavailableError
+		if errors.As(err, &unavailable) && unavailable.Reason == identityplex.OAuthReasonRefreshFailed {
+			refreshErrorLog.Do(func() {
+				log.Warn().Err(err).Str("event", "oauth_token_refresh_failed").Str("tenant_id", tenant).Str("oauth_profile_ref", profile.ID).
+					Msg("a delegated OAuth access token could not be renewed; the session is kept")
+			})
+		}
 		return "", fmt.Errorf("delegated OAuth token acquisition failed: %w", err)
-	}
-	if token == "" {
-		return "", newDelegatedOAuthRequiredError(tenant, ref, profile, "delegated OAuth access token unavailable")
 	}
 	return token, nil
 }
@@ -258,307 +252,4 @@ func (r *Runtime) EvictDelegatedOAuthToken(ctx context.Context, tenant, ref stri
 			return
 		}
 	}
-}
-
-const maxDelegatedOAuthSessionBytes = 1 << 20 // 1 MiB
-
-type delegatedOAuthSessionEnvelope struct {
-	Version  string `json:"version"`
-	TenantID string `json:"tenant_id"`
-	Key      string `json:"key"`
-	Deleted  bool   `json:"deleted,omitempty"`
-	Sealed   []byte `json:"sealed,omitempty"`
-}
-
-// String redacts sealed OAuth token bytes from formatting.
-func (delegatedOAuthSessionEnvelope) String() string {
-	return "delegatedOAuthSessionEnvelope(redacted)"
-}
-
-// GoString redacts sealed OAuth token bytes from %#v formatting.
-func (delegatedOAuthSessionEnvelope) GoString() string {
-	return "delegatedOAuthSessionEnvelope(redacted)"
-}
-
-type sessionVersionStore interface {
-	SecretVersionStore
-	DestroyVersion(context.Context, string) error
-}
-
-type sessionPredecessorRepairer interface {
-	EnsurePredecessorRetired(ctx context.Context, secretID, committed string) error
-}
-
-var _ sessionPredecessorRepairer = (*secrets.Manager)(nil)
-var _ identityplex.VersionedSessionSecretStore = (*SecretManagerSessionStore)(nil)
-
-// SecretManagerSessionStore adapts SecretVersionStore (typically *secrets.Manager)
-// to identityplex.SessionSecretStore using tenant-scoped secret IDs prefixed
-// with SecretIDPrefix and explicit tenant+key binding verification.
-type SecretManagerSessionStore struct {
-	Manager sessionVersionStore
-}
-
-// String redacts store internals.
-func (SecretManagerSessionStore) String() string { return "SecretManagerSessionStore(redacted)" }
-
-// GoString redacts store internals.
-func (SecretManagerSessionStore) GoString() string { return "SecretManagerSessionStore(redacted)" }
-
-// NewDelegatedOAuthSessionStore returns a SecretManagerSessionStore when sm is
-// configured, or an in-memory store ONLY when allowMemoryDev is true.
-func NewDelegatedOAuthSessionStore(sm *secrets.Manager, allowMemoryDev bool) (identityplex.SessionSecretStore, error) {
-	if sm != nil {
-		return &SecretManagerSessionStore{Manager: sm}, nil
-	}
-	if allowMemoryDev {
-		return identityplex.NewMemorySessionSecretStore(), nil
-	}
-	return nil, fmt.Errorf("delegated OAuth session store requires Secret Manager outside development mode")
-}
-
-func isNilSecretVersionStore(m SecretVersionStore) bool {
-	if m == nil {
-		return true
-	}
-	v := reflect.ValueOf(m)
-	switch v.Kind() {
-	case reflect.Pointer, reflect.Interface, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan:
-		return v.IsNil()
-	default:
-		return false
-	}
-}
-
-func delegatedOAuthSecretID(tenant, key string) string {
-	b, _ := json.Marshal([2]string{tenant, key})
-	sum := sha256.Sum256(b)
-	return secrets.SessionPrefix + hex.EncodeToString(sum[:])
-}
-
-func decodeDelegatedSessionEnvelope(raw []byte, tenant, key string) (delegatedOAuthSessionEnvelope, error) {
-	if len(raw) == 0 || len(raw) > maxDelegatedOAuthSessionBytes {
-		return delegatedOAuthSessionEnvelope{}, fmt.Errorf("invalid delegated OAuth session envelope size")
-	}
-	var env delegatedOAuthSessionEnvelope
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&env); err != nil {
-		return delegatedOAuthSessionEnvelope{}, fmt.Errorf("invalid delegated OAuth session envelope")
-	}
-	if dec.Decode(new(any)) != io.EOF {
-		return delegatedOAuthSessionEnvelope{}, fmt.Errorf("trailing delegated OAuth session envelope")
-	}
-	if env.Version != "v1" || env.TenantID != tenant || env.Key != key {
-		return delegatedOAuthSessionEnvelope{}, fmt.Errorf("delegated OAuth session namespace mismatch")
-	}
-	return env, nil
-}
-
-// Get loads sealed session bytes for (tenant, key), failing closed on backend
-// errors and returning identityplex.ErrSessionNotFound on absence or deletion.
-func (s SecretManagerSessionStore) Get(ctx context.Context, tenant, key string) ([]byte, error) {
-	sealed, _, err := s.GetSessionVersion(ctx, tenant, key, false)
-	return sealed, err
-}
-
-// GetForRefresh repairs only the predecessor of the version just read.
-// Ordinary token use and post-exchange persistence never wait on this check.
-func (s SecretManagerSessionStore) GetForRefresh(ctx context.Context, tenant, key string) ([]byte, error) {
-	sealed, _, err := s.GetSessionVersion(ctx, tenant, key, true)
-	return sealed, err
-}
-
-// GetSessionVersion binds short-lived access tokens to the same immutable
-// generation as the authoritative grant, even after identical re-consent.
-func (s SecretManagerSessionStore) GetSessionVersion(ctx context.Context, tenant, key string, forRefresh bool) ([]byte, string, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, "", err
-	}
-	if isNilSecretVersionStore(s.Manager) {
-		return nil, "", fmt.Errorf("delegated OAuth session storage is not configured")
-	}
-	if !validDelegatedPrincipalPart(tenant) || !validDelegatedPrincipalPart(key) {
-		return nil, "", fmt.Errorf("tenant and session key are required")
-	}
-	secretID := delegatedOAuthSecretID(tenant, key)
-	raw, version, err := s.Manager.GetLatestVersion(ctx, secretID)
-	if err != nil {
-		if status.Code(err) == codes.NotFound || errors.Is(err, identityplex.ErrSessionNotFound) {
-			return nil, "", identityplex.ErrSessionNotFound
-		}
-		var mismatch *secrets.VersionPolicyMismatchError
-		if errors.As(err, &mismatch) {
-			log.Warn().
-				Str("event", "oauth_session_policy_mismatch").
-				Str("phase", "read").
-				Str("tenant_id", tenant).
-				Str("secret_id", mismatch.SecretID).
-				Str("expected_location", mismatch.ExpectedLocation).
-				Str("expected_kms_key", mismatch.ExpectedKMSKey).
-				Str("actual_replication", mismatch.ActualSummary).
-				Msg("delegated OAuth session secret rejected by replication/KMS policy; delete the old secret and re-authorize")
-			return nil, "", identityplex.ErrSessionStoragePolicyMismatch
-		}
-		return nil, "", fmt.Errorf("delegated OAuth session storage unavailable")
-	}
-	env, err := decodeDelegatedSessionEnvelope(raw, tenant, key)
-	if err != nil {
-		return nil, "", err
-	}
-	if env.Deleted || len(env.Sealed) == 0 {
-		return nil, "", identityplex.ErrSessionNotFound
-	}
-	if repair, ok := s.Manager.(sessionPredecessorRepairer); forRefresh && ok {
-		if err := repair.EnsurePredecessorRetired(ctx, secretID, version); err != nil {
-			log.Error().Str("event", "oauth_session_cleanup_failed").Str("phase", "before_refresh").
-				Msg("delegated OAuth refresh paused until previous version cleanup succeeds")
-			return nil, "", identityplex.ErrSessionRefreshUnavailable
-		}
-	}
-	return env.Sealed, version, nil
-}
-
-// Put stores sealed session bytes for (tenant, key) as a tenant-bound version.
-func (s SecretManagerSessionStore) Put(ctx context.Context, tenant, key string, value []byte) error {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if isNilSecretVersionStore(s.Manager) {
-		return fmt.Errorf("delegated OAuth session storage is not configured")
-	}
-	if !validDelegatedPrincipalPart(tenant) || !validDelegatedPrincipalPart(key) || len(value) == 0 || len(value) > maxDelegatedOAuthSessionBytes {
-		return fmt.Errorf("tenant, session key, and bounded sealed payload are required")
-	}
-	payload, err := json.Marshal(delegatedOAuthSessionEnvelope{
-		Version:  "v1",
-		TenantID: tenant,
-		Key:      key,
-		Sealed:   append([]byte(nil), value...),
-	})
-	if err != nil {
-		return fmt.Errorf("encode delegated OAuth session envelope")
-	}
-	return s.replace(ctx, delegatedOAuthSecretID(tenant, key), payload)
-}
-
-// Derive the predecessor only after the append commits. Two replicas writing
-// N and N+1 each retire exactly one older version, even if they finish in
-// reverse order. No caller can select a different secret or a mutable alias.
-func (s SecretManagerSessionStore) replace(ctx context.Context, secretID string, payload []byte) error {
-	committed, err := s.Manager.PutVersion(ctx, secretID, payload)
-	if err != nil {
-		var mismatch *secrets.VersionPolicyMismatchError
-		if errors.As(err, &mismatch) {
-			log.Warn().
-				Str("event", "oauth_session_policy_mismatch").
-				Str("phase", "write").
-				Str("secret_id", mismatch.SecretID).
-				Str("expected_location", mismatch.ExpectedLocation).
-				Str("expected_kms_key", mismatch.ExpectedKMSKey).
-				Str("actual_replication", mismatch.ActualSummary).
-				Msg("delegated OAuth session write rejected by replication/KMS policy; delete the old secret before re-authorizing")
-			return identityplex.ErrSessionStoragePolicyMismatch
-		}
-		return fmt.Errorf("delegated OAuth session write failed")
-	}
-	return s.retirePrevious(ctx, secretID, committed)
-}
-
-func (s SecretManagerSessionStore) retirePrevious(ctx context.Context, secretID, committed string) error {
-	previous, err := secrets.PreviousVersion(secretID, committed)
-	if err != nil {
-		return fmt.Errorf("invalid delegated OAuth session version")
-	}
-	if previous == "" {
-		return nil
-	}
-	// A client disconnect after the write cannot cancel cleanup. Surface
-	// permission failures and unconfirmed FailedPrecondition responses.
-	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-	if err := s.Manager.DestroyVersion(cleanup, previous); err != nil && status.Code(err) != codes.NotFound {
-		log.Error().Str("event", "oauth_session_cleanup_failed").Str("grpc_code", status.Code(err).String()).
-			Msg("delegated OAuth session committed but previous version cleanup failed")
-		return fmt.Errorf("delegated OAuth session committed but previous version cleanup failed")
-	}
-	return nil
-}
-
-// A previous sign-out may already have scheduled delayed destruction.
-// Reconcile it from metadata before issuing another destroy request.
-func (s SecretManagerSessionStore) retryTombstoneCleanup(ctx context.Context, secretID, committed string) error {
-	repair, ok := s.Manager.(sessionPredecessorRepairer)
-	if !ok {
-		return s.retirePrevious(ctx, secretID, committed)
-	}
-	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-	if err := repair.EnsurePredecessorRetired(cleanup, secretID, committed); err != nil {
-		log.Error().Str("event", "oauth_session_cleanup_failed").Str("phase", "retry_sign_out").
-			Msg("delegated OAuth session revoked but previous version cleanup failed")
-		return fmt.Errorf("delegated OAuth session revoked but previous version cleanup failed")
-	}
-	return nil
-}
-
-// Delete writes a tombstone version for (tenant, key) so latest never resolves
-// to prior credentials. Repeated deletion retries cleanup without a new write.
-func (s SecretManagerSessionStore) Delete(ctx context.Context, tenant, key string) error {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if isNilSecretVersionStore(s.Manager) {
-		return fmt.Errorf("delegated OAuth session storage is not configured")
-	}
-	if !validDelegatedPrincipalPart(tenant) || !validDelegatedPrincipalPart(key) {
-		return fmt.Errorf("tenant and session key are required")
-	}
-	secretID := delegatedOAuthSecretID(tenant, key)
-	raw, versionName, err := s.Manager.GetLatestVersion(ctx, secretID)
-	if err != nil {
-		if status.Code(err) == codes.NotFound || errors.Is(err, identityplex.ErrSessionNotFound) {
-			return nil
-		}
-		var mismatch *secrets.VersionPolicyMismatchError
-		if errors.As(err, &mismatch) {
-			log.Warn().
-				Str("event", "oauth_session_policy_mismatch").
-				Str("phase", "delete").
-				Str("tenant_id", tenant).
-				Str("secret_id", mismatch.SecretID).
-				Str("expected_location", mismatch.ExpectedLocation).
-				Str("expected_kms_key", mismatch.ExpectedKMSKey).
-				Str("actual_replication", mismatch.ActualSummary).
-				Msg("delegated OAuth session secret rejected by replication/KMS policy during delete; delete the secret directly in Secret Manager")
-			return identityplex.ErrSessionStoragePolicyMismatch
-		}
-		return fmt.Errorf("delegated OAuth session storage unavailable")
-	}
-	env, decodeErr := decodeDelegatedSessionEnvelope(raw, tenant, key)
-	if decodeErr != nil {
-		return decodeErr
-	}
-	if env.Deleted {
-		return s.retryTombstoneCleanup(ctx, secretID, versionName)
-	}
-	tombstone, err := json.Marshal(delegatedOAuthSessionEnvelope{
-		Version:  "v1",
-		TenantID: tenant,
-		Key:      key,
-		Deleted:  true,
-	})
-	if err != nil {
-		return fmt.Errorf("encode delegated OAuth session tombstone")
-	}
-	return s.replace(ctx, secretID, tombstone)
 }

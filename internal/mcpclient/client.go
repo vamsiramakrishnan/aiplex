@@ -203,6 +203,8 @@ func (v *View) rpc(ctx context.Context, method string, params any, revision stri
 		switch code {
 		case "QUOTA_BUDGET_EXHAUSTED":
 			return nil, errors.New("QUOTA_BUDGET_EXHAUSTED: check aiplex me budgets")
+		case "DELEGATED_OAUTH_REQUIRED":
+			return nil, errors.New("DELEGATED_OAUTH_REQUIRED: a tool connection needs your sign-in; use aiplex identity authorize")
 		case "TOOL_LISTING_UNAVAILABLE", "INVALID_PARAMS", "METHOD_NOT_FOUND":
 			if method == "tools/list" {
 				return nil, errCatalog

@@ -171,6 +171,20 @@ func buildAlerting(resourceStore resources.Store, tenant api.TenantResolver, sm 
 }
 
 func configureDelegatedOAuth(cfg *config.Config, resourceStore resources.Store, sm *secrets.Manager, connectedH *api.ConnectedHandler) (*identityplex.OAuthBroker, error) {
+	loadProfile := func(ctx context.Context, tenant, profileRef string) (identityplex.OAuthProfile, error) {
+		rec, err := resourceStore.Get(ctx, tenant, identityplex.KindOAuthProfile, profileRef)
+		if err != nil {
+			return identityplex.OAuthProfile{}, err
+		}
+		var prof identityplex.OAuthProfile
+		if err := json.Unmarshal(rec.Spec, &prof); err != nil {
+			return identityplex.OAuthProfile{}, err
+		}
+		if prof.ID == "" {
+			prof.ID = rec.ID
+		}
+		return identityplex.NormalizeOAuthProfileWithOptions(rec.ID, prof, cfg.DevelopmentMode)
+	}
 	sessionManager, err := sm.WithVersionPolicy(cfg.OAuthSessionLocation, cfg.OAuthSessionKMSKey)
 	if err != nil {
 		return nil, fmt.Errorf("delegated OAuth session storage policy: %w", err)
@@ -184,7 +198,7 @@ func configureDelegatedOAuth(cfg *config.Config, resourceStore resources.Store, 
 	}
 	var oauthBroker *identityplex.OAuthBroker
 	if sm != nil || cfg.DevelopmentMode {
-		sessionStore, sErr := connections.NewDelegatedOAuthSessionStore(sessionManager, cfg.DevelopmentMode)
+		sessionStore, sErr := connections.NewDelegatedOAuthSessionStore(sessionManager, resourceStore, cfg.DevelopmentMode)
 		if sErr != nil {
 			return nil, fmt.Errorf("delegated OAuth session store configuration failed: %w", sErr)
 		}
@@ -199,6 +213,7 @@ func configureDelegatedOAuth(cfg *config.Config, resourceStore resources.Store, 
 			Sessions:             sessionStore,
 			PendingStatesBackend: identityplex.NewResourcePendingStateStore(resourceStore, 0, nil),
 			SessionCacheTTL:      cfg.OAuthSessionCacheTTL,
+			CurrentProfile:       loadProfile,
 			AllowLoopback:        cfg.DevelopmentMode,
 		})
 		if err != nil {
@@ -207,20 +222,7 @@ func configureDelegatedOAuth(cfg *config.Config, resourceStore resources.Store, 
 	}
 	if connectedH.Runtime != nil {
 		connectedH.Runtime.OAuthBroker = oauthBroker
-		connectedH.Runtime.OAuthProfiles = func(pctx context.Context, tenant, profileRef string) (identityplex.OAuthProfile, error) {
-			rec, gErr := resourceStore.Get(pctx, tenant, identityplex.KindOAuthProfile, profileRef)
-			if gErr != nil {
-				return identityplex.OAuthProfile{}, gErr
-			}
-			var prof identityplex.OAuthProfile
-			if uErr := json.Unmarshal(rec.Spec, &prof); uErr != nil {
-				return identityplex.OAuthProfile{}, uErr
-			}
-			if prof.ID == "" {
-				prof.ID = rec.ID
-			}
-			return identityplex.NormalizeOAuthProfileWithOptions(rec.ID, prof, cfg.DevelopmentMode)
-		}
+		connectedH.Runtime.OAuthProfiles = loadProfile
 	}
 	return oauthBroker, nil
 }
@@ -307,6 +309,9 @@ func initServerHandlersAndModules(
 	if err != nil {
 		return serverHandlers{}, serverModules{}, err
 	}
+	// Runs before the resource store and Secret Manager close: a refresh in
+	// progress may still have to store a rotated grant.
+	s.closers = append(s.closers, identityH.Broker.Close)
 
 	agentHydra := infra.hydraClient
 	if cfg.DevelopmentMode && os.Getenv("HYDRA_ADMIN_URL") == "" {

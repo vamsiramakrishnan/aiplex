@@ -174,8 +174,9 @@ behavior: ## Verify required behavior across all runtime packages on Linux
 mutate: behavior ## Check that targeted regressions trip the intended assertions
 	python3 -B tools/qualification/mutate.py
 
-simulate: ## Exercise two quota engines and SQLite recovery under virtual time
+simulate: ## Exercise two quota engines with SQLite recovery, and replicas that share an OAuth session, under virtual time
 	env -u AIPLEX_REPLAY_CASE $(GO) test ./internal/registry/sqlstore -count=1 -v -run '^TestSQLiteQuotaReplay$$'
+	AIPLEX_SIMULATE_SCHEDULES="$${AIPLEX_SIMULATE_SCHEDULES:-100}" $(GO) test ./internal/connections -count=1 -v -run '^TestDelegatedSessionFleet$$'
 
 replay: ## Replay one SQLite schedule or failing prefix, e.g. CASE=42:12
 	@test -n "$$CASE" || { echo 'Pass CASE=seed or CASE=seed:steps'; exit 2; }

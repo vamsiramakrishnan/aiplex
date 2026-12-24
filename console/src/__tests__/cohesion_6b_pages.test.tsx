@@ -272,6 +272,25 @@ describe('Unit 6B cross-plex screens', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
     await waitFor(() => expect(oauthProfilesApi.putOAuthProfile).toHaveBeenCalledWith('google-ws', expect.anything(), 3))
 
+    vi.mocked(oauthProfilesApi.getOAuthSessionStatus).mockResolvedValue({
+      profile_id: 'google-ws', connected: false, has_refresh_token: false, reason: 'invalid_rapt',
+    })
+    fireEvent.click(await screen.findByRole('button', { name: 'Manage session for google-ws' }))
+    expect(await screen.findByText('invalid_rapt')).toBeInTheDocument()
+
+    // An unfinished sign-out has ended the session: show the error and the new status.
+    vi.mocked(oauthProfilesApi.revokeOAuthSession).mockRejectedValue(
+      Object.assign(new Error('signed out in AIPlex, but the provider has not revoked the grant yet; repeat the request'), {
+        status: 502, code: 'OAUTH_REVOKE_FAILED',
+      }),
+    )
+    vi.mocked(oauthProfilesApi.getOAuthSessionStatus).mockResolvedValue({
+      profile_id: 'google-ws', connected: false, has_refresh_token: false, reason: 'signed_out',
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Revoke session' }))
+    expect(await screen.findByText('signed_out')).toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent('repeat the request')
+
     fireEvent.click(screen.getByRole('tab', { name: 'Agent federation' }))
     expect(await screen.findByRole('heading', { name: 'Agent federation bindings' })).toBeInTheDocument()
   })

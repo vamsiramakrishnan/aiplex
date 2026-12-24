@@ -226,7 +226,7 @@ func kindOf(err error) SessionErrorKind {
 func TestSessionReconcileReportsFailureKinds(t *testing.T) {
 	for fault, want := range map[string]SessionFailures{
 		"page": {List: 1}, "alias": {Ambiguous: 1}, "disabled": {Ambiguous: 1}, "unrelated": {Name: 1},
-		"stamp": {Ambiguous: 1}, "empty": {Ambiguous: 1}, "order": {Ambiguous: 1}, "etag": {Ambiguous: 1},
+		"stamp": {Ambiguous: 1}, "order": {Ambiguous: 1}, "etag": {Ambiguous: 1},
 		"changed": {Destroy: 1}, "overdue": {Ambiguous: 1},
 	} {
 		t.Run(fault, func(t *testing.T) {
@@ -277,33 +277,6 @@ func TestSessionReconcileInventoryErrorKinds(t *testing.T) {
 		})
 	}
 	if _, err := (*Manager)(nil).reconcile(t.Context(), 0, rate.NewLimiter(rate.Inf, 1)); kindOf(err) != SessionInvalidRequest {
-		t.Fatal(err)
-	}
-}
-
-func TestSessionRepairErrorKinds(t *testing.T) {
-	h := newHistory(2)
-	m := wireManager(t, h)
-	base := fixtureProject + fixtureSession + "/versions/"
-	for committed, want := range map[string]SessionErrorKind{
-		base + "latest": SessionInvalidRequest,
-		fixtureProject + SessionPrefix + strings.Repeat("b", 64) + "/versions/2": SessionInvalidRequest,
-		base + "3": SessionReadFailed,
-		base + "4": SessionReadFailed,
-	} {
-		err := m.EnsurePredecessorRetired(t.Context(), fixtureSession, committed)
-		if kindOf(err) != want || !errors.Is(err, errSessionHistory) {
-			t.Fatalf("%s: %v, want %v", committed, err, want)
-		}
-	}
-	var se *SessionError
-	if err := m.EnsurePredecessorRetired(t.Context(), fixtureSession, base+"3"); !errors.As(err, &se) || se.Code != codes.NotFound {
-		t.Fatalf("read failure lost its code: %v", err)
-	}
-	h.Lock()
-	h.fault = "changed"
-	h.Unlock()
-	if err := m.EnsurePredecessorRetired(t.Context(), fixtureSession, base+"2"); kindOf(err) != SessionDestroyFailed {
 		t.Fatal(err)
 	}
 }

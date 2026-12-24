@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/rs/zerolog/log"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/pkg/identityplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
@@ -605,20 +606,33 @@ func (h *IdentityPlexHandler) CompleteOAuthAuthorization(w http.ResponseWriter, 
 			Error(w, r, http.StatusBadRequest, "INVALID_OAUTH_STATE", "invalid or expired OAuth state")
 			return
 		}
-		if errors.Is(err, identityplex.ErrSessionStoragePolicyMismatch) {
-			ErrorWithDetails(w, r, http.StatusConflict, "OAUTH_SESSION_STORAGE_POLICY_MISMATCH",
-				fmt.Sprintf("existing delegated OAuth session secret for profile %q does not match the configured session location/KMS policy; delete the old session secret and re-authorize", profile.ID),
-				map[string]any{
-					"reason":            "session_storage_policy_mismatch",
-					"oauth_profile_ref": profile.ID,
-					"authorize_path":    "/api/v1/identity/oauth-profiles/" + url.PathEscape(profile.ID) + "/authorize",
-				})
-			return
-		}
-		Error(w, r, http.StatusBadGateway, "OAUTH_CALLBACK_FAILED", "delegated OAuth authorization could not be completed")
+		h.writeCallbackFailure(w, r, profile.ID, err)
 		return
 	}
 	JSON(w, http.StatusOK, status)
+}
+
+// writeCallbackFailure answers a sign-in that did not end in a stored session.
+// The authorization code is spent, so the user has to start again.
+func (h *IdentityPlexHandler) writeCallbackFailure(w http.ResponseWriter, r *http.Request, profileID string, err error) {
+	log.Warn().Err(err).Str("event", "oauth_callback_failed").Str("oauth_profile_ref", profileID).Str("request_id", GetRequestID(r.Context())).
+		Msg("delegated OAuth sign-in failed")
+	details := map[string]any{
+		"oauth_profile_ref": profileID,
+		"authorize_path":    "/api/v1/identity/oauth-profiles/" + url.PathEscape(profileID) + "/authorize",
+	}
+	var unavailable *identityplex.SessionUnavailableError
+	switch {
+	case errors.Is(err, identityplex.ErrSessionStoragePolicyMismatch):
+		details["reason"] = identityplex.OAuthReasonStoragePolicy
+		ErrorWithDetails(w, r, http.StatusConflict, "OAUTH_SESSION_STORAGE_POLICY_MISMATCH",
+			fmt.Sprintf("the session of profile %q cannot be stored in the configured location or key; an administrator has to compare the setting with the storage that the log names", profileID), details)
+	case errors.As(err, &unavailable):
+		details["reason"] = unavailable.Reason
+		ErrorWithDetails(w, r, http.StatusBadGateway, "OAUTH_CALLBACK_FAILED", "the delegated OAuth session could not be stored ("+unavailable.Reason+"); sign in again", details)
+	default:
+		Error(w, r, http.StatusBadGateway, "OAUTH_CALLBACK_FAILED", "delegated OAuth authorization could not be completed")
+	}
 }
 
 // GetOAuthStatus returns the caller's delegated OAuth session status without tokens.
@@ -653,23 +667,15 @@ func (h *IdentityPlexHandler) GetOAuthStatus(w http.ResponseWriter, r *http.Requ
 	}
 	status, err := h.Broker.Status(r.Context(), tenant, principalID, profile)
 	if err != nil {
-		if errors.Is(err, identityplex.ErrSessionStoragePolicyMismatch) {
-			ErrorWithDetails(w, r, http.StatusConflict, "OAUTH_SESSION_STORAGE_POLICY_MISMATCH",
-				fmt.Sprintf("existing delegated OAuth session secret for profile %q does not match the configured session location/KMS policy; delete the old session secret and re-authorize", profile.ID),
-				map[string]any{
-					"reason":            "session_storage_policy_mismatch",
-					"oauth_profile_ref": profile.ID,
-					"authorize_path":    "/api/v1/identity/oauth-profiles/" + url.PathEscape(profile.ID) + "/authorize",
-				})
-			return
+		if writeDelegatedOAuthError(w, r, err) == "" {
+			Error(w, r, http.StatusInternalServerError, "OAUTH_STATUS_ERROR", "could not inspect delegated OAuth session status")
 		}
-		Error(w, r, http.StatusInternalServerError, "OAUTH_STATUS_ERROR", "could not inspect delegated OAuth session status")
 		return
 	}
 	JSON(w, http.StatusOK, status)
 }
 
-// RevokeOAuthSession revokes the caller's delegated OAuth session.
+// RevokeOAuthSession signs the caller out and revokes the grant at the provider.
 // DELETE /api/v1/identity/oauth-profiles/{id}/session (authenticated)
 func (h *IdentityPlexHandler) RevokeOAuthSession(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
@@ -700,17 +706,16 @@ func (h *IdentityPlexHandler) RevokeOAuthSession(w http.ResponseWriter, r *http.
 		return
 	}
 	if err := h.Broker.Revoke(r.Context(), tenant, principalID, profile); err != nil {
-		if errors.Is(err, identityplex.ErrSessionStoragePolicyMismatch) {
-			ErrorWithDetails(w, r, http.StatusConflict, "OAUTH_SESSION_STORAGE_POLICY_MISMATCH",
-				fmt.Sprintf("existing delegated OAuth session secret for profile %q does not match the configured session location/KMS policy; delete the old session secret in Secret Manager and re-authorize", profile.ID),
-				map[string]any{
-					"reason":            "session_storage_policy_mismatch",
-					"oauth_profile_ref": profile.ID,
-					"authorize_path":    "/api/v1/identity/oauth-profiles/" + url.PathEscape(profile.ID) + "/authorize",
-				})
-			return
+		log.Warn().Err(err).Str("event", "oauth_revoke_failed").Str("oauth_profile_ref", id).Str("request_id", GetRequestID(r.Context())).
+			Msg("delegated OAuth sign-out is incomplete")
+		message := "the sign-out could not be recorded, so the session may still be in use; repeat the request"
+		switch {
+		case errors.Is(err, identityplex.ErrGrantNotRevoked):
+			message = "signed out in AIPlex, but the provider has not revoked the grant yet; repeat the request"
+		case errors.Is(err, identityplex.ErrGrantNotRemoved):
+			message = "signed out in AIPlex, but the stored grant has not been removed yet; repeat the request"
 		}
-		Error(w, r, http.StatusBadGateway, "OAUTH_REVOKE_FAILED", "delegated OAuth session revocation failed")
+		Error(w, r, http.StatusBadGateway, "OAUTH_REVOKE_FAILED", message)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

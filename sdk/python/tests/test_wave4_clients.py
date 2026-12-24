@@ -362,7 +362,7 @@ class TestWave4TypedClients(unittest.TestCase):
                 ("DELETE", "/api/v1/identity/oauth-profiles/op1"): (204, {}),
                 ("POST", "/api/v1/identity/oauth-profiles/op1/authorize"): (200, {"authorization_url": "https://idp/auth", "state": "s1"}),
                 ("POST", "/api/v1/identity/oauth-profiles/op1/callback"): (200, {"profile_id": "op1", "connected": True}),
-                ("GET", "/api/v1/identity/oauth-profiles/op1/status"): (200, {"profile_id": "op1", "connected": True}),
+                ("GET", "/api/v1/identity/oauth-profiles/op1/status"): (200, {"profile_id": "op1", "connected": False, "has_refresh_token": False, "reason": "signed_out"}),
                 ("DELETE", "/api/v1/identity/oauth-profiles/op1/session"): (204, {}),
                 ("GET", "/api/v1/identity/user-provider-presets"): (200, {"presets": [{"id": "google", "display_name": "Google"}]}),
                 ("POST", "/api/v1/identity/user-providers/verify"): (200, {"valid": True, "principal_id": "user:a"}),
@@ -471,7 +471,7 @@ class TestWave4TypedClients(unittest.TestCase):
             self.assertEqual(client.put_oauth_profile(OAuthProfile(id="op1", issuer="i", authorization_endpoint="a", token_endpoint="t", client_id="c"), 1).revision, 2)
             self.assertEqual(client.start_oauth_authorization("op1").state, "s1")
             self.assertTrue(client.complete_oauth_authorization("op1", "c", "s1").connected)
-            self.assertTrue(client.get_oauth_status("op1").connected)
+            self.assertEqual(client.get_oauth_status("op1").reason, "signed_out")
             client.revoke_oauth_session("op1")
             client.delete_oauth_profile("op1", 2)
 
