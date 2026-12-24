@@ -3,6 +3,7 @@ package sqlstore
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -41,25 +42,27 @@ const (
 	quotaLocking      quotaIsolation = `BEGIN ISOLATION LEVEL READ COMMITTED`
 )
 
+// The statements find each record by all three columns of the primary key and take
+// all three from the list of keys, the tenant too. Given as a constant, a tenant
+// that the planner's statistics do not know yet counts as one row, and every
+// statement would step over all records of that tenant.
 const (
-	readQuotaRecords = `SELECT q.kind, q.id, q.value_json
-		FROM unnest($2::text[], $3::text[]) AS k(kind, id)
-		JOIN quota_records q ON q.tenant_id = $1 AND q.kind = k.kind AND q.id = k.id`
+	quotaKeys  = `unnest($1::text[], $2::text[], $3::text[]) AS k(tenant, kind, id)`
+	atQuotaKey = `q.tenant_id = k.tenant AND q.kind = k.kind AND q.id = k.id`
+
+	readQuotaRecords = `SELECT q.kind, q.id, q.value_json FROM ` + quotaKeys + ` JOIN quota_records q ON ` + atQuotaKey
 	// One order for every transaction, so that two of them that overlap in
 	// several records cannot wait for each other in a circle.
-	lockQuotaRecords = readQuotaRecords + `
+	lockQuotaRecords = `SELECT q.kind, q.id FROM ` + quotaKeys + ` JOIN quota_records q ON ` + atQuotaKey + `
 		ORDER BY q.kind, q.id FOR UPDATE OF q`
 	scanQuotaRecords = `SELECT kind, id, value_json FROM quota_records
 		WHERE tenant_id = $1 AND kind = $2 AND id > $3 ORDER BY id LIMIT $4`
 
-	insertQuotaRecords = `INSERT INTO quota_records (tenant_id, kind, id, value_json)
-		SELECT $1, kind, id, value FROM unnest($2::text[], $3::text[], $4::text[]) AS v(kind, id, value)`
-	updateQuotaRecords = `UPDATE quota_records q SET value_json = v.value
-		FROM unnest($2::text[], $3::text[], $4::text[]) AS v(kind, id, value)
-		WHERE q.tenant_id = $1 AND q.kind = v.kind AND q.id = v.id`
-	deleteQuotaRecords = `DELETE FROM quota_records q
-		USING unnest($2::text[], $3::text[]) AS v(kind, id)
-		WHERE q.tenant_id = $1 AND q.kind = v.kind AND q.id = v.id`
+	quotaKeyValues = `unnest($1::text[], $2::text[], $3::text[], $4::text[]) AS k(tenant, kind, id, value)`
+
+	insertQuotaRecords = `INSERT INTO quota_records (tenant_id, kind, id, value_json) SELECT tenant, kind, id, value FROM ` + quotaKeyValues
+	updateQuotaRecords = `UPDATE quota_records q SET value_json = k.value FROM ` + quotaKeyValues + ` WHERE ` + atQuotaKey
+	deleteQuotaRecords = `DELETE FROM quota_records q USING ` + quotaKeys + ` WHERE ` + atQuotaKey
 )
 
 func (q postgresQuota) View(ctx context.Context, tenant string, fn func(quotaplex.Tx) error) error {
@@ -166,7 +169,7 @@ func distinctQuotaKeys(keys []quotaplex.Key) []quotaplex.Key {
 	return slices.Compact(keys)
 }
 
-// quotaBatchTimeout is long enough to wait for the locks (boundRowLocks) and
+// quotaBatchTimeout is long enough to wait for the locks (keyedWrite) and
 // then commit on a slow database.
 const quotaBatchTimeout = 10 * time.Second
 
@@ -214,7 +217,7 @@ type pgQuotaTx struct {
 	isolation  quotaIsolation
 	begun      bool
 	committing bool
-	broken     error // the server aborted the transaction, or the connection is gone
+	broken     error // the transaction cannot go on, even if a callback ignores that
 }
 
 // send queues the statements, after the start of the transaction if that is
@@ -225,7 +228,9 @@ func (tx *pgQuotaTx) send(queue func(*pgx.Batch)) error {
 		tx.begun = true
 		batch.Queue(string(tx.isolation))
 		if tx.isolation == quotaLocking {
-			batch.Queue(boundRowLocks)
+			batch.Queue(keyedWrite)
+		} else {
+			batch.Queue(keyLookups)
 		}
 	}
 	queue(&batch)
@@ -237,7 +242,7 @@ func (tx *pgQuotaTx) send(queue func(*pgx.Batch)) error {
 }
 
 func (tx *pgQuotaTx) queueRead(batch *pgx.Batch, query string, each func(quotaplex.Record) error, args ...any) {
-	batch.Queue(query, append([]any{tx.tenant}, args...)...).Query(func(rows pgx.Rows) error {
+	batch.Queue(query, args...).Query(func(rows pgx.Rows) error {
 		for rows.Next() {
 			var kind, id string
 			var value []byte
@@ -252,15 +257,41 @@ func (tx *pgQuotaTx) queueRead(batch *pgx.Batch, query string, each func(quotapl
 	})
 }
 
-func (tx *pgQuotaTx) loadFootprint(rows *quotaRows, write, reference []quotaplex.Key) error {
-	add := func(record quotaplex.Record) error { rows.add(record); return nil }
+// errQuotaRecordCreated makes a transaction start over, see lockAndRead.
+var errQuotaRecordCreated = errors.New("another transaction created a quota record that this one uses")
+
+// lockAndRead locks the records of a transaction and reads them, and others that
+// need no lock, in a second statement. A statement sees only what was committed
+// before it started: one that had to wait for a lock does not see the records
+// that the others have created meanwhile, such as the reported usage of the very
+// attempt it waited for. If the second statement finds one of these, it is not
+// locked, and the transaction starts over.
+func (tx *pgQuotaTx) lockAndRead(lock, others []quotaplex.Key, each func(quotaplex.Record) error) error {
+	unlocked := make(map[quotaplex.Key]bool, len(lock))
+	for _, key := range lock {
+		unlocked[key] = true
+	}
+	created := false
 	err := tx.send(func(batch *pgx.Batch) {
-		kinds, ids := quotaKeyColumns(write)
-		tx.queueRead(batch, lockQuotaRecords, add, kinds, ids)
-		// Read after the locks, so that waiting for them cannot make it old.
-		kinds, ids = quotaKeyColumns(reference)
-		tx.queueRead(batch, readQuotaRecords, add, kinds, ids)
+		batch.Queue(lockQuotaRecords, tx.keyColumns(lock)...).Query(func(rows pgx.Rows) error {
+			var key quotaplex.Key
+			_, err := pgx.ForEachRow(rows, []any{&key.Kind, &key.ID}, func() error { delete(unlocked, key); return nil })
+			return err
+		})
+		tx.queueRead(batch, readQuotaRecords, func(record quotaplex.Record) error {
+			created = created || unlocked[quotaplex.Key{Kind: record.Kind, ID: record.ID}]
+			return each(record)
+		}, tx.keyColumns(slices.Concat(lock, others))...)
 	})
+	if err == nil && created {
+		tx.broken = errQuotaRecordCreated
+		return tx.broken
+	}
+	return err
+}
+
+func (tx *pgQuotaTx) loadFootprint(rows *quotaRows, write, reference []quotaplex.Key) error {
+	err := tx.lockAndRead(write, reference, func(record quotaplex.Record) error { rows.add(record); return nil })
 	if err != nil {
 		return err
 	}
@@ -273,28 +304,27 @@ func (tx *pgQuotaTx) loadFootprint(rows *quotaRows, write, reference []quotaplex
 }
 
 func (tx *pgQuotaTx) load(keys []quotaplex.Key, each func(quotaplex.Record) error) error {
-	query := readQuotaRecords
 	if tx.isolation == quotaLocking {
-		query = lockQuotaRecords
+		return tx.lockAndRead(keys, nil, each)
 	}
 	return tx.send(func(batch *pgx.Batch) {
-		kinds, ids := quotaKeyColumns(keys)
-		tx.queueRead(batch, query, each, kinds, ids)
+		tx.queueRead(batch, readQuotaRecords, each, tx.keyColumns(keys)...)
 	})
 }
 
 func (tx *pgQuotaTx) scan(kind, after string, limit int, each func(quotaplex.Record) error) error {
 	return tx.send(func(batch *pgx.Batch) {
-		tx.queueRead(batch, scanQuotaRecords, each, kind, after, limit)
+		tx.queueRead(batch, scanQuotaRecords, each, tx.tenant, kind, after, limit)
 	})
 }
 
-func quotaKeyColumns(keys []quotaplex.Key) (kinds, ids []string) {
-	kinds, ids = make([]string, len(keys)), make([]string, len(keys))
+// keyColumns returns the arguments of quotaKeys.
+func (tx *pgQuotaTx) keyColumns(keys []quotaplex.Key) []any {
+	tenants, kinds, ids := make([]string, len(keys)), make([]string, len(keys)), make([]string, len(keys))
 	for i, key := range keys {
-		kinds[i], ids[i] = key.Kind, key.ID
+		tenants[i], kinds[i], ids[i] = tx.tenant, key.Kind, key.ID
 	}
-	return kinds, ids
+	return []any{tenants, kinds, ids}
 }
 
 // commit writes the changes. A serializable transaction must commit even when
@@ -309,17 +339,16 @@ func (tx *pgQuotaTx) commit(changes quotaChanges) error {
 			if len(records) == 0 {
 				return
 			}
-			kinds, ids, values := make([]string, len(records)), make([]string, len(records)), make([]string, len(records))
+			keys, values := make([]quotaplex.Key, len(records)), make([]string, len(records))
 			for i, r := range records {
-				kinds[i], ids[i], values[i] = r.Kind, r.ID, string(r.Value)
+				keys[i], values[i] = quotaplex.Key{Kind: r.Kind, ID: r.ID}, string(r.Value)
 			}
-			batch.Queue(query, tx.tenant, kinds, ids, values)
+			batch.Queue(query, append(tx.keyColumns(keys), values)...)
 		}
 		queue(insertQuotaRecords, changes.insert)
 		queue(updateQuotaRecords, changes.update)
 		if len(changes.remove) > 0 {
-			kinds, ids := quotaKeyColumns(changes.remove)
-			batch.Queue(deleteQuotaRecords, tx.tenant, kinds, ids)
+			batch.Queue(deleteQuotaRecords, tx.keyColumns(changes.remove)...)
 		}
 		batch.Queue(`COMMIT`)
 	})
@@ -348,6 +377,6 @@ func (tx *pgQuotaTx) canRepeat(err error) bool {
 		return !tx.committing
 	}
 	// A unique violation means that a record this transaction had found missing
-	// was created meanwhile.
-	return isRetryablePGError(err) || isUniqueViolation(err)
+	// was created after it had read.
+	return errors.Is(err, errQuotaRecordCreated) || isRetryablePGError(err) || isUniqueViolation(err)
 }

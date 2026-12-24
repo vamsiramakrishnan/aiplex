@@ -67,13 +67,17 @@ func (a *resourceAdapter) Get(ctx context.Context, tenant, kind, id string) (res
 	var err error
 	if a.s.dialect == DialectPostgres {
 		row, e := postgresqueries.New(a.s.db).GetResource(ctx, postgresqueries.GetResourceParams{TenantID: tenant, Kind: kind, ID: id})
-		err = e
+		if err = e; err == nil && row.Deleted != 0 {
+			return resources.Record{}, resources.ErrNotFound
+		}
 		if err == nil {
 			record, err = resourceRecord(row.TenantID, row.Kind, row.ID, row.Revision, row.SpecJson)
 		}
 	} else {
 		row, e := sqlitequeries.New(a.s.db).GetResource(ctx, sqlitequeries.GetResourceParams{TenantID: tenant, Kind: kind, ID: id})
-		err = e
+		if err = e; err == nil && row.Deleted != 0 {
+			return resources.Record{}, resources.ErrNotFound
+		}
 		if err == nil {
 			record, err = resourceRecord(row.TenantID, row.Kind, row.ID, row.Revision, row.SpecJson)
 		}
@@ -268,7 +272,7 @@ func (a *resourceAdapter) putBatchChunk(ctx context.Context, chunk []resources.B
 func (a *resourceAdapter) writeTx(ctx context.Context, fn func(*sql.Tx) error) error {
 	return a.s.withWriteTx(ctx, false, func(tx *sql.Tx) error {
 		if a.s.dialect == DialectPostgres {
-			if _, err := tx.ExecContext(ctx, boundRowLocks); err != nil {
+			if _, err := tx.ExecContext(ctx, keyedWrite); err != nil {
 				return err
 			}
 		}

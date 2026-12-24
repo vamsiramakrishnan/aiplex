@@ -1,6 +1,6 @@
 -- name: GetResource :one
-SELECT tenant_id, kind, id, revision, spec_json FROM module_resources
-WHERE tenant_id = sqlc.arg(tenant_id) AND kind = sqlc.arg(kind) AND id = sqlc.arg(id) AND deleted = 0;
+SELECT tenant_id, kind, id, revision, deleted, spec_json FROM module_resources
+WHERE tenant_id = sqlc.arg(tenant_id) AND kind = sqlc.arg(kind) AND id = sqlc.arg(id);
 
 -- name: ListResourcePage :many
 SELECT tenant_id, kind, id, revision, spec_json FROM module_resources

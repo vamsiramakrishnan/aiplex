@@ -77,7 +77,7 @@ replica that sent them.
 
 For comparison, 2.2.0 under the same load. At 8 calls per second it ran all calls and
 added 68 / 346 / 438 ms. At 33 calls per second it ran 197 of 264 and added 3.6 / 7.7 /
-8.0 s; the worker had to book 49 of them, and 3 were never booked.
+8.0 s. 49 of the 197 could not be booked when they ended, and 3 of these never were.
 
 The calls took 1.5 seconds on average. They came from 500 callers through four replicas
 and drew from one tenant budget, one budget per caller and one tenant-wide limit on open

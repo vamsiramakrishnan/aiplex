@@ -22,6 +22,11 @@ and drops `aiplex_rate_limits`, which 2.2.0 created outside the migrations. On
 PostgreSQL the table is `UNLOGGED` if the service allows that: it is then not
 replicated and is empty after a crash or failover, which only opens new windows.
 Version 7 adds [configuration fingerprints](#configuration-fingerprints).
+Version 8 drops an index of `quota_records` that repeats its primary key and, on
+PostgreSQL, replaces two indexes of `module_resources` with one that serves lists
+only. Its PostgreSQL statements run outside a transaction, because the other
+replicas use both tables meanwhile. Each can be repeated, so a replica that is
+stopped in between continues at its next start.
 A failed transactional migration does not
 record a successful version and can be retried after the underlying issue is
 resolved. Applied migrations are immutable; changes use a new numbered file.

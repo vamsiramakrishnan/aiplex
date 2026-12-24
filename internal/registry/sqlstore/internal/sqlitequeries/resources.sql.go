@@ -10,8 +10,8 @@ import (
 )
 
 const getResource = `-- name: GetResource :one
-SELECT tenant_id, kind, id, revision, spec_json FROM module_resources
-WHERE tenant_id = ?1 AND kind = ?2 AND id = ?3 AND deleted = 0
+SELECT tenant_id, kind, id, revision, deleted, spec_json FROM module_resources
+WHERE tenant_id = ?1 AND kind = ?2 AND id = ?3
 `
 
 type GetResourceParams struct {
@@ -25,6 +25,7 @@ type GetResourceRow struct {
 	Kind     string
 	ID       string
 	Revision int64
+	Deleted  int64
 	SpecJson string
 }
 
@@ -36,6 +37,7 @@ func (q *Queries) GetResource(ctx context.Context, arg GetResourceParams) (GetRe
 		&i.Kind,
 		&i.ID,
 		&i.Revision,
+		&i.Deleted,
 		&i.SpecJson,
 	)
 	return i, err

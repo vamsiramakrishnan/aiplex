@@ -250,15 +250,23 @@ func RebindForDialect(dialect Dialect, query string) string {
 	return b.String()
 }
 
-// How concurrent write transactions on PostgreSQL get along, for every table.
+// How transactions on PostgreSQL get along, for every table. Their settings end
+// with the transaction because a pooler can share the session.
 const (
 	maxTxAttempts = 12
 
+	// keyLookups is for transactions whose statements find every row by its
+	// key. PostgreSQL keeps the plan of a prepared statement, and a plan from
+	// the time when the table was small reads all of it, however large it has
+	// become since. This leaves only plans that look each key up in the index.
+	keyLookups = `SELECT set_config('enable_seqscan', 'off', true),
+		set_config('enable_hashjoin', 'off', true), set_config('enable_mergejoin', 'off', true)`
+
+	// keyedWrite is keyLookups for a transaction that locks the rows it changes.
 	// The locks of a replica that disappears inside a transaction go with the
 	// idle timeout; without it they would stay until TCP notices the loss. A
-	// writer that waits for them gives up before its caller does. The settings
-	// end with the transaction because a pooler can share the session.
-	boundRowLocks = `SELECT set_config('lock_timeout', '3s', true),
+	// writer that waits for them gives up before its caller does.
+	keyedWrite = keyLookups + `, set_config('lock_timeout', '3s', true),
 		set_config('idle_in_transaction_session_timeout', '5s', true)`
 )
 

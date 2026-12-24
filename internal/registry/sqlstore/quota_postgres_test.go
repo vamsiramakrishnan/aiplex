@@ -270,6 +270,112 @@ func TestPostgresQuotaStartsOverWhenARecordAppears(t *testing.T) {
 	}
 }
 
+// The reported usage of a call is a record of its own next to the attempt. Whoever
+// has waited for the attempt must see the report too, or books an estimate instead.
+func TestPostgresQuotaSeesWhatWasCreatedWhileItWaited(t *testing.T) {
+	attempt, report := quotaKey("attempt", "id"), quotaKey("report", "id")
+	for name, footprint := range map[string]quotaplex.Footprint{
+		"in the footprint": {Own: []quotaplex.Key{attempt, report}},
+		"read later":       {Own: []quotaplex.Key{quotaKey("other", "id")}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			replicas := openPostgresQuota(t, postgresTestDSN(t), 2)
+			if err := replicas[0].Update(t.Context(), quotaTestTenant, func(tx quotaplex.Tx) error { return tx.Create(attempt.Kind, attempt.ID, "open") }); err != nil {
+				t.Fatal(err)
+			}
+			var wg sync.WaitGroup
+			defer wg.Wait()
+			locked, release := make(chan uint32, 1), make(chan struct{})
+			wg.Go(func() {
+				err := replicas[0].UpdateKeys(t.Context(), quotaTestTenant, quotaplex.Footprint{Own: []quotaplex.Key{attempt, report}}, func(tx quotaplex.Tx) error {
+					locked <- tx.(*quotaTx).rows.backend.(*pgQuotaTx).conn.PgConn().PID()
+					<-release
+					return tx.Create(report.Kind, report.ID, "arrived")
+				})
+				if err != nil {
+					t.Error(err)
+				}
+			})
+			holder := <-locked
+			wg.Go(func() {
+				err := replicas[1].UpdateKeys(t.Context(), quotaTestTenant, footprint, func(tx quotaplex.Tx) error {
+					var usage string
+					return errors.Join(tx.Prefetch([]quotaplex.Key{attempt, report}), tx.Get(report.Kind, report.ID, &usage), tx.Put(attempt.Kind, attempt.ID, usage))
+				})
+				if err != nil {
+					t.Errorf("the transition that waited does not see the report: %v", err)
+				}
+			})
+			defer close(release)
+			wait.Until(t, 5*time.Second, "a transition that waits for the attempt", func() bool {
+				var waits bool
+				if err := replicas[0].db.QueryRowContext(t.Context(), `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1::int = ANY (pg_blocking_pids(pid)))`, holder).Scan(&waits); err != nil {
+					t.Fatal(err)
+				}
+				return waits
+			})
+		})
+	}
+}
+
+// Every transition finds its records by key. What that costs must not depend on the
+// planner's statistics, which know nothing of what happened since the last ANALYZE:
+// a tenant that is new, or a table that was empty when the plans were made.
+func TestPostgresQuotaReadsByKeyWithStaleStatistics(t *testing.T) {
+	for name, analyzed := range map[string]bool{"a new tenant": true, "a new table": false} {
+		t.Run(name, func(t *testing.T) {
+			store := openPostgresQuota(t, postgresTestDSN(t), 1)[0]
+			exec := func(query string, args ...any) {
+				t.Helper()
+				if _, err := store.db.ExecContext(t.Context(), query, args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			fill := func(tenant string, records int) {
+				t.Helper()
+				exec(`INSERT INTO quota_records (tenant_id, kind, id, value_json) SELECT $1, 'ledger', 'entry-' || n, '{}' FROM generate_series(1, $2::int) n`, tenant, records)
+			}
+			calls := 0
+			call := func() {
+				t.Helper()
+				previous, next := fmt.Sprint("call-", calls), fmt.Sprint("call-", calls+1)
+				calls++
+				footprint := quotaplex.Footprint{Shared: sharedCounter.Shared, Own: []quotaplex.Key{quotaKey("open", previous), quotaKey("open", next)}}
+				if err := store.UpdateKeys(t.Context(), quotaTestTenant, footprint, func(tx quotaplex.Tx) error {
+					if err := tx.Delete("open", previous); err != nil && !errors.Is(err, quotaplex.ErrNotFound) {
+						return err
+					}
+					return errors.Join(tx.Create("open", next, "open"), addOne(tx))
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if _, found := readQuota[string](t, store, "open", next); !found {
+					t.Fatal("the call is not stored")
+				}
+			}
+
+			exec(`ALTER TABLE quota_records SET (autovacuum_enabled = false)`)
+			entriesRead := countEntriesRead(t, store.db, "quota_records")
+			if analyzed {
+				fill("established", 5000)
+				exec(`ANALYZE quota_records`)
+			}
+			for range 10 { // after five executions PostgreSQL may keep a statement's plan
+				call()
+			}
+			fill(quotaTestTenant, 2000)
+			before := entriesRead()
+			const measured = 20
+			for range measured {
+				call()
+			}
+			if n := entriesRead() - before; n > measured*20 {
+				t.Errorf("%d calls read %d entries", measured, n)
+			}
+		})
+	}
+}
+
 func TestPostgresQuotaReportsARecordThatStaysLocked(t *testing.T) {
 	t.Parallel() // it waits for lock_timeout
 	store := openPostgresQuota(t, postgresTestDSN(t), 1)[0]
@@ -429,6 +535,73 @@ func postgresQuotaEngines(t *testing.T, policy quotaplex.Policy, now time.Time, 
 
 func asSerializable(s quotaplex.Store) quotaplex.Store { return serializableOnly{s} }
 
+func reportedTokens(claim quotaplex.DispatchClaim, tokens int64) quotaplex.TerminalEvidence {
+	return quotaplex.TerminalEvidence{
+		Version: quotaplex.Version, ProducerID: "worker", ConfigurationDigest: strings.Repeat("c", 64),
+		Settlement: quotaplex.Settlement{TenantID: claim.TenantID, AttemptID: claim.AttemptID, EventID: "event-" + claim.AttemptID, Claim: claim,
+			Usage: quotaplex.Vector{"requests": 1, "tokens": tokens}, ModelVersion: "resolved-v1"},
+	}
+}
+
+// interruptedStore calls a function at the end of its next transaction, before
+// anything of it is written.
+type interruptedStore struct {
+	quotaplex.Store
+	interrupt func()
+}
+
+func (s *interruptedStore) Update(ctx context.Context, tenant string, fn func(quotaplex.Tx) error) error {
+	return s.Store.Update(ctx, tenant, func(tx quotaplex.Tx) error {
+		err := fn(tx)
+		if interrupt := s.interrupt; interrupt != nil {
+			s.interrupt = nil
+			interrupt()
+		}
+		return err
+	})
+}
+
+// A 2.2 replica releases an attempt by age in a serializable transaction, and
+// PostgreSQL protects those only from each other. Usage that a newer replica accepts
+// at the same moment must still win: the two meet at the record of the attempt.
+func TestPostgresQuotaAcceptedUsageStopsAReleaseByAnEarlierVersion(t *testing.T) {
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	policy := sqliteLinPolicy(now)
+	policy.Budgets[0].Limit = 1000
+	earlier := &interruptedStore{}
+	engines := postgresQuotaEngines(t, policy, now, nil, func(s quotaplex.Store) quotaplex.Store {
+		earlier.Store = asSerializable(s)
+		return earlier
+	})
+	if decision, err := engines[0].Admit(t.Context(), sqliteLinDemand(now, "stream", "lender", 500)); err != nil || !decision.Allowed {
+		t.Fatal(decision, err)
+	}
+	claim, err := engines[0].ClaimDispatch(t.Context(), quotaTestTenant, "stream")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := engines[0].MarkUnknown(t.Context(), claim, "timeout"); err != nil {
+		t.Fatal(err)
+	}
+	evidence := reportedTokens(claim, 400)
+	earlier.interrupt = func() {
+		if _, err := engines[0].EnqueueTerminal(t.Context(), evidence); err != nil {
+			t.Error(err)
+		}
+	}
+	release := evidence.Settlement
+	release.EventID, release.Usage = "release", quotaplex.Vector{"requests": 1, "tokens": 0}
+	if decision, err := engines[1].Settle(t.Context(), release); err == nil {
+		t.Errorf("the release did not notice the report: %+v", decision)
+	}
+	if ack, err := engines[0].ProcessTerminal(t.Context(), quotaTestTenant, evidence.Settlement.EventID); err != nil || ack.Status != quotaplex.UsageSettled {
+		t.Fatal(ack, err)
+	}
+	if info, err := engines[0].GetAttempt(t.Context(), quotaTestTenant, "stream"); err != nil || info.Actual["tokens"] != 400 {
+		t.Fatalf("%+v %v", info, err)
+	}
+}
+
 // Replicas that lock their records and replicas that use serializable
 // transactions share one budget, as they do during a rolling upgrade.
 func TestPostgresQuotaMixedReplicasConserveABudget(t *testing.T) {
@@ -477,11 +650,7 @@ func TestPostgresQuotaMixedReplicasConserveABudget(t *testing.T) {
 				held.Add(bound)
 				return
 			}
-			ack, err := at(2).CompleteTerminal(t.Context(), quotaplex.TerminalEvidence{
-				Version: quotaplex.Version, ProducerID: "worker", ConfigurationDigest: strings.Repeat("c", 64),
-				Settlement: quotaplex.Settlement{TenantID: quotaTestTenant, AttemptID: id, EventID: "event-" + id, Claim: claim,
-					Usage: quotaplex.Vector{"requests": 1, "tokens": 1}, ModelVersion: "resolved-v1"},
-			})
+			ack, err := at(2).CompleteTerminal(t.Context(), reportedTokens(claim, 1))
 			if settled(err) && ack.Status == quotaplex.UsageSettled {
 				consumed.Add(1)
 			} else {
