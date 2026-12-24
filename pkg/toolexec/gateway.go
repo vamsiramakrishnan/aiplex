@@ -475,7 +475,7 @@ func (g *Gateway) readExchange(ctx context.Context, w http.ResponseWriter, body 
 	credential, response, failure := g.sendWithSession(ctx, http.MethodPost, body, true, sessionID)
 	if failure != nil {
 		g.observeResult(ctx, execution.Result{NotSent: failure.notSent, Err: failure.err})
-		if callerGone(ctx) {
+		if execution.CallerGone(ctx) {
 			return nil, nil, nil
 		}
 		if _, ok := failure.err.(errCredential); ok {
@@ -511,7 +511,7 @@ func (g *Gateway) readExchange(ctx context.Context, w http.ResponseWriter, body 
 		err = errors.New(invalid)
 	}
 	g.observeResult(ctx, execution.Result{StatusCode: response.StatusCode, ResponseComplete: complete, Rejected: complete && execution.RejectedBeforeProcessing(response.StatusCode), Err: err})
-	if callerGone(ctx) {
+	if execution.CallerGone(ctx) {
 		return nil, nil, nil
 	}
 	if failure := timedOut(err); failure != nil {
@@ -521,10 +521,6 @@ func (g *Gateway) readExchange(ctx context.Context, w http.ResponseWriter, body 
 	errorcode.Refuse(w, http.StatusBadGateway, "UPSTREAM_RESPONSE_INVALID", invalid)
 	return nil, nil, nil
 }
-
-// callerGone reports a call that ended because its caller left. An answer would
-// reach nobody, and the host would record it as a failure of the tool server.
-func callerGone(ctx context.Context) bool { return ctx.Err() == context.Canceled }
 
 // timedOut is the failure of an answer that did not end within the call's limit.
 // Any other answer that cannot be read is an invalid one.
@@ -639,7 +635,7 @@ func (g *Gateway) handleToolSendFailure(w http.ResponseWriter, ctx context.Conte
 	if failure.notSent && metered {
 		finishEarly(result)
 	}
-	if callerGone(ctx) {
+	if execution.CallerGone(ctx) {
 		return
 	}
 	var upstream *execution.UpstreamError
@@ -664,7 +660,7 @@ func (g *Gateway) handleNonTerminalToolResponse(w http.ResponseWriter, ctx conte
 	if metered && rejected {
 		finishEarly(execution.Result{StatusCode: statusCode, ResponseComplete: true, Rejected: true, Err: errors.New("tool request refused before processing")})
 	}
-	if callerGone(ctx) {
+	if execution.CallerGone(ctx) {
 		return
 	}
 	if failure := timedOut(readErr); failure != nil {

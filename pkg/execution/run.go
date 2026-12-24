@@ -17,6 +17,20 @@ func CleanupContext(ctx context.Context, timeout time.Duration) (context.Context
 	return context.WithTimeout(context.WithoutCancel(ctx), timeout)
 }
 
+// CallerGone reports that the caller of a request has left it: net/http cancels the
+// context when the caller resets the request or closes its connection, and when a write
+// to the caller fails, before that write returns. A passed deadline is no such sign.
+func CallerGone(ctx context.Context) bool { return ctx != nil && ctx.Err() == context.Canceled }
+
+// Finish settles the lease of the request that ctx belongs to, within a time limit of
+// its own, and tells the lease if the caller has left.
+func Finish(ctx context.Context, timeout time.Duration, lease Lease, result Result) error {
+	result.CallerGone = result.CallerGone || CallerGone(ctx)
+	bounded, cancel := CleanupContext(ctx, timeout)
+	defer cancel()
+	return lease.Finish(bounded, result)
+}
+
 // Run serializes one transport's claim and acknowledgement lifecycle. Before a
 // successful claim Close aborts unconsumed admission. After a claim it records an
 // uncertain Finish. Once Finish starts, cleanup must not replace its evidence,
@@ -103,9 +117,7 @@ func (r *Run) Finish(result Result) error {
 		return nil
 	}
 	r.closed = true
-	ctx, cancel := CleanupContext(r.ctx, 10*time.Second)
-	defer cancel()
-	return r.lease.Finish(ctx, normalized)
+	return Finish(r.ctx, 10*time.Second, r.lease, normalized)
 }
 
 func (r *Run) Abort() error {
@@ -127,8 +139,8 @@ func (r *Run) Abort() error {
 }
 
 // Close is deferred by a transport. The supplied result may retain a known
-// status, error and size of the received text, but cannot assert completion: a
-// normal completion uses Finish.
+// status, error, a caller that has left and the size of the received text, but cannot
+// assert completion: a normal completion uses Finish.
 func (r *Run) Close(incomplete Result) error {
 	if r == nil {
 		return nil
@@ -139,9 +151,9 @@ func (r *Run) Close(incomplete Result) error {
 		return nil
 	}
 	r.closed = true
-	ctx, cancel := CleanupContext(r.ctx, 10*time.Second)
-	defer cancel()
 	if !r.claimed {
+		ctx, cancel := CleanupContext(r.ctx, 10*time.Second)
+		defer cancel()
 		return r.lease.Abort(ctx)
 	}
 	if incomplete.Err == nil {
@@ -149,7 +161,8 @@ func (r *Run) Close(incomplete Result) error {
 	}
 	// Cleanup cannot manufacture finality or change the disposition of work
 	// whose transport never reached Finish.
-	result := Result{StatusCode: incomplete.StatusCode, Err: incomplete.Err, OutputText: incomplete.OutputText,
-		Evidence: ResultEvidence{Dispatch: DispatchPossible, Protocol: ProtocolIncomplete}}
-	return r.lease.Finish(ctx, result)
+	return Finish(r.ctx, 10*time.Second, r.lease, Result{
+		StatusCode: incomplete.StatusCode, Err: incomplete.Err, CallerGone: incomplete.CallerGone, OutputText: incomplete.OutputText,
+		Evidence: ResultEvidence{Dispatch: DispatchPossible, Protocol: ProtocolIncomplete},
+	})
 }

@@ -28,9 +28,7 @@ func finishLease(ctx context.Context, plane string, lease execution.Lease, resul
 	if lease == nil {
 		return nil
 	}
-	finCtx, cancel := execution.CleanupContext(ctx, 5*time.Second)
-	defer cancel()
-	err := lease.Finish(finCtx, result)
+	err := execution.Finish(ctx, 5*time.Second, lease, result)
 	if _, wrapped := lease.(*usageLease); !wrapped {
 		reportLeaseFinish(ctx, plane, lease, err)
 	}

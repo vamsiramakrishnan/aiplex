@@ -48,7 +48,7 @@ func (g *Gateway) operationSession(ctx context.Context, w http.ResponseWriter, i
 	}
 	closeSession()
 	g.observeResult(ctx, execution.Result{NotSent: true, Err: err})
-	if callerGone(ctx) {
+	if execution.CallerGone(ctx) {
 		return "", nil, false
 	}
 	var status *execution.StatusError

@@ -49,7 +49,7 @@ func TestPartialUsageIsKeptInPolicyMeters(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	err := lease.Finish(ctx, execution.Result{StatusCode: 200, OutputText: 4, Err: context.Canceled})
+	err := lease.Finish(ctx, execution.Result{StatusCode: 200, OutputText: 4, CallerGone: true})
 	if !errors.Is(err, quotaplex.ErrTerminalEvidenceRequired) {
 		t.Fatal(err)
 	}

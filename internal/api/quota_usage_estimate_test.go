@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -177,6 +178,50 @@ func TestCancelledStreamIsBooked(t *testing.T) {
 				if err != nil || balance.Held != 0 || limit.MeterID == "usd" && (balance.Consumed != tc.actual["usd"] || balance.Estimated != 1) {
 					t.Errorf("%s: %+v %v", limit.MeterID, balance, err)
 				}
+			}
+		})
+	}
+}
+
+// In a fast stream a write to the caller often fails before anything else shows that
+// the caller has gone.
+func TestFailedWriteMeansThatTheCallerLeft(t *testing.T) {
+	for _, http2 := range []bool{false, true} {
+		t.Run(fmt.Sprintf("HTTP2 %t", http2), func(t *testing.T) {
+			received, served := make(chan struct{}), make(chan struct{})
+			var caller *http.ResponseController
+			f := quotaHostModelNew(t, true, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				event := func() {
+					_, _ = io.WriteString(w, quotaHostModelSSEFirst)
+					w.(http.Flusher).Flush()
+				}
+				event()
+				<-received
+				if err := caller.SetWriteDeadline(time.Unix(1, 0)); err != nil {
+					t.Error(err)
+				}
+				event()
+				<-r.Context().Done()
+			}, nil)
+			server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				defer close(served)
+				caller = http.NewResponseController(w)
+				f.handler.NativeModel(w, f.request("streamGenerateContent", "failed-write", quotaHostModelBody, false).WithContext(f.signedIn(r.Context())))
+			}))
+			server.EnableHTTP2 = http2
+			server.StartTLS()
+			defer server.Close()
+
+			response, err := server.Client().Get(server.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer response.Body.Close()
+			close(received)
+			<-served
+			if info := quotaHostModelAttempt(t, f, response.Header.Get(execution.AttemptHeader)); info.Decision.State != "unknown" || info.UnknownReason != quotaplex.UnknownClientDisconnected {
+				t.Fatalf("%s, %s", info.Decision.State, info.UnknownReason)
 			}
 		})
 	}

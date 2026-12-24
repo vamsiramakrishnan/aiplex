@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"io"
+
+	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 )
 
 var errSSEFrameBound = errors.New("SSE observation bound exceeded")
@@ -47,7 +49,7 @@ func (r *sseFrameReader) Next(ctx context.Context, retained int) ([]byte, error)
 	frame := r.scratch[:0]
 	lineBytes := 0
 	for {
-		if ctx.Err() == context.Canceled {
+		if execution.CallerGone(ctx) {
 			r.ended = context.Canceled
 			return nil, r.ended
 		}
@@ -58,7 +60,7 @@ func (r *sseFrameReader) Next(ctx context.Context, retained int) ([]byte, error)
 		}
 		frame = append(frame, chunk...)
 		lineBytes += len(chunk)
-		if ctx.Err() == context.Canceled {
+		if execution.CallerGone(ctx) {
 			r.ended = context.Canceled
 			return nil, r.ended
 		}

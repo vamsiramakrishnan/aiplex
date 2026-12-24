@@ -42,7 +42,7 @@ const (
 // report tells the host about a failed call. A caller that has gone ended the call
 // itself.
 func (g *Gateway) report(ctx context.Context, failure UpstreamFailure) {
-	if g.options.OnUpstreamFailure != nil && ctx.Err() != context.Canceled {
+	if g.options.OnUpstreamFailure != nil && !execution.CallerGone(ctx) {
 		g.options.OnUpstreamFailure(ctx, failure)
 	}
 }
@@ -66,7 +66,7 @@ func (g *Gateway) sessionDialFailed(ctx context.Context, op Operation, model str
 // successful answer, but it never replaces a failed one. A caller that has gone
 // gets nothing, and the ledger records that it left.
 func refuseUpstream(w http.ResponseWriter, r *http.Request, refusal *execution.StatusError) {
-	if r.Context().Err() == context.Canceled {
+	if execution.CallerGone(r.Context()) {
 		return
 	}
 	copySafeStatusHeaders(w.Header(), refusal.Headers)

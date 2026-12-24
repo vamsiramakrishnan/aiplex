@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"time"
@@ -31,7 +30,7 @@ type upstreamTarget struct {
 // operator. The caller of AIPlex learns neither the cause nor the address. A caller
 // that has gone ended the call itself.
 func noteUpstreamFailure(r *http.Request, runtime *connections.Runtime, usage *usageCapture, target upstreamTarget, failure modelapi.UpstreamFailure) {
-	if r.Context().Err() == context.Canceled {
+	if execution.CallerGone(r.Context()) {
 		return
 	}
 	line := zerolog.Ctx(r.Context()).Warn().
@@ -128,7 +127,7 @@ func transportFailure(operation string, usage *usageCapture, failure *execution.
 // every plane; for anything else the route keeps its own. Nobody reads the answer
 // of a caller that has gone.
 func writeAgentFailure(w http.ResponseWriter, r *http.Request, failure *execution.UpstreamError, code string) {
-	if r.Context().Err() == context.Canceled {
+	if execution.CallerGone(r.Context()) {
 		return
 	}
 	refusal := failure.Refusal()

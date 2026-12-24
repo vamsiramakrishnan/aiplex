@@ -184,6 +184,9 @@ func TestControlledAgentCloseOrCancelledReadRetainsUnknownExposure(t *testing.T)
 	if lease.aborts != 0 || lease.claims != 1 || len(lease.observations) != 0 || len(lease.results) != 1 || lease.results[0].ResponseComplete {
 		t.Fatal("uncertain dispatch was refunded or settled", lease)
 	}
+	if !lease.results[0].CallerGone {
+		t.Fatal("the lease does not learn that the caller left", lease.results)
+	}
 }
 func TestControlledAgentPreclaimFailureAbortsOnlyUndispatchedLease(t *testing.T) {
 	var calls atomic.Int32

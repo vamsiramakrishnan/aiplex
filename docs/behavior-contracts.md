@@ -478,6 +478,10 @@ delivery, even when the next upstream read would return EOF. Finish the
 lease once. Release a provably undispatched reservation. Preserve unresolved
 provider work after dispatch and let recovery use the original claim.
 
+A failed write says the same as a cancelled request: the caller has left. Record
+that on the unknown attempt of every plane, so that one setting covers them. A
+deadline that passed or a provider that broke off is no such sign.
+
 Include the last translated event in the delivery result. If the provider
 finished but the client never received that event, keep the verified usage
 and record a client disconnect. If the provider connection broke after a

@@ -259,7 +259,10 @@ func (r *agentExecution) finish(complete bool, cause error) error {
 	}
 	var failure *execution.UpstreamError
 	notSent := errors.As(cause, &failure) && failure.NotSent
-	return r.lease.Finish(ctx, execution.Result{StatusCode: r.status, NotSent: notSent, ResponseComplete: complete, Terminal: complete, Err: cause})
+	return r.lease.Finish(ctx, execution.Result{
+		StatusCode: r.status, NotSent: notSent, ResponseComplete: complete, Terminal: complete,
+		CallerGone: execution.CallerGone(r.ctx), Err: cause,
+	})
 }
 
 // abandon settles an invocation that failed. A settlement that fails too is for

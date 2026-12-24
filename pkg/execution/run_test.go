@@ -59,6 +59,39 @@ func TestRunCleanupPreservesClaimBoundaryAfterCancellation(t *testing.T) {
 	}
 }
 
+func TestRunSaysThatTheCallerHasLeft(t *testing.T) {
+	ends := map[string]func(*Run, bool) error{
+		"Finish": func(run *Run, gone bool) error { return run.Finish(Result{StatusCode: 200, CallerGone: gone}) },
+		"Close":  func(run *Run, gone bool) error { return run.Close(Result{StatusCode: 200, CallerGone: gone}) },
+	}
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	late, cancel := context.WithTimeout(t.Context(), -1)
+	defer cancel()
+	for _, test := range []struct {
+		name  string
+		ctx   context.Context
+		known bool // by the transport itself, such as a session
+		gone  bool
+	}{
+		{name: "caller is there", ctx: t.Context()},
+		{name: "request canceled", ctx: canceled, gone: true},
+		{name: "deadline passed", ctx: late},
+		{name: "session of a caller that left", ctx: t.Context(), known: true, gone: true},
+	} {
+		for name, end := range ends {
+			lease := &runLease{}
+			run := NewRun(test.ctx, lease)
+			if err := errors.Join(run.BeforeDispatch(t.Context()), end(run, test.known)); err != nil {
+				t.Fatal(err)
+			}
+			if len(lease.results) != 1 || lease.results[0].CallerGone != test.gone || lease.canceled {
+				t.Errorf("%s, %s: %+v, canceled %t", test.name, name, lease.results, lease.canceled)
+			}
+		}
+	}
+}
+
 func TestRunFailedTerminalAcknowledgementIsNotReplacedByCleanup(t *testing.T) {
 	lease := &runLease{finishErr: errors.New("storage acknowledgement lost")}
 	run := NewRun(context.Background(), lease)

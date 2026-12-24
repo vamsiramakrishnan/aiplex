@@ -190,7 +190,7 @@ func TestAccountingTerminalOutboxRetryAndReplayDoNotDoubleCharge(t *testing.T) {
 	}
 	store.failCreate = ""
 	// A caller disconnect cannot erase the known terminal facts waiting for ack.
-	if err := lease.Finish(context.Background(), execution.Result{Err: context.Canceled}); err != nil {
+	if err := lease.Finish(context.Background(), execution.Result{CallerGone: true}); err != nil {
 		t.Fatal(err)
 	}
 	if err := lease.Observe(context.Background(), final); err != nil {
@@ -337,7 +337,7 @@ func TestAccountingNamesAChangeOfTheModel(t *testing.T) {
 				t.Fatal(version, err)
 			}
 		}
-		if err := lease.Finish(ctx, execution.Result{StatusCode: 200, Err: context.Canceled}); !errors.Is(err, quotaplex.ErrTerminalEvidenceRequired) {
+		if err := lease.Finish(ctx, execution.Result{StatusCode: 200, CallerGone: true}); !errors.Is(err, quotaplex.ErrTerminalEvidenceRequired) {
 			t.Fatal(err)
 		}
 		if info, err := cfg.Engine.GetAttempt(ctx, "tenant", "attempt"); err != nil || info.UnknownReason != reason {

@@ -103,7 +103,7 @@ func TestStoreLearnsLaterHowACallEnded(t *testing.T) {
 		},
 		{
 			name: "caller left", before: observe(identified(reported(2, false))),
-			end: finish(execution.Result{StatusCode: 200, Err: context.Canceled}), state: "unknown", reason: quotaplex.UnknownClientDisconnected,
+			end: finish(execution.Result{StatusCode: 200, CallerGone: true}), state: "unknown", reason: quotaplex.UnknownClientDisconnected,
 			seen: quotaplex.Vector{"work": 2}, held: 4, id: "answer-1",
 		},
 		{name: "never sent", end: finish(execution.Result{NotSent: true}), state: "settled"},

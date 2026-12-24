@@ -136,10 +136,13 @@ func (f *quotaHostModelFixture) request(operation, key, body string, facade bool
 	if key != "" {
 		r.Header.Set("Idempotency-Key", key)
 	}
-	ctx := context.WithValue(r.Context(), keyWIFIdentity, f.identity)
+	return r.WithContext(f.signedIn(r.Context()))
+}
+
+func (f *quotaHostModelFixture) signedIn(ctx context.Context) context.Context {
+	ctx = context.WithValue(ctx, keyWIFIdentity, f.identity)
 	ctx = context.WithValue(ctx, keyWIFAccess, f.access())
-	ctx = context.WithValue(ctx, keyRequestID, "transport-correlation")
-	return r.WithContext(ctx)
+	return context.WithValue(ctx, keyRequestID, "transport-correlation")
 }
 
 func (f *quotaHostModelFixture) serve(w http.ResponseWriter, r *http.Request, facade bool) {

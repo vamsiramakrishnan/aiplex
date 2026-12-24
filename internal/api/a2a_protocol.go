@@ -669,8 +669,8 @@ func (h *A2AGatewayHandler) handleConnectionA2A(
 			return
 		}
 		if streamErr != nil {
-			if r.Context().Err() == context.Canceled {
-				return // the caller has gone
+			if execution.CallerGone(r.Context()) {
+				return
 			}
 			usage.noteError(streamErr)
 			usage.noteClass("a2a_stream_invalid")

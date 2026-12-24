@@ -490,13 +490,16 @@ CONTRACTS = {
         "internal/api": (
             "TestBridgeTerminalDeliveryFailurePreservesUsage",
             "TestBridgeAbortedStreamWithDoneWithholdsTranslation",
-            "TestUsageLedgerModelStreamClientDisconnect",
+            "TestUsageLedgerModelStreamClientDisconnect", "TestFailedWriteMeansThatTheCallerLeft",
         ),
         "pkg/modelapi": ("TestStreamBackpressureAndDisconnect", "TestUsageOfAFinishedAnswerIsKept"),
+        "pkg/toolexec": ("TestCallerThatLeftGetsNoAnswer",),
+        "pkg/cloudagents": ("TestControlledAgentCloseOrCancelledReadRetainsUnknownExposure",),
         "pkg/sse": ("TestDecoderIncompleteEnd", "TestDecoderCRLFSplitAcrossChunks", "TestDecoderBoundsFail"),
         "pkg/execution": (
             "TestRunCleanupPreservesClaimBoundaryAfterCancellation",
             "TestRunFailedTerminalAcknowledgementIsNotReplacedByCleanup",
+            "TestRunSaysThatTheCallerHasLeft",
         ),
         "pkg/enforcement": (
             "TestCancellationAfterFinalAdmissionReleasesWithDeadline",

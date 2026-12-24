@@ -170,11 +170,17 @@ func TestCallerThatLeftGetsNoAnswer(t *testing.T) {
 				leave()
 				<-r.Context().Done()
 			}))
-			g, results := failureGateway(t, server, func(*Options) {})
+			lease := &recordingLease{}
+			g, results := failureGateway(t, server, func(o *Options) {
+				o.Prepare = func(context.Context, Invocation) (execution.Lease, error) { return lease, nil }
+			})
 			w := httptest.NewRecorder()
 			g.ServeHTTP(w, toolRequest(body).WithContext(ctx))
 			if w.Body.Len() != 0 || w.Header().Get(errorcode.Header) != "" {
 				t.Errorf("%s, answered %t: %d %s", method, answered, w.Code, w.Body)
+			}
+			if method == "tools/call" && (len(lease.results) != 1 || !lease.results[0].CallerGone) {
+				t.Errorf("%s, answered %t: the lease was told %+v", method, answered, lease.results)
 			}
 			if len(*results) != 1 || (*results)[0].Err == nil {
 				t.Errorf("%s, answered %t: the host was told %+v", method, answered, *results)

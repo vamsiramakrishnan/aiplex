@@ -34,7 +34,7 @@ type exchange struct {
 }
 
 // gone reports a caller that has left. Nobody reads an answer or a refusal then.
-func (x *exchange) gone() bool { return x.r.Context().Err() == context.Canceled }
+func (x *exchange) gone() bool { return execution.CallerGone(x.r.Context()) }
 
 func (x *exchange) success() bool { return x.response.StatusCode/100 == 2 }
 

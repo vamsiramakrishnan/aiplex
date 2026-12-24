@@ -451,6 +451,9 @@ duration from `1m` to `720h`:
 | `AIPLEX_QUOTA_CLIENT_DISCONNECT_SETTLE_AFTER` | `client_disconnect_settle_after` | Attempts whose client disconnected |
 | `AIPLEX_QUOTA_UNKNOWN_AUTO_EXPIRE_AFTER` | `unknown_auto_expire_after` | All unknown attempts, also those whose client disconnected if this time passes first |
 
+A client has disconnected if it cancels the request, closes its connection or no longer
+takes the answer. That goes for models, tools and agents.
+
 Neither ends an attempt that waits for batch results, that was answered by another
 model than the admitted one, or that has stored evidence.
 

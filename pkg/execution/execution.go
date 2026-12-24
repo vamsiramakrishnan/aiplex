@@ -67,6 +67,9 @@ type Result struct {
 	// an incomplete response ended. It is no usage report. It allows a receipt to
 	// estimate the consumption of a call that will not get one.
 	OutputText int64
+	// CallerGone means that the caller had left when the exchange ended. Finish finds
+	// that out by itself, but a WebSocket has to be told apart by its session.
+	CallerGone bool
 	Err        error
 }
 

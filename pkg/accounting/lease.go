@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"sync"
 	"time"
 
@@ -504,17 +503,10 @@ func (l *Lease) unknownReasonLocked(result execution.Result) string {
 		return quotaplex.UnknownModelMismatch
 	case l.modelChanged:
 		return quotaplex.UnknownModelChanged
-	case isClientDisconnectErr(result.Err):
+	case result.CallerGone && !result.ResponseComplete:
 		return quotaplex.UnknownClientDisconnected
 	}
 	return usageUnavailable
-}
-
-func isClientDisconnectErr(err error) bool {
-	if err == nil {
-		return false
-	}
-	return errors.Is(err, context.Canceled) || errors.Is(err, io.ErrClosedPipe) || errors.Is(err, io.ErrShortWrite)
 }
 
 func (l *Lease) Abort(ctx context.Context) error {
