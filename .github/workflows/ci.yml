@@ -190,6 +190,21 @@ jobs:
     name: SDK and control-plane contracts
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: aiplex_test
+          POSTGRES_PASSWORD: local-test-only
+          POSTGRES_DB: aiplex_test
+        ports:
+          - 5432:5432
+        options: >-
+          --tmpfs /var/lib/postgresql/data:rw,size=1g
+          --health-cmd "pg_isready -U aiplex_test -d aiplex_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -211,6 +226,8 @@ jobs:
           go run ./tools/controlplanecontract --check
           go test ./tools/controlplanecontract
       - name: Check v1 compatibility and run both CLI and API upgrade orders
+        env:
+          AIPLEX_TEST_POSTGRES_DSN: postgres://aiplex_test:local-test-only@127.0.0.1:5432/aiplex_test?sslmode=disable
         run: |
           go test -tags=v1compat -count=1 ./tools/v1compat
           bash tools/qualification/version-skew.sh

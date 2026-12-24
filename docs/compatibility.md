@@ -568,7 +568,11 @@ make resilience
 
 Both mixed pairs exercise identity and client setup, streaming on four wires, Anvil discovery, shared model/tool/agent spend, provider failure and recovery, group isolation and restart. Run `bash tools/qualification/version-skew.sh v0.9.0` separately for the original four mixed-version checks.
 
-Each v2.2.0 and v1.x journey starts with a saved Codex configuration and a three-request budget. It upgrades either the CLI or API first, then both, rolls back both and upgrades again. Each run keeps one issuer, CLI home, endpoint and SQLite database. The first three streams must settle once each. Rollback and re-upgrade must refuse the next requests without provider calls. The original request must remain verifiable and the current CLI must undo the original setup. This covers settled work under shared features. It does not certify concurrent API versions writing the same database, in-flight migrations or downgrade after enabling features absent from the older release.
+Each v2.2.0 and v1.x journey starts with a saved Codex configuration and a three-request budget. It upgrades either the CLI or API first, then both, rolls back both and upgrades again. Each run keeps one issuer, CLI home, endpoint and SQLite database. The first three streams must settle once each. Rollback and re-upgrade must refuse the next requests without provider calls. The original request must remain verifiable and the current CLI must undo the original setup. This covers settled work under shared features.
+
+With `AIPLEX_TEST_POSTGRES_DSN` set to a disposable PostgreSQL database, the v2.2.0 run adds a rolling upgrade. A current replica starts and migrates the database while a v2.2.0 replica answers every call. Then both spend one budget at the same time: the provider receives exactly as many calls as the budget allows, both report the same balance, and each obeys limits set through the other. At the end v2.2.0 restarts on the migrated database.
+
+These checks do not certify v1.x replicas next to current ones, a migration that is interrupted, or a downgrade after enabling features absent from the older release.
 
 For the following checks use Go, Helm 3, Python with PyYAML and a disposable Linux runner. The two cluster scripts also need Docker, kind, kubectl and access to their public dependencies. The mesh check uses OpenSSL and curl. Each script creates and removes its own cluster with an isolated kubeconfig.
 

@@ -28,6 +28,7 @@ done
 
 # Reject skipped, missing and duplicate tests using the enterprise runner.
 python3 - "$previous" "$1" <<'PY'
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -71,4 +72,13 @@ subprocess.run(["go", "build", "-mod=readonly", "-o", str(binary), "./cmd/aiplex
                cwd=previous, env=env, check=True)
 run((*suite, "TestVersionSkewPersistentUpgrade"), E2E_API_SOURCE=str(previous),
     E2E_PREVIOUS_BINARY=str(binary))
+
+# Replicas of the release before this one may share a database with current ones.
+if version == "v2.2.0":
+    print("Rolling upgrade from v2.2.0 on one PostgreSQL database", flush=True)
+    if dsn := os.environ.get("AIPLEX_TEST_POSTGRES_DSN"):
+        run(("TestVersionSkewSharedDatabase",), E2E_PREVIOUS_BINARY=str(binary),
+            AIPLEX_TEST_POSTGRES_DSN=dsn)
+    else:
+        print("not run: AIPLEX_TEST_POSTGRES_DSN is not set", flush=True)
 PY

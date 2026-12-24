@@ -3,13 +3,23 @@
 package e2e
 
 import (
+	"database/sql"
 	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
+	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/vamsiramakrishnan/aiplex/internal/auth"
 	"github.com/vamsiramakrishnan/aiplex/internal/devstack"
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
@@ -18,10 +28,7 @@ import (
 // Keep the CLI home, issuer, URL, upstream and SQLite file intact. Starting a
 // fresh stack per version would hide lost balances, backups and request IDs.
 func TestVersionSkewPersistentUpgrade(t *testing.T) {
-	previous := os.Getenv("E2E_PREVIOUS_BINARY")
-	if !filepath.IsAbs(previous) || previous == cliBin || os.Getenv("E2E_CLI_SOURCE") != "" {
-		t.Fatal("run tools/qualification/version-skew.sh with distinct previous and current builds")
-	}
+	previous := previousBinary(t)
 	for _, order := range []string{"API-first", "CLI-first"} {
 		t.Run(order, func(t *testing.T) {
 			dir := t.TempDir()
@@ -48,9 +55,7 @@ func TestVersionSkewPersistentUpgrade(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			anchor := time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)
-			e.mustCLI("budgets", "create", "upgrade", "--unit", "requests", "--amount", "3",
-				"--window", "6h", "--anchor", anchor, "--group", devstack.DevGroup)
+			createRequestBudget(e, "upgrade", 3)
 			e.mustCLI("connect", "local", "--client", "codex", "--write", "--yes")
 			config := filepath.Join(e.home, ".codex", "config.toml")
 			original := fileText(t, config)
@@ -135,4 +140,204 @@ func TestVersionSkewPersistentUpgrade(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestVersionSkewSharedDatabase is a rolling upgrade: a replica of the previous
+// release and a current one serve one budget from one PostgreSQL database.
+func TestVersionSkewSharedDatabase(t *testing.T) {
+	previous, database := previousBinary(t), emptySchema(t)
+	e, _ := budgetEnv(t, func(o *devstack.Options) {
+		o.APIBinary, o.APIArgs = previous, []string{"serve"}
+		o.Env = append(o.Env, "AIPLEX_STORAGE_BACKEND=postgres", "AIPLEX_DATABASE_URL="+database)
+	})
+	createRequestBudget(e, "fleet", 100000)
+	old := e.stack.APIURL
+	on := func(server string, args ...string) result {
+		t.Helper()
+		r := e.cliEnv([]string{"AIPLEX_URL=" + server, "AIPLEX_TOKEN=" + e.stack.Token}, args...)
+		if r.Code != 0 {
+			t.Fatalf("%v at %s: %s", args, server, r)
+		}
+		return r
+	}
+	limit := func(server string, requests int) {
+		t.Helper()
+		on(server, "budgets", "update", "fleet", "--amount", strconv.Itoa(requests))
+	}
+	call := func(server string) string {
+		req, err := http.NewRequest("POST", server+"/ap/local/v1/chat/completions",
+			strings.NewReader(`{"model":"mock-gpt","messages":[{"role":"user","content":"hi"}]}`))
+		if err != nil {
+			return err.Error()
+		}
+		req.Header.Set("Authorization", "Bearer "+e.stack.Token)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return err.Error()
+		}
+		defer resp.Body.Close()
+		_, _ = io.Copy(io.Discard, resp.Body)
+		return strings.TrimSpace(strconv.Itoa(resp.StatusCode) + " " + resp.Header.Get("X-Aiplex-Error-Code"))
+	}
+	expect := func(server, want string) {
+		t.Helper()
+		if got := call(server); got != want {
+			t.Fatalf("%s answered %s, want %s", server, got, want)
+		}
+	}
+	// A replica keeps budget definitions for five seconds.
+	follows := func(server, want string) {
+		t.Helper()
+		eventually(t, 15*time.Second, func() error {
+			if got := call(server); got != want {
+				return fmt.Errorf("%s answered %s after the limit changed, want %s", server, got, want)
+			}
+			return nil
+		})
+	}
+	const ran, exhausted = "200", "429 QUOTA_BUDGET_EXHAUSTED"
+	settled := func(requests int, servers ...string) {
+		t.Helper()
+		if sent := len(e.stack.Models.Requests()); sent != requests {
+			t.Fatalf("the provider received %d calls, want %d", sent, requests)
+		}
+		for _, server := range servers {
+			eventually(t, 30*time.Second, func() error {
+				status := budgetStatusOf(t, on(server, "budgets", "status", "fleet", "-o", "json"))
+				if status["spent"] != strconv.Itoa(requests) || status["reserved"] != "0" || status["remaining"] != "0" {
+					return fmt.Errorf("%s reports %v", server, status)
+				}
+				return nil
+			})
+		}
+	}
+
+	// Every call succeeds while the current release starts and migrates.
+	current, stop := startReplica(e, cliBin)
+	eventually(t, time.Minute, func() error {
+		expect(old, ran)
+		resp, err := http.Get(current + "/readyz")
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return errString(resp.Status)
+		}
+		return nil
+	})
+
+	// Both obey a limit that was set through the current one.
+	limit(current, 1)
+	follows(old, exhausted)
+	follows(current, exhausted)
+	amount := len(e.stack.Models.Requests()) + 60
+	limit(current, amount)
+	follows(old, ran)
+	follows(current, ran)
+
+	// Together they spend the budget, and not one call more than it allows.
+	var wg sync.WaitGroup
+	for _, server := range []string{old, current, old, current} {
+		wg.Go(func() {
+			for range amount {
+				// 2.2.0 gives up on a budget that many calls want at once.
+				if got := call(server); got == exhausted {
+					return
+				} else if got != ran && (server != old || got != "503 QUOTA_UNAVAILABLE") {
+					t.Errorf("%s answered %s", server, got)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	for call(current) == ran { // what a call that gave up has released
+	}
+	settled(amount, old, current)
+
+	// The same for a limit that was set through the previous release.
+	limit(old, amount+1)
+	follows(current, ran)
+	expect(current, exhausted)
+	expect(old, exhausted)
+
+	// Rollback: the previous release starts on the migrated database.
+	stop()
+	if err := e.stack.Restart(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	expect(old, exhausted)
+	limit(old, amount+2)
+	expect(old, ran)
+	expect(old, exhausted)
+	settled(amount+2, old)
+}
+
+// previousBinary is the unified binary of the release to upgrade from.
+func previousBinary(t *testing.T) string {
+	t.Helper()
+	previous := os.Getenv("E2E_PREVIOUS_BINARY")
+	if !filepath.IsAbs(previous) || previous == cliBin || os.Getenv("E2E_CLI_SOURCE") != "" {
+		t.Fatal("run tools/qualification/version-skew.sh with distinct previous and current builds")
+	}
+	return previous
+}
+
+// createRequestBudget limits the developer to a number of requests in a window
+// that does not end during the test.
+func createRequestBudget(e *env, id string, requests int) {
+	e.t.Helper()
+	anchor := time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)
+	e.mustCLI("budgets", "create", id, "--unit", "requests", "--amount", strconv.Itoa(requests),
+		"--window", "6h", "--anchor", anchor, "--group", devstack.DevGroup)
+}
+
+// emptySchema returns the address of an empty schema in the PostgreSQL test database.
+func emptySchema(t *testing.T) string {
+	t.Helper()
+	address, err := url.Parse(os.Getenv("AIPLEX_TEST_POSTGRES_DSN"))
+	if err != nil || address.Host == "" {
+		t.Fatal("set AIPLEX_TEST_POSTGRES_DSN to the URL of a disposable PostgreSQL database")
+	}
+	db, err := sql.Open("pgx", address.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	schema := "version_skew_" + strconv.Itoa(os.Getpid())
+	if _, err := db.Exec("CREATE SCHEMA " + schema); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := db.Exec("DROP SCHEMA " + schema + " CASCADE"); err != nil {
+			t.Error(err)
+		}
+		_ = db.Close()
+	})
+	query := address.Query()
+	query.Set("search_path", schema)
+	address.RawQuery = query.Encode()
+	return address.String()
+}
+
+// startReplica starts another API process of the same installation. stop ends it
+// the way a cluster does.
+func startReplica(e *env, binary string) (address string, stop func()) {
+	e.t.Helper()
+	port, err := devstack.FreePort()
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	cmd := exec.Command(binary, "serve")
+	cmd.Dir, cmd.Stdout, cmd.Stderr = e.stack.Dir, e.log, e.log
+	cmd.Env = append(e.stack.Environment(), "PORT="+strconv.Itoa(port))
+	if err := cmd.Start(); err != nil {
+		e.t.Fatal(err)
+	}
+	stop = sync.OnceFunc(func() {
+		_ = cmd.Process.Signal(syscall.SIGTERM)
+		_ = cmd.Wait()
+	})
+	e.t.Cleanup(stop)
+	return "http://127.0.0.1:" + strconv.Itoa(port), stop
 }

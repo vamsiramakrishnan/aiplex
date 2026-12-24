@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -382,6 +383,10 @@ func (s *Stack) Restart(ctx context.Context) error {
 	}
 	return s.WaitReady(ctx, 60*time.Second)
 }
+
+// Environment returns the environment of the API process. With another PORT it
+// configures a second replica of the same installation.
+func (s *Stack) Environment() []string { return slices.Clone(s.env) }
 
 // claimPort listens on the API port so that nothing else in this process takes
 // it while the stack starts. Close the listener before the API binds the port.
