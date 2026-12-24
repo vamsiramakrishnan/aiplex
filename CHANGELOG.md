@@ -106,6 +106,7 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 - A WebSocket close reason is never cut in the middle of a character.
 - `LOG_LEVEL=warning` writes warnings and errors, and an empty `LOG_LEVEL` means `info`. Both used to switch the log off.
 - The alert `AIPlexUnknownCostSpike` fires for successful model calls without a cost, no longer for tool calls without a tariff, refused calls and counted tokens. `AIPlexOTLPIngestFailures` no longer fires for telemetry that AIPlex accepts and does not record.
+- A replica with `AIPLEX_OTLP_FORWARD=true` that shuts down waits at most three seconds for the collector, and stores its usage records first. A collector that did not answer held it up until the pod was killed.
 - Helm: an upgrade changes a variable that both the chart and `api.env` set, such as `LOG_LEVEL`. The Deployment had it twice, and an upgrade could leave the old value in effect. Read the [upgrade notes](docs/compatibility.md#helm-chart).
 - Helm: a number of 1,000,000 or more in a values file reaches the API as an integer. `usage.otlp.maxBodyBytes: 16777216` was passed as `1.6777216e+07`, and the API did not start.
 - Documentation: the control-plane rate limit is 600 a minute, not 1,200; there is no `503 RATE_LIMIT_UNAVAILABLE`, a replica counts for itself while the shared store is down; the lane metric is `aiplex_http_lane_requests_in_flight`; the exposure states are `quarantined` and `using_full_provider_limits`; OTLP bodies may be 8 MiB, 32 MiB decompressed.

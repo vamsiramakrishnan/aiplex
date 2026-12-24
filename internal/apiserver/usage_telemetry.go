@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -76,7 +77,8 @@ func configureUsageTelemetry(store registry.Store, cfg *config.Config, usage *ap
 	}
 	if forwarder != nil {
 		otlp.Forwarder = forwarder
-		*closers = append(*closers, forwarder.Close)
+		// The first in the list closes last: records and alerts do not wait for the collector.
+		*closers = slices.Insert(*closers, 0, forwarder.Close)
 		log.Info().Str("logs", forwarder.Endpoint(otlpingest.SignalLogs)).Msg("forwarding unrecorded OTLP telemetry (AIPLEX_OTLP_FORWARD)")
 	}
 	return otlp, nil

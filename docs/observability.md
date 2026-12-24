@@ -276,7 +276,7 @@ The verified identity is added as resource attributes (`aiplex.principal.id`,
 `aiplex.tenant.id`, `aiplex.caller.kind`, `aiplex.client.id`); any `aiplex.*` attribute the
 sender supplied is removed first. The sender's `Authorization` header is never forwarded.
 Forwarding is best effort (a bounded queue, a 5 second timeout) and never fails the sender's
-export. Default off; a misconfiguration (no endpoint, `grpc`) stops startup. Do not point it
+export. A replica that shuts down gives the collector 3 seconds to take what is queued. Default off; a misconfiguration (no endpoint, `grpc`) stops startup. Do not point it
 at AIPlex's own `/otlp`.
 
 Counters: `aiplex.otlp.ingest` by signal, harness (`claude-code`, `codex`, `gemini-cli`,

@@ -43,6 +43,9 @@ const (
 	DefaultForwardDrainBytes = 1 << 16
 )
 
+// forwardCloseTimeout is how long Close waits for the collector.
+const forwardCloseTimeout = 3 * time.Second
+
 // ForwarderConfig configures an OTLP http/protobuf Forwarder directly from
 // structured config without requiring environment variables.
 type ForwarderConfig struct {
@@ -71,6 +74,8 @@ type Forwarder struct {
 	onResult      func(Signal, bool)
 	sendTimeout   time.Duration
 	maxDrainBytes int64
+	sending       context.Context // ends when giveUp is called
+	giveUp        context.CancelFunc
 	wg            sync.WaitGroup
 	mu            sync.RWMutex
 	closed        bool
@@ -157,6 +162,7 @@ func NewForwarderFromConfig(cfg ForwarderConfig) (*Forwarder, error) {
 			f.headers[key] = v
 		}
 	}
+	f.sending, f.giveUp = context.WithCancel(context.Background())
 	for i := 0; i < workers; i++ {
 		f.wg.Add(1)
 		go f.run()
@@ -291,7 +297,7 @@ func (f *Forwarder) send(job forwardJob) bool {
 	if drain <= 0 {
 		drain = DefaultForwardDrainBytes
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(f.sending, timeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, f.endpoints[job.signal], bytes.NewReader(job.body))
 	if err != nil {
@@ -310,7 +316,8 @@ func (f *Forwarder) send(job forwardJob) bool {
 	return resp.StatusCode >= 200 && resp.StatusCode < 300
 }
 
-// Close stops accepting data and waits for queued sends.
+// Close stops accepting data and sends what is queued. What the collector has
+// not taken after three seconds is given up and reported as failed.
 func (f *Forwarder) Close() {
 	if f == nil {
 		return
@@ -323,6 +330,8 @@ func (f *Forwarder) Close() {
 	f.closed = true
 	close(f.queue)
 	f.mu.Unlock()
+	defer f.giveUp()
+	defer time.AfterFunc(forwardCloseTimeout, f.giveUp).Stop()
 	f.wg.Wait()
 }
 
