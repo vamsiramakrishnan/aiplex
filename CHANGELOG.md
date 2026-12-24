@@ -64,7 +64,9 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 
 - A usage report could be lost when the database was busy at the end of a call, and its budget stayed held. The report is now accepted and booked in one transaction, and kept for a later try if that cannot commit.
 - A stream whose caller leaves between the provider's last event and the end of the answer is booked with its final usage. That usage was dropped, and the call held its budget.
-- `AIPLEX_QUOTA_CLIENT_DISCONNECT_SETTLE_AFTER` covers every caller that leaves. It missed those that stopped reading or closed the connection while an answer was written, and those of tools and agents. Their calls held their budget.
+- `AIPLEX_QUOTA_CLIENT_DISCONNECT_SETTLE_AFTER` covers every caller that leaves. It missed those that stopped reading or closed the connection while an answer was written, and those of tools, agents and metered WebSocket sessions. Their calls held their budget.
+- A response on a token-metered Realtime or Responses session that failed, was cancelled or ended incomplete is settled with the usage that the provider reports for it. It used to stay held. A Gemini Live window that is cut off keeps the usage reported so far.
+- A provider event without its `response` on such a session no longer stops the API process.
 - Calls that end while the quota store is out of reach, for example during a database failover, are booked when it is back. In 2.2.0 their usage was lost and they held their budget without a trace.
 - A model call under quota holds its request body twice in memory while it waits for the provider, like a call without quota. It was four times.
 - The generated EnvoyLite configuration no longer ends calls on `/api/v1/llm`, `/api/v1/mcp` and `/api/v1/a2a` after 60 seconds.

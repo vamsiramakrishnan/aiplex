@@ -12,13 +12,13 @@ package modelapi
 // response may be in flight at a time; a second response.create, a denied
 // admission or an unbounded request is answered with the protocol's own error
 // event and dropped, and the session stays open. response.created binds the
-// in-flight lease; the terminal event (Realtime response.done with status
-// completed, Responses response.completed) settles it on its exact usage
-// before the event reaches the client. Cancelled, failed or incomplete
-// responses, a disconnect, or a response without usage retain the hold as
-// unknown, exactly like an incomplete HTTP stream. A response.create the
-// provider rejects with a validation error before response.created releases
-// it. Realtime turn detection can create responses without a client
+// in-flight lease; the terminal event (Realtime response.done; Responses
+// response.completed, .incomplete, .failed or .cancelled) settles it on its
+// exact usage before the event reaches the client, however the response
+// ended. A response without usage, or a session that ends before the event,
+// retains the hold as unknown, like an incomplete HTTP stream. A
+// response.create the provider rejects with a validation error before
+// response.created releases it. Realtime turn detection can create responses without a client
 // response.create, so a token-metered Realtime session must first send a
 // session.update that disables automatic responses (turn_detection null or
 // create_response false); a response the gateway did not admit closes the
@@ -35,7 +35,8 @@ package modelapi
 // session). If renewal is denied the gateway sends a goAway and closes both
 // sockets with a policy-violation close. A clean close with a final snapshot
 // (no activity after it) settles the last window; an interrupted or stale
-// session retains the open window as unknown.
+// session retains the open window as unknown, with the usage of the last
+// snapshot as observed.
 // Worst-case exposure beyond admitted holds is one allowance per mapped meter:
 // a snapshot jump larger than half an allowance settles as a recorded overrun
 // (debt that blocks further admissions), and after a denied renewal the usage
@@ -147,8 +148,9 @@ type wsGate interface {
 	// settlement is acknowledged first. reply (with an error) is sent to the
 	// client before the session closes.
 	server(ctx context.Context, payload []byte) (reply []byte, err error)
-	// end settles or retains whatever is still open.
-	end(clean bool)
+	// end settles or retains whatever is still open. clean means that the side which
+	// ended the session closed it in order.
+	end(clean, callerGone bool)
 }
 
 var errSessionPolicy = errors.New("session metering policy violated")
@@ -403,22 +405,19 @@ func (a *responseGate) server(ctx context.Context, payload []byte) ([]byte, erro
 	var event struct {
 		Type     string `json:"type"`
 		Status   int    `json:"status"`
-		Response *struct {
+		Response struct {
 			ID     string          `json:"id"`
 			Status string          `json:"status"`
 			Usage  json.RawMessage `json:"usage"`
 		} `json:"response"`
-		Error *struct {
+		Error struct {
 			Type string `json:"type"`
 		} `json:"error"`
 	}
 	if json.Unmarshal(payload, &event) != nil {
 		return nil, nil
 	}
-	id := ""
-	if event.Response != nil {
-		id = event.Response.ID
-	}
+	id := event.Response.ID
 	switch event.Type {
 	case "response.created":
 		if a.pending == nil || a.active != nil {
@@ -436,14 +435,12 @@ func (a *responseGate) server(ctx context.Context, payload []byte) ([]byte, erro
 		}
 		run := a.active
 		a.active, a.activeID = nil, ""
-		completed := event.Type == "response.completed" || (a.realtime && event.Response.Status == "completed")
-		if !completed {
-			run.finish(execution.Result{ResponseComplete: true, Err: fmt.Errorf("response ended %s without settled usage", event.Type)})
-			return nil, nil
-		}
 		value, err := a.terminalUsage(ctx, payload, event.Response.Usage)
 		if err != nil {
 			run.finish(execution.Result{ResponseComplete: true, Err: err})
+			if event.Type != "response.completed" && event.Response.Status != "completed" {
+				return nil, nil // a response that failed can be without usage
+			}
 			return nil, err
 		}
 		run.modelIdentity(value)
@@ -463,12 +460,16 @@ func (a *responseGate) server(ctx context.Context, payload []byte) ([]byte, erro
 		// a response: a request validation error is not processed.
 		run := a.pending
 		a.pending = nil
-		rejected := (a.realtime && event.Error != nil && event.Error.Type == "invalid_request_error") || (!a.realtime && event.Status >= 400 && event.Status < 500 && a.gateway.rejectedBeforeProcessing(event.Status))
+		rejected := (a.realtime && event.Error.Type == "invalid_request_error") || (!a.realtime && event.Status >= 400 && event.Status < 500 && a.gateway.rejectedBeforeProcessing(event.Status))
 		status := event.Status
 		if status == 0 {
 			status = http.StatusBadRequest
 		}
 		run.finish(execution.Result{StatusCode: status, ResponseComplete: true, Rejected: rejected, Err: fmt.Errorf("response.create rejected")})
+	default:
+		if !a.realtime { // sound says nothing about the tokens
+			a.active.received(nativePayload{data: payload})
+		}
 	}
 	return nil, nil
 }
@@ -492,9 +493,9 @@ func (a *responseGate) terminalUsage(ctx context.Context, payload []byte, usage 
 	return value.usage, nil
 }
 
-func (a *responseGate) end(bool) {
-	a.pending.close()
-	a.active.close()
+func (a *responseGate) end(_, callerGone bool) {
+	a.pending.interrupt(callerGone)
+	a.active.interrupt(callerGone)
 }
 
 // realtimeTokenCounters maps a Realtime response.usage to disjoint modality
@@ -593,10 +594,22 @@ func (a *liveWindowGate) delta() map[string]int64 {
 	return out
 }
 
-func (a *liveWindowGate) settle(run *executionRun, counters map[string]int64) error {
-	value := UsageObservation{Source: "upstream", SurfaceID: a.gateway.surface.ID, OperationID: a.operation, Counters: counters, Cumulative: true, Terminal: true}
+// used is the largest counter of the open window.
+func (a *liveWindowGate) used() (used int64) {
+	for _, n := range a.delta() {
+		used = max(used, n)
+	}
+	return used
+}
+
+func (a *liveWindowGate) observe(run *executionRun, counters map[string]int64, final bool) error {
+	value := UsageObservation{Source: "upstream", SurfaceID: a.gateway.surface.ID, OperationID: a.operation, Counters: counters, Cumulative: true, Terminal: final}
 	run.modelIdentity(&value)
-	if err := run.observe(value); err != nil {
+	return run.observe(value)
+}
+
+func (a *liveWindowGate) settle(run *executionRun, counters map[string]int64) error {
+	if err := a.observe(run, counters, true); err != nil {
 		run.finish(execution.Result{ResponseComplete: true, Err: err})
 		return err
 	}
@@ -630,13 +643,7 @@ func (a *liveWindowGate) server(_ context.Context, payload []byte) ([]byte, erro
 		snapshot[name] = counters[name]
 	}
 	a.last, a.stale = snapshot, false
-	used := int64(0)
-	for _, name := range liveCounterNames {
-		if d := a.last[name] - a.baseline[name]; d > used {
-			used = d
-		}
-	}
-	if used*2 < a.allowance {
+	if a.used()*2 < a.allowance {
 		return nil, nil
 	}
 	// Settle the current window on the exact snapshot delta first (this
@@ -659,13 +666,19 @@ func (a *liveWindowGate) server(_ context.Context, payload []byte) ([]byte, erro
 	return nil, nil
 }
 
-func (a *liveWindowGate) end(clean bool) {
+func (a *liveWindowGate) end(clean, callerGone bool) {
 	if a.current == nil {
 		return
 	}
-	if clean && !a.stale && !a.broken && a.last != nil {
-		_ = a.settle(a.current, a.delta())
-		return
+	if a.last != nil && !a.broken {
+		if clean && !a.stale {
+			_ = a.settle(a.current, a.delta())
+			return
+		}
+		if a.used() > 0 {
+			// The window has used at least what the last snapshot says.
+			_ = a.observe(a.current, a.delta(), false)
+		}
 	}
-	a.current.close()
+	a.current.interrupt(callerGone)
 }

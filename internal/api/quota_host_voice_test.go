@@ -170,19 +170,6 @@ func (f *quotaHostModelFixture) voiceSession(t *testing.T) int {
 	return 0
 }
 
-func (f *quotaHostModelFixture) voiceAttempts(t *testing.T) []quotaplex.AttemptInfo {
-	t.Helper()
-	var out []quotaplex.AttemptInfo
-	for _, record := range quotaHostTestAttempts(t, f.store) {
-		info, err := f.host.Engines()["tenant"].GetAttempt(context.Background(), "tenant", record.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		out = append(out, info)
-	}
-	return out
-}
-
 // Admission reserves the configured maximum; settlement uses session.closed,
 // rounded up to whole seconds (45.8 s -> 46, 0.1 s -> 1, never 0).
 func TestVoiceSecondsReserveTheMaximumAndSettleRoundedUp(t *testing.T) {
@@ -196,7 +183,7 @@ func TestVoiceSecondsReserveTheMaximumAndSettleRoundedUp(t *testing.T) {
 			if status := f.voiceSession(t); status != 0 {
 				t.Fatalf("session refused: %d", status)
 			}
-			attempts := f.voiceAttempts(t)
+			attempts := f.sessionAttempts(t)
 			if len(attempts) == 1 && (attempts[0].Plan.Bounds["voice_seconds"] != 120 || attempts[0].Plan.Bounds["usd"] != 1200) {
 				t.Fatalf("admission must reserve the configured maximum: %+v", attempts[0].Plan.Bounds)
 			}
@@ -214,7 +201,7 @@ func TestVoiceSecondsWithoutAMaximumIsRefusedBeforeTheDial(t *testing.T) {
 	if status := f.voiceSession(t); status != http.StatusServiceUnavailable {
 		t.Fatalf("status %d", status)
 	}
-	if f.calls.Load() != 0 || len(f.voiceAttempts(t)) != 0 {
+	if f.calls.Load() != 0 || len(f.sessionAttempts(t)) != 0 {
 		t.Fatalf("a session with no maximum reached the provider or was admitted: calls=%d", f.calls.Load())
 	}
 }
@@ -227,7 +214,7 @@ func TestVoiceSecondsInterruptedSessionStaysUnknown(t *testing.T) {
 	if status := f.voiceSession(t); status != 0 {
 		t.Fatalf("session refused: %d", status)
 	}
-	attempts := f.voiceAttempts(t)
+	attempts := f.sessionAttempts(t)
 	if len(attempts) != 1 || attempts[0].Decision.State != "unknown" || len(attempts[0].Actual) != 0 {
 		t.Fatalf("an interrupted session must stay unknown: %+v", attempts)
 	}
@@ -253,6 +240,30 @@ func TestVoiceSecondsInterruptedSessionStaysUnknown(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("the seconds meter is missing from the unknown report: %+v", report.Unknown.Exposure)
+	}
+}
+
+// The hold of a session whose caller hung up is released by its own setting. The last
+// length that the provider reported counts as used.
+func TestVoiceSecondsAfterTheCallerHungUp(t *testing.T) {
+	f := voiceQuotaFixture(t, voiceFixtureOptions{secondPrice: 10, maxSeconds: 120, upstream: func(conn *websocket.Conn) {
+		_, _, _ = conn.ReadMessage() // session.start
+		_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"session.started"}`))
+		_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"session.usage.updated","usage":{"seconds":12.5}}`))
+		_, _, _ = conn.ReadMessage() // until the session is over
+	}})
+	conn, done := f.dialSession(t, "/v1/live/sessions?model=model-v1")
+	_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"session.start","session":{"model":"model-v1"}}`))
+	for range 2 {
+		if _, _, err := conn.ReadMessage(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = conn.Close()
+	<-done
+	attempts := f.sessionAttempts(t)
+	if len(attempts) != 1 || attempts[0].Decision.State != "unknown" || attempts[0].UnknownReason != quotaplex.UnknownClientDisconnected || attempts[0].ObservedUsage["voice_seconds"] != 13 {
+		t.Fatalf("%+v", attempts)
 	}
 }
 
@@ -366,7 +377,7 @@ func TestVoiceSecondsSurfaceOverARequestCountBindingIsRefused(t *testing.T) {
 	if f.calls.Load() != 0 {
 		t.Fatal("the session reached the provider")
 	}
-	for _, info := range f.voiceAttempts(t) {
+	for _, info := range f.sessionAttempts(t) {
 		if info.Decision.State != "aborted" || len(info.Actual) != 0 {
 			t.Fatalf("the request-count lease must be released, not settled: %+v", info.Decision)
 		}
@@ -379,13 +390,13 @@ func TestVoiceSecondsSurfaceOverARequestCountBindingIsRefused(t *testing.T) {
 func TestVoiceSecondsRejectedHandshakeReleasesTheReservation(t *testing.T) {
 	f := voiceQuotaFixture(t, voiceFixtureOptions{secondPrice: 10, maxSeconds: 120, handshake: http.StatusForbidden})
 	_ = f.voiceSession(t)
-	attempts := f.voiceAttempts(t)
+	attempts := f.sessionAttempts(t)
 	if len(attempts) != 1 || attempts[0].Decision.State != "settled" || attempts[0].Actual["requests"] != 1 || attempts[0].Actual["voice_seconds"] != 0 || attempts[0].Actual["usd"] != 0 {
 		t.Fatalf("403 handshake: %+v", attempts)
 	}
 	f = voiceQuotaFixture(t, voiceFixtureOptions{secondPrice: 10, maxSeconds: 120, handshake: http.StatusBadGateway})
 	_ = f.voiceSession(t)
-	attempts = f.voiceAttempts(t)
+	attempts = f.sessionAttempts(t)
 	if len(attempts) != 1 || attempts[0].Decision.State != "unknown" || attempts[0].Plan.Bounds["voice_seconds"] != 120 {
 		t.Fatalf("502 handshake must stay unknown holding the maximum: %+v", attempts)
 	}
@@ -415,7 +426,7 @@ func TestVoiceSecondsRoundingNeverExceedsTheHold(t *testing.T) {
 func TestVoiceSecondsUnknownSessionReconciles(t *testing.T) {
 	f := voiceQuotaFixture(t, voiceFixtureOptions{secondPrice: 10, maxSeconds: 120, upstream: voiceUpstream(t, "live.interrupted.ws.jsonl", "")})
 	_ = f.voiceSession(t)
-	attempts := f.voiceAttempts(t)
+	attempts := f.sessionAttempts(t)
 	if len(attempts) != 1 || attempts[0].Decision.State != "unknown" {
 		t.Fatalf("%+v", attempts)
 	}

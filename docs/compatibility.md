@@ -102,7 +102,8 @@ it. The sections below name what changes for operators and callers.
   `AIPLEX_QUOTA_CLIENT_DISCONNECT_SETTLE_AFTER` or
   `AIPLEX_QUOTA_UNKNOWN_AUTO_EXPIRE_AFTER`, expect budgets to show more usage, and the
 - `AIPLEX_QUOTA_CLIENT_DISCONNECT_SETTLE_AFTER` applies to more calls than before: also
-  to those of tools and agents, and to callers that close the connection or stop reading.
+  to those of tools, agents and metered WebSocket sessions, and to callers that close the
+  connection or stop reading.
   calls that 2.2.0 had not released yet to be released soon after the upgrade. Those calls
   have no estimate and are booked as 2.2.0 would have, often with 0. To charge them,
   reconcile them before you use the settings again.

@@ -88,13 +88,13 @@ out-of-band `input` and `conversation` selection are refused; Responses: the
 `openai-text` request rules plus no `stream_id` lanes) is answered with the
 protocol's own `error` event (`error.code` = the quota code, e.g.
 `QUOTA_BUDGET_EXHAUSTED`) and dropped; the session stays open. `response.created`
-binds the lease; the terminal event (Realtime `response.done` with status
-`completed`, Responses `response.completed`) is settled on its exact usage and
-acknowledged before it reaches the client. Cancelled, failed or incomplete
-responses, a response without usage and a disconnect retain the hold as
-unknown, as for an incomplete HTTP stream; a provider `invalid_request_error`
-(Realtime) or a 4xx rejection status (Responses) before `response.created`
-releases it. Realtime turn detection can create responses without a client
+binds the lease; the terminal event (Realtime `response.done`; Responses
+`response.completed`, `.incomplete`, `.failed` or `.cancelled`) is settled on its
+exact usage and acknowledged before it reaches the client, however the response
+ended. A response without usage, and a session that ends before the terminal
+event, retain the hold as unknown, as for an incomplete HTTP stream; a provider
+`invalid_request_error` (Realtime) or a 4xx rejection status (Responses) before
+`response.created` releases it. Realtime turn detection can create responses without a client
 `response.create`, so a token-metered Realtime session must first send a
 `session.update` with `turn_detection` null or `create_response: false` (GA
 `session.audio.input.turn_detection` or beta `session.turn_detection`); every
@@ -118,7 +118,8 @@ consumed half of the window, the window settles exactly on the snapshot delta
 window is admitted. A denied renewal sends `{"goAway":{"timeLeft":"0s"}}` and
 closes both sockets with a policy-violation close. A clean close whose last
 message was a snapshot settles the open window; an interruption, or model
-output/input after the last snapshot, retains the open window as unknown.
+output/input after the last snapshot, retains the open window as unknown, with
+the usage of that snapshot as observed.
 Resumed sessions are refused in token mode. Omitted Live counters are 0
 (proto3 scalar omission). **Worst-case exposure beyond admitted holds: one
 allowance per mapped meter** — a snapshot jump larger than half a window
@@ -204,8 +205,10 @@ see it:
   disconnect, a `session.usage.updated` snapshot without the close, or the
   session cut at `max_session_seconds`): the attempt is not settled. It is
   marked unknown and keeps its whole reservation (the maximum), exactly as an
-  incomplete HTTP stream does. It is never settled at the last snapshot (a
-  lower bound) or at zero. It appears in QuotaPlex's unknown-attempt report
+  incomplete HTTP stream does. It is not settled at the last snapshot (a
+  lower bound) or at zero, unless you let such attempts
+  [end by age](quotaplex-integration.md#calls-without-a-final-usage-report).
+  It appears in QuotaPlex's unknown-attempt report
   (`aiplex quota unknown`) with its held seconds (`unit: "seconds"`) and, if
   priced, its held cost. A session cut at the maximum is not settled at the
   maximum either: the gateway measured its own connection, not the

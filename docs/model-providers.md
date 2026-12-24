@@ -316,8 +316,9 @@ surface keep session metering. With a quota binding of profile `voice-seconds` (
 - **Settlement** uses `session.closed`'s `usage.seconds` after a clean close, rounded up
   to whole seconds (100 ms is 1 second; a positive length is never 0).
 - **No confirmed length** (no `session.closed`, a drop, a disconnect, the session cut at
-  its maximum): the attempt stays unknown and keeps the whole reservation; it is never
-  settled at the last snapshot or at zero.
+  its maximum): the attempt stays unknown and keeps the whole reservation. It is not
+  settled at the last snapshot or at zero, unless you let such attempts
+  [end by age](quotaplex-integration.md#calls-without-a-final-usage-report).
 - **Only a `voice-seconds` binding** admits these sessions. A surface saved with
   `seconds` over a binding of another profile is refused at save; if the binding changes
   later, each session is refused before the dial (`501 UNSUPPORTED_EXECUTION_TRANSPORT`).
@@ -369,12 +370,12 @@ not per session.
 - **OpenAI Realtime and Responses WebSocket mode.** Each client `response.create` is
   admitted before it is relayed. One response may be in flight at a time. A second
   `response.create`, a quota denial, or an unbounded request is answered with the protocol's
-  own error event, and the session stays open. The terminal event (`response.done` with
-  status `completed` for Realtime, `response.completed` for Responses) settles the response on
-  its exact usage. Realtime settles on disjoint modality meters (`openai-realtime`). Its
-  input and output breakdowns must add up to the reported totals. Cancelled, failed or
-  incomplete responses, a response without usage, and a disconnect retain the hold as
-  unknown.
+  own error event, and the session stays open. The terminal event (`response.done` for
+  Realtime, `response.completed`, `.incomplete`, `.failed` or `.cancelled` for Responses)
+  settles the response on its exact usage, however it ended. Realtime settles on disjoint
+  modality meters (`openai-realtime`). Its input and output breakdowns must add up to the
+  reported totals. A response without usage, and a session that ends before the terminal
+  event, retain the hold as unknown.
 - **Realtime turn detection.** A token-metered Realtime session must first send a
   `session.update` that disables automatic responses (`turn_detection` null, or
   `create_response: false`). Any other event before that is refused. A response the gateway
@@ -387,8 +388,8 @@ not per session.
   delta, and the next window is admitted. Windows never overlap. A denied renewal sends
   `{"goAway":{"timeLeft":"0s"}}` and closes both sockets with a policy-violation close. A
   clean close whose last message was a snapshot settles the open window. An interruption, or
-  model output or input after the last snapshot, retains the open window as unknown. Resumed
-  sessions are refused in token mode.
+  model output or input after the last snapshot, retains the open window as unknown, with the
+  usage of that snapshot as observed. Resumed sessions are refused in token mode.
 - **Gemini Live overrun bound.** Worst-case exposure beyond admitted holds: one allowance per
   mapped meter — a snapshot jump larger than half a window settles as a recorded overrun
   (debt that blocks further admissions, never dropped), and after a denied renewal the usage

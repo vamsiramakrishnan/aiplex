@@ -186,9 +186,13 @@ func (r *executionRun) finish(result execution.Result) error {
 	result.OutputText = r.text
 	return r.lifecycle().Finish(result)
 }
-func (r *executionRun) close() {
+func (r *executionRun) close() { r.interrupt(false) }
+
+// interrupt ends an exchange that has no complete answer. After a WebSocket upgrade
+// only the relay can tell whether the caller has left.
+func (r *executionRun) interrupt(callerGone bool) {
 	if r != nil {
-		_ = r.lifecycle().Close(execution.Result{Err: errors.New("execution response incomplete"), OutputText: r.text})
+		_ = r.lifecycle().Close(execution.Result{Err: errors.New("execution response incomplete"), OutputText: r.text, CallerGone: callerGone})
 	}
 }
 

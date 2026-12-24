@@ -114,6 +114,19 @@ func (f *quotaHostModelFixture) dialSession(t *testing.T, path string) (*websock
 	return conn, done
 }
 
+func (f *quotaHostModelFixture) sessionAttempts(t *testing.T) []quotaplex.AttemptInfo {
+	t.Helper()
+	var out []quotaplex.AttemptInfo
+	for _, record := range quotaHostTestAttempts(t, f.store) {
+		info, err := f.host.Engines()["tenant"].GetAttempt(context.Background(), "tenant", record.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, info)
+	}
+	return out
+}
+
 func sessionBudgets(t *testing.T, f *quotaHostModelFixture) (held, consumed int64) {
 	t.Helper()
 	records := quotaHostTestAttempts(t, f.store)
@@ -234,29 +247,43 @@ func TestManagedRealtimeDisconnectRetainsResponseHold(t *testing.T) {
 	for _, native := range append(append([]string(nil), quotaRealtimeInputCounters...), quotaRealtimeOutputCounters...) {
 		meters[native] = 1
 	}
-	f, path := sessionQuotaFixture(t, quotaProfileRealtime, "openai.v1.realtime", modelapi.ProviderOpenAI, meters, 10000, false, 0, func(conn *websocket.Conn) {
-		_, _, _ = conn.ReadMessage()
-		_, _, _ = conn.ReadMessage()
-		_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.created","response":{"id":"resp_1","status":"in_progress"}}`))
-		_ = conn.UnderlyingConn().Close()
-	})
-	conn, done := f.dialSession(t, path)
-	defer conn.Close()
-	_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"session.update","session":{"turn_detection":null}}`))
-	_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","response":{"max_output_tokens":3}}`))
-	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-	for {
-		_, payload, err := conn.ReadMessage()
-		if err != nil {
-			break
-		}
-		t.Logf("relayed %s", payload)
-	}
-	conn.Close()
-	<-done
-	held, consumed := sessionBudgets(t, f)
-	if held != 606 || consumed != 0 {
-		t.Fatal("interrupted response released or charged", held, consumed)
+	for _, leaves := range []string{"provider", "caller"} {
+		t.Run(leaves, func(t *testing.T) {
+			f, path := sessionQuotaFixture(t, quotaProfileRealtime, "openai.v1.realtime", modelapi.ProviderOpenAI, meters, 10000, false, 0, func(conn *websocket.Conn) {
+				_, _, _ = conn.ReadMessage()
+				_, _, _ = conn.ReadMessage()
+				_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.created","response":{"id":"resp_1","status":"in_progress"}}`))
+				if leaves == "caller" {
+					_, _, _ = conn.ReadMessage() // until the session is over
+				}
+				_ = conn.UnderlyingConn().Close()
+			})
+			conn, done := f.dialSession(t, path)
+			defer conn.Close()
+			_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"session.update","session":{"turn_detection":null}}`))
+			_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","response":{"max_output_tokens":3}}`))
+			_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+			for {
+				_, payload, err := conn.ReadMessage()
+				if err != nil {
+					break
+				}
+				t.Logf("relayed %s", payload)
+				if leaves == "caller" {
+					break
+				}
+			}
+			conn.Close()
+			<-done
+			held, consumed := sessionBudgets(t, f)
+			if held != 606 || consumed != 0 {
+				t.Fatal("interrupted response released or charged", held, consumed)
+			}
+			attempts := f.sessionAttempts(t)
+			if len(attempts) != 1 || (attempts[0].UnknownReason == quotaplex.UnknownClientDisconnected) != (leaves == "caller") {
+				t.Fatalf("%+v", attempts)
+			}
+		})
 	}
 }
 
@@ -271,13 +298,16 @@ func TestManagedLiveAllowanceRenewsSettlesAndClosesOnDenial(t *testing.T) {
 		wantClose int
 		consumed  int64
 		held      int64
+		observed  int64 // by the window that stays open
 	}{
 		// Two windows of 1024: the first settles at renewal (600), the second
 		// at clean close (900 - 600 = 300).
-		{"renewed", 4096, websocket.CloseNormalClosure, 900, 0},
+		{"renewed", 4096, websocket.CloseNormalClosure, 900, 0, 0},
 		// The first window settles 600 at renewal; the second 1024 hold does
 		// not fit the remaining budget: goAway and a policy close.
-		{"denied", 1500, websocket.ClosePolicyViolation, 600, 0},
+		{"denied", 1500, websocket.ClosePolicyViolation, 600, 0, 0},
+		// The second window keeps its hold and what the last snapshot says.
+		{"interrupted", 4096, websocket.CloseInternalServerErr, 600, 1024, 300},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			f, path := sessionQuotaFixture(t, quotaProfileLiveAllowance, "live.connect", "google", map[string]int64{"total_tokens": 1}, test.limit, true, 1024, func(conn *websocket.Conn) {
@@ -285,6 +315,9 @@ func TestManagedLiveAllowanceRenewsSettlesAndClosesOnDenial(t *testing.T) {
 				_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"setupComplete":{}}`))
 				_ = conn.WriteMessage(websocket.TextMessage, snapshot(600))
 				_ = conn.WriteMessage(websocket.TextMessage, snapshot(900))
+				if test.name == "interrupted" {
+					return
+				}
 				_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second))
 				_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
 				_, _, _ = conn.ReadMessage()
@@ -312,6 +345,11 @@ func TestManagedLiveAllowanceRenewsSettlesAndClosesOnDenial(t *testing.T) {
 			held, consumed := sessionBudgets(t, f)
 			if held != test.held || consumed != test.consumed {
 				t.Fatal("allowance windows wrong", held, consumed)
+			}
+			for _, attempt := range f.sessionAttempts(t) {
+				if attempt.Decision.State == "unknown" && attempt.ObservedUsage["total_tokens"] != test.observed {
+					t.Fatalf("open window: %+v", attempt.ObservedUsage)
+				}
 			}
 		})
 	}

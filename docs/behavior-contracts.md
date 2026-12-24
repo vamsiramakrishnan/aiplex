@@ -487,6 +487,10 @@ finished but the client never received that event, keep the verified usage
 and record a client disconnect. If the provider connection broke after a
 stop marker, suppress the translated completion and retain only partial evidence.
 
+Settle each response of a session by the usage that the provider reports for it,
+whether it was completed, cancelled or failed. When a session breaks off, keep
+the usage reported so far, and who left.
+
 ### `edge.forward` Preserve the decision across the proxy
 
 Use the configured single hop and caller identity. Keep all six supported

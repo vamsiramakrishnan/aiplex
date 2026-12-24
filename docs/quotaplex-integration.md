@@ -452,7 +452,7 @@ duration from `1m` to `720h`:
 | `AIPLEX_QUOTA_UNKNOWN_AUTO_EXPIRE_AFTER` | `unknown_auto_expire_after` | All unknown attempts, also those whose client disconnected if this time passes first |
 
 A client has disconnected if it cancels the request, closes its connection or no longer
-takes the answer. That goes for models, tools and agents.
+takes the answer. That goes for models, tools, agents and metered WebSocket sessions.
 
 Neither ends an attempt that waits for batch results, that was answered by another
 model than the admitted one, or that has stored evidence.
@@ -468,8 +468,8 @@ meter:
 
 The estimate leaves out what the gateway cannot see: a conversation the provider
 stores (`previous_response_id`), cached content referred to by name, and reasoning
-that was never sent. A meter with neither figure is settled as zero and marked
-`unknown` in the attempt's `usage_basis`. Budget views show how many requests were
+that was never sent. A meter with neither figure, such as those of a Realtime response
+that was cut off, is settled as zero and marked `unknown` in the attempt's `usage_basis`. Budget views show how many requests were
 settled with an estimate (`estimated_requests`).
 
 Before you turn a setting on:

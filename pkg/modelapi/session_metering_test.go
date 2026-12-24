@@ -224,6 +224,226 @@ func checkTokenSessionFixture(t *testing.T, route fixtureRoute, data []byte, wan
 	}
 }
 
+// meteredSession opens a token-metered session whose upstream side provider plays.
+// leases waits until the session is over and returns what was admitted, in order.
+func meteredSession(t *testing.T, call *fixtureCall, provider func(*websocket.Conn), mutate func(*Options)) (caller *websocket.Conn, leases func() []*collectingLease) {
+	t.Helper()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.Close()
+		provider(conn)
+	}))
+	t.Cleanup(upstream.Close)
+	s := call.surface(upstream.URL)
+	s.WebSocket = &WebSocketSessions{Metering: SessionMeteringToken, TokenAllowance: MinTokenAllowance}
+	opts := options(t, upstream.URL, newOwnership())
+	if s.Provider != nil {
+		opts.TokenSource, opts.Credential = nil, NoCredential()
+	}
+	var admitted []*collectingLease
+	opts.Execution = ExecutionPreparerFunc(func(context.Context, ExecutionRequest) (execution.Lease, error) {
+		lease := &collectingLease{}
+		admitted = append(admitted, lease)
+		return lease, nil
+	})
+	if mutate != nil {
+		mutate(&opts)
+	}
+	g, err := NewGateway(s, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan struct{})
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(ended)
+		g.ServeHTTP(w, r)
+	}))
+	t.Cleanup(gateway.Close)
+	caller, _, err = websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(gateway.URL, "http")+call.path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = caller.Close() })
+	return caller, func() []*collectingLease { <-ended; return admitted }
+}
+
+func sendAll(t *testing.T, conn *websocket.Conn, messages ...string) {
+	t.Helper()
+	for _, message := range messages {
+		if err := conn.WriteMessage(websocket.TextMessage, []byte(message)); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+func receive(t *testing.T, conn *websocket.Conn, n int) (last string) {
+	t.Helper()
+	for range n {
+		_, message, err := conn.ReadMessage()
+		if err != nil {
+			t.Error(err)
+			return last
+		}
+		last = string(message)
+	}
+	return last
+}
+
+// A provider bills what it generated, whatever ended the response. The session goes on
+// after it.
+func TestUnfinishedSessionResponseIsSettled(t *testing.T) {
+	const (
+		text  = `{"input_tokens":100,"input_tokens_details":{"cached_tokens":0},"output_tokens":50,"output_tokens_details":{"reasoning_tokens":0},"total_tokens":150}`
+		sound = `{"input_tokens":100,"output_tokens":50,"total_tokens":150,"input_token_details":{"text_tokens":60,"audio_tokens":40,"cached_tokens":0},"output_token_details":{"text_tokens":10,"audio_tokens":40}}`
+	)
+	responses := []string{`{"type":"response.create","model":"fixture-model-b","input":"hi","max_output_tokens":64,"store":false}`}
+	realtime := []string{`{"type":"session.update","session":{"turn_detection":null}}`, `{"type":"response.create","response":{"max_output_tokens":64}}`}
+	for _, test := range []struct {
+		event, status, usage string
+		call                 *fixtureCall
+		requests             []string
+		settled              bool
+	}{
+		{"response.incomplete", "incomplete", text, callResponsesWS, responses, true},
+		{"response.failed", "failed", text, callResponsesWS, responses, true},
+		{"response.failed", "failed", "null", callResponsesWS, responses, false},
+		{"response.done", "cancelled", sound, callRealtime, realtime, true},
+		{"response.done", "incomplete", sound, callRealtime, realtime, true},
+		{"response.done", "failed", "null", callRealtime, realtime, false},
+	} {
+		t.Run(test.event+"/"+test.status+"/"+test.usage[:4], func(t *testing.T) {
+			answer := func(id, event, status, usage string) []string {
+				return []string{
+					`{"type":"response.created","response":{"id":"` + id + `"}}`,
+					`{"type":"` + event + `","response":{"id":"` + id + `","model":"fixture-model-b","status":"` + status + `","usage":` + usage + `}}`,
+				}
+			}
+			complete, usage := "response.completed", text
+			if test.call == callRealtime {
+				complete, usage = "response.done", sound
+			}
+			caller, leases := meteredSession(t, test.call, func(conn *websocket.Conn) {
+				receive(t, conn, len(test.requests))
+				sendAll(t, conn, answer("resp_1", test.event, test.status, test.usage)...)
+				receive(t, conn, 1)
+				sendAll(t, conn, answer("resp_2", complete, "completed", usage)...)
+				_ = drain(conn)
+			}, nil)
+			sendAll(t, caller, test.requests...)
+			if last := receive(t, caller, 2); !strings.Contains(last, test.status) {
+				t.Fatalf("got %s", last)
+			}
+			sendAll(t, caller, test.requests[len(test.requests)-1])
+			if last := receive(t, caller, 2); !strings.Contains(last, `"completed"`) {
+				t.Fatalf("got %s", last)
+			}
+			_ = caller.Close()
+			admitted := leases()
+			if len(admitted) != 2 {
+				t.Fatalf("%d responses admitted", len(admitted))
+			}
+			for i, settled := range []bool{test.settled, true} {
+				lease := admitted[i]
+				reports := lease.terminalObservations()
+				if lease.isSettled() != settled || len(lease.results) != 1 || (len(reports) == 1) != settled {
+					t.Fatalf("response %d: settled %t, %+v, %+v", i+1, lease.isSettled(), lease.results, lease.observations)
+				}
+				if settled && (reports[0].Counters["input_tokens"] != 100 || reports[0].Counters["output_tokens"] != 50) {
+					t.Errorf("response %d: %v", i+1, reports[0].Counters)
+				}
+			}
+		})
+	}
+}
+
+// An event that lacks its response object must not take the process down.
+func TestSessionEventsWithoutAResponse(t *testing.T) {
+	caller, leases := meteredSession(t, callRealtime, func(conn *websocket.Conn) {
+		receive(t, conn, 2)
+		sendAll(t, conn, `{"type":"response.created"}`, `{"type":"response.done"}`)
+		_ = drain(conn)
+	}, nil)
+	sendAll(t, caller, `{"type":"session.update","session":{"turn_detection":null}}`, `{"type":"response.create","response":{"max_output_tokens":64}}`)
+	receive(t, caller, 2)
+	_ = caller.Close()
+	if admitted := leases(); len(admitted) != 1 || admitted[0].isSettled() || len(admitted[0].results) != 1 {
+		t.Fatalf("%d responses admitted", len(admitted))
+	}
+}
+
+// A session that breaks off passes on what is known about its open exchange: the usage
+// the provider has reported, the text that arrived, and whether the caller left. Only
+// the session can tell the last: net/http knows nothing of a connection after the
+// upgrade.
+func TestInterruptedSessionTellsWhatIsKnown(t *testing.T) {
+	sessions := []struct {
+		name, request string
+		call          *fixtureCall
+		answer        []string
+		text, used    int64
+	}{
+		{"response", `{"type":"response.create","model":"fixture-model-b","input":"hi","max_output_tokens":64,"store":false}`, callResponsesWS, []string{
+			`{"type":"response.created","response":{"id":"resp_1"}}`,
+			`{"type":"response.output_text.delta","delta":"hello "}`,
+			`{"type":"response.output_text.delta","delta":"world"}`,
+		}, 11, 0},
+		{"Live window", callLive.body, callLive, []string{
+			`{"setupComplete":{}}`,
+			`{"usageMetadata":{"totalTokenCount":600}}`, // settles the first window
+			`{"usageMetadata":{"totalTokenCount":700}}`,
+			`{"serverContent":{}}`,
+		}, 0, 100},
+	}
+	for _, session := range sessions {
+		for _, end := range []string{"caller", "provider", "time limit"} {
+			t.Run(session.name+"/"+end, func(t *testing.T) {
+				t.Parallel()
+				received := make(chan struct{})
+				caller, leases := meteredSession(t, session.call, func(conn *websocket.Conn) {
+					receive(t, conn, 1)
+					sendAll(t, conn, session.answer...)
+					<-received
+					if end != "provider" {
+						_ = drain(conn)
+					}
+				}, func(opts *Options) {
+					if end == "time limit" {
+						opts.MaxStreamDuration = time.Second
+					}
+				})
+				sendAll(t, caller, session.request)
+				receive(t, caller, len(session.answer))
+				close(received)
+				if end == "caller" {
+					_ = caller.Close()
+				}
+				admitted := leases()
+				open := admitted[len(admitted)-1]
+				if open.isSettled() || len(open.results) != 1 {
+					t.Fatalf("%+v", open.results)
+				}
+				if result := open.results[0]; result.CallerGone != (end == "caller") || result.OutputText != session.text {
+					t.Errorf("caller gone %t, %d bytes of text", result.CallerGone, result.OutputText)
+				}
+				used := int64(0)
+				for _, value := range open.observations {
+					used = value.Counters["total_tokens"]
+					if value.Terminal || !value.Cumulative {
+						t.Errorf("%+v", value)
+					}
+				}
+				if used != session.used {
+					t.Errorf("reported usage of the open exchange: %d", used)
+				}
+			})
+		}
+	}
+}
+
 func TestTokenSessionRefusesUnadmittedResponses(t *testing.T) {
 	route := fixtureRoute{provider: "openai", file: "realtime.ws.jsonl", call: callRealtime, native: natOpenAI, final: true}
 	data := []byte(`{"type":"response.created","response":{"id":"resp_auto"}}` + "\n")

@@ -184,11 +184,12 @@ func cleanClose(err error) bool {
 }
 
 type wsEnd struct {
-	clean    bool
-	upstream bool
-	err      error
-	code     int
-	reason   string
+	clean      bool
+	upstream   bool
+	callerGone bool // it closed its connection or no longer takes messages
+	err        error
+	code       int
+	reason     string
 }
 
 // pumpWebSocket relays both directions, feeds the adapter, and settles the
@@ -229,7 +230,7 @@ func (g *Gateway) pumpWebSocket(ctx context.Context, client, upstream *websocket
 		return nil
 	}
 	closeEnd := func(err error, upstreamSide bool) wsEnd {
-		end := wsEnd{clean: cleanClose(err), upstream: upstreamSide, err: err, code: websocket.CloseAbnormalClosure}
+		end := wsEnd{clean: cleanClose(err), upstream: upstreamSide, callerGone: !upstreamSide, err: err, code: websocket.CloseAbnormalClosure}
 		var closeErr *websocket.CloseError
 		if errors.As(err, &closeErr) {
 			end.code, end.reason = closeErr.Code, closeErr.Text
@@ -265,7 +266,7 @@ func (g *Gateway) pumpWebSocket(ctx context.Context, client, upstream *websocket
 			}
 			if reply != nil {
 				if err = writeClient(websocket.TextMessage, reply); err != nil {
-					ends <- wsEnd{err: err, code: websocket.CloseAbnormalClosure}
+					ends <- closeEnd(err, false)
 					return
 				}
 			}
@@ -320,7 +321,7 @@ func (g *Gateway) pumpWebSocket(ctx context.Context, client, upstream *websocket
 				}
 			}
 			if err = writeClient(kind, payload); err != nil {
-				ends <- wsEnd{err: err, upstream: true, code: websocket.CloseAbnormalClosure}
+				ends <- closeEnd(err, false)
 				return
 			}
 		}
@@ -340,11 +341,12 @@ func (g *Gateway) pumpWebSocket(ctx context.Context, client, upstream *websocket
 	upstream.Close()
 	<-ends
 	close(done)
-	clean := first.clean && ctx.Err() == nil
+	// Once the context has ended, the relay itself closed both connections.
+	clean, callerGone := first.clean && ctx.Err() == nil, first.callerGone && ctx.Err() == nil
 	mu.Lock()
 	final, bound := adapter.end(clean)
 	if gate != nil {
-		gate.end(clean)
+		gate.end(clean, callerGone)
 	}
 	mu.Unlock()
 	if final != nil {
@@ -365,8 +367,9 @@ func (g *Gateway) pumpWebSocket(ctx context.Context, client, upstream *websocket
 	label := UsageObservation{Source: "upstream", SurfaceID: g.surface.ID, OperationID: op.ID, Counters: map[string]int64{}, Cumulative: true, Bound: bound}
 	if run != nil {
 		_ = run.observe(label)
-		// The session (one request) happened; its token usage is unproven.
-		_ = run.finish(execution.Result{StatusCode: http.StatusSwitchingProtocols, ResponseComplete: true, Err: errSessionUsageBound})
+		// A session is one request, however it ended. How long it was, or how many
+		// tokens it used, is not proven.
+		_ = run.finish(execution.Result{StatusCode: http.StatusSwitchingProtocols, ResponseComplete: requestCountRun(run), CallerGone: callerGone, Err: errSessionUsageBound})
 		g.emitLegacy(run.ctx, owner, &label)
 		return
 	}
