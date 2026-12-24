@@ -397,11 +397,11 @@ func TestPublicDiscoveryExemptionsAndStreamingTimeouts(t *testing.T) {
 		return -1, nil
 	}
 
-	_, mcpRoute := findRoute(func(r *routev3.Route) bool {
-		return r.GetMatch().GetPrefix() == "/mcp/"
-	})
-	if mcpRoute == nil || mcpRoute.GetRoute().GetTimeout().AsDuration() != 0 {
-		t.Fatalf("expected /mcp/ route with timeout=0s, got %+v", mcpRoute)
+	for _, prefix := range []string{"/mcp/", "/api/v1/llm/", "/api/v1/mcp/", "/api/v1/a2a/"} {
+		_, route := findRoute(func(r *routev3.Route) bool { return r.GetMatch().GetPrefix() == prefix })
+		if route == nil || route.GetRoute().GetTimeout().AsDuration() != 0 {
+			t.Fatalf("expected %s route with timeout=0s, got %+v", prefix, route)
+		}
 	}
 	mcpIdx, _ := findRoute(func(r *routev3.Route) bool {
 		return r.GetMatch().GetPrefix() == "/mcp/"

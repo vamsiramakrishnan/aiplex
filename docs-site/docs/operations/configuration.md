@@ -20,8 +20,8 @@ The API reads its configuration from environment variables when it starts (`inte
 | `AIPLEX_TENANT_ID` | empty | Trusted single-tenant binding |
 | `TLS_CERT_FILE`, `TLS_KEY_FILE`, `CLIENT_CA_FILE` | empty | Serving certificate, key and client CA |
 | `CONSOLE_ORIGINS` | empty | Comma-separated Console origins for CORS. Empty disables cross-origin reads in production and allows only loopback `http` origins in development mode. List the Console origin explicitly for revision-checked edits. |
-| `LOG_LEVEL` | `info` | The least severe lines to write: `trace`, `debug`, `info`, `warn`, `error`, `fatal` or `panic`. `disabled` writes none. |
 | `TRUSTED_PROXY_HOPS` | `0` | How many reverse proxies in front of the API append to `X-Forwarded-For` (at most 16). `0` ignores the header, and the rate limits take everybody behind a load balancer who is not signed in for one caller. See [server variables](../library/helm-identity-config.md#server-environment-variables). |
+| `LOG_LEVEL` | `info` | The least severe lines to write: `trace`, `debug`, `info`, `warn`, `error`, `fatal` or `panic`. `disabled` writes none. |
 | `LOG_FORMAT` | `auto` | `auto` writes readable lines in development mode and JSON otherwise. `console` always writes readable lines, `json` always JSON. |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` and the other standard `OTEL_*` variables | empty | OpenTelemetry export. Off unless an endpoint is set. See [Observability](../library/observability.md). `OTEL_ENDPOINT` is a deprecated alias of `OTEL_EXPORTER_OTLP_ENDPOINT`. |
 | `AIPLEX_TRACE_PROPAGATE_UPSTREAM` | `true` | Send W3C `traceparent`/`tracestate` on upstream model, tool and agent requests. `false` strips them. |
@@ -45,7 +45,7 @@ The API reads its configuration from environment variables when it starts (`inte
 | `AIPLEX_MODULE_MANIFEST` | empty | Manifest for external module services; see [Independent modules](../library/modules.md) |
 | `AIPLEX_ROLE_BINDINGS_FILE` | empty | Role bindings file |
 | `AIPLEX_IDENTITY_PROVIDERS_FILE` | empty | Mounted identity provider configuration |
-| `AIPLEX_CONNECTIONS_FILE` | empty | Connected module providers and connections |
+| `AIPLEX_CONNECTIONS_FILE` | empty | Connected module providers and connections, and the [time limits for upstream calls](../library/connected-plexes.md#time-limits-for-upstream-calls) |
 | `AIPLEX_CATALOG_SEED_FILE` | empty | JSON file of catalog templates added at startup. An unreadable file stops startup. |
 | `AIPLEX_DISABLE_DEFAULT_CATALOG_SEED` | `false` | `true` leaves out the built-in model and skill templates. |
 | `AIPLEX_MCP_REGISTRY_URL` | empty | MCP registry whose servers the catalog also lists. Importing one is described in [MCP registry import](../library/mcp-registry-import.md). |

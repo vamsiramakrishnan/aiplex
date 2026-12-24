@@ -116,7 +116,9 @@ QUOTA_BOUNDS_UNAVAILABLE` before the tool server sees anything. Saving such a
 connection is also refused while a loaded binding meters it. The binding comes
 from the quota deployment file loaded at API start, so a binding added later
 is caught at admission. The bounds apply to every call on the connection,
-metered or not.
+metered or not. A tool server that needs more than five minutes to start its
+answer also needs a higher `response_header_timeout` in the connections file
+([time limits](connected-plexes.md#time-limits-for-upstream-calls)).
 
 **Settlement**, by ending (every meter of a call settles together, or none
 does, as for the token profiles):

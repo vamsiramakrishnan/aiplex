@@ -748,3 +748,48 @@ func TestA2AGateway_SharedAgentExecutionAndNonA2AProviderRejected(t *testing.T) 
 		t.Fatalf("shared agent SSE failed validation: %v", err)
 	}
 }
+
+// An agent that answers in one piece may work longer than the limit Runtime.HTTP
+// puts on a whole call.
+func TestA2AUnaryLongerThanRequestLimit(t *testing.T) {
+	var fx *a2aTestFixture
+	fx = newA2ATestFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/never" {
+			<-r.Context().Done()
+			return
+		}
+		// This call starts after the gateway's and lasts as long as the request
+		// limit allows, so the agent answers when that limit is over for both.
+		if resp, err := fx.connected.Runtime.HTTP.Get(fx.upstream.URL + "/never"); err == nil {
+			resp.Body.Close()
+			t.Error("the request limit did not end the call")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":"req-1","result":{"id":"task-1","status":{"state":"completed"}}}`))
+	})
+	cfg := fx.connected.Runtime.Config
+	cfg.Network.RequestTimeout = 50 * time.Millisecond
+	rt, err := connections.New(cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fx.connected.Runtime, fx.gateway.deps.Runtime = rt, rt
+
+	aliceID := auth.CanonicalPrincipalID(apIssuer, "people", "alice")
+	fx.putAgentConn("conn-slow", cloudagents.ProviderA2A, fx.upstream.URL, &AgentConnectionACL{
+		Owner:      sharing.Owner{PrincipalID: aliceID},
+		Visibility: sharing.VisibilityTenant,
+	})
+	fx.putAP(AccessPoint{
+		ID:          "ap-slow",
+		CallerKinds: []string{CallerUser},
+		Subjects:    AccessPointSubjects{Principals: []string{aliceID}},
+		Agents:      []AccessPointAgent{{Name: "slow", ConnectionRef: "conn-slow"}},
+	})
+	fx.asUser("alice", "", nil, nil, "a2a:agent:conn-slow:*")
+
+	rec := fx.do(http.MethodPost, "/ap/ap-slow/a2a/slow", `{"jsonrpc":"2.0","id":"req-1","method":"tasks/send","params":{"id":"task-1","message":{"role":"user","parts":[{"text":"think"}]}}}`)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"completed"`) {
+		t.Fatalf("tasks/send = %d (%s)", rec.Code, rec.Body.String())
+	}
+}

@@ -159,7 +159,11 @@ only when listed, loopback only when `allow_loopback` is set, cloud metadata
 addresses never). It is checked when the policy is saved and on every call (the
 HTTP client dials only approved, re-resolved addresses). Redirects are never
 followed: a 3xx is an error. With `aiplex dev`, approve a local sidecar with
-`aiplex dev --allow-origin http://127.0.0.1:5005`.
+`aiplex dev --allow-origin http://127.0.0.1:5005`. The policy's `request_timeout`
+also ends a sidecar call, after 15 seconds by default, so a `timeout_ms` above
+15000 needs a higher `request_timeout` in the connections file
+([time limits](connected-plexes.md#time-limits-for-upstream-calls)). The same holds
+for Model Armor.
 
 **Credentials.** `auth_secret_ref` names a tenant secret; only the reference is
 stored. The value is sent as `Authorization: Bearer <value>` and never logged.

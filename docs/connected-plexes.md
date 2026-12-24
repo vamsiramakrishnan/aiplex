@@ -98,6 +98,107 @@ clients can share that listener. Forwarded certificate headers are not proof.
 GCP's automatic cert-bound outbound token acquisition is not implied by ordinary
 Go ADC. Supply an appropriate native transport when that mode is required.
 
+## Time limits for upstream calls
+
+The `network` object of the connections file also sets how long AIPlex waits for
+an upstream. Leave a key out to keep its default.
+
+```json
+{
+  "network": {
+    "allowed_origins": ["https://aiplatform.googleapis.com"],
+    "connect_timeout": "5s",
+    "response_header_timeout": "10m"
+  }
+}
+```
+
+| Key | What it bounds | Default | Calls |
+| --- | --- | --- | --- |
+| `connect_timeout` | The DNS answer and the TCP connection, for all addresses of a name together | `10s` | All |
+| `response_header_timeout` | The wait from the end of the request to the response headers | `300s` | Models, MCP tools, agent connections and A2A |
+| `request_timeout` | The whole call, including its body | `15s` | All others: token exchanges, OAuth for tools and users, keys of identity providers, governance, hooks, quota membership, deployment observations |
+| `timeout` | The older key. It sets each of the three above that is not set itself. | not set | All |
+
+When to change them:
+
+- **`connect_timeout`.** Ten seconds cover the retries Linux sends after 1, 3 and
+  7 seconds, and leave time for a second backend within the router's default
+  `deadline_ms` of 30 seconds. A name with several addresses gives each an equal
+  share, at least two seconds. Lower the limit for upstreams in the same cluster.
+  Raise it for a slow private link.
+- **`response_header_timeout`.** A model that answers in one piece sends its
+  headers only when the whole answer is ready, and a long prompt delays the first
+  byte of a stream too. Raise the limit for models that think longer without
+  sending anything. Lower it to notice a hung model server sooner: until the limit
+  ends, the call holds a concurrency slot and its quota reservation.
+- **`request_timeout`.** Raise it for a slow token, governance or hook endpoint.
+  Some calls stop earlier on their own: a hook at its `timeout_ms`, quota
+  membership and deployment observations after 10 seconds. OAuth sign-in for users
+  accepts up to 30 seconds and uses 15 when the limit is higher.
+
+Write durations as text, such as `"300s"` or `"1m30s"`, here and for every other
+duration in the file. A bare number still means nanoseconds, as in older files. A
+missing key, `null` and `0` mean the default. A value of one of these four keys
+below 100 ms or above 24 hours stops the API at start, because it is usually a
+wrong unit; the message names the file and the key. Once the file is accepted, the
+API logs the limits in force as `upstream limits`, in milliseconds.
+
+These limits are set elsewhere:
+
+- **The whole of a model, tool or agent call.** `max_stream_seconds` on the model
+  surface (30 minutes by default), `max_duration_seconds` on the tool connection (5
+  minutes by default), 30 minutes for an agent call and 5 minutes for an A2A
+  stream. A higher value there does not help an upstream that sends its headers
+  late. Raise `response_header_timeout` as well.
+- **Every proxy in front of the API.** It must allow at least
+  `response_header_timeout` without a byte. The chart's GKE and Envoy objects set an
+  hour, and the Istio manifest sets no limit.
+- **An API process that stops.** It waits `AIPLEX_DRAIN_TIMEOUT` for open calls, 25
+  seconds by default (`api.drainTimeout` in the chart), and then cuts them off. A
+  rollout can therefore end a call that still waits for its headers.
+- **TLS.** The handshake has a fixed limit of 10 seconds. A model session over
+  WebSocket has 10 seconds for connecting, TLS and the upgrade together.
+- **Calls that do not use this file.** Alert webhooks, the Google metadata server,
+  and the `azure-default` and `aws-default` credential chains have their own limits.
+
+### Dead connections
+
+A call on a dead connection does not have to wait for the header limit:
+
+- **HTTP/2.** After 30 seconds without a byte AIPlex sends a PING. Without an
+  answer within 15 seconds it closes the connection, and every call on it fails.
+- **HTTP/1.1.** TCP keep-alive closes a silent connection about a minute after the
+  other side has gone.
+
+They have limits of their own:
+
+- Both test only the next hop, which can be a load balancer. An answer does not
+  show that the model is working. A hung model server is noticed at the header
+  limit.
+- When an HTTP/1.1 connection dies before the request is acknowledged, TCP repeats
+  the request and keep-alive stays silent. The call then ends at the header limit.
+  While a large body is still being sent it ends when TCP gives up, or at the limit
+  of the whole call.
+- An upstream that forbids frequent PINGs, as some gRPC servers do, could close the
+  connection. No such server was tested.
+
+### Change the limits of a running deployment
+
+Restart the API after a change, because the file is read at start. Version 2.2 and
+earlier do not start with the three new keys or with a duration written as text.
+Leave the file as it is until every replica runs a later version, and take them out
+again before a rollback.
+
+A changed limit changes the configuration fingerprint of the
+[governance providers](native-agent-governance.md) in the file, as every change of
+`network` does. Read and plan again before you apply. A file that has not changed
+keeps its fingerprints across the upgrade.
+
+If you once set `timeout` to a large value to let slow models answer, replace it
+with `response_header_timeout`. `timeout` also stretches connecting and every token
+call.
+
 ## Client compatibility
 
 Set `AIPLEX_PUBLIC_URL` to the trusted Aiplex HTTPS origin before generating plans

@@ -587,8 +587,7 @@ func (h *A2AGatewayHandler) handleConnectionA2A(
 		options = append(options, cloudagents.WithExecutionPreparer(h.deps.ExecutionPreparer(w, r, rec, conn)))
 	}
 
-	httpClient := h.httpClient(isStream)
-	invoker, err := cloudagents.NewInvoker(conn, authorizer, httpClient, creds, options...)
+	invoker, err := cloudagents.NewInvoker(conn, authorizer, h.httpClient(), creds, options...)
 	if err != nil {
 		usage.noteError(err)
 		Error(w, r, http.StatusServiceUnavailable, "AGENT_UNAVAILABLE", err.Error())
@@ -999,17 +998,15 @@ func (h *A2AGatewayHandler) resolvePublicURL(r *http.Request, allowLoopback bool
 	return "https://" + host
 }
 
-func (h *A2AGatewayHandler) httpClient(streaming bool) *http.Client {
+// An agent may work for minutes before it answers, streamed or not, so both use
+// the client whose limits end with the response headers. dispatchTimeout bounds
+// the rest.
+func (h *A2AGatewayHandler) httpClient() *http.Client {
 	if h.deps.HTTPClient != nil {
 		return h.deps.HTTPClient
 	}
-	if h.deps.Runtime != nil {
-		if streaming && h.deps.Runtime.Streaming != nil {
-			return telemetry.Client(h.deps.Runtime.Streaming)
-		}
-		if h.deps.Runtime.HTTP != nil {
-			return telemetry.Client(h.deps.Runtime.HTTP)
-		}
+	if h.deps.Runtime != nil && h.deps.Runtime.Streaming != nil {
+		return telemetry.Client(h.deps.Runtime.Streaming)
 	}
 	return &http.Client{Timeout: 30 * time.Minute}
 }

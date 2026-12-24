@@ -1,17 +1,20 @@
 package broker
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/egresscallout"
@@ -232,4 +235,40 @@ func TestNoRedirectOrErrorDisclosure(t *testing.T) {
 	if _, err := broken.Forward(t.Context(), get(""), build); err != ErrUnavailable || calls.Load() != 2 {
 		t.Fatalf("signing failure: %v", err)
 	}
+}
+
+// The caller's ten minutes are the only limit on a model that sends nothing
+// until its whole answer is ready.
+func TestForwardWaitsForLateHeaders(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, err := New(nativeConfig("https://edge.example"), nil, mockSign)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.transport.DialTLSContext = func(context.Context, string, string) (net.Conn, error) {
+			client, server := net.Pipe()
+			go func() {
+				defer server.Close()
+				req, err := http.ReadRequest(bufio.NewReader(server))
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				_, _ = io.Copy(io.Discard, req.Body)
+				<-time.After(9 * time.Minute)
+				_, _ = io.WriteString(server, "HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nanswer")
+			}()
+			return client, nil
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Minute)
+		defer cancel()
+		res, err := f.Forward(ctx, frame(host, native, data), build)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		if body, err := io.ReadAll(res.Body); err != nil || string(body) != "answer" {
+			t.Fatalf("%q %v", body, err)
+		}
+	})
 }

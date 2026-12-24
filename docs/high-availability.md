@@ -234,7 +234,7 @@ With `gateway.envoyGatewayPolicies: true`, the chart renders:
   - Optional settings: a connection limit, HTTP/2 stream and window settings, and trusted `X-Forwarded-For` hops, under `gateway.envoy.client`.
 - **`BackendTrafficPolicy global-rate-limit`.**
   - Rate-limit rules come from `gateway.envoy.rateLimitRules`: by default 200 requests a minute and 5,000 an hour for each `x-jwt-sub`. Only `aiplex-authz` sets that header. With OPA, the default, these rules count nothing. With `aiplex-authz` they apply on top of the API's own [limits](#per-caller-rate-limits), so raise both. AIPlex neither logs nor counts a request that Envoy refuses.
-  - The route timeout is 1h. Envoy's 15s default would cut model streams, and the GKE path already allows 1h.
+  - The route timeout is 1h. Envoy's 15s default would cut model streams, and the GKE path already allows 1h. Any proxy in front of the API must allow at least the `response_header_timeout` of the connections file without a byte, five minutes by default ([time limits](connected-plexes.md#time-limits-for-upstream-calls)).
   - Load balancing is least-request.
   - Retries happen **only** on `connect-failure` and `refused-stream`, which never reach a backend. Model and tool calls are metered POSTs, so replaying a 5xx could call a provider twice.
   - Passive outlier detection is on. After five answers in a row with 502, 503 or 504, Envoy leaves a replica out for 30 seconds, longer if it happens again, and never more than half of the replicas. It counts every such answer, so a provider that is down or a replica that sheds load can cause this too.

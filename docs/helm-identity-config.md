@@ -55,6 +55,35 @@ Kubernetes configuration updates; a `subPath` mount requires a pod restart to
 receive updated Secret/ConfigMap content. Restart the API after changing identity
 or provider configuration, since these are loaded at startup.
 
+## Time limits for model, tool and agent calls
+
+These limits belong to the connections file, not to the Helm values. The chart
+mounts the file and does not read it. This `providers.json` waits up to ten
+minutes for an upstream to start its answer:
+
+```json
+{
+  "network": {
+    "allowed_origins": ["https://aiplatform.googleapis.com"],
+    "response_header_timeout": "10m"
+  },
+  "identities": [{
+    "id": "models-adc",
+    "tenant_id": "example-tenant",
+    "type": "gcp-adc",
+    "allowed_origins": ["https://aiplatform.googleapis.com"]
+  }]
+}
+```
+
+Without the key the limit is five minutes. Every proxy in front of the API must
+wait at least that long without a byte; the chart's GKE and Envoy objects set an
+hour. [Time limits for upstream calls](connected-plexes.md#time-limits-for-upstream-calls)
+lists the other keys, their defaults and when to change them.
+
+With `anvil.enabled: true` the chart writes the connections file and the defaults
+apply. To set limits, disable the add-on and mount your own file.
+
 ## Required routing and IAP
 
 For lifecycle enforcement, see [tenant authority and suspension](tenant-authority.md).

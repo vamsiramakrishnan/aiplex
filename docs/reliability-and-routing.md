@@ -126,7 +126,7 @@ model "gpt" backend 2 (emb/m) serves openai-embeddings, but backend 1 (a/m) serv
 | `lowest_cost.require_price` | false | Exclude backends whose price is unknown instead of trying them last. |
 | `affinity.mode` | none | Set to `"prefix_hash"` for stateless prompt-cache stickiness using HRW Rendezvous ordering over `EffectiveWeight()`. |
 | `affinity.max_prefix_bytes` | 4096 | Byte cap over canonical prompt-bearing JSON keys (`system`, `systemInstruction`, `instructions`, `tools`, `messages`, `contents`, `input`, `prompt`, etc.) up to `65536`. Zero prompt bytes are retained in memory or logs. |
-| `deadline_ms` | 30000 | From the start of the exchange, the time within which a retry or fallback may still start (at most 10 minutes). Further bounded by the caller's own context. It never cuts an attempt that is already running; that attempt is bounded by the gateway's stream duration as before. |
+| `deadline_ms` | 30000 | From the start of the exchange, the time within which a retry or fallback may still start (at most 10 minutes). Further bounded by the caller's own context. It never cuts an attempt that is already running. That attempt ends at the [limits of the connections file](connected-plexes.md#time-limits-for-upstream-calls) or at the gateway's stream duration. |
 
 An omitted `on` list selects the defaults. Set `retry.on: []` to disable
 same-backend retries or `fallback.on: []` to clear the fallback classes.

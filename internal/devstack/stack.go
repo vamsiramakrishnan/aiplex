@@ -67,8 +67,9 @@ type Options struct {
 	Log io.Writer
 	// Env is extra environment for the API process (KEY=VALUE).
 	Env []string
-	// UpstreamTimeout bounds outbound connects and response headers (default
-	// 15s, the endpoint policy default).
+	// UpstreamTimeout sets every time limit of outbound calls: connecting,
+	// response headers and whole requests. Zero keeps the endpoint policy's
+	// defaults.
 	UpstreamTimeout time.Duration
 	// ConsoleOrigins are the browser origins allowed by CORS (CONSOLE_ORIGINS),
 	// set explicitly so the setup does not rely on the development wildcard.

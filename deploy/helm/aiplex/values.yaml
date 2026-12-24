@@ -141,6 +141,10 @@ api:
   baicProcessVerifier: {}  # e.g. {name: aiplex-baic-v1, key: verifier.json}
   # Mount operator-provisioned files referenced by api.env. Sources are limited
   # to ConfigMap/Secret references; the chart never embeds their contents.
+  # The file behind AIPLEX_CONNECTIONS_FILE also holds the time limits for model,
+  # tool and agent calls: network.connect_timeout, response_header_timeout and
+  # request_timeout. No value of this chart sets them. See
+  # docs/helm-identity-config.md.
   extraVolumes: []
   extraVolumeMounts: []  # name, mountPath, optional subPath; always read-only
   # Set false when the deploy engine does not need the Kubernetes API.

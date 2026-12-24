@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/rs/zerolog/log"
 	"github.com/vamsiramakrishnan/aiplex/internal/api"
 	"github.com/vamsiramakrishnan/aiplex/internal/auth"
 	"github.com/vamsiramakrishnan/aiplex/internal/config"
@@ -80,11 +81,15 @@ type connectedDeps struct {
 	MemPlex       *memplex.Service
 }
 
-func loadConnectedConfig(path string, development bool) (connections.Config, error) {
-	var cfg connections.Config
+func loadConnectedConfig(path string, development bool) (cfg connections.Config, err error) {
 	if path == "" {
 		return cfg, nil
 	}
+	defer func() {
+		if err != nil {
+			err = fmt.Errorf("connections file %s: %w", path, err)
+		}
+	}()
 	f, e := os.Open(path)
 	if e != nil {
 		return cfg, e
@@ -177,6 +182,14 @@ func connectedHandlers(deps connectedDeps) (*api.ConnectedHandler, *api.ClientHa
 	runtime, e := connections.New(providerConfig, sm)
 	if e != nil {
 		return nil, nil, e
+	}
+	if runtime.Policy != nil {
+		limits := runtime.Policy.Limits()
+		log.Info().
+			Int64("connect_timeout_ms", limits.Connect.Milliseconds()).
+			Int64("response_header_timeout_ms", limits.ResponseHeader.Milliseconds()).
+			Int64("request_timeout_ms", limits.Request.Milliseconds()).
+			Msg("upstream limits")
 	}
 	tenantsRes := deps.Tenants
 	if tenantsRes.resolve == nil {

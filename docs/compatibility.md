@@ -176,6 +176,8 @@ trace: repeat it.
 
 **Rollback.** 2.2.0 can read all records of the new version. It does not know
 `estimated_requests` and erases the count from the budgets it changes.
+  rendered ends calls below `/api/v1/llm/`, `/api/v1/mcp/` and `/api/v1/a2a/` after 60 seconds.
+  Connecting is limited to 10 seconds, for the DNS answer and all addresses of a name together.
 
 ### Per-caller rate limits
 

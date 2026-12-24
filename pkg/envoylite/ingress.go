@@ -109,7 +109,7 @@ func edgeVirtualHost(req Request) *routev3.VirtualHost {
 		return vh
 	}
 	vh.Routes = append(vh.Routes, publicDiscoveryRoutes(req)...)
-	for _, prefix := range []string{"/llm/", "/mcp/", "/a2a/", "/skills/", "/events/"} {
+	for _, prefix := range []string{"/llm/", "/mcp/", "/a2a/", "/skills/", "/events/", "/api/v1/llm/", "/api/v1/mcp/", "/api/v1/a2a/"} {
 		vh.Routes = append(vh.Routes, &routev3.Route{Match: prefixMatch(prefix), Action: clusterRoute(clusterAPI, seconds(0))})
 	}
 	otlp := &routev3.Route{Match: prefixMatch("/otlp/"), Action: clusterRoute(clusterAPI, seconds(30))}

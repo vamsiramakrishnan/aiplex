@@ -96,9 +96,12 @@ func New(cfg Config, client *http.Client, sign func(context.Context, processproo
 	// after a pooled connection fails, so use one fresh HTTP/1 exchange.
 	protocols := new(http.Protocols)
 	protocols.SetHTTP1(true)
+	// No limit on the wait for response headers: a model that answers in one
+	// piece sends them only when the answer is ready. The caller's context
+	// bounds the exchange.
 	transport := &http.Transport{
 		TLSClientConfig: tc, Protocols: protocols, DisableKeepAlives: true, DisableCompression: true,
-		TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: 90 * time.Second,
+		TLSHandshakeTimeout: 10 * time.Second,
 	}
 	return &Forwarder{cfg: cfg, authority: u.Host, transport: transport, sign: sign}, nil
 }

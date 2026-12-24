@@ -260,7 +260,9 @@ streams. `NewLiveDialer` accepts the same policy's dial-time network boundary an
 optional verified TLS config; it never enables ambient proxies. A Live operation
 cannot be enabled without a functional WebSocket transport. Stream lifetime defaults
 to 30 minutes and is configurable from one second to 24 hours; long sessions
-reconnect explicitly.
+reconnect explicitly. A longer lifetime does not extend the wait for the response
+headers, which has its own limit of five minutes by default
+([time limits](connected-plexes.md#time-limits-for-upstream-calls)).
 
 ## Stateful isolation
 
