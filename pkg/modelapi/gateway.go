@@ -123,6 +123,9 @@ type Options struct {
 	// and headers, or the transport error and whether the request provably
 	// never left). A routing layer uses it to classify an attempt.
 	ObserveDispatch func(context.Context, DispatchOutcome)
+	// SentBefore says that a routing layer has already sent the same call to a
+	// provider. The caller is then not told that the request was not sent.
+	SentBefore bool
 	// OnUpstreamFailure receives a call whose upstream gave no complete
 	// answer, or one without usage: at most once per call, but not when the
 	// caller has gone. A failure arrives before its lease is settled; missing
@@ -181,12 +184,7 @@ func NewGateway(s Surface, opts Options) (*Gateway, error) {
 	if opts.MaxBodyBytes < 1 || opts.MaxBodyBytes > MaxMaxBodyBytes {
 		return nil, fmt.Errorf("invalid body bound")
 	}
-	if s.Limits != nil && s.Limits.MaxStreamSeconds > 0 {
-		opts.MaxStreamDuration = time.Duration(s.Limits.MaxStreamSeconds) * time.Second
-	}
-	if opts.MaxStreamDuration == 0 {
-		opts.MaxStreamDuration = time.Duration(DefaultMaxStreamSeconds) * time.Second
-	}
+	opts.MaxStreamDuration = s.MaxStreamDuration(opts.MaxStreamDuration)
 	if opts.MaxStreamDuration < time.Second || opts.MaxStreamDuration > 24*time.Hour {
 		return nil, fmt.Errorf("stream duration must be between one second and 24 hours")
 	}
@@ -418,16 +416,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	x := &exchange{g: g, w: w, r: r, owner: owner, op: op, metadata: metadata, run: run}
-	if failure := x.do(request); failure != nil {
-		_ = run.finish(execution.Result{Err: failure, NotSent: failure.NotSent})
-		refuseUpstream(w, r, failure.Refusal())
-		return
-	}
-	defer func() { _ = x.response.Body.Close() }()
-	if g.handleUpstreamAuth(w, r, run, x.response) {
-		return
-	}
-	x.answer(inspect, store)
+	x.send(request, func() { x.answer(inspect, store) })
 }
 func (g *Gateway) match(method, path string) (Operation, map[string]string, bool) {
 	if strings.ContainsAny(path, "%\\\r\n") || strings.Contains(path, "//") || strings.Contains(path, "/../") || strings.Contains(path, "/./") {
@@ -685,7 +674,7 @@ func forwardRequestHeaders(in http.Header) http.Header {
 	return out
 }
 func copyResponseHeaders(out, in http.Header) {
-	for _, key := range []string{"Content-Type", "Cache-Control", "Retry-After", "X-Request-Id", "X-Goog-Request-Id"} {
+	for _, key := range []string{"Content-Type", "Cache-Control", "Retry-After", "X-Request-Id", "X-Goog-Request-Id", "X-Should-Retry"} {
 		if values := in.Values(key); len(values) > 0 {
 			out[key] = append([]string(nil), values...)
 		}

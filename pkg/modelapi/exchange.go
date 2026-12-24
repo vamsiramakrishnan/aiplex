@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/vamsiramakrishnan/aiplex/pkg/errorcode"
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 )
 
@@ -51,13 +50,13 @@ func (x *exchange) isJSON() bool {
 // streams reports an answer that is relayed event by event.
 func (x *exchange) streams() bool {
 	media := x.mediaType()
-	return x.success() && (media == "text/event-stream" || media == eventStreamMedia && x.op.Transport == EventStream)
+	return media == "text/event-stream" || media == eventStreamMedia && x.op.Transport == EventStream
 }
 
-// examined reports a success that must be read before the caller may see it: it can
+// examined reports an answer that must be read before the caller may see it: it can
 // name a resource that has to be bound to its owner, or report usage.
 func (x *exchange) examined() bool {
-	return x.success() && (x.op.Action == Create || x.isJSON())
+	return x.op.Action == Create || x.isJSON()
 }
 
 // start sends the response head. A relay does so with its first byte, not before:
@@ -99,8 +98,7 @@ func (x *exchange) refuseRedirect() bool {
 	if x.response.StatusCode < 300 || x.response.StatusCode > 399 {
 		return false
 	}
-	_ = x.run.finish(execution.Result{StatusCode: x.response.StatusCode, Err: errors.New("upstream redirect refused")})
-	errorcode.Refuse(x.w, http.StatusBadGateway, "UPSTREAM_REDIRECT_REFUSED", "upstream redirects are not supported")
+	x.endBroken(x.refuseAnswer(errors.New("upstream redirect refused"), afterResponse("UPSTREAM_REDIRECT_REFUSED", "upstream redirects are not supported")))
 	return true
 }
 
@@ -109,7 +107,11 @@ func (x *exchange) answer(inspect bool, store CacheStore) {
 	if x.refuseRedirect() || x.withholdError() {
 		return
 	}
-	if inspect && x.success() {
+	if !x.success() {
+		x.deliver(x.acknowledgeError())
+		return
+	}
+	if inspect {
 		x.serveInspected(store)
 		return
 	}
@@ -117,7 +119,7 @@ func (x *exchange) answer(inspect bool, store CacheStore) {
 		x.endBroken(x.relayEvents())
 		return
 	}
-	if x.run == nil && x.success() && !x.examined() {
+	if x.run == nil && !x.examined() {
 		x.endBroken(x.relayRaw())
 		return
 	}
@@ -126,7 +128,7 @@ func (x *exchange) answer(inspect bool, store CacheStore) {
 		x.endBroken(broken)
 		return
 	}
-	if x.success() && x.isJSON() {
+	if x.isJSON() {
 		x.keep(store, data)
 		if shouldUnwrapEnvelopeResponse(x.r.Context(), x.g.surface) {
 			data = UnwrapBusinessAICodeJSON(data)
@@ -154,6 +156,30 @@ func (x *exchange) relayEvents() *fault {
 	return x.copySSE()
 }
 
+// eventSource returns the next event of a stream as the provider sent it, and io.EOF
+// after the last one. The bytes are valid until the next call. retained is the size of
+// the events that the relay holds back, for the bound on its memory.
+type eventSource func(ctx context.Context, retained int) ([]byte, error)
+
+// events is the source of an SSE body. An answer that has ended stays complete if the
+// provider then keeps the connection open until the time limit of the call.
+func (x *exchange) events(progress *sseProgress) eventSource {
+	reader := newSSEFrameReader(x.response.Body, x.g.maxSSEFrameBytes())
+	return func(ctx context.Context, retained int) ([]byte, error) {
+		event, err := reader.Next(ctx, retained)
+		if progress.ended() && reachedLimit(err) {
+			err = io.EOF
+		}
+		return event, err
+	}
+}
+
+// reachedLimit reports an answer that AIPlex's own time limit cut off.
+func reachedLimit(err error) bool {
+	var failure *execution.UpstreamError
+	return errors.As(err, &failure) && failure.CallLimit
+}
+
 // leasedStream reads the evidence of an event stream under a lease.
 type leasedStream interface {
 	// handleFrame reads one event. An error of it ends the stream. The event is
@@ -173,12 +199,11 @@ type leasedStream interface {
 // answer is withheld until the provider has closed its protocol and the lease has
 // acknowledged it. Whatever goes wrong before that is a fault, so a stream that broke
 // never ends like a complete one.
-func (x *exchange) relayLeased(stream leasedStream) *fault {
-	input := newSSEFrameReader(x.response.Body, x.g.maxSSEFrameBytes())
+func (x *exchange) relayLeased(next eventSource, stream leasedStream) *fault {
 	unwrap := shouldUnwrapEnvelopeResponse(x.r.Context(), x.g.surface)
 	var tail bytes.Buffer
 	for {
-		frame, err := input.Next(x.r.Context(), tail.Len())
+		frame, err := next(x.r.Context(), tail.Len())
 		// The reader's own ends, not a failure of the transport that wraps one. What a
 		// finished answer cost does not depend on a caller that waits for its end.
 		if err == io.EOF || err == context.Canceled && stream.complete() {
@@ -190,6 +215,9 @@ func (x *exchange) relayLeased(stream leasedStream) *fault {
 		withhold := false
 		if err == nil {
 			withhold, err = stream.handleFrame(frame)
+		}
+		if errors.As(err, new(*providerError)) {
+			return stream.fail(execution.ProtocolComplete, err) // nothing follows the provider's own error
 		}
 		if err != nil {
 			return stream.fail(execution.ProtocolIncomplete, err)
@@ -216,11 +244,10 @@ func (x *exchange) relayLeased(stream leasedStream) *fault {
 // event included. How the provider ends it is left to the provider: a server that
 // nobody meters may never send the last event of its protocol. ended reports a
 // stream that ended after a whole event.
-func (x *exchange) relayOpen(observe func(raw []byte) *fault) (ended bool, broken *fault) {
-	input := newSSEFrameReader(x.response.Body, x.g.maxSSEFrameBytes())
+func (x *exchange) relayOpen(next eventSource, observe func(raw []byte) *fault) (ended bool, broken *fault) {
 	unwrap := shouldUnwrapEnvelopeResponse(x.r.Context(), x.g.surface)
 	for {
-		frame, err := input.Next(x.r.Context(), 0)
+		frame, err := next(x.r.Context(), 0)
 		if err == io.EOF {
 			x.start() // the body may be empty
 			return true, nil
@@ -294,21 +321,28 @@ func (x *exchange) acknowledge() ([]byte, *fault) {
 	if broken != nil {
 		return nil, broken
 	}
-	if !x.success() {
-		// The provider's own error reaches the caller however its settlement ends.
-		_ = x.run.finish(execution.Result{StatusCode: x.response.StatusCode, ResponseComplete: true, Rejected: x.g.rejectedBeforeProcessing(x.response.StatusCode)})
-		return data, nil
-	}
 	terminal := false
 	if x.examined() {
 		var err error
 		if x.run == nil {
 			if err = x.g.observeJSON(x.r.Context(), x.owner, x.op, data, true); err != nil {
-				return nil, x.undeliverable(err, "OWNERSHIP_UNAVAILABLE", "resource ownership could not be persisted")
+				return nil, x.refuseAnswer(err, afterResponse("OWNERSHIP_UNAVAILABLE", "resource ownership could not be persisted"))
 			}
-		} else if terminal, err = x.g.observeControlledJSON(x.owner, x.op, data, x.run); err != nil {
-			return nil, x.fail(execution.ProtocolComplete, err)
+		} else if terminal, err = x.g.observeControlledJSON(x.owner, x.op, data, x.run); !terminal {
+			x.run.receivedAnswer(data) // an estimate needs the size of the text
+			if err != nil {
+				return nil, x.fail(execution.ProtocolComplete, err)
+			}
 		}
 	}
 	return data, x.settleComplete(terminal)
+}
+
+// acknowledgeError is acknowledge for an error of the provider. Its status says all that
+// matters, even if the text breaks off or is too long, and it reaches the caller and the
+// router however the settlement ends.
+func (x *exchange) acknowledgeError() []byte {
+	data, _ := io.ReadAll(io.LimitReader(x.response.Body, x.g.options.MaxBodyBytes))
+	_ = x.run.finish(execution.Result{StatusCode: x.response.StatusCode, ResponseComplete: true, Rejected: x.g.rejectedBeforeProcessing(x.response.StatusCode)})
+	return data
 }

@@ -67,6 +67,16 @@ func attachQuotaAndBudgetsToSharingEnv(t *testing.T, env *sharingTrustEnv, now t
 			FundingAccountID: "team",
 			Provider:         "openai-compatible",
 			Meters:           map[string]string{"requests": "requests"},
+		}, {
+			ID:               "helper-query",
+			TenantID:         "tenant-a",
+			Plane:            "a2aplex",
+			ResourceID:       "helper",
+			OperationID:      "query",
+			Profile:          quotaProfileRequests,
+			FundingAccountID: "team",
+			Provider:         string(cloudagents.GoogleRuntime),
+			Meters:           map[string]string{"requests": "requests"},
 		}},
 	}
 	qHost, err := NewQuotaHost(context.Background(), cfg, quotaplex.NewMemoryStore(), func() time.Time { return now }, nil, nil)

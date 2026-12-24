@@ -18,68 +18,64 @@ The compatibility boundary excludes internal Go packages, database tables, gener
 ## Upgrade from 2.2.0
 
 Replicas of 2.2.0 and of this release can use one database at the same time, so a rolling
-it. 2.2.0 does not start with the new [time limits](#upstream-calls) in its connections
 upgrade needs no downtime, and you can go back. These lists name what an operator has to do,
 in the order of the work. The sections after them give the reasons, and what changes for
 callers.
+
 **Before the upgrade**
+
 1. Check that PostgreSQL is version [13 or newer](#database).
-2. Let every proxy in front of the API wait [300 seconds](#upstream-calls) for the first byte.
+2. Let every proxy in front of the API wait [300 seconds](#upstream-calls) for the first byte,
+   and render the configuration of
+   [EnvoyLite](integrations-iap-wif-envoylite-mdm.md#3-envoylite-zero-kubernetes--sidecar-edge-proxy)
+   again.
 3. Change the Helm values that [the chart now refuses](#helm-chart), and look for variables that
    [the Deployment has twice](#variables-that-the-deployment-has-twice). They need two runs of
    `helm upgrade`.
 4. With `AIPLEX_RATE_LIMIT_BACKEND=store`, compare the limits with the traffic of
-   [all replicas together](#per-caller-rate-limits).
+   [all replicas together](#per-caller-rate-limits). On another database than PostgreSQL or
+   SQLite set it to `memory`, or the API does not start.
 5. If users sign in at a provider through AIPlex, set
    [`AIPLEX_OAUTH_SESSION_CACHE_TTL=30s`](#delegated-oauth-sessions) for the new version.
 6. If you let calls without a usage report [end by age](#quota), leave the two settings for
    that out of the new version until step 1 below.
-**While both versions run**, do not
-
-
-
-
-   and render the configuration of
-   [EnvoyLite](integrations-iap-wif-envoylite-mdm.md#3-envoylite-zero-kubernetes--sidecar-edge-proxy)
-   again.
-   SQLite set it to `memory`, or the API does not start.
 7. Read the texts of [budgets that have children](#budget-texts). Callers of the children see
    them now.
 8. If you send all traffic with one service identity, check that
    [three quarters of the slots](#load-shedding-and-request-bodies) of a replica are enough.
-- repeat a [sign-out](#delegated-oauth-sessions) that answered `502`.
-1. If you want to charge the calls that 2.2.0 left open, [reconcile them](#quota). Then take
-4. Let users repeat the [sign-outs](#delegated-oauth-sessions) that answered `502` in the
-   meantime.
-4. Wait until the gauge `aiplex_oauth_sessions_not_stored` is 0 on every replica. A replica
-   that stops earlier loses the sessions that it could not store.
-   use `helm rollback`. It can fail, or start 2.2.0 with the chart's values instead of yours.
-- save longer [budget texts](#budget-texts),
-- repeat an [`adjustments:bulk`](#moving-data-and-bulk-adjustments) request.
-**When the last 2.2.0 replica has stopped**
-1. Take back what you changed for steps 5 and 6.
-2. If you had raised `network.timeout` for slow models, replace it with
-   [`response_header_timeout`](#upstream-calls).
-3. Load the [alert rules](../deploy/observability/prometheus-rules.yaml) of this release, and
-   save the [webhooks](#alert-webhooks) again that 2.2.0 had switched off.
-**Before a rollback**
-1. Shorten the [budget texts](#budget-texts) that 2.2.0 cannot read. One of them stops all
-   calls of its tenant.
-2. Take the new [time limits](#upstream-calls) out of the connections file.
-3. Repeat [sign-outs](#delegated-oauth-sessions) that answered `502` until they answer `204`.
 
-
-
+**While both versions run**, do not
 
 - use the new [time limits](#upstream-calls) in the connections file: 2.2.0 does not start
   with them,
 - lower the [allocation of a tenant](#quota) or apply a reconciliation,
-4. Look for users whose [session moved](#delegated-oauth-sessions) to another secret. They
+- save longer [budget texts](#budget-texts),
+- repeat an [`adjustments:bulk`](#moving-data-and-bulk-adjustments) request,
+- repeat a [sign-out](#delegated-oauth-sessions) that answered `502`.
+
+**When the last 2.2.0 replica has stopped**
+
+1. If you want to charge the calls that 2.2.0 left open, [reconcile them](#quota). Then take
+   back what you changed for steps 5 and 6.
+2. If you had raised `network.timeout` for slow models, replace it with
+   [`response_header_timeout`](#upstream-calls).
+3. Load the [alert rules](../deploy/observability/prometheus-rules.yaml) of this release, and
+   save the [webhooks](#alert-webhooks) again that 2.2.0 had switched off.
+4. Let users repeat the [sign-outs](#delegated-oauth-sessions) that answered `502` in the
+   meantime.
+
+**Before a rollback**
+
+1. Shorten the [budget texts](#budget-texts) that 2.2.0 cannot read. One of them stops all
+   calls of its tenant.
+2. Take the new [time limits](#upstream-calls) out of the connections file.
+3. Repeat [sign-outs](#delegated-oauth-sessions) that answered `502` until they answer `204`.
+4. Wait until the gauge `aiplex_oauth_sessions_not_stored` is 0 on every replica. A replica
+   that stops earlier loses the sessions that it could not store.
+5. Look for users whose [session moved](#delegated-oauth-sessions) to another secret. They
    cannot sign in on 2.2.0 until an administrator has deleted the old one.
-5. If the Deployment had [variables twice](#variables-that-the-deployment-has-twice), finish
-   both runs of `helm upgrade` first. After `helm rollback`, compare the variables with the
-   saved list before you replace pods.
-file, so take them out first. The sections below name what changes for operators and
+6. If the Deployment had [variables twice](#variables-that-the-deployment-has-twice), do not
+   use `helm rollback`. It can fail, or start 2.2.0 with the chart's values instead of yours.
 
 ### Database
 
@@ -102,12 +98,12 @@ file, so take them out first. The sections below name what changes for operators
   only what the provider had reported, often nothing. If you use
   `AIPLEX_QUOTA_CLIENT_DISCONNECT_SETTLE_AFTER` or
   `AIPLEX_QUOTA_UNKNOWN_AUTO_EXPIRE_AFTER`, expect budgets to show more usage, and the
-- `AIPLEX_QUOTA_CLIENT_DISCONNECT_SETTLE_AFTER` applies to more calls than before: also
-  to those of tools, agents and metered WebSocket sessions, and to callers that close the
-  connection or stop reading.
   calls that 2.2.0 had not released yet to be released soon after the upgrade. Those calls
   have no estimate and are booked as 2.2.0 would have, often with 0. To charge them,
   reconcile them before you use the settings again.
+- `AIPLEX_QUOTA_CLIENT_DISCONNECT_SETTLE_AFTER` applies to more calls than before: also
+  to those of tools, agents and metered WebSocket sessions, and to callers that close the
+  connection or stop reading.
 - Calls of a replica that was killed become `unknown` about a minute later. Calls that
   2.2.0 left in the state `dispatching` become `unknown` 24 hours after their dispatch.
   An alert on `aiplex_quota_unknown_attempts` can therefore fire after the upgrade for
@@ -123,44 +119,6 @@ done, `aiplex quota unknown` prints "at least" and the API sets `unaudited`. The
 says when it is over.
 
 **While both versions run**
-- Set `AIPLEX_OAUTH_SESSION_CACHE_TTL=30s` for the new version. A change made through
-  one version reaches the other only when its cache expires.
-- After a sign-out through a new replica, a sign-in through a 2.2.0 replica does not
-  count on the new ones. After a sign-in that failed on a new replica, the same can happen
-  to a sign-in or a sign-out through a 2.2.0 replica: the new ones go on with the session
-  from before. The user repeats it after the rollout.
-- With a provider that replaces the refresh token on every use, a 2.2.0 replica can
-  has to end at once, revoke the grant at the provider.
-last 2.2.0 replica has stopped, and before a rollback. 2.2.0 does not know a grant that waits
-for its revocation: its sign-out answers `204` and destroys the grant without telling the
-provider. Only the user can repeat a sign-out. This command names the users, also those who
-have repeated it since:
-  still lose a session when it refreshes at the same time as another replica. Only the
-  new ones take turns.
-- After a sign-out that answered `502`, a 2.2.0 replica can go on with the session.
-  Repeat the sign-out until it answers `204`.
-**Rollback.** [Finish sign-outs](identityplex.md#finish-a-sign-out) that answered `502` first.
-2.2.0 does not know a grant that waits for its revocation: its sign-out answers `204` and
-destroys the grant without telling the provider. Only the user can repeat a sign-out. This
-command names the users, also those who have repeated it since:
-
-provider.
-2.2.0 ignores the records and looks only at the first secret of a user. If a session moved
-to another secret after a change of location or key, 2.2.0 finds the first one in the wrong
-place and refuses the user's calls, sign-ins and sign-outs, as it did before the upgrade.
-An administrator has to delete that secret, then the user can sign in again. The log event
-`oauth_session_policy_mismatch` names it in `secret_id`, and the command under
-[Changing the location or key](gcp-permissions.md#delegated-oauth-session-storage) lists all
-of them.
-**Return to this release.** When a replica uses a moved session for the first time, it looks
-at the first secret once. A newer session that 2.2.0 stored there replaces the moved one, and
-a sign-out that 2.2.0 recorded there ends it. The provider is not asked to revoke the grant
-that this replaces or ends. If the first secret had been deleted, a sign-out on 2.2.0 left no
-trace: repeat it.
-
-
-
-
 
 - Do not lower the [allocation of a tenant](organization-allocation.md). A 2.2.0 replica
   lowers it without the lock that the new replicas rely on, and the tenant could spend
@@ -180,12 +138,17 @@ trace: repeat it.
 
 **Rollback.** 2.2.0 can read all records of the new version. It does not know
 `estimated_requests` and erases the count from the budgets it changes.
+
 ### Upstream calls
+
 **Time limits**
+
 - Model, tool, agent and A2A calls wait up to 300 seconds for the response headers; 2.2.0
   gave up after 15. Every proxy in front of the API has to allow as long without a byte.
-  The chart's GKE and Envoy objects allow an hour. Connecting is limited to 10 seconds, for
-  the DNS answer and all addresses of a name together. Other calls keep 15 seconds in total.
+  The chart's GKE and Envoy objects allow an hour. EnvoyLite with a configuration that 2.2.0
+  rendered ends calls below `/api/v1/llm/`, `/api/v1/mcp/` and `/api/v1/a2a/` after 60 seconds.
+  Connecting is limited to 10 seconds, for the DNS answer and all addresses of a name together.
+  Other calls keep 15 seconds in total.
 - Leave the connections file as it is until every replica runs this release. 2.2.0 does not
   start with `connect_timeout`, `response_header_timeout`, `request_timeout` or a duration
   written as text. Before a rollback, remove these keys and write durations as nanoseconds.
@@ -199,11 +162,53 @@ trace: repeat it.
 - A replica that stops waits `AIPLEX_DRAIN_TIMEOUT`, 25 seconds by default, for its calls.
   A call that is still waiting for its first byte then is cut off.
 
+**Answers**
 
+- A call that gets no complete answer now has the
+  [same status and code](access-points.md#response-headers) with and without quota:
+  `504 UPSTREAM_TIMEOUT`, `502 UPSTREAM_UNAVAILABLE`, `502 UPSTREAM_RESPONSE_INCOMPLETE`, or
+  the provider's own answer. Under quota, 2.2.0 answered `503 EXECUTION_UNAVAILABLE`. An
+  answer that arrived and could not be settled is `502 UPSTREAM_RESPONSE_UNACKNOWLEDGED` or
+  has a `QUOTA_` code. Change automation that matches the old code.
+- `504` is also new for tools, agents and A2A calls, which had a `502` for time limits. A
+  stream of A2A over its limit has the code `UPSTREAM_TIMEOUT` instead of
+  `A2A_STREAM_TIMEOUT`.
+- An A2A answer that quota holds back has a `QUOTA_` code instead of
+  `A2A_UPSTREAM_READ_ERROR`. A tool call that quota could not record after the tool had
+  answered has a JSON body with `dispatch: responded` instead of plain text.
+- An SDK that honors `X-Should-Retry` no longer repeats a call by itself when the first one
+  may have run.
+- A client can now see a transport error, such as `unexpected EOF` or an HTTP/2 reset, where
+  a broken answer used to end like a complete one. Take it as an incomplete answer. Logs of
+  a load balancer can show more resets for the same reason. Let a proxy in front of the API
+  speak HTTP/1.1 or HTTP/2 to it: over HTTP/1.0 a break looks like a regular end.
+- A client that closes its sending side before it has the answer gets a closed connection or
+  an error. 2.2.0 always answered with an error. HTTP libraries keep that side open.
+- A complete answer without usage, or whose usage lacks a figure that the quota meters,
+  reaches the caller under quota. Its call stays unknown and keeps its hold, as before.
 
+**Records and metrics**
 
-  rendered ends calls below `/api/v1/llm/`, `/api/v1/mcp/` and `/api/v1/a2a/` after 60 seconds.
-  Connecting is limited to 10 seconds, for the DNS answer and all addresses of a name together.
+- The usage ledger has the new class `usage_missing` for such an answer. The record has the
+  status `unknown` although the caller has the whole answer. Failed calls under quota are
+  recorded as `timeout`, `server_error` or `upstream_error` where 2.2.0 wrote `unavailable`,
+  `stream_aborted` or a `quota_` class. A WebSocket session that the provider refused is
+  `upstream_error` instead of `session_usage_lower_bound`. Tool and agent calls whose caller
+  left are `client_disconnected`.
+- A call whose caller left before an answer no longer looks like a `502`. In
+  `http_server_request_duration_seconds` it has no status but the `error_type`
+  `client_disconnected`, and in the audit log the status `499`. The rate of 5xx answers can
+  fall for this reason.
+- Circuit breakers see provider failures under quota and refused WebSocket sessions, so one
+  can open that stayed closed with 2.2.0.
+- `aiplex_quota_lease_finish_failed_total` covers model, tool, agent and skill calls, and no
+  longer counts calls that were recorded as unknown. Review thresholds that use it.
+
+**Start.** Before a replica opens its port, it
+[prepares its first calls](high-availability.md#first-calls-of-a-new-replica). It sends one
+`HEAD /` without a credential to every origin that an identity in the connections file may
+use. If an identity service or an upstream does not answer, the replica starts up to five
+seconds later than before, and its log names the token or connection that is not ready.
 
 ### Per-caller rate limits
 
@@ -221,42 +226,10 @@ trace: repeat it.
   token are counted by the address that your proxies recorded. If you have not set it and
   a load balancer is in front of the API, they all share one limit, as before.
 - While both versions run, 2.2.0 replicas count on their own.
+
 ### Delegated OAuth sessions
+
 **Answers**
-- A call that gets no complete answer now has the
-  [same status and code](access-points.md#response-headers) with and without quota:
-  `504 UPSTREAM_TIMEOUT`, `502 UPSTREAM_UNAVAILABLE`, `502 UPSTREAM_RESPONSE_INCOMPLETE`, or
-  the provider's own answer. Under quota, 2.2.0 answered `503 EXECUTION_UNAVAILABLE`. An
-  answer that arrived and could not be settled is `502 UPSTREAM_RESPONSE_UNACKNOWLEDGED` or
-  has a `QUOTA_` code. Change automation that matches the old code.
-- `504` is also new for tools, agents and A2A calls, which had a `502` for time limits. A
-  stream of A2A over its limit has the code `UPSTREAM_TIMEOUT` instead of
-  `A2A_STREAM_TIMEOUT`.
-- An SDK that honours `X-Should-Retry` no longer repeats a call by itself when the first one
-  may have run.
-- A client can now see a transport error, such as `unexpected EOF` or an HTTP/2 reset, where
-  a broken answer used to end like a complete one. Take it as an incomplete answer. Logs of
-  a load balancer can show more resets for the same reason. Let a proxy in front of the API
-  speak HTTP/1.1 or HTTP/2 to it: over HTTP/1.0 a break looks like a regular end.
-- A complete answer without usage reaches the caller under quota. Its call stays unknown and
-  keeps its hold, as before.
-**Records and metrics**
-- The usage ledger has the new class `usage_missing` for such an answer. The record has the
-  status `unknown` although the caller has the whole answer. Failed calls under quota are
-  recorded as `timeout`, `server_error` or `upstream_error` where 2.2.0 wrote `unavailable`
-  or `stream_aborted`. Tool and agent calls whose caller left are `client_disconnected`.
-- Circuit breakers see provider failures under quota, so one can open that stayed closed
-  with 2.2.0.
-- `aiplex_quota_lease_finish_failed_total` covers model, tool, agent and skill calls, and no
-  longer counts calls that were recorded as unknown. Review thresholds that use it.
-
-**Start.** Before a replica opens its port, it
-[prepares its first calls](high-availability.md#first-calls-of-a-new-replica). It sends one
-`HEAD /` without a credential to every origin that an identity in the connections file may
-use. If an identity service or an upstream does not answer, the replica starts up to five
-seconds later than before, and its log names the token or connection that is not ready.
-
-
 
 - `POST /api/v1/mcp/connections/{id}/invoke` answers `401 DELEGATED_OAUTH_REQUIRED`
   with the reason and the sign-in path when the user has to sign in at the provider.
@@ -279,28 +252,69 @@ seconds later than before, and its log names the token or connection that is not
   minute.
 - `DELETE /api/v1/identity/oauth-profiles/{id}/session` answers
   `502 OAUTH_REVOKE_FAILED` until the provider has revoked the grant, and can wait up
-  to 15 seconds for a refresh that is running. The message says whether the user is
-  signed out already. [Repeat the request](identityplex.md#finish-a-sign-out) until it
-  answers `204`.
+  to 15 seconds for a refresh or a sign-in that is running. The message says whether the
+  user is signed out already. [Repeat the request](identityplex.md#finish-a-sign-out)
+  until it answers `204`.
+
 **Settings.** The default of `AIPLEX_OAUTH_SESSION_CACHE_TTL` is `5m`; it was `30s`. A
 sign-out or a new sign-in now applies to every replica at once, whatever the value. It
 limits only how long a change made outside AIPlex can go unnoticed.
+
 **First use.** Every session gets a [record](identityplex.md#session-record) when it is
 first used after the upgrade. With a location or key configured this takes one metadata
 request per session, once for all replicas. If more than 600 users arrive within a
-after that. The session is kept, and the next call tries again.
-**Restarts.** Do not restart replicas while they log `oauth_session_storage_error` with the
-phase `write`. They hold refreshed sessions that are
-[not stored yet](identityplex.md#one-refresh-at-a-time).
-
 minute, that can exceed the project's default quota for a moment. Each replica then
 repeats up to 64 requests at a time for up to 8 seconds. The other calls get `503` with
+`session_storage_rate_limited`. The session is kept, and the next call tries again.
 
+**Restarts.** Do not restart a replica while its gauge `aiplex_oauth_sessions_not_stored` is
+above 0. It holds refreshed sessions that are
+[not stored yet](identityplex.md#one-refresh-at-a-time).
 
+**While both versions run**
 
+- Set `AIPLEX_OAUTH_SESSION_CACHE_TTL=30s` for the new version. A change made through
+  one version reaches the other only when its cache expires.
+- After a sign-out through a new replica, a sign-in through a 2.2.0 replica does not
+  count on the new ones. After a sign-in that failed on a new replica, the same can happen
+  to a sign-in or a sign-out through a 2.2.0 replica: the new ones go on with the session
+  from before. The user repeats it after the rollout.
+- With a provider that replaces the refresh token on every use, a 2.2.0 replica can
+  still lose a session when it refreshes at the same time as another replica. Only the
+  new ones take turns.
+- After a sign-out that answered `502`, a 2.2.0 replica can go on with the session. If it
+  has to end at once, revoke the grant at the provider.
 
+**Sign-outs that answered `502`.** [Finish them](identityplex.md#finish-a-sign-out) when the
+last 2.2.0 replica has stopped, and before a rollback. 2.2.0 does not know a grant that waits
+for its revocation: its sign-out answers `204` and destroys the grant without telling the
+provider. Only the user can repeat a sign-out. This command names the users, also those who
+have repeated it since:
 
+```bash
+aiplex audit list --resource-kind oauth_profile --action delete --status-code 502
+```
 
+They run `aiplex identity revoke PROFILE` again, or an administrator revokes the grant at the
+provider.
+
+**Rollback.** 2.2.0 ignores the records and looks only at the first secret of a user. If a
+session moved to another secret after a change of location or key, 2.2.0 finds the first one
+in the wrong place and refuses the user's calls, sign-ins and sign-outs, as it did before the
+upgrade. An administrator has to delete that secret, then the user can sign in again. The log
+event `oauth_session_policy_mismatch` names it in `secret_id`, and the command under
+[Changing the location or key](gcp-permissions.md#delegated-oauth-session-storage) lists all
+of them.
+
+**Return to this release.** A user who had signed out on this release and then signed in on
+2.2.0 has to sign in once more. When a replica uses a moved session for the first time, it
+looks at the first secret once. A newer session that 2.2.0 stored there replaces the moved
+one, and a sign-out that 2.2.0 recorded there ends it, unless that was less than a minute
+after the last stored change of the moved session. The provider is not asked to revoke the
+grant that this replaces or ends. If the first secret had been deleted, a sign-out on 2.2.0
+left no trace: repeat it. While a replica cannot read the first secret, calls get `503` with
+`session_storage_unavailable`. If the location is gone,
+[delete the secret](gcp-permissions.md#delegated-oauth-session-storage).
 
 ### Requests with text that cannot be stored
 
@@ -351,23 +365,6 @@ See [audit log](authorization.md#audit-log).
   that reads `top_spenders` has to add the parameter.
 - Two writers that create the same resource at once get one success and one revision
   conflict. On PostgreSQL the second could get a `500` before.
-- `aiplex db migrate --dry-run` ends with the exit code that the copy would have: `5` if the
-  target holds data and `--overwrite` is missing, `2` if text needs `--escape-text`. 2.2.0
-  ended with `0`. A script that only reads the plan has to allow for that.
-- A PostgreSQL URL with an unescaped `@` in the password is refused, by `aiplex db migrate`
-  and at the start of the API. Write it as `%40`.
-- `GET /api/v1/identity/oauth-profiles` also returns profiles that the server refuses to use,
-  such as one with a loopback endpoint that was saved in development mode. 2.2.0 left them
-  out. An export now holds them, and an import into a server that refuses one fails for it
-  and names it. Correct or delete such a profile before you export.
-  field `claimed_at`, which 2.2.0 cannot read: it answers `503 BUDGETS_UNAVAILABLE` for that
-  key and applies nothing. This release also
-- The API sets `created_at` of a budget override itself, to the time when its terms last
-  changed, and ignores the one in the request. A run that is finished late keeps the
-  overrides that are newer than itself. 2.2.0 stored the time that the client sent, and its
-  Console sent the old time with a changed limit. If a run of overrides was interrupted
-  before the upgrade, check the limits that somebody has changed since before you repeat its
-  request.
 
 ### Alert webhooks
 
@@ -395,6 +392,11 @@ See [audit log](authorization.md#audit-log).
   The dry run names the rows. `--escape-text` copies them with each such byte written as
   `\x` and two hex digits. `aiplex audit verify` then answers `Valid: false` for an export
   from the copy, so keep the source database as the proof.
+- `aiplex db migrate --dry-run` ends with the exit code that the copy would have: `5` if the
+  target holds data and `--overwrite` is missing, `2` if text needs `--escape-text`. 2.2.0
+  ended with `0`. A script that only reads the plan has to allow for that.
+- A PostgreSQL URL with an unescaped `@` in the password is refused, by `aiplex db migrate`
+  and at the start of the API. Write it as `%40`.
 - `aiplex db migrate --scope config --overwrite` now also replaces the quota policies,
   quarantined bindings and organization allocations of the target. A target that already has
   another quota policy or host configuration active keeps its own, and the report says so.
@@ -416,6 +418,10 @@ See [audit log](authorization.md#audit-log).
 - `aiplex import --dry-run` fails if a reference is neither in the bundle nor in the
   tenant. A pipeline that imports a part of a tenant needs the resources that this part
   refers to in the target first.
+- `GET /api/v1/identity/oauth-profiles` also returns profiles that the server refuses to use,
+  such as one with a loopback endpoint that was saved in development mode. 2.2.0 left them
+  out. An export now holds them, and an import into a server that refuses one fails for it
+  and names it. Correct or delete such a profile before you export.
 - `access_points` now comes before `client_registrations` in a bundle. If you keep bundles
   in Git, the first export with this release shows both sections as moved.
 - `aiplex budgets bulk-adjust` exits with `1` if a row was not applied or, in a dry run, is
@@ -425,9 +431,17 @@ See [audit log](authorization.md#audit-log).
   twice with both top-ups. If both are meant, give each row its own `entry_id`.
 - Repeat an `adjustments:bulk` request only when every replica runs this release. A 2.2.0
   replica can refuse a request that a new one ran with `409 IDEMPOTENCY_CONFLICT`, and it
-  never finishes an interrupted run. This release also
+  never finishes an interrupted run. While this release finishes one, its record has the
+  field `claimed_at`, which 2.2.0 cannot read: it answers `503 BUDGETS_UNAVAILABLE` for that
+  key and applies nothing. This release also
   [finishes interrupted runs](budgets.md#bulk-adjustments-adjustmentsbulk) of 2.2.0.
   Nothing is granted twice.
+- The API sets `created_at` of a budget override itself, to the time when its terms last
+  changed, and ignores the one in the request. A run that is finished late keeps the
+  overrides that are newer than itself. 2.2.0 stored the time that the client sent, and its
+  Console sent the old time with a changed limit. If a run of overrides was interrupted
+  before the upgrade, check the limits that somebody has changed since before you repeat its
+  request.
 
 ### Budget texts
 
@@ -442,8 +456,8 @@ See [audit log](authorization.md#audit-log).
     ((.spec.refusal_message // "") | utf8bytelength) > 256 or
     ((.spec.display_name // "") | utf8bytelength) > 128) | .id'
   ```
-  The command reads one tenant, so run it for each. 2.2.0 cannot change such a budget, but it
 
+  The command reads one tenant, so run it for each. 2.2.0 cannot change such a budget, but it
   can delete it. If you have rolled back already, save each budget with
   `aiplex budgets get ID -o yaml`, shorten its texts and remove the line `revision`. Delete all
   of them first. Then create them again under the same IDs, parents before their children.
@@ -473,71 +487,60 @@ See [audit log](authorization.md#audit-log).
 
 `helm upgrade --reuse-values` keeps the values of the installed release, such as
 `adminMaxQueued: 32`.
+
 #### Variables that the Deployment has twice
+
 The chart of 2.2.0 wrote a variable of `api.env` that the chart sets too twice into the
 Deployment. Now it is there once. Kubernetes merges these entries by name, so the first
 upgrade removes both, and only a second run of the same command brings the variable back.
 A pod that starts in between runs with the API's own default. Without
 `AIPLEX_REQUIRE_ACCESS_POINT`, for example, it accepts calls outside access points.
 
-
-
 This command prints the names. With `values-prod.yaml` and `values-dev.yaml` `LOG_LEVEL` is
 one of them:
 
 ```bash
-aiplex audit list --resource-kind oauth_profile --action delete --status-code 502
 kubectl -n aiplex-system get deployment aiplex-api -o json \
   | jq -r '[.spec.template.spec.containers[0].env[].name] | group_by(.)[] | select(length > 1) | .[0]'
 ```
-### Go packages
-For programs that import packages of this repository:
-| Package | Change |
-| --- | --- |
-| `pkg/modelapi` | `Options.ObserveStreamReadError` is removed. `Options.OnUpstreamFailure` reports every call without a complete answer, and `Options.AbortResponse` breaks the connection to the caller. Without `AbortResponse` the gateway panics with `http.ErrAbortHandler`, so a middleware that recovers has to pass this value on. |
-| `pkg/execution` | `TraceDispatch` replaces `ConnectionTrace`. |
-| `pkg/alerts` | `Dispatcher.Close` sends what is queued instead of dropping it, and waits until that has ended. `Dispatcher.Shutdown` takes a context that limits the wait. |
-| `pkg/identityplex` | `VersionedSessionSecretStore` and `ErrSessionRefreshUnavailable` are removed. |
-| `pkg/telemetry` | `Instruments.RecordHTTPShed` takes the lane before the reason. |
-| `sdk/aiplex` | `AlertEventCatalog` is now an alias of `alerts.Catalog`. |
-
-
 
 If it prints any, hold the rollout until both runs are done:
+
 1. Save the variables: `kubectl -n aiplex-system set env deployment/aiplex-api --list > env-2.2.0.txt`.
 2. Stop replacing pods: `kubectl -n aiplex-system rollout pause deployment/aiplex-api`.
 3. Run the same `helm upgrade` twice, without `--wait` and `--atomic`.
 4. List the variables again and compare them with the saved ones. Then replace the pods:
    `kubectl -n aiplex-system rollout resume deployment/aiplex-api`.
-Go back only after the second run. After one, `helm rollback` can fail with `The order in
-patch list … doesn't match $setElementOrder list`. The chart of 2.2.0 asks for both entries
-again, and Kubernetes keeps one, which can be the chart's value instead of yours. So pause the
-rollout here too, run `helm rollback`, compare with the saved list, correct what differs with
-`kubectl -n aiplex-system set env deployment/aiplex-api NAME=value`, and resume. Do not use
-`helm rollback --force`: it replaces the Deployment, and with autoscaling the API starts again
-with one replica. A later `helm upgrade` with the chart of 2.2.0 can fail with the message
-above. One with the chart of this release works, in two runs again.
 
-
-
-They run `aiplex identity revoke PROFILE` again, or an administrator revokes the grant at the
-
-| `pkg/identityplex` | `OAuthBroker.Close` waits for running refreshes and stores what the store has not taken yet. `OAuthBroker.Shutdown` takes a context that limits the wait. `SharedSessionStore` replaces `VersionedSessionSecretStore` and `ErrSessionRefreshUnavailable`. A store that has only the old methods is used as a plain `SessionSecretStore`: it is read for every call, stores every refresh, and its replicas do not take turns with a refresh token. While a grant waits for its revocation, it holds the value `signed-out:` followed by the sealed session. |
-**Return to this release.** A user who had signed out on this release and then signed in on
-after the last stored change of the moved session. The provider is not asked to revoke the
-left no trace: repeat it. While a replica cannot read the first secret, calls get `503` with
-`session_storage_unavailable`. If the location is gone,
-[delete the secret](gcp-permissions.md#delegated-oauth-session-storage).
 Do not go back with `helm rollback`. The chart of 2.2.0 asks for both entries again, so it can
+fail with `The order in patch list … doesn't match $setElementOrder list`, after the second run
+too. If it works, Kubernetes keeps one entry, which can be the chart's value instead of yours.
+`helm rollback --force` replaces the Deployment, and with autoscaling the API starts again with
 one replica. Do this instead:
+
 1. Take the names out of `api.env` in your values, `LOG_LEVEL` also out of your copy of
    `values-prod.yaml`. Keep `api.drainTimeout` and `api.storage.pool`, which 2.2.0 has too.
+2. Pause the rollout as above, and run `helm upgrade` with the chart of 2.2.0 and these values.
    Run it twice if a `helm rollback` has failed before.
 3. Set the variables again with
+   `kubectl -n aiplex-system set env deployment/aiplex-api NAME=value`, compare them with the
    saved list, and resume the rollout.
+
 For the next upgrade to this release put the names back into the values. It needs one run.
 
+### Go packages
 
+For programs that import packages of this repository:
+
+| Package | Change |
+| --- | --- |
+| `pkg/modelapi` | `Options.ObserveStreamReadError` is removed. `Options.OnUpstreamFailure` reports every call without a complete answer, and `Options.AbortResponse` breaks the connection to the caller. Without `AbortResponse` the gateway panics with `http.ErrAbortHandler`, so a middleware that recovers has to pass this value on. A program that sends one call to several gateways sets `Options.SentBefore` when an earlier attempt may have reached a provider, so that the answer does not call a repeat safe. |
+| `pkg/execution` | `TraceDispatch` replaces `ConnectionTrace`. |
+| `pkg/accounting` | `Finish` of a complete answer without usage, or whose usage lacks a metered counter, returns an error that also matches `execution.ErrUsageUnresolved`. The attempt is recorded as unknown then, and the answer may be delivered. |
+| `pkg/alerts` | `Dispatcher.Close` sends what is queued instead of dropping it, and waits until that has ended. `Dispatcher.Shutdown` takes a context that limits the wait. |
+| `pkg/identityplex` | `OAuthBroker.Close` waits for running refreshes and stores what the store has not taken yet. `OAuthBroker.Shutdown` takes a context that limits the wait. `SharedSessionStore` replaces `VersionedSessionSecretStore` and `ErrSessionRefreshUnavailable`. A store that has only the old methods is used as a plain `SessionSecretStore`: it is read for every call, stores every refresh, and its replicas do not take turns with a refresh token. While a grant waits for its revocation, it holds the value `signed-out:` followed by the sealed session. |
+| `pkg/telemetry` | `Instruments.RecordHTTPShed` takes the lane before the reason. |
+| `sdk/aiplex` | `AlertEventCatalog` is now an alias of `alerts.Catalog`. |
 
 ## Upgrade from 2.1.0
 

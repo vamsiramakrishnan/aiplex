@@ -656,7 +656,7 @@ func toolDispatchHint(dispatch string) string {
 	case "unknown":
 		return "A connection to the tool server opened before the error, so the call may still be running or have executed (dispatch: unknown); do not automatically retry."
 	case "responded":
-		return "The tool server started answering, but its answer was cut, took too long or failed validation (dispatch: responded); do not automatically retry."
+		return "The tool server began to answer, so the tool may already have completed. Its answer was cut, took too long, failed validation or could not be recorded (dispatch: responded); do not automatically retry."
 	default:
 		return ""
 	}

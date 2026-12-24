@@ -215,9 +215,9 @@ func TestWarmIsBounded(t *testing.T) {
 		network := endpointpolicy.Config{AllowedOrigins: []string{"https://tokens.example"}}
 		var identities []Identity
 		for i := range 40 {
-			origin := fmt.Sprintf("https://model-%d.example", i)
-			network.AllowedOrigins = append(network.AllowedOrigins, origin)
-			identities = append(identities, azureIdentity(fmt.Sprintf("identity-%d", i), "https://tokens.example/azure", origin))
+			origins := []string{fmt.Sprintf("https://model-%d.example", i), fmt.Sprintf("https://files-%d.example", i)}
+			network.AllowedOrigins = append(network.AllowedOrigins, origins...)
+			identities = append(identities, azureIdentity(fmt.Sprintf("identity-%d", i), "https://tokens.example/azure", origins...))
 		}
 		r := warmRuntime(t, network, identities...)
 		r.HTTP = &http.Client{Transport: roundTripper(func(*http.Request) (*http.Response, error) { return answer(warmToken), nil })}

@@ -30,14 +30,14 @@ import (
 // wireStream is a whole stream of one wire, with the two errors that can end it: the
 // provider's, and AIPlex's own.
 type wireStream struct {
-	name       string
-	surface    func(origin string) Surface
-	path, body string
-	media      string
-	shown      []byte   // the events before the end of the answer
-	end        [][]byte // the events that a lease has to acknowledge first
-	failure    []byte   // the provider's error event
-	ours       string   // CODE stands for the code, and the message is left out
+	failureWire
+	media       string   // text/event-stream if empty
+	file, final string   // the fixture, and what tells the first event of the end
+	shown       []byte   // the events before the end of the answer
+	end         [][]byte // the events that a lease has to acknowledge first
+	failure     []byte   // the provider's error event
+	ours        string   // CODE stands for the code, and the message is left out
+	uninspected bool     // a policy that inspects the answer refuses the request
 }
 
 func (s wireStream) whole() []byte { return append(slices.Clone(s.shown), bytes.Join(s.end, nil)...) }
@@ -58,7 +58,7 @@ func fixtureEvents(t *testing.T, file, final string) (shown []byte, end [][]byte
 		}
 		last := len(end) > 0 || bytes.Contains(event, []byte(final))
 		if separator == "\n" {
-			event = eventStreamFromJSONL(t, event, false)
+			event = eventStreamFromJSONL(t, event, strings.Contains(name, "invoke"))
 		}
 		if last {
 			end = append(end, event)
@@ -83,39 +83,45 @@ const (
 
 func wireStreams(t *testing.T) []wireStream {
 	t.Helper()
-	provider := failureWires(t)
-	chat, responses, messages, converse := provider[2], provider[3], provider[4], provider[5]
+	overloaded := []byte("event: error\n" + `data: {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}` + "\n\n")
+	throttled := encodeEventMessage([][2]string{{":exception-type", "throttlingException"}, {":content-type", "application/json"}, {":message-type", "exception"}}, []byte(`{"message":"Too many requests"}`))
 	streams := []wireStream{
-		{name: "Gemini", surface: provider[1].surface, path: provider[1].path, body: provider[1].body, ours: googleError,
+		{failureWire: wireNamed(t, "Google stream"), file: "google/vertex-generate.sse", final: "finishReason", ours: googleError,
 			failure: []byte(`data: {"error":{"code":503,"message":"The model is overloaded.","status":"UNAVAILABLE"}}` + "\n\n")},
-		{name: "Interactions", surface: googleSurfaceFor("google", "interaction.create"), path: vertexBase + "/interactions", body: `{"model":"model-a","input":"hi","stream":true,"store":false}`, ours: interactionsError,
+		{failureWire: failureWire{"Google Interactions", googleSurfaceFor("google", "interaction.create"), vertexBase + "/interactions", `{"model":"model-a","input":"hi","stream":true,"store":false}`},
+			file: "google/vertex-interactions.sse", final: "interaction.completed", ours: interactionsError,
 			failure: []byte("event: error\n" + `data: {"error":{"code":"service_unavailable","message":"try later"},"event_type":"error"}` + "\n\n")},
-		{name: "Chat", surface: chat.surface, path: chat.path, body: chat.body, ours: openAIError,
+		{failureWire: wireNamed(t, "OpenAI Chat"), file: "openai/chat.sse", final: `"finish_reason":"stop"`, ours: openAIError,
 			failure: []byte(`data: {"error":{"message":"The server had an error.","type":"server_error","param":null,"code":null}}` + "\n\n")},
-		{name: "Responses", surface: responses.surface, path: responses.path, body: responses.body, ours: responsesError,
+		{failureWire: wireNamed(t, "OpenAI Responses"), file: "openai/responses.sse", final: "response.completed", ours: responsesError,
 			failure: []byte(`data: {"type":"error","code":"ERR_SOMETHING","message":"Something went wrong","param":null,"sequence_number":1}` + "\n\n")},
-		{name: "Messages", surface: messages.surface, path: messages.path, body: messages.body, ours: messagesError,
-			failure: []byte("event: error\n" + `data: {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}` + "\n\n")},
-		{name: "Messages on Vertex", surface: callVertexClaudeS.surface, path: callVertexClaudeS.path, body: callVertexClaudeS.body, ours: messagesError,
-			failure: []byte("event: error\n" + `data: {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}` + "\n\n")},
-		{name: "Bedrock", surface: converse.surface, path: converse.path, body: converse.body, media: eventStreamMedia, ours: bedrockError,
-			failure: encodeEventMessage([][2]string{{":exception-type", "throttlingException"}, {":content-type", "application/json"}, {":message-type", "exception"}}, []byte(`{"message":"Too many requests"}`))},
-		{name: "images", surface: providerSurfaceFor(Provider{ID: ProviderOpenAI}, ProtocolOpenAIImages, []string{"m"}, "openai.v1.images-generations"),
-			path: "/v1/images/generations", body: `{"model":"m","prompt":"x","stream":true}`, ours: openAIError,
+		{failureWire: wireNamed(t, "Anthropic"), file: "anthropic/messages.sse", final: "message_delta", ours: messagesError, failure: overloaded},
+		{failureWire: failureWire{"Anthropic on Vertex", callVertexClaudeS.surface, callVertexClaudeS.path, callVertexClaudeS.body},
+			file: "google/vertex-claude-streamrawpredict.sse", final: "message_delta", ours: messagesError, failure: overloaded},
+		{failureWire: wireNamed(t, "Bedrock"), media: eventStreamMedia, file: "anthropic/bedrock-converse-stream.jsonl", final: "messageStop", ours: bedrockError, failure: throttled},
+		{failureWire: failureWire{"Anthropic on Bedrock", callInvokeS.surface, callInvokeS.path, callInvokeS.body},
+			media: eventStreamMedia, file: "anthropic/bedrock-invoke-stream.jsonl", final: "message_stop", ours: bedrockError, failure: throttled},
+		{failureWire: failureWire{"images", providerSurfaceFor(Provider{ID: ProviderOpenAI}, ProtocolOpenAIImages, []string{"m"}, "openai.v1.images-generations"), "/v1/images/generations", `{"model":"m","prompt":"x","stream":true}`},
+			file: "openai/images.sse", final: "image_generation.completed", ours: openAIError, uninspected: true,
 			failure: []byte("event: error\n" + `data: {"type":"error","error":{"type":"image_generation_server_error","message":"failed"}}` + "\n\n")},
 	}
-	for i, fixture := range [][2]string{
-		{"google/vertex-generate.sse", "finishReason"}, {"google/vertex-interactions.sse", "interaction.completed"},
-		{"openai/chat.sse", `"finish_reason":"stop"`}, {"openai/responses.sse", "response.completed"},
-		{"anthropic/messages.sse", "message_delta"}, {"google/vertex-claude-streamrawpredict.sse", "message_delta"},
-		{"anthropic/bedrock-converse-stream.jsonl", "messageStop"}, {"openai/images.sse", "image_generation.completed"},
-	} {
-		streams[i].shown, streams[i].end = fixtureEvents(t, fixture[0], fixture[1])
-		if streams[i].media == "" {
-			streams[i].media = sseMedia
-		}
+	for i := range streams {
+		stream := &streams[i]
+		stream.media = cmp.Or(stream.media, sseMedia)
+		stream.shown, stream.end = fixtureEvents(t, stream.file, stream.final)
 	}
 	return streams
+}
+
+// streamNamed returns the stream with the name from wireStreams.
+func streamNamed(t *testing.T, name string) wireStream {
+	t.Helper()
+	streams := wireStreams(t)
+	i := slices.IndexFunc(streams, func(stream wireStream) bool { return stream.name == name })
+	if i < 0 {
+		t.Fatalf("there is no stream %q", name)
+	}
+	return streams[i]
 }
 
 var messageText = regexp.MustCompile(`"message":"[^"]*"`)
@@ -248,7 +254,8 @@ func TestBrokenStreamEndsWithEventAndAbort(t *testing.T) {
 					if len(*failures) != 1 || (*failures)[0].Kind != ending.kind || (*failures)[0].Status != 200 || (*failures)[0].AttemptID != "attempt-1" || (*failures)[0].Err == nil {
 						t.Errorf("reported %+v", *failures)
 					}
-					if len(lease.results) != 1 || lease.results[0].Err == nil || lease.results[0].Terminal {
+					// Nothing follows the provider's own error, so the answer is complete with it.
+					if len(lease.results) != 1 || lease.results[0].Err == nil || lease.results[0].Terminal || lease.results[0].ResponseComplete != (ending.kind == "provider_error") {
 						t.Errorf("settled as %+v", lease.results)
 					}
 				})
@@ -281,8 +288,8 @@ func TestBrokenStreamBeforeFirstByteHasStatus(t *testing.T) {
 			{name: "inspected over the bound at its end", sent: stream.whole(), bound: len(stream.whole()) - 1, leased: true, inspected: true, settled: true, kind: "unacknowledged", code: "UPSTREAM_RESPONSE_TOO_LARGE"},
 			{name: "inspected over the bound, no lease", sent: stream.whole(), bound: len(stream.whole()) - 1, inspected: true, kind: "unacknowledged", code: "UPSTREAM_RESPONSE_TOO_LARGE"},
 		} {
-			if test.inspected && stream.name == "images" {
-				continue // never inspected: such a policy refuses the request
+			if test.inspected && stream.uninspected {
+				continue
 			}
 			t.Run(stream.name+"/"+test.name, func(t *testing.T) {
 				upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -322,7 +329,10 @@ func TestBrokenStreamBeforeFirstByteHasStatus(t *testing.T) {
 }
 
 func TestInspectedStreamIsDeliveredWhole(t *testing.T) {
-	for _, stream := range wireStreams(t)[:7] {
+	for _, stream := range wireStreams(t) {
+		if stream.uninspected {
+			continue
+		}
 		t.Run(stream.name, func(t *testing.T) {
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Content-Type", stream.media)
@@ -401,13 +411,16 @@ func (w leavingWriter) Write(data []byte) (int, error) {
 }
 
 // A caller that leaves before its answer has ended gets nothing more, and the upstream
-// did not fail.
+// did not fail. The transfer breaks all the same as long as it can still be read: the
+// server also cancels the call of a caller that closed only its sending side. One that has
+// every byte got a whole answer.
 func TestCallerLeavesDuringTheStream(t *testing.T) {
-	speech := failureWires(t)[6]
-	audio := wireStream{name: "audio", surface: speech.surface, path: speech.path, body: speech.body, media: "audio/mpeg", shown: []byte("ID3 sound")}
+	audio := wireStream{failureWire: wireNamed(t, "speech"), media: "audio/mpeg", shown: []byte("ID3 sound")}
 	result := []byte(`{"custom_id":"a","result":{"type":"canceled"}}` + "\n")
-	results := wireStream{name: "batch results", path: "/v1/messages/batches/msgbatch_1/results", media: "application/x-jsonl", shown: bytes.Repeat(result, 2), end: [][]byte{result},
-		surface: providerSurfaceFor(Provider{ID: ProviderAnthropic, AnthropicVersion: "2023-06-01"}, ProtocolAnthropicBatches, []string{"m"}, "anthropic.message-batches-results")}
+	results := wireStream{media: "application/x-jsonl", shown: bytes.Repeat(result, 2), end: [][]byte{result}, failureWire: failureWire{
+		"batch results", providerSurfaceFor(Provider{ID: ProviderAnthropic, AnthropicVersion: "2023-06-01"}, ProtocolAnthropicBatches, []string{"m"}, "anthropic.message-batches-results"),
+		"/v1/messages/batches/msgbatch_1/results", "",
+	}}
 	for _, stream := range append(wireStreams(t), audio, results) {
 		for _, leased := range []bool{false, true} {
 			for _, leaving := range []struct {
@@ -432,8 +445,9 @@ func TestCallerLeavesDuringTheStream(t *testing.T) {
 					if leased {
 						lease = &modelLease{}
 					}
+					broken := false
 					g, failures := failureGateway(t, stream.surface(upstream.URL), lease, func(o *Options) {
-						o.AbortResponse = func() { t.Error("broke a connection that the caller has closed") }
+						o.AbortResponse = func() { broken = true }
 						if err := o.Ownership.Bind(ctx, Owner{"tenant", "alice", "native"}, Resource{providerBatchResource, "msgbatch_1"}); err != nil {
 							t.Fatal(err)
 						}
@@ -449,11 +463,12 @@ func TestCallerLeavesDuringTheStream(t *testing.T) {
 						w.noticed, cause = leave, context.Canceled
 					}
 					g.ServeHTTP(w, r)
-					if (w.Body.Len() != 0) != leaving.noticed || !bytes.HasPrefix(stream.whole(), w.Body.Bytes()) || len(*failures) != 0 {
-						t.Fatalf("wrote %q, reported %+v", w.Body, *failures)
+					whole := leaving.ended && stream.name == audio.name // a sound has no usage to wait for
+					if whole {
+						cause = nil
 					}
-					if leaving.ended && stream.name == audio.name {
-						cause = nil // every byte has been written, and a sound has no usage to wait for
+					if (w.Body.Len() != 0) != leaving.noticed || !bytes.HasPrefix(stream.whole(), w.Body.Bytes()) || broken != (leaving.noticed && !whole) || len(*failures) != 0 {
+						t.Fatalf("wrote %q, broken off: %t, reported %+v", w.Body, broken, *failures)
 					}
 					if leased && (len(lease.results) != 1 || !errors.Is(lease.results[0].Err, cause)) {
 						t.Fatalf("settled as %+v", lease.results)
@@ -468,7 +483,7 @@ func TestCallerLeavesDuringTheStream(t *testing.T) {
 // transfer tells that they are not whole.
 func TestRawBodyCutAborts(t *testing.T) {
 	const results = `{"custom_id":"a","result":{"type":"canceled"}}` + "\n"
-	speech := failureWires(t)[6]
+	speech := wireNamed(t, "speech")
 	for _, raw := range []struct {
 		name, method, path, body, media string
 		surface                         func(string) Surface
@@ -560,10 +575,87 @@ func TestRawBodyCutAborts(t *testing.T) {
 	}
 }
 
+// limitedBody is an answer that runs into the time limit of its call after its data. By then
+// net/http has closed the connection, and its reader gets the error of the limit, or a
+// normal end from an upstream that noticed.
+type limitedBody struct {
+	io.Reader
+	limit func() // returns once the limit of the call has passed
+	end   error
+}
+
+func (limitedBody) Close() error { return nil }
+
+func (b limitedBody) Read(p []byte) (int, error) {
+	n, err := b.Reader.Read(p)
+	if err == io.EOF {
+		b.limit()
+		err = b.end
+	}
+	return n, err
+}
+
+// A stream that the time limit cuts must not end like a complete one. One that has sent its
+// last event is complete, even if the upstream keeps the connection open after it.
+func TestTimeLimitEndsStream(t *testing.T) {
+	for _, stream := range wireStreams(t) {
+		for _, leased := range []bool{false, true} {
+			for _, end := range []error{io.EOF, context.DeadlineExceeded} {
+				for _, whole := range []bool{false, true} {
+					t.Run(fmt.Sprintf("%s/lease %t/%v/whole %t", stream.name, leased, end, whole), func(t *testing.T) {
+						sent := stream.shown
+						if whole {
+							sent = stream.whole()
+						}
+						ctx, pass := wait.Deadline(t.Context())
+						var lease *modelLease
+						if leased {
+							lease = &modelLease{}
+						}
+						aborts := 0
+						g, failures := failureGateway(t, stream.surface("http://127.0.0.1"), lease, func(o *Options) {
+							o.AbortResponse = func() { aborts++ }
+							o.Observe = func(context.Context, Owner, UsageObservation) {}
+							o.HTTPClient = &http.Client{Transport: modelRoundTrip(func(r *http.Request) (*http.Response, error) {
+								limit := func() { pass(); <-r.Context().Done() }
+								return &http.Response{
+									StatusCode: 200, ProtoMajor: 1, ContentLength: -1, Header: http.Header{"Content-Type": {stream.media}},
+									Body: limitedBody{bytes.NewReader(sent), limit, end},
+								}, nil
+							})}
+						})
+						r := httptest.NewRequestWithContext(ctx, "POST", stream.path, strings.NewReader(stream.body))
+						r.Header.Set("Content-Type", "application/json")
+						w := httptest.NewRecorder()
+						g.ServeHTTP(w, r)
+						last, shown := bytes.CutPrefix(w.Body.Bytes(), sent)
+						if w.Code != 200 || !shown {
+							t.Fatalf("got %d %q", w.Code, w.Body)
+						}
+						if whole {
+							if len(last) != 0 || aborts != 0 || len(*failures) != 0 || leased && !lease.isSettled() {
+								t.Errorf("a whole stream ended with %q, %d aborts, reported %+v", last, aborts, *failures)
+							}
+							return
+						}
+						wantErrorEvent(t, stream, last, 504, "UPSTREAM_TIMEOUT")
+						if aborts != 1 || len(*failures) != 1 || (*failures)[0].Kind != "timeout" {
+							t.Errorf("%d aborts, reported %+v", aborts, *failures)
+						}
+						if leased && (len(lease.results) != 1 || lease.results[0].ResponseComplete || lease.results[0].Err == nil) {
+							t.Errorf("settled as %+v", lease.results)
+						}
+					})
+				}
+			}
+		}
+	}
+}
+
 // A body that has been delivered to its last byte is whole, whatever becomes of its
 // settlement: breaking the transfer would only make the caller pay again.
 func TestDeliveredRawBodySurvivesItsSettlement(t *testing.T) {
-	speech := failureWires(t)[6]
+	speech := wireNamed(t, "speech")
 	for _, sound := range []string{"ID3 sound", ""} {
 		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "audio/mpeg")
@@ -577,7 +669,7 @@ func TestDeliveredRawBodySurvivesItsSettlement(t *testing.T) {
 		})
 		w := providerServe(g, "POST", speech.path, speech.body, nil)
 		if sound == "" {
-			wantRefusal(t, w, 503, "QUOTA_UNKNOWN_UNACKNOWLEDGED", "")
+			wantRefusal(t, w, 503, "QUOTA_UNKNOWN_UNACKNOWLEDGED", "false")
 		} else if w.Code != 200 || w.Body.String() != sound {
 			t.Fatalf("got %d %q", w.Code, w.Body)
 		}
@@ -589,7 +681,7 @@ func TestDeliveredRawBodySurvivesItsSettlement(t *testing.T) {
 func TestAdvisoryCleanEndStaysClean(t *testing.T) {
 	for _, stream := range wireStreams(t) {
 		// An event that cannot be read can still name a resource of its caller.
-		creates := stream.name == "Interactions" || stream.name == "Responses"
+		creates := stream.name == "Google Interactions" || stream.name == "OpenAI Responses"
 		for _, test := range []struct {
 			name string
 			sent []byte
@@ -631,7 +723,7 @@ func TestAdvisoryCleanEndStaysClean(t *testing.T) {
 					// Only a stream that ended as its protocol says has final usage. For an
 					// unfinished one nobody says that its usage is missing. More data after
 					// the last event of Responses is not noticed.
-					ended := test.name == "complete" || test.name == "data after the end" && stream.name == "Responses"
+					ended := test.name == "complete" || test.name == "data after the end" && stream.name == "OpenAI Responses"
 					if observed && (final == 1) != ended || missing != 0 {
 						t.Errorf("%d reports of final usage, %d of missing usage", final, missing)
 					}
@@ -735,10 +827,7 @@ func (boundNothing) Bind(context.Context, Owner, Resource) error { return errors
 // A stream that names a resource its caller does not own yet must stop, and say so.
 func TestOwnershipFailureEndsStreamExplicitly(t *testing.T) {
 	const heartbeat = ": waiting\n\n"
-	for _, stream := range wireStreams(t) {
-		if stream.name != "Interactions" && stream.name != "Responses" {
-			continue
-		}
+	for _, stream := range []wireStream{streamNamed(t, "Google Interactions"), streamNamed(t, "OpenAI Responses")} {
 		for _, first := range []string{"", heartbeat} {
 			for _, leased := range []bool{false, true} {
 				t.Run(fmt.Sprintf("%s/after %q/lease %t", stream.name, first, leased), func(t *testing.T) {
@@ -801,7 +890,7 @@ func TestAnswerIsWithheldWithoutItsRecord(t *testing.T) {
 		down                                  func(*Options)
 		code                                  string
 	}{
-		{"response", "POST", "/v1/responses", `{"model":"m","input":"hi"}`, "application/json", failureWires(t)[3].surface,
+		{"response", "POST", "/v1/responses", `{"model":"m","input":"hi"}`, "application/json", wireNamed(t, "OpenAI Responses").surface,
 			`{"id":"new-1","object":"response","status":"completed"}`, unowned, "OWNERSHIP_UNAVAILABLE"},
 		{"file", "POST", "/v1/files", string(upload), uploadType, batches("openai.v1.files-create"),
 			`{"id":"new-1","object":"file"}`, unowned, "OWNERSHIP_UNAVAILABLE"},
@@ -871,27 +960,28 @@ func (s *storedAnswers) Lookup(context.Context, HookExchange, []byte) (*CachedRe
 // recorded that it does not know the usage. A lease that refuses the answer keeps its
 // end back.
 func TestCompleteAnswerWithoutUsage(t *testing.T) {
-	wires := failureWires(t)
+	chat := wireNamed(t, "OpenAI Chat")
+	chat.name, chat.body = "OpenAI Chat, no stream", `{"model":"m","messages":[]}`
 	transcription, transcriptionType := fixtureForm(map[string]string{"model": "m"})
 	audio := providerSurfaceFor(Provider{ID: ProviderOpenAI}, ProtocolOpenAIAudio, []string{"m"}, "openai.v1.audio-transcriptions")
 	const generated = `{"candidates":[{"index":0,"finishReason":"STOP","content":{"parts":[{"text":"hello"}]}}]}`
+	blocked := wireNamed(t, "Google stream")
+	blocked.name = "blocked prompt"
 	answers := []struct {
-		name          string
-		surface       func(string) Surface
-		path, body    string
+		failureWire
 		contentType   string
 		media, answer string
 	}{
-		{"Gemini", wires[0].surface, wires[0].path, wires[0].body, "", "application/json", generated},
-		{"Gemini stream", wires[1].surface, wires[1].path, wires[1].body, "", sseMedia, "data: " + generated + "\n\n"},
-		{"blocked prompt", wires[1].surface, wires[1].path, wires[1].body, "", sseMedia, `data: {"promptFeedback":{"blockReason":"SAFETY"}}` + "\n\n"},
-		{"Chat", wires[2].surface, wires[2].path, `{"model":"m","messages":[]}`, "", "application/json", `{"id":"c","choices":[{"index":0,"finish_reason":"stop","message":{"content":"hello"}}]}`},
-		{"Chat stream", wires[2].surface, wires[2].path, wires[2].body, "", sseMedia, string(fixture(t, "openai", "chat.nousage.sse"))},
-		{"Responses stream", wires[3].surface, wires[3].path, wires[3].body, "", sseMedia, string(fixture(t, "openai", "responses.failed.sse"))},
-		{"Messages stream", wires[4].surface, wires[4].path, wires[4].body, "", sseMedia, string(fixture(t, "anthropic", "messages-usage-absent.sse"))},
-		{"Bedrock stream", wires[5].surface, wires[5].path, wires[5].body, "", eventStreamMedia, string(eventStreamFromJSONL(t, fixture(t, "anthropic", "bedrock-converse-stream-interrupted.jsonl"), false))},
-		{"transcription", audio, "/v1/audio/transcriptions", transcription, transcriptionType, "application/json", `{"text":"hello"}`},
-		{"transcription stream", audio, "/v1/audio/transcriptions", transcription, transcriptionType, sseMedia, `data: {"type":"transcript.text.done","text":"hello"}` + "\n\n"},
+		{wireNamed(t, "Google"), "", "application/json", generated},
+		{wireNamed(t, "Google stream"), "", sseMedia, "data: " + generated + "\n\n"},
+		{blocked, "", sseMedia, `data: {"promptFeedback":{"blockReason":"SAFETY"}}` + "\n\n"},
+		{chat, "", "application/json", `{"id":"c","choices":[{"index":0,"finish_reason":"stop","message":{"content":"hello"}}]}`},
+		{wireNamed(t, "OpenAI Chat"), "", sseMedia, string(fixture(t, "openai", "chat.nousage.sse"))},
+		{wireNamed(t, "OpenAI Responses"), "", sseMedia, string(fixture(t, "openai", "responses.failed.sse"))},
+		{wireNamed(t, "Anthropic"), "", sseMedia, string(fixture(t, "anthropic", "messages-usage-absent.sse"))},
+		{wireNamed(t, "Bedrock"), "", eventStreamMedia, string(eventStreamFromJSONL(t, fixture(t, "anthropic", "bedrock-converse-stream-interrupted.jsonl"), false))},
+		{failureWire{"transcription", audio, "/v1/audio/transcriptions", transcription}, transcriptionType, "application/json", `{"text":"hello"}`},
+		{failureWire{"transcription stream", audio, "/v1/audio/transcriptions", transcription}, transcriptionType, sseMedia, `data: {"type":"transcript.text.done","text":"hello"}` + "\n\n"},
 	}
 	unresolved := fmt.Errorf("%w: %w", execution.ErrUsageUnresolved, quotaplex.ErrTerminalEvidenceRequired)
 	for _, lease := range []struct {
@@ -952,12 +1042,97 @@ func TestCompleteAnswerWithoutUsage(t *testing.T) {
 					}
 				}
 				// A hit would repeat the gap.
-				if whole := answer.name == "Gemini" || answer.name == "Chat"; (cache.count != 0) != (whole && lease.code == "" && lease.name != "recorded as unknown") {
+				if whole := answer.name == "Google" || answer.name == chat.name; (cache.count != 0) != (whole && lease.code == "" && lease.name != "recorded as unknown") {
 					t.Errorf("stored %d answers", cache.count)
 				}
 			})
 		}
 	}
+}
+
+// A usage report that lacks a figure is as good as none: the caller gets the answer,
+// and the lease gets what the report has as a lower bound. Figures that contradict each
+// other still refuse the answer.
+func TestIncompleteUsageReport(t *testing.T) {
+	chat := wireNamed(t, "OpenAI Chat")
+	chat.name, chat.body = "OpenAI Chat, no stream", `{"model":"m","messages":[]}`
+	const (
+		generated = `{"candidates":[{"index":0,"finishReason":"STOP","content":{"parts":[{"text":"hello"}]}}],"usageMetadata":%s}`
+		completed = `{"id":"c","choices":[{"index":0,"finish_reason":"stop","message":{"content":"hello"}}],"usage":%s}`
+		finished  = `data: {"id":"c","choices":[{"index":0,"finish_reason":"stop","delta":{"content":"hello"}}]}` + "\n\n" + `data: {"id":"c","choices":[],"usage":%s}` + "\n\ndata: [DONE]\n\n"
+		stopped   = `{"messageStop":{"stopReason":"end_turn"}}` + "\n" + `{"metadata":{"usage":%s}}`
+	)
+	for _, test := range []struct {
+		failureWire
+		media, answer         string // with the usage left out
+		partial, contradicted string
+		reported              map[string]int64
+	}{
+		{wireNamed(t, "Google"), "application/json", generated,
+			`{"promptTokenCount":3,"totalTokenCount":6}`, `{"promptTokenCount":7,"candidatesTokenCount":3,"totalTokenCount":9}`,
+			map[string]int64{"input_tokens": 3, "total_tokens": 6}},
+		{wireNamed(t, "Google stream"), sseMedia, "data: " + generated + "\n\n",
+			`{"promptTokenCount":3,"totalTokenCount":6}`, `{"promptTokenCount":7,"candidatesTokenCount":3,"totalTokenCount":9}`,
+			map[string]int64{"input_tokens": 3, "total_tokens": 6}},
+		{chat, "application/json", completed,
+			`{"prompt_tokens":7,"completion_tokens":3}`, `{"prompt_tokens":7,"completion_tokens":3,"prompt_tokens_details":{"cached_tokens":8}}`,
+			map[string]int64{"input_tokens": 7, "output_tokens": 3}},
+		{wireNamed(t, "OpenAI Chat"), sseMedia, finished,
+			`{"prompt_tokens":7,"completion_tokens":3}`, `{"prompt_tokens":7,"completion_tokens":3,"prompt_tokens_details":{"cached_tokens":8}}`,
+			map[string]int64{"input_tokens": 7, "output_tokens": 3}},
+		{wireNamed(t, "Bedrock"), eventStreamMedia, stopped,
+			`{"inputTokens":7}`, `{"inputTokens":7,"outputTokens":3,"cacheWriteInputTokens":2,"cacheDetails":[{"ttl":"5m","inputTokens":1}]}`,
+			map[string]int64{"input_tokens": 7, "uncached_input_tokens": 7}},
+	} {
+		for _, usage := range []string{test.partial, test.contradicted} {
+			t.Run(test.name+"/"+usage, func(t *testing.T) {
+				answer := []byte(fmt.Sprintf(test.answer, usage))
+				if test.media == eventStreamMedia {
+					answer = eventStreamFromJSONL(t, answer, false)
+				}
+				upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Content-Type", test.media)
+					_, _ = w.Write(answer)
+				}))
+				defer upstream.Close()
+				lease := &modelLease{}
+				var kinds []string
+				g, _ := failureGateway(t, test.surface(upstream.URL), nil, func(o *Options) {
+					o.AbortResponse = func() {}
+					o.OnUpstreamFailure = func(_ context.Context, failure UpstreamFailure) { kinds = append(kinds, failure.Kind) }
+					o.Execution = ExecutionPreparerFunc(func(context.Context, ExecutionRequest) (execution.Lease, error) { return finalUsageLease{lease}, nil })
+				})
+				w := providerServe(g, "POST", test.path, test.body, nil)
+				if usage == test.contradicted {
+					if w.Body.String() == string(answer) || !slices.Equal(kinds, []string{"unacknowledged"}) || lease.results[0].Err == nil {
+						t.Fatalf("got %d %q, reported %v, settled as %+v", w.Code, w.Body, kinds, lease.results)
+					}
+					return
+				}
+				if w.Code != 200 || w.Body.String() != string(answer) || !slices.Equal(kinds, []string{"usage_missing"}) {
+					t.Fatalf("got %d %q, reported %v", w.Code, w.Body, kinds)
+				}
+				last := lease.observations[len(lease.observations)-1]
+				if last.Terminal || !last.Cumulative || !maps.Equal(last.Counters, test.reported) {
+					t.Fatalf("observed %+v", last)
+				}
+				if len(lease.results) != 1 || !lease.results[0].ResponseComplete || lease.results[0].Terminal || lease.results[0].Err != nil {
+					t.Fatalf("settled as %+v", lease.results)
+				}
+			})
+		}
+	}
+}
+
+// finalUsageLease settles only by a final report, as the lease of a token profile does.
+type finalUsageLease struct{ *modelLease }
+
+func (l finalUsageLease) Finish(ctx context.Context, result execution.Result) error {
+	_ = l.modelLease.Finish(ctx, result)
+	if len(l.terminalObservations()) > 0 {
+		return nil
+	}
+	return fmt.Errorf("%w: %w", execution.ErrUsageUnresolved, quotaplex.ErrTerminalEvidenceRequired)
 }
 
 // The provider sends no finish reason for a prompt that it blocks.
@@ -973,7 +1148,7 @@ func TestBlockedPromptIsTerminal(t *testing.T) {
 		{"unspecified reason", `{"promptFeedback":{"blockReason":"BLOCK_REASON_UNSPECIFIED"},` + usage + `}`, false},
 		{"unfinished candidate", `{"promptFeedback":{"blockReason":"SAFETY"},"candidates":[{"content":{}}],` + usage + `}`, false},
 	} {
-		for _, wire := range failureWires(t)[:2] {
+		for _, wire := range []failureWire{wireNamed(t, "Google"), wireNamed(t, "Google stream")} {
 			t.Run(wire.name+"/"+test.name, func(t *testing.T) {
 				media, answer := "application/json", test.answer
 				if strings.Contains(wire.path, "alt=sse") {
@@ -1046,16 +1221,14 @@ func TestLeaseRefusesEvidence(t *testing.T) {
 	batches := func(id string) func(string) Surface {
 		return providerSurfaceFor(Provider{ID: ProviderAnthropic, AnthropicVersion: "2023-06-01"}, ProtocolAnthropicBatches, []string{anthropicBatchModel}, id)
 	}
-	gemini, calls := failureWires(t)[0], wireStreams(t)
-	images := calls[7]
-	calls = append(calls,
-		wireStream{name: "Gemini JSON", surface: gemini.surface, path: gemini.path, body: gemini.body, media: "application/json",
-			end: [][]byte{[]byte(controlledResponse)}},
-		wireStream{name: "images JSON", surface: images.surface, path: images.path, body: `{"model":"m","prompt":"x"}`, media: "application/json",
-			end: [][]byte{fixture(t, "openai", "images.json")}},
-		wireStream{name: "batch", surface: batches("anthropic.message-batches-create"), path: "/v1/messages/batches", body: string(anthropicBatchBody(1)), media: "application/json",
+	images := streamNamed(t, "images").failureWire
+	images.name, images.body = "images, no stream", `{"model":"m","prompt":"x"}`
+	calls := append(wireStreams(t),
+		wireStream{failureWire: wireNamed(t, "Google"), media: "application/json", end: [][]byte{[]byte(controlledResponse)}},
+		wireStream{failureWire: images, media: "application/json", end: [][]byte{fixture(t, "openai", "images.json")}},
+		wireStream{failureWire: failureWire{"batch", batches("anthropic.message-batches-create"), "/v1/messages/batches", string(anthropicBatchBody(1))}, media: "application/json",
 			end: [][]byte{[]byte(`{"id":"msgbatch_1","type":"message_batch","processing_status":"in_progress"}`)}},
-		wireStream{name: "list of batches", surface: batches("anthropic.message-batches-list"), path: "/v1/messages/batches", media: "application/json",
+		wireStream{failureWire: failureWire{"list of batches", batches("anthropic.message-batches-list"), "/v1/messages/batches", ""}, media: "application/json",
 			end: [][]byte{[]byte(`{"data":[],"has_more":false}`)}})
 	for _, call := range calls {
 		for _, refused := range []bool{false, true} {
@@ -1093,8 +1266,8 @@ func TestLeaseRefusesEvidence(t *testing.T) {
 				said := w.Header().Get(errorcode.Header)
 				if w.Code == 200 {
 					said = strings.ToUpper(w.Body.String()) // the usage came last, after the first events
-				} else if w.Code != 503 {
-					t.Errorf("refused with %d", w.Code)
+				} else if w.Code != 503 || w.Header().Get("X-Should-Retry") != "false" {
+					t.Errorf("refused with %d, X-Should-Retry %q", w.Code, w.Header().Get("X-Should-Retry"))
 				}
 				if !strings.Contains(said, code) || bytes.Contains(w.Body.Bytes(), bytes.TrimSpace(call.end[len(call.end)-1])) {
 					t.Errorf("got %d %v %q", w.Code, w.Header(), w.Body)
@@ -1118,7 +1291,7 @@ func (l outputRefusingLease) Observe(ctx context.Context, observation execution.
 // A usage report with a gap cannot settle an answer. A lease that refuses the report
 // still refuses the answer, instead of recording its usage as unknown.
 func TestRefusedUsageOfAnUnsettledAnswer(t *testing.T) {
-	stream := wireStreams(t)[4]
+	stream := wireNamed(t, "Anthropic")
 	const start = "event: message_start\n" + `data: {"type":"message_start","message":{"id":"msg_1","model":"m"}}` + "\n\n"
 	const end = "event: message_delta\n" + `data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"input_tokens":5,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":7}}` + "\n\n" +
 		"event: message_stop\n" + `data: {"type":"message_stop"}` + "\n\n"
@@ -1152,7 +1325,7 @@ func TestRefusedUsageOfAnUnsettledAnswer(t *testing.T) {
 // A stored response is read again without usage. Its stream still has an end, and an
 // error in it has the form of its protocol.
 func TestRetrievedResponseStreamUnderLease(t *testing.T) {
-	stream := wireStreams(t)[3]
+	stream := streamNamed(t, "OpenAI Responses")
 	for _, retrieval := range []struct {
 		name, path string
 		surface    func(string) Surface
@@ -1201,10 +1374,8 @@ func TestRetrievedResponseStreamUnderLease(t *testing.T) {
 // The usage that arrived before a stream broke is the least that the call has cost. The
 // lease gets it, though not as final.
 func TestBrokenEndKeepsItsUsage(t *testing.T) {
-	for _, stream := range wireStreams(t) {
-		if stream.name != "Chat" && !strings.HasPrefix(stream.name, "Messages") {
-			continue // the event with the usage is the last one
-		}
+	// In the other streams the event with the usage is the last one.
+	for _, stream := range []wireStream{streamNamed(t, "OpenAI Chat"), streamNamed(t, "Anthropic"), streamNamed(t, "Anthropic on Vertex"), streamNamed(t, "Anthropic on Bedrock")} {
 		for _, broken := range []struct {
 			name string
 			last []byte
@@ -1326,7 +1497,7 @@ func (w lastEventWriter) Write(data []byte) (int, error) {
 // Bedrock names no model in its answers. The lease still learns which one gave an
 // answer without usage: a profile that needs the version would refuse it otherwise.
 func TestAnswerWithoutUsageNamesItsModel(t *testing.T) {
-	converse := failureWires(t)[5]
+	converse := wireNamed(t, "Bedrock")
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", eventStreamMedia)
 		_, _ = w.Write(eventStreamFromJSONL(t, fixture(t, "anthropic", "bedrock-converse-stream-interrupted.jsonl"), false))

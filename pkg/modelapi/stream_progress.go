@@ -29,13 +29,12 @@ func rawPrediction(op Operation) bool {
 	return strings.HasSuffix(op.ID, ".rawPredict") || strings.HasSuffix(op.ID, ".streamRawPredict")
 }
 
-// closed reports, at the end of the transport, that the provider had ended its
-// protocol, whether or not it reported usage. For an opaque stream the end of the
-// transport is all there is.
-func (s *sseProgress) closed() bool {
+// ended reports that the provider has sent the last event of its protocol, if AIPlex
+// knows it.
+func (s *sseProgress) ended() bool {
 	switch {
 	case s.opaque:
-		return true
+		return false
 	case s.messages:
 		return s.phase == messageStopped
 	case chatCompletionsOperation(s.op):
@@ -43,6 +42,11 @@ func (s *sseProgress) closed() bool {
 	}
 	return s.final
 }
+
+// closed reports, at the end of the transport, that the provider had ended its
+// protocol, whether or not it reported usage. For an opaque stream the end of the
+// transport is all there is.
+func (s *sseProgress) closed() bool { return s.opaque || s.ended() }
 
 // complete reports a closed stream that had every part of its usage report.
 func (s *sseProgress) complete() bool {

@@ -4,10 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"math"
-	"net/http"
 
 	"github.com/gorilla/websocket"
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
@@ -94,26 +92,6 @@ func (g *Gateway) secondsRun(run *executionRun, op Operation) bool {
 	}
 	contract, ok := run.lease.(interface{ MeteringProfile() string })
 	return ok && contract.MeteringProfile() == MeteringProfileVoiceSeconds && g.secondsSession(op) && g.surface.SessionMaxSeconds() > 0
-}
-
-// secondsDialResult is the lease result of a failed upstream dial for a
-// voice-seconds session, by the rule the HTTP exchange path applies
-// (dispatch.go do, rejections.go rejectedBeforeProcessing): a dial that failed
-// before a connection was obtained wrote no handshake byte and is not sent
-// (settled at zero); a handshake answered with a documented not-processed
-// rejection status is one request with no session (zero seconds); anything
-// else (handshake written, no or another answer) stays unknown.
-func (g *Gateway) secondsDialResult(err error, response *http.Response) execution.Result {
-	result := execution.Result{Err: err}
-	var failure *execution.UpstreamError
-	switch {
-	case errors.As(err, &failure):
-		result.NotSent = failure.NotSent
-	case response.StatusCode != http.StatusSwitchingProtocols:
-		result.StatusCode, result.ResponseComplete = response.StatusCode, true
-		result.Rejected = g.rejectedBeforeProcessing(response.StatusCode)
-	}
-	return result
 }
 
 func liveVoiceCatalog() providerOp {

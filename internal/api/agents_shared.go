@@ -2668,7 +2668,7 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 			}()
 			if skillErr != nil {
 				if parentLease != nil {
-					_ = finishLease(r.Context(), usageledger.PlaneA2A, parentLease, execution.Result{Err: skillErr, NotSent: true})
+					_ = finishLease(r.Context(), parentLease, execution.Result{Err: skillErr, NotSent: true})
 				}
 				quotaFailedErr = skillErr
 				parentUsage.noteError(skillErr)
@@ -2677,24 +2677,37 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 			}
 		}
 
+		// settle accounts for the agent's own call once its children have answered. After
+		// a child has failed it is not used: that failure stays the answer.
+		settle := func() bool {
+			err := finishSharedAgentQuotaLease(r.Context(), parentLease, shared, ver, http.StatusOK, nil)
+			if err == nil {
+				return true
+			}
+			quotaFailedErr = err
+			parentUsage.noteError(err)
+			w.Header().Set("X-Should-Retry", "false") // a repeat would run the child again
+			pw.WriteHeader(quotaErrorStatus(err))
+			return false
+		}
+
 		if ver.Spec.Delegation != nil {
 			childBuf := newBufferedResponseWriter()
 			var delegationErr error
 			children, outputText, rootRequestID, delegationErr = h.invokeDelegateChildren(childBuf, r.WithContext(childDispatchCtx), tenant, caller, shared, ver, effectiveAP, effectiveCall, parentReqID, parentAttemptID, inPayload.Input, approvalArgs)
 			status := childBuf.statusCode()
-			if delegationErr != nil {
-				childFailed, childFailStatus, childFailHeaders, childFailBody = true, status, childBuf.Header(), childBuf.body.Bytes()
-				parentUsage.noteClass(childInvocationErrorClass(status, childFailHeaders, childFailBody, "child_invocation_failed"))
-			}
 			// The parent ran its orchestration even when a later sibling was refused.
 			// Account for its local invocation separately from each child's provider usage.
-			if finErr := finishSharedAgentQuotaLease(r.Context(), parentLease, shared, ver, http.StatusOK, delegationErr); finErr != nil {
-				quotaFailedErr = finErr
-				parentUsage.noteError(finErr)
-				pw.WriteHeader(quotaErrorStatus(finErr))
+			if delegationErr != nil {
+				childFailed, childFailStatus, childFailHeaders, childFailBody = true, status, childBuf.Header(), childBuf.body.Bytes()
+				parentUsage.noteClass(childInvocationErrorClass(r.Context(), status, childFailHeaders, childFailBody, "child_invocation_failed"))
+				_ = finishSharedAgentQuotaLease(r.Context(), parentLease, shared, ver, http.StatusOK, delegationErr)
+				pw.WriteHeader(status)
 				return
 			}
-			pw.WriteHeader(status)
+			if settle() {
+				pw.WriteHeader(status)
+			}
 			return
 		}
 
@@ -2710,16 +2723,13 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 				childFailStatus = childBuf.statusCode()
 				childFailHeaders = childBuf.Header()
 				childFailBody = childBuf.body.Bytes()
-				errClass := childInvocationErrorClass(childFailStatus, childFailHeaders, childFailBody, "delegate_invocation_failed")
-				_ = finishSharedAgentQuotaLease(r.Context(), parentLease, shared, ver, childFailStatus, errors.New(errClass))
+				errClass := childInvocationErrorClass(r.Context(), childFailStatus, childFailHeaders, childFailBody, "delegate_invocation_failed")
 				parentUsage.noteClass(errClass)
+				_ = finishSharedAgentQuotaLease(r.Context(), parentLease, shared, ver, childFailStatus, errors.New(errClass))
 				pw.WriteHeader(childFailStatus)
 				return
 			}
-			if finErr := finishSharedAgentQuotaLease(r.Context(), parentLease, shared, ver, http.StatusOK, nil); finErr != nil {
-				quotaFailedErr = finErr
-				parentUsage.noteError(finErr)
-				pw.WriteHeader(quotaErrorStatus(finErr))
+			if !settle() {
 				return
 			}
 			rawBytes := bytes.TrimSpace(childBuf.body.Bytes())
@@ -2740,16 +2750,13 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 			childFailStatus = childBuf.statusCode()
 			childFailHeaders = childBuf.Header()
 			childFailBody = childBuf.body.Bytes()
-			errClass := childInvocationErrorClass(childFailStatus, childFailHeaders, childFailBody, "model_invocation_failed")
-			_ = finishSharedAgentQuotaLease(r.Context(), parentLease, shared, ver, childFailStatus, errors.New(errClass))
+			errClass := childInvocationErrorClass(r.Context(), childFailStatus, childFailHeaders, childFailBody, "model_invocation_failed")
 			parentUsage.noteClass(errClass)
+			_ = finishSharedAgentQuotaLease(r.Context(), parentLease, shared, ver, childFailStatus, errors.New(errClass))
 			pw.WriteHeader(childFailStatus)
 			return
 		}
-		if finErr := finishSharedAgentQuotaLease(r.Context(), parentLease, shared, ver, http.StatusOK, nil); finErr != nil {
-			quotaFailedErr = finErr
-			parentUsage.noteError(finErr)
-			pw.WriteHeader(quotaErrorStatus(finErr))
+		if !settle() {
 			return
 		}
 		rawBytes := bytes.TrimSpace(childBuf.body.Bytes())
@@ -2990,7 +2997,7 @@ func beginSharedAgentQuotaLease(
 		lease = usage.wrapLease(rawLease)
 	}
 	if dispErr := lease.BeforeDispatch(ctx); dispErr != nil {
-		_ = finishLease(ctx, usageledger.PlaneA2A, lease, execution.Result{Err: dispErr, NotSent: true})
+		_ = finishLease(ctx, lease, execution.Result{Err: dispErr, NotSent: true})
 		return nil, attemptID, dispErr
 	}
 	return lease, attemptID, nil
@@ -3170,7 +3177,10 @@ func (h *ConnectedHandler) AccessPointGetAgentTrust(w http.ResponseWriter, r *ht
 	h.getSharedAgentTrustForCaller(w, r, tenant, caller, agentName)
 }
 
-func childInvocationErrorClass(status int, header http.Header, body []byte, fallback string) string {
+func childInvocationErrorClass(ctx context.Context, status int, header http.Header, body []byte, fallback string) string {
+	if execution.CallerGone(ctx) {
+		return "client_disconnected" // the caller left, which ended the child's call
+	}
 	code := strings.ToUpper(strings.TrimSpace(header.Get(errorcode.Header)))
 	if code == "" {
 		if bodyCode, _, ok := aiplexError(header.Get("Content-Type"), body); ok && bodyCode != "" {

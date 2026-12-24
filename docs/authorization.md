@@ -404,8 +404,9 @@ for a whole request (`requestReceivedTimeout`).
 
 A request that asks a control-plane route to change something leaves one event in the audit log of its tenant,
 also when it is refused or fails. The event names the principal and the actor, the action, the resource, the
-status, the duration, and the request and trace IDs. It holds no body and no secret. Operators and administrators
-read the log with `aiplex audit` or `GET /api/v1/audit`.
+status, the duration, and the request and trace IDs. The status is `499` if the caller left before an answer. The
+event holds no body and no secret. Operators and administrators read the log with `aiplex audit` or
+`GET /api/v1/audit`.
 
 These requests leave no event:
 
@@ -421,16 +422,13 @@ takes one database connection of a replica at most, and does not hold up the cha
 is away, a replica keeps up to 10,000 events and tries again.
 
 **What can be lost.** Events that still wait in the background are lost when a replica is killed, when more than
+10,000 of them wait, or when a replica that shuts down cannot store them
+[in time](production-qualification.md#graceful-shutdown-and-drain). The database can also reject an event.
+Except for a killed replica, the log line `audit events lost` gives the reason. When too many events wait, it
 comes at most once a minute, without their number. `aiplex_audit_events_lost_total` counts the loss by reason,
 and the alert `AIPlexAuditEventsLost` fires. A Prometheus server that scrapes the replicas does not see the last
 count of a replica that shuts down, so alert on the log line too. Every event is also a line in the server log
-10,000 of them wait, or when a replica that shuts down cannot store them
-[in time](production-qualification.md#graceful-shutdown-and-drain). The database can also reject an event.
-Except for a killed replica, the log line `audit events lost` gives the reason and the number.
-`aiplex_audit_events_lost_total` counts the loss by reason, and the alert `AIPlexAuditEventsLost` fires. A
-Prometheus server that scrapes the replicas does not see the last count of a replica that shuts down, so alert
-on the log line too. Every event is also a line in the server log (`audit event`, at level `info`), so collect
-that log if you must keep refusals through a crash.
+(`audit event`, at level `info`), so collect that log if you must keep refusals through a crash.
 
 ## Browser access and response headers
 

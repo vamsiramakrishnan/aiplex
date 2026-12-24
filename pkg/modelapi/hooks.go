@@ -94,10 +94,7 @@ func (x *exchange) withholdError() bool {
 	if !ok || !hooks.WithholdErrorResponse(x.r.Context(), HookExchange{Surface: x.g.Surface(), Operation: x.op, Metadata: x.metadata}) {
 		return false
 	}
-	if _, broken := x.acknowledge(); broken != nil {
-		x.endBroken(broken)
-		return true
-	}
+	x.acknowledgeError()
 	if values := x.response.Header.Values("Retry-After"); len(values) == 1 {
 		value := strings.TrimSpace(values[0])
 		if seconds, err := strconv.ParseUint(value, 10, 32); err == nil {

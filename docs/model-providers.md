@@ -57,7 +57,7 @@ profile is request-count metered for quota.
 | --- | --- | --- | --- | --- | --- | --- |
 | `azure-openai` | `azure.v1.chat-completions` | `POST /openai/v1/chat/completions` | `openai-chat` | SSE | Request count, `openai-text` token profile | exact |
 | `azure-openai` | `azure.v1.responses` | `POST /openai/v1/responses` | `openai-responses` | HTTP. SSE when the body sets `stream: true`. | Request count, `openai-text` token profile | exact |
-| `azure-openai` | `azure.deployments.chat-completions` | `POST /openai/deployments/{model}/chat/completions` | `openai-chat` | SSE | Request count, `openai-text` token profile | exact in the matrix. The strict profile fails closed when the response has no cached-input breakdown. |
+| `azure-openai` | `azure.deployments.chat-completions` | `POST /openai/deployments/{model}/chat/completions` | `openai-chat` | SSE | Request count, `openai-text` token profile | exact in the matrix. Under the token profile an attempt stays unknown when the response has no cached-input breakdown. |
 | `azure-openai` | `azure.v1.embeddings` | `POST /openai/v1/embeddings` | `openai-embeddings` | HTTP | Request count, `embedding-input` token profile | see matrix |
 | `azure-openai` | `azure.deployments.embeddings` | `POST /openai/deployments/{model}/embeddings` | `openai-embeddings` | HTTP | Request count, `embedding-input` token profile | see matrix |
 | `azure-openai` | `azure.v1.responses-retrieve`, `azure.v1.responses-cancel`, `azure.v1.responses-delete` | `GET`, `POST …/cancel`, `DELETE` on `/openai/v1/responses/{id}` | `openai-responses` | HTTP | Request count only, owner only | see matrix |
@@ -237,8 +237,10 @@ matrix lists each row's status and the reason for any gap.
 
 ### Metering notes
 
-Token profiles accept only complete, supported text usage. Two rules apply to every
-output-inclusive token profile:
+Token profiles settle only on complete, supported text usage. A complete answer whose
+usage lacks a figure still reaches the caller, and its attempt stays
+[unknown](quotaplex-integration.md#acknowledgement-and-recovery). Two rules apply to
+every output-inclusive token profile:
 
 - **Server-tool quantities fail closed** for token metering, per counter. This covers
   Anthropic `server_tool_use` counters, OpenAI built-in tool calls in Responses output, Gemini
@@ -577,8 +579,8 @@ reported, the hit is recorded as cached input (`cache_read_tokens` in the ledger
 in the profile), the miss is the uncached input, and cache writes are recorded as 0, because
 DeepSeek bills input only as cache hit or cache miss. Anything else (a field missing, null,
 negative or not an integer, or a sum that does not match) leaves the cache split unknown: the
-cached and cache-write counts are not recorded, input and output stay as reported, an
-`openai-text` binding refuses to settle the exchange, and a price that rates cached input leaves
+cached and cache-write counts are not recorded, input and output stay as reported, the attempt
+under an `openai-text` binding stays unknown, and a price that rates cached input leaves
 the cost `unknown`. JSON responses and streams are both read; in a stream the usage arrives on
 the last content chunk, beside `finish_reason`. This follows DeepSeek's documentation and the
 fixtures built from it; it has not been validated against the live DeepSeek service.

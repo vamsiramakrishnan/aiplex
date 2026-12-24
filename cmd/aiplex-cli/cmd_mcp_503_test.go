@@ -390,6 +390,13 @@ func TestToolCallDispatchHints(t *testing.T) {
 			excluded: []string{"first try may already have reached the tool"},
 		},
 		{
+			name:   "503 responded but not recorded",
+			status: http.StatusServiceUnavailable,
+			code:   "QUOTA_USAGE_UNACKNOWLEDGED",
+			body:   `{"code":"QUOTA_USAGE_UNACKNOWLEDGED","message":"terminal usage acknowledgement unavailable","dispatch":"responded","automatic_retry":false}`,
+			want:   []string{"dispatch: responded", "may already have completed", "could not be recorded", "do not automatically retry", "Check before retrying"},
+		},
+		{
 			name:   "200 JSON-RPC error data unknown",
 			status: http.StatusOK,
 			code:   "UPSTREAM_UNAVAILABLE",

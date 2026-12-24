@@ -44,8 +44,8 @@ never recorded, because a query string can carry a key.
 | --- | --- |
 | `http.request.method` | The method, or `_OTHER` for a non-standard one. |
 | `http.route` | The route pattern. |
-| `http.response.status_code` | The status sent to the caller. |
-| `error.type` | The status code, only when it is 5xx. The span status is then `Error`. |
+| `http.response.status_code` | The status sent to the caller. Absent when the caller left before an answer. |
+| `error.type` | The status code when it is 5xx; the span status is then `Error`. `client_disconnected` when the caller left before an answer. |
 
 ### CLIENT span
 
@@ -302,7 +302,7 @@ trace ID is ever a metric attribute**, and exemplars are off.
 
 | Metric | Type | Unit | Notes |
 | --- | --- | --- | --- |
-| `http.server.request.duration` | histogram | s | Every request. Attributes: `http.request.method`, `http.route`, `http.response.status_code`, and `error.type` on 5xx. |
+| `http.server.request.duration` | histogram | s | Every request. Attributes: `http.request.method`, `http.route`, `http.response.status_code`, and `error.type` on 5xx. A request whose caller left before an answer has no status and the `error.type` `client_disconnected`. |
 | `gen_ai.client.inference.duration` | histogram | s | Managed model exchanges, with `error.type` when not `ok`. |
 | `gen_ai.client.inference.time_to_first_chunk` | histogram | s | Streamed model exchanges, when bytes were written. |
 | `mcp.client.operation.duration` | histogram | s | Managed tool requests. |
@@ -375,10 +375,10 @@ one line at level `warn` with the message `upstream call failed`:
 | `tenant`, `plane`, `access_point`, `resource_id`, `model`, `operation` | What was called, as the usage ledger names it. `access_point` and `model` are left out when the call has none. |
 | `request_id`, `trace_id` | The request's own, to find its ledger record and its spans. |
 | `attempt_id` | The quota attempt, when there is one. Read it with `aiplex quota attempt <id>`. |
-| `kind` | `timeout`: a time limit ended the call. `transport`: no connection, or it was lost before the response headers. `incomplete`: the answer broke off, or a stream under quota ended without the last event of its protocol. `provider_error`: the provider reported an error inside its stream, after a success status. `unacknowledged`: the answer arrived and AIPlex could not deliver it, because it is too large, contradicts itself or needs an ownership or batch record that could not be written. `usage_missing`: see below. |
+| `kind` | `timeout`: a time limit ended the call. `transport`: no connection, or it was lost before the response headers. `incomplete`: the answer broke off, or a stream under quota ended without the last event of its protocol. `provider_error`: the provider reported an error inside its stream, after a success status, or did not accept a WebSocket session. `unacknowledged`: the answer arrived and AIPlex could not deliver it, because it is a redirect, is too large, contradicts itself or needs an ownership or batch record that could not be written. `usage_missing`: see below. |
 | `phase` | How far the call had come: `connect` (DNS and TCP), `tls`, `headers` (connected, no response headers yet) or `body`. Left out for the last three kinds. |
 | `dispatch` | `not_sent`: no connection was obtained. `unknown`: the request may have been sent. `responded`: the response headers had arrived. Left out for the last three kinds. |
-| `provider_status` | The status in those headers. |
+| `provider_status` | The HTTP status of the response. Left out when there was none. |
 | `elapsed_ms` | The time since the call was dispatched. |
 | `limit`, `limit_ms` | The time limit that ended the call, by name, and its value. Left out when it was none of AIPlex's: the operating system gives up on a dead connection too. |
 | `error` | The cause as the transport or AIPlex reports it, up to 200 bytes. It can name the host and the address of the upstream. Quoted text in it is replaced by `"..."`, because it can repeat bytes the upstream sent. Of a provider's error event it has the short code and never the text. |
@@ -398,20 +398,30 @@ say whether a repeat can run twice
 A complete answer without usage is not a failed call, and the caller has it. Under
 a token profile it still gets one line, with the message `upstream usage missing` and
 the kind `usage_missing`, because its quota attempt is `unknown` and keeps its hold
-until it is reconciled or expires. Such lines from one provider again and again mean
+until it is reconciled or expires. The same line is written if the usage lacks a
+figure that the profile meters. Such lines from one provider again and again mean
 that holds add up there ([unknown attempts](#quotaplex-unknown-attempts)).
 
 The line is not written for these:
 
-- A provider's own `4xx` or `5xx`. That is an answer. The usage ledger records it.
+- A provider's own `4xx` or `5xx` to a request. That is an answer. The usage ledger
+  records it.
 - A call that ended because its caller left. The ledger records
   `client_disconnected`.
+- A call for which AIPlex got no credential or token. Nothing was sent. The caller
+  gets `CREDENTIAL_UNAVAILABLE` or, for an agent, the code of its route.
+- An answer of a tool server or an A2A agent that arrived and that AIPlex refuses,
+  because it is too large or not valid in its protocol. The ledger records
+  `upstream_error` for a tool and a code such as `a2a_invalid_json` for an agent.
 - An answer that the quota control refuses, for example because of its model
   version. The ledger has the `quota_` code.
+- A complete answer that a [bridge](model-surfaces.md#opt-in-cross-protocol-bridges-accesspointmodelbridge-and-backendsbridge)
+  cannot translate for its caller. It has a line of its own,
+  `bridge response finish failed`, with the request id.
 - A stream without quota whose transfer ends properly, but without the last event of
   its protocol or without usage. The ledger records `stream_aborted` or
   `usage_missing`.
-- A WebSocket session that ends after its upgrade.
+- A WebSocket session that ends after the provider has accepted it.
 
 Each attempt of a routed model writes its own line. A read-only tool call that was
 tried twice writes one, and none if the second try got an answer.

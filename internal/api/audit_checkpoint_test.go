@@ -138,17 +138,27 @@ func (s contextStore) Append(ctx context.Context, e audit.Event) error {
 }
 
 func TestAuditRecordsAMutationWhoseCallerLeft(t *testing.T) {
-	store := audit.NewMemoryStore(0)
-	ctx, leave := context.WithCancel(t.Context())
-	writer := NewAuditWriter(contextStore{store})
-	h := AuditLogWithStore(writer, fixedTenantResolver("acme"), changeRoute)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		leave()
-		w.WriteHeader(http.StatusOK)
-	}))
-	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/budgets/seat/adjustments:bulk", nil))
-	writer.Close(t.Context())
-	page, err := store.List(t.Context(), "acme", audit.Filter{})
-	if err != nil || len(page.Events) != 1 {
-		t.Fatalf("%+v %v", page.Events, err)
+	for name, test := range map[string]struct {
+		answer func(http.ResponseWriter)
+		status int
+	}{
+		"during the answer": {func(w http.ResponseWriter) { w.WriteHeader(http.StatusOK) }, 200},
+		"before an answer":  {func(http.ResponseWriter) {}, 499},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := audit.NewMemoryStore(0)
+			ctx, leave := context.WithCancel(t.Context())
+			writer := NewAuditWriter(contextStore{store})
+			h := AuditLogWithStore(writer, fixedTenantResolver("acme"), changeRoute)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				leave()
+				test.answer(w)
+			}))
+			h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/budgets/seat/adjustments:bulk", nil))
+			writer.Close(t.Context())
+			page, err := store.List(t.Context(), "acme", audit.Filter{})
+			if err != nil || len(page.Events) != 1 || page.Events[0].StatusCode != test.status {
+				t.Fatalf("%+v %v", page.Events, err)
+			}
+		})
 	}
 }

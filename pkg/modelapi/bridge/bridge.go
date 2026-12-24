@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/vamsiramakrishnan/aiplex/pkg/errorcode"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 )
 
@@ -180,10 +181,13 @@ func BridgeErrorBody(bridgeName, message string) []byte {
 }
 
 // WriteBridgeError writes a JSON bridge translation failure response using the
-// client wire shape for bridgeName.
+// client wire shape for bridgeName. The provider has answered: a repeated call
+// would run, and cost, a second time.
 func WriteBridgeError(w http.ResponseWriter, bridgeName string, status int, message string) {
 	w.Header().Del("Content-Length")
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Should-Retry", "false")
+	errorcode.Set(w.Header(), "UPSTREAM_RESPONSE_INVALID")
 	w.WriteHeader(status)
 	_, _ = w.Write(BridgeErrorBody(bridgeName, message))
 }

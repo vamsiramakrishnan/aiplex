@@ -175,12 +175,7 @@ func (g *Gateway) dialAndPumpLive(r *http.Request, connection *websocket.Conn, o
 		if response != nil && response.StatusCode == http.StatusUnauthorized && g.options.OnUpstreamAuthRejected != nil {
 			g.options.OnUpstreamAuthRejected(r.Context())
 		}
-		e = g.sessionDialFailed(r.Context(), op, setup.Model, activeRun, trace, response, e)
-		if gate != nil {
-			finishLiveLease(gate, nil, g.secondsDialResult(e, response))
-		} else {
-			finishLiveLease(nil, run, execution.Result{Err: e})
-		}
+		finishLiveLease(gate, run, g.sessionDialFailed(r.Context(), op, setup.Model, activeRun, trace, response, e))
 		closeWebSocket(connection, websocket.CloseTryAgainLater, "upstream unavailable")
 		return
 	}

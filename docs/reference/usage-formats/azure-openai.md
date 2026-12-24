@@ -38,8 +38,8 @@ deployment name").
 
 The details objects are optional, so a response without `prompt_tokens_details`
 (the reference's own example: `{"completion_tokens":557,"prompt_tokens":33,"total_tokens":590}`)
-has an unknown cache split: the strict `openai-text` profile fails closed on it
-(`deployments-chat.json`). The prompt-caching page's example
+has an unknown cache split: under the strict `openai-text` profile its attempt
+stays unknown (`deployments-chat.json`). The prompt-caching page's example
 (`prompt_tokens` 1566, `cached_tokens` 1408, `cache_write_tokens` 0,
 `completion_tokens` 1518, `reasoning_tokens` 576, total 3084, `audio_tokens`
 null) shows the OpenAI composition: total = prompt + completion, reasoning
@@ -92,7 +92,7 @@ a Microsoft Q&A thread reports `stream_options` is rejected there,
 
 There is no provider contract. Fixtures derived from `openai/chat.*` with the
 variations real servers show: usage without `prompt_tokens_details`
-(`chat.json`, cache split unknown, strict fails closed), usage on the
+(`chat.json`, cache split unknown, never settled), usage on the
 `finish_reason` chunk instead of a separate chunk (`chat.final-usage.sse`),
 no `data: [DONE]` (`chat.no-done.sse`, never settled) and no usage at all
 (`chat.nousage.sse`). A token profile applies only when the operator declares

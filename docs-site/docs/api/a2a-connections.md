@@ -203,7 +203,8 @@ On success the upstream response is returned with its own status code. The handl
 | 403 | `ACTION_DENIED` | The grant `a2a:agent:{id}:{operation}` is missing, or the current grant is missing at dispatch |
 | 404 | `NOT_FOUND` | No connection with this identifier in the tenant |
 | 500 | `RESOURCE_ERROR` | Resource store unavailable or the saved connection cannot be read |
-| 502 | `INVOCATION_FAILED` | The call failed before the first byte of an answer was received. The message says whether the request was sent. |
+| 502 | `INVOCATION_FAILED` | The call failed before the first byte of an answer was received. If it failed on the way to the agent, the message says whether the request was sent. A call for which AIPlex got no token has this code too; nothing was sent then. |
+| 502 | `AGENT_CREDENTIAL_REJECTED` | The agent answered `401` or `403`: it refused the credential that AIPlex presents for the connection, and did not process the request |
 | 503 | `GOVERNANCE_BINDING_UNAVAILABLE` | The governance binding is missing, or it does not identify this runtime |
 | 503 | `NETWORK_PROFILE_UNAVAILABLE` | The network profile is missing in the tenant |
 | 503 | `CREDENTIAL_DESTINATION_DENIED` | The identity is not permitted for the endpoint |
@@ -213,7 +214,7 @@ On success the upstream response is returned with its own status code. The handl
 | 504 | `UPSTREAM_TIMEOUT` | The agent did not connect, send its response headers or begin its answer within the [time limits](../library/connected-plexes.md#time-limits-for-upstream-calls) |
 | other | from the layer | Quota or execution rejections, for example `503 AGENT_EXECUTION_UNAVAILABLE` for a managed execution lease that is unavailable. These codes come from the quota or execution layer and are not fixed by this route. |
 
-A failed call also has `X-Should-Retry`. It is `true` only when no connection to the agent was obtained. With `false` the agent may have done the work or may still be doing it, so a repeat can run twice.
+A call that failed on the way to the agent, or whose answer AIPlex could not deliver, also has `X-Should-Retry`. It is `true` only when no connection to the agent was obtained. With `false` the agent may have done the work or may still be doing it, so a repeat can run twice.
 
 If the answer breaks off after its first byte, the status is already sent. AIPlex then does not end the transfer properly, and the client's HTTP library reports an error (Go's as `unexpected EOF`). Do not use the part that arrived as the whole answer.
 

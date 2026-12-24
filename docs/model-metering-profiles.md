@@ -200,7 +200,6 @@ see it:
     nothing was sent. Repeated upstream outages of
     that kind can therefore hold a budget's capacity until those attempts are
     reconciled.
-  Request-count session metering is unchanged.
 * **No confirmed length** (no `session.closed`, an upstream drop, a caller
   disconnect, a `session.usage.updated` snapshot without the close, or the
   session cut at `max_session_seconds`): the attempt is not settled. It is
@@ -367,8 +366,8 @@ surface) reuses OpenAI field names with different semantics for Gemini:
 reasoning = total). The observer folds reasoning into output only when the
 native total proves that composition, keeps an inclusive composition when the
 total proves that instead (open models), and otherwise leaves output unknown.
-The endpoint documents no cached-input breakdown, so the strict `openai-text`
-profile fails closed there unless the response carries one. The
+The endpoint documents no cached-input breakdown, so attempts under the strict
+`openai-text` profile stay unknown there unless the response carries one. The
 `vertex-openai-text` profile settles total input and billed output only: the
 native total must be reported when reasoning is present (it proves the
 composition) and must equal input + output. Without a cache split an implicit
@@ -381,8 +380,10 @@ generated provider x surface x transport coverage matrix, are in
 OpenAI reports reasoning **inside** output/completion tokens. Its output meter
 therefore retains the full billed output count; reasoning details are diagnostic
 and are not charged a second time. Cached prompt tokens are a subset of input,
-so uncached input is total input minus cached input. The strict profile requires
-that cached-input breakdown and verifies the native total when supplied.
+so uncached input is total input minus cached input. The strict profile settles only
+with that cached-input breakdown, and verifies the native total when supplied. A
+complete answer without the breakdown reaches the caller, and its attempt stays
+[unknown](quotaplex-integration.md#acknowledgement-and-recovery).
 
 Anthropic input tokens exclude cache-read input. Its uncached meter is therefore
 the native input count; cache-read input is a separate meter. Thinking remains
@@ -401,7 +402,8 @@ tokens" and `cacheDetails[{inputTokens, ttl: 5m|1h}]` breaks down the writes
 AIPlex rejects cache-write sums above 2^53 and drops oversized Gemini modality
 splits, retaining the independently reported token counts.
 A reported zero writes all TTL buckets as zero; positive writes without a
-breakdown leave the buckets unknown, so a per-TTL binding fails closed. A
+breakdown leave the buckets unknown, and with them the attempt under a per-TTL
+binding. A
 binding with no cache-write meter refuses positive writes at settlement
 (`QUOTA_USAGE_UNMETERED`, exposure retained). An absent OpenAI-format
 `cache_write_tokens` settles as 0 (documented default; models without
@@ -443,8 +445,8 @@ reason `batch_results_pending` until its results settle it).
 A provider status that its documentation defines as refused before generation
 releases the hold: the exchange settles as one request with zero consumption
 and the provider's status, error body and `Retry-After` reach the client
-unchanged (subject to the surface's header passthrough). Other failures keep
-exposure retained as unknown.
+unchanged (subject to the surface's header passthrough). The status decides, also if
+the text of the error breaks off. Other failures keep exposure retained as unknown.
 
 | Provider | Released (not processed) | Retained (ambiguous) |
 | --- | --- | --- |
@@ -476,8 +478,8 @@ Final native frames remain buffered until terminal evidence is durably
 acknowledged. Earlier content and HTTP headers may already have been sent. A
 stream that ends early or contradicts itself then ends with an error event and a
 broken transfer ([access points](access-points.md#response-headers)), whatever its
-HTTP status says. A complete answer without usage is delivered once the attempt is
-recorded as unknown, and its hold stays
+HTTP status says. A complete answer without usage, or with usage that lacks a metered
+figure, is delivered once the attempt is recorded as unknown, and its hold stays
 ([unknown usage](quotaplex-integration.md#acknowledgement-and-recovery)).
 Version-only/drift metadata is acknowledged before rejection. A clean final
 response submits version and usage together so quarantine can preserve the known
@@ -537,10 +539,9 @@ A `media-units` binding maps `requests` plus any of `generated_images` (meter un
 `milliseconds`) and `input_tokens` / `output_tokens` (unit `tokens`). Quantities
 fixed by the request and enforced by the provider (image `n`) are derived from the
 native body; every other mapped meter needs the trusted bounds authority, as token
-profiles do. Settlement uses the terminal observation; a response that omits a
-bound meter (for example a token-billed transcription under a duration binding)
-fails closed: the attempt stays unknown with its exposure and the response is not
-delivered as settled.
+profiles do. Settlement uses the terminal observation. If a response omits a
+bound meter (for example a token-billed transcription under a duration binding),
+the caller gets it and the attempt stays unknown with its exposure.
 
 ## Provider batches
 

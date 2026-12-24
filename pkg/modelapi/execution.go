@@ -2,6 +2,7 @@ package modelapi
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"sort"
@@ -125,8 +126,8 @@ type executionRun struct {
 	// protocols whose responses carry no model identifier (Bedrock Converse:
 	// the versioned modelId is the URL path selector and is not echoed).
 	dispatchedModel string
-	// text is the size of the generated text that a stream has delivered so far.
-	// Only the goroutine that reads the response uses it.
+	// text is the size of the generated text that has arrived so far. Only the
+	// goroutine that reads the response uses it.
 	text int64
 }
 
@@ -179,11 +180,23 @@ func (r *executionRun) received(event nativePayload) {
 		r.text += event.generatedText()
 	}
 }
+
+// receivedAnswer is received for an answer that arrived as a whole. Gemini sends its
+// events as a list to a caller that does not ask for SSE.
+func (r *executionRun) receivedAnswer(data []byte) {
+	var events []json.RawMessage
+	if json.Unmarshal(data, &events) != nil {
+		events = []json.RawMessage{data}
+	}
+	for _, event := range events {
+		r.received(nativePayload{data: event})
+	}
+}
 func (r *executionRun) finish(result execution.Result) error {
 	if r == nil {
 		return nil
 	}
-	result.OutputText = r.text
+	result.OutputTextBytes = r.text
 	return r.lifecycle().Finish(result)
 }
 func (r *executionRun) close() { r.interrupt(false) }
@@ -192,7 +205,7 @@ func (r *executionRun) close() { r.interrupt(false) }
 // only the relay can tell whether the caller has left.
 func (r *executionRun) interrupt(callerGone bool) {
 	if r != nil {
-		_ = r.lifecycle().Close(execution.Result{Err: errors.New("execution response incomplete"), OutputText: r.text, CallerGone: callerGone})
+		_ = r.lifecycle().Close(execution.Result{Err: errors.New("execution response incomplete"), OutputTextBytes: r.text, CallerGone: callerGone})
 	}
 }
 

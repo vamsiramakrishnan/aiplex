@@ -208,8 +208,6 @@ func serveAndDrain(ctx context.Context, cfg *config.Config, app *server, opts Ru
 	srv := newHTTPServer(cfg, app.handler)
 	srv.TLSConfig, srv.Addr = tlsConfig, addr
 	srv.BaseContext = func(net.Listener) context.Context { return requests }
-	// The connections go first. A handler answers nothing once its context is
-	// cancelled, and on an open connection its caller would get an empty 200.
 	// Close does not know about WebSocket connections. Their handlers end with the
 	// context of the request.
 	cutOff := func() {

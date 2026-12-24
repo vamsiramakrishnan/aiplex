@@ -444,12 +444,7 @@ func (g *Gateway) serveProviderWebSocket(w http.ResponseWriter, r *http.Request,
 		}
 	}
 	if e != nil {
-		e = g.sessionDialFailed(r.Context(), op, metadata.Model, run, trace, response, e)
-		result := execution.Result{Err: e}
-		if g.secondsRun(run, op) {
-			result = g.secondsDialResult(e, response)
-		}
-		_ = run.finish(result)
+		_ = run.finish(g.sessionDialFailed(r.Context(), op, metadata.Model, run, trace, response, e))
 		closeWebSocket(connection, websocket.CloseTryAgainLater, "upstream unavailable")
 		return
 	}

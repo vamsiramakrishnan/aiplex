@@ -2,7 +2,9 @@ package modelapi
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -61,8 +63,13 @@ func TestOutputInclusiveCacheWritesAreDisjointMeters(t *testing.T) {
 	}
 	// Zero writes imply zero in every TTL bucket.
 	value = &UsageObservation{Counters: map[string]int64{"input_tokens": 5, "cached_tokens": 0, "output_tokens": 2}}
-	if err := normalizeOutputInclusive(value, true); err != nil || value.Counters["cache_write_5m_tokens"] != 0 || value.Counters["cache_write_1h_tokens"] != 0 {
-		t.Fatal("zero cache writes left TTL buckets unknown", err, value.Counters)
+	if err := normalizeOutputInclusive(value, true); err != nil {
+		t.Fatal(err)
+	}
+	for _, bucket := range cacheWriteFamily(true) {
+		if n, known := value.Counters[bucket]; !known || n != 0 {
+			t.Fatal("zero cache writes left TTL buckets unknown", value.Counters)
+		}
 	}
 	// Positive writes without a breakdown leave the buckets unknown.
 	value = &UsageObservation{Counters: map[string]int64{"input_tokens": 5, "cached_tokens": 0, "cache_write_tokens": 3, "output_tokens": 2}}
@@ -100,6 +107,46 @@ func TestVertexOpenAIChatSettlesOnlyProvenComposition(t *testing.T) {
 	} {
 		if err := normalizeVertexOpenAIChat(&UsageObservation{Counters: counters}); err == nil {
 			t.Fatal("unproven composition settled", counters)
+		}
+	}
+}
+
+// Only a missing figure makes a report incomplete. One that contradicts itself is
+// refused, even if it lacks a figure too.
+func TestIncompleteUsageIsNoContradiction(t *testing.T) {
+	const gemini, vertexChat, openAI, anthropic, embeddings = "models.generateContent", "openai.chat-completions", "openai.v1.chat-completions", "anthropic.messages", "openai.v1.embeddings"
+	for _, test := range []struct {
+		op         string
+		incomplete bool
+		counters   map[string]int64
+	}{
+		{gemini, true, map[string]int64{"input_tokens": 3, "total_tokens": 6}},
+		{gemini, true, map[string]int64{"output_tokens": 3, "total_tokens": 6}},
+		{gemini, true, map[string]int64{"input_tokens": 3, "output_tokens": 3}},
+		{gemini, true, map[string]int64{}},
+		{gemini, false, map[string]int64{"input_tokens": 7, "total_tokens": 6}},
+		{gemini, false, map[string]int64{"input_tokens": 3, "cached_tokens": 4}},
+		{gemini, false, map[string]int64{"input_tokens": 3, "tool_use_tokens": 1}},
+		{vertexChat, true, map[string]int64{"input_tokens": 3, "total_tokens": 6}},
+		{vertexChat, false, map[string]int64{"input_tokens": 3, "output_tokens": 2, "total_tokens": 6}},
+		{vertexChat, false, map[string]int64{"input_tokens": 3, "server_tool_calls": 1}},
+		{openAI, true, map[string]int64{"input_tokens": 7, "total_tokens": 10}},
+		{openAI, true, map[string]int64{"input_tokens": 7, "output_tokens": 3, "total_tokens": 10}},
+		{openAI, false, map[string]int64{"input_tokens": 7, "output_tokens": 3, "total_tokens": 9}},
+		{openAI, false, map[string]int64{"input_tokens": 7, "output_tokens": 3, "cache_write_tokens": 2, "cache_write_30m_tokens": 1}},
+		{openAI, false, map[string]int64{"input_tokens": 7, "server_tool_calls": 1}},
+		{anthropic, true, map[string]int64{"input_tokens": 7, "cached_tokens": 2}},
+		{anthropic, false, map[string]int64{"input_tokens": 7, "output_tokens": 3, "cache_write_tokens": 2, "cache_write_5m_tokens": 1}},
+		{embeddings, true, map[string]int64{"total_tokens": 3}},
+		{embeddings, false, map[string]int64{"output_tokens": 3}},
+	} {
+		reported := maps.Clone(test.counters)
+		err := normalizeControlledFinal(Operation{ID: test.op}, &UsageObservation{Counters: test.counters})
+		if err == nil || errors.Is(err, errUsagePartial) != test.incomplete {
+			t.Errorf("%s %v: %v", test.op, reported, err)
+		}
+		if test.incomplete && !maps.Equal(test.counters, reported) {
+			t.Errorf("%s: %v became %v", test.op, reported, test.counters)
 		}
 	}
 }

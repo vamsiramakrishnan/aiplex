@@ -367,9 +367,9 @@ func (g *Gateway) applyNativeComposition(op Operation, object, usage map[string]
 // non-negative integers, hit + miss = prompt, cached_tokens (when reported)
 // equal to hit and no positive cache_write_tokens, the hit is cached input and
 // cache writes are zero. Otherwise the split is unknown: cached and
-// cache-write tokens are removed, never guessed, and the openai-text profile
-// refuses the exchange as it does any usage without a cached-input breakdown.
-// Input and output tokens are kept as reported.
+// cache-write tokens are removed, never guessed, and under the openai-text
+// profile the attempt stays unknown as for any usage without a cached-input
+// breakdown. Input and output tokens are kept as reported.
 func deepseekCacheCounters(usage map[string]json.RawMessage, counters map[string]int64) {
 	read := func(field string) (int64, bool) {
 		raw := usage[field]
@@ -739,14 +739,14 @@ type openSSEStream struct {
 // comments, event IDs and multi-line data.
 func (x *exchange) copySSE() *fault {
 	stream := &openSSEStream{exchange: x, progress: x.g.newSSEProgress(x.op)}
-	ended, broken := x.relayOpen(stream.handleFrame)
+	ended, broken := x.relayOpen(x.events(&stream.progress), stream.handleFrame)
 	// Many callers leave as soon as they have the last event.
 	terminal := (ended || x.gone()) && !stream.seenError && stream.latest != nil && stream.progress.complete()
 	if stream.latest != nil {
 		stream.latest.Terminal = terminal
 		x.g.emitLegacy(x.r.Context(), x.owner, stream.latest)
 	}
-	if ended && !stream.seenError && stream.progress.closed() {
+	if terminal || ended && !stream.seenError && stream.progress.closed() {
 		return x.settleStream(terminal)
 	}
 	return broken
@@ -809,5 +809,5 @@ func (s *openSSEStream) unbound(err error) *fault {
 	if err == nil {
 		return nil
 	}
-	return s.undeliverable(err, "OWNERSHIP_UNAVAILABLE", "resource ownership could not be persisted")
+	return s.refuseAnswer(err, afterResponse("OWNERSHIP_UNAVAILABLE", "resource ownership could not be persisted"))
 }

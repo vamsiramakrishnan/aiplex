@@ -142,6 +142,49 @@ func TestMiddlewareNamesByRouteAndNeverRecordsTheQuery(t *testing.T) {
 	}
 }
 
+// The span and the metric of a request have the status that its caller got.
+func TestMiddlewareRecordsNoStatusThatNobodyGot(t *testing.T) {
+	for name, test := range map[string]struct {
+		handle            func(w http.ResponseWriter, leave func())
+		status, errorType string
+	}{
+		"answered":               {func(w http.ResponseWriter, _ func()) { w.WriteHeader(204) }, "204", ""},
+		"nothing written":        {func(http.ResponseWriter, func()) {}, "200", ""},
+		"failed":                 {func(w http.ResponseWriter, _ func()) { w.WriteHeader(502) }, "502", "502"},
+		"left during the answer": {func(w http.ResponseWriter, leave func()) { w.WriteHeader(200); leave() }, "200", ""},
+		"left before an answer":  {func(_ http.ResponseWriter, leave func()) { leave() }, "", "client_disconnected"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			exporter := tracetest.NewInMemoryExporter()
+			tel, err := Setup(t.Context(), Options{Getenv: env(nil), SpanExporter: exporter})
+			if err != nil {
+				t.Fatal(err)
+			}
+			previous := current.Load()
+			defer func() { current.Store(previous) }()
+			ctx, leave := context.WithCancel(t.Context())
+			defer leave()
+			h := Middleware(nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { test.handle(w, leave) }))
+			h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, http.MethodPost, "/", nil))
+
+			got := map[string]string{}
+			for _, kv := range exporter.GetSpans()[0].Attributes {
+				got[string(kv.Key)] = kv.Value.String()
+			}
+			if got[AttrHTTPResponseStatusCode] != test.status || got[AttrErrorType] != test.errorType {
+				t.Errorf("span: %v", got)
+			}
+			metrics := httptest.NewRecorder()
+			tel.MetricsHandler().ServeHTTP(metrics, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+			for label, want := range map[string]string{"http_response_status_code": test.status, "error_type": test.errorType} {
+				if value := label + `="` + want + `"`; strings.Contains(metrics.Body.String(), label+"=") != (want != "") || want != "" && !strings.Contains(metrics.Body.String(), value) {
+					t.Errorf("metrics: want %s\n%s", value, metrics.Body)
+				}
+			}
+		})
+	}
+}
+
 func TestExchangeAttributesOmitUnknowns(t *testing.T) {
 	e := Exchange{Plane: usageledger.PlaneLLM, OperationName: OpChat, RequestModel: "m", Status: "ok", Cost: usageledger.UnknownCost(), Usage: &usageledger.Usage{InputTokens: usageledger.Int64(0)}}
 	got := map[string]string{}

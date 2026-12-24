@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -20,6 +19,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/contracts"
 	"github.com/vamsiramakrishnan/aiplex/pkg/errorcode"
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
+	"github.com/vamsiramakrishnan/aiplex/pkg/providerlimits"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 )
 
@@ -44,7 +44,17 @@ type failureWire struct {
 	name       string
 	surface    func(origin string) Surface
 	path, body string
-	media      bool
+}
+
+// wireNamed returns the wire with the name from failureWires.
+func wireNamed(t *testing.T, name string) failureWire {
+	t.Helper()
+	wires := failureWires(t)
+	i := slices.IndexFunc(wires, func(wire failureWire) bool { return wire.name == name })
+	if i < 0 {
+		t.Fatalf("there is no wire %q", name)
+	}
+	return wires[i]
 }
 
 func failureWires(t *testing.T) []failureWire {
@@ -63,7 +73,7 @@ func failureWires(t *testing.T) []failureWire {
 		{name: "Bedrock", surface: providerSurfaceFor(Provider{ID: ProviderBedrock, Region: "us-east-1"}, ProtocolBedrockConverse, []string{"m.x-v1:0"}, "bedrock.converse-stream"),
 			path: "/model/m.x-v1:0/converse-stream", body: `{"messages":[]}`},
 		{name: "speech", surface: providerSurfaceFor(Provider{ID: ProviderOpenAI}, ProtocolOpenAIAudio, []string{"m"}, "openai.v1.audio-speech"),
-			path: "/v1/audio/speech", body: `{"model":"m","input":"x","voice":"alloy"}`, media: true},
+			path: "/v1/audio/speech", body: `{"model":"m","input":"x","voice":"alloy"}`},
 	}
 }
 
@@ -153,8 +163,7 @@ func TestTransportFailureSurvivesUnresolvedLease(t *testing.T) {
 					attempt := ""
 					if lease != nil {
 						attempt = "attempt-1"
-						// A media lease does not release a call that was not sent.
-						if len(lease.results) != 1 || !errors.As(lease.results[0].Err, new(*execution.UpstreamError)) || lease.results[0].NotSent != (fault.retry == "true" && !wire.media) {
+						if len(lease.results) != 1 || !errors.As(lease.results[0].Err, new(*execution.UpstreamError)) || lease.results[0].NotSent != (fault.retry == "true") {
 							t.Errorf("settled as %+v", lease.results)
 						}
 					}
@@ -170,31 +179,52 @@ func TestTransportFailureSurvivesUnresolvedLease(t *testing.T) {
 	}
 }
 
-// The provider's own answer is the caller's answer: with its status, its body and
-// its Retry-After, whatever becomes of the settlement.
+// The provider's own answer is the caller's answer: with its status, its text and its
+// headers about a retry, whatever becomes of the settlement. The status counts as well if
+// the text breaks off or is too long.
 func TestProviderErrorRelayedUnderLease(t *testing.T) {
+	const bound = 4096
 	const body = `{"error":{"message":"the provider's words"}}`
-	for _, status := range []int{408, 429, 500, 503, 504} {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			w.Header().Set("Retry-After", "7")
-			w.WriteHeader(status)
-			_, _ = io.WriteString(w, body)
-		}))
-		for _, wire := range failureWires(t) {
-			t.Run(fmt.Sprintf("%d/%s", status, wire.name), func(t *testing.T) {
-				lease := &modelLease{}
-				g, failures := failureGateway(t, wire.surface(server.URL), lease, nil)
-				w := providerServe(g, "POST", wire.path, wire.body, nil)
-				if w.Code != status || w.Body.String() != body || w.Header().Get("Retry-After") != "7" || w.Header().Get(errorcode.Header) != "" {
-					t.Fatalf("got %d %q %v", w.Code, w.Body, w.Header())
-				}
-				if len(lease.results) != 1 || !lease.results[0].ResponseComplete || lease.results[0].StatusCode != status || len(*failures) != 0 {
-					t.Fatalf("settled as %+v, reported %+v", lease.results, *failures)
-				}
-			})
+	long := strings.Repeat("x", 2*bound)
+	for _, text := range []struct {
+		name, sent, delivered string
+		announced             int
+	}{
+		{"whole", body, body, len(body)},
+		{"cut", body, body, 1000},
+		{"too long", long, long[:bound], len(long)},
+	} {
+		for _, status := range []int{400, 408, 429, 500, 503, 504} {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Content-Length", strconv.Itoa(text.announced))
+				w.Header().Set("Retry-After", "7")
+				w.Header().Set("X-Should-Retry", "true")
+				w.WriteHeader(status)
+				_, _ = io.WriteString(w, text.sent)
+			}))
+			for _, wire := range failureWires(t) {
+				t.Run(fmt.Sprintf("%s/%d/%s", text.name, status, wire.name), func(t *testing.T) {
+					lease := &modelLease{}
+					limits := 0
+					g, failures := failureGateway(t, wire.surface(server.URL), lease, func(o *Options) {
+						o.MaxBodyBytes = bound
+						o.ObserveLimits = func(context.Context, Owner, providerlimits.Limits) { limits++ }
+					})
+					w := providerServe(g, "POST", wire.path, wire.body, nil)
+					if w.Code != status || w.Body.String() != text.delivered || w.Header().Get("Retry-After") != "7" || w.Header().Get("X-Should-Retry") != "true" || w.Header().Get(errorcode.Header) != "" {
+						t.Fatalf("got %d %q %v", w.Code, w.Body, w.Header())
+					}
+					if len(lease.results) != 1 || !lease.results[0].ResponseComplete || lease.results[0].StatusCode != status || len(*failures) != 0 {
+						t.Fatalf("settled as %+v, reported %+v", lease.results, *failures)
+					}
+					if (limits == 1) != (g.surface.Provider != nil) {
+						t.Errorf("observed the rate limits %d times", limits)
+					}
+				})
+			}
+			server.Close()
 		}
-		server.Close()
 	}
 }
 
@@ -208,7 +238,7 @@ func TestCutBodyIsNotTooLarge(t *testing.T) {
 	google := func(id string) func(string) Surface {
 		return func(origin string) Surface { return surface(t, origin, id) }
 	}
-	chat := failureWires(t)[2].surface
+	chat := wireNamed(t, "OpenAI Chat").surface
 	const chatBody = `{"model":"m","messages":[]}`
 	upload, uploadType := multipartBody(t, map[string]string{"purpose": "batch"}, "input.jsonl", []byte("{}\n"))
 	for _, read := range []struct {
@@ -217,22 +247,16 @@ func TestCutBodyIsNotTooLarge(t *testing.T) {
 		method, path string
 		body         string
 		contentType  string
-		status       int
 		unleased     bool
 		mutate       func(*Options)
 	}{
 		{name: "Google", surface: google("models.generateContent"), path: controlledPath, body: controlledBody},
-		{name: "Google error", surface: google("models.generateContent"), path: controlledPath, body: controlledBody, status: 503},
 		{name: "Google unleased", surface: google("models.generateContent"), path: controlledPath, body: controlledBody, unleased: true},
 		{name: "provider", surface: chat, path: "/v1/chat/completions", body: chatBody},
-		{name: "provider error", surface: chat, path: "/v1/chat/completions", body: chatBody, status: 503},
-		{name: "provider error read twice", surface: chat, path: "/v1/chat/completions", body: chatBody, status: 429},
 		{name: "provider unleased", surface: chat, path: "/v1/chat/completions", body: chatBody, unleased: true},
 		{name: "inspected", surface: chat, path: "/v1/chat/completions", body: chatBody, mutate: func(o *Options) { o.Hooks = wholeResponseHooks{} }},
 		{name: "inspected unleased", surface: chat, path: "/v1/chat/completions", body: chatBody, unleased: true, mutate: func(o *Options) { o.Hooks = wholeResponseHooks{} }},
-		{name: "withheld error", surface: chat, path: "/v1/chat/completions", body: chatBody, status: 503, mutate: func(o *Options) { o.Hooks = wholeResponseHooks{} }},
 		{name: "image", surface: providerSurfaceFor(Provider{ID: ProviderOpenAI}, ProtocolOpenAIImages, []string{"m"}, "openai.v1.images-generations"), path: "/v1/images/generations", body: `{"model":"m","prompt":"x"}`},
-		{name: "image error", surface: providerSurfaceFor(Provider{ID: ProviderOpenAI}, ProtocolOpenAIImages, []string{"m"}, "openai.v1.images-generations"), path: "/v1/images/generations", body: `{"model":"m","prompt":"x"}`, status: 503},
 		{name: "file upload", surface: openAIBatches("openai.v1.files-create"), path: "/v1/files", body: string(upload), contentType: uploadType},
 		{name: "batch create", surface: openAIBatches("openai.v1.batches-create"), path: "/v1/batches", body: `{"input_file_id":"file-1","endpoint":"/v1/chat/completions","completion_window":"24h"}`},
 		{name: "batch read", surface: openAIBatches("openai.v1.batches-get"), method: "GET", path: "/v1/batches/batch_1"},
@@ -244,9 +268,6 @@ func TestCutBodyIsNotTooLarge(t *testing.T) {
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 					w.Header().Set("Content-Type", "application/json")
 					w.Header().Set("Content-Length", strconv.Itoa(2*bound))
-					if read.status != 0 {
-						w.WriteHeader(read.status)
-					}
 					sent := 100
 					if large {
 						sent = 2 * bound
@@ -308,13 +329,13 @@ func (wholeResponseHooks) WithholdErrorResponse(context.Context, HookExchange) b
 
 // A stream that breaks before its first event can still be answered with a status.
 func TestStreamFailureBeforeTheFirstEvent(t *testing.T) {
-	for _, wire := range failureWires(t)[1:5] {
+	for _, stream := range wireStreams(t) {
 		for _, limit := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/limit %t", wire.name, limit), func(t *testing.T) {
+			t.Run(fmt.Sprintf("%s/limit %t", stream.name, limit), func(t *testing.T) {
 				ctx, pass := wait.Deadline(t.Context())
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					_, _ = io.ReadAll(r.Body)
-					w.Header().Set("Content-Type", "text/event-stream")
+					w.Header().Set("Content-Type", stream.media)
 					if !limit {
 						w.Header().Set("Content-Length", "100")
 						return
@@ -324,14 +345,14 @@ func TestStreamFailureBeforeTheFirstEvent(t *testing.T) {
 				}))
 				defer server.Close()
 				lease := &modelLease{}
-				g, failures := failureGateway(t, wire.surface(server.URL), lease, func(o *Options) {
+				g, failures := failureGateway(t, stream.surface(server.URL), lease, func(o *Options) {
 					o.ObserveDispatch = func(context.Context, DispatchOutcome) {
 						if limit {
 							pass()
 						}
 					}
 				})
-				r := httptest.NewRequestWithContext(ctx, "POST", wire.path, strings.NewReader(wire.body))
+				r := httptest.NewRequestWithContext(ctx, "POST", stream.path, strings.NewReader(stream.body))
 				r.Header.Set("Content-Type", "application/json")
 				w := httptest.NewRecorder()
 				g.ServeHTTP(w, r)
@@ -375,97 +396,120 @@ func TestGoneCallerIsNoUpstreamFailure(t *testing.T) {
 	}
 }
 
-// Refusals of an answer the provider gave outlive a failed settlement as well.
+// Refusals of an answer the provider gave outlive a failed settlement as well. An error is
+// withheld by its status, so it does not matter that its text breaks off.
 func TestRefusedAnswerSurvivesUnresolvedLease(t *testing.T) {
-	chat := failureWires(t)[2]
-	speech := failureWires(t)[6]
 	for _, test := range []struct {
-		name   string
-		status int
-		hooks  ContentHooks
-		want   int
-		code   string
+		name        string
+		status      int
+		hooks       ContentHooks
+		want        int
+		code, retry string
+		kinds       []string
 	}{
-		{"redirect", 307, nil, 502, "UPSTREAM_REDIRECT_REFUSED"},
-		{"withheld error", 503, wholeResponseHooks{}, 503, ""},
+		{"redirect", 307, nil, 502, "UPSTREAM_REDIRECT_REFUSED", "false", []string{"unacknowledged"}},
+		{"withheld error", 503, wholeResponseHooks{}, 503, "UPSTREAM_ERROR_WITHHELD", "", nil},
 	} {
-		for _, wire := range []failureWire{chat, speech} {
+		for _, wire := range []failureWire{wireNamed(t, "OpenAI Chat"), wireNamed(t, "speech")} {
 			t.Run(test.name+"/"+wire.name, func(t *testing.T) {
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 					w.Header().Set("Location", "/elsewhere")
+					w.Header().Set("Content-Length", "1000")
 					w.WriteHeader(test.status)
 					_, _ = io.WriteString(w, "the provider's words")
 				}))
 				defer server.Close()
 				lease := &modelLease{}
-				g, _ := failureGateway(t, wire.surface(server.URL), lease, func(o *Options) { o.Hooks = test.hooks })
+				g, failures := failureGateway(t, wire.surface(server.URL), lease, func(o *Options) { o.Hooks = test.hooks })
 				w := providerServe(g, "POST", wire.path, wire.body, nil)
-				if w.Code != test.want || test.code != "" && w.Header().Get(errorcode.Header) != test.code || strings.Contains(w.Body.String(), "the provider's words") {
-					t.Fatalf("got %d %v %q", w.Code, w.Header(), w.Body)
+				wantRefusal(t, w, test.want, test.code, test.retry)
+				if strings.Contains(w.Body.String(), "the provider's words") {
+					t.Errorf("the refusal shows the answer: %q", w.Body)
 				}
-				if len(lease.results) != 1 {
-					t.Fatalf("settled %d times", len(lease.results))
+				var kinds []string
+				for _, failure := range *failures {
+					kinds = append(kinds, failure.Kind)
+				}
+				if len(lease.results) != 1 || lease.results[0].StatusCode != test.status || !slices.Equal(kinds, test.kinds) {
+					t.Fatalf("settled as %+v, reported %+v", lease.results, *failures)
 				}
 			})
 		}
 	}
 }
 
-// A session dial fails after the upgrade, so its caller only gets a close code.
-// The host still learns why, but not of an upstream that refused the handshake.
+// refusingNetwork has nobody listening.
+type refusingNetwork struct{}
+
+func (refusingNetwork) DialContext(context.Context, string, string) (net.Conn, error) {
+	return nil, &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}
+}
+
+// A session dial fails after the upgrade, so its caller only gets a close code. The host
+// still learns why, also from a provider that refused the handshake, and the lease settles
+// what became of the request as for any other call.
 func TestSessionDialFailureIsReported(t *testing.T) {
-	const setup = `{"setup":{"model":"models/model-a"}}`
+	answers := func(status int) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }
+	}
 	for _, session := range []struct {
-		name    string
-		surface func(string) Surface
-		path    string
+		name, path string
+		surface    func(string) Surface
 	}{
-		{"Live", geminiDASurface(geminiLiveOperation), daLivePath},
-		{"Realtime", callRealtime.surface, "/v1/realtime?model=fixture-model-c"},
+		{"Live", daLivePath, geminiDASurface(geminiLiveOperation)},
+		{"Realtime", "/v1/realtime?model=fixture-model-c", callRealtime.surface},
 	} {
-		for _, answers := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/upstream answers %t", session.name, answers), func(t *testing.T) {
-				upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-					if !answers {
-						panic(http.ErrAbortHandler)
-					}
-					w.WriteHeader(http.StatusServiceUnavailable)
-				}))
+		for _, dial := range []struct {
+			name     string
+			network  SafeNetworkDialer
+			provider http.HandlerFunc
+			kind     string
+			settled  execution.Result // but for its error and evidence
+		}{
+			{"connection refused", refusingNetwork{}, nil, "transport", execution.Result{NotSent: true}},
+			{"connection lost", &net.Dialer{}, func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }, "transport", execution.Result{}},
+			{"refused", &net.Dialer{}, answers(403), "provider_error", execution.Result{StatusCode: 403, ResponseComplete: true, Rejected: true}},
+			{"failed", &net.Dialer{}, answers(503), "provider_error", execution.Result{StatusCode: 503, ResponseComplete: true}},
+			{"no valid handshake", &net.Dialer{}, answers(101), "provider_error", execution.Result{StatusCode: 101}},
+		} {
+			t.Run(session.name+"/"+dial.name, func(t *testing.T) {
+				upstream := httptest.NewServer(dial.provider)
 				defer upstream.Close()
 				s := session.surface(upstream.URL)
-				opts := options(t, upstream.URL, newOwnership())
-				opts.TokenSource, opts.Credential = nil, headerCredential("Authorization", "Bearer ")
-				var mu sync.Mutex
-				var failures []UpstreamFailure
-				opts.OnUpstreamFailure = func(_ context.Context, failure UpstreamFailure) {
-					mu.Lock()
-					defer mu.Unlock()
-					failures = append(failures, failure)
-				}
-				g, err := NewGateway(s, opts)
-				if err != nil {
-					t.Fatal(err)
-				}
+				lease := &requestCountModelLease{}
+				var outcomes []DispatchOutcome
+				g, failures := failureGateway(t, s, nil, func(o *Options) {
+					o.Execution = ExecutionPreparerFunc(func(context.Context, ExecutionRequest) (execution.Lease, error) { return lease, nil })
+					var err error
+					if o.LiveDialer, err = NewLiveDialer(dial.network, nil); err != nil {
+						t.Fatal(err)
+					}
+					o.ObserveDispatch = func(_ context.Context, outcome DispatchOutcome) { outcomes = append(outcomes, outcome) }
+				})
 				conn, _, err := dialGateway(t, g, session.path, nil)
 				if err != nil {
 					t.Fatal(err)
 				}
 				defer conn.Close()
-				_ = conn.WriteMessage(websocket.TextMessage, []byte(setup))
+				_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"setup":{"model":"models/model-a"}}`))
 				var closed *websocket.CloseError
 				if err = drain(conn); !websocketCloseCode(err, &closed) || closed.Code != websocket.CloseTryAgainLater || closed.Text != "upstream unavailable" {
 					t.Fatalf("session ended with %v", err)
 				}
-				mu.Lock()
-				defer mu.Unlock()
-				if answers {
-					if len(failures) != 0 {
-						t.Fatalf("reported %+v", failures)
-					}
-					return
+				status := dial.settled.StatusCode
+				if len(*failures) != 1 || (*failures)[0].Kind != dial.kind || (*failures)[0].Status != status || (*failures)[0].Operation != s.Operations[0].ID || (*failures)[0].Model == "" || (*failures)[0].AttemptID != "attempt-1" || (*failures)[0].Err == nil {
+					t.Errorf("reported %+v", *failures)
 				}
-				if len(failures) != 1 || failures[0].Kind != "transport" || failures[0].Operation != s.Operations[0].ID || failures[0].Model == "" {
-					t.Fatalf("reported %+v", failures)
+				if len(outcomes) != 1 || outcomes[0].Status != status || outcomes[0].NotSent != dial.settled.NotSent || (outcomes[0].Err == nil) != (status != 0) {
+					t.Errorf("observed %+v", outcomes)
+				}
+				if len(lease.results) != 1 || lease.results[0].Err == nil {
+					t.Fatalf("settled as %+v", lease.results)
+				}
+				settled := lease.results[0]
+				settled.Err, settled.Evidence = nil, execution.ResultEvidence{}
+				if settled != dial.settled {
+					t.Errorf("settled as %+v, want %+v", settled, dial.settled)
 				}
 			})
 		}

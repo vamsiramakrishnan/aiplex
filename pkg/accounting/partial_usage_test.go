@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"slices"
 	"testing"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
@@ -49,7 +50,7 @@ func TestPartialUsageIsKeptInPolicyMeters(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	err := lease.Finish(ctx, execution.Result{StatusCode: 200, OutputText: 4, CallerGone: true})
+	err := lease.Finish(ctx, execution.Result{StatusCode: 200, OutputTextBytes: 4, CallerGone: true})
 	if !errors.Is(err, quotaplex.ErrTerminalEvidenceRequired) {
 		t.Fatal(err)
 	}
@@ -73,7 +74,7 @@ func TestReportedCountersWithoutPartialPolicy(t *testing.T) {
 	if err := lease.Observe(ctx, execution.Observation{Source: "upstream", Counters: map[string]int64{"native_work": 2, "other": 7}, Cumulative: true}); err != nil {
 		t.Fatal(err)
 	}
-	if err := lease.Finish(ctx, execution.Result{OutputText: 100}); !errors.Is(err, quotaplex.ErrTerminalEvidenceRequired) {
+	if err := lease.Finish(ctx, execution.Result{OutputTextBytes: 100}); !errors.Is(err, quotaplex.ErrTerminalEvidenceRequired) {
 		t.Fatal(err)
 	}
 	info, err := cfg.Engine.GetAttempt(ctx, "tenant", "attempt")
@@ -161,5 +162,53 @@ func TestFinishCompleteWithoutUsage(t *testing.T) {
 				t.Fatalf("the hold did not stay: %+v", got)
 			}
 		})
+	}
+}
+
+// A final report that lacks a metered figure settles nothing, since a missing figure
+// is not zero. The others still count: here one of them disproves the bound.
+func TestFinalReportWithoutAMeteredFigure(t *testing.T) {
+	ctx := t.Context()
+	cfg, _ := accountingFixture(t)
+	cfg.Policy.Strict, cfg.Policy.ModelVersion, cfg.Policy.FallbackModelVersion = true, "model-1", "model-1"
+	cfg.Demand.Target.ModelVersion, cfg.Demand.RequireModelVersion = "model-1", true
+	cfg.Policy.ExceedsNativeBounds = func(native map[string]int64) bool { return native["other"] > 5 }
+	var quarantined []string
+	cfg.Quarantine = func(_ context.Context, _, reason string) error {
+		quarantined = append(quarantined, reason)
+		return nil
+	}
+	lease := admitFixture(t, cfg)
+	if err := lease.BeforeDispatch(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Observe(ctx, execution.Observation{Source: "upstream", Counters: map[string]int64{"other": 7}, Cumulative: true, Terminal: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Finish(ctx, execution.Result{StatusCode: 200, ResponseComplete: true, Terminal: true}); !errors.Is(err, execution.ErrUsageUnresolved) {
+		t.Fatalf("Finish = %v", err)
+	}
+	info, err := cfg.Engine.GetAttempt(ctx, "tenant", cfg.Demand.AttemptID)
+	if got := balance(t, cfg); err != nil || info.Decision.State != "unknown" || got.Held != 4 || got.Consumed != 0 {
+		t.Fatalf("%+v %+v %v", info.Decision, got, err)
+	}
+	if !slices.Equal(quarantined, []string{"exposure_bound_exceeded"}) {
+		t.Fatalf("quarantined %q", quarantined)
+	}
+}
+
+// A quota that counts requests needs no figure of the report.
+func TestFinalReportSettlesARequestCount(t *testing.T) {
+	cfg, _ := accountingFixture(t)
+	cfg.Policy.Mode, cfg.Policy.Meters = RequestCount, map[string]string{"tool_calls": "work"}
+	lease := admitFixture(t, cfg)
+	if err := lease.BeforeDispatch(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Observe(t.Context(), execution.Observation{Source: "upstream", Counters: map[string]int64{"other": 7}, Terminal: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got := balance(t, cfg); got.Held != 0 || got.Consumed != 1 {
+		t.Fatalf("%+v", got)
 	}
 }

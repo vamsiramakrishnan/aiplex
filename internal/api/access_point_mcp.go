@@ -594,7 +594,8 @@ func (b *bufferedResponse) Flush() {}
 
 // invokeManagedTool runs one canonical JSON-RPC message through the existing
 // managed tool path (connection policy, caller scope, quota, upstream
-// credential, ledger) for one connection.
+// credential, ledger) for one connection. The status stays 0 if the caller has gone,
+// which gets no answer.
 func (h *ConnectedHandler) invokeManagedTool(r *http.Request, call *accessPointCall, connection string, body []byte) *bufferedResponse {
 	inner := delegateRequest(r, call, "/api/v1/mcp/connections/"+connection+"/invoke", connection, body)
 	for _, name := range []string{"MCP-Protocol-Version", "Mcp-Session-Id", "Last-Event-ID", "Accept"} {
@@ -604,9 +605,6 @@ func (h *ConnectedHandler) invokeManagedTool(r *http.Request, call *accessPointC
 	inner.Method = http.MethodPost
 	out := &bufferedResponse{header: http.Header{}}
 	h.NativeTool(out, inner)
-	if out.status == 0 {
-		out.status = http.StatusOK
-	}
 	return out
 }
 
@@ -967,6 +965,9 @@ func (h *ConnectedHandler) mcpPrimitive(w http.ResponseWriter, r *http.Request, 
 }
 
 func writeManagedToolResponse(w http.ResponseWriter, id json.RawMessage, out *bufferedResponse) {
+	if out.status == 0 {
+		return
+	}
 	if retry := out.header.Get("Retry-After"); retry != "" {
 		w.Header().Set("Retry-After", retry)
 	}

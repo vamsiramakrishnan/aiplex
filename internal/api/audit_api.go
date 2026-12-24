@@ -80,10 +80,11 @@ func AuditLogWithStore(writer *AuditWriter, tenant TenantResolver, ruleOf func(*
 				return
 			}
 			start := time.Now().UTC()
-			rc := &responseCapture{ResponseWriter: w, statusCode: http.StatusOK}
+			rc := &responseCapture{ResponseWriter: w}
 			next.ServeHTTP(rc, r)
 
-			if rule.Access == RouteInternal && rc.statusCode == http.StatusUnauthorized {
+			status := rc.status(r.Context())
+			if rule.Access == RouteInternal && status == http.StatusUnauthorized {
 				// Whoever does not know the secret of a callback is nobody, and no
 				// rate limit bounds how many such requests there are.
 				return
@@ -112,12 +113,12 @@ func AuditLogWithStore(writer *AuditWriter, tenant TenantResolver, ruleOf func(*
 				ResourceKind: kind,
 				ResourceID:   resID,
 				CanonicalURI: auditCanonicalURI(tenantID, kind, resID),
-				StatusCode:   rc.statusCode,
+				StatusCode:   status,
 				DurationMS:   durationMS,
 				RequestID:    GetRequestID(r.Context()),
 				TraceID:      telemetry.TraceID(r.Context()),
 			}
-			if ev.StatusCode < 400 && !rule.Gateway {
+			if status < 400 && !rule.Gateway {
 				writer.RecordChange(r.Context(), ev)
 			} else {
 				writer.Record(ev)

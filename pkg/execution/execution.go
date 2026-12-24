@@ -63,10 +63,10 @@ type Result struct {
 	// (an exact earlier answer): no provider ran. It counts as one request
 	// with zero provider consumption.
 	Cached bool
-	// OutputText is the size in bytes of the generated text that arrived before
-	// an incomplete response ended. It is no usage report. It allows a receipt to
-	// estimate the consumption of a call that will not get one.
-	OutputText int64
+	// OutputTextBytes is the size of the generated text that arrived in a response
+	// without a usable report of its usage. It is no such report. It allows a receipt
+	// to estimate the consumption of a call that will not get one.
+	OutputTextBytes int64
 	// CallerGone means that the caller had left when the exchange ended. Finish finds
 	// that out by itself, but a WebSocket has to be told apart by its session.
 	CallerGone bool

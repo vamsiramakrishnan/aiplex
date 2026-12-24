@@ -121,6 +121,8 @@ func Logger(next http.Handler) http.Handler {
 // Recover answers a panic with 500 as long as the response has not begun. One that
 // has begun and cannot be completed, because of a panic or because a handler said so
 // (abortResponse), is broken off, so that the client does not take it for complete.
+// So is one that was not given because its context was cancelled: net/http would make
+// an empty 200 of it, and a caller that closed only its sending side still reads.
 // Recover is the outermost middleware: when it breaks a connection, everything that
 // records the request has returned.
 func Recover(next http.Handler) http.Handler {
@@ -129,7 +131,7 @@ func Recover(next http.Handler) http.Handler {
 		sent := &responseCapture{ResponseWriter: w}
 		defer func() {
 			cause := recover()
-			if cause == nil && !broken.Load() {
+			if cause == nil && !broken.Load() && !sent.unanswered(r.Context()) {
 				return
 			}
 			if cause != nil && cause != http.ErrAbortHandler {

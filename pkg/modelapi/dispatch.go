@@ -4,8 +4,10 @@ import (
 	"context"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
+	"github.com/vamsiramakrishnan/aiplex/pkg/providerlimits"
 )
 
 // DispatchOutcome describes one upstream dispatch for a routing layer that
@@ -21,6 +23,27 @@ type DispatchOutcome struct {
 	// Status and Header are the provider's response status and headers.
 	Status int
 	Header http.Header
+}
+
+// send makes the call. Without an answer of the provider, or with one that refuses
+// AIPlex's credential, the caller gets an error; any other is left to answer.
+func (x *exchange) send(request *http.Request, answer func()) {
+	if failure := x.do(request); failure != nil {
+		_ = x.run.finish(execution.Result{Err: failure, NotSent: failure.NotSent})
+		told := *failure
+		told.NotSent = failure.NotSent && !x.g.options.SentBefore
+		refuseUpstream(x.w, x.r, told.Refusal())
+		return
+	}
+	defer func() { _ = x.response.Body.Close() }() // peekBody replaces the body
+	if provider := x.g.surface.Provider; provider != nil && x.g.options.ObserveLimits != nil {
+		x.g.options.ObserveLimits(x.r.Context(), x.owner, providerlimits.Parse(provider.ID, x.response.StatusCode, x.response.Header, time.Now()))
+	}
+	if x.g.handleUpstreamAuth(x.w, x.r, x.run, x.response) {
+		return
+	}
+	x.g.noteRejectionClass(x.r, x.response)
+	answer()
 }
 
 // do sends the request. It reports the outcome, and a failure before the response

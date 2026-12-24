@@ -22,23 +22,18 @@ func LeaseFinishFailures() int64 {
 	return leaseFinishFailures.Load()
 }
 
-// finishLease settles a quota lease with a detached cleanup timeout. A lease that
-// the usage capture wraps reports its own failures.
-func finishLease(ctx context.Context, plane string, lease execution.Lease, result execution.Result) error {
+// finishLease settles a quota lease with a detached cleanup timeout.
+func finishLease(ctx context.Context, lease execution.Lease, result execution.Result) error {
 	if lease == nil {
 		return nil
 	}
-	err := execution.Finish(ctx, 5*time.Second, lease, result)
-	if _, wrapped := lease.(*usageLease); !wrapped {
-		reportLeaseFinish(ctx, plane, lease, err)
-	}
-	return err
+	return execution.Finish(ctx, 5*time.Second, lease, result)
 }
 
 // reportLeaseFinish counts and logs a failed settlement with bounded identifiers
 // rather than dropping it. An attempt that was durably recorded as unknown has not
 // failed to settle: it keeps its hold and has gauges and alerts of its own.
-func reportLeaseFinish(ctx context.Context, plane string, lease execution.Lease, err error) {
+func reportLeaseFinish(ctx context.Context, plane, attemptID string, err error) {
 	if err == nil || errors.Is(err, quotaplex.ErrTerminalEvidenceRequired) {
 		return
 	}
@@ -48,10 +43,8 @@ func reportLeaseFinish(ctx context.Context, plane string, lease execution.Lease,
 	if rid := GetRequestID(ctx); rid != "" {
 		ev = ev.Str("request_id", rid)
 	}
-	if receipt, ok := lease.(execution.Receipt); ok {
-		if attemptID := receipt.AttemptID(); attemptID != "" {
-			ev = ev.Str("attempt_id", attemptID)
-		}
+	if attemptID != "" {
+		ev = ev.Str("attempt_id", attemptID)
 	}
 	ev.Msg("quota lease finish failed")
 }

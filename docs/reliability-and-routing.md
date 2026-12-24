@@ -169,12 +169,19 @@ quota such an end leaves the outcome `ok`, because a server that nobody
 meters may never send that event; the ledger still records the usage as
 incomplete. Missing usage is no failure of the backend, and neither is an
 answer that AIPlex refuses because it is too large or contradicts itself.
+An error of the provider counts by its status, also when its text breaks off.
 
 A call under quota is classified by what the backend did, like any other. Its
 quota attempt can end as unknown ([quota per
 attempt](#grants-quota-and-capacity-per-attempt)), but that does not turn a
 provider's `5xx` or a time limit into `refused`: the breaker counts the failure,
 and `retry.on` and `fallback.on` apply to it.
+
+A WebSocket session has one attempt, because the caller's upgrade comes before the
+connection to the provider. Its outcome is what became of that connection:
+`connect_error`, `transport_error`, the class of the status with which the provider
+refused the session, or `ok`. How an open session ends changes neither the outcome
+nor the breaker.
 
 | Outcome class | What it is | Same-backend retry | Next backend | Breaker |
 | --- | --- | --- | --- | --- |
@@ -187,7 +194,7 @@ and `retry.on` and `fallback.on` apply to it.
 | `gateway_timeout` | Upstream 504. | Opt-in | Opt-in | Failure |
 | `request_timeout` | Upstream 408. | Opt-in | Opt-in | Failure |
 | `transport_error` | The request was sent (or may have been), then the connection failed or a [time limit](connected-plexes.md#time-limits-for-upstream-calls) ended before the response head was read. | Never | Never | Failure |
-| `stream_aborted` | The provider's answer, streamed or not, failed after its response head: it broke off, the time limit of the whole call ended, or the provider reported an error inside its stream. | Never | Never | Failure |
+| `stream_aborted` | An answer with a success status, streamed or not, failed after its response head: it broke off, the time limit of the whole call ended, or the provider reported an error inside its stream. | Never | Never | Failure |
 | `client_disconnected` | The caller canceled an in-flight request, reached its own deadline or stopped accepting the answer. | Never | Never | No effect |
 | `upstream_error` | Any other upstream status (400, 401, 403, 404, 422, ...). | Never | Never | No effect |
 | `capacity_refused` | AIPlex's [capacity gate](model-providers.md#capacity-policy) refused the backend (`CAPACITY_COOLDOWN`, `CAPACITY_SHED`). The provider was not called. | Never | Default | No effect |
@@ -474,8 +481,10 @@ When every attempt fails, the caller gets the **last upstream error** in the
 provider's own shape (backends of one model speak the same protocol), or an
 AIPlex refusal in the caller's protocol. Every routed response carries
 `X-AIPlex-Attempts`: the number of attempts that were dispatched to a provider
-(0 for a cache hit). Responses never name a backend; neither do error messages,
-except the existing missing-grant explanation for the first backend.
+(0 for a cache hit). An AIPlex refusal has `X-Should-Retry: true` only if no
+attempt [reached a provider](access-points.md#response-headers). Responses never
+name a backend; neither do error messages, except the existing missing-grant
+explanation for the first backend.
 
 ## Recording
 

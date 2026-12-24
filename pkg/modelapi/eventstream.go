@@ -145,6 +145,8 @@ func encodeEventMessage(headers [][2]string, payload []byte) []byte {
 // any other payload's usage stays unknown.
 type bedrockStream struct {
 	*exchange
+	reader            *bufio.Reader
+	message           eventMessage // the last one read
 	converse          bool
 	events            int
 	stopped, metadata bool            // ConverseStream
@@ -152,16 +154,32 @@ type bedrockStream struct {
 	usage             *UsageObservation
 }
 
-// closed reports that the provider has ended its protocol. The last chunk of a model
-// that is not Anthropic's has no mark, so there only an empty stream is not closed.
-func (s *bedrockStream) closed() bool {
+// next is the eventSource of the relay. As for an SSE body, an answer that has ended
+// stays complete if the connection is open until the time limit of the call.
+func (s *bedrockStream) next(ctx context.Context, retained int) ([]byte, error) {
+	message, err := readEventMessage(s.reader)
 	switch {
-	case s.converse:
-		return s.stopped
-	case s.invoke.phase != messageIdle:
-		return s.invoke.phase == messageStopped
+	case execution.CallerGone(ctx):
+		return nil, context.Canceled
+	case s.ended() && reachedLimit(err):
+		return nil, io.EOF
+	case err == errEventStreamTruncated:
+		return nil, s.endedEarly(err)
+	case err == nil && retained+len(message.raw) > maxEventMessage:
+		return nil, errBodyTooLarge
 	}
-	return s.events > 0
+	s.message = message
+	return message.raw, err
+}
+
+// ended reports that the provider has sent the last event of its protocol. The last
+// chunk of a model that is not Anthropic's has no mark.
+func (s *bedrockStream) ended() bool { return s.stopped || s.invoke.phase == messageStopped }
+
+// closed reports, at the end of the transport, that the provider had ended its
+// protocol. Where nothing marks the end, only an empty stream is not closed.
+func (s *bedrockStream) closed() bool {
+	return s.ended() || !s.converse && s.invoke.phase == messageIdle && s.events > 0
 }
 
 // complete reports a closed stream that had every part of its usage report: for
@@ -171,18 +189,19 @@ func (s *bedrockStream) complete() bool {
 	return s.usage != nil && len(s.usage.Counters) > 0 && (s.converse || s.invoke.complete())
 }
 
-func (s *bedrockStream) handleMessage(message eventMessage) error {
+func (s *bedrockStream) handleFrame(raw []byte) (withhold bool, err error) {
 	s.events++
-	event := message.headers[":event-type"]
-	switch kind := message.headers[":message-type"]; {
+	headers, payload := s.message.headers, s.message.payload
+	event := headers[":event-type"]
+	switch kind := headers[":message-type"]; {
 	case kind == "exception" || kind == "error":
-		return &providerError{code: shortCode(message.headers[":exception-type"], message.headers[":error-code"]), event: message.raw}
+		err = &providerError{code: shortCode(headers[":exception-type"], headers[":error-code"]), event: raw}
 	case kind == "event" && s.converse:
-		return s.handleConverse(event, message.payload)
+		err = s.handleConverse(event, payload)
 	case kind == "event" && event == "chunk":
-		return s.handleChunk(message.payload)
+		err = s.handleChunk(payload)
 	}
-	return nil
+	return s.ended(), err
 }
 
 func (s *bedrockStream) handleConverse(event string, payload []byte) error {
@@ -292,7 +311,7 @@ func (s *bedrockStream) handleEOF() *fault {
 	var err error
 	if s.run != nil {
 		s.run.modelIdentity(s.usage)
-		err = normalizeForRun(s.op, s.usage, s.run)
+		s.usage.Terminal, err = normalizeForRun(s.op, s.usage, s.run)
 	}
 	if err == nil {
 		err = s.observe()
@@ -300,7 +319,7 @@ func (s *bedrockStream) handleEOF() *fault {
 	if err != nil {
 		return s.fail(execution.ProtocolComplete, err)
 	}
-	return s.settleStream(true)
+	return s.settleStream(s.usage.Terminal)
 }
 
 // copyEventStream forwards verified Bedrock event-stream messages. Under an execution
@@ -309,57 +328,23 @@ func (s *bedrockStream) handleEOF() *fault {
 // the relay. Without a lease the messages are relayed whatever their evidence says;
 // only a message that is cut or damaged ends the stream, because it is not relayed.
 func (x *exchange) copyEventStream() *fault {
-	reader := bufio.NewReaderSize(x.response.Body, 64<<10)
-	stream := &bedrockStream{exchange: x, converse: bedrockConverse(x.op)}
+	stream := &bedrockStream{exchange: x, reader: bufio.NewReaderSize(x.response.Body, 64<<10), converse: bedrockConverse(x.op)}
+	if x.run != nil {
+		return x.relayLeased(stream.next, stream)
+	}
 	readable := true
-	var tail bytes.Buffer
-	for {
-		message, err := readEventMessage(reader)
-		if x.gone() {
-			err = context.Canceled
-		}
-		// As in relayLeased.
-		if err == io.EOF || err == context.Canceled && stream.complete() {
-			break
-		}
-		if err == errEventStreamTruncated {
-			err = x.endedEarly(err)
-		}
-		if err != nil {
-			return x.fail(execution.ProtocolIncomplete, err)
-		}
+	ended, broken := x.relayOpen(stream.next, func(raw []byte) *fault {
 		if readable {
-			err = stream.handleMessage(message)
-		}
-		if err != nil && x.run != nil {
-			protocol := execution.ProtocolIncomplete
-			if errors.As(err, new(*providerError)) {
-				protocol = execution.ProtocolComplete // the exception is the provider's last message
+			if _, err := stream.handleFrame(raw); err != nil {
+				readable = false
+				x.noteProviderError(err)
 			}
-			return x.fail(protocol, err)
 		}
-		if err != nil {
-			readable = false
-			x.noteProviderError(err)
-		}
-		if x.run != nil && (stream.stopped || stream.invoke.phase == messageStopped) {
-			if tail.Len()+len(message.raw) > maxEventMessage {
-				return x.fail(execution.ProtocolIncomplete, errBodyTooLarge)
-			}
-			tail.Write(message.raw)
-		} else if _, err = x.Write(message.raw); err != nil && !(x.gone() && stream.complete()) {
-			return x.undelivered(err)
-		}
-	}
-	if x.run == nil && (!readable || !stream.closed()) {
-		x.start() // the body may be empty
 		return nil
+	})
+	// As in copySSE, a caller may have left with the last event.
+	if readable && (ended && stream.closed() || x.gone() && stream.complete()) {
+		return stream.handleEOF()
 	}
-	if broken := stream.handleEOF(); broken != nil {
-		return broken
-	}
-	if _, err := x.Write(tail.Bytes()); err != nil {
-		return x.undelivered(err)
-	}
-	return nil
+	return broken
 }

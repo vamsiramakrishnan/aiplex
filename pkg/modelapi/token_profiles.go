@@ -1,6 +1,13 @@
 package modelapi
 
-import "fmt"
+import (
+	"errors"
+	"fmt"
+)
+
+// errUsagePartial is a report that lacks a figure. One that contradicts itself has
+// another error.
+var errUsagePartial = errors.New("incomplete usage report")
 
 func anthropicOperation(op Operation) bool {
 	return anthropicMessagesOperation(op) || op.ID == "models.rawPredict" || op.ID == "models.streamRawPredict"
@@ -62,18 +69,18 @@ func cacheWriteFamily(anthropic bool) []string {
 // quantities always fail closed (see serverToolCounters).
 func normalizeOutputInclusive(value *UsageObservation, anthropic bool) error {
 	c := value.Counters
-	input, inputOK := c["input_tokens"]
-	output, outputOK := c["output_tokens"]
-	if !inputOK || !outputOK || input < 0 || output < 0 {
-		return fmt.Errorf("complete supported text usage is required")
-	}
 	if c["server_tool_calls"] != 0 {
 		return fmt.Errorf("server-tool quantities are not metered by token profiles")
 	}
-	cached, cacheOK := c["cached_tokens"]
-	if !anthropic && !cacheOK {
-		return fmt.Errorf("complete cached-input usage required")
+	input, inputOK := c["input_tokens"]
+	output, outputOK := c["output_tokens"]
+	if input < 0 || output < 0 {
+		return fmt.Errorf("invalid text usage")
 	}
+	if !inputOK || !outputOK {
+		return errUsagePartial
+	}
+	cached, cacheOK := c["cached_tokens"]
 	// Anthropic documents the cache counters as nullable; null or absent
 	// means no cache activity was reported for this request. OpenAI documents
 	// cache_write_tokens with default 0; models without separately billed
@@ -91,12 +98,7 @@ func normalizeOutputInclusive(value *UsageObservation, anthropic bool) error {
 			sum += n
 		}
 	}
-	switch {
-	case known == 0 && write == 0:
-		for _, meter := range family {
-			c[meter] = 0
-		}
-	case known > 0 && (known != len(family) || sum != write):
+	if known > 0 && (known != len(family) || sum != write) {
 		return fmt.Errorf("cache-write breakdown conflicts with its total")
 	}
 	if anthropic {
@@ -121,7 +123,15 @@ func normalizeOutputInclusive(value *UsageObservation, anthropic bool) error {
 		if thought := c["thought_tokens"]; thought > output {
 			return fmt.Errorf("reasoning exceeds output")
 		}
+		if !cacheOK {
+			return errUsagePartial
+		}
 		c["uncached_input_tokens"] = input - cached - write
+	}
+	if known == 0 && write == 0 {
+		for _, meter := range family {
+			c[meter] = 0
+		}
 	}
 	c["cached_tokens"] = cached
 	c["cache_write_tokens"] = write
@@ -141,14 +151,17 @@ func normalizeVertexOpenAIChat(value *UsageObservation) error {
 	c := value.Counters
 	input, inputOK := c["input_tokens"]
 	output, outputOK := c["output_tokens"]
-	if !inputOK || !outputOK || input < 0 || output < 0 {
-		return fmt.Errorf("complete proven input and output usage is required")
+	if c["server_tool_calls"] != 0 {
+		return fmt.Errorf("server-tool quantities are not metered by token profiles")
+	}
+	if input < 0 || output < 0 {
+		return fmt.Errorf("invalid text usage")
+	}
+	if !inputOK || !outputOK {
+		return errUsagePartial
 	}
 	if total, ok := c["total_tokens"]; ok && (total < input || total-input != output) {
 		return fmt.Errorf("conflicting native token total")
-	}
-	if c["server_tool_calls"] != 0 {
-		return fmt.Errorf("server-tool quantities are not metered by token profiles")
 	}
 	if _, cached := c["cached_tokens"]; cached {
 		return normalizeOutputInclusive(value, false)
@@ -173,15 +186,18 @@ func embeddingOperation(op Operation) bool {
 // A reported total must equal the input; any output counter fails closed.
 func normalizeEmbedding(value *UsageObservation) error {
 	c := value.Counters
+	if c["output_tokens"] != 0 || c["thought_tokens"] != 0 || c["cached_tokens"] != 0 || c["tool_use_tokens"] != 0 {
+		return fmt.Errorf("embedding usage carries non-input quantities")
+	}
 	input, ok := c["input_tokens"]
-	if !ok || input < 0 {
-		return fmt.Errorf("embedding input usage required")
+	if !ok {
+		return errUsagePartial
+	}
+	if input < 0 {
+		return fmt.Errorf("invalid embedding usage")
 	}
 	if total, reported := c["total_tokens"]; reported && total != input {
 		return fmt.Errorf("embedding total conflicts with input")
-	}
-	if c["output_tokens"] != 0 || c["thought_tokens"] != 0 || c["cached_tokens"] != 0 || c["tool_use_tokens"] != 0 {
-		return fmt.Errorf("embedding usage carries non-input quantities")
 	}
 	value.Cumulative = true
 	return nil
@@ -211,13 +227,22 @@ func normalizeControlledFinal(op Operation, value *UsageObservation) error {
 	return nil
 }
 
+// normalizeForRun prepares the usage of a complete answer for its lease, and reports
+// whether it is final. A report that lacks a figure is not: the lease gets what it has
+// as a lower bound.
+//
 // MeteringProfile is an optional lease contract. Request-count consumers must
 // not acquire a token-accounting promise just because the native API has usage.
-func normalizeForRun(op Operation, value *UsageObservation, run *executionRun) error {
+func normalizeForRun(op Operation, value *UsageObservation, run *executionRun) (final bool, err error) {
 	if requestCountRun(run) {
-		return nil
+		return true, nil
 	}
-	return normalizeControlledFinal(op, value)
+	err = normalizeControlledFinal(op, value)
+	if err == errUsagePartial {
+		value.Cumulative = true
+		return false, nil
+	}
+	return err == nil, err
 }
 
 func requestCountRun(run *executionRun) bool {

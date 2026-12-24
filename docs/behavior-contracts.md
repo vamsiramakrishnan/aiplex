@@ -465,8 +465,9 @@ the transport into an answer.
 
 Give the same answer with and without quota. The provider's own error reaches
 the caller unchanged, however its settlement ends. A repeat is safe only if no
-connection was obtained. Otherwise say that it can run and be billed twice. A
-caller that has left is no failure of the upstream.
+attempt of the call obtained a connection. Otherwise say that it can run and be
+billed twice, also when the answer arrived and AIPlex holds it back. A caller
+that has left is no failure of the upstream.
 
 ### `stream.completion` Require the provider's actual completion sequence
 
@@ -484,8 +485,9 @@ A broken stream must not end like a complete one. Answer with a status before
 the first byte. After it, send an error event in the caller's protocol and
 break the transfer, once the attempt, the ledger record, the route outcome
 and the audit entry are written. Deliver a complete answer whose usage is
-missing once the attempt is recorded as unknown, and keep its hold. If that
-cannot be recorded, withhold the answer.
+missing or incomplete once the attempt is recorded as unknown, and keep its
+hold. If that cannot be recorded, withhold the answer and tell the caller not
+to repeat the call.
 
 ### `stream.disconnect` Stop reading when delivery fails
 

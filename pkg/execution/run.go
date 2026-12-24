@@ -162,7 +162,7 @@ func (r *Run) Close(incomplete Result) error {
 	// Cleanup cannot manufacture finality or change the disposition of work
 	// whose transport never reached Finish.
 	return Finish(r.ctx, 10*time.Second, r.lease, Result{
-		StatusCode: incomplete.StatusCode, Err: incomplete.Err, CallerGone: incomplete.CallerGone, OutputText: incomplete.OutputText,
+		StatusCode: incomplete.StatusCode, Err: incomplete.Err, CallerGone: incomplete.CallerGone, OutputTextBytes: incomplete.OutputTextBytes,
 		Evidence: ResultEvidence{Dispatch: DispatchPossible, Protocol: ProtocolIncomplete},
 	})
 }

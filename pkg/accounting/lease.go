@@ -194,6 +194,9 @@ func (l *Lease) Observe(ctx context.Context, observation execution.Observation) 
 			l.consumptionObserved = true
 		}
 	}
+	// A final report that lacks a metered figure proves only what it has. Finish then
+	// records the attempt as unknown.
+	observation.Terminal = observation.Terminal && l.policy.complete(observation.Counters)
 	bounded, cancel := durableContext(ctx)
 	defer cancel()
 	if err := l.resourceLocked(bounded, observation.ResourceID); err != nil {
@@ -485,7 +488,7 @@ func (l *Lease) finishUnresolvedLocked(bounded context.Context, result execution
 	if err == nil && info.Decision.State == "settled" {
 		return nil
 	}
-	usage := l.policy.partialUsage(l.counters.Snapshot(), result.OutputText)
+	usage := l.policy.partialUsage(l.counters.Snapshot(), result.OutputTextBytes)
 	if err := l.markUnknownLocked(bounded, l.unknownReasonLocked(result), usage); err != nil {
 		return statusError(503, "QUOTA_UNKNOWN_UNACKNOWLEDGED", "uncertain execution could not be durably recorded")
 	}

@@ -80,8 +80,12 @@ func TestStreamTerminalEvidence(t *testing.T) {
 						if len(lease.results) != 1 || lease.isSettled() != success || (lease.results[0].Err == nil) != success || len(lease.terminalObservations()) != len(terminal) {
 							t.Errorf("invalid lease result %+v, terminal observations %d", lease.results, len(lease.terminalObservations()))
 						}
-						if !success && len(lease.results) == 1 && lease.results[0].Evidence.Protocol != execution.ProtocolIncomplete {
-							t.Errorf("incomplete protocol reported as %+v", lease.results[0].Evidence)
+						protocol := execution.ProtocolIncomplete
+						if success || tc.code == "UPSTREAM_STREAM_ERROR" {
+							protocol = execution.ProtocolComplete // nothing follows an error of the provider
+						}
+						if len(lease.results) == 1 && lease.results[0].Evidence.Protocol != protocol {
+							t.Errorf("protocol reported as %+v, want %s", lease.results[0].Evidence, protocol)
 						}
 						if !success && strings.Contains(w.Body.String(), tc.held) {
 							t.Errorf("exposed uncertain tail %q", tc.held)
@@ -257,6 +261,35 @@ func TestBedrockStreamTerminalEvidence(t *testing.T) {
 			// settles that exchange.
 			if complete := tc.code == "UPSTREAM_STREAM_ERROR"; len(lease.results) == 1 && lease.results[0].ResponseComplete != complete {
 				t.Errorf("settled as complete %t, want %t", !complete, complete)
+			}
+		})
+	}
+}
+
+// The end of an answer that waits for its settlement is bounded as a whole, not only
+// event by event.
+func TestWithheldEndIsBounded(t *testing.T) {
+	for _, test := range []struct {
+		op, media string
+		bound     int
+		end       func(half string) string
+	}{
+		{"openai.v1.chat-completions", sseMedia, int(DefaultMaxSSEFrameBytes), func(half string) string {
+			return `data: {"choices":[{"finish_reason":"stop"}],"x":"` + half + "\"}\n\n: " + half + "\n\n"
+		}},
+		{"bedrock.converse-stream", eventStreamMedia, maxEventMessage, func(half string) string {
+			return string(bedrockFrame("messageStop", `{"stopReason":"end_turn","x":"`+half+`"}`)) +
+				string(bedrockFrame("metadata", `{"usage":{"inputTokens":1,"outputTokens":1,"totalTokens":2},"x":"`+half+`"}`))
+		}},
+	} {
+		t.Run(test.op, func(t *testing.T) {
+			lease := &modelLease{}
+			w := httptest.NewRecorder()
+			wire := test.end(strings.Repeat("x", test.bound/2))
+			relayStream(&Gateway{}, w, httptest.NewRequest(http.MethodPost, "/", nil), Operation{ID: test.op}, lease, test.media, strings.NewReader(wire))
+			wantRefusal(t, w, 502, "UPSTREAM_RESPONSE_TOO_LARGE", "false")
+			if len(lease.results) != 1 || lease.results[0].Err == nil || len(lease.terminalObservations()) != 0 {
+				t.Errorf("settled as %+v", lease.results)
 			}
 		})
 	}

@@ -127,8 +127,14 @@ func TestBridgeErrorFramePerWire(t *testing.T) {
 				want:  string(modelapi.StreamErrorEvent(tc.caller, http.StatusBadGateway, "UPSTREAM_STREAM_ERROR", "upstream stream error")),
 			},
 			{
-				name:           "event without a translation",
+				name:           "event over the size bound",
 				event:          "data: " + strings.Repeat("x", maxSSELineBytes) + "\n\n",
+				want:           string(modelapi.StreamErrorEvent(tc.caller, http.StatusBadGateway, "bridge_error", "upstream response could not be translated")),
+				untranslatable: true,
+			},
+			{
+				name:           "damaged event",
+				event:          "data: {\"type\":\"content_block_delta\",\"index\":0\n\n",
 				want:           string(modelapi.StreamErrorEvent(tc.caller, http.StatusBadGateway, "bridge_error", "upstream response could not be translated")),
 				untranslatable: true,
 			},

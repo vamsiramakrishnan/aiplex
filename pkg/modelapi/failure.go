@@ -15,7 +15,8 @@ import (
 
 // UpstreamFailure is an upstream call that brought the caller no complete answer,
 // or AIPlex no usage, as the host's operator sees it. An HTTP error that the
-// provider answered with is none.
+// provider answered with is none, except to a session: its caller has been upgraded
+// before, and does not get to see it.
 type UpstreamFailure struct {
 	Kind      string // timeout, transport or incomplete (execution.UpstreamError), or one below
 	Operation string
@@ -28,14 +29,15 @@ type UpstreamFailure struct {
 
 const (
 	// FailureProviderError is an error that the provider reported inside a stream,
-	// after a success status.
+	// after a success status, or with which it refused a session.
 	FailureProviderError = "provider_error"
 	// FailureUnacknowledged is an answer that arrived and that AIPlex refused: its
-	// evidence contradicts itself, it exceeds a size bound, or a record that has to
-	// precede it could not be written.
+	// evidence contradicts itself, it exceeds a size bound, it is a redirect, or a
+	// record that has to precede it could not be written.
 	FailureUnacknowledged = "unacknowledged"
-	// FailureUsageMissing is a complete answer without usage. The caller has it; the
-	// lease has recorded the attempt as unknown and keeps its hold.
+	// FailureUsageMissing is a complete answer without usage, or without a figure that
+	// the lease meters. The caller has it; the lease has recorded the attempt as unknown
+	// and keeps its hold.
 	FailureUsageMissing = "usage_missing"
 )
 
@@ -47,18 +49,32 @@ func (g *Gateway) report(ctx context.Context, failure UpstreamFailure) {
 	}
 }
 
-// sessionDialFailed reports a session dial that got no answer and returns the error
-// to settle with. An upstream that refused the handshake has answered.
-func (g *Gateway) sessionDialFailed(ctx context.Context, op Operation, model string, run *executionRun, trace *execution.DispatchTrace, response *http.Response, err error) error {
-	if response != nil {
-		return err
+// sessionDialFailed reports a session that the provider did not open, and returns the
+// result to settle with. As for any other call, a dial without a connection was not
+// sent, and a provider that refused the handshake has answered. Only the status 101
+// without a valid handshake leaves open what the provider did.
+func (g *Gateway) sessionDialFailed(ctx context.Context, op Operation, model string, run *executionRun, trace *execution.DispatchTrace, response *http.Response, err error) execution.Result {
+	failure := UpstreamFailure{Operation: op.ID, Model: model, AttemptID: run.attemptID(), Elapsed: trace.Elapsed()}
+	var outcome DispatchOutcome
+	var result execution.Result
+	if response == nil {
+		broken := trace.SendFailed(ctx, err)
+		failure.Kind, failure.Err = broken.Kind(), broken
+		outcome.NotSent, outcome.Err = broken.NotSent, broken
+		result.NotSent, result.Err = broken.NotSent, broken
+	} else {
+		status := response.StatusCode
+		failure.Kind, failure.Status, failure.Err = FailureProviderError, status, err
+		outcome.Status, outcome.Header = status, response.Header
+		result.StatusCode, result.Err = status, err
+		result.ResponseComplete = status != http.StatusSwitchingProtocols
+		result.Rejected = g.rejectedBeforeProcessing(status)
 	}
-	failure := trace.SendFailed(ctx, err)
-	g.report(ctx, UpstreamFailure{
-		Kind: failure.Kind(), Operation: op.ID, Model: model, AttemptID: run.attemptID(),
-		Elapsed: failure.Elapsed, Err: failure,
-	})
-	return failure
+	if observe := g.options.ObserveDispatch; observe != nil {
+		observe(ctx, outcome)
+	}
+	g.report(ctx, failure)
+	return result
 }
 
 // refuseUpstream answers a call that failed at or after the upstream. Whether its
@@ -225,11 +241,12 @@ func (x *exchange) undelivered(err error) *fault {
 	return nil
 }
 
-// undeliverable is fail for an answer that needs a record which could not be made.
-func (x *exchange) undeliverable(err error, code, message string) *fault {
+// refuseAnswer settles an answer that AIPlex does not deliver for a reason of its own:
+// it is a redirect, or it needs a record that could not be made.
+func (x *exchange) refuseAnswer(err error, refusal *execution.StatusError) *fault {
 	x.report(FailureUnacknowledged, err)
 	_ = x.run.finish(execution.Result{StatusCode: x.response.StatusCode, Err: err})
-	return &fault{refusal: afterResponse(code, message)}
+	return &fault{refusal: refusal}
 }
 
 // settleComplete settles an answer that arrived completely, and must before its end
@@ -263,13 +280,16 @@ func (x *exchange) settleStream(terminal bool) *fault {
 // endBroken gives the caller of a broken answer what is left to give: an HTTP error
 // before the first byte, and after it the error event of the protocol and a
 // connection that breaks. An event alone is not enough, since a client that does
-// not know it would take the end of the body for the end of the answer.
+// not know it would take the end of the body for the end of the answer. A caller that
+// has gone is told nothing, but an answer that has begun breaks off for it too: one
+// that closed only its sending side still reads.
 func (x *exchange) endBroken(broken *fault) {
-	if broken == nil || x.gone() {
+	if broken == nil || x.gone() && !x.started {
 		return
 	}
 	if !x.started {
 		if broken.control {
+			x.w.Header().Set("X-Should-Retry", "false") // the provider has answered
 			writeExecutionError(x.w, broken.refusal)
 		} else {
 			refuseUpstream(x.w, x.r, broken.refusal)
@@ -280,7 +300,7 @@ func (x *exchange) endBroken(broken *fault) {
 	if event == nil {
 		event = x.errorEvent(broken.refusal)
 	}
-	if len(event) > 0 {
+	if len(event) > 0 && !x.gone() {
 		_, _ = x.Write(event)
 	}
 	if x.g.options.AbortResponse != nil {

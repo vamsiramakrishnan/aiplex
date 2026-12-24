@@ -8,12 +8,10 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"time"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/contracts"
 	"github.com/vamsiramakrishnan/aiplex/pkg/errorcode"
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
-	"github.com/vamsiramakrishnan/aiplex/pkg/providerlimits"
 )
 
 // Media and batch provider operations: OpenAI audio (transcriptions,
@@ -321,22 +319,7 @@ func (g *Gateway) serveProviderExtended(w http.ResponseWriter, r *http.Request, 
 		exchange: &exchange{g: g, w: w, r: r, owner: owner, op: op, metadata: metadata, run: run},
 		spec:     spec, images: images, body: body,
 	}
-	// Media exchanges are observed for routing but settle a transport
-	// failure as uncertain (their leases do not take NotSent).
-	if failure := x.do(request); failure != nil {
-		_ = run.finish(execution.Result{Err: failure})
-		refuseUpstream(w, r, failure.Refusal())
-		return true
-	}
-	defer func() { _ = x.response.Body.Close() }()
-	if g.options.ObserveLimits != nil {
-		g.options.ObserveLimits(r.Context(), owner, providerlimits.Parse(g.surface.Provider.ID, x.response.StatusCode, x.response.Header, time.Now()))
-	}
-	if g.handleUpstreamAuth(w, r, run, x.response) {
-		return true
-	}
-	g.noteRejectionClass(r, x.response)
-	x.serve()
+	x.send(request, x.serve)
 	return true
 }
 
@@ -529,19 +512,13 @@ func (x *extendedExchange) serve() {
 			return
 		}
 	}
-	if x.withholdError() {
-		return
-	}
-	if x.success() {
+	switch {
+	case x.withholdError():
+	case x.success():
 		x.endBroken(x.serveSuccess())
-		return
+	default:
+		x.deliver(x.acknowledgeError())
 	}
-	data, broken := x.acknowledge()
-	if broken != nil {
-		x.endBroken(broken)
-		return
-	}
-	x.deliver(data)
 }
 
 func (x *extendedExchange) serveSuccess() *fault {

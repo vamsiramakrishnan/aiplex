@@ -556,7 +556,9 @@ func (l *usageLease) Observe(ctx context.Context, observation execution.Observat
 }
 
 func (l *usageLease) Resource(ctx context.Context, resource execution.Resource) error {
-	return l.inner.Resource(ctx, resource)
+	err := l.inner.Resource(ctx, resource)
+	l.capture.noteError(err)
+	return err
 }
 
 func (l *usageLease) Finish(ctx context.Context, result execution.Result) error {
@@ -573,7 +575,7 @@ func (l *usageLease) Finish(ctx context.Context, result execution.Result) error 
 		l.capture.incomplete = true
 	}
 	l.capture.mu.Unlock()
-	reportLeaseFinish(ctx, plane, l, err)
+	reportLeaseFinish(ctx, plane, l.AttemptID(), err)
 	// An exchange that failed keeps the class of that failure. Only a complete
 	// answer is refused because of its settlement.
 	if result.Err == nil && result.StatusCode < http.StatusBadRequest {
@@ -701,10 +703,11 @@ func (c *usageCapture) finish() {
 		if code == "" {
 			code = "session_usage_" + bound
 		}
-	} else if streaming && status >= 200 && status < 300 && !cachedHit && ((record.Plane == usageledger.PlaneLLM && !terminalSeen) || incomplete) {
-		// A streamed response that never observed a terminal event (or ended
-		// with a stream read/finish error) is incomplete; any observed partial
-		// counters are a lower bound only and must never be priced as complete.
+	} else if model := record.Plane == usageledger.PlaneLLM; status >= 200 && status < 300 && !cachedHit && (incomplete && (streaming || model) || streaming && model && !terminalSeen) {
+		// A model answer without a final usage report is incomplete, and so is a
+		// streamed response that ended with a read/finish error; any observed
+		// partial counters are a lower bound only and must never be priced as
+		// complete.
 		incomplete = true
 		if bound == "" && len(counters) > 0 {
 			bound = usageledger.UsageLowerBound

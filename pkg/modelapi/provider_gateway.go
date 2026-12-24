@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/errorcode"
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
@@ -165,20 +164,7 @@ func (g *Gateway) serveProvider(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	x := &exchange{g: g, w: w, r: r, owner: owner, op: op, metadata: metadata, run: run}
-	if failure := x.do(request); failure != nil {
-		_ = run.finish(execution.Result{Err: failure, NotSent: failure.NotSent})
-		refuseUpstream(w, r, failure.Refusal())
-		return
-	}
-	defer func() { _ = x.response.Body.Close() }()
-	if g.options.ObserveLimits != nil {
-		g.options.ObserveLimits(r.Context(), owner, providerlimits.Parse(g.surface.Provider.ID, x.response.StatusCode, x.response.Header, time.Now()))
-	}
-	if g.handleUpstreamAuth(w, r, run, x.response) {
-		return
-	}
-	g.noteRejectionClass(r, x.response)
-	x.answer(inspect, store)
+	x.send(request, func() { x.answer(inspect, store) })
 }
 
 func (g *Gateway) providerUpstreamURL(r *http.Request, op Operation, params map[string]string) (*url.URL, error) {
@@ -310,7 +296,7 @@ func (g *Gateway) copyProviderResponseHeaders(out, in http.Header, status int) {
 	names := []string{"Content-Type", "Cache-Control", "X-Request-Id", "Request-Id", "Apim-Request-Id", "X-Amzn-Requestid", "X-Amzn-Errortype"}
 	if status >= 400 {
 		// A limited caller needs the backoff hint; it carries no counts.
-		names = append(names, "Retry-After", "Retry-After-Ms")
+		names = append(names, "Retry-After", "Retry-After-Ms", "X-Should-Retry")
 	}
 	if g.surface.Provider.LimitHeaderPassthrough {
 		names = append(names, providerlimits.Headers(g.surface.Provider.ID)...)

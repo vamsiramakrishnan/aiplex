@@ -372,7 +372,7 @@ An admitted request is delegated to the managed model, tool or skill handler wit
 
 ### Model endpoint errors (native shape)
 
-The model wires (chat, responses, messages, GenAI, Bedrock, realtime, live, media, utility) return errors in the calling protocol's own shape. The status and the message are always present. The AIPlex code appears only in the OpenAI-shaped body, as `error.code` in lowercase. Any unauthenticated `401` also sets `WWW-Authenticate: Bearer`. Provider error bodies pass through unchanged.
+The model wires (chat, responses, messages, GenAI, Bedrock, realtime, live, media, utility) return errors in the calling protocol's own shape. The status and the message are always present. The header `X-Aiplex-Error-Code` has AIPlex's code. An OpenAI-shaped body repeats it as `error.code` in lowercase. The other shapes repeat it for some refusals only, among them those of quota and of calls that failed at the provider ([where each shape has it](../library/access-points.md#response-headers)). Any unauthenticated `401` also sets `WWW-Authenticate: Bearer`. Provider error bodies pass through unchanged.
 
 | Status | Code | When |
 |---|---|---|
@@ -389,12 +389,21 @@ The model wires (chat, responses, messages, GenAI, Bedrock, realtime, live, medi
 | 404 | `UNSUPPORTED_OPERATION` | The path is not an operation this wire supports |
 | 409 | `AMBIGUOUS_RESOURCE` | A model-less resource id is owned through more than one surface |
 | 413 | `REQUEST_TOO_LARGE` | Body exceeds 8 MiB (model wires) or 1 MiB (model-less operations) |
+| 502 | `UPSTREAM_UNAVAILABLE` | AIPlex got no connection to the provider, or lost it before the response headers |
+| 502 | `UPSTREAM_RESPONSE_INCOMPLETE` | The provider's answer broke off before the caller had received any of it |
+| 502 | `UPSTREAM_REDIRECT_REFUSED`, `UPSTREAM_RESPONSE_TOO_LARGE`, `UPSTREAM_RESPONSE_INVALID`, `UPSTREAM_RESPONSE_UNACKNOWLEDGED` | The answer arrived and AIPlex cannot deliver it |
 | 503 | `ACCESS_POINT_UNAVAILABLE`, `CALLER_UNAVAILABLE` | See the gate |
 | 503 | `SURFACE_UNAVAILABLE` | The model surface cannot be read |
 | 503 | `SURFACE_UNSUPPORTED` | The surface cannot serve this protocol |
 | 503 | `QUOTA_UNAVAILABLE` | The access point has a `qos` block and quota enforcement is not configured, or the quota store failed |
 | 503 | `QUOTA_BUSY` | Calls that share a budget waited too long for each other. The call was not sent; repeat it after `Retry-After` seconds. |
+| 503 | `QUOTA_USAGE_UNACKNOWLEDGED`, `QUOTA_UNKNOWN_UNACKNOWLEDGED` | The answer arrived and quota could not record the call. A repeat runs again, so `X-Should-Retry` is `false`. |
 | 503 | `MODEL_ALIAS_UNSUPPORTED` | The model name differs from the native name on a surface that relays bodies verbatim |
+| 504 | `UPSTREAM_TIMEOUT` | The provider did not connect, send its response headers or complete its answer within the [time limits](../library/connected-plexes.md#time-limits-for-upstream-calls), and the caller had not received anything yet |
+
+A call that failed at the provider also has the header `X-Should-Retry`. It is `true` only when no connection to the provider was obtained. With `false` the provider may have run the request, so a repeat can run and be billed twice. The guide has [every case with its code](../library/access-points.md#response-headers), also those under quota.
+
+If an answer breaks off after it has begun, its status is already sent. A stream then ends with an error event in its own protocol, and the transfer of any body does not end properly, so the client's HTTP library reports an error too. Do not use the part that arrived as the whole answer.
 
 Responses that the gateway returns successfully pass through unchanged, including streams.
 

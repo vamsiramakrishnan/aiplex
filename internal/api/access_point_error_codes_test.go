@@ -78,7 +78,6 @@ func TestRefusalCodesFitTheHeader(t *testing.T) {
 		regexp.MustCompile(`\bfail\(w, r, [^,]+, "([^"]+)"`),
 		regexp.MustCompile(`\bdenial\("([^"]+)"`),
 		regexp.MustCompile(`\bafterResponse\("([^"]+)"`),
-		regexp.MustCompile(`\bx\.fail\([^,]+, "([^"]+)"`),
 		regexp.MustCompile(`\brefusal\.Code = (?:[^",]+, )?"([^"]+)"`),
 		regexp.MustCompile(`\b(?:refuse\(|writeAgentFailure\(w, r, )failure, "([^"]+)"`),
 	}

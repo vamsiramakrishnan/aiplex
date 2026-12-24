@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/providerlimits"
 	"github.com/vamsiramakrishnan/aiplex/pkg/toolcredential"
@@ -53,6 +54,18 @@ type SurfaceLimits struct {
 	MaxBodyBytes     int64 `json:"max_body_bytes,omitempty"`
 	MaxSSEFrameBytes int64 `json:"max_sse_frame_bytes,omitempty"`
 	MaxStreamSeconds int64 `json:"max_stream_seconds,omitempty"`
+}
+
+// MaxStreamDuration is the time limit of one call: the surface's own, else that of the
+// gateway's options, else the default.
+func (s Surface) MaxStreamDuration(option time.Duration) time.Duration {
+	switch {
+	case s.Limits != nil && s.Limits.MaxStreamSeconds > 0:
+		return time.Duration(s.Limits.MaxStreamSeconds) * time.Second
+	case option != 0:
+		return option
+	}
+	return time.Duration(DefaultMaxStreamSeconds) * time.Second
 }
 
 func (l *SurfaceLimits) validate() error {

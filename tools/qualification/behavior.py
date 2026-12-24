@@ -199,6 +199,7 @@ CONTRACTS = {
             "TestProvisionalUsageTakesTheBestKnownQuantity", "TestProvisionalSettlementIsFinal",
             "TestEstimateFromTheDispatchIsKeptUnlessReplaced",
         ),
+        "pkg/modelapi": ("TestLeaseReceivesTheSizeOfTheGeneratedText", "TestLeaseReceivesTheSizeOfACompleteAnswer"),
     },
     "spend.overrun": {
         "internal/api": (
@@ -469,10 +470,13 @@ CONTRACTS = {
             "TestUpstreamFailureLogLine", "TestNamedLimit", "TestLedgerClassesForUpstreamFailures",
             "TestUpstreamErrorBodiesPerWire", "TestGoneCallerIsNoUpstreamFailure",
             "TestPrimitiveNotSentReleasesHold", "TestA2AErrorHasNoURL",
+            "TestNotSentCountsAllAttempts", "TestCutProviderErrorFallsOver", "TestRefusedSession",
+            "TestToolDispatchOutcomeAcrossSurfacesSDKAndLedger",
         ),
         "pkg/modelapi": (
             "TestTransportFailureSurvivesUnresolvedLease", "TestProviderErrorRelayedUnderLease",
             "TestCutBodyIsNotTooLarge", "TestSessionDialFailureIsReported",
+            "TestRefusedAnswerSurvivesUnresolvedLease",
         ),
         "pkg/toolexec": ("TestToolTimeoutIs504WithDispatch", "TestStoppedTryIsNoUpstreamFailure"),
         "pkg/execution": ("TestDispatchTracePhases", "TestBodyKeepsItsFailure", "TestUpstreamRefusalMapping"),
@@ -485,8 +489,9 @@ CONTRACTS = {
         "internal/api": (
             "TestRecoverAbortsStartedResponse", "TestCompleteAnswerWithoutUsage",
             "TestBridgeEventWithoutTranslation", "TestSharedAgentRefusesCutChildAnswer",
+            "TestHalfClosedCallerSeesNoSuccess",
         ),
-        "pkg/accounting": ("TestFinishCompleteWithoutUsage",),
+        "pkg/accounting": ("TestFinishCompleteWithoutUsage", "TestFinalReportWithoutAMeteredFigure"),
         "pkg/modelapi": (
             "TestSSEFrameStorageBounds", "TestSSEFieldOwnership", "TestSSEDecodedPayloadContracts",
             "TestSSEReaderBoundsFramesTogetherWithRetainedTerminalTail",
@@ -494,6 +499,7 @@ CONTRACTS = {
             "TestMediaStreamTerminalEvidence", "TestSpeechOptionalSentinelPreserved",
             "TestBrokenStreamEndsWithEventAndAbort", "TestBrokenStreamBeforeFirstByteHasStatus",
             "TestAdvisoryCleanEndStaysClean", "TestDroppedSessionCloseCode",
+            "TestIncompleteUsageReport", "TestTimeLimitEndsStream",
         ),
         "pkg/modelapi/bridge": (
             "TestBridgeStopsAfterFailedDelivery", "TestBridgeErrorFramePerWire",
@@ -502,6 +508,7 @@ CONTRACTS = {
         ),
         "pkg/execution": (
             "TestResultRejectsContradictoryEvidence", "TestResultPreservesOrthogonalEvidence",
+            "TestNormalEndAfterTheLimit",
         ),
     },
     "stream.disconnect": {

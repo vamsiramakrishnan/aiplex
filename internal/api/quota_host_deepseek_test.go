@@ -26,10 +26,10 @@ func TestDeepSeekSemanticsSettleCachedInputSeparately(t *testing.T) {
 	r.URL.Path, r.URL.RawQuery = "/api/v1/llm/native/surface"+inconsistent.path, ""
 	w := httptest.NewRecorder()
 	f.handler.NativeModel(w, r)
-	if w.Code == 200 {
-		t.Fatal("an inconsistent cache split settled under a token profile")
+	if w.Code != 200 || w.Body.String() != inconsistent.response {
+		t.Fatalf("an answer whose cache split is unknown was not delivered: %d %s", w.Code, w.Body)
 	}
-	if info := quotaHostModelAttempt(t, f, w.Header().Get("X-Aiplex-Attempt-ID")); info.Decision.State == "settled" {
+	if info := quotaHostModelAttempt(t, f, w.Header().Get("X-Aiplex-Attempt-ID")); info.Decision.State != "unknown" {
 		t.Fatalf("inconsistent split settled: %s %v", info.Decision.State, info.Actual)
 	}
 }

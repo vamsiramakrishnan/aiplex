@@ -86,6 +86,9 @@ func TestBridgeSpecsLookupAndPassthroughHelpers(t *testing.T) {
 		if rec.Code != http.StatusBadGateway {
 			t.Fatalf("%s status = %d, want 502", name, rec.Code)
 		}
+		if code, retry := rec.Header().Get("X-Aiplex-Error-Code"), rec.Header().Get("X-Should-Retry"); code != "UPSTREAM_RESPONSE_INVALID" || retry != "false" {
+			t.Fatalf("%s error code %q, X-Should-Retry %q", name, code, retry)
+		}
 		var body map[string]any
 		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 			t.Fatalf("%s unmarshal error body: %v", name, err)

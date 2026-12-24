@@ -71,6 +71,8 @@ func noteUpstreamFailure(r *http.Request, runtime *connections.Runtime, usage *u
 			if name, limit := target.reached(r, runtime, transport); name != "" {
 				line = line.Str("limit", name).Int64("limit_ms", limit.Milliseconds())
 			}
+		} else if transport.Status == 0 {
+			usage.noteClass("upstream_error") // the status 101 of a session does not say so
 		}
 	}
 	line.Str("error", endpointpolicy.Cause(cause)).Msg(message)
@@ -80,7 +82,7 @@ func noteUpstreamFailure(r *http.Request, runtime *connections.Runtime, usage *u
 // of ours: the operating system gives up on a dead connection too, and a caller
 // such as a task has a deadline of its own.
 func (t upstreamTarget) reached(r *http.Request, runtime *connections.Runtime, failure *execution.UpstreamError) (string, time.Duration) {
-	if failure.Exchange {
+	if failure.CallLimit {
 		if r.Context().Err() != nil {
 			return "", 0
 		}

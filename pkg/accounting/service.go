@@ -70,6 +70,22 @@ func (p UsagePolicy) partialUsage(interim map[string]int64, text int64) quotaple
 	return quotaplex.PartialUsage{Observed: p.metered(observed), Estimated: p.metered(estimated)}
 }
 
+// complete reports whether a final report has every figure that the policy meters.
+func (p UsagePolicy) complete(counters map[string]int64) bool {
+	if p.Mode == RequestCount {
+		return true
+	}
+	if p.NormalizeTerminal != nil {
+		counters = p.NormalizeTerminal(counters)
+	}
+	for counter := range p.Meters {
+		if _, known := counters[counter]; !known && counter != "requests" {
+			return false
+		}
+	}
+	return true
+}
+
 // metered returns the known counters that have a meter, by meter.
 func (p UsagePolicy) metered(counters map[string]int64) quotaplex.Vector {
 	usage := quotaplex.Vector{}

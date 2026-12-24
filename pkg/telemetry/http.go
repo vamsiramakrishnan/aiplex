@@ -14,6 +14,8 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
+
+	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 )
 
 // propagator is W3C Trace Context only. Baggage is neither read nor sent:
@@ -53,9 +55,8 @@ func Middleware(route func(*http.Request) string) func(http.Handler) http.Handle
 					span.SetName(method + " " + pattern)
 					span.SetAttributes(attribute.String(AttrHTTPRoute, pattern))
 				}
-				span.SetAttributes(attribute.Int(AttrHTTPResponseStatusCode, status))
+				span.SetAttributes(httpResult(status)...)
 				if status >= 500 {
-					span.SetAttributes(attribute.String(AttrErrorType, statusText(status)))
 					span.SetStatus(codes.Error, "")
 				}
 				span.End()
@@ -66,7 +67,7 @@ func Middleware(route func(*http.Request) string) func(http.Handler) http.Handle
 					finish(http.StatusInternalServerError)
 					panic(p)
 				}
-				finish(sw.Status())
+				finish(sw.Status(ctx))
 			}()
 			next.ServeHTTP(sw, r)
 		})
@@ -193,9 +194,9 @@ func (w *statusWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 
 func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
-// Status is the response status (101 for a hijacked connection, 200 when
-// nothing was written).
-func (w *statusWriter) Status() int {
+// Status is the status that the caller of the request with ctx got: 101 for a hijacked
+// connection, 200 when nothing was written, and 0 when the caller left before that.
+func (w *statusWriter) Status(ctx context.Context) int {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	switch {
@@ -203,8 +204,22 @@ func (w *statusWriter) Status() int {
 		return w.status
 	case w.hijacked:
 		return http.StatusSwitchingProtocols
+	case execution.CallerGone(ctx):
+		return 0
 	}
 	return http.StatusOK
+}
+
+// httpResult describes how a request ended for its caller (see Status).
+func httpResult(status int) []attribute.KeyValue {
+	if status == 0 {
+		return []attribute.KeyValue{attribute.String(AttrErrorType, "client_disconnected")}
+	}
+	result := []attribute.KeyValue{attribute.Int(AttrHTTPResponseStatusCode, status)}
+	if status >= 500 {
+		result = append(result, attribute.String(AttrErrorType, statusText(status)))
+	}
+	return result
 }
 
 func normalizeMethod(m string) string {

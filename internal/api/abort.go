@@ -29,12 +29,13 @@ func abortResponse(ctx context.Context) {
 }
 
 // runChild runs a nested call into a buffer. An answer that broke off is a failed
-// call and not a short result.
+// call and not a short result. So is one that was not given, because the caller has
+// gone.
 func runChild(r *http.Request, call http.HandlerFunc) *bufferedResponseWriter {
 	r, broken := withAbortMark(r)
 	child := newBufferedResponseWriter()
 	call(child, r)
-	if broken.Load() && child.statusCode() < http.StatusBadRequest {
+	if child.status == 0 || broken.Load() && child.status < http.StatusBadRequest {
 		child.status = 0
 		child.body.Reset()
 		writeQuotaFailure(child, r, &execution.StatusError{

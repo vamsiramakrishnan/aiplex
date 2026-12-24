@@ -644,10 +644,10 @@ func (g *Gateway) handleToolSendFailure(w http.ResponseWriter, ctx context.Conte
 		return
 	}
 	if _, ok := failure.err.(errCredential); ok {
-		writeToolDispatchOutcomeError(w, http.StatusServiceUnavailable, "CREDENTIAL_UNAVAILABLE", "operator tool credential unavailable", !failure.notSent)
+		writeToolDispatchOutcomeError(w, http.StatusServiceUnavailable, "CREDENTIAL_UNAVAILABLE", "operator tool credential unavailable", failure.dispatch())
 		return
 	}
-	executionDispatchError(w, failure.err, "tool authorization changed", !failure.notSent)
+	executionDispatchError(w, failure.err, "tool authorization changed", failure.dispatch())
 }
 
 func (g *Gateway) handleNonTerminalToolResponse(w http.ResponseWriter, ctx context.Context, statusCode int, complete bool, readErr error, metered bool, finishEarly func(execution.Result)) {
@@ -667,13 +667,7 @@ func (g *Gateway) handleNonTerminalToolResponse(w http.ResponseWriter, ctx conte
 		writeToolUpstreamError(w, failure)
 		return
 	}
-	autoRetry := false
-	writeToolJSONError(w, http.StatusBadGateway, toolErrorBody{
-		Code:           "UPSTREAM_RESPONSE_INVALID",
-		Message:        "tool response did not establish terminal usage",
-		Dispatch:       "responded",
-		AutomaticRetry: &autoRetry,
-	})
+	writeToolDispatchOutcomeError(w, http.StatusBadGateway, "UPSTREAM_RESPONSE_INVALID", "tool response did not establish terminal usage", "responded")
 }
 
 func (g *Gateway) authorizeAndInspectToolCall(w http.ResponseWriter, r *http.Request, trusted contracts.RequestContext, body []byte, primReq *PrimitiveRequest) (Request, bool) {
@@ -806,7 +800,7 @@ func (g *Gateway) completeToolCall(w http.ResponseWriter, r *http.Request, reque
 			err = run.Finish(execution.Result{StatusCode: statusCode, ResponseComplete: true, Terminal: true})
 		}
 		if err != nil {
-			executionError(w, err, "tool accounting acknowledgement unavailable")
+			executionDispatchError(w, err, "tool accounting acknowledgement unavailable", "responded")
 			return
 		}
 	}
@@ -863,14 +857,17 @@ type toolErrorBody struct {
 	AutomaticRetry    *bool  `json:"automatic_retry,omitempty"`
 }
 
-func writeToolDispatchOutcomeError(w http.ResponseWriter, status int, code, message string, wasConnected bool) {
-	body := toolErrorBody{Code: code, Message: message, Dispatch: "not_sent"}
-	if wasConnected {
+// writeToolDispatchOutcomeError refuses a tools/call and says what became of it:
+// not_sent, unknown or responded. Unless it was not sent, the tool may have run, and a
+// repeat would run it again.
+func writeToolDispatchOutcomeError(w http.ResponseWriter, status int, code, message, dispatch string) {
+	body := toolErrorBody{Code: code, Message: message, Dispatch: dispatch}
+	if dispatch != "not_sent" {
 		w.Header().Del("Retry-After")
-		mayStillBeRunning, autoRetry := true, false
-		body.Dispatch = "unknown"
-		body.MayStillBeRunning = &mayStillBeRunning
-		body.AutomaticRetry = &autoRetry
+		body.AutomaticRetry = new(false)
+	}
+	if dispatch == "unknown" {
+		body.MayStillBeRunning = new(true)
 	}
 	writeToolJSONError(w, status, body)
 }
@@ -898,17 +895,17 @@ func writeToolJSONError(w http.ResponseWriter, status int, body toolErrorBody) {
 	_ = json.NewEncoder(w).Encode(body)
 }
 
-func executionDispatchError(w http.ResponseWriter, err error, fallback string, wasConnected bool) {
+func executionDispatchError(w http.ResponseWriter, err error, fallback, dispatch string) {
 	var status *execution.StatusError
 	if errors.As(err, &status) && status.Status >= 400 && status.Status <= 599 {
 		copySafeStatusHeaders(w.Header(), status.Headers)
-		if !wasConnected && status.RetryAfter > 0 && (status.Status == 429 || status.Status == 503) {
+		if status.RetryAfter > 0 && (status.Status == 429 || status.Status == 503) {
 			w.Header().Set("Retry-After", retry.FormatRetryAfter(status.RetryAfter))
 		}
-		writeToolDispatchOutcomeError(w, status.Status, status.Code, status.Message, wasConnected)
+		writeToolDispatchOutcomeError(w, status.Status, status.Code, status.Message, dispatch)
 		return
 	}
-	writeToolDispatchOutcomeError(w, http.StatusServiceUnavailable, "EXECUTION_UNAVAILABLE", fallback, wasConnected)
+	writeToolDispatchOutcomeError(w, http.StatusServiceUnavailable, "EXECUTION_UNAVAILABLE", fallback, dispatch)
 }
 
 func executionError(w http.ResponseWriter, err error, fallback string) {

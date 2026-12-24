@@ -392,9 +392,9 @@ func (h *ConnectedHandler) NativeTool(w http.ResponseWriter, r *http.Request) {
 		if delivered {
 			obsErr := primLease.Observe(r.Context(), execution.Observation{Source: "upstream", Counters: counters, Cumulative: true, Terminal: true})
 			if obsErr == nil {
-				_ = finishLease(r.Context(), usageledger.PlaneMCP, primLease, execution.Result{StatusCode: status, ResponseComplete: true, Terminal: true})
+				_ = finishLease(r.Context(), primLease, execution.Result{StatusCode: status, ResponseComplete: true, Terminal: true})
 			} else {
-				_ = finishLease(r.Context(), usageledger.PlaneMCP, primLease, execution.Result{StatusCode: status, Err: obsErr})
+				_ = finishLease(r.Context(), primLease, execution.Result{StatusCode: status, Err: obsErr})
 			}
 		} else {
 			cause := outcome.Err
@@ -402,7 +402,7 @@ func (h *ConnectedHandler) NativeTool(w http.ResponseWriter, r *http.Request) {
 				cause = fmt.Errorf("primitive refused with status %d", status)
 			}
 			// AIPlex's own status is no evidence about the upstream.
-			_ = finishLease(r.Context(), usageledger.PlaneMCP, primLease, execution.Result{StatusCode: outcome.StatusCode, NotSent: outcome.NotSent, Err: cause})
+			_ = finishLease(r.Context(), primLease, execution.Result{StatusCode: outcome.StatusCode, NotSent: outcome.NotSent, Err: cause})
 		}
 	} else if delivered {
 		usage.observe(counters, true, "", true, "")

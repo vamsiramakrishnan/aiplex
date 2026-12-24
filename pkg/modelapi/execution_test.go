@@ -283,13 +283,16 @@ func TestControlledStreamUncertaintyNeverPublishesFinalTail(t *testing.T) {
 			}
 			if kind == "missing-usage" {
 				payload = `{"candidates":[{"finishReason":"STOP"}]}`
-				lease.errorFinish = errors.New("strict terminal usage is required")
 			}
 			if kind == "inconsistent-thoughts" {
 				payload = strings.ReplaceAll(payload, `"thoughtsTokenCount":2`, `"thoughtsTokenCount":1`)
 			}
 			if kind == "null-counter" {
 				payload = strings.ReplaceAll(payload, `"promptTokenCount":7`, `"promptTokenCount":null`)
+			}
+			gap := kind == "missing-usage" || kind == "null-counter"
+			if gap { // the answer is complete, so the lease decides
+				lease.errorFinish = errors.New("strict terminal usage is required")
 			}
 			frame := "data: " + payload + "\n\n"
 			if kind == "incomplete" {
@@ -312,7 +315,7 @@ func TestControlledStreamUncertaintyNeverPublishesFinalTail(t *testing.T) {
 				t.Fatal(err)
 			}
 			w := serve(t, g, "POST", controlledStreamPath, controlledBody, "")
-			if lease.isSettled() || lease.aborts != 0 || len(lease.results) != 1 || lease.results[0].Terminal || (kind != "missing-usage" && lease.results[0].Err == nil) {
+			if lease.isSettled() || lease.aborts != 0 || len(lease.results) != 1 || lease.results[0].Terminal || (lease.results[0].Err == nil) != gap {
 				t.Fatal(kind, lease.results, lease.aborts)
 			}
 			if kind != "missing-marker" && (w.Code != http.StatusBadGateway || strings.Contains(w.Body.String(), "candidates")) {

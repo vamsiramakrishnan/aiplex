@@ -632,12 +632,12 @@ func (h *A2AGatewayHandler) handleConnectionA2A(
 	}
 
 	bodyReader := usage.agentBody(resp.Body)
-	if resp.StatusCode >= 400 {
+	if resp.StatusCode >= 300 { // a redirect is not followed, so it is no answer either
 		if resp.StatusCode == http.StatusUnauthorized {
 			h.deps.Runtime.EvictDelegatedOAuthToken(dispatchCtx, tenant, conn.IdentityRef)
 		}
-		_, _ = io.Copy(io.Discard, io.LimitReader(bodyReader, 64<<10))
 		usage.noteClass(fmt.Sprintf("upstream_http_%d", resp.StatusCode))
+		_, _ = io.Copy(io.Discard, io.LimitReader(bodyReader, 64<<10)) // settles the lease
 		status := http.StatusBadGateway
 		if resp.StatusCode >= 400 && resp.StatusCode < 500 {
 			status = resp.StatusCode
@@ -646,6 +646,18 @@ func (h *A2AGatewayHandler) handleConnectionA2A(
 		return
 	}
 
+	// A repeat would run the agent, which has answered, a second time. If the quota
+	// control withholds the answer, the caller gets its reason.
+	refuseAnswer := func(err error, class, code, message string) {
+		usage.noteError(err)
+		usage.noteClass(class)
+		w.Header().Set("X-Should-Retry", "false")
+		if errors.As(err, new(*execution.StatusError)) {
+			writeQuotaFailure(w, r, err)
+			return
+		}
+		Error(w, r, http.StatusBadGateway, code, message)
+	}
 	if isStream {
 		maxBytes := h.maxStreamBytes()
 		maxEvents := h.maxStreamEvents()
@@ -662,7 +674,7 @@ func (h *A2AGatewayHandler) handleConnectionA2A(
 		})
 		if errors.Is(streamErr, a2aprotocol.ErrStreamDurationExceeded) {
 			limit = maxDur
-			streamErr = &execution.UpstreamError{Phase: execution.PhaseBody, TimedOut: true, Exchange: true, Status: resp.StatusCode, Elapsed: maxDur, Err: streamErr}
+			streamErr = &execution.UpstreamError{Phase: execution.PhaseBody, TimedOut: true, CallLimit: true, Status: resp.StatusCode, Elapsed: maxDur, Err: streamErr}
 		}
 		if errors.As(streamErr, &failure) {
 			refuse(failure, "A2A_STREAM_INVALID")
@@ -672,9 +684,7 @@ func (h *A2AGatewayHandler) handleConnectionA2A(
 			if execution.CallerGone(r.Context()) {
 				return
 			}
-			usage.noteError(streamErr)
-			usage.noteClass("a2a_stream_invalid")
-			Error(w, r, http.StatusBadGateway, "A2A_STREAM_INVALID", streamErr.Error())
+			refuseAnswer(streamErr, "a2a_stream_invalid", "A2A_STREAM_INVALID", streamErr.Error())
 			return
 		}
 		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
@@ -695,17 +705,14 @@ func (h *A2AGatewayHandler) handleConnectionA2A(
 	}
 	if readErr != nil {
 		if errors.Is(readErr, errBodyTooLarge) {
-			usage.noteClass("a2a_response_too_large")
-			Error(w, r, http.StatusBadGateway, "A2A_RESPONSE_TOO_LARGE", "upstream A2A response exceeds maximum size")
+			refuseAnswer(nil, "a2a_response_too_large", "A2A_RESPONSE_TOO_LARGE", "upstream A2A response exceeds maximum size")
 			return
 		}
-		usage.noteError(readErr)
-		Error(w, r, http.StatusBadGateway, "A2A_UPSTREAM_READ_ERROR", "failed reading upstream A2A response")
+		refuseAnswer(readErr, "upstream_error", "A2A_UPSTREAM_READ_ERROR", "failed reading upstream A2A response")
 		return
 	}
 	if !json.Valid(respBytes) {
-		usage.noteClass("a2a_invalid_json")
-		Error(w, r, http.StatusBadGateway, "A2A_INVALID_RESPONSE", "upstream A2A response is not valid JSON")
+		refuseAnswer(nil, "a2a_invalid_json", "A2A_INVALID_RESPONSE", "upstream A2A response is not valid JSON")
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")

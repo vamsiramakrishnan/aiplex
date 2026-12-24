@@ -382,17 +382,18 @@ Denials and upstream results inside the JSON-RPC protocol are returned as JSON-R
 | 503 | `TOOL_EXECUTION_UNAVAILABLE` | The managed tool gateway could not be created |
 | 503 | plain text `quota service unavailable` | Quota is required and the service is unavailable |
 | 503 | plain text | The operator tool credential is unavailable |
+| 503 or 502 | `QUOTA_USAGE_UNACKNOWLEDGED` and other `QUOTA_*` codes | The tool has answered, but quota could not record the call or refuses what the answer reports |
 | 504 | `UPSTREAM_TIMEOUT` | The upstream did not connect, send its response headers or end its answer within the [time limits](../library/connected-plexes.md#time-limits-for-upstream-calls) |
 
 A call refused just before dispatch returns the refusal message as plain text, with the status shown above. The refusal's internal code is not written to the response body.
 
-A `tools/call` that fails with 502 or 504 answers with JSON. Its `dispatch` field tells whether the tool can have run:
+A `tools/call` that fails with 502 or 504, or whose answer quota holds back, answers with JSON. Its `dispatch` field tells whether the tool can have run:
 
 | `dispatch` | Meaning | Other fields |
 |---|---|---|
 | `not_sent` | No connection was obtained, so the call was not sent | none |
 | `unknown` | The call was sent, and no response headers came back | `may_still_be_running: true`, `automatic_retry: false` |
-| `responded` | The upstream began to answer | `automatic_retry: false`, and after a time limit `may_still_be_running: true` |
+| `responded` | The upstream has answered or began to | `automatic_retry: false`, and after a time limit `may_still_be_running: true` |
 
 ```json
 {"code":"UPSTREAM_TIMEOUT","message":"upstream sent no response headers within 300s; the upstream may still process the request, so a retry can run and be billed twice","dispatch":"unknown","may_still_be_running":true,"automatic_retry":false}

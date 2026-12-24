@@ -272,17 +272,14 @@ func (in *Instruments) AddOAuthSessionsNotStored(ctx context.Context, delta int6
 }
 
 // RecordHTTP records one HTTP server request. route is the mounted pattern
-// ("" when no route matched).
+// ("" when no route matched). status is 0 when the caller left before an answer.
 func (in *Instruments) RecordHTTP(ctx context.Context, method, route string, status int, seconds float64) {
 	if in == nil {
 		return
 	}
-	attrs := []attribute.KeyValue{attribute.String(AttrHTTPRequestMethod, method), attribute.Int(AttrHTTPResponseStatusCode, status)}
+	attrs := append(httpResult(status), attribute.String(AttrHTTPRequestMethod, method))
 	if route != "" {
 		attrs = append(attrs, attribute.String(AttrHTTPRoute, route))
-	}
-	if status >= 500 {
-		attrs = append(attrs, attribute.String(AttrErrorType, statusText(status)))
 	}
 	in.httpDuration.Record(ctx, seconds, metric.WithAttributes(attrs...))
 }

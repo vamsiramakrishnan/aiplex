@@ -426,8 +426,8 @@ func TestInterruptedSessionTellsWhatIsKnown(t *testing.T) {
 				if open.isSettled() || len(open.results) != 1 {
 					t.Fatalf("%+v", open.results)
 				}
-				if result := open.results[0]; result.CallerGone != (end == "caller") || result.OutputText != session.text {
-					t.Errorf("caller gone %t, %d bytes of text", result.CallerGone, result.OutputText)
+				if result := open.results[0]; result.CallerGone != (end == "caller") || result.OutputTextBytes != session.text {
+					t.Errorf("caller gone %t, %d bytes of text", result.CallerGone, result.OutputTextBytes)
 				}
 				used := int64(0)
 				for _, value := range open.observations {

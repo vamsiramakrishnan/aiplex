@@ -21,17 +21,6 @@ func normalizeGeminiFinal(value *UsageObservation) error {
 	output, outputOK := value.Counters["output_tokens"]
 	total, totalOK := value.Counters["total_tokens"]
 	thoughts := value.Counters["thought_tokens"]
-	if inputOK && totalOK && !outputOK && input >= 0 && thoughts >= 0 && total >= input && thoughts == total-input {
-		output, outputOK = 0, true
-		value.Counters["output_tokens"] = 0
-	}
-	if !inputOK || !outputOK || !totalOK || input < 0 || output < 0 || total < input || total-input < output {
-		return fmt.Errorf("complete consistent Gemini usage is required")
-	}
-	thought := total - input - output
-	if explicit, exists := value.Counters["thought_tokens"]; exists && explicit != thought {
-		return fmt.Errorf("Gemini thought usage conflicts with total")
-	}
 	// An omitted cachedContentTokenCount is 0. Google's REST pages state no
 	// default, but both service definitions declare it as a plain proto3
 	// scalar without field presence: `int32 cached_content_token_count = 5`
@@ -42,8 +31,22 @@ func normalizeGeminiFinal(value *UsageObservation) error {
 	// (https://protobuf.dev/programming-guides/json/). Absence therefore
 	// encodes 0, never "not reported".
 	cached := value.Counters["cached_tokens"]
-	if cached < 0 || cached > input || value.Counters["tool_use_tokens"] != 0 || value.Counters["server_tool_calls"] != 0 {
+	if cached < 0 || inputOK && cached > input || value.Counters["tool_use_tokens"] != 0 || value.Counters["server_tool_calls"] != 0 {
 		return fmt.Errorf("unsupported Gemini usage composition")
+	}
+	if inputOK && totalOK && !outputOK && input >= 0 && thoughts >= 0 && total >= input && thoughts == total-input {
+		output, outputOK = 0, true
+		value.Counters["output_tokens"] = 0
+	}
+	if input < 0 || output < 0 || totalOK && (total < input || total-input < output) {
+		return fmt.Errorf("Gemini usage conflicts with its total")
+	}
+	if !inputOK || !outputOK || !totalOK {
+		return errUsagePartial
+	}
+	thought := total - input - output
+	if explicit, exists := value.Counters["thought_tokens"]; exists && explicit != thought {
+		return fmt.Errorf("Gemini thought usage conflicts with total")
 	}
 	value.Counters["thought_tokens"] = thought
 	value.Counters["cached_tokens"] = cached
@@ -74,7 +77,8 @@ func (g *Gateway) inspectControlled(owner Owner, op Operation, payload nativePay
 	if metadataFirst {
 		value.deferredVersion = err == nil && value.nativeTerminal && value.usage != nil
 		if value.deferredVersion {
-			value.deferredVersion = normalizeForRun(op, value.usage, run) == nil
+			_, invalid := normalizeForRun(op, value.usage, run)
+			value.deferredVersion = invalid == nil
 		}
 		if !value.deferredVersion {
 			if observeErr := observeVersionMetadata(run, value); observeErr != nil {
@@ -115,10 +119,9 @@ func (g *Gateway) observeControlledJSON(owner Owner, op Operation, data []byte, 
 	if value.usage == nil {
 		return false, nil
 	}
-	value.usage.Terminal = value.nativeTerminal
 	run.modelIdentity(value.usage)
 	if value.nativeTerminal {
-		if err = normalizeForRun(op, value.usage, run); err != nil {
+		if value.usage.Terminal, err = normalizeForRun(op, value.usage, run); err != nil {
 			if observeErr := observeVersionMetadata(run, value); observeErr != nil {
 				return false, observeErr
 			}
@@ -264,7 +267,7 @@ func (s *controlledSSEStream) handleFrame(raw []byte) (withhold bool, err error)
 }
 
 // observeFinal gives the lease the final usage and returns true, or false if the
-// provider closed its stream without a usable report.
+// provider closed its stream without a complete report.
 func (s *controlledSSEStream) observeFinal() (bool, error) {
 	if !s.complete() {
 		return false, s.observeEnd(false)
@@ -273,7 +276,8 @@ func (s *controlledSSEStream) observeFinal() (bool, error) {
 		s.latest.ModelVersion = s.modelVersion
 	}
 	s.run.modelIdentity(s.latest)
-	if err := normalizeForRun(s.op, s.latest, s.run); err != nil {
+	final, err := normalizeForRun(s.op, s.latest, s.run)
+	if err != nil {
 		return false, err
 	}
 	if s.latest.Cumulative && s.validateCumulative {
@@ -281,7 +285,7 @@ func (s *controlledSSEStream) observeFinal() (bool, error) {
 			return false, err
 		}
 	}
-	return true, s.observeEnd(true)
+	return final, s.observeEnd(final)
 }
 
 func (s *controlledSSEStream) handleEOF() *fault {
@@ -299,10 +303,11 @@ func (s *controlledSSEStream) handleEOF() *fault {
 // copyControlledSSE relays a stream whose lease settles by the provider's usage.
 func (x *exchange) copyControlledSSE() *fault {
 	progress := x.g.newSSEProgress(x.op)
-	return x.relayLeased(&controlledSSEStream{
+	stream := &controlledSSEStream{
 		exchange:           x,
 		progress:           progress,
 		anthropic:          progress.messages,
 		validateCumulative: progress.messages || !requestCountRun(x.run),
-	})
+	}
+	return x.relayLeased(x.events(&stream.progress), stream)
 }

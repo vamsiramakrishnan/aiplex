@@ -12,10 +12,13 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"github.com/rs/zerolog"
 
 	"github.com/vamsiramakrishnan/aiplex/internal/auth"
@@ -23,11 +26,14 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/internal/testutil/upstream"
 	"github.com/vamsiramakrishnan/aiplex/internal/testutil/wait"
+	"github.com/vamsiramakrishnan/aiplex/pkg/a2aprotocol"
 	"github.com/vamsiramakrishnan/aiplex/pkg/cloudagents"
 	"github.com/vamsiramakrishnan/aiplex/pkg/endpointpolicy"
+	"github.com/vamsiramakrishnan/aiplex/pkg/errorcode"
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
+	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/routing"
 	"github.com/vamsiramakrishnan/aiplex/pkg/sharing"
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
@@ -35,6 +41,10 @@ import (
 
 // patience is how long these tests wait for the response headers of an upstream.
 const patience = 20 * time.Millisecond
+
+// refusingOrigin refuses connections. No test server ever gets this port, while the
+// port of a closed one can belong to another test already.
+const refusingOrigin = "http://127.0.0.1:1"
 
 // limitHeaders returns the runtime of h with patience as its header limit.
 func limitHeaders(t *testing.T, h *ConnectedHandler) *connections.Runtime {
@@ -107,6 +117,22 @@ func (f *routeFixture) changeSurface(id string, change func(*modelapi.Surface)) 
 	}
 	change(&connection.Surface)
 	putProviderSurface(f.t, f.store, connection)
+}
+
+// refuse points the surfaces at an address on which nothing listens.
+func (f *routeFixture) refuse(surfaces ...string) {
+	f.t.Helper()
+	for _, id := range surfaces {
+		f.changeSurface(id, func(surface *modelapi.Surface) { surface.Origin = refusingOrigin })
+	}
+	cfg := f.h.Runtime.Config
+	cfg.Network.AllowedOrigins = append(slices.Clone(cfg.Network.AllowedOrigins), refusingOrigin)
+	runtime, err := connections.New(cfg, nil)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.h.Runtime = runtime
+	installProviderCredentials(f.t, f.h)
 }
 
 // withTokenQuota puts both surfaces under a profile that settles by the usage of a
@@ -299,19 +325,8 @@ func TestUpstreamFailureLogLine(t *testing.T) {
 	})
 
 	t.Run("routed attempts", func(t *testing.T) {
-		refused := refusedEndpoint(t)
 		f := newRouteFixture(t)
-		for _, id := range []string{"a", "b"} {
-			f.changeSurface(id, func(surface *modelapi.Surface) { surface.Origin = refused })
-		}
-		cfg := f.h.Runtime.Config
-		cfg.Network.AllowedOrigins = []string{refused}
-		runtime, err := connections.New(cfg, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		f.h.Runtime = runtime
-		installProviderCredentials(t, f.h)
+		f.refuse("a", "b")
 		f.model(AccessPointModel{Name: "m", Backends: backends("a/m", "b/m")})
 		lines, logged := serveLogged(t, f.router, httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/ap/r/v1/chat/completions", strings.NewReader(boundedHello)))
 		if len(lines) != 2 || lines[0]["resource_id"] != "a" || lines[1]["resource_id"] != "b" || lines[1]["phase"] != "connect" || lines[1]["dispatch"] != "not_sent" {
@@ -359,8 +374,8 @@ func TestNamedLimit(t *testing.T) {
 		{"tls", open, execution.UpstreamError{Phase: execution.PhaseTLS, Elapsed: 20 * time.Second}, "tls_handshake_timeout", 10 * time.Second},
 		{"headers", open, execution.UpstreamError{Phase: execution.PhaseHeaders, Elapsed: 301 * time.Second}, "response_header_timeout", 300 * time.Second},
 		{"the operating system gave up first", open, execution.UpstreamError{Phase: execution.PhaseHeaders, Elapsed: 130 * time.Second}, "", 0},
-		{"whole call", open, execution.UpstreamError{Phase: execution.PhaseHeaders, Exchange: true, Elapsed: 600 * time.Second}, "max_stream_seconds", 600 * time.Second},
-		{"deadline of the caller", open.WithContext(over), execution.UpstreamError{Phase: execution.PhaseBody, Exchange: true, Elapsed: 600 * time.Second}, "", 0},
+		{"whole call", open, execution.UpstreamError{Phase: execution.PhaseHeaders, CallLimit: true, Elapsed: 600 * time.Second}, "max_stream_seconds", 600 * time.Second},
+		{"deadline of the caller", open.WithContext(over), execution.UpstreamError{Phase: execution.PhaseBody, CallLimit: true, Elapsed: 600 * time.Second}, "", 0},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			if limit, value := target.reached(test.r, runtime, &test.failure); limit != test.limit || value != test.value {
@@ -608,6 +623,19 @@ func TestUpstreamErrorBodiesPerWire(t *testing.T) {
 	}
 }
 
+// A Google client reads from the body what X-Should-Retry says, whoever refused.
+func TestGoogleBodySaysWhetherToRetry(t *testing.T) {
+	w := httptest.NewRecorder()
+	wire := &nativeErrorWriter{ResponseWriter: w, protocol: WireGenAI}
+	wire.Header().Set("X-Should-Retry", "false")
+	errorcode.Refuse(wire, http.StatusServiceUnavailable, "QUOTA_UNKNOWN_UNACKNOWLEDGED", "unknown usage could not be persisted")
+	wire.finish()
+	details, _ := decodeJSON(t, w)["error"].(map[string]any)["details"].([]any)
+	if len(details) != 1 || !reflect.DeepEqual(details[0].(map[string]any)["metadata"], map[string]any{"retryable": "false"}) {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+}
+
 // Under quota the attempt of a failed call stays unknown and keeps its hold. The
 // caller gets the failure and not that, the ledger names the failure, and the
 // router counts it. The same holds if not even the unknown state can be recorded.
@@ -691,31 +719,178 @@ func TestProviderErrorUnderQuotaFallsOver(t *testing.T) {
 	}
 }
 
-// The provider has answered completely and only its usage is missing. The caller gets
-// the answer once the attempt is recorded as unknown, and the hold stays.
-func TestCompleteAnswerWithoutUsage(t *testing.T) {
-	const (
-		unary  = `{"model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"the answer"},"finish_reason":"stop"}]}`
-		stream = `data: {"model":"m","choices":[{"index":0,"delta":{"content":"the answer"},"finish_reason":"stop"}]}` + "\n\ndata: [DONE]\n\n"
-	)
+// The caller of a session is upgraded before the provider is dialed, and sees only that
+// the session closes. Log, ledger and breaker say what the provider did.
+func TestRefusedSession(t *testing.T) {
 	for _, test := range []struct {
-		name, request, media, answer string
-		recorded                     bool // the unknown state
-		status                       int
-		class                        string
+		name     string
+		provider http.HandlerFunc
+		line     map[string]any
+		outcome  string
+		breaker  string
 	}{
-		{"unary", boundedHello, "application/json", unary, true, 200, "usage_missing"},
-		{"stream", boundedStream, "text/event-stream", stream, true, 200, "usage_missing"},
-		{"unary, not recorded", boundedHello, "application/json", unary, false, 503, "quota_unknown_unacknowledged"},
-		{"stream, not recorded", boundedStream, "text/event-stream", stream, false, 503, "quota_unknown_unacknowledged"},
+		{"no connection", nil, map[string]any{"kind": "transport", "phase": "connect", "dispatch": "not_sent"}, routing.OutcomeConnectError, routing.StateOpen},
+		{"connection lost", dropConnection, map[string]any{"kind": "transport", "phase": "headers", "dispatch": "unknown"}, routing.OutcomeTransportError, routing.StateOpen},
+		{"503", func(w http.ResponseWriter, _ *http.Request) { http.Error(w, plantedText, 503) },
+			map[string]any{"kind": "provider_error", "provider_status": 503.0}, routing.OutcomeUnavailable, routing.StateOpen},
+		{"403", func(w http.ResponseWriter, _ *http.Request) { http.Error(w, plantedText, 403) },
+			map[string]any{"kind": "provider_error", "provider_status": 403.0}, routing.OutcomeUpstreamError, routing.StateClosed},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			f := newAPFixture(t)
+			if test.provider == nil {
+				f.upstream.URL = refusingOrigin
+			} else {
+				f.upstream.Config.Handler = test.provider
+			}
+			addProviderAccessPointSurfaces(t, f)
+			records := attachLedger(t, f.h)
+			backend := routing.Backend{SurfaceRef: "realtime", NativeModel: "fixture-rt"}
+			f.put(AccessPointKind, "routed", AccessPoint{ID: "routed", CallerKinds: []string{CallerUser}, Models: []AccessPointModel{{
+				Name: "voice", Backends: []routing.Backend{backend}, Routing: &routing.Routing{Breaker: &routing.Breaker{FailureThreshold: 1}},
+			}}})
+			var lines []map[string]any
+			var logged string
+			ended := make(chan struct{})
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				defer close(ended)
+				lines, logged = serveLogged(t, f.router, w, r)
+			}))
+			defer server.Close()
+
+			session, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/ap/routed/v1/realtime?model=voice", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer session.Close()
+			if _, _, err := session.ReadMessage(); !websocket.IsCloseError(err, websocket.CloseTryAgainLater) {
+				t.Fatalf("the session ended with %v", err)
+			}
+			<-ended
+			onlyLine(t, lines, logged, test.line)
+			status, _ := test.line["provider_status"].(float64)
+			record := onlyRecord(t, records())
+			if record.ErrorClass != "upstream_error" || record.ProviderStatus != int(status) || record.NotSent != (test.line["dispatch"] == "not_sent") || outcomes(record) != "realtime:"+test.outcome || record.Attempts[0].UpstreamStatus != int(status) {
+				t.Fatalf("ledger: %q, provider status %d, not sent %t, attempts %+v", record.ErrorClass, record.ProviderStatus, record.NotSent, record.Attempts)
+			}
+			if breaker := f.h.Breakers.State(routing.BreakerKey("tenant", "routed", "voice", backend)); breaker.State != test.breaker {
+				t.Fatalf("breaker %+v", breaker)
+			}
+		})
+	}
+}
+
+// The status of a refusal decides about the next attempt, whether or not its text
+// arrives.
+func TestCutProviderErrorFallsOver(t *testing.T) {
+	for status, outcome := range map[int]string{
+		http.StatusTooManyRequests: routing.OutcomeRateLimited, http.StatusServiceUnavailable: routing.OutcomeUnavailable, 529: routing.OutcomeOverloaded,
+	} {
+		for _, quota := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%d, quota %t", status, quota), func(t *testing.T) {
+				f := newRouteFixtureWithPrimary(t, func(http.Handler) http.Handler {
+					return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+						w.Header().Set("Content-Type", "application/json")
+						w.Header().Set("Content-Length", "1000")
+						w.Header().Set("Retry-After", "7")
+						w.WriteHeader(status)
+						_, _ = io.WriteString(w, `{"error":{"message":"slow`)
+					})
+				})
+				if quota {
+					f.withTokenQuota(quotaplex.NewMemoryStore())
+				}
+				f.model(AccessPointModel{Name: "m", Backends: backends("a/m", "b/m")})
+				if w := f.chat(boundedHello); w.Code != 200 || !strings.Contains(w.Body.String(), "[b] Hello") {
+					t.Fatalf("%d %s", w.Code, w.Body)
+				}
+				if got := outcomes(onlyRecord(t, f.records())); got != "a:"+outcome+",b:ok" {
+					t.Fatalf("attempts %s", got)
+				}
+
+				f.model(AccessPointModel{Name: "m", Backends: backends("a/m")})
+				w := f.chat(boundedHello)
+				if w.Code != status || w.Header().Get("Retry-After") != "7" || w.Header().Get("X-Aiplex-Error-Code") != "" || w.Body.String() != `{"error":{"message":"slow` {
+					t.Fatalf("%d %v %s", w.Code, w.Header(), w.Body)
+				}
+			})
+		}
+	}
+}
+
+// Whether the request was sent is said about the call and not about its last attempt.
+func TestNotSentCountsAllAttempts(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		backends []routing.Backend
+		notSent  bool
+		message  string
+		attempts string
+	}{
+		{"no connection", backends("a/m", "b/m"), true, "the request was not sent", "a:connect_error,b:connect_error"},
+		{"an earlier attempt was answered", backends("b/m-fault-s503", "a/m"), false, "can run and be billed twice", "b:unavailable,a:connect_error"},
+	} {
+		for _, quota := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, quota %t", test.name, quota), func(t *testing.T) {
+				f := newRouteFixture(t)
+				if quota {
+					f.withTokenQuota(quotaplex.NewMemoryStore())
+				}
+				f.refuse("a")
+				if test.notSent {
+					f.refuse("b")
+				}
+				f.model(AccessPointModel{Name: "m", Backends: test.backends})
+				w := f.chat(boundedHello)
+				if w.Code != 502 || w.Header().Get("X-Aiplex-Error-Code") != "UPSTREAM_UNAVAILABLE" || w.Header().Get("X-Should-Retry") != strconv.FormatBool(test.notSent) || !strings.Contains(w.Body.String(), test.message) {
+					t.Fatalf("%d %v %s", w.Code, w.Header(), w.Body)
+				}
+				record := onlyRecord(t, f.records())
+				if record.NotSent != test.notSent || outcomes(record) != test.attempts {
+					t.Fatalf("ledger: not sent %t, attempts %s", record.NotSent, outcomes(record))
+				}
+				if !quota {
+					return
+				}
+				// The hold of the attempt that got no connection is released all the same.
+				info, err := f.h.Quota.Engines()["tenant"].GetAttempt(t.Context(), "tenant", w.Header().Get("X-Aiplex-Attempt-ID"))
+				if err != nil || info.Decision.State != "settled" || info.Actual["requests"] != 0 {
+					t.Fatalf("%+v %+v %v", info.Decision, info.Actual, err)
+				}
+			})
+		}
+	}
+}
+
+// The provider has answered completely and only its usage is missing, or a figure of it.
+// The caller gets the answer once the attempt is recorded as unknown, and the hold stays.
+func TestCompleteAnswerWithoutUsage(t *testing.T) {
+	const (
+		unary  = `{"model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"the answer"},"finish_reason":"stop"}]%s}`
+		stream = `data: {"model":"m","choices":[{"index":0,"delta":{"content":"the answer"},"finish_reason":"stop"}]%s}` + "\n\ndata: [DONE]\n\n"
+		part   = `,"usage":{"prompt_tokens":7,"completion_tokens":3,"total_tokens":10}` // what of it was cached is not said
+	)
+	for _, test := range []struct {
+		name, request, media, answer, usage string
+		recorded                            bool // the unknown state
+		status                              int
+		class                               string
+	}{
+		{"unary", boundedHello, "application/json", unary, "", true, 200, "usage_missing"},
+		{"stream", boundedStream, "text/event-stream", stream, "", true, 200, "usage_missing"},
+		{"unary, a figure missing", boundedHello, "application/json", unary, part, true, 200, "usage_missing"},
+		{"stream, a figure missing", boundedStream, "text/event-stream", stream, part, true, 200, "usage_missing"},
+		{"unary, not recorded", boundedHello, "application/json", unary, "", false, 503, "quota_unknown_unacknowledged"},
+		{"stream, not recorded", boundedStream, "text/event-stream", stream, "", false, 503, "quota_unknown_unacknowledged"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			answer := fmt.Sprintf(test.answer, test.usage)
 			store := &busyQuotaStore{Store: quotaplex.NewMemoryStore()}
 			f := newRouteFixtureWithPrimary(t, func(http.Handler) http.Handler {
 				return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 					store.busy.Store(!test.recorded)
 					w.Header().Set("Content-Type", test.media)
-					_, _ = io.WriteString(w, test.answer)
+					_, _ = io.WriteString(w, answer)
 				})
 			})
 			f.withTokenQuota(store)
@@ -724,15 +899,21 @@ func TestCompleteAnswerWithoutUsage(t *testing.T) {
 
 			w := httptest.NewRecorder()
 			lines, logged := serveLogged(t, f.router, w, httptest.NewRequest(http.MethodPost, "/ap/r/v1/chat/completions", strings.NewReader(test.request)))
-			if w.Code != test.status || (w.Body.String() == test.answer) != test.recorded {
+			if w.Code != test.status || (w.Body.String() == answer) != test.recorded {
 				t.Fatalf("%d %s", w.Code, w.Body)
 			}
 			record := onlyRecord(t, f.records())
-			if record.Status == usageledger.StatusOK || record.ErrorClass != test.class || record.Usage != nil || record.Cost.Basis != usageledger.UnknownCost().Basis {
-				t.Fatalf("ledger: %s %q, usage %+v, cost %+v", record.Status, record.ErrorClass, record.Usage, record.Cost)
+			if record.Status == usageledger.StatusOK || record.ErrorClass != test.class || record.Cost.Basis != usageledger.UnknownCost().Basis {
+				t.Fatalf("ledger: %s %q, cost %+v", record.Status, record.ErrorClass, record.Cost)
+			}
+			if test.usage == "" && record.Usage != nil {
+				t.Fatalf("invented usage %+v", record.Usage)
+			}
+			if test.usage != "" && (record.UsageBound != usageledger.UsageLowerBound || *record.Usage.InputTokens != 7 || record.Usage.CacheReadTokens != nil) {
+				t.Fatalf("usage %+v, bound %q", record.Usage, record.UsageBound)
 			}
 			if !test.recorded {
-				if w.Header().Get("X-Aiplex-Error-Code") != "QUOTA_UNKNOWN_UNACKNOWLEDGED" || LeaseFinishFailures() != failures+1 {
+				if w.Header().Get("X-Aiplex-Error-Code") != "QUOTA_UNKNOWN_UNACKNOWLEDGED" || w.Header().Get("X-Should-Retry") != "false" || LeaseFinishFailures() != failures+1 {
 					t.Fatalf("%v, %d settlements counted as failed", w.Header(), LeaseFinishFailures()-failures)
 				}
 				return
@@ -828,6 +1009,15 @@ func TestA2AErrorHasNoURL(t *testing.T) {
 		_, _ = io.WriteString(w, "data: {\"jsonrpc\":\"2.0\",\"id\":\"1\",\"result\":{\"id\":\"t\",\"status\":{\"state\":\"working\"}}}\n\n")
 		upstream.Flush(w)
 	}
+	answer := func(body string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, body) }
+	}
+	failSettlement := func(fx *a2aTestFixture) {
+		lease := stubFailingLease{err: &execution.StatusError{Status: 503, Code: "QUOTA_USAGE_UNACKNOWLEDGED"}}
+		fx.gateway.deps.ExecutionPreparer = func(http.ResponseWriter, *http.Request, resources.Record, cloudagents.Connection) cloudagents.ExecutionPreparer {
+			return cloudagents.ExecutionPreparerFunc(func(context.Context, cloudagents.ExecutionRequest) (execution.Lease, error) { return lease, nil })
+		}
+	}
 	for _, test := range []struct {
 		name    string
 		method  string
@@ -855,6 +1045,19 @@ func TestA2AErrorHasNoURL(t *testing.T) {
 				return "", &url.Error{Op: "Post", URL: fx.upstream.URL + path, Err: errors.New("access denied")}
 			}
 		}, 502, "AGENT_INVOKE_FAILED", "", "upstream_error"},
+		{"answer is no JSON", "tasks/send", answer("done"), nil, 502, "A2A_INVALID_RESPONSE", "false", "a2a_invalid_json"},
+		{"redirect", "tasks/send", func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusTemporaryRedirect)
+			_, _ = io.WriteString(w, "{}")
+		}, nil, 502, "UPSTREAM_A2A_ERROR", "", "upstream_http_307"},
+		{"answer too large", "tasks/send", answer(strings.Repeat(" ", a2aprotocol.MaxRequestBytes+1)), nil, 502, "A2A_RESPONSE_TOO_LARGE", "false", "a2a_response_too_large"},
+		{"stream without an end", "tasks/sendSubscribe", func(w http.ResponseWriter, _ *http.Request) { event(w) }, nil, 502, "A2A_STREAM_INVALID", "false", "a2a_stream_invalid"},
+		{"answer not settled", "tasks/send", answer("{}"), failSettlement, 503, "QUOTA_USAGE_UNACKNOWLEDGED", "false", "quota_usage_unacknowledged"},
+		{"stream not settled", "tasks/sendSubscribe", func(w http.ResponseWriter, _ *http.Request) {
+			event(w)
+			_, _ = io.WriteString(w, "data: {\"jsonrpc\":\"2.0\",\"id\":\"1\",\"result\":{\"id\":\"t\",\"status\":{\"state\":\"completed\"},\"final\":true}}\n\n")
+		}, failSettlement, 503, "QUOTA_USAGE_UNACKNOWLEDGED", "false", "quota_usage_unacknowledged"},
+		{"agent error not settled", "tasks/send", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(500) }, failSettlement, 502, "UPSTREAM_A2A_ERROR", "", "upstream_http_500"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			fx := newA2ATestFixture(t, test.agent)
@@ -880,14 +1083,6 @@ func TestA2AErrorHasNoURL(t *testing.T) {
 
 const readResource = `{"jsonrpc":"2.0","id":"rpc","method":"resources/read","params":{"uri":"file:///readme.md"}}`
 
-// refusedEndpoint is an address on which nothing listens.
-func refusedEndpoint(t *testing.T) string {
-	t.Helper()
-	server := httptest.NewServer(http.NotFoundHandler())
-	defer server.Close()
-	return server.URL
-}
-
 // read calls a primitive. Its answer carries no attempt id, so that comes from the
 // ledger.
 func (f *toolUsageFixture) read(t *testing.T) (*httptest.ResponseRecorder, usageledger.Record, quotaplex.AttemptInfo) {
@@ -912,7 +1107,7 @@ func (f *toolUsageFixture) read(t *testing.T) (*httptest.ResponseRecorder, usage
 // answers with.
 func TestPrimitiveNotSentReleasesHold(t *testing.T) {
 	failures := LeaseFinishFailures()
-	f := newToolUsageFixture(t, toolUsageOptions{primitive: true, endpoint: refusedEndpoint(t) + "/mcp"})
+	f := newToolUsageFixture(t, toolUsageOptions{primitive: true, endpoint: refusingOrigin + "/mcp"})
 	w, record, info := f.read(t)
 	if w.Code != 502 || w.Header().Get("X-Aiplex-Error-Code") != "UPSTREAM_UNAVAILABLE" || w.Header().Get("X-Should-Retry") != "true" {
 		t.Fatalf("%d %v %s", w.Code, w.Header(), w.Body.String())

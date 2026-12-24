@@ -53,11 +53,11 @@ func (g *Gateway) operationSession(ctx context.Context, w http.ResponseWriter, i
 	}
 	var status *execution.StatusError
 	if errors.As(err, &status) {
-		executionDispatchError(w, err, "tool authorization changed", false)
+		executionDispatchError(w, err, "tool authorization changed", "not_sent")
 	} else if _, ok := err.(errCredential); ok {
-		writeToolDispatchOutcomeError(w, http.StatusServiceUnavailable, "CREDENTIAL_UNAVAILABLE", "operator tool credential unavailable", false)
+		writeToolDispatchOutcomeError(w, http.StatusServiceUnavailable, "CREDENTIAL_UNAVAILABLE", "operator tool credential unavailable", "not_sent")
 	} else {
-		writeToolDispatchOutcomeError(w, http.StatusBadGateway, "UPSTREAM_SESSION_FAILED", errHandshake.Error(), false)
+		writeToolDispatchOutcomeError(w, http.StatusBadGateway, "UPSTREAM_SESSION_FAILED", errHandshake.Error(), "not_sent")
 	}
 	return "", nil, false
 }

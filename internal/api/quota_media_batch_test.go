@@ -202,8 +202,8 @@ func TestManagedTranscriptionSettlesAudioDuration(t *testing.T) {
 	tokens, _ := os.ReadFile("../../pkg/modelapi/testdata/usage-formats/openai/transcription.json")
 	m.route("POST", "/v1/audio/transcriptions", mediaRoute{200, "application/json", tokens, false})
 	w = m.call(t, "POST", "/v1/audio/transcriptions", "asr-2", contentType, form)
-	if w.Code == 200 {
-		t.Fatal("response without the protected duration was delivered as settled")
+	if w.Code != 200 || !bytes.Equal(w.Body.Bytes(), tokens) {
+		t.Fatalf("a complete answer without the metered duration was not delivered: %d %s", w.Code, w.Body)
 	}
 	if info := m.attempt(t, w); info.Decision.State != "unknown" || info.Actual != nil {
 		t.Fatalf("token-billed response settled a duration binding: %s %v", info.Decision.State, info.Actual)

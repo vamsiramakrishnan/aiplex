@@ -209,12 +209,11 @@ Prices are never invented. The binary carries a third-party list-price catalogue
 
 ## Bounded usage
 
-`usage_bound` qualifies `usage` for an exchange that ended without final usage evidence.
-It is set in two places:
+`usage_bound` qualifies `usage` for an exchange that ended without final usage evidence:
 
 | Value | Meaning | Where it is set |
 | --- | --- | --- |
-| `lower_bound` | The counters are what was observed before the exchange ended. The real total may be higher. | A WebSocket session ended without final evidence: the socket dropped without a clean close, a started response had no usage, activity followed the last snapshot, or `MaxStreamDuration` was reached. |
+| `lower_bound` | The counters are what was observed before the exchange ended. The real total may be higher. | A WebSocket session ended without final evidence: the socket dropped without a clean close, a started response had no usage, activity followed the last snapshot, or `MaxStreamDuration` was reached. Also a stream of a model that broke off after a usage update, and an answer of a model whose usage lacks a figure that its token profile meters. |
 | `ambiguous` | The counters come from a resumed Gemini Live session, whose counter composition across resumption is not established. | A resumed Live session. |
 | `partial` | Units were reported that the ledger has no field for, so the counters do not describe the whole exchange. Units the ledger holds (see [units](#units-and-modality-splits)) never make a record partial. | Realtime input transcription (`transcription_*` counters, billed to a different model than the record's) and any other `*_milliseconds` or `*_images` counter without a ledger field. |
 
@@ -684,11 +683,11 @@ attempt that ends as unknown after a failure does not: the record keeps the clas
 | `error_class` | Set when |
 | --- | --- |
 | `unauthenticated` (401), `forbidden` (403), `not_found` (404), `conflict` (409), `rate_limited` (429), `invalid_request` (400, 413, 415, 422), `client_error` (other 4xx), `unsupported` (501), `upstream_error` (502), `unavailable` (503), `timeout` (504), `server_error` (other 5xx) | The HTTP status is 400 or higher. |
-| `timeout` | Also when a [time limit](connected-plexes.md#time-limits-for-upstream-calls) ended a model call after its response had begun. |
-| `upstream_error` | Also when the provider reported an error inside its stream, after a success status. |
+| `timeout` | Also when a [time limit](connected-plexes.md#time-limits-for-upstream-calls) ended a model call after its response had begun, or the provider's handshake of a WebSocket session. |
+| `upstream_error` | Also when the provider reported an error inside its stream, after a success status, or did not accept a WebSocket session. The caller's own upgrade comes first, so `http_status` is `101` then. |
 | `stream_aborted` | The response began but did not complete: the connection was lost, or the provider's stream ended without its last event or contradicted itself. Without quota the transfer to the caller can still have ended properly ([which endings count as broken off](access-points.md#response-headers)). |
-| `usage_missing` | The answer is complete and the caller has it, but the provider reported no usage for it. Status `unknown`. Set for every stream and, under a token profile, for other answers too. Without one, an answer that does not stream is `ok` with unknown usage. Under a token profile the quota attempt is `unknown` as well and [keeps its hold](quotaplex-integration.md#acknowledgement-and-recovery). |
-| `client_disconnected` | The caller disconnected, or a write to the caller failed. Models, tools and agents share this class, and `http_status` is omitted when the caller left before an answer. |
+| `usage_missing` | The answer is complete and the caller has it, but the provider reported no usage for it. Status `unknown`. Set for every stream and, under a token profile, for other answers too, also if the report lacks a figure that the profile meters. Without a token profile, an answer that does not stream is `ok` with unknown usage. With one, the quota attempt is `unknown` as well and [keeps its hold](quotaplex-integration.md#acknowledgement-and-recovery). |
+| `client_disconnected` | The caller disconnected, or a write to the caller failed. Models, tools and agents share this class, and `http_status` is omitted when the caller left before an answer. A shared agent whose model or delegate call ended because the caller left keeps the `502` that it answered. |
 | `session_usage_<bound>` | A WebSocket session ended without final usage. `<bound>` is `lower_bound`, `ambiguous` or `partial`. |
 | `capacity_cooldown` | The request was rejected by the surface's [capacity policy](model-providers.md#capacity-policy) while the provider was throttling. It is not a provider error. |
 | `capacity_shed` | The request was rejected by the capacity policy's headroom rule. Callers below `min_weight` are shed first. It is not a provider error. |

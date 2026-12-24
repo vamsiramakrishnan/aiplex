@@ -3,7 +3,9 @@ package api
 import (
 	"bufio"
 	"bytes"
+	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	stdlog "log"
@@ -81,6 +83,38 @@ func (f *frontServer) send(in *http.Request) callerView {
 		return callerView{broken: err}
 	}
 	defer response.Body.Close()
+	data, err := io.ReadAll(response.Body)
+	return callerView{response.StatusCode, response.Header, string(data), err}
+}
+
+// open sends a call over a connection of its own, whose sides can be closed one by one.
+func (f *frontServer) open(in *http.Request) *tls.Conn {
+	f.t.Helper()
+	conn, err := tls.Dial("tcp", f.Listener.Addr().String(), f.Client().Transport.(*http.Transport).TLSClientConfig)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.t.Cleanup(func() { _ = conn.Close() })
+	if err := in.Write(conn); err != nil {
+		f.t.Fatal(err)
+	}
+	return conn
+}
+
+// sendHalfClosed makes one call, closes the sending side when the upstream has the call,
+// and reads what comes back.
+func (f *frontServer) sendHalfClosed(in *http.Request, underWay <-chan struct{}) callerView {
+	f.t.Helper()
+	conn := f.open(in)
+	<-underWay
+	if err := conn.CloseWrite(); err != nil {
+		f.t.Fatal(err)
+	}
+	response, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	<-f.served
+	if err != nil {
+		return callerView{broken: err}
+	}
 	data, err := io.ReadAll(response.Body)
 	return callerView{response.StatusCode, response.Header, string(data), err}
 }
@@ -268,44 +302,132 @@ func TestAbortKeepsLedgerAndBreaker(t *testing.T) {
 	})
 }
 
+// An agent of the catalog calls another agent or a model on its own.
+var sharedAgentKinds = []struct{ name, spec, input string }{
+	{"delegate", `"delegate_connection_id": "helper"`, `{"operation":"query","payload":{"class_method":"query","input":{}}}`},
+	{"model", `"model": "mock-gpt"`, `{"input":"hi"}`},
+}
+
+// sharedAgent creates such an agent. The upstream answers the call that it makes.
+func sharedAgent(t *testing.T, spec string, upstream http.HandlerFunc) *sharingTrustEnv {
+	t.Helper()
+	env := newSharingTrustEnv(t)
+	seedNativeAgentConnection(t, env, "helper")
+	env.mockAgent.Config.Handler = upstream
+	surface, err := env.store.Get(t.Context(), "tenant-a", "model-surface", "openai-surf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var connection ModelConnection
+	if err := json.Unmarshal(surface.Spec, &connection); err != nil {
+		t.Fatal(err)
+	}
+	connection.Surface.Origin = env.mockAgent.URL
+	surface.Spec, _ = json.Marshal(connection)
+	if _, err := env.store.Put(t.Context(), surface, surface.Revision); err != nil {
+		t.Fatal(err)
+	}
+	env.putAccessPoint(AccessPoint{
+		ID: "team-ap", CallerKinds: []string{CallerUser},
+		Models: []AccessPointModel{{Name: "mock-gpt", SurfaceRef: "openai-surf", NativeModel: "mock-gpt"}},
+		Agents: []AccessPointAgent{{Name: "helper", ConnectionRef: "helper"}},
+	})
+	env.asUser("alice", nil, []string{"eng"}, "a2a:agent:helper:*", "llm:surface:*", "llm:model:*")
+	if w := env.do(http.MethodPost, "/ap/team-ap/agents/shared", `{"id":"outer","name":"Outer","visibility":"tenant",`+spec+`}`); w.Code != http.StatusCreated {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	return env
+}
+
 // A nested answer that broke off is a failed call for the agent that made it, whose
 // own answer is complete.
 func TestSharedAgentRefusesCutChildAnswer(t *testing.T) {
-	for _, test := range []struct{ name, spec, media, input string }{
-		{"delegate", `"delegate_connection_id": "helper"`, "application/json", `{"operation":"query","payload":{"class_method":"query","input":{}}}`},
-		// An answer of another type is relayed before AIPlex has seen its end.
-		{"model", `"model": "mock-gpt"`, "text/plain", `{"input":"hi"}`},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			env := newSharingTrustEnv(t)
-			seedNativeAgentConnection(t, env, "helper")
-			env.mockAgent.Config.Handler = halfAnswer(test.media)
-			surface, err := env.store.Get(t.Context(), "tenant-a", "model-surface", "openai-surf")
-			if err != nil {
-				t.Fatal(err)
+	for _, agent := range sharedAgentKinds {
+		t.Run(agent.name, func(t *testing.T) {
+			media := "application/json"
+			if agent.name == "model" {
+				media = "text/plain" // is relayed before AIPlex has seen its end
 			}
-			var connection ModelConnection
-			if err := json.Unmarshal(surface.Spec, &connection); err != nil {
-				t.Fatal(err)
-			}
-			connection.Surface.Origin = env.mockAgent.URL
-			surface.Spec, _ = json.Marshal(connection)
-			if _, err := env.store.Put(t.Context(), surface, surface.Revision); err != nil {
-				t.Fatal(err)
-			}
-			env.putAccessPoint(AccessPoint{
-				ID: "team-ap", CallerKinds: []string{CallerUser},
-				Models: []AccessPointModel{{Name: "mock-gpt", SurfaceRef: "openai-surf", NativeModel: "mock-gpt"}},
-				Agents: []AccessPointAgent{{Name: "helper", ConnectionRef: "helper"}},
-			})
-			env.asUser("alice", nil, []string{"eng"}, "a2a:agent:helper:*", "llm:surface:*", "llm:model:*")
-			if w := env.do(http.MethodPost, "/ap/team-ap/agents/shared", `{"id":"outer","name":"Outer","visibility":"tenant",`+test.spec+`}`); w.Code != http.StatusCreated {
-				t.Fatalf("%d %s", w.Code, w.Body)
-			}
-
-			got := newFrontServer(t, env.router, false).post("/ap/team-ap/agents/outer/invoke", test.input)
+			env := sharedAgent(t, agent.spec, halfAnswer(media))
+			got := newFrontServer(t, env.router, false).post("/ap/team-ap/agents/outer/invoke", agent.input)
 			if got.status != 502 || got.broken != nil || got.header.Get("X-Aiplex-Error-Code") != "UPSTREAM_RESPONSE_INCOMPLETE" || got.header.Get("X-Should-Retry") != "false" || strings.Contains(got.body, "half") {
 				t.Fatalf("%d, broken off: %v, %v\n%s", got.status, got.broken, got.header, got.body)
+			}
+		})
+	}
+}
+
+// The server cancels the call of a caller that closes its sending side, as it does when
+// one leaves. But this one still reads, and must not take what it gets for an answer.
+func TestHalfClosedCallerSeesNoSuccess(t *testing.T) {
+	underWay := make(chan struct{}, 1)
+	busy := func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		underWay <- struct{}{}
+		<-r.Context().Done()
+	}
+	eachPlane(t, busy, func(t *testing.T, p upstreamPlane) {
+		if got := newFrontServer(t, p.handler, false).sendHalfClosed(p.request(), underWay); got.broken == nil || got.status != 0 {
+			t.Fatalf("%d %v\n%s", got.status, got.header, got.body)
+		}
+	})
+
+	t.Run("routed model", func(t *testing.T) {
+		f := newRouteFixtureWithPrimary(t, func(http.Handler) http.Handler { return http.HandlerFunc(busy) })
+		f.model(AccessPointModel{Name: "m", Backends: backends("a/m", "b/m")})
+		got := newFrontServer(t, f.router, false).sendHalfClosed(httptest.NewRequest(http.MethodPost, "/ap/r/v1/chat/completions", strings.NewReader(boundedHello)), underWay)
+		if got.broken == nil || got.status != 0 {
+			t.Fatalf("%d %v\n%s", got.status, got.header, got.body)
+		}
+		if record := onlyRecord(t, f.records()); record.ErrorClass != "client_disconnected" || record.HTTPStatus != 0 || outcomes(record) != "a:client_disconnected" {
+			t.Fatalf("ledger: %q, HTTP status %d, attempts %s", record.ErrorClass, record.HTTPStatus, outcomes(record))
+		}
+	})
+
+	t.Run("stream that has begun", func(t *testing.T) {
+		const event = `data: {"id":"1","model":"m","choices":[{"index":0,"delta":{"content":"partial"}}]}` + "\n\n"
+		f := newRouteFixtureWithPrimary(t, func(http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, event)
+				upstream.Flush(w)
+				<-r.Context().Done()
+			})
+		})
+		f.model(AccessPointModel{Name: "m", Backends: backends("a/m")})
+		conn := newFrontServer(t, f.router, false).open(httptest.NewRequest(http.MethodPost, "/ap/r/v1/chat/completions", strings.NewReader(boundedStream)))
+		response, err := http.ReadResponse(bufio.NewReader(conn), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.ReadFull(response.Body, make([]byte, len(event))); err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.CloseWrite(); err != nil {
+			t.Fatal(err)
+		}
+		if rest, err := io.ReadAll(response.Body); !errors.Is(err, io.ErrUnexpectedEOF) || len(rest) != 0 {
+			t.Fatalf("the stream went on with %q and ended with %v", rest, err)
+		}
+	})
+
+	for _, agent := range sharedAgentKinds {
+		t.Run("agent that calls a "+agent.name, func(t *testing.T) {
+			env := sharedAgent(t, agent.spec, busy)
+			got := newFrontServer(t, env.router, false).sendHalfClosed(httptest.NewRequest(http.MethodPost, "/ap/team-ap/agents/outer/invoke", strings.NewReader(agent.input)), underWay)
+			if got.status != 502 || got.header.Get("X-Aiplex-Error-Code") != "UPSTREAM_RESPONSE_INCOMPLETE" || got.header.Get("X-Should-Retry") != "false" {
+				t.Fatalf("%d %v\n%s", got.status, got.header, got.body)
+			}
+			env.h.Ledger.Flush()
+			page, err := env.ledger.List(t.Context(), "tenant-a", usageledger.Query{Limit: 10})
+			if err != nil || len(page.Records) != 2 {
+				t.Fatalf("%d records, %v", len(page.Records), err)
+			}
+			for _, record := range page.Records {
+				if record.ErrorClass != "client_disconnected" {
+					t.Errorf("%s of %s: ledger class %q", record.Operation, record.ResourceID, record.ErrorClass)
+				}
 			}
 		})
 	}

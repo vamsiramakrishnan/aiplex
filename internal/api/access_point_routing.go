@@ -99,6 +99,7 @@ type routeExchange struct {
 	// caller was not granted.
 	firstMissingGrant string
 	upstreamAttempts  int
+	sent              bool // an attempt may have reached a provider
 }
 
 // routeAttempt is one attempt of a routed exchange.
@@ -196,11 +197,22 @@ func (a *routeAttempt) instrument(r *http.Request, opts *modelapi.Options, usage
 			return lease, err
 		})
 	}
+	a.route.mu.Lock()
+	opts.SentBefore = a.route.sent
+	a.route.mu.Unlock()
 	observe := opts.ObserveDispatch
 	opts.ObserveDispatch = func(ctx context.Context, outcome modelapi.DispatchOutcome) {
-		a.set(func(a *routeAttempt) { a.dispatched, a.dispatch = true, outcome })
+		a.mu.Lock()
+		upgraded := a.outcome != ""
+		a.dispatched, a.dispatch, a.outcome = true, outcome, ""
+		a.mu.Unlock()
+		if upgraded {
+			// A session is upgraded, and classified, before its dial. This dial failed.
+			a.classify(outcome.Status)
+		}
 		a.route.mu.Lock()
 		a.route.upstreamAttempts++
+		a.route.sent = a.route.sent || !outcome.NotSent
 		a.route.mu.Unlock()
 		if observe != nil {
 			observe(ctx, outcome)
@@ -856,8 +868,9 @@ func (h *ConnectedHandler) runRouteAttempt(
 	rw := &routeWriter{w: native, attempt: attempt, header: http.Header{}}
 	h.ClientGateway(rw, inner)
 	if !rw.decided {
-		// The handler returned without a status: an empty 200.
-		rw.WriteHeader(http.StatusOK)
+		// Only a caller that has gone gets no answer. There is nothing to try again.
+		attempt.classify(http.StatusOK)
+		rw.committed = true
 	}
 	if rw.committed {
 		native.finish()
@@ -1013,7 +1026,7 @@ func (x *routeExchange) finalize(final *routeAttempt) {
 	x.mu.Lock()
 	delivered := append([]*deliveredRecord(nil), x.delivered...)
 	attempts := append([]usageledger.Attempt(nil), x.attempts...)
-	cache := x.cache
+	cache, sent := x.cache, x.sent
 	x.mu.Unlock()
 	final.mu.Lock()
 	chosen := final.record
@@ -1041,12 +1054,7 @@ func (x *routeExchange) finalize(final *routeAttempt) {
 		return
 	}
 	record := chosen.record
-	for _, a := range attempts {
-		if a.UpstreamStatus > 0 || a.Outcome == routing.OutcomeTransportError || a.Outcome == routing.OutcomeOK {
-			record.NotSent = false
-			break
-		}
-	}
+	record.NotSent = record.NotSent && !sent
 	record.Attempts = attempts
 	record.RoutingStrategy = x.policy.Strategy
 	if final.outcome != routing.OutcomeBackendMissing {

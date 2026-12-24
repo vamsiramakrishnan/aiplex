@@ -32,12 +32,12 @@ var ErrUsageUnresolved = errors.New("complete response without usage evidence")
 // transport: no response head arrived, or the body did not arrive completely. An
 // answer of the upstream itself is none, whatever its status.
 type UpstreamError struct {
-	Phase    Phase
-	NotSent  bool // no connection was obtained, so no request byte was written
-	TimedOut bool
-	Exchange bool          // the limit was the call's own, not one of the transport's
-	Status   int           // 0 before the upstream's response head
-	Elapsed  time.Duration // since dispatch
+	Phase     Phase
+	NotSent   bool // no connection was obtained, so no request byte was written
+	TimedOut  bool
+	CallLimit bool          // the limit was that of the whole call, not one of the transport's
+	Status    int           // 0 before the upstream's response head
+	Elapsed   time.Duration // since dispatch
 	// Err is for the operator. It can name addresses; Error and Refusal do not.
 	Err error
 }
@@ -164,33 +164,45 @@ func (t *DispatchTrace) failed(ctx context.Context, err error) *UpstreamError {
 	}
 	// The error does not tell the limits apart: over HTTP/1.1 the header limit of
 	// the transport is context.DeadlineExceeded as well, over HTTP/2 it is not.
-	exchange := ctx.Err() == context.DeadlineExceeded
+	callLimit := ctx.Err() == context.DeadlineExceeded
 	var network net.Error
 	return &UpstreamError{
-		TimedOut: exchange || errors.As(err, &network) && network.Timeout(),
-		Exchange: exchange,
-		Elapsed:  t.Elapsed(),
-		Err:      err,
+		TimedOut:  callLimit || errors.As(err, &network) && network.Timeout(),
+		CallLimit: callLimit,
+		Elapsed:   t.Elapsed(),
+		Err:       err,
 	}
 }
 
 // Body returns the body of the response with its read errors as *UpstreamError.
+//
+// At the limit of the call net/http closes an HTTP/1.1 connection. An upstream that
+// notices can end its answer as if nothing was missing, so a normal end after the limit
+// is a timeout, unless a Content-Length proves the body whole. Over HTTP/2 the stream
+// is reset, and what ends normally had ended before.
 func (t *DispatchTrace) Body(ctx context.Context, response *http.Response) io.ReadCloser {
-	return &tracedBody{ReadCloser: response.Body, describe: func(err error) error {
-		failure := t.failed(ctx, err)
-		failure.Phase, failure.Status = PhaseBody, response.StatusCode
-		return failure
-	}}
+	return &tracedBody{
+		ReadCloser: response.Body,
+		complete: func() bool {
+			return response.ProtoMajor != 1 || response.ContentLength >= 0 || ctx.Err() != context.DeadlineExceeded
+		},
+		describe: func(err error) error {
+			failure := t.failed(ctx, err)
+			failure.Phase, failure.Status = PhaseBody, response.StatusCode
+			return failure
+		},
+	}
 }
 
 type tracedBody struct {
 	io.ReadCloser
+	complete func() bool // at a normal end
 	describe func(error) error
 }
 
 func (b *tracedBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
-	if err == nil || err == io.EOF {
+	if err == nil || err == io.EOF && b.complete() {
 		return n, err
 	}
 	return n, b.describe(err)

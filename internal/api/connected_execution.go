@@ -138,7 +138,7 @@ func (h *ConnectedHandler) nativeModelOptions(
 			failure.Model, _ = connection.Surface.ModelID(failure.Model)
 			noteUpstreamFailure(r, h.Runtime, usage, upstreamTarget{
 				tenant: tenant, plane: usageledger.PlaneLLM, resourceID: id,
-				limitName: "max_stream_seconds", limit: effectiveSurfaceMaxStream(connection.Surface),
+				limitName: "max_stream_seconds", limit: connection.Surface.MaxStreamDuration(0),
 			}, failure)
 		},
 		Context: func(req *http.Request) (contracts.RequestContext, error) { return h.trusted(req, id) },
@@ -494,6 +494,9 @@ func (h *ConnectedHandler) dispatchAgentInvocation(w http.ResponseWriter, r *htt
 	case failure != nil:
 		writeAgentFailure(w, r, failure, "INVOCATION_FAILED")
 	default:
+		if response != nil { // a repeat would run the agent a second time
+			w.Header().Set("X-Should-Retry", "false")
+		}
 		writeAgentInvokeError(w, r, setup.id, usage, e)
 	}
 }
@@ -529,6 +532,11 @@ func writeAgentInvokeResponse(w http.ResponseWriter, r *http.Request, id string,
 	}
 	if upstreamID := response.Header.Get("X-Request-Id"); upstreamID != "" {
 		w.Header().Set(UpstreamRequestIDHeader, upstreamID)
+	}
+	if response.StatusCode >= http.StatusBadRequest {
+		// The end of the body settles the lease. If that fails too, it is not the reason
+		// for this answer.
+		usage.noteClass(errorClass(response.StatusCode))
 	}
 	return copyNativeStream(w, usage.agentBody(response.Body), func() {
 		for _, name := range []string{"Content-Type", "Cache-Control", "Retry-After"} {

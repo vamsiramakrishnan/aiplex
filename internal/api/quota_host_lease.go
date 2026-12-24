@@ -125,11 +125,7 @@ func quotaValidateNativeUsage(binding QuotaBinding, native map[string]int64) err
 	if len(mapped) > 1 {
 		var sum int64
 		for _, counter := range mapped {
-			value, present := native[counter]
-			if !present {
-				return quotaStatus(502, "QUOTA_USAGE_INCOMPLETE", "terminal usage omits the cache-write breakdown")
-			}
-			sum += value
+			sum += native[counter]
 		}
 		if sum != write {
 			return quotaStatus(502, "QUOTA_USAGE_INVALID", "cache-write breakdown conflicts with its total")

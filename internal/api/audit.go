@@ -2,6 +2,7 @@ package api
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"net"
 	"net/http"
@@ -9,6 +10,8 @@ import (
 	"time"
 
 	"github.com/rs/zerolog/log"
+
+	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 )
 
 // AuditEvent records a mutation for compliance and debugging.
@@ -24,11 +27,32 @@ type AuditEvent struct {
 	Action     string    `json:"action,omitempty"`
 }
 
+// statusCallerLeft stands for the status of a request whose caller left before an
+// answer. nginx and Google's APIs use the same number for it. It is never sent.
+const statusCallerLeft = 499
+
 // responseCapture wraps http.ResponseWriter to capture the status code.
 type responseCapture struct {
 	http.ResponseWriter
 	statusCode  int
 	wroteHeader bool
+}
+
+// unanswered reports whether the caller has left before anything was written.
+func (r *responseCapture) unanswered(ctx context.Context) bool {
+	return !r.wroteHeader && execution.CallerGone(ctx)
+}
+
+// status is the one to record for the request that ctx belongs to. If a handler writes
+// nothing, net/http sends 200, but only to a caller that is still there.
+func (r *responseCapture) status(ctx context.Context) int {
+	switch {
+	case r.statusCode != 0:
+		return r.statusCode
+	case r.unanswered(ctx):
+		return statusCallerLeft
+	}
+	return http.StatusOK
 }
 
 func (r *responseCapture) WriteHeader(code int) {
@@ -80,7 +104,7 @@ func AuditLog(next http.Handler) http.Handler {
 		}
 
 		start := time.Now()
-		rc := &responseCapture{ResponseWriter: w, statusCode: http.StatusOK}
+		rc := &responseCapture{ResponseWriter: w}
 		next.ServeHTTP(rc, r)
 
 		event := AuditEvent{
@@ -89,7 +113,7 @@ func AuditLog(next http.Handler) http.Handler {
 			Method:     r.Method,
 			Path:       r.URL.Path,
 			UserID:     extractOwner(r),
-			StatusCode: rc.statusCode,
+			StatusCode: rc.status(r.Context()),
 			DurationMs: time.Since(start).Milliseconds(),
 		}
 

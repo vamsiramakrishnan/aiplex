@@ -43,6 +43,13 @@ type sendFailure struct {
 	err error
 }
 
+func (f *sendFailure) dispatch() string {
+	if f.notSent {
+		return "not_sent"
+	}
+	return "unknown"
+}
+
 func (g *Gateway) sendWithSession(ctx context.Context, method string, body []byte, retryTransport bool, sessionID string) (Credential, *http.Response, *sendFailure) {
 	policy := retry.Policy{MaxAttempts: 1}
 	if retryTransport && g.options.Retry != nil {

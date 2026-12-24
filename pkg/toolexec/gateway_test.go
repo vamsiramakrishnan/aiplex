@@ -182,7 +182,7 @@ func TestGatewayPreDispatchFailuresAndAcknowledgementFailures(t *testing.T) {
 			case "observe":
 				lease.observeErr = errors.New("journal unavailable")
 			case "finish":
-				lease.finishErr = errors.New("settlement unavailable")
+				lease.finishErr = &execution.StatusError{Status: 503, Code: "QUOTA_USAGE_UNACKNOWLEDGED", Message: "not recorded", RetryAfter: time.Second}
 			case "denied":
 				opts.Prepare = func(context.Context, Invocation) (execution.Lease, error) {
 					return nil, &execution.StatusError{Status: 429, Code: "QUOTA", Message: "quota denied", RetryAfter: 1500 * time.Millisecond}
@@ -201,6 +201,13 @@ func TestGatewayPreDispatchFailuresAndAcknowledgementFailures(t *testing.T) {
 			}
 			if test == "denied" && w.Header().Get("Retry-After") != "2" {
 				t.Fatal("retry delay was not rounded safely", w.Header())
+			}
+			want := map[string]string{
+				"observe": `{"code":"EXECUTION_UNAVAILABLE","message":"tool accounting acknowledgement unavailable","dispatch":"responded","automatic_retry":false}`,
+				"finish":  `{"code":"QUOTA_USAGE_UNACKNOWLEDGED","message":"not recorded","dispatch":"responded","automatic_retry":false}`,
+			}[test]
+			if want != "" && (strings.TrimSpace(w.Body.String()) != want || w.Code != 503 || w.Header().Get("Retry-After") != "") {
+				t.Fatal("a repeat would run the tool again", w.Code, w.Header(), w.Body)
 			}
 			switch test {
 			case "credential", "claim":

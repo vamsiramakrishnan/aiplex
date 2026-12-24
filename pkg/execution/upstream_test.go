@@ -19,17 +19,17 @@ import (
 
 func TestDispatchTracePhases(t *testing.T) {
 	type want struct {
-		phase                       Phase
-		notSent, timedOut, exchange bool
-		status                      int
-		dispatch, kind              string
+		phase                        Phase
+		notSent, timedOut, callLimit bool
+		status                       int
+		dispatch, kind               string
 	}
 	check := func(t *testing.T, got *UpstreamError, want want) {
 		t.Helper()
 		if got == nil {
 			t.Fatal("the call did not fail")
 		}
-		if got.Phase != want.phase || got.NotSent != want.notSent || got.TimedOut != want.timedOut || got.Exchange != want.exchange || got.Status != want.status {
+		if got.Phase != want.phase || got.NotSent != want.notSent || got.TimedOut != want.timedOut || got.CallLimit != want.callLimit || got.Status != want.status {
 			t.Errorf("got %+v (cause %v), want %+v", got, got.Err, want)
 		}
 		if got.Dispatch() != want.dispatch || got.Kind() != want.kind {
@@ -115,7 +115,7 @@ func TestDispatchTracePhases(t *testing.T) {
 			<-r.Context().Done()
 		})
 		check(t, call(ctx, transport, target),
-			want{phase: PhaseHeaders, timedOut: true, exchange: true, dispatch: "unknown", kind: "timeout"})
+			want{phase: PhaseHeaders, timedOut: true, callLimit: true, dispatch: "unknown", kind: "timeout"})
 	})
 	t.Run("lost before the headers", func(t *testing.T) {
 		transport, target := serve(t, func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) })
@@ -131,7 +131,7 @@ func TestDispatchTracePhases(t *testing.T) {
 			<-r.Context().Done()
 		})
 		check(t, call(ctx, transport, target, pass),
-			want{phase: PhaseBody, timedOut: true, exchange: true, status: 200, dispatch: "responded", kind: "timeout"})
+			want{phase: PhaseBody, timedOut: true, callLimit: true, status: 200, dispatch: "responded", kind: "timeout"})
 	})
 	t.Run("cut body", func(t *testing.T) {
 		transport, target := serve(t, func(w http.ResponseWriter, _ *http.Request) {
@@ -203,6 +203,40 @@ func TestBodyKeepsItsFailure(t *testing.T) {
 	}
 }
 
+// At the limit of the call net/http closes an HTTP/1.1 connection, and an upstream that
+// notices may end its answer. That is no end of a whole answer.
+func TestNormalEndAfterTheLimit(t *testing.T) {
+	for _, test := range []struct {
+		name            string
+		major           int
+		length          int64
+		passed, timeout bool
+	}{
+		{"before the limit", 1, -1, false, false},
+		{"chunks", 1, -1, true, true},
+		{"announced length", 1, 4, true, false},
+		{"HTTP2", 2, -1, true, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx, pass := wait.Deadline(t.Context())
+			if test.passed {
+				pass()
+			}
+			_, trace := TraceDispatch(ctx)
+			data, err := io.ReadAll(trace.Body(ctx, &http.Response{
+				StatusCode: 200, ProtoMajor: test.major, ContentLength: test.length, Body: io.NopCloser(strings.NewReader("part")),
+			}))
+			if string(data) != "part" || (err != nil) != test.timeout {
+				t.Fatalf("read %q, %v", data, err)
+			}
+			var failure *UpstreamError
+			if test.timeout && (!errors.As(err, &failure) || failure.Kind() != "timeout" || !failure.CallLimit || failure.Status != 200) {
+				t.Fatalf("got %+v", err)
+			}
+		})
+	}
+}
+
 func TestUpstreamRefusalMapping(t *testing.T) {
 	const billed = "; the upstream may still process the request, so a retry can run and be billed twice"
 	for _, test := range []struct {
@@ -224,7 +258,7 @@ func TestUpstreamRefusalMapping(t *testing.T) {
 			504, "UPSTREAM_TIMEOUT", "upstream sent no response headers within 300s" + billed, "false"},
 		{UpstreamError{Phase: PhaseHeaders, Elapsed: 1260 * time.Millisecond},
 			502, "UPSTREAM_UNAVAILABLE", "upstream connection lost after 1.3s, before the response headers" + billed, "false"},
-		{UpstreamError{Phase: PhaseBody, Status: 200, TimedOut: true, Exchange: true, Elapsed: 30 * time.Minute},
+		{UpstreamError{Phase: PhaseBody, Status: 200, TimedOut: true, CallLimit: true, Elapsed: 30 * time.Minute},
 			504, "UPSTREAM_TIMEOUT", "upstream did not finish its response within 1800s" + billed, "false"},
 		{UpstreamError{Phase: PhaseBody, Status: 200, Elapsed: 42 * time.Millisecond},
 			502, "UPSTREAM_RESPONSE_INCOMPLETE", "upstream response ended early after 42ms" + billed, "false"},

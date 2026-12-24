@@ -35,8 +35,9 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 - On PostgreSQL, calls that share a budget wait for each other for the length of one commit. In 2.2.0 they failed each other's serialization checks and started over. With one tenant-wide budget, four replicas and 33 calls a second, 2.2.0 refused a quarter of the calls and added 3.6 s to the median of the others. Now all of them run and the median is 17 ms ([measurement](docs/production-qualification.md#calls-that-share-one-budget)).
 - A call that still waits too long is refused with `503 QUOTA_BUSY` and `Retry-After: 1`. In 2.2.0 this was `503 QUOTA_UNAVAILABLE`, which now means that the quota store failed.
 - Model, tool, agent and A2A calls wait up to 300 seconds for the response headers. The limit was 15 seconds, so a model that needed longer for its first byte was cut off. Connecting is limited to 10 seconds, and a dead connection is found within 45 seconds.
-- A model, tool or agent call that gets no complete answer has one status and code, with or without quota: `504 UPSTREAM_TIMEOUT` after a time limit, `502 UPSTREAM_UNAVAILABLE` without response headers, and `502 UPSTREAM_RESPONSE_INCOMPLETE` when the answer broke off. The message and `X-Should-Retry` say whether a repeat can run and be billed twice.
-- A complete answer without usage is delivered under quota once its call is recorded as unknown. The call keeps its hold, and the ledger class is `usage_missing`. Such an answer used to be refused with a `503`, or a stream lost its last event.
+- A model, tool or agent call that gets no complete answer has one status and code, with or without quota: `504 UPSTREAM_TIMEOUT` after a time limit, `502 UPSTREAM_UNAVAILABLE` without response headers, and `502 UPSTREAM_RESPONSE_INCOMPLETE` when the answer broke off. The message and `X-Should-Retry` say whether a repeat can run and be billed twice. An answer that arrived and that AIPlex holds back, for example because quota could not record it, has `X-Should-Retry: false`.
+- A tool call that the tool has answered, but that quota could not record, is refused with JSON and `dispatch: responded` instead of plain text. An A2A answer that quota holds back has the quota's own status and code instead of `502 A2A_UPSTREAM_READ_ERROR`.
+- A complete answer without usage, or whose usage lacks a figure that the quota meters, is delivered under quota once its call is recorded as unknown. The call keeps its hold, and the ledger class is `usage_missing`. Such an answer used to be refused, or a stream lost its last event.
 - A WebSocket session whose provider connection is lost closes with `1011` and the reason `UPSTREAM_RESPONSE_INCOMPLETE` instead of `1001`.
 - `429 RATE_LIMITED` says in `Retry-After` how many seconds the caller's window still lasts, instead of always `60`.
 - `AIPLEX_RATE_LIMIT_BACKEND=store` needs PostgreSQL or SQLite. With another storage backend the API refuses to start instead of counting per replica.
@@ -75,8 +76,13 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 
 - A usage report could be lost when the database was busy at the end of a call, and its budget stayed held. The report is now accepted and booked in one transaction, and kept for a later try if that cannot commit.
 - A slow or failing provider was answered with `503 EXECUTION_UNAVAILABLE` under quota, without a line in the log. The caller now gets the failure itself, and a provider's own error unchanged.
-- A model stream or another body that breaks off no longer ends like a complete answer. The caller gets an [error event](docs/access-points.md#response-headers) in its own protocol and a broken transfer, or a `502` or `504` if it has received nothing yet.
+- A model stream or another body that breaks off or reaches its time limit no longer ends like a complete answer. The caller gets an [error event](docs/access-points.md#response-headers) in its own protocol and a broken transfer, or a `502` or `504` if it has received nothing yet.
 - The circuit breaker and `fallback.on` see provider errors, time limits and broken answers of calls under quota.
+- A WebSocket session that the provider refuses is logged, has the ledger class `upstream_error`, and counts for the route and its circuit breaker. It was recorded like a session that had run.
+- A damaged event of an Anthropic model that is served through a bridge ends the stream with the error `bridge_error`. The event was left out, and the answer looked complete.
+- The provider's own `X-Should-Retry` reaches the caller with the provider's errors.
+- Image, audio, file and batch calls, and sessions under a request quota, release their budget when no connection to the provider was obtained. They kept it held.
+- A stream that the provider ends with an error event is settled as one request under a request quota. Only Bedrock's were. The others stayed unknown and held their budget.
 - A stream whose caller leaves between the provider's last event and the end of the answer is booked with its final usage. That usage was dropped, and the call held its budget.
 - `AIPLEX_QUOTA_CLIENT_DISCONNECT_SETTLE_AFTER` covers every caller that leaves. It missed those that stopped reading or closed the connection while an answer was written, and those of tools, agents and metered WebSocket sessions. Their calls held their budget.
 - A response on a token-metered Realtime or Responses session that failed, was cancelled or ended incomplete is settled with the usage that the provider reports for it. It used to stay held. A Gemini Live window that is cut off keeps the usage reported so far.
@@ -84,8 +90,10 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 - Calls that end while the quota store is out of reach, for example during a database failover, are booked when it is back. In 2.2.0 their usage was lost and they held their budget without a trace.
 - A prompt that Google blocks is settled with the usage it reports. It used to stay unknown.
 - An MCP resource or prompt request that was never sent is settled at zero, and the size of its answer is no longer counted twice in the usage ledger.
-- A caller that disconnects is recorded as `client_disconnected` for tools and agents too, not as a failure of the tool or agent.
+- A caller that disconnects is recorded as `client_disconnected` for tools and agents too, not as a failure of the tool or agent. A call that it did not wait for no longer counts as a `502` in `http_server_request_duration_seconds` and the audit log.
 - An agent whose delegated call broke off gets a `502` instead of a shortened result.
+- When a child of a managed delegation fails, its error reaches the caller also if the use of the agent itself cannot be recorded. The caller got a `503` about the quota instead.
+- A redirect from an A2A agent is an error, `502 UPSTREAM_A2A_ERROR`. One with a JSON body was passed on as the agent's answer.
 - A2A calls without streaming were cut after 15 seconds in total. The device broker gave up after 90 seconds without response headers, although its guide promises ten minutes.
 - A panic is logged with the request ID and its stack, and nothing is appended to an answer that had begun.
 - A model call under quota holds its request body twice in memory while it waits for the provider, like a call without quota. It was four times.

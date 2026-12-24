@@ -234,10 +234,7 @@ func nativeErrorBodyWithMeta(protocol string, status int, code, message string, 
 		}
 		value = map[string]any{"error": map[string]any{"message": message, "type": errType, "param": nil, "code": errCode}}
 	}
-	structured := hookCode(code) || policyCode(code) || quotaCode(code) || capacityCode(code) ||
-		delegatedOAuthCode(code) || trafficControlCode(code) || upstreamCode(code) ||
-		(strings.EqualFold(code, "CREDENTIAL_UNAVAILABLE") && len(meta.Details) > 0)
-	if structured {
+	if structuredCode(code) || (strings.EqualFold(code, "CREDENTIAL_UNAVAILABLE") && len(meta.Details) > 0) {
 		// Refusals carry their stable code in each protocol's own place for a
 		// machine-readable reason.
 		switch protocol {
@@ -253,7 +250,7 @@ func nativeErrorBodyWithMeta(protocol string, status int, code, message string, 
 			}
 			value["error"].(map[string]any)["details"] = []any{errorInfo}
 		case WireBedrockConverse, WireBedrockInvoke:
-			if hookCode(code) || policyCode(code) || quotaCode(code) || delegatedOAuthCode(code) || trafficControlCode(code) || upstreamCode(code) || len(meta.Details) > 0 {
+			if !capacityCode(code) || len(meta.Details) > 0 {
 				value["code"] = strings.ToLower(code)
 				attachNativeDetailFields(value, meta.Details)
 			}
@@ -290,7 +287,7 @@ func buildGoogleErrorInfoMetadata(status int, code string, meta nativeErrorMeta)
 	if trafficControlCode(code) {
 		out["retryable"] = "true"
 	}
-	if upstreamCode(code) && meta.ShouldRetry != "" {
+	if meta.ShouldRetry != "" {
 		out["retryable"] = meta.ShouldRetry
 	}
 	for _, key := range []string{"reason", "oauth_profile_ref", "authorize_path", "status_path", "identity_ref", "reauth_cause"} {
@@ -390,6 +387,13 @@ func trafficControlCode(code string) bool {
 // upstreamCode reports a failed upstream call: the code tells the caller whether a
 // repeat can run and be billed twice.
 func upstreamCode(code string) bool { return strings.HasPrefix(strings.ToUpper(code), "UPSTREAM_") }
+
+// structuredCode reports a refusal whose code every protocol carries in a place of
+// its own.
+func structuredCode(code string) bool {
+	return hookCode(code) || policyCode(code) || quotaCode(code) || capacityCode(code) ||
+		delegatedOAuthCode(code) || trafficControlCode(code) || upstreamCode(code)
+}
 
 func nonRetryableQuotaExhaustion(status int, code string) bool {
 	return status == http.StatusTooManyRequests && strings.EqualFold(code, "QUOTA_BUDGET_EXHAUSTED")
@@ -650,7 +654,7 @@ func (w *nativeErrorWriter) finish() {
 		return
 	}
 	if code, message, rawDetails, ok := aiplexErrorWithDetails(w.Header().Get("Content-Type"), w.buf.Bytes()); ok {
-		if hdrCode := strings.TrimSpace(w.Header().Get("X-Aiplex-Error-Code")); code == "" && (policyCode(hdrCode) || quotaCode(hdrCode) || capacityCode(hdrCode) || delegatedOAuthCode(hdrCode) || trafficControlCode(hdrCode) || upstreamCode(hdrCode)) {
+		if hdrCode := strings.TrimSpace(w.Header().Get("X-Aiplex-Error-Code")); code == "" && structuredCode(hdrCode) {
 			code = hdrCode
 		}
 		if code == "" {

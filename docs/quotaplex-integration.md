@@ -386,16 +386,22 @@ caller gets an error event in its own protocol and a transfer that does not end
 properly ([access points](access-points.md#response-headers)); a harness that reads
 only the HTTP status takes such an answer for a success.
 
-An answer that is complete except for its usage is not a broken one. The attempt is
-first recorded as `unknown` and keeps its hold, which is the most the request can
-cost. Then the caller gets the whole answer, because refusing it would make a client
-repeat a call that was answered, and hold and pay for it again. The usage ledger has
-the class [`usage_missing`](usage-ledger.md#error-classes) and the log has
+An answer that is complete except for its usage is not a broken one. The same holds
+if its usage lacks a figure that the binding meters, such as the cached part of the
+input. The attempt is first recorded as `unknown` and keeps its hold, which is the
+most the request can cost. The figures that did arrive prove the least it used. Then
+the caller gets the whole answer, because refusing it would make a client repeat a
+call that was answered, and hold and pay for it again. The usage ledger has the class
+[`usage_missing`](usage-ledger.md#error-classes) and the log has
 [one warning](observability.md#failed-upstream-calls). Reconcile such an attempt
 like any other unknown one. If one provider often omits usage, its holds add up
-until they are reconciled or expire. The answer stays withheld if the unknown state
-cannot be recorded (`503 QUOTA_UNKNOWN_UNACKNOWLEDGED`) or if the model version is
-not the one that the binding admits.
+until they are reconciled or expire.
+
+The answer stays withheld if the unknown state cannot be recorded
+(`503 QUOTA_UNKNOWN_UNACKNOWLEDGED`), if the model version is not the one that the
+binding admits, or if the usage contradicts itself or shows consumption that the
+binding does not meter. The refusal has `X-Should-Retry: false`, because a repeat
+runs the call again.
 
 The store can be out of reach at the end of a call, for example while a database
 fails over. The caller then gets no complete answer, because nothing would show what it
@@ -464,11 +470,12 @@ meter:
 - for text profiles, an **estimate**, but not more than the admission reserved: four
   bytes of text count as one token. Input is every string, name and number of the
   request, unless the provider already reported it, and counts as uncached. Output is
-  the text that arrived.
+  the text that arrived, in a stream or as a complete answer.
 
 The estimate leaves out what the gateway cannot see: a conversation the provider
 stores (`previous_response_id`), cached content referred to by name, and reasoning
-that was never sent. A meter with neither figure, such as those of a Realtime response
+that was never sent. It also leaves out the output of an answer that was not streamed
+and broke off. A meter with neither figure, such as those of a Realtime response
 that was cut off, is settled as zero and marked `unknown` in the attempt's `usage_basis`. Budget views show how many requests were
 settled with an estimate (`estimated_requests`).
 

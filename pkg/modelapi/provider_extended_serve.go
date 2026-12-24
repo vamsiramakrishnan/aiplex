@@ -186,11 +186,12 @@ func (x *extendedExchange) serveMediaSSE() *fault {
 		extendedExchange: x, progress: x.g.newSSEProgress(x.op),
 		usage: mediaUsage{counters: map[string]int64{}, dimensions: map[string]string{}},
 	}
+	events := x.events(&stream.progress)
 	if x.run != nil {
-		return x.relayLeased(stream)
+		return x.relayLeased(events, stream)
 	}
 	readable := true
-	ended, broken := x.relayOpen(func(raw []byte) *fault {
+	ended, broken := x.relayOpen(events, func(raw []byte) *fault {
 		if _, err := stream.handleFrame(raw); err != nil {
 			readable = false
 			x.noteProviderError(err)
@@ -325,7 +326,7 @@ func (x *extendedExchange) serveFileUpload() *fault {
 		err = x.g.options.Ownership.Bind(x.r.Context(), x.owner, Resource{openAIBatchFileResource, id})
 	}
 	if err != nil {
-		return x.undeliverable(err, "OWNERSHIP_UNAVAILABLE", "resource ownership could not be persisted")
+		return x.refuseAnswer(err, afterResponse("OWNERSHIP_UNAVAILABLE", "resource ownership could not be persisted"))
 	}
 	if err = x.batchMarker(); err != nil {
 		return x.fail(execution.ProtocolComplete, err)
@@ -373,7 +374,7 @@ func (x *extendedExchange) serveBatchCreate() *fault {
 		cancel()
 	}
 	if err != nil {
-		return x.undeliverable(err, "BATCH_UNAVAILABLE", "batch could not be durably tracked")
+		return x.refuseAnswer(err, afterResponse("BATCH_UNAVAILABLE", "batch could not be durably tracked"))
 	}
 	if err = x.batchMarker(); err != nil {
 		return x.fail(execution.ProtocolComplete, err)
@@ -483,7 +484,7 @@ func (x *extendedExchange) servePrediction() *fault {
 		err = x.run.resource(Resource{x.op.ResourceKind, id})
 	}
 	if err != nil {
-		return x.undeliverable(err, "OWNERSHIP_UNAVAILABLE", "resource ownership could not be persisted")
+		return x.refuseAnswer(err, afterResponse("OWNERSHIP_UNAVAILABLE", "resource ownership could not be persisted"))
 	}
 	return x.release(data, false)
 }
@@ -497,7 +498,7 @@ func (x *extendedExchange) serveBatchRead() *fault {
 	}
 	id, object, err := batchObjectID(x.spec.provider, data)
 	if err != nil || id != x.metadata.Resource.ID {
-		return x.undeliverable(fmt.Errorf("batch object identity mismatch"), "UPSTREAM_RESPONSE_INVALID", "upstream batch object is invalid")
+		return x.refuseAnswer(fmt.Errorf("batch object identity mismatch"), afterResponse("UPSTREAM_RESPONSE_INVALID", "upstream batch object is invalid"))
 	}
 	var files []Resource
 	err = x.g.advanceBatch(x.r.Context(), x.owner, x.spec.provider, id, func(record *BatchRecord) {
@@ -523,7 +524,7 @@ func (x *extendedExchange) serveBatchRead() *fault {
 		}
 	}
 	if err != nil {
-		return x.undeliverable(err, "UPSTREAM_RESPONSE_UNACKNOWLEDGED", "batch state could not be acknowledged")
+		return x.refuseAnswer(err, afterResponse("UPSTREAM_RESPONSE_UNACKNOWLEDGED", "batch state could not be acknowledged"))
 	}
 	if err = x.batchMarker(); err != nil {
 		return x.fail(execution.ProtocolComplete, err)

@@ -305,9 +305,10 @@ print the receipt of a successful call. On errors, the Go, Python and TypeScript
 SDK error types carry the receipt as `AttemptID`, `attempt_id` and `attemptId`;
 the Go SDK's `ToolCallError` also has `AttemptID`. An attempt receipt identifies
 one accounting attempt. Inspect its state before deciding whether to issue a
-new call. A tool can finish upstream and return HTTP 503 to its caller if the
-gateway cannot acknowledge accounting, so a `tools/call` 503 says the tool may
-already have completed. The exceptions are the 503s the API sends only before
+new call. If AIPlex cannot record a call that a tool has already answered, the
+caller gets an error, usually a 503, with `dispatch: responded`. So the CLI says
+of a `tools/call` 503 that the tool may already have completed. The exceptions
+are the 503s with `dispatch: not_sent` and those the API sends only before
 dispatch (`TOOL_CONFIGURATION_UNAVAILABLE`, `TOOL_EXECUTION_UNAVAILABLE`,
 `HOOK_POLICY_UNAVAILABLE`, `QUOTA_UNAVAILABLE`, `QUOTA_BUSY`): they authorize no dispatch, but
 do not show whether an earlier attempt ran. Tenant and current-access outages are
@@ -325,9 +326,9 @@ have to sign in again.
 
 A `tools/call` 502 or 504 says that the tool server could not be reached, was too
 slow or gave no valid answer. The CLI prints the `dispatch` the API reports.
-`not_sent` means that the call never left the gateway. With `unknown` or
-`responded` the tool may have run or may still be running, so check before you
-call it again.
+`not_sent` means that AIPlex obtained no connection to the tool server. With
+`unknown` or `responded` the tool may have run or may still be running, so check
+before you call it again.
 
 A tool server's own JSON-RPC error is not marked with `X-Aiplex-Error-Code`, so
 the CLI shows it as the tool server's answer (exit 1): the call reached the tool,

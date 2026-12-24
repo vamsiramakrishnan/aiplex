@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -49,7 +50,15 @@ func TestToolDispatchOutcomeAcrossSurfacesSDKAndLedger(t *testing.T) {
 	silentUpstream := httptest.NewServer(http.HandlerFunc(hang))
 	defer silentUpstream.Close()
 
-	allowedOrigins := []string{closedOrigin, resetUpstream.URL, invalidUpstream.URL, silentUpstream.URL}
+	answeringUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var call struct{ ID json.RawMessage }
+		_ = json.NewDecoder(r.Body).Decode(&call)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"content":[]}}`, call.ID)
+	}))
+	defer answeringUpstream.Close()
+
+	allowedOrigins := []string{closedOrigin, resetUpstream.URL, invalidUpstream.URL, silentUpstream.URL, answeringUpstream.URL}
 
 	type scenario struct {
 		name              string
@@ -110,6 +119,15 @@ func TestToolDispatchOutcomeAcrossSurfacesSDKAndLedger(t *testing.T) {
 			wantDispatch:  "responded",
 			wantAutoRetry: boolPtr(false),
 		},
+		{
+			name:          "answered but not recorded",
+			endpoint:      answeringUpstream.URL + "/mcp",
+			withQuota:     true,
+			wantStatus:    http.StatusServiceUnavailable,
+			wantCode:      "QUOTA_USAGE_UNACKNOWLEDGED",
+			wantDispatch:  "responded",
+			wantAutoRetry: boolPtr(false),
+		},
 	}
 
 	for _, sc := range scenarios {
@@ -167,7 +185,8 @@ func TestToolDispatchOutcomeAcrossSurfacesSDKAndLedger(t *testing.T) {
 						},
 					}},
 				}
-				quota, err := NewQuotaHost(context.Background(), qCfg, quotaplex.NewMemoryStore(), func() time.Time { return apQuotaNow }, nil, nil)
+				store := &fewReports{Store: quotaplex.NewMemoryStore()} // takes no report of what a call has used
+				quota, err := NewQuotaHost(context.Background(), qCfg, store, func() time.Time { return apQuotaNow }, nil, nil)
 				if err != nil {
 					t.Fatal(err)
 				}

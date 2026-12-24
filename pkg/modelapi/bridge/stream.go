@@ -638,7 +638,7 @@ func (s *anthropicToClientStream) consumeEvent(eventName string, data []byte) er
 	}
 	var env anthropicSSEEnvelope
 	if err := json.Unmarshal(trimmed, &env); err != nil {
-		return nil
+		return fmt.Errorf("invalid Anthropic SSE event: %w", err)
 	}
 	if eventName == "" {
 		eventName = env.Type

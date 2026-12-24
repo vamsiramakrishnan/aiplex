@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -199,6 +200,55 @@ func TestHostHearsWhyThereIsNoResponse(t *testing.T) {
 				heard.Err = nil
 				if heard != test.heard {
 					t.Fatalf("the host was told %+v, want %+v", heard, test.heard)
+				}
+			})
+		}
+	}
+}
+
+// A handshake that breaks off is a failure of the tool server too, though the call
+// itself was never sent.
+func TestHostHearsWhyTheHandshakeFailed(t *testing.T) {
+	for step, broken := range []string{"initialize", "notifications/initialized"} {
+		for _, expires := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/expires %t", broken, expires), func(t *testing.T) {
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					method, id := isolatedRequest(t, r)
+					w.Header().Set("MCP-Session-Id", "session")
+					w.Header().Set("Content-Type", "application/json")
+					if method == broken {
+						w.Header().Set("Content-Length", "1000") // of which none arrives
+					}
+					if method != "initialize" {
+						w.WriteHeader(http.StatusAccepted)
+					} else if method != broken {
+						fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":%s}`, id, initializeResult)
+					}
+					if method == broken && expires {
+						w.(http.Flusher).Flush()
+						<-r.Context().Done()
+					}
+				}))
+				defer server.Close()
+				ctx, pass := wait.Deadline(t.Context())
+				opts, trips := toolOptions(server, &recordingLease{}), 0
+				opts.HTTPClient = &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+					response, err := server.Client().Transport.RoundTrip(r)
+					if trips++; expires && trips == step+1 {
+						pass()
+					}
+					return response, err
+				})}
+				var results []execution.Result
+				opts.ObserveResult = func(_ context.Context, result execution.Result) { results = append(results, result) }
+				w := httptest.NewRecorder()
+				isolatedGateway(t, server, opts).ServeHTTP(w, toolRequest(toolBody).WithContext(ctx))
+				if w.Code != 502 || w.Header().Get(errorcode.Header) != "UPSTREAM_SESSION_FAILED" {
+					t.Errorf("%d %s", w.Code, w.Body)
+				}
+				var failure *execution.UpstreamError
+				if len(results) != 1 || !results[0].NotSent || !errors.As(results[0].Err, &failure) || failure.Phase != execution.PhaseBody || failure.TimedOut != expires {
+					t.Errorf("the host was told %+v", results)
 				}
 			})
 		}

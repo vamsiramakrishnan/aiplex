@@ -139,12 +139,12 @@ CASES = (
     ),
     Mutation(
         "settlement-replaces-failure", "pkg/modelapi/exchange.go",
-        "\t\t_ = x.run.finish(execution.Result{StatusCode: x.response.StatusCode, ResponseComplete: true, "
+        "\t_ = x.run.finish(execution.Result{StatusCode: x.response.StatusCode, ResponseComplete: true, "
         "Rejected: x.g.rejectedBeforeProcessing(x.response.StatusCode)})\n",
-        "\t\tif err := x.run.finish(execution.Result{StatusCode: x.response.StatusCode, ResponseComplete: true, "
+        "\tif err := x.run.finish(execution.Result{StatusCode: x.response.StatusCode, ResponseComplete: true, "
         "Rejected: x.g.rejectedBeforeProcessing(x.response.StatusCode)}); err != nil {\n"
-        "\t\t\treturn nil, x.faultOf(err)\n\t\t}\n",
-        "TestProviderErrorUnderQuotaFallsOver", "upstream_response_unacknowledged", "internal/api",
+        "\t\tx.endBroken(x.faultOf(err))\n\t}\n",
+        "TestProviderErrorUnderQuotaFallsOver", "upstream response could not be acknowledged", "internal/api",
     ),
     Mutation(
         "ignore-stream-flush", "pkg/modelapi/bridge/stream.go",
