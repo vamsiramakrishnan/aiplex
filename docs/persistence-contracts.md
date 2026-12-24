@@ -169,7 +169,9 @@ storage retain their numeric revision wire formats.
 Configuration normalization is shared by adapters: bounded object validation,
 payload/key identity agreement, revision stamping and agent credential stripping
 have one implementation. SQL reads retrieve the payload and revision in one
-snapshot. Transaction retries reset externally returned candidates. Quota's
+snapshot. The roles, the caller's own grants and the configuration generation also
+come from one snapshot, so a change that touches several of them is never seen in
+part. Transaction retries reset externally returned candidates. Quota's
 multi-record transaction and uncertainty/evidence rules remain domain-owned.
 
 ## Configuration fingerprints

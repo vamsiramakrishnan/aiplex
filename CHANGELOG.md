@@ -121,6 +121,7 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 - A PostgreSQL URL with an unescaped `@` in the password is refused with a message that says so. The API used to look for the part behind the `@` as a host, and wrote it to the log.
 - `adjustments:bulk` recognizes a repeat with an equal amount (`"1.0"` and `"1.00"`) or scope, like the route for a single top-up.
 - Reads and writes of one stored resource on PostgreSQL no longer scan all resources of its kind while the database has no statistics for them.
+- On PostgreSQL the roles and the grants of a caller are read in one statement. It was a transaction of five, six times per model call, and a change of both could be seen in part.
 - `aiplex export` works for the administrator of a tenant other than the home tenant. The bundle then names `role_bindings` as left out.
 - `aiplex export` and `aiplex import` wait when the per-caller rate limit is reached, and an import reads what the tenant holds by listing each section once. 2.2.0 took the `429` for a failure and asked for every entry, so a large tenant could not be imported.
 - `aiplex import` saves a resource after those that it refers to, such as a parent budget before the budgets below it. An access point and a client registration that refer to each other can be imported too: the access point admits nobody until both are saved. Bundles that 2.1.0 wrote can be read.

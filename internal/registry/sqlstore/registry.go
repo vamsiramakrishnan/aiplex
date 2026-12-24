@@ -1215,51 +1215,49 @@ func (s *Store) ModifyUserScopes(ctx context.Context, userID string, fn func([]s
 }
 
 // ReadIdentityAccess returns role bindings, manual grants, and configuration
-// generation from one consistent SQL snapshot.
+// generation from one consistent SQL snapshot, that of a single statement. In a
+// PostgreSQL transaction each statement would have its own, and a gateway call,
+// which checks its caller several times, would wait for every step of it.
 func (s *Store) ReadIdentityAccess(ctx context.Context, principal string) ([]models.RoleBinding, []string, int64, error) {
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	rows, err := s.db.QueryContext(ctx, s.rebind(`SELECT kind, generation, payload_json FROM (
+ SELECT '' AS kind, '' AS id, generation, '' AS payload_json FROM configuration_head WHERE id = 1
+ UNION ALL SELECT kind, id, 0, payload_json FROM legacy_entities WHERE kind = ? AND id = ?
+ UNION ALL SELECT kind, id, 0, payload_json FROM legacy_entities WHERE kind = ?
+) AS access ORDER BY kind, id`), kindUserScopes, principal, kindRoleBinding)
 	if err != nil {
 		return nil, nil, 0, err
 	}
-	defer func() { _ = tx.Rollback() }()
-
-	var gen int64
-	if err := tx.QueryRowContext(ctx, `SELECT generation FROM configuration_head WHERE id = 1`).Scan(&gen); err != nil {
-		return nil, nil, 0, err
-	}
-	var manual []string
-	var rawScopes string
-	err = tx.QueryRowContext(ctx, s.rebind(`SELECT payload_json FROM legacy_entities WHERE kind = ? AND id = ?`), kindUserScopes, principal).Scan(&rawScopes)
-	if err == nil {
-		var parsed sqlUserScopes
-		if uerr := json.Unmarshal([]byte(rawScopes), &parsed); uerr != nil {
-			return nil, nil, 0, uerr
-		}
-		manual = parsed.Scopes
-	} else if !scanErrNotFound(err) {
-		return nil, nil, 0, err
-	}
-	rows, err := tx.QueryContext(ctx, s.rebind(`SELECT payload_json FROM legacy_entities WHERE kind = ? ORDER BY id ASC`), kindRoleBinding)
-	if err != nil {
-		return nil, nil, 0, err
-	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	bindings := []models.RoleBinding{}
+	var manual sqlUserScopes
+	generation := int64(-1)
 	for rows.Next() {
-		var raw string
-		if err := rows.Scan(&raw); err != nil {
+		var kind, payload string
+		var n int64
+		if err := rows.Scan(&kind, &n, &payload); err != nil {
 			return nil, nil, 0, err
 		}
-		var rb models.RoleBinding
-		if err := json.Unmarshal([]byte(raw), &rb); err != nil {
+		switch kind {
+		case kindRoleBinding:
+			var binding models.RoleBinding
+			err = json.Unmarshal([]byte(payload), &binding)
+			bindings = append(bindings, binding)
+		case kindUserScopes:
+			err = json.Unmarshal([]byte(payload), &manual)
+		default:
+			generation = n
+		}
+		if err != nil {
 			return nil, nil, 0, err
 		}
-		bindings = append(bindings, rb)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, nil, 0, err
 	}
-	return bindings, manual, gen, nil
+	if generation < 0 {
+		return nil, nil, 0, sql.ErrNoRows
+	}
+	return bindings, manual.Scopes, generation, nil
 }
 
 func (s *Store) putVersionedUnconditional(ctx context.Context, kind, id string, v any) (registry.ConfigurationRecord, error) {
