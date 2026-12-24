@@ -56,7 +56,7 @@ agents available for inspection in the local stack.
 [quota-cost.json](quota-cost.json) shows a minimal operator file for one surface. Replace its placeholder tariff and bindings for your deployment, then set these variables on the `aiplex-api` process.
 
 ```bash
-export AIPLEX_MODULES=mcplex,a2aplex,llmplex,skillsplex,clientplex,networking,quotaplex
+export AIPLEX_MODULES=mcplex,a2aplex,llmplex,skillsplex,clientplex,networking,inspectionplex,quotaplex
 export AIPLEX_QUOTA_FILE=$PWD/examples/budgets/quota-cost.json
 ```
 

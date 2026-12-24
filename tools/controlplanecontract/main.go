@@ -286,6 +286,9 @@ func buildSchemas(root string, filters []string) (object, error) {
 	if err := addDerivedDecimalSchemas(typeOpts); err != nil {
 		return nil, err
 	}
+	if err := addBudgetTextLimits(typeOpts); err != nil {
+		return nil, err
+	}
 	schemas := object{}
 	for name, typ := range types {
 		schema, err := jsonschema.ForType(typ, typeOpts)
@@ -653,5 +656,21 @@ func addDerivedDecimalSchemas(opts *jsonschema.ForOptions) error {
 		schema.Properties["gross_amount_decimal"] = &jsonschema.Schema{Type: "string", Description: "gross_amount as an exact decimal at scale (derived)."}
 		opts.TypeSchemas[typ] = schema
 	}
+	return nil
+}
+
+// addBudgetTextLimits publishes the limits budgets.Budget.ValidateText holds
+// the budget's texts to. maxLength counts code points, as the server does. The
+// v1 contract states none for display_name, and a constraint added later would
+// break it (tools/v1compat), so that limit is a description only.
+func addBudgetTextLimits(opts *jsonschema.ForOptions) error {
+	typ := reflect.TypeFor[budgets.Budget]()
+	schema, err := jsonschema.ForType(typ, opts)
+	if err != nil {
+		return fmt.Errorf("%s: %w", typ, err)
+	}
+	schema.Properties["display_name"].Description = fmt.Sprintf("At most %d characters.", budgets.MaxDisplayNameLength)
+	schema.Properties["refusal_message"].MaxLength = jsonschema.Ptr(budgets.MaxRefusalMessageLength)
+	opts.TypeSchemas[typ] = schema
 	return nil
 }

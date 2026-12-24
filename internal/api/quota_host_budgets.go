@@ -449,8 +449,9 @@ func (h *QuotaHost) resolveBudgets(ctx context.Context, tenantID string, tenant 
 
 // budgetAdmissionError renders a denial that a tenant budget caused. A caller
 // that is a direct member of the budget learns its name and remaining
-// allowance; a caller that reaches it only through a child budget learns only
-// the child's name; anything else gets the generic quota message.
+// allowance; a caller that reaches it only through a child budget learns the
+// child's name and what the operator wrote for callers; anything else gets the
+// generic quota message.
 func (h *QuotaHost) budgetAdmissionError(ctx context.Context, tenantID string, denied *quotaplex.AdmissionDenied, bd budgetDraws) error {
 	base := quotaAdmissionError(denied).(*execution.StatusError)
 	id := denied.Decision.BudgetID
@@ -484,14 +485,16 @@ func (h *QuotaHost) budgetAdmissionError(ctx context.Context, tenantID string, d
 		}
 		switch denied.Decision.Reason {
 		case quotaplex.ReasonBudgetExhausted:
-			base.Message = fmt.Sprintf("a budget above %q is exhausted", child)
-			h.attachBudgetExhaustedTopUp(ctx, tenantID, false, "", base)
+			base.Message = withRefusalMessage(match.Budget, fmt.Sprintf(`a budget above "%s" is exhausted`, child))
+			if match.Budget.AllowsSelfServiceTopUp() {
+				h.attachBudgetExhaustedTopUp(ctx, tenantID, false, "", base)
+			}
 		default:
-			base.Message = fmt.Sprintf("a budget above %q cannot account for this request", child)
+			base.Message = fmt.Sprintf(`a budget above "%s" cannot account for this request`, child)
 		}
 		return base
 	}
-	name := fmt.Sprintf("%q (%s)", match.Budget.Name(), match.ID)
+	name := fmt.Sprintf(`"%s" (%s)`, match.Budget.Name(), match.ID) // not %q, which escapes the joiners of many scripts
 	switch denied.Decision.Reason {
 	case quotaplex.ReasonBudgetExhausted:
 		base.Message = fmt.Sprintf("budget %s cannot cover this request", name)
@@ -520,9 +523,7 @@ func (h *QuotaHost) budgetAdmissionError(ctx context.Context, tenantID string, d
 			}
 			base.Message += fmt.Sprintf("; the window resets in %s", rounded)
 		}
-		if match.Budget.RefusalMessage != "" {
-			base.Message = fmt.Sprintf("%s (%s)", match.Budget.RefusalMessage, base.Message)
-		}
+		base.Message = withRefusalMessage(match.Budget, base.Message)
 		if match.Budget.IsCompoundPartition() || !match.Budget.AllowsSelfServiceTopUp() {
 			if base.Headers == nil {
 				base.Headers = map[string]string{}
@@ -546,6 +547,15 @@ func (h *QuotaHost) budgetAdmissionError(ctx context.Context, tenantID string, d
 		base.Message = fmt.Sprintf("budget %s counts %s, which this operation cannot meter", name, match.Budget.EffectiveUnit())
 	}
 	return base
+}
+
+// withRefusalMessage puts the operator's text for callers, if the budget has
+// one, in front of what AIPlex says about the refusal.
+func withRefusalMessage(b budgets.Budget, detail string) string {
+	if b.RefusalMessage == "" {
+		return detail
+	}
+	return b.RefusalMessage + " (" + detail + ")"
 }
 
 // deniedDraw uses the window selected by admission. Never reconstruct a

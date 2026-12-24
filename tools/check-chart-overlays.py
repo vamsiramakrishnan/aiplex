@@ -36,7 +36,14 @@ def render(files=(), settings=None, error=None, values=None):
         assert result.returncode and error in result.stderr, (files, settings, error, result.stderr[-400:])
         return None
     assert result.returncode == 0, (files, settings, result.stderr[-800:])
-    return {(d["kind"], d["metadata"]["name"]): d for d in yaml.safe_load_all(result.stdout) if d}
+    chart = {(d["kind"], d["metadata"]["name"]): d for d in yaml.safe_load_all(result.stdout) if d}
+    for (kind, name), doc in chart.items():
+        if kind == "Deployment":
+            for c in doc["spec"]["template"]["spec"]["containers"]:
+                # An upgrade changes only the first of two variables with one name.
+                names = [e["name"] for e in c.get("env", [])]
+                assert len(names) == len(set(names)), (files, settings, name, "repeated variable", names)
+    return chart
 
 
 def container(chart, name):
@@ -88,6 +95,9 @@ def check_ha():
     host, = [t for t in spec["topologySpreadConstraints"] if t["topologyKey"] == "kubernetes.io/hostname"]
     assert host["whenUnsatisfiable"] == "ScheduleAnyway" and "minDomains" not in host
     assert spec["terminationGracePeriodSeconds"] > 55 + 10
+    # The cluster autoscaler does not remove a node with an API pod on it.
+    annotations = deployment["template"]["metadata"]["annotations"]
+    assert annotations["cluster-autoscaler.kubernetes.io/safe-to-evict"] == "false"
     assert env(api)["GOMEMLIMIT"] == "920MiB"
     assert env(api)["AIPLEX_DB_MAX_OPEN_CONNS"] == "25"
     opa = chart[("Deployment", "opa-ext-authz")]["spec"]
@@ -134,6 +144,12 @@ def check_guards():
         ({**two, **noproj}, "resolves to memory"),
         ({**two, **noproj, "api.env.AIPLEX_STORAGE_BACKEND": "sqlite"}, "resolves to sqlite"),
         ({"api.terminationGracePeriodSeconds": 20}, "must exceed api.drainTimeout"),
+        ({"api.drainTimeout": "2m"}, "must exceed api.drainTimeout"),
+        # A duration the chart cannot compare with the grace period.
+        ({"api.drainTimeout": "1m30s"}, "api.drainTimeout (1m30s) must be whole seconds or minutes"),
+        ({"api.drainTimeout": "1h"}, "api.drainTimeout"),
+        ({"api.drainTimeout": "0s"}, "api.drainTimeout"),
+        ({"api.env.AIPLEX_DRAIN_TIMEOUT": "90s"}, "set api.drainTimeout, not api.env.AIPLEX_DRAIN_TIMEOUT"),
         ({"api.goMemLimit": "lots"}, "api.goMemLimit"),
         ({"api.storage.pool.maxOpenConns": 0}, "maxOpenConns >= 1"),
         ({"api.storage.pool.maxIdleConns": 50}, "maxIdleConns <= maxOpenConns"),
@@ -204,21 +220,60 @@ DIGEST = "sha256:" + "ab" * 32
 
 def check_concurrency():
     _, api = container(render(), "aiplex-api")
-    defaults = {"AIPLEX_MAX_IN_FLIGHT": "512", "AIPLEX_MAX_QUEUED": "256", "AIPLEX_ADMIN_MAX_IN_FLIGHT": "64",
+    settings = {"AIPLEX_MAX_IN_FLIGHT": "512", "AIPLEX_MAX_QUEUED": "256", "AIPLEX_ADMIN_MAX_IN_FLIGHT": "64",
                 "AIPLEX_ADMIN_MAX_QUEUED": "64", "AIPLEX_QUEUE_TIMEOUT": "2s"}
-    assert {k: env(api)[k] for k in defaults} == defaults
-    names = [e["name"] for e in api["env"]]
-    assert len(names) == len(set(names)), "duplicate API environment variable"
+    assert {k: env(api)[k] for k in settings} == settings
     # Each pod reports its own identity, so replicas never share a series.
     assert env(api)["OTEL_RESOURCE_ATTRIBUTES"] == "service.instance.id=$(AIPLEX_POD_NAME)"
     _, api = container(render(settings={"api.concurrency.maxInFlight": 64, "api.concurrency.maxQueued": 8,
                                          "api.concurrency.queueTimeout": "500ms"}), "aiplex-api")
     assert (env(api)["AIPLEX_MAX_IN_FLIGHT"], env(api)["AIPLEX_MAX_QUEUED"], env(api)["AIPLEX_QUEUE_TIMEOUT"]) == ("64", "8", "500ms")
-    for key, value in [("maxInFlight", 0), ("maxInFlight", 1048577), ("maxInFlight", "many"), ("maxQueued", 0),
-                       ("maxQueued", -1), ("adminMaxInFlight", 0), ("adminMaxQueued", 0), ("queueTimeout", "0s"), ("queueTimeout", "61s"), ("queueTimeout", "2m"),
+    # 0 reserves nothing for operators; Helm reads this number as the float 1.048576e+06.
+    _, api = container(render(values={"api": {"concurrency": {"adminMaxInFlight": 0, "maxInFlight": 1048576}}}), "aiplex-api")
+    assert (env(api)["AIPLEX_ADMIN_MAX_IN_FLIGHT"], env(api)["AIPLEX_MAX_IN_FLIGHT"]) == ("0", "1048576")
+    # The API owns the defaults: what the values do not set, or leave empty, is not passed.
+    _, api = container(render(settings={"api.concurrency": "null", "api.storage.pool.maxIdleConns": "null",
+                                         "api.storage.pool.connMaxLifetime": ""}), "aiplex-api")
+    assert not (set(settings) | {"AIPLEX_DB_MAX_IDLE_CONNS", "AIPLEX_DB_CONN_MAX_LIFETIME"}) & set(env(api))
+    assert env(api)["AIPLEX_DB_MAX_OPEN_CONNS"] == "25"
+    _, api = container(render(settings={"api.storage.pool.maxIdleConns": 0}), "aiplex-api")
+    assert env(api)["AIPLEX_DB_MAX_IDLE_CONNS"] == "0"
+    for key, value in [("adminMaxInFlight", -1), ("adminMaxQueued", 0), ("maxInFlight", 0), ("maxInFlight", 1048577), ("maxInFlight", "many"), ("maxQueued", 0),
+                       ("maxQueued", -1), ("queueTimeout", "0s"), ("queueTimeout", "61s"), ("queueTimeout", "2m"),
                        ("queueTimeout", "2h"), ("queueTimeout", "soon")]:
         render(values={"api": {"concurrency": {key: value}}}, error="api.concurrency." + key)
     render(settings={"api.env.AIPLEX_MAX_IN_FLIGHT": "10"}, error="api.env.AIPLEX_MAX_IN_FLIGHT")
+
+
+def check_api_env():
+    """An entry of api.env replaces the chart's own, or is refused because the chart checks the value."""
+    everything = {"otel": {"enabled": True}, "global": {"projectId": "acme-prod"},
+                  "api": {"goMemLimit": "900MiB", "requireAccessPoint": True, "requireRegisteredTenant": True,
+                          "storage": {"backend": "postgres", "databaseUrlSecret": {"name": "db"}, "sqlitePath": "/data/a.db"},
+                          "iap": {"enabled": True, "required": True, "audience": "/projects/1/a", "accessLevels": ["a"]},
+                          "metricsTokenSecret": {"name": "m"}, "authHookTokenSecret": {"name": "h"}},
+                  "denialIngest": {"tokenSecret": {"name": "d"}},
+                  "usage": {"traceUrlTemplate": "https://trace.test/{trace_id}", "tagKeysAllowed": ["team"], "tagMaxValues": 5,
+                            "otlp": {"maxRecordsPerRequest": 5, "maxBodyBytes": 5, "requestsPerSecond": 5, "recordsPerSecond": 5}}}
+    own = env(container(render(values=everything), "aiplex-api")[1])
+    checked = {name for name in own if name.startswith(("AIPLEX_DB_", "AIPLEX_MAX_IN", "AIPLEX_MAX_Q", "AIPLEX_ADMIN_", "AIPLEX_QUEUE_"))}
+    checked |= {"AIPLEX_DRAIN_TIMEOUT", "GOMEMLIMIT", "PORT"}
+    assert len(checked) == 12 and checked < set(own)
+    for name in sorted(checked):
+        render(values={**everything, "api": {**everything["api"], "env": {name: "1"}}}, error=f"api.env.{name}")
+    free = {name: f"my {name}" for name in own if name not in checked}
+    replaced = env(container(render(values={**everything, "api": {**everything["api"], "env": free}}), "aiplex-api")[1])
+    # The pod's name is there only for the resource attributes, which api.env replaces.
+    assert {**own, **free} == replaced
+
+
+def check_numbers():
+    """A number of a million or more in a values file reaches the API as an integer."""
+    chart = render(values={"api": {"env": {"AIPLEX_MAX_MODEL_BODY_BYTES": 16777216, "CUSTOM_RATIO": 0.5}},
+                           "usage": {"tagMaxValues": 1000000, "otlp": {"maxBodyBytes": 16777216}}})
+    values = env(container(chart, "aiplex-api")[1])
+    assert values["AIPLEX_MAX_MODEL_BODY_BYTES"] == values["AIPLEX_OTLP_MAX_BODY_BYTES"] == "16777216"
+    assert (values["AIPLEX_TAG_MAX_VALUES"], values["CUSTOM_RATIO"]) == ("1000000", "0.5")
 
 
 def commented_example(path, name):
@@ -348,6 +403,8 @@ def check_schema():
         "resources": {"requests": {"cpu": "50m"}}, "podSecurityContext": {"runAsNonRoot": True},
         "securityContext": {"readOnlyRootFilesystem": True}}})
     render(values={"sessionReconciliation": {"backoffLimit": "zero"}}, error="sessionReconciliation.backoffLimit")
+    # Kubernetes refuses an annotation that is not a string.
+    render(values={"api": {"podAnnotations": {"example.com/keep": False}}}, error="Invalid type. Expected: string")
     # Every shipped overlay and example passes the schema.
     for files in [("values-dev.yaml",), ("values-portable.yaml",), HA, ("values-portable.yaml", "../istio-anvil.yaml")]:
         render(files, SHARED if files == HA else None)
@@ -361,6 +418,8 @@ def main():
     check_guards()
     check_session_reconciliation()
     check_concurrency()
+    check_api_env()
+    check_numbers()
     check_in_flight_autoscaling()
     check_component_scaling()
     check_image_digests()

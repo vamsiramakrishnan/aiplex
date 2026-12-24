@@ -12,7 +12,9 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/vamsiramakrishnan/aiplex/internal/auth"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
+	"github.com/vamsiramakrishnan/aiplex/pkg/budgets"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
+	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 )
 
@@ -87,6 +89,27 @@ func (b *budgetAPIFixture) verified(subject string, groups ...string) {
 
 func apGroup(id string) string {
 	return `{"source":"` + auth.MembershipSource(apIssuer, "people") + `","id":"` + id + `"}`
+}
+
+func TestSavedBudgetTextNeverStopsTheTenant(t *testing.T) {
+	b := budgetAPINew(t, true)
+	b.role(models.RoleAdmin)
+	long := strings.Repeat("x", budgets.MaxRefusalMessageLength+1)
+	spec := budgetJSON("seat", "", "Seat", "requests", "5", `,"refusal_message":"`+long+`"`)
+	if w := b.call("PUT", "/api/v1/budgets/seat", spec); w.Code != 400 || !strings.Contains(w.Body.String(), `"field":"refusal_message"`) || !strings.Contains(w.Body.String(), "512 characters") {
+		t.Fatalf("over the limit: %d %s", w.Code, w.Body)
+	}
+	// A version with a higher limit saved it.
+	if _, err := b.h.Store.Put(context.Background(), resources.Record{TenantID: "tenant", Kind: BudgetKind, ID: "seat", Spec: []byte(spec)}, 0); err != nil {
+		t.Fatal(err)
+	}
+	b.h.budgetCache().Invalidate("tenant")
+	if _, err := b.h.budgetCache().Tree(context.Background(), "tenant"); err != nil {
+		t.Fatalf("one long text stopped every budget of the tenant: %v", err)
+	}
+	if w := b.call("PUT", "/api/v1/budgets/other", budgetJSON("other", "", "Other", "requests", "5", "")); w.Code != 201 && w.Code != 200 {
+		t.Fatalf("an unrelated budget could not be saved: %d %s", w.Code, w.Body)
+	}
 }
 
 func budgetJSON(id, parent, name, unit, amount string, extra string) string {

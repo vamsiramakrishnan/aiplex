@@ -43,8 +43,7 @@ func isManagedDispatchPath(path string) bool {
 	return (strings.HasPrefix(path, "/api/v1/mcp/connections/") && strings.HasSuffix(path, "/invoke")) ||
 		(strings.HasPrefix(path, "/api/v1/agents/") && strings.HasSuffix(path, "/invoke")) ||
 		(strings.HasPrefix(path, "/api/v1/a2a/connections/") && strings.HasSuffix(path, "/invoke")) ||
-		(strings.HasPrefix(path, "/api/v1/a2a/shared/") && strings.HasSuffix(path, "/invoke")) ||
-		(strings.HasPrefix(path, "/api/v1/skills/shared/") && strings.HasSuffix(path, "/bundle"))
+		(strings.HasPrefix(path, "/api/v1/a2a/shared/") && strings.HasSuffix(path, "/invoke"))
 }
 
 type dispatchRequestIDWriter struct {

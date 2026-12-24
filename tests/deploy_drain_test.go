@@ -15,11 +15,9 @@ import (
 func TestDeploymentManifestsConfigureDrainGracePeriodAndPreStop(t *testing.T) {
 	t.Parallel()
 
-	// 1. Helm values.yaml defaults: terminationGracePeriodSeconds > drainTimeout + preStopSeconds.
-	valuesRaw, err := os.ReadFile(filepath.Join("..", "deploy", "helm", "aiplex", "values.yaml"))
-	if err != nil {
-		t.Fatalf("read Helm values.yaml: %v", err)
-	}
+	// 1. Helm values: terminationGracePeriodSeconds > drainTimeout + preStopSeconds
+	// for the chart's defaults and for the overlay layered on them, with the
+	// 10 seconds the process may still need after the drain.
 	var values struct {
 		API struct {
 			DrainTimeout                  string `yaml:"drainTimeout"`
@@ -27,28 +25,36 @@ func TestDeploymentManifestsConfigureDrainGracePeriodAndPreStop(t *testing.T) {
 			TerminationGracePeriodSeconds int    `yaml:"terminationGracePeriodSeconds"`
 		} `yaml:"api"`
 	}
-	if err := yaml.Unmarshal(valuesRaw, &values); err != nil {
-		t.Fatalf("parse Helm values.yaml: %v", err)
-	}
-	helmDrain, err := time.ParseDuration(values.API.DrainTimeout)
-	if err != nil || helmDrain <= 0 {
-		t.Fatalf("invalid Helm api.drainTimeout %q: %v", values.API.DrainTimeout, err)
-	}
-	if values.API.PreStopSeconds <= 0 {
-		t.Fatalf("Helm api.preStopSeconds must be > 0, got %d", values.API.PreStopSeconds)
-	}
-	minHelmGrace := int(helmDrain/time.Second) + values.API.PreStopSeconds
-	if values.API.TerminationGracePeriodSeconds <= minHelmGrace {
-		t.Fatalf("Helm terminationGracePeriodSeconds (%d) must exceed drainTimeout+preStop (%d)",
-			values.API.TerminationGracePeriodSeconds, minHelmGrace)
+	for _, file := range []string{"values.yaml", "values-ha.yaml"} {
+		raw, err := os.ReadFile(filepath.Join("..", "deploy", "helm", "aiplex", file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := yaml.Unmarshal(raw, &values); err != nil {
+			t.Fatalf("parse %s: %v", file, err)
+		}
+		drain, err := time.ParseDuration(values.API.DrainTimeout)
+		if err != nil || drain <= 0 {
+			t.Fatalf("%s: invalid api.drainTimeout %q: %v", file, values.API.DrainTimeout, err)
+		}
+		if values.API.PreStopSeconds <= 0 {
+			t.Fatalf("%s: api.preStopSeconds must be > 0, got %d", file, values.API.PreStopSeconds)
+		}
+		if need := int(drain/time.Second) + values.API.PreStopSeconds + 10; values.API.TerminationGracePeriodSeconds < need {
+			t.Fatalf("%s: terminationGracePeriodSeconds is %d; drainTimeout, preStopSeconds and 10 seconds to flush need %d",
+				file, values.API.TerminationGracePeriodSeconds, need)
+		}
 	}
 
-	// 2. Helm api.yaml template wires terminationGracePeriodSeconds, AIPLEX_DRAIN_TIMEOUT, and preStop.
-	tmplRaw, err := os.ReadFile(filepath.Join("..", "deploy", "helm", "aiplex", "templates", "api.yaml"))
-	if err != nil {
-		t.Fatalf("read Helm templates/api.yaml: %v", err)
+	// 2. The chart's templates wire terminationGracePeriodSeconds, AIPLEX_DRAIN_TIMEOUT, and preStop.
+	var tmplText string
+	for _, name := range []string{"api.yaml", "_api-env.tpl", "_helpers.tpl"} {
+		raw, err := os.ReadFile(filepath.Join("..", "deploy", "helm", "aiplex", "templates", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		tmplText += string(raw)
 	}
-	tmplText := string(tmplRaw)
 	for _, want := range []string{
 		"terminationGracePeriodSeconds:",
 		".Values.api.terminationGracePeriodSeconds",
@@ -59,7 +65,7 @@ func TestDeploymentManifestsConfigureDrainGracePeriodAndPreStop(t *testing.T) {
 		".Values.api.preStopSeconds",
 	} {
 		if !strings.Contains(tmplText, want) {
-			t.Errorf("Helm templates/api.yaml missing %q", want)
+			t.Errorf("the chart's API templates miss %q", want)
 		}
 	}
 

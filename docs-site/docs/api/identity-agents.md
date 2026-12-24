@@ -102,7 +102,7 @@ A binding is stored per tenant, per agent, per binding identifier. It has these 
 | `client_id` | string | Registered agent client identifier |
 | `preset` | string | Preset identifier |
 | `inputs` | object of string | Operator inputs, with empty values removed |
-| `display_name` | string | Omitted when empty. At most 256 characters. |
+| `display_name` | string | Omitted when empty. At most 256 bytes. |
 | `disabled` | boolean | Disabled bindings never authenticate |
 | `issuer` | string | Derived. Issuer the token must carry. |
 | `jwks_url` | string | Derived. Where the signing keys are fetched. |
@@ -173,7 +173,7 @@ Creates or replaces a binding. The body is the request part of a binding, at mos
 | `preset` | string | Yes | One of the preset identifiers |
 | `inputs` | object of string | Yes, as required by the preset | Operator inputs. Each name must be defined by the preset. Each value must be a single bounded value without surrounding whitespace, and must be one of the preset's `enum` values when it has one. |
 | `required_claims` | object of string | No | Extra exact-match claims. Only allowed when the preset sets `allows_required_claims`. At most 16. Names may not be `issuer`, `subject`, `audience` or lifetime claims, and may not conflict with a derived value. |
-| `display_name` | string | No | At most 256 characters |
+| `display_name` | string | No | At most 256 bytes |
 | `disabled` | boolean | No | Store the binding disabled |
 | `acknowledge_overlap` | boolean | No | Save the binding even though a user identity provider of the tenant trusts the same issuer and audience. Not stored: every write that keeps the overlap must send it again. |
 

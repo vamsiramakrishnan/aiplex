@@ -244,8 +244,9 @@ version's compliance is cached in memory per replica so steady-state reads use
 only `AccessSecretVersion` without consuming `GetSecretVersion` read-requests
 quota on every call. Missing or incompatible metadata fails closed: the API
 logs a warning naming the secret and the replication or KMS mismatch, and
-returns `401 DELEGATED_OAUTH_REQUIRED` with
-`details.reason = "session_storage_policy_mismatch"` and `authorize_path`. A
+returns `503 CREDENTIAL_UNAVAILABLE` with
+`details.reason = "session_storage_policy_mismatch"` and `authorize_path`
+(`409 OAUTH_SESSION_STORAGE_POLICY_MISMATCH` on the OAuth profile routes). A
 policy change leaves existing versions in place; before migration, quiesce
 writers, delete or replace incompatible `aiplex-oauth-session-*` secrets, and
 have users re-consent. Keep old key versions enabled through migration. Verify

@@ -36,7 +36,7 @@ aiplex skills create go-review \
   --notes "Initial Go code-review checklist"
 
 # Pull an authorized bundle onto disk (verifies canonical SHA-256 digest)
-aiplex skills pull go-review --dir ./downloaded-skills/go-review
+aiplex skills pull go-review --out ./downloaded-skills/go-review
 
 # Publish a new immutable version or fork into your own namespace
 aiplex skills publish go-review --dir ./skills/go-review --version 1.1.0 --notes "Add error-handling checks"
@@ -79,6 +79,7 @@ When a client or orchestrator reports a skill invocation that ran locally outsid
 aiplex skills record-invocation \
   --skill go-review \
   --agent my-agent \
+  --instance <skill-server-id> \
   --status success
 ```
 

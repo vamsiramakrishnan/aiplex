@@ -83,7 +83,7 @@ api:
   nodeSelector: {}
   tolerations: []
   affinity: {}
-  podAnnotations: {}
+  podAnnotations: {}  # values are strings: quote "true", "false" and numbers
   # Go soft memory limit (GOMEMLIMIT), about 90% of resources.limits.memory,
   # e.g. 460MiB for a 512Mi limit. Empty leaves the Go default (no limit).
   goMemLimit: ""
@@ -102,13 +102,13 @@ api:
   # 503 SERVER_OVERLOADED with Retry-After. adminMaxInFlight and adminMaxQueued
   # apply twice: to the operators' routes and to the routes that any signed-in
   # caller may use, which have slots of their own. /healthz, /readyz and
-  # /metrics are exempt. These are safe bounds, not measured capacities: size
-  # them from the memory limit and load-test. The defaults are the API's own
-  # (internal/config); tests/load_shed_defaults_test.go keeps them equal.
+  # /metrics are exempt. The values are the API's own defaults: safe bounds, not
+  # measured capacities. Size them from the memory limit and load-test. The API
+  # applies its default for a key that is not set.
   concurrency:
     maxInFlight: 512      # 1 to 1048576 (AIPLEX_MAX_IN_FLIGHT)
     maxQueued: 256        # 1 to 1048576 (AIPLEX_MAX_QUEUED)
-    adminMaxInFlight: 64  # 1 to 1048576 (AIPLEX_ADMIN_MAX_IN_FLIGHT)
+    adminMaxInFlight: 64  # 0 to 1048576 (AIPLEX_ADMIN_MAX_IN_FLIGHT); 0 reserves nothing for operators
     adminMaxQueued: 64    # 1 to 1048576 (AIPLEX_ADMIN_MAX_QUEUED)
     queueTimeout: 2s      # ms, s or m; more than 0 and at most 60s (AIPLEX_QUEUE_TIMEOUT)
   resources:
@@ -118,8 +118,11 @@ api:
     limits:
       cpu: "1"
       memory: 512Mi
-  # Graceful shutdown drain settings. terminationGracePeriodSeconds must exceed
-  # drainTimeout + preStopSeconds so in-flight metered calls finish before SIGKILL.
+  # Graceful shutdown. drainTimeout is whole seconds or minutes (90s, 2m) and
+  # bounds how long open calls may still run after SIGTERM; a stream that needs
+  # longer is cut. terminationGracePeriodSeconds must exceed drainTimeout +
+  # preStopSeconds. Leave at least 10 seconds more: after the drain the process
+  # still books the calls it cut off.
   drainTimeout: "25s"
   preStopSeconds: 5
   terminationGracePeriodSeconds: 45
@@ -128,6 +131,9 @@ api:
   # The per-caller rate limits are set here as well: AIPLEX_CALLER_RATE_LIMIT_RPM,
   # AIPLEX_ADMIN_RATE_LIMIT_RPM and AIPLEX_RATE_LIMIT_BACKEND
   # (docs/high-availability.md#per-caller-rate-limits).
+  # An entry replaces what the chart sets itself under that name, for example
+  # LOG_LEVEL. Names whose value the chart checks are refused: set
+  # drainTimeout, concurrency, goMemLimit and storage.pool instead.
   env: {}
   # Optional Business AI Code process verification. Set both fields to
   # project one public pin file from an existing, versioned ConfigMap.
@@ -292,7 +298,9 @@ gateway:
   # Envoy Gateway traffic settings (used with envoyGatewayPolicies).
   envoy:
     # Global rate-limit rules (BackendTrafficPolicy rateLimit.global.rules).
-    # x-jwt-sub is set by ext_authz; client copies are stripped at the listener.
+    # Only aiplex-authz sets x-jwt-sub, so with OPA these rules count nothing. They
+    # apply on top of AIPLEX_CALLER_RATE_LIMIT_RPM. Client copies of the header are
+    # stripped at the listener.
     # Needs Envoy Gateway's rate-limit service. [] disables rate limiting.
     rateLimitRules:
     - clientSelectors:
@@ -487,7 +495,7 @@ usage:
   feedbackComments: false
   # Keys a caller may set with the X-AIPlex-Tags header (default: none).
   tagKeysAllowed: []
-  # Distinct header-supplied values per key and tenant before "(other)" (API default 50).
+  # Distinct header-supplied values per key and tenant before "(other)" (API default 500).
   tagMaxValues: ""
   # OTLP/HTTP receiver for harness telemetry at /otlp/v1/{logs,metrics,traces}.
   # Empty values use the API defaults: 1000 records, 8 MiB, 20 requests/s and

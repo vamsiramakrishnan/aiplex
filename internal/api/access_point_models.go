@@ -570,14 +570,15 @@ func aiplexError(contentType string, body []byte) (code, message string, ok bool
 	return code, message, ok
 }
 
+// maxPlainErrorBytes bounds an error in plain text, which can also come from a
+// provider. AIPlex's own fit: the longest is a budget's refusal, with the 512
+// characters that an administrator wrote, the budget's name and the explanation.
+const maxPlainErrorBytes = 4096
+
 func aiplexErrorWithDetails(contentType string, body []byte) (code, message string, details map[string]any, ok bool) {
 	media := strings.ToLower(strings.TrimSpace(strings.Split(contentType, ";")[0]))
 	if media == "text/plain" {
-		message = strings.TrimSpace(string(body))
-		if len(message) > 512 {
-			message = message[:512]
-		}
-		return "", message, nil, true
+		return "", truncateUTF8Bytes(strings.TrimSpace(string(body)), maxPlainErrorBytes), nil, true
 	}
 	if media != "application/json" {
 		return "", "", nil, false

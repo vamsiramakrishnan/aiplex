@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gorilla/websocket"
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
@@ -482,5 +483,14 @@ func TestWebSocketAdaptersBoundCompletedResponseMaps(t *testing.T) {
 	}
 	if lv.totals["total_tokens"] != int64(total*5) {
 		t.Fatalf("liveVoiceAdapter double-counted recent duplicate %s", lastID)
+	}
+}
+
+func TestWebSocketCloseReasonIsValidUTF8(t *testing.T) {
+	// The leading byte puts the 120-byte cut inside a three-byte character.
+	refusal := &execution.StatusError{Status: http.StatusTooManyRequests, Code: "QUOTA_BUDGET_EXHAUSTED", Message: "x" + strings.Repeat("\u0915", 60)}
+	_, reason := authorizeWSClose(refusal, "denied")
+	if !utf8.ValidString(reason) || len(reason) == 0 || len(reason) > 123 || !strings.HasPrefix(refusal.Message, reason) {
+		t.Fatalf("a close frame carries at most 123 bytes of valid UTF-8 (RFC 6455, 5.5.1 and 7.1.6): %d bytes %q", len(reason), reason)
 	}
 }

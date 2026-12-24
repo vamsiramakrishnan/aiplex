@@ -158,12 +158,12 @@ spec:
       # At least drainTimeout + preStopSeconds plus margin so in-flight metered
       # attempts drain cleanly before kubelet sends SIGKILL.
       {{- $grace := int (.Values.api.terminationGracePeriodSeconds | default 45) }}
-      {{- $drain := toString (.Values.api.drainTimeout | default "25s") }}
-      {{- if regexMatch "^[0-9]+[sm]$" $drain }}
+      {{- $drain := include "aiplex.api.drainTimeout" . }}
+      {{- if not (regexMatch "^[1-9][0-9]{0,4}[sm]$" $drain) }}{{ fail (printf "api.drainTimeout (%s) must be whole seconds or minutes such as 90s or 2m, so that the chart can check it against api.terminationGracePeriodSeconds" $drain) }}{{ end }}
+      {{- if hasKey $env "AIPLEX_DRAIN_TIMEOUT" }}{{ fail "set api.drainTimeout, not api.env.AIPLEX_DRAIN_TIMEOUT: the chart checks it against api.terminationGracePeriodSeconds" }}{{ end }}
       {{- $drainSeconds := mul (int (trimSuffix "m" (trimSuffix "s" $drain))) (ternary 60 1 (hasSuffix "m" $drain)) }}
       {{- if le $grace (add $drainSeconds (int (.Values.api.preStopSeconds | default 5))) }}
       {{- fail (printf "api.terminationGracePeriodSeconds (%d) must exceed api.drainTimeout (%s) + api.preStopSeconds, or kubelet kills in-flight metered calls" $grace $drain) }}
-      {{- end }}
       {{- end }}
       terminationGracePeriodSeconds: {{ $grace }}
       # The deploy engine uses the default token. The Anvil projection has its own audience.
@@ -191,239 +191,16 @@ spec:
         - containerPort: 8080
           name: http
         env:
-        {{- if $verifier }}
-        - name: AIPLEX_BAIC_PROCESS_VERIFIER_FILE
-          value: /etc/aiplex/baic/verifier.json
-        {{- end }}
-        {{- if $bootstrap }}
-        - name: AIPLEX_ROLE_BINDINGS_FILE
-          value: /etc/aiplex/bootstrap/roles.json
-        {{- end }}
-        - name: PORT
-          value: "8080"
-        {{- with .Values.api.goMemLimit }}
-        {{- if not (regexMatch "^[0-9]+(B|KiB|MiB|GiB|TiB)?$" (toString .)) }}{{ fail "api.goMemLimit must be a Go memory limit such as 900MiB" }}{{ end }}
-        {{- if hasKey ($env) "GOMEMLIMIT" }}{{ fail "set api.goMemLimit or api.env.GOMEMLIMIT, not both" }}{{ end }}
-        # Soft heap limit below the container limit: the GC works harder
-        # instead of the kernel OOM-killing in-flight metered calls.
-        - name: GOMEMLIMIT
-          value: {{ . | quote }}
-        {{- end }}
-        - name: AIPLEX_DRAIN_TIMEOUT
-          value: {{ .Values.api.drainTimeout | default "25s" | quote }}
-        {{- /* Process-wide load shedding in lanes (docs/high-availability.md#load-shedding). */}}
-        {{- $conc := .Values.api.concurrency | default dict }}
-        {{- if not (kindIs "map" $conc) }}{{ fail "api.concurrency must be a map with maxInFlight, maxQueued, adminMaxInFlight, adminMaxQueued and queueTimeout" }}{{ end }}
-        {{- range $key := list "AIPLEX_MAX_IN_FLIGHT" "AIPLEX_MAX_QUEUED" "AIPLEX_ADMIN_MAX_IN_FLIGHT" "AIPLEX_ADMIN_MAX_QUEUED" "AIPLEX_QUEUE_TIMEOUT" }}
-        {{- if hasKey $env $key }}{{ fail (printf "set api.concurrency, not api.env.%s" $key) }}{{ end }}
-        {{- end }}
-        {{- $inFlight := toString (ternary $conc.maxInFlight 512 (hasKey $conc "maxInFlight")) }}
-        {{- $queued := toString (ternary $conc.maxQueued 256 (hasKey $conc "maxQueued")) }}
-        {{- $adminInFlight := toString (ternary $conc.adminMaxInFlight 64 (hasKey $conc "adminMaxInFlight")) }}
-        {{- $adminQueued := toString (ternary $conc.adminMaxQueued 64 (hasKey $conc "adminMaxQueued")) }}
-        {{- $queueTimeout := toString (ternary $conc.queueTimeout "2s" (hasKey $conc "queueTimeout")) }}
-        {{- if or (not (regexMatch "^[1-9][0-9]{0,6}$" $inFlight)) (gt (int64 $inFlight) 1048576) }}{{ fail "api.concurrency.maxInFlight must be an integer from 1 to 1048576" }}{{ end }}
-        {{- if or (not (regexMatch "^[1-9][0-9]{0,6}$" $queued)) (gt (int64 $queued) 1048576) }}{{ fail "api.concurrency.maxQueued must be an integer from 1 to 1048576" }}{{ end }}
-        {{- if or (not (regexMatch "^[1-9][0-9]{0,6}$" $adminInFlight)) (gt (int64 $adminInFlight) 1048576) }}{{ fail "api.concurrency.adminMaxInFlight must be an integer from 1 to 1048576" }}{{ end }}
-        {{- if or (not (regexMatch "^[1-9][0-9]{0,6}$" $adminQueued)) (gt (int64 $adminQueued) 1048576) }}{{ fail "api.concurrency.adminMaxQueued must be an integer from 1 to 1048576" }}{{ end }}
-        {{- if not (regexMatch "^[0-9]{1,5}(ms|s|m)$" $queueTimeout) }}{{ fail "api.concurrency.queueTimeout must be a duration such as 500ms, 2s or 1m" }}{{ end }}
-        {{- $timeoutMs := mul (int64 (regexFind "^[0-9]+" $queueTimeout)) (ternary 1 (ternary 60000 1000 (hasSuffix "m" $queueTimeout)) (hasSuffix "ms" $queueTimeout)) }}
-        {{- if or (lt $timeoutMs 1) (gt $timeoutMs 60000) }}{{ fail "api.concurrency.queueTimeout must be more than 0 and at most 60s" }}{{ end }}
-        - name: AIPLEX_MAX_IN_FLIGHT
-          value: {{ $inFlight | quote }}
-        - name: AIPLEX_MAX_QUEUED
-          value: {{ $queued | quote }}
-        - name: AIPLEX_ADMIN_MAX_IN_FLIGHT
-          value: {{ $adminInFlight | quote }}
-        - name: AIPLEX_ADMIN_MAX_QUEUED
-          value: {{ $adminQueued | quote }}
-        - name: AIPLEX_QUEUE_TIMEOUT
-          value: {{ $queueTimeout | quote }}
-        {{- if $anvil }}
-        - name: AIPLEX_CONNECTIONS_FILE
-          value: {{ $anvilDir }}/connections.json
-        {{- end }}
-        {{- with .Values.global.projectId }}
-        - name: GCP_PROJECT
-          value: {{ . | quote }}
-        {{- end }}
-        {{- /* Empty URLs suppress the server's in-cluster DNS defaults when Ory is disabled. */}}
-        {{- if not (hasKey $env "HYDRA_ADMIN_URL") }}
-        - name: HYDRA_ADMIN_URL
-          value: {{ ternary (printf "http://%s-hydra-admin:4445" .Release.Name) "" .Values.hydra.enabled | quote }}
-        {{- end }}
-        {{- if not (hasKey $env "HYDRA_PUBLIC_URL") }}
-        - name: HYDRA_PUBLIC_URL
-          value: {{ ternary (printf "http://%s-hydra-public:4444" .Release.Name) "" .Values.hydra.enabled | quote }}
-        {{- end }}
-        {{- if not (hasKey $env "KRATOS_ADMIN_URL") }}
-        - name: KRATOS_ADMIN_URL
-          value: {{ ternary (printf "http://%s-kratos-admin:4434" .Release.Name) "" .Values.kratos.enabled | quote }}
-        {{- end }}
-        {{- if not (hasKey $env "KRATOS_PUBLIC_URL") }}
-        - name: KRATOS_PUBLIC_URL
-          value: {{ ternary (printf "http://%s-kratos-public:4433" .Release.Name) "" .Values.kratos.enabled | quote }}
-        {{- end }}
-        - name: TRUST_DOMAIN
-          value: {{ .Values.global.trustDomain | quote }}
-        - name: LOG_LEVEL
-          value: "info"
-        - name: LOG_FORMAT
-          value: "json"
-        {{- with .Values.api.storage }}
-        {{- if .backend }}
-        - name: AIPLEX_STORAGE_BACKEND
-          value: {{ .backend | quote }}
-        {{- end }}
-        {{- if .sqlitePath }}
-        - name: AIPLEX_SQLITE_PATH
-          value: {{ .sqlitePath | quote }}
-        {{- end }}
-        {{- /* The portable chart defaults to a PostgreSQL Secret. Firestore needs no DSN. */}}
-        {{- if and (ne .backend "firestore") .databaseUrlSecret .databaseUrlSecret.name }}
-        - name: AIPLEX_DATABASE_URL
-          valueFrom:
-            secretKeyRef:
-              name: {{ .databaseUrlSecret.name | quote }}
-              key: {{ .databaseUrlSecret.key | default "url" | quote }}
-        {{- end }}
-        {{- end }}
-        {{- with (.Values.api.storage | default dict).pool }}
-        {{- /* default would turn an explicit 0 into 25; 0 must be refused. */}}
-        {{- $open := ternary (int .maxOpenConns) 25 (hasKey . "maxOpenConns") }}
-        {{- if or (lt $open 1) (lt (int (.maxIdleConns | default 0)) 0) (gt (int (.maxIdleConns | default 0)) $open) }}{{ fail "api.storage.pool needs maxOpenConns >= 1 and 0 <= maxIdleConns <= maxOpenConns" }}{{ end }}
-        {{- with .serverMaxConnections }}
-        {{- $scale := $.Values.api.autoscaling | default dict }}
-        {{- $peak := int (ternary ($scale.maxReplicas | default 1) ($.Values.api.replicas | default 1) (eq $scale.enabled true)) }}
-        {{- if gt (mul $peak $open 10) (mul (int .) 8) }}
-        {{- fail (printf "api.storage.pool: %d replicas × %d connections exceeds 80%% of serverMaxConnections (%d); lower maxOpenConns, add a pooler, or raise the server limit" $peak $open (int .)) }}
-        {{- end }}
-        {{- end }}
-        - name: AIPLEX_DB_MAX_OPEN_CONNS
-          value: {{ $open | quote }}
-        - name: AIPLEX_DB_MAX_IDLE_CONNS
-          value: {{ .maxIdleConns | default 0 | quote }}
-        - name: AIPLEX_DB_CONN_MAX_LIFETIME
-          value: {{ .connMaxLifetime | default "30m" | quote }}
-        - name: AIPLEX_DB_CONN_MAX_IDLE_TIME
-          value: {{ .connMaxIdleTime | default "5m" | quote }}
-        {{- end }}
-        {{- if .Values.api.requireAccessPoint }}
-        - name: AIPLEX_REQUIRE_ACCESS_POINT
-          value: "true"
-        {{- end }}
-        {{- if .Values.api.requireRegisteredTenant }}
-        - name: AIPLEX_REQUIRE_REGISTERED_TENANT
-          value: "true"
-        {{- end }}
-        {{- with .Values.api.iap }}
-        {{- if and .required (not .enabled) }}
-        {{- fail "api.iap.required requires api.iap.enabled" }}
-        {{- end }}
-        {{- if .enabled }}
-        {{- $_ := required "api.iap.audience is required when api.iap.enabled" .audience }}
-        - name: AIPLEX_IAP_ENABLED
-          value: "true"
-        - name: AIPLEX_IAP_AUDIENCE
-          value: {{ .audience | quote }}
-        {{- if .required }}
-        - name: AIPLEX_IAP_REQUIRED
-          value: "true"
-        {{- end }}
-        {{- if .accessLevels }}
-        - name: AIPLEX_IAP_ACCESS_LEVELS
-          value: {{ join "," .accessLevels | quote }}
-        {{- end }}
-        {{- end }}
-        {{- end }}
-        - name: GATEWAY_NAME
-          value: "aiplex-gateway"
-        {{- if .Values.otel.enabled }}
-        - name: OTEL_EXPORTER_OTLP_ENDPOINT
-          value: {{ .Values.otel.endpoint | default (printf "http://otel-collector.%s:4318" (include "aiplex.namespace" .)) | quote }}
-        - name: OTEL_EXPORTER_OTLP_PROTOCOL
-          value: {{ .Values.otel.protocol | default "http/protobuf" | quote }}
-        - name: OTEL_SERVICE_NAME
-          value: "aiplex-api"
-        {{- if not (hasKey $env "OTEL_RESOURCE_ATTRIBUTES") }}
-        # One identity per pod: without service.instance.id every replica would
-        # write the same Cloud Monitoring time series (generic_task task_id).
-        - name: AIPLEX_POD_NAME
-          valueFrom:
-            fieldRef:
-              fieldPath: metadata.name
-        - name: OTEL_RESOURCE_ATTRIBUTES
-          value: "service.instance.id=$(AIPLEX_POD_NAME)"
-        {{- end }}
-        {{- end }}
-        - name: AIPLEX_TRACE_PROPAGATE_UPSTREAM
-          value: {{ ternary "true" "false" (ne .Values.otel.propagateUpstream false) | quote }}
-        {{- with .Values.api.metricsTokenSecret }}
-        {{- if .name }}
-        - name: AIPLEX_METRICS_TOKEN
-          valueFrom:
-            secretKeyRef:
-              name: {{ .name | quote }}
-              key: {{ .key | default "token" | quote }}
-        {{- end }}
-        {{- end }}
-        {{- with .Values.denialIngest.tokenSecret }}
-        {{- if .name }}
-        - name: AIPLEX_DENIAL_TOKEN
-          valueFrom:
-            secretKeyRef:
-              name: {{ .name | quote }}
-              key: {{ .key | default "token" | quote }}
-        {{- end }}
-        {{- end }}
-        {{- with .Values.api.authHookTokenSecret }}
-        {{- if .name }}
-        - name: AUTH_HOOK_TOKEN
-          valueFrom:
-            secretKeyRef:
-              name: {{ .name | quote }}
-              key: {{ .key | default "token" | quote }}
-        {{- end }}
-        {{- end }}
-        {{- with .Values.usage }}
-        {{- with .traceUrlTemplate }}
-        - name: AIPLEX_TRACE_URL_TEMPLATE
-          value: {{ . | quote }}
-        {{- end }}
-        - name: AIPLEX_FEEDBACK_COMMENTS
-          value: {{ ternary "true" "false" (eq .feedbackComments true) | quote }}
-        {{- with .tagKeysAllowed }}
-        - name: AIPLEX_TAG_KEYS_ALLOWED
-          value: {{ join "," . | quote }}
-        {{- end }}
-        {{- with .tagMaxValues }}
-        - name: AIPLEX_TAG_MAX_VALUES
-          value: {{ . | quote }}
-        {{- end }}
-        {{- with .otlp }}
-        {{- with .maxRecordsPerRequest }}
-        - name: AIPLEX_OTLP_MAX_RECORDS_PER_REQUEST
-          value: {{ . | quote }}
-        {{- end }}
-        {{- with .maxBodyBytes }}
-        - name: AIPLEX_OTLP_MAX_BODY_BYTES
-          value: {{ . | quote }}
-        {{- end }}
-        {{- with .requestsPerSecond }}
-        - name: AIPLEX_OTLP_REQUESTS_PER_SECOND
-          value: {{ . | quote }}
-        {{- end }}
-        {{- with .recordsPerSecond }}
-        - name: AIPLEX_OTLP_RECORDS_PER_SECOND
-          value: {{ . | quote }}
-        {{- end }}
-        - name: AIPLEX_OTLP_FORWARD
-          value: {{ ternary "true" "false" (eq .forward true) | quote }}
+        {{- /* Every name once: Kubernetes merges this list by name, so of two
+               entries with one name an upgrade changes only the first. */}}
+        {{- range include "aiplex.api.env" . | fromYamlArray }}
+        {{- if not (hasKey $env .name) }}
+        {{- list . | toYaml | nindent 8 }}
         {{- end }}
         {{- end }}
         {{- range $key, $value := $env }}
         - name: {{ $key | quote }}
-          value: {{ $value | quote }}
+          value: {{ include "aiplex.envValue" $value | quote }}
         {{- end }}
         volumeMounts:
         # Writable scratch space; the root filesystem is read-only.
@@ -458,7 +235,7 @@ spec:
           {{- toYaml .Values.api.resources | nindent 10 }}
         # Brief preStop pause so Service/Gateway endpoints remove the pod before
         # SIGTERM begins refusing new admissions. Uses the native sleep handler
-        # (Kubernetes 1.29+, GA 1.30) because the distroless image has no shell.
+        # (Kubernetes 1.30 or later) because the distroless image has no shell.
         lifecycle:
           preStop:
             sleep:

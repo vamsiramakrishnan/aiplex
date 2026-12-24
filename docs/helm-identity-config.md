@@ -163,13 +163,14 @@ also gives `15m`). When `TAPE_URL` is unset the reactor is not started and the A
 ## Federation environment variables
 
 These variables are read by the API at startup. Set them under `api.env` with the other
-environment variables. Each federation switch accepts `enabled` or `disabled`. An unset
-value means disabled. Any other value stops startup. The audience and cache TTL variables
+environment variables. Each federation switch accepts `enabled`, `disabled` or `multi-tenant`
+(live authentication without `AIPLEX_TENANT_ID`). An unset value means disabled. Any other
+value stops startup. The audience and cache TTL variables
 have the defaults shown.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `AIPLEX_AGENT_FEDERATION` | off | `enabled` turns on live authentication with agent identity bindings. Requires `AIPLEX_TENANT_ID` unless development mode is on. See [agent identity federation](agent-identity-federation.md). |
 | `AIPLEX_USER_FEDERATION` | off | `enabled` turns on live authentication with user identity providers. Requires `AIPLEX_TENANT_ID` unless development mode is on. See [user identity federation](user-identity-federation.md). |
-| `AIPLEX_AGENT_FEDERATION_AUDIENCE` | `PUBLIC_URL` | Default `audience` that agent identity presets suggest for new bindings. Stored bindings keep their own audience. See [agent identity federation](agent-identity-federation.md). |
+| `AIPLEX_AGENT_FEDERATION_AUDIENCE` | `AIPLEX_PUBLIC_URL` | Default `audience` that agent identity presets suggest for new bindings. Stored bindings keep their own audience. See [agent identity federation](agent-identity-federation.md). |
 | `AIPLEX_USER_DIRECTORY_CACHE_TTL` | `1m` | Lifetime of a resolved directory group view. At most `5m`. |

@@ -33,6 +33,8 @@ Under an access point (`/ap/{id}/...`), a refusal AIPlex produced carries its co
 
 Request IDs: `X-Aiplex-Request-Id` is on every managed dispatch response (under `/ap/{id}/`, `POST /api/v1/a2a/connections/{id}/invoke`, and native/shared dispatch routes) and is the `request_id` the usage ledger records. When an upstream provider or agent runtime sends `X-Request-Id`, AIPlex relays it as `X-Upstream-Request-Id` rather than overwriting `X-Aiplex-Request-Id`. `X-Request-Id` is on every response. `Retry-After` is sent with `429 RATE_LIMITED`, quota refusals that know when a window resets, and some `503` answers.
 
+A length limit counts bytes of UTF-8 unless the page says characters in any script. The two differ only for text outside ASCII.
+
 Updates to revisioned resources send the current revision in `If-Match`. A stale revision is rejected rather than overwritten, with the code `REVISION_CONFLICT`: status 409 for access points, budgets and the other revisioned resources, 412 for configuration objects, tenants and alert webhooks. A write without a revision is `428` with `REVISION_REQUIRED` or `PRECONDITION_REQUIRED`. Decide on the code, not the status. See [refusals in every client](/docs/library/control-plane-contract#refusals-in-every-client) for how the SDKs and the CLI classify these.
 
 ## Route groups

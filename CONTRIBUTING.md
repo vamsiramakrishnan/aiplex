@@ -240,8 +240,9 @@ In `ci.yml`, the `required` job needs every other job and fails if any failed or
 - Unknown is never zero: record and show missing usage or cost as unknown.
 - Secrets are references, never values, and must not reach logs, responses or the usage ledger.
 - The tenant comes from the verified identity only.
-- Every new API route needs an entry in `cmd/aiplex-api/route_policy.go`, with a test.
+- Every new API route needs an entry in `internal/apiserver/route_policy.go`, with a test.
 - Change behaviour and its guide in `docs/` together. State limits plainly; do not add performance claims without a recorded measurement.
+- A new setting needs a row on the [configuration page](docs-site/docs/operations/configuration.md), a new metric one in [docs/observability.md](docs/observability.md). `go test ./tests ./pkg/telemetry` compares names, defaults, units and chart values with the code.
 
 [CLAUDE.md](CLAUDE.md) has the same orientation in short form.
 

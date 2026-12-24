@@ -95,11 +95,12 @@ lease, but every credential-bearing discovery send/retry still invokes host
 admission. A tenant or current-authority refusal is preserved through individual
 and aggregate access-point discovery; it cannot become an empty successful list.
 
-Shared skills (`/ap/{id}/skills`, `/api/v1/skills/shared`) and A2A agents
-(`/ap/{id}/agents`, `/ap/{id}/a2a`, `/api/v1/a2a/connections/{id}/invoke`,
-`/api/v1/a2a/shared`) likewise enforce unified `access-policy` rules fail closed
-across both discovery filtering and invocation, after admission and sharing/trust
-checks.
+Shared skills (`GET /ap/{id}/skills`, `GET /ap/{id}/skills/{id}/bundle`,
+`GET /api/v1/skills`) and A2A agents (`GET /ap/{id}/agents`,
+`POST /ap/{id}/agents/{agent}/invoke`, `POST /ap/{id}/a2a/{agent}`,
+`POST /api/v1/a2a/connections/{id}/invoke`, `GET /api/v1/a2a/shared`) likewise
+enforce unified `access-policy` rules fail closed across both discovery filtering
+and invocation, after admission and sharing/trust checks.
 
 ## Where the code and the guides were compared
 

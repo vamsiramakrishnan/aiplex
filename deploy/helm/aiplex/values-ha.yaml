@@ -1,7 +1,8 @@
 # AIPlex — high-availability, high-concurrency overlay
 #
-# A tested starting point for enterprise production. Layer it after the base
-# values and your environment's values:
+# A starting point for enterprise production. CI renders it and checks the
+# settings; it has not been load-tested on a live cluster. Layer it after the
+# base values:
 #
 #   helm upgrade --install aiplex deploy/helm/aiplex \
 #     --values deploy/helm/aiplex/values.yaml \
@@ -80,7 +81,15 @@ api:
       cpu: "2"
       memory: 1Gi
   goMemLimit: 920MiB
-  # Long model streams: give in-flight calls time to finish on rollout.
+  # A cluster autoscaler that removes an underused node evicts the pods on it.
+  # This keeps it off nodes that run an API pod, so a scale-down does not cut
+  # streams. The cost: such a node is not consolidated. Set "true" to allow it.
+  # It stops nothing else; see
+  # docs/high-availability.md#node-scale-down-and-eviction.
+  podAnnotations:
+    cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
+  # Long model streams: give in-flight calls time to finish on rollout. Raise it
+  # above your longest stream, and terminationGracePeriodSeconds with it.
   drainTimeout: "55s"
   preStopSeconds: 10
   terminationGracePeriodSeconds: 75

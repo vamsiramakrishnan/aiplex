@@ -37,14 +37,14 @@ The resource `id` must equal the `id` field. The body is decoded strictly, so un
 | Field | Type | Required | Meaning |
 |---|---|---|---|
 | `id` | string | Yes | Matches `[A-Za-z0-9._-]` with a first character that is alphanumeric, 1 to 128 characters. Used in the `/ap/{id}` path. |
-| `display_name` | string | No | Printable text, at most 256 characters, with no leading or trailing space |
+| `display_name` | string | No | Printable text, at most 256 bytes of UTF-8, with no leading or trailing space |
 | `caller_kinds` | array of string | Yes | One to three unique values from `agent`, `user`, `client` |
 | `subjects` | object | Yes | Who may call. An empty object admits every caller of an allowed kind. See Subjects. |
 | `models` | array of object | No | Client-facing model names. See Models. |
 | `tools` | array of object | No | Tool connections exposed. See Tools. |
 | `skills` | array of object | No | Skill server instances exposed. See Skills. |
 | `qos` | object | No | Quality of service and limits. See QoS. |
-| `labels` | object of string | No | Up to 8 trusted experiment tags, stored as `tags` on every usage record of an exchange through this access point. Keys match `[a-z][a-z0-9_.-]{0,31}`, values are up to 64 characters of `[A-Za-z0-9_.:/@+() -]` and are not `(other)`. A caller can add tags only with the `X-AIPlex-Tags` header for keys the operator allowed, and cannot override a label. |
+| `labels` | object of string | No | Up to 16 trusted experiment tags, stored as `tags` on every usage record of an exchange through this access point. Keys match `[a-z][a-z0-9_.-]{0,31}`, values are up to 64 characters of `[A-Za-z0-9_.:/@+() -]` and are not `(other)`. A caller can add tags only with the `X-AIPlex-Tags` header for keys the operator allowed, and cannot override a label. |
 
 At least one of `models`, `tools` or `skills` must be present.
 

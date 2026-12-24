@@ -54,12 +54,13 @@ guard style of the other sidecar and relay routes (`/internal/tape/events`,
   rotated Secret is picked up. No value appears in Helm values, environment
   files, logs or errors. The route is not published by the gateway's
   `api-route`.
-- **Classification:** `RouteInternal` in `cmd/aiplex-api/route_policy.go` and
+- **Classification:** `RouteInternal` in `internal/apiserver/route_policy.go` and
   `"POST /internal/policy-denials": "internal/t"` in the policy test, which
   also checks that the route refuses a caller without the secret.
 - **Size and rate:** the body is limited to 4096 bytes (413 beyond); a per
-  source-IP token bucket (`AIPLEX_DENIAL_RPS`, default 20/s, burst 100) and a
-  handler-wide limit of 50/s with a burst of 200 answer 429.
+  source-IP token bucket (`AIPLEX_DENIAL_RPS`, default 20/s, with the burst
+  `AIPLEX_DENIAL_BURST`, default 100) and a handler-wide limit of 50/s with a
+  burst of 200 answer 429.
 - **Schema:** closed. Unknown fields, trailing data and control characters are
   refused with 400. `plane` is one of `mcplex`, `a2aplex`, `llmplex`,
   `skillsplex` or empty; `reason` is `scope_missing`, `budget_exceeded` or

@@ -88,7 +88,7 @@ This is what the AIPlex API verifies. The gateway authorizer `aiplex-authz` (the
 federated token is accepted by the API and refused by that authorizer.
 For all presets except `azure-managed-identity`, a missing `audience` takes the
 server's default audience. That default is `AIPLEX_AGENT_FEDERATION_AUDIENCE`, or
-`PUBLIC_URL` when it is unset.
+`AIPLEX_PUBLIC_URL` when it is unset.
 
 | Preset | Issuer | Subject pinned | Inputs |
 | --- | --- | --- | --- |
@@ -235,8 +235,8 @@ export AIPLEX_AGENT_FEDERATION_AUDIENCE=https://aiplex.example.com   # optional 
 ```
 
 `AIPLEX_AGENT_FEDERATION_AUDIENCE` sets the default audience that presets suggest. It is
-read in `cmd/aiplex-api/agent_federation.go`. When it is unset, the default is the
-server's `PUBLIC_URL` with any trailing slash removed. The default fills the `audience`
+read in `internal/apiserver/agent_federation.go`. When it is unset, the default is the
+server's `AIPLEX_PUBLIC_URL` with any trailing slash removed. The default fills the `audience`
 input of a new binding when the request leaves it empty, and the catalog returns it as the
 input's default. It is not a live check: the binding stores the audience it derived, and
 verification compares tokens with that stored value. Changing the variable does not change

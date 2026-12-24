@@ -131,7 +131,7 @@ func (p Policy) Validate() error {
 		return fmt.Errorf("id must be 1-63 lowercase letters, digits, '.', '_' or '-'")
 	}
 	if len(p.Description) > 512 {
-		return fmt.Errorf("description is longer than 512 characters")
+		return fmt.Errorf("description is longer than 512 bytes")
 	}
 	switch p.Scope.Kind {
 	case ScopeTenant:
@@ -212,7 +212,7 @@ func (h Hook) validate() error {
 		return fmt.Errorf("on_uninspectable must be deny or allow")
 	}
 	if len(h.Message) > 256 || !printable(h.Message) {
-		return fmt.Errorf("message must be printable text of at most 256 characters")
+		return fmt.Errorf("message must be printable text of at most 256 bytes")
 	}
 	configs := 0
 	for _, set := range []bool{h.Redact != nil, h.SizeLimit != nil, h.HTTP != nil, h.ModelArmor != nil} {

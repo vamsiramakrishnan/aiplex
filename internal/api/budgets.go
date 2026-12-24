@@ -160,6 +160,9 @@ func (h *ConnectedHandler) validateBudget(ctx context.Context, tenant, id string
 	if err = b.Validate(); err != nil {
 		return b, err
 	}
+	if err = b.ValidateText(); err != nil {
+		return b, err
+	}
 	if err = b.ValidateMemberSelection(); err != nil {
 		return b, err
 	}

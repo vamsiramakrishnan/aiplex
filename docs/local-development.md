@@ -411,7 +411,7 @@ profile). Real cloud agent runtimes (Google, AWS, Foundry, Copilot Studio) and C
 
 SkillsPlex is not seeded. `aiplex skills servers` lists deployed skill-server instances: the API reads them from its
 instance store (`ListSkillServers`, `internal/api/skills.go`), and an instance only exists after a deployment. Under `aiplex dev` the
-deploy engine uses the no-op Kubernetes client (`cmd/aiplex-api/server.go`), which applies and discovers nothing: a
+deploy engine uses the no-op Kubernetes client (`internal/apiserver/server.go`), which applies and discovers nothing: a
 deployment would store an instance marked running with no skill server behind it. Seeding one would show a deployed skill
 that does not exist, so none is seeded. `aiplex skills invocations` lists reported invocation records
 (`aiplex skills record-invocation` writes one); a record with no skill server to have run it would be invented history, so

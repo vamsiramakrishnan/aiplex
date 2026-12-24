@@ -167,7 +167,10 @@
         },
         "podAnnotations": {
           "type": "object",
-          "description": "Free-form Kubernetes map, passed through."
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Kubernetes annotations. Values are strings: quote true, false and numbers."
         },
         "goMemLimit": {
           "type": "string"
@@ -223,7 +226,7 @@
             },
             "adminMaxInFlight": {
               "type": "integer",
-              "minimum": 1,
+              "minimum": 0,
               "maximum": 1048576
             },
             "adminMaxQueued": {

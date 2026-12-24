@@ -21,6 +21,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
@@ -42,6 +43,12 @@ const (
 	MaxHours             = 24 * 31
 	MaxMinutes           = MaxHours * 60
 	MaxPrecedence        = 10000
+
+	// Lengths of the texts shown to people, in characters (Unicode code
+	// points), so every script gets the same allowance and the published
+	// maxLength counts what the server counts.
+	MaxDisplayNameLength    = 128
+	MaxRefusalMessageLength = 512
 )
 
 // Units of a limit.
@@ -144,15 +151,15 @@ type Budget struct {
 	// Thresholds are percentages of the limit that are recorded as events when
 	// consumption crosses them. Default 50, 80, 100.
 	Thresholds []int `json:"thresholds,omitempty"`
-	// SelfServiceTopUp controls whether direct refusals for this budget
-	// advertise the self-service top-up URL and whether callers can submit
-	// self-service top-up requests for it. When omitted (nil), the default
-	// behavior applies; setting it to false suppresses top-up links (for
-	// example on emergency-block or switch budgets).
+	// SelfServiceTopUp controls whether a refusal by this budget, once it is
+	// exhausted, advertises the self-service top-up URL, and whether callers
+	// can submit self-service top-up requests for it. nil means yes; false
+	// suits an emergency block.
 	SelfServiceTopUp *bool `json:"self_service_topup,omitempty"`
-	// RefusalMessage is an optional operator-supplied message included on
-	// direct exhaustion refusals for this budget (never disclosed through
-	// indirect ancestor refusals).
+	// RefusalMessage is the operator's own text for callers, put in front of a
+	// refusal by this budget once it is exhausted. Callers who reach the budget
+	// only through a child budget read it too: the operator wrote it for the
+	// people the budget stops. Its id, name and amounts stay withheld from them.
 	RefusalMessage string `json:"refusal_message,omitempty"`
 }
 
@@ -439,6 +446,27 @@ func (b Budget) ValidateMemberSelection() error {
 	return nil
 }
 
+// ValidateText checks the texts of a proposed write that people read. Keep it
+// out of Validate for the same reason: no text changes what a budget enforces,
+// so one saved under other limits must not stop the tenant's budgets.
+func (b Budget) ValidateText() error {
+	for _, t := range []struct {
+		field, value string
+		max          int
+	}{
+		{"display_name", b.DisplayName, MaxDisplayNameLength},
+		{"refusal_message", b.RefusalMessage, MaxRefusalMessageLength},
+	} {
+		if !utf8.ValidString(t.value) || utf8.RuneCountInString(t.value) > t.max ||
+			strings.TrimSpace(t.value) != t.value || strings.ContainsFunc(t.value, breaksLine) {
+			return fieldErr(t.field, "%s must be at most %d characters on one line, without control characters or surrounding space", t.field, t.max)
+		}
+	}
+	return nil
+}
+
+func breaksLine(r rune) bool { return unicode.In(r, unicode.Cc, unicode.Zl, unicode.Zp) }
+
 // ValidID reports whether id is a canonical budget identifier.
 func ValidID(id string) bool { return idPattern.MatchString(id) }
 
@@ -446,12 +474,6 @@ func ValidID(id string) bool { return idPattern.MatchString(id) }
 func (b Budget) Validate() error {
 	if !ValidID(b.ID) {
 		return fieldErr("id", "id must match [A-Za-z0-9][A-Za-z0-9._-]{0,63}")
-	}
-	if b.DisplayName != "" && !text(b.DisplayName, 128) {
-		return fieldErr("display_name", "display_name must be bounded printable text")
-	}
-	if b.RefusalMessage != "" && !text(b.RefusalMessage, 256) {
-		return fieldErr("refusal_message", "refusal_message must be bounded printable text")
 	}
 	if b.Parent != "" && (!idPattern.MatchString(b.Parent) || b.Parent == b.ID) {
 		return fieldErr("parent", "parent must be another budget id")

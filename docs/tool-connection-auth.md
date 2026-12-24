@@ -277,7 +277,7 @@ The `--allow` and `--deny` flags replace their lists. Pass `''` to empty one.
 
 ## In the Console
 
-MCPlex, tab Tool connections. Who may do what is decided per route by `cmd/aiplex-api/route_policy.go`:
+MCPlex, tab Tool connections. Who may do what is decided per route by `internal/apiserver/route_policy.go`:
 
 | Route | Who |
 | --- | --- |

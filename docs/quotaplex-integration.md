@@ -17,7 +17,7 @@ to implementation contracts and test evidence.
 Set both the module and its operator-owned configuration file:
 
 ```sh
-export AIPLEX_MODULES=mcplex,a2aplex,llmplex,skillsplex,clientplex,networking,quotaplex
+export AIPLEX_MODULES=mcplex,a2aplex,llmplex,skillsplex,clientplex,networking,inspectionplex,quotaplex
 export AIPLEX_QUOTA_FILE=/etc/aiplex/quota.json
 export GCP_PROJECT=example-project
 export FIRESTORE_DATABASE='(default)'

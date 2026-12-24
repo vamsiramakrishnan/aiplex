@@ -4256,6 +4256,7 @@ export interface components {
         /** Budget */
         Budget: {
             id: string;
+            /** @description At most 128 characters. */
             display_name?: string;
             parent?: string;
             limit?: {
@@ -4521,6 +4522,7 @@ export interface components {
             model?: string;
             draft?: null | {
                 id: string;
+                /** @description At most 128 characters. */
                 display_name?: string;
                 parent?: string;
                 limit?: {
@@ -4596,6 +4598,7 @@ export interface components {
             revision: number;
             spec: {
                 id: string;
+                /** @description At most 128 characters. */
                 display_name?: string;
                 parent?: string;
                 limit?: {

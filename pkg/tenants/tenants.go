@@ -74,10 +74,10 @@ func (s *Spec) Validate() error {
 		s.DisplayName = s.ID
 	}
 	if len(s.DisplayName) > 128 || hasControlChars(s.DisplayName) {
-		return fmt.Errorf("display_name must be <= 128 characters without control characters")
+		return fmt.Errorf("display_name must be at most 128 bytes without control characters")
 	}
 	if len(s.Description) > 1024 || hasControlChars(s.Description) {
-		return fmt.Errorf("description must be <= 1024 characters without control characters")
+		return fmt.Errorf("description must be at most 1024 bytes without control characters")
 	}
 	if s.Status == "" {
 		s.Status = StatusActive

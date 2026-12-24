@@ -95,7 +95,7 @@ spec:
             cpu: "1"
             memory: 512Mi
         # Brief preStop pause so Service/Gateway endpoints remove the pod before
-        # SIGTERM begins refusing new admissions (requires Kubernetes 1.29+, GA 1.30).
+        # SIGTERM begins refusing new admissions (requires Kubernetes 1.30 or later).
         lifecycle:
           preStop:
             sleep:

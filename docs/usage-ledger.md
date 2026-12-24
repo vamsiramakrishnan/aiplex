@@ -481,7 +481,8 @@ are in `THIRD_PARTY_NOTICES.md` at the repository root):
 
 Each snapshot is taken at one recorded commit on a recorded date. The data is in
 `pkg/pricecatalog/snapshot.json` and `snapshot_modelsdev.json`; `aiplex usage prices catalog`
-reads them and creates ordinary `model-price` resources from the entries you choose.
+reads them and creates ordinary `model-price` resources from the entries you choose. With
+`--catalog-file` or `AIPLEX_PRICE_CATALOG_FILE` it reads a snapshot of your own instead.
 
 ```bash
 aiplex usage prices catalog search "claude haiku"            # substring match on <provider>/<model>, both sources
@@ -668,7 +669,7 @@ When `AIPLEX_BIGQUERY_PROJECT`, `AIPLEX_BIGQUERY_DATASET`, and `AIPLEX_BIGQUERY_
 | Environment variable | Default | Purpose |
 | --- | --- | --- |
 | `AIPLEX_BIGQUERY_PROJECT`, `AIPLEX_BIGQUERY_DATASET`, `AIPLEX_BIGQUERY_TABLE` | unset | All three required together to enable BigQuery export. |
-| `AIPLEX_BIGQUERY_ENDPOINT` | Google BigQuery REST v2 API | Optional endpoint override (HTTPS required except loopback HTTP tests). |
+| `AIPLEX_BIGQUERY_ENDPOINT` | empty | Replaces Google's BigQuery REST v2 endpoint (HTTPS required except loopback HTTP tests). |
 | `AIPLEX_BIGQUERY_QUEUE_SIZE` | `4096` | Bounded in-memory queue capacity before dropping new tee rows. |
 | `AIPLEX_BIGQUERY_BATCH_SIZE` | `100` | Maximum rows per `insertAll` batch. |
 | `AIPLEX_BIGQUERY_FLUSH_INTERVAL` | `1s` | Maximum wait before flushing a partial batch. |

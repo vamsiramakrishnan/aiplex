@@ -1051,7 +1051,7 @@ func writeManagedToolResponse(w http.ResponseWriter, id json.RawMessage, out *bu
 			data["automatic_retry"] = *automaticRetry
 		}
 	}
-	if len(message) > 512 || message == "" {
+	if message == "" {
 		message = http.StatusText(out.status)
 	}
 	writeRPCError(w, http.StatusOK, id, code, refusal, message, data)

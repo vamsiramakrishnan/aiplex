@@ -69,3 +69,18 @@ GET /api/v1/me/budgets added the optional property `budgets/items/windows/items/
 # Additive optional field: what each alert event means, how severe it is and
 # which detail keys it carries.
 GET /api/v1/alerts/event-types added the optional property `event_types` to the response with the `200` status
+# Additive optional fields: the error code a call would get from a blocked
+# backend, how many requests were booked with an estimate, and whether the
+# figures on unknown attempts are a lower bound.
+POST /api/v1/access-points/{id}/simulate added the optional property `candidates/items/code` to the response with the `200` status
+GET /api/v1/budgets/{id}/status added the optional property `estimated_requests` to the response with the `200` status
+GET /api/v1/me/budgets added the optional property `budgets/items/estimated_requests` to the response with the `200` status
+GET /api/v1/me/budgets added the optional property `budgets/items/windows/items/estimated_requests` to the response with the `200` status
+GET /api/v1/me/budgets added the optional property `unknown_incomplete` to the response with the `200` status
+# The server has always refused longer texts, at 256 bytes. The document now names
+# the limit, which is higher: 512 characters.
+POST /api/v1/budgets/preview the `draft/refusal_message` request property's maxLength was set to `512`
+PUT /api/v1/budgets/{id} the `refusal_message` request property's maxLength was set to `512`
+# Additive optional field: why there is no delegated session at the provider.
+GET /api/v1/identity/oauth-profiles/{id}/status added the optional property `reason` to the response with the `200` status
+POST /api/v1/identity/oauth-profiles/{id}/callback added the optional property `reason` to the response with the `200` status

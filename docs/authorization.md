@@ -370,6 +370,7 @@ Admission is decided by the access point's `caller_kinds` and `subjects`. The co
 | Per caller, all other routes | `AIPLEX_ADMIN_RATE_LIMIT_RPM`, default 600 requests per minute, or the gateway limit if that is higher | The same key, counted separately. [Per-caller rate limits](high-availability.md#per-caller-rate-limits) lists the routes of each class and those without a limit. | The same. |
 | Token verification dry runs | 20 requests per minute (`VerifyDryRunsPerMinute`) | The same key, counted separately. Applied to `POST /api/v1/agents/identities/verify` and `POST /api/v1/identity/user-providers/verify`. | The same. |
 | Tape ingest and projection rebuild (`/internal/…`) | `TAPE_INGEST_RPS` events per second, default 1000. Burst `TAPE_INGEST_BURST`, default 1000. | The client address (see the rule below). | `429 RATE_LIMITED` with `Retry-After: 1`. |
+| Authorization checks of Envoy (`/internal/envoy/authorize`) | `ENVOY_AUTHZ_RPS` per second and replica, default 500. Burst `ENVOY_AUTHZ_BURST`, default 1000. | The client address (see the rule below). | The same. |
 
 **Forwarded addresses.** Forwarded-address headers (`X-Forwarded-For`, `Forwarded` and `X-Real-IP`) are ignored
 unless `TRUSTED_PROXY_HOPS` is set to a number of reverse proxies greater than zero (the default is `0`). Then the
@@ -393,9 +394,10 @@ limit again. So a client that stops sending is given up after at most ten second
 16 KiB per second (128 kbit/s) may take as long as it needs: almost nine minutes for 8 MiB. Only waiting for the
 body counts. The time the server works on the request and a long or streamed response do not.
 
-A request whose body does not arrive in time is not executed. It gets `408 REQUEST_BODY_TIMEOUT` with
-`"retryable": true`, in the caller's own protocol on access point model routes. On HTTP/1.1 the connection is
-closed; on HTTP/2 only the stream ends. A proxy in front can allow less: the chart's gateway allows 60 seconds
+A request whose body does not arrive in time is not executed and can be sent again. It gets
+`408 REQUEST_BODY_TIMEOUT`, in the caller's own protocol on access point model routes. Answers of the control
+plane, MCP and Gemini also say `"retryable": true`. The OpenAI and Anthropic formats have no such field. On
+HTTP/1.1 the connection is closed; on HTTP/2 only the stream ends. A proxy in front can allow less: the chart's gateway allows 60 seconds
 for a whole request (`requestReceivedTimeout`).
 
 ## Browser access and response headers

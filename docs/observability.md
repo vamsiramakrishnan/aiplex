@@ -2,9 +2,10 @@
 
 `aiplex-api` emits OpenTelemetry traces and metrics. Traces and metrics are
 exported over OTLP only when you configure an endpoint; Prometheus text is served
-at `GET /metrics` either way. The code is in [`pkg/telemetry`](../pkg/telemetry),
-and every span, attribute and metric name is in one file,
-[`pkg/telemetry/semconv.go`](../pkg/telemetry/semconv.go).
+at `GET /metrics` either way. The code is in [`pkg/telemetry`](../pkg/telemetry).
+Span, attribute and metric names are constants there, most of them in
+[`semconv.go`](../pkg/telemetry/semconv.go), and a test compares the metric tables
+on this page with the instruments.
 
 The GenAI and MCP semantic conventions that AIPlex follows have **Development**
 status. Their names have changed between releases and will change again. AIPlex
@@ -242,8 +243,8 @@ are rejected.
 timestamp, name, sequence, prompt and request ids), so the same event sent again, even to
 another replica, is stored once. A retried export answers `200` as before.
 
-**Limits and statuses.** Bodies are bounded (4 MiB as sent, 16 MiB decompressed,
-`AIPLEX_OTLP_MAX_BODY_BYTES`), as are log records, metrics and spans per request (1000,
+**Limits and statuses.** Bodies are bounded (8 MiB as sent, `AIPLEX_OTLP_MAX_BODY_BYTES`,
+and four times that decompressed), as are log records, metrics and spans per request (1000,
 `AIPLEX_OTLP_MAX_RECORDS_PER_REQUEST`) and rates per principal (20 requests and 2000
 records a second, `AIPLEX_OTLP_REQUESTS_PER_SECOND` and `AIPLEX_OTLP_RECORDS_PER_SECOND`; in
 process, so per replica). Refusals use OTLP's status body (`google.rpc.Status` as protobuf or
@@ -303,26 +304,33 @@ trace ID is ever a metric attribute**, and exemplars are off.
 | `gen_ai.client.inference.time_to_first_chunk` | histogram | s | Streamed model exchanges, when bytes were written. |
 | `mcp.client.operation.duration` | histogram | s | Managed tool requests. |
 | `gen_ai.client.invoke_agent.duration` | histogram | s | Managed agent invocations. |
+| `aiplex.skills.operation.duration` | histogram | s | Managed skill calls. |
 | `gen_ai.client.inference.usage.input_tokens`, `.output_tokens`, `.cache_read.input_tokens`, `.cache_write.input_tokens`, `.reasoning.output_tokens` | counter | `{token}` | Model plane only, and only for counters that are known and final. |
 | `aiplex.usage.cost` | counter | currency units | Known cost only, by `aiplex.cost.currency` and `aiplex.cost.basis`. This is a float approximation; the ledger keeps the exact amount. |
 | `aiplex.usage.unknown_cost` | counter | `{exchange}` | Exchanges whose cost is unknown. They are not added to `aiplex.usage.cost`. |
 | `aiplex.usage.unknown_usage` | counter | `{exchange}` | Exchanges with unknown usage (`aiplex.usage.bound="unknown"`) or non-final usage (`lower_bound`, `ambiguous`). Their tokens are not added to the token counters. |
+| `aiplex.usage.record_write_failed` | counter | `{record}` | Usage records that could not be stored, by `plane` and `reason` (`store_error`, `timeout`, `conflict`, `invalid`, `build_error`, `panic`). While it grows, usage and cost in the ledger are understated. |
+| `aiplex.usage.tags_rejected` | counter | `{tag}` | Caller-supplied tags that were not stored, by `aiplex.tag.reason` (`not_allowed`, `invalid`, `overflow`). |
+| `aiplex.otlp.ingest` | counter | `{record}` | Records, data points and spans received from harnesses, by `aiplex.otlp.signal`, `aiplex.harness` and `aiplex.otlp.outcome` (values [above](#harness-telemetry-received-over-otlp)). |
+| `aiplex.budget.threshold_crosses` | counter | `{event}` | Budget thresholds reached and calls refused by an exhausted budget, by `aiplex.budget.threshold` (`50`, `80`, `100`, `exhausted`, or `other` for any other percentage). |
 | `aiplex.quota.denials` | counter | `{exchange}` | Exchanges refused by QuotaPlex admission, by `error.type`. A provider's own 429 is not counted here. |
 | `aiplex.quota.lease_finish_failed` | counter | `{lease}` | Quota lease settlements whose cleanup `Finish` call returned an error, by bounded `aiplex.quota.plane` label. |
-| `aiplex.quota.binding_exposure_changes` | counter | `{event}` | Binding quarantine and fallback transitions, by `aiplex.quota.exposure_state` (`quarantined`, `using_full_provider_limits`) and bounded `aiplex.quota.reason` (also emitted as `quota.binding_exposure_changed` alert webhooks). |
-| `aiplex.quota.provider_limit.expired` | gauge | `{limit}` | Active provider limits past their `expires_at` timestamp across served tenants (also emitted as `quota.provider_limit_expiry` alert webhooks and surfaced by `aiplex doctor`). |
-| `aiplex.quota.provider_limit.expiring_soon` | gauge | `{limit}` | Active provider limits approaching expiry within the configured warning window. |
+| `aiplex.quota.binding_exposure_changes` | counter | `{change}` | Binding quarantines and fallbacks to the full provider limits, by `aiplex.quota.exposure_state` (`quarantined`, `using_full_provider_limits`) and bounded `aiplex.quota.reason` (also emitted as `quota.binding_exposure_changed` alert webhooks). |
+| `aiplex.quota.provider_limit.expired` | gauge | `{binding}` | Active provider limits past their `expires_at` timestamp across served tenants (also emitted as `quota.provider_limit_expiry` alert webhooks and surfaced by `aiplex doctor`). |
+| `aiplex.quota.provider_limit.expiring_soon` | gauge | `{binding}` | Active provider limits that expire within 7 days. |
 | `aiplex.quota.recovery.pending_failures` | gauge | `{failure}` | Quota recovery work that has failed and is tried again, at the last complete recovery scan. |
 | `aiplex.quota.settlement.backlog` | gauge | `{event}` | Usage reports of finished calls that wait to be booked, at the last complete recovery scan. The calls still hold their budget and permits. Not reported before the first complete scan. |
 | `aiplex.quota.settlement.oldest_age` | gauge | s | How long the oldest of them has waited. Not reported when none waits or when it is unknown. |
 | `aiplex.quota.unavailable_errors` | counter | `{error}` | Calls refused before dispatch because the quota store failed, by bounded `aiplex.quota.reason`: `serialization_conflict` (`503 QUOTA_BUSY`: calls that share a budget waited too long for each other), and `pool_timeout`, `context_canceled`, `deadline_exceeded`, `not_ready` or `store_error` (`503 QUOTA_UNAVAILABLE`). |
 | `aiplex.quota.auto_reconciled` | counter | `{attempt}` | Unknown quota attempts settled by age ([calls without a final usage report](quotaplex-integration.md#calls-without-a-final-usage-report)), by `aiplex.quota.reason` (`client_disconnected`, `unknown_expired`). |
-| `aiplex.budget.threshold_crosses` | counter | `{event}` | Budget thresholds reached and calls refused by an exhausted budget, by `aiplex.budget.threshold` (`50`, `80`, `100`, `exhausted`, or `other` for any other percentage). |
 | `aiplex.alerts.deliveries` | counter | `{delivery}` | Results of [alert webhook](alerts.md) deliveries, by `aiplex.alert.event` (the event type) and `aiplex.alert.outcome`: `delivered`, `retried` (another attempt follows), `failed` (refused, or not delivered in the time allowed) and `dropped` (never sent). The tenant and the webhook are in the log, not in a label. The bundled rule `AIPlexAlertDeliveryFailed` fires on `failed` and `dropped`. |
 | `aiplex.upstream.errors` | counter | `{exchange}` | Exchanges that ended in `error` or `unknown`, by `error.type`. This includes upstream errors passed through to the caller. |
-| `aiplex.hooks.decisions` | counter | `{decision}` | One per [request-hook](request-hooks.md) run, by `aiplex.hook.type` (`redact`, `size_limit`, `http`, `policy`), `aiplex.hook.phase` (`request`, `response`) and `aiplex.hook.decision` (`allow`, `deny`, `transform`, `error`, `skipped`). No policy, hook or rule identifier is a label. |
+| `aiplex.hooks.decisions` | counter | `{decision}` | One per [request-hook](request-hooks.md) run, by `aiplex.hook.type` (`redact`, `size_limit`, `http`, `model_armor`, `policy`), `aiplex.hook.phase` (`request`, `response`) and `aiplex.hook.decision` (`allow`, `deny`, `transform`, `error`, `skipped`). No policy, hook or rule identifier is a label. |
 | `aiplex.hooks.duration` | histogram | s | Duration of one hook run, with the same three attributes. |
 | `aiplex.tool_policy.decisions` | counter | `{decision}` | One per rule-set evaluation on a tool call (the connection's and the access point's are separate evaluations), by `aiplex.tool_policy.decision` (`allow`, `deny`, `error`). No rule, tool, principal or connection is a label. |
+| `aiplex.access_policy.decisions` | counter | `{decision}` | One per [access policy](access-policies.md) evaluation, by `aiplex.access_policy.plane` (`model`, `tool`, `skill`, `agent`), `aiplex.access_policy.mode` (`enforce`, `audit`) and `aiplex.access_policy.decision` (`allow`, `deny`, `error`). |
+| `aiplex.iap.verifications` | counter | `{verification}` | Google Cloud IAP assertions checked, by `aiplex.iap.outcome` (`verified`, `rejected`). |
+| `aiplex.audit.mutations` | counter | `{mutation}` | Control-plane writes in the audit log, by `aiplex.audit.resource_kind`, `aiplex.audit.action` and `aiplex.audit.outcome` (`ok`, `denied`, `error`). |
 | `aiplex.http.requests_in_flight` | up-down counter (Prometheus gauge `aiplex_http_requests_in_flight`) | `{request}` | Requests executing under the process-wide [concurrency limit](high-availability.md#load-shedding). Streams count while they run. Operator probes (`/healthz`, `/readyz`, `/metrics`) are not counted. No attributes. |
 | `aiplex.http.lane.requests_in_flight` | up-down counter (`aiplex_http_lane_requests_in_flight`) | `{request}` | Requests executing per load-shedding `lane` (`gateway`, `admin`, `self_service`). |
 | `aiplex.http.requests_queued` | up-down counter (`aiplex_http_requests_queued`) | `{request}` | Requests waiting for an in-flight slot. |
@@ -367,7 +375,7 @@ OTLP exporters read most of them directly.
 | `AIPLEX_METRICS_TOKEN` | empty | Bearer secret for `GET /metrics`. |
 | `AIPLEX_TRACE_URL_TEMPLATE` | empty | A trace viewer link for the Console, for example `https://tempo.example/trace/{trace_id}`. Must contain `{trace_id}` and be an `http` or `https` URL without credentials; anything else stops startup. The Console shows "Open in trace viewer" on a record. |
 | `AIPLEX_OTLP_FORWARD` | `false` | Forward the harness telemetry AIPlex does not record to your collector. See above. |
-| `AIPLEX_OTLP_MAX_BODY_BYTES`, `AIPLEX_OTLP_MAX_RECORDS_PER_REQUEST`, `AIPLEX_OTLP_REQUESTS_PER_SECOND`, `AIPLEX_OTLP_RECORDS_PER_SECOND` | 4 MiB, 1000, 20, 2000 | Receiver bounds. |
+| `AIPLEX_OTLP_MAX_BODY_BYTES`, `AIPLEX_OTLP_MAX_RECORDS_PER_REQUEST`, `AIPLEX_OTLP_REQUESTS_PER_SECOND`, `AIPLEX_OTLP_RECORDS_PER_SECOND` | `8388608`, `1000`, `20`, `2000` | Receiver bounds. A decompressed body may be four times the first. |
 | `AIPLEX_TAG_KEYS_ALLOWED`, `AIPLEX_TAG_MAX_VALUES` | empty, 500 | Caller-supplied record tags (see the [usage ledger](usage-ledger.md#tags)). |
 | `AIPLEX_FEEDBACK_COMMENTS` | `false` | Accept free-text comments on record feedback. |
 
@@ -431,10 +439,10 @@ Usage ledger settings are under `usage:` in the chart values: `traceUrlTemplate`
 `feedbackComments`, `tagKeysAllowed`, `tagMaxValues` and `otlp.*` (receiver bounds and
 `forward`), each passed to the API as the `AIPLEX_*` variable of the same name. The Gateway
 routes `/otlp/` to the API. The GKE Gateway has no request-body-size setting, so none is
-configured; the receiver's own bound (4 MiB as sent by default) applies, and the load
+configured; the receiver's own bound (8 MiB as sent by default) applies, and the load
 balancer's limits apply in front of it. Feedback collections need Firestore TTL on
-`usage_feedback_latest` and `usage_feedback_events` (`firestore.tf`). The chart templates were
-not rendered here (no `helm` available).
+`usage_feedback_latest` and `usage_feedback_events` (`firestore.tf`). CI renders the chart
+templates and checks them against Kubernetes schemas; it does not install them on a cluster.
 
 The chart's collector exports to Cloud Trace and Cloud Monitoring in
 `global.projectId`. It runs as its own `otel-collector` Kubernetes service
@@ -468,7 +476,7 @@ before applying (see the comment at the top of `deploy/k8s/otel-collector.yaml`)
 - Export has been verified only against the in-process OTLP/HTTP receiver in
   `tests/e2e/telemetry_test.go`. It has **not** been run against a real
   collector, Jaeger, Cloud Trace or Cloud Monitoring. The gRPC exporter path has
-  no end-to-end test. The Helm templates are not rendered by the repository's checks.
+  no end-to-end test. CI renders the Helm templates but does not run the collector.
 - The conventions are in Development status, and names may change (see the top
   of this page).
 - The CLIENT span covers admission as well as the upstream call, so its duration

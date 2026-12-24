@@ -108,7 +108,7 @@ func tenantLiveChecker(list func(context.Context) ([]string, error)) func(contex
 //	AIPLEX_AGENT_FEDERATION=enabled       turn on single-tenant live authentication (requires AIPLEX_TENANT_ID unless development mode)
 //	AIPLEX_AGENT_FEDERATION=multi-tenant  turn on multi-tenant live authentication across active registered tenants
 //	AIPLEX_TENANT_ID                      home tenant for single-tenant mode (also included when active in multi-tenant mode)
-//	AIPLEX_AGENT_FEDERATION_AUDIENCE      optional default audience suggested by presets (falls back to PUBLIC_URL)
+//	AIPLEX_AGENT_FEDERATION_AUDIENCE      optional default audience suggested by presets (falls back to AIPLEX_PUBLIC_URL)
 //
 // When enabled, bindings are a fallback identity source behind the statically
 // configured ones, through the same WIFValidator and access resolution.

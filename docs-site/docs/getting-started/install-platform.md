@@ -23,10 +23,11 @@ export PATH="$PWD/bin:$PATH"
 
 ## Step 2: Check prerequisites in your GCP project
 
-Verify required APIs, IAM permissions, and local tooling before creating infrastructure:
+`aiplex init` checks the local tools, writes `terraform.tfvars` and a CLI context for your project, and names the next command. `aiplex platform preflight` checks APIs, billing and IAM permissions before anything is created:
 
 ```bash
-aiplex platform preflight --project <your-gcp-project> --region <region>
+aiplex init --project <your-gcp-project> --region <region>
+aiplex platform preflight
 ```
 
 See [Google Cloud permissions](../library/gcp-permissions.md) if any IAM check reports a missing role.
@@ -36,7 +37,7 @@ See [Google Cloud permissions](../library/gcp-permissions.md) if any IAM check r
 Provision infrastructure and install AIPlex:
 
 ```bash
-aiplex platform apply --project <your-gcp-project> --region <region>
+aiplex platform apply
 ```
 
 For day-two upgrades and health checks:

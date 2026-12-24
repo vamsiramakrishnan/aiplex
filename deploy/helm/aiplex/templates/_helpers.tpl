@@ -156,6 +156,21 @@ autoscaled
 {{- end }}
 
 {{/*
+How long the API lets running requests finish after SIGTERM.
+*/}}
+{{- define "aiplex.api.drainTimeout" -}}
+{{- .Values.api.drainTimeout | default "25s" -}}
+{{- end }}
+
+{{/*
+The value of an environment variable. Helm reads numbers from a values file as
+floats, and prints a float of 1000000 or more as 1e+06, which the API refuses.
+*/}}
+{{- define "aiplex.envValue" -}}
+{{- if and (kindIs "float64" .) (eq (floor .) .) }}{{ int64 . }}{{ else }}{{ . }}{{ end -}}
+{{- end }}
+
+{{/*
 Namespace
 */}}
 {{- define "aiplex.namespace" -}}

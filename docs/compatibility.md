@@ -2,7 +2,7 @@
 
 AIPlex 1.0 establishes a compatibility policy for teams that upgrade servers and clients separately. Start with the [control-plane contract](control-plane-contract.md). The v1.0 baseline covers 183 operations on 142 paths and 218 named schemas. The [OpenAPI document](https://github.com/vamsiramakrishnan/aiplex/blob/v1.0.0/schemas/control-plane/openapi.json) identifies each covered method and operation.
 
-## What stays compatible from 1.x to 2.2
+## What stays compatible from 1.x to 2.x
 
 | Surface | Commitment | How to integrate |
 | --- | --- | --- |
@@ -18,8 +18,19 @@ The compatibility boundary excludes internal Go packages, database tables, gener
 ## Upgrade from 2.2.0
 
 Replicas of 2.2.0 and of this release can use one database at the same time, so a rolling
-upgrade needs no downtime. A rollback to 2.2.0 needs no step: 2.2.0 reads everything that
-this release writes. The sections below name what changes for operators and callers.
+   and render the configuration of
+   [EnvoyLite](integrations-iap-wif-envoylite-mdm.md#3-envoylite-zero-kubernetes--sidecar-edge-proxy)
+   again.
+   SQLite set it to `memory`, or the API does not start.
+7. Read the texts of [budgets that have children](#budget-texts). Callers of the children see
+   them now.
+8. If you send all traffic with one service identity, check that
+   [three quarters of the slots](#load-shedding-and-request-bodies) of a replica are enough.
+1. If you want to charge the calls that 2.2.0 left open, [reconcile them](#quota). Then take
+   use `helm rollback`. It can fail, or start 2.2.0 with the chart's values instead of yours.
+upgrade needs no downtime. 2.2.0 also reads what this release writes, with one exception:
+longer [budget texts](#budget-texts). Check them before a rollback. The sections below name
+what changes for operators and callers.
 
 ### Database
 
@@ -111,8 +122,6 @@ A path or query that does not decode to UTF-8 without NUL is refused with
   `AIPLEX_MAX_IN_FLIGHT` by a third.
 - A request whose body stops arriving is answered `408 REQUEST_BODY_TIMEOUT` after ten
   seconds (`AIPLEX_READ_HEADER_TIMEOUT`). 2.2.0 waited without a limit.
-- The chart's default for `api.concurrency.adminMaxQueued` is 64, as in the API. It was
-  32.
 
 See [load shedding](high-availability.md#load-shedding) and
 [request bodies](authorization.md#request-bodies).
@@ -153,8 +162,9 @@ See [load shedding](high-availability.md#load-shedding) and
   that stands, even if a 2.2.0 replica has sent it before. 2.2.0 replicas that still run
   keep sending their own.
 - 2.2.0 saved a webhook switched off when its file had no `enabled` field, and did not say
-  so. Such a webhook stays off: find it with `aiplex alerts list` and save it again. In this
-  release a file without the field gives a webhook that is on.
+  so. Such a webhook stays off: find it with `aiplex alerts list` and save it again, with
+  `enabled: true` in the file or with this release's `aiplex`. The command of 2.2.0 sends
+  `false` for a missing field.
 - `quota.unknown_exposure` comes once an hour. 2.2.0 sent it every 30 seconds from every
   replica.
 - `budget.exhausted` also comes for denied egress evaluations, and different alerts within
@@ -175,6 +185,66 @@ See [load shedding](high-availability.md#load-shedding) and
   [finish an interrupted run](budgets.md#finish-an-interrupted-run), only when every replica
   runs this release. A 2.2.0 replica can refuse a request that a new one ran with
   `409 IDEMPOTENCY_CONFLICT`. Nothing is granted twice.
+
+### Budget texts
+
+- `refusal_message` may have 512 characters and `display_name` 128, in any script. 2.2.0
+  stops at 256 and 128 bytes. One saved budget with a longer text makes a 2.2.0 replica
+  refuse every managed call of that tenant with `503 QUOTA_BUDGETS_UNAVAILABLE`. Save longer
+  texts only when every replica runs this release.
+- Before a rollback, shorten the texts of the budgets that this prints:
+
+  ```bash
+  aiplex budgets list -o json | jq -r '.[] | select(
+    ((.spec.refusal_message // "") | utf8bytelength) > 256 or
+    ((.spec.display_name // "") | utf8bytelength) > 128) | .id'
+  ```
+  The command reads one tenant, so run it for each. 2.2.0 cannot change such a budget, but it
+
+  can delete it. If you have rolled back already, save each budget with
+  `aiplex budgets get ID -o yaml`, shorten its texts and remove the line `revision`. Delete all
+  of them first. Then create them again under the same IDs, parents before their children.
+  Counts and top-ups are kept. Until the last one is back, calls are refused, or run without
+  these limits.
+- A caller refused by a parent budget now reads that budget's `refusal_message`, and gets no
+  top-up link if it sets `self_service_topup: false`. In 2.2.0 both had no effect on a budget
+  that is only used through its children. Read the texts on such budgets before you upgrade.
+  The parent's ID, name and amounts stay withheld.
+
+### Helm chart
+
+| Value | 2.2.0 | Now |
+| --- | --- | --- |
+| `api.concurrency.adminMaxQueued` | `32` | `64`, as in the API |
+| `api.concurrency.adminMaxInFlight` | 1 or more | `0` is accepted too: nothing is reserved for operators |
+| `api.podAnnotations` in `values-ha.yaml` | none | `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`. The cluster autoscaler no longer removes a node that runs an API pod. [Turn it off](high-availability.md#node-scale-down-and-eviction) if you prefer fewer nodes. |
+| `api.podAnnotations`, the values | any type | strings: quote `"true"`, `"false"` and numbers |
+| `api.drainTimeout` | any text; only whole seconds and minutes were checked against the grace period | whole seconds or minutes, such as `90s` or `2m`. Anything else is refused, and so is `AIPLEX_DRAIN_TIMEOUT` in `api.env`. |
+| `AIPLEX_DB_MAX_OPEN_CONNS` and the other variables of `api.storage.pool` in `api.env` | accepted | refused: set `api.storage.pool`, which the chart checks |
+
+`helm upgrade --reuse-values` keeps the values of the installed release, such as
+`adminMaxQueued: 32`.
+
+**Run the first upgrade twice if `api.env` has a variable that the chart sets too.** With
+`values-prod.yaml` and `values-dev.yaml` that is `LOG_LEVEL`. Others are `LOG_FORMAT`,
+`TRUST_DOMAIN`, `GCP_PROJECT` and, with `otel.enabled`, the `OTEL_` variables. The chart of
+2.2.0 wrote such a variable twice into the Deployment. Now it is there once. Kubernetes
+merges these entries by name, so the first upgrade removes both, and the API runs with its
+own default until you repeat the same `helm upgrade`. Check the result:
+
+```bash
+kubectl -n aiplex-system set env deployment/aiplex-api --list
+```
+Do not go back with `helm rollback`. The chart of 2.2.0 asks for both entries again, so it can
+one replica. Do this instead:
+1. Take the names out of `api.env` in your values, `LOG_LEVEL` also out of your copy of
+   `values-prod.yaml`. Keep `api.drainTimeout` and `api.storage.pool`, which 2.2.0 has too.
+   Run it twice if a `helm rollback` has failed before.
+3. Set the variables again with
+   saved list, and resume the rollout.
+For the next upgrade to this release put the names back into the values. It needs one run.
+
+
 
 ## Upgrade from 2.1.0
 
@@ -206,8 +276,8 @@ automatic resolution of `client_disconnected` or aged unknown quota attempts
 `AIPLEX_QUOTA_UNKNOWN_AUTO_EXPIRE_AFTER`).
 
 Delegated OAuth session caching (`AIPLEX_OAUTH_SESSION_CACHE_TTL=30s`) and the
-reserved control-plane load-shedding lane (`AIPLEX_ADMIN_MAX_IN_FLIGHT`,
-`AIPLEX_ADMIN_MAX_QUEUED`) are enabled by default; set
+reserved control-plane load-shedding lane (`AIPLEX_ADMIN_MAX_IN_FLIGHT=64`;
+`AIPLEX_ADMIN_MAX_QUEUED=64`, or 32 with the 2.2.0 Helm chart) are enabled by default; set
 `AIPLEX_OAUTH_SESSION_CACHE_TTL=0` to revert to per-call Secret Manager reads.
 When enabling `AIPLEX_OAUTH_SESSION_LOCATION` or
 `AIPLEX_OAUTH_SESSION_KMS_KEY` on an existing deployment, grant

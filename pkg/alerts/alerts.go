@@ -85,7 +85,7 @@ func (w *WebhookSpec) Validate(allowDevLoopback bool) error {
 		w.DisplayName = w.ID
 	}
 	if len(w.DisplayName) > 128 {
-		return fmt.Errorf("display_name must be <= 128 characters")
+		return fmt.Errorf("display_name must be at most 128 bytes")
 	}
 	if w.Format == "" {
 		w.Format = FormatGeneric

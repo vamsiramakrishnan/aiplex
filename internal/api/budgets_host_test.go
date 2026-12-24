@@ -181,6 +181,34 @@ func TestBudgetParentExhaustionBlocksChildrenWithoutNamingTheParent(t *testing.T
 	}
 }
 
+func TestParentBudgetRefusalSaysWhatTheOperatorWrote(t *testing.T) {
+	org := reqBudget("org-block", "", "Whole organisation", "0")
+	org.RefusalMessage = "Model use is paused until Monday"
+	child := reqBudget("a", org.ID, "Team A", "10", "alpha")
+	refuse := func(topUp *bool) *execution.StatusError {
+		t.Helper()
+		org.SelfServiceTopUp = topUp
+		f := budgetHostNew(t, org, child)
+		f.host.SetSelfServiceTopUpURL(nil, "https://aiplex.example.com/me/budgets")
+		_, err := f.call(t, "u1", "alpha", "blocked", "")
+		failure := quotaHostTestStatus(t, err, 429)
+		if !strings.HasPrefix(failure.Message, org.RefusalMessage+` (a budget above "Team A" is exhausted)`) {
+			t.Fatalf("the caller must read the operator's text: %q", failure.Message)
+		}
+		if strings.Contains(failure.Message, org.ID) || strings.Contains(failure.Message, org.DisplayName) ||
+			failure.Headers["X-Aiplex-Budget-ID"] != "" || failure.Headers["X-Aiplex-Remaining"] != "" || failure.Headers["X-Aiplex-Reservation"] != "" {
+			t.Fatalf("the refusal disclosed the parent: %q %v", failure.Message, failure.Headers)
+		}
+		return failure
+	}
+	if f := refuse(nil); f.Headers["X-Aiplex-Top-Up-URL"] != "https://aiplex.example.com/me/budgets" || !strings.Contains(f.Message, "request a top-up at") {
+		t.Fatalf("the link is on unless the operator turns it off: %q %v", f.Message, f.Headers)
+	}
+	if f := refuse(boolPtr(false)); f.Headers["X-Aiplex-Top-Up-URL"] != "" || f.Headers["Link"] != "" || strings.Contains(f.Message, "top-up") {
+		t.Fatalf("self_service_topup: false must hold for callers below the budget too: %q %v", f.Message, f.Headers)
+	}
+}
+
 func TestBudgetUnknownGroupMembershipRefusesTheRequest(t *testing.T) {
 	f := budgetHostNew(t, reqBudget("team", "", "Team", "100", "engineering"))
 	_, err := f.call(t, "alice", "", "unknown-groups", "")

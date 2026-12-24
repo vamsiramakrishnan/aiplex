@@ -27,7 +27,7 @@ aiplex dev status
 eval "$(aiplex dev env)"
 ```
 
-  The local access point is `local`. Its models are mock models; it needs no key, and `AIPLEX_TAG_KEYS_ALLOWED` defaults to `by_branch,by_turn,by_harness,by_dag,sj_run` when unset.
+  The local access point is `local`. Its models are mock models; it needs no key, and `AIPLEX_TAG_KEYS_ALLOWED` defaults to `by_branch,by_turn,by_harness,by_dag,sj_run,by_skill_set,by_skills` when unset.
 
 - **A remote AIPlex.** Ask for its URL and the access point ID. Then:
 

@@ -9,12 +9,15 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/vamsiramakrishnan/aiplex/internal/auth"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/pkg/accesspolicy"
+	"github.com/vamsiramakrishnan/aiplex/pkg/budgets"
 	"github.com/vamsiramakrishnan/aiplex/pkg/clientplex"
+	"github.com/vamsiramakrishnan/aiplex/pkg/errorcode"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi/bridge"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
@@ -524,6 +527,34 @@ func TestAccessPoint429TopUpURLInNativeBodyAndMCPHeaders(t *testing.T) {
 	}
 	if mcpRec.Header().Get("X-Upstream-Leak-Only") != "" {
 		t.Fatalf("MCP response leaked un-whitelisted header: %+v", mcpRec.Header())
+	}
+}
+
+// The gateways write a refusal in plain text. The longest one reaches the caller
+// whole; only a provider's error that is longer still is cut, at a character.
+func TestCallersReadTheWholeBudgetRefusal(t *testing.T) {
+	message := strings.Repeat("\U0001f6d1", budgets.MaxRefusalMessageLength) + ` (budget "` + strings.Repeat("\u0915", budgets.MaxDisplayNameLength) + `" (team) is exhausted; remaining 0 USD); request a top-up at https://aiplex.example.com/me/budgets`
+	refuse := func(w http.ResponseWriter) {
+		errorcode.Refuse(w, http.StatusTooManyRequests, "QUOTA_BUDGET_EXHAUSTED", message)
+	}
+	out := &bufferedResponse{header: http.Header{}}
+	refuse(out)
+	rec := httptest.NewRecorder()
+	writeManagedToolResponse(rec, json.RawMessage(`1`), out)
+	if got := decodeJSON(t, rec)["error"].(map[string]any)["message"]; got != message {
+		t.Errorf("a tool's caller got %.80q", got)
+	}
+	for _, wire := range []string{WireOpenAIChat, WireOpenAIResponses, WireAnthropic, WireGenAI} {
+		rec := httptest.NewRecorder()
+		w := &nativeErrorWriter{ResponseWriter: rec, protocol: wire}
+		refuse(w)
+		w.finish()
+		if got := decodeJSON(t, rec)["error"].(map[string]any)["message"]; got != message {
+			t.Errorf("a caller of %s got %.80q", wire, got)
+		}
+	}
+	if _, got, ok := aiplexError("text/plain", []byte("x"+strings.Repeat("\u0915", 9000))); !ok || len(got) > maxPlainErrorBytes || len(got) < maxPlainErrorBytes-3 || !utf8.ValidString(got) {
+		t.Errorf("a long plain error became %d bytes, valid %v", len(got), utf8.ValidString(got))
 	}
 }
 

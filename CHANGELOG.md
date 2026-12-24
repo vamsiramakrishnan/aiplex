@@ -17,6 +17,8 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 - `aiplex budgets get` shows `self_service_topup: false` and the refusal message.
 - `GET /api/v1/alerts/event-types` has `event_types` with the severities, the meaning and the detail keys of every alert. `aiplex alerts events` and the Console show them, and the Go, Python and TypeScript SDKs return them.
 - Metric `aiplex.alerts.deliveries` and Prometheus rule `AIPlexAlertDeliveryFailed` for alerts that a webhook did not get. `aiplex.budget.threshold_crosses` is now counted.
+- `values-ha.yaml` marks API pods with `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`, so that a node scale-down does not cut streams. [Node scale-down and eviction](docs/high-availability.md#node-scale-down-and-eviction) explains the cost and what it does not stop.
+- The guides name every environment variable that AIPlex reads, and the [configuration page](docs-site/docs/operations/configuration.md) has a row with the default for every setting in `internal/config/config.go`. Tests compare the settings, defaults, error codes and metric names of the guides, the routes written with their method, the commands in shell blocks and the chart's values with the product, so a wrong one fails CI.
 - [Alert webhooks](docs/alerts.md) describes the request, its signature, retries and limits.
 
 ### Changed
@@ -30,7 +32,6 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 - Load shedding has a third lane, `self_service`, for the routes that any signed-in caller may use. The lane follows the route's policy class instead of its path, so such a caller can no longer fill the slots that operators and connectors need.
 - One caller can hold at most three quarters of the gateway or self-service slots of a replica. Requests above that get `429 RATE_LIMITED` with the reason `caller_share`.
 - `aiplex_http_requests_shed_total` has the label `lane`, and refusals are logged once per lane and reason every ten seconds with the caller that holds the most slots.
-- The chart's default for `api.concurrency.adminMaxQueued` is 64, as in the API. It was 32.
 - `aiplex access-points simulate` runs the checks of a live call instead of a copy of some of them, for the plain and the streaming request. A check with `--expect eligible` can now fail for an alias whose calls already fail.
 - `aiplex db migrate` opens the source for reading only and refuses one that is missing, empty or at another schema version. It compares the copy with the source before it commits, checks that the source did not change meanwhile, and creates SQLite files with mode 0600. It accepts `host=... dbname=...` addresses and refuses address forms it does not know.
 - Administrators read saved agent bindings without the grant `aiplex:governance:read:bindings`, so `aiplex export` works with the `admin` role alone. Every other caller still needs the grant.
@@ -39,6 +40,9 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 - An alert webhook saved without `enabled` is on. It used to be saved switched off without a word. Webhooks that were saved that way stay off until you save them again.
 - `quota.unknown_exposure` goes to each webhook once an hour for all replicas together. Every replica used to send it every 30 seconds.
 - Server log lines that packages write through Go's `log/slog`, and those of the standard logger, now have the same format as all others. They used to be plain text between the JSON lines.
+- A budget's `refusal_message` may have 512 characters, as documented, and `display_name` 128, in any script. 2.2.0 counted bytes and stopped at 256 and 128. Read the [upgrade notes](docs/compatibility.md#upgrade-from-220) before you use longer texts with 2.2.0 replicas running.
+- A refusal by a parent budget shows the parent's `refusal_message` and leaves out the top-up link when the parent sets `self_service_topup: false`. The parent's ID, name and amounts stay withheld.
+- Helm: `api.concurrency.adminMaxQueued` is 64 instead of 32, `adminMaxInFlight: 0` is accepted, `api.drainTimeout` must be whole seconds or minutes, and `api.podAnnotations` values must be strings. The variables of `api.storage.pool` are refused in `api.env`.
 - Budget status leaves out top spenders until an admin asks with `--top-spenders` or `include_top_spenders=true`. They are summed from the usage ledger, which timed out on budgets with many calls. An empty list now means that nobody has spent; if the ledger cannot be read or has no record of what the counters show, the field is missing.
 
 ### Fixed
@@ -53,7 +57,6 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 - A request body that stops arriving no longer holds its slot without a limit. The request is answered `408 REQUEST_BODY_TIMEOUT` (retryable) after `AIPLEX_READ_HEADER_TIMEOUT`; slow uploads that keep 16 KiB per second are not affected.
 - An unfinished request body or an open Console tab no longer uses up the drain budget of a replica that shuts down.
 - The audit event of a mutation is kept when the client disconnects before the response.
-- The documentation names the gauge the product exports, `aiplex_http_lane_requests_in_flight`.
 - `aiplex access-points simulate` reported `eligible` for a model without a quota binding, although every call to it is refused. The Overview reports such models, tool connections and agents too.
 - Each call read the revision of every saved resource of the tenant to notice configuration changes. It now reads one short table, however much is configured.
 - Writers of different resources no longer fail each other on PostgreSQL. Writers of the same resource wait, and the later one gets a revision conflict.
@@ -78,6 +81,13 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 - `budget.exhausted` alerts are sent for denied egress evaluations, and approval alerts with a long resource URI are no longer lost.
 - When two replicas create the same resource at the same moment on PostgreSQL, the second gets `REVISION_CONFLICT` instead of an internal error.
 - The TypeScript SDK's `listAlertEventTypes()` reads the API's answer instead of throwing.
+- Callers of models, tools and agents read the whole text of a budget refusal. A text over 512 bytes was cut, or replaced by "Too Many Requests".
+- A WebSocket close reason is never cut in the middle of a character.
+- `LOG_LEVEL=warning` writes warnings and errors, and an empty `LOG_LEVEL` means `info`. Both used to switch the log off.
+- The alert `AIPlexUnknownCostSpike` fires for successful model calls without a cost, no longer for tool calls without a tariff, refused calls and counted tokens. `AIPlexOTLPIngestFailures` no longer fires for telemetry that AIPlex accepts and does not record.
+- Helm: an upgrade changes a variable that both the chart and `api.env` set, such as `LOG_LEVEL`. The Deployment had it twice, and an upgrade could leave the old value in effect. Read the [upgrade notes](docs/compatibility.md#helm-chart).
+- Helm: a number of 1,000,000 or more in a values file reaches the API as an integer. `usage.otlp.maxBodyBytes: 16777216` was passed as `1.6777216e+07`, and the API did not start.
+- Documentation: the control-plane rate limit is 600 a minute, not 1,200; there is no `503 RATE_LIMIT_UNAVAILABLE`, a replica counts for itself while the shared store is down; a session that violates the storage policy is refused with `503 CREDENTIAL_UNAVAILABLE`, not 401 (the 2.2.0 notes said 401); the lane metric is `aiplex_http_lane_requests_in_flight`; the exposure states are `quarantined` and `using_full_provider_limits`; OTLP bodies may be 8 MiB, 32 MiB decompressed.
 
 ### Upgrade
 

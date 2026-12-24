@@ -145,7 +145,7 @@ Records one skill invocation that a collector reports. The handler does not run 
 | `status` | string | No | Client sends `success` or `failed`. When omitted or `""`, the server records `unknown` rather than assuming success. Explicitly sending `"status": "unknown"` is rejected with `400 INVALID_STATUS`. |
 | `started_at` | RFC 3339 timestamp | No | Start of the invocation. Defaults to the time of the request. Cannot be more than five minutes in the future. |
 | `duration_ms` | integer | No | Duration in milliseconds. Cannot be negative. |
-| `error` | string | No | Error text. Up to 8192 characters. |
+| `error` | string | No | Error text. Up to 8192 bytes. |
 | `trace_id` | string | No | 32 lowercase hexadecimal characters, not all zero |
 | `span_id` | string | No | 16 lowercase hexadecimal characters, not all zero |
 | `parent_span_id` | string | No | 16 lowercase hexadecimal characters, not all zero, and not equal to `span_id` |

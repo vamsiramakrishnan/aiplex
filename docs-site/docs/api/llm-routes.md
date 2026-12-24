@@ -20,7 +20,7 @@ The LLM routes API manages how models are routed to provider backends, which pro
 | GET | `/api/v1/llm/usage` | List recent usage reports | `admin` outside development mode |
 | GET | `/api/v1/llm/usage/summary` | Summarize usage reports | `admin` outside development mode |
 
-The routes are mounted under `/api/v1` by the `llmplex` module, which is enabled by default. All routes require a verified identity. Outside development mode every route on this page also requires a role, reads included: the `admin` or `deployer` role for routes and providers, and the `admin` role for usage reports. A signed-in caller without the required role receives `403 ROLE_REQUIRED`. Development mode skips that check. The rules are in `cmd/aiplex-api/route_policy.go`; a route with no entry there is limited to `admin` and `deployer`.
+The routes are mounted under `/api/v1` by the `llmplex` module, which is enabled by default. All routes require a verified identity. Outside development mode every route on this page also requires a role, reads included: the `admin` or `deployer` role for routes and providers, and the `admin` role for usage reports. A signed-in caller without the required role receives `403 ROLE_REQUIRED`. Development mode skips that check. The rules are in `internal/apiserver/route_policy.go`; a route with no entry there is limited to `admin` and `deployer`.
 
 Errors use this shape:
 
@@ -215,7 +215,7 @@ A provider is a registered credential source for backends of the same name. A pr
 |---|---|---|---|
 | `revision` | integer | Server | Configuration revision |
 | `provider` | string | Path | Must equal the path `{provider}` when sent. A DNS-style name. |
-| `display_name` | string | Caller | Up to 512 characters |
+| `display_name` | string | Caller | Up to 512 bytes |
 | `base_url` | string | Caller | Optional. HTTP or HTTPS, with a host, and no user information, query or fragment. |
 | `secret_ref` | string | Caller | Kubernetes secret reference. Required when `enabled` is `true`. |
 | `enabled` | boolean | Caller | Whether backends may use this provider |

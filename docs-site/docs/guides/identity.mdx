@@ -85,9 +85,10 @@ aiplex agents register ci-bot \
   --auth client_credentials \
   --scopes llm:model:gemini-2.5-flash,mcp:tools:search
 
-# 2. List cloud/workload identity presets and bind GitHub OIDC claims
+# 2. List the presets with their inputs, and trust one branch of one repository
 aiplex agents identity presets
-aiplex agents identity bind ci-bot -f github-actions-oidc.yaml
+aiplex agents identity bind ci-bot github --preset github-actions \
+  --input repository=acme/app --input ref=refs/heads/main
 ```
 
 </TabItem>

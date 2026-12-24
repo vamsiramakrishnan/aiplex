@@ -212,8 +212,8 @@ Flags:
       --precedence int                     Precedence within override-group (higher wins)
       --project strings                    Member project label (set on an access point with its project field), repeatable
       --provider strings                   Restrict matches to provider ID, repeatable
-      --refusal-message string             Custom operator message shown on direct exhaustion refusals for this budget
-      --self-service-topup[=true|false]    Allow self-service top-up links and requests on direct refusals (--self-service-topup=false suppresses them for emergency-block or switch budgets) (default true)
+      --refusal-message string             Your text for the callers this budget refuses once it is exhausted, those who reach it through a child budget included (at most 512 characters)
+      --self-service-topup[=true|false]    Offer the self-service top-up link when this budget refuses a call, and accept top-up requests for it (--self-service-topup=false suits an emergency block) (default true)
       --surface strings                    Restrict matches to model-surface ID, repeatable
       --threshold ints                     Alert threshold in percent, repeatable (default 50, 80, 100)
       --timezone string                    IANA time zone of a calendar window (default UTC)
@@ -297,9 +297,9 @@ Flags:
       --parent string                      Parent budget ID (a request also draws from every ancestor)
       --partition string                   Counter partition mode: shared (default), per_principal, per_actor, per_principal_model or per_principal_project
       --precedence int                     Precedence within override-group (higher wins)
-      --refusal-message string             Custom operator message shown on direct exhaustion refusals for this budget
+      --refusal-message string             Your text for the callers this budget refuses once it is exhausted, those who reach it through a child budget included (at most 512 characters)
       --remove stringArray                 Remove a member: KIND=VALUE, repeatable
-      --self-service-topup[=true|false]    Allow self-service top-up links and requests on direct refusals (--self-service-topup=false suppresses them for emergency-block or switch budgets) (default true)
+      --self-service-topup[=true|false]    Offer the self-service top-up link when this budget refuses a call, and accept top-up requests for it (--self-service-topup=false suits an emergency block) (default true)
       --surface strings                    Restrict matches to model-surface ID, repeatable
       --threshold ints                     Alert threshold in percent, repeatable (default 50, 80, 100)
       --timezone string                    IANA time zone of a calendar window (default UTC)
@@ -696,7 +696,7 @@ Usage:
   aiplex budgets bulk-adjust <budget-id> [flags]
 
 Examples:
-  aiplex budgets bulk-adjust seat-default --file adjustments.yaml --mode top_up --unit cost --currency USD --dry-run
+  aiplex budgets bulk-adjust seat-default --file adjustments.yaml --mode top_up --unit cost --currency USD --expires-in-seconds 86400 --dry-run
   aiplex budgets bulk-adjust seat-default -f adjustments.json --mode override_limit --unit cost --currency USD --idempotency-key batch-2026-12
 
 Flags:

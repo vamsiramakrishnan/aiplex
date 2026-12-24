@@ -209,11 +209,11 @@ Surfaces and access-point model aliases can declare capability bounds and defaul
 ```sh
 # Configure capabilities at the surface level and override per access-point model
 aiplex llm surfaces create anthropic-vertex --provider anthropic \
-  --model claude-sonnet-5-5 \
+  --models claude-sonnet-5-5 \
   --input-token-limit 200000 --output-token-limit 16384 \
   --thinking-supported --default-tier primary \
   --model-label claude-sonnet-5-5:billing_tier=3p_payg \
-  --secret-ref ref://anthropic-api-key
+  --secret-ref anthropic-api-key
 
 aiplex access-points create eng --allow-groups platform-eng \
   --model claude-fast=anthropic-vertex:claude-sonnet-5-5 \

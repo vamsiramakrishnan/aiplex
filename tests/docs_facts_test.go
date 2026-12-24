@@ -166,10 +166,6 @@ func TestDocumentedCallerRateLimitDefaultsMatchCode(t *testing.T) {
 			fmt.Sprintf("`AIPLEX_CALLER_RATE_LIMIT_RPM`, default %d requests per minute. %d in development mode.", config.DefaultProdRateLimitRPM, config.DefaultDevRateLimitRPM),
 			fmt.Sprintf("`AIPLEX_ADMIN_RATE_LIMIT_RPM`, default %d requests per minute", config.DefaultProdAdminRateLimitRPM),
 		},
-		"docs-site/docs/operations/configuration.md": {
-			fmt.Sprintf("| `AIPLEX_CALLER_RATE_LIMIT_RPM` | `%d` |", config.DefaultProdRateLimitRPM),
-			fmt.Sprintf("| `AIPLEX_ADMIN_RATE_LIMIT_RPM` | `%d`, or", config.DefaultProdAdminRateLimitRPM),
-		},
 	} {
 		doc, err := os.ReadFile(filepath.Join("..", filepath.FromSlash(path)))
 		if err != nil {

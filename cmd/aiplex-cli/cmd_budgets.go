@@ -382,8 +382,8 @@ func (f *budgetSpecFlags) bind(cmd *cobra.Command, forCreate bool) {
 	fl.IntSliceVar(&f.thresholds, "threshold", nil, "Alert threshold in percent, repeatable (default 50, 80, 100)")
 	fl.BoolVar(&f.includeToolCalls, "include-tool-calls", false, "Cost budgets: also count managed tool calls at their price (off by default: model calls only; deployment actions are never counted by it); --include-tool-calls=false turns it off")
 	fl.BoolVar(&f.includeAgentCalls, "include-agent-calls", false, "Cost and tokens budgets: also count agent-to-agent calls (a2aplex); --include-agent-calls=false turns it off")
-	fl.BoolVar(&f.selfServiceTopUp, "self-service-topup", true, "Allow self-service top-up links and requests on direct refusals (--self-service-topup=false suppresses them for emergency-block or switch budgets)")
-	fl.StringVar(&f.refusalMessage, "refusal-message", "", "Custom operator message shown on direct exhaustion refusals for this budget")
+	fl.BoolVar(&f.selfServiceTopUp, "self-service-topup", true, "Offer the self-service top-up link when this budget refuses a call, and accept top-up requests for it (--self-service-topup=false suits an emergency block)")
+	fl.StringVar(&f.refusalMessage, "refusal-message", "", fmt.Sprintf("Your text for the callers this budget refuses once it is exhausted, those who reach it through a child budget included (at most %d characters)", budgets.MaxRefusalMessageLength))
 	fl.StringVar(&f.groupProvider, "group-provider", "", groupProviderHelp)
 	fl.StringSliceVar(&f.surfaces, "surface", nil, "Restrict matches to model-surface ID, repeatable")
 	fl.StringSliceVar(&f.modelPrefixes, "model-prefix", nil, "Restrict matches to models starting with a case-sensitive prefix, repeatable")
@@ -720,6 +720,9 @@ func runBudgetsCreate(cmd *cobra.Command, id, file string, expected uint64, f *b
 	if err := f.checkGroupProvider(); err != nil {
 		return err
 	}
+	if err := spec.ValidateText(); err != nil {
+		return usageError(err.Error())
+	}
 	if err := spec.ValidateMemberSelection(); err != nil {
 		return usageError(err.Error(), "For example, use --group <group> or set members.groups in the file")
 	}
@@ -836,6 +839,9 @@ func runBudgetsUpdate(cmd *cobra.Command, id, file string, expected uint64, f *b
 	}
 	if err := f.checkGroupProvider(); err != nil {
 		return err
+	}
+	if err := spec.ValidateText(); err != nil {
+		return usageError(err.Error())
 	}
 	if err := spec.ValidateMemberSelection(); err != nil {
 		return usageError(err.Error(), "For example, use --add group=<group>")

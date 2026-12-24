@@ -2,9 +2,11 @@ package budgets
 
 import (
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 )
@@ -55,6 +57,36 @@ func TestPartitionedBudgetFiltersNeedMembersOnWriteOnly(t *testing.T) {
 	b.Members = Members{Models: []string{"gemini-pro"}}
 	if err := b.ValidateMemberSelection(); err != nil {
 		t.Fatalf("shared parent: %v", err)
+	}
+}
+
+func TestTextLimitsCountCharactersOnWriteOnly(t *testing.T) {
+	const zwj = "\u0915\u094d\u200d\u0937" // a joiner is part of the word, not a control character
+	for field, set := range map[string]struct {
+		max int
+		in  func(*Budget, string)
+	}{
+		"display_name":    {MaxDisplayNameLength, func(b *Budget, v string) { b.DisplayName = v }},
+		"refusal_message": {MaxRefusalMessageLength, func(b *Budget, v string) { b.RefusalMessage = v }},
+	} {
+		b := cost("team", "", "USD", "5")
+		for _, ok := range []string{"", "a", zwj, strings.Repeat("a", set.max), strings.Repeat("\u0915", set.max), strings.Repeat("\U0001f6d1", set.max)} {
+			set.in(&b, ok)
+			if err := b.ValidateText(); err != nil {
+				t.Errorf("%s of %d characters in %d bytes: %v", field, utf8.RuneCountInString(ok), len(ok), err)
+			}
+		}
+		for _, bad := range []string{strings.Repeat("a", set.max+1), strings.Repeat("\u0915", set.max+1), " a", "a ", "a\nb", "a\x7fb", "a\u0085b", "a\u2028b", "a\u2029b", "a\xffb"} {
+			set.in(&b, bad)
+			var fe *FieldError
+			if err := b.ValidateText(); !errors.As(err, &fe) || fe.Field != field || !strings.Contains(err.Error(), strconv.Itoa(set.max)+" characters") {
+				t.Errorf("%s %.12q: %v", field, bad, err)
+			}
+			// Saved by a version with other limits: the tenant keeps its budgets.
+			if _, err := NewTree([]Budget{b}); err != nil {
+				t.Errorf("a saved %s stopped the tree: %v", field, err)
+			}
+		}
 	}
 }
 

@@ -477,11 +477,11 @@ The record keeps the last 100 decisions. The audit log also records each decisio
 Run these in the device's system management context, with the device credential:
 
 ```bash
-aiplex fleet report files --bundle enrollment.json [--previous previous.json] --presence-user <user> --token-file /path/to/device-token
+aiplex fleet report files --bundle enrollment.json --presence-user <user> --token-file /path/to/device-token
 aiplex fleet report network --provider openai --presence-user <user> --token-file /path/to/device-token
 ```
 
-Both commands need exactly one of `--presence-user` and `--presence-group` (see [the fleet file](#receipts)). The device credential is the agent identity binding token pinned at enrollment.
+Both commands need exactly one of `--presence-user` and `--presence-group` (see [the fleet file](#receipts)). For a bundle that is not a transition, `report files` also takes `--previous previous.json`, the enrollment approved before it. The device credential is the agent identity binding token pinned at enrollment.
 
 `fleet report files` runs the same check as `aiplex mdm verify` and changes no managed file. It sends:
 

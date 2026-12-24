@@ -1,10 +1,14 @@
 package main
 
 import (
+	"errors"
+	"os"
+	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 )
 
 // walkCommands visits every non-hidden command below root.
@@ -18,98 +22,27 @@ func walkCommands(c *cobra.Command, visit func(*cobra.Command)) {
 	}
 }
 
-// shellWords splits a command line the way a POSIX shell would for the
-// purposes of these examples: single and double quotes, backslash escapes
-// and line continuations. Command substitutions are not expanded.
-func shellWords(line string) []string {
-	var words []string
-	var cur strings.Builder
-	inWord := false
-	var quote rune
-	runes := []rune(line)
-	for i := 0; i < len(runes); i++ {
-		r := runes[i]
-		switch {
-		case quote != 0:
-			if r == quote {
-				quote = 0
-			} else if r == '\\' && quote == '"' && i+1 < len(runes) {
-				i++
-				cur.WriteRune(runes[i])
-			} else {
-				cur.WriteRune(r)
-			}
-		case r == '\'' || r == '"':
-			quote, inWord = r, true
-		case r == '\\' && i+1 < len(runes):
-			i++
-			if runes[i] != '\n' {
-				cur.WriteRune(runes[i])
-				inWord = true
-			}
-		case r == ' ' || r == '\t' || r == '\n':
-			if inWord {
-				words = append(words, cur.String())
-				cur.Reset()
-				inWord = false
-			}
-		default:
-			cur.WriteRune(r)
-			inWord = true
+// proseCommands returns the commands of a longer description. They stand on
+// indented lines, up to an aligned remark after three spaces.
+func proseCommands(text string) [][]string {
+	var lines []string
+	for line := range strings.Lines(strings.ReplaceAll(text, "\\\n", " ")) {
+		if strings.HasPrefix(line, " ") {
+			command, _, _ := strings.Cut(strings.TrimSpace(line), "   ")
+			lines = append(lines, command)
 		}
 	}
-	if inWord {
-		words = append(words, cur.String())
-	}
-	return words
-}
-
-// exampleInvocations extracts every `aiplex ...` invocation from a help
-// example block: continuation lines are joined, trailing comments dropped,
-// and pipelines, && chains and $(...) split into separate invocations.
-func exampleInvocations(example string) []string { return invocations(example, false) }
-
-// invocations extracts invocations; in prose (Long) only indented lines count
-// and an aligned description after three spaces is dropped.
-func invocations(example string, prose bool) []string {
-	joined := strings.ReplaceAll(example, "\\\n", " ")
-	var out []string
-	for _, line := range strings.Split(joined, "\n") {
-		if prose {
-			if !strings.HasPrefix(line, " ") {
-				continue
-			}
-			line = strings.TrimSpace(line)
-			if i := strings.Index(line, "   "); i >= 0 {
-				line = line[:i]
-			}
-		}
-		line = strings.TrimSpace(line)
-		if i := strings.Index(line, "  #"); i >= 0 {
-			line = line[:i]
-		}
-		if strings.HasPrefix(line, "#") {
-			continue
-		}
-		line = strings.NewReplacer("$(", " ; ", ")\"", " ; ", "&&", " ; ", "||", " ; ", "|", " ; ", ">", " ; ").Replace(line)
-		for _, seg := range strings.Split(line, ";") {
-			seg = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(seg), "eval \""))
-			if strings.HasPrefix(seg, "aiplex ") || seg == "aiplex" {
-				out = append(out, seg)
-			}
-		}
-	}
-	return out
+	return aiplexCommands(strings.Join(lines, "\n"))
 }
 
 // checkInvocation parses one example against a fresh command tree: the
 // command exists, its flags exist and parse, required flags and positional
 // arguments are present.
-func checkInvocation(t *testing.T, owner, line string) {
+func checkInvocation(t *testing.T, owner string, words []string) {
 	t.Helper()
-	words := shellWords(line)[1:]
+	line := strings.Join(words, " ")
 	root := newRootCmd()
-	cmd, rest, err := root.Find(words)
+	cmd, rest, err := root.Find(words[1:])
 	if err != nil {
 		t.Errorf("%s: example %q: %v", owner, line, err)
 		return
@@ -125,11 +58,10 @@ func checkInvocation(t *testing.T, owner, line string) {
 			}
 		}
 	}
-	if err := cmd.ParseFlags(rest); err != nil {
-		t.Errorf("%s: example %q: %v", owner, line, err)
+	if err := cmd.ParseFlags(rest); errors.Is(err, pflag.ErrHelp) {
 		return
-	}
-	if help, _ := cmd.Flags().GetBool("help"); help {
+	} else if err != nil {
+		t.Errorf("%s: example %q: %v", owner, line, err)
 		return
 	}
 	if err := cmd.ValidateRequiredFlags(); err != nil {
@@ -154,12 +86,12 @@ func TestEveryHelpExampleParses(t *testing.T) {
 		if strings.TrimSpace(c.Example) == "" {
 			t.Errorf("%s has no example in --help", c.CommandPath())
 		}
-		for _, inv := range append(exampleInvocations(c.Example), invocations(c.Long, true)...) {
+		for _, inv := range append(aiplexCommands(c.Example), proseCommands(c.Long)...) {
 			checkInvocation(t, c.CommandPath(), inv)
 			checked++
 		}
 	})
-	for _, inv := range invocations(root.Long, true) {
+	for _, inv := range proseCommands(root.Long) {
 		checkInvocation(t, "aiplex", inv)
 		checked++
 	}
@@ -168,17 +100,18 @@ func TestEveryHelpExampleParses(t *testing.T) {
 	}
 }
 
-func TestExampleExtraction(t *testing.T) {
-	got := exampleInvocations("  eval \"$(aiplex dev env)\"    # in another terminal\n  aiplex a --b c \\\n      --d 'e f' | jq .\n  aiplex x && aiplex y")
-	want := []string{"aiplex dev env", "aiplex a --b c --d 'e f'", "aiplex x", "aiplex y"}
-	for i := range got {
-		got[i] = strings.Join(strings.Fields(got[i]), " ")
+// Whoever is paged runs the command that the alert names.
+func TestAlertRulesNameCommandsThatParse(t *testing.T) {
+	raw, err := os.ReadFile("../../deploy/observability/prometheus-rules.yaml")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if strings.Join(got, "|") != strings.Join(want, "|") {
-		t.Fatalf("got %q", got)
+	quoted := regexp.MustCompile("`(aiplex [^`]+)`").FindAllStringSubmatch(string(raw), -1)
+	if len(quoted) == 0 {
+		t.Fatal("no command found")
 	}
-	if w := shellWords(`aiplex a --x 'q r' "s\"t"`); len(w) != 5 || w[4] != `s"t` || w[3] != "q r" {
-		t.Fatalf("shellWords: %q", w)
+	for _, m := range quoted {
+		checkInvocation(t, "prometheus-rules.yaml", strings.Fields(m[1]))
 	}
 }
 

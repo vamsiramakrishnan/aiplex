@@ -258,7 +258,7 @@ These routes return the saved plans as resource envelopes. They require the `adm
 
 ### Approve a plan
 
-`POST /api/v1/network/plans/{id}/approve` records an approval of the exact plan digest. Send `digest` (which must equal the plan's action digest) and `reason` (non-blank, at most 2048 characters). The caller must hold the grant `aiplex:deployment:approve:{resource_id}`.
+`POST /api/v1/network/plans/{id}/approve` records an approval of the exact plan digest. Send `digest` (which must equal the plan's action digest) and `reason` (non-blank, at most 2048 bytes). The caller must hold the grant `aiplex:deployment:approve:{resource_id}`.
 
 The approval is stored as a resource of kind `deployment-approval`. Its identifier is derived from the tenant, the plan, and the approver's principal and actor. An approval that expires with the plan cannot be used.
 

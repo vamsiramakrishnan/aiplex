@@ -21,7 +21,7 @@ Set the exporter's endpoint to `$AIPLEX_URL/otlp` (it appends `/v1/logs`) and it
 | `Content-Type` | `application/x-protobuf` or `application/json` (OTLP/JSON, with hexadecimal trace and span ids). Anything else is `415`. |
 | `Content-Encoding` | none, `identity` or `gzip`. Anything else is `415`. |
 
-Bodies are bounded to 4 MiB as sent and 16 MiB decompressed, and to 1000 log records (or metrics, or spans) per request. An optional `X-AIPlex-Tags: key=value,...` header adds [tags](../library/usage-ledger.md#tags) to the records for keys the operator allowed.
+Bodies are bounded to 8 MiB as sent and 32 MiB decompressed (`AIPLEX_OTLP_MAX_BODY_BYTES`, and four times it), and to 1000 log records (or metrics, or spans) per request. An optional `X-AIPlex-Tags: key=value,...` header adds [tags](../library/usage-ledger.md#tags) to the records for keys the operator allowed.
 
 ## Response
 

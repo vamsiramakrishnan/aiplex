@@ -941,7 +941,7 @@ func authorizeWSClose(err error, fallbackReason string) (int, string) {
 		}
 		// RFC 6455 close reason payload must stay <= 123 bytes (125 minus 2-byte code).
 		if len(msg) > 120 {
-			msg = msg[:120]
+			msg = strings.ToValidUTF8(msg[:120], "") // drop a character cut in half
 		}
 		return code, msg
 	}

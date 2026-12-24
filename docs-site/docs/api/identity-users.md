@@ -68,7 +68,7 @@ curl -sS "$AIPLEX_URL/api/v1/identity/user-provider-presets" -H "Authorization: 
 | `preset` | string | Yes | One of the preset identifiers |
 | `inputs` | object of string | As the preset requires | Operator inputs. Names must be defined by the preset. The `issuer` must be an HTTPS URL, and the `audience` must be an exact value with no wildcard. Values must be single bounded values with no surrounding whitespace, and must be one of the preset's `enum` values when it has one. |
 | `required_claims` | object of string | No | Extra exact-match claims, when the preset allows them. At most 16. Reserved claim names are refused. |
-| `display_name` | string | No | At most 256 characters |
+| `display_name` | string | No | At most 256 bytes |
 | `disabled` | boolean | No | Store the provider disabled |
 | `directory` | object | No | Group resolution from the identity provider's directory. See Directory block. |
 | `client_claim` | string | No | Overrides the preset's default client claim. `none` disables it. |

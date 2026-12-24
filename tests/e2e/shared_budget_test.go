@@ -51,3 +51,26 @@ func TestSharedRequestBudgetAcrossModelToolAndAgent(t *testing.T) {
 		t.Fatalf("budget records: %s", out.Out)
 	}
 }
+
+// Whatever a caller uses, the refusal holds the administrator's whole text and what
+// AIPlex adds to it.
+func TestRefusalMessageReachesEveryCaller(t *testing.T) {
+	e, _ := budgetEnv(t)
+	text := strings.Repeat("\u0915", 512) // the longest text, three bytes a character
+	e.mustCLI("budgets", "create", "one-call", "--unit", "requests", "--amount", "1", "--window", "day", "--group", "aiplex-local-admins", "--refusal-message", text)
+	if r := e.chat(e.stack.Token, "mock-gpt"); r.Status != 200 {
+		t.Fatalf("first call: %d %s", r.Status, r.Body)
+	}
+	tools := &mcpClient{e: e, path: "/ap/local/mcp"}
+	tools.initialize("2025-06-18")
+	for call, body := range map[string]string{
+		"chat":     e.chat(e.stack.Token, "mock-gpt").Body,
+		"messages": e.claude(e.stack.Token).Body,
+		"tool":     string(tools.call("local-tools__echo", map[string]any{"text": "hi"}).Raw),
+		"agent":    e.post("/api/v1/a2a/connections/local-agent/invoke", `{"operation":"query","payload":{"input":{"message":"hi"}}}`).Body,
+	} {
+		if !strings.Contains(body, text) || !strings.Contains(body, "(one-call)") {
+			t.Errorf("%s: the refusal does not hold both texts: %s", call, body)
+		}
+	}
+}

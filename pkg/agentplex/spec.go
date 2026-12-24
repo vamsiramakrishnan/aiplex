@@ -237,7 +237,7 @@ func ValidateAndNormalizeSpec(agentID string, spec AgentSpec) (AgentSpec, error)
 		out.Name = agentID
 	}
 	if out.Name == "" || len(out.Name) > 128 || !utf8.ValidString(out.Name) || strings.TrimSpace(out.Name) != out.Name {
-		return AgentSpec{}, fmt.Errorf("%w: name is required and bounded to 128 printable characters", ErrInvalid)
+		return AgentSpec{}, fmt.Errorf("%w: name is required and must be printable text of at most 128 bytes", ErrInvalid)
 	}
 	for _, r := range out.Name {
 		if r < 0x20 || r == 0x7f {

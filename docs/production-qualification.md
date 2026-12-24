@@ -432,7 +432,7 @@ draining state rather than immediately aborting in-flight work:
 The Helm chart (`deploy/helm/aiplex/templates/api.yaml` and `values.yaml`) and
 raw Kubernetes manifest (`deploy/k8s/aiplex-api.yaml`) configure
 `AIPLEX_DRAIN_TIMEOUT=25s`, a 5-second native `lifecycle.preStop.sleep` pause
-(Kubernetes 1.29+, GA 1.30, requiring no shell in the distroless image), and
+(Kubernetes 1.30 or later, requiring no shell in the distroless image), and
 `terminationGracePeriodSeconds: 45`. Of these 45 seconds, 15 remain after the pause and
 the drain, for the calls that are cut off and for closing the modules.
 

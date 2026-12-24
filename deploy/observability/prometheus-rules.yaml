@@ -38,7 +38,7 @@ spec:
             severity: warning
           annotations:
             summary: "QuotaPlex has unsettled unknown-outcome attempts older than 15m"
-            description: "Investigate stuck or unfinalized quota attempts with `aiplex quota inventory`."
+            description: "Calls whose outcome is unknown still hold their quota. Run `aiplex quota unknown --older-than 15m` to see how many there are and what they hold, and `aiplex quota inventory attempts --older-than 15m` to list them."
 
         # Documented bound: 300s (5m) vs the 5s default recovery_interval.
         # A stale scan means unknown exposure, not zero.
@@ -76,14 +76,17 @@ spec:
             summary: "Usage of finished calls has waited more than 1m to be booked"
             description: "The calls have ended but still hold their budget and concurrency permits, so new calls can be refused. Run `aiplex quota inventory terminal-pending` for the events and the reasons why some fail; if none does, check the load and latency of the database."
 
+        # Only operations that a provider bills by the token. Tool calls without a tariff,
+        # refused calls and operations such as counting tokens have no price to import.
         - alert: AIPlexUnknownCostSpike
-          expr: sum(increase(aiplex_usage_unknown_cost_total[15m])) > 25
+          expr: |
+            sum(increase(aiplex_usage_unknown_cost_total{aiplex_plane="llmplex",aiplex_status="ok",gen_ai_operation_name=~"chat|generate_content|text_completion|embeddings|realtime_inference"}[15m])) > 25
           for: 5m
           labels:
             severity: warning
           annotations:
-            summary: "Unpriced model exchanges detected in AIPlex usage ledger"
-            description: "Import prices from the bundled catalogue (`aiplex usage prices catalog` or Console > Usage > Prices) and run cost backfill."
+            summary: "Successful model calls have no cost in the AIPlex usage ledger"
+            description: "Import the missing prices from the bundled catalogue (`aiplex usage prices catalog` or Console > Usage > Prices) and run cost backfill. If the models have prices, the providers did not report the usage: compare aiplex_usage_unknown_usage_total."
 
         - alert: AIPlexCircuitBreakerOpen
           expr: max(aiplex_routing_breakers{aiplex_routing_breaker_state="open"}) > 0
@@ -144,11 +147,12 @@ spec:
             summary: "Alert webhooks do not get their alerts"
             description: "AIPlex could not deliver an alert. The API log lines \"alert not delivered\" and \"alert dropped\" name the tenant, the webhook and the receiver's status."
 
+        # "dropped" is not a failure: AIPlex accepts most telemetry of a harness without recording it.
         - alert: AIPlexOTLPIngestFailures
-          expr: sum by (aiplex_otlp_signal) (increase(aiplex_otlp_ingest_total{aiplex_otlp_outcome=~"forward_failed|rejected|dropped"}[5m])) > 25
+          expr: sum by (aiplex_otlp_signal) (increase(aiplex_otlp_ingest_total{aiplex_otlp_outcome=~"forward_failed|rejected"}[5m])) > 25
           for: 5m
           labels:
             severity: warning
           annotations:
             summary: "OTLP harness telemetry ingest rejections or forwarding failures"
-            description: "Harness telemetry batches are being rejected, dropped, or failing upstream OTLP forwarding."
+            description: "AIPlex rejects telemetry of harnesses, or cannot forward it to your collector. The label aiplex_otlp_outcome of aiplex_otlp_ingest_total tells which."

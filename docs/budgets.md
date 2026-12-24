@@ -38,7 +38,7 @@ Every managed operation still needs its QuotaPlex binding; budgets do not add co
 | Field | Rules |
 | --- | --- |
 | `id` | `[A-Za-z0-9._-]`, 1 to 64 characters, equal to the resource id. |
-| `display_name` | Optional text, up to 128 characters. Shown in refusals to members. |
+| `display_name` | Optional text on one line, up to 128 characters in any script (Unicode code points). Shown in refusals to members. |
 | `parent` | Optional id of another budget. The tree has at most 4 levels, no cycles, and at most 128 budgets per tenant. A parent must exist when the child is saved; a parent with children cannot be deleted. Partitioned budgets cannot be parents. |
 | `limit.unit` | `cost`, `tokens` or `requests` (set on `limit` for a single-window budget, or per entry in `windows[]`; all windows of a budget share one unit and, for `cost`, one currency). |
 | `limit.currency` | Required for `cost` (three upper-case letters), refused otherwise. |
@@ -53,9 +53,9 @@ Every managed operation still needs its QuotaPlex binding; budgets do not add co
 | `include_tool_calls` | `cost` only, optional, default `false`. When `true` the budget also counts managed tool calls at their price. Deployment actions are not counted by it: they are never charged or refused through this field, whatever the price book says. See [tool calls in a cost budget](#tool-calls-in-a-cost-budget). Refused on `requests` and `tokens` budgets. |
 | `include_agent_calls` | `cost` or `tokens`, optional, default `false`. When `true` the budget also counts managed `a2aplex` agent invocations (including `google-gemini-enterprise`) per policy rules. Refused on `requests` (already counts agent calls). |
 | `include_skill_calls` | `cost` or `tokens`, optional, default `false`. When `true` the budget also counts managed `skillsplex` skill calls. Refused on `requests` (already counts every plane). |
+| `self_service_topup` | Optional, default `true`. `false` leaves the top-up link out of this budget's refusals and refuses [top-up requests](#self-service-mebudgets-and-receipted-top-up-requests) for it. See [what a refusal reveals](#what-a-refusal-reveals). Only `false` is stored. Releases before 2.2.0 refuse every call of a tenant that has a budget with this field: see [compatibility](compatibility.md#upgrade-from-210). |
+| `refusal_message` | Optional text on one line, up to 512 characters in any script (Unicode code points). Every caller this budget refuses reads it, those who reach it through a child budget included, so write it for all of them. Stored only when it is not empty. Releases before 2.2.0 treat it like `self_service_topup`. |
 | `thresholds` | Up to 8 distinct percentages from 1 to 100. Default 50, 80, 100. See [thresholds](#thresholds-and-status). |
-| `self_service_topup` | Optional, default `true`. `false` removes the top-up link from this budget's refusals and refuses top-up requests for it. Only `false` is stored. Releases before 2.2.0 refuse every call of a tenant that has a budget with this field: see [compatibility](compatibility.md#upgrade-from-210). |
-| `refusal_message` | Optional text, up to 256 bytes, added to this budget's `429` refusals. Stored only when it is not empty. Releases before 2.2.0 treat it like `self_service_topup`. |
 
 Unknown fields are refused. A cost budget's currency must equal the currency of every cost budget above it: budgets do not roll up across currencies. Saving also checks, when QuotaPlex runs, that the quota policy has a money meter in that currency (for cost) or a meter of that unit, and that the amount is exact at the meter's scale.
 
@@ -217,9 +217,9 @@ and a `Retry-After` delay where available. A refusal does not charge the budget.
 * Direct members see the budget name and ID. A positive balance can still be too small. For example, `budget "Model spend" (models) has 5.239054 USD remaining, below this call's maximum reservation of 5.270000 USD`.
 * The model gateway and both tool routes return both amounts in `X-Aiplex-Remaining` and `X-Aiplex-Reservation`. Each value is an exact decimal, one space and the currency or unit. Both come from the admission transaction. If several windows refuse the call, the window with the longest retry delay supplies both values. Older decisions without this snapshot omit the headers on replay.
 * On HTTP 429 the Go, Python and TypeScript SDKs use the local `X-Aiplex-Error-Code: QUOTA_BUDGET_EXHAUSTED` marker to recognize provider-native aliases such as `insufficient_quota`. Error details include `automatic_retry: false` and any available `budget_id`, `remaining`, `reservation` and `self_service_topup_url` (including inside `google.rpc.ErrorInfo.metadata` on Google GenAI, Business AI Code, Cloud Code PA, and Vertex responses). Use the delay to recheck the balance before attempting another call. A provider can also return `insufficient_quota` on its own, so the alias alone cannot identify a local refusal.
-* A caller who reaches a budget only through a child learns the child's name. AIPlex withholds the parent ID, name and amounts.
+* A caller who reaches a budget only through a child learns the child's name, and reads the parent's `refusal_message` if it has one. AIPlex withholds the parent ID, name and amounts.
 * A `budget.exhausted` alert includes the remaining amount and reservation in its summary when funds remain. Only a fully used or overdrawn allowance reports 100% on that alert.
-* **HTTP `429` self-service top-up deep-links (`self_service_topup_url`) and emergency-block budgets.** When configured via tenant spec `self_service_topup_url` (validated `http://` or `https://` URL up to 512 UTF-8 bytes without userinfo, control characters, whitespace, or backslashes) or `AIPLEX_SELF_SERVICE_TOPUP_URL` (falling back to `<AIPLEX_PUBLIC_URL>/me/budgets`), direct `QUOTA_BUDGET_EXHAUSTED` refusals attach a `?request_topup=1&budget_id=<id>` deep-link in `X-Aiplex-Top-Up-URL`, `Link: <url>; rel="quota-topup"`, `X-Aiplex-Budget-ID`, and protocol-native JSON error payloads (`self_service_topup_url` on OpenAI and Anthropic error objects; `google.rpc.ErrorInfo.metadata.self_service_topup_url` on Google GenAI, Business AI Code, Cloud Code PA, and Vertex responses), across both Access Point Gateway and Envoy `ext_proc` paths. Indirect ancestor refusals keep `X-Aiplex-Top-Up-URL` and `Link` without `budget_id` or `X-Aiplex-Budget-ID` so hidden ancestor budget IDs remain undisclosed. For emergency-block or non-top-up budgets, set `self_service_topup: false` (CLI `--self-service-topup=false`) to suppress top-up deep-links and `POST /api/v1/me/top-up-requests` for that budget, and optionally set `refusal_message` (CLI `--refusal-message`, up to 256 bytes) to surface a custom operator message on 429 refusals.
+* **HTTP `429` self-service top-up deep-links (`self_service_topup_url`) and emergency-block budgets.** When configured via tenant spec `self_service_topup_url` (validated `http://` or `https://` URL up to 512 UTF-8 bytes without userinfo, control characters, whitespace, or backslashes) or `AIPLEX_SELF_SERVICE_TOPUP_URL` (falling back to `<AIPLEX_PUBLIC_URL>/me/budgets`), direct `QUOTA_BUDGET_EXHAUSTED` refusals attach a `?request_topup=1&budget_id=<id>` deep-link in `X-Aiplex-Top-Up-URL`, `Link: <url>; rel="quota-topup"`, `X-Aiplex-Budget-ID`, and protocol-native JSON error payloads (`self_service_topup_url` on OpenAI and Anthropic error objects; `google.rpc.ErrorInfo.metadata.self_service_topup_url` on Google GenAI, Business AI Code, Cloud Code PA, and Vertex responses), across both Access Point Gateway and Envoy `ext_proc` paths. Indirect ancestor refusals keep `X-Aiplex-Top-Up-URL` and `Link` without `budget_id` or `X-Aiplex-Budget-ID` so hidden ancestor budget IDs remain undisclosed. A budget with `self_service_topup: false` (CLI `--self-service-topup=false`) sends no link, on its own refusals and on those of callers who reach it through a child, and refuses `POST /api/v1/me/top-up-requests`. Its `refusal_message` (CLI `--refusal-message`, up to 512 characters) comes first in the error message of both, followed by AIPlex's own explanation in parentheses. Use the two together for an emergency block.
 
 ## Preview
 
@@ -446,9 +446,9 @@ aiplex budgets create vertex-1p --unit cost --currency USD --amount 50.00 --wind
 aiplex budgets list
 aiplex budgets get platform
 aiplex budgets update platform --amount 400.00 --add group=data-eng
-aiplex budgets update vertex-1p --anchor 2026-04-01T00:00:00Z --add model-prefix=gemini- --add model=count-tokens
+aiplex budgets update vertex-1p --anchor 2026-04-01T00:00:00Z --add model=count-tokens
 aiplex budgets update vertex-1p --clear-anchor        # reverts tumbling anchor to 2024-01-01T00:00:00Z
-aiplex budgets update vertex-1p --surface vertex-shared --model-prefix gemini- --model gemini-3.8-flash-low
+aiplex budgets update vertex-1p --surface vertex-shared --model-prefix gemini- --add model=gemini-3.8-flash-low
 aiplex budgets update platform --include-tool-calls          # count tool calls too; =false turns it off
 aiplex budgets status platform
 aiplex budgets status seat-default --scope-key alice
@@ -495,8 +495,11 @@ Enterprise teams rolling out Google 1P models (`gemini-*`) alongside 1P-hosted 3
 
 ### 1. Create the org parent and custom-window 1P/3P track specs
 
+Save each specification under the name above it.
+
+`org-ai-cap.json`, the shared parent:
+
 ```json
-// org-ai-cap.json
 {
   "id": "org-ai-cap",
   "display_name": "Organization AI USD cap",
@@ -507,8 +510,9 @@ Enterprise teams rolling out Google 1P models (`gemini-*`) alongside 1P-hosted 3
 }
 ```
 
+`track-1p-default.json`, with a rolling window of 5 hours, a tumbling window of 14 days that has its own anchor, and a calendar month that begins on the 15th:
+
 ```json
-// track-1p-default.json (5h rolling + custom-anchored 14d tumbling + 15th-of-month calendar)
 {
   "id": "track-1p-default",
   "display_name": "1P Gemini engineering allowance",
@@ -544,8 +548,9 @@ Enterprise teams rolling out Google 1P models (`gemini-*`) alongside 1P-hosted 3
 }
 ```
 
+`track-1p-sprint.json`, a tier of higher precedence for the sprint cohort. `counter_scope: "budget"` lets it have other windows:
+
 ```json
-// track-1p-sprint.json (higher-precedence tier for the sprint cohort; different window shape via counter_scope: "budget")
 {
   "id": "track-1p-sprint",
   "display_name": "1P Gemini sprint cohort",
@@ -576,8 +581,9 @@ Enterprise teams rolling out Google 1P models (`gemini-*`) alongside 1P-hosted 3
 }
 ```
 
+`track-3p-claude.json`, a separate allowance for 3P models on the same surfaces:
+
 ```json
-// track-3p-claude.json (separate 3P allowance on the same shared surfaces)
 {
   "id": "track-3p-claude",
   "display_name": "3P Claude on Vertex / BAIC",

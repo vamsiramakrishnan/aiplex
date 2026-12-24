@@ -187,7 +187,7 @@ func TestBudgetSelfServiceTopUpSuppressionAndCustomRefusalMessage(t *testing.T) 
 		t.Fatalf("switch budget refusal missing custom message: %q", se.Message)
 	}
 
-	// Indirect ancestor must NEVER disclose its refusal_message or budget_id.
+	// A caller below the budget reads the operator's text, never the budget itself.
 	child := budgets.Budget{ID: "child-team", DisplayName: "Team Child"}
 	bdIndirect := budgetDraws{
 		Matches: []budgets.Match{
@@ -196,8 +196,8 @@ func TestBudgetSelfServiceTopUpSuppressionAndCustomRefusalMessage(t *testing.T) 
 		},
 	}
 	indirectErr := qh.budgetAdmissionError(context.Background(), "t1", denied, bdIndirect).(*execution.StatusError)
-	if strings.Contains(indirectErr.Message, switchBudget.RefusalMessage) || strings.Contains(indirectErr.Message, switchBudget.ID) {
-		t.Fatalf("indirect ancestor refusal leaked hidden budget details: %q", indirectErr.Message)
+	if want := switchBudget.RefusalMessage + ` (a budget above "Team Child" is exhausted)`; indirectErr.Message != want {
+		t.Fatalf("indirect ancestor refusal = %q, want %q", indirectErr.Message, want)
 	}
 	if indirectErr.Headers["X-Aiplex-Budget-ID"] != "" || indirectErr.Headers["X-Aiplex-Remaining"] != "" {
 		t.Fatalf("indirect ancestor leaked shortfall headers: %+v", indirectErr.Headers)

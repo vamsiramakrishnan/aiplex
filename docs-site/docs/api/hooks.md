@@ -42,7 +42,7 @@ The body is the policy specification. `id` must equal the path id.
 | Field | Required | Meaning |
 |---|---|---|
 | `id` | Yes | 1 to 63 lowercase letters, digits, `.`, `_` or `-` |
-| `description` | No | Up to 512 characters |
+| `description` | No | Up to 512 bytes |
 | `scope.kind` | Yes | `tenant`, `access_point`, `model_surface` or `tool_connection` |
 | `scope.id` | For non-tenant scopes | The access point, surface or connection id |
 | `planes` | No | `llmplex`, `mcplex` (default both) |
@@ -52,7 +52,7 @@ The body is the policy specification. `id` must equal the path id.
 | `hooks[].id`, `.type`, `.phases` | Yes | `type` is `redact`, `size_limit` or `http`; `phases` lists `request` and/or `response` |
 | `hooks[].timeout_ms` | No | Default 2000, at most 30000 |
 | `hooks[].on_uninspectable` | No | `deny` (default) or `allow` |
-| `hooks[].message` | No | Safe public message shown on denial (printable, at most 256 characters) |
+| `hooks[].message` | No | Safe public message shown on denial (printable, at most 256 bytes) |
 | `hooks[].redact.rules[]` | For `redact` | `id`, `builtin` or `pattern` (RE2), `action` (`mask` or `deny`), optional `placeholder` |
 | `hooks[].size_limit` | For `size_limit` | `max_chars`, `max_parts` |
 | `hooks[].http` | For `http` | `endpoint`, `format` (`aiplex`, `presidio`, `llm-guard`), `auth_secret_ref`, `fail_open`, `presidio`, `llm_guard` |

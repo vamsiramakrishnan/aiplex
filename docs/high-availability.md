@@ -39,12 +39,15 @@ The chart fails at render time instead of deploying something that breaks under 
 | --- | --- |
 | More than one API replica (fixed or autoscaled) whose store resolves to `memory` or `sqlite` | Each pod would keep its own quota, reservations and replay state. `auto` is resolved the way the server does: database secret → PostgreSQL, `sqlitePath` → SQLite, `global.projectId` → Firestore, otherwise memory. |
 | `terminationGracePeriodSeconds` ≤ `drainTimeout` + `preStopSeconds` | The kubelet would kill in-flight metered calls before the drain finishes. |
+| A `drainTimeout` that is not whole seconds or minutes (`90s`, `2m`), or `AIPLEX_DRAIN_TIMEOUT` in `api.env` | The chart could not compare it with the grace period. |
 | `maxReplicas × pool.maxOpenConns` above 80% of `pool.serverMaxConnections` | Scale-out would exhaust database connections. The check applies only when you set `serverMaxConnections`. |
 | `gateway.envoyGatewayPolicies` with OPA but no `opa.jwt.issuer` and `opa.jwt.jwks` | The policy would deny every request. |
 | A malformed `goMemLimit`, `zoneSpread` or `unhealthyPodEvictionPolicy` | |
-| `api.concurrency` outside its range, or also set through `api.env` | See [load shedding](#load-shedding). |
+| `api.concurrency` outside its range | See [load shedding](#load-shedding). |
+| The variables of `api.concurrency`, `api.storage.pool` or `api.goMemLimit` in `api.env`, and a `PORT` other than 8080 | The chart checks these values. Any other entry of `api.env` replaces what the chart sets under that name. |
 | OPA or `aiplex-authz` autoscaling with `minReplicas` below 2, `maxReplicas` below `minReplicas`, or no CPU request | Both fail closed, so one pod is an outage during a disruption. |
 | An image `digest` that is not `sha256:` and 64 lowercase hex characters | |
+| A `podAnnotations` value that is not a string | Kubernetes refuses it. Quote `"true"`, `"false"` and numbers. |
 | An unknown key in a section the chart owns, or a value of the wrong type | `values.schema.json`. A typo such as `api.replcas` would otherwise be ignored silently. |
 
 ## API replicas
@@ -59,8 +62,29 @@ The chart fails at render time instead of deploying something that breaks under 
 | `rollout.maxSurge: 25%`, `minReadySeconds: 10` | Surge-only rollouts (`maxUnavailable: 0`) that move faster than one pod at a time. A new pod must stay ready for 10s before the rollout continues. |
 | `goMemLimit: 920MiB` with a 1Gi limit | A soft Go heap limit, about 90% of the container limit. Under memory pressure the garbage collector works harder instead of the kernel OOM-killing in-flight streams. |
 | `drainTimeout: 55s`, `preStopSeconds: 10`, `terminationGracePeriodSeconds: 75` | Long model streams get time to finish during rollouts. The 10 seconds that remain are for [booking the calls that are cut off](production-qualification.md#graceful-shutdown-and-drain). |
+| `podAnnotations`: `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"` | The cluster autoscaler leaves nodes alone that run an API pod. See [node scale-down and eviction](#node-scale-down-and-eviction). |
 
 Probes apply in every profile. A startup probe on `/healthz` allows up to 120s, which covers migrations and the first store ping. Liveness (`/healthz`) checks only the process. Readiness (`/readyz`) flips to 503 when draining starts. Override any of them under `api.probes`.
+
+### Node scale-down and eviction
+
+A cluster autoscaler empties an underused node by evicting the pods on it, at any time of day. An evicted API pod stops like any other: it refuses new calls and lets open ones finish for `drainTimeout`. A stream that still runs then is cut: its caller gets an incomplete answer, and its quota reservation [stays held](budgets.md#reservation-settlement-and-the-overshoot-bound), because the provider had not reported the usage yet. Three settings work together:
+
+| Setting | What it does | What it does not do |
+| --- | --- | --- |
+| `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"` | Keeps the cluster autoscaler from removing a node that runs an API pod. | Stop a rollout, a replica scale-in, `kubectl drain`, a node upgrade or repair, a spot reclaim or a node failure. |
+| Disruption budget (`maxUnavailable: 1`) | Lets one API pod at a time be evicted, whoever asks: the autoscaler, `kubectl drain` or a node upgrade. | Protect the calls on that pod, or apply to rollouts, replica scale-in and node failures. |
+| `drainTimeout`, `preStopSeconds`, `terminationGracePeriodSeconds` | Give open calls time to finish whenever a pod is told to stop. | Save a call that needs longer, or help when a node dies without notice. |
+
+The annotation has a cost: a node that runs an API pod is not removed however little it is used, so up to `autoscaling.maxReplicas` nodes stay. If that costs more than an occasional cut stream, set the value to `"true"` in your own values file.
+
+Managed clusters add rules of their own. How long the annotation is honoured, whether it needs a certain kind of node, and how much of `terminationGracePeriodSeconds` a scale-down or a spot reclaim really waits for differ by provider and by mode (GKE Autopilot, for example); check the provider's documentation. An autoscaler other than the cluster autoscaler reads its own annotation.
+
+**Streams longer than the drain window.** Set `drainTimeout` above the longest stream you want to protect and `terminationGracePeriodSeconds` to at least `drainTimeout` + `preStopSeconds` + 10 seconds: after the drain the process still [books the calls it cut off](production-qualification.md#graceful-shutdown-and-drain). The gateway route allows streams of an hour; a drain window that long holds up node drains and upgrades, so choose the length you want to protect and expect longer streams to be cut. A process that had to cut calls logs `open_attempts` with their number and exits with an error.
+
+The gateway's own proxy pods carry the same streams. The gateway controller creates them, not this chart, so set their annotation, disruption budget and drain time there.
+
+CI renders these settings; no eviction has been run on a live cluster.
 
 ### Autoscale on concurrency, not only CPU
 
@@ -103,7 +127,7 @@ The chart has no values for these settings. Set them under `api.env`, for exampl
 - **Caller.** The verified identity. A service identity that calls for many users is one caller. A request without a verified identity counts for its client address, and an IPv6 address for its /64 network. Behind a load balancer that is the balancer's address, so everybody without a valid token is one caller there. Set [`TRUSTED_PROXY_HOPS`](authorization.md#rate-limits) to the number of proxies in front of the API to tell them apart.
 - **Window.** It opens with the caller's first request and lasts one minute, so up to twice the limit can pass around the end of a window. A limit that must hold exactly belongs in QuotaPlex, for example [`qos.limits`](access-points.md#qos-and-quota) on an access point.
 - **Refusal.** `429 RATE_LIMITED` with `Retry-After`, the seconds until the window ends (1 to 60). Model routes under `/ap/...` answer in the caller's protocol. The request that crosses the limit is logged as `caller reached its rate limit` with `principal_id`, `rate_limit_class` and `limit`. In `http.server.request.duration` these refusals have status 429 and no `http.route`, because they happen before routing. A refused control-plane mutation is still written to the audit log.
-- **Size.** Set each limit above what the busiest legitimate caller sends in a minute. An agentic session sends one request for each model step, and its tool calls, token counts and model lists through `/ap/...` count too. The defaults are not measured for any workload: raise them until the log line above names only callers you want to stop.
+- **Size.** Set each limit above what the busiest legitimate caller sends in a minute. An agentic session sends one request for each model step, and its tool calls, token counts and model lists through `/ap/...` count too. The defaults are not measured for any workload: raise them until the log line above names only callers you want to stop. With [`gateway.envoyGatewayPolicies`](#envoy-gateway) and `aiplex-authz`, Envoy counts the same requests against limits of its own.
 
 `AIPLEX_RATE_LIMIT_BACKEND` says where requests are counted:
 
@@ -143,11 +167,11 @@ A queued request whose caller disconnects leaves the queue at once; it is not co
 | --- | --- | --- | --- |
 | `AIPLEX_MAX_IN_FLIGHT` | `api.concurrency.maxInFlight` | `512` | 1 to 1048576 |
 | `AIPLEX_MAX_QUEUED` | `api.concurrency.maxQueued` | `256` | 1 to 1048576 |
-| `AIPLEX_ADMIN_MAX_IN_FLIGHT` | `api.concurrency.adminMaxInFlight` | `64` | 1 to 1048576 |
+| `AIPLEX_ADMIN_MAX_IN_FLIGHT` | `api.concurrency.adminMaxInFlight` | `64` | 0 to 1048576 |
 | `AIPLEX_ADMIN_MAX_QUEUED` | `api.concurrency.adminMaxQueued` | `64` | 1 to 1048576 |
 | `AIPLEX_QUEUE_TIMEOUT` | `api.concurrency.queueTimeout` | `2s` | more than 0, at most `60s` |
 
-The API refuses to start with a value outside these ranges, and the chart refuses to render one. Outside the chart `AIPLEX_ADMIN_MAX_IN_FLIGHT=0` is also accepted: it puts every request in the gateway lane, so nothing is reserved for operators. The defaults are not measured capacities. They bound goroutines, open upstream connections and buffered request bodies per replica: the worst case for buffered bodies is about `maxInFlight` × the body limit (8 MiB for model requests by default). Size `maxInFlight` from the pod's memory limit and your traffic, then load-test.
+The API refuses to start with a value outside these ranges, and the chart refuses to render one. `AIPLEX_ADMIN_MAX_IN_FLIGHT=0` puts every request in the gateway lane, so nothing is reserved for operators. The defaults are not measured capacities. They bound goroutines, open upstream connections and buffered request bodies per replica: the worst case for buffered bodies is about `maxInFlight` × the body limit (8 MiB for model requests by default). Size `maxInFlight` from the pod's memory limit and your traffic, then load-test.
 
 What the limit covers:
 
@@ -204,12 +228,12 @@ Before this change the policy passed its key set under a `jwks` constraint that 
 With `gateway.envoyGatewayPolicies: true`, the chart renders:
 
 - **`ClientTrafficPolicy aiplex-client-traffic`.**
-  - Strips client-supplied identity headers (`x-jwt-sub`, `x-aiplex-tenant`, `x-aiplex-caller-kind`, `x-aiplex-auth-source`, `x-aiplex-principal`, `x-aiplex-groups`) before any filter runs. ext_authz sets them from a verified token, and the rate limit keys on `x-jwt-sub`. Without the strip, a caller could pick its own rate-limit bucket on routes without ext_authz.
+  - Strips client-supplied identity headers (`x-jwt-sub`, `x-aiplex-tenant`, `x-aiplex-caller-kind`, `x-aiplex-auth-source`, `x-aiplex-principal`, `x-aiplex-groups`) before any filter runs. `aiplex-authz` sets `x-jwt-sub` and `x-aiplex-auth-source` from a verified token, and the rate limit keys on `x-jwt-sub`. Without the strip, a caller could pick its own rate-limit bucket on routes without ext_authz.
   - Rejects escaped slashes and headers with underscores.
   - Bounds request receipt (`requestReceivedTimeout: 60s`).
   - Optional settings: a connection limit, HTTP/2 stream and window settings, and trusted `X-Forwarded-For` hops, under `gateway.envoy.client`.
 - **`BackendTrafficPolicy global-rate-limit`.**
-  - Rate-limit rules come from `gateway.envoy.rateLimitRules`.
+  - Rate-limit rules come from `gateway.envoy.rateLimitRules`: by default 200 requests a minute and 5,000 an hour for each `x-jwt-sub`. Only `aiplex-authz` sets that header. With OPA, the default, these rules count nothing. With `aiplex-authz` they apply on top of the API's own [limits](#per-caller-rate-limits), so raise both. AIPlex neither logs nor counts a request that Envoy refuses.
   - The route timeout is 1h. Envoy's 15s default would cut model streams, and the GKE path already allows 1h.
   - Load balancing is least-request.
   - Retries happen **only** on `connect-failure` and `refused-stream`, which never reach a backend. Model and tool calls are metered POSTs, so replaying a 5xx could call a provider twice.
@@ -239,6 +263,5 @@ On the Envoy side, configure HTTP/2 `connection_keepalive` for the ext_proc clus
 ## Not covered yet
 
 - Load shedding is a fixed per-replica limit, not adaptive concurrency: it does not lower the limit when latency rises. The limits and the in-flight autoscaling example have not been load-tested.
-- The generated EnvoyLite configuration (`pkg/envoylite`) sets `per_connection_buffer_limit_bytes` to the full body limit (8 MiB per connection) and has no overload manager. See the [quality audit](quality-audit-2026-12-16.md).
 - `values.schema.json` checks types and unknown keys. Range checks that already had a precise template message (replica counts, pool sizes, booleans the templates check with their own message) stay in the templates.
 - The Console has no disruption budget or autoscaling.

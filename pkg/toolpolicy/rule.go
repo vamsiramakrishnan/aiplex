@@ -74,10 +74,10 @@ func (r Rule) Validate() error {
 		return fmt.Errorf("rule %s: when must be valid UTF-8", r.ID)
 	}
 	if len(r.Description) > MaxDescription || !printable(r.Description) {
-		return fmt.Errorf("rule %s: description is bounded to %d printable characters", r.ID, MaxDescription)
+		return fmt.Errorf("rule %s: description must be printable text of at most %d bytes", r.ID, MaxDescription)
 	}
 	if len(r.Message) > MaxMessageBytes || !printable(r.Message) {
-		return fmt.Errorf("rule %s: message is bounded to %d printable characters", r.ID, MaxMessageBytes)
+		return fmt.Errorf("rule %s: message must be printable text of at most %d bytes", r.ID, MaxMessageBytes)
 	}
 	return nil
 }
