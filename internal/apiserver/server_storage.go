@@ -10,6 +10,7 @@ import (
 
 	"github.com/rs/zerolog/log"
 
+	"github.com/vamsiramakrishnan/aiplex/internal/api"
 	"github.com/vamsiramakrishnan/aiplex/internal/catalog"
 	"github.com/vamsiramakrishnan/aiplex/internal/config"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
@@ -26,6 +27,8 @@ type serverStorage struct {
 	audit     audit.Store
 	backend   string
 	projectID string
+	// callers counts requests for all replicas. Nil leaves each to itself.
+	callers api.SharedRequestCounter
 }
 
 func openSQLStorage(ctx context.Context, dialect sqlstore.Dialect, dsn string, pool sqlstore.PoolConfig, s *server) (registry.Store, resources.Store, audit.Store, error) {
@@ -140,6 +143,13 @@ func openServerStorage(ctx context.Context, cfg *config.Config, opts serverOptio
 	}
 	if cfg.BAICProcessVerifierFile != "" && st.backend == "memory" {
 		return serverStorage{}, fmt.Errorf("BAIC process verification requires durable resource storage for replay prevention")
+	}
+	if cfg.EffectiveRateLimitBackend() == "store" {
+		sq, ok := st.store.(*sqlstore.Store)
+		if !ok {
+			return serverStorage{}, fmt.Errorf("AIPLEX_RATE_LIMIT_BACKEND=store needs the PostgreSQL or SQLite store, and this server uses %s: set it to memory and size the limits per replica", st.backend)
+		}
+		st.callers = sq.CallerWindows()
 	}
 	return st, nil
 }

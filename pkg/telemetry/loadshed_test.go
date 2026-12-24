@@ -23,6 +23,9 @@ func TestLoadShedMetricsPrometheusNames(t *testing.T) {
 	m.RecordHTTPShed(ctx, "tenant-a")
 	m.RecordHTTPQueueWait(ctx, QueueAdmitted, 0.2)
 	m.RecordHTTPQueueWait(ctx, "anything", 0.2)
+	m.RecordRateLimitFallback(ctx, RateLimitTimeout)
+	m.RecordRateLimitFallback(ctx, RateLimitStoreError)
+	m.RecordRateLimitFallback(ctx, "anything")
 	rec := httptest.NewRecorder()
 	tel.MetricsHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	body, _ := io.ReadAll(rec.Body)
@@ -35,6 +38,9 @@ func TestLoadShedMetricsPrometheusNames(t *testing.T) {
 		`aiplex_http_requests_shed_total{reason="other"} 1`,
 		`aiplex_http_queue_wait_duration_seconds_count{outcome="admitted"} 1`,
 		`aiplex_http_queue_wait_duration_seconds_count{outcome="other"} 1`,
+		`aiplex_http_rate_limit_fallbacks_total{reason="timeout"} 1`,
+		`aiplex_http_rate_limit_fallbacks_total{reason="store_error"} 1`,
+		`aiplex_http_rate_limit_fallbacks_total{reason="other"} 1`,
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("metrics lack %s:\n%s", want, text)

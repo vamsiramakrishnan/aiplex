@@ -170,7 +170,7 @@ func (h *A2AHandler) RecordDelegation(w http.ResponseWriter, r *http.Request) {
 	if d.ID == "" {
 		d.ID = "del-" + randomHex(16)
 	}
-	if !telemetryID.MatchString(d.ID) || !telemetryLabel(d.CallerAgentID, true) || !telemetryLabel(d.CalleeAgentID, true) || !telemetryLabel(d.TaskType, true) || !telemetryLabel(d.CallerInstanceID, false) || !telemetryLabel(d.CalleeInstanceID, false) || !telemetryLabel(d.UserID, false) || len(d.Error) > 8192 {
+	if !telemetryID.MatchString(d.ID) || !telemetryLabel(d.CallerAgentID, true) || !telemetryLabel(d.CalleeAgentID, true) || !telemetryLabel(d.TaskType, true) || !telemetryLabel(d.CallerInstanceID, false) || !telemetryLabel(d.CalleeInstanceID, false) || !telemetryLabel(d.UserID, false) || len(d.Error) > 8192 || !storableText(d.Error) {
 		Error(w, r, 400, "INVALID_DELEGATION", "valid caller, callee, task and record identifiers are required")
 		return
 	}
@@ -394,7 +394,7 @@ func (h *A2AHandler) UpdateDelegation(w http.ResponseWriter, r *http.Request) {
 		Error(w, r, http.StatusBadRequest, "BAD_REQUEST", "invalid request body")
 		return
 	}
-	if update.Status != "pending" && update.Status != "running" && update.Status != "completed" && update.Status != "failed" || len(update.Error) > 8192 {
+	if update.Status != "pending" && update.Status != "running" && update.Status != "completed" && update.Status != "failed" || len(update.Error) > 8192 || !storableText(update.Error) {
 		Error(w, r, 400, "INVALID_STATUS", "valid delegation status is required")
 		return
 	}

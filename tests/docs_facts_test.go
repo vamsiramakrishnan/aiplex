@@ -1,6 +1,7 @@
 package tests
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -8,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/vamsiramakrishnan/aiplex/internal/config"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/toolcredential"
 )
@@ -148,4 +150,38 @@ func countCoverageMatrixRows(t *testing.T, md string) (exact, advisory, unsuppor
 		t.Fatal("found zero matrix rows in docs/reference/usage-formats/coverage.md")
 	}
 	return exact, advisory, unsupported
+}
+
+// Operators size the per-caller limits from these defaults.
+func TestDocumentedCallerRateLimitDefaultsMatchCode(t *testing.T) {
+	t.Parallel()
+	for path, defaults := range map[string][]string{
+		"docs/high-availability.md": {
+			fmt.Sprintf("| `AIPLEX_CALLER_RATE_LIMIT_RPM` | `%d` (development mode: `%d`) |", config.DefaultProdRateLimitRPM, config.DefaultDevRateLimitRPM),
+			fmt.Sprintf("| `AIPLEX_ADMIN_RATE_LIMIT_RPM` | `%d`, or", config.DefaultProdAdminRateLimitRPM),
+		},
+		"docs/authorization.md": {
+			fmt.Sprintf("`AIPLEX_CALLER_RATE_LIMIT_RPM`, default %d requests per minute. %d in development mode.", config.DefaultProdRateLimitRPM, config.DefaultDevRateLimitRPM),
+			fmt.Sprintf("`AIPLEX_ADMIN_RATE_LIMIT_RPM`, default %d requests per minute", config.DefaultProdAdminRateLimitRPM),
+		},
+		"docs-site/docs/operations/configuration.md": {
+			fmt.Sprintf("| `AIPLEX_CALLER_RATE_LIMIT_RPM` | `%d` |", config.DefaultProdRateLimitRPM),
+			fmt.Sprintf("| `AIPLEX_ADMIN_RATE_LIMIT_RPM` | `%d`, or", config.DefaultProdAdminRateLimitRPM),
+		},
+	} {
+		doc, err := os.ReadFile(filepath.Join("..", filepath.FromSlash(path)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range defaults {
+			if !strings.Contains(string(doc), want) {
+				t.Errorf("%s does not say %q", path, want)
+			}
+		}
+		// The limit is applied per replica when the database fails. No
+		// version ever answered with this code.
+		if strings.Contains(string(doc), "RATE_LIMIT_UNAVAILABLE") {
+			t.Errorf("%s names a refusal the API does not have", path)
+		}
+	}
 }

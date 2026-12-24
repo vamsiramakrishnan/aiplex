@@ -59,7 +59,7 @@ func (s *Store) getEntity(ctx context.Context, kind, id string, out any) error {
 		s.rebind(`SELECT payload_json FROM legacy_entities WHERE kind = ? AND id = ?`),
 		kind, id,
 	).Scan(&raw)
-	if scanErrNotFound(err) {
+	if scanErrNotFound(err) || isUnstorableText(err) {
 		return registry.ErrNotFound
 	}
 	if err != nil {

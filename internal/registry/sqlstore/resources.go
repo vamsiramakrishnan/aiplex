@@ -76,7 +76,7 @@ func (a *resourceAdapter) Get(ctx context.Context, tenant, kind, id string) (res
 			record, err = resourceRecord(row.TenantID, row.Kind, row.ID, row.Revision, row.SpecJson)
 		}
 	}
-	if scanErrNotFound(err) {
+	if scanErrNotFound(err) || isUnstorableText(err) {
 		return resources.Record{}, resources.ErrNotFound
 	}
 	return record, err

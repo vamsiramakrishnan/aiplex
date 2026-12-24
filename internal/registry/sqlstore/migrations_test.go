@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -97,20 +98,16 @@ func TestSQLiteLegacyBaselineUpgrade(t *testing.T) {
 		t.Fatalf("upgraded legacy records should match FinOps unknown filter: %+v %v", finPage, err)
 	}
 	var versions int
-	if err = s.db.QueryRow(`SELECT COUNT(*) FROM aiplex_schema_versions WHERE version_id > 0 AND is_applied = 1`).Scan(&versions); err != nil || versions != 5 {
+	if err = s.db.QueryRow(`SELECT COUNT(*) FROM aiplex_schema_versions WHERE version_id > 0 AND is_applied = 1`).Scan(&versions); err != nil || versions != len(shippedMigrations(t, DialectSQLite)) {
 		t.Fatalf("versions=%d err=%v", versions, err)
 	}
 }
 
 func TestSQLiteMigrationRollbackAndRetry(t *testing.T) {
 	s := contractStore(t)
-	source, _ := fs.Sub(migrationFiles, "migrations/sqlite")
-	files := fstest.MapFS{}
-	for _, name := range []string{"00001_baseline.sql", "00002_usage_projection.sql", "00003_audit_chain.sql", "00004_finops_dimensions.sql", "00005_nonce_claims.sql"} {
-		data, _ := fs.ReadFile(source, name)
-		files[name] = &fstest.MapFile{Data: data}
-	}
-	files["00006_failure.sql"] = &fstest.MapFile{Data: []byte("-- +goose Up\nCREATE TABLE migration_probe (id INTEGER);\nINSERT INTO missing_table VALUES (1);\n")}
+	files := shippedMigrations(t, DialectSQLite)
+	const next = "99999_failure.sql"
+	files[next] = &fstest.MapFile{Data: []byte("-- +goose Up\nCREATE TABLE migration_probe (id INTEGER);\nINSERT INTO missing_table VALUES (1);\n")}
 	p, err := s.migrationProvider(files)
 	if err != nil {
 		t.Fatal(err)
@@ -122,7 +119,7 @@ func TestSQLiteMigrationRollbackAndRetry(t *testing.T) {
 	if err = s.db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE name='migration_probe'`).Scan(&n); err != nil || n != 0 {
 		t.Fatalf("DDL not rolled back: %d %v", n, err)
 	}
-	files["00006_failure.sql"] = &fstest.MapFile{Data: []byte("-- +goose Up\nCREATE TABLE migration_probe (id INTEGER);\nINSERT INTO migration_probe VALUES (1);\n")}
+	files[next] = &fstest.MapFile{Data: []byte("-- +goose Up\nCREATE TABLE migration_probe (id INTEGER);\nINSERT INTO migration_probe VALUES (1);\n")}
 	p, err = s.migrationProvider(files)
 	if err != nil {
 		t.Fatal(err)
@@ -135,6 +132,83 @@ func TestSQLiteMigrationRollbackAndRetry(t *testing.T) {
 	}
 	if err = s.db.QueryRow(`SELECT count(*) FROM migration_probe`).Scan(&n); err != nil || n != 1 {
 		t.Fatalf("retry failed: %d %v", n, err)
+	}
+}
+
+// shippedMigrations returns the migrations of this build, for a test to extend
+// or cut short.
+func shippedMigrations(t *testing.T, dialect Dialect) fstest.MapFS {
+	t.Helper()
+	files := fstest.MapFS{}
+	names, err := fs.Glob(migrationFiles, "migrations/"+string(dialect)+"/*.sql")
+	if err != nil || len(names) == 0 {
+		t.Fatal(names, err)
+	}
+	for _, name := range names {
+		data, err := migrationFiles.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[path.Base(name)] = &fstest.MapFile{Data: data}
+	}
+	return files
+}
+
+func TestSQLiteUpgradeFrom220AndRollback(t *testing.T) {
+	testUpgradeFrom220AndRollback(t, DialectSQLite, "sqlite", filepath.Join(t.TempDir(), "upgrade.db"))
+}
+
+func TestPostgresUpgradeFrom220AndRollback(t *testing.T) {
+	testUpgradeFrom220AndRollback(t, DialectPostgres, "pgx", postgresTestDSN(t))
+}
+
+// 2.2.0 shipped five migrations and created aiplex_rate_limits outside them,
+// on the first limited request.
+func testUpgradeFrom220AndRollback(t *testing.T, dialect Dialect, driver, dsn string) {
+	db, err := sql.Open(driver, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	release220 := shippedMigrations(t, dialect)
+	for name := range release220 {
+		if name > "00006" {
+			delete(release220, name)
+		}
+	}
+	start220 := func() int {
+		t.Helper()
+		provider, err := (&Store{db: db, dialect: dialect}).migrationProvider(release220)
+		if err != nil {
+			t.Fatal(err)
+		}
+		applied, err := provider.Up(t.Context())
+		if err != nil {
+			t.Fatalf("2.2.0 does not start: %v", err)
+		}
+		return len(applied)
+	}
+	if n := start220(); n != 5 {
+		t.Fatalf("2.2.0 applied %d migrations, want 5", n)
+	}
+	if _, err := db.ExecContext(t.Context(), `CREATE TABLE IF NOT EXISTS aiplex_rate_limits (
+		bucket_key TEXT NOT NULL, window_start BIGINT NOT NULL, count BIGINT NOT NULL, PRIMARY KEY (bucket_key, window_start));
+		INSERT INTO aiplex_rate_limits VALUES ('gateway:192.0.2.1', 60, 3);`); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(t.Context(), dialect, dsn)
+	if err != nil {
+		t.Fatalf("upgrade: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	if _, err := db.ExecContext(t.Context(), `SELECT 1 FROM aiplex_rate_limits`); err == nil {
+		t.Error("the table 2.2.0 created is still there")
+	}
+	if n, _, err := s.CallerWindows().CountRequest(t.Context(), "caller", windowsTestTime, time.Minute); err != nil || n != 1 {
+		t.Errorf("first count after the upgrade = %d, %v", n, err)
+	}
+	if n := start220(); n != 0 {
+		t.Fatalf("2.2.0 applied %d migrations after a rollback, want none", n)
 	}
 }
 

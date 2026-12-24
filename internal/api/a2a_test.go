@@ -100,6 +100,30 @@ func TestA2A_ListAgentCards(t *testing.T) {
 	}
 }
 
+// The SQL store lists delegations by casting the stored JSON, and PostgreSQL
+// refuses NUL there: one such error text would break the list for every agent.
+func TestA2A_DelegationErrorMustBeStorable(t *testing.T) {
+	r, store := setupA2ARouter()
+	send := func(method, path, body string) int {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(method, path, strings.NewReader(body)))
+		return w.Code
+	}
+	const delegation = `{"id":"del-001","caller_agent_id":"a","callee_agent_id":"b","task_type":"t","status":"running","error":"%s"}`
+	if code := send("POST", "/api/v1/a2a/delegations", strings.Replace(delegation, "%s", `boom\u0000`, 1)); code != 400 {
+		t.Fatalf("create = %d, want 400", code)
+	}
+	if code := send("POST", "/api/v1/a2a/delegations", strings.Replace(delegation, "%s", `line one\nline two`, 1)); code != 201 {
+		t.Fatalf("create = %d, want 201", code)
+	}
+	if code := send("PATCH", "/api/v1/a2a/delegations/del-001", `{"status":"failed","error":"boom\u0000"}`); code != 400 {
+		t.Fatalf("update = %d, want 400", code)
+	}
+	if d, err := store.GetDelegation(context.Background(), "del-001"); err != nil || d.Status != "running" {
+		t.Fatalf("a refused update changed the delegation: %+v, %v", d, err)
+	}
+}
+
 func TestA2A_DelegationLifecycle(t *testing.T) {
 	r, _ := setupA2ARouter()
 

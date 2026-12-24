@@ -46,3 +46,11 @@ func isRejected(err error) bool {
 	var sq *sqlite.Error
 	return errors.As(err, &sq) && (sq.Code()&0xff == sqlite3.SQLITE_CONSTRAINT || sq.Code()&0xff == sqlite3.SQLITE_TOOBIG)
 }
+
+// isUnstorableText reports that PostgreSQL refused a parameter with NUL or
+// invalid UTF-8. No row can have such a key, so a lookup by it found nothing,
+// which is what SQLite answers.
+func isUnstorableText(err error) bool {
+	var pg *pgconn.PgError
+	return errors.As(err, &pg) && pg.Code == "22021"
+}

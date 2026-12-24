@@ -121,7 +121,7 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 	h.iamH.PlatformPosture = platformPosture
 
 	r := chi.NewRouter()
-	mountServerMiddleware(r, cfg, h.connectedH, h.otlpH, infra.wifValidator, st.audit, st.store)
+	mountServerMiddleware(r, cfg, h.connectedH, h.otlpH, infra.wifValidator, st.audit, st.callers)
 	mountHealthAndMetrics(r, cfg, opts, s, st.store, mods.runtime, h.identityH, subsystemProbes)
 	mountAPIv1Routes(r, cfg, h, mods)
 	if err := mountAuxiliaryRoutes(r, cfg, h, mods, &s.closers); err != nil {

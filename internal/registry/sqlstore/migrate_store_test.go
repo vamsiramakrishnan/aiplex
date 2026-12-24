@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -211,6 +212,35 @@ func TestMigrateStoreFullAndConfigScope(t *testing.T) {
 	})
 	if err != nil || !cfgReport.Verified || len(cfgReport.Tables) != 4 {
 		t.Fatalf("config overwrite migrate: report=%+v err=%v", cfgReport, err)
+	}
+}
+
+// A table that MigrateStore leaves behind needs a reason here.
+func TestMigrateStoreAccountsForEveryTable(t *testing.T) {
+	accounted := map[string]string{
+		"aiplex_schema_versions": "each database records its own migrations",
+		"aiplex_caller_windows":  "rate limit counts of the current minute",
+	}
+	for _, spec := range append(slices.Clone(migrateTables), derivedUsageTables...) {
+		accounted[spec.name] = "copied"
+	}
+	rows, err := contractStore(t).db.QueryContext(t.Context(), `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatal(err)
+		}
+		if accounted[name] == "" {
+			t.Errorf("aiplex db migrate silently leaves table %s behind", name)
+		}
+		delete(accounted, name)
+	}
+	if err := rows.Err(); err != nil || len(accounted) != 0 {
+		t.Fatalf("tables that do not exist: %v, err=%v", accounted, err)
 	}
 }
 

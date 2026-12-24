@@ -8,7 +8,7 @@ backend qualification tests without becoming one unconditional CRUD interface.
 ## Ordered SQL migrations
 
 `sqlstore.Open` applies embedded, ordered migrations with
-[Goose Provider](https://pressly.github.io/goose/documentation/provider/) v3.27.0.
+[Goose Provider](https://pressly.github.io/goose/documentation/provider/) v3.30.2.
 This version builds with the repository's Go 1.26.12 minimum. Application binaries
 contain the migration files; startup does not download a migration tool.
 
@@ -16,9 +16,19 @@ The migration history is `aiplex_schema_versions`. Version 1 is an idempotent
 baseline of the existing schema. Existing installations with the earlier
 `schema_migrations` version-1 stamp keep that table and their data. No record,
 configuration generation or resource tombstone is reset. Version 2 adds and
-backfills usage query projections. A failed transactional migration does not
+backfills usage query projections. Version 6 adds `aiplex_caller_windows`, the
+counters of the shared [per-caller rate limit](high-availability.md#per-caller-rate-limits),
+and drops `aiplex_rate_limits`, which 2.2.0 created outside the migrations. On
+PostgreSQL the table is `UNLOGGED` if the service allows that: it is then not
+replicated and is empty after a crash or failover, which only opens new windows.
+A failed transactional migration does not
 record a successful version and can be retried after the underlying issue is
 resolved. Applied migrations are immutable; changes use a new numbered file.
+
+An older release starts on a schema that is ahead of it and leaves the newer
+versions alone, so replicas of two releases can share a database and a rollback
+needs no schema change. A database that has a higher version but lacks a lower
+one is refused, so new files are merged in the order of their numbers.
 
 PostgreSQL migrations hold a session advisory lock for the complete sequence.
 SQLite startup holds an exclusive portable file lock on the resolved database

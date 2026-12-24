@@ -827,7 +827,8 @@ connection: `TestWebSocketUpgradeCarriesTheRequestIDs`).
 | Provider-key headers | A credential in the URL query, or conflicting credentials (wire-shaped body) | 401 | `UNAUTHENTICATED` |
 | Identity | Identity policy unavailable | 503 | `IDENTITY_UNAVAILABLE` |
 | Development mode | A proxied request, non-loopback `Host`, or disallowed `Origin` with no identity | 403 | `PROXIED_DEVELOPMENT_REQUEST`, `DEV_HOST_REFUSED`, `DEV_ORIGIN_REFUSED` |
-| Rate limit | Over the per-caller limit | 429 | `RATE_LIMITED` |
+| Request target | The path or query does not decode to UTF-8 without NUL | 400 | `INVALID_REQUEST` |
+| Rate limit | Over the [per-caller limit](high-availability.md#per-caller-rate-limits) (`Retry-After`) | 429 | `RATE_LIMITED` |
 | Route policy | No verified identity | 401 | `UNAUTHENTICATED` |
 | Router | No route of the access point serves the path, or not the method | 404, 405 | `NOT_FOUND`, `METHOD_NOT_ALLOWED` |
 | Gate (every route) | No verified identity; no tenant binding; access point missing; configuration or references unavailable; caller resolution unavailable; caller kind or identity not admitted | 401, 403, 404, 503 | `UNAUTHENTICATED`, `TENANT_REQUIRED`, `NOT_FOUND`, `ACCESS_POINT_UNAVAILABLE`, `CALLER_UNAVAILABLE`, `CALLER_NOT_ALLOWED` |

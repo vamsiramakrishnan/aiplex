@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vamsiramakrishnan/aiplex/internal/registry"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 )
@@ -154,5 +155,26 @@ func TestPostgresMigrationLockCancellation(t *testing.T) {
 	defer cancel()
 	if _, err = Open(ctx, DialectPostgres, dsn); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("lock ignored cancellation: %v", err)
+	}
+}
+
+// The other stores find nothing under a key that PostgreSQL cannot store. It
+// must not look like a failing database here.
+func TestPostgresLookupByUnstorableKeyFindsNothing(t *testing.T) {
+	s, err := Open(t.Context(), DialectPostgres, postgresTestDSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, id := range []string{"a\x00b", "a\xff"} {
+		if _, err := s.ModuleResources().Get(t.Context(), "acme", "access-point", id); !errors.Is(err, resources.ErrNotFound) {
+			t.Errorf("resource %q: %v", id, err)
+		}
+		if _, err := s.GetAgent(t.Context(), id); !errors.Is(err, registry.ErrNotFound) {
+			t.Errorf("agent %q: %v", id, err)
+		}
+		if _, err := s.ModuleResources().Put(t.Context(), resources.Record{TenantID: "acme", Kind: "access-point", ID: id, Spec: []byte("{}")}, 0); err == nil {
+			t.Errorf("resource %q was stored", id)
+		}
 	}
 }

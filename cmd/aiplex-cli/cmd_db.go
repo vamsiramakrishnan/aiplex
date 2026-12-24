@@ -45,10 +45,11 @@ func dbMigrateCmd() *cobra.Command {
 		Long: `Copy persisted AIPlex tables directly between SQLite and PostgreSQL.
 
 Both databases are opened and migrated to the current schema before any rows
-are copied. Ephemeral PKCE pending OAuth states and expired replay nonces are
-excluded automatically. Revisions, deletion tombstones, configuration_head
-generation, usage ledger tags/budgets, and verifiable audit hash chains are
-preserved and verified by row count and content digest after commit.
+are copied. Ephemeral PKCE pending OAuth states, expired replay nonces and the
+counters of the per-caller rate limit are left out. Revisions, deletion
+tombstones, configuration_head generation, usage ledger tags/budgets, and
+verifiable audit hash chains are preserved and verified by row count and
+content digest after commit.
 
 Use --from-env / --to-env instead of --from / --to when a PostgreSQL URI
 contains credentials so passwords never appear in shell history or process

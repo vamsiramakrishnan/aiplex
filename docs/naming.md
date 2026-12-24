@@ -107,6 +107,7 @@ These coordinates stay separate ([enterprise enforcement](enterprise-enforcement
 | **Settlement** | Recording what a request actually used against the budget that admitted it, after the response. |
 | **Provisional settlement** | A settlement without a final usage report: what the provider had reported, and an estimate for the rest. It is made only for calls that [ended by age](quotaplex-integration.md#calls-without-a-final-usage-report), when an operator has allowed it, and it is final. Such usage is marked `estimated`. |
 | **Open attempt** | An attempt that still holds budget or a permit: `admitted` (not sent yet), `dispatching` (sent, no final report yet) or `unknown` (ended without a final report). See [open attempts](quotaplex-core.md#open-attempts-and-lost-replicas). |
+| **Caller rate limit** | How many requests one caller may send to the API in a one-minute window, whatever they cost. It protects replicas from a flood and is separate from the rates and budgets QuotaPlex keeps. See [per-caller rate limits](high-availability.md#per-caller-rate-limits). |
 | **Admission** | The decision to let a request proceed: caller kind and identity at the access point, then quota when QuotaPlex is enabled. |
 | **Scope** | A permission string in the caller's token, such as `llm:model:{model_id}` or `mcp:tools:{tool_name}`. |
 | **Attempt receipt** | `execution.AttemptReceipt`: the lifecycle handle for one dispatch attempt. It records claim, final evidence and cleanup. The historical `execution.Receipt` name remains an alias. |

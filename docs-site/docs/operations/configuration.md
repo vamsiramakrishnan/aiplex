@@ -22,9 +22,9 @@ The API reads its configuration from environment variables when it starts (`inte
 | `OTEL_EXPORTER_OTLP_ENDPOINT` and the other standard `OTEL_*` variables | empty | OpenTelemetry export. Off unless an endpoint is set. See [Observability](../library/observability.md). `OTEL_ENDPOINT` is a deprecated alias of `OTEL_EXPORTER_OTLP_ENDPOINT`. |
 | `AIPLEX_TRACE_PROPAGATE_UPSTREAM` | `true` | Send W3C `traceparent`/`tracestate` on upstream model, tool and agent requests. `false` strips them. |
 | `AIPLEX_METRICS_TOKEN` | empty | Bearer secret for `GET /metrics`. Unset, the route answers 503 (except in development mode). |
-| `AIPLEX_CALLER_RATE_LIMIT_RPM` | `200` | Per-caller requests per minute on `/ap/...` gateway routes. |
-| `AIPLEX_ADMIN_RATE_LIMIT_RPM` | `1200` | Per-caller requests per minute on `/api/v1/...` control-plane routes (independent of `/ap` limits; health/metrics probes are exempt). |
-| `AIPLEX_RATE_LIMIT_BACKEND` | `memory` | Rate-limit counter backend: `memory` (per replica) or `store` (shared SQLite/PostgreSQL across replicas, fail-closed `503 RATE_LIMIT_UNAVAILABLE`). |
+| `AIPLEX_CALLER_RATE_LIMIT_RPM` | `200` | Requests per minute and caller on gateway routes (`/ap/...`, `/api/v1/egress/evaluate`, `/otlp/...`). `1200` in development mode. |
+| `AIPLEX_ADMIN_RATE_LIMIT_RPM` | `600`, or `AIPLEX_CALLER_RATE_LIMIT_RPM` if that is higher | Requests per minute and caller on all other routes. Probes and service callbacks are not limited. |
+| `AIPLEX_RATE_LIMIT_BACKEND` | `memory` | Where these requests are counted: `memory` (each replica for itself) or `store` (verified callers for all replicas, in PostgreSQL or SQLite; if the database fails, each replica applies the limit on its own). See [Per-caller rate limits](../library/high-availability.md#per-caller-rate-limits). |
 | `AIPLEX_MAX_IN_FLIGHT`, `AIPLEX_MAX_QUEUED`, `AIPLEX_QUEUE_TIMEOUT` | `512`, `256`, `2s` | Process-wide load shedding for gateway traffic (`503 SERVER_OVERLOADED`, protocol-native on `/ap`). |
 | `AIPLEX_ADMIN_MAX_IN_FLIGHT`, `AIPLEX_ADMIN_MAX_QUEUED` | `64`, `32` | Reserved load-shedding priority lane for `/api/v1/...` control-plane routes so saturated `/ap` traffic cannot starve admin operations. |
 

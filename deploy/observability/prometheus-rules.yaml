@@ -22,6 +22,15 @@ spec:
             summary: "AIPlex 5xx error rate above 5%"
             description: "More than 5% of API requests returned 5xx over the last 5 minutes."
 
+        - alert: AIPlexSharedRateLimitUnavailable
+          expr: sum by (reason) (increase(aiplex_http_rate_limit_fallbacks_total[5m])) > 0
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Replicas apply the per-caller rate limit on their own"
+            description: "The database could not count requests for all replicas (AIPLEX_RATE_LIMIT_BACKEND=store), so a caller can send the limit to each replica. Look for 'shared caller rate limit unavailable' in the API logs."
+
         - alert: AIPlexQuotaUnknownExposureAging
           expr: aiplex_quota_unknown_oldest_age_seconds > 900
           for: 5m

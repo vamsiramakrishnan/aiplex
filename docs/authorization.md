@@ -365,16 +365,17 @@ Admission is decided by the access point's `caller_kinds` and `subjects`. The co
 
 | Limit | Value | Key | Response |
 | --- | --- | --- | --- |
-| General | 200 requests per minute. 1200 in development mode. | The verified principal. Anonymous requests use the peer address, without the port. Forwarded headers are not trusted here. | `429 RATE_LIMITED` with `Retry-After: 60`. The window is one minute per key. |
-| Token verification dry runs | 20 requests per minute (`VerifyDryRunsPerMinute`) | The same key as the general limit. Applied to `POST /api/v1/agents/identities/verify` and `POST /api/v1/identity/user-providers/verify`. | `429 RATE_LIMITED` with `Retry-After: 60`. |
+| Per caller, gateway routes | `AIPLEX_CALLER_RATE_LIMIT_RPM`, default 200 requests per minute. 1200 in development mode. | The verified principal. Anonymous requests use the peer address, without the port. Forwarded headers are not trusted here. | `429 RATE_LIMITED` with `Retry-After`, the seconds until the caller's one-minute window ends. |
+| Per caller, all other routes | `AIPLEX_ADMIN_RATE_LIMIT_RPM`, default 600 requests per minute, or the gateway limit if that is higher | The same key, counted separately. [Per-caller rate limits](high-availability.md#per-caller-rate-limits) lists the routes of each class and those without a limit. | The same. |
+| Token verification dry runs | 20 requests per minute (`VerifyDryRunsPerMinute`) | The same key, counted separately. Applied to `POST /api/v1/agents/identities/verify` and `POST /api/v1/identity/user-providers/verify`. | The same. |
 | Tape ingest and projection rebuild (`/internal/…`) | `TAPE_INGEST_RPS` events per second, default 1000. Burst `TAPE_INGEST_BURST`, default 1000. | The source IP: the peer address, or with `TRUSTED_PROXY_HOPS` set, the client address recorded by the trusted proxies (see the rule below). | `429 RATE_LIMITED` with `Retry-After: 1`. |
 
 **Forwarded addresses.** Forwarded-address headers (`X-Forwarded-For`, `Forwarded` and `X-Real-IP`) are ignored
 unless `TRUSTED_PROXY_HOPS` is set to a number of reverse proxies greater than zero (the default is `0`). Then the
 client address is the entry that many positions from the right of `X-Forwarded-For`, because each proxy appends the
 address it received the request from, and entries further left were written by the client. A malformed or too-short
-header falls back to the peer address. The general limit never reads these headers; it keys on the verified principal
-or on the connection's peer address. See [server environment variables](helm-identity-config.md#server-environment-variables).
+header falls back to the peer address. The per-caller limits never read these headers; they key on the verified
+principal or on the connection's peer address. See [server environment variables](helm-identity-config.md#server-environment-variables).
 
 Request bodies are capped at 1 MiB. Invocation routes are capped at 8 MiB. Those are the access point
 routes, the MCP connection invoke and authorization routes, the A2A invoke route, the LLM native and
@@ -413,9 +414,10 @@ Some access point and MCP authorization responses set `no-store` themselves.
 
 ## Known limits
 
-- **Rate limits are per process.** The counters are in memory. The code comment on `RateLimit` says a
-  multi-replica deployment should use a shared limiter. With several replicas, each replica counts
-  separately.
+- **Rate limits are per replica by default.** Each replica counts in memory, so a caller can send up to
+  the limit to every replica. With `AIPLEX_RATE_LIMIT_BACKEND=store` the replicas count verified callers
+  together in the SQL store. The limit for dry runs and the ingest limit always stay per replica. See
+  [per-caller rate limits](high-availability.md#per-caller-rate-limits).
 - **Internal callbacks share the public listener.** `POST /auth/token-hook` is guarded by the bearer token
   in `AUTH_HOOK_TOKEN`. `POST /internal/tape/events` and `POST /internal/projections/rebuild/{run_id}` are
   guarded by `TAPE_INGEST_TOKEN`. When the variable is empty, the route answers `503 AUTH_DISABLED` and does
@@ -425,7 +427,7 @@ Some access point and MCP authorization responses set `no-store` themselves.
   address is used. Set it to the number of proxies in front of the API, and only then. A caller that can reach the
   API without those proxies can send any value in the header.
 - **Development mode.** `AIPLEX_DEV_MODE=true` admits requests with no verified identity to routes that
-  need one. It raises the general limit to 1200 per minute and allows HTTP loopback origins (`http://localhost:*`,
+  need one. It raises the per-caller limits to 1200 per minute and allows HTTP loopback origins (`http://localhost:*`,
   `http://127.0.0.1:*`, `http://[::1]:*`) plus explicitly configured `CONSOLE_ORIGINS` (no wildcard `*` default).
   The server refuses a non-loopback `HOST` in this mode. Do not expose a development API.
   As additional guards, in development mode an anonymous request (one with no verified identity) is refused

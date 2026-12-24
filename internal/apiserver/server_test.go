@@ -2,6 +2,7 @@ package apiserver
 
 import (
 	"context"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -58,5 +59,29 @@ func TestAuditProbeDetailNamesWhereTheAuditLogIsKept(t *testing.T) {
 	}
 	if got := auditProbeDetail((&registry.FirestoreStore{}).AuditStore(), "firestore"); got != "firestore" {
 		t.Fatalf("firestore audit store reported %q, want firestore", got)
+	}
+}
+
+// A server that cannot share the limit must not start as if it did.
+func TestSharedCallerRateLimitNeedsASQLStore(t *testing.T) {
+	for _, tc := range []struct{ storage, limits, refused string }{
+		{storage: "sqlite", limits: "store"},
+		{storage: "sqlite", limits: "memory"},
+		{storage: "memory", limits: "memory"},
+		{storage: "memory", limits: "store", refused: "this server uses memory"},
+	} {
+		s := &server{}
+		cfg := &config.Config{StorageBackend: tc.storage, SQLitePath: filepath.Join(t.TempDir(), "aiplex.db"), RateLimitBackend: tc.limits}
+		st, err := openServerStorage(t.Context(), cfg, serverOptions{}, s)
+		t.Cleanup(s.close)
+		if tc.refused != "" {
+			if err == nil || !strings.Contains(err.Error(), tc.refused) {
+				t.Errorf("%+v: err=%v", tc, err)
+			}
+			continue
+		}
+		if err != nil || (st.callers != nil) != (tc.limits == "store") {
+			t.Errorf("%+v: shared counter %v, err=%v", tc, st.callers, err)
+		}
 	}
 }

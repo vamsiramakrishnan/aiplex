@@ -292,6 +292,7 @@ const (
 	MetricHTTPRequestsQueued       = "aiplex.http.requests_queued"
 	MetricHTTPRequestsShed         = "aiplex.http.requests_shed"
 	MetricHTTPQueueWait            = "aiplex.http.queue_wait.duration"
+	MetricHTTPRateLimitFallbacks   = "aiplex.http.rate_limit_fallbacks"
 
 	AttrShedReason   = "reason"
 	AttrQueueOutcome = "outcome"
@@ -309,6 +310,10 @@ const (
 	QueueAdmitted = "admitted"
 	QueueTimedOut = "timeout"
 	QueueCanceled = "canceled"
+
+	// Why the shared caller rate limit last failed to count.
+	RateLimitTimeout    = "timeout"
+	RateLimitStoreError = "store_error"
 )
 
 // Configuration environment variables AIPlex reads in addition to the

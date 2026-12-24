@@ -15,6 +15,7 @@ type loadShedInstruments struct {
 	queued       metric.Int64UpDownCounter
 	shed         metric.Int64Counter
 	queueWait    metric.Float64Histogram
+	rateFallback metric.Int64Counter
 }
 
 // queueWaitBuckets cover an immediate admission up to the longest queue
@@ -36,6 +37,7 @@ func newLoadShedInstruments(m metric.Meter, histogram func(name, unit, descripti
 		queued:       upDown(MetricHTTPRequestsQueued, "API requests waiting for an in-flight slot (bounded by AIPLEX_MAX_QUEUED)."),
 		shed:         counter(MetricHTTPRequestsShed, "{request}", "API requests refused with 503 by the concurrency limiter, by reason (queue_full, queue_timeout)."),
 		queueWait:    histogram(MetricHTTPQueueWait, "s", "Time a request waited for an in-flight slot, for requests that had to queue, by outcome (admitted, timeout, canceled).", queueWaitBuckets),
+		rateFallback: counter(MetricHTTPRateLimitFallbacks, "{request}", "API requests one replica counted on its own because the shared caller rate limit failed, by reason (timeout, store_error)."),
 	}
 }
 
@@ -80,4 +82,13 @@ func (in *Instruments) RecordHTTPQueueWait(ctx context.Context, outcome string, 
 		return
 	}
 	in.loadShed.queueWait.Record(ctx, seconds, metric.WithAttributes(attribute.String(AttrQueueOutcome, boundedLabel(outcome, QueueAdmitted, QueueTimedOut, QueueCanceled))))
+}
+
+// RecordRateLimitFallback counts one request that the shared caller rate limit
+// could not count. reason is bounded to timeout and store_error.
+func (in *Instruments) RecordRateLimitFallback(ctx context.Context, reason string) {
+	if in == nil || in.loadShed.rateFallback == nil {
+		return
+	}
+	in.loadShed.rateFallback.Add(ctx, 1, metric.WithAttributes(attribute.String(AttrShedReason, boundedLabel(reason, RateLimitTimeout, RateLimitStoreError))))
 }

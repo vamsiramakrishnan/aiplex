@@ -64,6 +64,25 @@ says when it is over.
 **Rollback.** 2.2.0 can read all records of the new version. It does not know
 `estimated_requests` and erases the count from the budgets it changes.
 
+### Per-caller rate limits
+
+- With `AIPLEX_RATE_LIMIT_BACKEND=store` the limit now holds for all replicas
+  together. On PostgreSQL, 2.2.0 logged a warning for each request and every replica
+  applied the limit on its own. Check `AIPLEX_CALLER_RATE_LIMIT_RPM` and
+  `AIPLEX_ADMIN_RATE_LIMIT_RPM` against the traffic of the whole deployment before you
+  upgrade. The default, `memory`, counts per replica as before.
+- `store` needs PostgreSQL or SQLite. With another storage backend the API no longer
+  starts; 2.2.0 logged a warning and counted per replica.
+- `Retry-After` on `429 RATE_LIMITED` is the time until the caller's window ends, 1 to
+  60 seconds, instead of always 60. `/auth/token-hook` and `/api/v1/egress/settle` are
+  no longer limited.
+- While both versions run, 2.2.0 replicas count on their own.
+
+### Requests with text that cannot be stored
+
+A path or query that does not decode to UTF-8 without NUL is refused with
+`400 INVALID_REQUEST`. On PostgreSQL it was a 500 or 503.
+
 ## Upgrade from 2.1.0
 
 Existing access points, budgets, policies, SDKs and database schemas remain

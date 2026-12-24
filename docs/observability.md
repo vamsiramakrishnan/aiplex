@@ -326,6 +326,7 @@ trace ID is ever a metric attribute**, and exemplars are off.
 | `aiplex.http.requests_queued` | up-down counter (`aiplex_http_requests_queued`) | `{request}` | Requests waiting for an in-flight slot. |
 | `aiplex.http.requests_shed` | counter (`aiplex_http_requests_shed_total`) | `{request}` | Requests refused with `503 SERVER_OVERLOADED`, by `reason` (`queue_full`, `queue_timeout`). |
 | `aiplex.http.queue_wait.duration` | histogram (`aiplex_http_queue_wait_duration_seconds`) | s | Wait for a slot, for requests that queued, by `outcome` (`admitted`, `timeout`, `canceled`). |
+| `aiplex.http.rate_limit_fallbacks` | counter (`aiplex_http_rate_limit_fallbacks_total`) | `{request}` | Requests that one replica counted on its own because the shared [per-caller rate limit](high-availability.md#per-caller-rate-limits) failed, by `reason` (`timeout`, `store_error`). |
 
 `GET /metrics` serves one replica's view. Scrape every replica, or use OTLP
 metrics export (each replica pushes its own).

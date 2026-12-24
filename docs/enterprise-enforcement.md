@@ -279,7 +279,7 @@ Agent process environments and provider credentials must not create a direct pat
 | 448 transaction records / 8 MiB touched-original plus staged payloads | These are safety limits, not tested throughput guarantees |
 | Saved budget definition cache: five seconds, up to 30 additional seconds on transient refresh failure | Counters are atomic, but a changed saved budget is not instantly visible everywhere |
 | Durable active-head fences for core policy/host generations | An old core configuration cannot silently continue after replacement |
-| Process-local generic ingress rate limiter and routing caches | These are not substitutes for shared QuotaPlex rate/budget controls |
+| Per-caller ingress rate limit in one-minute windows (per replica, or shared with `AIPLEX_RATE_LIMIT_BACKEND=store`) and process-local routing caches | These are not substitutes for shared QuotaPlex rate/budget controls |
 | Terminal outbox recovery; no default native provider-status resolver | Known evidence recovers automatically; unknown work retains exposure until trusted reconciliation |
 
 Saved-budget structural edits are an allocation migration boundary. Changing its

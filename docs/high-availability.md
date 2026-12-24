@@ -89,14 +89,29 @@ Each replica opens its own PostgreSQL pool (`api.storage.pool`, default 25 open 
 
 ### Per-caller rate limits
 
-The API applies per-caller RPM limits separately by route class (`internal/api/middleware.go`):
+The API refuses a caller's requests beyond a fixed number per minute, so one caller's flood does not take a replica from the others (`internal/api/ratelimit.go`). The two classes are counted separately:
 
-- **Health/readiness/metrics probes (`/healthz`, `/readyz`, `/metrics`)** are always exempt.
-- **Gateway data-plane routes (`/ap/...`)** use `AIPLEX_CALLER_RATE_LIMIT_RPM` (default `200`).
-- **Control-plane/admin routes (`/api/v1/...`)** use `AIPLEX_ADMIN_RATE_LIMIT_RPM` (default `1200`, independent of the gateway bucket so operator CLI/Console workflows and `aiplex doctor` do not share or starve against `/ap` traffic).
-- **Backend (`AIPLEX_RATE_LIMIT_BACKEND`).** `memory` (default) enforces per-replica fixed windows (effective cluster limit is configured RPM × replica count). `store` enforces shared fixed-window counters across replicas in SQLite or PostgreSQL (`aiplex_rate_limits`), failing closed with `503 RATE_LIMIT_UNAVAILABLE` if the store check fails.
+| Class | Routes | Setting | Default |
+| --- | --- | --- | --- |
+| Gateway | `/ap/...`, `/api/v1/egress/evaluate`, `/otlp/...` | `AIPLEX_CALLER_RATE_LIMIT_RPM` | `200` (development mode: `1200`) |
+| Control plane | Every other route, such as `/api/v1/...` and `/auth/...` | `AIPLEX_ADMIN_RATE_LIMIT_RPM` | `600`, or the gateway limit if that is higher |
+| Not limited | `/healthz`, `/readyz`, `/metrics`, `/internal/...`, `/auth/token-hook`, `/api/v1/egress/settle` | | |
 
-OTLP ingest limits remain per replica. Budgets and quota reservations are always shared through the store.
+The chart has no values for these settings. Set them under `api.env`, for example `AIPLEX_CALLER_RATE_LIMIT_RPM: "1000"`.
+
+- **Caller.** The verified identity. A service identity that calls for many users is one caller. A request without a verified identity counts for its peer address. Behind a load balancer that is the balancer's address, because forwarded headers are not read.
+- **Window.** It opens with the caller's first request and lasts one minute, so up to twice the limit can pass around the end of a window. A limit that must hold exactly belongs in QuotaPlex, for example [`qos.limits`](access-points.md#qos-and-quota) on an access point.
+- **Refusal.** `429 RATE_LIMITED` with `Retry-After`, the seconds until the window ends (1 to 60). Model routes under `/ap/...` answer in the caller's protocol. The request that crosses the limit is logged as `caller reached its rate limit` with `principal_id`, `rate_limit_class` and `limit`. In `http.server.request.duration` these refusals have status 429 and no `http.route`, because they happen before routing. A refused control-plane mutation is still written to the audit log.
+- **Size.** Set each limit above what the busiest legitimate caller sends in a minute. An agentic session sends one request for each model step, and its tool calls, token counts and model lists through `/ap/...` count too. The defaults are not measured for any workload: raise them until the log line above names only callers you want to stop.
+
+`AIPLEX_RATE_LIMIT_BACKEND` says where requests are counted:
+
+- **`memory`** (default). Each replica counts for itself. A caller can send up to the limit to every replica. A client that keeps one connection open may send everything to one of them, so do not divide the limit by the number of replicas.
+- **`store`**. The replicas count verified callers together in the SQL store (table `aiplex_caller_windows`), so the limit holds for the whole deployment: size it for all replicas. Each allowed request adds one short write through the replica's connection pool; refused requests add none. Replicas use their own clocks, and only clocks more than a minute apart make them count separately. Requests without a verified identity are still counted by each replica and never written. The API does not start with `store` when its storage backend is not PostgreSQL or SQLite.
+
+When the database cannot count, each replica applies the limit on its own, as with `memory`. The limit is never lifted, and no request is refused because of the failure. A request waits at most 250 ms for its count. After a failure the replica counts alone for 5 seconds, and then one request tries the database again. `aiplex_http_rate_limit_fallbacks_total` counts the requests that a replica counted alone, by `reason` (`timeout`, `store_error`). The log says `shared caller rate limit unavailable` with the reason and the error, at most once a minute. The alert `AIPlexSharedRateLimitUnavailable` is in `deploy/observability/prometheus-rules.yaml`.
+
+[OTLP ingest](observability.md#harness-telemetry-received-over-otlp) has limits of its own, which stay per replica. Budgets and quota reservations are always shared through the store.
 
 ## Load shedding
 

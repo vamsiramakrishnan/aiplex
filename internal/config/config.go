@@ -255,7 +255,8 @@ func (c *Config) EffectiveMaxAgentBodyBytes() int64 {
 	return DefaultMaxAgentBodyBytes
 }
 
-// EffectiveCallerRateLimitRPM returns the in-process caller rate limit (0 when explicitly disabled in development mode).
+// EffectiveCallerRateLimitRPM returns the per-caller rate limit of gateway
+// routes (0 when explicitly disabled in development mode).
 func (c *Config) EffectiveCallerRateLimitRPM() int {
 	if c == nil {
 		return DefaultProdRateLimitRPM
@@ -272,8 +273,8 @@ func (c *Config) EffectiveCallerRateLimitRPM() int {
 	return DefaultProdRateLimitRPM
 }
 
-// EffectiveAdminRateLimitRPM returns the caller rate limit for control-plane
-// and connector routes (/api/v1/* excluding /api/v1/egress/*). When unset, it
+// EffectiveAdminRateLimitRPM returns the per-caller rate limit of all other
+// routes, such as /api/v1/* and /auth/*. When unset, it
 // defaults to max(EffectiveCallerRateLimitRPM(), DefaultProdAdminRateLimitRPM)
 // (or 0 when development mode disables caller rate limits).
 func (c *Config) EffectiveAdminRateLimitRPM() int {
@@ -290,7 +291,8 @@ func (c *Config) EffectiveAdminRateLimitRPM() int {
 	return max(base, DefaultProdAdminRateLimitRPM)
 }
 
-// EffectiveRateLimitBackend returns the rate-limit state backend ("memory" or "store").
+// EffectiveRateLimitBackend returns where callers' requests are counted:
+// "memory" (each replica for itself) or "store" (the SQL store, for all).
 func (c *Config) EffectiveRateLimitBackend() string {
 	if c == nil {
 		return "memory"

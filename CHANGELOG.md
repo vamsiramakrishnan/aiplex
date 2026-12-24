@@ -16,6 +16,10 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 
 - On PostgreSQL, calls that share a budget wait for each other for the length of one commit. In 2.2.0 they failed each other's serialization checks and started over. With one tenant-wide budget, four replicas and 33 calls a second, 2.2.0 refused a quarter of the calls and added 3.6 s to the median of the others. Now all of them run and the median is 17 ms ([measurement](docs/production-qualification.md#calls-that-share-one-budget)).
 - A call that still waits too long is refused with `503 QUOTA_BUSY` and `Retry-After: 1`. In 2.2.0 this was `503 QUOTA_UNAVAILABLE`, which now means that the quota store failed.
+- `429 RATE_LIMITED` says in `Retry-After` how many seconds the caller's window still lasts, instead of always `60`.
+- `AIPLEX_RATE_LIMIT_BACKEND=store` needs PostgreSQL or SQLite. With another storage backend the API refuses to start instead of counting per replica.
+- `POST /auth/token-hook` and `POST /api/v1/egress/settle` are no longer counted by the per-caller rate limit. Hydra calls the first for every token it issues, and a refused settlement lost the usage of a finished call.
+- A path or query that does not decode to UTF-8 without NUL is refused with `400 INVALID_REQUEST`. On PostgreSQL such a request was a `500` or `503`, and the audit entry of a mutation was lost.
 
 ### Fixed
 
@@ -24,6 +28,8 @@ AIPlex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for th
 - `aiplex quota unknown`, the metrics and automatic release read a list of open attempts instead of every attempt ever recorded. On a tenant with many recorded calls, 2.2.0 released calls long after the configured time.
 - The unknown amounts in `GET /api/v1/me/budgets` covered only the first 2,000 recorded calls of a caller.
 - A threshold alert is raised only after the call that crossed the threshold is committed.
+- The shared per-caller rate limit (`AIPLEX_RATE_LIMIT_BACKEND=store`) works on PostgreSQL, also when several replicas start at the same moment, and holds for all replicas together. When the database cannot count, each replica applies the limit on its own; the log, `aiplex_http_rate_limit_fallbacks_total` and the alert `AIPlexSharedRateLimitUnavailable` say so.
+- A delegation whose reported `error` contains NUL is refused with 400. On PostgreSQL one such report made `GET /api/v1/a2a/delegations?agent_id=` fail for every agent.
 
 ### Upgrade
 

@@ -3,79 +3,57 @@ package sqlstore
 import (
 	"context"
 	"fmt"
-	"sync"
 	"sync/atomic"
 	"time"
 )
 
-// RateLimiter provides a shared multi-replica fixed-window caller rate limiter
-// backed by SQLite or PostgreSQL (AIPLEX_RATE_LIMIT_BACKEND=store).
-type RateLimiter struct {
-	store    *Store
-	initOnce sync.Once
-	initErr  error
-	ops      atomic.Uint64
+// CallerWindows counts each caller's requests in windows shared by the
+// replicas on this database. Its rows are disposable: losing them opens new
+// windows and nothing else.
+type CallerWindows struct {
+	store  *Store
+	counts atomic.Uint64
 }
 
-// RateLimiter returns a store-backed shared rate limiter for multi-replica
-// deployments. The backing table is created lazily on first use.
-func (s *Store) RateLimiter() *RateLimiter {
-	if s == nil || s.db == nil {
-		return nil
+// CallerWindows returns a request counter on this store.
+func (s *Store) CallerWindows() *CallerWindows { return &CallerWindows{store: s} }
+
+// Replicas pass their own clocks. A window opened less than one length before
+// or after now is the current one, so replicas a little apart share a window
+// and a clock that steps back does not keep an old one open.
+const countRequestSQL = `INSERT INTO aiplex_caller_windows AS w (caller_key, opened_at_us, requests) VALUES (?, ?, 1)
+	ON CONFLICT (caller_key) DO UPDATE SET
+		requests = CASE WHEN w.opened_at_us > ? AND w.opened_at_us < ? THEN w.requests + 1 ELSE 1 END,
+		opened_at_us = CASE WHEN w.opened_at_us > ? AND w.opened_at_us < ? THEN w.opened_at_us ELSE excluded.opened_at_us END
+	RETURNING requests, opened_at_us`
+
+// CountRequest adds one request to the caller's current window, or opens one
+// at now, and returns the requests in it and when it opened.
+func (c *CallerWindows) CountRequest(ctx context.Context, callerKey string, now time.Time, window time.Duration) (int64, time.Time, error) {
+	after, before := now.Add(-window).UnixMicro(), now.Add(window).UnixMicro()
+	var requests, opened int64
+	err := c.store.db.QueryRowContext(ctx, c.store.rebind(countRequestSQL),
+		callerKey, now.UnixMicro(), after, before, after, before).Scan(&requests, &opened)
+	if err != nil {
+		return 0, time.Time{}, fmt.Errorf("count caller request: %w", err)
 	}
-	return &RateLimiter{store: s}
+	// Sweep on the first and every 256th count. A count adds at most one row
+	// and a sweep removes up to 512, so a backlog always drains. The count
+	// stands whether or not the sweep succeeds.
+	if c.counts.Add(1)%256 == 1 {
+		_ = c.sweep(ctx, now.Add(-2*window))
+	}
+	return requests, time.UnixMicro(opened), nil
 }
 
-func (r *RateLimiter) ensureTable(ctx context.Context) error {
-	r.initOnce.Do(func() {
-		_, r.initErr = r.store.db.ExecContext(ctx, `
-CREATE TABLE IF NOT EXISTS aiplex_rate_limits (
-	bucket_key TEXT NOT NULL,
-	window_start BIGINT NOT NULL,
-	count BIGINT NOT NULL,
-	PRIMARY KEY (bucket_key, window_start)
-)`)
-	})
-	return r.initErr
-}
-
-// Allow increments the fixed-window counter for bucketKey and reports whether
-// the request is within requestsPerMinute.
-func (r *RateLimiter) Allow(ctx context.Context, bucketKey string, requestsPerMinute int, now time.Time) (bool, error) {
-	if r == nil || r.store == nil || r.store.db == nil || requestsPerMinute <= 0 {
-		return true, nil
+// sweep deletes a batch of windows that opened before cutoff. Replicas can
+// sweep at the same time: PostgreSQL skips rows another one holds.
+func (c *CallerWindows) sweep(ctx context.Context, cutoff time.Time) error {
+	q := `DELETE FROM aiplex_caller_windows WHERE caller_key IN (
+		SELECT caller_key FROM aiplex_caller_windows WHERE opened_at_us < ? ORDER BY opened_at_us LIMIT 512`
+	if c.store.dialect == DialectPostgres {
+		q += " FOR UPDATE SKIP LOCKED"
 	}
-	if err := r.ensureTable(ctx); err != nil {
-		return false, fmt.Errorf("init rate limit table: %w", err)
-	}
-	winStart := now.UTC().Truncate(time.Minute).Unix()
-	var count int64
-	var q string
-	if r.store.dialect == DialectPostgres {
-		q = `INSERT INTO aiplex_rate_limits (bucket_key, window_start, count)
-VALUES ($1, $2, 1)
-ON CONFLICT (bucket_key, window_start)
-DO UPDATE SET count = aiplex_rate_limits.count + 1
-RETURNING count`
-	} else {
-		q = `INSERT INTO aiplex_rate_limits (bucket_key, window_start, count)
-VALUES (?, ?, 1)
-ON CONFLICT (bucket_key, window_start)
-DO UPDATE SET count = aiplex_rate_limits.count + 1
-RETURNING count`
-	}
-	if err := r.store.db.QueryRowContext(ctx, q, bucketKey, winStart).Scan(&count); err != nil {
-		return false, fmt.Errorf("update rate limit bucket: %w", err)
-	}
-	if r.ops.Add(1)%256 == 0 {
-		cutoff := winStart - 120
-		var del string
-		if r.store.dialect == DialectPostgres {
-			del = `DELETE FROM aiplex_rate_limits WHERE window_start < $1`
-		} else {
-			del = `DELETE FROM aiplex_rate_limits WHERE window_start < ?`
-		}
-		_, _ = r.store.db.ExecContext(ctx, del, cutoff)
-	}
-	return count <= int64(requestsPerMinute), nil
+	_, err := c.store.db.ExecContext(ctx, c.store.rebind(q+")"), cutoff.UnixMicro())
+	return err
 }

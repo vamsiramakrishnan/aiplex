@@ -122,6 +122,9 @@ api:
   terminationGracePeriodSeconds: 45
   # Configure a pinned identity source before deployment. The API deliberately
   # refuses to start without issuer/audience/JWKS (or a provider config file).
+  # The per-caller rate limits are set here as well: AIPLEX_CALLER_RATE_LIMIT_RPM,
+  # AIPLEX_ADMIN_RATE_LIMIT_RPM and AIPLEX_RATE_LIMIT_BACKEND
+  # (docs/high-availability.md#per-caller-rate-limits).
   env: {}
   # Optional Business AI Code process verification. Set both fields to
   # project one public pin file from an existing, versioned ConfigMap.
