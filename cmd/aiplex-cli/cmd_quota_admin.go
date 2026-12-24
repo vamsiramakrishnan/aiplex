@@ -108,7 +108,7 @@ func printQuotaUnknown(cmd *cobra.Command, olderThan time.Duration, u quotaplex.
 		fmt.Fprintf(out, "Undated:  %d attempt(s) without a valid dispatch time\n", u.UndatedAttempts)
 	}
 	if u.Unaudited {
-		fmt.Fprintln(out, "Unaudited: the first audit after an upgrade has not finished; attempts of the earlier release may be missing, so figures are lower bounds")
+		_, _ = fmt.Fprintln(out, "Unaudited: the first audit after an upgrade has not finished; attempts of the earlier release may be missing, so figures are lower bounds")
 	}
 	if u.Unreadable > 0 {
 		fmt.Fprintf(out, "Unreadable: %d attempt record(s) could not be read; figures are lower bounds\n", u.Unreadable)

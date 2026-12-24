@@ -195,7 +195,7 @@ func (q postgresQuota) attempt(ctx context.Context, isolation quotaIsolation, te
 	if err != nil {
 		return false, err
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	err = conn.Raw(func(driverConn any) error {
 		tx := &pgQuotaTx{ctx: ctx, conn: driverConn.(*stdlib.Conn).Conn(), tenant: tenant, isolation: isolation}
 		defer tx.rollback()

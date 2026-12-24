@@ -1346,7 +1346,7 @@ func renderBudgetStatus(out io.Writer, st *aiplex.BudgetStatus) {
 		fmt.Fprintln(out)
 	}
 	if st.EstimatedRequests != nil && *st.EstimatedRequests > 0 {
-		fmt.Fprintf(out, "  Estimated: %d request(s) ended without a usage report; spent includes an estimate for them\n", *st.EstimatedRequests)
+		_, _ = fmt.Fprintf(out, "  Estimated: %d request(s) ended without a usage report; spent includes an estimate for them\n", *st.EstimatedRequests)
 	}
 	if len(st.ThresholdEvents) > 0 {
 		fmt.Fprintln(out, "\nThresholds crossed")

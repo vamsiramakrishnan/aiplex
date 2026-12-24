@@ -123,7 +123,7 @@ func (l quotaLoad) run(ctx context.Context, open func() (*sqlstore.Store, error)
 		if err != nil {
 			return err
 		}
-		defer store.Close()
+		defer func() { _ = store.Close() }()
 		engine, err := quotaplex.NewEngine(policy, store.QuotaStore(), nil)
 		if err != nil {
 			return err
@@ -289,19 +289,23 @@ func (l quotaLoad) report(ctx context.Context, engine *quotaplex.Engine, calls [
 			unbooked++
 		}
 	}
-	fmt.Fprintf(out, "%d calls at %g/s, %d callers, %d replicas, %s per call\n", len(calls), l.rate, l.users, l.replicas, l.call)
-	fmt.Fprintf(out, "ran               %d (%.1f%%)\n", ran, 100*float64(ran)/float64(max(1, len(calls))))
+	var text strings.Builder
+	fmt.Fprintf(&text, "%d calls at %g/s, %d callers, %d replicas, %s per call\n", len(calls), l.rate, l.users, l.replicas, l.call)
+	fmt.Fprintf(&text, "ran               %d (%.1f%%)\n", ran, 100*float64(ran)/float64(max(1, len(calls))))
 	reasons := make([]string, 0, len(refused))
 	for reason := range refused {
 		reasons = append(reasons, reason)
 	}
 	slices.Sort(reasons)
 	for _, reason := range reasons {
-		fmt.Fprintf(out, "refused           %d: %s\n", refused[reason], reason)
+		fmt.Fprintf(&text, "refused           %d: %s\n", refused[reason], reason)
 	}
-	fmt.Fprintf(out, "added before      %s\n", percentiles(admission))
-	fmt.Fprintf(out, "booking after     %s\n", percentiles(booking))
-	fmt.Fprintf(out, "booked by worker  %d\n", unbooked)
+	fmt.Fprintf(&text, "added before      %s\n", percentiles(admission))
+	fmt.Fprintf(&text, "booking after     %s\n", percentiles(booking))
+	fmt.Fprintf(&text, "booked by worker  %d\n", unbooked)
+	if _, err := io.WriteString(out, text.String()); err != nil {
+		return err
+	}
 	if err := bookWaiting(ctx, engine); err != nil {
 		return err
 	}

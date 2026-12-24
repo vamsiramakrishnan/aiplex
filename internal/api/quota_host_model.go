@@ -103,9 +103,7 @@ func (h *ConnectedHandler) modelInvocation(ctx context.Context, r *http.Request,
 	}
 	model := ""
 	if input.Metadata.Model != "" {
-		var err error
-		model, err = connection.Surface.ModelID(input.Metadata.Model)
-		if err != nil {
+		if model, err = connection.Surface.ModelID(input.Metadata.Model); err != nil {
 			return none, quotaStatus(403, "QUOTA_MODEL_UNAVAILABLE", "resolved model is unavailable")
 		}
 	}
@@ -117,47 +115,8 @@ func (h *ConnectedHandler) modelInvocation(ctx context.Context, r *http.Request,
 	if err != nil {
 		return none, err
 	}
-	target := quotaModelTarget(connection, input.Operation.ID)
-	reauthorize := func(callCtx context.Context) error {
-		current, err := h.Store.Get(callCtx, input.Context.TenantID, "model-surface", record.ID)
-		if err != nil {
-			return err
-		}
-		if current.Revision != record.Revision || current.TenantID != record.TenantID || current.ID != record.ID || current.Kind != record.Kind {
-			return fmt.Errorf("model surface revision changed")
-		}
-		var latest ModelConnection
-		if err = json.Unmarshal(current.Spec, &latest); err != nil {
-			return err
-		}
-		fresh, err := h.quotaModelConfiguration(callCtx, input.Context.TenantID, current, latest)
-		if err != nil {
-			return err
-		}
-		digest, err := quotaDigest(fresh)
-		if err != nil {
-			return err
-		}
-		if digest != pinnedDigest || !reflect.DeepEqual(modelapi.CanonicalSurface(input.Surface), modelapi.CanonicalSurface(latest.Surface)) {
-			return fmt.Errorf("resolved provider configuration changed")
-		}
-		required := []string{"llm:surface:" + record.ID + ":" + input.Operation.ID}
-		if input.Metadata.Agent != "" {
-			required = append(required, "llm:agent:"+input.Metadata.Agent)
-		}
-		if model != "" {
-			required = append(required, "llm:model:"+model)
-		}
-		return h.authorizeAllCurrent(callCtx, r, required...)
-	}
-	if input.Operation.ID == "models.streamGenerateContent" || input.Operation.ID == "endpoints.streamGenerateContent" || input.Operation.ID == "gemini.models.streamGenerateContent" || input.Operation.ID == modelapi.BusinessAICodeStreamGenerateOperation || input.Operation.ID == modelapi.CloudCodePAStreamGenerateOperation {
-		query, err := url.ParseQuery(input.RawQuery)
-		// alt=sse streams frames; without alt the response is one JSON
-		// array, which a lease buffers (bounded by the body limit),
-		// observes whole and settles before delivery.
-		if err != nil || len(query["alt"]) > 1 || (len(query["alt"]) == 1 && query.Get("alt") != "sse") {
-			return none, quotaStatus(400, "QUOTA_STREAM_SHAPE_UNSUPPORTED", "protected Gemini streaming requires alt=sse or the JSON-array form")
-		}
+	if err := checkGeminiStreamShape(input.Operation.ID, input.RawQuery); err != nil {
+		return none, err
 	}
 	protocolHeaders := http.Header{}
 	for _, key := range []string{"Anthropic-Version", "Anthropic-Beta", "Last-Event-ID"} {
@@ -165,17 +124,79 @@ func (h *ConnectedHandler) modelInvocation(ctx context.Context, r *http.Request,
 			protocolHeaders[http.CanonicalHeaderKey(key)] = append([]string(nil), values...)
 		}
 	}
-	invocationConfiguration := struct {
-		Provider        quotaModelConfiguration
-		ProtocolHeaders http.Header
-	}{configuration, protocolHeaders}
 	semantics := ""
 	if connection.Surface.Provider != nil {
 		semantics = connection.Surface.Provider.UsageSemantics
 	}
+	target := quotaModelTarget(connection, input.Operation.ID)
 	tier := connection.Surface.ResolvedBillingTier()
 	if tier == modelapi.BillingTierIncludedPool && (target.BillingAccount != connection.Surface.Project || !isGoogle1PModelID(model)) {
 		tier = modelapi.BillingTierUnknown
 	}
-	return QuotaInvocation{BAICBillingTier: tier, Context: input.Context, Plane: "llmplex", ResourceID: record.ID, OperationID: input.Operation.ID, Model: model, Target: target, Body: append([]byte(nil), input.Body...), Method: input.Method, Path: input.Path, RawQuery: input.RawQuery, Headers: input.Headers, Configuration: invocationConfiguration, Reauthorize: reauthorize, SessionAllowance: connection.Surface.SessionAllowance(), SessionMaxSeconds: connection.Surface.SessionMaxSeconds(), UsageSemantics: semantics, DeploymentAction: modelapi.IsBusinessAICodeControlOperation(input.Operation) || modelapi.IsCloudCodePAControlOperation(input.Operation.ID)}, nil
+	return QuotaInvocation{
+		BAICBillingTier: tier, Context: input.Context, Plane: "llmplex", ResourceID: record.ID, OperationID: input.Operation.ID, Model: model, Target: target,
+		Body: input.Body, Method: input.Method, Path: input.Path, RawQuery: input.RawQuery, Headers: input.Headers,
+		Configuration: struct {
+			Provider        quotaModelConfiguration
+			ProtocolHeaders http.Header
+		}{configuration, protocolHeaders},
+		Reauthorize: func(callCtx context.Context) error {
+			return h.recheckModelSurface(callCtx, r, record, input, model, pinnedDigest)
+		},
+		SessionAllowance: connection.Surface.SessionAllowance(), SessionMaxSeconds: connection.Surface.SessionMaxSeconds(), UsageSemantics: semantics,
+		DeploymentAction: modelapi.IsBusinessAICodeControlOperation(input.Operation) || modelapi.IsCloudCodePAControlOperation(input.Operation.ID),
+	}, nil
+}
+
+// recheckModelSurface reports, right before dispatch, whether the saved surface,
+// its provider configuration and the caller's rights are still what was admitted.
+func (h *ConnectedHandler) recheckModelSurface(ctx context.Context, r *http.Request, record resources.Record, input modelapi.ExecutionRequest, model, pinnedDigest string) error {
+	current, err := h.Store.Get(ctx, input.Context.TenantID, "model-surface", record.ID)
+	if err != nil {
+		return err
+	}
+	if current.Revision != record.Revision || current.TenantID != record.TenantID || current.ID != record.ID || current.Kind != record.Kind {
+		return fmt.Errorf("model surface revision changed")
+	}
+	var latest ModelConnection
+	if err = json.Unmarshal(current.Spec, &latest); err != nil {
+		return err
+	}
+	fresh, err := h.quotaModelConfiguration(ctx, input.Context.TenantID, current, latest)
+	if err != nil {
+		return err
+	}
+	digest, err := quotaDigest(fresh)
+	if err != nil {
+		return err
+	}
+	if digest != pinnedDigest || !reflect.DeepEqual(modelapi.CanonicalSurface(input.Surface), modelapi.CanonicalSurface(latest.Surface)) {
+		return fmt.Errorf("resolved provider configuration changed")
+	}
+	required := []string{"llm:surface:" + record.ID + ":" + input.Operation.ID}
+	if input.Metadata.Agent != "" {
+		required = append(required, "llm:agent:"+input.Metadata.Agent)
+	}
+	if model != "" {
+		required = append(required, "llm:model:"+model)
+	}
+	return h.authorizeAllCurrent(ctx, r, required...)
+}
+
+// checkGeminiStreamShape admits the two forms of a Gemini stream that can be
+// observed. alt=sse streams frames; without alt the response is one JSON array,
+// which a lease buffers (bounded by the body limit), observes whole and settles
+// before delivery.
+func checkGeminiStreamShape(operation, rawQuery string) error {
+	switch operation {
+	case "models.streamGenerateContent", "endpoints.streamGenerateContent", "gemini.models.streamGenerateContent",
+		modelapi.BusinessAICodeStreamGenerateOperation, modelapi.CloudCodePAStreamGenerateOperation:
+	default:
+		return nil
+	}
+	query, err := url.ParseQuery(rawQuery)
+	if err != nil || len(query["alt"]) > 1 || (len(query["alt"]) == 1 && query.Get("alt") != "sse") {
+		return quotaStatus(400, "QUOTA_STREAM_SHAPE_UNSUPPORTED", "protected Gemini streaming requires alt=sse or the JSON-array form")
+	}
+	return nil
 }

@@ -612,6 +612,7 @@ include three alerts for this family, and one for the settlement backlog:
 - `AIPlexQuotaUnknownMetricsAbsent`: fires when `aiplex_quota_unknown_scan_age_seconds` or `aiplex_quota_unknown_attempts` is `absent()` for `10m` while `aiplex-api` is `up` (disable this rule if QuotaPlex is intentionally off).
 - `AIPlexQuotaSettlementBacklog`: fires when the usage of a finished call has waited for more than a minute to be booked, or a backlog has an unknown age, for `5m`. See [evidence that waits for its settlement](quotaplex-integration.md#evidence-that-waits-for-its-settlement).
 
-These gauges and rules have not been run against a live Prometheus server or
-checked with `promtool test rules`; the rules YAML structure is checked by
-`tests/prometheus_rules_test.go`.
+These gauges and rules have not been run against a live Prometheus server. CI checks
+the structure of the rules file (`tests/prometheus_rules_test.go`) and not the
+expressions: these were checked by hand with `promtool`, on recorded series for the
+settlement backlog, alert deliveries and the shared rate limit.

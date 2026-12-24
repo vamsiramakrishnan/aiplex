@@ -76,7 +76,7 @@ func (q sqliteQuotaTx) query(kind string, each func(quotaplex.Record) error, que
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		record := quotaplex.Record{Kind: kind}
 		var value string
